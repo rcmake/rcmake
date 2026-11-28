@@ -990,6 +990,10 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
         self.base.canonicalize_fresh(p)
     }
 
+    fn path_on_disk(&self, p: &Path) -> PathBuf {
+        self.base.path_on_disk(p)
+    }
+
     fn create_private_dir(&self, p: &Path) -> HostResult<()> {
         let _change = self.begin_change_for(&[p]);
         self.base.create_private_dir(p)
@@ -1445,6 +1449,18 @@ mod tests {
         assert_eq!((entries.len(), truncated), (3, false));
         let (entries, truncated) = host.read_dir_bounded(root, 2)?;
         assert_eq!((entries.len(), truncated), (2, true));
+        Ok(())
+    }
+
+    #[test]
+    fn path_on_disk_uses_the_spelling_of_the_base_host() -> HostResult<()> {
+        let base = Arc::new(PureHost::default());
+        base.seed_file(Path::new("/Tools/Include/Config.h"), b"")?;
+        let host = MemoHost::from_shared(base);
+        assert_eq!(
+            host.path_on_disk(Path::new("/tools/include/config.h")),
+            PathBuf::from("/Tools/Include/Config.h")
+        );
         Ok(())
     }
 

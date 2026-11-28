@@ -163,9 +163,27 @@ fn split_unc_root(raw: &[u8]) -> Option<(BString, &[u8], u8)> {
 /// component against directory entries (exact match first, then ASCII case-insensitive match,
 /// falling back to Unicode `to_lowercase()` folding for non-ASCII filenames).
 #[must_use]
-pub fn path_on_disk_with<F>(path: &Path, mut read_dir: F) -> PathBuf
+pub fn path_on_disk_with<F>(path: &Path, read_dir: F) -> PathBuf
 where
     F: FnMut(&Path) -> crate::HostResult<Vec<crate::DirEntry>>,
+{
+    path_on_disk_with_fallback(path, read_dir, |_, _, _| None)
+}
+
+/// Recover the on-disk spelling of `path` as [`path_on_disk_with`] does, and ask `fallback`
+/// for the name of a component that no entry of its directory matches by name.
+///
+/// `fallback` receives the directory, the component, and the directory entries. Windows
+/// uses it to expand an 8.3 short name such as `PROGRA~1` (see `same_file_entry`).
+/// A component that `fallback` also cannot name stays as written.
+pub(crate) fn path_on_disk_with_fallback<F, G>(
+    path: &Path,
+    mut read_dir: F,
+    mut fallback: G,
+) -> PathBuf
+where
+    F: FnMut(&Path) -> crate::HostResult<Vec<crate::DirEntry>>,
+    G: FnMut(&Path, &[u8], &[crate::DirEntry]) -> Option<BString>,
 {
     let raw = from_native(path);
     let raw = raw.as_slice();
@@ -199,13 +217,13 @@ where
         let matched = read_dir(&dir_path).ok().and_then(|entries| {
             let mut folded = None;
             let mut part_lower: Option<Option<String>> = None;
-            for entry in entries {
+            for entry in &entries {
                 if entry.name.as_slice() == part {
-                    return Some(entry.name);
+                    return Some(entry.name.clone());
                 }
                 if folded.is_none() {
                     if entry.name.eq_ignore_ascii_case(part) {
-                        folded = Some(entry.name);
+                        folded = Some(entry.name.clone());
                     } else if (!part.is_ascii() || !entry.name.is_ascii())
                         && let Some(lower) = part_lower
                             .get_or_insert_with(|| {
@@ -215,11 +233,11 @@ where
                         && std::str::from_utf8(entry.name.as_slice())
                             .is_ok_and(|name| name.to_lowercase() == lower)
                     {
-                        folded = Some(entry.name);
+                        folded = Some(entry.name.clone());
                     }
                 }
             }
-            folded
+            folded.or_else(|| fallback(&dir_path, part, &entries))
         });
         if !current.ends_with(&[sep_out]) {
             current.push(sep_out);
@@ -232,12 +250,212 @@ where
     to_native(&current)
 }
 
+/// Expand the 8.3 short name `part` to the name of the entry of `dir` that is the same file.
+///
+/// `identity` gives a file identity, for example the volume serial number and file index on
+/// Windows. A short name such as `PROGRA~1` has the identity of its long name `Program
+/// Files`. Hard links in `dir` share one identity, so then the short name must fit exactly
+/// one of them (see [`ShortName::fits`]). The result is `None` when `part` is not a short
+/// name, `dir/part` is missing, or the entry stays ambiguous. A lookup then keeps the
+/// component as written.
+#[cfg(any(windows, test))]
+pub(crate) fn same_file_entry<I>(
+    dir: &Path,
+    part: &[u8],
+    entries: &[crate::DirEntry],
+    mut identity: I,
+) -> Option<BString>
+where
+    I: FnMut(&Path) -> Option<(u64, u64)>,
+{
+    let short = ShortName::parse(part)?;
+    let target = identity(&dir.join(to_native(part)))?;
+    let links: Vec<&crate::DirEntry> = entries
+        .iter()
+        .filter(|entry| identity(&dir.join(to_native(&entry.name))) == Some(target))
+        .collect();
+    if let [only] = links.as_slice() {
+        return Some(only.name.clone());
+    }
+    let mut fitting = links.into_iter().filter(|entry| short.fits(&entry.name));
+    let found = fitting.next()?;
+    fitting.next().is_none().then(|| found.name.clone())
+}
+
+/// A Windows 8.3 short name such as `MICROS~2.NET`: a basis (`MICROS`), `~`, a decimal
+/// number, and an optional extension (`NET`).
+#[cfg(any(windows, test))]
+struct ShortName<'a> {
+    basis: &'a [u8],
+    extension: &'a [u8],
+}
+
+#[cfg(any(windows, test))]
+impl<'a> ShortName<'a> {
+    /// Parse `part` as a short name: a stem of at most 8 bytes that ends in `~` and ASCII
+    /// digits, and an extension of at most 3 bytes.
+    fn parse(part: &'a [u8]) -> Option<Self> {
+        let (stem, extension) = match part.iter().rposition(|&byte| byte == b'.') {
+            Some(dot) => (part.get(..dot)?, part.get(dot + 1..)?),
+            None => (part, &[][..]),
+        };
+        let tilde = stem.iter().rposition(|&byte| byte == b'~')?;
+        let number = stem.get(tilde + 1..)?;
+        let valid = stem.len() <= 8
+            && extension.len() <= 3
+            && !stem.contains(&b'.')
+            && !number.is_empty()
+            && number.iter().all(u8::is_ascii_digit);
+        valid.then_some(Self {
+            basis: stem.get(..tilde)?,
+            extension,
+        })
+    }
+
+    /// Whether Windows can make this short name from the long name `long`: the folded stem
+    /// of `long` starts with the basis, and the first 3 folded bytes of its extension are
+    /// the extension. Folding drops spaces and dots, changes ASCII letters to uppercase, and
+    /// changes other characters that an 8.3 name cannot hold to `_`.
+    fn fits(&self, long: &[u8]) -> bool {
+        let long = long.get(long.iter().take_while(|&&byte| byte == b'.').count()..);
+        let Some(long) = long else { return false };
+        let (stem, extension) = match long.iter().rposition(|&byte| byte == b'.') {
+            Some(dot) => (long.get(..dot), long.get(dot + 1..)),
+            None => (Some(long), Some(&[][..])),
+        };
+        let (Some(stem), Some(extension)) = (stem, extension) else {
+            return false;
+        };
+        let mut extension = fold_short_name(extension);
+        extension.truncate(3);
+        fold_short_name(stem).starts_with(&self.basis.to_ascii_uppercase())
+            && extension == self.extension.to_ascii_uppercase()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn fold_short_name(name: &[u8]) -> Vec<u8> {
+    use rcmake_base::ByteSlice as _;
+    name.chars()
+        .filter(|&ch| ch != ' ' && ch != '.')
+        .map(|ch| match u8::try_from(ch) {
+            Ok(byte) if byte.is_ascii_graphic() && !b"+,;=[]".contains(&byte) => {
+                byte.to_ascii_uppercase()
+            }
+            _ => b'_',
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{from_native, path_on_disk_with};
+    use super::{from_native, path_on_disk_with, path_on_disk_with_fallback, same_file_entry};
     use crate::{DirEntry, FileKind};
+
+    /// A fake volume: `C:/Program Files` (short name `PROGRA~1`) holds `CMake`. `C:/bin`
+    /// holds three pairs of hard links: `alpha.txt` and `beta.txt`, `report1.txt` and
+    /// `report2.txt`, and `notes.md` and `notes.txt`.
+    fn fake_volume(dir: &Path) -> crate::HostResult<Vec<DirEntry>> {
+        let names: &[&str] = match from_native(dir).as_slice() {
+            b"C:/" => &["Program Files", "Windows", "bin"],
+            b"C:/Program Files" => &["CMake"],
+            b"C:/bin" => &[
+                "alpha.txt",
+                "beta.txt",
+                "report1.txt",
+                "report2.txt",
+                "notes.md",
+                "notes.txt",
+            ],
+            _ => &[],
+        };
+        Ok(names
+            .iter()
+            .map(|&name| DirEntry {
+                name: name.into(),
+                kind: FileKind::Dir,
+            })
+            .collect())
+    }
+
+    fn fake_identity(path: &Path) -> Option<(u64, u64)> {
+        match from_native(path).as_slice() {
+            b"C:/Program Files" | b"C:/PROGRA~1" => Some((7, 1)),
+            b"C:/Windows" => Some((7, 2)),
+            b"C:/Program Files/CMake" => Some((7, 3)),
+            b"C:/bin" => Some((7, 4)),
+            b"C:/bin/alpha.txt"
+            | b"C:/bin/beta.txt"
+            | b"C:/bin/ALPHA~1.TXT"
+            | b"C:/bin/alpha~1.txt"
+            | b"C:/bin/gamma.txt" => Some((7, 10)),
+            b"C:/bin/report1.txt" | b"C:/bin/report2.txt" | b"C:/bin/REPORT~1.TXT" => Some((7, 11)),
+            b"C:/bin/notes.md" | b"C:/bin/notes.txt" | b"C:/bin/NOTES~1.MD" => Some((7, 12)),
+            b"C:/bin/LONGSTEM~1" => Some((7, 10)),
+            _ => None,
+        }
+    }
+
+    fn expand_in(dir: &str, part: &[u8]) -> Option<String> {
+        let entries = fake_volume(Path::new(dir)).expect("entries");
+        same_file_entry(Path::new(dir), part, &entries, fake_identity).map(|name| name.to_string())
+    }
+
+    #[test]
+    fn short_names_expand_to_the_entry_with_the_same_file_identity() {
+        assert_eq!(
+            expand_in("C:/", b"PROGRA~1").as_deref(),
+            Some("Program Files")
+        );
+        assert_eq!(expand_in("C:/", b"MISSIN~1"), None);
+    }
+
+    #[test]
+    fn hard_links_expand_only_when_the_short_name_fits_one_of_them() {
+        assert_eq!(
+            expand_in("C:/bin", b"ALPHA~1.TXT").as_deref(),
+            Some("alpha.txt")
+        );
+        assert_eq!(
+            expand_in("C:/bin", b"alpha~1.txt").as_deref(),
+            Some("alpha.txt")
+        );
+        assert_eq!(
+            expand_in("C:/bin", b"NOTES~1.MD").as_deref(),
+            Some("notes.md")
+        );
+        assert_eq!(expand_in("C:/bin", b"REPORT~1.TXT"), None);
+    }
+
+    #[test]
+    fn names_that_are_not_short_names_never_take_a_hard_link_name() {
+        assert_eq!(expand_in("C:/bin", b"gamma.txt"), None);
+        assert_eq!(expand_in("C:/bin", b"LONGSTEM~1"), None);
+    }
+
+    #[test]
+    fn path_on_disk_expands_short_names_and_keeps_missing_components() {
+        let expand = |path: &str| {
+            path_on_disk_with_fallback(Path::new(path), fake_volume, |dir, part, entries| {
+                same_file_entry(dir, part, entries, fake_identity)
+            })
+        };
+        assert_eq!(
+            expand("c:/PROGRA~1/cmake"),
+            PathBuf::from("C:/Program Files/CMake")
+        );
+        assert_eq!(
+            expand("c:/PROGRA~1/DoesNotExist"),
+            PathBuf::from("C:/Program Files/DoesNotExist")
+        );
+        // Without the fallback the short name stays as written.
+        assert_eq!(
+            path_on_disk_with(Path::new("c:/PROGRA~1/cmake"), fake_volume),
+            PathBuf::from("C:/PROGRA~1/cmake")
+        );
+    }
 
     #[test]
     fn path_on_disk_preserves_backslash_and_slash_unc_prefixes() {

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use rcmake_base::BString;
 use rcmake_genex::ConfigId;
-use rcmake_host::{Host, PureHost};
+use rcmake_host::{CommandSpec, Host, ProcessResult, PureHost, ReadRange, RunOutput, SystemInfo};
 use rcmake_model::{DirId, ProjectModel};
 use rcmake_resolve::{
     BuildGraph, BuildStep, CustomStep, GenerationResult, Invocation, LinkKind, LinkStep,
@@ -108,6 +108,104 @@ fn native_argv_and_ninja_paths_use_distinct_escaping() -> Result<(), Box<dyn std
             .contains(r#"  COMMAND = "C:/Compiler Tools/clang.exe" --target=x86_64-linux-gnu"#)
     );
     Ok(())
+}
+
+/// Generate `rules.ninja` on a host whose `chcp` reports `code_page`, and return the bytes
+/// of the `msvc_deps_prefix` value.
+fn showincludes_prefix_in_rules(sysname: &str, code_page: u32, prefix: &str) -> Vec<u8> {
+    let dir = Path::new("/work/build");
+    let host = PureHost::default();
+    let system = SystemInfo {
+        sysname: sysname.into(),
+        ..host.system()
+    };
+    host.set_system(system)
+        .unwrap_or_else(|error| panic!("{error}"));
+    host.set_command_handler(move |_, request, _| {
+        let chcp = [CommandSpec {
+            program: "cmd".into(),
+            args: ["/d", "/c", "chcp"].map(BString::from).to_vec(),
+        }];
+        if request.pipeline != chcp {
+            return Ok(RunOutput::default());
+        }
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            stdout: format!("Active code page: {code_page}\r\n").into_bytes(),
+            ..RunOutput::default()
+        })
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/work/source".into(), "/work/build".into());
+    let vars = &mut model.dir_mut(DirId::ROOT).vars;
+    vars.insert("CMAKE_SYSTEM_NAME".into(), "Windows".into());
+    vars.insert("CMAKE_CL_SHOWINCLUDES_PREFIX".into(), prefix.into());
+    let result = GenerationResult {
+        graphs: vec![BuildGraph {
+            steps: vec![msvc_compile()],
+            ..BuildGraph::default()
+        }],
+        ..GenerationResult::default()
+    };
+    generate_single(&result, &host, dir, Some(&model), windows())
+        .unwrap_or_else(|error| panic!("{error}"));
+    let rules = host
+        .read(
+            &dir.join("CMakeFiles/rules.ninja"),
+            ReadRange::All { limit: 100_000 },
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+    let key = b"\nmsvc_deps_prefix = ";
+    let start = rules
+        .windows(key.len())
+        .position(|window| window == key)
+        .map(|at| at + key.len())
+        .unwrap_or_else(|| panic!("no msvc_deps_prefix"));
+    let value = &rules[start..];
+    value[..value
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .unwrap_or(value.len())]
+        .to_vec()
+}
+
+#[test]
+fn msvc_deps_prefix_uses_the_console_output_code_page_of_a_windows_host() {
+    let french = "Remarque\u{a0}: inclusion du fichier\u{a0}:  ";
+    let japanese = "\u{30e1}\u{30e2}: \u{30a4}\u{30f3}\u{30af}\u{30eb}\u{30fc}\u{30c9} \u{30d5}\u{30a1}\u{30a4}\u{30eb}:  ";
+    let chinese = "\u{6ce8}\u{610f}: \u{5305}\u{542b}\u{6587}\u{4ef6}:  ";
+    assert_eq!(
+        showincludes_prefix_in_rules("Windows", 437, french),
+        b"Remarque\xff: inclusion du fichier\xff:  "
+    );
+    assert_eq!(
+        showincludes_prefix_in_rules("Windows", 932, japanese),
+        [
+            0x83, 0x81, 0x83, 0x82, 0x3a, 0x20, 0x83, 0x43, 0x83, 0x93, 0x83, 0x4e, 0x83, 0x8b,
+            0x81, 0x5b, 0x83, 0x68, 0x20, 0x83, 0x74, 0x83, 0x40, 0x83, 0x43, 0x83, 0x8b, 0x3a,
+            0x20, 0x20,
+        ]
+    );
+    assert_eq!(
+        showincludes_prefix_in_rules("Windows", 54936, chinese),
+        [
+            0xd7, 0xa2, 0xd2, 0xe2, 0x3a, 0x20, 0xb0, 0xfc, 0xba, 0xac, 0xce, 0xc4, 0xbc, 0xfe,
+            0x3a, 0x20, 0x20,
+        ]
+    );
+    assert_eq!(
+        showincludes_prefix_in_rules("Windows", 65001, french),
+        french.as_bytes()
+    );
+    assert_eq!(
+        showincludes_prefix_in_rules("Windows", 437, chinese),
+        chinese.as_bytes()
+    );
+    assert_eq!(
+        showincludes_prefix_in_rules("Linux", 437, french),
+        french.as_bytes()
+    );
 }
 
 #[test]

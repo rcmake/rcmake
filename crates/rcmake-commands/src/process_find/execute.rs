@@ -8,7 +8,7 @@ use rcmake_eval::{CmdError, CmdResult, Cx, Flow};
 use rcmake_expr::ExpandedArg;
 use rcmake_host::{
     CommandSpec, FileKind, Follow, Host, HostError, Input, Output, ProcessResult, RunOutput,
-    RunRequest, Stream, path,
+    RunRequest, Stream, codepage, path,
 };
 
 use super::{cat, environment};
@@ -337,11 +337,11 @@ fn decode_process_output<'a>(
         return std::borrow::Cow::Borrowed(bytes);
     }
     let codepage = resolve_windows_codepage(host, encoding);
-    if codepage == 65001 {
+    if codepage == rcmake_base::codepage::UTF8 {
         return std::borrow::Cow::Borrowed(bytes);
     }
-    if let Some(decoded) = decode_codepage_pure(bytes, codepage) {
-        return std::borrow::Cow::Owned(decoded);
+    if let Some(decoded) = rcmake_base::codepage::decode(bytes, codepage) {
+        return std::borrow::Cow::Owned(decoded.into_bytes());
     }
     if let Some(decoded) = decode_codepage_via_powershell(host, bytes, codepage) {
         return std::borrow::Cow::Owned(decoded);
@@ -351,82 +351,11 @@ fn decode_process_output<'a>(
 
 fn resolve_windows_codepage(host: &dyn Host, encoding: ProcessEncoding) -> u32 {
     match encoding {
-        ProcessEncoding::Auto => query_console_codepage(host).unwrap_or(1252),
-        ProcessEncoding::Oem => query_windows_codepage(host, "OEMCodePage").unwrap_or(437),
-        ProcessEncoding::Ansi => query_windows_codepage(host, "ANSICodePage").unwrap_or(1252),
-        ProcessEncoding::None | ProcessEncoding::Utf8 => 65001,
+        ProcessEncoding::Auto => codepage::console_output_code_page(host).unwrap_or(1252),
+        ProcessEncoding::Oem => codepage::oem_code_page(host).unwrap_or(437),
+        ProcessEncoding::Ansi => codepage::ansi_code_page(host).unwrap_or(1252),
+        ProcessEncoding::None | ProcessEncoding::Utf8 => rcmake_base::codepage::UTF8,
     }
-}
-
-fn query_console_codepage(host: &dyn Host) -> Option<u32> {
-    let output = host
-        .run_bounded(
-            &RunRequest {
-                pipeline: vec![CommandSpec {
-                    program: "cmd".into(),
-                    args: vec!["/d".into(), "/c".into(), "chcp".into()],
-                }],
-                cwd: host.initial_cwd(),
-                env: host.env_all(),
-                stdin: Input::Null,
-                stdout: Output::Capture,
-                stderr: Output::Null,
-                timeout: Some(Duration::from_secs(5)),
-                tee: false,
-                default_error_mode: false,
-            },
-            4096,
-        )
-        .ok()?;
-    if output.results != [ProcessResult::Exited(0)] {
-        return None;
-    }
-    parse_chcp_output(&output.stdout)
-}
-
-fn parse_chcp_output(bytes: &[u8]) -> Option<u32> {
-    let end = bytes.iter().rposition(u8::is_ascii_digit)? + 1;
-    let start = bytes
-        .get(..end)?
-        .iter()
-        .rposition(|byte| !byte.is_ascii_digit())
-        .map_or(0, |pos| pos + 1);
-    std::str::from_utf8(bytes.get(start..end)?)
-        .ok()?
-        .parse()
-        .ok()
-}
-
-fn query_windows_codepage(host: &dyn Host, property: &str) -> Option<u32> {
-    let script = format!("[System.Globalization.CultureInfo]::CurrentCulture.TextInfo.{property}");
-    let output = host
-        .run_bounded(
-            &RunRequest {
-                pipeline: vec![CommandSpec {
-                    program: "powershell.exe".into(),
-                    args: vec![
-                        "-NoProfile".into(),
-                        "-NonInteractive".into(),
-                        "-Command".into(),
-                        script.into(),
-                    ],
-                }],
-                cwd: host.initial_cwd(),
-                env: host.env_all(),
-                stdin: Input::Null,
-                stdout: Output::Capture,
-                stderr: Output::Null,
-                timeout: Some(Duration::from_secs(10)),
-                tee: false,
-                default_error_mode: false,
-            },
-            4096,
-        )
-        .ok()?;
-    if output.results != [ProcessResult::Exited(0)] {
-        return None;
-    }
-    parse_chcp_output(&output.stdout)
 }
 
 fn decode_codepage_via_powershell(host: &dyn Host, bytes: &[u8], codepage: u32) -> Option<Vec<u8>> {
@@ -469,101 +398,6 @@ $out = $utf8.GetBytes($enc.GetString($ms.ToArray())); \
         .ok()?;
     (output.results == [ProcessResult::Exited(0)]).then_some(output.stdout)
 }
-
-fn decode_codepage_pure(bytes: &[u8], codepage: u32) -> Option<Vec<u8>> {
-    let table: &[char; 128] = match codepage {
-        437 => &CP437_HIGH,
-        850 => &CP850_HIGH,
-        863 => &CP863_HIGH,
-        1252 => &CP1252_HIGH,
-        _ => return None,
-    };
-    let mut out = String::with_capacity(bytes.len());
-    for &byte in bytes {
-        if byte < 0x80 {
-            out.push(char::from(byte));
-        } else if let Some(&ch) = table.get(usize::from(byte - 0x80)) {
-            out.push(ch);
-        }
-    }
-    Some(out.into_bytes())
-}
-
-const CP437_HIGH: [char; 128] = [
-    '\u{00C7}', '\u{00FC}', '\u{00E9}', '\u{00E2}', '\u{00E4}', '\u{00E0}', '\u{00E5}', '\u{00E7}',
-    '\u{00EA}', '\u{00EB}', '\u{00E8}', '\u{00EF}', '\u{00EE}', '\u{00EC}', '\u{00C4}', '\u{00C5}',
-    '\u{00C9}', '\u{00E6}', '\u{00C6}', '\u{00F4}', '\u{00F6}', '\u{00F2}', '\u{00FB}', '\u{00F9}',
-    '\u{00FF}', '\u{00D6}', '\u{00DC}', '\u{00A2}', '\u{00A3}', '\u{00A5}', '\u{20A7}', '\u{0192}',
-    '\u{00E1}', '\u{00ED}', '\u{00F3}', '\u{00FA}', '\u{00F1}', '\u{00D1}', '\u{00AA}', '\u{00BA}',
-    '\u{00BF}', '\u{2310}', '\u{00AC}', '\u{00BD}', '\u{00BC}', '\u{00A1}', '\u{00AB}', '\u{00BB}',
-    '\u{2591}', '\u{2592}', '\u{2593}', '\u{2502}', '\u{2524}', '\u{2561}', '\u{2562}', '\u{2556}',
-    '\u{2555}', '\u{2563}', '\u{2551}', '\u{2557}', '\u{255D}', '\u{255C}', '\u{255B}', '\u{2510}',
-    '\u{2514}', '\u{2534}', '\u{252C}', '\u{251C}', '\u{2500}', '\u{253C}', '\u{255E}', '\u{255F}',
-    '\u{255A}', '\u{2554}', '\u{2569}', '\u{2566}', '\u{2560}', '\u{2550}', '\u{256C}', '\u{2567}',
-    '\u{2568}', '\u{2564}', '\u{2565}', '\u{2559}', '\u{2558}', '\u{2552}', '\u{2553}', '\u{256B}',
-    '\u{256A}', '\u{2518}', '\u{250C}', '\u{2588}', '\u{2584}', '\u{258C}', '\u{2590}', '\u{2580}',
-    '\u{03B1}', '\u{00DF}', '\u{0393}', '\u{03C0}', '\u{03A3}', '\u{03C3}', '\u{00B5}', '\u{03C4}',
-    '\u{03A6}', '\u{0398}', '\u{03A9}', '\u{03B4}', '\u{221E}', '\u{03C6}', '\u{03B5}', '\u{2229}',
-    '\u{2261}', '\u{00B1}', '\u{2265}', '\u{2264}', '\u{2320}', '\u{2321}', '\u{00F7}', '\u{2248}',
-    '\u{00B0}', '\u{2219}', '\u{00B7}', '\u{221A}', '\u{207F}', '\u{00B2}', '\u{25A0}', '\u{00A0}',
-];
-
-const CP850_HIGH: [char; 128] = [
-    '\u{00C7}', '\u{00FC}', '\u{00E9}', '\u{00E2}', '\u{00E4}', '\u{00E0}', '\u{00E5}', '\u{00E7}',
-    '\u{00EA}', '\u{00EB}', '\u{00E8}', '\u{00EF}', '\u{00EE}', '\u{00EC}', '\u{00C4}', '\u{00C5}',
-    '\u{00C9}', '\u{00E6}', '\u{00C6}', '\u{00F4}', '\u{00F6}', '\u{00F2}', '\u{00FB}', '\u{00F9}',
-    '\u{00FF}', '\u{00D6}', '\u{00DC}', '\u{00F8}', '\u{00A3}', '\u{00D8}', '\u{00D7}', '\u{0192}',
-    '\u{00E1}', '\u{00ED}', '\u{00F3}', '\u{00FA}', '\u{00F1}', '\u{00D1}', '\u{00AA}', '\u{00BA}',
-    '\u{00BF}', '\u{00AE}', '\u{00AC}', '\u{00BD}', '\u{00BC}', '\u{00A1}', '\u{00AB}', '\u{00BB}',
-    '\u{2591}', '\u{2592}', '\u{2593}', '\u{2502}', '\u{2524}', '\u{00C1}', '\u{00C2}', '\u{00C0}',
-    '\u{00A9}', '\u{2563}', '\u{2551}', '\u{2557}', '\u{255D}', '\u{00A2}', '\u{00A5}', '\u{2510}',
-    '\u{2514}', '\u{2534}', '\u{252C}', '\u{251C}', '\u{2500}', '\u{253C}', '\u{00E3}', '\u{00C3}',
-    '\u{255A}', '\u{2554}', '\u{2569}', '\u{2566}', '\u{2560}', '\u{2550}', '\u{256C}', '\u{00A4}',
-    '\u{00F0}', '\u{00D0}', '\u{00CA}', '\u{00CB}', '\u{00C8}', '\u{0131}', '\u{00CD}', '\u{00CE}',
-    '\u{00CF}', '\u{2518}', '\u{250C}', '\u{2588}', '\u{2584}', '\u{00A6}', '\u{00CC}', '\u{2580}',
-    '\u{00D3}', '\u{00DF}', '\u{00D4}', '\u{00D2}', '\u{00F5}', '\u{00D5}', '\u{00B5}', '\u{00FE}',
-    '\u{00DE}', '\u{00DA}', '\u{00DB}', '\u{00D9}', '\u{00FD}', '\u{00DD}', '\u{00AF}', '\u{00B4}',
-    '\u{00AD}', '\u{00B1}', '\u{2017}', '\u{00BE}', '\u{00B6}', '\u{00A7}', '\u{00F7}', '\u{00B8}',
-    '\u{00B0}', '\u{00A8}', '\u{00B7}', '\u{00B9}', '\u{00B3}', '\u{00B2}', '\u{25A0}', '\u{00A0}',
-];
-
-const CP863_HIGH: [char; 128] = [
-    '\u{00C7}', '\u{00FC}', '\u{00E9}', '\u{00E2}', '\u{00C2}', '\u{00E0}', '\u{00B6}', '\u{00E7}',
-    '\u{00EA}', '\u{00EB}', '\u{00E8}', '\u{00EF}', '\u{00EE}', '\u{2017}', '\u{00C0}', '\u{00A7}',
-    '\u{00C9}', '\u{00C8}', '\u{00CA}', '\u{00F4}', '\u{00CB}', '\u{00CF}', '\u{00FB}', '\u{00F9}',
-    '\u{00A4}', '\u{00D4}', '\u{00DC}', '\u{00A2}', '\u{00A3}', '\u{00D9}', '\u{00DB}', '\u{0192}',
-    '\u{00A6}', '\u{00B4}', '\u{00F3}', '\u{00FA}', '\u{00A8}', '\u{00B8}', '\u{00B3}', '\u{00AF}',
-    '\u{00CE}', '\u{2310}', '\u{00AC}', '\u{00BD}', '\u{00BC}', '\u{00BE}', '\u{00AB}', '\u{00BB}',
-    '\u{2591}', '\u{2592}', '\u{2593}', '\u{2502}', '\u{2524}', '\u{2561}', '\u{2562}', '\u{2556}',
-    '\u{2555}', '\u{2563}', '\u{2551}', '\u{2557}', '\u{255D}', '\u{255C}', '\u{255B}', '\u{2510}',
-    '\u{2514}', '\u{2534}', '\u{252C}', '\u{251C}', '\u{2500}', '\u{253C}', '\u{255E}', '\u{255F}',
-    '\u{255A}', '\u{2554}', '\u{2569}', '\u{2566}', '\u{2560}', '\u{2550}', '\u{256C}', '\u{2567}',
-    '\u{2568}', '\u{2564}', '\u{2565}', '\u{2559}', '\u{2558}', '\u{2552}', '\u{2553}', '\u{256B}',
-    '\u{256A}', '\u{2518}', '\u{250C}', '\u{2588}', '\u{2584}', '\u{258C}', '\u{2590}', '\u{2580}',
-    '\u{03B1}', '\u{00DF}', '\u{0393}', '\u{03C0}', '\u{03A3}', '\u{03C3}', '\u{00B5}', '\u{03C4}',
-    '\u{03A6}', '\u{0398}', '\u{03A9}', '\u{03B4}', '\u{221E}', '\u{03C6}', '\u{03B5}', '\u{2229}',
-    '\u{2261}', '\u{00B1}', '\u{2265}', '\u{2264}', '\u{2320}', '\u{2321}', '\u{00F7}', '\u{2248}',
-    '\u{00B0}', '\u{2219}', '\u{00B7}', '\u{221A}', '\u{207F}', '\u{00B2}', '\u{25A0}', '\u{00A0}',
-];
-
-const CP1252_HIGH: [char; 128] = [
-    '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
-    '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}', '\u{017D}', '\u{008F}',
-    '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
-    '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
-    '\u{00A0}', '\u{00A1}', '\u{00A2}', '\u{00A3}', '\u{00A4}', '\u{00A5}', '\u{00A6}', '\u{00A7}',
-    '\u{00A8}', '\u{00A9}', '\u{00AA}', '\u{00AB}', '\u{00AC}', '\u{00AD}', '\u{00AE}', '\u{00AF}',
-    '\u{00B0}', '\u{00B1}', '\u{00B2}', '\u{00B3}', '\u{00B4}', '\u{00B5}', '\u{00B6}', '\u{00B7}',
-    '\u{00B8}', '\u{00B9}', '\u{00BA}', '\u{00BB}', '\u{00BC}', '\u{00BD}', '\u{00BE}', '\u{00BF}',
-    '\u{00C0}', '\u{00C1}', '\u{00C2}', '\u{00C3}', '\u{00C4}', '\u{00C5}', '\u{00C6}', '\u{00C7}',
-    '\u{00C8}', '\u{00C9}', '\u{00CA}', '\u{00CB}', '\u{00CC}', '\u{00CD}', '\u{00CE}', '\u{00CF}',
-    '\u{00D0}', '\u{00D1}', '\u{00D2}', '\u{00D3}', '\u{00D4}', '\u{00D5}', '\u{00D6}', '\u{00D7}',
-    '\u{00D8}', '\u{00D9}', '\u{00DA}', '\u{00DB}', '\u{00DC}', '\u{00DD}', '\u{00DE}', '\u{00DF}',
-    '\u{00E0}', '\u{00E1}', '\u{00E2}', '\u{00E3}', '\u{00E4}', '\u{00E5}', '\u{00E6}', '\u{00E7}',
-    '\u{00E8}', '\u{00E9}', '\u{00EA}', '\u{00EB}', '\u{00EC}', '\u{00ED}', '\u{00EE}', '\u{00EF}',
-    '\u{00F0}', '\u{00F1}', '\u{00F2}', '\u{00F3}', '\u{00F4}', '\u{00F5}', '\u{00F6}', '\u{00F7}',
-    '\u{00F8}', '\u{00F9}', '\u{00FA}', '\u{00FB}', '\u{00FC}', '\u{00FD}', '\u{00FE}', '\u{00FF}',
-];
 
 fn echo_option(cx: &mut Cx<'_>, parsed: &Parsed) -> Result<Option<Stream>, CmdError> {
     let explicit = value(parsed, "COMMAND_ECHO");
@@ -908,19 +742,6 @@ mod unit_tests {
         assert_eq!(
             fatal_error_for(Fatal::Last, &[normal_neg], &[neg_msg], true),
             Some(BString::from("last command failed"))
-        );
-    }
-
-    #[test]
-    fn decodes_cp437_french_showincludes_and_parses_chcp() {
-        assert_eq!(parse_chcp_output(b"Active code page: 437\r\n"), Some(437));
-        assert_eq!(
-            parse_chcp_output(b"Aktive Codepage: 54936.\r\n"),
-            Some(54936)
-        );
-        assert_eq!(
-            decode_codepage_pure(b"Remarque\xff: inclusion du fichier\xff:  ", 437),
-            Some("Remarque\u{00a0}: inclusion du fichier\u{00a0}:  ".into())
         );
     }
 

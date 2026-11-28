@@ -66,22 +66,40 @@ pub(super) fn logical_cwd(physical: &Path, pwd: Option<&Path>) -> PathBuf {
 }
 
 /// Recover the on-disk case spelling of `path` on Windows without dereferencing symlinks.
+///
+/// An 8.3 short name such as `PROGRA~1` that matches no entry by name takes the name of the
+/// entry with the same volume serial number and file index. When hard links share that
+/// identity, the short name must fit exactly one of them, or the component stays as written.
 pub(super) fn path_on_disk(path: &Path) -> PathBuf {
-    crate::path::path_on_disk_with(path, |dir| {
-        let entries = fs::read_dir(dir).map_err(|err| HostError::from_io(err, Some(dir.into())))?;
-        let mut out = Vec::new();
-        for entry in entries.flatten() {
-            let kind = entry
-                .file_type()
-                .map(file_kind)
-                .unwrap_or(crate::FileKind::Other);
-            out.push(crate::DirEntry {
-                name: crate::path::from_native(Path::new(&entry.file_name())),
-                kind,
-            });
-        }
-        Ok(out)
-    })
+    let identity = |candidate: &Path| {
+        metadata(candidate, Follow::No)
+            .ok()
+            .map(|meta| (meta.dev, meta.ino))
+            .filter(|&id| id != (0, 0))
+    };
+    let short_name = |dir: &Path, part: &[u8], entries: &[crate::DirEntry]| {
+        crate::path::same_file_entry(dir, part, entries, identity)
+    };
+    crate::path::path_on_disk_with_fallback(
+        path,
+        |dir| {
+            let entries =
+                fs::read_dir(dir).map_err(|err| HostError::from_io(err, Some(dir.into())))?;
+            let mut out = Vec::new();
+            for entry in entries.flatten() {
+                let kind = entry
+                    .file_type()
+                    .map(file_kind)
+                    .unwrap_or(crate::FileKind::Other);
+                out.push(crate::DirEntry {
+                    name: crate::path::from_native(Path::new(&entry.file_name())),
+                    kind,
+                });
+            }
+            Ok(out)
+        },
+        short_name,
+    )
 }
 
 pub(super) fn same_file(a: &File, b: &File) -> io::Result<bool> {

@@ -31,6 +31,7 @@ Each licence expression records the upstream terms. When an expression offers a 
 | --- | --- | --- | --- |
 | `bstr` | `1.14.0` | `MIT OR Apache-2.0` | Store and manipulate CMake byte strings that may contain non-UTF-8 bytes |
 | `bzip2` | `0.6.1` | `MIT OR Apache-2.0` | Read and write bzip2 streams via the pure-Rust `libbz2-rs-sys` backend |
+| `encoding_rs` | `0.8.44` | `(Apache-2.0 OR MIT) AND BSD-3-Clause` | Convert Windows console output and the Ninja `msvc_deps_prefix` between UTF-8 and code pages such as 932 and 54936 (ADR-055) |
 | `flate2` | `1.1.11` | `MIT OR Apache-2.0` | Read and write gzip streams via the Rust `miniz_oxide` backend |
 | `indexmap` | `2.14.2` | `Apache-2.0 OR MIT` | Preserve insertion order for maps |
 | `jiff` | `0.2.46` | `Unlicense OR MIT` | Read local time zones and format timestamps using the system zone database |
@@ -49,6 +50,8 @@ Each licence expression records the upstream terms. When an expression offers a 
 | `thiserror` | `2.0.21` | `MIT OR Apache-2.0` | Derive structured error implementations |
 | `zip` | `2.6.1` | `MIT` | Read and write ZIP archives with the `flate2` Deflate backend |
 | `zstd` | `0.14.4` | `BSD-3-Clause` | Read and write Zstandard streams via bundled Zstandard |
+
+`encoding_rs` turns off its default features and enables only `alloc`. It adds `scopeguard` (1.2.0), `multiversion_no_op` (1.0.0), `simdutf8` (0.1.5, on x86 and AArch64, and on WebAssembly when SIMD is enabled), and `core_detect` (1.0.0, on x86) to the lockfile. Each uses `MIT OR Apache-2.0`. The `BSD-3-Clause` part of the `encoding_rs` licence covers the WHATWG index data in the crate.
 
 Archive feature choices omit `zopfli`, `bumpalo`, and `xattr` from the lockfile. On non-MSVC AArch64 targets, `sha2` enables `sha2-asm` (0.6.4, `MIT OR Apache-2.0`) for ARMv8 SHA-2 instructions.
 

@@ -517,7 +517,8 @@ fn write_rules(
         .or_else(|| configuration_setting(host, build_dir, b"CMAKE_CL_SHOWINCLUDES_PREFIX"))
         .filter(|prefix| !prefix.is_empty())
     {
-        ninja.global_binding(b"msvc_deps_prefix", &prefix);
+        let console = console_output_bytes(host, &prefix);
+        ninja.global_binding(b"msvc_deps_prefix", console.as_deref().unwrap_or(&prefix));
     }
     let mut pools = BTreeMap::new();
     let specs = if let Some(model) = model {
@@ -788,6 +789,21 @@ fn is_instrumented_invocation(invocation: &rcmake_resolve::Invocation) -> bool {
                 .argv
                 .get(2)
                 .is_some_and(|arg| arg == b"__instrument"))
+}
+
+/// Encode `text` in the console output code page of a Windows host.
+///
+/// `cl /showIncludes` prints in that code page, and Ninja compares `msvc_deps_prefix` with
+/// the raw bytes. CMake writes the prefix with `WriteAltEncoding(Encoding::ConsoleOutput)`.
+/// `None` keeps the UTF-8 text: the host is not Windows, the code page is UTF-8, or a
+/// character has no mapping in the code page.
+fn console_output_bytes(host: &dyn Host, text: &[u8]) -> Option<Vec<u8>> {
+    if !matches!(host.system().sysname.as_slice(), b"Windows" | b"Windows_NT") {
+        return None;
+    }
+    let code_page = rcmake_host::codepage::console_output_code_page(host)
+        .filter(|&code_page| code_page != rcmake_base::codepage::UTF8)?;
+    rcmake_base::codepage::encode(std::str::from_utf8(text).ok()?, code_page)
 }
 
 fn has_json_query_files(host: &dyn Host, dir: &Path) -> bool {

@@ -9,6 +9,7 @@
 
 pub mod binfmt;
 pub mod cmdline;
+pub mod codepage;
 pub mod curl;
 pub mod hash;
 pub mod limits;

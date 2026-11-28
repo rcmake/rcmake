@@ -56,6 +56,7 @@ homepage = "https://github.com/rcmake/rcmake"
 bstr = { version = "1.12", default-features = false, features = ["std", "alloc"] }
 # Default backend is the pure-Rust `libbz2-rs-sys` (no C compiler, no system libbz2).
 bzip2 = "0.6"
+encoding_rs = { version = "0.8", default-features = false, features = ["alloc"] }
 flate2 = "1"
 indexmap = "2"
 jiff = { version = "0.2", default-features = false, features = ["std"] }

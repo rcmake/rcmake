@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod cmake_root;
+pub mod codepage;
 pub mod conformance;
 pub mod error;
 mod forward;

@@ -54,6 +54,11 @@ We verified each decision below against the pinned CMake 4.5.1 oracle.
 - [ADR-048 Windows launcher shim and compressed LSP catalog](#adr-048-windows-launcher-shim-and-compressed-lsp-catalog)
 - [ADR-049 Native Windows ccmake console backend](#adr-049-native-windows-ccmake-console-backend)
 - [ADR-050 Windows named-pipe DAP transport](#adr-050-windows-named-pipe-dap-transport)
+- [ADR-051 Portable single-file cross-machine diff-config snapshots](#adr-051-portable-single-file-cross-machine-diff-config-snapshots)
+- [ADR-052 Native package manager distribution and manifest CI gate](#adr-052-native-package-manager-distribution-and-manifest-ci-gate)
+- [ADR-053 Native NMake Makefiles generator on Windows](#adr-053-native-nmake-makefiles-generator-on-windows)
+- [ADR-054 Persona-gated developer experience commands and typo hints](#adr-054-persona-gated-developer-experience-commands-and-typo-hints)
+- [ADR-055 Windows code page conversion through encoding_rs](#adr-055-windows-code-page-conversion-through-encoding_rs)
 
 ---
 
@@ -1002,3 +1007,24 @@ Add three native-only developer experience features strictly gated behind `Perso
 3. **Native-only unused `-D` typo hints.** When configure emits the `unused-cli` warning or error under `Persona::Native`, `configure/unused_cli.rs` checks unused variable names (capped at 128 bytes) against non-internal cache variables and a curated list of documented CMake variables using bounded Levenshtein distance (1 for length 3, 2 for length 4+), printing `hint: <name> is unused. Did you mean <best>?` only when a single unique closest match exists. Compatibility personas disable hints (`allow_hints = false`) so stderr matches upstream CMake byte-for-byte.
 
 Related source files are [preset show CLI](../crates/rcmake-cli/src/preset_cmd.rs), [explain targets CLI](../crates/rcmake-cli/src/explain_cmd/targets.rs), [explain argument parser](../crates/rcmake-cli/src/explain_cmd/args.rs), [unused CLI hints](../crates/rcmake-cli/src/configure/unused_cli.rs), [persona resolution](../crates/rcmake-cli/src/persona.rs), and [CLI driver](../crates/rcmake-cli/src/lib.rs).
+
+---
+
+## ADR-055 Windows code page conversion through encoding_rs
+
+Accepted on 2026-11-28.
+
+Windows console programs print in the console output code page. `cl /showIncludes` is one example. CMake 4.5.1 decodes `execute_process(... ENCODING AUTO)` output from that code page. It also writes `msvc_deps_prefix` in `rules.ninja` with `WriteAltEncoding(Encoding::ConsoleOutput)`, because Ninja compares the prefix with the raw bytes of the compiler output. Before this decision, Rcmake had tables only for code pages 437, 850, 863, and 1252, and it wrote the prefix in UTF-8. The `RunCMake.Ninja` cases `ShowIncludes-437-French`, `ShowIncludes-932-Japanese`, and `ShowIncludes-54936-Chinese` failed on Windows.
+
+Add `encoding_rs` 0.8 with default features off and only `alloc` on. `rcmake_base::codepage` gives `decode` and `encode` for one Windows code page identifier:
+
+- 65001 is UTF-8. `decode` replaces invalid bytes with U+FFFD.
+- 437, 850, and 863 use the IBM OEM tables in `rcmake-base`, because `encoding_rs` has no IBM OEM code pages other than 866. 28591 maps each byte to the code point with the same value.
+- The other supported code pages use WHATWG codecs. For example, 932 uses Shift_JIS (Windows-31J), 936 uses GBK, and 54936 uses GB18030. 1252 uses windows-1252, which gives the same 128 high-byte mappings as the old table.
+- `encode` returns `None` for a character that has no mapping and for an unsupported code page.
+
+`rcmake_host::codepage::console_output_code_page` runs `cmd /d /c chcp` on each call. It does not cache, because `ShowIncludes-cmake.cmake` runs `chcp` before it starts CMake. On a host whose system name is `Windows`, `rcmake-gen-ninja` writes the prefix in that code page when the code page is not 65001 and `encode` succeeds. In other cases it writes UTF-8. The PowerShell decoder in `execute_process` stays only as the last fallback for code pages that `rcmake_base::codepage` does not support, such as 852.
+
+Rejected: a larger set of hand-written tables, because each table is unreviewed data. Rejected: PowerShell for each conversion, because it starts a process for each call and returned no output on CI.
+
+Related source files are [code page conversion](../crates/rcmake-base/src/codepage.rs), [code page queries](../crates/rcmake-host/src/codepage.rs), [execute_process](../crates/rcmake-commands/src/process_find/execute.rs), and [Ninja rules](../crates/rcmake-gen-ninja/src/lib.rs).
