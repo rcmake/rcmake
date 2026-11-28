@@ -102,8 +102,9 @@ impl Fixture {
                     command.program
                 )));
             }
+            let is_pool_worker = std::thread::current().name() == Some("rcmake-probe");
             count.fetch_add(1, Ordering::Relaxed);
-            if std::thread::current().name() == Some("rcmake-probe") {
+            if is_pool_worker {
                 worker_count.fetch_add(1, Ordering::Relaxed);
                 if host.env_get(b"RCMAKE_MEASURE_PROBE_INTERVALS").is_some()
                     && command.args.iter().any(|arg| arg == "-c")
@@ -934,8 +935,9 @@ check_c_compiler_flag(-Wextra HAVE_GOOD_2)
             if command.program != "/usr/bin/cc" {
                 return Err(HostError::unsupported("Unexpected process."));
             }
+            let is_pool_worker = std::thread::current().name() == Some("rcmake-probe");
             count.fetch_add(1, Ordering::Relaxed);
-            if std::thread::current().name() == Some("rcmake-probe") {
+            if is_pool_worker {
                 worker_count.fetch_add(1, Ordering::Relaxed);
             }
             if command.args.iter().any(|arg| arg == "-M") {
@@ -1792,9 +1794,10 @@ file(GLOB_RECURSE SOURCE_FILES \"${CMAKE_SOURCE_DIR}/*\")
                 command.program
             )));
         }
-        let is_worker = std::thread::current().name() == Some("rcmake-probe");
+        let is_pool_worker = std::thread::current().name() == Some("rcmake-probe");
+        let is_spec_worker = is_pool_worker && request.cwd.to_string_lossy().contains("Spec-");
         let is_compile = command.args.iter().any(|arg| arg == "-c");
-        if is_worker && is_compile {
+        if is_spec_worker && is_compile {
             if let Ok(mut guard) = worker_cwd_clone.lock() {
                 *guard = Some(request.cwd.clone());
             }
@@ -1804,7 +1807,7 @@ file(GLOB_RECURSE SOURCE_FILES \"${CMAKE_SOURCE_DIR}/*\")
             if let Ok(rx) = release_worker_rx.lock() {
                 let _ = rx.recv_timeout(Duration::from_secs(2));
             }
-        } else if !is_worker && is_compile {
+        } else if !is_pool_worker && is_compile {
             // Wait until the worker has created its Spec-* dir and paused inside it, then
             // inspect the visible build tree's CMakeScratch directory directly.
             if let Ok(rx) = worker_started_rx.lock()
@@ -2660,6 +2663,996 @@ try_compile(P2 SOURCE_FROM_CONTENT p2.c [[int main(void) { return 0; } /* path-s
         assert!(
             parallel.speculative.load(Ordering::Relaxed) >= 1,
             "expected speculative worker to attempt P2 in mode {mode:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn async_publish_runs_once_and_warms_store_by_exit() -> TestResult {
+    let fixture = Fixture::new(
+        "try_compile(OK SOURCE_FROM_CONTENT main.c [[int main(void) { return 0; }]] NO_CACHE NO_LOG)\n",
+    )?;
+    // Cold configure with worker pool: foreground runs the probe ONCE via Observe journaling
+    // and offloads store publication to the background ProbePublisher, draining cleanly before
+    // configure finishes so immediate warm reconfigures hit with zero extra compilations.
+    assert_eq!(
+        fixture.configure_in("/work/cold-async", ProbeCacheMode::ReadWrite, 4, &[b"OK"])?,
+        vec![BString::from("TRUE")]
+    );
+    assert_eq!(fixture.runs.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        fixture.speculative.load(Ordering::Relaxed),
+        0,
+        "single foreground miss must not trigger redundant worker recompilation"
+    );
+
+    // Warm configure in a different build tree must hit the published store entry
+    // without running the compiler on either foreground or background workers.
+    let runs_before_warm = fixture.runs.load(Ordering::Relaxed);
+    assert_eq!(
+        fixture.configure_in("/work/warm-async", ProbeCacheMode::ReadWrite, 4, &[b"OK"])?,
+        vec![BString::from("TRUE")]
+    );
+    assert_eq!(fixture.runs.load(Ordering::Relaxed), runs_before_warm);
+    Ok(())
+}
+
+#[test]
+fn fast_empty_readonly_skips_toolchain_discovery_and_observes_new_entries() -> TestResult {
+    let fixture = Fixture::new(
+        "try_compile(OK SOURCE_FROM_CONTENT main.c [[int main(void) { return 0; }]] NO_CACHE NO_LOG)\n",
+    )?;
+    let discovery_calls = Arc::new(AtomicUsize::new(0));
+    let compiler_calls = Arc::new(AtomicUsize::new(0));
+    let discovery_count = Arc::clone(&discovery_calls);
+    let compiler_count = Arc::clone(&compiler_calls);
+    fixture.inner.set_command_handler(move |host, request, _| {
+        let command = request
+            .pipeline
+            .first()
+            .ok_or_else(|| HostError::unsupported("Expected a process."))?;
+        if command.program == "/usr/bin/xcrun" {
+            discovery_count.fetch_add(1, Ordering::Relaxed);
+            let tool = command
+                .args
+                .last()
+                .ok_or_else(|| HostError::unsupported("Expected a tool name."))?;
+            return Ok(success(format!("{TOOLCHAIN}/{tool}\n").into_bytes()));
+        }
+        if command.args.iter().any(|arg| arg == "-E") && command.args.iter().any(|arg| arg == "-v")
+        {
+            discovery_count.fetch_add(1, Ordering::Relaxed);
+            let mut output = success(Vec::new());
+            output.stderr = format!(
+                "#include <...> search starts here:\n {SDK}/usr/include\nEnd of search list.\n"
+            )
+            .into_bytes();
+            return Ok(output);
+        }
+        if command.program == format!("{TOOLCHAIN}/clang").as_str() {
+            discovery_count.fetch_add(1, Ordering::Relaxed);
+            let data = match command.args.as_slice() {
+                [flag] if flag == "-print-resource-dir" => b"/fixture/clang/resource\n".to_vec(),
+                [flag] if flag == "-print-target-triple" => b"arm64-apple-darwin\n".to_vec(),
+                [flag] if flag == "-v" => Vec::new(),
+                _ => return Err(HostError::unsupported("Unexpected compiler query.")),
+            };
+            return Ok(success(data));
+        }
+        if command.program != "/usr/bin/cc" {
+            return Err(HostError::unsupported("Unexpected process."));
+        }
+        compiler_count.fetch_add(1, Ordering::Relaxed);
+        let argument = |flag: &[u8]| {
+            command.args.windows(2).find_map(|pair| match pair {
+                [key, value] if key.as_slice() == flag => {
+                    Some(request.cwd.join(path::to_native(value)))
+                }
+                _ => None,
+            })
+        };
+        let out =
+            argument(b"-o").ok_or_else(|| HostError::unsupported("Expected a compiler output."))?;
+        host.seed_file(&out, b"test binary")?;
+        if let Some(deps) = argument(b"-MF") {
+            let source = command
+                .args
+                .iter()
+                .find(|arg| arg.ends_with(b".c"))
+                .ok_or_else(|| HostError::unsupported("Expected a source file."))?;
+            host.seed_file(&deps, format!("out.o: {source}\n").as_bytes())?;
+        }
+        if command.args.iter().any(|arg| arg == "-dependency_info") {
+            let deps = command
+                .args
+                .last()
+                .ok_or_else(|| HostError::unsupported("Expected linker evidence."))?;
+            let bytes = format!("\0fixture\0\u{10}{SDK}/usr/lib/libSystem.tbd\0");
+            host.seed_file(&request.cwd.join(path::to_native(deps)), bytes.as_bytes())?;
+        }
+        Ok(success(b"compiler output\n".to_vec()))
+    })?;
+
+    // Empty local ReadOnly cache must fast-miss before running toolchain discovery.
+    assert_eq!(
+        fixture.configure_in("/work/ro-empty", ProbeCacheMode::ReadOnly, 4, &[b"OK"])?,
+        vec![BString::from("TRUE")]
+    );
+    assert_eq!(
+        discovery_calls.load(Ordering::Relaxed),
+        0,
+        "empty local ReadOnly cache should skip toolchain discovery"
+    );
+    assert_eq!(compiler_calls.load(Ordering::Relaxed), 2);
+
+    // Populate the store via a ReadWrite configure.
+    assert_eq!(
+        fixture.configure_in("/work/rw-fill", ProbeCacheMode::ReadWrite, 4, &[b"OK"])?,
+        vec![BString::from("TRUE")]
+    );
+    assert_eq!(compiler_calls.load(Ordering::Relaxed), 4);
+
+    // Next ReadOnly configure sees `entries/probe-v1` and hits with zero compiler calls.
+    assert_eq!(
+        fixture.configure_in("/work/ro-warm", ProbeCacheMode::ReadOnly, 4, &[b"OK"])?,
+        vec![BString::from("TRUE")]
+    );
+    assert_eq!(
+        compiler_calls.load(Ordering::Relaxed),
+        4,
+        "ReadOnly must observe entries/probe-v1 once populated"
+    );
+    Ok(())
+}
+
+#[test]
+fn check_include_file_speculation_hits_with_canonical_tmpdir_and_symlinked_build() -> TestResult {
+    let script = "\
+include(CheckIncludeFile)
+check_include_file(sys/types.h HAVE_SYS_TYPES_H)
+check_include_file(stdint.h    HAVE_STDINT_H)
+check_include_file(stddef.h    HAVE_STDDEF_H)
+";
+    let names = [
+        b"HAVE_SYS_TYPES_H".as_slice(),
+        b"HAVE_STDINT_H",
+        b"HAVE_STDDEF_H",
+    ];
+    let make_fixture = || -> HostResult<Fixture> {
+        let fixture = Fixture::new(script)?;
+        seed_all_stock_check_modules(&fixture)?;
+        // Mirror macOS layout where `/tmp -> /private/tmp` is symlink-aliased while
+        // `TMPDIR` points to a canonical non-symlinked directory.
+        fixture.inner.create_dir_all(Path::new("/private/tmp"))?;
+        fixture
+            .inner
+            .symlink(Path::new("/private/tmp"), Path::new("/tmp"))?;
+        fixture
+            .inner
+            .create_dir_all(Path::new("/work/canonical-tmpdir"))?;
+        fixture
+            .inner
+            .env_set(b"TMPDIR", Some(b"/work/canonical-tmpdir"));
+        let count = Arc::clone(&fixture.runs);
+        let worker_count = Arc::clone(&fixture.speculative);
+        fixture.inner.set_command_handler(move |host, request, _| {
+            let command = request
+                .pipeline
+                .first()
+                .ok_or_else(|| HostError::unsupported("Expected a process."))?;
+            if command.program == "/usr/bin/xcrun" {
+                let tool = command
+                    .args
+                    .last()
+                    .ok_or_else(|| HostError::unsupported("Expected a tool name."))?;
+                return Ok(success(format!("{TOOLCHAIN}/{tool}\n").into_bytes()));
+            }
+            if command.args.iter().any(|arg| arg == "-E")
+                && command.args.iter().any(|arg| arg == "-v")
+            {
+                let mut output = success(Vec::new());
+                output.stderr = format!(
+                    "#include <...> search starts here:\n {SDK}/usr/include\nEnd of search list.\n"
+                )
+                .into_bytes();
+                return Ok(output);
+            }
+            if command.program == format!("{TOOLCHAIN}/clang").as_str() {
+                let data = match command.args.as_slice() {
+                    [flag] if flag == "-print-resource-dir" => {
+                        b"/fixture/clang/resource\n".to_vec()
+                    }
+                    [flag] if flag == "-print-target-triple" => b"arm64-apple-darwin\n".to_vec(),
+                    [flag] if flag == "-v" => Vec::new(),
+                    _ => return Err(HostError::unsupported("Unexpected compiler query.")),
+                };
+                return Ok(success(data));
+            }
+            if command.program != "/usr/bin/cc" {
+                return Err(HostError::unsupported("Unexpected process."));
+            }
+            let is_pool_worker = std::thread::current().name() == Some("rcmake-probe");
+            if is_pool_worker {
+                // Must stay strictly inside private `TMPDIR` and never jump to shared `/tmp`.
+                assert!(
+                    request.cwd.starts_with(Path::new("/work/canonical-tmpdir")),
+                    "worker scratch {:?} escaped private TMPDIR into shared /tmp",
+                    request.cwd
+                );
+            }
+            count.fetch_add(1, Ordering::Relaxed);
+            if is_pool_worker {
+                worker_count.fetch_add(1, Ordering::Relaxed);
+            }
+            let argument = |flag: &[u8]| {
+                command.args.windows(2).find_map(|pair| match pair {
+                    [key, value] if key.as_slice() == flag => {
+                        Some(request.cwd.join(path::to_native(value)))
+                    }
+                    _ => None,
+                })
+            };
+            let out = argument(b"-o")
+                .ok_or_else(|| HostError::unsupported("Expected a compiler output."))?;
+            host.seed_file(&out, b"test binary")?;
+            if let Some(deps) = argument(b"-MF") {
+                let source = command
+                    .args
+                    .iter()
+                    .find(|arg| arg.ends_with(b".c"))
+                    .ok_or_else(|| HostError::unsupported("Expected a source file."))?;
+                host.seed_file(&deps, format!("out.o: {source}\n").as_bytes())?;
+            }
+            if command.args.iter().any(|arg| arg == "-dependency_info") {
+                let deps = command
+                    .args
+                    .last()
+                    .ok_or_else(|| HostError::unsupported("Expected linker evidence."))?;
+                let bytes = format!("\0fixture\0\u{10}{SDK}/usr/lib/libSystem.tbd\0");
+                host.seed_file(&request.cwd.join(path::to_native(deps)), bytes.as_bytes())?;
+            }
+            // Emit both logical (`Scratch`) and canonical (`CanonicalScratch`) paths just
+            // like macOS clang/ninja output does on `/tmp` -> `/private/tmp`.
+            let canonical_cwd = host
+                .canonicalize(&request.cwd)
+                .unwrap_or_else(|_| request.cwd.clone());
+            let out_text = format!(
+                "Change Dir: {}\nCanonical: {}\n",
+                path::from_native_cmake(&request.cwd),
+                path::from_native_cmake(&canonical_cwd),
+            );
+            Ok(success(out_text.into_bytes()))
+        })?;
+        Ok(fixture)
+    };
+
+    let serial = make_fixture()?;
+    let expected = serial.configure_in("/tmp/zlib-serial", ProbeCacheMode::ReadWrite, 1, &names)?;
+    assert_eq!(expected, vec![BString::from("1"); 3]);
+
+    for mode in [ProbeCacheMode::ReadWrite, ProbeCacheMode::Off] {
+        let parallel = make_fixture()?;
+        assert_eq!(
+            parallel.configure_in("/tmp/zlib-parallel", mode, 4, &names)?,
+            expected
+        );
+        assert!(
+            parallel.speculative.load(Ordering::Relaxed) >= 2,
+            "expected consecutive zlib check_include_file calls to speculate in {mode:?}"
+        );
+        assert_eq!(
+            parallel.runs.load(Ordering::Relaxed),
+            serial.runs.load(Ordering::Relaxed),
+            "speculated check_include_file results must hit without foreground re-runs in {mode:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn async_publish_rejects_probe_that_mutates_platform_info_dir() -> TestResult {
+    let build = Path::new("/work/plat-build");
+    let platform = build.join("CMakeFiles/4.5.1");
+    let platform_str = path::from_native_cmake(&platform);
+    let script = format!(
+        "\
+set(CMAKE_PLATFORM_INFO_DIR \"{platform_str}\")
+set(CMAKE_C_SOURCE_FILE_EXTENSIONS c)
+file(WRITE \"{platform_str}/CMakeSystem.cmake\" \"set(CMAKE_SYSTEM \\\"Darwin-24\\\")\\nset(CMAKE_SYSTEM_NAME \\\"Darwin\\\")\\nset(CMAKE_SYSTEM_LOADED 1)\\n\")
+file(WRITE \"{platform_str}/CMakeCCompiler.cmake\" \"set(CMAKE_C_COMPILER \\\"/usr/bin/cc\\\")\\nset(CMAKE_C_COMPILER_ID \\\"AppleClang\\\")\\nset(CMAKE_C_COMPILER_LOADED 1)\\nfile(WRITE \\\"\\${{CMAKE_PLATFORM_INFO_DIR}}/side_effect.txt\\\" \\\"mutated\\\")\\n\")
+try_compile(OK SOURCE_FROM_CONTENT main.c [[int main(void) {{ return 0; }}]] NO_CACHE NO_LOG)
+"
+    );
+    let fixture = Fixture::new(&script)?;
+    let modules = Path::new("/work/probes/cmake/Modules");
+    fixture.inner.create_dir_all(modules)?;
+    fixture.inner.seed_file(
+        &modules.join("CMakeDetermineSystem.cmake"),
+        b"set(CMAKE_SYSTEM \"Darwin-24\")\n",
+    )?;
+    fixture.inner.seed_file(
+        &modules.join("CMakeSystemSpecificInitialize.cmake"),
+        b"set(CMAKE_SYSTEM_SPECIFIC_INITIALIZE_LOADED 1)\n",
+    )?;
+    fixture.inner.seed_file(
+        &modules.join("CMakeSystemSpecificInformation.cmake"),
+        b"set(CMAKE_SYSTEM_SPECIFIC_INFORMATION_LOADED 1)\n",
+    )?;
+    fixture.inner.seed_file(
+        &modules.join("CMakeCInformation.cmake"),
+        b"set(CMAKE_C_COMPILE_OBJECT \"<CMAKE_C_COMPILER> -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk -o <OBJECT> -c <SOURCE>\")\n\
+          set(CMAKE_C_LINK_EXECUTABLE \"<CMAKE_C_COMPILER> -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk -o <TARGET> <OBJECTS>\")\n\
+          set(CMAKE_C_SOURCE_FILE_EXTENSIONS c)\n\
+          set(CMAKE_C_INFORMATION_LOADED 1)\n",
+    )?;
+
+    assert_eq!(
+        fixture.configure_in("/work/plat-build", ProbeCacheMode::ReadWrite, 4, &[b"OK"])?,
+        vec![BString::from("TRUE")]
+    );
+    assert_eq!(
+        fixture.inner.read(
+            &platform.join("side_effect.txt"),
+            ReadRange::All { limit: 64 }
+        )?,
+        b"mutated"
+    );
+    let runs_after_first = fixture.runs.load(Ordering::Relaxed);
+    assert_eq!(runs_after_first, 2);
+
+    // Because the probe mutated `CMAKE_PLATFORM_INFO_DIR`, the shadow worker must have
+    // refused to publish it: a second configure must miss the store and run live.
+    fixture
+        .inner
+        .remove_file(&platform.join("side_effect.txt"))?;
+    assert_eq!(
+        fixture.configure_in("/work/plat-build", ProbeCacheMode::ReadWrite, 4, &[b"OK"])?,
+        vec![BString::from("TRUE")]
+    );
+    assert_eq!(
+        fixture.runs.load(Ordering::Relaxed),
+        runs_after_first + 2,
+        "probe mutating CMAKE_PLATFORM_INFO_DIR must never be published"
+    );
+    assert_eq!(
+        fixture.inner.read(
+            &platform.join("side_effect.txt"),
+            ReadRange::All { limit: 64 }
+        )?,
+        b"mutated"
+    );
+    Ok(())
+}
+
+#[test]
+fn copy_file_probe_runs_once_and_warms_store() -> TestResult {
+    let fixture = Fixture::new(
+        "try_compile(OK SOURCE_FROM_CONTENT main.c [[int main(void) { return 0; }]] COPY_FILE /work/probes/copied_sync NO_CACHE NO_LOG)\n",
+    )?;
+    assert_eq!(
+        fixture.configure_in("/work/cold-copy", ProbeCacheMode::ReadWrite, 4, &[b"OK"])?,
+        vec![BString::from("TRUE")]
+    );
+    assert_eq!(fixture.runs.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        fixture.speculative.load(Ordering::Relaxed),
+        0,
+        "COPY_FILE probe must run once without redundant worker execution"
+    );
+    assert_eq!(
+        fixture.inner.read(
+            Path::new("/work/probes/copied_sync"),
+            ReadRange::All { limit: 64 }
+        )?,
+        b"test binary"
+    );
+
+    // Warm run hits the published entry and materializes COPY_FILE.
+    fixture
+        .inner
+        .remove_file(Path::new("/work/probes/copied_sync"))?;
+    assert_eq!(
+        fixture.configure_in("/work/warm-copy", ProbeCacheMode::ReadWrite, 4, &[b"OK"])?,
+        vec![BString::from("TRUE")]
+    );
+    assert_eq!(fixture.runs.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        fixture.inner.read(
+            Path::new("/work/probes/copied_sync"),
+            ReadRange::All { limit: 64 }
+        )?,
+        b"test binary"
+    );
+    Ok(())
+}
+
+#[test]
+fn repeated_probe_waits_for_inflight_async_publish_and_hits_store() -> TestResult {
+    // Two identical probes separated by a non-probe statement (so lookahead does not
+    // speculate the second one): probe 1 runs once and enqueues async store publication,
+    // and probe 2 waits on the in-flight key then immediately hits the store without recompiling.
+    let script = "\
+try_compile(FIRST SOURCE_FROM_CONTENT same.c [[int main(void) { return 0; }]] NO_CACHE NO_LOG)
+if(FIRST)
+  try_compile(SECOND SOURCE_FROM_CONTENT same.c [[int main(void) { return 0; }]] NO_CACHE NO_LOG)
+endif()
+";
+    let fixture = Fixture::new(script)?;
+    assert_eq!(
+        fixture.configure_in(
+            "/work/repeat-async",
+            ProbeCacheMode::ReadWrite,
+            4,
+            &[b"FIRST", b"SECOND"],
+        )?,
+        vec![BString::from("TRUE"), BString::from("TRUE")]
+    );
+    assert_eq!(
+        fixture.runs.load(Ordering::Relaxed),
+        2,
+        "second identical probe should wait for in-flight async publish and hit the store"
+    );
+    assert_eq!(fixture.speculative.load(Ordering::Relaxed), 0);
+    Ok(())
+}
+
+#[test]
+fn parallel_verbose_apple_evidence_link_runs_concurrently_and_cleans_up() -> TestResult {
+    use std::sync::{Condvar, Mutex};
+
+    let script = "\
+set(CMAKE_C_LINK_EXECUTABLE \"<CMAKE_C_COMPILER> -v -Wl,-v -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk -o <TARGET> <OBJECTS>\")
+try_compile(OK SOURCE_FROM_CONTENT abi.c [[int main(void) { return 0; }]] NO_CACHE NO_LOG OUTPUT_VARIABLE OUT)
+";
+    let fixture = Fixture::new(script)?;
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    // Timed rendezvous (never an unbounded Barrier) so a 1-CPU runner or thread-spawn
+    // fallback can never hang.
+    let rendezvous = Arc::new((Mutex::new(0usize), Condvar::new()));
+    let evidence_outputs = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let fail_links = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let runs = Arc::new(AtomicUsize::new(0));
+
+    let in_flight_c = Arc::clone(&in_flight);
+    let max_in_flight_c = Arc::clone(&max_in_flight);
+    let rendezvous_c = Arc::clone(&rendezvous);
+    let evidence_outputs_c = Arc::clone(&evidence_outputs);
+    let fail_c = Arc::clone(&fail_links);
+    let runs_c = Arc::clone(&runs);
+
+    fixture.inner.set_command_handler(move |host, request, _| {
+        let command = request
+            .pipeline
+            .first()
+            .ok_or_else(|| HostError::unsupported("Expected a process."))?;
+        if command.program == "/usr/bin/xcrun" {
+            let tool = command
+                .args
+                .last()
+                .ok_or_else(|| HostError::unsupported("Expected a tool name."))?;
+            return Ok(success(format!("{TOOLCHAIN}/{tool}\n").into_bytes()));
+        }
+        if command.args.iter().any(|arg| arg == "-E") && command.args.iter().any(|arg| arg == "-v")
+        {
+            let mut output = success(Vec::new());
+            output.stderr = format!(
+                "#include <...> search starts here:\n {SDK}/usr/include\nEnd of search list.\n"
+            )
+            .into_bytes();
+            return Ok(output);
+        }
+        if command.program == format!("{TOOLCHAIN}/clang").as_str() {
+            let data = match command.args.as_slice() {
+                [flag] if flag == "-print-resource-dir" => b"/fixture/clang/resource\n".to_vec(),
+                [flag] if flag == "-print-target-triple" => b"arm64-apple-darwin\n".to_vec(),
+                [flag] if flag == "-v" => Vec::new(),
+                _ => return Err(HostError::unsupported("Unexpected compiler query.")),
+            };
+            return Ok(success(data));
+        }
+        if command.program != "/usr/bin/cc" {
+            return Err(HostError::unsupported("Unexpected process."));
+        }
+        runs_c.fetch_add(1, Ordering::Relaxed);
+        let argument = |flag: &[u8]| {
+            command.args.windows(2).find_map(|pair| match pair {
+                [key, value] if key.as_slice() == flag => {
+                    Some(request.cwd.join(path::to_native(value)))
+                }
+                _ => None,
+            })
+        };
+        let is_compile = command.args.iter().any(|arg| arg == "-c");
+        let is_evidence_link = command.args.iter().any(|arg| arg == "-dependency_info");
+        if !is_compile {
+            let current = in_flight_c.fetch_add(1, Ordering::SeqCst) + 1;
+            max_in_flight_c.fetch_max(current, Ordering::SeqCst);
+            if !fail_c.load(Ordering::Relaxed)
+                && let Ok(mut arrived) = rendezvous_c.0.lock()
+            {
+                *arrived += 1;
+                if *arrived >= 2 {
+                    rendezvous_c.1.notify_all();
+                } else {
+                    let _ = rendezvous_c.1.wait_timeout_while(
+                        arrived,
+                        Duration::from_millis(500),
+                        |count| *count < 2,
+                    );
+                }
+            }
+            in_flight_c.fetch_sub(1, Ordering::SeqCst);
+        }
+        let out =
+            argument(b"-o").ok_or_else(|| HostError::unsupported("Expected a compiler output."))?;
+        if let Some(deps) = argument(b"-MF") {
+            let source = command
+                .args
+                .iter()
+                .find(|arg| arg.ends_with(b".c"))
+                .ok_or_else(|| HostError::unsupported("Expected a source file."))?;
+            host.seed_file(&deps, format!("out.o: {source}\n").as_bytes())?;
+        }
+        if is_evidence_link {
+            if let Ok(mut paths) = evidence_outputs_c.lock() {
+                paths.push(out.clone());
+            }
+            let dep_arg = command
+                .args
+                .last()
+                .ok_or_else(|| HostError::unsupported("Missing -dependency_info trace path."))?;
+            let bytes = format!("\0fixture\0\u{10}{SDK}/usr/lib/libSystem.tbd\0");
+            host.seed_file(
+                &request.cwd.join(path::to_native(dep_arg)),
+                bytes.as_bytes(),
+            )?;
+            // Simulate Apple linker creating an auxiliary .dSYM inside the private evidence subdir.
+            host.create_dir_all(&out.with_extension("dSYM"))?;
+            host.seed_file(&out, b"evidence binary")?;
+        } else {
+            host.seed_file(&out, b"real binary")?;
+        }
+        if !is_compile && fail_c.load(Ordering::Relaxed) {
+            return Ok(RunOutput {
+                results: vec![ProcessResult::Exited(1)],
+                stdout: Vec::new(),
+                stderr: b"ld: symbol not found\n".to_vec(),
+            });
+        }
+        if is_evidence_link {
+            Ok(success(b"evidence output (must never leak)\n".to_vec()))
+        } else {
+            Ok(success(b"verbose -v link output\n".to_vec()))
+        }
+    })?;
+
+    // Cold run with `jobs = 4` overlaps foreground `-v` link and `-Wl,-dependency_info` link.
+    let cold = fixture.configure_in(
+        "/work/apple-link-cold",
+        ProbeCacheMode::ReadWrite,
+        4,
+        &[b"OK", b"OUT"],
+    )?;
+    assert_eq!(cold.first().ok_or("Missing OK.")?, "TRUE");
+    let out = cold.last().ok_or("Missing OUT.")?;
+    assert!(out.windows(22).any(|w| w == b"verbose -v link output"));
+    assert!(
+        !out.windows(15).any(|w| w == b"evidence output"),
+        "evidence link stdout must never replace foreground -v output"
+    );
+    if std::thread::available_parallelism().is_ok_and(|n| n.get() >= 2) {
+        assert_eq!(
+            max_in_flight.load(Ordering::SeqCst),
+            2,
+            "foreground -v link and -Wl,-dependency_info evidence link must execute concurrently"
+        );
+    }
+    // Verify evidence link wrote inside its own unique private subdir (not directly into cwd).
+    {
+        let paths = evidence_outputs
+            .lock()
+            .map_err(|_| HostError::unsupported("lock poisoned"))?;
+        assert!(!paths.is_empty());
+        for path in paths.iter() {
+            assert!(
+                path.parent()
+                    .and_then(Path::file_name)
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(".rcmake-link-evidence-")),
+                "evidence output must reside in a private .rcmake-link-evidence-* subdir: {path:?}"
+            );
+        }
+    }
+
+    // Warm run must hit the cached verbose ABI probe with zero compiler/linker invocations.
+    let runs_after_cold = runs.load(Ordering::Relaxed);
+    let warm = fixture.configure_in(
+        "/work/apple-link-warm",
+        ProbeCacheMode::ReadWrite,
+        4,
+        &[b"OK", b"OUT"],
+    )?;
+    assert_eq!(warm.first(), cold.first());
+    assert_eq!(
+        runs.load(Ordering::Relaxed),
+        runs_after_cold,
+        "parallel verbose Apple link probe must warm-hit cleanly"
+    );
+
+    // Verify failure path also cleans up temporary evidence files and returns exact error output.
+    fail_links.store(true, Ordering::Relaxed);
+    let fail_script = "\
+set(CMAKE_C_LINK_EXECUTABLE \"<CMAKE_C_COMPILER> -v -Wl,-v -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk -o <TARGET> <OBJECTS>\")
+try_compile(OK SOURCE_FROM_CONTENT fail_abi.c [[int main(void) { return 1; }]] NO_CACHE NO_LOG OUTPUT_VARIABLE OUT)
+";
+    fixture.inner.seed_file(
+        Path::new("/work/probes/CMakeLists.txt"),
+        format!("{PROJECT}{fail_script}").as_bytes(),
+    )?;
+    let failed = fixture.configure_in(
+        "/work/apple-link-fail",
+        ProbeCacheMode::ReadWrite,
+        4,
+        &[b"OK", b"OUT"],
+    )?;
+    assert_eq!(failed.first().ok_or("Missing fail OK.")?, "FALSE");
+    assert!(
+        failed
+            .last()
+            .ok_or("Missing fail OUT.")?
+            .windows(20)
+            .any(|w| w == b"ld: symbol not found")
+    );
+    Ok(())
+}
+
+#[test]
+fn parallel_verbose_apple_link_rejects_midlink_removed_search_root() -> TestResult {
+    let script = "\
+set(CMAKE_C_LINK_EXECUTABLE \"<CMAKE_C_COMPILER> -v -Wl,-v -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk -o <TARGET> <OBJECTS>\")
+try_compile(OK SOURCE_FROM_CONTENT abi.c [[int main(void) { return 0; }]] NO_CACHE NO_LOG)
+";
+    let fixture = Fixture::new(script)?;
+    let vanishing_parent = Path::new("/work/vanish_parent");
+    let vanishing_root = vanishing_parent.join("lib");
+    fixture.inner.create_dir_all(&vanishing_root)?;
+    fixture
+        .inner
+        .seed_file(&vanishing_root.join("libcustom.dylib"), b"first lib")?;
+    fixture.inner.sleep(Duration::from_secs(4));
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let runs_c = Arc::clone(&runs);
+    let removed_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let removed_c = Arc::clone(&removed_once);
+    let root_c = vanishing_root.clone();
+
+    fixture.inner.set_command_handler(move |host, request, _| {
+        let command = request
+            .pipeline
+            .first()
+            .ok_or_else(|| HostError::unsupported("Expected a process."))?;
+        if command.program == "/usr/bin/xcrun" {
+            let tool = command
+                .args
+                .last()
+                .ok_or_else(|| HostError::unsupported("Expected a tool name."))?;
+            return Ok(success(format!("{TOOLCHAIN}/{tool}\n").into_bytes()));
+        }
+        if command.args.iter().any(|arg| arg == "-E") && command.args.iter().any(|arg| arg == "-v")
+        {
+            let mut output = success(Vec::new());
+            output.stderr = format!(
+                "#include <...> search starts here:\n {SDK}/usr/include\nEnd of search list.\n"
+            )
+            .into_bytes();
+            return Ok(output);
+        }
+        if command.program == format!("{TOOLCHAIN}/clang").as_str() {
+            let data = match command.args.as_slice() {
+                [flag] if flag == "-print-resource-dir" => b"/fixture/clang/resource\n".to_vec(),
+                [flag] if flag == "-print-target-triple" => b"arm64-apple-darwin\n".to_vec(),
+                [flag] if flag == "-v" => Vec::new(),
+                _ => return Err(HostError::unsupported("Unexpected compiler query.")),
+            };
+            return Ok(success(data));
+        }
+        if command.program != "/usr/bin/cc" {
+            return Err(HostError::unsupported("Unexpected process."));
+        }
+        runs_c.fetch_add(1, Ordering::Relaxed);
+        let argument = |flag: &[u8]| {
+            command.args.windows(2).find_map(|pair| match pair {
+                [key, value] if key.as_slice() == flag => {
+                    Some(request.cwd.join(path::to_native(value)))
+                }
+                _ => None,
+            })
+        };
+        let out =
+            argument(b"-o").ok_or_else(|| HostError::unsupported("Expected a compiler output."))?;
+        host.seed_file(&out, b"binary")?;
+        if let Some(deps) = argument(b"-MF") {
+            let source = command
+                .args
+                .iter()
+                .find(|arg| arg.ends_with(b".c"))
+                .ok_or_else(|| HostError::unsupported("Expected a source file."))?;
+            host.seed_file(&deps, format!("out.o: {source}\n").as_bytes())?;
+        }
+        if command.args.iter().any(|arg| arg == "-dependency_info") {
+            // Simulate the search directory disappearing right before the concurrent evidence link
+            // runs (and POSIX updating the parent directory's mtime on unlink/rmdir), causing the
+            // evidence link to record a missing search in `root_c` and fall back.
+            if !removed_c.swap(true, Ordering::SeqCst) {
+                let _ = host.remove_dir_all(&root_c);
+                if let Some(parent) = root_c.parent() {
+                    let _ = host.set_times(parent, None, Some(host.now()));
+                }
+            }
+            let dep_arg = command
+                .args
+                .last()
+                .ok_or_else(|| HostError::unsupported("Missing -dependency_info trace path."))?;
+            let bytes = format!(
+                "\0fixture\0\u{11}{}/libcustom.dylib\0\u{10}{SDK}/usr/lib/libSystem.tbd\0",
+                root_c.display()
+            );
+            host.seed_file(
+                &request.cwd.join(path::to_native(dep_arg)),
+                bytes.as_bytes(),
+            )?;
+        }
+        Ok(success(b"link ok\n".to_vec()))
+    })?;
+
+    assert_eq!(
+        fixture.configure_in("/work/midlink-1", ProbeCacheMode::ReadWrite, 4, &[b"OK"])?,
+        vec![BString::from("TRUE")]
+    );
+    let runs_after_first = runs.load(Ordering::Relaxed);
+    assert!(runs_after_first >= 3);
+
+    // Because `vanishing_root` disappeared mid-link (mutating its parent after `cutoff`),
+    // the fallback dependency trace MUST NOT be certified/published: a second configure
+    // must miss the store and execute live again.
+    assert_eq!(
+        fixture.configure_in("/work/midlink-2", ProbeCacheMode::ReadWrite, 4, &[b"OK"])?,
+        vec![BString::from("TRUE")]
+    );
+    assert!(
+        runs.load(Ordering::Relaxed) > runs_after_first,
+        "mid-link removed search root must prevent publishing fallback library evidence"
+    );
+
+    // Also test a preflight-tracked `-L` directory disappearing mid-link WITHOUT updating
+    // parent mtime: `finalize_parallel_evidence` + preflight recheck must still reject it.
+    let tracked_root = Path::new("/work/tracked_vanish_lib");
+    fixture.inner.create_dir_all(tracked_root)?;
+    fixture
+        .inner
+        .seed_file(&tracked_root.join("libtracked.dylib"), b"tracked lib")?;
+    let tracked_script = "\
+set(CMAKE_C_LINK_EXECUTABLE \"<CMAKE_C_COMPILER> -v -Wl,-v -L/work/tracked_vanish_lib -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk -o <TARGET> <OBJECTS>\")
+try_compile(OK SOURCE_FROM_CONTENT abi_tracked.c [[int main(void) { return 0; }]] NO_CACHE NO_LOG)
+";
+    fixture.inner.seed_file(
+        Path::new("/work/probes/CMakeLists.txt"),
+        format!("{PROJECT}{tracked_script}").as_bytes(),
+    )?;
+    fixture.inner.sleep(Duration::from_secs(4));
+
+    let tracked_runs = Arc::new(AtomicUsize::new(0));
+    let tracked_runs_c = Arc::clone(&tracked_runs);
+    let tracked_removed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tracked_removed_c = Arc::clone(&tracked_removed);
+    let tracked_root_c = tracked_root.to_path_buf();
+    fixture.inner.set_command_handler(move |host, request, _| {
+        let command = request
+            .pipeline
+            .first()
+            .ok_or_else(|| HostError::unsupported("Expected a process."))?;
+        if command.program == "/usr/bin/xcrun" {
+            let tool = command
+                .args
+                .last()
+                .ok_or_else(|| HostError::unsupported("Expected a tool name."))?;
+            return Ok(success(format!("{TOOLCHAIN}/{tool}\n").into_bytes()));
+        }
+        if command.args.iter().any(|arg| arg == "-E") && command.args.iter().any(|arg| arg == "-v")
+        {
+            let mut output = success(Vec::new());
+            output.stderr = format!(
+                "#include <...> search starts here:\n {SDK}/usr/include\nEnd of search list.\n"
+            )
+            .into_bytes();
+            return Ok(output);
+        }
+        if command.program == format!("{TOOLCHAIN}/clang").as_str() {
+            let data = match command.args.as_slice() {
+                [flag] if flag == "-print-resource-dir" => b"/fixture/clang/resource\n".to_vec(),
+                [flag] if flag == "-print-target-triple" => b"arm64-apple-darwin\n".to_vec(),
+                [flag] if flag == "-v" => Vec::new(),
+                _ => return Err(HostError::unsupported("Unexpected compiler query.")),
+            };
+            return Ok(success(data));
+        }
+        if command.program != "/usr/bin/cc" {
+            return Err(HostError::unsupported("Unexpected process."));
+        }
+        tracked_runs_c.fetch_add(1, Ordering::Relaxed);
+        let argument = |flag: &[u8]| {
+            command.args.windows(2).find_map(|pair| match pair {
+                [key, value] if key.as_slice() == flag => {
+                    Some(request.cwd.join(path::to_native(value)))
+                }
+                _ => None,
+            })
+        };
+        let out =
+            argument(b"-o").ok_or_else(|| HostError::unsupported("Expected a compiler output."))?;
+        host.seed_file(&out, b"binary")?;
+        if let Some(deps) = argument(b"-MF") {
+            let source = command
+                .args
+                .iter()
+                .find(|arg| arg.ends_with(b".c"))
+                .ok_or_else(|| HostError::unsupported("Expected a source file."))?;
+            host.seed_file(&deps, format!("out.o: {source}\n").as_bytes())?;
+        }
+        if command.args.iter().any(|arg| arg == "-dependency_info") {
+            // Remove `-L` directory WITHOUT touching parent mtime.
+            if !tracked_removed_c.swap(true, Ordering::SeqCst) {
+                let _ = host.remove_dir_all(&tracked_root_c);
+            }
+            let dep_arg = command
+                .args
+                .last()
+                .ok_or_else(|| HostError::unsupported("Missing -dependency_info trace path."))?;
+            let bytes = format!(
+                "\0fixture\0\u{11}{}/libtracked.dylib\0\u{10}{SDK}/usr/lib/libSystem.tbd\0",
+                tracked_root_c.display()
+            );
+            host.seed_file(
+                &request.cwd.join(path::to_native(dep_arg)),
+                bytes.as_bytes(),
+            )?;
+        }
+        Ok(success(b"link ok\n".to_vec()))
+    })?;
+
+    assert_eq!(
+        fixture.configure_in("/work/tracked-1", ProbeCacheMode::ReadWrite, 4, &[b"OK"])?,
+        vec![BString::from("TRUE")]
+    );
+    let tracked_after_first = tracked_runs.load(Ordering::Relaxed);
+    assert!(tracked_after_first >= 3);
+    assert_eq!(
+        fixture.configure_in("/work/tracked-2", ProbeCacheMode::ReadWrite, 4, &[b"OK"])?,
+        vec![BString::from("TRUE")]
+    );
+    assert!(
+        tracked_runs.load(Ordering::Relaxed) > tracked_after_first,
+        "preflight-tracked -L directory disappearing mid-link must never publish"
+    );
+    Ok(())
+}
+
+#[test]
+fn shared_tmp_never_wins_over_private_user_tmpdir() -> TestResult {
+    let script = "\
+try_compile(P1 SOURCE_FROM_CONTENT p1.c [[int main(void) { return 0; }]] NO_CACHE NO_LOG)
+try_compile(P2 SOURCE_FROM_CONTENT p2.c [[int main(void) { return 1; }]] NO_CACHE NO_LOG)
+";
+    let fixture = Fixture::new(script)?;
+    // Set up a shared world-writable symlinked `/tmp` alongside a private user `TMPDIR`.
+    fixture.inner.create_dir_all(Path::new("/private/tmp"))?;
+    fixture
+        .inner
+        .set_permissions(Path::new("/private/tmp"), 0o1777)?;
+    fixture
+        .inner
+        .symlink(Path::new("/private/tmp"), Path::new("/tmp"))?;
+    fixture
+        .inner
+        .create_private_dir(Path::new("/work/private-user-tmp"))?;
+    fixture
+        .inner
+        .env_set(b"TMPDIR", Some(b"/work/private-user-tmp"));
+
+    let worker_cwds = Arc::new(std::sync::Mutex::new(Vec::<PathBuf>::new()));
+    let cwds_clone = Arc::clone(&worker_cwds);
+    fixture.inner.set_command_handler(move |host, request, _| {
+        let command = request
+            .pipeline
+            .first()
+            .ok_or_else(|| HostError::unsupported("Expected a process."))?;
+        if command.program == "/usr/bin/xcrun" {
+            let tool = command
+                .args
+                .last()
+                .ok_or_else(|| HostError::unsupported("Expected a tool name."))?;
+            return Ok(success(format!("{TOOLCHAIN}/{tool}\n").into_bytes()));
+        }
+        if command.args.iter().any(|arg| arg == "-E") && command.args.iter().any(|arg| arg == "-v")
+        {
+            let mut output = success(Vec::new());
+            output.stderr = format!(
+                "#include <...> search starts here:\n {SDK}/usr/include\nEnd of search list.\n"
+            )
+            .into_bytes();
+            return Ok(output);
+        }
+        if command.program == format!("{TOOLCHAIN}/clang").as_str() {
+            let data = match command.args.as_slice() {
+                [flag] if flag == "-print-resource-dir" => b"/fixture/clang/resource\n".to_vec(),
+                [flag] if flag == "-print-target-triple" => b"arm64-apple-darwin\n".to_vec(),
+                [flag] if flag == "-v" => Vec::new(),
+                _ => return Err(HostError::unsupported("Unexpected compiler query.")),
+            };
+            return Ok(success(data));
+        }
+        if command.program != "/usr/bin/cc" {
+            return Err(HostError::unsupported("Unexpected process."));
+        }
+        if std::thread::current().name() == Some("rcmake-probe")
+            && let Ok(mut guard) = cwds_clone.lock()
+        {
+            guard.push(request.cwd.clone());
+        }
+        let argument = |flag: &[u8]| {
+            command.args.windows(2).find_map(|pair| match pair {
+                [key, value] if key.as_slice() == flag => {
+                    Some(request.cwd.join(path::to_native(value)))
+                }
+                _ => None,
+            })
+        };
+        let out =
+            argument(b"-o").ok_or_else(|| HostError::unsupported("Expected a compiler output."))?;
+        host.seed_file(&out, b"test binary")?;
+        if let Some(deps) = argument(b"-MF") {
+            let source = command
+                .args
+                .iter()
+                .find(|arg| arg.ends_with(b".c"))
+                .ok_or_else(|| HostError::unsupported("Expected a source file."))?;
+            host.seed_file(&deps, format!("out.o: {source}\n").as_bytes())?;
+        }
+        if command.args.iter().any(|arg| arg == "-dependency_info") {
+            let deps = command
+                .args
+                .last()
+                .ok_or_else(|| HostError::unsupported("Expected linker evidence."))?;
+            let bytes = format!("\0fixture\0\u{10}{SDK}/usr/lib/libSystem.tbd\0");
+            host.seed_file(&request.cwd.join(path::to_native(deps)), bytes.as_bytes())?;
+        }
+        Ok(success(b"compiler output\n".to_vec()))
+    })?;
+
+    assert_eq!(
+        fixture.configure_in(
+            "/tmp/build-under-shared",
+            ProbeCacheMode::ReadWrite,
+            4,
+            &[b"P1", b"P2"],
+        )?,
+        vec![BString::from("TRUE"), BString::from("TRUE")]
+    );
+    let cwds = worker_cwds
+        .lock()
+        .map_err(|_| HostError::unsupported("lock poisoned"))?;
+    assert!(!cwds.is_empty(), "expected background workers to run");
+    for cwd in cwds.iter() {
+        assert!(
+            cwd.starts_with(Path::new("/work/private-user-tmp")),
+            "shared /tmp must never beat private TMPDIR: got {cwd:?}"
+        );
+        assert!(
+            !cwd.starts_with(Path::new("/tmp")) && !cwd.starts_with(Path::new("/private/tmp")),
+            "worker used shared /tmp instead of private TMPDIR: {cwd:?}"
         );
     }
     Ok(())

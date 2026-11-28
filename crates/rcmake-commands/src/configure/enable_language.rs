@@ -170,6 +170,18 @@ pub(crate) fn enable_languages(
     #[cfg(all(feature = "native", any(unix, windows)))]
     if !nested {
         super::try_compile::begin_probe_prelude(cx);
+        let in_try_compile = cx
+            .global()
+            .props
+            .get(IN_TRY_COMPILE)
+            .is_some_and(|value| rcmake_base::truth::is_on(value));
+        if !in_try_compile
+            && !languages.iter().all(|lang| lang == b"NONE")
+            && let Some(runtime) =
+                cx.session_data::<std::sync::Arc<super::try_compile::active::ProbeRuntime>>()
+        {
+            runtime.prefetch_executable();
+        }
     }
     cx.begin_replay_setup();
     let result = if nested {
@@ -587,10 +599,33 @@ impl Bootstrap {
             .into_iter()
             .map(|name| path::to_native(&cx.var_or_empty(name)))
             .find(|path| path.is_absolute());
+        let mut compilers = Vec::new();
+        for candidate_lang in [lang, b"C".as_slice(), b"CXX", b"OBJC", b"OBJCXX"] {
+            let var = lang_var(candidate_lang, b"_COMPILER");
+            if let Some(value) = cx.peek_var(&var)
+                && !is_off(value)
+            {
+                let path = path::to_native(value);
+                if path.is_absolute() && !compilers.contains(&path) {
+                    compilers.push(path);
+                }
+            }
+        }
+        for env_var in [b"CC".as_slice(), b"CXX"] {
+            if let Some(value) = cx.host().env_get(env_var)
+                && !value.is_empty()
+            {
+                let path = path::to_native(&value);
+                if path.is_absolute() && !compilers.contains(&path) {
+                    compilers.push(path);
+                }
+            }
+        }
+        let has_cxx = matches!(lang, b"CXX" | b"OBJCXX");
         if let Some(runtime) =
             cx.session_data::<std::sync::Arc<super::try_compile::active::ProbeRuntime>>()
         {
-            runtime.prefetch_toolchain(sysroot);
+            runtime.prefetch_toolchain(sysroot, compilers, has_cxx);
         }
     }
 
@@ -775,6 +810,7 @@ impl Bootstrap {
         let env_var = cx.var_or_empty(&lang_var(lang, b"_COMPILER_ENV_VAR"));
         let compiler = cx.var(&lang_var(lang, b"_COMPILER"));
         if let (false, Some(compiler)) = (env_var.is_empty(), compiler) {
+            super::flush_probe_publisher(cx);
             cx.host().env_set(&env_var, Some(&compiler));
         }
     }
@@ -880,12 +916,15 @@ impl Bootstrap {
             let source = cx.var_or_empty(&lang_var(&lang, b"_SOURCE_FILE_EXTENSIONS"));
             let ignored = cx.var_or_empty(&lang_var(&lang, b"_IGNORE_EXTENSIONS"));
             let registry = cx.project().languages_mut();
+            let first_enable = !registry.enabled.iter().any(|enabled| enabled == &lang);
             registry.register_language(&lang);
-            registry.set_extensions(
-                &lang,
-                list::split(&source, Empty::Drop),
-                list::split(&ignored, Empty::Drop),
-            );
+            if first_enable {
+                registry.set_extensions(
+                    &lang,
+                    list::split(&source, Empty::Drop),
+                    list::split(&ignored, Empty::Drop),
+                );
+            }
         }
         Ok(fatal)
     }
@@ -2342,6 +2381,118 @@ mod identification_tests {
         assert_eq!(
             ok_interp.cx().var_or_empty(b"CMAKE_CXX_COMPILER"),
             "/bin/cl"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn subproject_reenabling_c_and_cxx_preserves_objc_and_objcxx_extensions() -> TestResult {
+        let host = std::sync::Arc::new(rcmake_host::PureHost::new(
+            PathBuf::from("/work"),
+            PathBuf::from("/bin/cmake"),
+        ));
+        let seed_module = |name: &str, body: &str| -> TestResult {
+            host.seed_file(
+                &PathBuf::from("/share/cmake-4.5/Modules").join(name),
+                body.as_bytes(),
+            )?;
+            Ok(())
+        };
+        seed_module(
+            "CMakeDetermineSystem.cmake",
+            "file(WRITE \"${CMAKE_PLATFORM_INFO_DIR}/CMakeSystem.cmake\" \"set(CMAKE_SYSTEM_NAME Darwin)\\nset(CMAKE_SYSTEM_LOADED 1)\\n\")\n",
+        )?;
+        seed_module("CMakeSystemSpecificInitialize.cmake", "")?;
+        seed_module(
+            "CMakeSystemSpecificInformation.cmake",
+            "set(CMAKE_SYSTEM_SPECIFIC_INFORMATION_LOADED 1)\n",
+        )?;
+        seed_module(
+            "CMakeUnixFindMake.cmake",
+            "set(CMAKE_MAKE_PROGRAM /bin/make CACHE FILEPATH \"\")\n",
+        )?;
+        for (lang, exts) in [
+            ("C", "c;m"),
+            ("CXX", "cpp;M;mm"),
+            ("OBJC", "m"),
+            ("OBJCXX", "M;mm"),
+        ] {
+            let compiler = format!("/bin/{}", lang.to_ascii_lowercase());
+            host.seed_file(Path::new(&compiler), b"")?;
+            seed_module(
+                &format!("CMakeDetermine{lang}Compiler.cmake"),
+                &format!(
+                    "file(WRITE \"${{CMAKE_PLATFORM_INFO_DIR}}/CMake{lang}Compiler.cmake\" \
+                     \"set(CMAKE_{lang}_COMPILER {compiler})\\n\
+                      set(CMAKE_{lang}_COMPILER_LOADED 1)\\n\
+                      set(CMAKE_{lang}_COMPILER_WORKS 1)\\n\
+                      set(CMAKE_{lang}_SOURCE_FILE_EXTENSIONS {exts})\\n\
+                      set(CMAKE_{lang}_IGNORE_EXTENSIONS h)\\n\")\n"
+                ),
+            )?;
+            seed_module(
+                &format!("CMake{lang}Information.cmake"),
+                &format!("set(CMAKE_{lang}_INFORMATION_LOADED 1)\n"),
+            )?;
+            seed_module(
+                &format!("CMakeTest{lang}Compiler.cmake"),
+                &format!("set(CMAKE_{lang}_COMPILER_WORKS TRUE)\n"),
+            )?;
+        }
+        host.seed_file(
+            Path::new("/work/src/CMakeLists.txt"),
+            b"project(Root LANGUAGES C CXX)\n\
+              enable_language(OBJC OBJCXX)\n\
+              add_subdirectory(sub)\n",
+        )?;
+        host.seed_file(
+            Path::new("/work/src/sub/CMakeLists.txt"),
+            b"project(Sub LANGUAGES C CXX)\n",
+        )?;
+
+        let mut interp = Interp::new(
+            InterpConfig {
+                services: Default::default(),
+                host: host.clone(),
+                mode: RunMode::Configure,
+                cmake_root: "/share/cmake-4.5".into(),
+                cmake_command: "/bin/cmake".into(),
+                cwd: "/work".into(),
+                limits: Default::default(),
+                diag: Default::default(),
+                defines: Vec::new(),
+                script_args: Vec::new(),
+            },
+            crate::register_all,
+        );
+        let outcome = interp.run_configure(Path::new("/work/src"), Path::new("/work/build"), &[]);
+        assert_eq!(
+            outcome.exit_code,
+            0,
+            "stderr={}",
+            String::from_utf8_lossy(&host.stream_bytes(rcmake_host::Stream::Stderr))
+        );
+        let mut cx = interp.cx();
+        let languages = cx.project().languages();
+        assert_eq!(
+            languages.language_for_extension(b".c"),
+            Some(&rcmake_base::BString::from("C"))
+        );
+        assert_eq!(
+            languages.language_for_extension(b".cpp"),
+            Some(&rcmake_base::BString::from("CXX"))
+        );
+        assert_eq!(
+            languages.language_for_extension(b".m"),
+            Some(&rcmake_base::BString::from("OBJC"))
+        );
+        assert_eq!(
+            languages.language_for_extension(b".M"),
+            Some(&rcmake_base::BString::from("OBJCXX"))
+        );
+        assert_eq!(
+            languages.language_for_extension(b".mm"),
+            Some(&rcmake_base::BString::from("OBJCXX"))
         );
         Ok(())
     }

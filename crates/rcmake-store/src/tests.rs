@@ -89,7 +89,7 @@ fn digest_hex_and_domains() -> Result<(), Box<dyn std::error::Error>> {
         keys.into_iter()
             .collect::<std::collections::BTreeSet<_>>()
             .len(),
-        4
+        Domain::ALL.len()
     );
     let mut a = KeyHasher::new(Domain::ProbeV1);
     a.field(1, b"a");
@@ -1731,5 +1731,193 @@ fn store_session_detects_mid_session_symlink_retargeting() -> HostResult<()> {
             .is_err_and(|error| error.kind == ErrorKind::PermissionDenied
                 && error.os_message.contains("symbolic link target changed"))
     );
+    Ok(())
+}
+
+#[test]
+fn lock_cache_uses_adaptive_backoff_slices_on_contention() -> HostResult<()> {
+    struct ContendedLockHost {
+        base: PureHost,
+        fail_attempts: Mutex<usize>,
+        timeouts: Mutex<Vec<Option<Duration>>>,
+    }
+
+    impl Host for ContendedLockHost {
+        rcmake_host::forward_host!(@ base, read);
+        rcmake_host::forward_host!(@ base, read_with_origin);
+        rcmake_host::forward_host!(@ base, read_chunks);
+        rcmake_host::forward_host!(@method base, metadata(p: &Path, follow: Follow) -> HostResult<Metadata>);
+        rcmake_host::forward_host!(@method base, metadata_fresh(p: &Path, follow: Follow) -> HostResult<Metadata>);
+        rcmake_host::forward_host!(@method base, write(p: &Path, data: &[u8], mode: WriteMode) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, read_dir(p: &Path) -> HostResult<Vec<rcmake_host::DirEntry>>);
+        rcmake_host::forward_host!(@method base, create_dir_all(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, create_private_dir(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, remove_file(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, remove_dir(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, remove_dir_all(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, rename(from: &Path, to: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, rename_noreplace(from: &Path, to: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, copy_file(from: &Path, to: &Path, opts: rcmake_host::CopyOptions) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, symlink(target: &Path, link: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, hard_link(src: &Path, dst: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@ base, read_link);
+        rcmake_host::forward_host!(@method base, canonicalize(p: &Path) -> HostResult<PathBuf>);
+        rcmake_host::forward_host!(@method base, canonicalize_fresh(p: &Path) -> HostResult<PathBuf>);
+        rcmake_host::forward_host!(@method base, set_permissions(p: &Path, mode: u32) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, set_times(p: &Path, atime: Option<FileTime>, mtime: Option<FileTime>) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, set_symlink_times(path: &Path, atime: Option<FileTime>, mtime: Option<FileTime>) -> HostResult<()>);
+        rcmake_host::forward_host!(@ base, open_read);
+        rcmake_host::forward_host!(@ base, scratch_file);
+        rcmake_host::forward_host!(@ base, scratch_file_in);
+        rcmake_host::forward_host!(@method base, write_from(path: &Path, mode: WriteMode, input: &mut dyn io::Read, len: u64) -> HostResult<()>);
+        rcmake_host::forward_host!(base, env, process, services);
+
+        fn lock_file(
+            &self,
+            path: &Path,
+            timeout: Option<Duration>,
+        ) -> HostResult<Box<dyn FileLockGuard>> {
+            self.timeouts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(timeout);
+            let mut fail = self
+                .fail_attempts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if *fail > 0 {
+                *fail -= 1;
+                if let Some(step) = timeout {
+                    self.base.sleep(step);
+                }
+                return Err(HostError::timed_out(
+                    "Timeout reached",
+                    Some(path.to_path_buf()),
+                ));
+            }
+            drop(fail);
+            self.base.lock_file(path, timeout)
+        }
+    }
+
+    // Brief contention backs off through 0ms -> 1ms -> 2ms -> 4ms -> 8ms -> 15ms -> 15ms
+    // instead of stalling on a fixed 20ms interval.
+    let contended = ContendedLockHost {
+        base: host(),
+        fail_attempts: Mutex::new(6),
+        timeouts: Mutex::new(Vec::new()),
+    };
+    let store = Store::new(
+        &contended,
+        StoreConfig::new(contended.initial_cwd().join("cache")),
+    )?;
+    assert_eq!(
+        store.put_entry(Domain::ProbeV1, Domain::ProbeV1.key(b"k"), &entry("ok"))?,
+        PublishOutcome::Published
+    );
+    let recorded = contended
+        .timeouts
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        recorded,
+        vec![
+            Some(Duration::ZERO),
+            Some(Duration::from_millis(1)),
+            Some(Duration::from_millis(2)),
+            Some(Duration::from_millis(4)),
+            Some(Duration::from_millis(8)),
+            Some(Duration::from_millis(15)),
+            Some(Duration::from_millis(15)),
+        ]
+    );
+
+    // Exhausting the wait budget returns `SkippedBusy` without exceeding `PUBLISH_WAIT`.
+    let exhausted = ContendedLockHost {
+        base: host(),
+        fail_attempts: Mutex::new(usize::MAX),
+        timeouts: Mutex::new(Vec::new()),
+    };
+    let store = Store::new(
+        &exhausted,
+        StoreConfig::new(exhausted.initial_cwd().join("cache")),
+    )?;
+    assert_eq!(
+        store.put_entry(Domain::ProbeV1, Domain::ProbeV1.key(b"k2"), &entry("busy"))?,
+        PublishOutcome::SkippedBusy
+    );
+    let total: Duration = exhausted
+        .timeouts
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .flatten()
+        .copied()
+        .sum();
+    assert_eq!(total, PUBLISH_WAIT);
+
+    // A late lock acquisition whose total elapsed time already exceeds `PUBLISH_WAIT`
+    // must immediately release the lock and return `SkippedBusy`.
+    struct LateAcquireHost {
+        base: PureHost,
+        overshoot: Duration,
+    }
+
+    impl Host for LateAcquireHost {
+        rcmake_host::forward_host!(@ base, read);
+        rcmake_host::forward_host!(@ base, read_with_origin);
+        rcmake_host::forward_host!(@ base, read_chunks);
+        rcmake_host::forward_host!(@method base, metadata(p: &Path, follow: Follow) -> HostResult<Metadata>);
+        rcmake_host::forward_host!(@method base, metadata_fresh(p: &Path, follow: Follow) -> HostResult<Metadata>);
+        rcmake_host::forward_host!(@method base, write(p: &Path, data: &[u8], mode: WriteMode) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, read_dir(p: &Path) -> HostResult<Vec<rcmake_host::DirEntry>>);
+        rcmake_host::forward_host!(@method base, create_dir_all(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, create_private_dir(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, remove_file(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, remove_dir(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, remove_dir_all(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, rename(from: &Path, to: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, rename_noreplace(from: &Path, to: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, copy_file(from: &Path, to: &Path, opts: rcmake_host::CopyOptions) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, symlink(target: &Path, link: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, hard_link(src: &Path, dst: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@ base, read_link);
+        rcmake_host::forward_host!(@method base, canonicalize(p: &Path) -> HostResult<PathBuf>);
+        rcmake_host::forward_host!(@method base, canonicalize_fresh(p: &Path) -> HostResult<PathBuf>);
+        rcmake_host::forward_host!(@method base, set_permissions(p: &Path, mode: u32) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, set_times(p: &Path, atime: Option<FileTime>, mtime: Option<FileTime>) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, set_symlink_times(path: &Path, atime: Option<FileTime>, mtime: Option<FileTime>) -> HostResult<()>);
+        rcmake_host::forward_host!(@ base, open_read);
+        rcmake_host::forward_host!(@ base, scratch_file);
+        rcmake_host::forward_host!(@ base, scratch_file_in);
+        rcmake_host::forward_host!(@method base, write_from(path: &Path, mode: WriteMode, input: &mut dyn io::Read, len: u64) -> HostResult<()>);
+        rcmake_host::forward_host!(base, env, process, services);
+
+        fn lock_file(
+            &self,
+            path: &Path,
+            timeout: Option<Duration>,
+        ) -> HostResult<Box<dyn FileLockGuard>> {
+            self.base.sleep(self.overshoot);
+            self.base.lock_file(path, timeout)
+        }
+    }
+
+    let late = LateAcquireHost {
+        base: host(),
+        overshoot: PUBLISH_WAIT + Duration::from_millis(1),
+    };
+    let late_root = late.initial_cwd().join("cache");
+    let store = Store::new(&late, StoreConfig::new(late_root.clone()))?;
+    assert_eq!(
+        store.put_entry(Domain::ProbeV1, Domain::ProbeV1.key(b"k3"), &entry("late"))?,
+        PublishOutcome::SkippedBusy
+    );
+    // Lock must have been released immediately after rejecting the late acquisition.
+    let relock = late
+        .base
+        .lock_file(&late_root.join("gc.lock"), Some(Duration::ZERO))?;
+    drop(relock);
     Ok(())
 }

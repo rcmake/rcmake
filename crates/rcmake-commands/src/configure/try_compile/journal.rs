@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::panic::Location;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -118,11 +118,44 @@ pub(crate) trait ProcessVerifier: Send + Sync {
         None
     }
 
+    /// Return a certified platform query result together with the exact input stamps that
+    /// certify it. When `allow_live` is `true`, the verifier may execute an admitted
+    /// read-only platform query live if no pre-recorded L1 sample exists.
+    fn platform_query_observation(
+        &self,
+        request: &RunRequest,
+        _allow_live: bool,
+    ) -> Option<(RunOutput, Vec<InputStamp>)> {
+        self.recorded_platform_query(request)
+            .map(|output| (output, Vec::new()))
+    }
+
     /// Request dependency evidence from a known tool.
     fn instrument(&self, _request: &mut RunRequest) {}
 
     /// Check the request before launch and return the tool and config inputs.
     fn preflight(&self, request: &RunRequest) -> Option<Trace>;
+
+    /// Prepare a private evidence task that can execute concurrently alongside `request`
+    /// without altering its visible output (for example, Apple verbose `-v` links).
+    fn prepare_parallel_evidence<'a>(
+        &'a self,
+        _request: &RunRequest,
+    ) -> Option<Box<dyn FnOnce() -> Option<DependencyClosure> + Send + 'a>> {
+        None
+    }
+
+    /// Validate and finalize a precomputed closure produced by [`Self::prepare_parallel_evidence`].
+    fn finalize_parallel_evidence(
+        &self,
+        request: &RunRequest,
+        output: &RunOutput,
+        preflight: &[InputStamp],
+        evidence: DependencyClosure,
+    ) -> Option<DependencyClosure> {
+        let _ = evidence;
+        self.dependencies(request, output, preflight)
+    }
 
     /// Read the dependency evidence for the exact request that ran.
     fn dependencies(
@@ -629,10 +662,93 @@ impl JournalChecks {
 
     /// Check all supplemental observations.
     pub(crate) fn verify(&self, host: &dyn Host) -> bool {
-        self.0.iter().all(|(check, expected)| match check {
+        let check_one = |(check, expected): &(Check, Digest)| match check {
             Check::Request(_) => true,
             _ => check.digest(host) == Some(*expected),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.0.len() >= 32 {
+            return verify_checks_parallel(&self.0, check_one);
+        }
+        self.0.iter().all(check_one)
+    }
+
+    /// Check all supplemental prelude observations against fresh host state,
+    /// rejecting any `Check::Request` entry.
+    pub(super) fn verify_prelude_fresh(&self, host: &dyn Host) -> bool {
+        let check_one = |(check, expected): &(Check, Digest)| match check {
+            Check::Request(_) => false,
+            _ => check.digest_fresh(host) == Some(*expected),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.0.len() >= 32 {
+            return verify_checks_parallel(&self.0, check_one);
+        }
+        self.0.iter().all(check_one)
+    }
+
+    /// Return `true` if any path-bearing check matches `predicate`.
+    pub(super) fn has_path_matching(&self, predicate: impl Fn(&Path) -> bool) -> bool {
+        self.0.iter().any(|(check, _)| match check {
+            Check::Metadata(path, _)
+            | Check::Slice(path, _)
+            | Check::Chunks(path)
+            | Check::DirectoryOrder(path)
+            | Check::OrderedDirectoryMissing(path)
+            | Check::FollowMissing(path)
+            | Check::Link(path)
+            | Check::Canonical(path) => predicate(path),
+            Check::Environment
+            | Check::Executable
+            | Check::WorkingDirectory
+            | Check::System
+            | Check::Request(_) => false,
         })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn verify_checks_parallel<T: Sync>(items: &[T], check: impl Fn(&T) -> bool + Sync) -> bool {
+    use std::sync::atomic::AtomicUsize;
+
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let worker_count = items.len().min(4);
+    let work = || {
+        while !failed.load(Ordering::Relaxed) {
+            let idx = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(idx) else {
+                break;
+            };
+            if !check(item) {
+                failed.store(true, Ordering::Relaxed);
+                break;
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count.saturating_sub(1));
+        for _ in 1..worker_count {
+            if let Ok(handle) = std::thread::Builder::new().spawn_scoped(scope, work) {
+                handles.push(handle);
+            }
+        }
+        work();
+        for handle in handles {
+            if handle.join().is_err() {
+                failed.store(true, Ordering::Relaxed);
+            }
+        }
+    });
+    !failed.load(Ordering::Relaxed)
+}
+
+fn is_subsumed_by_stamps(stamps: &BTreeMap<StampKey, InputStamp>, check: &Check) -> bool {
+    match check {
+        Check::FollowMissing(path) | Check::OrderedDirectoryMissing(path) => {
+            stamps.contains_key(&StampKey::Missing(path.clone()))
+        }
+        _ => false,
     }
 }
 
@@ -691,6 +807,17 @@ impl Journal {
             .then_some((&self.trace, &self.checks))
     }
 
+    /// Return the recorded persistent validators if the run was pure, without re-checking
+    /// them before an authoritative locked publication check.
+    pub(crate) fn pure_inputs(&self) -> Option<(&Trace, &JournalChecks)> {
+        self.impure.is_none().then_some((&self.trace, &self.checks))
+    }
+
+    /// Consume this journal and return its persistent validators if the run was pure.
+    pub(crate) fn into_pure_inputs(self) -> Option<(Trace, JournalChecks)> {
+        self.impure.is_none().then_some((self.trace, self.checks))
+    }
+
     #[cfg(all(test, target_os = "macos"))]
     pub(super) fn checks(&self) -> &JournalChecks {
         &self.checks
@@ -715,6 +842,9 @@ fn verify_inputs(host: &dyn Host, trace: &[InputStamp], memo: Option<&TraceMemo>
         |memo| memo.verify(host, trace),
     )
 }
+
+/// Secret-free journal evidence extracted for `Domain::PreludeV1` persistence.
+pub(super) type PersistedSliceParts = (Vec<InputStamp>, JournalChecks, Vec<(PathBuf, bool)>);
 
 /// Owned, self-contained snapshot of every [`JournalHost`] observation captured during
 /// a `try_compile` prelude.
@@ -781,24 +911,86 @@ impl PreludeJournalSlice {
         {
             return false;
         }
-        for (check, expected) in &self.checks {
-            match check {
-                Check::Request(index) => {
-                    let Some(req) = self.processes.get(*index as usize) else {
-                        return false;
-                    };
-                    if request_digest(req) != *expected {
-                        return false;
-                    }
-                }
-                _ => {
-                    if check.digest_fresh(live_host) != Some(*expected) {
-                        return false;
-                    }
-                }
-            }
+        let check_one = |(check, expected): &(Check, Digest)| match check {
+            Check::Request(index) => self
+                .processes
+                .get(*index as usize)
+                .is_some_and(|req| request_digest(req) == *expected),
+            _ => check.digest_fresh(live_host) == Some(*expected),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.checks.len() >= 32 {
+            return verify_checks_parallel(&self.checks, check_one);
         }
-        true
+        self.checks.iter().all(check_one)
+    }
+
+    /// Extract persistent, secret-free parts for `Domain::PreludeV1` storage.
+    ///
+    /// Returns `None` if this slice was impure, emitted output, or ran external processes.
+    /// Raw environment values are intentionally omitted; hashed `InputStamp::EnvVar` stamps
+    /// and `Check::Environment` cover every observed environment read.
+    pub(super) fn persist_parts(&self) -> Option<PersistedSliceParts> {
+        if self.impure.is_some() || !self.output.is_empty() || !self.processes.is_empty() {
+            return None;
+        }
+        let missing_scratch = self
+            .missing_scratch
+            .iter()
+            .map(|(rel, follow)| (rel.clone(), *follow == Follow::Yes))
+            .collect();
+        Some((
+            self.stamps.clone(),
+            JournalChecks(self.checks.clone()),
+            missing_scratch,
+        ))
+    }
+
+    /// Return `true` if any recorded stamp or check references a path matching `predicate`.
+    pub(super) fn has_path_matching(&self, predicate: impl Fn(&Path) -> bool) -> bool {
+        let stamp_match = self.stamps.iter().any(|stamp| match stamp {
+            InputStamp::FileStat { path, .. }
+            | InputStamp::FileHash { path, .. }
+            | InputStamp::DirEntries { path, .. }
+            | InputStamp::TreeListing { path, .. }
+            | InputStamp::Missing { path } => predicate(path),
+            InputStamp::NegativeLookup { root, relative, .. } => {
+                predicate(root) || predicate(&root.join(relative))
+            }
+            InputStamp::EnvVar { .. } => false,
+        });
+        stamp_match || JournalChecks(self.checks.clone()).has_path_matching(predicate)
+    }
+
+    /// Reconstruct a verified [`PreludeJournalSlice`] from a persistent store entry after
+    /// `stamps` and `checks` have been validated against `live_host`.
+    pub(super) fn from_persisted(
+        stamps: Vec<InputStamp>,
+        checks: JournalChecks,
+        missing_scratch: Vec<(PathBuf, bool)>,
+        live_host: &dyn Host,
+    ) -> Self {
+        let environment = stamps
+            .iter()
+            .filter_map(|stamp| match stamp {
+                InputStamp::EnvVar { name, .. } => Some((name.clone(), live_host.env_get(name))),
+                _ => None,
+            })
+            .collect();
+        let missing_scratch = missing_scratch
+            .into_iter()
+            .map(|(rel, follow_yes)| (rel, if follow_yes { Follow::Yes } else { Follow::No }))
+            .collect();
+        Self {
+            stamps,
+            checks: checks.0,
+            environment,
+            full_environment: None,
+            processes: Vec::new(),
+            output: Vec::new(),
+            impure: None,
+            missing_scratch,
+        }
     }
 }
 
@@ -829,12 +1021,14 @@ pub(crate) struct JournalHost<'a> {
     speculation: Option<Speculation>,
     compile_intervals: Option<Arc<CompileIntervals>>,
     sorted_listings: bool,
+    parallel_evidence: bool,
     /// Files whose contents the probe key binds. Reads do not stamp them.
     bound: BTreeSet<PathBuf>,
     prelude_watch: AtomicU8,
     harness_lists_reads: AtomicU8,
     prelude_touched_scratch: AtomicBool,
     prelude_missing_scratch: Mutex<BTreeSet<(PathBuf, bool)>>,
+    verified_platform_queries: Arc<AtomicU64>,
     state: Mutex<State>,
 }
 
@@ -891,13 +1085,21 @@ impl<'a> JournalHost<'a> {
             speculation: None,
             compile_intervals: None,
             sorted_listings: false,
+            parallel_evidence: false,
             bound: BTreeSet::new(),
             prelude_watch: AtomicU8::new(PRELUDE_WATCH_OFF),
             harness_lists_reads: AtomicU8::new(0),
             prelude_touched_scratch: AtomicBool::new(false),
             prelude_missing_scratch: Mutex::default(),
+            verified_platform_queries: Arc::new(AtomicU64::new(0)),
             state: Mutex::default(),
         })
+    }
+
+    /// Return a shared counter incremented whenever a process request is served via a
+    /// verified platform query (either L1 memo replay or live verified query execution).
+    pub(super) fn verified_platform_queries_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.verified_platform_queries)
     }
 
     /// Arm outer-harness scratch-access detection before `run_configure` loads the
@@ -972,7 +1174,12 @@ impl<'a> JournalHost<'a> {
         }
         Some(PreludeJournalSlice {
             stamps: state.stamps.values().cloned().collect(),
-            checks: state.checks.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+            checks: state
+                .checks
+                .iter()
+                .filter(|(k, _)| !is_subsumed_by_stamps(&state.stamps, k))
+                .map(|(k, v)| (k.clone(), *v))
+                .collect(),
             environment: state
                 .environment
                 .iter()
@@ -1161,6 +1368,13 @@ impl<'a> JournalHost<'a> {
         self
     }
 
+    /// Enable concurrent execution of private verbose link evidence alongside
+    /// the foreground link when the verifier supports it.
+    pub(super) fn with_parallel_evidence(mut self, enabled: bool) -> Self {
+        self.parallel_evidence = enabled;
+        self
+    }
+
     /// Use the owned job environment and the session's speculative deadline.
     pub(crate) fn with_speculation(
         mut self,
@@ -1312,9 +1526,29 @@ impl<'a> JournalHost<'a> {
         relative: &Path,
         cutoff: Option<i128>,
     ) -> HostResult<()> {
-        let mut directory = match self.inner.metadata(root, Follow::Yes) {
+        let mut directory = match self.inner.metadata_fresh(root, Follow::Yes) {
             Ok(metadata) if metadata.kind == FileKind::Dir => root.to_owned(),
             Err(error) if error.kind == ErrorKind::NotFound && missing(&*self.inner, root) => {
+                let was_present = {
+                    let state = self.state();
+                    state.stamps.values().any(|stamp| match stamp {
+                        InputStamp::DirEntries { path, .. }
+                        | InputStamp::TreeListing { path, .. }
+                        | InputStamp::FileHash { path, .. }
+                        | InputStamp::FileStat { path, .. }
+                        | InputStamp::NegativeLookup { root: path, .. } => path == root,
+                        InputStamp::Missing { .. } | InputStamp::EnvVar { .. } => false,
+                    })
+                };
+                if was_present {
+                    self.mark_impure(ImpureReason::ChangedInput);
+                }
+                // Always check the nearest existing ancestor against `cutoff`, even when
+                // preflight saw `root` missing, so a directory transiently created during
+                // the foreground link and removed before the evidence link is still caught.
+                if let Some(cutoff) = cutoff {
+                    self.check_missing_root_ancestors(root, cutoff)?;
+                }
                 self.state().stamp(InputStamp::Missing {
                     path: root.to_owned(),
                 });
@@ -1359,6 +1593,44 @@ impl<'a> JournalHost<'a> {
         Err(HostError::unsupported(
             "Cannot verify the missing search candidate.",
         ))
+    }
+
+    fn check_missing_root_ancestors(&self, root: &Path, cutoff: i128) -> HostResult<()> {
+        let mut current = root.parent();
+        while let Some(ancestor) = current {
+            match self.inner.metadata_fresh(ancestor, Follow::No) {
+                Err(error) if error.kind == ErrorKind::NotFound => {
+                    current = ancestor.parent();
+                }
+                Ok(lmeta) => {
+                    if time_nanos(lmeta.mtime) >= cutoff {
+                        self.mark_impure(ImpureReason::ChangedInput);
+                    }
+                    if lmeta.kind == FileKind::Symlink {
+                        if let Some(parent) = ancestor.parent()
+                            && let Ok(pmeta) = self.inner.metadata_fresh(parent, Follow::Yes)
+                            && time_nanos(pmeta.mtime) >= cutoff
+                        {
+                            self.mark_impure(ImpureReason::ChangedInput);
+                        }
+                        if let Ok(target) = self.inner.metadata_fresh(ancestor, Follow::Yes)
+                            && (target.kind != FileKind::Dir || time_nanos(target.mtime) >= cutoff)
+                        {
+                            self.mark_impure(ImpureReason::ChangedInput);
+                        }
+                    } else if lmeta.kind != FileKind::Dir {
+                        self.mark_impure(ImpureReason::ChangedInput);
+                    }
+                    return Ok(());
+                }
+                Err(_) => {
+                    return Err(HostError::unsupported(
+                        "Cannot verify missing search directory ancestor.",
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn record_dangling_search(&self, link: &Path, cutoff: Option<i128>) -> HostResult<()> {
@@ -1434,9 +1706,42 @@ impl<'a> JournalHost<'a> {
     }
 
     fn record_error(&self, path: &Path, error: &HostError) {
-        if error.kind == ErrorKind::NotFound && missing(&*self.inner, path) {
-            self.state().stamp(InputStamp::Missing {
-                path: path.to_owned(),
+        if error.kind == ErrorKind::NotFound
+            && let Some(resolved) = resolve_missing_path(&*self.inner, path)
+        {
+            let any_private = self.private_path(&resolved.missing)
+                || resolved
+                    .canonical
+                    .iter()
+                    .any(|(src, dst)| self.private_path(src) || self.private_path(dst))
+                || resolved
+                    .directories
+                    .iter()
+                    .any(|(dir, _)| self.private_path(dir));
+            if any_private {
+                let all_private = self.private_path(&resolved.missing)
+                    && resolved
+                        .canonical
+                        .iter()
+                        .all(|(src, dst)| self.private_path(src) && self.private_path(dst))
+                    && resolved
+                        .directories
+                        .iter()
+                        .all(|(dir, _)| self.private_path(dir));
+                if !all_private {
+                    self.mark_impure(ImpureReason::UnverifiableInput);
+                }
+                return;
+            }
+            let mut state = self.state();
+            for (source, target) in resolved.canonical {
+                state.check(Check::Canonical(source), path_digest(&target));
+            }
+            for (dir, meta) in resolved.directories {
+                state.check(Check::Metadata(dir, false), metadata_digest(&meta));
+            }
+            state.stamp(InputStamp::Missing {
+                path: resolved.missing,
             });
         } else {
             self.mark_impure(ImpureReason::UnverifiableInput);
@@ -1474,6 +1779,299 @@ fn missing(host: &dyn Host, path: &Path) -> bool {
             .is_err_and(|error| error.kind == ErrorKind::NotFound)
 }
 
+struct ResolvedMissing {
+    /// Canonicalization checks for every prefix traversed across a `..` component
+    /// (or symlink ancestor before a missing prefix).
+    canonical: Vec<(PathBuf, PathBuf)>,
+    /// Directory metadata checks ensuring every traversed canonical prefix remains
+    /// a real directory (preventing dir-to-file replacement from turning `ENOENT`
+    /// into `ENOTDIR` without invalidating the cache).
+    directories: Vec<(PathBuf, Metadata)>,
+    /// Normalized absolute path (free of `..`) confirmed absent under `Follow::No`.
+    missing: PathBuf,
+}
+
+/// Resolve an absolute missing path that may contain [`Component::ParentDir`] (`..`).
+///
+/// Each prefix traversed before a `..` hop is canonicalized through `host` and
+/// verified to be a real directory, recording both `(prefix, canonical)` and
+/// `Follow::No` directory metadata so any later symlink swap, deletion, redirect,
+/// or dir-to-file replacement invalidates the cached probe. On POSIX, if a segment
+/// before `..` does not exist, resolution stops at the first missing ancestor; on
+/// Windows (which lexically collapses `..` before lookup), missing intermediate
+/// prefixes before `..` are rejected conservatively.
+fn resolve_missing_path(host: &dyn Host, path: &Path) -> Option<ResolvedMissing> {
+    let windows = cfg!(windows) || host.system().sysname == b"Windows";
+    resolve_missing_path_with(host, path, windows)
+}
+
+fn resolve_missing_path_with(
+    host: &dyn Host,
+    path: &Path,
+    windows: bool,
+) -> Option<ResolvedMissing> {
+    if is_absolute(path) {
+        return missing(host, path).then(|| ResolvedMissing {
+            canonical: Vec::new(),
+            directories: Vec::new(),
+            missing: path.to_owned(),
+        });
+    }
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut current = PathBuf::new();
+    let mut canonical = Vec::new();
+    let mut directories = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::Prefix(prefix) => current.push(prefix.as_os_str()),
+            Component::RootDir => current.push(part.as_os_str()),
+            Component::CurDir => {}
+            Component::Normal(name) => current.push(name),
+            Component::ParentDir => match host.canonicalize(&current) {
+                Ok(canon) => {
+                    if !is_absolute(&canon) {
+                        return None;
+                    }
+                    let meta = host.metadata(&canon, Follow::No).ok()?;
+                    if meta.kind != FileKind::Dir {
+                        return None;
+                    }
+                    canonical.push((current, canon.clone()));
+                    directories.push((canon.clone(), meta));
+                    let mut parent = canon;
+                    parent.pop();
+                    if !is_absolute(&parent) {
+                        return None;
+                    }
+                    current = parent;
+                }
+                Err(error) if error.kind == ErrorKind::NotFound => {
+                    if windows {
+                        // Windows lexically collapses `segment\..` before lookup, so
+                        // a missing intermediate segment does not short-circuit.
+                        return None;
+                    }
+                    return resolve_missing_prefix(host, &current, canonical, directories);
+                }
+                Err(_) => return None,
+            },
+        }
+    }
+    missing(host, &current).then_some(ResolvedMissing {
+        canonical,
+        directories,
+        missing: current,
+    })
+}
+
+/// Find the first absent segment along `prefix` (which contains no `..` components),
+/// resolving and recording any symlinked directory ancestor before it.
+fn resolve_missing_prefix(
+    host: &dyn Host,
+    prefix: &Path,
+    mut canonical: Vec<(PathBuf, PathBuf)>,
+    mut directories: Vec<(PathBuf, Metadata)>,
+) -> Option<ResolvedMissing> {
+    let mut ancestor = PathBuf::new();
+    for part in prefix.components() {
+        match part {
+            Component::Prefix(pre) => ancestor.push(pre.as_os_str()),
+            Component::RootDir => ancestor.push(part.as_os_str()),
+            Component::CurDir => {}
+            Component::Normal(segment) => {
+                let candidate = ancestor.join(segment);
+                match host.metadata(&candidate, Follow::No) {
+                    Err(error) if error.kind == ErrorKind::NotFound => {
+                        return is_absolute(&candidate).then_some(ResolvedMissing {
+                            canonical,
+                            directories,
+                            missing: candidate,
+                        });
+                    }
+                    Ok(meta) if meta.kind == FileKind::Dir => {
+                        directories.push((candidate.clone(), meta));
+                        ancestor = candidate;
+                    }
+                    Ok(meta) if meta.kind == FileKind::Symlink => {
+                        let canon = host.canonicalize(&candidate).ok()?;
+                        if !is_absolute(&canon) {
+                            return None;
+                        }
+                        let target_meta = host.metadata(&canon, Follow::No).ok()?;
+                        if target_meta.kind != FileKind::Dir {
+                            return None;
+                        }
+                        canonical.push((candidate, canon.clone()));
+                        directories.push((canon.clone(), target_meta));
+                        ancestor = canon;
+                    }
+                    _ => return None,
+                }
+            }
+            Component::ParentDir => return None,
+        }
+    }
+    None
+}
+
 #[cfg(all(test, unix))]
 #[path = "journal_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod parent_dir_tests {
+    use super::*;
+    use rcmake_host::PureHost;
+
+    #[test]
+    fn missing_path_with_parent_dir_caches_and_invalidates_on_file_or_symlink() -> HostResult<()> {
+        let host = PureHost::default();
+        let scratch = Path::new("/work/scratch");
+        host.create_dir_all(scratch)?;
+        host.create_dir_all(Path::new("/work/repo/a"))?;
+        host.create_dir_all(Path::new("/work/repo/b"))?;
+        let probe = Path::new("/work/repo/a/../b/Missing.cmake");
+
+        let journal = JournalHost::new(&host, scratch, JournalMode::Observe, None)?;
+        assert!(journal.metadata(probe, Follow::Yes).is_err());
+        let recorded = journal.finish();
+        assert_eq!(recorded.impure(), None);
+        assert!(recorded.verified_inputs(&host).is_some());
+
+        // Creating `b/Missing.cmake` invalidates the cached journal.
+        let target = Path::new("/work/repo/b/Missing.cmake");
+        host.seed_file(target, b"set(FOUND 1)\n")?;
+        assert!(recorded.verified_inputs(&host).is_none());
+        host.remove_file(target)?;
+        assert!(recorded.verified_inputs(&host).is_some());
+
+        // Replacing `a` with a symlink to `/work/other/a` invalidates the journal,
+        // even though `/work/repo/b/Missing.cmake` is still absent.
+        host.create_dir_all(Path::new("/work/other/a"))?;
+        host.seed_file(Path::new("/work/other/b/Missing.cmake"), b"set(OTHER 1)\n")?;
+        host.remove_dir(Path::new("/work/repo/a"))?;
+        host.symlink(Path::new("/work/other/a"), Path::new("/work/repo/a"))?;
+        assert!(recorded.verified_inputs(&host).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn missing_path_through_existing_symlink_before_parent_dir_tracks_target() -> HostResult<()> {
+        let host = PureHost::default();
+        let scratch = Path::new("/work/scratch");
+        host.create_dir_all(scratch)?;
+        host.create_dir_all(Path::new("/work/real/a"))?;
+        host.create_dir_all(Path::new("/work/real/b"))?;
+        host.create_dir_all(Path::new("/work/linkroot"))?;
+        host.symlink(Path::new("/work/real/a"), Path::new("/work/linkroot/a"))?;
+
+        let probe = Path::new("/work/linkroot/a/../b/Missing.cmake");
+        let journal = JournalHost::new(&host, scratch, JournalMode::Observe, None)?;
+        assert!(journal.metadata(probe, Follow::Yes).is_err());
+        let recorded = journal.finish();
+        assert_eq!(recorded.impure(), None);
+        assert!(recorded.verified_inputs(&host).is_some());
+
+        // Appearing in the symlink target's sibling directory invalidates.
+        let real_target = Path::new("/work/real/b/Missing.cmake");
+        host.seed_file(real_target, b"set(REAL 1)\n")?;
+        assert!(recorded.verified_inputs(&host).is_none());
+        host.remove_file(real_target)?;
+        assert!(recorded.verified_inputs(&host).is_some());
+
+        // Repointing the symlink invalidates.
+        host.create_dir_all(Path::new("/work/alt/a"))?;
+        host.remove_file(Path::new("/work/linkroot/a"))?;
+        host.symlink(Path::new("/work/alt/a"), Path::new("/work/linkroot/a"))?;
+        assert!(recorded.verified_inputs(&host).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn missing_prefix_before_parent_dir_and_multiple_hops_invalidate_cleanly() -> HostResult<()> {
+        let host = PureHost::default();
+        let scratch = Path::new("/work/scratch");
+        host.create_dir_all(scratch)?;
+        host.create_dir_all(Path::new("/work/repo/x/y"))?;
+        host.create_dir_all(Path::new("/work/repo/cmake"))?;
+
+        // Multiple `..` hops.
+        let multi = Path::new("/work/repo/x/y/../../cmake/Mod.cmake");
+        let journal = JournalHost::new(&host, scratch, JournalMode::Observe, None)?;
+        assert!(journal.metadata(multi, Follow::Yes).is_err());
+        let recorded = journal.finish();
+        assert_eq!(recorded.impure(), None);
+        assert!(recorded.verified_inputs(&host).is_some());
+        host.seed_file(Path::new("/work/repo/cmake/Mod.cmake"), b"set(M 1)\n")?;
+        assert!(recorded.verified_inputs(&host).is_none());
+
+        // Missing directory before `..` (even though sibling file exists).
+        let absent_prefix = Path::new("/work/repo/absent/../cmake/Mod.cmake");
+        let journal = JournalHost::new(&host, scratch, JournalMode::Observe, None)?;
+        assert!(journal.metadata(absent_prefix, Follow::Yes).is_err());
+        let recorded = journal.finish();
+        assert_eq!(recorded.impure(), None);
+        assert!(recorded.verified_inputs(&host).is_some());
+        host.create_dir_all(Path::new("/work/repo/absent"))?;
+        assert!(recorded.verified_inputs(&host).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn dangling_leaf_symlink_with_parent_dir_stays_impure() -> HostResult<()> {
+        let host = PureHost::default();
+        let scratch = Path::new("/work/scratch");
+        host.create_dir_all(scratch)?;
+        host.create_dir_all(Path::new("/work/repo/a"))?;
+        host.create_dir_all(Path::new("/work/repo/b"))?;
+        host.symlink(
+            Path::new("/work/does-not-exist"),
+            Path::new("/work/repo/b/Dangling.cmake"),
+        )?;
+
+        let probe = Path::new("/work/repo/a/../b/Dangling.cmake");
+        let journal = JournalHost::new(&host, scratch, JournalMode::Observe, None)?;
+        assert!(journal.metadata(probe, Follow::Yes).is_err());
+        let recorded = journal.finish();
+        assert_eq!(recorded.impure(), Some(ImpureReason::UnverifiableInput));
+        Ok(())
+    }
+
+    #[test]
+    fn replacing_traversed_dir_with_regular_file_invalidates_parent_dir_probe() -> HostResult<()> {
+        let host = PureHost::default();
+        let scratch = Path::new("/work/scratch");
+        host.create_dir_all(scratch)?;
+        host.create_dir_all(Path::new("/work/repo/a"))?;
+        host.create_dir_all(Path::new("/work/repo/b"))?;
+        let probe = Path::new("/work/repo/a/../b/Missing.cmake");
+
+        let journal = JournalHost::new(&host, scratch, JournalMode::Observe, None)?;
+        assert!(journal.metadata(probe, Follow::Yes).is_err());
+        let recorded = journal.finish();
+        assert_eq!(recorded.impure(), None);
+        assert!(recorded.verified_inputs(&host).is_some());
+
+        // Replacing directory `a` with a regular file keeps `canonicalize("/work/repo/a")`
+        // identical, yet turns `ENOENT` into `ENOTDIR` and MUST invalidate the journal.
+        host.remove_dir(Path::new("/work/repo/a"))?;
+        host.seed_file(Path::new("/work/repo/a"), b"now a regular file")?;
+        assert!(recorded.verified_inputs(&host).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn windows_mode_rejects_missing_intermediate_prefix_before_parent_dir() -> HostResult<()> {
+        let host = PureHost::default();
+        host.create_dir_all(Path::new("/work/repo/cmake"))?;
+        let absent_prefix = Path::new("/work/repo/absent/../cmake/Missing.cmake");
+        // POSIX short-circuits at `/work/repo/absent` and resolves cleanly.
+        assert!(resolve_missing_path_with(&host, absent_prefix, false).is_some());
+        // Windows lexically collapses `absent\..` before lookup, so missing
+        // intermediate prefixes before `..` must be rejected conservatively.
+        assert!(resolve_missing_path_with(&host, absent_prefix, true).is_none());
+        Ok(())
+    }
+}

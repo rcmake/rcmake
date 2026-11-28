@@ -35,8 +35,14 @@ fn verification_memos_keep_no_answers() -> HostResult<()> {
     memo.tool_digest(base.as_ref(), &file)?;
     memo.prefetch_sdk_digest(base.as_ref(), &include, &AtomicBool::new(false));
     let lock = || io(std::io::Error::other("lock"));
-    assert!(memo.sdk.lock().map_err(|_| lock())?.is_empty());
-    assert!(memo.files.lock().map_err(|_| lock())?.is_empty());
+    {
+        let sdk = memo.sdk.lock().map_err(|_| lock())?;
+        assert!(sdk.done.is_empty() && sdk.inflight.is_empty());
+    }
+    {
+        let files = memo.files.lock().map_err(|_| lock())?;
+        assert!(files.done.is_empty() && files.inflight.is_empty());
+    }
     assert!(memo.tools.lock().map_err(|_| lock())?.is_empty());
     // A change through the base host is visible without a generation change.
     base.write(&include.join("new.h"), b"n", WriteMode::CreateNew)?;
@@ -299,10 +305,390 @@ mod native {
             .memo
             .prefetch_sdk_digest(native, &include, &AtomicBool::new(true));
         let lock = || io(std::io::Error::other("lock"));
-        assert!(fixture.memo.sdk.lock().map_err(|_| lock())?.is_empty());
+        {
+            let sdk = fixture.memo.sdk.lock().map_err(|_| lock())?;
+            assert!(sdk.done.is_empty() && sdk.inflight.is_empty());
+        }
         let hits = fixture.memo.sdk_graph_hits();
         fixture.digest(&include)?;
         assert_eq!(fixture.memo.sdk_graph_hits(), hits);
+        Ok(())
+    }
+
+    #[test]
+    fn single_flight_file_hash_shares_inflight_work_and_resists_cancel_while_waited()
+    -> HostResult<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+
+        type ReadGate = (mpsc::Sender<()>, Arc<std::sync::Mutex<mpsc::Receiver<()>>>);
+
+        struct GateReader<'a> {
+            inner: Box<dyn rcmake_host::ReadSeek + 'a>,
+            gate: Option<ReadGate>,
+            first_read: bool,
+        }
+
+        impl Read for GateReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                if !self.first_read {
+                    self.first_read = true;
+                    if let Some((started, release)) = self.gate.take() {
+                        let _ = started.send(());
+                        if let Ok(rx) = release.lock() {
+                            let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
+                        }
+                    }
+                }
+                Ok(n)
+            }
+        }
+
+        impl Seek for GateReader<'_> {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                self.inner.seek(pos)
+            }
+        }
+
+        struct CountingSystemHost {
+            inner: SystemOwned,
+            opens: AtomicUsize,
+            gate: std::sync::Mutex<Option<ReadGate>>,
+        }
+
+        impl Host for CountingSystemHost {
+            fn metadata(&self, p: &Path, follow: Follow) -> HostResult<Metadata> {
+                self.inner.metadata(p, follow)
+            }
+
+            fn metadata_fresh(&self, p: &Path, follow: Follow) -> HostResult<Metadata> {
+                self.inner.metadata_fresh(p, follow)
+            }
+
+            fn directory_times_track_names(&self) -> bool {
+                true
+            }
+
+            fn open_read(&self, p: &Path) -> HostResult<Box<dyn rcmake_host::ReadSeek + '_>> {
+                self.inner.open_read(p)
+            }
+
+            fn open_read_with_metadata(
+                &self,
+                p: &Path,
+            ) -> HostResult<(Box<dyn rcmake_host::ReadSeek + '_>, Option<Metadata>)> {
+                self.opens.fetch_add(1, Ordering::SeqCst);
+                let (reader, meta) = self.inner.base.open_read_with_metadata(p)?;
+                let meta = meta.map(system_owned);
+                let gate = self.gate.lock().ok().and_then(|mut slot| slot.take());
+                Ok((
+                    Box::new(GateReader {
+                        inner: reader,
+                        gate,
+                        first_read: false,
+                    }),
+                    meta,
+                ))
+            }
+
+            rcmake_host::forward_host!(@ inner, read);
+            rcmake_host::forward_host!(@ inner, read_with_origin);
+            rcmake_host::forward_host!(@ inner, read_chunks);
+            rcmake_host::forward_host!(@method inner, write(p: &::std::path::Path, data: &[u8], mode: rcmake_host::WriteMode) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, read_dir(p: &::std::path::Path) -> rcmake_host::HostResult<Vec<rcmake_host::DirEntry>>);
+            rcmake_host::forward_host!(@method inner, create_dir_all(p: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, create_private_dir(p: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, remove_file(p: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, remove_dir(p: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, remove_dir_all(p: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, rename(from: &::std::path::Path, to: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, rename_noreplace(from: &::std::path::Path, to: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, lock_file(path: &::std::path::Path, timeout: Option<::core::time::Duration>) -> rcmake_host::HostResult<Box<dyn rcmake_host::FileLockGuard>>);
+            rcmake_host::forward_host!(@method inner, copy_file(from: &::std::path::Path, to: &::std::path::Path, opts: rcmake_host::CopyOptions) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, symlink(target: &::std::path::Path, link: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, hard_link(src: &::std::path::Path, dst: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@ inner, read_link);
+            rcmake_host::forward_host!(@method inner, canonicalize(p: &::std::path::Path) -> rcmake_host::HostResult<::std::path::PathBuf>);
+            rcmake_host::forward_host!(@method inner, canonicalize_fresh(p: &::std::path::Path) -> rcmake_host::HostResult<::std::path::PathBuf>);
+            rcmake_host::forward_host!(@method inner, set_permissions(p: &::std::path::Path, mode: u32) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, set_times(p: &::std::path::Path, atime: Option<rcmake_host::FileTime>, mtime: Option<rcmake_host::FileTime>) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, set_symlink_times(path: &::std::path::Path, atime: Option<rcmake_host::FileTime>, mtime: Option<rcmake_host::FileTime>) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@ inner, scratch_file);
+            rcmake_host::forward_host!(@ inner, scratch_file_in);
+            rcmake_host::forward_host!(@method inner, write_from(path: &::std::path::Path, mode: rcmake_host::WriteMode, input: &mut dyn ::std::io::Read, len: u64) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(inner, env, process, services);
+        }
+
+        let temp = tempfile::tempdir().map_err(io)?;
+        let file = temp.path().join("big-tool.bin");
+        // Write > 512 KiB so the reader spans multiple 256 KiB chunks.
+        let payload = vec![0x42u8; 600 * 1024];
+        let native = NativeHost::new()?;
+        native.write(&file, &payload, WriteMode::CreateNew)?;
+        age();
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let host = Arc::new(CountingSystemHost {
+            inner: SystemOwned { base: native },
+            opens: AtomicUsize::new(0),
+            gate: std::sync::Mutex::new(Some((
+                started_tx,
+                Arc::new(std::sync::Mutex::new(release_rx)),
+            ))),
+        });
+        let memo = Arc::new(TraceMemo::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let expected = Digest::hash(&payload);
+
+        let bg_host = Arc::clone(&host);
+        let bg_memo = Arc::clone(&memo);
+        let bg_file = file.clone();
+        let bg_cancel = Arc::clone(&cancel);
+        let bg = std::thread::spawn(move || {
+            bg_memo.prefetch_file_digest_cancellable(bg_host.as_ref(), &bg_file, &bg_cancel);
+        });
+
+        // Wait until prefetch has opened the file and paused mid-read.
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|_| io(std::io::Error::other("prefetch did not start")))?;
+
+        let fg_host = Arc::clone(&host);
+        let fg_memo = Arc::clone(&memo);
+        let fg_file = file.clone();
+        let fg = std::thread::spawn(move || fg_memo.file_digest(fg_host.as_ref(), &fg_file));
+
+        // Wait briefly for foreground to register as a waiter on the in-flight entry.
+        let deadline = host.inner.base.monotonic() + std::time::Duration::from_secs(5);
+        loop {
+            let waiting = memo.files.lock().ok().is_some_and(|state| {
+                state
+                    .inflight
+                    .values()
+                    .any(|entry| entry.foreground_waiters.load(Ordering::Acquire) > 0)
+            });
+            if waiting || host.inner.base.monotonic() >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        // Setting cancel while foreground is waiting MUST NOT abort the shared hash.
+        cancel.store(true, Ordering::Release);
+        let _ = release_tx.send(());
+
+        let digest = fg
+            .join()
+            .map_err(|_| io(std::io::Error::other("fg panicked")))??;
+        bg.join()
+            .map_err(|_| io(std::io::Error::other("bg panicked")))?;
+
+        assert_eq!(digest, expected);
+        assert_eq!(
+            host.opens.load(Ordering::SeqCst),
+            1,
+            "prefetch and foreground must share one single-flight file read"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn cancelled_unused_file_prefetch_keeps_nothing() -> HostResult<()> {
+        let fixture = Fixture::new(true)?;
+        let file = fixture.root.join("unused-tool.bin");
+        fixture
+            .native
+            .write(&file, &vec![0x11u8; 512 * 1024], WriteMode::CreateNew)?;
+        age();
+        fixture.memo.prefetch_file_digest_cancellable(
+            fixture.native.as_ref(),
+            &file,
+            &AtomicBool::new(true),
+        );
+        let lock = || io(std::io::Error::other("lock"));
+        let files = fixture.memo.files.lock().map_err(|_| lock())?;
+        assert!(files.done.is_empty() && files.inflight.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn single_flight_file_hash_waiter_rehashes_when_symlink_retargets() -> HostResult<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        use std::sync::atomic::Ordering;
+        use std::sync::mpsc;
+
+        type ReadGate = (mpsc::Sender<()>, Arc<std::sync::Mutex<mpsc::Receiver<()>>>);
+
+        struct GateReader<'a> {
+            inner: Box<dyn rcmake_host::ReadSeek + 'a>,
+            gate: Option<ReadGate>,
+            first_read: bool,
+        }
+
+        impl Read for GateReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                if !self.first_read {
+                    self.first_read = true;
+                    if let Some((started, release)) = self.gate.take() {
+                        let _ = started.send(());
+                        if let Ok(rx) = release.lock() {
+                            let _ = rx.recv_timeout(std::time::Duration::from_secs(5));
+                        }
+                    }
+                }
+                Ok(n)
+            }
+        }
+
+        impl Seek for GateReader<'_> {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                self.inner.seek(pos)
+            }
+        }
+
+        struct GatedSystemHost {
+            inner: SystemOwned,
+            gate: std::sync::Mutex<Option<ReadGate>>,
+        }
+
+        impl Host for GatedSystemHost {
+            fn metadata(&self, p: &Path, follow: Follow) -> HostResult<Metadata> {
+                self.inner.metadata(p, follow)
+            }
+
+            fn metadata_fresh(&self, p: &Path, follow: Follow) -> HostResult<Metadata> {
+                self.inner.metadata_fresh(p, follow)
+            }
+
+            fn directory_times_track_names(&self) -> bool {
+                true
+            }
+
+            fn open_read(&self, p: &Path) -> HostResult<Box<dyn rcmake_host::ReadSeek + '_>> {
+                self.inner.open_read(p)
+            }
+
+            fn open_read_with_metadata(
+                &self,
+                p: &Path,
+            ) -> HostResult<(Box<dyn rcmake_host::ReadSeek + '_>, Option<Metadata>)> {
+                let (reader, meta) = self.inner.base.open_read_with_metadata(p)?;
+                let meta = meta.map(system_owned);
+                let gate = self.gate.lock().ok().and_then(|mut slot| slot.take());
+                Ok((
+                    Box::new(GateReader {
+                        inner: reader,
+                        gate,
+                        first_read: false,
+                    }),
+                    meta,
+                ))
+            }
+
+            rcmake_host::forward_host!(@ inner, read);
+            rcmake_host::forward_host!(@ inner, read_with_origin);
+            rcmake_host::forward_host!(@ inner, read_chunks);
+            rcmake_host::forward_host!(@method inner, write(p: &::std::path::Path, data: &[u8], mode: rcmake_host::WriteMode) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, read_dir(p: &::std::path::Path) -> rcmake_host::HostResult<Vec<rcmake_host::DirEntry>>);
+            rcmake_host::forward_host!(@method inner, create_dir_all(p: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, create_private_dir(p: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, remove_file(p: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, remove_dir(p: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, remove_dir_all(p: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, rename(from: &::std::path::Path, to: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, rename_noreplace(from: &::std::path::Path, to: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, lock_file(path: &::std::path::Path, timeout: Option<::core::time::Duration>) -> rcmake_host::HostResult<Box<dyn rcmake_host::FileLockGuard>>);
+            rcmake_host::forward_host!(@method inner, copy_file(from: &::std::path::Path, to: &::std::path::Path, opts: rcmake_host::CopyOptions) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, symlink(target: &::std::path::Path, link: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, hard_link(src: &::std::path::Path, dst: &::std::path::Path) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@ inner, read_link);
+            rcmake_host::forward_host!(@method inner, canonicalize(p: &::std::path::Path) -> rcmake_host::HostResult<::std::path::PathBuf>);
+            rcmake_host::forward_host!(@method inner, canonicalize_fresh(p: &::std::path::Path) -> rcmake_host::HostResult<::std::path::PathBuf>);
+            rcmake_host::forward_host!(@method inner, set_permissions(p: &::std::path::Path, mode: u32) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, set_times(p: &::std::path::Path, atime: Option<rcmake_host::FileTime>, mtime: Option<rcmake_host::FileTime>) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@method inner, set_symlink_times(path: &::std::path::Path, atime: Option<rcmake_host::FileTime>, mtime: Option<rcmake_host::FileTime>) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(@ inner, scratch_file);
+            rcmake_host::forward_host!(@ inner, scratch_file_in);
+            rcmake_host::forward_host!(@method inner, write_from(path: &::std::path::Path, mode: rcmake_host::WriteMode, input: &mut dyn ::std::io::Read, len: u64) -> rcmake_host::HostResult<()>);
+            rcmake_host::forward_host!(inner, env, process, services);
+        }
+
+        let temp = tempfile::tempdir().map_err(io)?;
+        let target_a = temp.path().join("target_a.bin");
+        let target_b = temp.path().join("target_b.bin");
+        let link = temp.path().join("tool_link");
+        let payload_a = vec![0xAAu8; 600 * 1024];
+        let payload_b = vec![0xBBu8; 600 * 1024];
+        let native = NativeHost::new()?;
+        native.write(&target_a, &payload_a, WriteMode::CreateNew)?;
+        native.write(&target_b, &payload_b, WriteMode::CreateNew)?;
+        native.symlink(&target_a, &link)?;
+        age();
+
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let host = Arc::new(GatedSystemHost {
+            inner: SystemOwned { base: native },
+            gate: std::sync::Mutex::new(Some((
+                started_tx,
+                Arc::new(std::sync::Mutex::new(release_rx)),
+            ))),
+        });
+        let memo = Arc::new(TraceMemo::default());
+        let cancel = Arc::new(AtomicBool::new(false));
+
+        // Leader prefetches `target_a` directly and pauses mid-read.
+        let bg_host = Arc::clone(&host);
+        let bg_memo = Arc::clone(&memo);
+        let bg_path = target_a.clone();
+        let bg_cancel = Arc::clone(&cancel);
+        let bg = std::thread::spawn(move || {
+            bg_memo.prefetch_file_digest_cancellable(bg_host.as_ref(), &bg_path, &bg_cancel);
+        });
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|_| io(std::io::Error::other("prefetch did not start")))?;
+
+        // Foreground waiter opens via `link -> target_a` and joins the in-flight leader.
+        let fg_host = Arc::clone(&host);
+        let fg_memo = Arc::clone(&memo);
+        let fg_link = link.clone();
+        let fg = std::thread::spawn(move || fg_memo.file_digest(fg_host.as_ref(), &fg_link));
+
+        let deadline = host.inner.base.monotonic() + std::time::Duration::from_secs(5);
+        loop {
+            let waiting = memo.files.lock().ok().is_some_and(|state| {
+                state
+                    .inflight
+                    .values()
+                    .any(|entry| entry.foreground_waiters.load(Ordering::Acquire) > 0)
+            });
+            if waiting || host.inner.base.monotonic() >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        // Retarget `link` from `target_a` to `target_b` WHILE foreground is waiting!
+        host.inner.base.remove_file(&link)?;
+        host.inner.base.symlink(&target_b, &link)?;
+
+        let _ = release_tx.send(());
+        let digest = fg
+            .join()
+            .map_err(|_| io(std::io::Error::other("fg panicked")))??;
+        bg.join()
+            .map_err(|_| io(std::io::Error::other("bg panicked")))?;
+
+        assert_eq!(
+            digest,
+            Digest::hash(&payload_b),
+            "waiter must re-check its symlink target after waiting and hash the new target"
+        );
         Ok(())
     }
 }

@@ -22,11 +22,13 @@ mod selection;
 mod toolchain;
 mod wrapper;
 
-use flags::{Flags, attached_search, library_file, private_path, pure_flag};
+use flags::{
+    Flags, admit_linker_args, admit_wl_flag, attached_search, library_file, private_path, pure_flag,
+};
 use hazards::source_hazards;
 use link::link_dependencies;
 pub(super) use selection::ProbeCompiler;
-use toolchain::{Family, ToolchainEvidence, query_in};
+use toolchain::{Family, ToolchainEvidence, query_in, query_in_exited};
 pub(in crate::configure) use toolchain::{ReuseWarningReason, compiler_reuse_warning};
 
 const LINK_TRACE: &str = ".rcmake-link-dependencies";
@@ -200,12 +202,22 @@ pub(super) fn admit_definition(flag: &[u8]) -> bool {
 }
 
 fn admit_definition_word(flag: &[u8]) -> bool {
-    matches!(flag, b"-v" | b"-Wl,-v")
-        || pure_flag(flag)
+    matches!(
+        flag,
+        b"-v" | b"-Wl,-v" | b"-pie" | b"-no-pie" | b"-nopie" | b"-rdynamic"
+    ) || pure_flag(flag)
+        || admit_wl_flag(flag)
         || attached_search(flag).is_some()
         || matches!(
             flag,
-            b"-I" | b"-isystem" | b"-iquote" | b"-idirafter" | b"-F" | b"-iframework"
+            b"-I"
+                | b"-isystem"
+                | b"-iquote"
+                | b"-idirafter"
+                | b"-F"
+                | b"-iframework"
+                | b"-D"
+                | b"-U"
         )
 }
 
@@ -214,11 +226,11 @@ pub(super) fn admit_link(flag: &[u8]) -> bool {
         || flag.starts_with(b"-L")
         || matches!(
             flag,
-            b"-framework"
-                | b"-Wl,--as-needed"
-                | b"-Wl,-search_paths_first"
-                | b"-Wl,-headerpad_max_install_names"
+            b"-framework" | b"-Xlinker" | b"-pie" | b"-no-pie" | b"-nopie" | b"-rdynamic"
         )
+        || admit_wl_flag(flag)
+        || flag.strip_prefix(b"LINKER:").is_some_and(admit_linker_args)
+        || pure_flag(flag)
         || flag
             .iter()
             .all(|byte| byte.is_ascii_alphanumeric() || b"_+.-:".contains(byte))
@@ -246,6 +258,7 @@ pub(super) struct CompilerEvidence {
     cxx: bool,
     external_source: Option<(PathBuf, Digest)>,
     platform: RecordedQueries,
+    live_platform: Arc<Mutex<RecordedQueries>>,
     ninja: Option<VerifiedNinja>,
 }
 
@@ -355,6 +368,7 @@ impl CompilerEvidence {
             cxx,
             external_source,
             platform,
+            live_platform: Arc::default(),
             ninja,
         })
     }
@@ -467,6 +481,7 @@ impl CompilerEvidence {
             cxx,
             external_source: None,
             platform: reference.platform.clone(),
+            live_platform: Arc::default(),
             ninja: reference.ninja.clone(),
         })
     }
@@ -701,16 +716,47 @@ fn msvc_environment_args(request: &RunRequest, args: &[BString]) -> Option<Vec<B
 
 impl ProcessVerifier for CompilerEvidence {
     fn recorded_platform_query(&self, request: &RunRequest) -> Option<RunOutput> {
-        if let Some(output) = self.platform.get(self.host.as_ref(), request) {
-            return Some(output);
+        self.platform_query_observation(request, false)
+            .map(|(output, _)| output)
+    }
+
+    fn platform_query_observation(
+        &self,
+        request: &RunRequest,
+        allow_live: bool,
+    ) -> Option<(RunOutput, Vec<InputStamp>)> {
+        if let Some(hit) = self.platform.get_with_stamps(self.host.as_ref(), request) {
+            return Some(hit);
         }
         if let Some(ninja) = &self.ninja
             && admit_environment(&request.env)
             && ninja.matches(request)
         {
-            return Some(ninja.output.clone());
+            return Some((
+                ninja.output.clone(),
+                vec![InputStamp::FileHash {
+                    path: ninja.program.clone(),
+                    digest: ninja.digest,
+                }],
+            ));
         }
-        None
+        if !allow_live {
+            return None;
+        }
+        let mut live = self
+            .live_platform
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hit) = live.get_with_stamps(self.host.as_ref(), request) {
+            return Some(hit);
+        }
+        crate::configure::platform_queries::run_verified_live(
+            self.host.as_ref(),
+            Some(self.memo.as_ref()),
+            &mut live,
+            &self.platform,
+            request,
+        )
     }
 
     fn instrument(&self, request: &mut RunRequest) {
@@ -751,7 +797,6 @@ impl ProcessVerifier for CompilerEvidence {
 
     fn preflight(&self, request: &RunRequest) -> Option<Trace> {
         let mut tools = self.toolchain.tools.clone();
-        tools.extend(self.platform.stamps());
         if let Some(ninja) = &self.ninja {
             tools.push(InputStamp::FileHash {
                 path: ninja.program.clone(),
@@ -791,6 +836,62 @@ impl ProcessVerifier for CompilerEvidence {
     fn is_probe_compile(&self, request: &RunRequest) -> bool {
         self.classify(&strip_instrumentation(request))
             .is_some_and(|flags| flags.source.is_some())
+    }
+
+    fn prepare_parallel_evidence<'a>(
+        &'a self,
+        request: &RunRequest,
+    ) -> Option<Box<dyn FnOnce() -> Option<DependencyClosure> + Send + 'a>> {
+        if self.toolchain.family != Family::AppleClang || self.archive_inputs(request).is_some() {
+            return None;
+        }
+        let original = strip_instrumentation(request);
+        let flags = self.classify(&original)?;
+        if flags.source.is_some() || !flags.verbose {
+            return None;
+        }
+        self.prepare_verbose_apple_link(&original, &flags)
+    }
+
+    fn finalize_parallel_evidence(
+        &self,
+        _request: &RunRequest,
+        output: &RunOutput,
+        preflight: &[InputStamp],
+        mut evidence: DependencyClosure,
+    ) -> Option<DependencyClosure> {
+        if output.results.as_slice() != [ProcessResult::Exited(0)] {
+            return None;
+        }
+        // Re-verify preflight search-directory and tool stamps after BOTH concurrent links
+        // finish so a search directory disappearing mid-link cannot certify a fallback library.
+        if self.memo.verify(self.host.as_ref(), preflight) != VerifyOutcome::Hit {
+            return None;
+        }
+        evidence
+            .searches
+            .retain(|search| !self.in_sealed_root(&search.root));
+        for search in &evidence.searches {
+            if !search.found {
+                let existed_before = preflight.iter().any(|stamp| match stamp {
+                    InputStamp::DirEntries { path, .. }
+                    | InputStamp::TreeListing { path, .. }
+                    | InputStamp::FileHash { path, .. }
+                    | InputStamp::FileStat { path, .. }
+                    | InputStamp::NegativeLookup { root: path, .. } => path == &search.root,
+                    InputStamp::Missing { .. } | InputStamp::EnvVar { .. } => false,
+                });
+                if existed_before
+                    && self
+                        .host
+                        .metadata_fresh(&search.root, Follow::Yes)
+                        .is_err_and(|error| error.kind == ErrorKind::NotFound)
+                {
+                    return None;
+                }
+            }
+        }
+        Some(evidence)
     }
 
     fn dependencies(
@@ -932,6 +1033,7 @@ impl CompilerEvidence {
             source.into(),
         ]);
         let trace = request.cwd.join(FAILURE_TRACE);
+        let source_path = request.cwd.join(path::to_native(source));
         let mut files = BTreeSet::new();
         let mut searches = Vec::new();
         for prefix in &self.toolchain.prefixes {
@@ -939,18 +1041,30 @@ impl CompilerEvidence {
             if self.host.metadata(&trace, Follow::No).is_ok() {
                 self.host.remove_file(&trace).ok()?;
             }
-            query_in(
+            let (code, output) = query_in_exited(
                 self.host.as_ref(),
                 &self.toolchain.driver,
                 &options,
                 &request.cwd,
                 request.env.clone(),
             )?;
+            if code != 0 && !is_explicit_hash_error_only(&output.stderr) {
+                return None;
+            }
             let bytes = self
                 .host
                 .read(&trace, ReadRange::All { limit: 1 << 20 })
                 .ok()?;
-            for file in depfile::make_dependencies(&bytes, &request.cwd)? {
+            // A non-zero `-E -M -MG` exit must produce a complete, newline-terminated
+            // depfile covering the probe source so truncated writes are never trusted.
+            if code != 0 && !bytes.ends_with(b"\n") {
+                return None;
+            }
+            let deps = depfile::make_dependencies(&bytes, &request.cwd)?;
+            if code != 0 && !deps.contains(&source_path) {
+                return None;
+            }
+            for file in deps {
                 match self.host.metadata(&file, Follow::Yes) {
                     Ok(stat) if stat.kind == FileKind::File => {
                         if !self.admit_dependency_source(&file, &request.cwd) {
@@ -1040,6 +1154,72 @@ fn strip_instrumentation(request: &RunRequest) -> std::borrow::Cow<'_, RunReques
     std::borrow::Cow::Owned(request)
 }
 
+/// Return whether preprocessor `stderr` proves every error diagnostic came strictly
+/// from an explicit `#error` directive (with no `fatal error:`, syntax error, missing
+/// header error, or unrecognized option).
+fn is_explicit_hash_error_only(stderr: &[u8]) -> bool {
+    let mut saw_hash_error = false;
+    let mut awaiting_source_snippet = false;
+    for line in stderr.split(|&byte| byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line
+            .windows(b"fatal error:".len())
+            .any(|window| window == b"fatal error:")
+        {
+            return false;
+        }
+        if let Some(after_error) = error_diagnostic_tail(line) {
+            if awaiting_source_snippet {
+                return false;
+            }
+            if is_hash_error_directive(after_error) {
+                saw_hash_error = true;
+            } else {
+                awaiting_source_snippet = true;
+            }
+        } else if awaiting_source_snippet && let Some(code) = caret_source_line(line) {
+            if is_hash_error_directive(code) {
+                saw_hash_error = true;
+                awaiting_source_snippet = false;
+            } else {
+                return false;
+            }
+        }
+    }
+    saw_hash_error && !awaiting_source_snippet
+}
+
+fn error_diagnostic_tail(line: &[u8]) -> Option<&[u8]> {
+    if let Some(tail) = line.strip_prefix(b"error:") {
+        return Some(tail);
+    }
+    const MARKER: &[u8] = b": error:";
+    let pos = line
+        .windows(MARKER.len())
+        .position(|window| window == MARKER)?;
+    line.get(pos + MARKER.len()..)
+}
+
+fn caret_source_line(line: &[u8]) -> Option<&[u8]> {
+    let bar = line.iter().position(|&byte| byte == b'|')?;
+    let prefix = line.get(..bar)?.trim_ascii();
+    if prefix.is_empty() || !prefix.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    line.get(bar + 1..)
+}
+
+fn is_hash_error_directive(code: &[u8]) -> bool {
+    let Some(after_hash) = code.trim_ascii_start().strip_prefix(b"#") else {
+        return false;
+    };
+    let Some(rest) = after_hash.trim_ascii_start().strip_prefix(b"error") else {
+        return false;
+    };
+    rest.first()
+        .is_none_or(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1071,5 +1251,87 @@ mod tests {
             process_environment_fingerprint(&first),
             process_environment_fingerprint(&second)
         );
+    }
+
+    #[test]
+    fn admit_link_accepts_safe_qtbase_flags_and_rejects_unsafe_ones() {
+        for safe in [
+            b"-fPIE".as_slice(),
+            b"-fPIC",
+            b"-Xlinker",
+            b"-pie",
+            b"-no_pie",
+            b"-no-pie",
+            b"-Wl,-pie",
+            b"-Wl,-no_pie",
+            b"-Wl,-undefined,error",
+            b"-Wl,--no-undefined",
+            b"-Wl,-dead_strip",
+            b"-Wl,--gc-sections",
+            b"-Wl,--fatal-warnings,--enable-new-dtags",
+            b"-Wl,--fatal-warnings,--gdb-index",
+            b"-Wl,--fatal-warnings,-z,relro,-z,now",
+            b"-Wl,-z,ignore",
+            b"LINKER:--no-undefined",
+            b"LINKER:-undefined,error",
+            b"-framework",
+            b"-lm",
+            b"-L/usr/lib",
+        ] {
+            assert!(
+                admit_link(safe),
+                "expected safe link flag to be admitted: {}",
+                String::from_utf8_lossy(safe)
+            );
+        }
+        for unsafe_flag in [
+            b"-Wl,-T,linker.ld".as_slice(),
+            b"-Wl,--script=linker.ld",
+            b"-Wl,--version-script=/tmp/ver.map",
+            b"-Wl,@rsp",
+            b"-Wl,-force_load,/tmp/libfoo.a",
+            b"-Wl,-o,/tmp/out",
+            b"-Wl,--plugin=/tmp/p.so",
+            b"-Wl,-dependency_info,/tmp/dep",
+            b"-Wl,--build-id=uuid",
+            b"-Wl,-rpath,/tmp/lib",
+            b"LINKER:-T,script.ld",
+            b"LINKER:@rsp",
+        ] {
+            assert!(
+                !admit_link(unsafe_flag),
+                "expected unsafe link flag to be rejected: {}",
+                String::from_utf8_lossy(unsafe_flag)
+            );
+        }
+    }
+
+    #[test]
+    fn failure_stderr_check_accepts_only_explicit_hash_error_diagnostics() {
+        // Clang caret-style `#error` and `#  error`.
+        assert!(is_explicit_hash_error_only(
+            b"/work/src.cxx:3:2: error: Intel CET not available\n    3 | #  error Intel CET not available\n      |  ^\n1 error generated.\n"
+        ));
+        assert!(is_explicit_hash_error_only(
+            b"/work/src.cxx:3:2: error: \n    3 | #error\n      |  ^\n1 error generated.\n"
+        ));
+        // GCC style `error: #error ...`.
+        assert!(is_explicit_hash_error_only(
+            b"/work/src.cxx:3:2: error: #error not glibc\n"
+        ));
+        // Reject missing-header fatal error, syntax error, unknown option, and truncation.
+        assert!(!is_explicit_hash_error_only(
+            b"/work/src.cxx:1:10: fatal error: 'missing.h' file not found\n"
+        ));
+        assert!(!is_explicit_hash_error_only(
+            b"/work/src.cxx:2:5: error: invalid preprocessing directive\n    2 | #if (\n      |     ^\n"
+        ));
+        assert!(!is_explicit_hash_error_only(
+            b"clang: error: unsupported option '-fbad'\n"
+        ));
+        assert!(!is_explicit_hash_error_only(
+            b"/work/src.cxx:3:2: error: truncated before caret\n"
+        ));
+        assert!(!is_explicit_hash_error_only(b""));
     }
 }

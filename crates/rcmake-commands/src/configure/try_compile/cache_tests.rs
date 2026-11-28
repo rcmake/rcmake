@@ -605,3 +605,97 @@ fn scalar_lookup_skips_artifact_blob_read_while_copy_file_reads_it() -> HostResu
     );
     Ok(())
 }
+
+#[test]
+fn prepared_publish_enforces_purity_and_locked_freshness_after_scratch_cleanup() -> HostResult<()> {
+    let host = PureHost::default();
+    let config = StoreConfig::new("/cache".into());
+    let cache = ProbeCache::new(StoreMode::ReadWrite);
+    let main_scratch = Path::new("/work/scratch");
+    let header = Path::new("/work/input.h");
+    host.create_dir_all(main_scratch)?;
+    host.seed_file(header, b"#define V 1\n")?;
+    host.sleep(Duration::from_secs(3));
+
+    let main_recipe = recipe(&host, Path::new("/work"))?;
+    let main_outcome = ObservedOutcome {
+        max_start_depth: u32::MAX,
+        compiled: true,
+        exit_code: 0,
+        output: b"/work/scratch/cmTC_1 ok\n".to_vec(),
+        artifact: Some(Artifact {
+            bytes: b"probe executable".to_vec(),
+            relative_path: "bin/cmTC_1".into(),
+            mode: 0o755,
+        }),
+        diagnostics: Vec::new(),
+    };
+
+    // Fault 1: impure journal is rejected before queuing.
+    let impure = JournalHost::new(&host, main_scratch, JournalMode::Observe, None)?;
+    impure.write_out(rcmake_host::Stream::Stderr, b"unexpected output\n");
+    let impure_journal = impure.finish();
+    assert!(matches!(
+        cache.prepare_publish(
+            &host,
+            &config,
+            main_recipe.clone(),
+            main_outcome.clone(),
+            impure_journal,
+        ),
+        Err(ProbePublishOutcome::Skipped(SkipReason::Inputs(Some(_))))
+    ));
+    assert!(cache.lookup(&host, &config, &main_recipe).is_none());
+
+    // Fault 2: mutation of a tracked input between prepare and locked commit is rejected as Stale.
+    let tracked = JournalHost::new(&host, main_scratch, JournalMode::Observe, None)?;
+    let _ = tracked.read(header, rcmake_host::ReadRange::All { limit: 64 })?;
+    let tracked_journal = tracked.finish();
+    let stale_prepared = cache
+        .prepare_publish(
+            &host,
+            &config,
+            main_recipe.clone(),
+            main_outcome.clone(),
+            tracked_journal,
+        )
+        .map_err(|_| HostError::unsupported("Expected pure prepared publish."))?;
+    host.seed_file(header, b"#define V 2\n")?;
+    assert_eq!(
+        cache.commit_prepared_publish(&host, &config, stale_prepared, || false),
+        ProbePublishOutcome::Skipped(SkipReason::Stale)
+    );
+    assert!(cache.lookup(&host, &config, &main_recipe).is_none());
+
+    // Clean observed probe prepared BEFORE scratch removal still commits cleanly after
+    // scratch cleanup and produces a warm hit with output + artifact.
+    host.sleep(Duration::from_secs(3));
+    let clean = JournalHost::new(&host, main_scratch, JournalMode::Observe, None)?;
+    let _ = clean.read(header, rcmake_host::ReadRange::All { limit: 64 })?;
+    let clean_journal = clean.finish();
+    let prepared = cache
+        .prepare_publish(
+            &host,
+            &config,
+            main_recipe.clone(),
+            main_outcome.clone(),
+            clean_journal,
+        )
+        .map_err(|_| HostError::unsupported("Expected clean prepared publish."))?;
+    host.remove_dir_all(main_scratch)?;
+    assert_eq!(
+        cache.commit_prepared_publish(&host, &config, prepared, || false),
+        ProbePublishOutcome::Published
+    );
+    let hit = cache
+        .lookup(&host, &config, &main_recipe)
+        .ok_or_else(|| HostError::unsupported("Expected warm hit after async publish."))?;
+    assert!(hit.compiled);
+    assert_eq!(hit.exit_code, 0);
+    assert_eq!(hit.output, main_outcome.output);
+    assert_eq!(
+        hit.artifact.as_ref().map(|a| a.bytes.as_slice()),
+        Some(b"probe executable".as_slice())
+    );
+    Ok(())
+}

@@ -37,14 +37,22 @@ pub use portable::{
 pub use private_dir::{PrivateDir, canonical_path, ensure_private_dir, verify_private_dir};
 pub use stamp::{
     FastStat, InputStamp, MissReason, Trace, TraceMemo, TreePolicy, VerifyOutcome,
-    directory_digest, file_digest, path_from_json, path_to_json, sdk_tree_listing_digest,
-    tree_listing_digest, verify_trace,
+    directory_digest, file_digest, file_digest_cancellable, path_from_json, path_to_json,
+    sdk_tree_listing_digest, tree_listing_digest, verify_trace,
 };
 
 use frame::{BLOB_MAGIC, ENTRY_LIMIT, ENTRY_MAGIC};
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 const PUBLISH_WAIT: Duration = Duration::from_millis(250);
+const PUBLISH_LOCK_BACKOFF: [Duration; 5] = [
+    Duration::from_millis(1),
+    Duration::from_millis(2),
+    Duration::from_millis(4),
+    Duration::from_millis(8),
+    Duration::from_millis(15),
+];
+const PUBLISH_LOCK_MAX_BACKOFF: Duration = Duration::from_millis(15);
 pub(crate) const RECORD_SCHEMA_VERSION: u32 = 2;
 pub(crate) const STORE_READ_OPTIONS: ReadOptions = ReadOptions {
     allow_comments: false,
@@ -638,10 +646,53 @@ impl<'a> Store<'a> {
 
     fn lock_cache(&self, timeout: Duration) -> HostResult<LockedStore<'_, 'a>> {
         self.ensure_root()?;
-        Ok(LockedStore {
-            store: self,
-            _lock: self.host.lock_file(&self.gc_lock_path()?, Some(timeout))?,
-        })
+        let lock_path = self.gc_lock_path()?;
+        let started = self.host.monotonic();
+        match self.host.lock_file(&lock_path, Some(Duration::ZERO)) {
+            Ok(lock) => {
+                if !timeout.is_zero() && self.host.monotonic().saturating_sub(started) > timeout {
+                    drop(lock);
+                    return Err(HostError::timed_out("Timeout reached", Some(lock_path)));
+                }
+                return Ok(LockedStore {
+                    store: self,
+                    _lock: lock,
+                });
+            }
+            Err(error) if error.kind == ErrorKind::TimedOut && !timeout.is_zero() => {}
+            Err(error) => return Err(error),
+        }
+        let mut remaining = timeout;
+        let mut step = 0usize;
+        loop {
+            let elapsed = self.host.monotonic().saturating_sub(started);
+            let budget = remaining.min(timeout.saturating_sub(elapsed));
+            if budget.is_zero() {
+                return Err(HostError::timed_out("Timeout reached", Some(lock_path)));
+            }
+            let slice = PUBLISH_LOCK_BACKOFF
+                .get(step)
+                .copied()
+                .unwrap_or(PUBLISH_LOCK_MAX_BACKOFF)
+                .min(budget);
+            match self.host.lock_file(&lock_path, Some(slice)) {
+                Ok(lock) => {
+                    if self.host.monotonic().saturating_sub(started) > timeout {
+                        drop(lock);
+                        return Err(HostError::timed_out("Timeout reached", Some(lock_path)));
+                    }
+                    return Ok(LockedStore {
+                        store: self,
+                        _lock: lock,
+                    });
+                }
+                Err(error) if error.kind == ErrorKind::TimedOut => {
+                    remaining = remaining.saturating_sub(slice);
+                    step = step.saturating_add(1);
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     fn with_publication(

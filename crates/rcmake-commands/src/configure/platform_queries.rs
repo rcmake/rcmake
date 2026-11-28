@@ -799,6 +799,7 @@ impl RecordedQueries {
         key.finish()
     }
 
+    #[cfg(test)]
     pub(super) fn stamps(&self) -> impl Iterator<Item = InputStamp> + '_ {
         self.0.iter().flat_map(|(query, observation)| {
             (!query.is_absent())
@@ -816,27 +817,125 @@ impl RecordedQueries {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn get(&self, host: &dyn Host, request: &RunRequest) -> Option<RunOutput> {
-        // The try-compile child captures an inherited error stream and
-        // forwards it with `tee`. A sample of an inherited error stream has no
-        // error output, so the forwarded stream is also empty.
-        let forwarded;
-        let request = if request.tee && request.stderr == Output::Capture {
-            forwarded = RunRequest {
-                tee: false,
-                stderr: Output::Inherit,
-                ..request.clone()
-            };
-            &forwarded
-        } else {
-            request
-        };
-        let key = query(host, request)?;
-        self.0
-            .get(&key)
-            .filter(|observation| key.stderr != 1 || observation.result.stderr.is_empty())
-            .map(|observation| observation.result.clone())
+        self.get_with_stamps(host, request)
+            .map(|(output, _)| output)
     }
+
+    /// Look up a previously sampled platform query together with the exact input stamps
+    /// (`FileHash` of the executed binary and `Missing` PATH entries) that certify it.
+    pub(super) fn get_with_stamps(
+        &self,
+        host: &dyn Host,
+        request: &RunRequest,
+    ) -> Option<(RunOutput, Vec<InputStamp>)> {
+        let request = normalize_child_request(request);
+        let key = query(host, &request)?;
+        let observation = self
+            .0
+            .get(&key)
+            .filter(|observation| key.stderr != 1 || observation.result.stderr.is_empty())?;
+        Some((
+            observation.result.clone(),
+            query_stamps(&key, observation.executable),
+        ))
+    }
+}
+
+fn normalize_child_request(request: &RunRequest) -> std::borrow::Cow<'_, RunRequest> {
+    // The try-compile child captures an inherited error stream and
+    // forwards it with `tee`. A sample of an inherited error stream has no
+    // error output, so the forwarded stream is also empty.
+    if request.tee && request.stderr == Output::Capture {
+        std::borrow::Cow::Owned(RunRequest {
+            tee: false,
+            stderr: Output::Inherit,
+            ..request.clone()
+        })
+    } else {
+        std::borrow::Cow::Borrowed(request)
+    }
+}
+
+fn query_stamps(query: &Query, executable: Digest) -> Vec<InputStamp> {
+    let mut stamps = Vec::with_capacity(query.missing_programs.len().saturating_add(1));
+    if !query.is_absent() {
+        stamps.push(InputStamp::FileHash {
+            path: query.program.clone(),
+            digest: executable,
+        });
+    }
+    for path in &query.missing_programs {
+        stamps.push(InputStamp::Missing { path: path.clone() });
+    }
+    stamps
+}
+
+/// Execute an admitted read-only Darwin platform query live for a journaled probe when
+/// L1 `PlatformQueries` did not pre-sample it (for example under `RCMAKE_NO_PLATFORM_QUERIES=1`).
+///
+/// Returns the verified output and the exact input stamps certifying the execution, recording
+/// the observation in `live_recorded` so follow-up queries (such as `xcrun` after `xcode-select`)
+/// observe the same validated developer directory.
+pub(super) fn run_verified_live(
+    host: &dyn Host,
+    memo: Option<&TraceMemo>,
+    live_recorded: &mut RecordedQueries,
+    parent_recorded: &RecordedQueries,
+    request: &RunRequest,
+) -> Option<(RunOutput, Vec<InputStamp>)> {
+    let normalized = normalize_child_request(request);
+    let key = query(host, &normalized)?;
+    if key.is_absent() {
+        let observation = absent_observation(&normalized);
+        let stamps = query_stamps(&key, observation.executable);
+        let output = observation.result.clone();
+        if live_recorded.0.len() < 64 {
+            live_recorded.0.entry(key).or_insert(observation);
+        }
+        return Some((output, stamps));
+    }
+    if !(admits_xcrun(host, parent_recorded, &key, &normalized)
+        || admits_xcrun(host, live_recorded, &key, &normalized))
+    {
+        return None;
+    }
+    let executable = program_digest(memo, host, &key.program).ok()?;
+    let launched = launch_observed(memo, host, &key, &normalized);
+    let Ok(mut result) = launched.output else {
+        return None;
+    };
+    let launched_digest = launched.program_digest?;
+    let inherited_error = normalized.stderr == Output::Inherit;
+    if launched_digest != executable
+        || result.results.as_slice() != [ProcessResult::Exited(0)]
+        || result.stdout.len().saturating_add(result.stderr.len()) > 64 * 1024
+        || (inherited_error && !result.stderr.is_empty())
+        || program_digest(memo, host, &key.program) != Ok(executable)
+        || !key
+            .missing_programs
+            .iter()
+            .all(|file| is_missing(host, file))
+    {
+        return None;
+    }
+    if inherited_error {
+        result.stderr.clear();
+    }
+    let stamps = query_stamps(&key, executable);
+    if live_recorded.0.len() < 64 {
+        live_recorded.0.insert(
+            key,
+            Observation {
+                executable,
+                result: result.clone(),
+                request: normalized.into_owned(),
+                state_digest: launched.state_digest,
+            },
+        );
+    }
+    Some((result, stamps))
 }
 
 fn query(host: &dyn Host, request: &RunRequest) -> Option<Query> {

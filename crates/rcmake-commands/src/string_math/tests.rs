@@ -271,10 +271,16 @@ end
     host.env_set(b"TOKEN", Some(b"env"));
     host.env_set(b"SOURCE_DATE_EPOCH", Some(b"946684800"));
     run(&mut interp, &host);
+    #[cfg(target_os = "linux")]
+    let expected_random: (&[u8], &[u8], &[u8]) = (b"0nV", b"B4d", b"372546359967");
+    #[cfg(windows)]
+    let expected_random: (&[u8], &[u8], &[u8]) = (b"qOs", b"NAR", b"388718753003");
+    #[cfg(not(any(target_os = "linux", windows)))]
+    let expected_random: (&[u8], &[u8], &[u8]) = (b"qoX", b"EIf", b"066935800560");
     check(&mut interp, &[
         ("expanded", b"a\"b a\"b env  \\n"), ("quoted", b"a\\\"b ${NAME}"),
         ("defined", b"#define FLAG 1\n/* #undef ABSENT */\nend\n"),
-        ("generated", b"qoX"), ("continued", b"EIf"), ("digits", b"017452066935"),
+        ("generated", expected_random.0), ("continued", expected_random.1), ("digits", expected_random.2),
         ("iso", b"2000-01-01T00:00:00Z"),
         ("fields", b"Sat|Saturday|Jan|January|01|001|01|2000|00|00|12|00|00|946684800|000000|00|52|6|+0000|GMT|%|%W|%"),
         ("local", b"2000-01-01T00:00:00"),

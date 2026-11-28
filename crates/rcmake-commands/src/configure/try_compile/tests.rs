@@ -1871,3 +1871,271 @@ fn project_signature_file_generate_rejects_lexically_duplicate_outputs() -> Test
     );
     Ok(())
 }
+
+#[test]
+fn cmake_flags_rejects_malformed_warning_and_define_flags() -> TestResult {
+    for (flags, expected_error) in [
+        (
+            r#""-Werror -DFOO=1""#,
+            r#"CMake Error: The warning category "error -DFOO=1" is not known."#,
+        ),
+        (
+            r#""-Werror -DCMAKE_CXX_LINK_EXECUTABLE='echo not linking now...'""#,
+            r#"CMake Error: The warning category "error -DCMAKE_CXX_LINK_EXECUTABLE='echo not linking now...'" is not known."#,
+        ),
+        (
+            r#"-WDev"#,
+            r#"CMake Error: The warning category "Dev" is not known."#,
+        ),
+        (
+            r#"-W"#,
+            "CMake Error: -W must be followed with [no-]<name>.",
+        ),
+        (r#"-D"#, "CMake Error: -D must be followed with VAR=VALUE."),
+        (
+            r#"-D -DFOO=1"#,
+            "CMake Error: -D must be followed with VAR=VALUE.",
+        ),
+        (
+            r#"-DFOO"#,
+            "CMake Error: Parse error in command line argument: FOO",
+        ),
+        (r#"-U"#, "CMake Error: -U must be followed with VAR."),
+        (
+            r#"-U -DFOO=1"#,
+            "CMake Error: -U must be followed with VAR.",
+        ),
+        (
+            r#"-C -DFOO=1"#,
+            "CMake Error: -C must be followed by a file name.",
+        ),
+        (
+            r#"--install-prefix rel/dir"#,
+            "CMake Error: Absolute paths are required for --install-prefix",
+        ),
+        (
+            r#"--install-prefix=rel/dir"#,
+            "CMake Error: Absolute paths are required for --install-prefix",
+        ),
+    ] {
+        let host = Arc::new(PureHost::default());
+        let root = PathBuf::from(format!("{DRIVE}/work"));
+        host.seed_file(&root.join("probe-cc"), b"")?;
+        host.seed_file(
+            &root.join("CMakeLists.txt"),
+            format!(
+                "cmake_minimum_required(VERSION 4.5)\n\
+                 project(Parent NONE)\n\
+                 set(CMAKE_C_COMPILER {DRIVE}/work/probe-cc)\n\
+                 set(OUT sentinel)\n\
+                 try_compile(RES SOURCE_FROM_CONTENT main.c \"int main(void) {{ return 0; }}\" CMAKE_FLAGS {flags} OUTPUT_VARIABLE OUT NO_CACHE NO_LOG)\n"
+            )
+            .as_bytes(),
+        )?;
+        host.set_command_handler(|_, _, _| {
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                ..RunOutput::default()
+            })
+        })?;
+        let mut interp = interpreter(host.clone(), &root)?;
+        let outcome = interp.run_configure(&root, &root.join("build"), &[]);
+        assert_ne!(outcome.exit_code, 0, "flags={flags}");
+        let stderr = host.stream_bytes(Stream::Stderr).to_string();
+        assert!(stderr.contains(expected_error), "flags={flags}\n{stderr}");
+        assert!(
+            stderr.contains("Failed to configure test project build system."),
+            "flags={flags}\n{stderr}"
+        );
+        assert_eq!(interp.cx().var_or_empty(b"RES"), "FALSE");
+        assert_eq!(
+            interp.cx().var_or_empty(b"OUT"),
+            "",
+            "OUTPUT_VARIABLE must be empty on malformed CMAKE_FLAGS: flags={flags}"
+        );
+    }
+
+    // Project signature also rejects malformed `CMAKE_FLAGS` identically.
+    let host = Arc::new(PureHost::default());
+    let root = PathBuf::from(format!("{DRIVE}/work"));
+    host.seed_file(
+        &root.join("sub/CMakeLists.txt"),
+        b"cmake_minimum_required(VERSION 4.5)\nproject(Child NONE)\n",
+    )?;
+    host.seed_file(
+        &root.join("CMakeLists.txt"),
+        format!(
+            "cmake_minimum_required(VERSION 4.5)\n\
+             project(Parent NONE)\n\
+             set(PROJ_OUT sentinel)\n\
+             try_compile(PROJ_RES PROJECT Child SOURCE_DIR {DRIVE}/work/sub BINARY_DIR {DRIVE}/work/build/proj\n\
+               CMAKE_FLAGS \"-Werror -DFOO=1\" OUTPUT_VARIABLE PROJ_OUT NO_CACHE NO_LOG)\n"
+        )
+        .as_bytes(),
+    )?;
+    host.set_command_handler(|_, _, _| {
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            ..RunOutput::default()
+        })
+    })?;
+    let mut interp = interpreter(host.clone(), &root)?;
+    let outcome = interp.run_configure(&root, &root.join("build"), &[]);
+    assert_ne!(outcome.exit_code, 0);
+    let stderr = host.stream_bytes(Stream::Stderr).to_string();
+    assert!(
+        stderr.contains(r#"CMake Error: The warning category "error -DFOO=1" is not known."#),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("Failed to configure test project build system."),
+        "{stderr}"
+    );
+    assert_eq!(interp.cx().var_or_empty(b"PROJ_RES"), "FALSE");
+    assert_eq!(interp.cx().var_or_empty(b"PROJ_OUT"), "");
+    Ok(())
+}
+
+#[test]
+fn cmake_flags_orders_cache_ops_globs_warnings_and_preserves_static_entries() -> TestResult {
+    let host = Arc::new(PureHost::default());
+    let root = PathBuf::from(format!("{DRIVE}/work"));
+    host.seed_file(&root.join("probe-cc"), b"")?;
+    host.seed_file(
+        &root.join("init.cmake"),
+        b"set(OVERRIDDEN \"from_c\" CACHE STRING \"\" FORCE)\n\
+          set(CLEARED_A \"a\" CACHE STRING \"\" FORCE)\n\
+          set(CLEARED_B \"b\" CACHE STRING \"\" FORCE)\n\
+          set(KEPT_C \"c\" CACHE STRING \"\" FORCE)\n\
+          set(STATIC_KEEP \"pinned\" CACHE STATIC \"\" FORCE)\n",
+    )?;
+    host.seed_file(
+        &root.join("build/ok/rel_init.cmake"),
+        b"set(FROM_REL \"child_bin\" CACHE STRING \"\" FORCE)\n",
+    )?;
+    host.seed_file(
+        &root.join("build/ok/CMakeCache.txt"),
+        b"PREEXISTING_VAR:STRING=stale\n\
+          PREEXISTING_STATIC:STATIC=keep_disk\n\
+          \"A:B\":STATIC=quoted_static\n\
+          \"C:D\":STRING=quoted_remove\n",
+    )?;
+    host.seed_file(
+        &root.join("sub/CMakeLists.txt"),
+        b"cmake_minimum_required(VERSION 4.5)\n\
+          project(FlagChild C)\n\
+          set(ab \"A:B\")\n\
+          set(cd \"C:D\")\n\
+          file(WRITE \"${CMAKE_CURRENT_BINARY_DIR}/observed.txt\"\n\
+            \"${OVERRIDDEN}|${CLEARED_A}|${CLEARED_B}|${KEPT_C}|${STATIC_KEEP}|${PREEXISTING_VAR}|${PREEXISTING_STATIC}|${${ab}}|${${cd}}|${FROM_REL}\")\n\
+          add_executable(app main.c)\n",
+    )?;
+    host.seed_file(&root.join("sub/main.c"), b"int main(void) { return 0; }\n")?;
+    host.seed_file(
+        &root.join("CMakeLists.txt"),
+        format!(
+            "cmake_minimum_required(VERSION 4.5)\n\
+             project(Parent NONE)\n\
+             set(CMAKE_C_COMPILER {DRIVE}/work/probe-cc)\n\
+             try_compile(OK PROJECT FlagChild SOURCE_DIR {DRIVE}/work/sub BINARY_DIR {DRIVE}/work/build/ok TARGET app\n\
+               CMAKE_FLAGS -C {DRIVE}/work/init.cmake -C rel_init.cmake -DOVERRIDDEN=cli -UCLEARED_[AB] -USTATIC_KEEP -UPREEXISTING_* -UA:B -UC:D -WPolicy -WDeprecated -Wno-dev --no-warn-unused-cli --compile-no-warning-as-error --warn-uninitialized --check-system-vars --unrelated-flag\n\
+               OUTPUT_VARIABLE OK_OUT NO_CACHE NO_LOG)\n"
+        )
+        .as_bytes(),
+    )?;
+    host.set_command_handler(|_, _, _| {
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            ..RunOutput::default()
+        })
+    })?;
+    let mut interp = interpreter(host.clone(), &root)?;
+    let outcome = interp.run_configure(&root, &root.join("build"), &[]);
+    assert_eq!(
+        outcome.exit_code,
+        0,
+        "{}",
+        host.stream_bytes(Stream::Stderr)
+    );
+    assert_eq!(interp.cx().var_or_empty(b"OK"), "TRUE");
+    let observed = host.read(
+        &root.join("build/ok/observed.txt"),
+        ReadRange::All { limit: 4096 },
+    )?;
+    assert_eq!(
+        String::from_utf8(observed)?,
+        "cli|||c|pinned||keep_disk|quoted_static||child_bin"
+    );
+
+    // Non-`NotFound` existing cache failure (e.g., directory at `CMakeCache.txt`) must error cleanly.
+    let host_bad = Arc::new(PureHost::default());
+    host_bad.seed_file(
+        &root.join("sub/CMakeLists.txt"),
+        b"cmake_minimum_required(VERSION 4.5)\nproject(BadCache NONE)\n",
+    )?;
+    host_bad.create_dir_all(&root.join("build/bad_cache/CMakeCache.txt"))?;
+    host_bad.seed_file(
+        &root.join("CMakeLists.txt"),
+        format!(
+            "cmake_minimum_required(VERSION 4.5)\n\
+             project(Parent NONE)\n\
+             try_compile(BAD_CACHE PROJECT BadCache SOURCE_DIR {DRIVE}/work/sub BINARY_DIR {DRIVE}/work/build/bad_cache\n\
+               CMAKE_FLAGS -UFOO NO_CACHE NO_LOG)\n"
+        )
+        .as_bytes(),
+    )?;
+    host_bad.set_command_handler(|_, _, _| {
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            ..RunOutput::default()
+        })
+    })?;
+    let mut interp_bad = interpreter(host_bad.clone(), &root)?;
+    let outcome_bad = interp_bad.run_configure(&root, &root.join("build"), &[]);
+    assert_ne!(outcome_bad.exit_code, 0);
+    let stderr_bad = host_bad.stream_bytes(Stream::Stderr).to_string();
+    assert!(
+        stderr_bad.contains("CMakeCache.txt is not a regular file"),
+        "{stderr_bad}"
+    );
+    assert!(
+        stderr_bad.contains("Failed to configure test project build system."),
+        "{stderr_bad}"
+    );
+    assert_eq!(interp_bad.cx().var_or_empty(b"BAD_CACHE"), "FALSE");
+
+    // `-Werror=Deprecated` (case-normalized) promotes deprecation warnings in the child to errors.
+    let host2 = Arc::new(PureHost::default());
+    host2.seed_file(
+        &root.join("sub_dep/CMakeLists.txt"),
+        b"cmake_minimum_required(VERSION 4.5)\n\
+          project(DepChild NONE)\n\
+          message(DEPRECATION \"old interface\")\n",
+    )?;
+    host2.seed_file(
+        &root.join("CMakeLists.txt"),
+        format!(
+            "cmake_minimum_required(VERSION 4.5)\n\
+             project(Parent NONE)\n\
+             try_compile(DEP_RES PROJECT DepChild SOURCE_DIR {DRIVE}/work/sub_dep BINARY_DIR {DRIVE}/work/build/dep\n\
+               CMAKE_FLAGS -Werror=Deprecated OUTPUT_VARIABLE DEP_OUT NO_CACHE NO_LOG)\n"
+        )
+        .as_bytes(),
+    )?;
+    host2.set_command_handler(|_, _, _| {
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            ..RunOutput::default()
+        })
+    })?;
+    let mut interp2 = interpreter(host2.clone(), &root)?;
+    let outcome2 = interp2.run_configure(&root, &root.join("build"), &[]);
+    assert_ne!(outcome2.exit_code, 0);
+    let stderr2 = host2.stream_bytes(Stream::Stderr).to_string();
+    assert!(
+        stderr2.contains("Failed to configure test project build system."),
+        "{stderr2}"
+    );
+    assert_eq!(interp2.cx().var_or_empty(b"DEP_RES"), "FALSE");
+    Ok(())
+}

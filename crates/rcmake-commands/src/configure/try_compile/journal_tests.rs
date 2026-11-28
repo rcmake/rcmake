@@ -219,3 +219,48 @@ fn journal_checks_round_trip_non_utf8_unix_path() -> Result<(), Box<dyn std::err
     assert_eq!(JournalChecks::from_json(&parsed)?, checks);
     Ok(())
 }
+
+#[test]
+fn journal_deduplicates_subsumed_missing_checks_but_keeps_dangling_symlink() -> HostResult<()> {
+    let host = PureHost::default();
+    let scratch = Path::new("/work/scratch");
+    host.create_dir_all(scratch)?;
+    let missing = Path::new("/work/absent_header.h");
+    let dangling = Path::new("/work/dangling_link.h");
+    host.symlink(Path::new("/work/no_such_target.h"), dangling)?;
+
+    let journal_host = JournalHost::new(&host, scratch, JournalMode::Observe, None)?;
+    // Touching a genuinely absent path with Follow::No and Follow::Yes records both
+    // InputStamp::Missing and Check::FollowMissing, plus read_dir records OrderedDirectoryMissing.
+    assert!(journal_host.metadata(missing, Follow::No).is_err());
+    assert!(journal_host.metadata(missing, Follow::Yes).is_err());
+    assert!(journal_host.read_dir(missing).is_err());
+    // Touching a dangling symlink with Follow::Yes records Check::FollowMissing (NOT Missing).
+    assert!(journal_host.metadata(dangling, Follow::Yes).is_err());
+
+    let journal = journal_host.finish();
+    let (trace, checks) = journal
+        .pure_inputs()
+        .ok_or_else(|| HostError::unsupported("Expected pure journal."))?;
+    assert!(
+        trace
+            .iter()
+            .any(|stamp| matches!(stamp, InputStamp::Missing { path } if path == missing))
+    );
+    assert!(
+        !checks.0.iter().any(|(check, _)| matches!(
+            check,
+            Check::FollowMissing(path) | Check::OrderedDirectoryMissing(path) if path == missing
+        )),
+        "subsumed missing checks must be stripped when InputStamp::Missing covers the path"
+    );
+    assert!(
+        checks
+            .0
+            .iter()
+            .any(|(check, _)| matches!(check, Check::FollowMissing(path) if path == dangling)),
+        "dangling symlink Check::FollowMissing must be preserved"
+    );
+    assert!(checks.verify(&host));
+    Ok(())
+}

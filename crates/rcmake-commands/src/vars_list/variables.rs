@@ -56,6 +56,7 @@ pub(super) fn set(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
             );
         }
         let value = rest.first().map_or(b"".as_slice(), bytes);
+        crate::configure::flush_probe_publisher(cx);
         set_env_var(cx.host(), key, value, cfg!(windows));
     } else if let Some(key) = wrapped(name, b"CACHE{") {
         set_cache_keywords(cx, key, rest)?;
@@ -226,6 +227,7 @@ pub(super) fn unset(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
     }
     let name = bytes(name);
     if let Some(key) = wrapped(name, b"ENV{") {
+        crate::configure::flush_probe_publisher(cx);
         cx.host().env_set(key, None);
     } else if let Some(key) = wrapped(name, b"CACHE{") {
         cx.remove_cache_entry(key);

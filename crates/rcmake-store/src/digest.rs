@@ -83,6 +83,8 @@ impl FromJson for Digest {
 pub enum Domain {
     /// Compiler and platform probe results.
     ProbeV1,
+    /// `try_compile` prelude interpreter snapshots.
+    PreludeV1,
     /// FetchContent results.
     FetchV1,
     /// Configure results.
@@ -95,6 +97,7 @@ impl ToJson for Domain {
     fn to_json(&self) -> Value {
         Value::string(match self {
             Self::ProbeV1 => "ProbeV1",
+            Self::PreludeV1 => "PreludeV1",
             Self::FetchV1 => "FetchV1",
             Self::ConfigureV1 => "ConfigureV1",
             Self::BlobV1 => "BlobV1",
@@ -106,6 +109,7 @@ impl FromJson for Domain {
     fn from_json(value: &Value) -> Result<Self, FieldError> {
         match rcmake_json::str(value)? {
             "ProbeV1" => Ok(Self::ProbeV1),
+            "PreludeV1" => Ok(Self::PreludeV1),
             "FetchV1" => Ok(Self::FetchV1),
             "ConfigureV1" => Ok(Self::ConfigureV1),
             "BlobV1" => Ok(Self::BlobV1),
@@ -115,8 +119,9 @@ impl FromJson for Domain {
 }
 
 impl Domain {
-    pub(crate) const ALL: [Self; 4] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::ProbeV1,
+        Self::PreludeV1,
         Self::FetchV1,
         Self::ConfigureV1,
         Self::BlobV1,
@@ -126,6 +131,7 @@ impl Domain {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ProbeV1 => "probe-v1",
+            Self::PreludeV1 => "prelude-v1",
             Self::FetchV1 => "fetch-v1",
             Self::ConfigureV1 => "configure-v1",
             Self::BlobV1 => "blob-v1",

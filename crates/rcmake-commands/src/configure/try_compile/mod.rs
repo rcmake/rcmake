@@ -1,3 +1,5 @@
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -25,6 +27,7 @@ pub(in crate::configure) mod active;
 mod args;
 #[cfg(all(feature = "native", any(unix, windows)))]
 pub(super) mod cache;
+mod cache_glob;
 mod capture;
 mod child;
 mod imports;
@@ -34,7 +37,7 @@ mod log;
 #[cfg(all(feature = "native", any(unix, windows)))]
 pub(super) mod plan;
 #[cfg(all(feature = "native", any(unix, windows)))]
-mod prelude;
+pub(super) mod prelude;
 mod project;
 mod run;
 mod seed;
@@ -105,31 +108,44 @@ impl ProbeDirs {
                 let root = path::to_native(&cx.var_or_empty(b"CMAKE_BINARY_DIR"));
                 let parent = root.join("CMakeFiles/CMakeScratch");
                 let pid = cx.host().system().pid;
-                for _ in 0..64 {
+                let dir = allocate_scratch_dir(cx.host(), &parent, || {
                     let index = NEXT.fetch_add(1, Ordering::Relaxed);
-                    let dir = parent.join(format!("TryCompile-{pid:x}-{index:x}"));
-                    match cx.host().metadata(&dir, rcmake_host::Follow::No) {
-                        Ok(_) => continue,
-                        Err(error) if error.kind == std::io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(error_text(error)),
-                    }
-                    make_scratch(cx.host(), &dir)?;
-                    let source = match signature {
-                        Signature::Project { source, .. } => absolute(&dir, source),
-                        Signature::Sources { .. } => dir.clone(),
-                    };
-                    return Ok(Self {
-                        source,
-                        binary: dir.clone(),
-                        scratch: Some(dir),
-                    });
-                }
-                Err(CmdError::status(
-                    "Cannot allocate a scratch directory for the test build.",
-                ))
+                    let nanos = cx.host().monotonic().as_nanos();
+                    let nonce = RandomState::new().hash_one((pid, index, nanos));
+                    scratch_tag(pid, index, nonce)
+                })?;
+                let source = match signature {
+                    Signature::Project { source, .. } => absolute(&dir, source),
+                    Signature::Sources { .. } => dir.clone(),
+                };
+                Ok(Self {
+                    source,
+                    binary: dir.clone(),
+                    scratch: Some(dir),
+                })
             }
         }
     }
+}
+
+fn allocate_scratch_dir(
+    host: &dyn Host,
+    parent: &Path,
+    mut next_tag: impl FnMut() -> String,
+) -> Result<PathBuf, CmdError> {
+    make_scratch(host, parent)?;
+    for _ in 0..64 {
+        let tag = next_tag();
+        let dir = parent.join(format!("TryCompile-{tag}"));
+        match host.create_private_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error_text(error)),
+        }
+    }
+    Err(CmdError::status(
+        "Cannot allocate a scratch directory for the test build.",
+    ))
 }
 
 fn make_scratch(host: &dyn Host, dir: &Path) -> Result<(), CmdError> {
@@ -143,6 +159,24 @@ fn make_scratch(host: &dyn Host, dir: &Path) -> Result<(), CmdError> {
         return Err(CmdError::status("The scratch path must be a directory."));
     }
     Ok(())
+}
+
+/// Format a 6-character alphanumeric (`[0-9A-Za-z]`) scratch tag matching
+/// CMake's `TryCompile-XXXXXX` directory naming convention.
+fn scratch_tag(pid: u32, index: u64, nonce: u64) -> String {
+    const ALPHABET: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    let mut value =
+        (u64::from(pid) << 32) ^ index.wrapping_add(0x9e37_79b9_7f4a_7c15) ^ nonce.rotate_left(17);
+    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    value ^= value >> 31;
+    let mut out = String::with_capacity(6);
+    for _ in 0..6 {
+        let idx = (value % 62) as usize;
+        out.push(char::from(*ALPHABET.get(idx).unwrap_or(&b'0')));
+        value /= 62;
+    }
+    out
 }
 
 fn explicit_binary_dir(cx: &mut Cx<'_>, value: &[u8]) -> Result<PathBuf, CmdError> {
@@ -282,6 +316,15 @@ fn initialize_probe(
 ) {
     crate::hermetic::inherit(cx, child);
     #[cfg(all(feature = "native", any(unix, windows)))]
+    if let Some(runtime) = cx.session_data::<std::sync::Arc<active::ProbeRuntime>>() {
+        let runtime = std::sync::Arc::downgrade(runtime);
+        capture.attach_env_flush(std::sync::Arc::new(move || {
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.flush_publisher();
+            }
+        }));
+    }
+    #[cfg(all(feature = "native", any(unix, windows)))]
     if !journaled {
         super::platform_queries::inherit(cx, child);
         // Inherited standard error of a platform query belongs to the probe output.
@@ -332,7 +375,34 @@ fn build_probe(
         }
         Signature::Project { target, .. } => *target,
     };
-    let mut seed = TryCompileSeed::new(cx, options, source_signature);
+    let mut seed = match TryCompileSeed::new(cx, options, source_signature) {
+        Ok(seed) => seed,
+        Err(message) => {
+            let variables = seed::logged_variables(cx, probe_languages.as_deref());
+            let diagnostics: BString = format!("CMake Error: {message}\n").into();
+            cx.host()
+                .write_out(rcmake_host::Stream::Stderr, &diagnostics);
+            let result = ProbeResult {
+                max_start_depth: u32::MAX,
+                outcome: BuildOutcome {
+                    exit_code: 1,
+                    ..Default::default()
+                },
+                output: BString::default(),
+                diagnostics,
+                artifact: None,
+                failure: Some("Failed to configure test project build system."),
+            };
+            return apply_probe(
+                cx,
+                options,
+                dirs,
+                (build_var, run_var),
+                (&variables, first_source(signature)),
+                result,
+            );
+        }
+    };
     let imports = match (probe_languages.as_deref(), target) {
         (Some(languages), Some(target)) => {
             imports::discover(cx, options, &seed, languages, target, run_var.is_some())?
@@ -358,7 +428,10 @@ fn build_probe(
     }
     let save_cache = dirs.scratch.is_none() || cx.var_is_on(b"CMAKE_DEBUG_TRY_COMPILE");
     #[cfg(all(feature = "native", any(unix, windows)))]
-    let mut cached_probe = if run_var.is_none() {
+    let mut cached_probe = if run_var.is_none()
+        && seed.cache_ops.is_empty()
+        && seed.diag == rcmake_diag::DiagState::default()
+    {
         active::PreparedProbe::prepare(cx, signature, options, dirs, target, &seed, &imports)
     } else {
         None
@@ -414,7 +487,9 @@ fn build_probe(
     #[cfg(not(all(feature = "native", any(unix, windows))))]
     let journaled = false;
     #[cfg(all(feature = "native", any(unix, windows)))]
-    let (prewarm, prelude) = {
+    let (prewarm, prelude) = if child.bypasses_prelude_cache() {
+        (None, prelude::PreludePlan::Bypass)
+    } else {
         let (defines, enabled_languages) = child.seed_inputs();
         prelude::prepare(
             cx,
@@ -457,19 +532,24 @@ fn build_probe(
         .write_out(rcmake_host::Stream::Stderr, &result.diagnostics);
     // A cache hit does not configure the test project, so only silent probes are kept.
     #[cfg(all(feature = "native", any(unix, windows)))]
-    if let Some(probe) = cached_probe
-        && let Some(journal) = journal.and_then(|host| std::sync::Arc::try_unwrap(host).ok())
-    {
-        probe.record(
-            cx,
-            dirs,
-            build_var,
-            &result,
-            journal.finish(),
-            result.failure.is_none() && result.diagnostics.is_empty(),
-        );
+    if let Some(probe) = cached_probe {
+        let eligible = result.failure.is_none() && result.diagnostics.is_empty();
+        if let Some(journal) = journal.and_then(|host| std::sync::Arc::try_unwrap(host).ok()) {
+            probe.record(cx, dirs, build_var, &result, journal.finish(), eligible);
+        }
     }
-    let source = match signature {
+    apply_probe(
+        cx,
+        options,
+        dirs,
+        (build_var, run_var),
+        (&variables, first_source(signature)),
+        result,
+    )
+}
+
+fn first_source<'a>(signature: &Signature<'a>) -> Option<&'a [u8]> {
+    match signature {
         Signature::Sources { sources, .. } => sources.first().map(|source| match source {
             args::Source::File(file)
             | args::Source::Content(file, _)
@@ -477,15 +557,7 @@ fn build_probe(
             | args::Source::Copy(file, _) => *file,
         }),
         Signature::Project { .. } => None,
-    };
-    apply_probe(
-        cx,
-        options,
-        dirs,
-        (build_var, run_var),
-        (&variables, source),
-        result,
-    )
+    }
 }
 
 struct ProbeResult {
@@ -673,4 +745,45 @@ fn set_result(cx: &mut Cx<'_>, name: &[u8], value: BString, no_cache: bool) {
 fn split_byte(bytes: &[u8], byte: u8) -> Option<(&[u8], &[u8])> {
     let mut parts = bytes.splitn(2, |&value| value == byte);
     Some((parts.next()?, parts.next()?))
+}
+
+#[cfg(test)]
+mod scratch_tag_tests {
+    use std::path::Path;
+
+    use rcmake_host::{FileKind, Follow, Host, PureHost};
+
+    use super::{allocate_scratch_dir, scratch_tag};
+
+    #[test]
+    fn scratch_tag_matches_cmake_six_char_alphanumeric_format() {
+        let mut seen = std::collections::BTreeSet::new();
+        for pid in [1_u32, 42, 56, 77_602, 99_999] {
+            for index in 0..16_u64 {
+                let nonce = u64::from(pid).wrapping_mul(0x517c_c1b7_2722_0a95)
+                    ^ index.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                let tag = scratch_tag(pid, index, nonce);
+                assert_eq!(tag.len(), 6);
+                assert!(tag.bytes().all(|b| b.is_ascii_alphanumeric()));
+                assert!(seen.insert(tag));
+            }
+        }
+        assert_ne!(scratch_tag(56, 0, 1), scratch_tag(77_602, 0, 2));
+    }
+
+    #[test]
+    fn allocate_scratch_dir_uses_exclusive_create_and_retries_on_collision() {
+        let host = PureHost::default();
+        let parent = Path::new("/work/build/CMakeFiles/CMakeScratch");
+        host.create_dir_all(&parent.join("TryCompile-A1B2C3"))
+            .unwrap();
+        let mut tags = ["A1B2C3", "A1B2C3", "D4E5F6"].into_iter();
+        let allocated =
+            allocate_scratch_dir(&host, parent, || tags.next().unwrap_or("ZZZZZZ").to_owned())
+                .expect("should skip colliding existing directory and claim exclusive directory");
+        assert_eq!(allocated, parent.join("TryCompile-D4E5F6"));
+        let meta = host.metadata(&allocated, Follow::No).unwrap();
+        assert_eq!(meta.kind, FileKind::Dir);
+        assert_eq!(meta.mode & 0o777, 0o700);
+    }
 }

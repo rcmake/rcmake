@@ -1,8 +1,8 @@
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError};
 
 use rcmake_base::{BString, list};
 use rcmake_eval::{Cx, Interp, ProbeCacheMode, Services};
@@ -13,7 +13,8 @@ use crate::configure::lookahead::{
     lookahead_foreach,
 };
 use crate::configure::probe_pool::{
-    ChildBudget, ProbePool, ProbeQueue, WorkerContext, job_limit, physical_memory, reap_scratch,
+    ChildBudget, OwnedWorkerContext, ProbePool, ProbePublisher, ProbeQueue, job_limit,
+    physical_memory, reap_scratch,
 };
 
 use super::super::args::{Signature, Source};
@@ -30,16 +31,19 @@ use super::{PreparedProbe, ProbeGeneratorFacts, ProbeRuntime, compiler};
 static NEXT_SESSION_SCRATCH: AtomicU64 = AtomicU64::new(0);
 
 /// Isolated per-session scratch namespace kept outside the project source and build trees,
-/// removed automatically once all speculative workers have exited.
-struct SessionScratch<'a> {
-    host: &'a dyn Host,
+/// removed automatically once all background workers have exited.
+struct SessionScratch {
+    host: Arc<dyn Host>,
+    /// Worker scratch root (`.../s-<pid>-<nonce>-<seq>` or `.../s-.../l/w`).
     path: PathBuf,
+    /// Outer private per-session directory removed on drop.
+    cleanup: PathBuf,
 }
 
-impl<'a> SessionScratch<'a> {
-    fn create(host: &'a dyn Host, source: &Path, build: &Path) -> Option<Self> {
-        let user_root = isolated_scratch_parent(host, source, build)?;
-        reap_scratch(host, &user_root);
+impl SessionScratch {
+    fn create(host: Arc<dyn Host>, source: &Path, build: &Path) -> Option<Self> {
+        let user_root = isolated_scratch_parent(host.as_ref(), source, build)?;
+        reap_scratch(host.as_ref(), &user_root);
         let pid = host.system().pid;
         for _ in 0..16 {
             let seq = NEXT_SESSION_SCRATCH.fetch_add(1, Ordering::Relaxed);
@@ -47,9 +51,11 @@ impl<'a> SessionScratch<'a> {
             let session = user_root.join(format!("s-{pid:x}-{nonce:016x}-{seq:x}"));
             match host.create_private_dir(&session) {
                 Ok(()) => {
+                    let path = ensure_aliased_scratch_root(host.as_ref(), &session);
                     return Some(Self {
                         host,
-                        path: session,
+                        path,
+                        cleanup: session,
                     });
                 }
                 Err(error) if error.kind == std::io::ErrorKind::AlreadyExists => continue,
@@ -60,9 +66,64 @@ impl<'a> SessionScratch<'a> {
     }
 }
 
-impl Drop for SessionScratch<'_> {
+impl Drop for SessionScratch {
     fn drop(&mut self) {
-        let _ = self.host.remove_dir_all(&self.path);
+        let _ = self.host.remove_dir_all(&self.cleanup);
+    }
+}
+
+/// Keep the worker scratch root strictly inside the private `session` directory while
+/// ensuring `Token::Scratch` (`.../l/w`) and `Token::CanonicalScratch` (`.../r/w`) have
+/// distinct spellings on non-Windows hosts even when the user's `TMPDIR` is canonical.
+fn ensure_aliased_scratch_root(host: &dyn Host, session: &Path) -> PathBuf {
+    if host.system().sysname == b"Windows" {
+        return session.to_path_buf();
+    }
+    if host
+        .canonicalize(session)
+        .is_ok_and(|canon| canon != session)
+    {
+        return session.to_path_buf();
+    }
+    let real = session.join("r");
+    let link = session.join("l");
+    let work = link.join("w");
+    if host.create_private_dir(&real).is_ok()
+        && host.symlink(&real, &link).is_ok()
+        && host.create_private_dir(&work).is_ok()
+        && host
+            .metadata(&work, Follow::No)
+            .is_ok_and(|meta| meta.kind == FileKind::Dir)
+        && host.canonicalize(&work).is_ok_and(|canon| canon != work)
+    {
+        return work;
+    }
+    let _ = host.remove_dir_all(&work);
+    let _ = host.remove_file(&link);
+    let _ = host.remove_dir_all(&real);
+    session.to_path_buf()
+}
+
+/// Active background speculative lookahead pool and its isolated scratch tree.
+pub(super) struct ActiveProbePool {
+    // Declared before `scratch` so workers are cancelled and joined before the
+    // session scratch directory is removed on drop.
+    pool: ProbePool,
+    scratch: SessionScratch,
+}
+
+impl ActiveProbePool {
+    pub(super) fn drop_speculative_pending(&self) {
+        self.pool.drop_speculative_pending();
+    }
+
+    pub(super) fn finish(self, intervals: Option<&CompileIntervals>, build: &Path) {
+        let host = Arc::clone(&self.scratch.host);
+        self.pool.shutdown();
+        drop(self.scratch);
+        if let Some(intervals) = intervals {
+            let _ = intervals.write(host.as_ref(), build);
+        }
     }
 }
 
@@ -137,50 +198,129 @@ fn isolated_scratch_parent(host: &dyn Host, source: &Path, build: &Path) -> Opti
 }
 
 impl ProbeRuntime {
-    pub(in crate::configure) fn evaluate<R>(
-        &self,
-        interp: &mut Interp,
-        services: &Services,
-        evaluate: impl FnOnce(&mut Interp) -> R,
-    ) -> R {
+    pub(in crate::configure) fn start_pool(&self, interp: &mut Interp, services: &Services) {
         if matches!(self.mode, ProbeCacheMode::Verify | ProbeCacheMode::ReadOnly)
             || interp.has_command_observers()
         {
-            return evaluate(interp);
+            return;
         }
         let host = self.host.as_ref();
         if host
             .env_get(b"RCMAKE_ORACLE_MODE")
             .is_some_and(|value| value == b"1")
-            || job_limit(host, 0, services.speed.probe_jobs).requested <= 1
         {
-            return evaluate(interp);
+            return;
         }
-        let Some(scratch) = SessionScratch::create(host, &self.source, &self.build) else {
-            return evaluate(interp);
+        let memory = physical_memory(host);
+        let limit = job_limit(host, memory, services.speed.probe_jobs);
+        if limit.requested <= 1 {
+            return;
+        }
+        let cancel = services.cancel.clone().unwrap_or_default();
+        if self.mode == ProbeCacheMode::ReadWrite
+            && limit.effective > 1
+            && let Some(publisher) = ProbePublisher::spawn(
+                Arc::clone(&self.host),
+                self.store.clone(),
+                Arc::clone(&self.cache),
+                cancel.clone(),
+                Arc::clone(&self.store_generation),
+            )
+        {
+            let queue = publisher.queue();
+            *self
+                .publish_queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(queue);
+            let previous = self
+                .publisher
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .replace(publisher);
+            if let Some(previous) = previous {
+                previous.finish(false);
+            }
+        }
+        let Some(scratch) =
+            SessionScratch::create(Arc::clone(&self.host), &self.source, &self.build)
+        else {
+            return;
         };
-        let context = WorkerContext {
-            host,
-            store: &self.store,
-            cache: &self.cache,
-            scratch_root: &scratch.path,
+        let context = Arc::new(OwnedWorkerContext {
+            host: Arc::clone(&self.host),
+            store: self.store.clone(),
+            cache: Arc::clone(&self.cache),
+            scratch_root: scratch.path.clone(),
             process_verifier: None,
-        };
-        let result = ProbePool::scoped(
-            &context,
-            physical_memory(host),
-            services.speed.probe_jobs,
-            services.cancel.clone().unwrap_or_default(),
-            |pool| {
-                interp.add_session_data(pool.queue());
-                evaluate(interp)
-            },
-        );
-        drop(scratch);
-        if let Some(intervals) = &self.intervals {
-            let _ = intervals.write(host, &self.build);
+            store_generation: Arc::clone(&self.store_generation),
+        });
+        let pool = ProbePool::spawn(context, memory, services.speed.probe_jobs, cancel);
+        interp.add_session_data(pool.queue());
+        let previous = self
+            .pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(ActiveProbePool { pool, scratch });
+        if let Some(previous) = previous {
+            previous.finish(None, &self.build);
         }
-        result
+    }
+
+    pub(in crate::configure) fn end_configure(&self, ok: bool) {
+        if ok {
+            let slot = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(pool) = slot.as_ref() {
+                pool.drop_speculative_pending();
+            }
+        } else {
+            self.finish_pool(false);
+        }
+    }
+
+    pub(in crate::configure) fn finish_pool(&self, complete: bool) {
+        self.cancel_prefetch();
+        if !complete {
+            // Cancel queued store publication FIRST on failure so writes stop immediately
+            // before waiting for speculative lookahead workers to join.
+            *self
+                .publish_queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            let publisher = self
+                .publisher
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(publisher) = publisher {
+                publisher.finish(false);
+            }
+        }
+        let pool = self
+            .pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(pool) = pool {
+            pool.finish(
+                complete.then_some(self.intervals.as_deref()).flatten(),
+                &self.build,
+            );
+        }
+        if complete {
+            *self
+                .publish_queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+            let publisher = self
+                .publisher
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(publisher) = publisher {
+                publisher.finish(true);
+            }
+        }
+        self.join_prefetch();
     }
 }
 
@@ -443,7 +583,8 @@ impl PreparedProbe {
         let mut submitted = 0usize;
         let env_snapshot = self.runtime.env_snapshot();
         let environment = env_snapshot.raw.to_vec();
-        let template = super::TemplateCapture::new(&self.recipe.bindings);
+        let input_bindings = self.recipe.bindings.without_canonical_scratch();
+        let template = super::TemplateCapture::new(&input_bindings);
         // `self.recipe` does not change in this loop, so hash it at most once.
         let mut current_key = None;
         for (name, content) in candidates {
@@ -741,7 +882,8 @@ impl PreparedProbe {
             return;
         };
 
-        let template = super::TemplateCapture::new(&self.recipe.bindings);
+        let input_bindings = self.recipe.bindings.without_canonical_scratch();
+        let template = super::TemplateCapture::new(&input_bindings);
         let max_fanout = speculation_fanout_limit(cx);
         let mut submitted = 0usize;
         let env_snapshot = self.runtime.env_snapshot();
@@ -837,7 +979,8 @@ impl PreparedProbe {
             return;
         };
 
-        let template = super::TemplateCapture::new(&self.recipe.bindings);
+        let input_bindings = self.recipe.bindings.without_canonical_scratch();
+        let template = super::TemplateCapture::new(&input_bindings);
         let max_fanout = speculation_fanout_limit(cx);
         let mut submitted = 0usize;
         let env_snapshot = self.runtime.env_snapshot();
@@ -943,7 +1086,8 @@ impl PreparedProbe {
             return;
         };
 
-        let template = super::TemplateCapture::new(&self.recipe.bindings);
+        let input_bindings = self.recipe.bindings.without_canonical_scratch();
+        let template = super::TemplateCapture::new(&input_bindings);
         let max_fanout = speculation_fanout_limit(cx);
         let mut submitted = 0usize;
         let env_snapshot = self.runtime.env_snapshot();
@@ -1643,17 +1787,19 @@ impl SpeculativeExecution {
             journal.write(&scratch.join(file), &bytes, WriteMode::CreateNew)?;
         }
         let allow_failure = self.allow_failure
-            && !has_file_macro
-            && (scratch.as_os_str().len() <= 200
-                || scratch.as_os_str().len() <= self.target_dir_len);
+            && (self.target_dir_len == usize::MAX
+                || (!has_file_macro
+                    && (scratch.as_os_str().len() <= 200
+                        || scratch.as_os_str().len() <= self.target_dir_len)));
         let scratch = PathBuf::from(scratch);
         let dirs = ProbeDirs {
             source: scratch.clone(),
             binary: scratch.clone(),
             scratch: Some(scratch),
         };
+        let run_host: Arc<dyn Host> = Arc::clone(&journal) as Arc<dyn Host>;
         let (result, recursion_exceeded) = self.child.run(
-            Arc::clone(&journal) as Arc<dyn Host>,
+            run_host,
             &dirs,
             ChildBuild {
                 target: Some(&self.target),

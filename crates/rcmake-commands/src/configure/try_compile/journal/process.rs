@@ -4,7 +4,11 @@ use super::*;
 use depfile::missing_input_diagnostic;
 
 impl JournalHost<'_> {
-    pub(super) fn verified_platform_query(&self, request: &RunRequest) -> Option<RunOutput> {
+    pub(super) fn verified_platform_query(
+        &self,
+        request: &RunRequest,
+        max_output: Option<usize>,
+    ) -> Option<RunOutput> {
         if !self.private_path(&request.cwd) {
             return None;
         }
@@ -15,11 +19,34 @@ impl JournalHost<'_> {
         {
             return None;
         }
-        let mut request = request.clone();
-        super::super::plan::process_environment(&mut request.env);
-        self.verify_process
+        let mut normalized = request.clone();
+        super::super::plan::process_environment(&mut normalized.env);
+        let allow_live = self.mode == JournalMode::Observe;
+        let (output, stamps) = self
+            .verify_process
             .as_deref()?
-            .recorded_platform_query(&request)
+            .platform_query_observation(&normalized, allow_live)?;
+        if max_output
+            .is_some_and(|limit| output.stdout.len().saturating_add(output.stderr.len()) > limit)
+        {
+            return None;
+        }
+        for stamp in &stamps {
+            if let InputStamp::FileHash { path, .. } = stamp
+                && self.record_dependency(path).is_err()
+            {
+                return None;
+            }
+        }
+        if !stamps.is_empty() {
+            let mut state = self.state();
+            for stamp in stamps {
+                state.stamp(stamp);
+            }
+        }
+        self.verified_platform_queries
+            .fetch_add(1, Ordering::AcqRel);
+        Some(output)
     }
 
     fn limit_speculative_request(&self, request: &mut RunRequest) -> HostResult<()> {
@@ -197,6 +224,7 @@ impl JournalHost<'_> {
         spawn: FileTime,
         result: &HostResult<RunOutput>,
         preflight: Option<&[InputStamp]>,
+        precomputed: Option<Option<DependencyClosure>>,
     ) {
         let Some(preflight) = preflight else {
             return;
@@ -218,7 +246,14 @@ impl JournalHost<'_> {
             self.mark_impure(ImpureReason::UnverifiedProcess);
             return;
         };
-        let Some(closure) = verifier.dependencies(request, output, preflight) else {
+        let closure = match precomputed {
+            Some(Some(evidence)) => {
+                verifier.finalize_parallel_evidence(request, output, preflight, evidence)
+            }
+            Some(None) => None,
+            None => verifier.dependencies(request, output, preflight),
+        };
+        let Some(closure) = closure else {
             self.mark_impure(ImpureReason::UnverifiedProcess);
             return;
         };

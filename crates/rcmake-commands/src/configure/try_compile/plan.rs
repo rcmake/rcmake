@@ -360,6 +360,9 @@ fn keep_process_variable(name: &[u8]) -> bool {
             | b"CIRCLE_BUILD_NUM"
             | b"RCMAKE_PROBE_PURITY_LOG"
             | b"RCMAKE_MEASURE_PROBE_INTERVALS"
+            | b"RCMAKE_MEASURE_PRELUDE"
+            | b"RCMAKE_NO_PRELUDE_REUSE"
+            | b"RCMAKE_NO_PRELUDE_CACHE"
             | b"RCMAKE_PROBE_JOBS"
             | b"RCMAKE_PROBE_CACHE_DIR"
     )

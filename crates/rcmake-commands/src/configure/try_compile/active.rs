@@ -1,23 +1,27 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::time::Duration;
 
 use rcmake_base::BString;
 use rcmake_build::BuildOutcome;
 use rcmake_diag::{Effect, MessageKind};
 use rcmake_eval::{Cx, LedgerLevel, ProbeCacheMode, Services};
-use rcmake_host::{FileKind, Follow, Host, ReadRange, path};
+use rcmake_host::{
+    CommandSpec, FileKind, Follow, Host, Input, Output, ProcessResult, ReadRange, RunRequest, path,
+};
 use rcmake_store::{Digest, Domain, KeyHasher, StoreConfig, StoreMode, TraceMemo};
 
 use crate::configure::build_tool_facts::BuildToolFacts;
+use crate::configure::probe_pool::{EnqueueResult, ProbePublisher, PublishQueue, TakeResult};
 
 use super::args::{Options, Signature, Source};
-use super::cache::{Artifact, ObservedOutcome, ProbeCache, VerifyContext};
+use super::cache::{Artifact, ObservedOutcome, PreparedPublish, ProbeCache, VerifyContext};
 use super::journal::{CompileIntervals, Journal, JournalHost};
 use super::plan::{
     Admission, PathBindings, ProbeEligibility, ProbeRecipe, RcmakeBuildId, ReuseScope, Templated,
-    compute_probe_key, process_environment_fingerprint,
+    compute_probe_key, process_environment, process_environment_fingerprint,
 };
 use super::seed::TryCompileSeed;
 use super::template::TemplateCapture;
@@ -27,43 +31,146 @@ mod compiler;
 mod remote;
 mod speculate;
 
+/// Single-flight session cache for the handle-bound SHA-256 of the running `rcmake` binary.
+#[derive(Default)]
+struct ExecutableDigest {
+    once: OnceLock<Option<Digest>>,
+    inflight: Mutex<bool>,
+    ready: Condvar,
+    foreground_waiters: AtomicUsize,
+}
+
+struct ExeInflightGuard<'a>(&'a ExecutableDigest);
+
+impl Drop for ExeInflightGuard<'_> {
+    fn drop(&mut self) {
+        *self
+            .0
+            .inflight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = false;
+        self.0.ready.notify_all();
+    }
+}
+
+struct ExeWaiterGuard<'a>(&'a ExecutableDigest);
+
+impl Drop for ExeWaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.0.foreground_waiters.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl ExecutableDigest {
+    fn prefetch(&self, host: &dyn Host, cancel: &AtomicBool) {
+        if self.once.get().is_some() || cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        {
+            let mut active = self.inflight.lock().unwrap_or_else(PoisonError::into_inner);
+            if *active || self.once.get().is_some() {
+                return;
+            }
+            *active = true;
+        }
+        let _guard = ExeInflightGuard(self);
+        let Ok(exe) = host.current_exe() else {
+            return;
+        };
+        let should_cancel = || {
+            cancel.load(Ordering::Relaxed) && self.foreground_waiters.load(Ordering::Acquire) == 0
+        };
+        if let Ok(digest) = rcmake_store::file_digest_cancellable(host, &exe, &should_cancel)
+            && !should_cancel()
+        {
+            let _ = self.once.set(Some(digest));
+        }
+    }
+
+    fn get_or_init(&self, host: &dyn Host, memo: &TraceMemo) -> Option<Digest> {
+        if let Some(&digest) = self.once.get() {
+            return digest;
+        }
+        let guard = {
+            let mut active = self.inflight.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if let Some(&digest) = self.once.get() {
+                    return digest;
+                }
+                if *active {
+                    self.foreground_waiters.fetch_add(1, Ordering::AcqRel);
+                    let _waiter = ExeWaiterGuard(self);
+                    while *active {
+                        active = self
+                            .ready
+                            .wait(active)
+                            .unwrap_or_else(PoisonError::into_inner);
+                    }
+                    continue;
+                }
+                *active = true;
+                break ExeInflightGuard(self);
+            }
+        };
+        let digest = host
+            .current_exe()
+            .ok()
+            .and_then(|exe| memo.file_digest(host, &exe).ok());
+        let value = *self.once.get_or_init(|| digest);
+        drop(guard);
+        value
+    }
+}
+
 pub(in crate::configure) struct ProbeRuntime {
     host: Arc<dyn Host>,
     journal_host: Arc<dyn Host>,
     store: StoreConfig,
-    cache: ProbeCache,
+    cache: Arc<ProbeCache>,
     mode: ProbeCacheMode,
     source: PathBuf,
     build: PathBuf,
-    executable: OnceLock<Option<Digest>>,
+    executable: Arc<ExecutableDigest>,
     compiler: compiler::SessionEvidence,
     intervals: Option<Arc<CompileIntervals>>,
     purity_log: Option<PathBuf>,
     remote: Option<remote::RemoteProbe>,
-    /// The background toolchain prefetch, once it starts.
-    prefetch: OnceLock<Prefetch>,
-}
-
-/// A background toolchain prefetch and its cancel flag.
-struct Prefetch {
-    cancel: Arc<AtomicBool>,
-    worker: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+    parallel_evidence_link: bool,
+    /// Background speculative lookahead worker pool spanning configure.
+    pool: Mutex<Option<speculate::ActiveProbePool>>,
+    /// Bounded ordered FIFO background publisher for foreground probe entries.
+    publisher: Mutex<Option<ProbePublisher>>,
+    /// Handle for enqueueing and coordinating with [`Self::publisher`].
+    publish_queue: Mutex<Option<PublishQueue>>,
+    /// Monotonic generation bumped when any worker or publisher commits/observes a store entry.
+    store_generation: Arc<AtomicU64>,
+    /// Shared cancellation flag for background prefetch threads.
+    prefetch_cancel: Arc<AtomicBool>,
+    /// Background `rcmake` executable pre-hash worker, once started.
+    exec_prefetch: OnceLock<Mutex<Option<std::thread::JoinHandle<()>>>>,
+    /// Background toolchain & SDK prefetch worker, once started.
+    toolchain_prefetch: OnceLock<Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 
 impl Drop for ProbeRuntime {
     fn drop(&mut self) {
-        // Stop the prefetch at its next step, then wait for its bounded current step.
-        if let Some(prefetch) = self.prefetch.get() {
-            prefetch.cancel.store(true, Ordering::Relaxed);
-            if let Some(worker) = prefetch
-                .worker
-                .lock()
-                .ok()
-                .and_then(|mut worker| worker.take())
-            {
-                let _ = worker.join();
-            }
+        self.cancel_prefetch();
+        // Cancel the publisher first so queued store writes stop immediately before waiting
+        // for speculative lookahead workers to join.
+        if let Ok(mut slot) = self.publish_queue.lock() {
+            *slot = None;
         }
+        if let Ok(mut slot) = self.publisher.lock()
+            && let Some(publisher) = slot.take()
+        {
+            publisher.finish(false);
+        }
+        if let Ok(mut slot) = self.pool.lock()
+            && let Some(pool) = slot.take()
+        {
+            pool.finish(None, &self.build);
+        }
+        self.join_prefetch();
     }
 }
 
@@ -118,20 +225,40 @@ impl ProbeRuntime {
         } else if let Some(host) = generation {
             cache.memo = Arc::new(TraceMemo::with_generation(host));
         }
+        let parallel_evidence_link = {
+            let hw = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+            let sys_cpus = (host.system().cpu_count as usize).max(1);
+            let requested = services
+                .speed
+                .probe_jobs
+                .or_else(|| {
+                    host.env_get(b"RCMAKE_PROBE_JOBS")
+                        .and_then(|value| std::str::from_utf8(&value).ok()?.parse().ok())
+                })
+                .map_or(sys_cpus.min(4), std::num::NonZeroUsize::get);
+            hw >= 2 && sys_cpus >= 2 && requested > 1
+        };
         Some(Self {
             host,
             journal_host,
             intervals,
             purity_log,
             store,
-            cache,
+            cache: Arc::new(cache),
             mode,
             source: source.to_owned(),
             build: build.to_owned(),
-            executable: OnceLock::new(),
+            executable: Arc::new(ExecutableDigest::default()),
             compiler: compiler::SessionEvidence::default(),
             remote,
-            prefetch: OnceLock::new(),
+            parallel_evidence_link,
+            pool: Mutex::new(None),
+            publisher: Mutex::new(None),
+            publish_queue: Mutex::new(None),
+            store_generation: Arc::new(AtomicU64::new(0)),
+            prefetch_cancel: Arc::new(AtomicBool::new(false)),
+            exec_prefetch: OnceLock::new(),
+            toolchain_prefetch: OnceLock::new(),
         })
     }
 
@@ -145,41 +272,169 @@ impl ProbeRuntime {
         &self.host
     }
 
+    /// Return the configured local cache store settings.
+    pub(super) fn store_config(&self) -> &StoreConfig {
+        &self.store
+    }
+
+    /// Return the session probe cache handle (for sharing `StoreSession` and `TraceMemo`).
+    pub(super) fn probe_cache(&self) -> &Arc<ProbeCache> {
+        &self.cache
+    }
+
+    /// Return the parent build directory for this configure session.
+    pub(super) fn build_dir(&self) -> &Path {
+        &self.build
+    }
+
+    /// Return the SHA-256 digest of the running `rcmake` executable, if available.
+    pub(super) fn executable_digest(&self) -> Option<Digest> {
+        self.executable()
+    }
+
+    /// Flush any queued foreground probe publications before shared process state mutates.
+    pub(in crate::configure) fn flush_publisher(&self) {
+        let queue = self
+            .publish_queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(queue) = queue {
+            queue.flush();
+        }
+    }
+
     /// Return a cached environment snapshot keyed by `Host::env_epoch`.
     pub(super) fn env_snapshot(&self) -> super::plan::CachedEnv {
         self.cache.env_snapshot(self.host.as_ref())
     }
 
-    /// Start background work that warms the session memo for a C-family compiler.
+    /// Return `true` when `entries/probe-v1` exists in the local cache store.
+    fn has_local_probe_entries(&self) -> bool {
+        let dir = self
+            .store
+            .root
+            .join("entries")
+            .join(Domain::ProbeV1.as_str());
+        self.host
+            .metadata_fresh(&dir, Follow::Yes)
+            .is_ok_and(|meta| meta.kind == FileKind::Dir)
+    }
+
+    /// Return `true` when local `ReadOnly` mode has no remote store, no purity log,
+    /// and no `entries/probe-v1` directory yet — allowing an immediate miss before
+    /// toolchain discovery or templating.
+    fn skip_empty_readonly(&self) -> bool {
+        self.mode == ProbeCacheMode::ReadOnly
+            && self.remote.is_none()
+            && self.purity_log.is_none()
+            && !self.has_local_probe_entries()
+    }
+
+    fn cancel_prefetch(&self) {
+        self.prefetch_cancel.store(true, Ordering::Release);
+    }
+
+    fn join_prefetch(&self) {
+        for slot in [&self.exec_prefetch, &self.toolchain_prefetch] {
+            if let Some(worker) = slot
+                .get()
+                .and_then(|mutex| mutex.lock().ok())
+                .and_then(|mut worker| worker.take())
+            {
+                let _ = worker.join();
+            }
+        }
+    }
+
+    fn store_generation(&self) -> u64 {
+        self.store_generation.load(Ordering::Acquire)
+    }
+
+    fn wait_for_publish(&self, key: Digest) -> bool {
+        let queue = self
+            .publish_queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        queue.is_some_and(|queue| queue.wait_for(key))
+    }
+
+    fn enqueue_publish(&self, job: PreparedPublish) -> EnqueueResult {
+        let queue = self
+            .publish_queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match queue {
+            Some(queue) => queue.enqueue(job),
+            None => EnqueueResult::SyncFallback(Box::new(job)),
+        }
+    }
+
+    /// Start background handle-bound SHA-256 hashing of the running `rcmake` binary.
     ///
-    /// The work overlaps compiler identification. It hashes the Rcmake executable
-    /// and, on Darwin, the SDK settings file, and it walks the SDK search
-    /// directories of the admitted system root. It runs no process. Every
-    /// result stays a candidate that the memo checks again with fresh queries
-    /// before use. The work runs only once per session, never in verification
-    /// mode, and only on a host with reliable directory stamps.
-    pub(in crate::configure) fn prefetch_toolchain(&self, sysroot: Option<PathBuf>) {
-        if self.mode == ProbeCacheMode::Verify || !self.host.directory_times_track_names() {
+    /// Populates the session `OnceLock` in normal non-verify modes before compiler
+    /// identification finishes. Cancelled cleanly if the session drops early.
+    pub(in crate::configure) fn prefetch_executable(&self) {
+        if self.mode == ProbeCacheMode::Verify
+            || self.skip_empty_readonly()
+            || self.executable.once.get().is_some()
+            || self.prefetch_cancel.load(Ordering::Relaxed)
+        {
             return;
         }
-        let cancel = Arc::new(AtomicBool::new(false));
-        let prefetch = Prefetch {
-            cancel: Arc::clone(&cancel),
-            worker: std::sync::Mutex::new(None),
-        };
-        if self.prefetch.set(prefetch).is_err() {
+        if self.exec_prefetch.set(Mutex::new(None)).is_err() {
+            return;
+        }
+        let live = Arc::clone(&self.host);
+        let executable = Arc::clone(&self.executable);
+        let cancel = Arc::clone(&self.prefetch_cancel);
+        let worker = std::thread::Builder::new()
+            .name("rcmake-exe-prefetch".into())
+            .spawn(move || executable.prefetch(live.as_ref(), &cancel));
+        if let (Ok(worker), Some(slot)) = (worker, self.exec_prefetch.get())
+            && let Ok(mut guard) = slot.lock()
+        {
+            *guard = Some(worker);
+        }
+    }
+
+    /// Start background work that warms the session memo for a C-family compiler.
+    ///
+    /// Overlaps compiler identification (`CMakeDetermine<LANG>Compiler.cmake`). Pre-hashes
+    /// the `rcmake` executable, resolved compiler driver / linker / `xcrun` / `SDKSettings.json`,
+    /// and walks the SDK search directories in parallel. Single-flight deduplication in
+    /// [`TraceMemo`] shares every in-flight hash and walk with foreground discovery.
+    pub(in crate::configure) fn prefetch_toolchain(
+        &self,
+        sysroot: Option<PathBuf>,
+        compilers: Vec<PathBuf>,
+        has_cxx: bool,
+    ) {
+        if self.mode == ProbeCacheMode::Verify
+            || self.skip_empty_readonly()
+            || self.prefetch_cancel.load(Ordering::Relaxed)
+        {
+            return;
+        }
+        self.prefetch_executable();
+        if self.toolchain_prefetch.set(Mutex::new(None)).is_err() {
             return;
         }
         let live = Arc::clone(&self.host);
         let memo = Arc::clone(&self.cache.memo);
+        let cancel = Arc::clone(&self.prefetch_cancel);
         // A failure to start the thread only removes the speedup.
         let worker = std::thread::Builder::new()
             .name("rcmake-toolchain-prefetch".into())
-            .spawn(move || prefetch_toolchain(&live, &memo, sysroot, &cancel));
-        if let (Ok(worker), Some(prefetch)) = (worker, self.prefetch.get())
-            && let Ok(mut slot) = prefetch.worker.lock()
+            .spawn(move || {
+                prefetch_toolchain(&live, &memo, sysroot, compilers, has_cxx, &cancel);
+            });
+        if let (Ok(worker), Some(slot)) = (worker, self.toolchain_prefetch.get())
+            && let Ok(mut guard) = slot.lock()
         {
-            *slot = Some(worker);
+            *guard = Some(worker);
         }
     }
 
@@ -189,10 +444,8 @@ impl ProbeRuntime {
             let exe = self.host.current_exe().ok()?;
             return rcmake_store::file_digest(self.host.as_ref(), &exe).ok();
         }
-        *self.executable.get_or_init(|| {
-            let exe = self.host.current_exe().ok()?;
-            self.cache.memo.file_digest(self.host.as_ref(), &exe).ok()
-        })
+        self.executable
+            .get_or_init(self.host.as_ref(), &self.cache.memo)
     }
 }
 
@@ -296,7 +549,13 @@ impl PreparedProbe {
         seed: &TryCompileSeed,
         imports: &[(rcmake_model::Target, Vec<BString>)],
     ) -> Option<Self> {
+        if !seed.cache_ops.is_empty() || seed.diag != rcmake_diag::DiagState::default() {
+            return None;
+        }
         let runtime = Arc::clone(cx.session_data::<Arc<ProbeRuntime>>()?);
+        if runtime.skip_empty_readonly() {
+            return None;
+        }
 
         let Signature::Sources {
             base: None,
@@ -380,7 +639,7 @@ impl PreparedProbe {
                 &env_snapshot,
             )
         };
-        let compiler = if runtime.executable.get().is_none() {
+        let compiler = if runtime.executable.once.get().is_none() {
             // The first probe hashes the Rcmake executable while it selects the compiler.
             crate::configure::concurrent::join(|| runtime.executable(), || select(cx)).1
         } else {
@@ -398,7 +657,8 @@ impl PreparedProbe {
                 ReadRange::All { limit: 1 << 20 },
             )
             .ok()?;
-        let template = TemplateCapture::new(&bindings);
+        let input_bindings = bindings.without_canonical_scratch();
+        let template = TemplateCapture::new(&input_bindings);
         let files = BTreeMap::from([
             (BString::from("CMakeLists.txt"), template.capture(&project)?),
             (name, Templated::literal(&contents)?),
@@ -464,45 +724,110 @@ impl PreparedProbe {
         let runtime = &self.runtime;
         let host = runtime.host.as_ref();
         let need_artifact = options.has(b"COPY_FILE") || runtime.mode == ProbeCacheMode::Verify;
+        let key = compute_probe_key(&self.recipe);
+        // Coordinate with any in-flight ordered foreground publisher for the same key
+        // BEFORE checking the store, avoiding both TOCTOU races and redundant lookups.
+        let _ = runtime.wait_for_publish(key);
+        let gen_before = runtime.store_generation();
         let result = runtime
             .cache
             .lookup_for_probe(host, &runtime.store, &self.recipe, need_artifact)
             .or_else(|| {
                 let queue = cx.session_data::<crate::configure::probe_pool::ProbeQueue>()?;
-                let spec = queue.take(compute_probe_key(&self.recipe))?;
-                if runtime.mode == ProbeCacheMode::Off {
-                    return super::cache::rebind_speculation(
-                        host,
-                        &self.recipe,
-                        runtime.env_snapshot().fingerprint,
-                        spec,
-                    );
+                match queue.take(key) {
+                    TakeResult::NotQueued => {
+                        if runtime.mode == ProbeCacheMode::Off
+                            || runtime.store_generation() == gen_before
+                        {
+                            return None;
+                        }
+                        runtime.cache.lookup_uncounted_for_probe(
+                            host,
+                            &runtime.store,
+                            &self.recipe,
+                            need_artifact,
+                        )
+                    }
+                    TakeResult::Waited => {
+                        if runtime.mode == ProbeCacheMode::Off {
+                            return None;
+                        }
+                        runtime.cache.lookup_uncounted_for_probe(
+                            host,
+                            &runtime.store,
+                            &self.recipe,
+                            need_artifact,
+                        )
+                    }
+                    TakeResult::Ready(spec) => {
+                        let spec = *spec;
+                        if runtime.mode == ProbeCacheMode::Off {
+                            return super::cache::rebind_speculation(
+                                host,
+                                &self.recipe,
+                                runtime.env_snapshot().fingerprint,
+                                spec,
+                            );
+                        }
+                        if runtime.mode == ProbeCacheMode::ReadWrite
+                            && runtime.remote.is_none()
+                            && runtime.purity_log.is_none()
+                        {
+                            let (observed, prepared) =
+                                super::cache::rebind_speculation_with_publish(
+                                    host,
+                                    &self.recipe,
+                                    runtime.env_snapshot().fingerprint,
+                                    need_artifact,
+                                    spec,
+                                )?;
+                            if let EnqueueResult::SyncFallback(prepared) =
+                                runtime.enqueue_publish(prepared)
+                            {
+                                let status = runtime.cache.commit_prepared_publish(
+                                    host,
+                                    &runtime.store,
+                                    *prepared,
+                                    || {
+                                        cx.services()
+                                            .cancel
+                                            .as_ref()
+                                            .is_some_and(rcmake_eval::CancelToken::is_cancelled)
+                                    },
+                                );
+                                if status.available() {
+                                    runtime.store_generation.fetch_add(1, Ordering::Release);
+                                }
+                            }
+                            return Some(observed);
+                        }
+                        if !runtime
+                            .cache
+                            .publish_uncounted(
+                                host,
+                                &runtime.store,
+                                &spec.recipe,
+                                &spec.outcome,
+                                &spec.journal,
+                                || {
+                                    cx.services()
+                                        .cancel
+                                        .as_ref()
+                                        .is_some_and(rcmake_eval::CancelToken::is_cancelled)
+                                },
+                            )
+                            .available()
+                        {
+                            return None;
+                        }
+                        runtime.cache.lookup_uncounted_for_probe(
+                            host,
+                            &runtime.store,
+                            &self.recipe,
+                            need_artifact,
+                        )
+                    }
                 }
-                if !runtime
-                    .cache
-                    .publish_uncounted(
-                        host,
-                        &runtime.store,
-                        &spec.recipe,
-                        &spec.outcome,
-                        &spec.journal,
-                        || {
-                            cx.services()
-                                .cancel
-                                .as_ref()
-                                .is_some_and(rcmake_eval::CancelToken::is_cancelled)
-                        },
-                    )
-                    .available()
-                {
-                    return None;
-                }
-                runtime.cache.lookup_uncounted_for_probe(
-                    host,
-                    &runtime.store,
-                    &self.recipe,
-                    need_artifact,
-                )
             })
             .or_else(|| {
                 runtime
@@ -564,6 +889,7 @@ impl PreparedProbe {
         .map(|journal| {
             journal
                 .with_trace_memo(Arc::clone(&self.runtime.cache.memo))
+                .with_parallel_evidence(self.runtime.parallel_evidence_link)
                 .with_bound_inputs(self.bound.clone())
                 .with_impurity_sites(self.runtime.purity_log.is_some())
         })
@@ -571,7 +897,7 @@ impl PreparedProbe {
     }
 
     pub(super) fn record(
-        &self,
+        self,
         cx: &mut Cx<'_>,
         dirs: &ProbeDirs,
         name: &[u8],
@@ -630,17 +956,50 @@ impl PreparedProbe {
                 );
             }
         }
-        let published = (!fresh.compiled || fresh.artifact.is_some())
-            && journal.output().is_empty()
-            && runtime
-                .cache
-                .publish(host, &runtime.store, &self.recipe, &fresh, &journal)
-                .available();
-        if let Some(log) = &runtime.purity_log {
-            self.log_purity(log, name, &journal, published);
+        if runtime.purity_log.is_some() || runtime.remote.is_some() {
+            let published = (!fresh.compiled || fresh.artifact.is_some())
+                && journal.output().is_empty()
+                && runtime
+                    .cache
+                    .publish(host, &runtime.store, &self.recipe, &fresh, &journal)
+                    .available();
+            if let Some(log) = &runtime.purity_log {
+                self.log_purity(log, name, &journal, published);
+            }
+            if published && let Some(remote) = &runtime.remote {
+                remote.put(host, &runtime.store, &self.recipe);
+            }
+            return;
         }
-        if published && let Some(remote) = &runtime.remote {
-            remote.put(host, &runtime.store, &self.recipe);
+        if (fresh.compiled && fresh.artifact.is_none()) || !journal.output().is_empty() {
+            return;
+        }
+        match runtime
+            .cache
+            .prepare_publish(host, &runtime.store, self.recipe, fresh, journal)
+        {
+            Ok(prepared) => {
+                if let EnqueueResult::SyncFallback(prepared) = runtime.enqueue_publish(prepared) {
+                    let status = runtime.cache.commit_prepared_publish(
+                        host,
+                        &runtime.store,
+                        *prepared,
+                        || {
+                            cx.services()
+                                .cancel
+                                .as_ref()
+                                .is_some_and(rcmake_eval::CancelToken::is_cancelled)
+                        },
+                    );
+                    if status.available() {
+                        runtime.store_generation.fetch_add(1, Ordering::Release);
+                    }
+                    runtime.cache.record_publish_outcome(&status);
+                }
+            }
+            Err(status) => {
+                runtime.cache.record_publish_outcome(&status);
+            }
         }
     }
 
@@ -674,6 +1033,8 @@ impl PreparedProbe {
     }
 }
 
+type SeedDigestParts = (Digest, std::collections::BTreeSet<PathBuf>);
+
 fn seed_digest(
     cx: &Cx<'_>,
     defines: &[rcmake_eval::CacheDefine],
@@ -681,7 +1042,7 @@ fn seed_digest(
     probe_languages: &[BString],
     template: &TemplateCapture<'_>,
     host: &dyn Host,
-) -> Option<(Digest, std::collections::BTreeSet<PathBuf>)> {
+) -> Option<SeedDigestParts> {
     let command = cx.var_or_empty(b"CMAKE_COMMAND");
     let platform = path::to_native(&cx.var_or_empty(b"CMAKE_PLATFORM_INFO_DIR"));
     seed_digest_with(
@@ -703,7 +1064,7 @@ fn seed_digest_peek(
     probe_languages: &[BString],
     template: &TemplateCapture<'_>,
     host: &dyn Host,
-) -> Option<(Digest, std::collections::BTreeSet<PathBuf>)> {
+) -> Option<SeedDigestParts> {
     let command = cx
         .peek_var(b"CMAKE_COMMAND")
         .map_or(&[][..], |v| v.as_slice());
@@ -733,7 +1094,7 @@ fn seed_digest_with(
     probe_languages: &[BString],
     template: &TemplateCapture<'_>,
     host: &dyn Host,
-) -> Option<(Digest, std::collections::BTreeSet<PathBuf>)> {
+) -> Option<SeedDigestParts> {
     let mut bound = std::collections::BTreeSet::new();
     let mut key = KeyHasher::new(Domain::ProbeV1);
     key.field(6, format!("{:?}", cx.limits()).as_bytes());
@@ -810,45 +1171,184 @@ fn read_artifact(host: &dyn Host, dirs: &ProbeDirs, file: &Path) -> Option<Artif
 mod tests;
 
 /// Warm `memo` with digests and SDK listings that a C-family probe needs.
+///
+/// Runs file pre-hashing (`clang`, `ld`, `xcrun`, `SDKSettings.json`, explicit compilers)
+/// concurrently with SDK tree walks so both complete while `CMakeDetermine<LANG>Compiler`
+/// compiles its compiler-identification test.
 fn prefetch_toolchain(
     live: &Arc<dyn Host>,
     memo: &TraceMemo,
     sysroot: Option<PathBuf>,
+    compilers: Vec<PathBuf>,
+    has_cxx: bool,
     cancel: &AtomicBool,
 ) {
-    // The memo keeps a digest only for a file that this user cannot change.
-    // A build of Rcmake that this user owns is hashed again on each use.
-    if let Ok(exe) = live.current_exe() {
-        memo.prefetch_file_digest(live.as_ref(), &exe);
+    if cancel.load(Ordering::Relaxed) {
+        return;
     }
     if live.system().sysname != "Darwin" {
-        return;
-    }
-    // Hash the probable Apple driver and linker before the ABI probe needs
-    // them. A wrong guess only wastes background work, because the probe
-    // checks each digest again with fresh identity and metadata.
-    for file in apple_tool_candidates(live.as_ref()) {
-        if cancel.load(Ordering::Relaxed) {
-            return;
+        for file in compilers {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            memo.prefetch_file_digest_cancellable(live.as_ref(), &file, cancel);
         }
-        memo.prefetch_file_digest(live.as_ref(), &file);
-    }
-    let Some(sdk) = sysroot.filter(|sdk| sdk.is_absolute()) else {
         return;
+    }
+
+    let known_sdk = sysroot.filter(|sdk| sdk.is_absolute());
+    let run_xcrun = live.directory_times_track_names() && live.supports_process_execution();
+    let (resolved_sdk, resolved_tools) = if run_xcrun && !cancel.load(Ordering::Relaxed) {
+        resolve_apple_prefetch_targets(live.as_ref(), known_sdk.as_deref(), has_cxx)
+    } else {
+        (known_sdk, Vec::new())
     };
-    for root in [
-        "usr/include",
-        "System/Library/Frameworks",
-        "System/Library/SubFrameworks",
-    ] {
-        if cancel.load(Ordering::Relaxed) {
+
+    let mut files: Vec<PathBuf> = Vec::with_capacity(resolved_tools.len() + compilers.len() + 6);
+    for file in resolved_tools {
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    if files.is_empty() && live.directory_times_track_names() {
+        for file in apple_tool_candidates(live.as_ref()) {
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+    }
+    for file in compilers {
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    if let Some(sdk) = &resolved_sdk {
+        let settings = sdk.join("SDKSettings.json");
+        if !files.contains(&settings) {
+            files.push(settings);
+        }
+    }
+    let xcrun = PathBuf::from("/usr/bin/xcrun");
+    if !files.contains(&xcrun) {
+        files.push(xcrun);
+    }
+
+    let hash_files = || {
+        for file in &files {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            memo.prefetch_file_digest_cancellable(live.as_ref(), file, cancel);
+        }
+    };
+    let walk_sdk = || {
+        let Some(sdk) = resolved_sdk.as_deref() else {
+            return;
+        };
+        if !live.directory_times_track_names() {
             return;
         }
-        memo.prefetch_sdk_digest(live.as_ref(), &sdk.join(root), cancel);
+        for root in [
+            "usr/include",
+            "System/Library/Frameworks",
+            "System/Library/SubFrameworks",
+        ] {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            memo.prefetch_sdk_digest(live.as_ref(), &sdk.join(root), cancel);
+        }
+    };
+
+    if resolved_sdk.is_some() && live.directory_times_track_names() {
+        std::thread::scope(|scope| {
+            let sdk_worker = std::thread::Builder::new()
+                .name("rcmake-sdk-prefetch".into())
+                .spawn_scoped(scope, walk_sdk)
+                .ok();
+            hash_files();
+            if let Some(worker) = sdk_worker {
+                let _ = worker.join();
+            } else {
+                walk_sdk();
+            }
+        });
+    } else {
+        hash_files();
     }
-    if !cancel.load(Ordering::Relaxed) {
-        let _ = memo.file_digest(live.as_ref(), &sdk.join("SDKSettings.json"));
+}
+
+fn xcrun_prefetch_query(host: &dyn Host, args: &[&str]) -> Option<PathBuf> {
+    let mut env = host.env_all();
+    process_environment(&mut env);
+    let output = host
+        .run_bounded(
+            &RunRequest {
+                pipeline: vec![CommandSpec {
+                    program: "/usr/bin/xcrun".into(),
+                    args: args.iter().copied().map(BString::from).collect(),
+                }],
+                cwd: host.initial_cwd(),
+                env,
+                stdin: Input::Null,
+                stdout: Output::Capture,
+                stderr: Output::Null,
+                timeout: Some(Duration::from_secs(4)),
+                tee: false,
+                default_error_mode: false,
+            },
+            4096,
+        )
+        .ok()?;
+    if output.results.as_slice() != [ProcessResult::Exited(0)] {
+        return None;
     }
+    let raw = path::to_native(output.stdout.trim_ascii());
+    raw.is_absolute()
+        .then(|| host.canonicalize(&raw).ok())
+        .flatten()
+}
+
+fn resolve_apple_prefetch_targets(
+    host: &dyn Host,
+    known_sdk: Option<&Path>,
+    has_cxx: bool,
+) -> (Option<PathBuf>, Vec<PathBuf>) {
+    use crate::configure::concurrent::{self, Job};
+
+    let mut jobs: Vec<Job<'_, Option<PathBuf>>> = vec![
+        Box::new(|| xcrun_prefetch_query(host, &["--find", "clang"])),
+        Box::new(|| xcrun_prefetch_query(host, &["--find", "ld"])),
+    ];
+    if has_cxx {
+        jobs.push(Box::new(|| {
+            xcrun_prefetch_query(host, &["--find", "clang++"])
+        }));
+    }
+    if known_sdk.is_none() {
+        jobs.push(Box::new(|| {
+            xcrun_prefetch_query(host, &["--show-sdk-path"])
+        }));
+    }
+    let mut results = concurrent::run_all(jobs).into_iter();
+    let clang = results.next().flatten().flatten();
+    let ld = results.next().flatten().flatten();
+    let clangxx = if has_cxx {
+        results.next().flatten().flatten()
+    } else {
+        None
+    };
+    let sdk = match known_sdk {
+        Some(sdk) => Some(host.canonicalize(sdk).unwrap_or_else(|_| sdk.to_path_buf())),
+        None => results.next().flatten().flatten(),
+    };
+    let mut tools = Vec::with_capacity(3);
+    for tool in [clang, ld, clangxx].into_iter().flatten() {
+        if !tools.contains(&tool) {
+            tools.push(tool);
+        }
+    }
+    (sdk, tools)
 }
 
 /// Return the probable paths of the Apple compiler driver and linker.

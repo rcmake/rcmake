@@ -348,7 +348,7 @@ impl Host for JournalHost<'_> {
         request: &RunRequest,
         on_output: &mut dyn FnMut(Stream, &[u8]),
     ) -> HostResult<RunOutput> {
-        if let Some(result) = self.verified_platform_query(request) {
+        if let Some(result) = self.verified_platform_query(request, None) {
             // A process with `tee` also streams its captured output.
             if request.tee {
                 on_output(Stream::Stdout, &result.stdout);
@@ -356,44 +356,49 @@ impl Host for JournalHost<'_> {
             }
             return Ok(result);
         }
-        let (request, preflight) = self.process_request(request)?;
         let spawn = self.inner.now();
+        let (request, preflight) = self.process_request(request)?;
         let start = self.compile_start(&request, preflight.is_some());
         let paths = self.write_scope(&request, preflight.is_some());
         let scope: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
         let scope = rcmake_host::WriteScope(&scope);
-        let result = if self.mode == JournalMode::Speculate {
-            self.inner
-                .run_bounded_confined(&request, MAX_PROCESS_OUTPUT, scope)
-        } else {
-            self.inner.run_confined(&request, scope, on_output)
+        let run_foreground = || {
+            if self.mode == JournalMode::Speculate {
+                self.inner
+                    .run_bounded_confined(&request, MAX_PROCESS_OUTPUT, scope)
+            } else {
+                self.inner.run_confined(&request, scope, on_output)
+            }
         };
+        let (result, precomputed) =
+            self.run_with_parallel_evidence(&request, preflight.is_some(), run_foreground);
         self.compile_end(start, &result);
-        self.after_process(&request, spawn, &result, preflight.as_deref());
+        self.after_process(&request, spawn, &result, preflight.as_deref(), precomputed);
         result
     }
 
     fn run_bounded(&self, request: &RunRequest, limit: usize) -> HostResult<RunOutput> {
-        if let Some(result) = self.verified_platform_query(request)
-            && result.stdout.len().saturating_add(result.stderr.len()) <= limit
-        {
+        if let Some(result) = self.verified_platform_query(request, Some(limit)) {
             return Ok(result);
         }
+        let spawn = self.inner.now();
         let (request, preflight) = self.process_request(request)?;
         let limit = if self.mode == JournalMode::Speculate {
             limit.min(MAX_PROCESS_OUTPUT)
         } else {
             limit
         };
-        let spawn = self.inner.now();
         let start = self.compile_start(&request, preflight.is_some());
         let paths = self.write_scope(&request, preflight.is_some());
         let scope: Vec<_> = paths.iter().map(PathBuf::as_path).collect();
-        let result =
+        let run_foreground = || {
             self.inner
-                .run_bounded_confined(&request, limit, rcmake_host::WriteScope(&scope));
+                .run_bounded_confined(&request, limit, rcmake_host::WriteScope(&scope))
+        };
+        let (result, precomputed) =
+            self.run_with_parallel_evidence(&request, preflight.is_some(), run_foreground);
         self.compile_end(start, &result);
-        self.after_process(&request, spawn, &result, preflight.as_deref());
+        self.after_process(&request, spawn, &result, preflight.as_deref(), precomputed);
         result
     }
 
@@ -522,16 +527,51 @@ impl JournalHost<'static> {
 }
 
 impl JournalHost<'_> {
+    fn run_with_parallel_evidence<F>(
+        &self,
+        request: &RunRequest,
+        preflighted: bool,
+        run_foreground: F,
+    ) -> (HostResult<RunOutput>, Option<Option<DependencyClosure>>)
+    where
+        F: FnOnce() -> HostResult<RunOutput>,
+    {
+        #[cfg(not(target_arch = "wasm32"))]
+        if preflighted
+            && self.parallel_evidence
+            && let Some(verifier) = self.verify_process.as_deref()
+            && let Some(evidence_job) = verifier.prepare_parallel_evidence(request)
+        {
+            return std::thread::scope(|scope| {
+                let worker = std::thread::Builder::new()
+                    .name("rcmake-link-evidence".into())
+                    .spawn_scoped(scope, evidence_job)
+                    .ok();
+                let result = run_foreground();
+                let precomputed = worker.map(|handle| handle.join().ok().flatten());
+                (result, precomputed)
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (request, preflighted);
+        (run_foreground(), None)
+    }
+
     /// Complete recording after the child has stopped.
     pub(crate) fn finish(self) -> Journal {
         let state = self
             .state
             .into_inner()
             .unwrap_or_else(PoisonError::into_inner);
+        let checks = state
+            .checks
+            .into_iter()
+            .filter(|(check, _)| !is_subsumed_by_stamps(&state.stamps, check))
+            .collect();
         Journal {
             trace: state.stamps.into_values().collect(),
             memo: self.memo,
-            checks: JournalChecks(state.checks.into_iter().collect()),
+            checks: JournalChecks(checks),
             #[cfg(all(test, unix))]
             environment: state.environment,
             #[cfg(all(test, unix))]

@@ -61,10 +61,53 @@ pub(super) fn classify(
             }
             b"-isysroot" | b"--sysroot" | b"-arch" => {
                 let value = args.next()?;
-                if arg == "-arch" && !matches!(value.as_slice(), b"arm64" | b"x86_64") {
+                if arg == "-arch"
+                    && !matches!(
+                        value.as_slice(),
+                        b"arm64" | b"arm64e" | b"x86_64" | b"x86_64h"
+                    )
+                {
                     return None;
                 }
                 flags.search.extend([arg.clone(), value.clone()]);
+            }
+            value if value.starts_with(b"--sysroot=") => {
+                let sysroot = value.strip_prefix(b"--sysroot=")?;
+                if sysroot.is_empty() || sysroot.contains(&0) {
+                    return None;
+                }
+                flags
+                    .search
+                    .extend([BString::from("--sysroot"), BString::from(sysroot)]);
+            }
+            b"-D" | b"-U" => {
+                let value = args.next()?;
+                let combined = [arg.as_slice(), value.as_slice()].concat();
+                if !pure_flag(&combined) {
+                    return None;
+                }
+            }
+            b"-Xlinker" => {
+                let value = args.next()?;
+                if is_safe_linker_flag(value) {
+                    // Pure linker flag without external file inputs or side effects.
+                } else if value.as_slice() == b"-z" {
+                    if args.next()?.as_slice() != b"-Xlinker" || !is_safe_z_keyword(args.next()?) {
+                        return None;
+                    }
+                } else if value.as_slice() == b"-undefined" {
+                    if args.next()?.as_slice() != b"-Xlinker"
+                        || !is_safe_undefined_mode(args.next()?)
+                    {
+                        return None;
+                    }
+                } else if is_safe_linker_version_flag(value) {
+                    if args.next()?.as_slice() != b"-Xlinker" || !is_version_number(args.next()?) {
+                        return None;
+                    }
+                } else {
+                    return None;
+                }
             }
             b"-framework" => {
                 if !library_name(args.next()?) {
@@ -76,12 +119,8 @@ pub(super) fn classify(
             b"-MD" => system_dependencies = true,
             b"-MMD" => system_dependencies = false,
             b"-nostdinc" | b"-nostdinc++" => flags.search.push(arg.clone()),
-            b"-Wl,-search_paths_first"
-            | b"-Wl,-headerpad_max_install_names"
-            | b"-Wl,--as-needed" => {}
-            value
-                if value.starts_with(b"-Wl,-z,")
-                    && library_name(value.strip_prefix(b"-Wl,-z,")?) => {}
+            b"-pie" | b"-no-pie" | b"-nopie" | b"-rdynamic" => {}
+            value if admit_wl_flag(value) => {}
             value if value.starts_with(b"-l") && library_name(value.strip_prefix(b"-l")?) => {}
             value if pure_flag(value) => {
                 if value.starts_with(b"-std=")
@@ -194,10 +233,20 @@ pub(super) fn pure_flag(value: &[u8]) -> bool {
         .strip_prefix(b"-D")
         .or_else(|| value.strip_prefix(b"-U"))
     {
-        let name = define
-            .split(|&byte| byte == b'=')
-            .next()
-            .unwrap_or_default();
+        let mut parts = define.splitn(2, |&byte| byte == b'=');
+        let name = parts.next().unwrap_or_default();
+        let macro_value = parts.next();
+        if value.starts_with(b"-U") && macro_value.is_some() {
+            return false;
+        }
+        // Reject path/header delimiters in macro values so `-D FOO=<abs/header.h>` or
+        // `-DFOO="header.h"` cannot pass an untracked path to `__has_include` / `#include`.
+        if macro_value.is_some_and(|rhs| {
+            rhs.iter()
+                .any(|byte| matches!(byte, b'<' | b'>' | b'"' | b'/' | b'\\'))
+        }) {
+            return false;
+        }
         return name.split_first().is_some_and(|(&first, rest)| {
             (first.is_ascii_alphabetic() || first == b'_')
                 && rest
@@ -221,13 +270,34 @@ pub(super) fn pure_flag(value: &[u8]) -> bool {
             .iter()
             .any(|prefix| value.starts_with(prefix));
     }
-    if let Some(minimum) = value.strip_prefix(b"-mmacosx-version-min=") {
-        return !minimum.is_empty() && minimum.iter().all(|b| b.is_ascii_digit() || *b == b'.');
+    if let Some(minimum) = [
+        b"-mmacosx-version-min=".as_slice(),
+        b"-mmacos-version-min=",
+        b"-miphoneos-version-min=",
+        b"-mios-version-min=",
+    ]
+    .into_iter()
+    .find_map(|prefix| value.strip_prefix(prefix))
+    {
+        return is_version_number(minimum);
     }
     matches!(
         value,
         b"-g"
             | b"-g0"
+            | b"-g1"
+            | b"-g2"
+            | b"-g3"
+            | b"-ggdb"
+            | b"-ggdb0"
+            | b"-ggdb1"
+            | b"-ggdb2"
+            | b"-ggdb3"
+            | b"-gdwarf"
+            | b"-gdwarf-2"
+            | b"-gdwarf-3"
+            | b"-gdwarf-4"
+            | b"-gdwarf-5"
             | b"-O0"
             | b"-O1"
             | b"-O2"
@@ -235,13 +305,18 @@ pub(super) fn pure_flag(value: &[u8]) -> bool {
             | b"-Os"
             | b"-Oz"
             | b"-Og"
+            | b"-Ofast"
             | b"-O"
             | b"-pthread"
+            | b"-pthreads"
             | b"-pedantic"
             | b"-pedantic-errors"
             | b"-pipe"
+            | b"-ansi"
+            | b"-w"
             | b"-stdlib=libc++"
             | b"-stdlib=libstdc++"
+            | b"-stdlib=platform"
     ) || codegen_flag(value)
         || value.strip_prefix(b"-std=").is_some_and(|name| {
             !name.is_empty()
@@ -249,6 +324,229 @@ pub(super) fn pure_flag(value: &[u8]) -> bool {
                     .iter()
                     .all(|byte| byte.is_ascii_alphanumeric() || b"+-".contains(byte))
         })
+}
+
+/// Return whether `value` is a `-Wl,...` argument whose comma-separated linker
+/// options are all pure and side-effect-free (no linker scripts, plugins,
+/// response files, extra search paths, or output redirects).
+pub(super) fn admit_wl_flag(value: &[u8]) -> bool {
+    value.strip_prefix(b"-Wl,").is_some_and(admit_linker_args)
+}
+
+/// Return whether every comma-separated linker option in `rest` is pure and
+/// side-effect-free.
+pub(super) fn admit_linker_args(rest: &[u8]) -> bool {
+    if rest.is_empty() || rest.contains(&0) || rest.contains(&b'\n') || rest.contains(&b'\r') {
+        return false;
+    }
+    let mut tokens = rest.split(|&byte| byte == b',');
+    while let Some(token) = tokens.next() {
+        if token.is_empty() {
+            return false;
+        }
+        if token == b"-z" {
+            let Some(keyword) = tokens.next() else {
+                return false;
+            };
+            if !is_safe_z_keyword(keyword) {
+                return false;
+            }
+        } else if token == b"-undefined" {
+            let Some(mode) = tokens.next() else {
+                return false;
+            };
+            if !is_safe_undefined_mode(mode) {
+                return false;
+            }
+        } else if is_safe_linker_version_flag(token) {
+            let Some(version) = tokens.next() else {
+                return false;
+            };
+            if !is_version_number(version) {
+                return false;
+            }
+        } else if !is_safe_linker_flag(token) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_version_number(value: &[u8]) -> bool {
+    !value.is_empty()
+        && value.first().is_some_and(u8::is_ascii_digit)
+        && value
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || *byte == b'.')
+}
+
+fn is_safe_linker_version_flag(token: &[u8]) -> bool {
+    matches!(
+        token,
+        b"-macosx_version_min" | b"-macos_version_min" | b"-ios_version_min"
+    )
+}
+
+fn is_safe_undefined_mode(mode: &[u8]) -> bool {
+    matches!(
+        mode,
+        b"error" | b"warning" | b"suppress" | b"dynamic_lookup"
+    )
+}
+
+fn is_safe_z_keyword(keyword: &[u8]) -> bool {
+    matches!(
+        keyword,
+        b"relro"
+            | b"norelro"
+            | b"now"
+            | b"lazy"
+            | b"noexecstack"
+            | b"execstack"
+            | b"defs"
+            | b"undefs"
+            | b"origin"
+            | b"nodelete"
+            | b"nodlopen"
+            | b"combreloc"
+            | b"nocombreloc"
+            | b"nocopyreloc"
+            | b"ignore"
+            | b"record"
+            | b"separate-code"
+            | b"noseparate-code"
+            | b"ibt"
+            | b"shstk"
+            | b"ibtplt"
+            | b"pack-relative-relocs"
+            | b"nopack-relative-relocs"
+            | b"muldefs"
+            | b"text"
+            | b"notext"
+            | b"textoff"
+            | b"global"
+            | b"initfirst"
+            | b"interpose"
+            | b"loadfltr"
+            | b"nodefaultlib"
+            | b"nodump"
+            | b"nop"
+            | b"rodynamic"
+            | b"start-stop-gc"
+            | b"nostart-stop-gc"
+            | b"unique-symbol"
+            | b"nounique-symbol"
+            | b"wxneeded"
+            | b"cet-report=none"
+            | b"cet-report=warning"
+            | b"cet-report=error"
+    )
+}
+
+/// Pure boolean/keyword linker options that never read untracked files, load
+/// plugins, redirect outputs, or alter library search paths.
+fn is_safe_linker_flag(token: &[u8]) -> bool {
+    if token.strip_prefix(b"-z").is_some_and(is_safe_z_keyword) {
+        return true;
+    }
+    matches!(
+        token,
+        b"-pie"
+            | b"--pie"
+            | b"-no_pie"
+            | b"-no-pie"
+            | b"--no-pie"
+            | b"-nopie"
+            | b"-search_paths_first"
+            | b"-headerpad_max_install_names"
+            | b"-dead_strip"
+            | b"-dead_strip_dylibs"
+            | b"-no_dead_strip_inits_and_terms"
+            | b"-bind_at_load"
+            | b"-twolevel_namespace"
+            | b"-flat_namespace"
+            | b"-no_compact_unwind"
+            | b"-no_warn_duplicate_libraries"
+            | b"-fixup_chains"
+            | b"-no_fixup_chains"
+            | b"-fatal_warnings"
+            | b"-warn_commons"
+            | b"-warn_compact_unwind"
+            | b"-mark_dead_strippable_dylib"
+            | b"-single_module"
+            | b"-multi_module"
+            | b"--as-needed"
+            | b"--no-as-needed"
+            | b"--no-undefined"
+            | b"--allow-shlib-undefined"
+            | b"--no-allow-shlib-undefined"
+            | b"--unresolved-symbols=ignore-all"
+            | b"--unresolved-symbols=report-all"
+            | b"--unresolved-symbols=ignore-in-shared-libs"
+            | b"--unresolved-symbols=ignore-in-object-files"
+            | b"--gc-sections"
+            | b"--no-gc-sections"
+            | b"--icf=none"
+            | b"--icf=safe"
+            | b"--icf=all"
+            | b"--enable-new-dtags"
+            | b"--disable-new-dtags"
+            | b"--gdb-index"
+            | b"--no-gdb-index"
+            | b"--fatal-warnings"
+            | b"--no-fatal-warnings"
+            | b"--warn-common"
+            | b"--no-warn-common"
+            | b"--export-dynamic"
+            | b"--no-export-dynamic"
+            | b"--eh-frame-hdr"
+            | b"--no-eh-frame-hdr"
+            | b"--build-id"
+            | b"--build-id=none"
+            | b"--build-id=sha1"
+            | b"--build-id=md5"
+            | b"--build-id=fast"
+            | b"--build-id=tree"
+            | b"--hash-style=gnu"
+            | b"--hash-style=sysv"
+            | b"--hash-style=both"
+            | b"--compress-debug-sections=none"
+            | b"--compress-debug-sections=zlib"
+            | b"--compress-debug-sections=zstd"
+            | b"-Bsymbolic"
+            | b"-Bsymbolic-functions"
+            | b"-Bsymbolic-non-weak-functions"
+            | b"--Bsymbolic"
+            | b"--Bsymbolic-functions"
+            | b"--disable-auto-import"
+            | b"--enable-auto-import"
+            | b"--nxcompat"
+            | b"--dynamicbase"
+            | b"--high-entropy-va"
+            | b"--tsaware"
+            | b"--no-undefined-version"
+            | b"--undefined-version"
+            | b"--push-state"
+            | b"--pop-state"
+            | b"--start-group"
+            | b"--end-group"
+            | b"--whole-archive"
+            | b"--no-whole-archive"
+            | b"--rosegment"
+            | b"--no-rosegment"
+            | b"--pack-dyn-relocs=none"
+            | b"--pack-dyn-relocs=android"
+            | b"--pack-dyn-relocs=relr"
+            | b"--pack-dyn-relocs=android+relr"
+            | b"--relr"
+            | b"--strip-all"
+            | b"--strip-debug"
+            | b"--discard-all"
+            | b"--discard-locals"
+            | b"--optimize-bb-jumps"
+            | b"--relax"
+            | b"--no-relax"
+    )
 }
 
 /// Accept code generation options with no external inputs or outputs.
@@ -514,6 +812,123 @@ mod tests {
             assert_eq!(
                 classify(&command(flags), cwd, Family::Clang, None).is_some(),
                 admitted
+            );
+        }
+    }
+
+    #[test]
+    fn classify_admits_safe_pie_and_qtbase_compiler_linker_flags() {
+        let cwd = Path::new(if cfg!(windows) { "C:/work" } else { "/work" });
+        let link = |extra: &[&str]| {
+            ["probe.o", "-o", "probe"]
+                .into_iter()
+                .chain(extra.iter().copied())
+                .map(BString::from)
+                .collect::<Vec<_>>()
+        };
+        for safe in [
+            &["-fPIE", "-Xlinker", "-pie"][..],
+            &["-Xlinker", "-no_pie"],
+            &["-fPIE", "-pie"],
+            &["-no-pie"],
+            &["-fPIC", "-Wl,-pie"],
+            &["-Wl,-undefined,error"],
+            &["-Wl,--no-undefined"],
+            &["-Wl,-dead_strip"],
+            &["-Wl,--gc-sections"],
+            &["-Wl,--fatal-warnings,--enable-new-dtags"],
+            &["-Wl,--fatal-warnings,--gdb-index"],
+            &["-Wl,--fatal-warnings,-z,relro,-z,now"],
+            &["-Xlinker", "-z", "-Xlinker", "relro"],
+            &["-Xlinker", "-undefined", "-Xlinker", "error"],
+            &[
+                "-arch",
+                "arm64",
+                "-isysroot",
+                "/SDK",
+                "-mmacosx-version-min=12.0",
+                "-framework",
+                "CoreFoundation",
+                "-F/SDK/Frameworks",
+                "-L/SDK/lib",
+                "-lz",
+            ],
+            &["-rdynamic", "-Wl,-Bsymbolic-functions"],
+        ] {
+            assert!(
+                classify(&link(safe), cwd, Family::AppleClang, None).is_some(),
+                "expected safe link flags to be admitted: {safe:?}"
+            );
+        }
+
+        let compile = |extra: &[&str]| {
+            ["-c", "probe.cxx", "-o", "probe.o"]
+                .into_iter()
+                .chain(extra.iter().copied())
+                .map(BString::from)
+                .collect::<Vec<_>>()
+        };
+        for safe in [
+            &["-fPIE", "-fPIC", "-std=gnu++20", "-O2", "-g2", "-Wall"][..],
+            &["-D", "HAVE_FOO=1", "-U", "OLD_BAR"],
+            &["--sysroot=/SDK", "-arch", "arm64e", "-stdlib=libc++"],
+            &[
+                "-fcf-protection=full",
+                "-fstack-protector-strong",
+                "-ftrivial-auto-var-init=pattern",
+                "-fvisibility=hidden",
+                "-fvisibility-inlines-hidden",
+            ],
+        ] {
+            assert!(
+                classify(&compile(safe), cwd, Family::AppleClang, None).is_some(),
+                "expected safe compile flags to be admitted: {safe:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_rejects_unsafe_plugins_scripts_and_output_redirects() {
+        let cwd = Path::new(if cfg!(windows) { "C:/work" } else { "/work" });
+        let link = |extra: &[&str]| {
+            ["probe.o", "-o", "probe"]
+                .into_iter()
+                .chain(extra.iter().copied())
+                .map(BString::from)
+                .collect::<Vec<_>>()
+        };
+        for unsafe_flags in [
+            &["-fplugin=/tmp/evil.so"][..],
+            &["-specs=/tmp/custom.specs"],
+            &["-Wl,-T,/tmp/script.ld"],
+            &["-Wl,--script=/tmp/script.ld"],
+            &["-Wl,--version-script=/tmp/v.map"],
+            &["-Wl,@/tmp/rsp"],
+            &["-Wl,-o,/tmp/stolen"],
+            &["-Wl,-force_load,/tmp/lib.a"],
+            &["-Wl,--plugin=/tmp/p.so"],
+            &["-Wl,--build-id=uuid"],
+            &["-Wl,-rpath,/tmp/rpath"],
+            &["-Wl,-z,../escape"],
+            &["-Wl,-undefined,arbitrary"],
+            &["-Xlinker", "-T"],
+            &["-Xlinker", "@/tmp/rsp"],
+            &["-Xlinker", "-dependency_info"],
+            &["-Xlinker", "-o"],
+            &["-Xlinker", "-z", "-Xlinker", "../bad"],
+            &["-Xlinker", "-undefined", "-Xlinker", "bad"],
+            &["-fuse-ld=lld"],
+            &["-gsplit-dwarf"],
+            &["-D", "BAD=\"/etc/passwd\""],
+            &["-D", "FOO=<abs/header.h>"],
+            &["-DFOO=<abs/header.h>"],
+            &["-D", "FOO=\"header.h\""],
+            &["-D", "FOO=sub/header.h"],
+            &["-U", "FOO=1"],
+        ] {
+            assert!(
+                classify(&link(unsafe_flags), cwd, Family::AppleClang, None).is_none(),
+                "expected unsafe flags to be rejected: {unsafe_flags:?}"
             );
         }
     }

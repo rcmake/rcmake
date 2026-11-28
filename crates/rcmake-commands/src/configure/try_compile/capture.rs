@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 #[cfg(all(feature = "native", any(unix, windows)))]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -399,6 +399,10 @@ pub(super) struct CapturingHost {
     prelude_tracking_active: AtomicBool,
     #[cfg(all(feature = "native", any(unix, windows)))]
     prelude_tracker: Mutex<Option<PreludeTracker>>,
+    #[cfg(all(feature = "native", any(unix, windows)))]
+    verified_platform_queries: OnceLock<Arc<AtomicU64>>,
+    #[cfg(all(feature = "native", any(unix, windows)))]
+    env_flush: OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl CapturingHost {
@@ -414,7 +418,33 @@ impl CapturingHost {
             prelude_tracking_active: AtomicBool::new(false),
             #[cfg(all(feature = "native", any(unix, windows)))]
             prelude_tracker: Mutex::new(None),
+            #[cfg(all(feature = "native", any(unix, windows)))]
+            verified_platform_queries: OnceLock::new(),
+            #[cfg(all(feature = "native", any(unix, windows)))]
+            env_flush: OnceLock::new(),
         })
+    }
+
+    #[cfg(all(feature = "native", any(unix, windows)))]
+    pub(super) fn attach_env_flush(&self, flush: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.env_flush.set(flush);
+    }
+
+    #[cfg(all(feature = "native", any(unix, windows)))]
+    pub(super) fn attach_verified_query_counter(&self, counter: Arc<AtomicU64>) {
+        let _ = self.verified_platform_queries.set(counter);
+    }
+
+    #[cfg(all(feature = "native", any(unix, windows)))]
+    fn verified_query_count(&self) -> u64 {
+        self.verified_platform_queries
+            .get()
+            .map_or(0, |counter| counter.load(Ordering::Acquire))
+    }
+
+    #[cfg(not(all(feature = "native", any(unix, windows))))]
+    fn verified_query_count(&self) -> u64 {
+        0
     }
 
     #[cfg(all(feature = "native", any(unix, windows)))]
@@ -652,15 +682,20 @@ impl CapturingHost {
         on_output: &mut dyn FnMut(Stream, &[u8]),
         run: impl FnOnce(&RunRequest, &mut dyn FnMut(Stream, &[u8])) -> HostResult<RunOutput>,
     ) -> HostResult<RunOutput> {
-        self.note_external_mutation();
+        let verified_before = self.verified_query_count();
         let (request, stdout, stderr) = capture_request(request);
-        let mut output = run(&request, &mut |stream, bytes| {
+        let run_result = run(&request, &mut |stream, bytes| {
             if (stream == Stream::Stdout && stdout) || (stream == Stream::Stderr && stderr) {
                 self.capture_process_output(bytes);
             } else {
                 on_output(stream, bytes);
             }
-        })?;
+        });
+        let served_verified = run_result.is_ok() && self.verified_query_count() > verified_before;
+        if !served_verified {
+            self.note_external_mutation();
+        }
+        let mut output = run_result?;
         if stdout {
             output.stdout.clear();
         }
@@ -675,10 +710,15 @@ impl CapturingHost {
         req: &RunRequest,
         run: impl FnOnce(&RunRequest) -> HostResult<RunOutput>,
     ) -> HostResult<RunOutput> {
-        self.note_external_mutation();
+        let verified_before = self.verified_query_count();
         let (mut req, stdout, stderr) = capture_request(req);
         req.tee = false;
-        let mut result = run(&req)?;
+        let run_result = run(&req);
+        let served_verified = run_result.is_ok() && self.verified_query_count() > verified_before;
+        if !served_verified {
+            self.note_external_mutation();
+        }
+        let mut result = run_result?;
         if stdout {
             self.capture_process_output(&std::mem::take(&mut result.stdout));
         }
@@ -895,6 +935,10 @@ impl Host for CapturingHost {
 
     fn env_set(&self, key: &[u8], value: Option<&[u8]>) {
         self.note_external_mutation();
+        #[cfg(all(feature = "native", any(unix, windows)))]
+        if let Some(flush) = self.env_flush.get() {
+            flush();
+        }
         self.parent.env_set(key, value);
     }
 
@@ -1055,12 +1099,33 @@ impl Host for CapturingHost {
         self.capture_process_output(bytes);
     }
 
-    forward_host!(read_stdin(limit: u64) -> HostResult<Vec<u8>>);
-    forward_host!(is_terminal(stream: Stream) -> bool);
-    forward_host!(now() -> FileTime);
+    fn read_stdin(&self, limit: u64) -> HostResult<Vec<u8>> {
+        self.note_external_mutation();
+        self.parent.read_stdin(limit)
+    }
+
+    fn is_terminal(&self, stream: Stream) -> bool {
+        self.note_external_mutation();
+        self.parent.is_terminal(stream)
+    }
+
+    fn now(&self) -> FileTime {
+        self.note_external_mutation();
+        self.parent.now()
+    }
+
     forward_host!(monotonic() -> Duration);
-    forward_host!(sleep(duration: Duration) -> ());
-    forward_host!(time_zone() -> jiff::tz::TimeZone);
+
+    fn sleep(&self, duration: Duration) {
+        self.note_external_mutation();
+        self.parent.sleep(duration);
+    }
+
+    fn time_zone(&self) -> jiff::tz::TimeZone {
+        self.note_external_mutation();
+        self.parent.time_zone()
+    }
+
     forward_host!(current_exe() -> HostResult<PathBuf>);
     forward_host!(effective_uid() -> Option<u32>);
 
@@ -1070,5 +1135,103 @@ impl Host for CapturingHost {
 
     fn system(&self) -> SystemInfo {
         self.system.clone()
+    }
+}
+
+#[cfg(all(test, feature = "native", unix))]
+mod tests {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+
+    use rcmake_host::{Host, PureHost};
+
+    use super::CapturingHost;
+
+    struct RecordingEnvHost {
+        inner: Arc<PureHost>,
+        events: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Host for RecordingEnvHost {
+        rcmake_host::forward_host!(@method inner, metadata(p: &Path, follow: rcmake_host::Follow) -> rcmake_host::HostResult<rcmake_host::Metadata>);
+        rcmake_host::forward_host!(@method inner, read(p: &Path, range: rcmake_host::ReadRange) -> rcmake_host::HostResult<Vec<u8>>);
+        rcmake_host::forward_host!(@method inner, write(p: &Path, data: &[u8], mode: rcmake_host::WriteMode) -> rcmake_host::HostResult<()>);
+        rcmake_host::forward_host!(@method inner, read_dir(p: &Path) -> rcmake_host::HostResult<Vec<rcmake_host::DirEntry>>);
+        rcmake_host::forward_host!(@method inner, create_dir_all(p: &Path) -> rcmake_host::HostResult<()>);
+        rcmake_host::forward_host!(@method inner, remove_file(p: &Path) -> rcmake_host::HostResult<()>);
+        rcmake_host::forward_host!(@method inner, remove_dir(p: &Path) -> rcmake_host::HostResult<()>);
+        rcmake_host::forward_host!(@method inner, remove_dir_all(p: &Path) -> rcmake_host::HostResult<()>);
+        rcmake_host::forward_host!(@method inner, rename(from: &Path, to: &Path) -> rcmake_host::HostResult<()>);
+        rcmake_host::forward_host!(@method inner, copy_file(from: &Path, to: &Path, opts: rcmake_host::CopyOptions) -> rcmake_host::HostResult<()>);
+        rcmake_host::forward_host!(@method inner, symlink(target: &Path, link: &Path) -> rcmake_host::HostResult<()>);
+        rcmake_host::forward_host!(@method inner, hard_link(src: &Path, dst: &Path) -> rcmake_host::HostResult<()>);
+        rcmake_host::forward_host!(@method inner, read_link(p: &Path) -> rcmake_host::HostResult<std::path::PathBuf>);
+        rcmake_host::forward_host!(@method inner, canonicalize(p: &Path) -> rcmake_host::HostResult<std::path::PathBuf>);
+        rcmake_host::forward_host!(@method inner, set_permissions(p: &Path, mode: u32) -> rcmake_host::HostResult<()>);
+        rcmake_host::forward_host!(@method inner, set_times(p: &Path, atime: Option<rcmake_host::FileTime>, mtime: Option<rcmake_host::FileTime>) -> rcmake_host::HostResult<()>);
+        rcmake_host::forward_host!(@method inner, env_get(key: &[u8]) -> Option<rcmake_base::BString>);
+        rcmake_host::forward_host!(@method inner, env_all() -> Vec<(rcmake_base::BString, rcmake_base::BString)>);
+        rcmake_host::forward_host!(@method inner, run(req: &rcmake_host::RunRequest, on_output: &mut dyn FnMut(rcmake_host::Stream, &[u8])) -> rcmake_host::HostResult<rcmake_host::RunOutput>);
+        rcmake_host::forward_host!(@method inner, write_out(stream: rcmake_host::Stream, bytes: &[u8]));
+        rcmake_host::forward_host!(@method inner, read_stdin(limit: u64) -> rcmake_host::HostResult<Vec<u8>>);
+        rcmake_host::forward_host!(@method inner, is_terminal(stream: rcmake_host::Stream) -> bool);
+        rcmake_host::forward_host!(@method inner, now() -> rcmake_host::FileTime);
+        rcmake_host::forward_host!(@method inner, monotonic() -> std::time::Duration);
+        rcmake_host::forward_host!(@method inner, sleep(duration: std::time::Duration));
+        rcmake_host::forward_host!(@method inner, time_zone() -> jiff::tz::TimeZone);
+        rcmake_host::forward_host!(@method inner, current_exe() -> rcmake_host::HostResult<std::path::PathBuf>);
+        rcmake_host::forward_host!(@method inner, initial_cwd() -> std::path::PathBuf);
+        rcmake_host::forward_host!(@method inner, system() -> rcmake_host::SystemInfo);
+
+        fn env_set(&self, key: &[u8], value: Option<&[u8]>) {
+            let op = match value {
+                Some(v) => format!(
+                    "env_set({}={})",
+                    String::from_utf8_lossy(key),
+                    String::from_utf8_lossy(v)
+                ),
+                None => format!("env_remove({})", String::from_utf8_lossy(key)),
+            };
+            self.events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(op);
+            self.inner.env_set(key, value);
+        }
+    }
+
+    #[test]
+    fn child_env_mutation_flushes_parent_publisher_before_mutating_env() {
+        let inner = Arc::new(PureHost::default());
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let parent: Arc<dyn Host> = Arc::new(RecordingEnvHost {
+            inner: Arc::clone(&inner),
+            events: Arc::clone(&events),
+        });
+        let capture = CapturingHost::for_test(parent, Path::new("/work"), inner.system());
+        let flush_events = Arc::clone(&events);
+        capture.attach_env_flush(Arc::new(move || {
+            flush_events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push("flush".to_owned());
+        }));
+
+        // Normal reads must never trigger the flush hook.
+        let _ = capture.env_get(b"FOO");
+        assert!(events.lock().unwrap().is_empty());
+
+        // Set and remove both flush before mutating the parent environment.
+        capture.env_set(b"FOO", Some(b"bar"));
+        capture.env_set(b"FOO", None);
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                "flush".to_owned(),
+                "env_set(FOO=bar)".to_owned(),
+                "flush".to_owned(),
+                "env_remove(FOO)".to_owned(),
+            ]
+        );
     }
 }

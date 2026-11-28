@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use rcmake_base::BString;
@@ -34,11 +34,14 @@ use crate::configure::build_tool_facts::{BuildToolFacts, is_native_ninja};
 use crate::configure::concurrent;
 use crate::configure::platform_queries::PlatformQueries;
 
-use super::active::admit_environment;
+use super::active::{ProbeRuntime, admit_environment};
 use super::capture::{CapturingHost, MetaObservation, listing_digest};
 use super::journal::{JournalHost, PreludeJournalSlice};
 use super::plan::process_environment_fingerprint;
 use super::project::outer_policies;
+
+#[path = "prelude_store.rs"]
+mod store;
 
 const MAX_PRELUDE_ENTRIES: usize = 16;
 
@@ -59,6 +62,7 @@ const SCRATCH_SPECIFIC_VARS: &[&[u8]] = &[
     b"CMAKE_HOME_DIRECTORY",
     b"CMAKE_LIST_FILE_NAME",
     b"CMAKE_PARENT_LIST_FILE",
+    b"CMAKE_PLATFORM_INFO_DIR",
     b"CMAKE_PROJECT_NAME",
     b"CMAKE_SOURCE_DIR",
     b"CMAKE_TRY_COMPILE_BINARY_DIR",
@@ -71,9 +75,12 @@ const SCRATCH_SPECIFIC_VARS: &[&[u8]] = &[
 /// Variables that can inject arbitrary user code or stateful overrides during
 /// `project(CMAKE_TRY_COMPILE ...)`; when any is non-empty, prelude caching is
 /// bypassed so the user script always executes live.
+///
+/// `CMAKE_MODULE_PATH` and `CMAKE_TOOLCHAIN_FILE` are intentionally excluded here:
+/// both are bound in the prelude key (and rejected if relative), while every file
+/// read or missing-path lookup they perform is tracked and re-validated by
+/// [`CapturingHost`] and [`PreludeJournalSlice`].
 const HOOK_VARIABLES: &[&[u8]] = &[
-    b"CMAKE_TOOLCHAIN_FILE",
-    b"CMAKE_MODULE_PATH",
     b"CMAKE_PROJECT_INCLUDE",
     b"CMAKE_PROJECT_INCLUDE_BEFORE",
     b"CMAKE_PROJECT_CMAKE_TRY_COMPILE_INCLUDE",
@@ -84,9 +91,12 @@ const HOOK_VARIABLES: &[&[u8]] = &[
 
 /// Per-configure-session cache of verified post-`project()` probe preludes.
 #[derive(Default)]
-pub(super) struct PreludeCache {
+pub(in crate::configure) struct PreludeCache {
     entries: Mutex<BTreeMap<Digest, Arc<PreludeSnapshot>>>,
     memo: OnceLock<Arc<TraceMemo>>,
+    hits: AtomicU64,
+    rerecords: AtomicU64,
+    refusals: Mutex<BTreeMap<&'static str, u64>>,
 }
 
 impl PreludeCache {
@@ -95,6 +105,45 @@ impl PreludeCache {
             return memo;
         }
         Arc::clone(self.memo.get_or_init(|| Arc::new(TraceMemo::default())))
+    }
+
+    pub(super) fn record_hit(&self) {
+        self.hits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn record_rerecord(&self) {
+        self.rerecords.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn record_refusal(&self, reason: &'static str) {
+        let mut refusals = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
+        *refusals.entry(reason).or_insert(0) += 1;
+    }
+
+    /// Serialize prelude hit, refusal, and re-record counts for `prelude-stats.v1.json`.
+    pub(in crate::configure) fn render_stats(&self) -> BString {
+        let refusals = self
+            .refusals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(reason, count)| (BString::from(*reason), rcmake_json::Value::UInt(*count)))
+            .collect();
+        rcmake_json::write_compact(&rcmake_json::Value::Object(BTreeMap::from([
+            (BString::from("version"), rcmake_json::Value::UInt(1)),
+            (
+                BString::from("prelude_hits"),
+                rcmake_json::Value::UInt(self.hits.load(Ordering::Relaxed)),
+            ),
+            (
+                BString::from("prelude_refusals"),
+                rcmake_json::Value::Object(refusals),
+            ),
+            (
+                BString::from("prelude_rerecords"),
+                rcmake_json::Value::UInt(self.rerecords.load(Ordering::Relaxed)),
+            ),
+        ])))
     }
 
     fn get(&self, key: &Digest) -> Option<Arc<PreludeSnapshot>> {
@@ -123,8 +172,14 @@ impl PreludeCache {
     }
 }
 
+/// Render an empty `prelude-stats.v1.json` payload for configures that ran no probes.
+pub(in crate::configure) fn empty_stats_json() -> BString {
+    PreludeCache::default().render_stats()
+}
+
 /// Verified interpreter state captured immediately after `project(CMAKE_TRY_COMPILE)`.
 pub(super) struct PreludeSnapshot {
+    owner: Weak<PreludeCache>,
     normal_vars: Vec<(BString, BString)>,
     cache_entries: Vec<(BString, CacheEntry)>,
     global_props: PropertyMap,
@@ -139,9 +194,18 @@ pub(super) struct PreludeSnapshot {
     journal_slice: Option<PreludeJournalSlice>,
     /// Maximum recursion depth delta reached during prelude execution relative to `project()` entry.
     peak_depth_delta: usize,
+    /// When a non-stock module read `CMAKE_PLATFORM_INFO_DIR`, restrict in-memory reuse to
+    /// this exact directory and refuse cross-project `Domain::PreludeV1` persistence.
+    pub(super) platform_dir_bound: Option<PathBuf>,
 }
 
 impl PreludeSnapshot {
+    /// Record that this snapshot was successfully applied to a child probe.
+    pub(super) fn note_applied(&self) {
+        if let Some(cache) = self.owner.upgrade() {
+            cache.record_hit();
+        }
+    }
     /// Return the journal observations captured with this prelude, if any.
     pub(super) fn journal_slice(&self) -> Option<&PreludeJournalSlice> {
         self.journal_slice.as_ref()
@@ -249,12 +313,19 @@ const POST_PROJECT_BUILTINS: &[&[u8]] = &[
     b"target_link_options",
 ];
 
+struct PersistTarget {
+    runtime: Arc<ProbeRuntime>,
+    store_key: Digest,
+    relocation_needles: Vec<BString>,
+}
+
 /// Active capture handle attached as session data to a child interpreter on a
 /// prelude cache miss.
 pub(super) struct PreludeCapture {
     cache: Arc<PreludeCache>,
     key: Digest,
     binary_dir: PathBuf,
+    platform_dir: PathBuf,
     /// Every spelling of the scratch source and binary directories: CMake form,
     /// canonical form, and native form. No snapshot value may contain one.
     scratch_paths: Vec<BString>,
@@ -268,6 +339,7 @@ pub(super) struct PreludeCapture {
     /// Recursion limit in effect before `project()` executed.
     initial_recursion_limit: OnceLock<u32>,
     journaled: bool,
+    persist: Option<PersistTarget>,
     defer_publish: AtomicBool,
     staged: Mutex<Option<(PreludeSnapshot, u32)>>,
     capture_host: OnceLock<Weak<CapturingHost>>,
@@ -308,11 +380,28 @@ impl PreludeCapture {
 
     /// Enter the `project()` prelude body, switching both host trackers to strict scratch
     /// detection with zero exemptions for `CMakeLists.txt` or scratch directories.
-    pub(super) fn begin_body(&self, cx: &Cx<'_>) {
+    pub(super) fn begin_body(&self, cx: &mut Cx<'_>) {
         if self.body_started.set(()).is_err() {
             return;
         }
         let _ = self.initial_recursion_limit.set(cx.recursion_limit());
+        let mut stock_prefixes = Vec::new();
+        let mut push_modules = |root: &Path| {
+            let norm =
+                rcmake_base::path_lex::Lexical::new(&path::from_native_cmake(root)).normalize();
+            let prefix = BString::from([norm.as_slice(), b"/Modules/"].concat());
+            if !stock_prefixes.contains(&prefix) {
+                stock_prefixes.push(prefix);
+            }
+        };
+        let cmake_root = cx.cmake_root().to_path_buf();
+        push_modules(&cmake_root);
+        if let Ok(canon) = cx.host().canonicalize(&cmake_root)
+            && canon != cmake_root
+        {
+            push_modules(&canon);
+        }
+        cx.watch_non_stock_var_reads(BString::from("CMAKE_PLATFORM_INFO_DIR"), stock_prefixes);
         if let Some(capture_host) = self.capture_host.get().and_then(Weak::upgrade) {
             capture_host.enter_prelude_body();
         }
@@ -337,16 +426,28 @@ impl PreludeCapture {
             return;
         };
         if !configure_ok || recursion_exceeded || max_start_depth > initial_limit {
+            self.cache.record_refusal("configure_failed");
             return;
         }
         snapshot.peak_depth_delta = initial_limit.saturating_sub(max_start_depth) as usize;
+        if snapshot.platform_dir_bound.is_none()
+            && let Some(persist) = &self.persist
+        {
+            store::publish(
+                &persist.runtime,
+                persist.store_key,
+                &snapshot,
+                &persist.relocation_needles,
+            );
+        }
         self.cache.insert(self.key, Arc::new(snapshot));
     }
 
-    pub(super) fn finish(&self, cx: &Cx<'_>) {
+    pub(super) fn finish(&self, cx: &mut Cx<'_>) {
         if self.captured.set(()).is_err() {
             return;
         }
+        let read_platform_dir_outside_stock = cx.take_non_stock_var_read_triggered();
         let Some(capture_host) = self.capture_host.get().and_then(Weak::upgrade) else {
             return;
         };
@@ -355,11 +456,13 @@ impl PreludeCapture {
         };
         let journal_slice = if self.journaled {
             let Some(journal) = self.journal_host.get().and_then(Weak::upgrade) else {
+                self.cache.record_refusal("journal_impure");
                 return;
             };
             let slice = journal.capture_prelude_slice();
             drop(journal);
             let Some(slice) = slice else {
+                self.cache.record_refusal("journal_impure");
                 return;
             };
             Some(slice)
@@ -370,13 +473,19 @@ impl PreludeCapture {
         if let Some(&initial_limit) = self.initial_recursion_limit.get()
             && current_limit != initial_limit
         {
+            self.cache.record_refusal("state_unsupported");
             return;
         }
-        if cx.fatal_occurred()
-            || !capture_host.is_silent()
-            || trace.mutated_external
-            || cx.observes_commands()
-        {
+        if !capture_host.is_silent() {
+            self.cache.record_refusal("diagnostic");
+            return;
+        }
+        if trace.mutated_external {
+            self.cache.record_refusal("external_mutation");
+            return;
+        }
+        if cx.fatal_occurred() || cx.observes_commands() {
+            self.cache.record_refusal("state_unsupported");
             return;
         }
         if cx.log_level() != LogLevel::Status
@@ -388,6 +497,7 @@ impl PreludeCapture {
                 .iter()
                 .any(|builtin| !cx.is_builtin(builtin))
         {
+            self.cache.record_refusal("state_unsupported");
             return;
         }
         let stock_modules = [
@@ -402,6 +512,7 @@ impl PreludeCapture {
                     .user_command_file(&cmd_name)
                     .is_some_and(|file| file.starts_with(&stock_modules));
                 if cx.is_builtin(&overridden) || !in_stock_modules {
+                    self.cache.record_refusal("state_unsupported");
                     return;
                 }
             }
@@ -412,6 +523,7 @@ impl PreludeCapture {
             || !model.installs.is_empty()
             || !model.exports.is_empty()
         {
+            self.cache.record_refusal("state_unsupported");
             return;
         }
         // Reject if `project()` removed any seeded or pre-configure cache entry (`unset(... CACHE)`).
@@ -422,6 +534,7 @@ impl PreludeCapture {
             .filter(|name| !is_scratch_var(name))
             .any(|name| model.cache.get(name).is_none())
         {
+            self.cache.record_refusal("state_unsupported");
             return;
         }
         // Refuse model state that the snapshot does not restore.
@@ -438,6 +551,7 @@ impl PreludeCapture {
             || !model.global.instrumentation.is_empty()
             || model.commands().next().is_some()
         {
+            self.cache.record_refusal("state_unsupported");
             return;
         }
         let contains_scratch = |value: &[u8]| {
@@ -453,6 +567,7 @@ impl PreludeCapture {
                 .var_normal_only(b"CMAKE_SYSTEM_SPECIFIC_INFORMATION_LOADED")
                 .is_none()
         {
+            self.cache.record_refusal("state_unsupported");
             return;
         }
         let loaded = |lang: &BString| {
@@ -465,6 +580,7 @@ impl PreludeCapture {
             .filter(|lang| lang.as_slice() != b"NONE")
             .all(loaded)
         {
+            self.cache.record_refusal("state_unsupported");
             return;
         }
 
@@ -476,9 +592,11 @@ impl PreludeCapture {
             // Refuse if a normal-scope `unset()` shadows this cache entry, since
             // `PreludeSnapshot::apply` does not replay `Binding::Unset`.
             if cx.peek_var(name).is_none() {
+                self.cache.record_refusal("state_unsupported");
                 return;
             }
             if contains_scratch(&entry.value) {
+                self.cache.record_refusal("scratch_leak");
                 return;
             }
             cache_entries.push((name.clone(), entry.clone()));
@@ -491,6 +609,7 @@ impl PreludeCapture {
             }
             if let Some(value) = cx.var_normal_only(&name) {
                 if contains_scratch(&value) {
+                    self.cache.record_refusal("scratch_leak");
                     return;
                 }
                 normal_vars.push((name, value));
@@ -503,6 +622,7 @@ impl PreludeCapture {
             .iter()
             .any(|key| global_props.get(key).is_some_and(|v| contains_scratch(v)))
         {
+            self.cache.record_refusal("scratch_leak");
             return;
         }
         let root_dir_props = model.dir(DirId::ROOT).props.clone();
@@ -511,6 +631,7 @@ impl PreludeCapture {
             .iter()
             .any(|key| root_dir_props.get(key).is_some_and(|v| contains_scratch(v)))
         {
+            self.cache.record_refusal("scratch_leak");
             return;
         }
 
@@ -521,6 +642,7 @@ impl PreludeCapture {
                 || trace.existing_files.contains_key(&(path.clone(), true))
                 || trace.existing_files.contains_key(&(path.clone(), false))
         }) {
+            self.cache.record_refusal("changed_input");
             return;
         }
 
@@ -556,6 +678,7 @@ impl PreludeCapture {
             trace.canonical_paths.into_iter().collect();
 
         let snapshot = PreludeSnapshot {
+            owner: Arc::downgrade(&self.cache),
             normal_vars,
             cache_entries,
             global_props,
@@ -569,11 +692,22 @@ impl PreludeCapture {
             verified_canonical,
             journal_slice,
             peak_depth_delta: 0,
+            platform_dir_bound: read_platform_dir_outside_stock.then(|| self.platform_dir.clone()),
         };
         if self.defer_publish.load(Ordering::Acquire) {
             *self.staged.lock().unwrap_or_else(PoisonError::into_inner) =
                 Some((snapshot, current_limit));
         } else {
+            if snapshot.platform_dir_bound.is_none()
+                && let Some(persist) = &self.persist
+            {
+                store::publish(
+                    &persist.runtime,
+                    persist.store_key,
+                    &snapshot,
+                    &persist.relocation_needles,
+                );
+            }
             self.cache.insert(self.key, Arc::new(snapshot));
         }
     }
@@ -718,28 +852,47 @@ pub(super) fn prepare(
     let Some(cache) = cache else {
         return (prewarm, PreludePlan::Bypass);
     };
+    if live_host
+        .env_get(b"RCMAKE_NO_PRELUDE_CACHE")
+        .is_some_and(|value| value == b"1")
+        || live_host
+            .env_get(b"RCMAKE_NO_PRELUDE_REUSE")
+            .is_some_and(|value| value == b"1")
+    {
+        cache.record_refusal("disabled");
+        return (prewarm, PreludePlan::Bypass);
+    }
     if !source_signature
         || save_cache
         || trace_active
         || verify_mode
         || probe_languages.is_empty()
         || !live_host.supports_process_execution()
-        || live_host
-            .env_get(b"RCMAKE_NO_PRELUDE_CACHE")
-            .is_some_and(|value| value == b"1")
-        || has_user_hooks(cx, defines, probe_languages)
     {
+        cache.record_refusal("ineligible");
+        return (prewarm, PreludePlan::Bypass);
+    }
+    if has_flag_collision(defines, probe_languages) {
+        cache.record_refusal("flag_collision");
+        return (prewarm, PreludePlan::Bypass);
+    }
+    if has_user_hooks(cx, defines, probe_languages) {
+        cache.record_refusal("user_hook");
         return (prewarm, PreludePlan::Bypass);
     }
 
     let cmake_root = path::to_native(&cx.var_or_empty(b"CMAKE_ROOT"));
     let platform_dir = path::to_native(&cx.var_or_empty(b"CMAKE_PLATFORM_INFO_DIR"));
+    let module_path = cx.peek_var(b"CMAKE_MODULE_PATH").cloned();
+    let toolchain_file = cx.peek_var(b"CMAKE_TOOLCHAIN_FILE").cloned();
     let policies = outer_policies(cx);
     let Some(key) = prelude_key(
         live_host.as_ref(),
         trace_memo.as_ref(),
         &cmake_root,
         &platform_dir,
+        module_path.as_deref().map(Vec::as_slice),
+        toolchain_file.as_deref().map(Vec::as_slice),
         generator,
         &generator_spec,
         defines,
@@ -748,27 +901,41 @@ pub(super) fn prepare(
         &policies,
         &raw_env,
     ) else {
+        cache.record_refusal("key_unavailable");
         return (prewarm, PreludePlan::Bypass);
     };
 
+    let caller_depth = cx.recursion_depth() as usize;
+    let max_depth = cx.recursion_limit() as usize;
+
     if let Some(snapshot) = cache.get(&key) {
-        let caller_depth = cx.recursion_depth() as usize;
-        let max_depth = cx.recursion_limit() as usize;
+        if snapshot
+            .platform_dir_bound
+            .as_deref()
+            .is_some_and(|bound| bound != platform_dir)
+        {
+            cache.record_refusal("platform_dir_read");
+            return (prewarm, PreludePlan::Bypass);
+        }
         if caller_depth.saturating_add(snapshot.peak_depth_delta) > max_depth {
+            cache.record_refusal("depth_limit");
             return (prewarm, PreludePlan::Bypass);
         }
         if journaled {
             // Never serve an unjournaled snapshot to a journaled child.
             if snapshot.journal_slice.is_none() {
+                cache.record_refusal("unjournaled_snapshot");
                 return (prewarm, PreludePlan::Bypass);
             }
             if snapshot.is_valid_for_journal(live_host.as_ref(), trace_memo.as_ref()) {
                 if snapshot.is_scratch_valid(live_host.as_ref(), source_dir, binary_dir) {
                     return (prewarm, PreludePlan::Hit(snapshot));
                 }
+                cache.record_refusal("scratch_conflict");
                 return (prewarm, PreludePlan::Bypass);
             }
             cache.remove_if_same(&key, &snapshot);
+            cache.record_rerecord();
         } else {
             let slice_ok = snapshot
                 .journal_slice
@@ -778,24 +945,66 @@ pub(super) fn prepare(
                 if snapshot.is_scratch_valid(live_host.as_ref(), source_dir, binary_dir) {
                     return (prewarm, PreludePlan::Hit(snapshot));
                 }
+                cache.record_refusal("scratch_conflict");
                 return (prewarm, PreludePlan::Bypass);
             }
             cache.remove_if_same(&key, &snapshot);
+            cache.record_rerecord();
         }
     }
 
-    let scratch_paths = scratch_spellings(live_host.as_ref(), &[source_dir, binary_dir]);
+    let store_key = if journaled {
+        runtime.as_ref().and_then(|rt| {
+            rt.executable_digest()
+                .map(|exe| (Arc::clone(rt), store::persistent_key(key, exe)))
+        })
+    } else {
+        None
+    };
+
+    if let Some((rt, persisted_key)) = &store_key
+        && let Some(snapshot) = store::load(
+            rt,
+            *persisted_key,
+            caller_depth,
+            max_depth,
+            source_dir,
+            binary_dir,
+            Arc::downgrade(&cache),
+        )
+    {
+        let snapshot = Arc::new(snapshot);
+        if snapshot.is_valid_for_journal(live_host.as_ref(), trace_memo.as_ref())
+            && snapshot.is_scratch_valid(live_host.as_ref(), source_dir, binary_dir)
+        {
+            cache.insert(key, Arc::clone(&snapshot));
+            return (prewarm, PreludePlan::Hit(snapshot));
+        }
+    }
+
+    let mut path_roots: Vec<&Path> = vec![source_dir, binary_dir, &platform_dir];
+    if let Some(rt) = &runtime {
+        path_roots.push(rt.build_dir());
+    }
+    let scratch_paths = scratch_spellings(live_host.as_ref(), &path_roots);
+    let persist = store_key.map(|(rt, persisted_key)| PersistTarget {
+        runtime: rt,
+        store_key: persisted_key,
+        relocation_needles: scratch_paths.clone(),
+    });
     let seeded_cache_names = defines.iter().map(|define| define.name.clone()).collect();
     let capture = Arc::new(PreludeCapture {
         cache,
         key,
         binary_dir: binary_dir.to_path_buf(),
+        platform_dir,
         scratch_paths,
         probe_languages: probe_languages.to_vec(),
         seeded_cache_names,
         initial_cache_names: OnceLock::new(),
         initial_recursion_limit: OnceLock::new(),
         journaled,
+        persist,
         defer_publish: AtomicBool::new(false),
         staged: Mutex::new(None),
         capture_host: OnceLock::new(),
@@ -812,6 +1021,8 @@ fn prelude_key(
     memo: &TraceMemo,
     cmake_root: &Path,
     platform_dir: &Path,
+    module_path: Option<&[u8]>,
+    toolchain_file: Option<&[u8]>,
     generator: Option<GeneratorKind>,
     generator_spec: &GeneratorSpec,
     defines: &[CacheDefine],
@@ -833,6 +1044,45 @@ fn prelude_key(
         .is_ok()
     {
         return None;
+    }
+    let normalized_module_path = match module_path {
+        Some(raw) => Some(normalize_absolute_module_path(raw)?),
+        None => None,
+    };
+    let normalized_toolchain = match toolchain_file {
+        Some(raw) if !raw.is_empty() => {
+            if !path::to_native(raw).is_absolute() {
+                return None;
+            }
+            Some(rcmake_base::path_lex::Lexical::new(raw).normalize())
+        }
+        _ => None,
+    };
+    // Also reject relative `CMAKE_MODULE_PATH` or `CMAKE_TOOLCHAIN_FILE` passed via seeded `-D` defines.
+    for define in defines {
+        if define.name.as_slice() == b"CMAKE_MODULE_PATH" {
+            let _ = normalize_absolute_module_path(&define.value)?;
+        }
+        if define.name.as_slice() == b"CMAKE_TOOLCHAIN_FILE"
+            && !define.value.is_empty()
+            && !path::to_native(&define.value).is_absolute()
+        {
+            return None;
+        }
+    }
+    if let Some(entries) = &normalized_module_path {
+        for entry in entries {
+            let dir = path::to_native(entry);
+            if host
+                .metadata_fresh(
+                    &dir.join("CMAKE_TRY_COMPILECompatibility.cmake"),
+                    Follow::Yes,
+                )
+                .is_ok()
+            {
+                return None;
+            }
+        }
     }
     let system_file = platform_dir.join("CMakeSystem.cmake");
     let system_digest = memo.file_digest(host, &system_file).ok()?;
@@ -857,6 +1107,9 @@ fn prelude_key(
         key.field(8, format!("{status:?}").as_bytes());
     }
     for define in defines {
+        if define.name.as_slice() == b"CMAKE_PLATFORM_INFO_DIR" {
+            continue;
+        }
         key.field(9, &define.name);
         key.field(10, define.ty.map_or(b"", |ty| ty.as_str().as_bytes()));
         key.field(11, &define.value);
@@ -871,7 +1124,51 @@ fn prelude_key(
         .as_bytes(),
     );
     key.field(13, process_environment_fingerprint(raw_env).as_bytes());
+    match (module_path, &normalized_module_path) {
+        (Some(raw), Some(entries)) => {
+            key.field(14, b"set");
+            key.field(15, raw);
+            for entry in entries {
+                key.field(16, entry);
+            }
+        }
+        _ => key.field(14, b"unset"),
+    }
+    match &normalized_toolchain {
+        Some(toolchain) => {
+            key.field(17, b"set");
+            key.field(18, toolchain);
+        }
+        None => key.field(17, b"unset"),
+    }
     Some(key.finish())
+}
+
+fn has_flag_collision(defines: &[CacheDefine], languages: &[BString]) -> bool {
+    languages.iter().any(|lang| {
+        let flag_var = [b"CMAKE_".as_slice(), lang.as_slice(), b"_FLAGS"].concat();
+        defines
+            .iter()
+            .any(|define| define.name.as_slice() == flag_var.as_slice())
+    })
+}
+
+/// Parse and lexically normalize `CMAKE_MODULE_PATH`, returning `None` if any
+/// non-empty entry is relative (so relative module paths always run live instead
+/// of sharing a prelude snapshot across different build/source bases).
+fn normalize_absolute_module_path(raw: &[u8]) -> Option<Vec<BString>> {
+    let mut normalized = Vec::new();
+    for entry in rcmake_base::list::iter(raw, rcmake_base::list::Empty::Drop) {
+        if !path::to_native(&entry).is_absolute() {
+            return None;
+        }
+        let norm = rcmake_base::path_lex::Lexical::new(&entry).normalize();
+        if !path::to_native(&norm).is_absolute() {
+            return None;
+        }
+        normalized.push(norm);
+    }
+    Some(normalized)
 }
 
 fn has_user_hooks(cx: &Cx<'_>, defines: &[CacheDefine], languages: &[BString]) -> bool {
@@ -1086,7 +1383,7 @@ mod tests {
         let module = Path::new("/work/cmake/Modules/CMakeCInformation.cmake");
         let _ = cap_host.read(module, rcmake_host::ReadRange::All { limit: 1 << 20 })?;
         let mut child = make_child(cap_host.clone(), &scratch1);
-        capture.finish(&child.cx());
+        capture.finish(&mut child.cx());
         drop(child);
         drop(cap_host);
         // Verify Arc::try_unwrap(journal) succeeds (no strong ref leak in PreludeCapture).
@@ -1277,7 +1574,7 @@ mod tests {
         let cap_host = CapturingHost::for_test(host.clone(), &scratch1, host.system());
         capture.attach_host(&cap_host);
         let mut child = make_child(cap_host, &scratch1);
-        capture.finish(&child.cx());
+        capture.finish(&mut child.cx());
         drop(child);
 
         // A journaled child MUST get `PreludePlan::Bypass` (never `Hit`!).
@@ -1386,7 +1683,7 @@ mod tests {
                 capture.record_initial_state(&cx);
                 cx.remove_cache_entry(b"SEEDED_FLAG");
             }
-            capture.finish(&child.cx());
+            capture.finish(&mut child.cx());
             assert!(matches!(
                 prepare(
                     &mut parent.cx(),
@@ -1427,7 +1724,7 @@ mod tests {
             capture.attach_host(&cap_host);
             let mut child = make_child(cap_host, &scratch);
             child.cx().add_variable_watch(b"WATCHED_VAR", None);
-            capture.finish(&child.cx());
+            capture.finish(&mut child.cx());
             assert!(matches!(
                 prepare(
                     &mut parent.cx(),
@@ -1470,7 +1767,7 @@ mod tests {
             let _ = child
                 .cx()
                 .eval_code(b"function(custom_hook)\nendfunction()\n");
-            capture.finish(&child.cx());
+            capture.finish(&mut child.cx());
             assert!(matches!(
                 prepare(
                     &mut parent.cx(),
@@ -1521,7 +1818,7 @@ mod tests {
         let mut child = make_child(cap_host, &scratch);
         let initial_limit = child.cx().recursion_limit();
         capture.record_initial_state(&child.cx());
-        capture.finish(&child.cx());
+        capture.finish(&mut child.cx());
         // Simulate a prelude that reached 6 nested frames below entry.
         let simulated_delta = 6_u32;
         capture.finalize_and_publish(true, false, initial_limit - simulated_delta);
@@ -1708,7 +2005,7 @@ mod tests {
         // Read directly through `journal`, completely bypassing `cap_host`'s `PreludeTracker`.
         let _ = journal.read(&direct_file, rcmake_host::ReadRange::All { limit: 1024 })?;
         let mut child = make_child(cap_host.clone(), &scratch);
-        capture.finish(&child.cx());
+        capture.finish(&mut child.cx());
         drop(child);
         drop(cap_host);
         let _ = Arc::try_unwrap(journal).map_err(|_| "journal leaked")?;
@@ -1779,10 +2076,10 @@ mod tests {
         let cap_host = CapturingHost::for_test(host.clone(), &scratch1, host.system());
         capture.attach_host(&cap_host);
         let mut child = make_child(cap_host.clone(), &scratch1);
-        capture.begin_body(&child.cx());
+        capture.begin_body(&mut child.cx());
         // Simulate `include(OptionalHook OPTIONAL)` probing missing `<scratch>/OptionalHook`.
         let _ = cap_host.metadata(&scratch1.join("OptionalHook"), Follow::Yes);
-        capture.finish(&child.cx());
+        capture.finish(&mut child.cx());
         drop(child);
 
         // Scratch 2 also lacks `OptionalHook` -> snapshot Hit!
@@ -1829,6 +2126,1195 @@ mod tests {
         )
         .1;
         assert!(matches!(hit_again, PreludePlan::Hit(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn module_path_hits_prelude_cache_and_invalidates_when_override_module_appears() -> TestResult {
+        let host = setup_host()?;
+        let module_dir = Path::new("/work/project/cmake/Modules");
+        host.create_dir_all(Path::new("/work/project/sub"))?;
+        host.create_dir_all(module_dir)?;
+        let cache = Arc::new(PreludeCache::default());
+        let mut parent = make_parent(host.clone(), cache.clone());
+        // Include a `..` segment as `llvm-project` does in `CMAKE_MODULE_PATH`.
+        parent.cx().set_var(
+            b"CMAKE_MODULE_PATH",
+            BString::from("/work/project/sub/../cmake/Modules"),
+        );
+        let scratch1 = PathBuf::from("/work/scratch-mod-1");
+        let scratch2 = PathBuf::from("/work/scratch-mod-2");
+        host.create_dir_all(&scratch1)?;
+        host.create_dir_all(&scratch2)?;
+        let langs = vec![BString::from("C")];
+
+        // First probe captures cleanly even with non-empty `CMAKE_MODULE_PATH`.
+        let PreludePlan::Capture(capture) = prepare(
+            &mut parent.cx(),
+            &[],
+            b"C",
+            &langs,
+            &scratch1,
+            &scratch1,
+            true,
+            false,
+            true,
+        )
+        .1
+        else {
+            return Err("expected Capture with non-empty CMAKE_MODULE_PATH".into());
+        };
+        let journal = Arc::new(JournalHost::from_shared(
+            host.clone(),
+            &scratch1,
+            Arc::new(NoopVerifier),
+            JournalMode::Observe,
+        )?);
+        let cap_host = CapturingHost::for_test(journal.clone(), &scratch1, host.system());
+        capture.attach_host(&cap_host);
+        capture.attach_journal(&journal);
+        let mut child = make_child(cap_host.clone(), &scratch1);
+        capture.begin_body(&mut child.cx());
+        // Simulate `include(CMakeCInformation)` probing `CMAKE_MODULE_PATH` first (missing)
+        // and then reading the bundled module.
+        let override_probe =
+            Path::new("/work/project/sub/../cmake/Modules/CMakeCInformation.cmake");
+        assert!(cap_host.metadata(override_probe, Follow::Yes).is_err());
+        let bundled = Path::new("/work/cmake/Modules/CMakeCInformation.cmake");
+        let _ = cap_host.read(bundled, rcmake_host::ReadRange::All { limit: 1 << 20 })?;
+        capture.finish(&mut child.cx());
+        drop(child);
+        drop(cap_host);
+        let finished = Arc::try_unwrap(journal)
+            .map_err(|_| "journal leaked strong reference")?
+            .finish();
+        assert_eq!(finished.impure(), None);
+
+        // Second probe with the same `CMAKE_MODULE_PATH` hits `PreludeCache` cleanly.
+        let hit = prepare(
+            &mut parent.cx(),
+            &[],
+            b"C",
+            &langs,
+            &scratch2,
+            &scratch2,
+            true,
+            false,
+            true,
+        )
+        .1;
+        assert!(matches!(hit, PreludePlan::Hit(_)));
+
+        // Adding an overriding module into the `CMAKE_MODULE_PATH` directory MUST invalidate!
+        host.seed_file(
+            &module_dir.join("CMakeCInformation.cmake"),
+            b"set(CMAKE_C_INFORMATION_LOADED 1)\nset(CUSTOM_OVERRIDE 1)\n",
+        )?;
+        let after_override = prepare(
+            &mut parent.cx(),
+            &[],
+            b"C",
+            &langs,
+            &scratch2,
+            &scratch2,
+            true,
+            false,
+            true,
+        )
+        .1;
+        assert!(matches!(after_override, PreludePlan::Capture(_)));
+        Ok(())
+    }
+
+    #[test]
+    fn changing_module_path_selects_distinct_prelude_key() -> TestResult {
+        let host = setup_host()?;
+        host.create_dir_all(Path::new("/work/mods-a"))?;
+        host.create_dir_all(Path::new("/work/mods-b"))?;
+        let cache = Arc::new(PreludeCache::default());
+        let mut parent = make_parent(host.clone(), cache.clone());
+        let scratch = PathBuf::from("/work/scratch-mod-key");
+        host.create_dir_all(&scratch)?;
+        let langs = vec![BString::from("C")];
+
+        parent
+            .cx()
+            .set_var(b"CMAKE_MODULE_PATH", BString::from("/work/mods-a"));
+        let PreludePlan::Capture(capture) = prepare(
+            &mut parent.cx(),
+            &[],
+            b"C",
+            &langs,
+            &scratch,
+            &scratch,
+            true,
+            false,
+            false,
+        )
+        .1
+        else {
+            return Err("expected Capture for mods-a".into());
+        };
+        let cap_host = CapturingHost::for_test(host.clone(), &scratch, host.system());
+        capture.attach_host(&cap_host);
+        let mut child = make_child(cap_host, &scratch);
+        capture.finish(&mut child.cx());
+        drop(child);
+
+        // Same `CMAKE_MODULE_PATH` hits.
+        assert!(matches!(
+            prepare(
+                &mut parent.cx(),
+                &[],
+                b"C",
+                &langs,
+                &scratch,
+                &scratch,
+                true,
+                false,
+                false,
+            )
+            .1,
+            PreludePlan::Hit(_)
+        ));
+
+        // Different `CMAKE_MODULE_PATH` misses cleanly (does not reuse mods-a snapshot).
+        parent
+            .cx()
+            .set_var(b"CMAKE_MODULE_PATH", BString::from("/work/mods-b"));
+        assert!(matches!(
+            prepare(
+                &mut parent.cx(),
+                &[],
+                b"C",
+                &langs,
+                &scratch,
+                &scratch,
+                true,
+                false,
+                false,
+            )
+            .1,
+            PreludePlan::Capture(_)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn relative_module_path_bypasses_prelude_cache() -> TestResult {
+        let host = setup_host()?;
+        let cache = Arc::new(PreludeCache::default());
+        let mut parent = make_parent(host.clone(), cache.clone());
+        let scratch = PathBuf::from("/work/scratch-rel-mod");
+        host.create_dir_all(&scratch)?;
+        let langs = vec![BString::from("C")];
+
+        for rel in ["../Modules", "cmake/Modules", "/work/abs;../rel"] {
+            parent
+                .cx()
+                .set_var(b"CMAKE_MODULE_PATH", BString::from(rel));
+            let plan = prepare(
+                &mut parent.cx(),
+                &[],
+                b"C",
+                &langs,
+                &scratch,
+                &scratch,
+                true,
+                false,
+                false,
+            )
+            .1;
+            assert!(
+                matches!(plan, PreludePlan::Bypass),
+                "expected Bypass for relative CMAKE_MODULE_PATH '{rel}'"
+            );
+        }
+
+        // Also bypass when relative CMAKE_MODULE_PATH arrives via seeded defines.
+        parent
+            .cx()
+            .set_var(b"CMAKE_MODULE_PATH", BString::from("/work/abs"));
+        let defines = vec![CacheDefine {
+            name: BString::from("CMAKE_MODULE_PATH"),
+            ty: Some(rcmake_model::CacheType::Path),
+            value: BString::from("../Modules"),
+        }];
+        let plan = prepare(
+            &mut parent.cx(),
+            &defines,
+            b"C",
+            &langs,
+            &scratch,
+            &scratch,
+            true,
+            false,
+            false,
+        )
+        .1;
+        assert!(matches!(plan, PreludePlan::Bypass));
+        Ok(())
+    }
+
+    #[test]
+    fn wall_clock_and_timezone_reads_on_capturing_host_prevent_prelude_caching() -> TestResult {
+        let host = setup_host()?;
+        let cache = Arc::new(PreludeCache::default());
+        let mut parent = make_parent(host.clone(), cache.clone());
+        let scratch = PathBuf::from("/work/scratch-clock");
+        host.create_dir_all(&scratch)?;
+        let langs = vec![BString::from("C")];
+
+        for read_time_zone in [false, true] {
+            let PreludePlan::Capture(capture) = prepare(
+                &mut parent.cx(),
+                &[],
+                b"C",
+                &langs,
+                &scratch,
+                &scratch,
+                true,
+                false,
+                false,
+            )
+            .1
+            else {
+                return Err("expected Capture".into());
+            };
+            let cap_host = CapturingHost::for_test(host.clone(), &scratch, host.system());
+            capture.attach_host(&cap_host);
+            let mut child = make_child(cap_host.clone(), &scratch);
+            capture.begin_body(&mut child.cx());
+            if read_time_zone {
+                let _ = cap_host.time_zone();
+            } else {
+                let _ = cap_host.now();
+            }
+            capture.finish(&mut child.cx());
+            drop(child);
+
+            // Snapshot must NOT have been published into PreludeCache.
+            let next = prepare(
+                &mut parent.cx(),
+                &[],
+                b"C",
+                &langs,
+                &scratch,
+                &scratch,
+                true,
+                false,
+                false,
+            )
+            .1;
+            assert!(
+                matches!(next, PreludePlan::Capture(_)),
+                "clock/timezone access (tz={read_time_zone}) must prevent prelude caching"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn flag_collision_and_disable_env_bypass_prelude_and_render_stats() -> TestResult {
+        let host = setup_host()?;
+        let cache = Arc::new(PreludeCache::default());
+        let mut parent = make_parent(host.clone(), cache.clone());
+        let scratch = PathBuf::from("/work/scratch-stats");
+        host.create_dir_all(&scratch)?;
+        let langs = vec![BString::from("C")];
+
+        let defines = vec![CacheDefine {
+            name: BString::from("CMAKE_C_FLAGS"),
+            ty: Some(rcmake_model::CacheType::String),
+            value: BString::from("-DX"),
+        }];
+        let plan = prepare(
+            &mut parent.cx(),
+            &defines,
+            b"C",
+            &langs,
+            &scratch,
+            &scratch,
+            true,
+            false,
+            false,
+        )
+        .1;
+        assert!(matches!(plan, PreludePlan::Bypass));
+
+        host.env_set(b"RCMAKE_NO_PRELUDE_REUSE", Some(b"1"));
+        let disabled = prepare(
+            &mut parent.cx(),
+            &[],
+            b"C",
+            &langs,
+            &scratch,
+            &scratch,
+            true,
+            false,
+            false,
+        )
+        .1;
+        assert!(matches!(disabled, PreludePlan::Bypass));
+
+        let stats_json = cache.render_stats();
+        let parsed = rcmake_json::parse(&stats_json, &rcmake_json::ReadOptions::default())?;
+        assert_eq!(
+            parsed
+                .get("prelude_hits")
+                .and_then(|v| rcmake_json::u64(v).ok()),
+            Some(0)
+        );
+        assert_eq!(
+            parsed
+                .get("prelude_refusals")
+                .and_then(|v| v.get("flag_collision"))
+                .and_then(|v| rcmake_json::u64(v).ok()),
+            Some(1)
+        );
+        assert_eq!(
+            parsed
+                .get("prelude_refusals")
+                .and_then(|v| v.get("disabled"))
+                .and_then(|v| rcmake_json::u64(v).ok()),
+            Some(1)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn persisted_prelude_reuses_across_sessions_and_invalidates_on_backdated_module_edit()
+    -> TestResult {
+        use rcmake_eval::{ProbeCacheMode, Services, SpeedOptions};
+
+        let host = setup_host()?;
+        host.set_effective_uid(Some(1000))?;
+        let store_root = PathBuf::from("/work/shared-store");
+        host.create_private_dir(&store_root)?;
+        host.set_permissions(&store_root, 0o700)?;
+        host.env_set(
+            b"RCMAKE_PROBE_CACHE_DIR",
+            Some(store_root.as_os_str().as_encoded_bytes()),
+        );
+        let exe = host.current_exe()?;
+        host.seed_file(&exe, b"fake-rcmake-binary")?;
+
+        let platform_a = PathBuf::from("/work/build-a/CMakeFiles/4.5.1");
+        let platform_b = PathBuf::from("/work/build-b/CMakeFiles/4.5.1");
+        for dir in [&platform_a, &platform_b] {
+            host.create_dir_all(dir)?;
+            host.seed_file(
+                &dir.join("CMakeSystem.cmake"),
+                b"set(CMAKE_SYSTEM_LOADED 1)\n",
+            )?;
+            host.seed_file(
+                &dir.join("CMakeCCompiler.cmake"),
+                b"set(CMAKE_C_COMPILER_LOADED 1)\n",
+            )?;
+        }
+        let services = Services {
+            speed: SpeedOptions {
+                probe_cache: ProbeCacheMode::ReadWrite,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let langs = vec![BString::from("C")];
+        let module = Path::new("/work/cmake/Modules/CMakeCInformation.cmake");
+
+        // Session A captures and persists a journaled prelude into Domain::PreludeV1.
+        {
+            let rt_a = Arc::new(
+                ProbeRuntime::new(
+                    host.clone(),
+                    Path::new("/work/src-a"),
+                    Path::new("/work/build-a"),
+                    &services,
+                    None,
+                )
+                .ok_or("expected ProbeRuntime A")?,
+            );
+            let cache_a = Arc::new(PreludeCache::default());
+            let mut parent_a = make_parent(host.clone(), Arc::clone(&cache_a));
+            parent_a.add_session_data(rt_a);
+            parent_a.cx().set_var(
+                b"CMAKE_PLATFORM_INFO_DIR",
+                BString::from("/work/build-a/CMakeFiles/4.5.1"),
+            );
+            let scratch_a =
+                PathBuf::from("/work/build-a/CMakeFiles/CMakeScratch/TryCompile-a1b2c3");
+            host.create_dir_all(&scratch_a)?;
+            let defines_a = vec![CacheDefine {
+                name: BString::from("CMAKE_PLATFORM_INFO_DIR"),
+                ty: Some(rcmake_model::CacheType::Path),
+                value: BString::from("/work/build-a/CMakeFiles/4.5.1"),
+            }];
+            let PreludePlan::Capture(capture) = prepare(
+                &mut parent_a.cx(),
+                &defines_a,
+                b"C",
+                &langs,
+                &scratch_a,
+                &scratch_a,
+                true,
+                false,
+                true,
+            )
+            .1
+            else {
+                return Err("expected Capture in session A".into());
+            };
+            let journal = Arc::new(JournalHost::from_shared(
+                host.clone(),
+                &scratch_a,
+                Arc::new(NoopVerifier),
+                JournalMode::Observe,
+            )?);
+            let cap_host = CapturingHost::for_test(journal.clone(), &scratch_a, host.system());
+            capture.attach_host(&cap_host);
+            capture.attach_journal(&journal);
+            let _ = cap_host.read(module, rcmake_host::ReadRange::All { limit: 1 << 20 })?;
+            let mut child = make_child(cap_host.clone(), &scratch_a);
+            capture.finish(&mut child.cx());
+            drop(child);
+            drop(cap_host);
+            let _ = Arc::try_unwrap(journal).map_err(|_| "journal leaked")?;
+        }
+
+        // Session B (brand-new PreludeCache + different CMAKE_PLATFORM_INFO_DIR) hits Domain::PreludeV1!
+        {
+            let rt_b = Arc::new(
+                ProbeRuntime::new(
+                    host.clone(),
+                    Path::new("/work/src-b"),
+                    Path::new("/work/build-b"),
+                    &services,
+                    None,
+                )
+                .ok_or("expected ProbeRuntime B")?,
+            );
+            let cache_b = Arc::new(PreludeCache::default());
+            let mut parent_b = make_parent(host.clone(), cache_b);
+            parent_b.add_session_data(rt_b);
+            parent_b.cx().set_var(
+                b"CMAKE_PLATFORM_INFO_DIR",
+                BString::from("/work/build-b/CMakeFiles/4.5.1"),
+            );
+            let scratch_b =
+                PathBuf::from("/work/build-b/CMakeFiles/CMakeScratch/TryCompile-d4e5f6");
+            host.create_dir_all(&scratch_b)?;
+            let defines_b = vec![CacheDefine {
+                name: BString::from("CMAKE_PLATFORM_INFO_DIR"),
+                ty: Some(rcmake_model::CacheType::Path),
+                value: BString::from("/work/build-b/CMakeFiles/4.5.1"),
+            }];
+            let hit = prepare(
+                &mut parent_b.cx(),
+                &defines_b,
+                b"C",
+                &langs,
+                &scratch_b,
+                &scratch_b,
+                true,
+                false,
+                true,
+            )
+            .1;
+            assert!(matches!(hit, PreludePlan::Hit(_)));
+        }
+
+        // Mutate and backdate CMakeCInformation.cmake -> Session C MUST miss!
+        let old_mtime = host.metadata(module, Follow::Yes)?.mtime;
+        host.write(
+            module,
+            b"set(CMAKE_C_INFORMATION_LOADED 1)\nset(HAS_V2 1)\n",
+            WriteMode::Truncate,
+        )?;
+        host.set_times(module, None, Some(old_mtime))?;
+        {
+            let rt_c = Arc::new(
+                ProbeRuntime::new(
+                    host.clone(),
+                    Path::new("/work/src-b"),
+                    Path::new("/work/build-b"),
+                    &services,
+                    None,
+                )
+                .ok_or("expected ProbeRuntime C")?,
+            );
+            let cache_c = Arc::new(PreludeCache::default());
+            let mut parent_c = make_parent(host.clone(), cache_c);
+            parent_c.add_session_data(rt_c);
+            parent_c.cx().set_var(
+                b"CMAKE_PLATFORM_INFO_DIR",
+                BString::from("/work/build-b/CMakeFiles/4.5.1"),
+            );
+            let scratch_c =
+                PathBuf::from("/work/build-b/CMakeFiles/CMakeScratch/TryCompile-g7h8i9");
+            host.create_dir_all(&scratch_c)?;
+            let defines_c = vec![CacheDefine {
+                name: BString::from("CMAKE_PLATFORM_INFO_DIR"),
+                ty: Some(rcmake_model::CacheType::Path),
+                value: BString::from("/work/build-b/CMakeFiles/4.5.1"),
+            }];
+            let miss = prepare(
+                &mut parent_c.cx(),
+                &defines_c,
+                b"C",
+                &langs,
+                &scratch_c,
+                &scratch_c,
+                true,
+                false,
+                true,
+            )
+            .1;
+            assert!(matches!(miss, PreludePlan::Capture(_)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persisted_prelude_refuses_secret_env_var_cache_and_property_payloads() -> TestResult {
+        use rcmake_eval::{ProbeCacheMode, Services, SpeedOptions};
+
+        let run_case = |label: &str,
+                        mutate: &dyn Fn(&PureHost, &Arc<CapturingHost>, &mut Interp)|
+         -> Result<bool, Box<dyn std::error::Error>> {
+            let host = setup_host()?;
+            host.set_effective_uid(Some(1000))?;
+            let store_root = PathBuf::from(format!("/work/store-{label}"));
+            host.create_private_dir(&store_root)?;
+            host.set_permissions(&store_root, 0o700)?;
+            host.env_set(
+                b"RCMAKE_PROBE_CACHE_DIR",
+                Some(store_root.as_os_str().as_encoded_bytes()),
+            );
+            let exe = host.current_exe()?;
+            host.seed_file(&exe, b"fake-rcmake-binary")?;
+
+            let platform_a = PathBuf::from("/work/build-a/CMakeFiles/4.5.1");
+            let platform_b = PathBuf::from("/work/build-b/CMakeFiles/4.5.1");
+            for dir in [&platform_a, &platform_b] {
+                host.create_dir_all(dir)?;
+                host.seed_file(
+                    &dir.join("CMakeSystem.cmake"),
+                    b"set(CMAKE_SYSTEM_LOADED 1)\n",
+                )?;
+                host.seed_file(
+                    &dir.join("CMakeCCompiler.cmake"),
+                    b"set(CMAKE_C_COMPILER_LOADED 1)\n",
+                )?;
+            }
+            let services = Services {
+                speed: SpeedOptions {
+                    probe_cache: ProbeCacheMode::ReadWrite,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let langs = vec![BString::from("C")];
+            let module = Path::new("/work/cmake/Modules/CMakeCInformation.cmake");
+
+            // Session A captures.
+            {
+                let rt_a = Arc::new(
+                    ProbeRuntime::new(
+                        host.clone(),
+                        Path::new("/work/src-a"),
+                        Path::new("/work/build-a"),
+                        &services,
+                        None,
+                    )
+                    .ok_or("expected ProbeRuntime A")?,
+                );
+                let cache_a = Arc::new(PreludeCache::default());
+                let mut parent_a = make_parent(host.clone(), cache_a);
+                parent_a.add_session_data(rt_a);
+                parent_a.cx().set_var(
+                    b"CMAKE_PLATFORM_INFO_DIR",
+                    BString::from("/work/build-a/CMakeFiles/4.5.1"),
+                );
+                let scratch_a =
+                    PathBuf::from("/work/build-a/CMakeFiles/CMakeScratch/TryCompile-a1b2c3");
+                host.create_dir_all(&scratch_a)?;
+                let defines_a = vec![CacheDefine {
+                    name: BString::from("CMAKE_PLATFORM_INFO_DIR"),
+                    ty: Some(rcmake_model::CacheType::Path),
+                    value: BString::from("/work/build-a/CMakeFiles/4.5.1"),
+                }];
+                let PreludePlan::Capture(capture) = prepare(
+                    &mut parent_a.cx(),
+                    &defines_a,
+                    b"C",
+                    &langs,
+                    &scratch_a,
+                    &scratch_a,
+                    true,
+                    false,
+                    true,
+                )
+                .1
+                else {
+                    return Err("expected Capture in session A".into());
+                };
+                let journal = Arc::new(JournalHost::from_shared(
+                    host.clone(),
+                    &scratch_a,
+                    Arc::new(NoopVerifier),
+                    JournalMode::Observe,
+                )?);
+                let cap_host = CapturingHost::for_test(journal.clone(), &scratch_a, host.system());
+                capture.attach_host(&cap_host);
+                capture.attach_journal(&journal);
+                let _ = cap_host.read(module, rcmake_host::ReadRange::All { limit: 1 << 20 })?;
+                let mut child = make_child(cap_host.clone(), &scratch_a);
+                mutate(&host, &cap_host, &mut child);
+                capture.finish(&mut child.cx());
+                drop(child);
+                drop(cap_host);
+                let _ = Arc::try_unwrap(journal).map_err(|_| "journal leaked")?;
+            }
+
+            // Session B checks whether Domain::PreludeV1 persisted the entry.
+            let rt_b = Arc::new(
+                ProbeRuntime::new(
+                    host.clone(),
+                    Path::new("/work/src-b"),
+                    Path::new("/work/build-b"),
+                    &services,
+                    None,
+                )
+                .ok_or("expected ProbeRuntime B")?,
+            );
+            let cache_b = Arc::new(PreludeCache::default());
+            let mut parent_b = make_parent(host.clone(), cache_b);
+            parent_b.add_session_data(rt_b);
+            parent_b.cx().set_var(
+                b"CMAKE_PLATFORM_INFO_DIR",
+                BString::from("/work/build-b/CMakeFiles/4.5.1"),
+            );
+            let scratch_b =
+                PathBuf::from("/work/build-b/CMakeFiles/CMakeScratch/TryCompile-d4e5f6");
+            host.create_dir_all(&scratch_b)?;
+            let defines_b = vec![CacheDefine {
+                name: BString::from("CMAKE_PLATFORM_INFO_DIR"),
+                ty: Some(rcmake_model::CacheType::Path),
+                value: BString::from("/work/build-b/CMakeFiles/4.5.1"),
+            }];
+            let plan = prepare(
+                &mut parent_b.cx(),
+                &defines_b,
+                b"C",
+                &langs,
+                &scratch_b,
+                &scratch_b,
+                true,
+                false,
+                true,
+            )
+            .1;
+            Ok(matches!(plan, PreludePlan::Hit(_)))
+        };
+
+        // Clean baseline persists and hits in Session B.
+        assert!(run_case("clean", &|_, _, _| {})?);
+        // Reading a sensitive env var refuses persistence.
+        assert!(!run_case("env-token", &|host, cap, _| {
+            host.env_set(b"API_TOKEN", Some(b"secret-token-value"));
+            let _ = cap.env_get(b"API_TOKEN");
+        })?);
+        // Serializing a sensitive normal variable name refuses persistence.
+        assert!(!run_case("var-name", &|_, _, child| {
+            child.cx().set_var(b"DB_PASSWORD", "hunter2".into());
+        })?);
+        // Serializing an embedded secret flag value refuses persistence.
+        assert!(!run_case("flag-value", &|_, _, child| {
+            child
+                .cx()
+                .set_var(b"CMAKE_C_FLAGS", "-O2 -DAPI_KEY=supersecret".into());
+        })?);
+        // Serializing a credentialed URL value refuses persistence.
+        assert!(!run_case("url-cred", &|_, _, child| {
+            child
+                .cx()
+                .set_var(b"REPO_URL", "https://user:pass@example.invalid/repo".into());
+        })?);
+        // Serializing a sensitive cache entry refuses persistence.
+        assert!(!run_case("cache-secret", &|_, _, child| {
+            child.cx().insert_cache_entry_unrecorded(
+                "MY_AUTH_TOKEN".into(),
+                CacheEntry {
+                    value: "tok-123".into(),
+                    ty: rcmake_model::CacheType::String,
+                    help: BString::default(),
+                    advanced: false,
+                    props: PropertyMap::default(),
+                },
+            );
+        })?);
+        // Serializing a sensitive global property refuses persistence.
+        assert!(!run_case("prop-secret", &|_, _, child| {
+            child
+                .cx()
+                .project()
+                .global
+                .props
+                .set("PRIVATE_KEY_PROP".into(), "abc".into());
+        })?);
+        Ok(())
+    }
+
+    #[test]
+    fn persisted_prelude_refuses_cross_project_reuse_when_custom_module_reads_platform_info_dir()
+    -> TestResult {
+        use rcmake_eval::{ProbeCacheMode, Services, SpeedOptions};
+
+        let host = setup_host()?;
+        host.set_effective_uid(Some(1000))?;
+        host.seed_file(
+            Path::new("/work/cmake/Modules/CMakeDetermineSystem.cmake"),
+            b"",
+        )?;
+        host.seed_file(Path::new("/usr/bin/cc"), b"#!/bin/sh\n")?;
+        host.set_permissions(Path::new("/usr/bin/cc"), 0o755)?;
+        host.seed_file(Path::new("/usr/bin/make"), b"#!/bin/sh\n")?;
+        host.set_permissions(Path::new("/usr/bin/make"), 0o755)?;
+        let store_root = PathBuf::from("/work/shared-platform-guard-store");
+        host.create_private_dir(&store_root)?;
+        host.set_permissions(&store_root, 0o700)?;
+        host.env_set(
+            b"RCMAKE_PROBE_CACHE_DIR",
+            Some(store_root.as_os_str().as_encoded_bytes()),
+        );
+        let exe = host.current_exe()?;
+        host.seed_file(&exe, b"fake-rcmake-binary")?;
+
+        let custom_modules = PathBuf::from("/work/custom-modules");
+        host.create_dir_all(&custom_modules)?;
+        host.seed_file(
+            &custom_modules.join("CMakeCInformation.cmake"),
+            b"set(CMAKE_C_INFORMATION_LOADED 1)\nif(CMAKE_PLATFORM_INFO_DIR MATCHES \"build-a\")\n  set(CUSTOM_FROM_BUILD_A 1)\nendif()\n",
+        )?;
+
+        let platform_a = PathBuf::from("/work/build-a/CMakeFiles/4.5.1");
+        let platform_b = PathBuf::from("/work/build-b/CMakeFiles/4.5.1");
+        for dir in [&platform_a, &platform_b] {
+            host.create_dir_all(dir)?;
+            host.seed_file(
+                &dir.join("CMakeSystem.cmake"),
+                b"set(CMAKE_SYSTEM \"Linux-1.0\")\nset(CMAKE_SYSTEM_NAME \"Linux\")\nset(CMAKE_SYSTEM_LOADED 1)\n",
+            )?;
+            host.seed_file(
+                &dir.join("CMakeCCompiler.cmake"),
+                b"set(CMAKE_C_COMPILER \"/usr/bin/cc\")\nset(CMAKE_C_COMPILER_LOADED 1)\n",
+            )?;
+        }
+        let services = Services {
+            speed: SpeedOptions {
+                probe_cache: ProbeCacheMode::ReadWrite,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let langs = vec![BString::from("C")];
+        let bound_for = |platform: &Path| {
+            std::collections::BTreeSet::from([
+                platform.to_path_buf(),
+                platform.join("CMakeSystem.cmake"),
+                platform.join("CMakeCCompiler.cmake"),
+            ])
+        };
+
+        // Session A executes a real child `project(CMAKE_TRY_COMPILE LANGUAGES C)` whose
+        // custom module branches on `CMAKE_PLATFORM_INFO_DIR`.
+        {
+            let rt_a = Arc::new(
+                ProbeRuntime::new(
+                    host.clone(),
+                    Path::new("/work/src-a"),
+                    Path::new("/work/build-a"),
+                    &services,
+                    None,
+                )
+                .ok_or("expected ProbeRuntime A")?,
+            );
+            let cache_a = Arc::new(PreludeCache::default());
+            let mut parent_a = make_parent(host.clone(), Arc::clone(&cache_a));
+            parent_a.add_session_data(rt_a);
+            parent_a.cx().set_var(
+                b"CMAKE_PLATFORM_INFO_DIR",
+                BString::from("/work/build-a/CMakeFiles/4.5.1"),
+            );
+            parent_a
+                .cx()
+                .set_var(b"CMAKE_MODULE_PATH", BString::from("/work/custom-modules"));
+            let scratch_a =
+                PathBuf::from("/work/build-a/CMakeFiles/CMakeScratch/TryCompile-a1b2c3");
+            host.create_dir_all(&scratch_a)?;
+            host.seed_file(
+                &scratch_a.join("CMakeLists.txt"),
+                b"cmake_minimum_required(VERSION 4.5)\nproject(CMAKE_TRY_COMPILE LANGUAGES C)\n",
+            )?;
+            let defines_a = vec![
+                CacheDefine {
+                    name: BString::from("CMAKE_PLATFORM_INFO_DIR"),
+                    ty: Some(rcmake_model::CacheType::Path),
+                    value: BString::from("/work/build-a/CMakeFiles/4.5.1"),
+                },
+                CacheDefine {
+                    name: BString::from("CMAKE_MODULE_PATH"),
+                    ty: Some(rcmake_model::CacheType::String),
+                    value: BString::from("/work/custom-modules"),
+                },
+                CacheDefine {
+                    name: BString::from("CMAKE_MAKE_PROGRAM"),
+                    ty: Some(rcmake_model::CacheType::Filepath),
+                    value: BString::from("/usr/bin/make"),
+                },
+            ];
+            let PreludePlan::Capture(capture) = prepare(
+                &mut parent_a.cx(),
+                &defines_a,
+                b"C",
+                &langs,
+                &scratch_a,
+                &scratch_a,
+                true,
+                false,
+                true,
+            )
+            .1
+            else {
+                return Err("expected Capture in session A".into());
+            };
+            let journal = Arc::new(
+                JournalHost::from_shared(
+                    host.clone(),
+                    &scratch_a,
+                    Arc::new(NoopVerifier),
+                    JournalMode::Observe,
+                )?
+                .with_bound_inputs(bound_for(&platform_a)),
+            );
+            let cap_host = CapturingHost::for_test(journal.clone(), &scratch_a, host.system());
+            capture.attach_host(&cap_host);
+            capture.attach_journal(&journal);
+            let mut child = Interp::new(
+                InterpConfig {
+                    services: Default::default(),
+                    host: cap_host.clone(),
+                    mode: RunMode::Configure,
+                    cmake_root: PathBuf::from("/work/cmake"),
+                    cmake_command: PathBuf::from("/work/cmake/bin/cmake"),
+                    cwd: scratch_a.clone(),
+                    limits: Default::default(),
+                    diag: Default::default(),
+                    defines: defines_a,
+                    script_args: Vec::new(),
+                },
+                crate::register_all,
+            );
+            child
+                .cx()
+                .project()
+                .global
+                .props
+                .set("IN_TRY_COMPILE".into(), "1".into());
+            child
+                .cx()
+                .project()
+                .global
+                .props
+                .set("ENABLED_LANGUAGES".into(), "C".into());
+            child.add_session_data(Arc::clone(&capture));
+            let outcome = child.run_configure(&scratch_a, &scratch_a, &[]);
+            assert_eq!(outcome.exit_code, 0);
+            assert_eq!(
+                child.cx().var_normal_only(b"CUSTOM_FROM_BUILD_A"),
+                Some(BString::from("1"))
+            );
+            drop(child);
+            drop(cap_host);
+            let _ = Arc::try_unwrap(journal).map_err(|_| "journal leaked")?;
+
+            // Confirm capture succeeded cleanly in-memory for the same `platform_a`
+            // (proving it was specifically `platform_dir_bound`, not impurity, that blocked
+            // cross-project `Domain::PreludeV1` persistence).
+            let scratch_a2 =
+                PathBuf::from("/work/build-a/CMakeFiles/CMakeScratch/TryCompile-a2b3c4");
+            host.create_dir_all(&scratch_a2)?;
+            let defines_a2 = vec![
+                CacheDefine {
+                    name: BString::from("CMAKE_PLATFORM_INFO_DIR"),
+                    ty: Some(rcmake_model::CacheType::Path),
+                    value: BString::from("/work/build-a/CMakeFiles/4.5.1"),
+                },
+                CacheDefine {
+                    name: BString::from("CMAKE_MODULE_PATH"),
+                    ty: Some(rcmake_model::CacheType::String),
+                    value: BString::from("/work/custom-modules"),
+                },
+                CacheDefine {
+                    name: BString::from("CMAKE_MAKE_PROGRAM"),
+                    ty: Some(rcmake_model::CacheType::Filepath),
+                    value: BString::from("/usr/bin/make"),
+                },
+            ];
+            let same_project = prepare(
+                &mut parent_a.cx(),
+                &defines_a2,
+                b"C",
+                &langs,
+                &scratch_a2,
+                &scratch_a2,
+                true,
+                false,
+                true,
+            )
+            .1;
+            let PreludePlan::Hit(snap) = same_project else {
+                return Err(format!(
+                    "expected in-memory Hit for same platform_dir; stats={}",
+                    cache_a.render_stats()
+                )
+                .into());
+            };
+            assert_eq!(
+                snap.platform_dir_bound.as_deref(),
+                Some(platform_a.as_path())
+            );
+        }
+
+        // Session B with a different `CMAKE_PLATFORM_INFO_DIR` MUST NOT reuse Session A's prelude.
+        {
+            let rt_b = Arc::new(
+                ProbeRuntime::new(
+                    host.clone(),
+                    Path::new("/work/src-b"),
+                    Path::new("/work/build-b"),
+                    &services,
+                    None,
+                )
+                .ok_or("expected ProbeRuntime B")?,
+            );
+            let cache_b = Arc::new(PreludeCache::default());
+            let mut parent_b = make_parent(host.clone(), cache_b);
+            parent_b.add_session_data(rt_b);
+            parent_b.cx().set_var(
+                b"CMAKE_PLATFORM_INFO_DIR",
+                BString::from("/work/build-b/CMakeFiles/4.5.1"),
+            );
+            parent_b
+                .cx()
+                .set_var(b"CMAKE_MODULE_PATH", BString::from("/work/custom-modules"));
+            let scratch_b =
+                PathBuf::from("/work/build-b/CMakeFiles/CMakeScratch/TryCompile-d4e5f6");
+            host.create_dir_all(&scratch_b)?;
+            let defines_b = vec![
+                CacheDefine {
+                    name: BString::from("CMAKE_PLATFORM_INFO_DIR"),
+                    ty: Some(rcmake_model::CacheType::Path),
+                    value: BString::from("/work/build-b/CMakeFiles/4.5.1"),
+                },
+                CacheDefine {
+                    name: BString::from("CMAKE_MODULE_PATH"),
+                    ty: Some(rcmake_model::CacheType::String),
+                    value: BString::from("/work/custom-modules"),
+                },
+                CacheDefine {
+                    name: BString::from("CMAKE_MAKE_PROGRAM"),
+                    ty: Some(rcmake_model::CacheType::Filepath),
+                    value: BString::from("/usr/bin/make"),
+                },
+            ];
+            let plan = prepare(
+                &mut parent_b.cx(),
+                &defines_b,
+                b"C",
+                &langs,
+                &scratch_b,
+                &scratch_b,
+                true,
+                false,
+                true,
+            )
+            .1;
+            assert!(
+                matches!(plan, PreludePlan::Capture(_)),
+                "custom module reading CMAKE_PLATFORM_INFO_DIR must refuse cross-project PreludeV1 reuse"
+            );
+        }
+
+        // Meanwhile, stock Modules/ reading CMAKE_PLATFORM_INFO_DIR still preserves cross-project reuse.
+        host.seed_file(
+            Path::new("/work/cmake/Modules/CMakeCInformation.cmake"),
+            b"set(CMAKE_C_INFORMATION_LOADED 1)\nif(DEFINED CMAKE_PLATFORM_INFO_DIR)\n  set(STOCK_OK 1)\nendif()\n",
+        )?;
+        let stock_store = PathBuf::from("/work/shared-stock-store");
+        host.create_private_dir(&stock_store)?;
+        host.set_permissions(&stock_store, 0o700)?;
+        host.env_set(
+            b"RCMAKE_PROBE_CACHE_DIR",
+            Some(stock_store.as_os_str().as_encoded_bytes()),
+        );
+        {
+            let rt_a = Arc::new(
+                ProbeRuntime::new(
+                    host.clone(),
+                    Path::new("/work/src-a"),
+                    Path::new("/work/build-a"),
+                    &services,
+                    None,
+                )
+                .ok_or("expected stock ProbeRuntime A")?,
+            );
+            let cache_a = Arc::new(PreludeCache::default());
+            let mut parent_a = make_parent(host.clone(), Arc::clone(&cache_a));
+            parent_a.add_session_data(rt_a);
+            parent_a.cx().set_var(
+                b"CMAKE_PLATFORM_INFO_DIR",
+                BString::from("/work/build-a/CMakeFiles/4.5.1"),
+            );
+            let scratch_a =
+                PathBuf::from("/work/build-a/CMakeFiles/CMakeScratch/TryCompile-s1s2s3");
+            host.create_dir_all(&scratch_a)?;
+            host.seed_file(
+                &scratch_a.join("CMakeLists.txt"),
+                b"cmake_minimum_required(VERSION 4.5)\nproject(CMAKE_TRY_COMPILE LANGUAGES C)\n",
+            )?;
+            let defines_a = vec![
+                CacheDefine {
+                    name: BString::from("CMAKE_PLATFORM_INFO_DIR"),
+                    ty: Some(rcmake_model::CacheType::Path),
+                    value: BString::from("/work/build-a/CMakeFiles/4.5.1"),
+                },
+                CacheDefine {
+                    name: BString::from("CMAKE_MAKE_PROGRAM"),
+                    ty: Some(rcmake_model::CacheType::Filepath),
+                    value: BString::from("/usr/bin/make"),
+                },
+            ];
+            let plan = prepare(
+                &mut parent_a.cx(),
+                &defines_a,
+                b"C",
+                &langs,
+                &scratch_a,
+                &scratch_a,
+                true,
+                false,
+                true,
+            )
+            .1;
+            let PreludePlan::Capture(capture) = plan else {
+                let kind = match plan {
+                    PreludePlan::Bypass => "Bypass",
+                    PreludePlan::Hit(_) => "Hit",
+                    PreludePlan::Capture(_) => "Capture",
+                };
+                return Err(format!(
+                    "expected stock Capture, got {kind}; stats={}",
+                    cache_a.render_stats()
+                )
+                .into());
+            };
+            let journal = Arc::new(
+                JournalHost::from_shared(
+                    host.clone(),
+                    &scratch_a,
+                    Arc::new(NoopVerifier),
+                    JournalMode::Observe,
+                )?
+                .with_bound_inputs(bound_for(&platform_a)),
+            );
+            let cap_host = CapturingHost::for_test(journal.clone(), &scratch_a, host.system());
+            capture.attach_host(&cap_host);
+            capture.attach_journal(&journal);
+            let mut child = Interp::new(
+                InterpConfig {
+                    services: Default::default(),
+                    host: cap_host.clone(),
+                    mode: RunMode::Configure,
+                    cmake_root: PathBuf::from("/work/cmake"),
+                    cmake_command: PathBuf::from("/work/cmake/bin/cmake"),
+                    cwd: scratch_a.clone(),
+                    limits: Default::default(),
+                    diag: Default::default(),
+                    defines: defines_a,
+                    script_args: Vec::new(),
+                },
+                crate::register_all,
+            );
+            child
+                .cx()
+                .project()
+                .global
+                .props
+                .set("IN_TRY_COMPILE".into(), "1".into());
+            child
+                .cx()
+                .project()
+                .global
+                .props
+                .set("ENABLED_LANGUAGES".into(), "C".into());
+            child.add_session_data(Arc::clone(&capture));
+            let outcome = child.run_configure(&scratch_a, &scratch_a, &[]);
+            assert_eq!(outcome.exit_code, 0);
+            drop(child);
+            drop(cap_host);
+            let _ = Arc::try_unwrap(journal).map_err(|_| "journal leaked")?;
+        }
+        {
+            let rt_b = Arc::new(
+                ProbeRuntime::new(
+                    host.clone(),
+                    Path::new("/work/src-b"),
+                    Path::new("/work/build-b"),
+                    &services,
+                    None,
+                )
+                .ok_or("expected stock ProbeRuntime B")?,
+            );
+            let cache_b = Arc::new(PreludeCache::default());
+            let mut parent_b = make_parent(host.clone(), cache_b);
+            parent_b.add_session_data(rt_b);
+            parent_b.cx().set_var(
+                b"CMAKE_PLATFORM_INFO_DIR",
+                BString::from("/work/build-b/CMakeFiles/4.5.1"),
+            );
+            let scratch_b =
+                PathBuf::from("/work/build-b/CMakeFiles/CMakeScratch/TryCompile-s4s5s6");
+            host.create_dir_all(&scratch_b)?;
+            let defines_b = vec![
+                CacheDefine {
+                    name: BString::from("CMAKE_PLATFORM_INFO_DIR"),
+                    ty: Some(rcmake_model::CacheType::Path),
+                    value: BString::from("/work/build-b/CMakeFiles/4.5.1"),
+                },
+                CacheDefine {
+                    name: BString::from("CMAKE_MAKE_PROGRAM"),
+                    ty: Some(rcmake_model::CacheType::Filepath),
+                    value: BString::from("/usr/bin/make"),
+                },
+            ];
+            let hit = prepare(
+                &mut parent_b.cx(),
+                &defines_b,
+                b"C",
+                &langs,
+                &scratch_b,
+                &scratch_b,
+                true,
+                false,
+                true,
+            )
+            .1;
+            assert!(
+                matches!(hit, PreludePlan::Hit(_)),
+                "stock Modules/ must continue to reuse PreludeV1 across projects"
+            );
+        }
         Ok(())
     }
 }

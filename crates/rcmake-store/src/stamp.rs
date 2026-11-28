@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use rcmake_base::Limits;
@@ -432,19 +432,230 @@ pub fn file_digest(host: &dyn Host, path: &Path) -> HostResult<Digest> {
     hash_file(host, path, &before)
 }
 
+/// Hash a regular file using bounded reads, stopping early when `should_cancel` returns `true`.
+///
+/// Checks `should_cancel` before opening and between read chunks. Return an error if
+/// cancelled, if the file exceeds the read limit, or if its metadata changes during the read.
+pub fn file_digest_cancellable(
+    host: &dyn Host,
+    path: &Path,
+    should_cancel: &dyn Fn() -> bool,
+) -> HostResult<Digest> {
+    if should_cancel() {
+        return Err(HostError::unsupported("File digest was cancelled."));
+    }
+    let before = host.metadata_fresh(path, Follow::Yes)?;
+    hash_bound_file_cancellable(host, path, &before, Some(should_cancel)).map(|(digest, _)| digest)
+}
+
+type FileKey = (FastStat, rcmake_host::FileTime);
+
+#[derive(Default)]
+struct FileMemoState {
+    done: BTreeMap<FileKey, Digest>,
+    inflight: BTreeMap<FileKey, Arc<InflightFile>>,
+}
+
+struct InflightFile {
+    done: Mutex<Option<Option<Digest>>>,
+    ready: Condvar,
+    foreground_waiters: AtomicUsize,
+}
+
+impl InflightFile {
+    fn new(foreground_waiters: usize) -> Self {
+        Self {
+            done: Mutex::new(None),
+            ready: Condvar::new(),
+            foreground_waiters: AtomicUsize::new(foreground_waiters),
+        }
+    }
+
+    fn finish(&self, digest: Option<Digest>) {
+        let mut guard = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(digest);
+        self.ready.notify_all();
+    }
+
+    fn wait(&self) -> Option<Digest> {
+        let mut guard = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        while guard.is_none() {
+            guard = self
+                .ready
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        (*guard).flatten()
+    }
+}
+
+struct FileWaiterGuard<'a>(&'a InflightFile);
+
+impl Drop for FileWaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.0.foreground_waiters.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct FileLeaderGuard<'a> {
+    state: &'a Mutex<FileMemoState>,
+    key: FileKey,
+    inflight: Arc<InflightFile>,
+    finished: bool,
+}
+
+impl FileLeaderGuard<'_> {
+    fn complete(mut self, digest: Digest, bound: bool) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state
+                .inflight
+                .get(&self.key)
+                .is_some_and(|current| Arc::ptr_eq(current, &self.inflight))
+            {
+                state.inflight.remove(&self.key);
+            }
+            if bound && state.done.len() < 32_768 {
+                state.done.insert(self.key, digest);
+            }
+        }
+        self.inflight.finish(bound.then_some(digest));
+        self.finished = true;
+    }
+}
+
+impl Drop for FileLeaderGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                if state
+                    .inflight
+                    .get(&self.key)
+                    .is_some_and(|current| Arc::ptr_eq(current, &self.inflight))
+                {
+                    state.inflight.remove(&self.key);
+                }
+            }
+            self.inflight.finish(None);
+        }
+    }
+}
+
+#[derive(Default)]
+struct SdkMemoState {
+    done: BTreeMap<PathBuf, Arc<SdkListing>>,
+    inflight: BTreeMap<PathBuf, Arc<InflightSdk>>,
+}
+
+struct InflightSdk {
+    done: Mutex<Option<Option<Arc<SdkListing>>>>,
+    ready: Condvar,
+    foreground_waiters: AtomicUsize,
+}
+
+impl InflightSdk {
+    fn new(foreground_waiters: usize) -> Self {
+        Self {
+            done: Mutex::new(None),
+            ready: Condvar::new(),
+            foreground_waiters: AtomicUsize::new(foreground_waiters),
+        }
+    }
+
+    fn finish(&self, listing: Option<Arc<SdkListing>>) {
+        let mut guard = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(listing);
+        self.ready.notify_all();
+    }
+
+    fn wait(&self) -> Option<Arc<SdkListing>> {
+        let mut guard = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        while guard.is_none() {
+            guard = self
+                .ready
+                .wait(guard)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        guard.clone().flatten()
+    }
+}
+
+struct SdkWaiterGuard<'a>(&'a InflightSdk);
+
+impl Drop for SdkWaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.0.foreground_waiters.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct SdkLeaderGuard<'a> {
+    state: &'a Mutex<SdkMemoState>,
+    key: PathBuf,
+    inflight: Arc<InflightSdk>,
+    finished: bool,
+}
+
+impl SdkLeaderGuard<'_> {
+    fn complete(mut self, listing: Option<Arc<SdkListing>>, insert_if_absent: bool) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state
+                .inflight
+                .get(&self.key)
+                .is_some_and(|current| Arc::ptr_eq(current, &self.inflight))
+            {
+                state.inflight.remove(&self.key);
+            }
+            if let Some(ref entry) = listing {
+                if insert_if_absent {
+                    if state.done.len() < 128 {
+                        state
+                            .done
+                            .entry(self.key.clone())
+                            .or_insert_with(|| Arc::clone(entry));
+                    }
+                } else if state.done.len() < 128 || state.done.contains_key(&self.key) {
+                    state.done.insert(self.key.clone(), Arc::clone(entry));
+                }
+            }
+        }
+        self.inflight.finish(listing);
+        self.finished = true;
+    }
+}
+
+impl Drop for SdkLeaderGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                if state
+                    .inflight
+                    .get(&self.key)
+                    .is_some_and(|current| Arc::ptr_eq(current, &self.inflight))
+                {
+                    state.inflight.remove(&self.key);
+                }
+            }
+            self.inflight.finish(None);
+        }
+    }
+}
+
 /// Reuse file digests within one session while file identity and metadata match.
 ///
 /// Nothing in this memo persists after the session.
 #[derive(Default)]
 pub struct TraceMemo {
-    files: Mutex<BTreeMap<(FastStat, rcmake_host::FileTime), Digest>>,
+    files: Mutex<FileMemoState>,
     generation_host: Option<Arc<rcmake_host::MemoHost<dyn Host>>>,
     /// An uncached host for directory walks that collect stamps.
     live: Option<Arc<dyn Host>>,
     /// Calculate every answer again, for independent verification.
     verify: bool,
     tools: Mutex<BTreeMap<PathBuf, (u64, FastStat, Digest)>>,
-    sdk: Mutex<BTreeMap<PathBuf, Arc<SdkListing>>>,
+    sdk: Mutex<SdkMemoState>,
     ordinary: Mutex<BTreeMap<PathBuf, OrdinaryListing>>,
     sdk_coverage_failures: AtomicU64,
     sdk_graph_hits: AtomicU64,
@@ -570,6 +781,39 @@ impl TraceMemo {
         })
     }
 
+    fn try_cached_sdk(
+        &self,
+        host: &dyn Host,
+        root: &Path,
+        canonical: &Path,
+        listing: &SdkListing,
+        generation: Option<u64>,
+    ) -> HostResult<Option<Digest>> {
+        // Fast path 1: no change since the listing.
+        if let Some(generation) = generation
+            && listing.generation == Some(generation)
+            && self.sdk_links_match(host, listing)
+        {
+            let digest = tree::sdk_root_digest(host, root, listing.digest)?;
+            if self.generation(canonical) == Some(generation) && self.sdk_targets_unchanged(listing)
+            {
+                self.sdk_graph_hits.fetch_add(1, Ordering::Relaxed);
+                return Ok(Some(digest));
+            }
+            return Err(HostError::unsupported(
+                "The host changed during the SDK listing.",
+            ));
+        }
+        // Fast path 2: fresh stamps of every directory and link still match.
+        if listing.stat_revalidatable()
+            && let Some(digest) = self.revalidate(host, root, canonical, listing, generation)
+        {
+            self.sdk_graph_hits.fetch_add(1, Ordering::Relaxed);
+            return Ok(Some(digest));
+        }
+        Ok(None)
+    }
+
     fn sdk_digest_inner(&self, host: &dyn Host, root: &Path) -> HostResult<Digest> {
         if self.verify {
             let host = self.live.as_deref().unwrap_or(host);
@@ -577,39 +821,122 @@ impl TraceMemo {
             let graph = tree::sdk_graph_digest(host, &canonical)?;
             return tree::sdk_root_digest_fresh(host, root, graph);
         }
-        let canonical = host.canonicalize(root)?;
-        let generation = self.generation(&canonical);
-        let cached = self
-            .sdk
-            .lock()
-            .ok()
-            .and_then(|sdk| sdk.get(&canonical).cloned());
-        if let Some(listing) = &cached {
-            // Fast path 1: no change since the listing.
-            if let Some(generation) = generation
-                && listing.generation == Some(generation)
-                && self.sdk_links_match(host, listing)
-            {
-                let digest = tree::sdk_root_digest(host, root, listing.digest)?;
-                if self.generation(&canonical) == Some(generation)
-                    && self.sdk_targets_unchanged(listing)
+        // Atomically resolve `root`, check cached listing, and join any in-flight walk.
+        // Re-resolve `root` on every retry and verify the resolved target after every wait
+        // so a retargeted symlink can never pair an outdated graph `A` with symlink target `B`.
+        let mut waits = 0u8;
+        let (canonical, leader_guard) = loop {
+            let canonical = host.canonicalize_fresh(root)?;
+            let generation = self.generation(&canonical);
+            let (cached, inflight) = {
+                let mut state = self.sdk.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(listing) = state.done.get(&canonical).cloned() {
+                    (Some(listing), None)
+                } else if let Some(entry) = state.inflight.get(&canonical).cloned() {
+                    if waits < 2 {
+                        entry.foreground_waiters.fetch_add(1, Ordering::AcqRel);
+                        (None, Some(entry))
+                    } else {
+                        // Never overwrite a live in-flight walk; run a standalone walk instead.
+                        break (canonical, None);
+                    }
+                } else {
+                    let entry = Arc::new(InflightSdk::new(1));
+                    state.inflight.insert(canonical.clone(), Arc::clone(&entry));
+                    break (
+                        canonical.clone(),
+                        Some(SdkLeaderGuard {
+                            state: &self.sdk,
+                            key: canonical,
+                            inflight: entry,
+                            finished: false,
+                        }),
+                    );
+                }
+            };
+
+            if let Some(listing) = cached {
+                if let Some(digest) =
+                    self.try_cached_sdk(host, root, &canonical, &listing, generation)?
+                    && host.canonicalize_fresh(root)? == canonical
                 {
-                    self.sdk_graph_hits.fetch_add(1, Ordering::Relaxed);
                     return Ok(digest);
                 }
-                return Err(HostError::unsupported(
-                    "The host changed during the SDK listing.",
-                ));
+                // Cached listing is stale or root retargeted: remove stale entry only if still
+                // identical, then re-verify root target before joining/leading a refresh walk.
+                if host.canonicalize_fresh(root)? != canonical {
+                    continue;
+                }
+                let refresh_inflight = {
+                    let mut state = self.sdk.lock().unwrap_or_else(PoisonError::into_inner);
+                    if state
+                        .done
+                        .get(&canonical)
+                        .is_some_and(|current| Arc::ptr_eq(current, &listing))
+                    {
+                        state.done.remove(&canonical);
+                    }
+                    if let Some(entry) = state.inflight.get(&canonical).cloned() {
+                        if waits < 2 {
+                            entry.foreground_waiters.fetch_add(1, Ordering::AcqRel);
+                            Some(entry)
+                        } else {
+                            break (canonical, None);
+                        }
+                    } else {
+                        let entry = Arc::new(InflightSdk::new(1));
+                        state.inflight.insert(canonical.clone(), Arc::clone(&entry));
+                        break (
+                            canonical.clone(),
+                            Some(SdkLeaderGuard {
+                                state: &self.sdk,
+                                key: canonical,
+                                inflight: entry,
+                                finished: false,
+                            }),
+                        );
+                    }
+                };
+                if let Some(entry) = refresh_inflight {
+                    let _waiter = SdkWaiterGuard(&entry);
+                    let waited = entry.wait();
+                    drop(_waiter);
+                    waits += 1;
+                    if let Some(listing) = waited
+                        && host.canonicalize_fresh(root)? == canonical
+                    {
+                        let generation = self.generation(&canonical);
+                        if let Some(digest) =
+                            self.try_cached_sdk(host, root, &canonical, &listing, generation)?
+                            && host.canonicalize_fresh(root)? == canonical
+                        {
+                            return Ok(digest);
+                        }
+                    }
+                    continue;
+                }
             }
-            // Fast path 2: fresh stamps of every directory and link still match.
-            if listing.stat_revalidatable()
-                && let Some(digest) = self.revalidate(host, root, &canonical, listing, generation)
-            {
-                self.sdk_graph_hits.fetch_add(1, Ordering::Relaxed);
-                return Ok(digest);
-            }
-        }
 
+            if let Some(entry) = inflight {
+                let _waiter = SdkWaiterGuard(&entry);
+                let waited = entry.wait();
+                drop(_waiter);
+                waits += 1;
+                if let Some(listing) = waited
+                    && host.canonicalize_fresh(root)? == canonical
+                {
+                    let generation = self.generation(&canonical);
+                    if let Some(digest) =
+                        self.try_cached_sdk(host, root, &canonical, &listing, generation)?
+                        && host.canonicalize_fresh(root)? == canonical
+                    {
+                        return Ok(digest);
+                    }
+                }
+            }
+        };
+
+        let generation = self.generation(&canonical);
         let stamped = stamps_reliable(host);
         let mut stamps = tree::DirStamps::default();
         let mut links = Vec::new();
@@ -640,8 +967,13 @@ impl TraceMemo {
             },
         )?;
         let dirs = usable_stamps(host, stamps, links_complete);
-        let digest = tree::sdk_root_digest(host, root, graph)?;
-        let generation = match generation {
+        let digest = tree::sdk_root_digest_fresh(host, root, graph)?;
+        if host.canonicalize_fresh(root)? != canonical {
+            return Err(HostError::unsupported(
+                "The host changed during the SDK listing.",
+            ));
+        }
+        let (listing, generation_valid) = match generation {
             Some(generation) => {
                 if self.generation(&canonical) != Some(generation) {
                     return Err(HostError::unsupported(
@@ -660,23 +992,33 @@ impl TraceMemo {
                         "The host changed during the SDK listing.",
                     ));
                 }
-                self.store_sdk(canonical, listing, links_complete && targets_complete);
-                return Ok(digest);
+                (listing, links_complete && targets_complete)
             }
-            None => None,
+            None => (
+                SdkListing {
+                    digest: graph,
+                    generation: None,
+                    links,
+                    target_generations,
+                    dirs,
+                },
+                false,
+            ),
         };
-        // Without a stable generation, only fresh stamps can validate the listing.
-        self.store_sdk(
-            canonical,
-            SdkListing {
-                digest: graph,
-                generation,
-                links,
-                target_generations,
-                dirs,
-            },
-            false,
-        );
+        let mut listing = listing;
+        if !generation_valid {
+            listing.generation = None;
+        }
+        let keep = (listing.generation.is_some() || listing.stat_revalidatable())
+            .then(|| Arc::new(listing));
+        if let Some(guard) = leader_guard {
+            guard.complete(keep, false);
+        } else if let Some(entry) = keep
+            && let Ok(mut sdk) = self.sdk.lock()
+            && (sdk.done.len() < 128 || sdk.done.contains_key(&canonical))
+        {
+            sdk.done.insert(canonical, entry);
+        }
         Ok(digest)
     }
 
@@ -687,9 +1029,9 @@ impl TraceMemo {
         }
         if (listing.generation.is_some() || listing.stat_revalidatable())
             && let Ok(mut sdk) = self.sdk.lock()
-            && (sdk.len() < 128 || sdk.contains_key(&canonical))
+            && (sdk.done.len() < 128 || sdk.done.contains_key(&canonical))
         {
-            sdk.insert(canonical, Arc::new(listing));
+            sdk.done.insert(canonical, Arc::new(listing));
         }
     }
 
@@ -754,21 +1096,34 @@ impl TraceMemo {
     ///
     /// Keep the listing only if fresh stamps can validate it later. Verification
     /// mode and hosts without reliable directory stamps do nothing. When
-    /// `cancel` becomes `true`, stop the walk soon and keep nothing.
+    /// `cancel` becomes `true` and no foreground caller is waiting on this walk,
+    /// stop the walk soon and keep nothing.
     pub fn prefetch_sdk_digest(&self, host: &dyn Host, root: &Path, cancel: &AtomicBool) {
-        if self.verify || !stamps_reliable(host) {
+        if self.verify || !stamps_reliable(host) || cancel.load(Ordering::Relaxed) {
             return;
         }
         let Ok(canonical) = host.canonicalize_fresh(root) else {
             return;
         };
-        if self
-            .sdk
-            .lock()
-            .map_or(true, |sdk| sdk.contains_key(&canonical))
-        {
-            return;
-        }
+        let inflight = {
+            let mut sdk = self.sdk.lock().unwrap_or_else(PoisonError::into_inner);
+            if sdk.done.contains_key(&canonical) || sdk.inflight.contains_key(&canonical) {
+                return;
+            }
+            let entry = Arc::new(InflightSdk::new(0));
+            sdk.inflight.insert(canonical.clone(), Arc::clone(&entry));
+            entry
+        };
+        let guard = SdkLeaderGuard {
+            state: &self.sdk,
+            key: canonical.clone(),
+            inflight: Arc::clone(&inflight),
+            finished: false,
+        };
+        let check = tree::CancelCheck {
+            flag: cancel,
+            waiters: &inflight.foreground_waiters,
+        };
         let mut stamps = tree::DirStamps::default();
         let mut links = Vec::new();
         let mut links_complete = true;
@@ -777,7 +1132,7 @@ impl TraceMemo {
             &canonical,
             Some(&mut stamps),
             tree::BACKGROUND_WORKERS,
-            Some(cancel),
+            Some(&check),
             |path, resolved| {
                 if links.len() >= 512 {
                     links_complete = false;
@@ -789,23 +1144,21 @@ impl TraceMemo {
         let Ok(graph) = walk else {
             return;
         };
+        if check.is_cancelled() {
+            return;
+        }
         let dirs = usable_stamps(host, stamps, links_complete);
         if dirs.is_empty() {
             return;
         }
-        if let Ok(mut sdk) = self.sdk.lock()
-            && sdk.len() < 128
-        {
-            sdk.entry(canonical).or_insert_with(|| {
-                Arc::new(SdkListing {
-                    digest: graph,
-                    generation: None,
-                    links,
-                    target_generations: BTreeMap::new(),
-                    dirs,
-                })
-            });
-        }
+        let listing = Arc::new(SdkListing {
+            digest: graph,
+            generation: None,
+            links,
+            target_generations: BTreeMap::new(),
+            dirs,
+        });
+        guard.complete(Some(listing), true);
     }
 
     fn sdk_links_match(&self, host: &dyn Host, listing: &SdkListing) -> bool {
@@ -867,46 +1220,125 @@ impl TraceMemo {
     }
 
     /// Read the current metadata, then return or calculate the file digest.
+    ///
+    /// Concurrent callers requesting the same immutable file share one in-flight
+    /// handle-bound SHA-256 computation instead of hashing the same bytes twice.
     pub fn file_digest(&self, host: &dyn Host, path: &Path) -> HostResult<Digest> {
-        let metadata = host.metadata_fresh(path, Follow::Yes)?;
-        if self.verify || metadata.kind != FileKind::File || metadata.ino == 0 {
-            return hash_file(host, path, &metadata);
-        }
-        let Some(ctime) = metadata.ctime else {
-            if self
-                .tools
-                .lock()
-                .is_ok_and(|tools| tools.contains_key(path))
-            {
-                return self.tool_digest_with_metadata(host, path, &metadata);
+        self.file_digest_inner(host, path, None, true)
+    }
+
+    fn file_digest_inner(
+        &self,
+        host: &dyn Host,
+        path: &Path,
+        cancel: Option<&AtomicBool>,
+        is_foreground: bool,
+    ) -> HostResult<Digest> {
+        for _ in 0..2 {
+            let metadata = host.metadata_fresh(path, Follow::Yes)?;
+            if self.verify || metadata.kind != FileKind::File || metadata.ino == 0 {
+                if !is_foreground {
+                    return Err(HostError::unsupported(
+                        "File digest cannot be prefetched in this mode.",
+                    ));
+                }
+                return hash_file(host, path, &metadata);
             }
-            return hash_file(host, path, &metadata);
-        };
-        // Keep files with recent or second-resolution change times out of the
-        // memo. Also keep out files that a process of this user can change,
-        // because equal metadata does not prove equal bytes.
-        let now = host.now();
-        if ctime.nanos == 0
-            || ctime.secs >= now.secs.saturating_sub(1)
-            || !immutable(&metadata, host.effective_uid())
-        {
-            return hash_file(host, path, &metadata);
+            let Some(ctime) = metadata.ctime else {
+                if !is_foreground {
+                    return Err(HostError::unsupported(
+                        "File digest cannot be prefetched without change times.",
+                    ));
+                }
+                if self
+                    .tools
+                    .lock()
+                    .is_ok_and(|tools| tools.contains_key(path))
+                {
+                    return self.tool_digest_with_metadata(host, path, &metadata);
+                }
+                return hash_file(host, path, &metadata);
+            };
+            // Keep files with recent or second-resolution change times out of the
+            // memo. Also keep out files that a process of this user can change,
+            // because equal metadata does not prove equal bytes.
+            let now = host.now();
+            if ctime.nanos == 0
+                || ctime.secs >= now.secs.saturating_sub(1)
+                || !immutable(&metadata, host.effective_uid())
+            {
+                if !is_foreground {
+                    return Err(HostError::unsupported(
+                        "Mutable or recent file digest is not memoized.",
+                    ));
+                }
+                return hash_file(host, path, &metadata);
+            }
+            let stat = (FastStat::from(&metadata), ctime);
+
+            let join_inflight = {
+                let mut state = self.files.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(&digest) = state.done.get(&stat) {
+                    return Ok(digest);
+                }
+                if let Some(inflight) = state.inflight.get(&stat).cloned() {
+                    if !is_foreground {
+                        return Err(HostError::unsupported("File digest is already in flight."));
+                    }
+                    inflight.foreground_waiters.fetch_add(1, Ordering::AcqRel);
+                    Some(inflight)
+                } else {
+                    if !is_foreground && cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                        return Err(HostError::unsupported("File digest prefetch cancelled."));
+                    }
+                    let inflight = Arc::new(InflightFile::new(usize::from(is_foreground)));
+                    state.inflight.insert(stat, Arc::clone(&inflight));
+                    drop(state);
+                    let guard = FileLeaderGuard {
+                        state: &self.files,
+                        key: stat,
+                        inflight: Arc::clone(&inflight),
+                        finished: false,
+                    };
+                    let should_cancel = || {
+                        !is_foreground
+                            && cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+                            && inflight.foreground_waiters.load(Ordering::Acquire) == 0
+                    };
+                    let (digest, bound) = hash_bound_file_cancellable(
+                        host,
+                        path,
+                        &metadata,
+                        (!is_foreground && cancel.is_some())
+                            .then_some(&should_cancel as &dyn Fn() -> bool),
+                    )?;
+                    if should_cancel() {
+                        return Err(HostError::unsupported("File digest prefetch cancelled."));
+                    }
+                    guard.complete(digest, bound);
+                    return Ok(digest);
+                }
+            };
+            if let Some(inflight) = join_inflight {
+                let _waiter = FileWaiterGuard(&inflight);
+                let waited = inflight.wait();
+                drop(_waiter);
+                if let Some(digest) = waited {
+                    // Re-check this caller's own path identity after waiting: if a symlink
+                    // retargeted or the path was replaced during the wait, hash the new target.
+                    let after = host.metadata_fresh(path, Follow::Yes)?;
+                    if after.kind == FileKind::File
+                        && after.ctime == Some(ctime)
+                        && FastStat::from(&after) == stat.0
+                    {
+                        return Ok(digest);
+                    }
+                    return hash_file(host, path, &after);
+                }
+            }
         }
-        let stat = (FastStat::from(&metadata), ctime);
-        if let Ok(files) = self.files.lock()
-            && let Some(&digest) = files.get(&stat)
-        {
-            return Ok(digest);
-        }
-        let (digest, bound) = hash_bound_file(host, path, &metadata)?;
-        // Keep only a digest of the object that the metadata describes.
-        if bound
-            && let Ok(mut files) = self.files.lock()
-            && files.len() < 32_768
-        {
-            files.insert(stat, digest);
-        }
-        Ok(digest)
+        let fresh = host.metadata_fresh(path, Follow::Yes)?;
+        hash_file(host, path, &fresh)
     }
 
     /// Hash a file before a probe needs it, but only if the memo can keep the digest.
@@ -915,15 +1347,26 @@ impl TraceMemo {
     /// never reuses its digest. The memo checks a kept digest again with fresh
     /// identity and metadata before each use.
     pub fn prefetch_file_digest(&self, host: &dyn Host, path: &Path) {
-        if self.verify {
+        let never = AtomicBool::new(false);
+        self.prefetch_file_digest_cancellable(host, path, &never);
+    }
+
+    /// Hash an immutable file before a probe needs it, stopping early if `cancel`
+    /// becomes `true` while no foreground caller is waiting on the in-flight hash.
+    ///
+    /// Discards any partial cancelled work. If a foreground caller joins the same
+    /// in-flight file hash, the leader finishes computing it so both callers share
+    /// one authoritative handle-bound SHA-256 pass.
+    pub fn prefetch_file_digest_cancellable(
+        &self,
+        host: &dyn Host,
+        path: &Path,
+        cancel: &AtomicBool,
+    ) {
+        if self.verify || cancel.load(Ordering::Relaxed) {
             return;
         }
-        if host
-            .metadata_fresh(path, Follow::Yes)
-            .is_ok_and(|metadata| immutable(&metadata, host.effective_uid()))
-        {
-            let _ = self.file_digest(host, path);
-        }
+        let _ = self.file_digest_inner(host, path, Some(cancel), false);
     }
 
     /// Verify current inputs and share file digests across checks in this session.
@@ -933,12 +1376,22 @@ impl TraceMemo {
 }
 
 fn hash_file(host: &dyn Host, path: &Path, before: &Metadata) -> HostResult<Digest> {
-    hash_bound_file(host, path, before).map(|(digest, _)| digest)
+    hash_bound_file_cancellable(host, path, before, None).map(|(digest, _)| digest)
 }
 
-/// Hash a file. Also return `true` if the host bound the metadata to the open
-/// file, so that the digest is known to describe the object of `before`.
-fn hash_bound_file(host: &dyn Host, path: &Path, before: &Metadata) -> HostResult<(Digest, bool)> {
+/// Hash a file, stopping early when `should_cancel` returns `true`.
+///
+/// Also returns `true` if the host bound the metadata to the open file, so that
+/// the digest is known to describe the object of `before`.
+fn hash_bound_file_cancellable(
+    host: &dyn Host,
+    path: &Path,
+    before: &Metadata,
+    should_cancel: Option<&dyn Fn() -> bool>,
+) -> HostResult<(Digest, bool)> {
+    if should_cancel.is_some_and(|cancel| cancel()) {
+        return Err(HostError::unsupported("File digest was cancelled."));
+    }
     if before.kind != FileKind::File {
         return Err(HostError::unsupported("Expected a regular file."));
     }
@@ -969,8 +1422,11 @@ fn hash_bound_file(host: &dyn Host, path: &Path, before: &Metadata) -> HostResul
         ));
     }
     let mut reader = reader.take(before.len + 1);
-    let mut buffer = vec![0; reader.limit().min(1024 * 1024) as usize];
+    let mut buffer = vec![0; reader.limit().min(256 * 1024) as usize];
     loop {
+        if should_cancel.is_some_and(|cancel| cancel()) {
+            return Err(HostError::unsupported("File digest was cancelled."));
+        }
         match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(len) => {
@@ -982,6 +1438,9 @@ fn hash_bound_file(host: &dyn Host, path: &Path, before: &Metadata) -> HostResul
             Err(error) if error.kind() == ErrorKind::Interrupted => {}
             Err(error) => return Err(crate::io_at(error, path)),
         }
+    }
+    if should_cancel.is_some_and(|cancel| cancel()) {
+        return Err(HostError::unsupported("File digest was cancelled."));
     }
     let offset = before.len + 1 - reader.limit();
     let after = host.metadata_fresh(path, Follow::Yes)?;
@@ -1039,7 +1498,7 @@ fn verify_with(host: &dyn Host, trace: &[InputStamp], memo: Option<&TraceMemo>) 
             })
             .take(2)
             .count();
-        if heavy >= 2 {
+        if heavy >= 2 || trace.len() >= 64 {
             return verify_parallel(host, trace, memo);
         }
     }

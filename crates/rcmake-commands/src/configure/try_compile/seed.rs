@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
-use rcmake_base::{BString, list, truth};
-use rcmake_diag::{PolicyId, PolicyStatus};
+use rcmake_base::{BString, list, path_lex::Lexical, truth};
+use rcmake_diag::{DiagAction, DiagCategory, DiagState, PolicyId, PolicyStatus};
 use rcmake_eval::{CacheDefine, Cx};
+use rcmake_host::path;
 use rcmake_model::{CacheType, GeneratorKind};
 
 use super::args::{Options, STANDARD_OPTIONS};
@@ -48,8 +50,17 @@ const PLATFORM_VARIABLES: &[&[u8]] = &[
     b"CMAKE_WATCOM_RUNTIME_LIBRARY",
 ];
 
+#[derive(Clone)]
+pub(super) enum CacheArg {
+    Define(CacheDefine),
+    Undefine(BString),
+    Preload(PathBuf),
+}
+
 pub(super) struct TryCompileSeed {
     pub(super) defines: Vec<CacheDefine>,
+    pub(super) cache_ops: Vec<CacheArg>,
+    pub(super) diag: DiagState,
     pub(super) enabled_languages: BString,
     pub(super) probe_languages: Vec<BString>,
     /// Caller's explicit `CMAKE_TRY_COMPILE_CONFIGURATION`, if set and non-empty.
@@ -185,7 +196,11 @@ pub(super) fn enabled_languages_peek(cx: &Cx<'_>) -> Vec<BString> {
 }
 
 impl TryCompileSeed {
-    pub(super) fn new(cx: &mut Cx<'_>, options: &Options<'_>, source_signature: bool) -> Self {
+    pub(super) fn new(
+        cx: &mut Cx<'_>,
+        options: &Options<'_>,
+        source_signature: bool,
+    ) -> Result<Self, BString> {
         let generator = cx.project().generator;
         let multi_config = generator.is_some_and(GeneratorKind::multi_config);
         let explicit_config = explicit_configuration(cx);
@@ -228,14 +243,15 @@ impl TryCompileSeed {
                             flag_config != b"INIT" && !flag_config.ends_with(b"_INIT")
                         });
                 }
-                matches!(suffix, b"STANDARD" | b"STANDARD_REQUIRED" | b"EXTENSIONS")
-                    || suffix.strip_prefix(b"FLAGS_").is_some_and(|flag_config| {
-                        flag_config != b"INIT"
-                            && !flag_config.ends_with(b"_INIT")
-                            && (!honor_config_flags || flag_config != selected_config.as_slice())
-                    })
-                    || (suffix == b"LINK_FLAGS" || suffix.starts_with(b"LINK_FLAGS_"))
-                        && !honor_link_flags
+                matches!(
+                    suffix,
+                    b"FLAGS" | b"STANDARD" | b"STANDARD_REQUIRED" | b"EXTENSIONS"
+                ) || suffix.strip_prefix(b"FLAGS_").is_some_and(|flag_config| {
+                    flag_config != b"INIT"
+                        && !flag_config.ends_with(b"_INIT")
+                        && (!honor_config_flags || flag_config != selected_config.as_slice())
+                }) || (suffix == b"LINK_FLAGS" || suffix.starts_with(b"LINK_FLAGS_"))
+                    && !honor_link_flags
             }) {
                 continue;
             }
@@ -301,33 +317,210 @@ impl TryCompileSeed {
                 value: explicit.clone(),
             });
         }
-        let mut flags = options.many(b"CMAKE_FLAGS").iter().copied();
-        while let Some(flag) = flags.next() {
-            let Some(define) = (if flag == b"-D" {
-                flags.next()
-            } else {
-                flag.strip_prefix(b"-D")
-            }) else {
-                continue;
-            };
-            if let Some((key, value)) = split_byte(define, b'=') {
-                let (name, ty) = split_byte(key, b':')
-                    .map_or((key, None), |(name, ty)| (name, CacheType::parse(ty)));
-                defines.push(CacheDefine {
-                    name: name.into(),
-                    ty,
-                    value: value.into(),
-                });
+        let mut diag = DiagState::default();
+        let mut cmake_ops = Vec::new();
+        parse_cmake_flags(options.many(b"CMAKE_FLAGS"), &mut cmake_ops, &mut diag)?;
+        let cache_ops = if cmake_ops.iter().all(|op| matches!(op, CacheArg::Define(_))) {
+            for op in cmake_ops {
+                if let CacheArg::Define(def) = op {
+                    defines.push(def);
+                }
             }
-        }
-        Self {
+            Vec::new()
+        } else {
+            cmake_ops
+        };
+        Ok(Self {
             defines,
+            cache_ops,
+            diag,
             enabled_languages: list::join(enabled_languages(cx)),
             probe_languages: Vec::new(),
             explicit_config,
             caller_config,
+        })
+    }
+}
+
+fn take_flag_value<'a>(
+    iter: &mut std::iter::Peekable<impl Iterator<Item = &'a [u8]>>,
+) -> Option<&'a [u8]> {
+    iter.next_if(|arg| !arg.starts_with(b"-"))
+}
+
+fn parse_cmake_flags(
+    flags: &[&[u8]],
+    ops: &mut Vec<CacheArg>,
+    diag: &mut DiagState,
+) -> Result<(), BString> {
+    let mut iter = flags.iter().copied().peekable();
+    while let Some(flag) = iter.next() {
+        if let Some(tail) = flag.strip_prefix(b"-D") {
+            let raw = if tail.is_empty() {
+                take_flag_value(&mut iter)
+                    .ok_or_else(|| BString::from("-D must be followed with VAR=VALUE."))?
+            } else {
+                tail
+            };
+            ops.push(CacheArg::Define(parse_define_arg(raw)?));
+        } else if let Some(tail) = flag.strip_prefix(b"-U") {
+            let pattern = if tail.is_empty() {
+                take_flag_value(&mut iter)
+                    .ok_or_else(|| BString::from("-U must be followed with VAR."))?
+            } else {
+                tail
+            };
+            ops.push(CacheArg::Undefine(pattern.into()));
+        } else if let Some(tail) = flag.strip_prefix(b"-W") {
+            let raw = if tail.is_empty() {
+                take_flag_value(&mut iter)
+                    .ok_or_else(|| BString::from("-W must be followed with [no-]<name>."))?
+            } else {
+                tail
+            };
+            apply_warning_flag(raw, diag)?;
+        } else if let Some(tail) = flag.strip_prefix(b"-C") {
+            let file = if tail.is_empty() {
+                take_flag_value(&mut iter)
+                    .ok_or_else(|| BString::from("-C must be followed by a file name."))?
+            } else {
+                tail.strip_prefix(b"=").unwrap_or(tail).trim_ascii_start()
+            };
+            if file.is_empty() {
+                return Err("No file name specified for -C".into());
+            }
+            ops.push(CacheArg::Preload(path::to_native(file)));
+        } else if let Some(value) = flag.strip_prefix(b"--toolchain=") {
+            if value.is_empty() {
+                return Err("No file specified for --toolchain".into());
+            }
+            ops.push(CacheArg::Define(CacheDefine {
+                name: "CMAKE_TOOLCHAIN_FILE".into(),
+                ty: Some(CacheType::Filepath),
+                value: value.into(),
+            }));
+        } else if flag == b"--toolchain" {
+            let value = take_flag_value(&mut iter)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| BString::from("No file specified for --toolchain"))?;
+            ops.push(CacheArg::Define(CacheDefine {
+                name: "CMAKE_TOOLCHAIN_FILE".into(),
+                ty: Some(CacheType::Filepath),
+                value: value.into(),
+            }));
+        } else if let Some(value) = flag.strip_prefix(b"--install-prefix=") {
+            if value.is_empty() {
+                return Err("No install directory specified for --install-prefix".into());
+            }
+            if !Lexical::new(value).absolute() {
+                return Err("Absolute paths are required for --install-prefix".into());
+            }
+            ops.push(CacheArg::Define(CacheDefine {
+                name: "CMAKE_INSTALL_PREFIX".into(),
+                ty: Some(CacheType::Path),
+                value: value.into(),
+            }));
+        } else if flag == b"--install-prefix" {
+            let value = take_flag_value(&mut iter)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    BString::from("No install directory specified for --install-prefix")
+                })?;
+            if !Lexical::new(value).absolute() {
+                return Err("Absolute paths are required for --install-prefix".into());
+            }
+            ops.push(CacheArg::Define(CacheDefine {
+                name: "CMAKE_INSTALL_PREFIX".into(),
+                ty: Some(CacheType::Path),
+                value: value.into(),
+            }));
+        } else {
+            match flag {
+                b"--no-warn-unused-cli" => {
+                    diag.set(DiagCategory::UnusedCli, DiagAction::Ignore, true);
+                }
+                b"--debug-trycompile" => {
+                    ops.push(CacheArg::Define(CacheDefine {
+                        name: "CMAKE_DEBUG_TRY_COMPILE".into(),
+                        ty: Some(CacheType::Internal),
+                        value: "ON".into(),
+                    }));
+                }
+                _ => {}
+            }
         }
     }
+    Ok(())
+}
+
+fn parse_define_arg(raw: &[u8]) -> Result<CacheDefine, BString> {
+    let Some((key, value)) = split_byte(raw, b'=') else {
+        return Err(format!(
+            "Parse error in command line argument: {}\n Should be: VAR:type=value",
+            String::from_utf8_lossy(raw)
+        )
+        .into());
+    };
+    let (name, ty) = split_byte(key, b':').map_or((key, None), |(name, ty)| {
+        (
+            name,
+            Some(CacheType::parse(ty).unwrap_or(CacheType::String)),
+        )
+    });
+    if name.is_empty() {
+        return Err(format!(
+            "Parse error in command line argument: {}\n Should be: VAR:type=value",
+            String::from_utf8_lossy(raw)
+        )
+        .into());
+    }
+    Ok(CacheDefine {
+        name: name.into(),
+        ty,
+        value: value.into(),
+    })
+}
+
+fn apply_warning_flag(raw: &[u8], state: &mut DiagState) -> Result<(), BString> {
+    let (negated, rest) = match raw.strip_prefix(b"no-") {
+        Some(rest) => (true, rest),
+        None => (false, raw),
+    };
+    let (error_level, cat_name) = match rest.strip_prefix(b"error=") {
+        Some(rest) => (true, rest),
+        None => (false, rest),
+    };
+    let cat = if cat_name == b"dev" {
+        DiagCategory::Author
+    } else {
+        let lowered = cat_name.to_ascii_lowercase();
+        match lowered.as_slice() {
+            b"author" => DiagCategory::Author,
+            b"deprecated" => DiagCategory::Deprecated,
+            b"policy" => DiagCategory::Policy,
+            b"strict" => DiagCategory::Strict,
+            b"experimental" => DiagCategory::Experimental,
+            b"non-target-directive" => DiagCategory::NonTargetDirective,
+            b"install-absolute-destination" => DiagCategory::InstallAbsoluteDestination,
+            b"uninitialized" => DiagCategory::Uninitialized,
+            b"unused-cli" => DiagCategory::UnusedCli,
+            b"" => return Err("No warning name provided.".into()),
+            _ => {
+                return Err(format!(
+                    "The warning category \"{}\" is not known.",
+                    String::from_utf8_lossy(cat_name)
+                )
+                .into());
+            }
+        }
+    };
+    match (negated, error_level) {
+        (false, false) => state.promote(cat, DiagAction::Warn, true),
+        (true, false) => state.set(cat, DiagAction::Ignore, true),
+        (false, true) => state.promote(cat, DiagAction::SendError, true),
+        (true, true) => state.demote(cat, DiagAction::Warn, true),
+    }
+    Ok(())
 }
 
 fn is_platform_variable(name: &[u8]) -> bool {

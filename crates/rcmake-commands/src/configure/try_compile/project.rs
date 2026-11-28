@@ -115,6 +115,13 @@ pub(super) fn write_project(
     let compile_flags = compile_flags(cx, options);
     super::seed::warn_ignored_standards(cx, options, &languages);
     let properties = language_properties(cx, options, &languages);
+    let lang_flags: Vec<_> = languages
+        .iter()
+        .map(|&lang| {
+            let name = [b"CMAKE_", lang, b"_FLAGS"].concat();
+            (lang, cx.var_or_empty(&name))
+        })
+        .collect();
     let probe_languages = languages.iter().map(|&lang| BString::from(lang)).collect();
     let module_path = cx.var(b"CMAKE_MODULE_PATH");
     let code = render_project(
@@ -122,6 +129,7 @@ pub(super) fn write_project(
             archive,
             files,
             languages,
+            lang_flags,
             compile_flags,
             language,
             module_path,
@@ -201,6 +209,13 @@ pub(super) fn render_literal_probe(
     let languages = vec![language];
     let options = Options::default();
     let properties = language_properties_peek(cx, &options, &languages);
+    let lang_flags: Vec<_> = languages
+        .iter()
+        .map(|&lang| {
+            let name = [b"CMAKE_", lang, b"_FLAGS"].concat();
+            (lang, cx.peek_var(&name).cloned().unwrap_or_default())
+        })
+        .collect();
     let module_path = cx.peek_var(b"CMAKE_MODULE_PATH").cloned();
     let project = render_project(
         ProjectInputs {
@@ -209,6 +224,7 @@ pub(super) fn render_literal_probe(
                 .is_some_and(|value| value == "STATIC_LIBRARY"),
             files: vec![path::from_native_cmake(file)],
             languages,
+            lang_flags,
             compile_flags: Vec::new(),
             language: None,
             module_path,
@@ -273,6 +289,7 @@ struct ProjectInputs<'a> {
     archive: bool,
     files: Vec<BString>,
     languages: Vec<&'a [u8]>,
+    lang_flags: Vec<(&'a [u8], BString)>,
     compile_flags: Vec<BString>,
     language: Option<&'a [u8]>,
     module_path: Option<BString>,
@@ -285,6 +302,7 @@ fn render_project(inputs: ProjectInputs<'_>, options: &Options<'_>, target: &str
         archive,
         files,
         languages,
+        lang_flags,
         compile_flags,
         language,
         module_path,
@@ -316,6 +334,13 @@ fn render_project(inputs: ProjectInputs<'_>, options: &Options<'_>, target: &str
     code.extend_from_slice(
         b"include_directories(${INCLUDE_DIRECTORIES})\nlink_directories(${LINK_DIRECTORIES})\n",
     );
+    for (lang, flags) in lang_flags {
+        code.extend_from_slice(b"set(CMAKE_");
+        code.extend_from_slice(lang);
+        code.extend_from_slice(b"_FLAGS ");
+        write_quoted_arg(&mut code, &flags);
+        code.extend_from_slice(b")\n");
+    }
     if languages.contains(&b"CUDA".as_slice()) {
         code.extend_from_slice(
             b"string(REPLACE \"<CUDA_COMPILE_MODE>\" \"${_CMAKE_CUDA_WHOLE_FLAG}\" CMAKE_CUDA_COMPILE_OBJECT \"${CMAKE_CUDA_COMPILE_OBJECT}\")\n",

@@ -3,12 +3,24 @@
 use std::collections::{BTreeSet, HashMap};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rcmake_base::BString;
 
 use super::*;
+
+/// Cancellation check for a background SDK walk.
+///
+/// Never cancels while at least one foreground caller is waiting on the walk.
+pub(super) struct CancelCheck<'a> {
+    pub(super) flag: &'a AtomicBool,
+    pub(super) waiters: &'a AtomicUsize,
+}
+
+impl CancelCheck<'_> {
+    pub(super) fn is_cancelled(&self) -> bool {
+        self.flag.load(Ordering::Relaxed) && self.waiters.load(Ordering::Acquire) == 0
+    }
+}
 
 /// Hash the names, kinds, and link targets below a search directory.
 ///
@@ -438,9 +450,9 @@ fn prefetch_sdk_graph(
     canonical: &Path,
     stamp: bool,
     workers: usize,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&CancelCheck<'_>>,
 ) -> HashMap<PathBuf, HostResult<SdkDirSnapshot>> {
-    let cancelled = || cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed));
+    let cancelled = || cancel.is_some_and(CancelCheck::is_cancelled);
     let mut prefetched = HashMap::new();
     let mut seen = BTreeSet::from([canonical.to_owned()]);
     let mut frontier = vec![canonical.to_owned()];
@@ -531,7 +543,7 @@ fn prefetch_sdk_graph(
     _canonical: &Path,
     _stamp: bool,
     _workers: usize,
-    _cancel: Option<&AtomicBool>,
+    _cancel: Option<&CancelCheck<'_>>,
 ) -> HashMap<PathBuf, HostResult<SdkDirSnapshot>> {
     HashMap::new()
 }
@@ -539,13 +551,14 @@ fn prefetch_sdk_graph(
 /// Hash the SDK graph below `canonical`. With `stamps`, also stamp each visited directory.
 ///
 /// At most `workers` threads list directories at the same time. When `cancel`
-/// becomes `true`, stop the walk and return an error.
+/// signals cancellation with no waiting foreground caller, stop the walk and
+/// return an error.
 pub(super) fn sdk_graph(
     host: &dyn Host,
     canonical: &Path,
     mut stamps: Option<&mut DirStamps>,
     workers: usize,
-    cancel: Option<&AtomicBool>,
+    cancel: Option<&CancelCheck<'_>>,
     mut observe_link: impl FnMut(PathBuf, Option<(PathBuf, FileKind)>),
 ) -> HostResult<Digest> {
     let stamp = stamps.is_some();
@@ -560,7 +573,7 @@ pub(super) fn sdk_graph(
     let mut visited = BTreeSet::new();
     let mut remaining = 65_536_usize;
     while let Some((directory, depth)) = directories.pop() {
-        if cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+        if cancel.is_some_and(CancelCheck::is_cancelled) {
             return Err(HostError::unsupported(
                 "The SDK search listing was cancelled.",
             ));

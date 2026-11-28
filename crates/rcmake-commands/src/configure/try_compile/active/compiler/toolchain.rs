@@ -565,8 +565,41 @@ pub(super) fn query_in(
     program: &Path,
     args: &[BString],
     cwd: &Path,
-    mut env: Vec<(BString, BString)>,
+    env: Vec<(BString, BString)>,
 ) -> Option<RunOutput> {
+    query_in_timeout(host, program, args, cwd, env, Duration::from_secs(4))
+}
+
+pub(super) fn query_in_timeout(
+    host: &dyn Host,
+    program: &Path,
+    args: &[BString],
+    cwd: &Path,
+    env: Vec<(BString, BString)>,
+    timeout: Duration,
+) -> Option<RunOutput> {
+    let (code, output) = query_in_exited_timeout(host, program, args, cwd, env, timeout)?;
+    (code == 0).then_some(output)
+}
+
+pub(super) fn query_in_exited(
+    host: &dyn Host,
+    program: &Path,
+    args: &[BString],
+    cwd: &Path,
+    env: Vec<(BString, BString)>,
+) -> Option<(i32, RunOutput)> {
+    query_in_exited_timeout(host, program, args, cwd, env, Duration::from_secs(4))
+}
+
+fn query_in_exited_timeout(
+    host: &dyn Host,
+    program: &Path,
+    args: &[BString],
+    cwd: &Path,
+    mut env: Vec<(BString, BString)>,
+    timeout: Duration,
+) -> Option<(i32, RunOutput)> {
     super::super::super::plan::process_environment(&mut env);
     let output = host
         .run_bounded(
@@ -580,14 +613,18 @@ pub(super) fn query_in(
                 stdin: Input::Null,
                 stdout: Output::Capture,
                 stderr: Output::Capture,
-                timeout: Some(Duration::from_secs(4)),
+                timeout: Some(timeout),
                 tee: false,
                 default_error_mode: false,
             },
             1 << 20,
         )
         .ok()?;
-    (output.results.as_slice() == [ProcessResult::Exited(0)]).then_some(output)
+    let code = match output.results.as_slice() {
+        [ProcessResult::Exited(code)] => *code,
+        _ => return None,
+    };
+    Some((code, output))
 }
 
 fn query_path(host: &dyn Host, program: &Path, flag: &str) -> Option<PathBuf> {

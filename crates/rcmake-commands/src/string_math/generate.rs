@@ -1,9 +1,11 @@
-use std::{fmt::Write as _, sync::Mutex};
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use jiff::{Timestamp, fmt::strtime, tz::TimeZone};
 use rcmake_base::{ByteSlice, hash::HashAlgo};
 use rcmake_eval::{CmdError, CmdResult, Cx, CxEnv};
 use rcmake_expr::configure::{ConfigureOptions, configure as expand_template};
+use rcmake_genex::{RandomState, bind_thread_random, shared_random_generate};
 
 use super::{append, check_size, decimal_prefix, set};
 
@@ -88,18 +90,16 @@ pub(crate) fn configure_text(
     Ok(result)
 }
 
-// CMake uses the process-wide C random number generator. This is the sequence that
-// CMake 4.5.1 on macOS produces, including the special transition from state zero.
-static RANDOM_STATE: Mutex<Option<u32>> = Mutex::new(None);
+#[derive(Default)]
+struct SessionRandom(Arc<Mutex<RandomState>>);
 
 pub(super) fn random(cx: &mut Cx<'_>, args: &[&[u8]]) -> CmdResult {
-    const ALPHABET: &[u8] = b"qwertyuiopasdfghjklzxcvbnmQWERTYUIOPASDFGHJKLZXCVBNM0123456789";
     let missing = || CmdError::status("sub-command RANDOM requires at least one argument.");
     let [options @ .., out] = args else {
         return Err(missing());
     };
     let mut length = 5;
-    let mut alphabet = ALPHABET;
+    let mut alphabet = b"".as_slice();
     let mut seed = None;
     let mut options = options.iter().copied();
     while let Some(option) = options.next() {
@@ -119,28 +119,23 @@ pub(super) fn random(cx: &mut Cx<'_>, args: &[&[u8]]) -> CmdResult {
     }
     let length = length as usize;
     check_size(cx, length)?;
-    if alphabet.is_empty() {
-        alphabet = ALPHABET;
-    }
-    let mut state = RANDOM_STATE
-        .lock()
-        .map_err(|_| CmdError::status("could not access random state."))?;
-    if let Some(seed) = seed {
-        *state = Some(seed);
-    }
-    let state = state.get_or_insert_with(|| {
+    let seed = seed.unwrap_or_else(|| {
         let now = cx.host().now();
         (now.secs as u32).rotate_left(11) ^ now.nanos
     });
-    let mut result = Vec::with_capacity(length);
-    for _ in 0..length {
-        let previous = if *state == 0 { 123_459_876 } else { *state };
-        *state = ((u64::from(previous) * 16_807) % 2_147_483_647) as u32;
-        let index = (u64::from(*state) * alphabet.len() as u64 / 2_147_483_648) as usize;
-        if let Some(&byte) = alphabet.get(index) {
-            result.push(byte);
-        }
-    }
+    let result = if cx.host().system().sysname.as_slice() == b"PureOS" {
+        let session = cx
+            .session_data_mut_or_init::<SessionRandom>()
+            .ok_or_else(|| CmdError::status("could not access random state."))?;
+        let shared = Arc::clone(&session.0);
+        // Bind the session-owned RNG onto this thread so subsequent `$<STRING:RANDOM>`
+        // evaluations in the same PureHost session advance the exact same sequence.
+        let _ = bind_thread_random(Some(Arc::clone(&shared)));
+        let mut rng = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        rng.generate(seed, length, alphabet)
+    } else {
+        shared_random_generate(seed, length, alphabet)
+    };
     set(cx, out, result)
 }
 

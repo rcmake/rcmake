@@ -7,7 +7,7 @@ use std::hash::BuildHasher;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,7 +21,9 @@ use rcmake_host::{
 use rcmake_store::{Digest, StoreConfig};
 
 use super::try_compile::{
-    cache::{Artifact, ObservedOutcome, ProbeCache, ProbePublishOutcome, SkipReason},
+    cache::{
+        Artifact, ObservedOutcome, PreparedPublish, ProbeCache, ProbePublishOutcome, SkipReason,
+    },
     journal::{
         Journal, JournalHost, JournalMode, ProcessVerifier, SPECULATIVE_TIMEOUT, speculative_now,
     },
@@ -33,6 +35,8 @@ use super::try_compile::{
 
 const MAX_QUEUE: usize = 64;
 const MAX_QUEUE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PUBLISH_QUEUE: usize = 64;
+const MAX_PUBLISH_BYTES: usize = 16 * 1024 * 1024;
 const MAX_JOBS: usize = 32;
 const MAX_RESULT_BYTES: u64 = 4 * 1024 * 1024;
 const CANCEL_POLL: Duration = Duration::from_millis(50);
@@ -135,13 +139,28 @@ pub(crate) fn job_limit(
     }
 }
 
+enum JobKind {
+    SpeculateProcess,
+    SpeculateChild(ChildJob),
+}
+
+/// Result of checking the speculative probe queue for a key.
+pub(crate) enum TakeResult {
+    /// No job was queued, in-flight, or completed for this key.
+    NotQueued,
+    /// An in-flight job existed for this key and finished (it may have published to the store).
+    Waited,
+    /// A speculative child job produced an in-memory result for this key.
+    Ready(Box<ChildResult>),
+}
+
 struct Job {
     key: Digest,
     recipe: ProbeRecipe,
     environment: Vec<(BString, BString)>,
     deadline: Instant,
     bytes: usize,
-    child: Option<ChildJob>,
+    kind: JobKind,
 }
 
 pub(crate) struct ChildBudget {
@@ -190,6 +209,7 @@ struct Shared {
     cancel: CancelToken,
     shutdown: CancelToken,
     counters: Counters,
+    store_generation: Arc<AtomicU64>,
 }
 
 impl Shared {
@@ -239,6 +259,34 @@ pub(crate) struct WorkerContext<'a> {
     pub(crate) process_verifier: Option<&'a dyn ProcessVerifier>,
 }
 
+/// Owned inputs shared by background probe workers spanning configure and generate.
+pub(crate) struct OwnedWorkerContext {
+    /// Host that owns the scratch and store files.
+    pub(crate) host: Arc<dyn Host>,
+    /// Store configuration. The workers use the same host to open the store.
+    pub(crate) store: StoreConfig,
+    /// Cache policy and foreground counters.
+    pub(crate) cache: Arc<ProbeCache>,
+    /// Existing private parent directory for speculative and shadow scratch trees.
+    pub(crate) scratch_root: PathBuf,
+    /// Verifier for the complete compiler or linker process tree.
+    pub(crate) process_verifier: Option<Arc<dyn ProcessVerifier>>,
+    /// Monotonic generation bumped whenever a worker publishes or observes a store entry.
+    pub(crate) store_generation: Arc<AtomicU64>,
+}
+
+impl OwnedWorkerContext {
+    fn as_worker_context(&self) -> WorkerContext<'_> {
+        WorkerContext {
+            host: self.host.as_ref(),
+            store: &self.store,
+            cache: self.cache.as_ref(),
+            scratch_root: &self.scratch_root,
+            process_verifier: self.process_verifier.as_deref(),
+        }
+    }
+}
+
 /// Counts for speculative work. These do not change foreground cache counters.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg(test)]
@@ -257,11 +305,12 @@ pub(crate) struct WorkerStats {
     pub(crate) cached: u64,
 }
 
-/// Scoped queue with one queued or running job per key.
+/// Queue with one queued or running job per key.
 pub(crate) struct ProbePool {
     shared: Arc<Shared>,
     workers: usize,
     limit: JobLimit,
+    handles: Vec<thread::JoinHandle<()>>,
 }
 
 /// Queue handle that does not own the lifetime of the pool.
@@ -276,6 +325,7 @@ impl ProbePool {
     ///
     /// A total limit of one leaves the foreground probe as the only job.
     /// Supply the session cancellation token when one is available.
+    #[cfg(test)]
     pub(crate) fn scoped<R>(
         context: &WorkerContext<'_>,
         total_memory: u64,
@@ -291,11 +341,13 @@ impl ProbePool {
                 cancel,
                 shutdown: CancelToken::default(),
                 counters: Counters::default(),
+                store_generation: Arc::new(AtomicU64::new(0)),
             });
             let mut pool = Self {
                 shared,
                 workers: 0,
                 limit,
+                handles: Vec::new(),
             };
             for _ in 1..limit.effective {
                 let shared = Arc::clone(&pool.shared);
@@ -327,6 +379,65 @@ impl ProbePool {
         })
     }
 
+    /// Start background workers owned by the caller across configure and generate.
+    ///
+    /// Call [`Self::shutdown`] to drain pending shadow publications and join workers
+    /// before dropping the session scratch directory. Dropping the pool without calling
+    /// [`Self::shutdown`] cancels immediately and joins every worker thread.
+    pub(crate) fn spawn(
+        context: Arc<OwnedWorkerContext>,
+        total_memory: u64,
+        probe_jobs: Option<NonZeroUsize>,
+        cancel: CancelToken,
+    ) -> Self {
+        let limit = job_limit(context.host.as_ref(), total_memory, probe_jobs);
+        let shared = Arc::new(Shared {
+            state: Mutex::default(),
+            changed: Condvar::new(),
+            cancel,
+            shutdown: CancelToken::default(),
+            counters: Counters::default(),
+            store_generation: Arc::clone(&context.store_generation),
+        });
+        let mut pool = Self {
+            shared,
+            workers: 0,
+            limit,
+            handles: Vec::with_capacity(limit.effective.saturating_sub(1)),
+        };
+        for _ in 1..limit.effective {
+            let shared = Arc::clone(&pool.shared);
+            let context = Arc::clone(&context);
+            match thread::Builder::new()
+                .name("rcmake-probe".to_owned())
+                .stack_size(PROBE_WORKER_STACK_BYTES)
+                .spawn(move || {
+                    // A worker runs child interpreters, so it needs a stack budget.
+                    rcmake_eval::stack_guard::with_budget(
+                        PROBE_WORKER_STACK_BYTES - PROBE_STACK_RESERVE_BYTES,
+                        || worker(&OwnedWorkerContext::as_worker_context(&context), &shared),
+                    )
+                }) {
+                Ok(handle) => {
+                    pool.handles.push(handle);
+                    pool.workers += 1;
+                }
+                Err(_) => {
+                    pool.shared
+                        .counters
+                        .startup_failures
+                        .fetch_add(1, Ordering::Relaxed);
+                    break;
+                }
+            }
+        }
+        if pool.workers + 1 < pool.limit.effective {
+            pool.limit.effective = pool.workers + 1;
+            pool.limit.clamp = Some(JobClamp::WorkerUnavailable);
+        }
+        pool
+    }
+
     /// Return the requested limit and its effective value.
     #[cfg(test)]
     pub(crate) fn limit(&self) -> JobLimit {
@@ -351,6 +462,34 @@ impl ProbePool {
         ProbeQueue {
             shared: Arc::clone(&self.shared),
             available: self.workers != 0,
+        }
+    }
+
+    /// Drop unconsumed speculative lookahead jobs once configure finishes.
+    pub(crate) fn drop_speculative_pending(&self) {
+        let mut state = self.shared.state();
+        let dropped = std::mem::take(&mut state.pending);
+        state.bytes = 0;
+        for job in &dropped {
+            state.inflight.remove(&job.key);
+        }
+        state.complete.clear();
+        if !dropped.is_empty() {
+            self.shared
+                .counters
+                .cancelled
+                .fetch_add(dropped.len() as u64, Ordering::Relaxed);
+            self.shared.changed.notify_all();
+        }
+        drop(state);
+        drop(dropped);
+    }
+
+    /// Cancel pending and running speculative workers and join all background threads.
+    pub(crate) fn shutdown(mut self) {
+        self.cancel();
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
         }
     }
 
@@ -440,13 +579,17 @@ impl ProbeQueue {
         let deadline = speculative_now() + SPECULATIVE_TIMEOUT;
         state.inflight.insert(key, deadline);
         state.bytes += bytes;
+        let kind = match child {
+            Some(job) => JobKind::SpeculateChild(job),
+            None => JobKind::SpeculateProcess,
+        };
         state.pending.push_back(Job {
             key,
             recipe,
             environment,
             deadline,
             bytes,
-            child,
+            kind,
         });
         self.shared.changed.notify_all();
         true
@@ -454,27 +597,367 @@ impl ProbeQueue {
 
     /// Wait until the key completes, the job deadline expires, or the session stops.
     ///
-    /// Use ordinary cache lookup afterward. Run the foreground probe on a miss.
-    pub(crate) fn wait_for(&self, key: Digest) {
+    /// Returns `true` when an in-flight job existed for `key`, or `false` when no job
+    /// was queued or running for `key`.
+    pub(crate) fn wait_for(&self, key: Digest) -> bool {
         let mut state = self.shared.state();
+        let mut waited = false;
         while let Some(deadline) = state.inflight.get(&key) {
+            waited = true;
             let remaining = deadline.saturating_duration_since(speculative_now());
             if remaining.is_zero() || self.shared.cancelled() {
                 break;
             }
             state = self.shared.wait(state, remaining);
         }
+        waited
     }
 
-    pub(crate) fn take(&self, key: Digest) -> Option<ChildResult> {
-        self.wait_for(key);
-        self.shared.state().complete.remove(&key)
+    pub(crate) fn take(&self, key: Digest) -> TakeResult {
+        let waited = self.wait_for(key);
+        if let Some(result) = self.shared.state().complete.remove(&key) {
+            TakeResult::Ready(Box::new(result))
+        } else if waited {
+            TakeResult::Waited
+        } else {
+            TakeResult::NotQueued
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store_generation(&self) -> u64 {
+        self.shared.store_generation.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ClosingMode {
+    Open,
+    Drain,
+    Cancel,
+}
+
+struct PublishState {
+    pending: VecDeque<PreparedPublish>,
+    active: Option<Digest>,
+    bytes: usize,
+    closing: ClosingMode,
+}
+
+impl Default for PublishState {
+    fn default() -> Self {
+        Self {
+            pending: VecDeque::new(),
+            active: None,
+            bytes: 0,
+            closing: ClosingMode::Open,
+        }
+    }
+}
+
+struct PublishShared {
+    state: Mutex<PublishState>,
+    changed: Condvar,
+    cancel: CancelToken,
+    abort: AtomicBool,
+    max_queue: usize,
+    max_bytes: usize,
+    store_generation: Arc<AtomicU64>,
+}
+
+impl PublishShared {
+    fn state(&self) -> MutexGuard<'_, PublishState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn aborted(&self) -> bool {
+        self.cancel.is_cancelled() || self.abort.load(Ordering::Acquire)
+    }
+
+    fn wait<'state>(
+        &self,
+        state: MutexGuard<'state, PublishState>,
+        timeout: Duration,
+    ) -> MutexGuard<'state, PublishState> {
+        self.changed
+            .wait_timeout(state, timeout.min(CANCEL_POLL))
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+    }
+}
+
+struct ActivePublishGuard<'a> {
+    shared: &'a PublishShared,
+}
+
+impl Drop for ActivePublishGuard<'_> {
+    fn drop(&mut self) {
+        self.shared.state().active = None;
+        self.shared.changed.notify_all();
+    }
+}
+
+struct PublishExitGuard<'a> {
+    shared: &'a PublishShared,
+}
+
+impl Drop for PublishExitGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.shared.state();
+        if state.closing == ClosingMode::Open {
+            state.closing = ClosingMode::Cancel;
+        }
+        state.pending.clear();
+        state.bytes = 0;
+        self.shared.changed.notify_all();
+    }
+}
+
+/// Outcome of attempting to enqueue a prepared entry on the ordered background publisher.
+pub(crate) enum EnqueueResult {
+    /// Queued for FIFO ordered background framing, compression, and store publication.
+    Queued,
+    /// Same key is already queued or currently being published.
+    AlreadyQueued,
+    /// Publisher is cancelled or aborted; caller must not publish out of order.
+    Cancelled,
+    /// Publisher has fully drained (or was not started); caller may publish synchronously
+    /// without violating FIFO crash order.
+    SyncFallback(Box<PreparedPublish>),
+}
+
+/// Cloneable handle for submitting entries to and coordinating with [`ProbePublisher`].
+#[derive(Clone)]
+pub(crate) struct PublishQueue {
+    shared: Arc<PublishShared>,
+}
+
+impl PublishQueue {
+    /// Submit an owned [`PreparedPublish`] for ordered FIFO background publication.
+    ///
+    /// Applies backpressure via the queue condition variable when the bounded queue is
+    /// full so probe `N+1` never jumps ahead of queued probe `N`. An oversized entry or
+    /// draining publisher waits until all prior queued/active entries finish before
+    /// returning [`EnqueueResult::SyncFallback`].
+    pub(crate) fn enqueue(&self, job: PreparedPublish) -> EnqueueResult {
+        let bytes = job.retained_bytes.max(1);
+        let mut state = self.shared.state();
+        loop {
+            if self.shared.aborted() || state.closing == ClosingMode::Cancel {
+                return EnqueueResult::Cancelled;
+            }
+            if state.active == Some(job.key)
+                || state.pending.iter().any(|pending| pending.key == job.key)
+            {
+                return EnqueueResult::AlreadyQueued;
+            }
+            let must_sync_after_drain =
+                state.closing == ClosingMode::Drain || bytes > self.shared.max_bytes;
+            if must_sync_after_drain {
+                if state.active.is_some() || !state.pending.is_empty() {
+                    state = self.shared.wait(state, CANCEL_POLL);
+                    continue;
+                }
+                return EnqueueResult::SyncFallback(Box::new(job));
+            }
+            if state.pending.len() >= self.shared.max_queue
+                || state.bytes.saturating_add(bytes) > self.shared.max_bytes
+            {
+                state = self.shared.wait(state, CANCEL_POLL);
+                continue;
+            }
+            state.bytes = state.bytes.saturating_add(bytes);
+            state.pending.push_back(job);
+            self.shared.changed.notify_all();
+            return EnqueueResult::Queued;
+        }
+    }
+
+    /// Wait until any queued or in-flight publication for `key` finishes.
+    ///
+    /// Returns `true` if `key` was queued or active (so the caller waited), or `false`
+    /// immediately when `key` is not pending or active in this publisher.
+    pub(crate) fn wait_for(&self, key: Digest) -> bool {
+        let mut state = self.shared.state();
+        let contains = |state: &PublishState| {
+            state.active == Some(key) || state.pending.iter().any(|job| job.key == key)
+        };
+        if !contains(&state) {
+            return false;
+        }
+        while contains(&state) && !self.shared.aborted() {
+            state = self.shared.wait(state, CANCEL_POLL);
+        }
+        true
+    }
+
+    /// Wait until every currently queued or active foreground publication finishes.
+    ///
+    /// Call before mutating shared process state (such as process environment variables)
+    /// so in-flight background publications validate against the state observed by the probe.
+    pub(crate) fn flush(&self) {
+        let mut state = self.shared.state();
+        while (state.active.is_some() || !state.pending.is_empty()) && !self.shared.aborted() {
+            state = self.shared.wait(state, CANCEL_POLL);
+        }
+    }
+}
+
+/// Bounded FIFO ordered single-worker publisher for foreground probe cache entries.
+///
+/// Publishes entries in strict foreground order so crash recovery sees prefix consistency
+/// while offloading Zstd compression, framing, and locked store validation off the
+/// critical path. Calling [`Self::finish`] with `drain = true` guarantees every queued
+/// cold entry is durable in the store before configure returns.
+pub(crate) struct ProbePublisher {
+    shared: Arc<PublishShared>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl ProbePublisher {
+    /// Start the single ordered background publisher worker thread.
+    ///
+    /// Returns `None` if the worker thread could not be spawned (callers fall back to
+    /// synchronous publication).
+    pub(crate) fn spawn(
+        host: Arc<dyn Host>,
+        store: StoreConfig,
+        cache: Arc<ProbeCache>,
+        cancel: CancelToken,
+        store_generation: Arc<AtomicU64>,
+    ) -> Option<Self> {
+        Self::spawn_with_limits(
+            host,
+            store,
+            cache,
+            cancel,
+            store_generation,
+            MAX_PUBLISH_QUEUE,
+            MAX_PUBLISH_BYTES,
+        )
+    }
+
+    pub(crate) fn spawn_with_limits(
+        host: Arc<dyn Host>,
+        store: StoreConfig,
+        cache: Arc<ProbeCache>,
+        cancel: CancelToken,
+        store_generation: Arc<AtomicU64>,
+        max_queue: usize,
+        max_bytes: usize,
+    ) -> Option<Self> {
+        let shared = Arc::new(PublishShared {
+            state: Mutex::default(),
+            changed: Condvar::new(),
+            cancel,
+            abort: AtomicBool::new(false),
+            max_queue: max_queue.max(1),
+            max_bytes: max_bytes.max(1),
+            store_generation,
+        });
+        let worker_shared = Arc::clone(&shared);
+        let worker = thread::Builder::new()
+            .name("rcmake-probe-publish".to_owned())
+            .spawn(move || publish_worker(host, store, cache, worker_shared))
+            .ok()?;
+        Some(Self {
+            shared,
+            worker: Some(worker),
+        })
+    }
+
+    /// Return a handle for enqueueing prepared publications and waiting on in-flight keys.
+    pub(crate) fn queue(&self) -> PublishQueue {
+        PublishQueue {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
+    /// Stop the publisher. When `drain` is `true`, wait until every queued entry has been
+    /// published (unless session cancellation fires); when `drain` is `false`, discard
+    /// pending entries immediately and join the worker.
+    pub(crate) fn finish(mut self, drain: bool) {
+        self.stop(drain);
+    }
+
+    fn stop(&mut self, drain: bool) {
+        {
+            let mut state = self.shared.state();
+            if drain {
+                if state.closing == ClosingMode::Open {
+                    state.closing = ClosingMode::Drain;
+                }
+            } else {
+                self.shared.abort.store(true, Ordering::Release);
+                state.closing = ClosingMode::Cancel;
+                state.pending.clear();
+                state.bytes = 0;
+            }
+            self.shared.changed.notify_all();
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for ProbePublisher {
+    fn drop(&mut self) {
+        self.stop(false);
+    }
+}
+
+fn publish_worker(
+    host: Arc<dyn Host>,
+    store: StoreConfig,
+    cache: Arc<ProbeCache>,
+    shared: Arc<PublishShared>,
+) {
+    let _exit = PublishExitGuard { shared: &shared };
+    loop {
+        let job = {
+            let mut state = shared.state();
+            loop {
+                if state.closing == ClosingMode::Cancel || shared.aborted() {
+                    state.pending.clear();
+                    state.bytes = 0;
+                    shared.changed.notify_all();
+                    return;
+                }
+                if let Some(job) = state.pending.pop_front() {
+                    state.bytes = state.bytes.saturating_sub(job.retained_bytes.max(1));
+                    state.active = Some(job.key);
+                    shared.changed.notify_all();
+                    break job;
+                }
+                if state.closing == ClosingMode::Drain {
+                    return;
+                }
+                state = shared.wait(state, CANCEL_POLL);
+            }
+        };
+        let _active = ActivePublishGuard { shared: &shared };
+        let status = catch_unwind(AssertUnwindSafe(|| {
+            cache.commit_prepared_publish(host.as_ref(), &store, job, || shared.aborted())
+        }));
+        if let Ok(status) = status {
+            if matches!(
+                status,
+                ProbePublishOutcome::Published | ProbePublishOutcome::AlreadyPresent
+            ) {
+                shared.store_generation.fetch_add(1, Ordering::Release);
+            }
+            cache.record_publish_outcome(&status);
+        }
     }
 }
 
 impl Drop for ProbePool {
     fn drop(&mut self) {
         self.cancel();
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -498,7 +981,12 @@ struct Scratch<'a> {
 }
 
 impl<'a> Scratch<'a> {
+    #[cfg(test)]
     fn create(host: &'a dyn Host, root: &Path) -> HostResult<Self> {
+        Self::create_with_prefix(host, root, "Spec-")
+    }
+
+    fn create_with_prefix(host: &'a dyn Host, root: &Path, prefix: &str) -> HostResult<Self> {
         if !root.is_absolute()
             || root
                 .components()
@@ -511,7 +999,7 @@ impl<'a> Scratch<'a> {
         }
         let id = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
         let nonce = RandomState::new().hash_one((host.system().pid, id));
-        let path = root.join(format!("Spec-{nonce:016x}-{id:x}"));
+        let path = root.join(format!("{prefix}{nonce:016x}-{id:x}"));
         let claim = path.with_extension("claim");
         host.write(
             &claim,
@@ -564,7 +1052,11 @@ pub(super) fn reap_scratch(host: &dyn Host, root: &Path) {
         return;
     };
     for entry in entries.into_iter().take(20_000) {
-        let Some(name) = entry.name.strip_prefix(b"Spec-") else {
+        let Some(name) = entry
+            .name
+            .strip_prefix(b"Spec-")
+            .or_else(|| entry.name.strip_prefix(b"Shadow-"))
+        else {
             continue;
         };
         let dir_name = name.strip_suffix(b".claim").unwrap_or(name);
@@ -634,7 +1126,7 @@ fn execute(context: &WorkerContext<'_>, job: Job, shared: &Shared) -> HostResult
         mut recipe,
         environment,
         deadline,
-        child,
+        kind,
         ..
     } = job;
     let cancelled = || shared.cancelled() || speculative_now() >= deadline;
@@ -646,72 +1138,80 @@ fn execute(context: &WorkerContext<'_>, job: Job, shared: &Shared) -> HostResult
         .lookup_uncounted(context.host, context.store, &recipe)
         .is_some()
     {
+        shared.store_generation.fetch_add(1, Ordering::Release);
         return Ok(JobResult::Cached);
     }
-    if child.is_none() && !context.cache.writable() {
+    if !matches!(kind, JobKind::SpeculateChild(_)) && !context.cache.writable() {
         return Ok(JobResult::Failed);
     }
-    let scratch = Scratch::create(context.host, context.scratch_root)?;
+    let scratch = Scratch::create_with_prefix(context.host, context.scratch_root, "Spec-")?;
     recipe.bindings = recipe
         .bindings
         .clone()
         .with_scratch(&scratch.path)
         .ok_or_else(|| HostError::unsupported("Cannot bind speculative scratch."))?
         .with_canonical(context.host);
-    if let Some(child) = child {
-        let (outcome, journal) = child(
-            &scratch.path,
-            &recipe,
-            environment,
-            ChildBudget {
-                cancel: shared.cancel.clone(),
-                shutdown: shared.shutdown.clone(),
+    match kind {
+        JobKind::SpeculateChild(child) => {
+            let (outcome, journal) = child(
+                &scratch.path,
+                &recipe,
+                environment,
+                ChildBudget {
+                    cancel: shared.cancel.clone(),
+                    shutdown: shared.shutdown.clone(),
+                    deadline,
+                },
+            )?;
+            if cancelled() {
+                return Ok(JobResult::Cancelled);
+            }
+            let mut queue = shared.state();
+            if queue.complete.len() >= MAX_JOBS || shared.cancelled() {
+                return Ok(JobResult::Cancelled);
+            }
+            queue.complete.insert(
+                key,
+                ChildResult {
+                    recipe,
+                    outcome,
+                    journal,
+                },
+            );
+            Ok(JobResult::Ready)
+        }
+        JobKind::SpeculateProcess => {
+            let (outcome, journal) = execute_process_plan(
+                context,
+                shared,
+                &scratch.path,
+                &recipe,
+                environment,
                 deadline,
-            },
-        )?;
-        if cancelled() {
-            return Ok(JobResult::Cancelled);
+            )?;
+            if cancelled() {
+                return Ok(JobResult::Cancelled);
+            }
+            let status = context.cache.publish_uncounted(
+                context.host,
+                context.store,
+                &recipe,
+                &outcome,
+                &journal,
+                cancelled,
+            );
+            Ok(match status {
+                ProbePublishOutcome::Published | ProbePublishOutcome::AlreadyPresent => {
+                    shared.store_generation.fetch_add(1, Ordering::Release);
+                    JobResult::Published
+                }
+                ProbePublishOutcome::Skipped(SkipReason::Cancelled) => JobResult::Cancelled,
+                ProbePublishOutcome::Skipped(_) | ProbePublishOutcome::StoreError(_) => {
+                    JobResult::Failed
+                }
+            })
         }
-        let mut queue = shared.state();
-        if queue.complete.len() >= MAX_JOBS || shared.cancelled() {
-            return Ok(JobResult::Cancelled);
-        }
-        queue.complete.insert(
-            key,
-            ChildResult {
-                recipe,
-                outcome,
-                journal,
-            },
-        );
-        return Ok(JobResult::Ready);
     }
-    let (outcome, journal) = execute_process_plan(
-        context,
-        shared,
-        &scratch.path,
-        &recipe,
-        environment,
-        deadline,
-    )?;
-    if cancelled() {
-        return Ok(JobResult::Cancelled);
-    }
-    let status = context.cache.publish_uncounted(
-        context.host,
-        context.store,
-        &recipe,
-        &outcome,
-        &journal,
-        cancelled,
-    );
-    Ok(match status {
-        ProbePublishOutcome::Published | ProbePublishOutcome::AlreadyPresent => {
-            JobResult::Published
-        }
-        ProbePublishOutcome::Skipped(SkipReason::Cancelled) => JobResult::Cancelled,
-        ProbePublishOutcome::Skipped(_) | ProbePublishOutcome::StoreError(_) => JobResult::Failed,
-    })
 }
 
 fn execute_process_plan(

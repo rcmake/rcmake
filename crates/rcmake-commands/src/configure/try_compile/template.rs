@@ -153,6 +153,21 @@ impl PathBindings {
         Some(self)
     }
 
+    /// Return bindings without canonical/alternate scratch aliases for capturing
+    /// generated probe inputs (`CMakeLists.txt`, seed defines, imports).
+    ///
+    /// Generated probe inputs embed only the logical `Scratch` path, never a
+    /// canonicalized alias. Keeping `CanonicalScratch` in the input-capture table
+    /// conflates `[Scratch, NativeScratch, CanonicalScratch]` whenever the caller's
+    /// scratch tree is canonical, which then fails to render in an aliased worker
+    /// scratch directory (such as macOS `/var` -> `/private/var` or `.../l/w`).
+    pub(crate) fn without_canonical_scratch(&self) -> Self {
+        let mut copy = self.clone();
+        copy.0.remove(&Token::CanonicalScratch);
+        copy.0.remove(&Token::AlternateScratch);
+        copy
+    }
+
     /// Resolve alternate native spellings through the same host that runs the probe.
     pub(crate) fn with_canonical(mut self, host: &dyn Host) -> Self {
         for (native, canonical, alternate) in [

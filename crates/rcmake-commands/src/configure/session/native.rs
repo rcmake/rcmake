@@ -27,7 +27,9 @@ pub(super) struct NativeSession {
     snapshot: PathBuf,
     pending: Option<Vec<u8>>,
     report: Option<BString>,
+    prelude_report: Option<BString>,
     measure: bool,
+    measure_prelude: bool,
 }
 
 /// Return `true` if `RCMAKE_NO_PLATFORM_QUERIES` is exactly `1` in the host environment.
@@ -48,12 +50,16 @@ impl NativeSession {
         let measure = base
             .env_get(b"RCMAKE_MEASURE_REPLAY")
             .is_some_and(|value| value == "1");
+        let measure_prelude = base
+            .env_get(b"RCMAKE_MEASURE_PRELUDE")
+            .is_some_and(|value| value == "1");
         let enabled = speed.incremental
             || speed.probe_cache != ProbeCacheMode::Off
             || speed.probe_jobs.is_some_and(|jobs| jobs.get() > 1)
             || speed.fetch_prefetch
             || speed.fetch_lock != FetchLockMode::Off
             || measure
+            || measure_prelude
             || base
                 .env_get(b"RCMAKE_FETCH_OFFLINE")
                 .is_some_and(|value| value == "1");
@@ -85,7 +91,9 @@ impl NativeSession {
             snapshot,
             pending: None,
             report: None,
+            prelude_report: None,
             measure,
+            measure_prelude,
         })
     }
 
@@ -148,17 +156,27 @@ impl NativeSession {
         }
         if let Some(probe) = &self.probe {
             interp.add_session_data(Arc::clone(probe));
+            probe.start_pool(interp, &self.services);
         }
-        let outcome = if let Some(probe) = self.probe.clone() {
-            let services = self.services.clone();
-            probe.evaluate(interp, &services, |interp| {
-                self.evaluate(interp, source, build, preloads)
-            })
-        } else {
-            self.evaluate(interp, source, build, preloads)
-        };
+        let outcome = self.evaluate(interp, source, build, preloads);
+        if let Some(probe) = &self.probe {
+            let ok = outcome.exit_code == 0
+                && interp.stop_reason().is_none()
+                && interp.requested_exit_code().is_none();
+            probe.end_configure(ok);
+        }
         if self.measure && outcome.exit_code == 0 {
             self.report = Some(replay_report(interp));
+        }
+        if self.measure_prelude && outcome.exit_code == 0 {
+            let stats = interp
+                .cx()
+                .session_data::<Arc<super::super::try_compile::prelude::PreludeCache>>()
+                .map_or_else(
+                    super::super::try_compile::prelude::empty_stats_json,
+                    |cache| cache.render_stats(),
+                );
+            self.prelude_report = Some(stats);
         }
         outcome
     }
@@ -208,17 +226,23 @@ impl NativeSession {
             .ok()
     }
 
-    pub(super) fn finish(self, complete: bool) -> Result<(), rcmake_fetch::FetchError> {
+    pub(super) fn finish(mut self, complete: bool) -> Result<(), rcmake_fetch::FetchError> {
         let complete = complete
             && self
                 .services
                 .cancel
                 .as_ref()
                 .is_none_or(|token| !token.is_cancelled());
-        if let Some(fetch) = self.fetch {
-            fetch.finish(complete)?;
+        let fetch_result = match self.fetch.take() {
+            Some(fetch) => fetch.finish(complete),
+            None => Ok(()),
+        };
+        let complete = complete && fetch_result.is_ok();
+        if let Some(probe) = self.probe.take() {
+            probe.finish_pool(complete);
         }
-        if complete && let Some(bytes) = self.pending {
+        fetch_result?;
+        if complete && let Some(bytes) = self.pending.take() {
             publish(self.base.as_ref(), &self.build, &self.snapshot, &bytes);
         }
         if complete
@@ -232,7 +256,7 @@ impl NativeSession {
                 &bytes,
             );
         }
-        if complete && let Some(report) = self.report {
+        if complete && let Some(report) = self.report.take() {
             publish(
                 self.base.as_ref(),
                 &self.build,
@@ -240,7 +264,23 @@ impl NativeSession {
                 &report,
             );
         }
+        if complete && let Some(stats) = self.prelude_report.take() {
+            publish(
+                self.base.as_ref(),
+                &self.build,
+                &self.snapshot.with_file_name("prelude-stats.v1.json"),
+                &stats,
+            );
+        }
         Ok(())
+    }
+}
+
+impl Drop for NativeSession {
+    fn drop(&mut self) {
+        if let Some(probe) = &self.probe {
+            probe.finish_pool(false);
+        }
     }
 }
 

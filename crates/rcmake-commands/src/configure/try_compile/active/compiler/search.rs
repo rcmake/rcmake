@@ -129,10 +129,12 @@ impl CompilerEvidence {
                 directories.insert(PathBuf::from("/Library/Frameworks"));
             }
         } else {
+            let mut args = link_search_query_args(&flags.search);
+            args.push("-print-search-dirs".into());
             let output = query_in(
                 self.host.as_ref(),
                 &self.toolchain.driver,
-                &["-print-search-dirs".into()],
+                &args,
                 &request.cwd,
                 env.clone(),
             )?;
@@ -280,4 +282,59 @@ fn include_searches(output: &[u8]) -> Option<Vec<PathBuf>> {
         }
     }
     found.then(|| paths.into_iter().collect())
+}
+
+/// Forward sysroot, target, and stdlib flags from `flags.search` to
+/// `-print-search-dirs` so GNU/Clang link search directories track `--sysroot`.
+fn link_search_query_args(search: &[BString]) -> Vec<BString> {
+    let mut args = Vec::new();
+    let mut iter = search.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_slice() {
+            b"--sysroot" => {
+                if let Some(value) = iter.next() {
+                    args.push(BString::from(
+                        [b"--sysroot=".as_slice(), value.as_slice()].concat(),
+                    ));
+                }
+            }
+            b"-isysroot" => {
+                if let Some(value) = iter.next() {
+                    args.push(arg.clone());
+                    args.push(value.clone());
+                }
+            }
+            b"-I" | b"-iquote" | b"-isystem" | b"-idirafter" | b"-F" | b"-iframework"
+            | b"-arch" => {
+                let _ = iter.next();
+            }
+            value if value.starts_with(b"-m") || value.starts_with(b"-stdlib=") => {
+                args.push(arg.clone());
+            }
+            _ => {}
+        }
+    }
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn print_search_dirs_forwards_attached_and_detached_sysroot() {
+        let cwd = Path::new(if cfg!(windows) { "C:/work" } else { "/work" });
+        for raw in [
+            ["probe.o", "-o", "probe", "--sysroot=/custom/sysroot"].as_slice(),
+            ["probe.o", "-o", "probe", "--sysroot", "/custom/sysroot"].as_slice(),
+        ] {
+            let argv: Vec<_> = raw.iter().copied().map(BString::from).collect();
+            let classified = flags::classify(&argv, cwd, Family::Gnu, None);
+            assert!(classified.is_some(), "{raw:?}");
+            if let Some(classified) = classified {
+                let forwarded = link_search_query_args(&classified.search);
+                assert_eq!(forwarded, vec![BString::from("--sysroot=/custom/sysroot")]);
+            }
+        }
+    }
 }

@@ -12,7 +12,8 @@ use rcmake_eval::ProbeCacheMode;
 use rcmake_host::{FileKind, Follow, Host, HostError, HostResult, WriteMode, path};
 use rcmake_json::{FieldError, FromJson, ToJson, Value, deny_unknown, object, req};
 use rcmake_store::{
-    Digest, Domain, Entry, InputStamp, Store, StoreConfig, StoreMode, StoreSession, TraceMemo,
+    Digest, Domain, Entry, InputStamp, Store, StoreConfig, StoreMode, StoreSession, Trace,
+    TraceMemo,
 };
 
 use super::journal::{ImpureReason, Journal, JournalChecks};
@@ -58,7 +59,7 @@ impl FromJson for CachedProbe {
 }
 
 /// Compile result for the sequential evaluator, from either execution or lookup.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct ObservedOutcome {
     /// Largest caller depth allowed by all recursion checks during the child configure.
     pub(crate) max_start_depth: u32,
@@ -75,7 +76,7 @@ pub(crate) struct ObservedOutcome {
 }
 
 /// Artifact bytes and permissions, retained through application of a cache hit.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Artifact {
     /// Exact executable or archive bytes.
     pub(crate) bytes: Vec<u8>,
@@ -326,7 +327,7 @@ impl ProbeCache {
         Ok(session)
     }
 
-    fn with_store<R>(
+    pub(super) fn with_store<R>(
         &self,
         host: &dyn Host,
         config: StoreConfig,
@@ -437,18 +438,33 @@ impl ProbeCache {
         })
         .ok()?
     }
+}
 
-    /// Publish a verified foreground result. Treat cache failures as optional.
-    pub(crate) fn publish(
-        &self,
-        host: &dyn Host,
-        config: &StoreConfig,
-        recipe: &ProbeRecipe,
-        outcome: &ObservedOutcome,
-        journal: &Journal,
-    ) -> ProbePublishOutcome {
-        let status = self.publish_uncounted(host, config, recipe, outcome, journal, || false);
-        match &status {
+/// Self-contained probe publication payload captured while scratch still exists so
+/// framing, compression, and store writes can run off the critical path.
+pub(crate) struct PreparedPublish {
+    /// Content key for `entries/probe-v1`.
+    pub(crate) key: Digest,
+    /// Recipe whose environment and bindings are validated on commit.
+    pub(crate) recipe: ProbeRecipe,
+    /// Canonicalized bindings captured before scratch cleanup.
+    pub(crate) bindings: super::template::PathBindings,
+    /// Relocatable templated outcome payload.
+    pub(crate) payload: ProbeOutcome,
+    /// Raw artifact bytes to publish as a blob, if compiled with an artifact.
+    pub(crate) artifact_bytes: Option<Vec<u8>>,
+    /// Input trace validated authoritatively under the store publication lock.
+    pub(crate) trace: Trace,
+    /// Supplemental journal checks validated authoritatively under the store lock.
+    pub(crate) checks: JournalChecks,
+    /// Estimated heap byte footprint for queue admission limits.
+    pub(crate) retained_bytes: usize,
+}
+
+impl ProbeCache {
+    /// Update foreground counters for a completed publication attempt.
+    pub(crate) fn record_publish_outcome(&self, status: &ProbePublishOutcome) {
+        match status {
             ProbePublishOutcome::Skipped(SkipReason::Inputs(_)) => {
                 self.impure.fetch_add(1, Ordering::Relaxed);
             }
@@ -460,76 +476,120 @@ impl ProbeCache {
             }
             _ => {}
         }
-        status
     }
 
-    /// Publish for a worker without changing foreground counters.
-    pub(crate) fn publish_uncounted(
+    /// Capture an owned, scratch-independent publication payload for a pure foreground
+    /// miss before scratch cleanup. Defers trace/check validation to the authoritative
+    /// locked check in [`Self::commit_prepared_publish`].
+    pub(crate) fn prepare_publish(
         &self,
         host: &dyn Host,
         config: &StoreConfig,
-        recipe: &ProbeRecipe,
-        outcome: &ObservedOutcome,
-        journal: &Journal,
+        recipe: ProbeRecipe,
+        outcome: ObservedOutcome,
+        journal: Journal,
+    ) -> Result<PreparedPublish, ProbePublishOutcome> {
+        if !self.writable()
+            || config.mode != StoreMode::ReadWrite
+            || recipe.eligibility != ProbeEligibility::Eligible
+            || (recipe.try_run && recipe.scope != ReuseScope::ExactBindings)
+        {
+            return Err(ProbePublishOutcome::Skipped(SkipReason::Ineligible));
+        }
+        let impure = journal.impure();
+        let Some((trace, checks)) = journal.into_pure_inputs() else {
+            return Err(ProbePublishOutcome::Skipped(SkipReason::Inputs(impure)));
+        };
+        if recipe.environment != self.env.fingerprint(host) {
+            return Err(ProbePublishOutcome::Skipped(SkipReason::Inputs(None)));
+        }
+        let bindings = recipe.bindings.clone().with_canonical(host);
+        let Some(payload) = template_outcome(&recipe, &bindings, &outcome) else {
+            return Err(ProbePublishOutcome::Skipped(SkipReason::Outcome));
+        };
+        if !entry_fits(&trace, &checks, &payload) {
+            return Err(ProbePublishOutcome::Skipped(SkipReason::Outcome));
+        }
+        let key = compute_probe_key(&recipe);
+        let artifact_bytes = payload
+            .artifact
+            .as_ref()
+            .and_then(|_| outcome.artifact.map(|artifact| artifact.bytes));
+        let retained_bytes = recipe
+            .queued_bytes()
+            .saturating_add(bindings.byte_size())
+            .saturating_add(payload.output.encoded_size_bound())
+            .saturating_add(checks.encoded_size_bound())
+            .saturating_add(trace.len().saturating_mul(128))
+            .saturating_add(artifact_bytes.as_ref().map_or(0, Vec::len));
+        Ok(PreparedPublish {
+            key,
+            recipe,
+            bindings,
+            payload,
+            artifact_bytes,
+            trace,
+            checks,
+            retained_bytes,
+        })
+    }
+
+    /// Frame, compress, and atomically publish a prepared entry under the store lock,
+    /// performing one authoritative validation of `trace`, `checks`, and environment.
+    pub(crate) fn commit_prepared_publish(
+        &self,
+        host: &dyn Host,
+        config: &StoreConfig,
+        prepared: PreparedPublish,
         cancelled: impl Fn() -> bool,
     ) -> ProbePublishOutcome {
         let publish = || -> HostResult<ProbePublishOutcome> {
-            if !self.writable()
-                || config.mode != StoreMode::ReadWrite
-                || recipe.eligibility != ProbeEligibility::Eligible
-                || (recipe.try_run && recipe.scope != ReuseScope::ExactBindings)
-            {
-                return Ok(ProbePublishOutcome::Skipped(SkipReason::Ineligible));
-            }
-            let inputs_changed =
-                || ProbePublishOutcome::Skipped(SkipReason::Inputs(journal.impure()));
-            let Some((trace, checks)) = journal.verified_inputs(host) else {
-                return Ok(inputs_changed());
-            };
             if cancelled() {
                 return Ok(ProbePublishOutcome::Skipped(SkipReason::Cancelled));
             }
-            if recipe.environment != self.env.fingerprint(host) {
-                return Ok(inputs_changed());
-            }
-            let bindings = recipe.bindings.clone().with_canonical(host);
-            let Some(payload) = template_outcome(recipe, &bindings, outcome) else {
-                return Ok(ProbePublishOutcome::Skipped(SkipReason::Outcome));
-            };
-            if !entry_fits(trace, checks, &payload) {
-                return Ok(ProbePublishOutcome::Skipped(SkipReason::Outcome));
-            }
-            let key = compute_probe_key(recipe);
+            let PreparedPublish {
+                key,
+                recipe,
+                bindings,
+                payload,
+                artifact_bytes,
+                trace,
+                checks,
+                ..
+            } = prepared;
             self.with_store(
                 host,
                 config.clone(),
                 |store| -> HostResult<ProbePublishOutcome> {
-                    let blobs = match &outcome.artifact {
-                        Some(artifact) => vec![store.put_blob(&artifact.bytes)?],
+                    let blobs = match artifact_bytes.as_deref() {
+                        Some(bytes) => vec![store.put_blob(bytes)?],
                         None => Vec::new(),
                     };
                     if cancelled() {
                         return Ok(ProbePublishOutcome::Skipped(SkipReason::Cancelled));
                     }
                     let entry = Entry {
-                        trace: trace.clone(),
+                        trace,
                         blobs,
                         payload: CachedProbe {
                             outcome: payload,
-                            checks: checks.clone(),
+                            checks,
                         },
                     };
                     use rcmake_store::PublishOutcome;
                     let fresh_valid = || {
                         !cancelled()
                             && recipe.environment == self.env.fingerprint(host)
-                            && checks.verify(host)
+                            && entry.payload.checks.verify(host)
                     };
                     match store.put_entry_checked(
                         Domain::ProbeV1,
                         key,
                         &entry,
-                        |previous, reader| decode_outcome(host, reader, recipe, previous).is_some(),
+                        |previous, reader| {
+                            decode_outcome_with_bindings(host, reader, &bindings, previous, true)
+                                .is_some()
+                        },
                         fresh_valid,
                     )? {
                         PublishOutcome::Published => Ok(ProbePublishOutcome::Published),
@@ -554,6 +614,66 @@ impl ProbeCache {
             )?
         };
         publish().unwrap_or_else(|error| ProbePublishOutcome::StoreError(error.to_string()))
+    }
+
+    /// Publish a verified foreground result. Treat cache failures as optional.
+    pub(crate) fn publish(
+        &self,
+        host: &dyn Host,
+        config: &StoreConfig,
+        recipe: &ProbeRecipe,
+        outcome: &ObservedOutcome,
+        journal: &Journal,
+    ) -> ProbePublishOutcome {
+        let status = self.publish_uncounted(host, config, recipe, outcome, journal, || false);
+        self.record_publish_outcome(&status);
+        status
+    }
+
+    /// Publish for a worker without changing foreground counters.
+    pub(crate) fn publish_uncounted(
+        &self,
+        host: &dyn Host,
+        config: &StoreConfig,
+        recipe: &ProbeRecipe,
+        outcome: &ObservedOutcome,
+        journal: &Journal,
+        cancelled: impl Fn() -> bool,
+    ) -> ProbePublishOutcome {
+        if !self.writable()
+            || config.mode != StoreMode::ReadWrite
+            || recipe.eligibility != ProbeEligibility::Eligible
+            || (recipe.try_run && recipe.scope != ReuseScope::ExactBindings)
+        {
+            return ProbePublishOutcome::Skipped(SkipReason::Ineligible);
+        }
+        let Some((trace, checks)) = journal.pure_inputs() else {
+            return ProbePublishOutcome::Skipped(SkipReason::Inputs(journal.impure()));
+        };
+        if cancelled() {
+            return ProbePublishOutcome::Skipped(SkipReason::Cancelled);
+        }
+        if recipe.environment != self.env.fingerprint(host) {
+            return ProbePublishOutcome::Skipped(SkipReason::Inputs(None));
+        }
+        let bindings = recipe.bindings.clone().with_canonical(host);
+        let Some(payload) = template_outcome(recipe, &bindings, outcome) else {
+            return ProbePublishOutcome::Skipped(SkipReason::Outcome);
+        };
+        if !entry_fits(trace, checks, &payload) {
+            return ProbePublishOutcome::Skipped(SkipReason::Outcome);
+        }
+        let prepared = PreparedPublish {
+            key: compute_probe_key(recipe),
+            recipe: recipe.clone(),
+            bindings,
+            payload,
+            artifact_bytes: outcome.artifact.as_ref().map(|a| a.bytes.clone()),
+            trace: trace.clone(),
+            checks: checks.clone(),
+            retained_bytes: 0,
+        };
+        self.commit_prepared_publish(host, config, prepared, cancelled)
     }
 
     /// Compare a hit with a fresh result in verify mode.
@@ -845,10 +965,20 @@ fn decode_outcome_with_artifact(
     entry: &Entry<CachedProbe>,
     need_artifact: bool,
 ) -> Option<ObservedOutcome> {
+    let bindings = recipe.bindings.clone().with_canonical(host);
+    decode_outcome_with_bindings(host, store, &bindings, entry, need_artifact)
+}
+
+fn decode_outcome_with_bindings(
+    host: &dyn Host,
+    store: &Store<'_>,
+    bindings: &super::template::PathBindings,
+    entry: &Entry<CachedProbe>,
+    need_artifact: bool,
+) -> Option<ObservedOutcome> {
     if !entry.payload.checks.verify(host) {
         return None;
     }
-    let bindings = recipe.bindings.clone().with_canonical(host);
     let outcome = &entry.payload.outcome;
     if !entry_fits(&entry.trace, &entry.payload.checks, outcome) {
         return None;
@@ -856,7 +986,7 @@ fn decode_outcome_with_artifact(
     let artifact = match (&outcome.artifact, entry.blobs.as_slice()) {
         (None, []) => None,
         (Some(artifact), [blob]) if outcome.compiled && artifact.blob == *blob => {
-            let relative_path = path::to_native(&artifact.relative_path.render(&bindings)?);
+            let relative_path = path::to_native(&artifact.relative_path.render(bindings)?);
             if !is_relative_artifact(&relative_path) {
                 return None;
             }
@@ -876,7 +1006,7 @@ fn decode_outcome_with_artifact(
         }
         _ => return None,
     };
-    render_outcome(outcome, &bindings, artifact)
+    render_outcome(outcome, bindings, artifact)
 }
 
 pub(super) fn rebind_speculation(
@@ -905,6 +1035,69 @@ pub(super) fn rebind_speculation(
         _ => return None,
     };
     render_outcome(&templated, &bindings, artifact)
+}
+
+/// Validate and rebind a speculative child result for immediate foreground reuse,
+/// simultaneously producing an owned [`PreparedPublish`] for ordered background
+/// store publication without blocking the foreground on disk I/O or Zstd framing.
+pub(super) fn rebind_speculation_with_publish(
+    host: &dyn Host,
+    recipe: &ProbeRecipe,
+    env_fingerprint: Digest,
+    need_artifact: bool,
+    spec: crate::configure::probe_pool::ChildResult,
+) -> Option<(ObservedOutcome, PreparedPublish)> {
+    let key = compute_probe_key(recipe);
+    if compute_probe_key(&spec.recipe) != key
+        || recipe.environment != env_fingerprint
+        || !spec.journal.output().is_empty()
+        || spec.journal.verified_inputs(host).is_none()
+    {
+        return None;
+    }
+    let spec_bindings = spec.recipe.bindings.clone();
+    let templated = template_outcome(&spec.recipe, &spec_bindings, &spec.outcome)?;
+    let (trace, checks) = spec.journal.into_pure_inputs()?;
+    if !entry_fits(&trace, &checks, &templated) {
+        return None;
+    }
+    let bindings = recipe.bindings.clone().with_canonical(host);
+    let (foreground_artifact, publish_bytes) = match (&templated.artifact, spec.outcome.artifact) {
+        (None, None) => (None, None),
+        (Some(reference), Some(mut artifact)) => {
+            artifact.relative_path = path::to_native(&reference.relative_path.render(&bindings)?);
+            if !is_relative_artifact(&artifact.relative_path) {
+                return None;
+            }
+            if need_artifact {
+                let bytes = artifact.bytes.clone();
+                (Some(artifact), Some(bytes))
+            } else {
+                (None, Some(artifact.bytes))
+            }
+        }
+        _ => return None,
+    };
+    let observed = render_outcome(&templated, &bindings, foreground_artifact)?;
+    let retained_bytes = spec
+        .recipe
+        .queued_bytes()
+        .saturating_add(spec_bindings.byte_size())
+        .saturating_add(templated.output.encoded_size_bound())
+        .saturating_add(checks.encoded_size_bound())
+        .saturating_add(trace.len().saturating_mul(128))
+        .saturating_add(publish_bytes.as_ref().map_or(0, Vec::len));
+    let prepared = PreparedPublish {
+        key,
+        recipe: spec.recipe,
+        bindings: spec_bindings,
+        payload: templated,
+        artifact_bytes: publish_bytes,
+        trace,
+        checks,
+        retained_bytes,
+    };
+    Some((observed, prepared))
 }
 
 fn render_outcome(
