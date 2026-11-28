@@ -101,7 +101,8 @@ impl Cx<'_> {
         self.insert_cache_entry(name.into(), entry)
     }
 
-    /// Insert a cache entry and record the write if history is enabled.
+    /// Insert a cache entry, mark it accessed for unused-CLI tracking, and record
+    /// the write if history is enabled.
     ///
     /// If the cache would pass `limits.max_cache_bytes`, report a fatal error, leave the
     /// cache unchanged, and return `false`.
@@ -109,6 +110,7 @@ impl Cx<'_> {
         if !self.admit_cache_entry(&name, &entry) {
             return false;
         }
+        self.interp.record_variable_access(&name);
         self.interp.note_replay_cache_write(&name);
         self.interp
             .record_var_write(&name, crate::VarOp::CacheSet, Some(&entry.value));

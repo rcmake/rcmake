@@ -36,10 +36,12 @@ impl ExpandEnv for CxEnv<'_, '_> {
     }
 
     fn cache_var(&mut self, name: &[u8]) -> Option<BString> {
+        self.cx.interp.record_guarded_var_read(name);
         self.cx.cache().get(name).map(|entry| entry.value.clone())
     }
 
     fn cache_var_ref(&mut self, name: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+        self.cx.interp.record_guarded_var_read(name);
         self.cx
             .interp
             .project
@@ -98,10 +100,12 @@ impl ExpandEnv for Interp {
     }
 
     fn cache_var(&mut self, name: &[u8]) -> Option<BString> {
+        self.record_guarded_var_read(name);
         self.project.cache.get(name).map(|e| e.value.clone())
     }
 
     fn cache_var_ref(&mut self, name: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
+        self.record_guarded_var_read(name);
         self.project
             .cache
             .get(name)
@@ -152,6 +156,7 @@ impl Interp {
 
 impl CondEnv for Interp {
     fn is_defined(&mut self, name: &[u8]) -> bool {
+        self.record_guarded_var_read(name);
         let defined = self.vars.get(name).is_some() || self.project.cache.contains(name);
         if !defined {
             self.fire_watches(name, WatchAccess::UnknownDefined, None);
@@ -160,6 +165,7 @@ impl CondEnv for Interp {
     }
 
     fn cache_defined(&mut self, name: &[u8]) -> bool {
+        self.record_guarded_var_read(name);
         self.project.cache.contains(name)
     }
 

@@ -341,6 +341,7 @@ impl Cx<'_> {
     #[must_use]
     pub fn var_normal_only(&self, name: &[u8]) -> Option<BString> {
         self.interp.observe_replay_variable(name);
+        self.interp.record_guarded_var_read(name);
         self.interp.vars.get(name).cloned()
     }
 
@@ -348,6 +349,7 @@ impl Cx<'_> {
     #[must_use]
     pub fn binding(&self, name: &[u8]) -> Option<Binding> {
         self.interp.observe_replay_variable(name);
+        self.interp.record_guarded_var_read(name);
         self.interp.vars.lookup(name).cloned()
     }
 
@@ -355,7 +357,20 @@ impl Cx<'_> {
     #[must_use]
     pub fn var_defined(&self, name: &[u8]) -> bool {
         self.interp.observe_replay_variable(name);
+        self.interp.record_guarded_var_read(name);
         self.interp.vars.get(name).is_some() || self.interp.project.cache.contains(name)
+    }
+
+    /// Arm a guard that flags any read of `name` performed by a listfile or call frame
+    /// outside `allowed_prefixes`.
+    pub fn watch_non_stock_var_reads(&mut self, name: BString, allowed_prefixes: Vec<BString>) {
+        self.interp
+            .watch_non_stock_var_reads(name, allowed_prefixes);
+    }
+
+    /// Disarm the non-stock variable read guard and return whether a guarded read occurred.
+    pub fn take_non_stock_var_read_triggered(&mut self) -> bool {
+        self.interp.take_non_stock_var_read_triggered()
     }
 
     /// Value of `name` or an empty string (`GetSafeDefinition`).

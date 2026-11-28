@@ -554,6 +554,7 @@ pub struct Interp {
     variable_access: BTreeMap<BString, std::sync::atomic::AtomicBool>,
     tracks_recursion_limit: bool,
     unread_tracked: AtomicUsize,
+    non_stock_var_guard: Option<access::NonStockVarGuard>,
     /// Command tracing configuration (`--trace*`).
     trace: Option<TraceConfig>,
     command_profiler: Option<Arc<CommandProfiler>>,
@@ -704,6 +705,7 @@ impl Interp {
             variable_access: BTreeMap::new(),
             tracks_recursion_limit: false,
             unread_tracked: AtomicUsize::new(0),
+            non_stock_var_guard: None,
             trace: None,
             command_profiler: None,
             configure_log: Vec::new(),

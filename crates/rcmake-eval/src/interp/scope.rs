@@ -44,6 +44,7 @@ impl Interp {
     /// Normal binding value, else cache value (`GetDefinition`).
     pub(crate) fn lookup_var(&self, name: &[u8]) -> Option<&BString> {
         self.record_variable_access(name);
+        self.record_guarded_var_read(name);
         self.vars
             .get(name)
             .or_else(|| self.project.cache.get(name).map(|e| &e.value))
