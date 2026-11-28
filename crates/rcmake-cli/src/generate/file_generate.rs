@@ -25,12 +25,34 @@ mod call_site;
 use call_site::CallSitePolicies;
 
 pub(super) fn write(
-    model: &ProjectModel,
+    model: &mut ProjectModel,
     result: &GenerationResult,
     host: &dyn Host,
 ) -> Result<(), GenError> {
     rcmake_commands::print_deferred_properties(model, result, host).map_err(GenError::Invalid)?;
-    generate(model, &result.configs, Some(result), host, false)?;
+    let generated = generate(model, &result.configs, Some(result), host, false)?;
+    for path in generated {
+        let bpath = rcmake_host::path::from_native(&path);
+        let normalized = rcmake_base::path_lex::Lexical::new(&bpath).normalize();
+        let dirs: Vec<DirId> = model
+            .dirs()
+            .filter(|(id, dir)| {
+                *id == DirId::ROOT
+                    || dir.source_props.contains_key(&normalized)
+                    || rcmake_base::path_lex::Lexical::new(&dir.binary_dir)
+                        .prefix(rcmake_base::path_lex::Lexical::new(&normalized))
+            })
+            .map(|(id, _)| id)
+            .collect();
+        for dir_id in dirs {
+            model
+                .dir_mut(dir_id)
+                .source_props
+                .entry(normalized.clone())
+                .or_default()
+                .set("__CMAKE_GENERATED_BY_CMAKE".into(), "1".into());
+        }
+    }
     if let Some((dir, path)) = result.file_generate_cycles.first() {
         return Err(generation_error(
             model,
@@ -54,10 +76,10 @@ fn generate(
     result: Option<&GenerationResult>,
     host: &dyn Host,
     diagnostics_only: bool,
-) -> Result<(), GenError> {
+) -> Result<Vec<std::path::PathBuf>, GenError> {
     let props = &model.global.props;
     let Some(count) = props.get(b"_RCMAKE_FILE_GENERATE_COUNT") else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let count = index(count).ok_or_else(invalid_record)?;
     let dirs: Vec<_> = model
@@ -270,11 +292,11 @@ fn generate(
                 }
             }
         }
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let generated = write_generated_files(&requests, &contexts, evaluate, host);
-    generated.map_err(|error| collision_error(model, request_dir, error))?;
-    Ok(())
+    let generated = write_generated_files(&requests, &contexts, evaluate, host)
+        .map_err(|error| collision_error(model, request_dir, error))?;
+    Ok(generated)
 }
 
 fn expression_error(error: GenexError, backtrace: &Backtrace, root: &[u8]) -> GenError {

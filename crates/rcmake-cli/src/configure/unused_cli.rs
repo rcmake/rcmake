@@ -491,4 +491,100 @@ mod tests {
         );
         assert!(!suppressed_err.contains("hint:"), "{suppressed_err}");
     }
+
+    #[test]
+    fn cache_declarations_clear_unused_cli_for_written_entries_only() {
+        let project = b"\
+cmake_minimum_required(VERSION 3.25)
+project(CacheUnusedCli NONE)
+option(OPT_UNTYPED \"Untyped CLI option\" OFF)
+set(STR_UNTYPED \"default\" CACHE STRING \"Untyped CLI string\")
+option(OPT_TYPED \"Typed CLI option\" OFF)
+set(STR_TYPED \"default\" CACHE STRING \"Typed CLI string\")
+set(STR_FORCED \"override\" CACHE STRING \"Forced CLI string\" FORCE)
+set(STR_INTERNAL \"internal\" CACHE INTERNAL \"Internal CLI string\")
+mark_as_advanced(ADV_ONLY)
+set_property(CACHE PROP_ONLY PROPERTY STRINGS a b)
+";
+        let host = crate::driver_tests::project_host();
+        assert!(
+            host.seed_file(Path::new("/work/CMakeLists.txt"), project)
+                .is_ok()
+        );
+        let args = [
+            "cmake",
+            "-S",
+            ".",
+            "-B",
+            "out",
+            "-G",
+            "Ninja",
+            "-DOPT_UNTYPED=ON",
+            "-DSTR_UNTYPED=from_cli",
+            "-DOPT_TYPED:BOOL=ON",
+            "-DSTR_TYPED:STRING=from_cli",
+            "-DSTR_FORCED:STRING=from_cli",
+            "-DSTR_INTERNAL:STRING=from_cli",
+            "-DADV_ONLY=1",
+            "-DPROP_ONLY=a",
+            "-DBAR=1",
+        ]
+        .map(BString::from);
+        assert_eq!(crate::run(&args, host.clone()), 0);
+        let stderr = host.stream_bytes(Stream::Stderr).to_string();
+        assert!(
+            stderr.contains("Manually-specified variables were not used by the project:"),
+            "{stderr}"
+        );
+
+        // Untyped option/set(CACHE), FORCE, and INTERNAL write to the cache -> marked used.
+        for used in ["OPT_UNTYPED", "STR_UNTYPED", "STR_FORCED", "STR_INTERNAL"] {
+            assert!(
+                !stderr.contains(&format!("    {used}\n")),
+                "{used} should be marked used, got:\n{stderr}"
+            );
+        }
+
+        // Unreferenced BAR, already-typed non-FORCE option/set(CACHE), mark_as_advanced,
+        // and set_property(CACHE) do not write the cache entry -> remain unused.
+        for unused in ["ADV_ONLY", "BAR", "OPT_TYPED", "PROP_ONLY", "STR_TYPED"] {
+            assert!(
+                stderr.contains(&format!("    {unused}\n")),
+                "{unused} should remain unused, got:\n{stderr}"
+            );
+        }
+    }
+
+    #[test]
+    fn option_and_set_cache_without_deref_emit_no_unused_cli_warning() {
+        let project = b"\
+cmake_minimum_required(VERSION 3.25)
+project(NoUnusedWarning NONE)
+option(FOO \"Enable FOO\" OFF)
+set(BAZ \"default\" CACHE STRING \"Configure BAZ\")
+";
+        let host = crate::driver_tests::project_host();
+        assert!(
+            host.seed_file(Path::new("/work/CMakeLists.txt"), project)
+                .is_ok()
+        );
+        let args = [
+            "cmake",
+            "-S",
+            ".",
+            "-B",
+            "out",
+            "-G",
+            "Ninja",
+            "-DFOO=ON",
+            "-DBAZ=custom",
+        ]
+        .map(BString::from);
+        assert_eq!(crate::run(&args, host.clone()), 0);
+        let stderr = host.stream_bytes(Stream::Stderr).to_string();
+        assert!(
+            !stderr.contains("Manually-specified variables were not used"),
+            "{stderr}"
+        );
+    }
 }

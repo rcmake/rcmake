@@ -67,6 +67,146 @@ fn skip_install_rules_suppresses_the_install_script() {
     ));
 }
 
+#[test]
+fn skip_install_rules_root_on_still_writes_child_install_script_when_child_off() {
+    let host = project_host();
+    host.seed_file(
+        Path::new("/work/CMakeLists.txt"),
+        b"cmake_minimum_required(VERSION 3.10)\nproject(example NONE)\ninstall(FILES CMakeLists.txt DESTINATION doc)\nadd_subdirectory(sub)\n",
+    )
+    .unwrap();
+    host.seed_file(
+        Path::new("/work/sub/CMakeLists.txt"),
+        b"set(CMAKE_SKIP_INSTALL_RULES OFF)\ninstall(FILES sub.txt DESTINATION doc)\n",
+    )
+    .unwrap();
+    host.seed_file(Path::new("/work/sub/sub.txt"), b"hello\n")
+        .unwrap();
+    assert_eq!(
+        invoke(
+            &host,
+            &[
+                "cmake",
+                "-S",
+                ".",
+                "-B",
+                "out",
+                "-G",
+                "Ninja",
+                "-DCMAKE_SKIP_INSTALL_RULES=ON",
+            ]
+        ),
+        0,
+        "{}",
+        host.stream_bytes(Stream::Stderr),
+    );
+    assert!(
+        host.metadata(
+            Path::new("/work/out/cmake_install.cmake"),
+            rcmake_host::Follow::Yes
+        )
+        .is_err(),
+        "root cmake_install.cmake must be omitted when root has CMAKE_SKIP_INSTALL_RULES=ON",
+    );
+    let child_script = host
+        .read(
+            Path::new("/work/out/sub/cmake_install.cmake"),
+            ReadRange::All { limit: 1 << 20 },
+        )
+        .expect("child cmake_install.cmake must be written when child sets CMAKE_SKIP_INSTALL_RULES=OFF");
+    let text = String::from_utf8_lossy(&child_script);
+    assert!(
+        text.contains("sub.txt"),
+        "expected child install script to install sub.txt: {text}"
+    );
+}
+
+#[test]
+fn skip_install_rules_skips_incomplete_install_export_validation() {
+    let cmake_lists = br#"cmake_minimum_required(VERSION 3.20)
+project(example LANGUAGES NONE)
+add_library(priv INTERFACE)
+add_library(pub INTERFACE)
+target_link_libraries(pub INTERFACE priv)
+install(TARGETS pub EXPORT PubTargets)
+install(EXPORT PubTargets DESTINATION share/cmake)
+"#;
+
+    let host_skip = project_host();
+    host_skip
+        .seed_file(Path::new("/work/CMakeLists.txt"), cmake_lists)
+        .unwrap();
+    assert_eq!(
+        invoke(
+            &host_skip,
+            &[
+                "cmake",
+                "-S",
+                ".",
+                "-B",
+                "out",
+                "-G",
+                "Ninja",
+                "-DCMAKE_SKIP_INSTALL_RULES=ON",
+            ]
+        ),
+        0,
+        "{}",
+        host_skip.stream_bytes(Stream::Stderr),
+    );
+    assert!(
+        host_skip
+            .metadata(
+                Path::new("/work/out/cmake_install.cmake"),
+                rcmake_host::Follow::Yes
+            )
+            .is_err()
+    );
+    assert!(
+        host_skip
+            .metadata(
+                Path::new("/work/out/CMakeFiles/Export"),
+                rcmake_host::Follow::Yes
+            )
+            .is_err()
+    );
+    assert!(
+        host_skip.stream_bytes(Stream::Stderr).starts_with(
+            b"CMake Warning in CMakeLists.txt:\n  CMAKE_SKIP_INSTALL_RULES was enabled even though installation rules have\n  been specified\n"
+        ),
+        "{}",
+        host_skip.stream_bytes(Stream::Stderr),
+    );
+
+    let host_normal = project_host();
+    host_normal
+        .seed_file(Path::new("/work/CMakeLists.txt"), cmake_lists)
+        .unwrap();
+    assert_ne!(
+        invoke(
+            &host_normal,
+            &[
+                "cmake",
+                "-S",
+                ".",
+                "-B",
+                "out",
+                "-G",
+                "Ninja",
+                "-DCMAKE_SKIP_INSTALL_RULES=OFF",
+            ]
+        ),
+        0,
+        "incomplete install(EXPORT) must error when CMAKE_SKIP_INSTALL_RULES is OFF",
+    );
+    let stderr = host_normal.stream_bytes(Stream::Stderr).to_string();
+    let normalized = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        normalized.contains("that is not in any export set."),
+        "unexpected stderr: {stderr}"
+    );
+}
+
 fn argv(args: &[&str]) -> Vec<BString> {
     args.iter().copied().map(BString::from).collect()
 }

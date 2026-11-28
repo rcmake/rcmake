@@ -682,7 +682,10 @@ fn write_common(
     let (mut manifest, export_files) = write_exports(result, bin, prefix, host)?;
     manifest.actions.extend(supplementary.actions);
     if interp.cx().var_is_on(b"CMAKE_SKIP_INSTALL_RULES") {
-        if !manifest.actions.is_empty() {
+        let has_install_rules = !manifest.actions.is_empty()
+            || !interp.cx().project().installs.is_empty()
+            || !interp.cx().project().runtime_dependency_installs.is_empty();
+        if has_install_rules {
             let warning = Diagnostic { annotations: None,
                 kind: MessageKind::Warning,
                 effect: Effect::None,
@@ -696,15 +699,14 @@ fn write_common(
             };
             host.write_out(Stream::Stderr, &render(&warning, &RenderOptions::default()));
         }
-    } else {
-        let options = common::install_script::InstallScriptOptions {
-            prefix: install_prefix,
-            configuration,
-            export_files: &export_files,
-            ..Default::default()
-        };
-        install_index::write(host, bin, interp.cx().project(), &manifest, options)?;
     }
+    let options = common::install_script::InstallScriptOptions {
+        prefix: install_prefix,
+        configuration,
+        export_files: &export_files,
+        ..Default::default()
+    };
+    install_index::write(host, bin, interp.cx().project(), &manifest, options)?;
     let cmake_files = bin.join("CMakeFiles");
     let log_path = cmake_files.join("CMakeConfigureLog.yaml");
     if host.metadata(&log_path, rcmake_host::Follow::Yes).is_err() {

@@ -39,6 +39,9 @@ pub(super) fn write(
         .unwrap_or(0);
     let mut scripts = Vec::new();
     for (id, dir) in model.dirs() {
+        if skip_install_rules(model, id) {
+            continue;
+        }
         let Some(entries) = manifest.directories.get(&id) else {
             continue;
         };
@@ -52,6 +55,9 @@ pub(super) fn write(
                     local.actions.extend_from_slice(actions);
                 }
                 InstallEntry::Child(child) => {
+                    if skip_install_rules(model, *child) {
+                        continue;
+                    }
                     let code = install_script::include_child_script(&script_name(
                         &model.dir(*child).binary_dir,
                     ));
@@ -138,4 +144,10 @@ pub(super) fn write(
 
 fn script_name(directory: &[u8]) -> BString {
     rcmake_base::path_lex::Lexical::new(directory).append(b"cmake_install.cmake")
+}
+
+fn skip_install_rules(model: &ProjectModel, dir: DirId) -> bool {
+    model
+        .definition(dir, b"CMAKE_SKIP_INSTALL_RULES")
+        .is_some_and(|value| truth::is_on(value))
 }
