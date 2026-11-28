@@ -5022,3 +5022,191 @@ fn wave5b_wholearchive_fragment_is_not_mistaken_for_prerequisite()
     );
     Ok(())
 }
+
+#[test]
+fn versioned_framework_binary_symlink_omitted_from_ninja_implicit_outputs()
+-> Result<(), Box<dyn std::error::Error>> {
+    use rcmake_genex::ConfigId;
+    use rcmake_model::{DirId, GeneratorKind, ProjectModel, Target, TargetKind, TargetOrigin};
+    use rcmake_resolve::{ArtifactSet, ResolvedTarget, TargetMetadata};
+
+    let host = PureHost::default();
+    let dir = Path::new("/work/build");
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/work/source".into(), "/work/build".into());
+    model.generator = Some(GeneratorKind::Ninja);
+    model
+        .dir_mut(DirId::ROOT)
+        .vars
+        .insert("CMAKE_SYSTEM_NAME".into(), "Darwin".into());
+    let mut qt_target = Target::new(
+        "QtCore".into(),
+        TargetKind::SharedLibrary,
+        TargetOrigin::Normal,
+        DirId::ROOT,
+        Default::default(),
+        Default::default(),
+    );
+    qt_target.props.set("FRAMEWORK".into(), "ON".into());
+    let qt_id = model.add_target(qt_target)?;
+    let foo_id = model.add_target(Target::new(
+        "foo".into(),
+        TargetKind::SharedLibrary,
+        TargetOrigin::Normal,
+        DirId::ROOT,
+        Default::default(),
+        Default::default(),
+    ))?;
+
+    let graph = BuildGraph {
+        steps: vec![
+            BuildStep::Link {
+                implicit_inputs: Vec::new(),
+                inputs: vec!["core.o".into()],
+                step: LinkStep {
+                    kind: LinkKind::SharedLibrary,
+                    language: "CXX".into(),
+                    fragments: Vec::new(),
+                    output: "lib/QtCore.framework/Versions/A/QtCore".into(),
+                },
+                invocations: vec![Invocation {
+                    argv: vec![
+                        "c++".into(),
+                        "-dynamiclib".into(),
+                        "-o".into(),
+                        "lib/QtCore.framework/Versions/A/QtCore".into(),
+                        "core.o".into(),
+                    ],
+                    shell: "c++ -dynamiclib -o lib/QtCore.framework/Versions/A/QtCore core.o"
+                        .into(),
+                    ..Invocation::default()
+                }],
+            },
+            BuildStep::Link {
+                implicit_inputs: Vec::new(),
+                inputs: vec!["foo.o".into()],
+                step: LinkStep {
+                    kind: LinkKind::SharedLibrary,
+                    language: "CXX".into(),
+                    fragments: Vec::new(),
+                    output: "lib/libfoo.1.0.dylib".into(),
+                },
+                invocations: vec![Invocation {
+                    argv: vec![
+                        "c++".into(),
+                        "-dynamiclib".into(),
+                        "-o".into(),
+                        "lib/libfoo.1.0.dylib".into(),
+                        "foo.o".into(),
+                    ],
+                    shell: "c++ -dynamiclib -o lib/libfoo.1.0.dylib foo.o".into(),
+                    ..Invocation::default()
+                }],
+            },
+        ],
+        targets: vec![
+            GraphTarget {
+                name: "QtCore".into(),
+                steps: vec![0],
+                in_all: true,
+                ..GraphTarget::default()
+            },
+            GraphTarget {
+                name: "foo".into(),
+                steps: vec![1],
+                in_all: true,
+                ..GraphTarget::default()
+            },
+        ],
+        ..BuildGraph::default()
+    };
+    let result = GenerationResult {
+        configs: vec![ConfigId::default()],
+        targets: vec![
+            ResolvedTarget {
+                id: qt_id,
+                config: ConfigId::default(),
+                metadata: TargetMetadata {
+                    name: "QtCore".into(),
+                    kind: TargetKind::SharedLibrary,
+                    source_dir: "/work/source".into(),
+                    binary_dir: "/work/build".into(),
+                    backtrace: Default::default(),
+                    folder: None,
+                    exclude_from_all: false,
+                    generator_provided: false,
+                },
+                artifacts: ArtifactSet {
+                    file: Some("/work/build/lib/QtCore.framework/Versions/A/QtCore".into()),
+                    linker_file: Some("/work/build/lib/QtCore.framework/QtCore".into()),
+                    import_file: Some(
+                        "/work/build/lib/QtCore.framework/Versions/A/QtCore.tbd".into(),
+                    ),
+                    ..ArtifactSet::default()
+                },
+                compile_groups: Vec::new(),
+                compile_units: Vec::new(),
+                link: None,
+                dependencies: Vec::new(),
+                cxx_modules: None,
+                fortran: None,
+                ide: None,
+            },
+            ResolvedTarget {
+                id: foo_id,
+                config: ConfigId::default(),
+                metadata: TargetMetadata {
+                    name: "foo".into(),
+                    kind: TargetKind::SharedLibrary,
+                    source_dir: "/work/source".into(),
+                    binary_dir: "/work/build".into(),
+                    backtrace: Default::default(),
+                    folder: None,
+                    exclude_from_all: false,
+                    generator_provided: false,
+                },
+                artifacts: ArtifactSet {
+                    file: Some("/work/build/lib/libfoo.1.0.dylib".into()),
+                    linker_file: Some("/work/build/lib/libfoo.dylib".into()),
+                    ..ArtifactSet::default()
+                },
+                compile_groups: Vec::new(),
+                compile_units: Vec::new(),
+                link: None,
+                dependencies: Vec::new(),
+                cxx_modules: None,
+                fortran: None,
+                ide: None,
+            },
+        ],
+        graphs: vec![graph],
+        ..GenerationResult::default()
+    };
+
+    super::generate_single_config_with_model(&result, &host, dir, &model)?;
+    let build = read(&host, "build.ninja");
+    let qt_edge = build
+        .lines()
+        .find(|line| line.starts_with("build lib/QtCore.framework/Versions/A/QtCore"))
+        .ok_or("missing QtCore link edge")?;
+    let qt_outputs = qt_edge.split(':').next().unwrap_or("");
+    assert!(
+        !qt_outputs.contains("lib/QtCore.framework/QtCore"),
+        "generation-time top-level framework binary symlink must not be an implicit output:\n{qt_edge}"
+    );
+    assert!(
+        qt_outputs.contains("lib/QtCore.framework/Versions/A/QtCore.tbd"),
+        "versioned .tbd stub must stay an implicit output:\n{qt_edge}"
+    );
+
+    let foo_edge = build
+        .lines()
+        .find(|line| line.starts_with("build lib/libfoo.1.0.dylib"))
+        .ok_or("missing foo link edge")?;
+    let foo_outputs = foo_edge.split(':').next().unwrap_or("");
+    assert!(
+        foo_outputs.contains("lib/libfoo.dylib"),
+        "non-framework shared library linker symlink must stay an implicit output:\n{foo_edge}"
+    );
+    Ok(())
+}

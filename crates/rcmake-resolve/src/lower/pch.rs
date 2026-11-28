@@ -56,7 +56,8 @@ impl<'a> PchFlags<'a> {
         target: &Target,
         language: &[u8],
     ) -> Vec<BString> {
-        self.options_with_root(model, target, language, None)
+        let build = &model.dir(DirId::ROOT).binary_dir;
+        self.options_with_root(model, target, language, Some(build))
     }
 
     fn options_with_root(
@@ -234,7 +235,7 @@ impl Plans {
             return Ok(result);
         }
         let build = &model.dir(DirId::ROOT).binary_dir;
-        let mut languages = IndexSet::new();
+        let mut first_group_by_lang: IndexMap<&[u8], usize> = IndexMap::new();
         for unit in &resolved.compile_units {
             let Some(group) = resolved.compile_groups.get(unit.group) else {
                 continue;
@@ -242,37 +243,51 @@ impl Plans {
             if skip_unit(model, target, unit, inputs) {
                 continue;
             }
-            let Some((owner, plans)) = self.find(model, target, resolved, &group.language)? else {
+            let Some((_, plans)) = self.find(model, target, resolved, &group.language)? else {
+                continue;
+            };
+            first_group_by_lang
+                .entry(group.language.as_slice())
+                .or_insert(unit.group);
+            let use_flags = super::shell::join_words(PchFlags::Use(&plans).options_with_root(
+                model,
+                target,
+                &group.language,
+                Some(build),
+            ));
+            result
+                .use_flags
+                .insert(unit.source.value.clone(), use_flags);
+        }
+        // Match `cmLocalGenerator::AddPchDependencies`: iterate languages in the
+        // canonical order (`C`, `CXX`, `OBJC`, `OBJCXX`). File API prepends each
+        // creator source in reverse order and appends each header in forward order.
+        for &(lang, _, _) in LANGUAGES {
+            let Some(&group_idx) = first_group_by_lang.get(lang) else {
+                continue;
+            };
+            let lang_bstr = BString::from(lang);
+            let Some((owner, plans)) = self.find(model, target, resolved, &lang_bstr)? else {
                 continue;
             };
             let flags = |flags: PchFlags<'_>| {
-                super::shell::join_words(flags.options_with_root(
-                    model,
-                    target,
-                    &group.language,
-                    Some(build),
-                ))
+                super::shell::join_words(flags.options_with_root(model, target, lang, Some(build)))
             };
-            if languages.insert(&group.language) {
-                if owner == resolved.id {
-                    result.create.extend(plans.iter().map(|plan| PchSource {
-                        path: plan.source.clone(),
-                        header: plan.header.clone(),
-                        group: unit.group,
-                        flags: flags(PchFlags::Create(plan)),
-                    }));
-                } else {
-                    result.create.extend(plans.iter().map(|plan| PchSource {
-                        path: BString::default(),
-                        header: plan.header.clone(),
-                        group: unit.group,
-                        flags: BString::default(),
-                    }));
-                }
+            if owner == resolved.id {
+                result.create.extend(plans.iter().map(|plan| PchSource {
+                    path: plan.source.clone(),
+                    header: plan.header.clone(),
+                    group: group_idx,
+                    flags: flags(PchFlags::Create(plan)),
+                }));
+            } else {
+                result.create.extend(plans.iter().map(|plan| PchSource {
+                    path: BString::default(),
+                    header: plan.header.clone(),
+                    group: group_idx,
+                    flags: BString::default(),
+                }));
             }
-            result
-                .use_flags
-                .insert(unit.source.value.clone(), flags(PchFlags::Use(&plans)));
         }
         Ok(result)
     }
@@ -606,4 +621,161 @@ fn write_source(host: &dyn Host, path: &BString, contents: &[u8]) -> Result<(), 
             format!("Cannot write precompiled header source {path}. {error}").into(),
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use rcmake_host::PureHost;
+    use rcmake_model::{BT, ProjectModel, Target, TargetKind, TargetOrigin, UsageField};
+
+    use super::*;
+    use crate::{CompileGroup, TargetMetadata};
+
+    #[test]
+    fn pch_options_expand_absolute_pch_file_for_owner_and_reuse_target() {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        model.dir_mut(DirId::ROOT).vars.insert(
+            "CMAKE_CXX_COMPILE_OPTIONS_USE_PCH".into(),
+            "-include-pch;<PCH_FILE>".into(),
+        );
+        let owner = Target::new(
+            "owner".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        let plan = Plan {
+            arch: None,
+            companion_object: None,
+            header: "/out/CMakeFiles/owner.dir/cmake_pch.hxx".into(),
+            source: "/out/CMakeFiles/owner.dir/cmake_pch.hxx.cxx".into(),
+            artifact: "CMakeFiles/owner.dir/cmake_pch.hxx.pch".into(),
+            project_headers: Vec::new(),
+        };
+        let plans = [&plan];
+        let opts = PchFlags::Use(&plans).options(&model, &owner, b"CXX");
+        assert_eq!(
+            opts,
+            vec![
+                BString::from("-include-pch"),
+                BString::from("/out/CMakeFiles/owner.dir/cmake_pch.hxx.pch"),
+            ]
+        );
+    }
+
+    #[test]
+    fn pch_details_order_languages_canonically() -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        let root = model.dir_mut(DirId::ROOT);
+        root.vars
+            .insert("CMAKE_PCH_EXTENSION".into(), ".pch".into());
+        root.vars.insert(
+            "CMAKE_CXX_COMPILE_OPTIONS_CREATE_PCH".into(),
+            "-x;c++-header;-o;<PCH_FILE>".into(),
+        );
+        root.vars.insert(
+            "CMAKE_OBJCXX_COMPILE_OPTIONS_CREATE_PCH".into(),
+            "-x;objective-c++-header;-o;<PCH_FILE>".into(),
+        );
+        root.vars.insert(
+            "CMAKE_CXX_COMPILE_OPTIONS_USE_PCH".into(),
+            "-include-pch;<PCH_FILE>".into(),
+        );
+        root.vars.insert(
+            "CMAKE_OBJCXX_COMPILE_OPTIONS_USE_PCH".into(),
+            "-include-pch;<PCH_FILE>".into(),
+        );
+
+        let mut target = Target::new(
+            "qt_core".into(),
+            TargetKind::SharedLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        target
+            .usage
+            .fields
+            .entry(UsageField::PrecompileHeaders)
+            .or_default()
+            .push(BT::new("<vector>".into(), Default::default()));
+        let id = model.add_target(target)?;
+
+        // Put OBJCXX before CXX in compile_units to confirm canonical LANGUAGES order.
+        let resolved = ResolvedTarget {
+            id,
+            config: ConfigId::default(),
+            metadata: TargetMetadata {
+                name: "qt_core".into(),
+                kind: TargetKind::SharedLibrary,
+                source_dir: "/src".into(),
+                binary_dir: "/out".into(),
+                backtrace: Default::default(),
+                folder: None,
+                exclude_from_all: false,
+                generator_provided: false,
+            },
+            artifacts: Default::default(),
+            compile_groups: vec![
+                CompileGroup {
+                    language: "OBJCXX".into(),
+                    ..CompileGroup::default()
+                },
+                CompileGroup {
+                    language: "CXX".into(),
+                    ..CompileGroup::default()
+                },
+            ],
+            compile_units: vec![
+                CompileUnit {
+                    source: BT::new("/src/a.mm".into(), Default::default()),
+                    object: "CMakeFiles/qt_core.dir/a.mm.o".into(),
+                    group: 0,
+                    scan: false,
+                },
+                CompileUnit {
+                    source: BT::new("/src/b.cpp".into(), Default::default()),
+                    object: "CMakeFiles/qt_core.dir/b.cpp.o".into(),
+                    group: 1,
+                    scan: false,
+                },
+            ],
+            link: None,
+            dependencies: Vec::new(),
+            cxx_modules: None,
+            fortran: None,
+            ide: None,
+        };
+        let host = PureHost::default();
+        let paths = crate::sources::SourcePaths::new(&host);
+        let mut usage = UsageResolver::with_source_paths(&model, &paths);
+        let targets = IndexMap::from([(id, &resolved)]);
+        let plans = Plans::new(
+            &model,
+            &targets,
+            &IndexMap::new(),
+            &ConfigId::default(),
+            &mut usage,
+        )?;
+        let raw = model.target(id).ok_or("missing target")?;
+        let details = plans.details(&model, raw, &resolved, None)?;
+        let sources: Vec<_> = details
+            .create
+            .iter()
+            .map(|entry| entry.path.as_slice())
+            .collect();
+        assert_eq!(
+            sources,
+            vec![
+                b"/out/CMakeFiles/qt_core.dir/cmake_pch.hxx.cxx".as_slice(),
+                b"/out/CMakeFiles/qt_core.dir/cmake_pch.objcxx.hxx.mm".as_slice(),
+            ]
+        );
+        Ok(())
+    }
 }

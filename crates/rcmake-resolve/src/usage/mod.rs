@@ -21,11 +21,7 @@ use rcmake_model::{
     UsageField, UsageScope,
 };
 
-use crate::{
-    InterfaceInclude,
-    lower::{definition, without_trailing_slashes},
-    sources::SourcePaths,
-};
+use crate::{InterfaceInclude, lower::definition, sources::SourcePaths};
 
 pub(crate) mod artifacts;
 mod compatible;
@@ -81,6 +77,9 @@ struct WalkValue {
     /// Range-encoded direct consumer link backtrace for each inherited contribution slice
     /// (`(start, end, link_bt)` covering `contributions[start..end]`).
     first_links: Vec<(usize, usize, Backtrace)>,
+    /// Whether `first_links` was recorded during this walk (true when
+    /// `codemodel_backtraces` was active or the property was `SOURCES`).
+    has_first_links: bool,
     flags: EvalFlags,
 }
 
@@ -163,7 +162,15 @@ pub struct UsageResolver<'a> {
     has_interface_pic: bool,
     has_language_runtime_libraries: bool,
     has_shared_or_imported_targets: bool,
-    has_link_feature_overrides: bool,
+    /// Object lists kept during one build of the object index, shared with
+    /// the forks of this session. See [`artifacts::ObjectsMemo`].
+    objects_memo: Option<Rc<RefCell<artifacts::ObjectsMemo>>>,
+    /// Whether any target sets `LINK_LIBRARY_OVERRIDE` or
+    /// `LINK_LIBRARY_OVERRIDE_<item>`. `None` until the first link walk needs
+    /// it, so that [`UsageResolver::new`] does not copy every property name.
+    has_link_feature_overrides: Option<bool>,
+    /// The session that [`UsageResolver::plain`] returns, built on first use.
+    plain: Option<Box<UsageResolver<'a>>>,
     compatible: compatible::Properties,
     pub(crate) provenance: Option<provenance::Provenance>,
     pub(crate) runtime_install_targets: IndexSet<TargetId>,
@@ -229,7 +236,7 @@ pub(crate) struct WorkerUsageTemplate<'a> {
     has_interface_pic: bool,
     has_language_runtime_libraries: bool,
     has_shared_or_imported_targets: bool,
-    has_link_feature_overrides: bool,
+    has_link_feature_overrides: Option<bool>,
     shared_memo: Option<Arc<HashMap<MemoKey<'static>, Arc<WalkValue>>>>,
     shared_link_memo: Option<Arc<HashMap<link::LinkMemoKey, link::SharedLinks>>>,
     target_languages: HashMap<(TargetId, rcmake_genex::ConfigId), Arc<IndexSet<BString>>>,
@@ -269,7 +276,9 @@ impl<'a> WorkerUsageTemplate<'a> {
             has_interface_pic: self.has_interface_pic,
             has_language_runtime_libraries: self.has_language_runtime_libraries,
             has_shared_or_imported_targets: self.has_shared_or_imported_targets,
+            objects_memo: None,
             has_link_feature_overrides: self.has_link_feature_overrides,
+            plain: None,
             compatible: compatible::Properties::with_implied(self.compatible_implied.clone()),
             provenance: provenance.then(provenance::Provenance::default),
             runtime_install_targets: self.runtime_install_targets.clone(),
@@ -277,6 +286,19 @@ impl<'a> WorkerUsageTemplate<'a> {
             current_link_bt: None,
         }
     }
+}
+
+/// Return whether any target of `model` sets `LINK_LIBRARY_OVERRIDE` or a
+/// property whose name starts with `LINK_LIBRARY_OVERRIDE_`.
+fn any_link_feature_override(model: &ProjectModel) -> bool {
+    model.targets().any(|(_, target)| {
+        target.props.get(b"LINK_LIBRARY_OVERRIDE").is_some()
+            || target
+                .props
+                .names()
+                .iter()
+                .any(|key| key.starts_with(b"LINK_LIBRARY_OVERRIDE_"))
+    })
 }
 
 impl<'a> UsageResolver<'a> {
@@ -289,23 +311,32 @@ impl<'a> UsageResolver<'a> {
         let mut has_compatible_decls = false;
         let mut has_interface_pic = false;
         let mut has_shared_or_imported_targets = false;
-        let mut has_link_feature_overrides = false;
+        let is_darwin = model
+            .dirs()
+            .any(|(id, _)| crate::lower::is_darwin(model, id));
         for (id, target) in model.targets() {
             ids.push(id);
             has_injections |= target.props.get(link::DIRECT).is_some()
                 || target.props.get(link::EXCLUDE).is_some();
+            let default_system = target
+                .props
+                .get(b"SYSTEM")
+                .map_or(target.is_imported(), |value| truth::is_on(value));
             has_system_interface_includes |= !target
                 .usage
                 .entries(UsageField::InterfaceSystemIncludeDirectories)
                 .is_empty()
-                || (!target
-                    .usage
-                    .entries(UsageField::InterfaceIncludeDirectories)
-                    .is_empty()
-                    && target
-                        .props
-                        .get(b"SYSTEM")
-                        .map_or(target.is_imported(), |value| truth::is_on(value)));
+                || (default_system
+                    && (!target
+                        .usage
+                        .entries(UsageField::InterfaceIncludeDirectories)
+                        .is_empty()
+                        || (is_darwin
+                            && (target.is_imported()
+                                || matches!(
+                                    crate::ide::bundle_kind(target),
+                                    crate::ide::BundleKind::Framework { .. }
+                                )))));
             has_compatible_decls |= compatible::Properties::has_declarations(target);
             has_interface_pic |= target
                 .props
@@ -313,14 +344,6 @@ impl<'a> UsageResolver<'a> {
                 .is_some();
             has_shared_or_imported_targets |=
                 target.is_imported() || target.kind == TargetKind::SharedLibrary;
-            if !has_link_feature_overrides {
-                has_link_feature_overrides = target.props.get(b"LINK_LIBRARY_OVERRIDE").is_some()
-                    || target
-                        .props
-                        .names()
-                        .iter()
-                        .any(|key| key.starts_with(b"LINK_LIBRARY_OVERRIDE_"));
-            }
         }
         let has_language_runtime_libraries = model.dirs().any(|(id, _)| {
             definition(model, id, b"CMAKE_HIP_RUNTIME_LIBRARY_DEFAULT")
@@ -367,8 +390,58 @@ impl<'a> UsageResolver<'a> {
             has_interface_pic,
             has_language_runtime_libraries,
             has_shared_or_imported_targets,
-            has_link_feature_overrides,
+            objects_memo: None,
+            has_link_feature_overrides: None,
+            plain: None,
         }
+    }
+
+    /// Return a session that behaves as a new [`UsageResolver::new`] session
+    /// for the same model, and keep it for later calls.
+    ///
+    /// Use it where code needs the settings of a new session (no source paths,
+    /// no IDE flavor change, no registered objects) but runs once for each
+    /// item. The session is built once, so the target index and the model
+    /// facts are not computed again for each item. Each call clears the
+    /// state of earlier queries with [`UsageResolver::fresh`].
+    pub(crate) fn plain(&mut self) -> &mut UsageResolver<'a> {
+        let model = self.model;
+        self.plain
+            .get_or_insert_with(|| Box::new(UsageResolver::new(model)))
+            .fresh()
+    }
+
+    /// Clear the state that earlier queries left in this session, and return
+    /// the session.
+    ///
+    /// Use it only on a session from [`UsageResolver::new`] that nothing else
+    /// changed. After the call, the session gives the results of a new
+    /// session: memoized walks, link lists, compile languages, compatible
+    /// property records (for example a property that a `$<LINK_ONLY:...>`
+    /// link walk implied), and walk stacks start empty. A memo cannot stay,
+    /// because a memo hit skips the compatible property records that the walk
+    /// makes. The target index, the model facts, and the parse cache stay,
+    /// because they depend only on the model.
+    pub(crate) fn fresh(&mut self) -> &mut Self {
+        self.memo.clear();
+        self.link_memo.clear();
+        self.target_languages.clear();
+        self.compatible.implied.clear();
+        self.active_compile_language = None;
+        self.active.clear();
+        self.artifact_properties.clear();
+        self.cycle_count = 0;
+        self.property_reads = 0;
+        self.current_link_bt = None;
+        self
+    }
+
+    /// Return whether any target sets a link feature override property.
+    pub(crate) fn has_link_feature_overrides(&mut self) -> bool {
+        let model = self.model;
+        *self
+            .has_link_feature_overrides
+            .get_or_insert_with(|| any_link_feature_override(model))
     }
 
     pub(crate) fn worker_template(&self) -> WorkerUsageTemplate<'a> {
@@ -413,7 +486,10 @@ impl<'a> UsageResolver<'a> {
             has_interface_pic: self.has_interface_pic,
             has_language_runtime_libraries: self.has_language_runtime_libraries,
             has_shared_or_imported_targets: self.has_shared_or_imported_targets,
-            has_link_feature_overrides: self.has_link_feature_overrides,
+            has_link_feature_overrides: Some(
+                self.has_link_feature_overrides
+                    .unwrap_or_else(|| any_link_feature_override(self.model)),
+            ),
             shared_memo,
             shared_link_memo,
             target_languages: self.target_languages.clone(),
@@ -716,6 +792,8 @@ impl<'a> UsageResolver<'a> {
                         .value
                         .strip_prefix(b"-D")
                         .map_or_else(|| entry.value.clone(), BString::from)
+                } else if field == UsageField::IncludeDirectories {
+                    includes::normalize_include_separators(&entry.value)
                 } else {
                     entry.value.clone()
                 };
@@ -731,6 +809,18 @@ impl<'a> UsageResolver<'a> {
             source_paths: Some(paths),
             ..Self::new(model)
         }
+    }
+
+    /// Keep the object lists of [`Self::target_objects`] for the life of this
+    /// session and its forks.
+    ///
+    /// Use it only while the object index of the source paths cannot change,
+    /// such as during one build of that index.
+    pub(crate) fn with_objects_memo(mut self) -> Self {
+        self.objects_memo = Some(Rc::new(RefCell::new(artifacts::ObjectsMemo::new(
+            self.model,
+        ))));
+        self
     }
 
     fn fork_for_artifacts(&self) -> Self {
@@ -765,7 +855,9 @@ impl<'a> UsageResolver<'a> {
             has_interface_pic: self.has_interface_pic,
             has_language_runtime_libraries: self.has_language_runtime_libraries,
             has_shared_or_imported_targets: self.has_shared_or_imported_targets,
+            objects_memo: self.objects_memo.clone(),
             has_link_feature_overrides: self.has_link_feature_overrides,
+            plain: None,
             current_link_bt: None,
         }
     }
@@ -989,12 +1081,33 @@ impl<'a> UsageResolver<'a> {
         if self.property_reads == 0 {
             self.log_usage(target, name, &result);
         }
-        Ok(UsageValue {
-            entries: result
+        let entries = if self.codemodel_backtraces {
+            let total: usize = result
+                .contributions
+                .iter()
+                .map(|(_, entries)| entries.len())
+                .sum();
+            let mut entries = Vec::with_capacity(total);
+            for (contrib_idx, (_, contrib_entries)) in result.contributions.iter().enumerate() {
+                let codemodel_bt = result.first_link_bt(contrib_idx);
+                for entry in &**contrib_entries {
+                    let mut entry = entry.clone();
+                    if let Some(link_bt) = codemodel_bt {
+                        entry.backtrace.clone_from(link_bt);
+                    }
+                    entries.push(entry);
+                }
+            }
+            entries
+        } else {
+            result
                 .contributions
                 .iter()
                 .flat_map(|(_, entries)| entries.iter().cloned())
-                .collect(),
+                .collect()
+        };
+        Ok(UsageValue {
+            entries,
             flags: result.flags,
         })
     }
@@ -1120,12 +1233,19 @@ impl<'a> UsageResolver<'a> {
     }
 
     fn is_memoized(&self, target: TargetId, name: &[u8], ctx: &EvalContext) -> bool {
+        let need_first_links = self.codemodel_backtraces || name == b"SOURCES";
         let mut key = self.memo_key(target, name, ctx);
-        if self.memo_get(&key).is_some() {
+        if self
+            .memo_get(&key)
+            .is_some_and(|value| !need_first_links || value.has_first_links)
+        {
             return true;
         }
         key.head = ctx.head.and_then(|id| self.ids.get(id.0 as usize).copied());
-        key.head.is_some() && self.memo_get(&key).is_some()
+        key.head.is_some()
+            && self
+                .memo_get(&key)
+                .is_some_and(|value| !need_first_links || value.has_first_links)
     }
 
     /// Targets that a walk of `name` on `target` visits next.
@@ -1237,6 +1357,7 @@ impl<'a> UsageResolver<'a> {
             return Ok((Arc::default(), 0));
         }
         let is_iface = name.starts_with(b"INTERFACE_");
+        let need_first_links = self.codemodel_backtraces || name == b"SOURCES";
         let start_seq = visited.len();
         let mut key = self.memo_key(target, name, ctx);
         let lookup_cached = |this: &Self,
@@ -1244,6 +1365,9 @@ impl<'a> UsageResolver<'a> {
                              visited: &mut HashMap<(TargetId, bool), usize>|
          -> Option<Arc<WalkValue>> {
             let value = this.memo_get(key)?;
+            if need_first_links && !value.has_first_links {
+                return None;
+            }
             if ctx.traversal == UsageTraversal::Link && !visited.is_empty() {
                 if visited.contains_key(&(target, is_iface))
                     || value
@@ -1376,7 +1500,9 @@ impl<'a> UsageResolver<'a> {
             interface_property_name(name)
         };
         let (links, flags) = self.usage_links(id, interface, ctx)?;
+        let track_first_links = self.codemodel_backtraces || name == b"SOURCES";
         let mut result = WalkValue {
+            has_first_links: track_first_links,
             flags: own.flags.union(flags),
             ..WalkValue::default()
         };
@@ -1389,7 +1515,6 @@ impl<'a> UsageResolver<'a> {
         let mut seen =
             (ctx.traversal == UsageTraversal::Compile && direct_edge_count > 1).then(HashSet::new);
         let track_full_chains = self.provenance.is_some() || self.debug_properties;
-        let track_first_links = self.codemodel_backtraces || name == b"SOURCES";
         let mut min_dep_seq = usize::MAX;
         for (dependency, edge) in links.iter().flat_map(|item| item.edges()) {
             if ctx.traversal == UsageTraversal::Link
@@ -1653,3 +1778,171 @@ fn on(target: &Target, property: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod codemodel_backtrace_tests {
+    use rcmake_diag::{Backtrace, Frame, FrameKind};
+    use rcmake_genex::EvalContext;
+    use rcmake_model::{
+        BT, DirId, LinkItem, ProjectModel, Target, TargetKind, TargetOrigin, UsageField, UsageScope,
+    };
+
+    use super::UsageResolver;
+
+    fn trace(file: &str, line: u32, command: &str) -> Backtrace {
+        Backtrace::default().push(Frame {
+            file: file.as_bytes().into(),
+            line,
+            name: Some(command.as_bytes().into()),
+            kind: FrameKind::Command,
+        })
+    }
+
+    fn link_item(target: &str, scope: UsageScope, bt: Backtrace) -> LinkItem {
+        LinkItem {
+            opens_lookup_scope: false,
+            closes_lookup_scope: false,
+            scope: Some(scope),
+            text: BT::new(target.into(), bt),
+            lookup_dir: DirId::ROOT,
+        }
+    }
+
+    #[test]
+    fn collect_property_for_codemodel_attributes_inherited_sources_to_consumer_link()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/build".into());
+
+        let mut iface = Target::new(
+            "usearch".into(),
+            TargetKind::InterfaceLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            trace("/src/CMakeLists.txt", 1, "add_library"),
+            Default::default(),
+        );
+        // The resolver reads `INTERFACE_SOURCES` from the usage requirements.
+        iface.usage.push(
+            UsageField::InterfaceSources,
+            BT::new(
+                "/src/usearch.hpp".into(),
+                trace("/src/CMakeLists.txt", 2, "target_sources"),
+            ),
+        );
+        model.add_target(iface)?;
+
+        let own_bt = trace("/src/CMakeLists.txt", 5, "add_executable");
+        let link_bt = trace("/src/CMakeLists.txt", 6, "target_link_libraries");
+        let mut app = Target::new(
+            "bench".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            own_bt.clone(),
+            Default::default(),
+        );
+        app.sources
+            .push(BT::new("/src/bench.cpp".into(), own_bt.clone()));
+        app.usage.link_libraries = Some(vec![link_item(
+            "usearch",
+            UsageScope::Private,
+            link_bt.clone(),
+        )]);
+        let app_id = model.add_target(app)?;
+
+        let mut resolver = UsageResolver::for_codemodel(&model);
+        let collected = resolver.collect_property(app_id, b"SOURCES", &EvalContext::default())?;
+        assert_eq!(collected.entries.len(), 2);
+        assert_eq!(collected.entries[0].value, "/src/bench.cpp");
+        assert!(collected.entries[0].backtrace.same_call(&own_bt));
+        assert_eq!(collected.entries[1].value, "/src/usearch.hpp");
+        assert!(
+            collected.entries[1].backtrace.same_call(&link_bt),
+            "inherited INTERFACE_SOURCES must carry consumer target_link_libraries backtrace"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn codemodel_preserves_consumer_link_backtrace_for_transitive_includes_after_memoization()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/build".into());
+
+        let mbedtls_inc_bt = trace(
+            "/src/mbedtls/CMakeLists.txt",
+            10,
+            "target_include_directories",
+        );
+        let mut mbedtls = Target::new(
+            "mbedtls".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            trace("/src/mbedtls/CMakeLists.txt", 1, "add_library"),
+            Default::default(),
+        );
+        mbedtls.usage.push(
+            UsageField::InterfaceIncludeDirectories,
+            BT::new("/src/mbedtls/include/".into(), mbedtls_inc_bt.clone()),
+        );
+        model.add_target(mbedtls)?;
+
+        let libssh2_link_bt = trace("/src/libssh2/CMakeLists.txt", 20, "target_link_libraries");
+        let mut libssh2 = Target::new(
+            "libssh2".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            trace("/src/libssh2/CMakeLists.txt", 1, "add_library"),
+            Default::default(),
+        );
+        libssh2.usage.interface_link_libraries = Some(vec![link_item(
+            "mbedtls",
+            UsageScope::Interface,
+            libssh2_link_bt,
+        )]);
+        model.add_target(libssh2)?;
+
+        let sfml_link_bt = trace("/src/sfml/CMakeLists.txt", 30, "target_link_libraries");
+        let mut sfml_network = Target::new(
+            "sfml-network".into(),
+            TargetKind::SharedLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            trace("/src/sfml/CMakeLists.txt", 1, "add_library"),
+            Default::default(),
+        );
+        sfml_network.usage.link_libraries = Some(vec![link_item(
+            "libssh2",
+            UsageScope::Private,
+            sfml_link_bt.clone(),
+        )]);
+        let sfml_id = model.add_target(sfml_network)?;
+
+        // Warm a non-codemodel resolver first and share its memo snapshot with a codemodel resolver.
+        let mut warm = UsageResolver::new(&model);
+        let _ = warm.collect(
+            sfml_id,
+            UsageField::IncludeDirectories,
+            &EvalContext::default(),
+        )?;
+        let snapshot = warm.memo_snapshot();
+
+        let mut codemodel = UsageResolver::for_codemodel(&model).with_memos(&snapshot);
+        let pairs = codemodel.codemodel_inherited_backtraces(
+            sfml_id,
+            UsageField::IncludeDirectories,
+            &EvalContext::default(),
+        )?;
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].0.value, "/src/mbedtls/include");
+        assert!(pairs[0].0.backtrace.same_call(&mbedtls_inc_bt));
+        assert!(
+            pairs[0].1.same_call(&sfml_link_bt),
+            "transitive INTERFACE_INCLUDE_DIRECTORIES must attribute to sfml-network link edge"
+        );
+        Ok(())
+    }
+}

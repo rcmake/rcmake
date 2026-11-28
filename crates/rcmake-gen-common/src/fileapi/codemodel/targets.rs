@@ -663,17 +663,18 @@ impl FileApi<'_, '_> {
                 let mut runtime_paths_frags = Vec::new();
                 let mut runtime_libs_frags = Vec::new();
                 if let Some(raw) = raw {
-                    let mut languages = indexmap::IndexSet::new();
-                    for group in &target.compile_groups {
-                        languages.insert(group.language.clone());
-                    }
-                    for &dep_id in &target.dependencies {
-                        if let Some(dep_ref) = targets.get(&dep_id) {
-                            for group in &dep_ref.target.compile_groups {
-                                languages.insert(group.language.clone());
-                            }
-                        }
-                    }
+                    let link_ctx = EvalContext {
+                        config: target.config.clone(),
+                        link_language: Some(link.language.clone()),
+                        ..Default::default()
+                    };
+                    let languages = usage
+                        .link_languages(
+                            target.id,
+                            &|id| targets.get(&id).map(|dep_ref| dep_ref.target),
+                            &link_ctx,
+                        )
+                        .map_err(|error| GenError::Invalid(error.to_string().into()))?;
                     let extra = codemodel_runtime_link_fragments(
                         self.model,
                         raw,
@@ -914,4 +915,315 @@ fn relative_preserve_dots(path: &[u8], root: &[u8]) -> rcmake_base::BString {
         }
     }
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use rcmake_diag::{Backtrace, Frame, FrameKind, PolicyMap};
+    use rcmake_host::{Host, PureHost, ReadRange, WriteMode};
+    use rcmake_json::{ReadOptions, Value};
+    use rcmake_model::{BT, DirId, GeneratorKind, ProjectModel, Target, TargetKind, TargetOrigin};
+    use rcmake_resolve::{
+        ArtifactSet, GenerationResult, LinkFragment, LinkFragmentRole, LinkKind, LinkStep,
+        ResolvedTarget, TargetMetadata,
+    };
+
+    use crate::fileapi::write_replies;
+
+    fn command_trace(line: u32, command: &str) -> Backtrace {
+        Backtrace::default().push(Frame {
+            file: b"/src/CMakeLists.txt".as_slice().into(),
+            line,
+            name: Some(command.as_bytes().into()),
+            kind: FrameKind::Command,
+        })
+    }
+
+    #[test]
+    fn framework_link_fragments_follow_producer_backtraces_in_codemodel()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let host = PureHost::default();
+        let build = Path::new("/build");
+        let query_dir = build.join(".cmake/api/v1/query");
+        host.create_dir_all(&query_dir)?;
+        host.write(&query_dir.join("codemodel-v2"), b"", WriteMode::Truncate)?;
+
+        let mut model = ProjectModel::default();
+        model.generator = Some(GeneratorKind::Ninja);
+        model.set_root_dirs("/src".into(), "/build".into());
+        let id = model.add_target(Target::new(
+            "btop".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            command_trace(5, "add_executable"),
+            PolicyMap::default(),
+        ))?;
+
+        let result = GenerationResult {
+            configs: vec![Default::default()],
+            targets: vec![ResolvedTarget {
+                id,
+                config: Default::default(),
+                metadata: TargetMetadata {
+                    name: "btop".into(),
+                    kind: TargetKind::Executable,
+                    source_dir: "/src".into(),
+                    binary_dir: "/build".into(),
+                    backtrace: command_trace(5, "add_executable"),
+                    folder: None,
+                    exclude_from_all: false,
+                    generator_provided: false,
+                },
+                artifacts: ArtifactSet {
+                    file: Some("/build/btop".into()),
+                    ..ArtifactSet::default()
+                },
+                compile_groups: Vec::new(),
+                compile_units: Vec::new(),
+                link: Some(LinkStep {
+                    kind: LinkKind::Executable,
+                    language: "CXX".into(),
+                    fragments: vec![
+                        LinkFragment {
+                            text: BT::new("-framework CoreFoundation".into(), Backtrace::default()),
+                            role: LinkFragmentRole::Libraries,
+                        },
+                        LinkFragment {
+                            text: BT::new(
+                                "-framework UserFlag".into(),
+                                command_trace(10, "target_link_libraries"),
+                            ),
+                            role: LinkFragmentRole::Libraries,
+                        },
+                        LinkFragment {
+                            text: BT::new("-lm".into(), command_trace(11, "target_link_libraries")),
+                            role: LinkFragmentRole::Libraries,
+                        },
+                    ],
+                    output: "btop".into(),
+                }),
+                dependencies: Vec::new(),
+                cxx_modules: None,
+                fortran: None,
+                ide: None,
+            }],
+            ..GenerationResult::default()
+        };
+
+        write_replies(&model, &result, &host, build)?;
+        let reply_dir = build.join(".cmake/api/v1/reply");
+        let target_file = host
+            .read_dir(&reply_dir)?
+            .into_iter()
+            .map(|entry| entry.name)
+            .find(|name| name.starts_with(b"target-btop-"))
+            .ok_or("missing target-btop reply")?;
+        let raw = host.read(
+            &reply_dir.join(rcmake_host::path::to_native(&target_file)),
+            ReadRange::All { limit: 1_000_000 },
+        )?;
+        let json = rcmake_json::parse(&raw, &ReadOptions::default())?;
+        let Value::Object(body) = json else {
+            return Err("expected target object".into());
+        };
+        let Some(Value::Object(link)) = body.get(b"link".as_slice()) else {
+            return Err("missing link object".into());
+        };
+        let Some(Value::Array(fragments)) = link.get(b"commandFragments".as_slice()) else {
+            return Err("missing commandFragments".into());
+        };
+        let find_frag = |needle: &[u8]| {
+            fragments.iter().find_map(|val| {
+                let Value::Object(obj) = val else {
+                    return None;
+                };
+                (obj.get(b"fragment".as_slice()) == Some(&Value::string(needle))).then_some(obj)
+            })
+        };
+        let fw = find_frag(b"-framework CoreFoundation").ok_or("missing framework fragment")?;
+        assert!(
+            !fw.contains_key(b"backtrace".as_slice()),
+            "discovered/feature -framework fragment must omit backtrace: {fw:?}"
+        );
+        let raw_fw = find_frag(b"-framework UserFlag").ok_or("missing raw framework fragment")?;
+        assert!(
+            raw_fw.contains_key(b"backtrace".as_slice()),
+            "user-supplied raw -framework fragment must preserve backtrace: {raw_fw:?}"
+        );
+        let libm = find_frag(b"-lm").ok_or("missing -lm fragment")?;
+        assert!(
+            libm.contains_key(b"backtrace".as_slice()),
+            "-lm fragment must preserve backtrace: {libm:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn codemodel_implicit_link_fragments_exclude_shared_and_build_only_deps()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use rcmake_model::LinkItem;
+
+        let base = if cfg!(windows) { "C:/work" } else { "/work" };
+        let src = format!("{base}/src");
+        let build_str = format!("{base}/build");
+        let build = Path::new(&build_str);
+        let host = PureHost::new(Path::new(base).into(), Path::new(base).join("cmake"));
+        host.seed_file(&Path::new(&src).join("main.c"), b"")?;
+        host.seed_file(&Path::new(&src).join("lib.cpp"), b"")?;
+        let query_dir = build.join(".cmake/api/v1/query");
+        host.create_dir_all(&query_dir)?;
+        host.write(&query_dir.join("codemodel-v2"), b"", WriteMode::Truncate)?;
+
+        let mut model = ProjectModel::default();
+        model.generator = Some(GeneratorKind::Ninja);
+        model.set_root_dirs(src.as_str().into(), build_str.as_str().into());
+        for (name, value) in [
+            ("CMAKE_SYSTEM_NAME", "Linux"),
+            ("CMAKE_C_COMPILER", "/toolchain/cc"),
+            ("CMAKE_CXX_COMPILER", "/toolchain/c++"),
+            ("CMAKE_C_IMPLICIT_LINK_LIBRARIES", "gcc;gcc_s_asneeded;c_rt"),
+            ("CMAKE_C_IMPLICIT_LINK_DIRECTORIES", "/toolchain/c"),
+            (
+                "CMAKE_CXX_IMPLICIT_LINK_LIBRARIES",
+                "stdc++;m;gcc_s;gcc;c_rt",
+            ),
+            (
+                "CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES",
+                "/toolchain/c;/toolchain/cxx",
+            ),
+        ] {
+            model.global.props.set(name.into(), value.into());
+        }
+        let make_target = |name: &str, kind: TargetKind, sources: &[&str]| {
+            let mut t = Target::new(
+                name.into(),
+                kind,
+                TargetOrigin::Normal,
+                DirId::ROOT,
+                command_trace(3, "add_library"),
+                PolicyMap::default(),
+            );
+            t.sources.extend(
+                sources
+                    .iter()
+                    .map(|s| BT::new((*s).into(), command_trace(3, "src"))),
+            );
+            t
+        };
+        let make_link = |name: &str| LinkItem {
+            opens_lookup_scope: false,
+            closes_lookup_scope: false,
+            scope: None,
+            text: BT::new(name.into(), command_trace(5, "target_link_libraries")),
+            lookup_dir: DirId::ROOT,
+        };
+        model.add_target(make_target(
+            "cpplib",
+            TargetKind::StaticLibrary,
+            &["lib.cpp"],
+        ))?;
+        model.add_target(make_target(
+            "cppshared",
+            TargetKind::SharedLibrary,
+            &["lib.cpp"],
+        ))?;
+        model.add_target(make_target(
+            "cppbuildonly",
+            TargetKind::StaticLibrary,
+            &["lib.cpp"],
+        ))?;
+
+        let mut c_static = make_target("c_static", TargetKind::Executable, &["main.c"]);
+        c_static.props.set("LINKER_LANGUAGE".into(), "C".into());
+        c_static.usage.link_libraries = Some(vec![make_link("cpplib")]);
+        model.add_target(c_static)?;
+
+        let mut c_shared = make_target("c_shared", TargetKind::Executable, &["main.c"]);
+        c_shared.props.set("LINKER_LANGUAGE".into(), "C".into());
+        c_shared.usage.link_libraries = Some(vec![make_link("cppshared")]);
+        model.add_target(c_shared)?;
+
+        let mut c_build_only = make_target("c_build_only", TargetKind::Executable, &["main.c"]);
+        c_build_only.props.set("LINKER_LANGUAGE".into(), "C".into());
+        c_build_only.utility_deps.push(BT::new(
+            "cppbuildonly".into(),
+            command_trace(7, "add_dependencies"),
+        ));
+        model.add_target(c_build_only)?;
+
+        let result = rcmake_resolve::resolve(&model, &host, &[])?;
+        write_replies(&model, &result, &host, build)?;
+
+        let reply_dir = build.join(".cmake/api/v1/reply");
+        let target_fragments = |prefix: &str| -> Result<Vec<String>, Box<dyn std::error::Error>> {
+            let file = host
+                .read_dir(&reply_dir)?
+                .into_iter()
+                .map(|entry| entry.name)
+                .find(|name| name.starts_with(prefix.as_bytes()))
+                .ok_or_else(|| format!("missing reply for {prefix}"))?;
+            let raw = host.read(
+                &reply_dir.join(rcmake_host::path::to_native(&file)),
+                ReadRange::All { limit: 1_000_000 },
+            )?;
+            let Value::Object(body) = rcmake_json::parse(&raw, &ReadOptions::default())? else {
+                return Err("expected target object".into());
+            };
+            let Some(Value::Object(link)) = body.get(b"link".as_slice()) else {
+                return Err("missing link object".into());
+            };
+            let Some(Value::Array(fragments)) = link.get(b"commandFragments".as_slice()) else {
+                return Ok(Vec::new());
+            };
+            Ok(fragments
+                .iter()
+                .filter_map(|val| match val {
+                    Value::Object(obj) => match obj.get(b"fragment".as_slice()) {
+                        Some(Value::String(text)) => Some(text.to_string()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect())
+        };
+
+        let static_frags = target_fragments("target-c_static-")?;
+        assert!(
+            static_frags.iter().any(|f| f == "-lstdc++"),
+            "{static_frags:?}"
+        );
+        assert!(static_frags.iter().any(|f| f == "-lm"), "{static_frags:?}");
+        assert!(
+            static_frags.iter().any(|f| f == "-L/toolchain/cxx"),
+            "{static_frags:?}"
+        );
+        assert!(
+            !static_frags.iter().any(|f| f == "-lgcc_s"),
+            "gcc_s_asneeded must suppress -lgcc_s: {static_frags:?}"
+        );
+
+        let shared_frags = target_fragments("target-c_shared-")?;
+        assert!(
+            !shared_frags.iter().any(|f| f == "-lstdc++"),
+            "{shared_frags:?}"
+        );
+        assert!(
+            !shared_frags.iter().any(|f| f == "-L/toolchain/cxx"),
+            "{shared_frags:?}"
+        );
+
+        let build_only_frags = target_fragments("target-c_build_only-")?;
+        assert!(
+            !build_only_frags.iter().any(|f| f == "-lstdc++"),
+            "{build_only_frags:?}"
+        );
+        assert!(
+            !build_only_frags.iter().any(|f| f == "-L/toolchain/cxx"),
+            "{build_only_frags:?}"
+        );
+        Ok(())
+    }
 }

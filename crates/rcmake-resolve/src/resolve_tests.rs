@@ -431,10 +431,19 @@ fn resolves_build_install_and_export_for_each_config() -> TestResult {
     assert!(app_group.defines.is_empty());
     assert_eq!(
         app_group.includes,
-        [InterfaceInclude {
-            path: entry(&include_dir),
-            system: false
-        }]
+        [
+            InterfaceInclude {
+                path: entry(&include_dir),
+                system: false
+            },
+            InterfaceInclude {
+                path: BT::new(
+                    format!("{framework_dir}/Foo.framework").into(),
+                    Backtrace::default(),
+                ),
+                system: false
+            },
+        ]
     );
     assert_eq!(app.dependencies, [math_id]);
     let app_link = app.link.as_ref().ok_or("Expected a link step.")?;
@@ -1129,7 +1138,32 @@ fn interface_object_library_link_requires_explicit_objects() -> TestResult {
     assert_eq!(app.compile_groups[0].defines, [entry("FROM_OBJ")]);
     assert!(explicit.dependencies.contains(&obj_id));
     let object = absolute_path(b"/out", &obj.compile_units[0].object);
-    assert_object_input(&result.graphs[0], "explicit", &object)
+    // An object that a link item names is an implicit input of the link step
+    // and appears once on the linker command line.
+    let BuildStep::Link {
+        implicit_inputs,
+        invocations,
+        ..
+    } = link_build_step(&result.graphs[0], "explicit")?
+    else {
+        return Err("Expected a link step.".into());
+    };
+    assert_eq!(
+        implicit_inputs
+            .iter()
+            .filter(|input| *input == &object)
+            .count(),
+        1
+    );
+    assert_eq!(
+        invocations
+            .iter()
+            .flat_map(|command| &command.argv)
+            .filter(|arg| *arg == &object)
+            .count(),
+        1
+    );
+    Ok(())
 }
 
 #[test]
@@ -1212,6 +1246,7 @@ fn relative_custom_dependencies_resolve_to_source_files_or_generated_outputs() -
     let mut producer = command("generated.txt");
     producer.byproducts.push(entry("byproduct.txt"));
     model.add_command(producer)?;
+    model.mark_generated(DirId::ROOT, "/out/generated.txt".into());
     model
         .dir_mut(DirId::ROOT)
         .source_props
@@ -1229,9 +1264,11 @@ fn relative_custom_dependencies_resolve_to_source_files_or_generated_outputs() -
     };
     assert_eq!(
         recipe.depends,
+        // An existing source file wins over a same-named output with an
+        // unknown extension; a generated file resolves to its output.
         [
             "/src/source.txt",
-            "both.txt",
+            "/src/both.txt",
             "generated.txt",
             "byproduct.txt",
             "missing.txt"
@@ -2190,6 +2227,11 @@ fn xcode_ide_facts_keep_raw_settings_and_resolve_apple_artifacts() -> TestResult
                 path: "/sdk/Kit.framework/Headers".into(),
                 system: false,
                 framework: false
+            },
+            ide::IdeInclude {
+                path: "/out/Debug".into(),
+                system: false,
+                framework: true
             },
             ide::IdeInclude {
                 path: "/path with spaces".into(),
@@ -3865,6 +3907,767 @@ fn object_path_max_falls_through_to_full_name_hash_when_dir_hash_still_overlong(
     assert!(
         long_build.len() + 1 + obj.len() <= 128,
         "full object path still exceeded limit 128: {long_build}/{obj}"
+    );
+    Ok(())
+}
+
+#[test]
+fn darwin_unified_framework_includes_ordering_dedup_and_provenance() -> TestResult {
+    let mut model = project();
+    model.generator = Some(rcmake_model::GeneratorKind::Ninja);
+    model
+        .global
+        .props
+        .set("CMAKE_SYSTEM_NAME".into(), "Darwin".into());
+    model
+        .global
+        .props
+        .set("CMAKE_CXX_FRAMEWORK_SEARCH_FLAG".into(), "-F".into());
+    model.global.props.set(
+        "CMAKE_CXX_SYSTEM_FRAMEWORK_SEARCH_FLAG".into(),
+        "-iframework ".into(),
+    );
+
+    // Imported framework target without FRAMEWORK TRUE (like FindOpenGL's OpenGL::GL).
+    let mut opengl = Target::new(
+        "OpenGL::GL".into(),
+        TargetKind::UnknownLibrary,
+        TargetOrigin::Imported(ImportedVisibility::Local),
+        DirId::ROOT,
+        backtrace(1),
+        Default::default(),
+    );
+    opengl.props.set(
+        "IMPORTED_LOCATION".into(),
+        "/SDK/System/Library/Frameworks/OpenGL.framework".into(),
+    );
+    opengl.usage.push(
+        UsageField::InterfaceIncludeDirectories,
+        BT::new(
+            "/SDK/System/Library/Frameworks/OpenGL.framework".into(),
+            backtrace(42),
+        ),
+    );
+    model.add_target(opengl)?;
+
+    let mut app = target("app", TargetKind::Executable, &["main.cpp"]);
+    app.usage.push(
+        UsageField::IncludeDirectories,
+        BT::new("/src/include".into(), backtrace(10)),
+    );
+    app.usage.push(
+        UsageField::IncludeDirectories,
+        BT::new("/opt/sys/include".into(), backtrace(11)),
+    );
+    app.props.set(
+        "SYSTEM_INCLUDE_DIRECTORIES".into(),
+        "/opt/sys/include".into(),
+    );
+    app.usage.link_libraries = Some(vec![
+        link_item("/SDK/System/Library/Frameworks/GLUT.framework"),
+        link_item("/SDK/System/Library/Frameworks/Cocoa.framework"),
+        link_item("OpenGL::GL"),
+        link_item("/custom/QtCore.framework"),
+    ]);
+    let app_id = model.add_target(app)?;
+
+    // Ordinary -I includes must appear before -F (harfbuzz / qtbase pattern).
+    let mut hb = target("hb", TargetKind::StaticLibrary, &["hb.cpp"]);
+    hb.usage.push(
+        UsageField::IncludeDirectories,
+        BT::new("/src/src".into(), backtrace(20)),
+    );
+    hb.usage.push(
+        UsageField::IncludeDirectories,
+        BT::new("/out/src".into(), backtrace(21)),
+    );
+    hb.usage.link_libraries = Some(vec![link_item(
+        "/SDK/System/Library/Frameworks/ApplicationServices.framework",
+    )]);
+    model.add_target(hb)?;
+
+    let host = PureHost::default();
+    host.create_dir_all(Path::new("/SDK/System/Library/Frameworks/OpenGL.framework"))?;
+    host.seed_file(Path::new("/src/main.cpp"), b"int main() { return 0; }\n")?;
+    host.seed_file(Path::new("/src/hb.cpp"), b"int hb() { return 0; }\n")?;
+    let result = resolve(&model, &host, &[])?;
+
+    let app_res = result
+        .targets
+        .iter()
+        .find(|t| t.id == app_id)
+        .ok_or("missing app")?;
+    let fws: Vec<_> = app_res.compile_groups[0]
+        .includes
+        .iter()
+        .filter(|inc| inc.path.value.ends_with(b".framework"))
+        .map(|inc| {
+            (
+                inc.path.value.clone(),
+                inc.system,
+                inc.path.backtrace.top().map(|f| f.line),
+            )
+        })
+        .collect();
+    assert_eq!(
+        fws,
+        vec![
+            (
+                BString::from("/SDK/System/Library/Frameworks/GLUT.framework"),
+                false,
+                None
+            ),
+            (
+                BString::from("/SDK/System/Library/Frameworks/Cocoa.framework"),
+                false,
+                None
+            ),
+            (BString::from("/custom/QtCore.framework"), false, None),
+            (
+                BString::from("/SDK/System/Library/Frameworks/OpenGL.framework"),
+                true,
+                Some(42)
+            ),
+        ]
+    );
+
+    let compile_for = |stem: &str| -> Result<String, Box<dyn std::error::Error>> {
+        result.graphs[0]
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                BuildStep::Compile {
+                    source, invocation, ..
+                } if source.ends_with(stem.as_bytes()) => Some(invocation.shell.to_string()),
+                _ => None,
+            })
+            .ok_or_else(|| format!("missing compile step for {stem}").into())
+    };
+    let app_cmd = compile_for("main.cpp")?;
+    assert!(
+        !app_cmd.contains("-F/SDK/System/Library/Frameworks"),
+        "system framework parent must suppress redundant -F: {app_cmd}"
+    );
+    assert_eq!(
+        app_cmd
+            .matches("-iframework /SDK/System/Library/Frameworks")
+            .count(),
+        1,
+        "shared SDK framework parent must be emitted once as -iframework: {app_cmd}"
+    );
+    let idx_i = app_cmd
+        .find("-I/src/include")
+        .ok_or("missing -I/src/include")?;
+    let idx_ifw = app_cmd
+        .find("-iframework /SDK/System/Library/Frameworks")
+        .ok_or("missing -iframework")?;
+    let idx_custom = app_cmd.find("-F/custom").ok_or("missing -F/custom")?;
+    let idx_isys = app_cmd
+        .find("-isystem /opt/sys/include")
+        .ok_or("missing -isystem")?;
+    assert!(
+        idx_i < idx_ifw && idx_ifw < idx_custom && idx_custom < idx_isys,
+        "unexpected unified include ordering: {app_cmd}"
+    );
+
+    let hb_cmd = compile_for("hb.cpp")?;
+    let hb_i1 = hb_cmd.find("-I/src/src").ok_or("missing -I/src/src")?;
+    let hb_i2 = hb_cmd.find("-I/out/src").ok_or("missing -I/out/src")?;
+    let hb_fw = hb_cmd
+        .find("-F/SDK/System/Library/Frameworks")
+        .ok_or("missing -F/SDK/System/Library/Frameworks")?;
+    assert!(
+        hb_i1 < hb_i2 && hb_i2 < hb_fw,
+        "ordinary -I flags must precede -F: {hb_cmd}"
+    );
+    Ok(())
+}
+
+#[test]
+fn darwin_transitive_framework_target_flags_and_object_library_exclusion() -> TestResult {
+    let mut model = project();
+    model.generator = Some(rcmake_model::GeneratorKind::Ninja);
+    model
+        .global
+        .props
+        .set("CMAKE_SYSTEM_NAME".into(), "Darwin".into());
+    model
+        .global
+        .props
+        .set("CMAKE_CXX_FRAMEWORK_SEARCH_FLAG".into(), "-F".into());
+    model.global.props.set(
+        "CMAKE_CXX_SYSTEM_FRAMEWORK_SEARCH_FLAG".into(),
+        "-iframework ".into(),
+    );
+
+    let mut qt_core = target("QtCore", TargetKind::SharedLibrary, &["core.cpp"]);
+    qt_core.props.set("FRAMEWORK".into(), "ON".into());
+    qt_core
+        .props
+        .set("LIBRARY_OUTPUT_DIRECTORY".into(), "/out/lib".into());
+    model.add_target(qt_core)?;
+
+    let mut sys_fw = target("SysFw", TargetKind::SharedLibrary, &["sys.cpp"]);
+    sys_fw.props.set("FRAMEWORK".into(), "ON".into());
+    sys_fw.props.set("SYSTEM".into(), "ON".into());
+    sys_fw
+        .props
+        .set("LIBRARY_OUTPUT_DIRECTORY".into(), "/sysfw".into());
+    model.add_target(sys_fw)?;
+
+    let mut bridge = Target::new(
+        "bridge".into(),
+        TargetKind::InterfaceLibrary,
+        TargetOrigin::Normal,
+        DirId::ROOT,
+        backtrace(2),
+        Default::default(),
+    );
+    bridge.usage.interface_link_libraries = Some(vec![link_item("QtCore"), link_item("SysFw")]);
+    model.add_target(bridge)?;
+
+    let mut plugin = target("plugin", TargetKind::ModuleLibrary, &["plugin.cpp"]);
+    plugin.usage.link_libraries = Some(vec![link_item("bridge")]);
+    plugin.usage.push(
+        UsageField::CompileOptions,
+        BT::new("-Wall".into(), backtrace(5)),
+    );
+    let plugin_id = model.add_target(plugin)?;
+
+    let mut direct = target("direct", TargetKind::ModuleLibrary, &["direct.cpp"]);
+    direct.usage.link_libraries = Some(vec![link_item("QtCore")]);
+    model.add_target(direct)?;
+
+    let mut obj = target("obj", TargetKind::ObjectLibrary, &["obj.cpp"]);
+    obj.usage.link_libraries = Some(vec![link_item("bridge")]);
+    model.add_target(obj)?;
+
+    let host = PureHost::default();
+    for file in [
+        "/src/core.cpp",
+        "/src/sys.cpp",
+        "/src/plugin.cpp",
+        "/src/direct.cpp",
+        "/src/obj.cpp",
+    ] {
+        host.seed_file(Path::new(file), b"int f() { return 0; }\n")?;
+    }
+    let result = resolve(&model, &host, &[])?;
+
+    let compile_for = |stem: &str| -> Result<String, Box<dyn std::error::Error>> {
+        result.graphs[0]
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                BuildStep::Compile {
+                    source, invocation, ..
+                } if source.ends_with(stem.as_bytes()) => Some(invocation.shell.to_string()),
+                _ => None,
+            })
+            .ok_or_else(|| format!("missing compile step for {stem}").into())
+    };
+    let plugin_cmd = compile_for("plugin.cpp")?;
+    assert!(
+        plugin_cmd.contains("-F/out/lib -iframework /sysfw  -Wall"),
+        "transitive framework dirs must appear before compile options with trailing space: {plugin_cmd}"
+    );
+    let raw_plugin = model.target(plugin_id).ok_or("missing plugin")?;
+    let res_plugin = result
+        .targets
+        .iter()
+        .find(|t| t.id == plugin_id)
+        .ok_or("missing resolved plugin")?;
+    let mut usage = crate::usage::UsageResolver::new(&model);
+    let (cm_flags, _) = crate::lower::codemodel_compile_info(
+        &model,
+        raw_plugin,
+        &res_plugin.config,
+        &res_plugin.compile_groups[0],
+        &mut usage,
+    )?;
+    assert!(
+        cm_flags.ends_with(b"-F/out/lib -iframework /sysfw "),
+        "codemodel flags must end with framework flags plus trailing space: {cm_flags:?}"
+    );
+
+    let direct_cmd = compile_for("direct.cpp")?;
+    assert_eq!(
+        direct_cmd.matches("-F/out/lib").count(),
+        1,
+        "direct framework target dir must not be duplicated between INCLUDES and FLAGS: {direct_cmd}"
+    );
+
+    let obj_cmd = compile_for("obj.cpp")?;
+    assert!(
+        !obj_cmd.contains("-F/out/lib") && !obj_cmd.contains("-iframework /sysfw"),
+        "plain OBJECT library has no link information and must not emit framework FLAGS: {obj_cmd}"
+    );
+    Ok(())
+}
+
+#[test]
+fn darwin_object_library_with_modules_or_fortran_and_c_include_dedup_for_framework_flags()
+-> TestResult {
+    let mut model = project();
+    model.generator = Some(rcmake_model::GeneratorKind::Ninja);
+    model
+        .global
+        .props
+        .set("CMAKE_SYSTEM_NAME".into(), "Darwin".into());
+    model
+        .global
+        .props
+        .set("CMAKE_C_FRAMEWORK_SEARCH_FLAG".into(), "-F".into());
+    model
+        .global
+        .props
+        .set("CMAKE_CXX_FRAMEWORK_SEARCH_FLAG".into(), "-F".into());
+    model
+        .global
+        .props
+        .set("CMAKE_Fortran_FRAMEWORK_SEARCH_FLAG".into(), "-F".into());
+    model
+        .global
+        .props
+        .set("CMAKE_CXX_STANDARD_DEFAULT".into(), "20".into());
+    model.global.props.set(
+        "CMAKE_CXX_SCANDEP_SOURCE".into(),
+        "clang-scan-deps <SOURCE> -o <DYNDEP_FILE>".into(),
+    );
+    model
+        .global
+        .props
+        .set("CMAKE_Fortran_COMPILER".into(), "gfortran".into());
+    model.global.props.set(
+        "CMAKE_Fortran_PREPROCESS_SOURCE".into(),
+        "<CMAKE_Fortran_COMPILER> -E <SOURCE> -o <PREPROCESSED_SOURCE>".into(),
+    );
+
+    let mut fw_a = target("fw_a", TargetKind::SharedLibrary, &["a.c"]);
+    fw_a.props.set("FRAMEWORK".into(), "ON".into());
+    fw_a.props
+        .set("LIBRARY_OUTPUT_DIRECTORY".into(), "/out/fwa".into());
+    model.add_target(fw_a)?;
+
+    let mut fw_b = target("fw_b", TargetKind::SharedLibrary, &["b.c"]);
+    fw_b.props.set("FRAMEWORK".into(), "ON".into());
+    fw_b.props
+        .set("LIBRARY_OUTPUT_DIRECTORY".into(), "/out/fwb".into());
+    model.add_target(fw_b)?;
+
+    let mut bridge = Target::new(
+        "bridge".into(),
+        TargetKind::InterfaceLibrary,
+        TargetOrigin::Normal,
+        DirId::ROOT,
+        backtrace(2),
+        Default::default(),
+    );
+    bridge.usage.interface_link_libraries = Some(vec![link_item("fw_a"), link_item("fw_b")]);
+    model.add_target(bridge)?;
+
+    // Item 2: C-only framework include excludes `/out/fwa` from FLAGS for BOTH C and CXX,
+    // while CXX-only framework include does NOT exclude `/out/fwb` from FLAGS.
+    let mut mixed = target("mixed", TargetKind::Executable, &["mc.c", "mxx.cpp"]);
+    mixed.usage.push(
+        UsageField::IncludeDirectories,
+        BT::new(
+            "$<$<COMPILE_LANGUAGE:C>:/out/fwa/fw_a.framework>".into(),
+            backtrace(10),
+        ),
+    );
+    mixed.usage.push(
+        UsageField::IncludeDirectories,
+        BT::new(
+            "$<$<COMPILE_LANGUAGE:CXX>:/out/fwb/fw_b.framework>".into(),
+            backtrace(11),
+        ),
+    );
+    mixed.usage.link_libraries = Some(vec![link_item("bridge")]);
+    let mixed_id = model.add_target(mixed)?;
+
+    // Item 1: OBJECT libraries with C++20 modules or Fortran DO get link-discovered `-F` flags.
+    let mut mod_obj = target("mod_obj", TargetKind::ObjectLibrary, &["mod_obj.cpp"]);
+    mod_obj
+        .props
+        .set("CXX_SCAN_FOR_MODULES".into(), "ON".into());
+    mod_obj.usage.push(
+        UsageField::CompileFeatures,
+        BT::new("cxx_std_20".into(), backtrace(12)),
+    );
+    mod_obj.usage.push(
+        UsageField::InterfaceCompileFeatures,
+        BT::new("cxx_std_20".into(), backtrace(12)),
+    );
+    mod_obj.usage.link_libraries = Some(vec![link_item("bridge")]);
+    let mod_obj_id = model.add_target(mod_obj)?;
+    model.add_file_set(FileSet {
+        target: mod_obj_id,
+        name: "cxx_mods".into(),
+        kind: FileSetKind::CxxModules,
+        scope: UsageScope::Public,
+        base_dirs: vec![BT::new("/src".into(), backtrace(12))],
+        files: vec![BT::new("/src/m.cppm".into(), backtrace(12))],
+        props: Default::default(),
+    })?;
+
+    let mut fortran_obj = target("fortran_obj", TargetKind::ObjectLibrary, &["sub.f90"]);
+    fortran_obj.usage.link_libraries = Some(vec![link_item("bridge")]);
+    let fortran_obj_id = model.add_target(fortran_obj)?;
+
+    let host = PureHost::default();
+    for file in [
+        "/src/a.c",
+        "/src/b.c",
+        "/src/mc.c",
+        "/src/mxx.cpp",
+        "/src/mod_obj.cpp",
+        "/src/m.cppm",
+        "/src/sub.f90",
+    ] {
+        host.seed_file(Path::new(file), b"")?;
+    }
+    let result = resolve(&model, &host, &[])?;
+
+    let mut usage = crate::usage::UsageResolver::new(&model);
+    let mut cm_flags = |id: TargetId, lang: &[u8]| -> Result<BString, Box<dyn std::error::Error>> {
+        let raw = model.target(id).ok_or("missing raw target")?;
+        let res = result
+            .targets
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or("missing resolved target")?;
+        let group = res
+            .compile_groups
+            .iter()
+            .find(|g| g.language.as_slice() == lang)
+            .ok_or("missing compile group")?;
+        Ok(crate::lower::codemodel_compile_info(&model, raw, &res.config, group, &mut usage)?.0)
+    };
+
+    let c_flags = cm_flags(mixed_id, b"C")?;
+    let cxx_flags = cm_flags(mixed_id, b"CXX")?;
+    assert!(
+        !c_flags.as_slice().windows(10).any(|w| w == b"-F/out/fwa")
+            && c_flags.as_slice().windows(10).any(|w| w == b"-F/out/fwb"),
+        "C FLAGS should exclude C-include /out/fwa and include /out/fwb: {c_flags}"
+    );
+    assert!(
+        !cxx_flags.as_slice().windows(10).any(|w| w == b"-F/out/fwa")
+            && cxx_flags.as_slice().windows(10).any(|w| w == b"-F/out/fwb"),
+        "CXX FLAGS must also deduplicate against the target's C include list: {cxx_flags}"
+    );
+
+    let mod_flags = cm_flags(mod_obj_id, b"CXX")?;
+    assert!(
+        mod_flags.as_slice().windows(10).any(|w| w == b"-F/out/fwa")
+            && mod_flags.as_slice().windows(10).any(|w| w == b"-F/out/fwb"),
+        "OBJECT library with CXX_MODULES must emit link-discovered -F flags: {mod_flags}"
+    );
+
+    let fort_flags = cm_flags(fortran_obj_id, b"Fortran")?;
+    assert!(
+        fort_flags
+            .as_slice()
+            .windows(10)
+            .any(|w| w == b"-F/out/fwa")
+            && fort_flags
+                .as_slice()
+                .windows(10)
+                .any(|w| w == b"-F/out/fwb"),
+        "OBJECT library with Fortran sources must emit link-discovered -F flags: {fort_flags}"
+    );
+    Ok(())
+}
+
+#[test]
+fn objcxx_inherits_cxx_compile_feature_unless_own_standard_is_set() -> TestResult {
+    let mut model = project();
+    model.generator = Some(rcmake_model::GeneratorKind::Ninja);
+    model
+        .global
+        .props
+        .set("CMAKE_SYSTEM_NAME".into(), "Darwin".into());
+    model
+        .global
+        .props
+        .set("CMAKE_C_STANDARD_DEFAULT".into(), "17".into());
+    model
+        .global
+        .props
+        .set("CMAKE_CXX_STANDARD_DEFAULT".into(), "14".into());
+    model
+        .global
+        .props
+        .set("CMAKE_OBJC_STANDARD_DEFAULT".into(), "17".into());
+    model
+        .global
+        .props
+        .set("CMAKE_OBJCXX_STANDARD_DEFAULT".into(), "14".into());
+
+    let mut inherited = target("inherited", TargetKind::StaticLibrary, &["a.mm", "b.m"]);
+    inherited.usage.push(
+        UsageField::CompileFeatures,
+        BT::new("cxx_std_17".into(), backtrace(7)),
+    );
+    let inherited_id = model.add_target(inherited)?;
+
+    let mut explicit = target("explicit", TargetKind::StaticLibrary, &["c.mm"]);
+    explicit.props.set("OBJCXX_STANDARD".into(), "14".into());
+    explicit.usage.push(
+        UsageField::CompileFeatures,
+        BT::new("cxx_std_17".into(), backtrace(8)),
+    );
+    let explicit_id = model.add_target(explicit)?;
+
+    let host = PureHost::default();
+    for file in ["/src/a.mm", "/src/b.m", "/src/c.mm"] {
+        host.seed_file(Path::new(file), b"int f() { return 0; }\n")?;
+    }
+    let result = resolve(&model, &host, &[])?;
+    let compile_for = |stem: &str| -> Result<String, Box<dyn std::error::Error>> {
+        result.graphs[0]
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                BuildStep::Compile {
+                    source, invocation, ..
+                } if source.ends_with(stem.as_bytes()) => Some(invocation.shell.to_string()),
+                _ => None,
+            })
+            .ok_or_else(|| format!("missing compile step for {stem}").into())
+    };
+    assert!(
+        compile_for("a.mm")?.contains("-std=gnu++17"),
+        "OBJCXX without own standard must inherit cxx_std_17 in Ninja flags"
+    );
+    assert!(
+        compile_for("c.mm")?.contains("-std=gnu++14")
+            && !compile_for("c.mm")?.contains("-std=gnu++17"),
+        "explicit OBJCXX_STANDARD must take precedence over cxx_std_17"
+    );
+
+    let mut usage = crate::usage::UsageResolver::new(&model);
+    let raw_inh = model.target(inherited_id).ok_or("missing inherited")?;
+    let res_inh = result
+        .targets
+        .iter()
+        .find(|t| t.id == inherited_id)
+        .ok_or("missing resolved inherited")?;
+    let objcxx_group = res_inh
+        .compile_groups
+        .iter()
+        .find(|g| g.language == b"OBJCXX")
+        .ok_or("missing OBJCXX group")?;
+    let (inh_flags, inh_std) = crate::lower::codemodel_compile_info(
+        &model,
+        raw_inh,
+        &res_inh.config,
+        objcxx_group,
+        &mut usage,
+    )?;
+    assert!(
+        inh_flags
+            .as_slice()
+            .windows(12)
+            .any(|w| w == b"-std=gnu++17"),
+        "codemodel flags for OBJCXX must inherit cxx_std_17: {inh_flags}"
+    );
+    assert_eq!(
+        inh_std.as_ref().map(|s| s.value.as_slice()),
+        Some(b"17".as_slice())
+    );
+
+    let objc_group = res_inh
+        .compile_groups
+        .iter()
+        .find(|g| g.language == b"OBJC")
+        .ok_or("missing OBJC group")?;
+    let (_, objc_std) = crate::lower::codemodel_compile_info(
+        &model,
+        raw_inh,
+        &res_inh.config,
+        objc_group,
+        &mut usage,
+    )?;
+    let objc_std = objc_std.ok_or("missing OBJC languageStandard")?;
+    assert_eq!(objc_std.value, "17");
+    assert_eq!(objc_std.backtraces.len(), 1);
+    assert!(objc_std.backtraces[0].is_empty());
+
+    let raw_exp = model.target(explicit_id).ok_or("missing explicit")?;
+    let res_exp = result
+        .targets
+        .iter()
+        .find(|t| t.id == explicit_id)
+        .ok_or("missing resolved explicit")?;
+    let (exp_flags, exp_std) = crate::lower::codemodel_compile_info(
+        &model,
+        raw_exp,
+        &res_exp.config,
+        &res_exp.compile_groups[0],
+        &mut usage,
+    )?;
+    assert!(
+        exp_flags
+            .as_slice()
+            .windows(12)
+            .any(|w| w == b"-std=gnu++14"),
+        "codemodel flags for explicit OBJCXX_STANDARD must stay 14: {exp_flags}"
+    );
+    assert_eq!(
+        exp_std.as_ref().map(|s| s.value.as_slice()),
+        Some(b"14".as_slice())
+    );
+    Ok(())
+}
+
+#[test]
+fn framework_link_library_features_clear_backtrace_while_literal_flags_keep_it() -> TestResult {
+    let mut model = project();
+    model.generator = Some(rcmake_model::GeneratorKind::Ninja);
+    model
+        .global
+        .props
+        .set("CMAKE_SYSTEM_NAME".into(), "Darwin".into());
+    for (feature, flag) in [
+        ("FRAMEWORK", "-framework"),
+        ("WEAK_FRAMEWORK", "-weak_framework"),
+    ] {
+        model.global.props.set(
+            format!("CMAKE_LINK_LIBRARY_USING_{feature}_SUPPORTED").into(),
+            "TRUE".into(),
+        );
+        model.global.props.set(
+            format!("CMAKE_LINK_LIBRARY_USING_{feature}").into(),
+            format!("LINKER:{flag},<LIBRARY>").into(),
+        );
+    }
+    model.global.props.set(
+        "CMAKE_LINK_LIBRARY_USING_WHOLE_ARCHIVE_SUPPORTED".into(),
+        "TRUE".into(),
+    );
+    model.global.props.set(
+        "CMAKE_LINK_LIBRARY_USING_WHOLE_ARCHIVE".into(),
+        "LINKER:-force_load,<LINK_ITEM>".into(),
+    );
+    model.global.props.set(
+        "CMAKE_LINK_LIBRARY_USING_CUSTOM_WRAP_SUPPORTED".into(),
+        "TRUE".into(),
+    );
+    model.global.props.set(
+        "CMAKE_LINK_LIBRARY_USING_CUSTOM_WRAP".into(),
+        "LINKER:-force_load,<LINK_ITEM>".into(),
+    );
+
+    let mut myfw = target("MyFw", TargetKind::StaticLibrary, &["fw.c"]);
+    myfw.props.set("FRAMEWORK".into(), "ON".into());
+    model.add_target(myfw)?;
+
+    let mut myfw2 = target("MyFw2", TargetKind::StaticLibrary, &["fw2.c"]);
+    myfw2.props.set("FRAMEWORK".into(), "ON".into());
+    model.add_target(myfw2)?;
+
+    let mut app = target("app", TargetKind::Executable, &["main.c"]);
+    app.usage.link_libraries = Some(vec![
+        LinkItem {
+            text: BT::new(
+                "$<LINK_LIBRARY:FRAMEWORK,CoreFoundation>".into(),
+                backtrace(20),
+            ),
+            lookup_dir: DirId::ROOT,
+            opens_lookup_scope: false,
+            closes_lookup_scope: false,
+            scope: None,
+        },
+        LinkItem {
+            text: BT::new("$<LINK_LIBRARY:WEAK_FRAMEWORK,Metal>".into(), backtrace(21)),
+            lookup_dir: DirId::ROOT,
+            opens_lookup_scope: false,
+            closes_lookup_scope: false,
+            scope: None,
+        },
+        LinkItem {
+            text: BT::new("-framework IOKit".into(), backtrace(22)),
+            lookup_dir: DirId::ROOT,
+            opens_lookup_scope: false,
+            closes_lookup_scope: false,
+            scope: None,
+        },
+        LinkItem {
+            text: BT::new("$<LINK_LIBRARY:WHOLE_ARCHIVE,MyFw>".into(), backtrace(23)),
+            lookup_dir: DirId::ROOT,
+            opens_lookup_scope: false,
+            closes_lookup_scope: false,
+            scope: None,
+        },
+        LinkItem {
+            text: BT::new("$<LINK_LIBRARY:CUSTOM_WRAP,MyFw2>".into(), backtrace(24)),
+            lookup_dir: DirId::ROOT,
+            opens_lookup_scope: false,
+            closes_lookup_scope: false,
+            scope: None,
+        },
+    ]);
+    let app_id = model.add_target(app)?;
+
+    let host = PureHost::default();
+    host.seed_file(Path::new("/src/fw.c"), b"int fw(void) { return 0; }\n")?;
+    host.seed_file(Path::new("/src/fw2.c"), b"int fw2(void) { return 0; }\n")?;
+    host.seed_file(Path::new("/src/main.c"), b"int main(void) { return 0; }\n")?;
+    let result = resolve(&model, &host, &[])?;
+    let app_res = result
+        .targets
+        .iter()
+        .find(|t| t.id == app_id)
+        .ok_or("missing app")?;
+    let link = app_res.link.as_ref().ok_or("missing link step")?;
+
+    let find_frag = |needle: &[u8]| {
+        link.fragments
+            .iter()
+            .find(|f| f.text.value.as_slice() == needle)
+    };
+    let cf = find_frag(b"-framework CoreFoundation").ok_or("missing CoreFoundation fragment")?;
+    assert!(
+        cf.text.backtrace.is_empty(),
+        "FRAMEWORK link feature must clear backtrace: {:?}",
+        cf.text.backtrace
+    );
+    let metal = find_frag(b"-weak_framework Metal").ok_or("missing Metal fragment")?;
+    assert!(
+        metal.text.backtrace.is_empty(),
+        "WEAK_FRAMEWORK link feature must clear backtrace: {:?}",
+        metal.text.backtrace
+    );
+    let iokit = find_frag(b"-framework IOKit").ok_or("missing literal IOKit fragment")?;
+    assert_eq!(
+        iokit.text.backtrace.top().map(|f| f.line),
+        Some(22),
+        "literal -framework option must preserve backtrace"
+    );
+    let whole_fw = link
+        .fragments
+        .iter()
+        .find(|f| {
+            f.text.value.as_slice().windows(4).any(|w| w == b"MyFw")
+                && !f.text.value.as_slice().windows(5).any(|w| w == b"MyFw2")
+        })
+        .ok_or("missing WHOLE_ARCHIVE framework fragment")?;
+    assert_eq!(
+        whole_fw.text.backtrace.top().map(|f| f.line),
+        Some(23),
+        "WHOLE_ARCHIVE wrapping a built framework must preserve backtrace: {whole_fw:?}"
+    );
+    let custom_fw = link
+        .fragments
+        .iter()
+        .find(|f| f.text.value.as_slice().windows(5).any(|w| w == b"MyFw2"))
+        .ok_or("missing CUSTOM_WRAP framework fragment")?;
+    assert_eq!(
+        custom_fw.text.backtrace.top().map(|f| f.line),
+        Some(24),
+        "custom link feature wrapping a built framework must preserve backtrace: {custom_fw:?}"
     );
     Ok(())
 }

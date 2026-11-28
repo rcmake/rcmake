@@ -676,10 +676,24 @@ fn posix_commands(
             result.extend_from_slice(&invocation.shell);
         }
     }
+    trim_trailing_unescaped_spaces(&mut result);
     if result.is_empty() {
         result.push(b':');
     }
     result
+}
+
+/// Trim trailing unescaped ASCII spaces on the combined POSIX shell line
+/// (matching `cmGlobalNinjaGenerator::WriteVariable` trimming trailing
+/// whitespace after `&&`-chaining without stripping an escaped `\ `).
+fn trim_trailing_unescaped_spaces(bytes: &mut Vec<u8>) {
+    while let Some(prefix) = bytes.strip_suffix(b" ") {
+        let backslashes = prefix.iter().rev().take_while(|&&b| b == b'\\').count();
+        if backslashes & 1 == 1 {
+            break;
+        }
+        bytes.pop();
+    }
 }
 
 fn posix_line(invocations: &[Invocation]) -> Vec<u8> {
@@ -777,5 +791,36 @@ mod tests {
             line,
             br#"cd "/work/build with space" && echo -DDET_NAME=\"det\" && touch stamp"#
         );
+    }
+
+    #[test]
+    fn posix_custom_commands_trim_only_final_trailing_spaces_and_preserve_chained_separators() {
+        let command = |shell: &str| Invocation {
+            shell: shell.into(),
+            ..Invocation::default()
+        };
+        // Chained commands keep trailing space before `&&`, while the final
+        // trailing space on the combined line (e.g. `btop`) is trimmed.
+        let chained = Commands::default().line(
+            &[command("echo first "), command("echo last ")],
+            true,
+            b"/work/build",
+            false,
+        );
+        assert_eq!(chained, b"echo first  && echo last");
+
+        // Interior empty-arg separators stay intact while final trailing spaces are trimmed.
+        let single = Commands::default().line(
+            &[command("echo first   last  ")],
+            true,
+            b"/work/build",
+            false,
+        );
+        assert_eq!(single, b"echo first   last");
+
+        // Escaped trailing space `\ ` is preserved.
+        let escaped =
+            Commands::default().line(&[command(r"echo keep\ ")], true, b"/work/build", false);
+        assert_eq!(escaped, br"echo keep\ ");
     }
 }

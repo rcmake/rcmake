@@ -308,11 +308,18 @@ pub(crate) fn resolve_target<'a>(
                                 );
                             }
                         }
-                        flags.extend(
-                            usage
-                                .collect_for_result(id, UsageField::CompileOptions, &compile_ctx)?
-                                .entries,
-                        );
+                        for entry in usage
+                            .collect_for_result(id, UsageField::CompileOptions, &compile_ctx)?
+                            .entries
+                        {
+                            if let Some(payload) = entry.value.strip_prefix(b"SHELL:") {
+                                for arg in crate::usage::link_options::shell_arguments(payload) {
+                                    flags.push(BT::new(arg, entry.backtrace.clone()));
+                                }
+                            } else {
+                                flags.push(entry);
+                            }
+                        }
                         let mut defines = strip_define_flags(
                             usage
                                 .collect_for_result(
@@ -352,7 +359,9 @@ pub(crate) fn resolve_target<'a>(
                         }
                         Ok((features, flags, defines, includes))
                     })?;
-                if let Some(standard) = lower::required_standard(&language, &features.entries) {
+                if let Some(standard) =
+                    lower::required_standard_for_target(model, target, &language, &features.entries)
+                {
                     inputs
                         .standard_requirements
                         .insert(language.clone(), standard);

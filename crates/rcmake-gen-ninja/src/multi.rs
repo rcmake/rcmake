@@ -1,14 +1,20 @@
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
-use rcmake_base::{BString, list};
+use rcmake_base::{BString, list, path_lex::Lexical};
 use rcmake_diag::{RenderOptions, format_paragraphs};
 use rcmake_gen_common::{
     GenError, compile_commands_native::MultiConfigCompileDatabase, export::write_module_exports,
 };
 use rcmake_genex::ConfigId;
 use rcmake_host::{Host, path};
-use rcmake_model::{DirId, ProjectModel, TargetId};
-use rcmake_resolve::GenerationResult;
+use rcmake_model::{DirId, ProjectModel, TargetId, TargetKind};
+use rcmake_resolve::{
+    GenerationResult,
+    ide::{BundleKind, platform_bundle_kind},
+};
 
 use crate::graph::{self, Graph, qualified};
 use crate::syntax::{Edge, Ninja};
@@ -144,6 +150,7 @@ pub(super) fn generate_multi(
     let has_cache = host
         .metadata(&build_dir.join("CMakeCache.txt"), rcmake_host::Follow::Yes)
         .is_ok();
+    ensure_target_output_directories(result, host, build_dir, model)?;
     let programs = Programs::new(result, host, build_dir, model, &commands);
     let custom_clean = configs
         .iter()
@@ -511,6 +518,81 @@ pub(crate) fn emit_clean<'a>(
     }
 }
 
+/// Create output directories for normal Ninja targets across every configuration
+/// during generation, matching `cmNinjaNormalTargetGenerator::cmNinjaNormalTargetGenerator`.
+fn ensure_target_output_directories(
+    result: &GenerationResult,
+    host: &dyn Host,
+    build_dir: &Path,
+    model: Option<&ProjectModel>,
+) -> Result<(), GenError> {
+    let mut created = HashSet::<PathBuf>::new();
+    for target in &result.targets {
+        if !matches!(
+            target.metadata.kind,
+            TargetKind::Executable
+                | TargetKind::StaticLibrary
+                | TargetKind::SharedLibrary
+                | TargetKind::ModuleLibrary
+        ) {
+            continue;
+        }
+        let bundle = model
+            .and_then(|model| Some(platform_bundle_kind(model, model.target(target.id)?)))
+            .unwrap_or(BundleKind::None);
+        for artifact in [
+            target.artifacts.file.as_ref(),
+            target.artifacts.import_file.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let parent = output_dir_for_artifact(artifact, &bundle);
+            if parent.is_empty() {
+                continue;
+            }
+            let native = path::to_native(parent);
+            let dir = if native.is_absolute() {
+                native
+            } else {
+                build_dir.join(native)
+            };
+            if created.insert(dir.clone()) {
+                host.create_dir_all(&dir)
+                    .map_err(|error| generation_error(&dir, error.to_string()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Return the target output directory (`OutDir`) for an artifact path without
+/// descending into Apple `.app` / `.framework` / `.bundle` interiors.
+fn output_dir_for_artifact<'a>(artifact: &'a [u8], bundle: &BundleKind) -> &'a [u8] {
+    let extension = match bundle {
+        BundleKind::None => return Lexical::new(artifact).parent(),
+        BundleKind::App { extension }
+        | BundleKind::Framework { extension, .. }
+        | BundleKind::Bundle { extension } => extension.as_slice(),
+    };
+    let mut current = artifact;
+    loop {
+        let view = Lexical::new(current);
+        let name = view.filename();
+        let parent = view.parent();
+        if name
+            .strip_suffix(extension)
+            .is_some_and(|stem| stem.ends_with(b".") && stem.len() > 1)
+        {
+            return parent;
+        }
+        if parent.is_empty() || parent == current {
+            return Lexical::new(artifact).parent();
+        }
+        current = parent;
+    }
+}
+
 fn is_autogen_info_file(path: &[u8]) -> bool {
     let filename = rcmake_base::path_lex::Lexical::new(path).filename();
     filename == b"AutogenInfo.json"
@@ -546,5 +628,196 @@ mod tests {
         };
         assert!(select("Release").is_ok());
         assert!(select("Debug").is_err());
+    }
+
+    #[test]
+    fn ensure_target_output_directories_creates_every_normal_config_dir()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use rcmake_diag::Backtrace;
+        use rcmake_host::{FileKind, Follow, PureHost};
+        use rcmake_model::{Target, TargetOrigin};
+        use rcmake_resolve::{ArtifactSet, ResolvedTarget, TargetMetadata};
+
+        let host = PureHost::default();
+        let build_dir = Path::new("/build");
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/build".into());
+        let exe_id = model.add_target(Target::new(
+            "echo_genex_out".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            Default::default(),
+        ))?;
+        let obj_id = model.add_target(Target::new(
+            "objs".into(),
+            TargetKind::ObjectLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            Default::default(),
+        ))?;
+        let make_target =
+            |id: TargetId, name: &str, kind: TargetKind, config: &str, file: Option<&str>| {
+                ResolvedTarget {
+                    id,
+                    config: ConfigId(config.into()),
+                    metadata: TargetMetadata {
+                        name: name.into(),
+                        kind,
+                        source_dir: "/src".into(),
+                        binary_dir: "/build".into(),
+                        backtrace: Backtrace::default(),
+                        folder: None,
+                        exclude_from_all: false,
+                        generator_provided: false,
+                    },
+                    artifacts: ArtifactSet {
+                        file: file.map(Into::into),
+                        ..ArtifactSet::default()
+                    },
+                    compile_groups: Vec::new(),
+                    compile_units: Vec::new(),
+                    link: None,
+                    dependencies: Vec::new(),
+                    cxx_modules: None,
+                    fortran: None,
+                    ide: None,
+                }
+            };
+        let result = GenerationResult {
+            configs: vec![ConfigId("Debug".into()), ConfigId("Release".into())],
+            targets: vec![
+                make_target(
+                    exe_id,
+                    "echo_genex_out",
+                    TargetKind::Executable,
+                    "Debug",
+                    Some("/build/Debug/echo_genex_out"),
+                ),
+                make_target(
+                    exe_id,
+                    "echo_genex_out",
+                    TargetKind::Executable,
+                    "Release",
+                    Some("Release/echo_genex_out"),
+                ),
+                make_target(
+                    obj_id,
+                    "objs",
+                    TargetKind::ObjectLibrary,
+                    "Release",
+                    Some("/build/ShouldNotExist/objs"),
+                ),
+            ],
+            ..GenerationResult::default()
+        };
+        ensure_target_output_directories(&result, &host, build_dir, Some(&model))?;
+        assert_eq!(
+            host.metadata(Path::new("/build/Debug"), Follow::Yes)?.kind,
+            FileKind::Dir
+        );
+        assert_eq!(
+            host.metadata(Path::new("/build/Release"), Follow::Yes)?
+                .kind,
+            FileKind::Dir
+        );
+        assert!(
+            host.metadata(Path::new("/build/ShouldNotExist"), Follow::Yes)
+                .is_err(),
+            "OBJECT libraries must not create output directories"
+        );
+
+        // Non-Apple platforms must not treat `*.framework/` path segments as Apple bundles.
+        let mut linux_model = ProjectModel::default();
+        linux_model.set_root_dirs("/src".into(), "/build".into());
+        linux_model
+            .dir_mut(DirId::ROOT)
+            .vars
+            .insert("CMAKE_SYSTEM_NAME".into(), "Linux".into());
+        let mut linux_fw = Target::new(
+            "linux_fw".into(),
+            TargetKind::SharedLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            Default::default(),
+        );
+        linux_fw.props.set("FRAMEWORK".into(), "ON".into());
+        let linux_fw_id = linux_model.add_target(linux_fw)?;
+        let linux_host = PureHost::default();
+        let linux_result = GenerationResult {
+            configs: vec![ConfigId("Release".into())],
+            targets: vec![make_target(
+                linux_fw_id,
+                "linux_fw",
+                TargetKind::SharedLibrary,
+                "Release",
+                Some("/build/Release/sdk.framework/libfoo.so"),
+            )],
+            ..GenerationResult::default()
+        };
+        ensure_target_output_directories(
+            &linux_result,
+            &linux_host,
+            build_dir,
+            Some(&linux_model),
+        )?;
+        assert_eq!(
+            linux_host
+                .metadata(Path::new("/build/Release/sdk.framework"), Follow::Yes)?
+                .kind,
+            FileKind::Dir
+        );
+
+        // On Apple platforms, bundle output directory creation stops at OutDir.
+        let mut darwin_model = ProjectModel::default();
+        darwin_model.set_root_dirs("/src".into(), "/build".into());
+        darwin_model
+            .dir_mut(DirId::ROOT)
+            .vars
+            .insert("CMAKE_SYSTEM_NAME".into(), "Darwin".into());
+        let mut darwin_fw = Target::new(
+            "darwin_fw".into(),
+            TargetKind::SharedLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            Default::default(),
+        );
+        darwin_fw.props.set("FRAMEWORK".into(), "ON".into());
+        let darwin_fw_id = darwin_model.add_target(darwin_fw)?;
+        let darwin_host = PureHost::default();
+        let darwin_result = GenerationResult {
+            configs: vec![ConfigId("Release".into())],
+            targets: vec![make_target(
+                darwin_fw_id,
+                "darwin_fw",
+                TargetKind::SharedLibrary,
+                "Release",
+                Some("/build/Release/Foo.framework/Versions/A/Foo"),
+            )],
+            ..GenerationResult::default()
+        };
+        ensure_target_output_directories(
+            &darwin_result,
+            &darwin_host,
+            build_dir,
+            Some(&darwin_model),
+        )?;
+        assert_eq!(
+            darwin_host
+                .metadata(Path::new("/build/Release"), Follow::Yes)?
+                .kind,
+            FileKind::Dir
+        );
+        assert!(
+            darwin_host
+                .metadata(Path::new("/build/Release/Foo.framework"), Follow::Yes)
+                .is_err(),
+            "Darwin framework output dir must not descend into Foo.framework"
+        );
+        Ok(())
     }
 }

@@ -74,10 +74,19 @@ impl<'a, 'host> Features<'a, 'host> {
             }
             let start = fragments.len();
             plain(item, fragments);
-            if let Some(template) = library
-                .as_ref()
-                .and_then(|(_, definition)| definition.template.as_ref())
+            if let Some((first, definition)) = library.as_ref()
+                && let Some(template) = definition.template.as_ref()
             {
+                let is_framework_feature = first.feature.as_deref().is_some_and(|name| {
+                    matches!(
+                        name.as_slice(),
+                        b"FRAMEWORK"
+                            | b"WEAK_FRAMEWORK"
+                            | b"NEEDED_FRAMEWORK"
+                            | b"REEXPORT_FRAMEWORK"
+                            | b"LAZY_FRAMEWORK"
+                    )
+                });
                 for fragment in fragments
                     .iter_mut()
                     .skip(start)
@@ -157,13 +166,21 @@ impl<'a, 'host> Features<'a, 'host> {
                             _ => None,
                         })
                     };
-                    fragment.text.value = if comma_arguments {
+                    let rendered = if comma_arguments {
                         // Let the wrapper split commas before it sees library paths.
                         let args = self.wrapper.expand(&template)?;
                         render_arguments(args.iter().map(|arg| expand(arg)))
                     } else {
                         self.render(&expand(&template))?
                     };
+                    fragment.text.value = rendered;
+                    if is_framework_feature {
+                        // Match `cmComputeLinkInformation::AddFrameworkItem` and
+                        // `AddTargetItem`: built-in Apple framework link features carry
+                        // no backtrace, while other features (such as `WHOLE_ARCHIVE` or
+                        // custom features wrapping a framework) preserve it.
+                        fragment.text.backtrace = Default::default();
+                    }
                 }
             }
         }
@@ -364,4 +381,97 @@ fn library_name<'a, 'model>(
         }
     }
     raw
+}
+
+#[cfg(test)]
+mod tests {
+    use rcmake_base::BString;
+    use rcmake_diag::{Backtrace, Frame, FrameKind};
+    use rcmake_host::PureHost;
+    use rcmake_model::{BT, DirId, ProjectModel, Target, TargetKind, TargetOrigin, UsageScope};
+
+    use super::*;
+
+    fn sample_bt(line: u32) -> Backtrace {
+        Backtrace::default().push(Frame {
+            file: b"/src/CMakeLists.txt".as_slice().into(),
+            line,
+            name: Some(b"target_link_libraries".as_slice().into()),
+            kind: FrameKind::Command,
+        })
+    }
+
+    #[test]
+    fn framework_feature_omits_backtrace_while_regular_library_feature_keeps_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/build".into());
+        let root = model.dir_mut(DirId::ROOT);
+        root.vars.insert(
+            "CMAKE_LINK_LIBRARY_USING_FRAMEWORK_SUPPORTED".into(),
+            "TRUE".into(),
+        );
+        root.vars.insert(
+            "CMAKE_LINK_LIBRARY_USING_FRAMEWORK".into(),
+            "-framework <LIBRARY>".into(),
+        );
+        root.vars.insert(
+            "CMAKE_LINK_LIBRARY_USING_CUSTOM_SUPPORTED".into(),
+            "TRUE".into(),
+        );
+        root.vars.insert(
+            "CMAKE_LINK_LIBRARY_USING_CUSTOM".into(),
+            "-l<LIBRARY>".into(),
+        );
+
+        let target = Target::new(
+            "app".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            Default::default(),
+        );
+        let host = PureHost::default();
+        let paths = SourcePaths::new(&host);
+        let lang = BString::from("CXX");
+        let mut features = Features::new(&model, &target, &paths, &lang);
+
+        let fw_item = ResolvedLinkItem {
+            kind: ResolvedLinkKind::Raw,
+            text: BT::new("CoreFoundation.framework".into(), sample_bt(10)),
+            feature: Some("FRAMEWORK".into()),
+            direct: true,
+            scope: UsageScope::Private,
+            injected_by: None,
+        };
+        let lib_item = ResolvedLinkItem {
+            kind: ResolvedLinkKind::Raw,
+            text: BT::new("m".into(), sample_bt(11)),
+            feature: Some("CUSTOM".into()),
+            direct: true,
+            scope: UsageScope::Private,
+            injected_by: None,
+        };
+        let mut fragments = Vec::new();
+        features.append([&fw_item, &lib_item], &mut fragments, &mut |item, out| {
+            out.push(link_fragment(
+                item.text.value.clone(),
+                &item.text,
+                LinkFragmentRole::Libraries,
+            ));
+        })?;
+        assert_eq!(fragments.len(), 2);
+        assert_eq!(fragments[0].text.value, "-framework CoreFoundation");
+        assert!(
+            fragments[0].text.backtrace.top().is_none(),
+            "framework feature fragment must omit backtrace"
+        );
+        assert_eq!(fragments[1].text.value, "-lm");
+        assert!(
+            fragments[1].text.backtrace.top().is_some(),
+            "non-framework library feature fragment must keep backtrace"
+        );
+        Ok(())
+    }
 }

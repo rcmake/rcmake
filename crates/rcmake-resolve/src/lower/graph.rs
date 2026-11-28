@@ -208,27 +208,6 @@ pub(crate) fn lower_with_inputs_workers(
             }
             let artifacts = artifacts(model, target, resolved);
             let lint = lint_settings(model, resolved.id, usage, config)?;
-            let framework_dirs =
-                if !resolved.compile_units.is_empty() && super::is_darwin(model, target.dir) {
-                    let context = EvalContext {
-                        config: config.clone(),
-                        link_language: resolved.link.as_ref().map(|link| link.language.clone()),
-                        ..Default::default()
-                    };
-                    let framework_dependencies =
-                        usage.compile_framework_targets(resolved.id, &context)?;
-                    crate::resolve_link::framework_dirs(
-                        model,
-                        (resolved.id, target),
-                        &framework_dependencies,
-                        &|id| resolved_targets.get(&id)?.artifacts.file.as_ref(),
-                        config,
-                        context.link_language.as_ref(),
-                        usage,
-                    )?
-                } else {
-                    Vec::new()
-                };
             let pch = precompiled.details(model, target, resolved, inputs.get(&resolved.id))?;
             if !pch.create.is_empty() || !pch.use_flags.is_empty() {
                 graph.pch_details.insert(resolved.id, pch);
@@ -238,7 +217,7 @@ pub(crate) fn lower_with_inputs_workers(
                 &commands,
                 precompiled,
                 &resolved_targets,
-                (&lint, &framework_dirs),
+                &lint,
                 fortran.get(&resolved.id),
                 usage,
                 compile::CompileSink {
@@ -262,10 +241,12 @@ pub(crate) fn lower_with_inputs_workers(
                 link_event_byproducts: &mut graph.link_event_byproducts,
                 swift_output_file_maps: &mut graph.swift_output_file_maps,
                 link_descriptions: &mut graph.link_descriptions,
+                configure_inputs: &mut graph.configure_inputs,
+                link_target_items: &mut graph.link_target_items,
             };
             plan.add_link_and_target_commands(
                 &artifacts,
-                (objects, &framework_dirs),
+                objects,
                 &commands,
                 usage,
                 &resolved_targets,
@@ -413,6 +394,8 @@ pub(crate) fn lower_with_inputs_workers(
                 graph.swift_actions.insert(remap(step), action);
             }
             graph.link_descriptions.extend(out.link_descriptions);
+            graph.configure_inputs.extend(out.configure_inputs);
+            graph.link_target_items.extend(out.link_target_items);
             if let Some(source_steps) = out.custom_source_steps {
                 graph.custom_source_steps.insert(out.id, source_steps);
             }
@@ -631,6 +614,8 @@ struct TargetPlan<'a> {
     dependencies: IndexSet<TargetId>,
     ide_steps: Option<Vec<IdeCustomStep>>,
     swift_module_output: Option<BString>,
+    /// Compile flag parts for each compile group of this target and configuration.
+    compile_flags: super::compile::FlagPartsCache,
 }
 
 impl<'a> TargetPlan<'a> {
@@ -658,6 +643,7 @@ impl<'a> TargetPlan<'a> {
             dependencies,
             ide_steps: resolved.ide.as_ref().map(|_| Vec::new()),
             swift_module_output: None,
+            compile_flags: super::compile::FlagPartsCache::default(),
         }
     }
 
@@ -732,7 +718,7 @@ impl<'a> TargetPlan<'a> {
     fn add_link_and_target_commands(
         &mut self,
         artifacts: &ArtifactSet,
-        (mut objects, framework_dirs): (Vec<BString>, &[(BString, bool)]),
+        mut objects: Vec<BString>,
         commands: &Commands<'_>,
         usage: &mut UsageResolver<'_>,
         resolved_targets: &IndexMap<TargetId, &ResolvedTarget>,
@@ -768,12 +754,13 @@ impl<'a> TargetPlan<'a> {
             let bundle = crate::ide::bundle_kind(target);
             let framework = matches!(bundle, crate::ide::BundleKind::Framework { .. });
             let app = matches!(bundle, crate::ide::BundleKind::App { .. });
+            let cfbundle = matches!(bundle, crate::ide::BundleKind::Bundle { .. });
             if super::is_darwin(model, target.dir)
-                && (app || framework || artifacts.import_file.is_some())
+                && (app || framework || cfbundle || artifacts.import_file.is_some())
                 && usage.ide().is_none()
                 && let Some(paths) = usage.source_paths()
             {
-                let mut resources = super::framework::prepare(
+                let prepared = super::framework::prepare(
                     model,
                     target,
                     resolved,
@@ -781,13 +768,23 @@ impl<'a> TargetPlan<'a> {
                     self.inputs,
                     paths.host,
                 )?;
-                if !resources.invocations.is_empty() {
-                    resources.outputs = std::mem::take(&mut resources.byproducts);
-                    before.depends.extend(resources.outputs.iter().cloned());
-                    let kind = if app { "bundle" } else { "framework" };
-                    resources.comment =
-                        Some(format!("Copying {kind} resources for {}", target.name).into());
-                    self.steps.insert(sink.push(BuildStep::Custom(resources)));
+                sink.configure_inputs.extend(prepared.configure_inputs);
+                if prepared.legacy_chained {
+                    for mut resources in prepared.steps {
+                        if !resources.invocations.is_empty() {
+                            resources.outputs = std::mem::take(&mut resources.byproducts);
+                            before.depends.extend(resources.outputs.iter().cloned());
+                            let kind = if app { "bundle" } else { "framework" };
+                            resources.comment = Some(
+                                format!("Copying {kind} resources for {}", target.name).into(),
+                            );
+                            self.steps.insert(sink.push(BuildStep::Custom(resources)));
+                        }
+                    }
+                } else {
+                    for copy_step in prepared.steps {
+                        self.steps.insert(sink.push(BuildStep::Custom(copy_step)));
+                    }
                 }
                 super::framework::append_text_stub(
                     model,
@@ -835,7 +832,7 @@ impl<'a> TargetPlan<'a> {
                 &linker_artifacts,
                 step,
                 objects,
-                (resolved, self.inputs, framework_dirs),
+                (resolved, self.inputs),
                 position_independent,
                 languages,
                 usage,
@@ -863,6 +860,10 @@ impl<'a> TargetPlan<'a> {
                 if !lowered.extra_outputs.is_empty() {
                     sink.link_extra_outputs
                         .insert(step.output.clone(), lowered.extra_outputs);
+                }
+                if !lowered.target_items.is_empty() {
+                    sink.link_target_items
+                        .insert(step.output.clone(), lowered.target_items);
                 }
             }
             if let Some((path, content)) = lowered.swift_output_file_map {
@@ -1158,6 +1159,8 @@ pub(super) struct GraphSink<'a> {
     pub(super) link_event_byproducts: &'a mut IndexMap<BString, Vec<BString>>,
     pub(super) swift_output_file_maps: &'a mut IndexMap<BString, BString>,
     pub(super) link_descriptions: &'a mut IndexMap<BString, BString>,
+    pub(super) configure_inputs: &'a mut Vec<BString>,
+    pub(super) link_target_items: &'a mut IndexMap<BString, Vec<crate::LinkedTargetItem>>,
 }
 
 impl GraphSink<'_> {
@@ -1182,6 +1185,8 @@ struct TargetLowerOutput {
     swift_output_file_maps: IndexMap<BString, BString>,
     swift_actions: IndexMap<usize, crate::SwiftAction>,
     link_descriptions: IndexMap<BString, BString>,
+    configure_inputs: Vec<BString>,
+    link_target_items: IndexMap<BString, Vec<crate::LinkedTargetItem>>,
     custom_source_steps: Option<IndexSet<usize>>,
     file_set_order: Option<crate::FileSetOrder>,
     pch_details: Option<crate::PchDetails>,
@@ -1216,7 +1221,9 @@ fn can_write_during_lower(
             && super::is_darwin(model, target.dir)
             && matches!(
                 crate::ide::bundle_kind(target),
-                crate::ide::BundleKind::App { .. } | crate::ide::BundleKind::Framework { .. }
+                crate::ide::BundleKind::App { .. }
+                    | crate::ide::BundleKind::Framework { .. }
+                    | crate::ide::BundleKind::Bundle { .. }
             );
         let pch_pdb = super::definition(model, target.dir, b"CMAKE_PCH_COPY_COMPILE_PDB")
             .is_some_and(|value| truth::is_on(value));
@@ -1284,26 +1291,6 @@ fn lower_one_target_parallel(
     let file_set_order = plan.inputs.and_then(|inputs| inputs.file_set_order.clone());
     let artifacts = artifacts(model, target, resolved);
     let lint = lint_settings(model, resolved.id, usage, config)?;
-    let framework_dirs =
-        if !resolved.compile_units.is_empty() && super::is_darwin(model, target.dir) {
-            let context = EvalContext {
-                config: config.clone(),
-                link_language: resolved.link.as_ref().map(|link| link.language.clone()),
-                ..Default::default()
-            };
-            let framework_dependencies = usage.compile_framework_targets(resolved.id, &context)?;
-            crate::resolve_link::framework_dirs(
-                model,
-                (resolved.id, target),
-                &framework_dependencies,
-                &|id| resolved_targets.get(&id)?.artifacts.file.as_ref(),
-                config,
-                context.link_language.as_ref(),
-                usage,
-            )?
-        } else {
-            Vec::new()
-        };
     let pch = precompiled.details(model, target, resolved, inputs.get(&resolved.id))?;
     let pch_details = (!pch.create.is_empty() || !pch.use_flags.is_empty()).then_some(pch);
     let mut steps = Vec::new();
@@ -1317,7 +1304,7 @@ fn lower_one_target_parallel(
         commands,
         precompiled,
         resolved_targets,
-        (&lint, &framework_dirs),
+        &lint,
         None,
         usage,
         compile::CompileSink {
@@ -1337,6 +1324,8 @@ fn lower_one_target_parallel(
     let mut link_extra_outputs = IndexMap::new();
     let mut link_event_byproducts = IndexMap::new();
     let mut link_descriptions = IndexMap::new();
+    let mut configure_inputs = Vec::new();
+    let mut link_target_items = IndexMap::new();
     let mut sink = GraphSink {
         steps: &mut steps,
         step_offset: rule_count,
@@ -1348,10 +1337,12 @@ fn lower_one_target_parallel(
         link_event_byproducts: &mut link_event_byproducts,
         swift_output_file_maps: &mut swift_output_file_maps,
         link_descriptions: &mut link_descriptions,
+        configure_inputs: &mut configure_inputs,
+        link_target_items: &mut link_target_items,
     };
     plan.add_link_and_target_commands(
         &artifacts,
-        (objects, &framework_dirs),
+        objects,
         commands,
         usage,
         resolved_targets,
@@ -1394,6 +1385,8 @@ fn lower_one_target_parallel(
         swift_output_file_maps,
         swift_actions,
         link_descriptions,
+        configure_inputs,
+        link_target_items,
         custom_source_steps,
         file_set_order,
         pch_details,

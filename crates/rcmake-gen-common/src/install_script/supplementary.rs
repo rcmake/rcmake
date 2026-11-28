@@ -82,6 +82,12 @@ pub fn write_supplementary_outputs(
     }
     let mut usage: Option<UsageResolver<'_>> = None;
     for (index, rule) in model.installs.iter().enumerate() {
+        if model
+            .definition(rule.dir, b"CMAKE_SKIP_INSTALL_RULES")
+            .is_some_and(|value| rcmake_base::truth::is_on(value))
+        {
+            continue;
+        }
         let directory = to_native(&model.dir(rule.dir).binary_dir);
         match &rule.kind {
             InstallKind::PackageInfo(spec) => {
@@ -141,19 +147,24 @@ pub fn write_supplementary_outputs(
             _ => {}
         }
     }
-    for spec in automatic_sboms(model)? {
-        let options = InstallOptions::default();
-        let destination = sbom_destination(model, DirId::ROOT, &spec, &options)?;
-        let directory = stage(bin, "sbom", &destination);
-        outputs.sbom(
-            model,
-            result,
-            &spec,
-            DirId::ROOT,
-            &directory,
-            Some((&destination, &options)),
-            now,
-        )?;
+    if !model
+        .definition(DirId::ROOT, b"CMAKE_SKIP_INSTALL_RULES")
+        .is_some_and(|value| rcmake_base::truth::is_on(value))
+    {
+        for spec in automatic_sboms(model)? {
+            let options = InstallOptions::default();
+            let destination = sbom_destination(model, DirId::ROOT, &spec, &options)?;
+            let directory = stage(bin, "sbom", &destination);
+            outputs.sbom(
+                model,
+                result,
+                &spec,
+                DirId::ROOT,
+                &directory,
+                Some((&destination, &options)),
+                now,
+            )?;
+        }
     }
     outputs.bmis(result, bin);
     for (path, content) in outputs.files {

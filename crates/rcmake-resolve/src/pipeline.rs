@@ -180,6 +180,16 @@ fn resolve_project(
     paths.set_unity(Some(unity));
     check_notfound_target_properties(model, &paths)?;
     index_header_file_sets(model, &mut paths, &configs)?;
+    // Autogen indexes the objects of each configuration. For one
+    // configuration, that index stays exact when autogen kept the model, the
+    // unity step had no candidate target (so it did not index, write, or plan),
+    // no source became header-only, and no target expression can give another
+    // value in a second evaluation. Then `resolve_targets` reuses it.
+    let objects_current = autogen.is_none()
+        && matches!(configs.as_slice(), [config] if paths.objects_config() == Some(config))
+        && !model.targets().any(|(_, target)| unity::enabled(target))
+        && !paths.has_header_only()
+        && !may_vary_between_evaluations(model);
     let mut configured_targets = configs
         .iter()
         .map(|config| {
@@ -187,7 +197,7 @@ fn resolve_project(
                 model,
                 &mut paths,
                 config,
-                options.provenance,
+                (options.provenance, objects_current),
                 workers_override,
             )
         })
@@ -340,6 +350,13 @@ fn resolve_project(
         }
     }
     let mut metadata = lower::artifacts::collect_metadata_with_host(model, host);
+    for graph in &graphs {
+        for path in &graph.configure_inputs {
+            if !metadata.listfiles.contains(path) {
+                metadata.listfiles.push(path.clone());
+            }
+        }
+    }
     if let Some(autogen) = &autogen {
         metadata
             .listfiles
@@ -898,16 +915,72 @@ fn may_probe_ninja_cxx_dyndep(model: &ProjectModel, paths: &SourcePaths<'_>) -> 
     has_cxx20 && has_scan_trigger
 }
 
+/// Return whether a generator expression that a target evaluates can give
+/// another value in a second evaluation, as `$<STRING:RANDOM>` and
+/// `$<STRING:TIMESTAMP>` can.
+///
+/// The check is literal and conservative. It finds any `$<STRING:` text in
+/// the sources, usage requirements, link items, file sets, and properties of
+/// all targets, because `$<TARGET_PROPERTY:...>` can read each of them.
+fn may_vary_between_evaluations(model: &ProjectModel) -> bool {
+    const MARK: &[u8] = b"$<STRING:";
+    let has = |text: &[u8]| text.windows(MARK.len()).any(|part| part == MARK);
+    let in_props = |props: &rcmake_model::PropertyMap| {
+        props
+            .names()
+            .iter()
+            .any(|name| props.get(name).is_some_and(|value| has(value.as_slice())))
+    };
+    model.targets().any(|(_, target)| {
+        target
+            .sources
+            .iter()
+            .any(|entry| has(entry.value.as_slice()))
+            || target
+                .usage
+                .fields
+                .values()
+                .flatten()
+                .any(|entry| has(entry.value.as_slice()))
+            || [
+                &target.usage.link_libraries,
+                &target.usage.interface_link_libraries,
+            ]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|item| has(item.text.value.as_slice()))
+            || in_props(&target.props)
+            || target
+                .file_sets
+                .iter()
+                .filter_map(|&id| model.file_set(id))
+                .any(|set| {
+                    set.base_dirs
+                        .iter()
+                        .chain(&set.files)
+                        .any(|entry| has(entry.value.as_slice()))
+                        || in_props(&set.props)
+                })
+    })
+}
+
+/// Resolve the targets of `config`.
+///
+/// When `objects_current` is true, the caller asserts that the object index of
+/// `paths` is already exact for `model` and `config`, and it is not built again.
 fn resolve_targets(
     model: &ProjectModel,
     paths: &mut SourcePaths<'_>,
     config: &ConfigId,
-    provenance: bool,
+    (provenance, objects_current): (bool, bool),
     workers_override: Option<usize>,
 ) -> Result<ConfigTargets, ResolveError> {
     paths.index_generated(model, config)?;
     validate_file_sets(model, paths, config)?;
-    paths.index_objects(model, config);
+    if !(objects_current && paths.objects_config() == Some(config)) {
+        paths.index_objects(model, config);
+    }
     let non_imported: Vec<(TargetId, &Target)> = model
         .targets()
         .filter(|(_, target)| !target.is_imported())
@@ -1913,4 +1986,43 @@ mod parallel_tests {
         assert!(!may_probe_ninja_cxx_dyndep(&model, &paths));
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn string_expressions_stop_object_index_reuse() -> Result<(), Box<dyn std::error::Error>> {
+    use rcmake_model::{BT, DirId, LinkItem, Target, TargetKind, TargetOrigin};
+
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/src".into(), "/build".into());
+    let mut app = Target::new(
+        "app".into(),
+        TargetKind::Executable,
+        TargetOrigin::Normal,
+        DirId::ROOT,
+        Default::default(),
+        Default::default(),
+    );
+    app.sources
+        .push(BT::new("main.c".into(), Default::default()));
+    let id = model.add_target(app)?;
+    assert!(!may_vary_between_evaluations(&model));
+
+    // A property that a source expression can read through `$<TARGET_PROPERTY>`.
+    let app = model.target_mut(id).ok_or("missing app")?;
+    app.props
+        .set("SEED".into(), "$<STRING:RANDOM,LENGTH:4>".into());
+    assert!(may_vary_between_evaluations(&model));
+
+    let app = model.target_mut(id).ok_or("missing app")?;
+    app.props.unset(b"SEED");
+    app.usage.link_libraries = Some(vec![LinkItem {
+        text: BT::new("$<STRING:TIMESTAMP>".into(), Default::default()),
+        lookup_dir: DirId::ROOT,
+        opens_lookup_scope: false,
+        closes_lookup_scope: false,
+        scope: None,
+    }]);
+    assert!(may_vary_between_evaluations(&model));
+    Ok(())
 }

@@ -19,7 +19,7 @@ pub(super) fn lower(
     targets: &[ResolvedTarget],
     configs: &[ConfigId],
     set: &RuntimeDependencyInstall,
-    eval: &mut EvaluateInstall<'_>,
+    (eval, usage): (&mut EvaluateInstall<'_>, &UsageResolver<'_>),
     actions: &mut Vec<InstallAction>,
 ) -> Result<(), ResolveError> {
     let members = members(model, &set.name);
@@ -30,14 +30,13 @@ pub(super) fn lower(
     } else {
         configs
     };
-    let usage = UsageResolver::new(model);
     let apple = set.framework.is_some();
     let dll = super::super::artifacts::is_dll_platform(model, set.dir);
     for config in configs {
         let groups = std::iter::once((false, &set.library))
             .chain(set.framework.iter().map(|options| (true, options)))
             .filter(|(_, options)| matches_config(options, config));
-        let inputs = Inputs::new(model, targets, &usage, &members, config);
+        let inputs = Inputs::new(model, targets, usage, &members, config);
         if inputs.files.iter().all(Vec::is_empty) {
             continue;
         }

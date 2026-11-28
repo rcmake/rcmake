@@ -114,12 +114,15 @@ type TargetSelection<'a> = (
 pub(super) fn lower(
     model: &ProjectModel,
     (index, rule): (usize, &InstallRule),
-    (targets, configs, (ids, dependencies), edits, strip): (
+    (targets, configs, (ids, dependencies), edits, (strip, usage)): (
         &[ResolvedTarget],
         &[ConfigId],
         TargetSelection<'_>,
         &RuntimeEdits,
-        &mut super::strip::Tools<'_>,
+        (
+            &mut super::strip::Tools<'_>,
+            &mut crate::usage::UsageResolver<'_>,
+        ),
     ),
     recorded: &[&[u8]],
     manifest: &mut InstallManifest,
@@ -553,9 +556,9 @@ pub(super) fn lower(
                         stub_options.configurations = vec![target.config.0.clone()];
                     }
                     eval_destination(&mut stub_options, raw.dir, &target.config, rule, eval)?;
-                    let usage = crate::usage::UsageResolver::new(model);
+                    let fresh: &crate::usage::UsageResolver<'_> = usage.fresh();
                     let path = |kind| {
-                        usage.artifact(*id, kind, rcmake_genex::ArtifactPart::Full, &target.config)
+                        fresh.artifact(*id, kind, rcmake_genex::ArtifactPart::Full, &target.config)
                     };
                     let stubs = crate::ArtifactSet {
                         file: Some(stub.clone()),
@@ -651,7 +654,7 @@ pub(super) fn lower(
                 continue;
             };
             let expand_headers = super::has_genex(headers);
-            let eval_headers = |config: &ConfigId| -> Result<Vec<BString>, ResolveError> {
+            let mut eval_headers = |config: &ConfigId| -> Result<Vec<BString>, ResolveError> {
                 let evaluated = if expand_headers {
                     let context = rcmake_genex::EvalContext {
                         config: config.clone(),
@@ -663,11 +666,10 @@ pub(super) fn lower(
                         },
                         ..rcmake_genex::EvalContext::default()
                     };
-                    let mut usage = crate::usage::UsageResolver::new(model);
                     rcmake_genex::evaluate(
                         &rcmake_genex::parse(headers)?,
                         &context,
-                        &mut usage.host(raw.dir),
+                        &mut usage.fresh().host(raw.dir),
                     )?
                     .0
                 } else {

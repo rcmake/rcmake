@@ -36,8 +36,7 @@ pub(super) struct Commands<'a> {
     dir_outputs: IndexMap<DirId, IndexSet<BString>>,
     pub(super) byproduct_owners: IndexMap<BString, TargetId>,
     attachments: attachments::Attachments,
-    command_dirs: Vec<DirId>,
-    inputs: Vec<Vec<BString>>,
+    trace_inputs: Vec<Vec<(BString, Option<BString>)>>,
     pub(super) codegen: IndexSet<usize>,
     pub(super) native_steps: IndexSet<usize>,
     pub(super) owners: IndexMap<usize, crate::CustomOutputOwners>,
@@ -78,8 +77,7 @@ pub(crate) fn validate_custom_commands(
         dir_outputs: IndexMap::new(),
         byproduct_owners: IndexMap::new(),
         attachments: attachments::Attachments::default(),
-        command_dirs: Vec::new(),
-        inputs: Vec::new(),
+        trace_inputs: Vec::new(),
         codegen: IndexSet::new(),
         native_steps: IndexSet::new(),
         owners: IndexMap::new(),
@@ -117,6 +115,15 @@ fn combine(errors: Vec<ResolveError>) -> Option<ResolveError> {
     Some(ResolveError::Message(diagnostics.into()))
 }
 
+/// One lowered custom command: its step, the targets that it depends on, and
+/// its trace inputs. Each trace input is a file dependency and, for a relative
+/// name, the binary-directory path that the dependency trace tries next.
+type LoweredCommand = (
+    CustomStep,
+    IndexSet<TargetId>,
+    Vec<(BString, Option<BString>)>,
+);
+
 impl<'a> Commands<'a> {
     pub(super) fn new(
         model: &'a ProjectModel,
@@ -137,8 +144,7 @@ impl<'a> Commands<'a> {
             dir_outputs: IndexMap::new(),
             byproduct_owners: attachments::byproduct_owners(model, config, usage)?,
             attachments: attachments::Attachments::default(),
-            command_dirs: Vec::new(),
-            inputs: Vec::new(),
+            trace_inputs: Vec::new(),
             codegen: IndexSet::new(),
             native_steps: IndexSet::new(),
             owners: IndexMap::new(),
@@ -153,13 +159,14 @@ impl<'a> Commands<'a> {
             .filter(|(_, command)| command.kind == CustomCommandKind::Output)
         {
             // CMake reports the errors of every command, not only of the first one.
-            let (step, dependencies) = match commands.lower_command(id, command, usage) {
-                Ok(lowered) => lowered,
-                Err(error) => {
-                    errors.push(error);
-                    continue;
-                }
-            };
+            let (step, dependencies, trace_inputs) =
+                match commands.lower_command(id, command, usage) {
+                    Ok(lowered) => lowered,
+                    Err(error) => {
+                        errors.push(error);
+                        continue;
+                    }
+                };
             let index = steps.len();
             if !commands
                 .attachments
@@ -209,8 +216,7 @@ impl<'a> Commands<'a> {
             for path in file_outputs {
                 commands.file_outputs.entry(path.clone()).or_insert(index);
             }
-            commands.command_dirs.push(command.dir);
-            commands.inputs.push(step.depends.clone());
+            commands.trace_inputs.push(trace_inputs);
             commands.dependencies.push(dependencies);
             push(steps, BuildStep::Custom(step));
         }
@@ -261,7 +267,7 @@ impl<'a> Commands<'a> {
         id: CommandId,
         command: &CustomCommand,
         usage: &mut UsageResolver<'_>,
-    ) -> Result<(CustomStep, IndexSet<TargetId>), ResolveError> {
+    ) -> Result<LoweredCommand, ResolveError> {
         let binary = &self.model.dir(command.dir).binary_dir;
         let artifact_dependencies = RefCell::new(IndexSet::new());
         let paths = usage.source_paths();
@@ -306,6 +312,25 @@ impl<'a> Commands<'a> {
 
         let cmp0212 = command.policies.get(PolicyId::new(212));
         let mut target_dependencies = IndexSet::new();
+        let mut depends_cross = IndexSet::new();
+        let mut depends_local = IndexSet::new();
+        let mut trace_map: std::collections::BTreeMap<BString, (BString, Option<BString>)> =
+            std::collections::BTreeMap::new();
+        // `cmCustomCommand::SetMainDependency` prepends `MAIN_DEPENDENCY` before
+        // explicit `DEPENDS`, preserving list order and multiplicity for Ninja
+        // inputs while feeding the trace queue sorted, unique evaluated spellings
+        // (`cmTargetTraceDependencies::CheckCustomCommand`).
+        if let Some(main_dep) = &command.main_dependency {
+            for dep in list::split(&eval.value(main_dep)?, list::Empty::Drop) {
+                depends.push(self.resolve_file_dependency(
+                    command.dir,
+                    &dep,
+                    paths,
+                    &outputs,
+                    &mut trace_map,
+                ));
+            }
+        }
         for dep in command.depends.iter().map(|entry| &entry.value) {
             for dep in list::split(&eval.value(dep)?, list::Empty::Drop) {
                 depends.push(self.dependency_path(
@@ -316,21 +341,26 @@ impl<'a> Commands<'a> {
                     command_config,
                     &outputs,
                     &mut target_dependencies,
+                    (&mut depends_cross, &mut depends_local),
+                    &mut trace_map,
                 ));
             }
         }
-        for dep in command
-            .main_dependency
-            .iter()
-            .chain(command.implicit_depends.iter().map(|(_, file)| file))
-        {
+        for dep in command.implicit_depends.iter().map(|(_, file)| file) {
             for dep in list::split(&eval.value(dep)?, list::Empty::Drop) {
-                let path = self.file_dependency(command.dir, &dep, paths, &outputs);
+                let path = self.resolve_file_dependency(
+                    command.dir,
+                    &dep,
+                    paths,
+                    &outputs,
+                    &mut trace_map,
+                );
                 if !depends.contains(&path) {
                     depends.push(path);
                 }
             }
         }
+        let trace_inputs: Vec<(BString, Option<BString>)> = trace_map.into_values().collect();
         let mut invocations = Vec::new();
         // Errors and warnings of the arguments, in evaluation order, as CMake reports them.
         let mut errors = Vec::new();
@@ -428,9 +458,10 @@ impl<'a> Commands<'a> {
             utilities
                 .commands
                 .extend(artifact_dependencies.iter().map(|(target, _)| *target));
+            utilities.depends.extend(depends_cross.iter().copied());
             utilities
-                .depends
-                .extend(target_dependencies.iter().map(|(target, _)| *target));
+                .depends_local
+                .extend(depends_local.iter().copied());
         }
         let mut next = 0;
         while let Some((id, config)) = artifact_dependencies.get_index(next).cloned() {
@@ -438,7 +469,7 @@ impl<'a> Commands<'a> {
             let Some(target) = self
                 .model
                 .target(id)
-                .filter(|_| Some(id) != command_target(command))
+                .filter(|_| Some(id) != command_target(command) || &config != self.config)
             else {
                 continue;
             };
@@ -516,7 +547,7 @@ impl<'a> Commands<'a> {
             target_dependencies: target_dependencies.into_iter().collect(),
         };
         step.byproducts.retain(|path| !step.outputs.contains(path));
-        Ok((step, dependencies))
+        Ok((step, dependencies, trace_inputs))
     }
 
     #[expect(
@@ -532,25 +563,31 @@ impl<'a> Commands<'a> {
         command_config: &ConfigId,
         own_outputs: &[BString],
         dependencies: &mut IndexSet<(TargetId, ConfigId)>,
+        (depends_cross, depends_local): (&mut IndexSet<TargetId>, &mut IndexSet<TargetId>),
+        trace_map: &mut std::collections::BTreeMap<BString, (BString, Option<BString>)>,
     ) -> BString {
         let name = Lexical::new(dep).filename();
         if !name.is_empty() {
+            let is_full = paths.map_or_else(
+                || crate::usage::paths::full_path_for_model(self.model, dir, dep),
+                |paths| crate::usage::paths::full_path_for_host(self.model, dir, paths.host, dep),
+            );
             let mut found = self.model.find_target(dir, name);
-            if found.is_none()
-                && cmp0212 != PolicyStatus::New
-                && let Some(stripped) = name.strip_suffix(b".exe")
-            {
-                found = self.model.find_target(dir, stripped);
+            if found.is_none() && (is_full || cmp0212 != PolicyStatus::New) {
+                let exe_suffix = definition(self.model, dir, b"CMAKE_EXECUTABLE_SUFFIX")
+                    .filter(|suffix| !suffix.is_empty())
+                    .map(|suffix| suffix.as_slice());
+                if let Some(stripped) = exe_suffix
+                    .and_then(|suffix| name.strip_suffix(suffix))
+                    .or_else(|| name.strip_suffix(b".exe"))
+                {
+                    found = self.model.find_target(dir, stripped);
+                }
             }
             if let Some(id) = found
                 && let Some(target) = self.model.target(id)
             {
-                let full_path_mismatch = if paths.map_or_else(
-                    || crate::usage::paths::full_path_for_model(self.model, dir, dep),
-                    |paths| {
-                        crate::usage::paths::full_path_for_host(self.model, dir, paths.host, dep)
-                    },
-                ) {
+                let full_path_mismatch = if is_full {
                     let target_dir = if matches!(
                         target.kind,
                         TargetKind::Executable
@@ -566,12 +603,17 @@ impl<'a> Commands<'a> {
                         BString::default()
                     };
                     let dep_dir = super::collapse(b"", Lexical::new(dep).parent());
-                    dep_dir != target_dir
+                    target_dir.is_empty() || dep_dir != target_dir
                 } else {
                     false
                 };
                 if !full_path_mismatch {
                     dependencies.insert((id, command_config.clone()));
+                    if is_full {
+                        depends_local.insert(id);
+                    } else {
+                        depends_cross.insert(id);
+                    }
                     return self.artifact(id, target, command_config).map_or_else(
                         || {
                             if command_config == self.config {
@@ -587,7 +629,32 @@ impl<'a> Commands<'a> {
                 }
             }
         }
-        self.file_dependency(dir, dep, paths, own_outputs)
+        self.resolve_file_dependency(dir, dep, paths, own_outputs, trace_map)
+    }
+
+    fn resolve_file_dependency(
+        &self,
+        dir_id: DirId,
+        dep: &BString,
+        paths: Option<&SourcePaths<'_>>,
+        own_outputs: &[BString],
+        trace_map: &mut std::collections::BTreeMap<BString, (BString, Option<BString>)>,
+    ) -> BString {
+        let file_input = self.file_dependency(dir_id, dep, paths, own_outputs);
+        // `cmTargetTraceDependencies::FollowName` checks the raw name first and
+        // only falls back to the current binary directory if the first lookup
+        // finds no producer.
+        let fallback = if !crate::file_is_full_path(dep) && !Lexical::new(dep).absolute() {
+            let binary = absolute_path(&self.model.dir(dir_id).binary_dir, dep);
+            let binary_rel = build_relative(self.model, &binary);
+            (binary_rel != file_input).then_some(binary_rel)
+        } else {
+            None
+        };
+        trace_map
+            .entry(dep.clone())
+            .or_insert_with(|| (file_input.clone(), fallback));
+        file_input
     }
 
     fn file_dependency(
@@ -597,40 +664,76 @@ impl<'a> Commands<'a> {
         paths: Option<&SourcePaths<'_>>,
         own_outputs: &[BString],
     ) -> BString {
+        if crate::file_is_full_path(dep) || Lexical::new(dep).absolute() {
+            return build_relative(self.model, &Lexical::new(dep).normalize());
+        }
         let dir = self.model.dir(dir_id);
         let source = absolute_path(&dir.source_dir, dep);
         let binary = absolute_path(&dir.binary_dir, dep);
-        let source_rel = build_relative(self.model, &source);
-        let has_earlier_source_record = self.source_attachment(dir_id, &source_rel).is_some()
-            || dir.source_props.get(&source).is_some_and(|props| {
-                props.get(b"\0rcmake-source-absolute").is_some()
-                    && props.get(b"\0rcmake-source-binary-alternative").is_none()
-            });
-        if !Lexical::new(dep).absolute()
-            && !has_earlier_source_record
-            && !own_outputs.iter().any(|output| output == &binary)
-            && (paths.is_some_and(|paths| paths.is_custom_output_in_dir(dir_id, &binary))
+        let source_exists = paths.is_some_and(|paths| {
+            paths
+                .host
+                .metadata(
+                    &rcmake_host::path::to_native(&source),
+                    rcmake_host::Follow::Yes,
+                )
+                .is_ok()
+        });
+        let known_extension =
+            sources::is_known_extension(self.model, dir_id, Lexical::new(dep).filename());
+        let src_entry = dir.source_props.get_full(&source);
+        // `cmSourceFileLocation::UpdateExtension` resolves unknown extensions
+        // that exist in the source tree to `source_dir` before matching against
+        // registered directory sources (`cmLocalGenerator::GetRealFileDependency`).
+        if !known_extension && source_exists {
+            if let Some((_, _, src_props)) = src_entry
+                && let Some(location) = src_props.get(b"\0rcmake-source-location")
+            {
+                return build_relative(self.model, location);
+            }
+            return build_relative(self.model, &source);
+        }
+        let bin_entry = dir.source_props.get_full(&binary);
+        let binary_registered_output = !own_outputs.iter().any(|output| output == &binary)
+            && (bin_entry.is_some()
+                || dir.generated_sources.contains(&binary)
+                || paths.is_some_and(|paths| paths.is_custom_output_in_dir(dir_id, &binary))
                 || self
                     .dir_outputs
                     .get(&dir_id)
-                    .is_some_and(|outputs| outputs.contains(&binary)))
+                    .is_some_and(|outputs| outputs.contains(&binary)));
+        if let Some((src_idx, _, src_props)) = src_entry
+            && bin_entry.is_none_or(|(bin_idx, _, _)| src_idx <= bin_idx)
         {
+            if let Some(location) = src_props.get(b"\0rcmake-source-location") {
+                return build_relative(self.model, location);
+            }
+            if src_props
+                .get(b"\0rcmake-source-binary-alternative")
+                .is_none()
+            {
+                return build_relative(self.model, &source);
+            }
+            if src_props
+                .get(b"GENERATED")
+                .is_some_and(|value| truth::is_on(value))
+                || binary_registered_output
+            {
+                return build_relative(self.model, &binary);
+            }
+            return build_relative(self.model, if source_exists { &source } else { &binary });
+        }
+        let source_rel = build_relative(self.model, &source);
+        if self.source_attachment(dir_id, &source_rel).is_some() {
+            return source_rel;
+        }
+        if binary_registered_output {
             return build_relative(self.model, &binary);
         }
-        let in_source = paths.map_or_else(
-            || dir.source_props.contains_key(&source),
-            |paths| {
-                paths
-                    .host
-                    .metadata(
-                        &rcmake_host::path::to_native(&source),
-                        rcmake_host::Follow::Yes,
-                    )
-                    .is_ok()
-                    || paths.is_source_dependency(dir, &source, &binary)
-            },
-        );
-        build_relative(self.model, if in_source { &source } else { &binary })
+        if source_exists {
+            return source_rel;
+        }
+        build_relative(self.model, &binary)
     }
 
     fn artifact(&self, id: TargetId, target: &Target, config: &ConfigId) -> Option<BString> {
@@ -668,7 +771,8 @@ impl<'a> Commands<'a> {
                 if event.is_some() && shared && self.is_cross() {
                     continue;
                 }
-                let (mut step, command_deps) = self.lower_command(command_id, command, usage)?;
+                let (mut step, command_deps, trace_inputs) =
+                    self.lower_command(command_id, command, usage)?;
                 if event.is_none()
                     && self.model.generator.is_some_and(GeneratorKind::is_ninja)
                     && let Some(target) = self.model.target(id)
@@ -684,12 +788,11 @@ impl<'a> Commands<'a> {
                     step.outputs.push(output);
                 }
                 dependencies.extend(command_deps);
-                let producers: Vec<_> = step
-                    .depends
+                let producers: Vec<_> = trace_inputs
                     .iter()
-                    .filter_map(|path| {
-                        self.producer(path)
-                            .or_else(|| self.source_attachment(command.dir, path))
+                    .filter_map(|(primary, fallback)| {
+                        self.producer(primary)
+                            .or_else(|| fallback.as_ref().and_then(|alt| self.producer(alt)))
                     })
                     .collect();
                 if event.is_some() {
@@ -772,14 +875,13 @@ impl<'a> Commands<'a> {
     }
 
     fn input_producers(&self, step: usize) -> impl DoubleEndedIterator<Item = usize> + '_ {
-        let dir = self.command_dirs.get(step).copied();
-        self.inputs
+        self.trace_inputs
             .get(step)
             .into_iter()
             .flatten()
-            .filter_map(move |path| {
-                self.producer(path)
-                    .or_else(|| dir.and_then(|dir| self.source_attachment(dir, path)))
+            .filter_map(move |(primary, fallback)| {
+                self.producer(primary)
+                    .or_else(|| fallback.as_ref().and_then(|alt| self.producer(alt)))
                     .filter(|&producer| producer != step)
             })
     }
@@ -1316,6 +1418,180 @@ mod tests {
             explicit_step.depends.iter().any(|dep| dep == "tool"),
             "explicit DEPENDS tool must record file input: {:?}",
             explicit_step.depends
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn relative_unknown_ext_prefers_source_dir_and_traces_binary_producer_separately()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::path::Path;
+
+        use rcmake_diag::{Backtrace, PolicyMap};
+        use rcmake_host::PureHost;
+        use rcmake_model::{
+            BT, CustomCommand, CustomCommandKind, DirId, GeneratorKind, ProjectModel, Target,
+            TargetKind, TargetOrigin,
+        };
+
+        let host = PureHost::default();
+        host.seed_file(Path::new("/src/libclang.exports"), b"clang_getVersion\n")?;
+        host.seed_file(Path::new("/src/test.qrc"), b"<RCC/>\n")?;
+
+        let mut model = ProjectModel::default();
+        model.generator = Some(GeneratorKind::Ninja);
+        model.set_root_dirs("/src".into(), "/build".into());
+        model.mark_generated(DirId::ROOT, "/build/libclang.exports".into());
+
+        // Custom command producing binary-dir `libclang.exports`.
+        let mut prod = CustomCommand::new(
+            DirId::ROOT,
+            CustomCommandKind::Output,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        prod.outputs.push(BT::new(
+            "/build/libclang.exports".into(),
+            Backtrace::default(),
+        ));
+        prod.depends
+            .push(BT::new("libclang.exports".into(), Backtrace::default()));
+        prod.command_lines.push(vec![
+            "/bin/cp".into(),
+            "/src/libclang.exports".into(),
+            "/build/libclang.exports".into(),
+        ]);
+        model.add_command(prod)?;
+
+        // Another command depending on relative `libclang.exports` must resolve
+        // the file input to `/src/libclang.exports` while tracing `prod`.
+        let consumer_target = Target::new(
+            "consumer".into(),
+            TargetKind::Utility,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        let consumer_id = model.add_target(consumer_target)?;
+        let mut util_cmd = CustomCommand::new(
+            DirId::ROOT,
+            CustomCommandKind::Utility(consumer_id),
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        util_cmd
+            .depends
+            .push(BT::new("libclang.exports".into(), Backtrace::default()));
+        util_cmd.command_lines.push(vec!["/bin/true".into()]);
+        model.add_command(util_cmd)?;
+
+        // MAIN_DEPENDENCY must precede explicit DEPENDS (preserving order and multiplicity)
+        // and must not be pulled in via another command's file DEPENDS.
+        let mut qrc_cmd = CustomCommand::new(
+            DirId::ROOT,
+            CustomCommandKind::Output,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        qrc_cmd
+            .outputs
+            .push(BT::new("/build/qrc_test.cpp".into(), Backtrace::default()));
+        qrc_cmd.main_dependency = Some("/src/test.qrc".into());
+        qrc_cmd.depends.push(BT::new(
+            "/src/libclang.exports".into(),
+            Backtrace::default(),
+        ));
+        qrc_cmd
+            .depends
+            .push(BT::new("/src/test.qrc".into(), Backtrace::default()));
+        qrc_cmd.command_lines.push(vec!["/bin/true".into()]);
+        model.add_command(qrc_cmd)?;
+
+        let watcher_id = model.add_target(Target::new(
+            "watcher".into(),
+            TargetKind::Utility,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        ))?;
+        let mut watch_cmd = CustomCommand::new(
+            DirId::ROOT,
+            CustomCommandKind::Utility(watcher_id),
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        watch_cmd
+            .depends
+            .push(BT::new("/src/test.qrc".into(), Backtrace::default()));
+        watch_cmd.command_lines.push(vec!["/bin/true".into()]);
+        model.add_command(watch_cmd)?;
+
+        let result = crate::resolve(&model, &host, &[ConfigId::default()])?;
+        let graph = result.graphs.first().ok_or("missing build graph")?;
+        let prod_idx = graph
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    step,
+                    crate::BuildStep::Custom(custom)
+                        if custom.outputs.iter().any(|out| out == "libclang.exports")
+                )
+            })
+            .ok_or("missing prod step")?;
+        let qrc_idx = graph
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    step,
+                    crate::BuildStep::Custom(custom)
+                        if custom.outputs.iter().any(|out| out == "qrc_test.cpp")
+                )
+            })
+            .ok_or("missing qrc step")?;
+        if let crate::BuildStep::Custom(custom) = &graph.steps[qrc_idx] {
+            assert_eq!(
+                custom.depends,
+                vec!["/src/test.qrc", "/src/libclang.exports", "/src/test.qrc"]
+            );
+        }
+        let consumer_graph = graph
+            .targets
+            .iter()
+            .find(|target| target.name == "consumer")
+            .ok_or("missing consumer target")?;
+        assert!(
+            consumer_graph.steps.contains(&prod_idx),
+            "consumer should trace binary producer of relative libclang.exports"
+        );
+        let consumer_util = consumer_graph
+            .steps
+            .iter()
+            .filter_map(|&idx| match &graph.steps[idx] {
+                crate::BuildStep::Custom(custom)
+                    if custom
+                        .outputs
+                        .iter()
+                        .any(|out| out == "CMakeFiles/consumer") =>
+                {
+                    Some(custom)
+                }
+                _ => None,
+            })
+            .next()
+            .ok_or("missing consumer util step")?;
+        assert_eq!(consumer_util.depends, vec!["/src/libclang.exports"]);
+        let watcher_graph = graph
+            .targets
+            .iter()
+            .find(|target| target.name == "watcher")
+            .ok_or("missing watcher target")?;
+        assert!(
+            !watcher_graph.steps.contains(&qrc_idx),
+            "DEPENDS on MAIN_DEPENDENCY must not pull in unrelated custom command"
         );
         Ok(())
     }

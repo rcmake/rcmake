@@ -183,19 +183,6 @@ pub(crate) fn compute(
         .map(|target| ((target.id, &target.config), target))
         .collect();
     let link_items = LinkItems::collect(model, configs, &resolved, &graph.nodes, paths, usage)?;
-    let mut artifact_to_target = IndexMap::<BString, TargetId>::new();
-    for target in targets {
-        for artifact in target
-            .artifacts
-            .file
-            .iter()
-            .chain(target.artifacts.linker_file.iter())
-        {
-            artifact_to_target
-                .entry(crate::lower::build_relative(model, artifact))
-                .or_insert(target.id);
-        }
-    }
     let mut attached = IndexMap::<TargetId, Vec<rcmake_model::CommandId>>::new();
     for (command_id, command) in model.commands() {
         if let CustomCommandKind::Utility(owner)
@@ -208,7 +195,7 @@ pub(crate) fn compute(
     // utility items (`AddTargetDepend` for a target outside the build system).
     for (id, target) in model.targets() {
         if target.is_imported() {
-            let utilities = utility_items(model, (id, target), &[], graphs, &artifact_to_target);
+            let utilities = utility_items(model, (id, target), &[], graphs);
             if !utilities.is_empty() {
                 graph.utilities.insert(id, utilities);
             }
@@ -219,7 +206,7 @@ pub(crate) fn compute(
             continue;
         };
         let commands = attached.get(&id).map_or(&[][..], Vec::as_slice);
-        let utilities = utility_items(model, (id, target), commands, graphs, &artifact_to_target);
+        let utilities = utility_items(model, (id, target), commands, graphs);
         graph.utilities.insert(id, utilities);
         let traced = traced_sources(model, id, target, graphs);
         if !traced.is_empty() {
@@ -512,7 +499,6 @@ fn utility_items(
     (id, target): (TargetId, &Target),
     commands: &[rcmake_model::CommandId],
     graphs: &[BuildGraph],
-    artifact_to_target: &IndexMap<BString, TargetId>,
 ) -> Vec<UtilityItem> {
     // `cmTarget::Utilities` is keyed by name and cross flag. The first entry keeps its backtrace.
     let mut items = IndexMap::<(TargetId, bool), Backtrace>::new();
@@ -526,37 +512,15 @@ fn utility_items(
             add(dependency, false, &entry.backtrace);
         }
     }
-    let mut attached_bare_depends = IndexSet::new();
     for &command_id in commands {
         let Some(command) = model.command(command_id) else {
             continue;
         };
         for graph in graphs {
             add_command_utilities(graph, command_id, &command.backtrace, &mut add);
-            if let Some(utilities) = graph.command_utilities.get(&command_id) {
-                attached_bare_depends.extend(utilities.depends.iter().copied());
-            }
         }
     }
     for graph in graphs {
-        if let Some(graph_idx) = graph.target_ids.iter().position(|&tid| tid == id)
-            && let Some(graph_target) = graph.targets.get(graph_idx)
-        {
-            for &step_idx in &graph_target.steps {
-                if !graph.custom_output_owners.contains_key(&step_idx)
-                    && let Some(crate::BuildStep::Custom(custom)) = graph.steps.get(step_idx)
-                {
-                    for dep in &custom.depends {
-                        if let Some(&owner) = artifact_to_target.get(dep)
-                            && owner != id
-                            && !attached_bare_depends.contains(&owner)
-                        {
-                            add(owner, false, &Backtrace::default());
-                        }
-                    }
-                }
-            }
-        }
         for step in graph.custom_source_steps.get(&id).into_iter().flatten() {
             let Some(command_id) = graph
                 .custom_output_owners
@@ -582,23 +546,6 @@ fn utility_items(
                 _ => {}
             }
             add_command_utilities(graph, command_id, &command.backtrace, &mut add);
-            // Match `cmTargetTraceDependencies.cxx`: an absolute artifact path in
-            // `DEPENDS` matching another target's output records `cross = false`,
-            // while a bare target name in `DEPENDS` records `cross = true`.
-            if let Some(crate::BuildStep::Custom(custom)) = graph.steps.get(*step) {
-                let bare_depends = graph
-                    .command_utilities
-                    .get(&command_id)
-                    .map(|utilities| &utilities.depends);
-                for dep in &custom.depends {
-                    if let Some(&owner) = artifact_to_target.get(dep)
-                        && owner != id
-                        && !bare_depends.is_some_and(|set| set.contains(&owner))
-                    {
-                        add(owner, false, &Backtrace::default());
-                    }
-                }
-            }
         }
     }
     if let Some(reuse) = target
@@ -619,7 +566,8 @@ fn utility_items(
 }
 
 /// Add the utilities of one command: programs and generator expression targets
-/// first, then bare `DEPENDS` targets without a backtrace (`CheckCustomCommand`).
+/// first, then relative (`cross = true`) and full-path (`cross = false`)
+/// `DEPENDS` targets without a backtrace (`CheckCustomCommand`).
 fn add_command_utilities(
     graph: &BuildGraph,
     command: rcmake_model::CommandId,
@@ -634,6 +582,9 @@ fn add_command_utilities(
     }
     for &dependency in &utilities.depends {
         add(dependency, true, &Backtrace::default());
+    }
+    for &dependency in &utilities.depends_local {
+        add(dependency, false, &Backtrace::default());
     }
 }
 
@@ -1735,25 +1686,411 @@ mod tests {
             crate::CommandUtilities {
                 commands: IndexSet::from([tool]),
                 depends: IndexSet::from([bare]),
+                depends_local: IndexSet::from([tool]),
             },
         );
-        let artifact_to_target = IndexMap::from([
-            (BString::from("bin/tool"), tool),
-            (BString::from("bin/bare"), bare),
-        ]);
         let app_target = model.target(app).ok_or("missing app")?;
-        let items = utility_items(
-            &model,
-            (app, app_target),
-            &[cmd],
-            &[graph],
-            &artifact_to_target,
-        );
+        let items = utility_items(&model, (app, app_target), &[cmd], &[graph]);
         let flags: Vec<(TargetId, bool)> =
             items.iter().map(|item| (item.target, item.cross)).collect();
         // `COMMAND tool` -> cross = true; bare `DEPENDS bare` -> cross = true;
-        // artifact path `bin/tool` in `DEPENDS` -> cross = false.
+        // full-path `DEPENDS /build/bin/tool` -> cross = false.
         assert_eq!(flags, vec![(tool, true), (bare, true), (tool, false)]);
+        Ok(())
+    }
+
+    #[test]
+    fn custom_output_name_and_mismatched_dir_do_not_emit_duplicate_utilities()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::path::Path;
+
+        use rcmake_diag::PolicyMap;
+        use rcmake_host::PureHost;
+        use rcmake_model::{BT, CustomCommand, DirId, TargetOrigin};
+
+        let mut model = ProjectModel::default();
+        model.generator = Some(rcmake_model::GeneratorKind::Ninja);
+        model.set_root_dirs("/src".into(), "/build".into());
+        let src = || vec![BT::new("a.c".into(), Backtrace::default())];
+        let mut wrap = Target::new(
+            "WrapHierarchy".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        wrap.sources = src();
+        wrap.props
+            .set("OUTPUT_NAME".into(), "vtkWrapHierarchy-9.5".into());
+        let wrap_id = model.add_target(wrap)?;
+        let mut tool = Target::new(
+            "tool".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        tool.sources = src();
+        let _tool_id = model.add_target(tool)?;
+        let mut win_tool = Target::new(
+            "win_tool".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        win_tool.sources = src();
+        let win_tool_id = model.add_target(win_tool)?;
+        let mut rel_tool = Target::new(
+            "rel_tool".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        rel_tool.sources = src();
+        let rel_tool_id = model.add_target(rel_tool)?;
+        // Colliding target pair (`capnp` lib + `capnp_tool` executable with `OUTPUT_NAME capnp`).
+        let mut capnp = Target::new(
+            "capnp".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        capnp.sources = src();
+        let _capnp_id = model.add_target(capnp)?;
+        let mut capnp_tool = Target::new(
+            "capnp_tool".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        capnp_tool.sources = src();
+        capnp_tool.props.set("OUTPUT_NAME".into(), "capnp".into());
+        let capnp_tool_id = model.add_target(capnp_tool)?;
+
+        let mut custom_cmd = CustomCommand::new(
+            DirId::ROOT,
+            CustomCommandKind::Output,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        custom_cmd
+            .outputs
+            .push(BT::new("/build/gen.c".into(), Backtrace::default()));
+        custom_cmd.command_lines.push(vec!["WrapHierarchy".into()]);
+        custom_cmd.depends.extend([
+            BT::new("capnp_tool".into(), Backtrace::default()),
+            BT::new("/elsewhere/bin/tool".into(), Backtrace::default()),
+            BT::new("/build/win_tool.exe".into(), Backtrace::default()),
+            BT::new("sub/rel_tool".into(), Backtrace::default()),
+        ]);
+        model.add_command(custom_cmd)?;
+
+        let mut consumer = Target::new(
+            "consumer".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        consumer
+            .sources
+            .push(BT::new("/build/gen.c".into(), Backtrace::default()));
+        let consumer_id = model.add_target(consumer)?;
+
+        let host = PureHost::default();
+        host.seed_file(Path::new("/src/a.c"), b"int f(void){return 0;}\n")?;
+        let resolved = crate::resolve(&model, &host, &[ConfigId::default()])?;
+        let flags: Vec<(TargetId, bool)> = resolved
+            .target_depends
+            .utility_items(consumer_id)
+            .iter()
+            .map(|item| (item.target, item.cross))
+            .collect();
+        // `capnp_tool` (OUTPUT_NAME `capnp`) must emit ONLY `(capnp_tool_id, true)`, NOT `capnp`;
+        // `/elsewhere/bin/tool` has the wrong output directory;
+        // `/build/win_tool.exe` strips `.exe` and matches `win_tool` in `/build` (`cross = false`);
+        // relative `sub/rel_tool` keeps `cross = true`.
+        assert_eq!(
+            flags,
+            vec![
+                (wrap_id, true),
+                (capnp_tool_id, true),
+                (rel_tool_id, true),
+                (win_tool_id, false),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn moc_autogen_and_custom_command_preserve_distinct_cross_rows_and_dedup_add_dependencies()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::path::Path;
+
+        use rcmake_diag::{Frame, FrameKind, PolicyMap};
+        use rcmake_host::PureHost;
+        use rcmake_model::{BT, CustomCommand, DirId, TargetOrigin};
+
+        let trace = |line| {
+            Backtrace::default().push(Frame {
+                file: b"/src/CMakeLists.txt".as_slice().into(),
+                line,
+                name: None,
+                kind: FrameKind::Command,
+            })
+        };
+        let mut model = ProjectModel::default();
+        model.generator = Some(rcmake_model::GeneratorKind::Ninja);
+        model.set_root_dirs("/src".into(), "/build".into());
+        let src = || vec![BT::new("a.c".into(), trace(1))];
+
+        let mut moc = Target::new(
+            "moc".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            trace(2),
+            PolicyMap::default(),
+        );
+        moc.sources = src();
+        moc.props
+            .set("RUNTIME_OUTPUT_DIRECTORY".into(), "/build/libexec".into());
+        let moc_id = model.add_target(moc)?;
+
+        // AUTOGEN-style timestamp command referencing moc by full path (`cross = false`).
+        let mut stamp_core = CustomCommand::new(
+            DirId::ROOT,
+            CustomCommandKind::Output,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        stamp_core.outputs.push(BT::new(
+            "/build/core_timestamp".into(),
+            Backtrace::default(),
+        ));
+        stamp_core
+            .depends
+            .push(BT::new("/build/libexec/moc".into(), Backtrace::default()));
+        stamp_core.command_lines.push(vec!["true".into()]);
+        model.add_command(stamp_core)?;
+
+        // Metatypes-style custom command referencing moc by target name (`cross = true`).
+        let mut meta_core = CustomCommand::new(
+            DirId::ROOT,
+            CustomCommandKind::Output,
+            trace(20),
+            PolicyMap::default(),
+        );
+        meta_core
+            .outputs
+            .push(BT::new("/build/core_meta.json".into(), trace(20)));
+        meta_core.depends.push(BT::new("moc".into(), trace(20)));
+        meta_core.command_lines.push(vec!["moc".into()]);
+        model.add_command(meta_core)?;
+
+        let mut qt_core = Target::new(
+            "QtCore".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            trace(21),
+            PolicyMap::default(),
+        );
+        qt_core.sources.extend([
+            BT::new("a.c".into(), trace(21)),
+            BT::new("/build/core_timestamp".into(), Backtrace::default()),
+            BT::new("/build/core_meta.json".into(), trace(21)),
+        ]);
+        let qt_core_id = model.add_target(qt_core)?;
+
+        // tst_qmake pattern: explicit add_dependencies(tst_qmake moc) + AUTOGEN stamp full-path moc.
+        let mut stamp_qmake = CustomCommand::new(
+            DirId::ROOT,
+            CustomCommandKind::Output,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        stamp_qmake.outputs.push(BT::new(
+            "/build/qmake_timestamp".into(),
+            Backtrace::default(),
+        ));
+        stamp_qmake
+            .depends
+            .push(BT::new("/build/libexec/moc".into(), Backtrace::default()));
+        stamp_qmake.command_lines.push(vec!["true".into()]);
+        model.add_command(stamp_qmake)?;
+
+        let mut tst_qmake = Target::new(
+            "tst_qmake".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            trace(30),
+            PolicyMap::default(),
+        );
+        tst_qmake.sources.extend([
+            BT::new("a.c".into(), trace(30)),
+            BT::new("/build/qmake_timestamp".into(), Backtrace::default()),
+        ]);
+        tst_qmake
+            .utility_deps
+            .push(BT::new("moc".into(), trace(31)));
+        let tst_qmake_id = model.add_target(tst_qmake)?;
+
+        let host = PureHost::default();
+        host.seed_file(Path::new("/src/a.c"), b"int main(void){return 0;}\n")?;
+        let resolved = crate::resolve(&model, &host, &[ConfigId::default()])?;
+
+        let core_moc: Vec<(bool, Option<u32>)> = resolved
+            .target_depends
+            .utility_items(qt_core_id)
+            .iter()
+            .filter(|item| item.target == moc_id)
+            .map(|item| (item.cross, item.backtrace.top().map(|f| f.line)))
+            .collect();
+        assert_eq!(core_moc, vec![(false, None), (true, Some(20))]);
+
+        let qmake_moc: Vec<(bool, Option<u32>)> = resolved
+            .target_depends
+            .utility_items(tst_qmake_id)
+            .iter()
+            .filter(|item| item.target == moc_id)
+            .map(|item| (item.cross, item.backtrace.top().map(|f| f.line)))
+            .collect();
+        assert_eq!(qmake_moc, vec![(false, Some(31))]);
+        Ok(())
+    }
+
+    #[test]
+    fn windows_cmp0212_new_full_path_exe_depends_records_local_utility()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::path::Path;
+
+        use rcmake_diag::{PolicyId, PolicyMap, PolicyStatus};
+        use rcmake_host::PureHost;
+        use rcmake_model::{BT, CustomCommand, DirId, TargetOrigin};
+
+        let mut model = ProjectModel::default();
+        model.generator = Some(rcmake_model::GeneratorKind::Ninja);
+        model.set_root_dirs("/src".into(), "/build".into());
+        model
+            .global
+            .props
+            .set("CMAKE_SYSTEM_NAME".into(), "Windows".into());
+        model
+            .global
+            .props
+            .set("CMAKE_EXECUTABLE_SUFFIX".into(), ".exe".into());
+
+        let mut tool = Target::new(
+            "tool".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        tool.sources
+            .push(BT::new("a.c".into(), Backtrace::default()));
+        tool.props
+            .set("RUNTIME_OUTPUT_DIRECTORY".into(), "/build/bin".into());
+        let tool_id = model.add_target(tool)?;
+
+        let mut cmp0212_new = PolicyMap::default();
+        cmp0212_new.set(PolicyId::new(212), PolicyStatus::New)?;
+        let mut full_cmd = CustomCommand::new(
+            DirId::ROOT,
+            CustomCommandKind::Output,
+            Backtrace::default(),
+            cmp0212_new,
+        );
+        full_cmd
+            .outputs
+            .push(BT::new("/build/gen_full.c".into(), Backtrace::default()));
+        full_cmd
+            .depends
+            .push(BT::new("/build/bin/tool.exe".into(), Backtrace::default()));
+        full_cmd.command_lines.push(vec!["true".into()]);
+        model.add_command(full_cmd)?;
+
+        let mut rel_cmd = CustomCommand::new(
+            DirId::ROOT,
+            CustomCommandKind::Output,
+            Backtrace::default(),
+            cmp0212_new,
+        );
+        rel_cmd
+            .outputs
+            .push(BT::new("/build/gen_rel.c".into(), Backtrace::default()));
+        rel_cmd
+            .depends
+            .push(BT::new("tool.exe".into(), Backtrace::default()));
+        rel_cmd.command_lines.push(vec!["true".into()]);
+        model.add_command(rel_cmd)?;
+
+        let mut c_full = Target::new(
+            "c_full".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            cmp0212_new,
+        );
+        c_full
+            .sources
+            .push(BT::new("/build/gen_full.c".into(), Backtrace::default()));
+        let c_full_id = model.add_target(c_full)?;
+
+        let mut c_rel = Target::new(
+            "c_rel".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            cmp0212_new,
+        );
+        c_rel
+            .sources
+            .push(BT::new("/build/gen_rel.c".into(), Backtrace::default()));
+        let c_rel_id = model.add_target(c_rel)?;
+
+        let host = PureHost::default();
+        host.seed_file(Path::new("/src/a.c"), b"int main(void){return 0;}\n")?;
+        let resolved = crate::resolve(&model, &host, &[ConfigId::default()])?;
+
+        let full_flags: Vec<(TargetId, bool)> = resolved
+            .target_depends
+            .utility_items(c_full_id)
+            .iter()
+            .map(|item| (item.target, item.cross))
+            .collect();
+        assert_eq!(
+            full_flags,
+            vec![(tool_id, false)],
+            "CMP0212=NEW full-path DEPENDS on <dir>/tool.exe must still record (tool, cross = false)"
+        );
+
+        let rel_flags: Vec<(TargetId, bool)> = resolved
+            .target_depends
+            .utility_items(c_rel_id)
+            .iter()
+            .map(|item| (item.target, item.cross))
+            .collect();
+        assert!(
+            rel_flags.is_empty(),
+            "CMP0212=NEW relative DEPENDS on tool.exe must remain a plain file dependency: {rel_flags:?}"
+        );
         Ok(())
     }
 }

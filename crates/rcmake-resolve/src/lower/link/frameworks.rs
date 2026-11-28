@@ -16,12 +16,15 @@ use crate::{LinkFragmentRole, LinkStep, ide, usage::UsageResolver};
 ///
 /// The link step depends on these files, and their directories go into the
 /// build RPATH, as for a framework that the link line names by path.
+///
+/// The evaluation uses the [`UsageResolver::plain`] session of `usage`.
 pub(super) fn named_framework_files(
     model: &ProjectModel,
     target: &Target,
     config: &ConfigId,
     step: &LinkStep,
     libraries: &[BString],
+    usage: &mut UsageResolver<'_>,
 ) -> Vec<BString> {
     if !is_darwin(model, target.dir) {
         return Vec::new();
@@ -39,7 +42,7 @@ pub(super) fn named_framework_files(
     let Some(id) = model.find_target(target.dir, &target.name) else {
         return Vec::new();
     };
-    let mut usage = UsageResolver::new(model);
+    let usage = usage.plain();
     let ctx = EvalContext {
         config: config.clone(),
         link_language: Some(step.language.clone()),

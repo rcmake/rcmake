@@ -69,6 +69,9 @@ pub(crate) fn resolve_exports(
         else {
             continue;
         };
+        if skip_install_rules(model, rule.dir) {
+            continue;
+        }
         let members = model.exports.get(set).ok_or_else(|| {
             let mut message = BString::default();
             if model.installs.iter().any(|candidate| {
@@ -250,6 +253,12 @@ pub(crate) fn resolve_exports(
         plans.push(plan);
     }
     Ok(plans)
+}
+
+fn skip_install_rules(model: &ProjectModel, dir: DirId) -> bool {
+    model
+        .definition(dir, b"CMAKE_SKIP_INSTALL_RULES")
+        .is_some_and(|value| rcmake_base::truth::is_on(value))
 }
 
 fn android_target(
@@ -859,6 +868,7 @@ fn export_target<'a>(
                         &facts.artifacts,
                         &facts.config,
                         install.map(|_| b"${_IMPORT_PREFIX}".as_slice()),
+                        usage,
                     )?
                 } else {
                     BString::default()
@@ -1341,5 +1351,280 @@ fn install_exports_rewrite_and_validate_interface_link_path_properties()
             );
         }
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn skip_install_rules_skips_install_export_validation_but_not_build_export()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::path::PathBuf;
+
+    use rcmake_diag::Backtrace;
+    use rcmake_model::{InstallOptions, TargetOrigin};
+
+    let build_model = |skip_root: bool, include_build_export: bool| -> ProjectModel {
+        let mut model = ProjectModel::default();
+        model.dir_mut(DirId::ROOT).source_dir = "/src".into();
+        model.dir_mut(DirId::ROOT).binary_dir = "/build".into();
+        if skip_root {
+            model
+                .dir_mut(DirId::ROOT)
+                .vars
+                .insert("CMAKE_SKIP_INSTALL_RULES".into(), "ON".into());
+        }
+        let priv_id = model
+            .add_target(Target::new(
+                "priv".into(),
+                TargetKind::InterfaceLibrary,
+                TargetOrigin::Normal,
+                DirId::ROOT,
+                Default::default(),
+                Default::default(),
+            ))
+            .expect("add priv");
+        let mut pub_target = Target::new(
+            "pub".into(),
+            TargetKind::InterfaceLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        pub_target
+            .props
+            .set("INTERFACE_LINK_LIBRARIES".into(), "priv".into());
+        let pub_id = model.add_target(pub_target).expect("add pub");
+        let _ = priv_id;
+        model.installs.push(InstallRule {
+            dir: DirId::ROOT,
+            kind: InstallKind::Targets {
+                targets: vec![pub_id],
+                export: Some("PubTargets".into()),
+            },
+            options: InstallOptions::default(),
+            backtrace: Backtrace::default(),
+        });
+        model.exports.insert(
+            "PubTargets".into(),
+            ExportSet {
+                name: "PubTargets".into(),
+                targets: vec![pub_id],
+                install_rules: vec![0],
+            },
+        );
+        model.installs.push(InstallRule {
+            dir: DirId::ROOT,
+            kind: InstallKind::Export {
+                set: "PubTargets".into(),
+                namespace: BString::default(),
+                file: None,
+                cxx_modules_directory: None,
+            },
+            options: InstallOptions {
+                destination: Some("share/cmake".into()),
+                ..InstallOptions::default()
+            },
+            backtrace: Backtrace::default(),
+        });
+        if include_build_export {
+            model
+                .global
+                .props
+                .set("_RCMAKE_BUILD_EXPORT_COUNT".into(), "1".into());
+            model
+                .global
+                .props
+                .set("_RCMAKE_BUILD_EXPORT_0_DIRECTORY".into(), "0".into());
+            model
+                .global
+                .props
+                .set("_RCMAKE_BUILD_EXPORT_0_ARG0".into(), "EXPORT".into());
+            model
+                .global
+                .props
+                .set("_RCMAKE_BUILD_EXPORT_0_ARG1".into(), "PubTargets".into());
+            model
+                .global
+                .props
+                .set("_RCMAKE_BUILD_EXPORT_0_ARG2".into(), "FILE".into());
+            model.global.props.set(
+                "_RCMAKE_BUILD_EXPORT_0_ARG3".into(),
+                "/build/PubTargets.cmake".into(),
+            );
+        }
+        model
+    };
+
+    let configs = vec![ConfigId(BString::default())];
+    let host = rcmake_host::PureHost::new(PathBuf::from("/src"), PathBuf::from("/usr/bin/cmake"));
+
+    // With CMAKE_SKIP_INSTALL_RULES=ON, incomplete install(EXPORT) is skipped and succeeds.
+    let skipped = crate::resolve(&build_model(true, false), &host, &configs)?;
+    assert!(skipped.exports.is_empty());
+
+    // With CMAKE_SKIP_INSTALL_RULES=OFF, incomplete install(EXPORT) still errors.
+    let err = crate::resolve(&build_model(false, false), &host, &configs)
+        .expect_err("expected incomplete install(EXPORT) error when skip is OFF");
+    let normalized = err
+        .to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        normalized.contains("that is not in any export set."),
+        "unexpected error: {err}"
+    );
+
+    // Build-tree export(EXPORT ...) is NOT skipped by CMAKE_SKIP_INSTALL_RULES=ON.
+    let err = crate::resolve(&build_model(true, true), &host, &configs)
+        .expect_err("expected build-tree export(EXPORT) to still validate when skip is ON");
+    let normalized = err
+        .to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        normalized.contains("that is not in any export set."),
+        "unexpected error: {err}"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn skip_install_rules_per_directory_keeps_catalog_for_non_skipped_exports()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::path::PathBuf;
+
+    use rcmake_diag::Backtrace;
+    use rcmake_model::{InstallOptions, TargetOrigin};
+
+    let mut model = ProjectModel::default();
+    model.dir_mut(DirId::ROOT).source_dir = "/src".into();
+    model.dir_mut(DirId::ROOT).binary_dir = "/build".into();
+    let d2 = model.add_directory(
+        DirId::ROOT,
+        "/src/d2".into(),
+        "/build/d2".into(),
+        Backtrace::default(),
+    )?;
+    model
+        .dir_mut(d2)
+        .vars
+        .insert("CMAKE_SKIP_INSTALL_RULES".into(), "ON".into());
+    let d1 = model.add_directory(
+        DirId::ROOT,
+        "/src/d1".into(),
+        "/build/d1".into(),
+        Backtrace::default(),
+    )?;
+
+    let dep_id = model.add_target(Target::new(
+        "dep".into(),
+        TargetKind::InterfaceLibrary,
+        TargetOrigin::Normal,
+        d2,
+        Default::default(),
+        Default::default(),
+    ))?;
+    let mut pub_target = Target::new(
+        "pub".into(),
+        TargetKind::InterfaceLibrary,
+        TargetOrigin::Normal,
+        d1,
+        Default::default(),
+        Default::default(),
+    );
+    pub_target
+        .props
+        .set("INTERFACE_LINK_LIBRARIES".into(), "dep".into());
+    let pub_id = model.add_target(pub_target)?;
+
+    model.installs.push(InstallRule {
+        dir: d2,
+        kind: InstallKind::Targets {
+            targets: vec![dep_id],
+            export: Some("DepTargets".into()),
+        },
+        options: InstallOptions::default(),
+        backtrace: Backtrace::default(),
+    });
+    model.exports.insert(
+        "DepTargets".into(),
+        ExportSet {
+            name: "DepTargets".into(),
+            targets: vec![dep_id],
+            install_rules: vec![0],
+        },
+    );
+    model.installs.push(InstallRule {
+        dir: d2,
+        kind: InstallKind::Export {
+            set: "DepTargets".into(),
+            namespace: "Dep::".into(),
+            file: None,
+            cxx_modules_directory: None,
+        },
+        options: InstallOptions {
+            destination: Some("share/cmake".into()),
+            ..InstallOptions::default()
+        },
+        backtrace: Backtrace::default(),
+    });
+    model.installs.push(InstallRule {
+        dir: d1,
+        kind: InstallKind::Targets {
+            targets: vec![pub_id],
+            export: Some("PubTargets".into()),
+        },
+        options: InstallOptions::default(),
+        backtrace: Backtrace::default(),
+    });
+    model.exports.insert(
+        "PubTargets".into(),
+        ExportSet {
+            name: "PubTargets".into(),
+            targets: vec![pub_id],
+            install_rules: vec![2],
+        },
+    );
+    model.installs.push(InstallRule {
+        dir: d1,
+        kind: InstallKind::Export {
+            set: "PubTargets".into(),
+            namespace: "Pub::".into(),
+            file: None,
+            cxx_modules_directory: None,
+        },
+        options: InstallOptions {
+            destination: Some("share/cmake".into()),
+            ..InstallOptions::default()
+        },
+        backtrace: Backtrace::default(),
+    });
+
+    let configs = vec![ConfigId(BString::default())];
+    let host = rcmake_host::PureHost::new(PathBuf::from("/src"), PathBuf::from("/usr/bin/cmake"));
+    let result = crate::resolve(&model, &host, &configs)?;
+    assert_eq!(result.exports.len(), 1);
+    assert_eq!(result.exports[0].set, "PubTargets");
+    assert_eq!(
+        result.exports[0].targets[0]
+            .properties
+            .get(b"INTERFACE_LINK_LIBRARIES".as_slice())
+            .map(|value| value.as_slice()),
+        Some(b"Dep::dep".as_slice())
+    );
+    let export_actions: Vec<_> = result
+        .install
+        .actions
+        .iter()
+        .filter_map(|action| match action.kind {
+            InstallActionKind::Export { plan } => Some(plan),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(export_actions, vec![0]);
     Ok(())
 }

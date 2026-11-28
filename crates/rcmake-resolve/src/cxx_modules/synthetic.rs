@@ -508,16 +508,18 @@ pub(crate) fn providers(
         provider_cache: IndexMap::new(),
     };
 
-    for (&consumer_id, resolved) in consumers {
-        if !resolved.compile_units.iter().any(|unit| unit.scan) {
-            continue;
-        }
+    for &consumer_id in consumers.keys() {
         let Some(consumer_target) = model
             .target(consumer_id)
             .filter(|target| !is_std_provider(target) && !is_synthetic_provider(target))
         else {
             continue;
         };
+        // Match `cmGeneratorTarget::DiscoverSyntheticTargets`: discover all
+        // eligible module providers (native and imported) from the link
+        // implementation independently of consumer scanning and whether
+        // `CMAKE_CXX_SCANDEP_SOURCE` is set; scanning validation happens
+        // separately on the resulting targets.
         let link_ctx = EvalContext {
             config: config.clone(),
             language: Some("CXX".into()),
@@ -569,4 +571,207 @@ pub(crate) fn providers(
 
 fn on_off(value: bool) -> BString {
     if value { "ON" } else { "OFF" }.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use indexmap::IndexMap;
+    use rcmake_diag::Backtrace;
+    use rcmake_genex::ConfigId;
+    use rcmake_model::{
+        BT, DirId, FileSet, FileSetKind, GeneratorKind, ImportedVisibility, LinkItem, ProjectModel,
+        Target, TargetKind, TargetOrigin, UsageScope,
+    };
+
+    use super::{is_synthetic_provider, providers};
+    use crate::{ArtifactSet, CompileUnit, ResolvedTarget, TargetMetadata};
+
+    fn unscanned_consumer(id: rcmake_model::TargetId, name: &str) -> ResolvedTarget {
+        ResolvedTarget {
+            id,
+            config: ConfigId("Release".into()),
+            metadata: TargetMetadata {
+                name: name.into(),
+                kind: TargetKind::ObjectLibrary,
+                source_dir: "/src".into(),
+                binary_dir: "/build".into(),
+                backtrace: Backtrace::default(),
+                folder: None,
+                exclude_from_all: false,
+                generator_provided: false,
+            },
+            artifacts: ArtifactSet::default(),
+            compile_groups: Vec::new(),
+            compile_units: vec![CompileUnit {
+                source: BT::new("/src/main.cxx".into(), Backtrace::default()),
+                object: format!("CMakeFiles/{name}.dir/main.cxx.o").into(),
+                group: 0,
+                scan: false,
+            }],
+            link: None,
+            dependencies: Vec::new(),
+            cxx_modules: None,
+            fortran: None,
+            ide: None,
+        }
+    }
+
+    #[test]
+    fn imported_modules_discover_synth_without_scanned_consumer_and_with_empty_scandep_rule()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/build".into());
+        model.generator = Some(GeneratorKind::Ninja);
+        let root = model.dir_mut(DirId::ROOT);
+        root.vars
+            .insert("CMAKE_CXX_SCANDEP_SOURCE".into(), "".into());
+        root.vars.insert("CMAKE_CXX_STANDARD".into(), "20".into());
+        root.vars.insert(
+            "CMAKE_MSVC_RUNTIME_LIBRARY_DEFAULT".into(),
+            "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL".into(),
+        );
+
+        let prov_id = model.add_target(Target::new(
+            "runtime-module".into(),
+            TargetKind::InterfaceLibrary,
+            TargetOrigin::Imported(ImportedVisibility::Global),
+            DirId::ROOT,
+            Backtrace::default(),
+            Default::default(),
+        ))?;
+        model.add_file_set(FileSet {
+            target: prov_id,
+            name: "modules".into(),
+            kind: FileSetKind::CxxModules,
+            scope: UsageScope::Interface,
+            base_dirs: vec![BT::new("/src".into(), Backtrace::default())],
+            files: vec![BT::new("module.cxx".into(), Backtrace::default())],
+            props: Default::default(),
+        })?;
+
+        let mut consumers = IndexMap::new();
+        let mut ids = IndexMap::new();
+        for (name, runtime) in [
+            ("mt", Some("MultiThreaded")),
+            ("mtdll", Some("MultiThreadedDLL")),
+            ("empty_rt", Some("")),
+            ("default_rt", None),
+        ] {
+            let mut target = Target::new(
+                name.into(),
+                TargetKind::ObjectLibrary,
+                TargetOrigin::Normal,
+                DirId::ROOT,
+                Backtrace::default(),
+                Default::default(),
+            );
+            if let Some(rt) = runtime {
+                target.props.set("MSVC_RUNTIME_LIBRARY".into(), rt.into());
+            }
+            target
+                .usage
+                .link_libraries
+                .get_or_insert_default()
+                .push(LinkItem {
+                    opens_lookup_scope: false,
+                    closes_lookup_scope: false,
+                    scope: Some(UsageScope::Private),
+                    text: BT::new("runtime-module".into(), Backtrace::default()),
+                    lookup_dir: DirId::ROOT,
+                });
+            let id = model.add_target(target)?;
+            consumers.insert(id, unscanned_consumer(id, name));
+            ids.insert(name, id);
+        }
+
+        let config = ConfigId("Release".into());
+        let (overlay, bindings) = providers(&model, &consumers, &config)?
+            .ok_or("expected synthetic providers with defined empty CMAKE_CXX_SCANDEP_SOURCE")?;
+        let synth_runtimes: Vec<Option<rcmake_base::BString>> = overlay
+            .targets()
+            .filter(|(_, target)| is_synthetic_provider(target))
+            .map(|(_, target)| target.props.get(b"MSVC_RUNTIME_LIBRARY").cloned())
+            .collect();
+        // `default_rt` evaluates to MultiThreadedDLL and shares `mtdll`'s synth;
+        // `empty_rt` keeps an explicit empty `MSVC_RUNTIME_LIBRARY` distinct from default/unset.
+        assert_eq!(synth_runtimes.len(), 3);
+        assert!(synth_runtimes.contains(&Some("MultiThreaded".into())));
+        assert!(synth_runtimes.contains(&Some("MultiThreadedDLL".into())));
+        assert!(synth_runtimes.contains(&Some("".into())));
+        assert_eq!(
+            bindings.get(ids.get("mtdll").ok_or("missing mtdll")?),
+            bindings.get(ids.get("default_rt").ok_or("missing default_rt")?)
+        );
+        assert_ne!(
+            bindings.get(ids.get("empty_rt").ok_or("missing empty_rt")?),
+            bindings.get(ids.get("default_rt").ok_or("missing default_rt")?)
+        );
+
+        // Discovery also runs independently of `CMAKE_CXX_SCANDEP_SOURCE`
+        // (scanning validation happens separately on the resolved targets) and
+        // covers native module providers whose compile settings differ.
+        model
+            .dir_mut(DirId::ROOT)
+            .vars
+            .remove(b"CMAKE_CXX_SCANDEP_SOURCE");
+        assert!(providers(&model, &consumers, &config)?.is_some());
+
+        let mut native_prov = Target::new(
+            "native-module".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            Default::default(),
+        );
+        native_prov
+            .props
+            .set("MSVC_RUNTIME_LIBRARY".into(), "MultiThreadedDLL".into());
+        let native_prov_id = model.add_target(native_prov)?;
+        model.add_file_set(FileSet {
+            target: native_prov_id,
+            name: "modules".into(),
+            kind: FileSetKind::CxxModules,
+            scope: UsageScope::Public,
+            base_dirs: vec![BT::new("/src".into(), Backtrace::default())],
+            files: vec![BT::new("native.cxx".into(), Backtrace::default())],
+            props: Default::default(),
+        })?;
+        let mut native_consumer = Target::new(
+            "native_mt".into(),
+            TargetKind::ObjectLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            Default::default(),
+        );
+        native_consumer
+            .props
+            .set("MSVC_RUNTIME_LIBRARY".into(), "MultiThreaded".into());
+        native_consumer
+            .usage
+            .link_libraries
+            .get_or_insert_default()
+            .push(LinkItem {
+                opens_lookup_scope: false,
+                closes_lookup_scope: false,
+                scope: Some(UsageScope::Private),
+                text: BT::new("native-module".into(), Backtrace::default()),
+                lookup_dir: DirId::ROOT,
+            });
+        let native_consumer_id = model.add_target(native_consumer)?;
+        consumers.insert(
+            native_consumer_id,
+            unscanned_consumer(native_consumer_id, "native_mt"),
+        );
+        let (_, bindings_with_native) = providers(&model, &consumers, &config)?
+            .ok_or("expected synthetic providers including native module")?;
+        assert!(
+            bindings_with_native
+                .get(&native_consumer_id)
+                .is_some_and(|pairs| pairs.iter().any(|&(orig, _)| orig == native_prov_id)),
+            "unscanned consumer with differing settings must synthesize native module provider"
+        );
+        Ok(())
+    }
 }

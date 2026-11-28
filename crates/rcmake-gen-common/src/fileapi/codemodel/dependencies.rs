@@ -188,7 +188,8 @@ pub(super) fn write(
             .filter_map(|(&id, trace)| tagged_dependency(Value::string(id), trace, graph)),
     );
 
-    let mut ordered = IndexMap::<(&str, bool), (Option<usize>, Option<&Backtrace>)>::new();
+    let mut ordered =
+        IndexMap::<(&str, bool), (Option<usize>, (usize, usize), Option<&Backtrace>)>::new();
     if use_depend_graph {
         for item in target_depends.order_dependencies(model, target.id) {
             if let Some(target_ref) = targets.get(&item.target) {
@@ -196,6 +197,7 @@ pub(super) fn write(
                     .entry((target_ref.id.as_str(), item.cross))
                     .or_insert((
                         target_depends.target_index(item.target),
+                        creation_order(model, item.target),
                         (!item.backtrace.is_empty()).then_some(&item.backtrace),
                     ));
             }
@@ -211,9 +213,11 @@ pub(super) fn write(
                     .is_some_and(|dep| is_reserved_target(&dep.name))
                 && let Some(target_ref) = targets.get(&id)
             {
-                ordered
-                    .entry((target_ref.id.as_str(), false))
-                    .or_insert((None, Some(&entry.backtrace)));
+                ordered.entry((target_ref.id.as_str(), false)).or_insert((
+                    None,
+                    creation_order(model, id),
+                    Some(&entry.backtrace),
+                ));
             }
         }
         for &id in object_dependencies.keys() {
@@ -221,20 +225,24 @@ pub(super) fn write(
                 .split_once("::@")
                 .map_or(id.as_bytes(), |(n, _)| n.as_bytes());
             if !is_reserved_target(name) {
-                ordered.entry((id, false)).or_insert((None, None));
+                ordered
+                    .entry((id, false))
+                    .or_insert((None, (usize::MAX, usize::MAX), None));
             }
         }
     }
     let mut ordered: Vec<_> = ordered.into_iter().collect();
     if use_depend_graph {
-        ordered.sort_by_key(|((_, cross), (rank, _))| (rank.unwrap_or(usize::MAX), *cross));
+        ordered.sort_by_key(|((_, cross), (rank, order, _))| {
+            (rank.unwrap_or(usize::MAX), *order, *cross)
+        });
     }
     optional_array(
         body,
         "orderDependencies",
         ordered
             .into_iter()
-            .filter_map(|((id, _), (_, trace))| match trace {
+            .filter_map(|((id, _), (_, _, trace))| match trace {
                 Some(trace) => tagged_dependency(Value::string(id), trace, graph),
                 None => Some(Object(members([("id", Value::string(id))]))),
             }),

@@ -310,30 +310,42 @@ fn write_definition_list(
     })
 }
 
+pub(super) struct ArchiveCommands {
+    pub(super) invocations: Vec<Invocation>,
+    pub(super) skip_launcher_prefix: usize,
+}
+
 pub(super) fn archive_commands(
     output: &BString,
     objects: &[BString],
     cmake: BString,
     policy: &Flags<'_>,
-    (ipo, msvc, ninja): (bool, bool, bool),
+    (ipo, msvc, ninja, darwin): (bool, bool, bool, bool),
     template: Option<&BString>,
     expand: impl Fn(&[u8], &[BString]) -> Vec<Invocation>,
-) -> Vec<Invocation> {
+) -> ArchiveCommands {
     let mut commands = Vec::new();
-    if !msvc {
-        commands.push(direct(
-            vec![cmake, "-E".into(), "rm".into(), "-f".into(), output.clone()],
-            None,
-        ));
-    }
+    let mut skip_launcher_prefix = 0;
     let archive = |key: &[u8]| {
         ipo.then(|| policy.option(&[key, b"_IPO"].concat()))
             .flatten()
             .or_else(|| policy.option(key))
     };
-    if let Some(template) =
-        template.filter(|_| !(ipo && policy.option(b"ARCHIVE_CREATE_IPO").is_some()))
-    {
+    if let Some(template) = template.filter(|_| {
+        !(ipo
+            && policy.option(b"CREATE_STATIC_LIBRARY_IPO").is_none()
+            && policy.option(b"ARCHIVE_CREATE_IPO").is_some())
+    }) {
+        // `cmNinjaNormalTargetGenerator::ComputeLinkCmd` uses the direct
+        // `CMAKE_<LANG>_CREATE_STATIC_LIBRARY` rule without prepending `rm -f`
+        // or appending `touch`. Makefile generators still remove any stale archive.
+        if !msvc && !ninja {
+            commands.push(direct(
+                vec![cmake, "-E".into(), "rm".into(), "-f".into(), output.clone()],
+                None,
+            ));
+            skip_launcher_prefix = 1;
+        }
         commands.extend(expand(template, objects));
     } else if msvc && archive(b"ARCHIVE_CREATE").is_none() {
         commands.extend(expand(
@@ -341,6 +353,19 @@ pub(super) fn archive_commands(
             objects,
         ));
     } else {
+        if !msvc {
+            commands.push(direct(
+                vec![
+                    cmake.clone(),
+                    "-E".into(),
+                    "rm".into(),
+                    "-f".into(),
+                    output.clone(),
+                ],
+                None,
+            ));
+            skip_launcher_prefix = 1;
+        }
         let create = archive(b"ARCHIVE_CREATE").map_or(
             b"<CMAKE_AR> qc <TARGET> <LINK_FLAGS> <OBJECTS>".as_slice(),
             |v| v.as_slice(),
@@ -358,8 +383,17 @@ pub(super) fn archive_commands(
         let finish = archive(b"ARCHIVE_FINISH")
             .map_or(b"<CMAKE_RANLIB> <TARGET>".as_slice(), |v| v.as_slice());
         commands.extend(archive_invocations(expand, create, append, finish, objects));
+        if ninja && darwin {
+            commands.push(direct(
+                vec![cmake, "-E".into(), "touch".into(), output.clone()],
+                None,
+            ));
+        }
     }
-    commands
+    ArchiveCommands {
+        invocations: commands,
+        skip_launcher_prefix,
+    }
 }
 
 fn archive_invocations(

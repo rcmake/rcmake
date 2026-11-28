@@ -264,6 +264,71 @@ fn creates_and_reuses_a_language_specific_pch() -> TestResult {
 }
 
 #[test]
+fn pch_creation_uses_the_flags_of_its_own_language() -> TestResult {
+    let mut model = model(
+        "Linux",
+        &[
+            ("CMAKE_C_COMPILER", "cc"),
+            ("CMAKE_CXX_COMPILER", "c++"),
+            ("CMAKE_C_FLAGS", "-DONLY_C"),
+            ("CMAKE_CXX_FLAGS", "-DONLY_CXX"),
+            ("CMAKE_PCH_EXTENSION", ".gch"),
+            (
+                "CMAKE_CXX_COMPILE_OPTIONS_CREATE_PCH",
+                "-x;c++-header;-include;<PCH_HEADER>",
+            ),
+            ("CMAKE_CXX_COMPILE_OPTIONS_USE_PCH", "-include;<PCH_HEADER>"),
+        ],
+    );
+    // The C source comes first, so the C compile group has index 0.
+    let mut app = target("app", TargetKind::Executable, "main.c");
+    app.sources
+        .push(BT::new("extra.cpp".into(), Default::default()));
+    app.usage.push(
+        UsageField::PrecompileHeaders,
+        BT::new(
+            "$<$<COMPILE_LANGUAGE:CXX>:<vector$<ANGLE-R>>>".into(),
+            Default::default(),
+        ),
+    );
+    let app = model.add_target(app)?;
+    let host = PureHost::default();
+    for file in ["main.c", "extra.cpp"] {
+        host.seed_file(&Path::new("/project").join(file), b"int main() {}")?;
+    }
+    let result = resolve(&model, &host, &[])?;
+    let resolved = result
+        .targets
+        .iter()
+        .find(|resolved| resolved.id == app)
+        .ok_or("Missing resolved app")?;
+    assert_eq!(resolved.compile_groups[0].language, "C");
+    let mut create = None;
+    let mut c_compile = None;
+    for step in &result.graphs[0].steps {
+        if let BuildStep::Compile {
+            source, invocation, ..
+        } = step
+        {
+            if has(invocation, "c++-header") {
+                create = Some(invocation);
+            } else if source.ends_with(b"main.c") {
+                c_compile = Some(invocation);
+            }
+        }
+    }
+    // The C++ precompiled header compiles with the C++ flags, not with the
+    // flags of compile group 0.
+    let create = create.ok_or("Missing precompiled header creation")?;
+    assert!(has(create, "-DONLY_CXX"));
+    assert!(!has(create, "-DONLY_C"));
+    let c_compile = c_compile.ok_or("Missing C compile")?;
+    assert!(has(c_compile, "-DONLY_C"));
+    assert!(!has(c_compile, "-DONLY_CXX"));
+    Ok(())
+}
+
+#[test]
 fn windows_shared_library_does_not_pass_pic_flags_to_resource_compiler() -> TestResult {
     let mut model = model(
         "Windows",
@@ -437,7 +502,9 @@ fn linked_pch_has_two_outputs_and_reuse_links_the_provider_object_once() -> Test
             } => {
                 let pch = byproducts.first()?;
                 assert!(has(invocation, &format!("/Fo{object}")));
-                assert!(has(invocation, &format!("/Fp{pch}")));
+                // The `/Fp` option names the absolute file; the byproduct is
+                // relative to the build root.
+                assert!(has(invocation, &format!("/Fp/build/{pch}")));
                 assert!(has(invocation, "-Zi"));
                 Some((object, pch))
             }

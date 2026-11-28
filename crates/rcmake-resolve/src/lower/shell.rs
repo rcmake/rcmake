@@ -624,4 +624,21 @@ mod custom_tests {
         let verbatim = ninja_custom(args, None, true);
         assert_eq!(verbatim.shell, "echo first \"\" \"\" last");
     }
+
+    #[test]
+    fn non_verbatim_custom_command_keeps_trailing_empty_arg_separator_for_chained_commands() {
+        let trailing: Vec<BString> = ["git", "rev-parse", "", "HEAD", ""]
+            .into_iter()
+            .map(BString::from)
+            .collect();
+        let legacy = ninja_custom(trailing.clone(), None, false);
+        assert_eq!(legacy.shell, "git rev-parse  HEAD ");
+        let verbatim = ninja_custom(trailing, None, true);
+        assert_eq!(verbatim.shell, "git rev-parse \"\" HEAD \"\"");
+
+        let escaped_space: Vec<BString> =
+            ["echo", "tail "].into_iter().map(BString::from).collect();
+        let escaped = ninja_custom(escaped_space, None, false);
+        assert_eq!(escaped.shell, r"echo tail\ ");
+    }
 }

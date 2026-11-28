@@ -362,7 +362,7 @@ impl UsageResolver<'_> {
         target: &Target,
         ctx: &EvalContext,
     ) -> Result<HashMap<BString, BString>, ResolveError> {
-        if !self.has_link_feature_overrides {
+        if !self.has_link_feature_overrides() {
             return Ok(HashMap::new());
         }
         let mut overrides = HashMap::new();
@@ -770,9 +770,16 @@ impl LinkGraph {
         let mut pending = BTreeSet::new();
         match strategy {
             LinkOrder::Minimal => {
-                for (index, item) in direct {
+                for (index, mut item) in direct {
                     visit(index, &component_ids, &mut components, &mut pending)
                         .ok_or_else(invalid_link_graph)?;
+                    // CMake's `cmComputeLinkDepends::AllocateLinkEntry` reuses the first
+                    // entry's backtrace for repeated occurrences of the same link item,
+                    // while each occurrence keeps its own scope and spelling.
+                    let (canonical, _) = self.node(index).ok_or_else(invalid_link_graph)?;
+                    if !Arc::ptr_eq(&item, canonical) {
+                        Arc::make_mut(&mut item).text.backtrace = canonical.text.backtrace.clone();
+                    }
                     order.push(item);
                 }
             }
@@ -1331,6 +1338,98 @@ mod tests {
             5,
         )?;
         assert_eq!(ok.len(), 5);
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_direct_link_entries_preserve_first_occurrence_backtrace() -> TestResult {
+        use std::sync::Arc;
+
+        use rcmake_diag::{Frame, FrameKind};
+
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/build".into());
+        let app = add_target(&mut model, "app", TargetKind::Executable)?;
+        let s1 = add_target(&mut model, "s1", TargetKind::StaticLibrary)?;
+        let s2 = add_target(&mut model, "s2", TargetKind::StaticLibrary)?;
+        let _ = (s1, s2);
+
+        let trace = |line: u32| {
+            Backtrace::default().push(Frame {
+                file: Arc::from(b"/src/CMakeLists.txt".as_slice()),
+                line,
+                name: Some(Arc::from(b"target_link_libraries".as_slice())),
+                kind: FrameKind::Command,
+            })
+        };
+
+        let first_bt = trace(6);
+        let second_bt = trace(7);
+        let third_bt = trace(8);
+        model
+            .target_mut(app)
+            .ok_or("missing app target")?
+            .usage
+            .link_libraries = Some(vec![
+            LinkItem {
+                opens_lookup_scope: false,
+                closes_lookup_scope: false,
+                scope: Some(UsageScope::Private),
+                text: BT::new("s1".into(), first_bt.clone()),
+                lookup_dir: DirId::ROOT,
+            },
+            LinkItem {
+                opens_lookup_scope: false,
+                closes_lookup_scope: false,
+                scope: Some(UsageScope::Private),
+                text: BT::new("m".into(), first_bt.clone()),
+                lookup_dir: DirId::ROOT,
+            },
+            LinkItem {
+                opens_lookup_scope: false,
+                closes_lookup_scope: false,
+                scope: Some(UsageScope::Private),
+                text: BT::new("s2".into(), second_bt.clone()),
+                lookup_dir: DirId::ROOT,
+            },
+            LinkItem {
+                opens_lookup_scope: false,
+                closes_lookup_scope: false,
+                scope: Some(UsageScope::Public),
+                text: BT::new("s1".into(), third_bt.clone()),
+                lookup_dir: DirId::ROOT,
+            },
+            LinkItem {
+                opens_lookup_scope: false,
+                closes_lookup_scope: false,
+                scope: Some(UsageScope::Public),
+                text: BT::new("m".into(), third_bt),
+                lookup_dir: DirId::ROOT,
+            },
+        ]);
+
+        let mut resolver = UsageResolver::new(&model);
+        let ordered = resolver.ordered_links(app, &EvalContext::default())?;
+        let summary: Vec<_> = ordered
+            .iter()
+            .map(|item| {
+                (
+                    item.text.value.to_string(),
+                    item.text.backtrace.top().map(|frame| frame.line),
+                    item.scope,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("s1".to_owned(), Some(6), UsageScope::Private),
+                ("m".to_owned(), Some(6), UsageScope::Private),
+                ("s2".to_owned(), Some(7), UsageScope::Private),
+                ("s1".to_owned(), Some(6), UsageScope::Public),
+                ("m".to_owned(), Some(6), UsageScope::Public),
+            ]
+        );
         Ok(())
     }
 }

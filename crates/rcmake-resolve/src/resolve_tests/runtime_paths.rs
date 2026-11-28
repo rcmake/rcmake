@@ -804,3 +804,104 @@ fn dependent_library_files_mode_links_private_shared_dependencies() -> TestResul
     }
     Ok(())
 }
+
+#[test]
+fn c_linker_language_linking_cxx_static_library_adds_cxx_implicit_link_libraries() -> TestResult {
+    let (mut model, host) = fixture("Linux")?;
+    let source_dir = model.dir(DirId::ROOT).source_dir.clone();
+    host.seed_file(&Path::new(&source_dir.to_string()).join("lib.cpp"), b"")?;
+    for (name, value) in [
+        ("CMAKE_C_IMPLICIT_LINK_LIBRARIES", "gcc;gcc_s_asneeded;c_rt"),
+        ("CMAKE_C_IMPLICIT_LINK_DIRECTORIES", "/toolchain/c"),
+        (
+            "CMAKE_CXX_IMPLICIT_LINK_LIBRARIES",
+            "stdc++;m;gcc_s;gcc;c_rt",
+        ),
+        (
+            "CMAKE_CXX_IMPLICIT_LINK_DIRECTORIES",
+            "/toolchain/c;/toolchain/cxx",
+        ),
+    ] {
+        model.global.props.set(name.into(), value.into());
+    }
+    model.add_target(target("cpplib", TargetKind::StaticLibrary, &["lib.cpp"]))?;
+    model.add_target(target("cppshared", TargetKind::SharedLibrary, &["lib.cpp"]))?;
+
+    let mut c_links_cpp = target("c_links_cpp", TargetKind::Executable, &["main.c"]);
+    c_links_cpp.props.set("LINKER_LANGUAGE".into(), "C".into());
+    c_links_cpp.usage.link_libraries = Some(vec![link_item("cpplib")]);
+    model.add_target(c_links_cpp)?;
+
+    let mut pure_c = target("pure_c", TargetKind::Executable, &["main.c"]);
+    pure_c.props.set("LINKER_LANGUAGE".into(), "C".into());
+    model.add_target(pure_c)?;
+
+    let mut auto_cxx = target("auto_cxx", TargetKind::Executable, &["main.c"]);
+    auto_cxx.usage.link_libraries = Some(vec![link_item("cpplib")]);
+    model.add_target(auto_cxx)?;
+
+    let mut c_links_shared_cpp = target("c_links_shared_cpp", TargetKind::Executable, &["main.c"]);
+    c_links_shared_cpp
+        .props
+        .set("LINKER_LANGUAGE".into(), "C".into());
+    c_links_shared_cpp.usage.link_libraries = Some(vec![link_item("cppshared")]);
+    model.add_target(c_links_shared_cpp)?;
+
+    let result = resolve(&model, &host, &[])?;
+
+    let c_cpp_link = recipe(&result, b"c_links_cpp")?;
+    assert!(c_cpp_link.contains("-lstdc++"), "{c_cpp_link}");
+    assert!(c_cpp_link.contains("-lm"), "{c_cpp_link}");
+    assert!(c_cpp_link.contains("-L/toolchain/cxx"), "{c_cpp_link}");
+    assert!(!c_cpp_link.contains("-lgcc"), "{c_cpp_link}");
+    assert!(!c_cpp_link.contains("-lgcc_s"), "{c_cpp_link}");
+    assert!(!c_cpp_link.contains("-lc_rt"), "{c_cpp_link}");
+    assert!(!c_cpp_link.contains("-L/toolchain/c "), "{c_cpp_link}");
+
+    let pure_c_link = recipe(&result, b"pure_c")?;
+    assert!(!pure_c_link.contains("-lstdc++"), "{pure_c_link}");
+    assert!(!pure_c_link.contains("-lm"), "{pure_c_link}");
+    assert!(!pure_c_link.contains("/toolchain/cxx"), "{pure_c_link}");
+
+    let auto_cxx_link = recipe(&result, b"auto_cxx")?;
+    assert!(!auto_cxx_link.contains("-lstdc++"), "{auto_cxx_link}");
+    assert!(!auto_cxx_link.contains("-lm"), "{auto_cxx_link}");
+    assert!(!auto_cxx_link.contains("/toolchain/cxx"), "{auto_cxx_link}");
+
+    let shared_link = recipe(&result, b"c_links_shared_cpp")?;
+    assert!(!shared_link.contains("-lstdc++"), "{shared_link}");
+    assert!(!shared_link.contains("-lm"), "{shared_link}");
+    Ok(())
+}
+
+#[test]
+fn msvc_implicit_link_libraries_do_not_double_append_lib_suffix() -> TestResult {
+    let (mut model, host) = fixture("Windows")?;
+    let source_dir = model.dir(DirId::ROOT).source_dir.clone();
+    host.seed_file(&Path::new(&source_dir.to_string()).join("lib.cpp"), b"")?;
+    for (name, value) in [
+        ("CMAKE_LINK_LIBRARY_FLAG", ""),
+        ("CMAKE_LINK_LIBRARY_SUFFIX", ".lib"),
+        ("CMAKE_C_IMPLICIT_LINK_LIBRARIES", "msvcrt.lib"),
+        (
+            "CMAKE_CXX_IMPLICIT_LINK_LIBRARIES",
+            "legacy_cpp.lib;UPPER.LIB;bare_rt;msvcrt.lib",
+        ),
+    ] {
+        model.global.props.set(name.into(), value.into());
+    }
+    model.add_target(target("cpplib", TargetKind::StaticLibrary, &["lib.cpp"]))?;
+    let mut app = target("app", TargetKind::Executable, &["main.c"]);
+    app.props.set("LINKER_LANGUAGE".into(), "C".into());
+    app.usage.link_libraries = Some(vec![link_item("cpplib")]);
+    model.add_target(app)?;
+    let result = resolve(&model, &host, &[])?;
+    let link = recipe(&result, b"app")?;
+    assert!(link.contains("legacy_cpp.lib"), "{link}");
+    assert!(!link.contains("legacy_cpp.lib.lib"), "{link}");
+    assert!(link.contains("UPPER.LIB"), "{link}");
+    assert!(!link.contains("UPPER.LIB.lib"), "{link}");
+    assert!(link.contains("bare_rt.lib"), "{link}");
+    assert!(!link.contains("msvcrt.lib"), "{link}");
+    Ok(())
+}

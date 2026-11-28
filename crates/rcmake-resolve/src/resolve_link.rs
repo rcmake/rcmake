@@ -382,7 +382,14 @@ pub(crate) fn resolve_link(
             )?;
             let install_name_dir = (kind == LinkKind::SharedLibrary)
                 .then(|| {
-                    lower::install_name_dir(model, target, &facts.artifacts, &ctx.config, None)
+                    lower::install_name_dir(
+                        model,
+                        target,
+                        &facts.artifacts,
+                        &ctx.config,
+                        None,
+                        usage,
+                    )
                 })
                 .transpose()?;
             (rpaths, install_name_dir)
@@ -553,34 +560,99 @@ fn xcframework_root(
         .then(|| Lexical::new(&path).normalize())
 }
 
-pub(crate) fn framework_dirs<'a>(
+fn direct_compile_framework_roots<'a>(
     model: &ProjectModel,
-    (id, target): (TargetId, &Target),
-    dependencies: &[TargetId],
-    artifact: &impl Fn(TargetId) -> Option<&'a BString>,
+    target: &Target,
+    id: TargetId,
     config: &ConfigId,
     link_language: Option<&BString>,
+    artifact: &impl Fn(TargetId) -> Option<&'a BString>,
     usage: &mut UsageResolver<'_>,
 ) -> Result<Vec<(BString, bool)>, ResolveError> {
-    let mut directories: IndexMap<BString, bool> = IndexMap::new();
-    for (root, system) in linked_framework_roots(model, target, dependencies, artifact, config) {
-        directories
-            .entry(Lexical::new(&root).parent().into())
-            .and_modify(|previous| *previous &= system)
-            .or_insert(system);
+    if !lower::is_darwin(model, target.dir) {
+        return Ok(Vec::new());
     }
-    for root in direct_raw_framework_roots(model, target, id, config, link_language, usage)? {
-        let parent: BString = Lexical::new(&root).parent().into();
-        if !parent.is_empty() {
-            directories
-                .entry(parent)
-                .and_modify(|previous| *previous = false)
-                .or_insert(false);
+    let no_imported_system = target
+        .props
+        .get(b"NO_SYSTEM_FROM_IMPORTED")
+        .is_some_and(|value| truth::is_on(value));
+    let binary_root = &model.dir(DirId::ROOT).binary_dir;
+    let context = EvalContext {
+        config: config.clone(),
+        head: Some(crate::usage::handle(id)),
+        traversal: UsageTraversal::Compile,
+        link_language: link_language.cloned(),
+        ..EvalContext::default()
+    };
+    let items = usage.direct_link_items(id, false, &context)?;
+    let mut seen = IndexSet::new();
+    let mut roots = Vec::new();
+    let mut visit = |item: &ResolvedLinkItem| match &item.kind {
+        ResolvedLinkKind::Library(dep_id) => {
+            let Some(dependency) = model.target(*dep_id) else {
+                return;
+            };
+            let imported = dependency.is_imported();
+            let layout = ide::bundle_kind(dependency);
+            if !matches!(layout, ide::BundleKind::Framework { .. }) {
+                return;
+            }
+            let owned_path;
+            let path = if let Some(path) = artifact(*dep_id) {
+                path
+            } else if let Some(path) =
+                usage.artifact(*dep_id, ArtifactKind::File, ArtifactPart::Full, config)
+            {
+                owned_path = path;
+                &owned_path
+            } else {
+                let Some(path) = lower::compute_artifacts(model, dependency, config).file else {
+                    return;
+                };
+                owned_path = path;
+                &owned_path
+            };
+            let Some(root) = framework_root(&layout, imported, path) else {
+                return;
+            };
+            let normalized = Lexical::new(root).normalize();
+            if seen.insert(normalized.clone()) {
+                let system = !(imported && no_imported_system)
+                    && dependency
+                        .props
+                        .get(b"SYSTEM")
+                        .map_or(imported, |value| truth::is_on(value));
+                roots.push((normalized, system));
+            }
+        }
+        ResolvedLinkKind::Raw => {
+            let collapsed = if Lexical::new(&item.text.value).absolute() {
+                Lexical::new(&item.text.value).normalize()
+            } else {
+                Lexical::new(&Lexical::new(binary_root).append(&item.text.value)).normalize()
+            };
+            if let Some(root) = lower::framework::wrapper_root(&collapsed, b".framework") {
+                let normalized = Lexical::new(root).normalize();
+                if seen.insert(normalized.clone()) {
+                    roots.push((normalized, false));
+                }
+            }
+        }
+        _ => {}
+    };
+    for item in items.iter() {
+        if let ResolvedLinkKind::Group { members, .. } = &item.kind {
+            for member in members {
+                visit(member);
+            }
+        } else {
+            visit(item.as_ref());
         }
     }
-    Ok(directories.into_iter().collect())
+    Ok(roots)
 }
 
+#[cfg(test)]
 fn direct_raw_framework_roots(
     model: &ProjectModel,
     target: &Target,
@@ -613,18 +685,15 @@ fn direct_raw_framework_roots(
     Ok(roots.into_iter().collect())
 }
 
-pub(crate) fn transitive_raw_framework_dirs(
+fn resolve_target_link_language(
     model: &ProjectModel,
     target: &Target,
     id: TargetId,
     config: &ConfigId,
     usage: &mut UsageResolver<'_>,
-) -> Result<Vec<BString>, ResolveError> {
-    if !lower::is_darwin(model, target.dir) {
-        return Ok(Vec::new());
-    }
+) -> Option<BString> {
     let head = Some(crate::usage::handle(id));
-    let link_language = if let Some(language) = target
+    if let Some(language) = target
         .props
         .get(b"LINKER_LANGUAGE")
         .filter(|lang| !lang.is_empty())
@@ -660,7 +729,22 @@ pub(crate) fn transitive_raw_framework_dirs(
                 .ok()
                 .flatten()
         })
-    };
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn transitive_raw_framework_dirs(
+    model: &ProjectModel,
+    target: &Target,
+    id: TargetId,
+    config: &ConfigId,
+    usage: &mut UsageResolver<'_>,
+) -> Result<Vec<BString>, ResolveError> {
+    if !lower::is_darwin(model, target.dir) {
+        return Ok(Vec::new());
+    }
+    let head = Some(crate::usage::handle(id));
+    let link_language = resolve_target_link_language(model, target, id, config, usage);
     let mut excluded: IndexSet<BString> = lower::definition(
         model,
         target.dir,
@@ -700,42 +784,169 @@ pub(crate) fn transitive_raw_framework_dirs(
     Ok(dirs.into_iter().collect())
 }
 
-fn linked_framework_roots<'a>(
+/// Return whether `target` builds link information (`cmGeneratorTarget::CanCompileSources` /
+/// `cmComputeLinkInformation`): normal linkable targets plus `OBJECT` libraries that use
+/// C++20 modules or Fortran sources.
+fn target_has_link_information(
     model: &ProjectModel,
     target: &Target,
-    dependencies: &[TargetId],
-    artifact: &impl Fn(TargetId) -> Option<&'a BString>,
+    id: TargetId,
     config: &ConfigId,
-) -> Vec<(BString, bool)> {
-    let no_imported_system = target
+    usage: &mut UsageResolver<'_>,
+) -> bool {
+    if LinkKind::for_target(target.kind).is_some() {
+        return true;
+    }
+    if target.kind != TargetKind::ObjectLibrary {
+        return false;
+    }
+    if target.file_sets.iter().any(|&set_id| {
+        model
+            .file_set(set_id)
+            .is_some_and(|set| set.kind == rcmake_model::FileSetKind::CxxModules)
+    }) {
+        return true;
+    }
+    let languages = usage.target_compile_languages(id, config).ok();
+    if languages
+        .as_ref()
+        .is_some_and(|langs| langs.contains(b"Fortran".as_slice()))
+    {
+        return true;
+    }
+    let scans_cxx_modules = target
         .props
-        .get(b"NO_SYSTEM_FROM_IMPORTED")
+        .get(b"CXX_SCAN_FOR_MODULES")
+        .or_else(|| lower::definition(model, target.dir, b"CMAKE_CXX_SCAN_FOR_MODULES"))
         .is_some_and(|value| truth::is_on(value));
-    dependencies
-        .iter()
-        .filter_map(|&id| {
-            let dependency = model.target(id)?;
-            let imported = dependency.is_imported();
-            let layout = ide::bundle_kind(dependency);
-            if !imported && !matches!(layout, ide::BundleKind::Framework { .. }) {
-                return None;
+    scans_cxx_modules
+        && languages
+            .as_ref()
+            .is_some_and(|langs| langs.contains(b"CXX".as_slice()))
+}
+
+/// Collect link-discovered framework search directories for compiler `<FLAGS>`
+/// (`cmLocalGenerator::GetFrameworkFlags`), deduplicated against implicit
+/// framework directories and framework include directories from the target's
+/// `C` include list.
+pub(crate) fn compile_framework_flag_dirs(
+    model: &ProjectModel,
+    target: &Target,
+    id: TargetId,
+    config: &ConfigId,
+    usage: &mut UsageResolver<'_>,
+) -> Result<Vec<BString>, ResolveError> {
+    if !lower::is_darwin(model, target.dir)
+        || !target_has_link_information(model, target, id, config, usage)
+    {
+        return Ok(Vec::new());
+    }
+    let head = Some(crate::usage::handle(id));
+    let link_language = resolve_target_link_language(model, target, id, config, usage);
+    let mut excluded: IndexSet<BString> = lower::definition(
+        model,
+        target.dir,
+        b"CMAKE_PLATFORM_IMPLICIT_LINK_FRAMEWORK_DIRECTORIES",
+    )
+    .into_iter()
+    .flat_map(|value| list::split(value, list::Empty::Drop))
+    .map(|value| Lexical::new(&value).normalize())
+    .collect();
+    excluded.insert(BString::from("/System/Library/Frameworks"));
+    let context = EvalContext {
+        config: config.clone(),
+        head,
+        traversal: UsageTraversal::Link,
+        link_language,
+        ..EvalContext::default()
+    };
+    let ordered = usage.ordered_links(id, &context)?;
+    let mut dirs = IndexSet::new();
+    let mut visit = |item: &ResolvedLinkItem| match &item.kind {
+        ResolvedLinkKind::Raw => {
+            record_raw_framework_parent(&mut dirs, &excluded, &item.text.value);
+        }
+        ResolvedLinkKind::Library(dep_id) => {
+            record_target_framework_parent(&mut dirs, &excluded, model, config, *dep_id, usage);
+        }
+        _ => {}
+    };
+    for item in &ordered {
+        if let ResolvedLinkKind::Group { members, .. } = &item.kind {
+            for member in members {
+                visit(member);
             }
-            let fallback;
-            let path = if let Some(path) = artifact(id) {
-                path
-            } else {
-                fallback = lower::compute_artifacts(model, dependency, config);
-                fallback.file.as_ref()?
-            };
-            let root = framework_root(&layout, imported, path)?;
-            let system = !(imported && no_imported_system)
-                && dependency
-                    .props
-                    .get(b"SYSTEM")
-                    .map_or(imported, |value| truth::is_on(value));
-            Some((root.into(), system))
-        })
-        .collect()
+        } else {
+            visit(item.as_ref());
+        }
+    }
+    if dirs.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Match `cmLocalGenerator::GetFrameworkFlags` (`cmLocalGenerator.cxx:1950`):
+    // seed framework-flag deduplication from the target's `C` include list.
+    let c_context = EvalContext {
+        config: config.clone(),
+        head,
+        language: Some(BString::from("C")),
+        traversal: UsageTraversal::Compile,
+        ..EvalContext::default()
+    };
+    for include in usage.collect_includes(id, &c_context)? {
+        let path = Lexical::new(&include.path.value).normalize();
+        if Lexical::new(&path).filename().ends_with(b".framework") {
+            let parent = Lexical::new(Lexical::new(&path).parent()).normalize();
+            if !parent.is_empty() {
+                excluded.insert(parent);
+            }
+        }
+    }
+    Ok(dirs
+        .into_iter()
+        .filter(|dir| !excluded.contains(dir))
+        .collect())
+}
+
+fn record_raw_framework_parent(
+    dirs: &mut IndexSet<BString>,
+    excluded: &IndexSet<BString>,
+    raw: &[u8],
+) {
+    if let Some(root) = lower::framework::wrapper_root(raw, b".framework") {
+        let parent = Lexical::new(Lexical::new(root).parent()).normalize();
+        if !parent.is_empty() && !excluded.contains(&parent) {
+            dirs.insert(parent);
+        }
+    }
+}
+
+fn record_target_framework_parent(
+    dirs: &mut IndexSet<BString>,
+    excluded: &IndexSet<BString>,
+    model: &ProjectModel,
+    config: &ConfigId,
+    dep_id: TargetId,
+    usage: &UsageResolver<'_>,
+) {
+    let Some(dependency) = model.target(dep_id) else {
+        return;
+    };
+    let imported = dependency.is_imported();
+    let layout = ide::bundle_kind(dependency);
+    if !imported && !matches!(layout, ide::BundleKind::Framework { .. }) {
+        return;
+    }
+    let path = usage
+        .artifact(dep_id, ArtifactKind::File, ArtifactPart::Full, config)
+        .or_else(|| lower::compute_artifacts(model, dependency, config).file);
+    if let Some(path) = path.as_ref()
+        && let Some(root) = framework_root(&layout, imported, path)
+    {
+        let parent = Lexical::new(Lexical::new(root).parent()).normalize();
+        if !parent.is_empty() && !excluded.contains(&parent) {
+            dirs.insert(parent);
+        }
+    }
 }
 
 /// Return the framework bundle that contains the artifact `path`.
@@ -774,42 +985,22 @@ pub fn codemodel_frameworks<'a>(
     if !lower::is_darwin(model, target.dir) || resolved.compile_units.is_empty() {
         return Ok(Vec::new());
     }
-    let context = EvalContext {
-        config: resolved.config.clone(),
-        head: Some(crate::usage::handle(resolved.id)),
-        link_language: resolved.link.as_ref().map(|link| link.language.clone()),
-        ..EvalContext::default()
-    };
-    let dependencies = usage.compile_framework_targets(resolved.id, &context)?;
-    let mut seen = IndexSet::new();
-    let mut frameworks = Vec::new();
-    for (path, system) in
-        linked_framework_roots(model, target, &dependencies, &artifact, &resolved.config)
-    {
-        let normalized = Lexical::new(&path).normalize();
-        if seen.insert(normalized) {
-            frameworks.push(InterfaceInclude {
-                path: BT::new(path, Default::default()),
-                system,
-            });
-        }
-    }
-    for path in direct_raw_framework_roots(
+    let link_language = resolved.link.as_ref().map(|link| link.language.clone());
+    Ok(direct_compile_framework_roots(
         model,
         target,
         resolved.id,
         &resolved.config,
-        context.link_language.as_ref(),
+        link_language.as_ref(),
+        &artifact,
         usage,
-    )? {
-        if seen.insert(path.clone()) {
-            frameworks.push(InterfaceInclude {
-                path: BT::new(path, Default::default()),
-                system: false,
-            });
-        }
-    }
-    Ok(frameworks)
+    )?
+    .into_iter()
+    .map(|(path, system)| InterfaceInclude {
+        path: BT::new(path, Default::default()),
+        system,
+    })
+    .collect())
 }
 
 fn append_link_item(
@@ -924,30 +1115,8 @@ fn append_link_item(
             return;
         }
         ResolvedLinkKind::ObjectFile => {
-            let text = if model
-                .generator
-                .is_some_and(rcmake_model::GeneratorKind::is_ninja)
-            {
-                let rel = lower::build_relative(model, value);
-                let owner = usage
-                    .source_paths()
-                    .and_then(|paths| paths.object_owner(value))
-                    .or_else(|| {
-                        resolved.iter().find_map(|(&id, target)| {
-                            (target.metadata.kind == TargetKind::ObjectLibrary
-                                && target.compile_units.iter().any(|unit| unit.object == rel))
-                            .then_some(id)
-                        })
-                    })
-                    .and_then(|id| model.target(id));
-                let spelled = owner.map_or(rel.clone(), |owner| {
-                    lower::file_api_object_path(model, owner, config, &rel)
-                });
-                quote(&spelled)
-            } else {
-                quote(value)
-            };
-            (text, Libraries)
+            let spelled = object_file_link_path(model, usage, Some(resolved), config, value);
+            (quote(&spelled), Libraries)
         }
         ResolvedLinkKind::Raw if value.starts_with(b"LINKER:") || value.starts_with(b"SHELL:") => {
             (value.into(), Libraries)
@@ -1000,11 +1169,12 @@ fn append_library_path(
     {
         append_framework_dir(model, dir, path_view.parent(), origin, fragments);
         let framework = [b"-framework ", quote(name).as_slice()].concat().into();
-        fragments.push(link_fragment(
-            framework,
-            origin,
-            LinkFragmentRole::Libraries,
-        ));
+        // Match `cmComputeLinkInformation::AddFrameworkItem` and `AddTargetItem`:
+        // discovered `.framework` paths emit `-framework <Name>` without a backtrace.
+        fragments.push(LinkFragment {
+            text: BT::new(framework, Default::default()),
+            role: LinkFragmentRole::Libraries,
+        });
     } else {
         let windows = lower::artifacts::is_dll_platform(model, dir);
         let ninja = model
@@ -1102,6 +1272,82 @@ impl<'a> LinkLibraryFlags<'a> {
             quote(&[self.prefix, value, self.suffix].concat())
         }
     }
+}
+
+pub(crate) fn object_file_link_path(
+    model: &ProjectModel,
+    usage: &UsageResolver<'_>,
+    resolved: Option<&IndexMap<TargetId, ResolvedTarget>>,
+    config: &ConfigId,
+    value: &[u8],
+) -> BString {
+    if model
+        .generator
+        .is_some_and(rcmake_model::GeneratorKind::is_ninja)
+    {
+        let rel = lower::build_relative(model, value);
+        let owner = usage
+            .source_paths()
+            .and_then(|paths| paths.object_owner(value))
+            .or_else(|| {
+                resolved.and_then(|resolved| {
+                    resolved.iter().find_map(|(&id, target)| {
+                        (target.metadata.kind == TargetKind::ObjectLibrary
+                            && target.compile_units.iter().any(|unit| unit.object == rel))
+                        .then_some(id)
+                    })
+                })
+            })
+            .and_then(|id| model.target(id));
+        owner.map_or(rel.clone(), |owner| {
+            lower::file_api_object_path(model, owner, config, &rel)
+        })
+    } else {
+        value.into()
+    }
+}
+
+/// Collect the build-spelled paths of object files contributed via link items
+/// (`ResolvedLinkKind::ObjectFile`, e.g. `INTERFACE_LINK_LIBRARIES` containing
+/// `$<TARGET_OBJECTS:...>` or external object files).
+pub(crate) fn link_interface_object_files(
+    model: &ProjectModel,
+    target: &Target,
+    config: &ConfigId,
+    link_language: &BString,
+    usage: &mut UsageResolver<'_>,
+) -> IndexSet<BString> {
+    let Some(id) = model.find_target(target.dir, &target.name) else {
+        return IndexSet::new();
+    };
+    let ctx = EvalContext {
+        config: config.clone(),
+        link_language: Some(link_language.clone()),
+        ..EvalContext::default()
+    };
+    let Ok(items) = usage.ordered_links(id, &ctx) else {
+        return IndexSet::new();
+    };
+    let mut objects = IndexSet::new();
+    let mut collect = |item: &ResolvedLinkItem| {
+        if matches!(item.kind, ResolvedLinkKind::ObjectFile) {
+            let raw = item.text.value.as_slice();
+            let spelled = object_file_link_path(model, usage, None, config, raw);
+            objects.insert(spelled);
+            objects.insert(lower::build_relative(model, raw));
+            objects.insert(raw.into());
+        }
+    };
+    for item in &items {
+        if let ResolvedLinkKind::Group { members, .. } = &item.kind {
+            for member in members {
+                collect(member);
+            }
+        } else {
+            collect(item.as_ref());
+        }
+    }
+    objects
 }
 
 fn link_fragment(text: BString, origin: &BT<BString>, role: LinkFragmentRole) -> LinkFragment {
@@ -1275,5 +1521,85 @@ mod tests {
             "app_off must evaluate TARGET_PROPERTY and LINK_LANGUAGE against itself, not iface: {off_dirs:?}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn discovered_framework_omits_backtrace_while_raw_framework_flag_preserves_it() {
+        use rcmake_diag::{Backtrace, Frame, FrameKind};
+        use rcmake_model::{TargetOrigin, UsageScope};
+
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        model
+            .dir_mut(DirId::ROOT)
+            .vars
+            .insert("CMAKE_SYSTEM_NAME".into(), "Darwin".into());
+        let target = Target::new(
+            "app".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        let naming = LinkLibraryFlags::new(&model, &target, b"CXX");
+        let usage = UsageResolver::new(&model);
+        let resolved = IndexMap::new();
+        let config = ConfigId::default();
+        let bt = |line| {
+            Backtrace::default().push(Frame {
+                file: b"/src/CMakeLists.txt".as_slice().into(),
+                line,
+                name: Some(b"target_link_libraries".as_slice().into()),
+                kind: FrameKind::Command,
+            })
+        };
+
+        let discovered = ResolvedLinkItem {
+            text: BT::new(
+                "/SDK/System/Library/Frameworks/CoreFoundation.framework".into(),
+                bt(10),
+            ),
+            kind: ResolvedLinkKind::Raw,
+            feature: None,
+            direct: true,
+            scope: UsageScope::Private,
+            injected_by: None,
+        };
+        let raw_flag = ResolvedLinkItem {
+            text: BT::new("-framework UserFlag".into(), bt(11)),
+            kind: ResolvedLinkKind::Raw,
+            feature: None,
+            direct: true,
+            scope: UsageScope::Private,
+            injected_by: None,
+        };
+        let mut fragments = Vec::new();
+        for item in [&discovered, &raw_flag] {
+            append_link_item(
+                &model,
+                &usage,
+                &resolved,
+                (DirId::ROOT, &naming),
+                &config,
+                item,
+                &mut fragments,
+            );
+        }
+        let lib_frags: Vec<_> = fragments
+            .iter()
+            .filter(|frag| frag.role == LinkFragmentRole::Libraries)
+            .collect();
+        assert_eq!(lib_frags.len(), 2);
+        assert_eq!(lib_frags[0].text.value, "-framework CoreFoundation");
+        assert!(
+            lib_frags[0].text.backtrace.top().is_none(),
+            "discovered .framework path must omit backtrace"
+        );
+        assert_eq!(lib_frags[1].text.value, "-framework UserFlag");
+        assert!(
+            lib_frags[1].text.backtrace.top().is_some(),
+            "user-supplied raw -framework flag must preserve backtrace"
+        );
     }
 }

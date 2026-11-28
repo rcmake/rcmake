@@ -96,6 +96,10 @@ rule CMAKE_SYMLINK_EXECUTABLE
   command = $COMMAND
   description = $DESC
 
+rule COPY_OSX_CONTENT
+  command = $COMMAND
+  description = $DESC
+
 rule RERUN_CMAKE
   command = $COMMAND
   description = Re-running CMake...
@@ -590,6 +594,12 @@ fn add_install_scripts(
     };
     let mut seen: HashSet<_> = outputs.iter().cloned().collect();
     for &id in result.install.directories.keys() {
+        if model
+            .definition(id, b"CMAKE_SKIP_INSTALL_RULES")
+            .is_some_and(|value| rcmake_base::truth::is_on(value))
+        {
+            continue;
+        }
         let dir = rcmake_base::path_lex::Lexical::new(&model.dir(id).binary_dir);
         let script = graph.node(&dir.append(b"cmake_install.cmake"));
         if seen.insert(script.clone()) {
@@ -740,17 +750,18 @@ impl Programs {
             edit_cache: setting(definition(b"CMAKE_EDIT_COMMAND"), b"CMAKE_EDIT_COMMAND")
                 .map(|editor| program(Some(editor), b"")),
             source_dir: model.map(|model| model.dir(DirId::ROOT).source_dir.clone()),
-            install_directories: model
-                .into_iter()
-                .flat_map(|model| model.dirs())
-                .filter_map(|(id, dir)| {
-                    result
-                        .install
-                        .directories
-                        .contains_key(&id)
+            install_directories: model.map_or_else(Vec::new, |model| {
+                model
+                    .dirs()
+                    .filter_map(|(id, dir)| {
+                        (result.install.directories.contains_key(&id)
+                            && !model
+                                .definition(id, b"CMAKE_SKIP_INSTALL_RULES")
+                                .is_some_and(|value| rcmake_base::truth::is_on(value)))
                         .then_some(dir.binary_dir.clone())
-                })
-                .collect(),
+                    })
+                    .collect()
+            }),
             package_inputs: if skip_all {
                 Vec::new()
             } else {

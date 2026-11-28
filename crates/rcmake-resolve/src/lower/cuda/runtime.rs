@@ -52,15 +52,16 @@ fn host_arg_roles(
     let mut args: IndexSet<(&'static str, BString)> = IndexSet::new();
     let driver_libs = values(model, target, &step.language, b"_IMPLICIT_LINK_LIBRARIES");
     let driver_dirs = implicit_link_dirs(model, target, &step.language);
-    let lang_order: &[&[u8]] = if matches!(step.language.as_slice(), b"CUDA" | b"HIP") {
-        &[b"CUDA", b"HIP", b"Fortran", b"CXX"]
-    } else {
-        &[b"CUDA", b"HIP", b"Fortran"]
-    };
-    for &lang in lang_order {
-        if step.language != lang && !languages.contains(lang) {
-            continue;
+    let mut lang_order: IndexSet<&[u8]> = IndexSet::new();
+    for lang in [b"CUDA".as_slice(), b"HIP", b"Fortran", b"CXX"] {
+        if step.language == lang || languages.contains(lang) {
+            lang_order.insert(lang);
         }
+    }
+    for lang in languages {
+        lang_order.insert(lang.as_slice());
+    }
+    for lang in lang_order {
         let implicit = values(model, target, lang, b"_IMPLICIT_LINK_LIBRARIES");
         if matches!(lang, b"CUDA" | b"HIP") {
             let selected = selected_runtime(model, target, config, lang, &step.language, usage)?;
@@ -69,7 +70,7 @@ fn host_arg_roles(
                 args.extend(
                     values(model, target, lang, &suffix)
                         .into_iter()
-                        .filter(|lib| !driver_libs.contains(lib))
+                        .filter(|lib| !implicit_lib_covered(&driver_libs, lib))
                         .map(|lib| {
                             (
                                 "libraries",
@@ -93,7 +94,7 @@ fn host_arg_roles(
             args.extend(
                 implicit
                     .into_iter()
-                    .filter(|lib| !driver_libs.contains(lib))
+                    .filter(|lib| !implicit_lib_covered(&driver_libs, lib))
                     .map(|lib| {
                         (
                             "libraries",
@@ -181,13 +182,49 @@ fn values(model: &ProjectModel, target: &Target, language: &[u8], suffix: &[u8])
         .map_or_else(Vec::new, |value| list::split(value, list::Empty::Drop))
 }
 
+fn implicit_lib_base(lib: &[u8]) -> &[u8] {
+    lib.strip_suffix(b"_asneeded").unwrap_or(lib)
+}
+
+fn implicit_lib_covered(driver_libs: &[BString], lib: &[u8]) -> bool {
+    let base = implicit_lib_base(lib);
+    driver_libs
+        .iter()
+        .any(|driver| implicit_lib_base(driver) == base)
+}
+
+fn ends_with_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.len() >= needle.len()
+        && haystack
+            .get(haystack.len() - needle.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(needle))
+}
+
+fn has_library_extension(lib: &[u8]) -> bool {
+    [
+        b".lib".as_slice(),
+        b".a",
+        b".so",
+        b".dylib",
+        b".tbd",
+        b".obj",
+        b".o",
+    ]
+    .iter()
+    .any(|ext| ends_with_ignore_ascii_case(lib, ext))
+}
+
 fn library_argument(
     model: &ProjectModel,
     target: &Target,
     language: &[u8],
     lib: BString,
 ) -> BString {
-    if Lexical::new(&lib).absolute() || lib.starts_with(b"-") {
+    if Lexical::new(&lib).absolute()
+        || lib.starts_with(b"-")
+        || lib.contains(&b'/')
+        || lib.contains(&b'\\')
+    {
         return lib;
     }
     let flag = definition(
@@ -199,5 +236,13 @@ fn library_argument(
     .map_or(b"-l".as_slice(), |value| value.as_slice());
     let suffix = definition(model, target.dir, b"CMAKE_LINK_LIBRARY_SUFFIX")
         .map_or(b"".as_slice(), |value| value.as_slice());
-    [flag, lib.as_slice(), suffix].concat().into()
+    let effective_suffix = if !suffix.is_empty()
+        && !ends_with_ignore_ascii_case(&lib, suffix)
+        && !has_library_extension(&lib)
+    {
+        suffix
+    } else {
+        b"".as_slice()
+    };
+    [flag, lib.as_slice(), effective_suffix].concat().into()
 }

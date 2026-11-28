@@ -3,6 +3,7 @@ use std::collections::HashSet;
 
 use rcmake_base::BString;
 use rcmake_gen_common::{GenError, export::ModuleExportJob};
+use rcmake_model::TargetKind;
 use rcmake_resolve::{BuildStep, DependInfo, LinkFragmentRole, LinkKind, progress};
 
 use super::{Graph, StepNodes, is_executable_symlink, is_library_symlink};
@@ -453,6 +454,32 @@ impl<'a> Graph<'a> {
                 }
                 let no_shared = step.kind != LinkKind::StaticArchive
                     && self.step_link_depends_no_shared(step_index);
+                let shared_target_artifacts: Option<HashSet<BString>> = no_shared
+                    .then(|| self.input.link_target_items.get(&step.output))
+                    .flatten()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter(|item| item.kind == TargetKind::SharedLibrary)
+                            .flat_map(|item| {
+                                [
+                                    (!item.link_artifact.is_empty())
+                                        .then(|| self.node(&item.link_artifact)),
+                                    (!item.full_path.is_empty())
+                                        .then(|| self.node(&item.full_path)),
+                                ]
+                                .into_iter()
+                                .flatten()
+                            })
+                            .collect()
+                    });
+                let is_omitted_shared = |node: &BString| {
+                    if let Some(shared) = &shared_target_artifacts {
+                        shared.contains(node)
+                    } else {
+                        self.is_shared_library_input(node)
+                    }
+                };
                 let explicit_link_depends: HashSet<BString> = if no_shared {
                     implicit_inputs
                         .iter()
@@ -463,7 +490,7 @@ impl<'a> Graph<'a> {
                 };
                 for node in lib_implicit {
                     if !(no_shared
-                        && self.is_shared_library_input(&node)
+                        && is_omitted_shared(&node)
                         && !explicit_link_depends.contains(&node))
                     {
                         plan.implicit_inputs.push(node);
@@ -493,7 +520,7 @@ impl<'a> Graph<'a> {
                             let node = self.node(token);
                             if seen.insert(node.clone())
                                 && !(no_shared
-                                    && self.is_shared_library_input(&node)
+                                    && is_omitted_shared(&node)
                                     && !explicit_link_depends.contains(&node))
                             {
                                 plan.implicit_inputs.push(node);
@@ -532,6 +559,10 @@ impl<'a> Graph<'a> {
                 let lib_symlink = is_library_symlink(custom);
                 let exe_symlink = is_executable_symlink(custom);
                 let is_symlink = lib_symlink || exe_symlink;
+                let osx_copy = custom
+                    .comment
+                    .as_deref()
+                    .is_some_and(|comment| comment.starts_with(b"Copying OS X Content "));
                 let is_util_output = self.input.utility_steps.contains(&step_index)
                     && nodes
                         .outputs
@@ -544,9 +575,9 @@ impl<'a> Graph<'a> {
                     .collect::<Vec<_>>();
                 // CMake also lists the absolute path of each file in the build tree,
                 // so a depfile that names the absolute path finds this edge.
-                // Symlink rules, `.util` utility outputs, and link outputs do not get
-                // workdir aliases; byproducts on those edges still do.
-                let aliases = if is_symlink {
+                // Symlink rules, OS X content copy rules, `.util` utility outputs, and
+                // link outputs do not get workdir aliases; byproducts on those edges still do.
+                let aliases = if is_symlink || osx_copy {
                     Vec::new()
                 } else {
                     nodes
@@ -585,6 +616,8 @@ impl<'a> Graph<'a> {
                     b"CMAKE_SYMLINK_LIBRARY".as_slice()
                 } else if exe_symlink {
                     b"CMAKE_SYMLINK_EXECUTABLE".as_slice()
+                } else if osx_copy {
+                    b"COPY_OSX_CONTENT".as_slice()
                 } else {
                     b"CUSTOM_COMMAND"
                 };
@@ -619,6 +652,8 @@ impl<'a> Graph<'a> {
                                 &rcmake_host::path::from_native(self.build_dir),
                                 !self.prefix.is_empty(),
                             )
+                        } else if osx_copy {
+                            self.command_line(&custom.invocations, false)
                         } else if nodes.link {
                             self.link_command_line(&custom.invocations, false)
                         } else if is_util_output {

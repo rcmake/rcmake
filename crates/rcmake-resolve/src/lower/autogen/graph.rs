@@ -23,6 +23,7 @@ use super::{AutogenPlan, ConfiguredSources, ResourceJob, TargetPlan};
 use crate::ResolveError;
 use crate::lower::{artifacts::short_support_dir, definition, join};
 use crate::sources::{SourcePaths, absolute_path};
+use crate::usage::UsageResolver;
 use source::{GeneratedSource, add_source, mark_configured, mark_source};
 
 /// Add autogen inputs, outputs, and utilities to a copy of the project model.
@@ -37,6 +38,9 @@ pub(super) fn prepare(
     };
     let mut targets = Vec::new();
     let mut diagnostics = Vec::new();
+    // One session for all targets, so that each target does not build the
+    // target index again. `qt_version` and `find` clear its query state.
+    let mut usage = UsageResolver::new(model);
     for (id, target) in model.targets() {
         if target.is_imported()
             || !target.kind.compiles_objects()
@@ -58,7 +62,7 @@ pub(super) fn prepare(
             generator,
             inventory,
         };
-        if let Some(plan) = support.target(id, target, &mut diagnostics)? {
+        if let Some(plan) = support.target(id, target, &mut diagnostics, &mut usage)? {
             targets.push(plan);
         }
     }
@@ -147,12 +151,13 @@ impl PlanContext<'_, '_> {
         id: TargetId,
         target: &Target,
         diagnostics: &mut Vec<Diagnostic>,
+        usage: &mut UsageResolver<'_>,
     ) -> Result<Option<TargetPlan>, ResolveError> {
         let model = self.model;
         let dir = model.dir(target.dir);
         let root = model.dir(DirId::ROOT);
         let host = self.paths.host;
-        let version = scan::qt_version(model, host, id, target, self.inventory)?;
+        let version = scan::qt_version(model, host, id, target, self.inventory, usage)?;
         let multi = self.generator.multi_config();
         let cross = self.generator == GeneratorKind::NinjaMultiConfig
             && definition(model, DirId::ROOT, b"CMAKE_CROSS_CONFIGS")
@@ -173,9 +178,9 @@ impl PlanContext<'_, '_> {
         if let Some(warning) = missing_qt_warning(model, target, &discovery) {
             diagnostics.push(warning);
         }
-        let moc = discovery.find(Tool::Moc)?;
-        let uic = discovery.find(Tool::Uic)?;
-        let rcc = discovery.find(Tool::Rcc)?;
+        let moc = discovery.find(Tool::Moc, usage)?;
+        let uic = discovery.find(Tool::Uic, usage)?;
+        let rcc = discovery.find(Tool::Rcc, usage)?;
         if !(moc.enabled || uic.enabled || rcc.enabled) {
             return Ok(None);
         }
@@ -684,9 +689,11 @@ fn order_tool(model: &ProjectModel, tool: &ToolPlan, ordering: &mut IndexSet<BSt
 }
 
 /// Emit one file/target dependency representation per configuration for an
-/// enabled AUTOGEN tool, avoiding duplicate `(target, artifact)` entries in the
-/// same configuration while preserving per-configuration overrides (e.g. a
-/// target in Debug and an external executable path in Release).
+/// enabled AUTOGEN tool, matching `cmQtAutoGenInitializer::AddAutogenExecutableToDependencies`:
+/// prefer the discovered executable target name (`tool.dependency`, `cross = true`) when
+/// auto-discovered so cross-config edges and renamed executables stay intact; when an
+/// explicit `AUTO*_EXECUTABLE` override was set (`tool.dependency == None`, e.g.,
+/// `$<TARGET_FILE:Qt6::moc>`), emit the resolved executable path (`cross = false`).
 fn tool_file_dependencies(
     model: &ProjectModel,
     tool: &ToolPlan,
@@ -694,6 +701,11 @@ fn tool_file_dependencies(
 ) -> Vec<BString> {
     if !tool.enabled {
         return Vec::new();
+    }
+    if let Some(id) = tool.dependency
+        && let Some(tool_target) = model.target(id)
+    {
+        return vec![tool_target.name.clone()];
     }
     let mut deps = Vec::new();
     let wrap_config = |config: &ConfigId, value: &BString| {
@@ -1019,4 +1031,56 @@ fn missing_qt_warning(
     );
     warning.location = crate::cxx_modules::generation_location(model, target);
     Some(warning)
+}
+
+#[cfg(test)]
+mod tests {
+    use rcmake_model::{DirId, ProjectModel, Target, TargetKind, TargetOrigin};
+
+    use super::*;
+    use crate::lower::autogen::scan::ConfigValues;
+
+    #[test]
+    fn tool_file_dependencies_prefers_discovered_target_name_and_keeps_explicit_override_path()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        let moc = Target::new(
+            "moc".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        let moc_id = model.add_target(moc)?;
+
+        // Auto-discovered `Qt6::moc` target (`tool.dependency == Some(moc_id)`) emits
+        // the target name so `cross = true` and cross-config edges are preserved.
+        let discovered_tool = ToolPlan {
+            enabled: true,
+            dependency: Some(moc_id),
+            executable: ConfigValues {
+                default: "/out/libexec/moc".into(),
+                per_config: IndexMap::new(),
+            },
+            ..ToolPlan::default()
+        };
+        assert_eq!(
+            tool_file_dependencies(&model, &discovered_tool, false),
+            vec![BString::from("moc")]
+        );
+
+        // Explicit `AUTOMOC_EXECUTABLE "$<TARGET_FILE:Qt6::moc>"` (`dependency == None`)
+        // emits the evaluated full executable path so `IsUtility` records `cross = false`.
+        let explicit_override = ToolPlan {
+            dependency: None,
+            ..discovered_tool
+        };
+        assert_eq!(
+            tool_file_dependencies(&model, &explicit_override, false),
+            vec![BString::from("/out/libexec/moc")]
+        );
+        Ok(())
+    }
 }

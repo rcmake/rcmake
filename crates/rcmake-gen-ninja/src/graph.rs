@@ -133,7 +133,10 @@ pub(crate) struct Graph<'a> {
     pub(crate) pools: HashMap<BString, BString>,
     steps: Vec<StepNodes<'a>>,
     order_only_alias_bytes: usize,
-    compile_prerequisites: Vec<Vec<order::Prerequisite>>,
+    /// The custom command outputs that the compile steps of each target wait
+    /// for, by target index. Each entry is computed on first use, because
+    /// only the phony edges of assumed sources read it.
+    compile_prerequisites: Vec<std::sync::OnceLock<Vec<order::Prerequisite>>>,
     target_meta: Vec<TargetMeta>,
     artifact_to_target: HashMap<BString, usize>,
     imported_shared_artifacts: HashSet<BString>,
@@ -660,6 +663,27 @@ impl<'a> Graph<'a> {
                             dir: owner.dir,
                             path: source.clone(),
                         },
+                        b"__CMAKE_GENERATED_BY_CMAKE",
+                    )
+                    .or_else(|| {
+                        model.get_prop(
+                            &PropScope::Source {
+                                dir: DirId::ROOT,
+                                path: Lexical::new(source).normalize(),
+                            },
+                            b"__CMAKE_GENERATED_BY_CMAKE",
+                        )
+                    })
+                    .is_some_and(|value| truth::is_on(&value))
+                {
+                    continue;
+                }
+                if model
+                    .get_prop(
+                        &PropScope::Source {
+                            dir: owner.dir,
+                            path: source.clone(),
+                        },
                         b"GENERATED",
                     )
                     .is_some_and(|value| truth::is_on(&value))
@@ -876,13 +900,22 @@ impl<'a> Graph<'a> {
             let Some(artifacts) = artifacts.get(target.name.as_slice()) else {
                 continue;
             };
+            let skip_framework_symlink = |linker: &BString| {
+                artifacts
+                    .file
+                    .as_ref()
+                    .is_some_and(|file| is_versioned_framework_binary_symlink(file, linker))
+            };
             let paths: Vec<_> = [
-                &artifacts.soname_file,
-                &artifacts.linker_file,
-                &artifacts.import_file,
+                artifacts.soname_file.as_ref(),
+                artifacts
+                    .linker_file
+                    .as_ref()
+                    .filter(|linker| !skip_framework_symlink(linker)),
+                artifacts.import_file.as_ref(),
             ]
             .into_iter()
-            .filter_map(Option::as_ref)
+            .flatten()
             .map(|path| self.node(path))
             .collect();
             let main = artifacts.file.as_ref().map(|file| self.node(file));
@@ -1014,6 +1047,37 @@ impl<'a> Graph<'a> {
             }
         }
         for (name, artifact) in ordered {
+            let framework_ext = model.and_then(|model| {
+                let raw = model
+                    .find_target(DirId::ROOT, name)
+                    .and_then(|id| model.target(id))?;
+                match rcmake_resolve::ide::platform_bundle_kind(model, raw) {
+                    rcmake_resolve::ide::BundleKind::Framework { extension, .. } => Some(extension),
+                    _ => None,
+                }
+            });
+            if let Some(ext) = framework_ext {
+                if let Some(runtime) = artifact.file.as_ref() {
+                    let file = self.node(runtime);
+                    let suffix = [b".".as_slice(), ext.as_slice()].concat();
+                    let wrapper = Lexical::new(&file)
+                        .components()
+                        .find(|component| component.ends_with(&suffix));
+                    let leaf = Lexical::new(&file).filename();
+                    let filename = if let Some(wrapper) = wrapper {
+                        self.node(&[wrapper, b"/", leaf].concat())
+                    } else {
+                        self.node(leaf)
+                    };
+                    if name != filename.as_slice()
+                        && !self.names.contains_key(&filename)
+                        && !self.producers.contains_key(&filename)
+                    {
+                        self.extra_aliases.entry(filename).or_insert(vec![file]);
+                    }
+                }
+                continue;
+            }
             let mut candidates = Vec::with_capacity(2);
             if let Some(linker) = artifact.linker_file.as_ref() {
                 candidates.push(linker);
@@ -1146,9 +1210,12 @@ impl<'a> Graph<'a> {
                 .get(build_target.name.as_slice())
                 .copied()
                 .unwrap_or(excluded_this_config);
+            // Evaluate local directory `all` membership independently of
+            // ancestor directory exclusion (`cmGlobalCommonGenerator::ComputeDirectoryTargets`):
+            // targets without an explicit `EXCLUDE_FROM_ALL=TRUE` (including
+            // `add_custom_target(... ALL)`) belong to their own directory's `all`.
             let in_dir_all = if dir_excluded {
-                (!build_target.steps.is_empty() || target.kind == TargetKind::InterfaceLibrary)
-                    && target.kind != TargetKind::Utility
+                target.kind != TargetKind::GlobalTarget
                     && !(excluded_prop.is_some() && excluded_this_config)
             } else {
                 build_target.in_all && !(excluded_prop.is_some() && excluded_this_config)
@@ -1742,6 +1809,7 @@ impl<'a> Graph<'a> {
             .map_or(&[][..], |plan| plan.order_only.as_slice());
         let is_link_step = matches!(step, BuildStep::Link { .. }) || nodes.link;
         let is_utility_step = self.input.utility_steps.contains(&step_index);
+        let mut shared_order_only: Vec<BString> = Vec::new();
         let mut order_only: Vec<&BString> = Vec::new();
         if is_link_step {
             let self_outputs: HashSet<&BString> =
@@ -1799,9 +1867,9 @@ impl<'a> Graph<'a> {
             }
             dep_artifacts.sort();
             order_only.extend(dep_artifacts);
-            // Append versioning symlinks of linked non-framework shared libraries
-            // on non-DLL platforms for runtime binaries, preserving duplicates across
-            // the two parts (cmNinjaNormalTargetGenerator.cxx:1643-1658).
+            // Append configured full paths of linked non-framework shared libraries
+            // (in-build and imported) on non-DLL platforms for runtime binaries in
+            // link order, preserving repetitions (cmNinjaNormalTargetGenerator.cxx:1643-1658).
             if let BuildStep::Link {
                 inputs: link_inputs,
                 step: link_step,
@@ -1814,18 +1882,33 @@ impl<'a> Graph<'a> {
                     LinkKind::Executable | LinkKind::SharedLibrary | LinkKind::ModuleLibrary
                 )
             {
-                let mut seen_shared = HashSet::new();
-                for dep_idx in self.linked_shared_targets(link_inputs, link_step) {
-                    if !seen_shared.insert(dep_idx) {
-                        continue;
+                if let Some(items) = self.input.link_target_items.get(&link_step.output) {
+                    for item in items {
+                        if item.kind == TargetKind::SharedLibrary
+                            && !item.is_framework
+                            && !item.full_path.is_empty()
+                        {
+                            let lib = self.node(&item.full_path);
+                            if !implicit.contains(&lib) && !self_outputs.contains(&lib) {
+                                shared_order_only.push(lib);
+                            }
+                        }
                     }
-                    if let Some(meta) = self.target_meta.get(dep_idx)
-                        && meta.is_non_framework_shared
-                        && let Some(lib) = &meta.linker_path
-                        && !implicit.contains(lib)
-                        && !self_outputs.contains(lib)
-                    {
-                        order_only.push(lib);
+                    order_only.extend(shared_order_only.iter());
+                } else {
+                    let mut seen_shared = HashSet::new();
+                    for dep_idx in self.linked_shared_targets(link_inputs, link_step) {
+                        if !seen_shared.insert(dep_idx) {
+                            continue;
+                        }
+                        if let Some(meta) = self.target_meta.get(dep_idx)
+                            && meta.is_non_framework_shared
+                            && let Some(lib) = &meta.linker_path
+                            && !implicit.contains(lib)
+                            && !self_outputs.contains(lib)
+                        {
+                            order_only.push(lib);
+                        }
                     }
                 }
             }
@@ -2135,4 +2218,29 @@ fn unique_vec(nodes: Vec<BString>) -> Vec<BString> {
         .into_iter()
         .filter(|node| seen.insert(node.clone()))
         .collect()
+}
+
+/// Return whether `linker_file` is the top-level `<Name>.framework/<Name>` symlink
+/// for a versioned desktop framework binary `<Name>.framework/Versions/<Ver>/<Name>`.
+///
+/// Generation creates this top-level symlink upfront (`lower::framework`), so Ninja
+/// link edges must not declare it as an implicit link output/byproduct.
+fn is_versioned_framework_binary_symlink(file: &BString, linker_file: &BString) -> bool {
+    let file_lex = rcmake_base::path_lex::Lexical::new(file);
+    let linker_lex = rcmake_base::path_lex::Lexical::new(linker_file);
+    let name = file_lex.filename();
+    if name.is_empty() || name != linker_lex.filename() {
+        return false;
+    }
+    let version_dir = file_lex.parent();
+    let versions_dir = rcmake_base::path_lex::Lexical::new(version_dir).parent();
+    if rcmake_base::path_lex::Lexical::new(versions_dir).filename() != b"Versions" {
+        return false;
+    }
+    let framework_root = rcmake_base::path_lex::Lexical::new(versions_dir).parent();
+    rcmake_base::path_lex::Lexical::new(framework_root)
+        .filename()
+        .ends_with(b".framework")
+        && rcmake_base::path_lex::Lexical::new(linker_lex.parent())
+            .equal(rcmake_base::path_lex::Lexical::new(framework_root))
 }

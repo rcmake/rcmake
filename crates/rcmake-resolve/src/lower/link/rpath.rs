@@ -564,7 +564,7 @@ fn apple_runtime_library(
     target: &Target,
     config: &ConfigId,
     file: &[u8],
-    usage: &UsageResolver<'_>,
+    usage: &mut UsageResolver<'_>,
 ) -> Result<bool, ResolveError> {
     if target.is_imported() {
         use crate::usage::artifacts::{imported_for_config, imported_property};
@@ -585,13 +585,13 @@ fn apple_runtime_library(
         file: Some(file.into()),
         ..Default::default()
     };
-    Ok(super::install_name_dir(model, target, &artifacts, config, None)? == b"@rpath/")
+    Ok(super::install_name_dir(model, target, &artifacts, config, None, usage)? == b"@rpath/")
 }
 
 fn file_uses_rpath(file: &[u8], usage: &UsageResolver<'_>) -> bool {
-    usage.source_paths().is_some_and(|paths| {
-        super::rpath_macho::uses_rpath(paths.host, &rcmake_host::path::to_native(file))
-    })
+    usage
+        .source_paths()
+        .is_some_and(|paths| paths.macho_uses_rpath(file, super::rpath_macho::probe))
 }
 
 fn rpath_link_flag<'a>(
@@ -722,7 +722,7 @@ fn open_link_paths(
         linked_libraries(step, super::super::shell::windows_host(model, target.dir));
     if is_darwin(model, target.dir) {
         libraries.extend(frameworks::named_framework_files(
-            model, target, config, step, &libraries,
+            model, target, config, step, &libraries, usage,
         ));
     }
     runtime_libraries(model, target, config, step, &libraries, usage)
@@ -758,14 +758,21 @@ pub(in crate::lower) fn install_rpath(
         (&libraries, usage),
     )?;
     if darwin {
-        let old_name =
-            super::install_name_prefix(model, target, &resolved.artifacts, &resolved.config, None)?;
+        let old_name = super::install_name_prefix(
+            model,
+            target,
+            &resolved.artifacts,
+            &resolved.config,
+            None,
+            usage,
+        )?;
         let installed_name = super::install_name_prefix(
             model,
             target,
             &resolved.artifacts,
             &resolved.config,
             Some(b"${CMAKE_INSTALL_PREFIX}"),
+            usage,
         )?;
         let name = if link.kind == LinkKind::SharedLibrary
             && old_name != installed_name
@@ -839,6 +846,7 @@ fn linked_install_names(
             &facts.artifacts,
             &resolved.config,
             None,
+            usage,
         )?;
         let mut new = super::install_name_prefix(
             model,
@@ -846,6 +854,7 @@ fn linked_install_names(
             &facts.artifacts,
             &resolved.config,
             Some(b"${CMAKE_INSTALL_PREFIX}"),
+            usage,
         )?;
         if old != new {
             let soname = Lexical::new(soname).filename();

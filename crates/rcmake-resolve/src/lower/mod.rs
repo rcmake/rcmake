@@ -75,6 +75,7 @@ pub use shell::{
 pub use standard::LanguageStandard;
 pub(crate) use standard::{
     checked_standard_flag, cmp0128_warnings, cxx_standard_mode, required_standard,
+    required_standard_for_target,
 };
 
 pub(crate) fn definition<'a>(

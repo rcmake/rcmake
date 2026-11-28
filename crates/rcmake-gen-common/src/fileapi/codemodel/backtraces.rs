@@ -178,3 +178,54 @@ fn intern_slice(
     indexes.insert(owned, index);
     index
 }
+
+#[cfg(test)]
+mod tests {
+    use rcmake_diag::{Backtrace, Frame, FrameKind};
+
+    use super::*;
+
+    fn command_frame(file: &[u8], line: u32, name: &[u8]) -> Frame {
+        Frame {
+            file: file.into(),
+            line,
+            name: Some(name.into()),
+            kind: FrameKind::Command,
+        }
+    }
+
+    #[test]
+    fn deduplicates_reused_call_instances_and_file_nodes_while_preserving_distinct_calls() {
+        let mut graph = Backtraces::new(b"/src");
+        let shared = Backtrace::default().push(command_frame(
+            b"/src/CMakeLists.txt",
+            43,
+            b"target_include_directories",
+        ));
+        let first = graph.add(&shared);
+        let second = graph.add(&shared);
+        assert_eq!(first, Some(1));
+        assert_eq!(second, Some(1));
+
+        // A distinct call instance at the same file/line/command (e.g. a second foreach()
+        // iteration) gets its own node sharing the same file-only parent sentinel, matching
+        // CMake's `BacktraceData::NodeMap` keyed by `cmListFileContext const*`.
+        let distinct = Backtrace::default().push(command_frame(
+            b"/src/CMakeLists.txt",
+            43,
+            b"target_include_directories",
+        ));
+        let third = graph.add(&distinct);
+        assert_eq!(third, Some(2));
+
+        let file_only = Backtrace::default().push(Frame {
+            file: b"/src/CMakeLists.txt".as_slice().into(),
+            line: 0,
+            name: None,
+            kind: FrameKind::Command,
+        });
+        assert_eq!(graph.add(&file_only), Some(0));
+        assert_eq!(graph.add(&file_only), Some(0));
+        assert_eq!(graph.nodes.len(), 3);
+    }
+}

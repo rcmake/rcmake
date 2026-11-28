@@ -1,6 +1,7 @@
 //! Source paths and their build-time producers.
 
 use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Deref;
 use std::sync::{Mutex, OnceLock};
 
@@ -489,6 +490,18 @@ fn known_extension_offset(name: &[u8]) -> Option<usize> {
         .then_some(dot)
 }
 
+/// Return whether `name` has an extension recognized as a known source or header
+/// extension (`cmSourceFileLocation::UpdateExtension`).
+pub(crate) fn is_known_extension(model: &ProjectModel, dir: DirId, name: &[u8]) -> bool {
+    let Some(dot) = name.iter().rposition(|&byte| byte == b'.') else {
+        return false;
+    };
+    let Some(ext) = name.get(dot + 1..) else {
+        return false;
+    };
+    KNOWN_EXTENSIONS.contains(&ext) || language_for_extension(model, dir, ext).is_some()
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum SourceRecord {
     Absolute(BString),
@@ -499,6 +512,122 @@ impl SourceRecord {
     fn path(&self) -> &[u8] {
         match self {
             Self::Absolute(path) | Self::Relative(path) => path,
+        }
+    }
+}
+
+/// The directory property that lists the sources of a directory in
+/// registration order. Each entry is a tag byte and a path, and a NUL byte
+/// ends each entry. Tag `A` marks an absolute path and tag `R` marks a path
+/// relative to the source directory.
+const SOURCE_ORDER: &[u8] = b"\0rcmake-source-order";
+
+/// The first registration position of each path in the source order of one
+/// directory (`cmMakefile::SourceFileSearchIndex`).
+///
+/// A lookup is then a hash lookup, not a walk of the whole order list. The
+/// index borrows the order list and the source directory from the model that
+/// it was made from, so that a check against a directory of the same model
+/// compares two addresses.
+#[derive(Debug)]
+struct SourceOrder<'a> {
+    /// The property value that this index was made from.
+    order: &'a [u8],
+    /// The source directory that `R` entries were made absolute against.
+    source_dir: &'a [u8],
+    /// The first position where a path is registered as a source: an `A`
+    /// entry after normalization, or an `R` entry made absolute against the
+    /// source directory.
+    source: HashMap<BString, usize>,
+    /// The first position of each `A` entry after normalization.
+    absolute: HashMap<BString, usize>,
+}
+
+impl<'a> SourceOrder<'a> {
+    fn new(source_dir: &'a [u8], order: &'a [u8]) -> Self {
+        let mut source = HashMap::new();
+        let mut absolute = HashMap::new();
+        for (position, entry) in order.split(|&byte| byte == 0).enumerate() {
+            let Some((&tag, path)) = entry.split_first() else {
+                continue;
+            };
+            if path.is_empty() {
+                continue;
+            }
+            match tag {
+                b'A' => {
+                    let normalized = Lexical::new(path).normalize();
+                    absolute.entry(normalized.clone()).or_insert(position);
+                    source.entry(normalized).or_insert(position);
+                }
+                b'R' => {
+                    source
+                        .entry(absolute_path(source_dir, path))
+                        .or_insert(position);
+                }
+                _ => {}
+            }
+        }
+        Self {
+            order,
+            source_dir,
+            source,
+            absolute,
+        }
+    }
+
+    /// Return whether this index was made from `order` and the source
+    /// directory of `dir`.
+    ///
+    /// A directory of the model that the index was made from has the same
+    /// order list at the same address, so the first check is an address and
+    /// length check. Another model can have an equal copy, which a byte
+    /// comparison then accepts.
+    fn is_for(&self, dir: &Directory, order: &[u8]) -> bool {
+        let same_slice = self.order.as_ptr() == order.as_ptr() && self.order.len() == order.len();
+        (same_slice || self.order == order) && self.source_dir == dir.source_dir.as_slice()
+    }
+
+    /// Return whether `source_path` is registered as a source before
+    /// `binary_path` is registered as an absolute path.
+    ///
+    /// This is the result of a walk of the order list that stops at the first
+    /// entry that names `source_path` (true) or that is an `A` entry for
+    /// `binary_path` (false). An `R` entry never stands for `binary_path`.
+    fn source_before_binary(&self, source_path: &[u8], binary_path: &[u8]) -> bool {
+        self.source.get(source_path).is_some_and(|&source| {
+            self.absolute
+                .get(binary_path)
+                .is_none_or(|&binary| source <= binary)
+        })
+    }
+}
+
+impl SourceIndex<'_> {
+    /// Return whether the source order of `dir` registers `source_path`
+    /// before an absolute `binary_path` (see
+    /// [`SourceOrder::source_before_binary`]).
+    ///
+    /// Use the index from [`SourcePaths::index_source_records`] when the
+    /// directory still has the order list and the source directory that the
+    /// index was made from. Otherwise make an index for this call.
+    fn registered_source_before(
+        &self,
+        dir: &Directory,
+        source_path: &[u8],
+        binary_path: &[u8],
+    ) -> bool {
+        let Some(order) = dir.props.get(SOURCE_ORDER) else {
+            return false;
+        };
+        match self
+            .source_order
+            .get(&dir.binary_dir)
+            .filter(|index| index.is_for(dir, order))
+        {
+            Some(index) => index.source_before_binary(source_path, binary_path),
+            None => SourceOrder::new(&dir.source_dir, order)
+                .source_before_binary(source_path, binary_path),
         }
     }
 }
@@ -557,13 +686,33 @@ pub(crate) struct SourceIndex<'a> {
     source_records: IndexMap<BString, IndexMap<BString, IndexSet<SourceRecord>>>,
     ambiguous_prop_bindings: IndexMap<BString, IndexMap<BString, BString>>,
     absolute_sources: IndexMap<BString, IndexSet<BString>>,
+    /// The source registration order of each directory that has one, keyed
+    /// by binary directory. [`SourcePaths::index_source_records`] builds it.
+    source_order: IndexMap<BString, SourceOrder<'a>>,
     pub(super) generated: IndexMap<BString, IndexSet<BString>>,
     custom_outputs: IndexMap<DirId, IndexSet<BString>>,
     pub(crate) output_source_reads: IndexMap<BString, IndexSet<TargetId>>,
     objects: IndexMap<BString, TargetId>,
     header_only: IndexMap<DirId, IndexSet<BString>>,
     pub(crate) unity: Option<crate::unity::UnityPlan>,
+    /// Whether a Mach-O file uses `@rpath`, for each path and file stamp that
+    /// this resolve read. All workers of the resolve share it.
+    macho_rpath: Mutex<BTreeMap<(BString, FileStamp), bool>>,
+    /// The configuration of the last `index_objects` call, cleared when the
+    /// source records change. It does not track the other inputs of
+    /// `index_objects`; see [`SourcePaths::objects_config`].
+    objects_config: Option<ConfigId>,
 }
+
+/// The facts that change when a file changes: length, device, inode,
+/// modification time, and status change time.
+type FileStamp = (
+    u64,
+    u64,
+    u64,
+    rcmake_host::FileTime,
+    Option<rcmake_host::FileTime>,
+);
 
 enum SourceIndexStorage<'a> {
     Owned(Box<SourceIndex<'a>>),
@@ -606,12 +755,15 @@ impl<'a> SourcePaths<'a> {
                 source_records: IndexMap::new(),
                 ambiguous_prop_bindings: IndexMap::new(),
                 absolute_sources: IndexMap::new(),
+                source_order: IndexMap::new(),
                 generated: IndexMap::new(),
                 custom_outputs: IndexMap::new(),
                 output_source_reads: IndexMap::new(),
                 objects: IndexMap::new(),
                 header_only: IndexMap::new(),
                 unity: None,
+                macho_rpath: Mutex::default(),
+                objects_config: None,
             })),
             extension_warnings: RefCell::default(),
             missing: RefCell::default(),
@@ -715,25 +867,44 @@ impl<'a> SourcePaths<'a> {
         }
     }
 
+    /// Return whether any source is marked header-only.
+    pub(crate) fn has_header_only(&self) -> bool {
+        !self.header_only.is_empty()
+    }
+
     pub(crate) fn is_header_only(&self, dir: DirId, path: &[u8]) -> bool {
         self.header_only
             .get(&dir)
             .is_some_and(|paths| paths.contains(path))
     }
 
-    pub(crate) fn index_source_records(&mut self, model: &ProjectModel) {
+    /// Index the source records of `model`.
+    ///
+    /// The source order index borrows from `model`, so `model` must live as
+    /// long as these source paths.
+    pub(crate) fn index_source_records(&mut self, model: &'a ProjectModel) {
         let SourceIndexStorage::Owned(index) = &mut self.index else {
             return;
         };
         let host = self.host;
+        index.objects_config = None;
         index.root_source_dir = Some(model.dir(DirId::ROOT).source_dir.clone());
         index.ambiguous_prop_bindings.clear();
+        index.source_order.clear();
+        for (_, dir) in model.dirs() {
+            if let Some(order) = dir.props.get(SOURCE_ORDER) {
+                index.source_order.insert(
+                    dir.binary_dir.clone(),
+                    SourceOrder::new(&dir.source_dir, order),
+                );
+            }
+        }
         for (_, dir) in model.dirs().filter(|(_, dir)| ambiguous_source_names(dir)) {
             let records = index
                 .source_records
                 .entry(dir.binary_dir.clone())
                 .or_default();
-            if let Some(order) = dir.props.get(b"\0rcmake-source-order") {
+            if let Some(order) = dir.props.get(SOURCE_ORDER) {
                 for entry in order.split(|&byte| byte == 0) {
                     let Some((&tag, path)) = entry.split_first() else {
                         continue;
@@ -892,7 +1063,9 @@ impl<'a> SourcePaths<'a> {
             index.objects.clear();
         }
         let objects = {
-            let usage = UsageResolver::with_source_paths(model, self);
+            // The object index stays empty until this build ends, so each
+            // target and configuration gives one object list during it.
+            let usage = UsageResolver::with_source_paths(model, self).with_objects_memo();
             model
                 .targets()
                 .filter(|(_, target)| {
@@ -909,7 +1082,68 @@ impl<'a> SourcePaths<'a> {
         };
         if let Some(index) = self.index_mut() {
             index.objects = objects;
+            index.objects_config = Some(config.clone());
         }
+    }
+
+    /// Return the configuration of the last [`Self::index_objects`] call,
+    /// unless the source records changed after it.
+    ///
+    /// The object index also depends on the model, the generated-file index,
+    /// the unity plan, and the header-only marks. A caller that reuses the
+    /// index must make sure that these did not change.
+    pub(crate) fn objects_config(&self) -> Option<&ConfigId> {
+        self.objects_config.as_ref()
+    }
+
+    /// Return `probe(path)` for the native form of `path`, or `false` when
+    /// the probe could not read the file.
+    ///
+    /// Keep the result for this resolve, keyed by the path and its file
+    /// stamp, so that each Mach-O file is read once. A result is kept only
+    /// when the file has metadata, the probe read it without error, and the
+    /// stamp did not change during the read.
+    pub(crate) fn macho_uses_rpath(
+        &self,
+        path: &[u8],
+        probe: impl FnOnce(&dyn Host, &std::path::Path) -> Option<bool>,
+    ) -> bool {
+        let native = to_native(path);
+        let stamp = || {
+            self.host
+                .metadata(&native, Follow::Yes)
+                .ok()
+                .map(|metadata| {
+                    (
+                        metadata.len,
+                        metadata.dev,
+                        metadata.ino,
+                        metadata.mtime,
+                        metadata.ctime,
+                    )
+                })
+        };
+        let Some(before) = stamp() else {
+            return probe(self.host, &native).unwrap_or(false);
+        };
+        let key = (BString::from(path), before);
+        if let Some(found) = self
+            .macho_rpath
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&key).copied())
+        {
+            return found;
+        }
+        let Some(found) = probe(self.host, &native) else {
+            return false;
+        };
+        if stamp() == Some(key.1)
+            && let Ok(mut cache) = self.macho_rpath.lock()
+        {
+            cache.insert(key, found);
+        }
+        found
     }
 
     pub(crate) fn object_owner(&self, path: &[u8]) -> Option<TargetId> {
@@ -935,18 +1169,6 @@ impl<'a> SourcePaths<'a> {
             })
     }
 
-    pub(crate) fn is_source_dependency(
-        &self,
-        dir: &Directory,
-        source: &BString,
-        binary: &BString,
-    ) -> bool {
-        !self.generated_in(dir, binary)
-            && !generated_at_binary_alternative(dir, source, binary)
-            && (self.host.metadata(&to_native(source), Follow::Yes).is_ok()
-                || dir.source_props.contains_key(source))
-    }
-
     pub(crate) fn find(&self, dir: &Directory, source: &[u8]) -> Option<BString> {
         let source_path = absolute_path(&dir.source_dir, source);
         let binary_path = absolute_path(&dir.binary_dir, source);
@@ -965,27 +1187,46 @@ impl<'a> SourcePaths<'a> {
         source_path: &BString,
         binary_path: &BString,
     ) -> Option<BString> {
-        // In CMake's cmMakefile::SourceFileSearchIndex, an explicit full-path
-        // source file recorded before a same-named generated output in the build
-        // tree wins over the later generated output for relative lookups.
+        // In CMake's `cmMakefile::SourceFileSearchIndex`, a source file
+        // registered in the source tree before a later same-named generated
+        // output in the build tree wins for relative (bare) lookups while
+        // explicitly qualified build-tree paths still resolve to `binary_path`.
         if !Lexical::new(source).absolute()
             && source_path != binary_path
             && !self.generated_in(dir, source_path)
-            && let Some((src_idx, _, src_props)) = dir.source_props.get_full(source_path)
-            && src_props.get(b"\0rcmake-source-absolute").is_some()
-            && src_props
-                .get(b"\0rcmake-source-binary-alternative")
-                .is_none()
-            && dir
-                .source_props
-                .get_index_of(binary_path)
-                .is_none_or(|bin_idx| src_idx < bin_idx)
             && self
                 .host
                 .metadata(&to_native(source_path), Follow::Yes)
                 .is_ok_and(|metadata| matches!(metadata.kind, FileKind::File | FileKind::Dir))
         {
-            return Some(source_path.clone());
+            let explicit_prop_before =
+                dir.source_props
+                    .get_full(source_path)
+                    .is_some_and(|(src_idx, _, src_props)| {
+                        src_props.get(b"\0rcmake-source-absolute").is_some()
+                            && src_props
+                                .get(b"\0rcmake-source-binary-alternative")
+                                .is_none()
+                            && dir
+                                .source_props
+                                .get_index_of(binary_path)
+                                .is_none_or(|bin_idx| src_idx < bin_idx)
+                    });
+            let registered_order_before =
+                self.registered_source_before(dir, source_path, binary_path);
+            let absolute_target_source_before = self
+                .absolute_sources
+                .get(&dir.binary_dir)
+                .is_some_and(|paths| {
+                    paths.get_index_of(source_path).is_some_and(|src_idx| {
+                        paths
+                            .get_index_of(binary_path)
+                            .is_none_or(|bin_idx| src_idx < bin_idx)
+                    })
+                });
+            if explicit_prop_before || registered_order_before || absolute_target_source_before {
+                return Some(source_path.clone());
+            }
         }
         if self.generated_in(dir, binary_path)
             || self.objects.contains_key(binary_path)
@@ -1998,4 +2239,196 @@ fn relative_generated_source_prefers_binary_dir_unless_source_record_is_absolute
         Some(BString::from("/src/shared.hh"))
     );
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn macho_rpath_probe_runs_once_for_each_file_of_a_resolve() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::cell::Cell;
+
+    let host = rcmake_host::PureHost::default();
+    host.seed_file(std::path::Path::new("/lib/libA.dylib"), b"A")?;
+    host.seed_file(std::path::Path::new("/lib/libB.dylib"), b"B")?;
+    host.seed_file(std::path::Path::new("/lib/libC.dylib"), b"C")?;
+    let paths = SourcePaths::new(&host);
+    let calls = Cell::new(0);
+    let probe = |_: &dyn Host, path: &std::path::Path| {
+        calls.set(calls.get() + 1);
+        // `libC.dylib` stands for a file that the probe cannot read.
+        (!path.ends_with("libC.dylib")).then(|| path.ends_with("libA.dylib"))
+    };
+    for _ in 0..3 {
+        assert!(paths.macho_uses_rpath(b"/lib/libA.dylib", probe));
+        assert!(!paths.macho_uses_rpath(b"/lib/libB.dylib", probe));
+    }
+    assert_eq!(calls.get(), 2);
+    // A file without metadata is probed each time and not kept.
+    assert!(!paths.macho_uses_rpath(b"/lib/missing.dylib", probe));
+    assert!(!paths.macho_uses_rpath(b"/lib/missing.dylib", probe));
+    assert_eq!(calls.get(), 4);
+    // A failed read is probed again each time.
+    assert!(!paths.macho_uses_rpath(b"/lib/libC.dylib", probe));
+    assert!(!paths.macho_uses_rpath(b"/lib/libC.dylib", probe));
+    assert_eq!(calls.get(), 6);
+    // A changed file has a new stamp and is probed again.
+    host.seed_file(std::path::Path::new("/lib/libA.dylib"), b"A changed")?;
+    assert!(paths.macho_uses_rpath(b"/lib/libA.dylib", probe));
+    assert_eq!(calls.get(), 7);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn object_index_records_its_configuration_until_the_source_records_change() {
+    let host = rcmake_host::PureHost::default();
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/src".into(), "/build".into());
+    let mut paths = SourcePaths::new(&host);
+    let debug = ConfigId("Debug".into());
+    assert_eq!(paths.objects_config(), None);
+    paths.index_objects(&model, &debug);
+    assert_eq!(paths.objects_config(), Some(&debug));
+    paths.index_source_records(&model);
+    assert_eq!(paths.objects_config(), None);
+    assert!(!paths.has_header_only());
+    paths.mark_header_only(DirId::ROOT, "/src/a.h".into());
+    assert!(paths.has_header_only());
+}
+
+/// The walk of the source order list that [`SourceOrder`] replaces. Tests use
+/// it as the reference result.
+#[cfg(test)]
+fn source_order_walk(
+    dir: &Directory,
+    order: &[u8],
+    source_path: &[u8],
+    binary_path: &[u8],
+) -> bool {
+    for entry in order.split(|&byte| byte == 0) {
+        let Some((&tag, path)) = entry.split_first() else {
+            continue;
+        };
+        if path.is_empty() {
+            continue;
+        }
+        match tag {
+            b'A' => {
+                let normalized = Lexical::new(path).normalize();
+                if normalized == source_path {
+                    return true;
+                }
+                if normalized == binary_path {
+                    return false;
+                }
+            }
+            b'R' if absolute_path(&dir.source_dir, path) == source_path => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+#[test]
+fn source_order_index_matches_the_order_walk() {
+    let dir = Directory {
+        source_dir: "/src".into(),
+        binary_dir: "/build".into(),
+        ..Directory::default()
+    };
+    let orders: &[&[u8]] = &[
+        b"",
+        b"Rfoo.c\0A/build/foo.c\0",
+        b"A/build/foo.c\0Rfoo.c\0",
+        b"A/build//foo.c\0A/src/./foo.c\0",
+        b"A/src/./foo.c\0A/build//foo.c\0",
+        b"Rsub/../foo.c\0A/build/foo.c\0",
+        b"R/build/foo.c\0A/src/foo.c\0",
+        b"R/build/foo.c\0A/build/foo.c\0Rfoo.c\0",
+        b"\0\0A\0R\0Xfoo.c\0Rfoo.c",
+        b"A/build/foo.c\0Rfoo.c\0A/build/foo.c\0Rfoo.c\0",
+        b"Rbar.c\0A/build/bar.c\0Rfoo.c\0",
+        b"A/build/bar.c\0A/src/bar.c\0A/build/foo.c\0",
+    ];
+    let paths: &[&[u8]] = &[
+        b"/src/foo.c",
+        b"/build/foo.c",
+        b"/src/bar.c",
+        b"/build/bar.c",
+        b"/elsewhere/foo.c",
+    ];
+    for order in orders {
+        let index = SourceOrder::new(&dir.source_dir, order);
+        for source in paths {
+            for binary in paths {
+                assert_eq!(
+                    index.source_before_binary(source, binary),
+                    source_order_walk(&dir, order, source, binary),
+                    "order {:?}, source {:?}, binary {:?}",
+                    BString::from(*order),
+                    BString::from(*source),
+                    BString::from(*binary),
+                );
+            }
+        }
+    }
+    // Spot checks of the precedence rules.
+    let source_first = SourceOrder::new(&dir.source_dir, b"Rfoo.c\0A/build/foo.c\0");
+    assert!(source_first.source_before_binary(b"/src/foo.c", b"/build/foo.c"));
+    let binary_first = SourceOrder::new(&dir.source_dir, b"A/build/foo.c\0Rfoo.c\0");
+    assert!(!binary_first.source_before_binary(b"/src/foo.c", b"/build/foo.c"));
+    // An `R` entry that names the binary path does not stand for it.
+    let relative_binary = SourceOrder::new(&dir.source_dir, b"R/build/foo.c\0A/src/foo.c\0");
+    assert!(relative_binary.source_before_binary(b"/src/foo.c", b"/build/foo.c"));
+}
+
+#[cfg(test)]
+#[test]
+fn source_order_lookup_uses_the_index_only_while_the_order_is_unchanged() {
+    let host = rcmake_host::PureHost::default();
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/src".into(), "/build".into());
+    model.dir_mut(DirId::ROOT).props.set(
+        SOURCE_ORDER.into(),
+        b"Rfoo.c\0A/build/foo.c\0".as_slice().into(),
+    );
+    let mut paths = SourcePaths::new(&host);
+    paths.index_source_records(&model);
+    assert_eq!(paths.source_order.len(), 1);
+    let dir = model.dir(DirId::ROOT);
+    assert!(paths.registered_source_before(dir, b"/src/foo.c", b"/build/foo.c"));
+
+    // A directory whose order list differs from the indexed one gets its own
+    // index for the call.
+    let mut changed = dir.clone();
+    changed.props.set(
+        SOURCE_ORDER.into(),
+        b"A/build/foo.c\0Rfoo.c\0".as_slice().into(),
+    );
+    assert!(!paths.registered_source_before(&changed, b"/src/foo.c", b"/build/foo.c"));
+
+    // A directory without an order list registers nothing.
+    let mut empty = dir.clone();
+    empty.props.unset(SOURCE_ORDER);
+    assert!(!paths.registered_source_before(&empty, b"/src/foo.c", b"/build/foo.c"));
+
+    // The index accepts the directory it was made from and an equal copy at
+    // another address.
+    let index = paths.source_order.get(&dir.binary_dir);
+    let order_of = |dir: &Directory| dir.props.get(SOURCE_ORDER).cloned().unwrap_or_default();
+    let same = dir.props.get(SOURCE_ORDER);
+    assert!(same.is_some_and(|order| index.is_some_and(|index| index.is_for(dir, order))));
+    let copy = dir.clone();
+    assert!(index.is_some_and(|index| index.is_for(&copy, &order_of(&copy))));
+
+    // The same order list in another source directory names other paths, so
+    // the index of the old source directory is not used.
+    let mut moved = dir.clone();
+    moved.source_dir = "/other".into();
+    assert!(index.is_some_and(|index| !index.is_for(&moved, &order_of(&moved))));
+    assert!(paths.registered_source_before(&moved, b"/other/foo.c", b"/build/foo.c"));
+    assert!(!paths.registered_source_before(&moved, b"/src/foo.c", b"/build/foo.c"));
 }

@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
-use rcmake_genex::{EvalContext, UsageTraversal};
-use rcmake_model::{BT, ProjectModel, TargetId, UsageField};
+use rcmake_base::path_lex::Lexical;
+use rcmake_genex::{ArtifactKind, ArtifactPart, EvalContext, UsageTraversal};
+use rcmake_model::{BT, DirId, ProjectModel, TargetId, UsageField};
 
 use super::{
-    InterfaceInclude, ResolveError, UsageResolver, UsageValue, context, definition, entry_origin,
-    handle, on, truth, without_trailing_slashes,
+    InterfaceInclude, ResolveError, ResolvedLinkItem, ResolvedLinkKind, UsageResolver, UsageValue,
+    context, definition, entry_origin, handle, on, truth,
 };
 
 impl UsageResolver<'_> {
@@ -26,22 +27,33 @@ impl UsageResolver<'_> {
         self.collect_includes_impl(target, ctx, self.provenance.is_some())
     }
 
-    fn collect_includes_impl(
+    /// Collect the normalized system include directories for `target` in `ctx`,
+    /// including both the wrapper path and parent search directory for eligible
+    /// Darwin system framework dependencies.
+    pub(crate) fn collect_system_include_dirs(
         &mut self,
         target: TargetId,
         ctx: &EvalContext,
-        record: bool,
-    ) -> Result<Vec<InterfaceInclude>, ResolveError> {
-        use UsageField::*;
-        let (usage, chains) = self.collect_usage(target, IncludeDirectories, ctx, record)?;
+    ) -> Result<HashSet<rcmake_base::BString>, ResolveError> {
         let mut ctx = context(target, ctx, UsageTraversal::Compile);
-        let head = ctx.head.get_or_insert(handle(target));
+        ctx.head.get_or_insert(handle(target));
+        self.collect_system_include_dirs_in_context(target, &ctx)
+    }
+
+    fn collect_system_include_dirs_in_context(
+        &mut self,
+        target: TargetId,
+        ctx: &EvalContext,
+    ) -> Result<HashSet<rcmake_base::BString>, ResolveError> {
+        use UsageField::*;
+        let head = ctx.head.unwrap_or_else(|| handle(target));
         let no_imported_system = self
             .ids
             .get(head.0 as usize)
             .and_then(|id| self.model.target(*id))
             .is_some_and(|head| on(head, b"NO_SYSTEM_FROM_IMPORTED"));
         let owner = self.target(target)?;
+        let darwin = crate::lower::is_darwin(self.model, owner.dir);
         let mut system = UsageValue::default();
         self.eval_entries(
             target,
@@ -50,7 +62,7 @@ impl UsageResolver<'_> {
                 .dir(owner.dir)
                 .usage
                 .entries(InterfaceSystemIncludeDirectories),
-            &ctx,
+            ctx,
             &mut system,
         )?;
         // A SYSTEM PUBLIC include has matching entries from the same command.
@@ -68,7 +80,7 @@ impl UsageResolver<'_> {
                 .entries(InterfaceSystemIncludeDirectories)
                 .iter()
                 .filter(|entry| own_includes.contains(&entry_origin(entry))),
-            &ctx,
+            ctx,
             &mut system,
         )?;
         if let Some(raw) = owner.props.get(b"SYSTEM_INCLUDE_DIRECTORIES") {
@@ -76,13 +88,14 @@ impl UsageResolver<'_> {
                 target,
                 b"SYSTEM_INCLUDE_DIRECTORIES",
                 &[BT::new(raw.clone(), owner.backtrace.clone())],
-                &ctx,
+                ctx,
                 &mut system,
             )?;
         }
 
+        let mut extra_system = Vec::new();
         if self.has_system_interface_includes {
-            let (links, _) = self.usage_links(target, false, &ctx)?;
+            let (links, _) = self.usage_links(target, false, ctx)?;
             let mut todo: Vec<_> = links.iter().flat_map(|item| item.edge_targets()).collect();
             let mut visited = HashSet::new();
             while let Some(id) = todo.pop() {
@@ -100,7 +113,7 @@ impl UsageResolver<'_> {
                         id,
                         InterfaceSystemIncludeDirectories.name().as_bytes(),
                         sys_entries,
-                        &ctx,
+                        ctx,
                         &mut system,
                     )?;
                 }
@@ -111,26 +124,151 @@ impl UsageResolver<'_> {
                             id,
                             InterfaceIncludeDirectories.name().as_bytes(),
                             iface_entries,
-                            &ctx,
+                            ctx,
                             &mut system,
                         )?;
                     }
+                    if darwin {
+                        let layout = crate::ide::bundle_kind(dependency);
+                        let is_framework_target =
+                            matches!(layout, crate::ide::BundleKind::Framework { .. });
+                        if is_framework_target || dependency.is_imported() {
+                            let path = self
+                                .artifact(id, ArtifactKind::File, ArtifactPart::Full, &ctx.config)
+                                .or_else(|| {
+                                    crate::lower::compute_artifacts(
+                                        self.model,
+                                        dependency,
+                                        &ctx.config,
+                                    )
+                                    .file
+                                });
+                            if let Some(path) = path {
+                                let root = if is_framework_target {
+                                    layout.root(&path).or_else(|| {
+                                        dependency
+                                            .is_imported()
+                                            .then(|| {
+                                                crate::lower::framework::wrapper_root(
+                                                    &path,
+                                                    b".framework",
+                                                )
+                                            })
+                                            .flatten()
+                                    })
+                                } else {
+                                    Lexical::new(&path)
+                                        .filename()
+                                        .ends_with(b".framework")
+                                        .then_some(path.as_slice())
+                                };
+                                if let Some(root) = root {
+                                    let norm_root = Lexical::new(root).normalize();
+                                    extra_system.push(normalize_include_separators(&norm_root));
+                                    let parent =
+                                        Lexical::new(Lexical::new(&norm_root).parent()).normalize();
+                                    if !parent.is_empty() {
+                                        extra_system.push(normalize_include_separators(&parent));
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                let (links, _) = self.usage_links(id, true, &ctx)?;
+                let (links, _) = self.usage_links(id, true, ctx)?;
                 todo.extend(links.iter().flat_map(|item| item.edge_targets()));
             }
         }
 
-        let has_system = !system.entries.is_empty();
-        let system: HashSet<_> = if has_system {
-            system
-                .entries
-                .iter()
-                .map(|entry| without_trailing_slashes(&entry.value))
-                .collect()
-        } else {
-            HashSet::new()
+        if system.entries.is_empty() && extra_system.is_empty() {
+            return Ok(HashSet::new());
+        }
+        Ok(system
+            .entries
+            .iter()
+            .map(|entry| normalize_include_separators(&entry.value))
+            .chain(extra_system)
+            .collect())
+    }
+
+    fn collect_direct_framework_includes(
+        &mut self,
+        target: TargetId,
+        ctx: &EvalContext,
+    ) -> Result<Vec<BT<rcmake_base::BString>>, ResolveError> {
+        let owner = self.target(target)?;
+        if !crate::lower::is_darwin(self.model, owner.dir) {
+            return Ok(Vec::new());
+        }
+        let binary_root = self.model.dir(DirId::ROOT).binary_dir.clone();
+        let items = self.direct_link_items(target, false, ctx)?;
+        let mut out = Vec::new();
+        let mut visit = |item: &ResolvedLinkItem| match &item.kind {
+            ResolvedLinkKind::Library(dep_id) => {
+                let Some(dependency) = self.model.target(*dep_id) else {
+                    return;
+                };
+                let layout = crate::ide::bundle_kind(dependency);
+                if !matches!(layout, crate::ide::BundleKind::Framework { .. }) {
+                    return;
+                }
+                let Some(path) = self
+                    .artifact(*dep_id, ArtifactKind::File, ArtifactPart::Full, &ctx.config)
+                    .or_else(|| {
+                        crate::lower::compute_artifacts(self.model, dependency, &ctx.config).file
+                    })
+                else {
+                    return;
+                };
+                let root = layout.root(&path).or_else(|| {
+                    dependency
+                        .is_imported()
+                        .then(|| crate::lower::framework::wrapper_root(&path, b".framework"))
+                        .flatten()
+                });
+                if let Some(root) = root {
+                    out.push(BT::new(Lexical::new(root).normalize(), Default::default()));
+                }
+            }
+            ResolvedLinkKind::Raw => {
+                let collapsed = if Lexical::new(&item.text.value).absolute() {
+                    Lexical::new(&item.text.value).normalize()
+                } else {
+                    Lexical::new(&Lexical::new(&binary_root).append(&item.text.value)).normalize()
+                };
+                if let Some(root) = crate::lower::framework::wrapper_root(&collapsed, b".framework")
+                {
+                    out.push(BT::new(Lexical::new(root).normalize(), Default::default()));
+                }
+            }
+            _ => {}
         };
+        for item in items.iter() {
+            if let ResolvedLinkKind::Group { members, .. } = &item.kind {
+                for member in members {
+                    visit(member);
+                }
+            } else {
+                visit(item.as_ref());
+            }
+        }
+        Ok(out)
+    }
+
+    fn collect_includes_impl(
+        &mut self,
+        target: TargetId,
+        ctx: &EvalContext,
+        record: bool,
+    ) -> Result<Vec<InterfaceInclude>, ResolveError> {
+        use UsageField::*;
+        let (usage, chains) = self.collect_usage(target, IncludeDirectories, ctx, record)?;
+        let mut ctx = context(target, ctx, UsageTraversal::Compile);
+        ctx.head.get_or_insert(handle(target));
+        let system = self.collect_system_include_dirs_in_context(target, &ctx)?;
+        let has_system = !system.is_empty();
+        let direct_frameworks = self.collect_direct_framework_includes(target, &ctx)?;
+        let owner = self.target(target)?;
         let directory = self.model.dir(owner.dir);
         let current_dirs = definition(self.model, owner.dir, b"CMAKE_INCLUDE_CURRENT_DIR")
             .filter(|value| truth::is_on(value))
@@ -200,14 +338,13 @@ impl UsageResolver<'_> {
                         .chain(std::iter::repeat_with(Vec::new)),
                 ),
             )
+            .chain(direct_frameworks.into_iter().map(|path| (path, Vec::new())))
             .map(|(mut path, hops)| {
-                let len = without_trailing_slashes(&path.value).len();
-                path.value.truncate(len);
+                path.value = normalize_include_separators(&path.value);
                 (path, hops, false)
             })
             .chain(standard_includes.into_iter().map(|(mut path, hops)| {
-                let len = without_trailing_slashes(&path.value).len();
-                path.value.truncate(len);
+                path.value = normalize_include_separators(&path.value);
                 (path, hops, true)
             }))
             .collect();
@@ -224,8 +361,7 @@ impl UsageResolver<'_> {
                 keep.then(|| {
                     (
                         InterfaceInclude {
-                            system: standard_sys
-                                || (has_system && system.contains(path.value.as_slice())),
+                            system: standard_sys || (has_system && system.contains(&path.value)),
                             path,
                         },
                         hops,
@@ -346,4 +482,113 @@ pub(crate) fn append_current_dir_interfaces(
 pub fn finalize_current_dir_interfaces(model: &mut ProjectModel) {
     let entries: Vec<_> = pending_current_dir_interfaces(model).collect();
     append_current_dir_interfaces(model, entries);
+}
+
+/// Normalize include path separators following `cmSystemTools::ConvertToUnixSlashes`:
+/// convert `\` to `/`, collapse repeated `/` (preserving an exact leading `//`),
+/// keep `..` segments intact, and strip a trailing `/` except on `/` or `X:/`.
+pub(crate) fn normalize_include_separators(path: &[u8]) -> rcmake_base::BString {
+    if path.is_empty() || truth::is_off(path) {
+        return path.into();
+    }
+    let is_sep = |byte: u8| byte == b'/' || byte == b'\\';
+    let has_double_slash = path.first().copied().is_some_and(is_sep)
+        && path.get(1).copied().is_some_and(is_sep)
+        && !path.get(2).copied().is_some_and(is_sep);
+    let mut out = Vec::with_capacity(path.len());
+    let mut bytes = path.iter().copied();
+    if has_double_slash {
+        let _ = bytes.next();
+        let _ = bytes.next();
+        out.extend_from_slice(b"//");
+    }
+    let mut prev_slash = false;
+    for byte in bytes {
+        let byte = if byte == b'\\' { b'/' } else { byte };
+        if byte == b'/' {
+            if !prev_slash {
+                out.push(b'/');
+                prev_slash = true;
+            }
+        } else {
+            out.push(byte);
+            prev_slash = false;
+        }
+    }
+    let len = out.len();
+    if len > 1
+        && out.last() == Some(&b'/')
+        && !(len == 3 && out.get(1) == Some(&b':'))
+        && out.get(len.saturating_sub(2)) != Some(&b'/')
+    {
+        out.pop();
+    }
+    out.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use rcmake_genex::EvalContext;
+    use rcmake_model::{BT, DirId, ProjectModel, Target, TargetKind, TargetOrigin, UsageField};
+
+    use super::{UsageResolver, normalize_include_separators};
+
+    #[test]
+    fn normalize_include_separators_collapses_slashes_and_preserves_dotdot_and_unc() {
+        assert_eq!(
+            normalize_include_separators(b"/src/hal/carotene/hal/..//include/"),
+            "/src/hal/carotene/hal/../include"
+        );
+        assert_eq!(
+            normalize_include_separators(b"C:\\foo\\\\bar\\..\\baz\\"),
+            "C:/foo/bar/../baz"
+        );
+        assert_eq!(
+            normalize_include_separators(b"//server\\share//inc/"),
+            "//server/share/inc"
+        );
+        assert_eq!(normalize_include_separators(b"///root//inc"), "/root/inc");
+        assert_eq!(normalize_include_separators(b"/"), "/");
+        assert_eq!(normalize_include_separators(b"C:\\"), "C:/");
+    }
+
+    #[test]
+    fn collect_includes_normalizes_separators_before_dedup_and_system_check()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/build".into());
+        let mut target = Target::new(
+            "opencv_core".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        target.usage.push(
+            UsageField::IncludeDirectories,
+            BT::new(
+                "/src/hal/carotene/hal/..//include".into(),
+                Default::default(),
+            ),
+        );
+        target.usage.push(
+            UsageField::IncludeDirectories,
+            BT::new(
+                "/src/hal/carotene/hal/../include/".into(),
+                Default::default(),
+            ),
+        );
+        target.props.set(
+            "SYSTEM_INCLUDE_DIRECTORIES".into(),
+            "/src/hal/carotene/hal/../include".into(),
+        );
+        let id = model.add_target(target)?;
+        let mut resolver = UsageResolver::new(&model);
+        let includes = resolver.collect_includes(id, &EvalContext::default())?;
+        assert_eq!(includes.len(), 1);
+        assert_eq!(includes[0].path.value, "/src/hal/carotene/hal/../include");
+        assert!(includes[0].system);
+        Ok(())
+    }
 }

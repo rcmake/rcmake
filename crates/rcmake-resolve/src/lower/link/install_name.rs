@@ -12,12 +12,18 @@ use crate::{
     usage::UsageResolver,
 };
 
+/// Return the directory part of the Mach-O install name of `target`, with a
+/// trailing slash, or an empty string.
+///
+/// An `INSTALL_NAME_DIR` expression is evaluated in the
+/// [`UsageResolver::plain`] session of `usage`.
 pub(crate) fn install_name_dir(
     model: &ProjectModel,
     target: &Target,
     artifacts: &ArtifactSet,
     config: &ConfigId,
     install_prefix: Option<&[u8]>,
+    usage: &mut UsageResolver<'_>,
 ) -> Result<BString, ResolveError> {
     let property = |key| target_property(model, target, key);
     let policy = target.policies.policies.get(PolicyId::new(68));
@@ -45,7 +51,7 @@ pub(crate) fn install_name_dir(
             });
             let expression = rcmake_genex::rewrite_install_prefix(value, prefix);
             if let Some(id) = model.find_target(target.dir, &target.name) {
-                UsageResolver::new(model).eval_ide_property(
+                usage.plain().eval_ide_property(
                     id,
                     b"INSTALL_NAME_DIR",
                     &expression,
@@ -78,14 +84,17 @@ pub(crate) fn install_name_dir(
     Ok(dir)
 }
 
+/// Return [`install_name_dir`] extended with the framework bundle path of
+/// `target`, if it is a framework.
 pub(crate) fn install_name_prefix(
     model: &ProjectModel,
     target: &Target,
     artifacts: &ArtifactSet,
     config: &ConfigId,
     install_prefix: Option<&[u8]>,
+    usage: &mut UsageResolver<'_>,
 ) -> Result<BString, ResolveError> {
-    let mut dir = install_name_dir(model, target, artifacts, config, install_prefix)?;
+    let mut dir = install_name_dir(model, target, artifacts, config, install_prefix, usage)?;
     if let layout @ crate::ide::BundleKind::Framework { .. } = crate::ide::bundle_kind(target)
         && let Some(file) = &artifacts.file
         && let Some(root) = layout.root(file)
@@ -136,5 +145,102 @@ pub(crate) fn warn_install_name_policy(model: &ProjectModel, host: &dyn Host) {
             "CMake Warning (policy):\n  Policy CMP0068 is not set: RPATH settings on macOS do not affect\n  install_name.  Run \"cmake --help-policy CMP0068\" for policy details.  Use\n  the cmake_policy command to set the policy and suppress this warning.\n\n  For compatibility with older versions of CMake, the install_name fields for\n  the following targets are still affected by RPATH settings:\n\n{names}\nThis warning is for project developers.  Use -Wno-author or -Wno-policy to\nsuppress it.\n\n"
         );
         host.write_out(rcmake_host::Stream::Stderr, body.as_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rcmake_model::TargetOrigin;
+
+    use super::*;
+
+    fn library(name: &str, install_name_dir: &str) -> Target {
+        let mut target = Target::new(
+            name.into(),
+            TargetKind::SharedLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        target
+            .props
+            .set("INSTALL_NAME_DIR".into(), install_name_dir.into());
+        target
+    }
+
+    #[test]
+    fn shared_session_gives_the_install_names_of_fresh_sessions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        model
+            .dir_mut(DirId::ROOT)
+            .vars
+            .insert("CMAKE_SYSTEM_NAME".into(), "Darwin".into());
+        let first = library("first", "$<INSTALL_PREFIX>/$<TARGET_PROPERTY:NAME>");
+        let second = library("second", "$<IF:$<CONFIG:Debug>,/debug,/release>/lib");
+        model.add_target(first.clone())?;
+        model.add_target(second.clone())?;
+        let artifacts = ArtifactSet::default();
+        let configs = [ConfigId("Debug".into()), ConfigId("Release".into())];
+
+        // An IDE session differs from a fresh one; the install names must
+        // still come from a session with fresh settings.
+        let mut shared = UsageResolver::new(&model).with_ide(Some(crate::ide::IdeFlavor::Xcode));
+        for _ in 0..2 {
+            for target in [&first, &second] {
+                for config in &configs {
+                    let prefix = Some(b"/prefix".as_slice());
+                    let fresh = install_name_prefix(
+                        &model,
+                        target,
+                        &artifacts,
+                        config,
+                        prefix,
+                        &mut UsageResolver::new(&model),
+                    )?;
+                    let reused = install_name_prefix(
+                        &model,
+                        target,
+                        &artifacts,
+                        config,
+                        prefix,
+                        &mut shared,
+                    )?;
+                    assert_eq!(reused, fresh);
+                }
+            }
+        }
+        let release = &configs[1];
+        assert_eq!(
+            install_name_dir(
+                &model,
+                &first,
+                &artifacts,
+                release,
+                Some(b"/p"),
+                &mut shared
+            )?,
+            "/p/first/"
+        );
+        assert_eq!(
+            install_name_dir(
+                &model,
+                &second,
+                &artifacts,
+                release,
+                Some(b"/p"),
+                &mut shared
+            )?,
+            "/release/lib/"
+        );
+
+        // `plain` keeps one session with the settings of `UsageResolver::new`.
+        let first_session: *const UsageResolver<'_> = shared.plain();
+        assert!(std::ptr::eq(first_session, shared.plain()));
+        assert_eq!(shared.plain().ide(), UsageResolver::new(&model).ide());
+        assert_ne!(shared.ide(), shared.plain().ide());
+        Ok(())
     }
 }

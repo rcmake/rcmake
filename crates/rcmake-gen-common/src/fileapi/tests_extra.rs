@@ -2466,3 +2466,217 @@ fn codemodel_traced_rule_sources_follow_sorted_custom_command_depends()
     );
     Ok(())
 }
+
+#[test]
+fn fileapi_frameworks_preserve_backtrace_objc_default_standard_and_imported_order_deps()
+-> Result<(), Box<dyn std::error::Error>> {
+    use rcmake_diag::{Backtrace, Frame, FrameKind};
+    use rcmake_host::{Host, PureHost};
+    use rcmake_json::Value;
+    use rcmake_model::{
+        BT, DirId, GeneratorKind, ImportedVisibility, LinkItem, ProjectModel, Target, TargetKind,
+        TargetOrigin, UsageField,
+    };
+
+    let trace = |cmd: &str, line: u32| {
+        Backtrace::default().push(Frame {
+            file: b"/src/CMakeLists.txt".as_slice().into(),
+            line,
+            name: Some(cmd.as_bytes().into()),
+            kind: FrameKind::Command,
+        })
+    };
+
+    let host = PureHost::default();
+    let build = Path::new("/build");
+    host.create_dir_all(&build.join(".cmake/api/v1/query"))?;
+    host.create_dir_all(Path::new("/SDK/System/Library/Frameworks/OpenGL.framework"))?;
+    host.write(
+        &build.join(".cmake/api/v1/query/codemodel-v2"),
+        b"",
+        rcmake_host::WriteMode::Truncate,
+    )?;
+    host.seed_file(Path::new("/src/a.m"), b"int f(void) { return 0; }\n")?;
+
+    let mut model = ProjectModel::default();
+    model.generator = Some(GeneratorKind::Ninja);
+    model.set_root_dirs("/src".into(), "/build".into());
+    model
+        .global
+        .props
+        .set("CMAKE_SYSTEM_NAME".into(), "Darwin".into());
+    model
+        .global
+        .props
+        .set("CMAKE_C_STANDARD_DEFAULT".into(), "17".into());
+    model
+        .global
+        .props
+        .set("CMAKE_OBJC_STANDARD_DEFAULT".into(), "17".into());
+
+    let mut imp_first = Target::new(
+        "ImpFirst".into(),
+        TargetKind::UnknownLibrary,
+        TargetOrigin::Imported(ImportedVisibility::Local),
+        DirId::ROOT,
+        trace("add_library", 2),
+        Default::default(),
+    );
+    imp_first
+        .props
+        .set("IMPORTED_LOCATION".into(), "/opt/libfirst.dylib".into());
+    model.add_target(imp_first)?;
+
+    let mut imp_second = Target::new(
+        "ImpSecond".into(),
+        TargetKind::UnknownLibrary,
+        TargetOrigin::Imported(ImportedVisibility::Local),
+        DirId::ROOT,
+        trace("add_library", 3),
+        Default::default(),
+    );
+    imp_second
+        .props
+        .set("IMPORTED_LOCATION".into(), "/opt/libsecond.dylib".into());
+    model.add_target(imp_second)?;
+
+    let mut opengl = Target::new(
+        "OpenGL::GL".into(),
+        TargetKind::UnknownLibrary,
+        TargetOrigin::Imported(ImportedVisibility::Local),
+        DirId::ROOT,
+        trace("add_library", 4),
+        Default::default(),
+    );
+    opengl.props.set(
+        "IMPORTED_LOCATION".into(),
+        "/SDK/System/Library/Frameworks/OpenGL.framework".into(),
+    );
+    opengl.usage.push(
+        UsageField::InterfaceIncludeDirectories,
+        BT::new(
+            "/SDK/System/Library/Frameworks/OpenGL.framework".into(),
+            trace("set_target_properties", 5),
+        ),
+    );
+    model.add_target(opengl)?;
+
+    let mut app = Target::new(
+        "app".into(),
+        TargetKind::Executable,
+        TargetOrigin::Normal,
+        DirId::ROOT,
+        trace("add_executable", 10),
+        Default::default(),
+    );
+    app.sources
+        .push(BT::new("/src/a.m".into(), trace("add_executable", 10)));
+    app.usage.link_libraries = Some(vec![
+        LinkItem {
+            text: BT::new(
+                "/SDK/System/Library/Frameworks/GLUT.framework".into(),
+                trace("target_link_libraries", 11),
+            ),
+            lookup_dir: DirId::ROOT,
+            opens_lookup_scope: false,
+            closes_lookup_scope: false,
+            scope: None,
+        },
+        LinkItem {
+            text: BT::new(
+                "/SDK/System/Library/Frameworks/Cocoa.framework".into(),
+                trace("target_link_libraries", 11),
+            ),
+            lookup_dir: DirId::ROOT,
+            opens_lookup_scope: false,
+            closes_lookup_scope: false,
+            scope: None,
+        },
+        LinkItem {
+            text: BT::new("OpenGL::GL".into(), trace("target_link_libraries", 12)),
+            lookup_dir: DirId::ROOT,
+            opens_lookup_scope: false,
+            closes_lookup_scope: false,
+            scope: None,
+        },
+    ]);
+    // Listed in reverse creation order; imported targets must still get deterministic rank.
+    app.utility_deps
+        .push(BT::new("ImpSecond".into(), trace("add_dependencies", 13)));
+    app.utility_deps
+        .push(BT::new("ImpFirst".into(), trace("add_dependencies", 13)));
+    model.add_target(app)?;
+
+    let result = rcmake_resolve::resolve(&model, &host, &[rcmake_genex::ConfigId::default()])?;
+    super::write_replies(&model, &result, &host, build)?;
+
+    let obj = reply_object(&host, build, "target-app-")?;
+    let cgs = array_of(&obj, "compileGroups");
+    let Value::Object(cg) = &cgs[0] else {
+        return Err("expected compileGroup object".into());
+    };
+    let fws = array_of(cg, "frameworks");
+    let fw_summary: Vec<(String, bool, bool)> = fws
+        .iter()
+        .filter_map(|entry| match entry {
+            Value::Object(m) => {
+                let path = match member(m, "path")? {
+                    Value::String(s) => String::from_utf8_lossy(s).into_owned(),
+                    _ => return None,
+                };
+                let is_sys = matches!(member(m, "isSystem"), Some(Value::Bool(true)));
+                let has_bt = member(m, "backtrace").is_some();
+                Some((path, is_sys, has_bt))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fw_summary,
+        vec![
+            (
+                "/SDK/System/Library/Frameworks/GLUT.framework".to_owned(),
+                false,
+                false
+            ),
+            (
+                "/SDK/System/Library/Frameworks/Cocoa.framework".to_owned(),
+                false,
+                false
+            ),
+            (
+                "/SDK/System/Library/Frameworks/OpenGL.framework".to_owned(),
+                true,
+                true
+            ),
+        ]
+    );
+
+    // Paired OBJC default standard fallback emits [4294967295] in languageStandard.backtraces.
+    let Some(Value::Object(std_obj)) = member(cg, "languageStandard") else {
+        return Err("missing languageStandard".into());
+    };
+    assert_eq!(
+        array_of(std_obj, "backtraces"),
+        vec![Value::Int(i64::from(u32::MAX))]
+    );
+
+    // Imported targets in orderDependencies are deterministically ordered by creation order.
+    let ord_names: Vec<String> = array_of(&obj, "orderDependencies")
+        .iter()
+        .filter_map(|item| match item {
+            Value::Object(m) => match member(m, "id")? {
+                Value::String(id) => {
+                    Some(String::from_utf8_lossy(id).split_once("::@").map_or_else(
+                        || String::from_utf8_lossy(id).into_owned(),
+                        |(name, _)| name.to_owned(),
+                    ))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ord_names, vec!["ImpFirst", "ImpSecond"]);
+    Ok(())
+}

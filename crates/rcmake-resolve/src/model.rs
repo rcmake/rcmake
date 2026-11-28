@@ -744,8 +744,13 @@ pub struct CommandUtilities {
     /// Executable targets used as a program and targets in generator expressions.
     /// These utilities have the backtrace of the command.
     pub commands: IndexSet<TargetId>,
-    /// Targets named in `DEPENDS`. These utilities have no backtrace.
+    /// Targets named in `DEPENDS` as relative names (`cross = true`).
+    /// These utilities have no backtrace.
     pub depends: IndexSet<TargetId>,
+    /// Built targets matched by full-path `DEPENDS` entries whose parent
+    /// directory matches the target's build output directory (`cross = false`).
+    /// These utilities have no backtrace.
+    pub depends_local: IndexSet<TargetId>,
 }
 
 /// The runtime path options of one link line, as POSIX or Windows shell text
@@ -850,6 +855,23 @@ pub struct SwiftAction {
     pub abs_sources: Vec<BString>,
 }
 
+/// One typed target link item in link order (`cmComputeLinkInformation::GetItems`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedTargetItem {
+    /// Linked target identity (in-build or imported).
+    pub target: TargetId,
+    /// Target kind (`SharedLibrary`, `StaticLibrary`, etc.).
+    pub kind: TargetKind,
+    /// Whether this target is an Apple framework bundle.
+    pub is_framework: bool,
+    /// Configured full target path (`GetFullPath(config)`). Empty when the
+    /// target is not a shared library.
+    pub full_path: BString,
+    /// Real link artifact path passed to the linker (`GetFullPath(config, artifact, true)`).
+    /// Empty when the target is not a shared library.
+    pub link_artifact: BString,
+}
+
 /// Lowered build graph of one configuration (layer 3).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BuildGraph {
@@ -899,6 +921,12 @@ pub struct BuildGraph {
     pub swift_actions: IndexMap<usize, SwiftAction>,
     /// Ninja-formatted `compile_commands.json` command lines keyed by compile step index in [`Self::steps`].
     pub compile_db_commands: BTreeMap<usize, BString>,
+    /// Additional configure-time input files (such as Apple bundle Info.plist templates)
+    /// that must trigger build-system regeneration when modified.
+    pub configure_inputs: Vec<BString>,
+    /// Ordered typed target link items keyed by primary link output path
+    /// (`cmComputeLinkInformation::GetItems`).
+    pub link_target_items: IndexMap<BString, Vec<LinkedTargetItem>>,
 }
 
 /// File set members that affect compile ordering under CMP0154.

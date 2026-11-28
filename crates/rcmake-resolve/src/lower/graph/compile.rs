@@ -22,7 +22,7 @@ impl TargetPlan<'_> {
         commands: &Commands<'_>,
         precompiled: &pch::Plans,
         resolved_targets: &IndexMap<TargetId, &ResolvedTarget>,
-        (lint, framework_dirs): (&IndexMap<BString, bool>, &[(BString, bool)]),
+        lint: &IndexMap<BString, bool>,
         fortran: Option<&fortran::FortranPlan>,
         usage: &mut UsageResolver<'_>,
         sink: CompileSink<'_>,
@@ -90,7 +90,6 @@ impl TargetPlan<'_> {
                 resolved_targets,
                 self.inputs,
                 &self.dependencies,
-                framework_dirs,
                 position_independent,
                 usage,
             )?
@@ -257,9 +256,11 @@ impl TargetPlan<'_> {
                                 pch: Some(PchFlags::Create(plan)),
                                 position_independent,
                                 skip_file_set_linting: None,
-                                extra_framework_dirs: framework_dirs,
                                 compile_input: None,
                                 pch_compile_pdb: pdb.map(|copy| &copy.destination),
+                                // The synthetic PCH unit has no group index of
+                                // its own, so its flags are not cached.
+                                flag_cache: None,
                             },
                             usage,
                         )?;
@@ -291,6 +292,10 @@ impl TargetPlan<'_> {
             let fortran_group = fortran
                 .filter(|_| group.language == "Fortran")
                 .map(|plan| plan.compile_group(model, target, unit, group));
+            // A Fortran group changes for each source, so it does not use the cache.
+            let flag_cache = fortran_group
+                .is_none()
+                .then_some((&mut self.compile_flags, unit.group));
             let lowered = compile(
                 model,
                 target,
@@ -305,9 +310,9 @@ impl TargetPlan<'_> {
                     skip_file_set_linting: lint
                         .get(&Lexical::new(&unit.source.value).normalize())
                         .copied(),
-                    extra_framework_dirs: framework_dirs,
                     pch_compile_pdb: pdb.map(|copy| &copy.destination),
                     compile_input: fortran.and_then(|plan| plan.compile_input(&unit.object)),
+                    flag_cache,
                 },
                 usage,
             )?;

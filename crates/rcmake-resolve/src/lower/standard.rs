@@ -35,7 +35,7 @@ pub(super) fn codemodel_standard(
         let mut standard = language_standard(model, target, paired, features).or_else(|| {
             Some(LanguageStandard {
                 value: default_standard(model, target, paired)?.into(),
-                backtraces: Vec::new(),
+                backtraces: vec![Backtrace::default()],
             })
         })?;
         if language == b"CUDA" && standard.value == "98" {
@@ -71,12 +71,15 @@ fn language_standard(
             value = Some(required);
             backtraces.clear();
         }
-        if value.is_some() {
+        if value.is_some() && !feature.backtrace.is_empty() {
             backtraces.push(feature.backtrace.clone());
         }
     }
     if backtraces.is_empty() && explicit.is_some() {
-        backtraces.push(target.standard_origin(&property).clone());
+        let origin = target.standard_origin(&property);
+        if !origin.is_empty() {
+            backtraces.push(origin.clone());
+        }
     }
     Some(LanguageStandard {
         value: value?.into(),
@@ -106,6 +109,29 @@ pub(crate) fn required_standard(
         .iter()
         .filter_map(|entry| feature_standard(language, &entry.value))
         .max_by_key(|standard| rank(language, standard))
+}
+
+/// Return the compile-feature standard required for `language` on `target`.
+///
+/// For paired Apple languages (`OBJC` -> `C`, `OBJCXX` -> `CXX`), inherits the
+/// paired language's compile-feature standard when the target has no explicit
+/// `<LANG>_STANDARD` property of its own.
+pub(crate) fn required_standard_for_target(
+    model: &ProjectModel,
+    target: &Target,
+    language: &[u8],
+    features: &[BT<BString>],
+) -> Option<&'static [u8]> {
+    if let Some(standard) = required_standard(language, features) {
+        return Some(standard);
+    }
+    let paired = paired_language(language)?;
+    let own_standard = target_property(model, target, &[language, b"_STANDARD"].concat())
+        .filter(|value| !value.is_empty());
+    if own_standard.is_some() {
+        return None;
+    }
+    required_standard(paired, features)
 }
 
 fn rank(language: &[u8], standard: &[u8]) -> Option<usize> {

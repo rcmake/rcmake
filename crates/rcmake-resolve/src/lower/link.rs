@@ -4,7 +4,7 @@ use indexmap::IndexSet;
 use rcmake_base::{BString, list, path_lex::Lexical, shell::quote, truth};
 use rcmake_diag::{PolicyId, PolicyStatus};
 use rcmake_genex::{ConfigId, EvalContext, UsageTraversal, evaluate};
-use rcmake_model::{DirId, GeneratorKind, ProjectModel, Target, TargetId};
+use rcmake_model::{DirId, GeneratorKind, ProjectModel, Target, TargetId, TargetKind};
 
 use super::artifacts::{build_relative, is_darwin, is_msvc};
 use super::compile::language_flags;
@@ -430,6 +430,7 @@ pub(super) struct LoweredLink {
     pub(super) runtime_paths: Option<crate::LinkRuntimePaths>,
     pub(super) extra_outputs: Vec<BString>,
     pub(super) swift_output_file_map: Option<(BString, BString)>,
+    pub(super) target_items: Vec<crate::LinkedTargetItem>,
 }
 
 #[expect(
@@ -443,11 +444,7 @@ pub(super) fn link(
     artifacts: &ArtifactSet,
     mut step: LinkStep,
     objects: Vec<BString>,
-    (resolved, target_inputs, framework_dirs): (
-        &ResolvedTarget,
-        Option<&TargetInputs>,
-        &[(BString, bool)],
-    ),
+    (resolved, target_inputs): (&ResolvedTarget, Option<&TargetInputs>),
     position_independent: Option<bool>,
     link_languages: &IndexSet<BString>,
     usage: &mut UsageResolver<'_>,
@@ -760,6 +757,7 @@ pub(super) fn link(
         &step,
         darwin,
         &mut inputs,
+        &mut implicit_inputs,
         &wrapper,
         runtime,
         link_languages,
@@ -822,7 +820,7 @@ pub(super) fn link(
     let has_install_name = definition(model, target.dir, b"CMAKE_PLATFORM_HAS_INSTALLNAME")
         .map_or(darwin, |value| truth::is_on(value));
     let install_name_dir = if has_install_name && soname.is_some() {
-        install_name_prefix(model, target, artifacts, config, None)?
+        install_name_prefix(model, target, artifacts, config, None, usage)?
     } else {
         BString::default()
     };
@@ -843,9 +841,12 @@ pub(super) fn link(
     let swift_defines = swift_group
         .map(|group| super::compile::formatted_defines(model, target, config, group))
         .unwrap_or_default();
-    let swift_includes = swift_group
-        .map(|group| super::compile::formatted_includes(model, target, group, framework_dirs))
-        .unwrap_or_default();
+    let swift_includes = match swift_group {
+        Some(group) => {
+            super::compile::formatted_includes(model, target, config, group, Some(usage))?
+        }
+        None => BString::default(),
+    };
     let mut extra_outputs = Vec::new();
     let mut swift_output_file_map = None;
     let mut driver = driver;
@@ -968,6 +969,10 @@ pub(super) fn link(
         option(b"LINK_EXECUTABLE_WITH_EXPORTS")
             .filter(|v| !v.is_empty())
             .or_else(|| option(kind.rule_variable()).filter(|v| !v.is_empty()))
+    } else if kind == LinkKind::StaticArchive && ipo {
+        option(b"CREATE_STATIC_LIBRARY_IPO")
+            .filter(|v| !v.is_empty())
+            .or_else(|| option(kind.rule_variable()).filter(|v| !v.is_empty()))
     } else {
         option(kind.rule_variable()).filter(|v| !v.is_empty())
     };
@@ -1064,8 +1069,8 @@ pub(super) fn link(
     ]
     .concat();
 
-    let mut invocations = if kind == LinkKind::StaticArchive {
-        archive_commands(
+    let (mut invocations, skip_launcher_prefix) = if kind == LinkKind::StaticArchive {
+        let archived = archive_commands(
             &step.output,
             &objects,
             cmake(),
@@ -1074,27 +1079,21 @@ pub(super) fn link(
                 ipo,
                 msvc,
                 model.generator.is_some_and(GeneratorKind::is_ninja),
+                darwin,
             ),
             template,
             expand,
-        )
+        );
+        (archived.invocations, archived.skip_launcher_prefix)
     } else {
-        expand(
-            template.map_or(fallback.as_slice(), |v| v.as_slice()),
-            &objects,
+        (
+            expand(
+                template.map_or(fallback.as_slice(), |v| v.as_slice()),
+                &objects,
+            ),
+            0,
         )
     };
-    if kind == LinkKind::StaticArchive
-        && darwin
-        && model
-            .generator
-            .is_some_and(rcmake_model::GeneratorKind::is_ninja)
-    {
-        invocations.push(direct(
-            vec![cmake(), "-E".into(), "touch".into(), step.output.clone()],
-            None,
-        ));
-    }
     let rule_launcher = target
         .props
         .get(b"RULE_LAUNCH_LINK")
@@ -1152,10 +1151,7 @@ pub(super) fn link(
             }
         }
     }
-    for invocation in invocations
-        .iter_mut()
-        .skip(usize::from(kind == LinkKind::StaticArchive && !msvc))
-    {
+    for invocation in invocations.iter_mut().skip(skip_launcher_prefix) {
         let command = launcher::Command {
             role: "link",
             config,
@@ -1245,6 +1241,11 @@ pub(super) fn link(
     }
     before_link.append(&mut invocations);
     implicit_inputs.retain(|path| explicit_link_depends.contains(path) || !inputs.contains(path));
+    let target_items = if kind == LinkKind::StaticArchive {
+        Vec::new()
+    } else {
+        collect_linked_target_items(model, target, config, &step.language, usage)
+    };
     Ok(LoweredLink {
         step: BuildStep::Link {
             implicit_inputs,
@@ -1257,7 +1258,133 @@ pub(super) fn link(
         runtime_paths,
         extra_outputs,
         swift_output_file_map,
+        target_items,
     })
+}
+
+fn collect_linked_target_items(
+    model: &ProjectModel,
+    target: &Target,
+    config: &ConfigId,
+    language: &BString,
+    usage: &mut UsageResolver<'_>,
+) -> Vec<crate::LinkedTargetItem> {
+    let Some(id) = model.find_target(target.dir, &target.name) else {
+        return Vec::new();
+    };
+    let ctx = EvalContext {
+        config: config.clone(),
+        link_language: Some(language.clone()),
+        ..EvalContext::default()
+    };
+    let Ok(items) = usage.ordered_links(id, &ctx) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut push_item = |item: &crate::usage::ResolvedLinkItem| {
+        let crate::usage::ResolvedLinkKind::Library(dep_id) = item.kind else {
+            return;
+        };
+        let Some(dep) = model.target(dep_id) else {
+            return;
+        };
+        let is_framework = is_darwin(model, dep.dir)
+            && matches!(
+                crate::ide::bundle_kind(dep),
+                crate::ide::BundleKind::Framework { .. }
+            );
+        // The Ninja generator reads the paths of shared libraries only. Keep
+        // one item for each linked target, because the generator also checks
+        // whether a link step has items at all.
+        let (full_path, link_artifact) = if dep.kind != TargetKind::SharedLibrary {
+            (BString::default(), BString::default())
+        } else if dep.is_imported() {
+            let arts = super::compute_artifacts(model, dep, config);
+            let full = arts
+                .file
+                .as_ref()
+                .or(arts.linker_file.as_ref())
+                .map(|path| build_relative(model, path))
+                .unwrap_or_default();
+            let artifact = arts
+                .import_file
+                .as_ref()
+                .or(arts.linker_file.as_ref())
+                .or(arts.file.as_ref())
+                .map(|path| build_relative(model, path))
+                .unwrap_or_default();
+            (full, artifact)
+        } else {
+            let full = usage
+                .artifact(
+                    dep_id,
+                    rcmake_genex::ArtifactKind::LinkerLibraryFile,
+                    rcmake_genex::ArtifactPart::Full,
+                    config,
+                )
+                .or_else(|| {
+                    usage.artifact(
+                        dep_id,
+                        rcmake_genex::ArtifactKind::LinkerFile,
+                        rcmake_genex::ArtifactPart::Full,
+                        config,
+                    )
+                })
+                .or_else(|| {
+                    usage.artifact(
+                        dep_id,
+                        rcmake_genex::ArtifactKind::File,
+                        rcmake_genex::ArtifactPart::Full,
+                        config,
+                    )
+                })
+                .map(|path| build_relative(model, &path))
+                .unwrap_or_default();
+            let artifact = usage
+                .artifact(
+                    dep_id,
+                    rcmake_genex::ArtifactKind::ImportFile,
+                    rcmake_genex::ArtifactPart::Full,
+                    config,
+                )
+                .or_else(|| {
+                    usage.artifact(
+                        dep_id,
+                        rcmake_genex::ArtifactKind::File,
+                        rcmake_genex::ArtifactPart::Full,
+                        config,
+                    )
+                })
+                .or_else(|| {
+                    usage.artifact(
+                        dep_id,
+                        rcmake_genex::ArtifactKind::LinkerFile,
+                        rcmake_genex::ArtifactPart::Full,
+                        config,
+                    )
+                })
+                .map(|path| build_relative(model, &path))
+                .unwrap_or_default();
+            (full, artifact)
+        };
+        out.push(crate::LinkedTargetItem {
+            target: dep_id,
+            kind: dep.kind,
+            is_framework,
+            full_path,
+            link_artifact,
+        });
+    };
+    for item in &items {
+        if let crate::usage::ResolvedLinkKind::Group { members, .. } = &item.kind {
+            for member in members {
+                push_item(member);
+            }
+        } else {
+            push_item(item.as_ref());
+        }
+    }
+    out
 }
 
 fn ninja_link_depfile<'a>(
@@ -1302,6 +1429,7 @@ fn link_libraries(
     step: &LinkStep,
     darwin: bool,
     inputs: &mut Vec<BString>,
+    implicit_inputs: &mut Vec<BString>,
     wrapper: &LinkerDriver<'_>,
     runtime_args: Vec<BString>,
     link_languages: &IndexSet<BString>,
@@ -1320,7 +1448,7 @@ fn link_libraries(
     let feature_files =
         feature_wrapped_library_files(model, target, config, step, usage, &libraries, windows);
     libraries.extend(feature_files);
-    let named = frameworks::named_framework_files(model, target, config, step, &libraries);
+    let named = frameworks::named_framework_files(model, target, config, step, &libraries, usage);
     libraries.extend(named);
     let runtime = rpath::runtime_libraries(model, target, config, step, &libraries, usage)?;
     let runtime_flags =
@@ -1333,7 +1461,30 @@ fn link_libraries(
         rpath: (!rpaths.is_empty()).then(|| join_words(rpaths.iter().cloned())),
         rpath_link: runtime_flags.rpath_link.clone(),
     };
-    inputs.extend(libraries);
+    let link_object_files = if libraries.iter().any(|path| is_object_file_path(path)) {
+        crate::resolve_link::link_interface_object_files(
+            model,
+            target,
+            config,
+            &step.language,
+            usage,
+        )
+    } else {
+        IndexSet::new()
+    };
+    if link_object_files.is_empty() {
+        inputs.extend(libraries);
+    } else {
+        for path in libraries {
+            if link_object_files.contains(&path) {
+                if !implicit_inputs.contains(&path) {
+                    implicit_inputs.push(path);
+                }
+            } else {
+                inputs.push(path);
+            }
+        }
+    }
     inputs.extend(runtime.link_stubs.iter().cloned());
     let (mut arguments, mut rpaths) = if darwin {
         (Vec::new(), Some(rpaths))
@@ -1589,6 +1740,14 @@ fn feature_wrapped_library_files(
         }
     }
     files
+}
+
+fn is_object_file_path(path: &[u8]) -> bool {
+    path.last_chunk::<2>()
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".o"))
+        || path
+            .last_chunk::<4>()
+            .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".obj"))
 }
 
 fn link_fragment_args(text: &[u8], windows: bool) -> Option<Vec<BString>> {
@@ -1850,5 +2009,107 @@ mod tests {
         let (sfrags, spost, _) = codemodel_link_flags(&sm, sid, st, &cfg, &sstep, None).unwrap();
         assert_eq!(sfrags, vec![BString::from("-Wl,--st -Wl,--strel")]);
         assert!(spost.is_empty());
+    }
+
+    #[test]
+    fn ninja_static_archive_direct_rule_skips_rm_and_touch_wrappers()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use rcmake_host::PureHost;
+
+        let make_model = |direct_rule: bool| -> Result<ProjectModel, Box<dyn std::error::Error>> {
+            let mut model = ProjectModel::default();
+            model.generator = Some(GeneratorKind::Ninja);
+            model.set_root_dirs("/src".into(), "/build".into());
+            let root = model.dir_mut(DirId::ROOT);
+            root.vars
+                .insert("CMAKE_SYSTEM_NAME".into(), "Darwin".into());
+            root.vars
+                .insert("CMAKE_COMMAND".into(), "/usr/bin/cmake".into());
+            root.vars.insert("CMAKE_AR".into(), "/usr/bin/ar".into());
+            root.vars
+                .insert("CMAKE_RANLIB".into(), "/usr/bin/ranlib".into());
+            root.vars
+                .insert("CMAKE_C_COMPILER".into(), "/usr/bin/cc".into());
+            if direct_rule {
+                root.vars.insert(
+                    "CMAKE_C_CREATE_STATIC_LIBRARY".into(),
+                    "<CMAKE_AR> qc <TARGET> <OBJECTS>".into(),
+                );
+            } else {
+                root.vars.insert(
+                    "CMAKE_C_ARCHIVE_CREATE".into(),
+                    "<CMAKE_AR> qc <TARGET> <LINK_FLAGS> <OBJECTS>".into(),
+                );
+                root.vars.insert(
+                    "CMAKE_C_ARCHIVE_FINISH".into(),
+                    "<CMAKE_RANLIB> <TARGET>".into(),
+                );
+            }
+            let mut lib = Target::new(
+                "foo".into(),
+                TargetKind::StaticLibrary,
+                TargetOrigin::Normal,
+                DirId::ROOT,
+                Default::default(),
+                Default::default(),
+            );
+            lib.sources
+                .push(rcmake_model::BT::new("a.c".into(), Default::default()));
+            model.add_target(lib)?;
+            Ok(model)
+        };
+
+        let host = PureHost::default();
+        host.seed_file(
+            std::path::Path::new("/src/a.c"),
+            b"int f(void) { return 0; }\n",
+        )?;
+
+        let direct_model = make_model(true)?;
+        let direct_result = crate::resolve(&direct_model, &host, &[ConfigId::default()])?;
+        let direct_graph = direct_result.graphs.first().ok_or("missing direct graph")?;
+        let direct_invocations = direct_graph
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                BuildStep::Link { invocations, .. } => Some(invocations),
+                _ => None,
+            })
+            .ok_or("missing direct link step")?;
+        assert_eq!(direct_invocations.len(), 1);
+        assert!(
+            !direct_invocations
+                .iter()
+                .any(|inv| inv.argv.iter().any(|arg| arg == "rm"))
+        );
+        assert!(
+            !direct_invocations
+                .iter()
+                .any(|inv| inv.argv.iter().any(|arg| arg == "touch"))
+        );
+
+        let fallback_model = make_model(false)?;
+        let fallback_result = crate::resolve(&fallback_model, &host, &[ConfigId::default()])?;
+        let fallback_graph = fallback_result
+            .graphs
+            .first()
+            .ok_or("missing fallback graph")?;
+        let fallback_invocations = fallback_graph
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                BuildStep::Link { invocations, .. } => Some(invocations),
+                _ => None,
+            })
+            .ok_or("missing fallback link step")?;
+        assert_eq!(fallback_invocations.len(), 4);
+        assert!(fallback_invocations[0].argv.iter().any(|arg| arg == "rm"));
+        assert!(
+            fallback_invocations[3]
+                .argv
+                .iter()
+                .any(|arg| arg == "touch")
+        );
+        Ok(())
     }
 }

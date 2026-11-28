@@ -1022,6 +1022,20 @@ pub fn default_source_groups() -> Vec<rcmake_model::SourceGroupDef> {
         .collect()
 }
 
+/// Return the full name (`a\b`) of the source group that explicitly lists
+/// `path` in its `FILES` (`cmSourceGroup::MatchChildrenFiles`), searching the
+/// groups of `dir` in reverse creation order.
+#[must_use]
+pub fn find_explicit_source_group(dir: &rcmake_model::Directory, path: &[u8]) -> Option<BString> {
+    if dir.source_groups.is_empty() {
+        return None;
+    }
+    dir.source_groups
+        .iter()
+        .rev()
+        .find_map(|group| search_group(group, Order::Pre, &mut |group| group.files.contains(path)))
+}
+
 /// Return the full name (`a\b`) of the source group of `path`
 /// (`cmSourceGroup::FindSourceGroup`). The search goes through the groups of
 /// `dir` in reverse creation order: first for a group that lists the file, then
@@ -1033,6 +1047,28 @@ pub fn find_source_group(
     path: &[u8],
     matches: &mut dyn FnMut(&[u8], &[u8]) -> bool,
 ) -> BString {
+    find_source_group_for_file(dir, path, false, matches)
+}
+
+/// Return the full name (`a\b`) of the source group of `path`, accounting for
+/// `HEADERS` file-set membership (`cmGeneratorTarget_Sources.cxx`).
+///
+/// Explicit `FILES` membership is checked first. When `header_file_set` is
+/// `true` and no source group explicitly lists `path`, CMake assigns the file
+/// to `"Header Files"` before falling back to regex matching (so a `.c` file in
+/// a `HEADERS` file set maps to `"Header Files"` rather than `"Source Files"`).
+pub fn find_source_group_for_file(
+    dir: &rcmake_model::Directory,
+    path: &[u8],
+    header_file_set: bool,
+    matches: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+) -> BString {
+    if let Some(group) = find_explicit_source_group(dir, path) {
+        return group;
+    }
+    if header_file_set {
+        return "Header Files".into();
+    }
     let defaults;
     let groups = if dir.source_groups.is_empty() {
         defaults = default_source_groups();
@@ -1043,15 +1079,12 @@ pub fn find_source_group(
     groups
         .iter()
         .rev()
-        .find_map(|group| search_group(group, Order::Pre, &mut |group| group.files.contains(path)))
-        .or_else(|| {
-            groups.iter().rev().find_map(|group| {
-                search_group(group, Order::Post, &mut |group| {
-                    group
-                        .regex
-                        .as_ref()
-                        .is_some_and(|pattern| matches(pattern, path))
-                })
+        .find_map(|group| {
+            search_group(group, Order::Post, &mut |group| {
+                group
+                    .regex
+                    .as_ref()
+                    .is_some_and(|pattern| matches(pattern, path))
             })
         })
         .or_else(|| groups.first().map(|group| group.name.clone()))
@@ -1115,7 +1148,7 @@ fn full_name(frames: &[(&rcmake_model::SourceGroupDef, usize)]) -> BString {
 mod tests {
     use rcmake_model::{Directory, SourceGroupDef};
 
-    use super::find_source_group;
+    use super::{find_explicit_source_group, find_source_group, find_source_group_for_file};
 
     fn group(name: &str, regex: Option<&str>, files: &[&str]) -> SourceGroupDef {
         SourceGroupDef {
@@ -1161,6 +1194,43 @@ mod tests {
         assert_eq!(find_source_group(&dir, b"/s/b.c", &mut matches), "p\\c");
         // The first group is the fallback.
         assert_eq!(find_source_group(&dir, b"/s/b.h", &mut matches), "");
+    }
+
+    #[test]
+    fn header_file_set_assigns_header_files_before_regex_but_after_explicit_files() {
+        let dir = Directory {
+            source_groups: vec![
+                group("", Some("*"), &[]),
+                group("Source Files", Some("*.c"), &[]),
+                group("Header Files", Some("*.h"), &[]),
+                group("Custom", None, &["/s/fileset/explicit.c"]),
+            ],
+            ..Directory::default()
+        };
+        let mut matches = regex;
+        // Explicit FILES wins even for a HEADERS file-set member.
+        assert_eq!(
+            find_explicit_source_group(&dir, b"/s/fileset/explicit.c"),
+            Some("Custom".into())
+        );
+        assert_eq!(
+            find_source_group_for_file(&dir, b"/s/fileset/explicit.c", true, &mut matches),
+            "Custom"
+        );
+        // A `.c` file in a HEADERS file set maps to `Header Files` before regex matching.
+        assert_eq!(
+            find_explicit_source_group(&dir, b"/s/fileset/error.c"),
+            None
+        );
+        assert_eq!(
+            find_source_group_for_file(&dir, b"/s/fileset/error.c", true, &mut matches),
+            "Header Files"
+        );
+        // Outside a HEADERS file set, `.c` falls through to `Source Files` regex.
+        assert_eq!(
+            find_source_group_for_file(&dir, b"/s/fileset/error.c", false, &mut matches),
+            "Source Files"
+        );
     }
 
     #[test]

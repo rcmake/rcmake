@@ -16,7 +16,7 @@ pub(super) fn lower(
     rule: &InstallRule,
     name: &[u8],
     configs: &[ConfigId],
-    eval: &mut EvaluateInstall<'_>,
+    (eval, usage): (&mut EvaluateInstall<'_>, &UsageResolver<'_>),
     mut emit: impl FnMut(&InstallOptions, InstallActionKind),
 ) -> Result<(), ResolveError> {
     let Some(id) = model.find_target(rule.dir, name) else {
@@ -25,7 +25,6 @@ pub(super) fn lower(
     let Some(target) = model.target(id).filter(|target| target.is_imported()) else {
         return Ok(());
     };
-    let usage = UsageResolver::new(model);
     let default = ConfigId::default();
     let multi = configs.len() > 1
         || model

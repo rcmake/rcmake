@@ -144,24 +144,48 @@ fn collect_install(
     model: Option<&ProjectModel>,
     targets: &mut Targets,
 ) {
-    if result.install.actions.is_empty() && model.is_none_or(|model| model.installs.is_empty()) {
+    if result.install.actions.is_empty()
+        && result.install.target_installers.is_empty()
+        && model.is_none_or(|model| model.installs.is_empty())
+    {
         return;
     }
+    let object_installer_actions = object_library_installer_actions(graph, &result.install, model);
     let dirs = action_directories(&result.install);
     for (index, action) in result.install.actions.iter().enumerate() {
         if is_empty_install_action(action) {
             continue;
         }
-        let excluded_dir = model.is_some_and(|model| {
-            dirs.get(index)
-                .copied()
-                .flatten()
-                .is_some_and(|dir| model.dir_excluded_from_all(dir))
-        });
+        let action_dir = dirs.get(index).copied().flatten();
+        if is_object_library_installer_action(graph, action, action_dir, &object_installer_actions)
+        {
+            continue;
+        }
+        let excluded_dir = model
+            .is_some_and(|model| action_dir.is_some_and(|dir| model.dir_excluded_from_all(dir)));
         if let Some(deps) = add_component(graph, targets, &action.component)
             && !excluded_dir
         {
             deps.extend(install_dependencies(graph, action));
+        }
+    }
+    if let Some(model) = model {
+        for installer in &result.install.target_installers {
+            if !target_installer_active(graph, installer) {
+                continue;
+            }
+            let Some(target) = model.target(installer.target) else {
+                continue;
+            };
+            let excluded_dir = model
+                .installs
+                .get(installer.rule)
+                .is_some_and(|rule| model.dir_excluded_from_all(rule.dir));
+            if let Some(deps) = add_component(graph, targets, &installer.component)
+                && !excluded_dir
+            {
+                deps.extend(graph.target_dependencies(&target.name));
+            }
         }
     }
     let all = BString::from("install_prep/all");
@@ -185,29 +209,125 @@ fn collect_install(
             lower_install_manifest(&model, &result.targets)
         });
     let manifest = filtered.as_ref().unwrap_or(&result.install);
+    let manifest_object_actions = if filtered.is_some() {
+        object_library_installer_actions(graph, manifest, model)
+    } else {
+        object_installer_actions
+    };
     let manifest_dirs = if filtered.is_some() {
         action_directories(manifest)
     } else {
         dirs
     };
     // An artifact group or directory can be excluded from the default installation.
-    let inputs = manifest
+    let mut inputs: BTreeSet<BString> = manifest
         .actions
         .iter()
         .enumerate()
         .filter(|(index, action)| {
+            let action_dir = manifest_dirs.get(*index).copied().flatten();
             !action.exclude_from_all
+                && !is_object_library_installer_action(
+                    graph,
+                    action,
+                    action_dir,
+                    &manifest_object_actions,
+                )
                 && !model.is_some_and(|model| {
-                    manifest_dirs
-                        .get(*index)
-                        .copied()
-                        .flatten()
-                        .is_some_and(|dir| model.dir_excluded_from_all(dir))
+                    action_dir.is_some_and(|dir| model.dir_excluded_from_all(dir))
                 })
         })
         .flat_map(|(_, action)| install_dependencies(graph, action))
         .collect();
+    if let Some(model) = model {
+        for installer in &manifest.target_installers {
+            if installer.exclude_from_all || !target_installer_active(graph, installer) {
+                continue;
+            }
+            let Some(target) = model.target(installer.target) else {
+                continue;
+            };
+            let rule = model.installs.get(installer.rule);
+            if rule.is_some_and(|rule| {
+                rule.options.exclude_from_all || model.dir_excluded_from_all(rule.dir)
+            }) {
+                continue;
+            }
+            inputs.extend(graph.target_dependencies(&target.name));
+        }
+    }
     targets.insert(all, inputs);
+}
+
+fn target_installer_active(graph: &Graph<'_>, installer: &rcmake_resolve::TargetInstaller) -> bool {
+    installer.config == graph.input.config
+        && installer.installs_for_config(&graph.input.config.0)
+        && !installer.paths.is_empty()
+}
+
+struct ObjectInstallerMatch {
+    dir: Option<DirId>,
+    component: BString,
+    exclude_from_all: bool,
+    destination: BString,
+    files: BTreeSet<BString>,
+}
+
+fn object_library_installer_actions(
+    graph: &Graph<'_>,
+    manifest: &InstallManifest,
+    model: Option<&ProjectModel>,
+) -> Vec<ObjectInstallerMatch> {
+    let Some(model) = model else {
+        return Vec::new();
+    };
+    manifest
+        .target_installers
+        .iter()
+        .filter(|installer| {
+            target_installer_active(graph, installer)
+                && model
+                    .target(installer.target)
+                    .is_some_and(|target| target.kind == TargetKind::ObjectLibrary)
+        })
+        .map(|installer| ObjectInstallerMatch {
+            dir: model.installs.get(installer.rule).map(|rule| rule.dir),
+            component: installer.component.clone(),
+            exclude_from_all: installer.exclude_from_all,
+            destination: installer.destination.clone(),
+            files: installer
+                .paths
+                .iter()
+                .map(|(src, _)| graph.node(src))
+                .collect(),
+        })
+        .collect()
+}
+
+fn is_object_library_installer_action(
+    graph: &Graph<'_>,
+    action: &InstallAction,
+    action_dir: Option<DirId>,
+    installers: &[ObjectInstallerMatch],
+) -> bool {
+    let InstallActionKind::Files { files, .. } = &action.kind else {
+        return false;
+    };
+    let [file] = files.as_slice() else {
+        return false;
+    };
+    let node = graph.node(file);
+    installers.iter().any(|installer| {
+        installer.dir == action_dir
+            && installer.component == action.component
+            && installer.exclude_from_all == action.exclude_from_all
+            && installer.files.contains(&node)
+            && (action.destination == installer.destination
+                || action
+                    .destination
+                    .strip_prefix(installer.destination.as_slice())
+                    .is_some_and(|tail| tail.starts_with(b"/")))
+    })
 }
 
 fn collect_install_inputs(

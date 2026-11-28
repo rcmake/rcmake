@@ -75,6 +75,17 @@ impl UsageResolver<'_> {
         ))
     }
 
+    /// Return the closure of languages that contribute objects or static archives
+    /// to `id`'s link step (excluding shared libraries and build-only dependencies).
+    pub fn link_languages<'facts>(
+        &mut self,
+        id: TargetId,
+        facts: &impl Fn(TargetId) -> Option<&'facts ResolvedTarget>,
+        ctx: &EvalContext,
+    ) -> Result<IndexSet<BString>, ResolveError> {
+        Ok(self.language_closure(id, facts, ctx, false)?.0)
+    }
+
     pub(crate) fn language_closure<'facts>(
         &mut self,
         id: TargetId,
@@ -150,18 +161,16 @@ impl UsageResolver<'_> {
                         })
                 }));
             }
-            if object_dependencies
-                && matches!(
-                    library.kind,
-                    TargetKind::StaticLibrary | TargetKind::ObjectLibrary
-                )
-            {
+            if matches!(
+                library.kind,
+                TargetKind::StaticLibrary | TargetKind::ObjectLibrary
+            ) {
                 let objects = if contribution == Contribution::DirectObject {
                     Contribution::DirectObject
                 } else {
                     Contribution::ArchiveObject
                 };
-                if let Some(facts) = facts(dependency) {
+                if object_dependencies && let Some(facts) = facts(dependency) {
                     dependencies.extend(facts.dependencies.iter().copied().map(|id| (id, objects)));
                 }
                 if library.kind == TargetKind::StaticLibrary && !library.is_imported() {

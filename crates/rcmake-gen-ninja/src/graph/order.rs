@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::HashSet};
+use std::{borrow::Cow, collections::HashSet, sync::OnceLock};
 
 use rcmake_base::BString;
 use rcmake_gen_common::GenError;
@@ -7,6 +7,13 @@ use rcmake_resolve::BuildStep;
 
 use super::{Graph, OrderOnly, is_executable_symlink, is_library_symlink};
 use crate::generation_error;
+
+fn is_osx_content_copy(custom: &rcmake_resolve::CustomStep) -> bool {
+    custom
+        .comment
+        .as_deref()
+        .is_some_and(|comment| comment.starts_with(b"Copying OS X Content "))
+}
 
 pub(super) struct Prerequisite {
     step: usize,
@@ -67,8 +74,7 @@ impl Graph<'_> {
                 .ok_or_else(|| {
                     generation_error(self.build_dir, "Invalid Ninja target dependency index.")
                 })?;
-            let prerequisites = self.custom_prerequisites(target_index);
-            self.compile_prerequisites.push(prerequisites);
+            self.compile_prerequisites.push(OnceLock::new());
 
             if let Some(order_target) = self
                 .target_meta
@@ -233,6 +239,12 @@ impl Graph<'_> {
             if is_library_symlink(custom) || is_executable_symlink(custom) {
                 continue;
             }
+            // OS X bundle content copy edges (`ExtraFiles`) attach unconditionally to
+            // `cmake_object_order_depends_target_<name>` (`cmNinjaTargetGenerator.cxx:1206`).
+            if is_osx_content_copy(custom) {
+                public.extend(nodes.outputs.iter().cloned());
+                continue;
+            }
             if let Some(file_sets) = file_sets {
                 for name in custom.outputs.iter().chain(&custom.byproducts) {
                     if file_sets.independent.contains(name) {
@@ -256,8 +268,12 @@ impl Graph<'_> {
         &self,
         target: usize,
     ) -> impl Iterator<Item = &BString> {
+        // The inputs of `custom_prerequisites` (the build graph input, the
+        // custom step outputs and byproducts, and the link marks) do not change
+        // after `connect_targets`, so a late computation gives the same result.
         self.compile_prerequisites
             .get(target)
+            .map(|prerequisites| prerequisites.get_or_init(|| self.custom_prerequisites(target)))
             .into_iter()
             .flatten()
             .filter_map(|entry| {

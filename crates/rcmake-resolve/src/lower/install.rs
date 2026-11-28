@@ -428,13 +428,23 @@ fn lower_install_rules(
     let mut manifest = InstallManifest::default();
     let mut facts = crate::InstallTargetFacts::default();
     let mut strip = strip::Tools::new(host);
+    // One session for all rules, so that each rule does not scan all targets
+    // again. Each former fresh session starts with `UsageResolver::fresh`.
+    let mut usage = UsageResolver::new(model);
     let multi = configs.len() > 1 || model.generator.is_some_and(GeneratorKind::multi_config);
     for entry in ordered_entries(model) {
         let (index, rule, export_plan) = match entry {
             InstallEntry::Rule(index, rule, export) => (index, rule, export),
             InstallEntry::RuntimeSet(set) => {
                 let first = manifest.actions.len();
-                runtime_set::lower(model, targets, configs, set, eval, &mut manifest.actions)?;
+                runtime_set::lower(
+                    model,
+                    targets,
+                    configs,
+                    set,
+                    (eval, &*usage.fresh()),
+                    &mut manifest.actions,
+                )?;
                 if first < manifest.actions.len() {
                     manifest
                         .directories
@@ -486,7 +496,7 @@ fn lower_install_rules(
                             configs,
                             (ids, runtime.get(&index)),
                             edits,
-                            &mut strip,
+                            (&mut strip, &mut usage),
                         ),
                         &recorded,
                         &mut manifest,
@@ -504,7 +514,7 @@ fn lower_install_rules(
                             rule,
                             name,
                             configs,
-                            eval,
+                            (eval, &*usage.fresh()),
                             |options, kind| {
                                 manifest.actions.push(make_action(options, b"", kind));
                             },

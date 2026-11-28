@@ -1306,3 +1306,339 @@ fn target_property_read_memoizes_layered_diamond() {
     assert_eq!(cached, 61);
     assert_eq!(run(&mut resolver), result);
 }
+
+#[test]
+fn link_feature_override_scan_runs_on_first_use() {
+    let mut model = model("Linux");
+    let app = add(&mut model, "app", TargetKind::Executable);
+    add(&mut model, "lib", TargetKind::StaticLibrary);
+
+    let mut resolver = UsageResolver::new(&model);
+    assert_eq!(resolver.has_link_feature_overrides, None);
+    assert!(!resolver.has_link_feature_overrides());
+    assert_eq!(resolver.has_link_feature_overrides, Some(false));
+
+    prop(&mut model, app, "LINK_LIBRARY_OVERRIDE_lib", "DEFAULT");
+    let mut resolver = UsageResolver::new(&model);
+    // A worker template computes the flag, so that workers do not scan again.
+    let template = resolver.worker_template();
+    assert_eq!(template.has_link_feature_overrides, Some(true));
+    assert!(resolver.has_link_feature_overrides());
+    assert!(template.build(None, false).has_link_feature_overrides());
+
+    let mut model = self::model("Linux");
+    let app = add(&mut model, "app", TargetKind::Executable);
+    prop(&mut model, app, "LINK_LIBRARY_OVERRIDE", "DEFAULT,lib");
+    assert!(UsageResolver::new(&model).has_link_feature_overrides());
+}
+
+#[test]
+fn plain_session_forgets_compatible_properties_of_earlier_queries()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut model = model("Darwin");
+    let dep = add(&mut model, "dep", TargetKind::StaticLibrary);
+    prop(&mut model, dep, "COMPATIBLE_INTERFACE_BOOL", "FOO");
+    prop(&mut model, dep, "INTERFACE_FOO", "ON");
+    let lib = add(&mut model, "lib", TargetKind::SharedLibrary);
+    link(&mut model, lib, false, &["dep"]);
+    let expression = BString::from("$<$<BOOL:$<TARGET_PROPERTY:FOO>>:/on>/lib");
+    prop(
+        &mut model,
+        lib,
+        "INSTALL_NAME_DIR",
+        "$<$<BOOL:$<TARGET_PROPERTY:FOO>>:/on>/lib",
+    );
+    let target = model.target(lib).ok_or("missing lib")?.clone();
+    let config = ConfigId::default();
+    let artifacts = crate::ArtifactSet::default();
+    let ctx = EvalContext {
+        config: config.clone(),
+        head: Some(handle(lib)),
+        ..EvalContext::default()
+    };
+    // The record that a `$<LINK_ONLY:...>` link walk of `lib` leaves when it
+    // reads the compatible property `FOO` and `lib` does not set it.
+    let poison = |session: &mut UsageResolver<'_>| {
+        session
+            .compatible
+            .implied
+            .entry((lib, config.clone()))
+            .or_default()
+            .insert("FOO".into());
+    };
+    let install_name = |usage: &mut UsageResolver<'_>| {
+        crate::lower::install_name_dir(&model, &target, &artifacts, &config, Some(b"/p"), usage)
+            .map_err(|error| error.to_string())
+    };
+    let fresh = install_name(&mut UsageResolver::new(&model));
+    assert!(fresh.is_ok(), "{fresh:?}");
+
+    // The record changes the result of a session that keeps it.
+    let mut shared = UsageResolver::new(&model);
+    let plain = shared.plain();
+    plain.link_targets(lib, &ctx)?;
+    poison(&mut *plain);
+    let kept = plain
+        .eval_ide_property(lib, b"INSTALL_NAME_DIR", &expression, &ctx)
+        .map_err(|error| error.to_string());
+    let clean = UsageResolver::new(&model)
+        .eval_ide_property(lib, b"INSTALL_NAME_DIR", &expression, &ctx)
+        .map_err(|error| error.to_string());
+    assert_ne!(kept, clean);
+
+    // `plain` starts each query clean, so the record does not reach the
+    // next `INSTALL_NAME_DIR` evaluation.
+    if let Some(session) = shared.plain.as_deref_mut() {
+        poison(session);
+    }
+    assert_eq!(install_name(&mut shared), fresh);
+    assert!(
+        shared
+            .plain
+            .as_deref()
+            .is_some_and(|session| session.compatible.implied.is_empty())
+    );
+    Ok(())
+}
+
+fn sources(model: &mut ProjectModel, id: TargetId, value: &str) {
+    model
+        .target_mut(id)
+        .unwrap()
+        .sources
+        .push(BT::new(value.into(), Backtrace::default()));
+}
+
+#[test]
+fn objects_memo_reuses_object_lists_and_matches_a_new_session() {
+    let mut model = model("Linux");
+    let objects = add(&mut model, "obj", TargetKind::ObjectLibrary);
+    sources(&mut model, objects, "a.c;b.c");
+    let app = add(&mut model, "app", TargetKind::Executable);
+    sources(&mut model, app, "$<TARGET_OBJECTS:obj>;main.c");
+    let archive = add(&mut model, "archive", TargetKind::StaticLibrary);
+    sources(&mut model, archive, "$<TARGET_OBJECTS:obj>;lib.c");
+    let config = ConfigId("Debug".into());
+    let fresh =
+        |id, filter: Option<&[u8]>| UsageResolver::new(&model).target_objects(id, &config, filter);
+    let resolver = UsageResolver::new(&model).with_objects_memo();
+    let hits = || {
+        resolver
+            .objects_memo
+            .as_ref()
+            .map_or(0, |memo| memo.borrow().hits)
+    };
+
+    let first = resolver.target_objects(objects, &config, None);
+    assert_eq!(
+        first,
+        Some(BString::from(
+            "/build/CMakeFiles/obj.dir/a.c.o;/build/CMakeFiles/obj.dir/b.c.o"
+        ))
+    );
+    assert_eq!(hits(), 0);
+    assert_eq!(resolver.target_objects(objects, &config, None), first);
+    assert_eq!(hits(), 1);
+    // A consumer that expands `$<TARGET_OBJECTS:obj>` in its sources reads
+    // the kept list through a fork of the session.
+    for consumer in [app, archive] {
+        assert_eq!(
+            resolver.target_objects(consumer, &config, None),
+            fresh(consumer, None)
+        );
+    }
+    assert_eq!(hits(), 3);
+    // A source filter gives a partial list, which the memo does not keep or use.
+    assert_eq!(
+        resolver.target_objects(objects, &config, Some(b"b.c")),
+        fresh(objects, Some(b"b.c"))
+    );
+    assert_eq!(hits(), 3);
+    // Another configuration is another key.
+    let release = ConfigId("Release".into());
+    assert_eq!(
+        resolver.target_objects(objects, &release, None),
+        UsageResolver::new(&model).target_objects(objects, &release, None)
+    );
+    assert_eq!(hits(), 3);
+}
+
+#[test]
+fn objects_memo_keeps_no_list_from_a_property_cycle() {
+    let mut model = model("Linux");
+    let first = add(&mut model, "first", TargetKind::ObjectLibrary);
+    sources(&mut model, first, "first.c;$<TARGET_OBJECTS:second>");
+    let second = add(&mut model, "second", TargetKind::ObjectLibrary);
+    sources(&mut model, second, "second.c;$<TARGET_OBJECTS:first>");
+    let config = ConfigId("Debug".into());
+    let fresh = |id| UsageResolver::new(&model).target_objects(id, &config, None);
+    for order in [
+        [first, second, first, second],
+        [second, first, second, first],
+    ] {
+        let resolver = UsageResolver::new(&model).with_objects_memo();
+        for id in order {
+            assert_eq!(resolver.target_objects(id, &config, None), fresh(id));
+        }
+        let memo = resolver.objects_memo.as_ref().map(|memo| memo.borrow());
+        assert!(memo.is_some_and(|memo| memo.objects.is_empty()));
+    }
+}
+
+#[test]
+fn objects_memo_keeps_no_list_read_through_a_property_of_another_target() {
+    // `a` reads the sources of `b`, `b` lists the objects of `c`, and `c`
+    // reads the sources of `b` again. The second read of `b` is a cycle for
+    // the evaluation of `a`, but not for a later query of `c` alone.
+    let mut model = model("Linux");
+    let a = add(&mut model, "a", TargetKind::ObjectLibrary);
+    sources(&mut model, a, "a.c;$<TARGET_PROPERTY:b,SOURCES>");
+    let b = add(&mut model, "b", TargetKind::ObjectLibrary);
+    sources(&mut model, b, "b.c;$<TARGET_OBJECTS:c>");
+    let c = add(&mut model, "c", TargetKind::ObjectLibrary);
+    sources(&mut model, c, "c.c;$<TARGET_PROPERTY:b,SOURCES>");
+    let config = ConfigId("Debug".into());
+    let fresh = |id| UsageResolver::new(&model).target_objects(id, &config, None);
+    let resolver = UsageResolver::new(&model).with_objects_memo();
+    assert_eq!(resolver.target_objects(a, &config, None), fresh(a));
+    let alone = resolver.target_objects(c, &config, None);
+    assert_eq!(alone, fresh(c));
+    assert!(
+        alone
+            .as_ref()
+            .is_some_and(|objects| objects.windows(5).any(|part| part == b"b.c.o"))
+    );
+    let memo = resolver.objects_memo.as_ref().map(|memo| memo.borrow());
+    assert!(memo.is_some_and(|memo| memo.objects.is_empty() && memo.hits == 0));
+}
+
+#[test]
+fn objects_memo_skips_sources_that_can_vary_between_evaluations() {
+    let mut model = model("Linux");
+    let random = add(&mut model, "random", TargetKind::ObjectLibrary);
+    sources(
+        &mut model,
+        random,
+        "fixed.c;$<STRING:RANDOM,RANDOM_SEED:7,LENGTH:8,ALPHABET:ab>.c",
+    );
+    let config = ConfigId("Debug".into());
+    let resolver = UsageResolver::new(&model).with_objects_memo();
+    for _ in 0..2 {
+        let objects = resolver.target_objects(random, &config, None);
+        assert_eq!(
+            objects,
+            UsageResolver::new(&model).target_objects(random, &config, None)
+        );
+        assert!(
+            objects
+                .as_ref()
+                .is_some_and(|objects| objects.windows(7).any(|part| part == b"fixed.c"))
+        );
+    }
+    let memo = resolver.objects_memo.as_ref().map(|memo| memo.borrow());
+    assert!(memo.is_some_and(|memo| memo.objects.is_empty() && memo.hits == 0));
+}
+
+#[test]
+fn objects_memo_static_rule_follows_the_model() {
+    use UsageField::*;
+
+    // A model with a plain archive `base` and an archive `top` that links it.
+    let build = |change: &dyn Fn(&mut ProjectModel, TargetId, TargetId)| {
+        let mut model = model("Linux");
+        let base = add(&mut model, "base", TargetKind::StaticLibrary);
+        sources(&mut model, base, "base.c");
+        let top = add(&mut model, "top", TargetKind::StaticLibrary);
+        sources(&mut model, top, "top.c");
+        link(&mut model, top, false, &["base"]);
+        link(&mut model, top, true, &["base"]);
+        change(&mut model, base, top);
+        let memo = artifacts::ObjectsMemo::new(&model);
+        let is_static = |id| {
+            model
+                .target(id)
+                .is_some_and(|target| memo.is_static(target))
+        };
+        (is_static(base), is_static(top))
+    };
+    assert_eq!(build(&|_, _, _| {}), (true, true));
+    // A dependency that gives interface sources makes a linking target
+    // non-static. A target without link items stays static.
+    assert_eq!(
+        build(&|model, base, _| usage(model, base, InterfaceSources, "/src/extra.c")),
+        (true, false)
+    );
+    assert_eq!(
+        build(&|model, base, _| prop(model, base, "INTERFACE_SOURCES", "/src/extra.c")),
+        (true, false)
+    );
+    // A generator expression in any link item makes each linking target
+    // non-static, as `$<LINK_ONLY:...>` for a private archive dependency does.
+    assert_eq!(
+        build(&|model, base, _| link(model, base, true, &["$<LINK_ONLY:m>"])),
+        (true, false)
+    );
+    // An expression in the sources, a file set, or an expression in an
+    // `OBJECT_NAME` of the directory makes the target itself non-static.
+    assert_eq!(
+        build(&|model, _, top| sources(model, top, "$<$<CONFIG:Debug>:debug.c>")),
+        (true, false)
+    );
+    assert_eq!(
+        build(&|model, base, _| {
+            model
+                .add_file_set(FileSet {
+                    target: base,
+                    name: "shared".into(),
+                    kind: FileSetKind::Sources,
+                    scope: UsageScope::Interface,
+                    base_dirs: vec![command_entry("/src", "target_sources", 1)],
+                    files: vec![command_entry("/src/shared.c", "target_sources", 1)],
+                    props: Default::default(),
+                })
+                .unwrap();
+        }),
+        (false, false)
+    );
+    assert_eq!(
+        build(&|model, _, _| {
+            model
+                .dir_mut(DirId::ROOT)
+                .source_props
+                .entry("/src/top.c".into())
+                .or_default()
+                .set("OBJECT_NAME".into(), "$<CONFIG>.o".into());
+        }),
+        (false, false)
+    );
+    // A link injection property is evaluated by every link walk.
+    assert_eq!(
+        build(&|model, base, _| prop(model, base, "INTERFACE_LINK_LIBRARIES_DIRECT", "m")),
+        (false, false)
+    );
+}
+
+#[test]
+fn sources_query_reports_an_invalid_expression_in_a_dependency_link_interface() {
+    let mut model = model("Linux");
+    let base = add(&mut model, "base", TargetKind::StaticLibrary);
+    sources(&mut model, base, "base.c");
+    link(&mut model, base, true, &["$<NOT_A_GENERATOR_EXPRESSION:x>"]);
+    let top = add(&mut model, "top", TargetKind::StaticLibrary);
+    sources(&mut model, top, "top.c");
+    link(&mut model, top, false, &["base"]);
+    let ctx = EvalContext::default();
+    let mut resolver = UsageResolver::new(&model);
+    let error = resolver
+        .collect_property(top, b"SOURCES", &ctx)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("did not evaluate to a known generator expression"),
+        "{error}"
+    );
+    let config = ConfigId("Debug".into());
+    let memoized = UsageResolver::new(&model).with_objects_memo();
+    assert_eq!(memoized.target_objects(top, &config, None), None);
+}

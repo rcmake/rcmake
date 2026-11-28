@@ -3,6 +3,9 @@
 mod lint;
 pub(crate) mod msvc;
 
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use indexmap::IndexSet;
 use rcmake_base::{BString, list, path_lex::Lexical, shell::quote, truth};
 use rcmake_genex::{ConfigId, EvalContext};
@@ -83,6 +86,93 @@ pub(super) fn codemodel_flag_quote(model: &ProjectModel, target: &Target, flag: 
         return quoted.into();
     }
     super::shell::cmake_posix_quote(flag)
+}
+
+/// The inputs of one [`compile_flag_parts`] result, except the model and the
+/// target. One [`FlagPartsCache`] holds the results of one target.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FlagPartsKey {
+    config: ConfigId,
+    /// Index of the compile group in `ResolvedTarget::compile_groups`.
+    group: usize,
+    required_standard: Option<BString>,
+    position_independent: Option<bool>,
+    architecture: Option<BString>,
+    with_usage: bool,
+    for_codemodel: bool,
+}
+
+/// The [`compile_flag_parts`] results of one target, for each compile group.
+///
+/// The flag parts do not depend on the source file. All sources of one
+/// compile group thus share one result, and the framework search directory
+/// walk (`compile_framework_flag_dirs`) runs once for each group, not once
+/// for each source.
+#[derive(Debug, Default)]
+pub(super) struct FlagPartsCache {
+    parts: HashMap<FlagPartsKey, [Vec<BString>; 3]>,
+    system_includes: HashMap<(ConfigId, BString), Arc<HashSet<BString>>>,
+    /// The number of results that came from the cache.
+    #[cfg(test)]
+    hits: usize,
+}
+
+impl FlagPartsCache {
+    /// Return the cached parts for `key`, or compute, keep, and return them.
+    /// A failed computation keeps nothing.
+    fn get_or_compute(
+        &mut self,
+        key: FlagPartsKey,
+        compute: impl FnOnce() -> Result<[Vec<BString>; 3], ResolveError>,
+    ) -> Result<[Vec<BString>; 3], ResolveError> {
+        if let Some(parts) = self.parts.get(&key) {
+            #[cfg(test)]
+            {
+                self.hits += 1;
+            }
+            return Ok(parts.clone());
+        }
+        let parts = compute()?;
+        self.parts.insert(key, parts.clone());
+        Ok(parts)
+    }
+
+    fn system_include_dirs(
+        &mut self,
+        model: &ProjectModel,
+        target: &Target,
+        config: &ConfigId,
+        language: &BString,
+        usage: &mut UsageResolver<'_>,
+    ) -> Result<Arc<HashSet<BString>>, ResolveError> {
+        let key = (config.clone(), language.clone());
+        if let Some(dirs) = self.system_includes.get(&key) {
+            return Ok(Arc::clone(dirs));
+        }
+        let dirs = Arc::new(resolve_system_include_dirs(
+            model, target, config, language, usage,
+        )?);
+        self.system_includes.insert(key, Arc::clone(&dirs));
+        Ok(dirs)
+    }
+}
+
+fn resolve_system_include_dirs(
+    model: &ProjectModel,
+    target: &Target,
+    config: &ConfigId,
+    language: &BString,
+    usage: &mut UsageResolver<'_>,
+) -> Result<HashSet<BString>, ResolveError> {
+    let Some(target_id) = model.find_target(target.dir, &target.name) else {
+        return Ok(HashSet::new());
+    };
+    let ctx = EvalContext {
+        config: config.clone(),
+        language: Some(language.clone()),
+        ..Default::default()
+    };
+    usage.collect_system_include_dirs(target_id, &ctx)
 }
 
 /// The compile flags in three parts: the language and standard flags, the Apple
@@ -178,22 +268,37 @@ fn compile_flag_parts(
     {
         flags.push(option.clone());
     }
-    if is_darwin(model, target.dir)
-        && let Some(usage) = usage
-        && let Some(target_id) = model.find_target(target.dir, &target.name)
-    {
-        for dir in crate::resolve_link::transitive_raw_framework_dirs(
-            model, target, target_id, config, usage,
-        )? {
-            flags.push(framework_flag(model, target, language, &dir, false));
-        }
-    }
     policy.append_color(&mut flags);
     let define_flags = &model.dir(target.dir).define_flags;
     if !define_flags.iter().all(u8::is_ascii_whitespace) {
         let mut piece = raw_flags(model, target.dir, define_flags);
         piece.insert(0, b' ');
         flags.push(piece);
+    }
+    if is_darwin(model, target.dir)
+        && let Some(usage) = usage
+        && let Some(target_id) = model.find_target(target.dir, &target.name)
+    {
+        let dirs = crate::resolve_link::compile_framework_flag_dirs(
+            model, target, target_id, config, usage,
+        )?;
+        if !dirs.is_empty() {
+            let system_dirs =
+                resolve_system_include_dirs(model, target, config, &group.language, usage)?;
+            let mut framework_flags = BString::default();
+            for dir in dirs {
+                let normalized = crate::usage::includes::normalize_include_separators(&dir);
+                let system = system_dirs.contains(&normalized)
+                    || group.includes.iter().any(|include| {
+                        include.system
+                            && Lexical::new(&dir).equal(Lexical::new(&include.path.value))
+                    });
+                framework_flags
+                    .extend_from_slice(&framework_flag(model, target, language, &dir, system));
+                framework_flags.push(b' ');
+            }
+            flags.push(framework_flags);
+        }
     }
     Ok([leading, architectures, flags])
 }
@@ -243,7 +348,8 @@ pub fn codemodel_compile_info(
         ..Default::default()
     };
     let features = usage.collect(id, rcmake_model::UsageField::CompileFeatures, &context)?;
-    let standard = super::required_standard(&group.language, &features.entries);
+    let standard =
+        super::required_standard_for_target(model, target, &group.language, &features.entries);
     let flags = compile_flag_parts(
         model,
         target,
@@ -290,7 +396,12 @@ pub(crate) fn include_identity(path: &[u8]) -> BString {
     without_trailing_slashes(&normalized).into()
 }
 
-fn includes(model: &ProjectModel, target: &Target, group: &CompileGroup) -> BString {
+fn includes(
+    model: &ProjectModel,
+    target: &Target,
+    group: &CompileGroup,
+    system_dirs: Option<&HashSet<BString>>,
+) -> BString {
     let darwin = is_darwin(model, target.dir);
     let implicit = implicit_include_dirs(model, target, &group.language);
     let configured_include = definition(
@@ -327,8 +438,12 @@ fn includes(model: &ProjectModel, target: &Target, group: &CompileGroup) -> BStr
         }
         if darwin && let Some(directory) = framework_directory(&path) {
             let identity = Lexical::new(directory).normalize();
-            return frameworks.insert(identity).then(|| {
-                framework_flag(model, target, &group.language, directory, include.system)
+            return frameworks.insert(identity.clone()).then(|| {
+                let is_system = system_dirs.map_or(include.system, |dirs| {
+                    let key = crate::usage::includes::normalize_include_separators(&identity);
+                    dirs.contains(&key)
+                });
+                framework_flag(model, target, &group.language, directory, is_system)
             });
         }
         let flag = if include.system {
@@ -395,32 +510,6 @@ fn implicit_frameworks() -> IndexSet<BString> {
     IndexSet::from([BString::from("/System/Library/Frameworks")])
 }
 
-fn linked_framework_includes(
-    model: &ProjectModel,
-    target: &Target,
-    group: &CompileGroup,
-    directories: &[(BString, bool)],
-) -> BString {
-    if directories.is_empty() {
-        return BString::default();
-    }
-    let mut emitted = implicit_frameworks();
-    emitted.extend(group.includes.iter().filter_map(|include| {
-        let path = clean_include_path(&include.path.value);
-        framework_directory(&path).map(|path| Lexical::new(path).normalize())
-    }));
-    join_words(directories.iter().filter_map(|(directory, system)| {
-        let path = clean_include_path(directory);
-        emitted.insert(Lexical::new(&path).normalize()).then(|| {
-            let system = *system
-                || group.includes.iter().any(|include| {
-                    include.system && Lexical::new(&path).equal(Lexical::new(&include.path.value))
-                });
-            framework_flag(model, target, &group.language, &path, system)
-        })
-    }))
-}
-
 pub(super) fn formatted_defines(
     model: &ProjectModel,
     target: &Target,
@@ -476,13 +565,24 @@ pub(super) fn formatted_defines(
 pub(super) fn formatted_includes(
     model: &ProjectModel,
     target: &Target,
+    config: &ConfigId,
     group: &CompileGroup,
-    extra_framework_dirs: &[(BString, bool)],
-) -> BString {
-    join_words([
-        includes(model, target, group),
-        linked_framework_includes(model, target, group, extra_framework_dirs),
-    ])
+    usage: Option<&mut UsageResolver<'_>>,
+) -> Result<BString, ResolveError> {
+    let system_dirs = if is_darwin(model, target.dir)
+        && let Some(usage) = usage
+    {
+        Some(resolve_system_include_dirs(
+            model,
+            target,
+            config,
+            &group.language,
+            usage,
+        )?)
+    } else {
+        None
+    };
+    Ok(includes(model, target, group, system_dirs.as_ref()))
 }
 
 pub(super) fn swift_compile_flags(
@@ -503,6 +603,15 @@ pub(super) fn swift_compile_flags(
         position_independent,
         (None, Some(usage)),
     )?;
+    let ninja_posix = model.generator.is_some_and(GeneratorKind::is_ninja)
+        && !super::shell::windows_host(model, target.dir);
+    let quote_option = |value: &[u8]| {
+        if ninja_posix {
+            super::shell::cmake_posix_quote(value)
+        } else {
+            quote(value)
+        }
+    };
     flags.extend(
         group
             .flags
@@ -511,7 +620,7 @@ pub(super) fn swift_compile_flags(
             .map(|flag| {
                 flag.value
                     .strip_prefix(b"SHELL:")
-                    .map_or_else(|| quote(&flag.value), BString::from)
+                    .map_or_else(|| quote_option(&flag.value), BString::from)
             }),
     );
     Ok(flags)
@@ -547,6 +656,7 @@ pub(super) fn compile_arguments(
         source,
         position_independent,
         (None, None),
+        None,
     )?;
     let mut flags: Vec<BString> = base_parts.into_iter().flatten().collect();
     flags.extend(extra_flags);
@@ -566,18 +676,65 @@ fn compile_arguments_for_arch(
     source: &[u8],
     position_independent: Option<bool>,
     architecture_and_usage: (Option<&[u8]>, Option<&mut UsageResolver<'_>>),
+    flag_cache: Option<(&mut FlagPartsCache, usize)>,
 ) -> Result<CompileArguments, ResolveError> {
     let language = group.language.as_slice();
-    let base_parts = compile_flag_parts(
-        model,
-        target,
-        config,
-        group,
-        required_standard,
-        position_independent,
-        architecture_and_usage,
-        false,
-    )?;
+    let (architecture, mut usage) = architecture_and_usage;
+    let mut flag_cache = flag_cache;
+    let system_dirs = if is_darwin(model, target.dir)
+        && let Some(usage) = usage.as_deref_mut()
+    {
+        match flag_cache.as_mut() {
+            Some((cache, _)) => {
+                Some(cache.system_include_dirs(model, target, config, &group.language, usage)?)
+            }
+            None => Some(Arc::new(resolve_system_include_dirs(
+                model,
+                target,
+                config,
+                &group.language,
+                usage,
+            )?)),
+        }
+    } else {
+        None
+    };
+    let compute = |architecture_and_usage| {
+        compile_flag_parts(
+            model,
+            target,
+            config,
+            group,
+            required_standard,
+            position_independent,
+            architecture_and_usage,
+            false,
+        )
+    };
+    let base_parts = match flag_cache {
+        Some((cache, group_index)) => {
+            let key = FlagPartsKey {
+                config: config.clone(),
+                group: group_index,
+                required_standard: required_standard.map(BString::from),
+                position_independent,
+                architecture: architecture.map(BString::from),
+                with_usage: usage.is_some(),
+                for_codemodel: false,
+            };
+            cache.get_or_compute(key, || compute((architecture, usage)))?
+        }
+        None => compute((architecture, usage))?,
+    };
+    let ninja_posix = model.generator.is_some_and(GeneratorKind::is_ninja)
+        && !super::shell::windows_host(model, target.dir);
+    let quote_option = |value: &[u8]| {
+        if ninja_posix {
+            super::shell::cmake_posix_quote(value)
+        } else {
+            quote(value)
+        }
+    };
     let mut extra_flags: Vec<BString> = group
         .flags
         .iter()
@@ -585,11 +742,11 @@ fn compile_arguments_for_arch(
         .map(|flag| {
             flag.value
                 .strip_prefix(b"SHELL:")
-                .map_or_else(|| quote(&flag.value), BString::from)
+                .map_or_else(|| quote_option(&flag.value), BString::from)
         })
         .collect();
     let defines = formatted_defines(model, target, config, group);
-    let includes = includes(model, target, group);
+    let includes = includes(model, target, group, system_dirs.as_deref());
     let explicit_language = model
         .dir(target.dir)
         .source_props
@@ -619,7 +776,7 @@ fn compile_arguments_for_arch(
         extra_flags.extend(
             list::split(options, list::Empty::Drop)
                 .into_iter()
-                .map(|value| quote(&value)),
+                .map(|value| quote_option(&value)),
         );
     }
     Ok(CompileArguments {
@@ -644,7 +801,10 @@ pub(super) struct Settings<'a> {
     pub(super) skip_file_set_linting: Option<bool>,
     pub(super) pch_compile_pdb: Option<&'a BString>,
     pub(super) compile_input: Option<&'a BString>,
-    pub(super) extra_framework_dirs: &'a [(BString, bool)],
+    /// The flag cache of the target and the index of `group` in
+    /// `ResolvedTarget::compile_groups`. Give `None` when the group is not a
+    /// resolved compile group, for example a group changed for one source.
+    pub(super) flag_cache: Option<(&'a mut FlagPartsCache, usize)>,
 }
 
 #[expect(
@@ -677,11 +837,8 @@ pub(super) fn compile(
         &source,
         settings.position_independent,
         (settings.pch.and_then(PchFlags::architecture), Some(usage)),
+        settings.flag_cache,
     )?;
-    let includes = join_words([
-        includes,
-        linked_framework_includes(model, target, group, settings.extra_framework_dirs),
-    ]);
     if let Some(pch) = settings.pch {
         extra_flags.extend(pch.options(model, target, language));
     }
@@ -1076,5 +1233,162 @@ mod tests {
             text([&["-O2"], &["-arch", "x86_64"], &[]]),
             "-O2 -arch x86_64"
         );
+    }
+
+    #[test]
+    fn ninja_posix_compile_options_use_cmake_backslash_escaping()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use rcmake_model::{TargetKind, TargetOrigin};
+
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        model.generator = Some(GeneratorKind::Ninja);
+        model
+            .dir_mut(DirId::ROOT)
+            .vars
+            .insert("CMAKE_HOST_SYSTEM_NAME".into(), "Darwin".into());
+        let target = Target::new(
+            "qt_core".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        let group = CompileGroup {
+            language: "CXX".into(),
+            flags: vec![
+                rcmake_model::BT::new(r#"-DPCRE2_CODE_UNIT_WIDTH=16"#.into(), Default::default()),
+                rcmake_model::BT::new(r#"-DQT_BUILD_TAG="foo""#.into(), Default::default()),
+                rcmake_model::BT::new(r#"-DQT_BUILD_DIR="foo bar""#.into(), Default::default()),
+            ],
+            ..CompileGroup::default()
+        };
+        let (flags, _, _) = compile_arguments(
+            &model,
+            &target,
+            &ConfigId::default(),
+            &group,
+            None,
+            b"/src/a.cpp",
+            None,
+        )?;
+        assert!(
+            flags
+                .iter()
+                .any(|flag| flag == br#"-DQT_BUILD_TAG=\"foo\""#.as_slice()),
+            "expected CMake POSIX backslash escaping for quoted option without spaces: {flags:?}"
+        );
+        assert!(
+            flags
+                .iter()
+                .any(|flag| flag == br#""-DQT_BUILD_DIR=\"foo bar\"""#.as_slice()),
+            "expected CMake POSIX double-quoted output for option with spaces: {flags:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn flag_cache_gives_the_uncached_parts_to_each_source_of_a_group()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use rcmake_model::{BT, LinkItem, TargetKind, TargetOrigin, UsageScope};
+
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        let root = model.dir_mut(DirId::ROOT);
+        for (key, value) in [
+            ("CMAKE_SYSTEM_NAME", "Darwin"),
+            ("CMAKE_C_SOURCE_FILE_EXTENSIONS", "c"),
+            ("CMAKE_CXX_SOURCE_FILE_EXTENSIONS", "cpp"),
+            ("CMAKE_CXX_FLAGS", "-Wall"),
+            ("CMAKE_CXX_COMPILE_OPTIONS_EXPLICIT_LANGUAGE", "-x;c++"),
+        ] {
+            root.vars.insert(key.into(), value.into());
+        }
+        let mut app = Target::new(
+            "app".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        let link_item = |text: &str, scope| LinkItem {
+            text: BT::new(text.into(), Default::default()),
+            lookup_dir: DirId::ROOT,
+            opens_lookup_scope: false,
+            closes_lookup_scope: false,
+            scope: Some(scope),
+        };
+        // A framework that a linked library brings gets a `-F` compile flag.
+        let mut base = Target::new(
+            "base".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        base.sources
+            .push(BT::new("base.cpp".into(), Default::default()));
+        base.usage.interface_link_libraries = Some(vec![link_item(
+            "/opt/Foo/Foo.framework",
+            UsageScope::Interface,
+        )]);
+        model.add_target(base)?;
+        app.sources
+            .push(BT::new("a.cpp".into(), Default::default()));
+        app.usage.link_libraries = Some(vec![link_item("base", UsageScope::Private)]);
+        model.add_target(app.clone())?;
+        let group = CompileGroup {
+            language: "CXX".into(),
+            ..CompileGroup::default()
+        };
+        let config = ConfigId::default();
+        let arguments = |source: &[u8],
+                         usage: &mut UsageResolver<'_>,
+                         cache: Option<(&mut FlagPartsCache, usize)>| {
+            compile_arguments_for_arch(
+                &model,
+                &app,
+                &config,
+                &group,
+                None,
+                source,
+                None,
+                (None, Some(usage)),
+                cache,
+            )
+        };
+        let fresh = |source: &[u8]| arguments(source, &mut UsageResolver::new(&model), None);
+
+        let mut cache = FlagPartsCache::default();
+        let mut usage = UsageResolver::new(&model);
+        for source in [b"/src/a.cpp".as_slice(), b"/src/b.c"] {
+            let cached = arguments(source, &mut usage, Some((&mut cache, 0)))?;
+            let uncached = fresh(source)?;
+            assert_eq!(cached.base_parts, uncached.base_parts);
+            assert_eq!(cached.extra_flags, uncached.extra_flags);
+            assert_eq!(cached.defines, uncached.defines);
+            assert_eq!(cached.includes, uncached.includes);
+        }
+        // The framework directory walk is part of the cached flags.
+        let parts = fresh(b"/src/a.cpp")?.base_parts;
+        assert!(
+            parts[2].iter().any(|flag| flag == "-F/opt/Foo "),
+            "{parts:?}"
+        );
+        // The second source of the group used the cached parts, and the
+        // source-specific explicit-language flags stayed outside the cache.
+        assert_eq!(cache.hits, 1);
+        assert_eq!(cache.parts.len(), 1);
+        assert!(!fresh(b"/src/a.cpp")?.extra_flags.contains(&"-x".into()));
+        assert!(fresh(b"/src/b.c")?.extra_flags.contains(&"-x".into()));
+
+        // Another group index is another key.
+        arguments(b"/src/a.cpp", &mut usage, Some((&mut cache, 1)))?;
+        assert_eq!(cache.hits, 1);
+        assert_eq!(cache.parts.len(), 2);
+        Ok(())
     }
 }

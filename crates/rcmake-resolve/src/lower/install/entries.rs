@@ -36,7 +36,11 @@ pub(super) fn ordered_entries(model: &ProjectModel) -> Vec<InstallEntry<'_>> {
     let mut entries: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut export_count = 0;
     for (index, rule) in model.installs.iter().enumerate() {
-        let export = matches!(rule.kind, InstallKind::Export { .. }).then(|| {
+        let export = (matches!(rule.kind, InstallKind::Export { .. })
+            && !model
+                .definition(rule.dir, b"CMAKE_SKIP_INSTALL_RULES")
+                .is_some_and(|value| rcmake_base::truth::is_on(value)))
+        .then(|| {
             let plan = export_count;
             export_count += 1;
             plan

@@ -106,13 +106,18 @@ pub(super) struct ToolPlan {
 }
 
 /// Find the Qt version from project settings or a registered moc executable.
+///
+/// `usage` must be a session from [`UsageResolver::new`] for `model`. The
+/// function clears its earlier query state with [`UsageResolver::fresh`].
 pub(super) fn qt_version(
     model: &ProjectModel,
     host: &dyn Host,
     id: TargetId,
     target: &Target,
     sources: &[ConfiguredSources],
+    usage: &mut UsageResolver<'_>,
 ) -> Result<QtVersion, ResolveError> {
+    let usage = usage.fresh();
     let major = target
         .props
         .get(b"QT_MAJOR_VERSION")
@@ -151,7 +156,6 @@ pub(super) fn qt_version(
         }
     }
 
-    let mut usage = UsageResolver::new(model);
     let mut deps = IndexSet::new();
     let mut program = BString::default();
     if let Some(value) = target
@@ -160,7 +164,7 @@ pub(super) fn qt_version(
         .filter(|value| !truth::is_off(value))
     {
         program = eval_property(
-            &mut usage,
+            usage,
             id,
             target,
             &ConfigId::default(),
@@ -277,7 +281,15 @@ impl ToolDiscovery<'_> {
     }
 
     /// Resolve the executable and its capabilities for an enabled tool.
-    pub(super) fn find(&self, kind: Tool) -> Result<ToolPlan, ResolveError> {
+    ///
+    /// `usage` must be a session from [`UsageResolver::new`] for the model. The
+    /// function clears its earlier query state with [`UsageResolver::fresh`].
+    pub(super) fn find(
+        &self,
+        kind: Tool,
+        usage: &mut UsageResolver<'_>,
+    ) -> Result<ToolPlan, ResolveError> {
+        let usage = usage.fresh();
         let model = self.model;
         let target = self.target;
         if !kind.requested(target) || self.missing_qt(kind) {
@@ -305,7 +317,6 @@ impl ToolDiscovery<'_> {
             dependency,
             ..ToolPlan::default()
         };
-        let mut usage = UsageResolver::new(model);
         let default = ConfigId::default();
         let selected = if self.per_config {
             self.configurations
@@ -319,7 +330,7 @@ impl ToolDiscovery<'_> {
             let program = if let Some(raw) = explicit {
                 let evaluation_config = if self.per_config { config } else { &default };
                 eval_property(
-                    &mut usage,
+                    usage,
                     self.id,
                     target,
                     evaluation_config,

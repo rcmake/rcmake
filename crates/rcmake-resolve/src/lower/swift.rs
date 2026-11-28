@@ -430,7 +430,6 @@ pub(crate) fn lower_target(
     resolved_targets: &IndexMap<TargetId, &ResolvedTarget>,
     inputs: Option<&TargetInputs>,
     extra_dependencies: &IndexSet<TargetId>,
-    framework_dirs: &[(BString, bool)],
     position_independent: Option<bool>,
     usage: &mut UsageResolver<'_>,
 ) -> Result<Option<LoweredSwift>, ResolveError> {
@@ -542,7 +541,7 @@ pub(crate) fn lower_target(
     common_flags.extend(base_compile_flags);
 
     let defines = formatted_defines(model, target, config, &target_group);
-    let includes = formatted_includes(model, target, &target_group, framework_dirs);
+    let includes = formatted_includes(model, target, config, &target_group, Some(usage))?;
 
     let source_dir = &model.dir(target.dir).source_dir;
     let dir_props = &model.dir(target.dir).source_props;

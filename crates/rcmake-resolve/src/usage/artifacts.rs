@@ -1,8 +1,12 @@
+use std::collections::{HashMap, HashSet};
+
 use indexmap::IndexSet;
 use rcmake_base::{BString, list, path_lex::Lexical, truth};
 use rcmake_diag::{PolicyId, PolicyStatus};
 use rcmake_genex::{ArtifactKind, ArtifactPart, ConfigId, EvalContext, GenexError};
-use rcmake_model::{BT, DirId, FileSetKind, Target, TargetId, TargetKind};
+use rcmake_model::{
+    BT, DirId, FileSetKind, ProjectModel, Target, TargetId, TargetKind, UsageField,
+};
 
 use super::{UsageResolver, handle, on};
 use crate::{
@@ -13,6 +17,113 @@ use crate::{
     sources::absolute_path,
     sources::{external_object, properties},
 };
+
+/// The object lists that [`UsageResolver::target_objects`] computed during
+/// one build of the object index (`SourcePaths::index_objects`).
+///
+/// The memo keeps and gives only the lists of static targets (see
+/// [`ObjectsMemo::is_static`]). The computation of such a list evaluates no
+/// generator expression, so its result does not depend on the property
+/// chains of the evaluation that asks for it, and a second evaluation gives
+/// the same result. The object index does not change during its build, so
+/// the list of a static target and a configuration is then fixed.
+#[derive(Debug)]
+pub(crate) struct ObjectsMemo {
+    pub(super) objects: HashMap<(TargetId, ConfigId), BString>,
+    /// Whether the dependencies of a target add no generator expression to
+    /// its `SOURCES` walk: no target has `INTERFACE_SOURCES` or a file set,
+    /// and no link item of any target contains a generator expression.
+    plain_dependencies: bool,
+    /// Whether a target sets a link injection property, which a link walk
+    /// evaluates.
+    injections: bool,
+    /// The directories with a source whose `OBJECT_NAME` contains a generator
+    /// expression.
+    object_name_expressions: HashSet<DirId>,
+    /// The number of lists that came from the memo.
+    #[cfg(test)]
+    pub(crate) hits: usize,
+}
+
+impl ObjectsMemo {
+    pub(super) fn new(model: &ProjectModel) -> Self {
+        let has_expression = |text: &[u8]| text.windows(2).any(|pair| pair == b"$<");
+        let mut plain_dependencies = true;
+        let mut injections = false;
+        for (_, target) in model.targets() {
+            let interface_sources = !target
+                .usage
+                .entries(UsageField::InterfaceSources)
+                .is_empty()
+                || target.props.get(b"INTERFACE_SOURCES").is_some()
+                || target.props.tracked_entries(b"INTERFACE_SOURCES").is_some()
+                || !target.file_sets.is_empty();
+            let link_expressions = [
+                &target.usage.link_libraries,
+                &target.usage.interface_link_libraries,
+            ]
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|item| has_expression(&item.text.value));
+            plain_dependencies &= !interface_sources && !link_expressions;
+            injections |= target.props.get(super::link::DIRECT).is_some()
+                || target.props.get(super::link::EXCLUDE).is_some();
+        }
+        let object_name_expressions = model
+            .dirs()
+            .filter(|(_, dir)| {
+                dir.source_props.values().any(|props| {
+                    props
+                        .get(b"OBJECT_NAME")
+                        .is_some_and(|value| has_expression(value))
+                })
+            })
+            .map(|(id, _)| id)
+            .collect();
+        Self {
+            objects: HashMap::new(),
+            plain_dependencies,
+            injections,
+            object_name_expressions,
+            #[cfg(test)]
+            hits: 0,
+        }
+    }
+
+    /// Return whether the object list of `target` comes from a computation
+    /// that evaluates no generator expression: its sources, its object names,
+    /// its file sets, and its link walk have none.
+    ///
+    /// Without link items, the `SOURCES` walk of the target visits no
+    /// dependency. With link items, the walk visits the dependencies, so they
+    /// must also be plain.
+    pub(super) fn is_static(&self, target: &Target) -> bool {
+        let has_expression = |text: &[u8]| text.windows(2).any(|pair| pair == b"$<");
+        !self.injections
+            && target.file_sets.is_empty()
+            && !self.object_name_expressions.contains(&target.dir)
+            && !target
+                .sources
+                .iter()
+                .any(|entry| has_expression(&entry.value))
+            && (self.plain_dependencies
+                || target
+                    .usage
+                    .link_libraries
+                    .as_ref()
+                    .is_none_or(|items| items.is_empty()))
+    }
+
+    fn get(&mut self, key: &(TargetId, ConfigId)) -> Option<BString> {
+        let found = self.objects.get(key).cloned();
+        #[cfg(test)]
+        if found.is_some() {
+            self.hits += 1;
+        }
+        found
+    }
+}
 
 struct Artifact {
     path: BString,
@@ -55,14 +166,6 @@ impl Artifact {
 }
 
 impl UsageResolver<'_> {
-    pub(crate) fn compile_framework_targets(
-        &mut self,
-        id: TargetId,
-        context: &EvalContext,
-    ) -> Result<Vec<TargetId>, ResolveError> {
-        self.compatibility_targets(id, context)
-    }
-
     /// Compute an artifact path or name part for a target and configuration.
     #[must_use]
     pub fn artifact(
@@ -754,16 +857,44 @@ impl UsageResolver<'_> {
         {
             return Some(value.clone());
         }
+        // A full list of a static target can come from the memo and go into it.
+        let memo = self.objects_memo.as_ref().filter(|memo| {
+            sources.is_none() && self.source_reads.is_none() && memo.borrow().is_static(target)
+        });
+        let key = (id, config.clone());
+        if let Some(found) = memo.and_then(|memo| memo.borrow_mut().get(&key)) {
+            return Some(found);
+        }
+        // Keep the active property chain when TARGET_OBJECTS queries another target.
+        let mut resolver = self.fork_for_artifacts();
+        resolver.source_paths = self.source_paths;
+        resolver.active.clone_from(&self.active);
+        let objects = self.target_objects_with(&mut resolver, id, target, config, sources);
+        if let Some(memo) = memo
+            && resolver.cycle_count == 0
+            && let Some(objects) = &objects
+        {
+            memo.borrow_mut().objects.insert(key, objects.clone());
+        }
+        objects
+    }
+
+    /// Compute the object file list of [`Self::target_objects`] with
+    /// `resolver`, a fork of this session.
+    fn target_objects_with(
+        &self,
+        resolver: &mut Self,
+        id: TargetId,
+        target: &Target,
+        config: &ConfigId,
+        sources: Option<&[u8]>,
+    ) -> Option<BString> {
         let dir = self.model.dir(target.dir);
         let ctx = EvalContext {
             config: config.clone(),
             head: Some(handle(id)),
             ..Default::default()
         };
-        // Keep the active property chain when TARGET_OBJECTS queries another target.
-        let mut resolver = self.fork_for_artifacts();
-        resolver.source_paths = self.source_paths;
-        resolver.active.clone_from(&self.active);
         let value = resolver.collect_property(id, b"SOURCES", &ctx).ok()?;
         let path = |entry: &[u8]| {
             self.source_paths

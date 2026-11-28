@@ -61,9 +61,13 @@ impl FileApi<'_, '_> {
             kind: FrameKind::Command,
         });
         if let Some(pch) = pch {
+            // `cmLocalGenerator::AddPchDependencies` prepends each `(language, arch)`
+            // creator source (`AddSource(..., /*before=*/true)`), so later entries in
+            // canonical `(C, CXX, OBJC, OBJCXX)` / arch order end up first.
             sources.extend(
                 pch.create
                     .iter()
+                    .rev()
                     .filter(|entry| !entry.path.is_empty())
                     .map(|entry| Source {
                         path: entry.path.clone(),
@@ -737,15 +741,15 @@ impl FileApi<'_, '_> {
         {
             return normalize_source_group_name(dir, group);
         }
-        let group =
-            rcmake_resolve::ide::find_source_group(dir, &source.path, &mut |pattern, path| {
-                matcher.matches(pattern, path)
-            });
-        if group.is_empty() && member.is_some_and(|member| member.header) {
-            "Header Files".into()
-        } else {
-            group
-        }
+        // Match `cmGeneratorTarget_Sources.cxx:273-290`: check explicit `FILES`
+        // source-group membership first, then default unassigned `HEADERS` file
+        // set entries to `Header Files`, and only then run regex matching.
+        rcmake_resolve::ide::find_source_group_for_file(
+            dir,
+            &source.path,
+            member.is_some_and(|member| member.header),
+            &mut |pattern, path| matcher.matches(pattern, path),
+        )
     }
 
     /// Compute the target-level compile data of `language` for a target that
@@ -1506,7 +1510,7 @@ impl CompileData {
             "frameworks",
             frameworks
                 .into_iter()
-                .chain(linked_frameworks)
+                .chain(linked_frameworks.iter())
                 .filter(|entry| seen.insert(entry.path.value.as_slice()))
                 .map(tagged_include),
         );
@@ -1524,11 +1528,11 @@ impl CompileData {
             optional_array(
                 &mut entry,
                 "backtraces",
-                standard
-                    .backtraces
-                    .iter()
-                    .filter_map(|trace| graph.add(trace))
-                    .map(number),
+                standard.backtraces.iter().map(|trace| {
+                    graph
+                        .add(trace)
+                        .map_or(Value::UInt(u64::from(u32::MAX)), number)
+                }),
             );
             body.insert("languageStandard".into(), Object(entry));
         }
