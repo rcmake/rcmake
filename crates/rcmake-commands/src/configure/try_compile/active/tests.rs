@@ -33,6 +33,8 @@ struct Fixture {
     host: Arc<dyn Host>,
     runs: Arc<AtomicUsize>,
     speculative: Arc<AtomicUsize>,
+    /// The `LC_ALL` value of each include search query.
+    searches: Arc<std::sync::Mutex<Vec<Option<BString>>>>,
 }
 
 impl Fixture {
@@ -61,6 +63,8 @@ impl Fixture {
         let speculative = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&runs);
         let worker_count = Arc::clone(&speculative);
+        let searches = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let search_log = Arc::clone(&searches);
         inner.set_command_handler(move |host, request, _| {
             let command = request
                 .pipeline
@@ -76,6 +80,15 @@ impl Fixture {
             if command.args.iter().any(|arg| arg == "-E")
                 && command.args.iter().any(|arg| arg == "-v")
             {
+                let locale = request
+                    .env
+                    .iter()
+                    .find(|(name, _)| name == "LC_ALL")
+                    .map(|(_, value)| value.clone());
+                search_log
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(locale);
                 let mut output = success(Vec::new());
                 output.stderr = format!(
                     "#include <...> search starts here:\n {SDK}/usr/include\nEnd of search list.\n"
@@ -156,6 +169,7 @@ impl Fixture {
             host,
             runs,
             speculative,
+            searches,
         })
     }
 
@@ -248,6 +262,32 @@ fn warm_probe_hits_in_a_different_build_directory() -> TestResult {
         );
         assert_eq!(fixture.runs.load(Ordering::Relaxed), 2);
     }
+    Ok(())
+}
+
+#[test]
+fn probes_in_different_locales_share_one_include_search_in_the_c_locale() -> TestResult {
+    let fixture = Fixture::new(
+        "set(ENV{LC_ALL} C)
+try_compile(FIRST SOURCE_FROM_CONTENT first.c [[#include <stdio.h>
+int main(void) { return 0; }]] NO_CACHE)
+set(ENV{LC_ALL} de_DE.UTF-8)
+try_compile(SECOND SOURCE_FROM_CONTENT second.c [[#include <stdlib.h>
+int main(void) { return 1; }]] NO_CACHE)
+unset(ENV{LC_ALL})
+",
+    )?;
+    assert_eq!(
+        fixture.configure(ProbeCacheMode::ReadWrite, 1, &[b"FIRST", b"SECOND"])?,
+        vec![BString::from("TRUE"), BString::from("TRUE")]
+    );
+    assert_eq!(fixture.runs.load(Ordering::Relaxed), 4);
+    let searches = fixture
+        .searches
+        .lock()
+        .map_err(|_| "search log lock poisoned")?
+        .clone();
+    assert_eq!(searches, vec![Some(BString::from("C"))]);
     Ok(())
 }
 
@@ -3655,5 +3695,54 @@ try_compile(P2 SOURCE_FROM_CONTENT p2.c [[int main(void) { return 1; }]] NO_CACH
             "worker used shared /tmp instead of private TMPDIR: {cwd:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn executable_prefetch_records_only_an_identity_bound_to_the_hashed_handle() -> HostResult<()> {
+    use rcmake_eval::journal::ExecutableDigestSource;
+
+    struct BindingHost {
+        inner: PureHost,
+    }
+
+    impl Host for BindingHost {
+        rcmake_host::forward_host!(inner, fs, env, process, services);
+
+        fn open_read_with_metadata(
+            &self,
+            path: &Path,
+        ) -> HostResult<(
+            Box<dyn rcmake_host::ReadSeek + '_>,
+            Option<rcmake_host::Metadata>,
+        )> {
+            let metadata = self.inner.metadata_fresh(path, rcmake_host::Follow::Yes)?;
+            Ok((self.inner.open_read(path)?, Some(metadata)))
+        }
+    }
+
+    let exe = Path::new("/bin/rcmake");
+    let pure = || -> HostResult<PureHost> {
+        let host = PureHost::new(PathBuf::from("/work"), exe.to_path_buf());
+        host.seed_file(exe, b"rcmake binary")?;
+        Ok(host)
+    };
+    let never = std::sync::atomic::AtomicBool::new(false);
+
+    let bound = BindingHost { inner: pure()? };
+    let digest = super::ExecutableDigest::default();
+    digest.prefetch(&bound, &never);
+    let expected = rcmake_store::file_digest(&bound, exe)?;
+    let (bytes, identity) = digest
+        .executable_digest(exe)
+        .ok_or_else(|| HostError::unsupported("Expected a bound executable digest."))?;
+    assert_eq!(bytes, *expected.as_bytes());
+    assert_eq!(identity.len, b"rcmake binary".len() as u64);
+
+    let unbound = pure()?;
+    let digest = super::ExecutableDigest::default();
+    digest.prefetch(&unbound, &never);
+    assert_eq!(digest.once.get().copied().flatten(), Some(expected));
+    assert!(digest.executable_digest(exe).is_none());
     Ok(())
 }

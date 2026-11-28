@@ -412,7 +412,8 @@ fn probe_check(value: &Value) -> Result<(), FieldError> {
         | b"OrderedDirectoryMissing"
         | b"FollowMissing"
         | b"Link"
-        | b"Canonical" => {
+        | b"Canonical"
+        | b"OnDisk" => {
             path_from_json(payload)?;
         }
         b"Request" => {

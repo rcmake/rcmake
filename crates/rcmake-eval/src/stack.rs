@@ -36,6 +36,7 @@ impl<T: Copy> LayeredStack<T> {
     }
 
     /// Visit every entry from the strong root up to the top with its weak write-through flag.
+    #[cfg(feature = "replay")]
     pub(crate) fn for_each_entry(&self, mut visit: impl FnMut(&T, bool)) {
         visit(&self.root, false);
         for entry in &self.above {

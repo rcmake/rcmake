@@ -612,7 +612,7 @@ impl Bootstrap {
             }
         }
         for env_var in [b"CC".as_slice(), b"CXX"] {
-            if let Some(value) = cx.host().env_get(env_var)
+            if let Some(value) = crate::hermetic::speculative_env(cx, env_var)
                 && !value.is_empty()
             {
                 let path = path::to_native(&value);
@@ -810,7 +810,6 @@ impl Bootstrap {
         let env_var = cx.var_or_empty(&lang_var(lang, b"_COMPILER_ENV_VAR"));
         let compiler = cx.var(&lang_var(lang, b"_COMPILER"));
         if let (false, Some(compiler)) = (env_var.is_empty(), compiler) {
-            super::flush_probe_publisher(cx);
             cx.host().env_set(&env_var, Some(&compiler));
         }
     }

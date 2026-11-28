@@ -262,6 +262,8 @@ enum Check {
     FollowMissing(PathBuf),
     Link(PathBuf),
     Canonical(PathBuf),
+    /// The spelling that [`Host::path_on_disk`] returns for the path.
+    OnDisk(PathBuf),
     Environment,
     Executable,
     WorkingDirectory,
@@ -292,6 +294,7 @@ impl ToJson for Check {
             }
             Self::Link(path) => Value::object_from([("Link", path_to_json(path))]),
             Self::Canonical(path) => Value::object_from([("Canonical", path_to_json(path))]),
+            Self::OnDisk(path) => Value::object_from([("OnDisk", path_to_json(path))]),
             Self::Environment => Value::string("Environment"),
             Self::Executable => Value::string("Executable"),
             Self::WorkingDirectory => Value::string("WorkingDirectory"),
@@ -360,6 +363,9 @@ impl FromJson for Check {
                     "Canonical" => path_from_json(payload)
                         .map(Self::Canonical)
                         .map_err(|err| err.in_field("Canonical")),
+                    "OnDisk" => path_from_json(payload)
+                        .map(Self::OnDisk)
+                        .map_err(|err| err.in_field("OnDisk")),
                     "Request" => u32::from_json(payload)
                         .map(Self::Request)
                         .map_err(|err| err.in_field("Request")),
@@ -443,6 +449,7 @@ impl Check {
                 };
                 canon.ok().map(|target| path_digest(&target))
             }
+            Self::OnDisk(path) => Some(path_digest(&host.path_on_disk(path))),
             Self::Environment => Some(process_environment_fingerprint(&host.env_all())),
             Self::Executable => host.current_exe().ok().map(|exe| path_digest(&exe)),
             Self::WorkingDirectory => Some(path_digest(&host.initial_cwd())),
@@ -628,6 +635,7 @@ impl JournalChecks {
                 Check::FollowMissing(path()),
                 Check::Link(path()),
                 Check::Canonical(path()),
+                Check::OnDisk(path()),
                 Check::Environment,
                 Check::Executable,
                 Check::WorkingDirectory,
@@ -651,7 +659,8 @@ impl JournalChecks {
                 | Check::OrderedDirectoryMissing(path)
                 | Check::FollowMissing(path)
                 | Check::Link(path)
-                | Check::Canonical(path) => Some(path),
+                | Check::Canonical(path)
+                | Check::OnDisk(path) => Some(path),
                 _ => None,
             };
             let path_bytes = path.map_or(0, |path| path.as_os_str().as_encoded_bytes().len());
@@ -697,7 +706,8 @@ impl JournalChecks {
             | Check::OrderedDirectoryMissing(path)
             | Check::FollowMissing(path)
             | Check::Link(path)
-            | Check::Canonical(path) => predicate(path),
+            | Check::Canonical(path)
+            | Check::OnDisk(path) => predicate(path),
             Check::Environment
             | Check::Executable
             | Check::WorkingDirectory

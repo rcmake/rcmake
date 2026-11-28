@@ -182,7 +182,7 @@ impl PlatformQueries {
         // `xcrun` needs the developer directory sample for the same environment,
         // so it runs after the other queries are recorded.
         for xcrun in [false, true] {
-            let mut ready: Vec<(Query, RunRequest)> = Vec::new();
+            let mut ready: Vec<(Query, RunRequest, Digest)> = Vec::new();
             for request in pending.iter().filter(|request| is_xcrun(request) == xcrun) {
                 let Some(key) = query(host, request) else {
                     continue;
@@ -196,27 +196,31 @@ impl PlatformQueries {
                     continue;
                 }
                 if memo.0.contains_key(&key)
-                    || ready.iter().any(|(started, _)| *started == key)
+                    || ready.iter().any(|(started, _, _)| *started == key)
                     || !admits_xcrun(host, &memo, &key, request)
                 {
                     continue;
                 }
-                if program_digest(digests, host, &key.program).is_ok() {
-                    ready.push((key, request.clone()));
+                if let Ok(executable) = program_digest(digests, host, &key.program) {
+                    ready.push((key, request.clone(), executable));
                 }
             }
             // The queries in one group are independent, so they run at the same time.
+            // A session-start prefetch for the same key replaces the launch.
+            let prefetched = &self.1;
             let launches = crate::configure::concurrent::run_all(
                 ready
                     .iter()
                     .map(
-                        |(key, request)| -> crate::configure::concurrent::Job<'_, ObservedLaunch> {
-                            Box::new(move || launch_observed(digests, host, key, request))
+                        |(key, request, executable)| -> crate::configure::concurrent::Job<'_, ObservedLaunch> {
+                            Box::new(move || {
+                                take_or_launch(digests, host, prefetched, key, *executable, request)
+                            })
                         },
                     )
                     .collect(),
             );
-            for ((key, request), launched) in ready.into_iter().zip(launches) {
+            for ((key, request, _), launched) in ready.into_iter().zip(launches) {
                 if let Some(launched) = launched {
                     let _ = record(digests, host, &mut memo, key, &request, launched, |_| {});
                 }
@@ -661,8 +665,22 @@ fn take_or_launch(
     current_program_digest: Digest,
     request: &RunRequest,
 ) -> ObservedLaunch {
+    // A started query ran earlier, so its platform state must still be live, as for a
+    // persisted result.
     prefetched
         .take(key, current_program_digest)
+        .filter(|observed| {
+            let live = observed.output.as_ref().ok().and_then(|result| {
+                compute_live_state_digest(
+                    host,
+                    &key.program,
+                    &key.args,
+                    &request.env,
+                    &result.stdout,
+                )
+            });
+            observed.state_digest.is_some() && observed.state_digest == live
+        })
         .unwrap_or_else(|| launch_observed(digests, host, key, request))
 }
 
@@ -799,7 +817,7 @@ impl RecordedQueries {
         key.finish()
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(super) fn stamps(&self) -> impl Iterator<Item = InputStamp> + '_ {
         self.0.iter().flat_map(|(query, observation)| {
             (!query.is_absent())
@@ -817,7 +835,7 @@ impl RecordedQueries {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(super) fn get(&self, host: &dyn Host, request: &RunRequest) -> Option<RunOutput> {
         self.get_with_stamps(host, request)
             .map(|(output, _)| output)
@@ -2381,6 +2399,11 @@ mod tests {
         host.seed_file(brew, b"brew-v1")?;
         host.set_permissions(brew, 0o755)?;
         host.env_set(b"PATH", Some(b"/opt/homebrew/bin"));
+        // With the probe locale already set, every session environment is the same,
+        // so the session prefetch starts one query.
+        for name in [b"LC_ALL".as_slice(), b"LC_MESSAGES", b"LANG"] {
+            host.env_set(name, Some(b"C"));
+        }
 
         let runs = Arc::new(AtomicUsize::new(0));
         let mutate_mid_flight = Arc::new(AtomicBool::new(false));
@@ -2436,7 +2459,7 @@ mod tests {
         // 1. Live prefetch handoff succeeds when executable is unchanged.
         let matching_queries = PlatformQueries::default();
         let dyn_host: Arc<dyn Host> = host.clone();
-        matching_queries.prefetch(&dyn_host, false);
+        matching_queries.prefetch(&dyn_host, false, false);
         let reused = take_or_launch(
             None,
             host.as_ref(),
@@ -2498,7 +2521,29 @@ mod tests {
         assert_eq!(recorded.stdout.as_slice(), b"/opt/homebrew-v2\n".as_slice());
         assert!(stale_queries.render_persisted().is_some());
 
-        // 3. Executable mutation during launch clears program_digest and state_digest
+        // 3. A started result whose platform state changed after it ran is discarded,
+        // although the executable is unchanged.
+        let prefetched_v2 = launch_observed(None, host.as_ref(), &brew_key, &brew_req);
+        assert!(prefetched_v2.state_digest.is_some());
+        let moved_queries = PlatformQueries::default();
+        moved_queries
+            .1
+            .push_completed(brew_key.clone(), prefetched_v2);
+        host.remove_dir_all(prefix_v2)?;
+        let launches = runs.load(Ordering::SeqCst);
+        let relaunched = take_or_launch(
+            None,
+            host.as_ref(),
+            &moved_queries.1,
+            &brew_key,
+            digest_v2,
+            &brew_req,
+        );
+        assert_eq!(runs.load(Ordering::SeqCst), launches + 1);
+        assert!(relaunched.state_digest.is_none());
+        host.create_dir_all(prefix_v2)?;
+
+        // 4. Executable mutation during launch clears program_digest and state_digest
         // and prevents recording or persisting the observation.
         mutate_mid_flight.store(true, Ordering::SeqCst);
         let mid_flight = launch_observed(None, host.as_ref(), &brew_key, &brew_req);

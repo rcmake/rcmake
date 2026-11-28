@@ -573,6 +573,49 @@ fn cached_probe_json_round_trips_and_rejects_unknown_fields()
 }
 
 #[test]
+fn prepared_publish_validates_against_the_probe_environment_after_a_later_change() -> HostResult<()>
+{
+    let host = PureHost::default();
+    let config = StoreConfig::new("/cache".into());
+    let cache = ProbeCache::new(StoreMode::ReadWrite);
+    let scratch = Path::new("/work/scratch");
+    host.create_dir_all(scratch)?;
+    host.env_set(b"PROBE_SETTING", Some(b"one"));
+    host.sleep(Duration::from_secs(3));
+    let probe_recipe = recipe(&host, Path::new("/work"))?;
+
+    let journal = JournalHost::new(&host, scratch, JournalMode::Observe, None)?;
+    assert_eq!(
+        journal.env_get(b"PROBE_SETTING"),
+        Some(rcmake_base::BString::from("one"))
+    );
+    let prepared = cache
+        .prepare_publish(
+            &host,
+            &config,
+            probe_recipe.clone(),
+            success(),
+            journal.finish(),
+        )
+        .map_err(|_| HostError::unsupported("Expected a pure prepared publish."))?;
+
+    // The interpreter changes the environment while the entry waits in the queue.
+    host.env_set(b"PROBE_SETTING", Some(b"two"));
+    host.env_set(b"LC_ALL", Some(b"C"));
+    assert_eq!(
+        cache.commit_prepared_publish(&host, &config, prepared, || false),
+        ProbePublishOutcome::Published
+    );
+
+    // The entry describes the probe environment, so it hits only in that environment.
+    assert!(cache.lookup(&host, &config, &probe_recipe).is_none());
+    host.env_set(b"PROBE_SETTING", Some(b"one"));
+    host.env_set(b"LC_ALL", None);
+    assert!(cache.lookup(&host, &config, &probe_recipe).is_some());
+    Ok(())
+}
+
+#[test]
 fn scalar_lookup_skips_artifact_blob_read_while_copy_file_reads_it() -> HostResult<()> {
     let host = PureHost::default();
     let config = StoreConfig::new("/cache".into());
@@ -696,6 +739,49 @@ fn prepared_publish_enforces_purity_and_locked_freshness_after_scratch_cleanup()
     assert_eq!(
         hit.artifact.as_ref().map(|a| a.bytes.as_slice()),
         Some(b"probe executable".as_slice())
+    );
+    Ok(())
+}
+
+#[test]
+fn snapshot_env_host_forwards_bound_reads_and_directory_stamps() -> HostResult<()> {
+    struct BindingHost {
+        inner: PureHost,
+    }
+
+    impl Host for BindingHost {
+        rcmake_host::forward_host!(inner, fs, env, process, services);
+
+        fn directory_times_track_names(&self) -> bool {
+            true
+        }
+
+        fn open_read_with_metadata(
+            &self,
+            path: &Path,
+        ) -> HostResult<(
+            Box<dyn rcmake_host::ReadSeek + '_>,
+            Option<rcmake_host::Metadata>,
+        )> {
+            let metadata = self.inner.metadata(path, Follow::Yes)?;
+            Ok((self.inner.open_read(path)?, Some(metadata)))
+        }
+    }
+
+    let base = BindingHost {
+        inner: PureHost::default(),
+    };
+    let file = Path::new("/work/input.h");
+    base.inner.seed_file(file, b"input")?;
+    base.inner.env_set(b"SETTING", Some(b"live"));
+    let environment = [(BString::from("SETTING"), BString::from("observed"))];
+    let snapshot = SnapshotEnvHost::new(&base, &environment);
+    assert!(snapshot.directory_times_track_names());
+    let (_, bound) = snapshot.open_read_with_metadata(file)?;
+    assert_eq!(bound.map(|metadata| metadata.len), Some(5));
+    assert_eq!(
+        snapshot.env_get(b"SETTING"),
+        Some(BString::from("observed"))
     );
     Ok(())
 }

@@ -37,7 +37,7 @@ pub use portable::{
 pub use private_dir::{PrivateDir, canonical_path, ensure_private_dir, verify_private_dir};
 pub use stamp::{
     FastStat, InputStamp, MissReason, Trace, TraceMemo, TreePolicy, VerifyOutcome,
-    directory_digest, file_digest, file_digest_cancellable, path_from_json, path_to_json,
+    bound_file_digest_cancellable, directory_digest, file_digest, path_from_json, path_to_json,
     sdk_tree_listing_digest, tree_listing_digest, verify_trace,
 };
 

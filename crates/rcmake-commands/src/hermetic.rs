@@ -559,6 +559,14 @@ impl HermeticHost {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Read `key` for a speculative hint. An undeclared name gives `None` and
+    /// records no violation, so a hint never reads or leaks a hidden value.
+    #[cfg(any(test, all(feature = "native", any(unix, windows))))]
+    fn speculative_env_get(&self, key: &[u8]) -> Option<rcmake_base::BString> {
+        let declared = self.state().auditor.allows_process_env(key);
+        if declared { self.env_get(key) } else { None }
+    }
+
     fn is_current_site_bundled(&self) -> bool {
         let mut state = self.state();
         let site = self.context.site();
@@ -762,6 +770,16 @@ pub(crate) fn should_probe_speculative_path(cx: &Cx<'_>, path: &Path) -> bool {
             .inner
             .metadata(path, Follow::No)
             .is_err_and(|error| error.kind == std::io::ErrorKind::NotFound),
+    }
+}
+
+/// Read an environment variable for a speculative hint. An audit run gives
+/// only declared variables and records no violation for other names.
+#[cfg(all(feature = "native", any(unix, windows)))]
+pub(crate) fn speculative_env(cx: &Cx<'_>, key: &[u8]) -> Option<rcmake_base::BString> {
+    match cx.session_data::<Arc<HermeticHost>>() {
+        Some(host) => host.speculative_env_get(key),
+        None => cx.host().env_get(key),
     }
 }
 

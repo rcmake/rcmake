@@ -288,6 +288,40 @@ fn strict_allows_bundled_missing_metadata_and_withholds_bundled_env() -> HostRes
 }
 
 #[test]
+fn strict_speculative_env_reads_only_declared_names_without_a_violation() -> HostResult<()> {
+    let (inner, runtime) = setup(HermeticMode::Strict)?;
+    inner.env_set(b"CC", Some(b"/usr/bin/cc"));
+    let user = HermeticSite::new(&absolute("/project/CMakeLists.txt"), 2);
+    {
+        let _guard = runtime.host.context.enter(user.clone());
+        assert!(runtime.host.speculative_env_get(b"CC").is_none());
+        assert!(runtime.host.speculative_env_get(b"TOKEN").is_none());
+    }
+    assert!(!runtime.denied());
+    let stderr = inner.stream_bytes(Stream::Stderr).to_string();
+    assert!(!stderr.contains("RCMAKE_HERMETIC_ENV"), "{stderr}");
+
+    inner.env_set(b"RCMAKE_HERMETIC_ALLOW_ENV", Some(b"CC"));
+    let mut services = Services::default();
+    services.speed.hermetic = HermeticMode::Strict;
+    let declared = HermeticRuntime::new(
+        inner.clone(),
+        &absolute("/project"),
+        &absolute("/build"),
+        &services,
+    )
+    .ok_or_else(|| HostError::unsupported("Cannot create the audit runtime."))?;
+    let _guard = declared.host.context.enter(user);
+    assert_eq!(
+        declared.host.speculative_env_get(b"CC"),
+        Some("/usr/bin/cc".into())
+    );
+    assert!(declared.host.speculative_env_get(b"TOKEN").is_none());
+    assert!(!declared.denied());
+    Ok(())
+}
+
+#[test]
 fn strict_denies_file_upload_through_interpreter() -> HostResult<()> {
     let (inner, runtime) = setup(HermeticMode::Strict)?;
     let source = absolute("/project");

@@ -226,6 +226,16 @@ impl Host for JournalHost<'_> {
         result
     }
 
+    fn path_on_disk(&self, path: &Path) -> PathBuf {
+        let on_disk = self.inner.path_on_disk(path);
+        self.note_prelude_scratch_access(path, ScratchAccessKind::Other);
+        if is_absolute(path) && !self.unobserved_read(path) {
+            self.state()
+                .check(Check::OnDisk(path.to_owned()), path_digest(&on_disk));
+        }
+        on_disk
+    }
+
     fn set_permissions(&self, path: &Path, mode: u32) -> HostResult<()> {
         self.note_prelude_scratch_access(path, ScratchAccessKind::Other);
         self.guard_write(path)?;

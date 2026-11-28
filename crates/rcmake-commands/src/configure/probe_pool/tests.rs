@@ -450,3 +450,144 @@ fn probe_publisher_preserves_fifo_order_under_backpressure_and_oversized_entries
     assert_eq!(store_generation.load(Ordering::Acquire), 3);
     Ok(())
 }
+
+#[test]
+fn publisher_commits_a_queued_prelude_in_the_environment_it_observed() -> HostResult<()> {
+    let host = Arc::new(PureHost::default());
+    let scratch = work().join("scratch");
+    host.create_dir_all(&scratch)?;
+    host.env_set(b"PRELUDE_SETTING", Some(b"one"));
+    host.sleep(Duration::from_secs(3));
+    let config = StoreConfig::new(work().join("cache"));
+    let cache = Arc::new(ProbeCache::new(rcmake_store::StoreMode::ReadWrite));
+    let prelude = |tag: &[u8], retained_bytes: usize| -> HostResult<PreparedPrelude> {
+        let journal = JournalHost::new(host.as_ref(), &scratch, JournalMode::Observe, None)?;
+        let _ = journal.env_get(b"PRELUDE_SETTING");
+        let (trace, checks) = journal
+            .finish()
+            .into_pure_inputs()
+            .ok_or_else(|| HostError::unsupported("Expected a pure prelude journal."))?;
+        Ok(PreparedPrelude::for_test(
+            Digest::hash(tag),
+            trace,
+            checks,
+            host.env_all(),
+            retained_bytes,
+        ))
+    };
+    let entry_exists = |key: Digest| {
+        let hex = key.to_hex();
+        let shard: String = hex.chars().take(2).collect();
+        let file = config
+            .root
+            .join("entries/prelude-v1")
+            .join(shard)
+            .join(format!("{hex}.entry"));
+        host.metadata(&file, Follow::No).is_ok()
+    };
+
+    let queued = prelude(b"prelude-queued", 64)?;
+    let queued_key = queued.key();
+    let publisher = ProbePublisher::spawn_with_limits(
+        Arc::clone(&host) as Arc<dyn Host>,
+        config.clone(),
+        Arc::clone(&cache),
+        CancelToken::default(),
+        Arc::new(AtomicU64::new(0)),
+        4,
+        1 << 20,
+    )
+    .ok_or_else(|| HostError::unsupported("Failed to spawn ProbePublisher."))?;
+    // The interpreter changes the environment before the background commit runs.
+    host.env_set(b"PRELUDE_SETTING", Some(b"two"));
+    assert!(publisher.queue().enqueue_prelude(queued).is_ok());
+    publisher.finish(true);
+    assert!(entry_exists(queued_key));
+
+    // An entry larger than the byte limit comes back for a synchronous commit.
+    host.env_set(b"PRELUDE_SETTING", Some(b"one"));
+    let oversized = prelude(b"prelude-oversized", 64)?;
+    let oversized_key = oversized.key();
+    let small = ProbePublisher::spawn_with_limits(
+        Arc::clone(&host) as Arc<dyn Host>,
+        config.clone(),
+        Arc::clone(&cache),
+        CancelToken::default(),
+        Arc::new(AtomicU64::new(0)),
+        4,
+        8,
+    )
+    .ok_or_else(|| HostError::unsupported("Failed to spawn ProbePublisher."))?;
+    let Err(returned) = small.queue().enqueue_prelude(oversized) else {
+        return Err(HostError::unsupported("Expected a synchronous fallback."));
+    };
+    small.finish(true);
+    assert!(!entry_exists(oversized_key));
+    returned.commit(host.as_ref(), &config, &cache, || false);
+    assert!(entry_exists(oversized_key));
+
+    // A cancelled publisher writes nothing, also for an entry that passes its checks.
+    let cancelled = prelude(b"prelude-cancelled", 64)?;
+    let cancelled_key = cancelled.key();
+    cancelled.commit(host.as_ref(), &config, &cache, || true);
+    assert!(!entry_exists(cancelled_key));
+    Ok(())
+}
+
+#[test]
+fn a_new_prelude_replaces_a_pending_prelude_with_the_same_key() -> HostResult<()> {
+    use super::super::try_compile::journal::{JournalHost, JournalMode};
+
+    let host = PureHost::default();
+    let scratch = work().join("scratch");
+    host.create_dir_all(&scratch)?;
+    let key = Digest::hash(b"prelude");
+    let prelude = |retained_bytes: usize| -> HostResult<PreparedPrelude> {
+        let (trace, checks) = JournalHost::new(&host, &scratch, JournalMode::Observe, None)?
+            .finish()
+            .into_pure_inputs()
+            .ok_or_else(|| HostError::unsupported("Expected a pure prelude journal."))?;
+        Ok(PreparedPrelude::for_test(
+            key,
+            trace,
+            checks,
+            Vec::new(),
+            retained_bytes,
+        ))
+    };
+    // A queue without a worker keeps every admitted job pending.
+    let queue = PublishQueue {
+        shared: Arc::new(PublishShared {
+            state: Mutex::default(),
+            changed: Condvar::new(),
+            cancel: CancelToken::default(),
+            abort: AtomicBool::new(false),
+            max_queue: 4,
+            max_bytes: 1 << 20,
+            store_generation: Arc::new(AtomicU64::new(0)),
+        }),
+    };
+    let pending = |queue: &PublishQueue| {
+        let state = queue.shared.state();
+        let sizes: Vec<usize> = state
+            .pending
+            .iter()
+            .map(PublishJob::retained_bytes)
+            .collect();
+        (sizes, state.bytes)
+    };
+
+    assert!(queue.enqueue_prelude(prelude(64)?).is_ok());
+    assert!(queue.enqueue_prelude(prelude(96)?).is_ok());
+    assert_eq!(pending(&queue), (vec![96], 96));
+
+    {
+        let mut state = queue.shared.state();
+        state.pending.clear();
+        state.bytes = 0;
+        state.active = Some(key);
+    }
+    assert!(queue.enqueue_prelude(prelude(32)?).is_ok());
+    assert_eq!(pending(&queue), (vec![32], 32));
+    Ok(())
+}

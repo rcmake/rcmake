@@ -428,6 +428,14 @@ impl GenexHost for CallSitePolicyHost<'_> {
         self.inner.directory_policy_status(policy, ctx)
     }
 
+    fn target_policy_status(
+        &self,
+        target: rcmake_genex::TargetHandle,
+        policy: rcmake_diag::PolicyId,
+    ) -> Option<PolicyStatus> {
+        self.inner.target_policy_status(target, policy)
+    }
+
     fn raw_property(&self, target: rcmake_genex::TargetHandle, name: &[u8]) -> Option<BString> {
         self.inner.raw_property(target, name)
     }

@@ -53,12 +53,7 @@ impl EnvCache {
         let fingerprint = process_environment_fingerprint(&raw_vec);
         let tool_filtered: Vec<(BString, BString)> = raw_vec
             .iter()
-            .filter(|(name, _)| {
-                !matches!(
-                    name.as_slice(),
-                    b"LC_ALL" | b"LC_MESSAGES" | b"LANG" | b"LC_CTYPE" | b"LANGUAGE"
-                )
-            })
+            .filter(|(name, _)| !is_locale_variable(name))
             .cloned()
             .collect();
         let tool_fingerprint = process_environment_fingerprint(&tool_filtered);
@@ -366,6 +361,35 @@ fn keep_process_variable(name: &[u8]) -> bool {
             | b"RCMAKE_PROBE_JOBS"
             | b"RCMAKE_PROBE_CACHE_DIR"
     )
+}
+
+/// Return `true` for a variable that selects only the message language of a tool.
+pub(crate) fn is_locale_variable(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"LC_ALL" | b"LC_MESSAGES" | b"LANG" | b"LC_CTYPE" | b"LANGUAGE"
+    )
+}
+
+/// Return `environment` with the C locale in place of every locale variable.
+///
+/// A compiler driver prints its include search list in the message language, but
+/// the list itself does not depend on the locale. CMake sets the same three
+/// variables before it parses that list (`CMakeDetermineCompilerABI.cmake`).
+/// The result is sorted by name, so two environments that differ only in locale
+/// variables give the same value.
+pub(crate) fn locale_neutral_environment(
+    environment: &[(BString, BString)],
+) -> Vec<(BString, BString)> {
+    let mut neutral: BTreeMap<BString, BString> = environment
+        .iter()
+        .filter(|(name, _)| !is_locale_variable(name))
+        .cloned()
+        .collect();
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        neutral.insert(name.into(), "C".into());
+    }
+    neutral.into_iter().collect()
 }
 
 /// Hash the environment observed by a certified tool.

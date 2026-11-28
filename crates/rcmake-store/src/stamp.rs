@@ -434,18 +434,24 @@ pub fn file_digest(host: &dyn Host, path: &Path) -> HostResult<Digest> {
 
 /// Hash a regular file using bounded reads, stopping early when `should_cancel` returns `true`.
 ///
+/// Also return the metadata of the hashed object when the host binds metadata to the
+/// open file. That metadata then identifies the exact object that the digest covers, so
+/// a caller does not need a second metadata read. A host that cannot bind metadata to a
+/// handle gives `None`.
+///
 /// Checks `should_cancel` before opening and between read chunks. Return an error if
 /// cancelled, if the file exceeds the read limit, or if its metadata changes during the read.
-pub fn file_digest_cancellable(
+pub fn bound_file_digest_cancellable(
     host: &dyn Host,
     path: &Path,
     should_cancel: &dyn Fn() -> bool,
-) -> HostResult<Digest> {
+) -> HostResult<(Digest, Option<Metadata>)> {
     if should_cancel() {
         return Err(HostError::unsupported("File digest was cancelled."));
     }
     let before = host.metadata_fresh(path, Follow::Yes)?;
-    hash_bound_file_cancellable(host, path, &before, Some(should_cancel)).map(|(digest, _)| digest)
+    let (digest, bound) = hash_bound_file_cancellable(host, path, &before, Some(should_cancel))?;
+    Ok((digest, bound.then_some(before)))
 }
 
 type FileKey = (FastStat, rcmake_host::FileTime);

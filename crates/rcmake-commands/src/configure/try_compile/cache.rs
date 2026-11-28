@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use rcmake_base::BString;
 use rcmake_eval::ProbeCacheMode;
 use rcmake_host::{FileKind, Follow, Host, HostError, HostResult, WriteMode, path};
 use rcmake_json::{FieldError, FromJson, ToJson, Value, deny_unknown, object, req};
@@ -17,11 +18,9 @@ use rcmake_store::{
 };
 
 use super::journal::{ImpureReason, Journal, JournalChecks};
-#[cfg(test)]
-use super::plan::process_environment_fingerprint;
 use super::plan::{
     ArtifactRef, CachedEnv, EnvCache, ProbeDiagnostic, ProbeEligibility, ProbeOutcome, ProbeRecipe,
-    ReuseScope, compute_probe_key,
+    ReuseScope, compute_probe_key, process_environment_fingerprint,
 };
 use super::template::{Templated, round_trip_verify};
 
@@ -459,6 +458,99 @@ pub(crate) struct PreparedPublish {
     pub(crate) checks: JournalChecks,
     /// Estimated heap byte footprint for queue admission limits.
     pub(crate) retained_bytes: usize,
+    /// Process environment that the probe observed, captured when the entry was prepared.
+    ///
+    /// The commit validates against this snapshot, so the interpreter can change the
+    /// live environment while the entry waits in the queue.
+    pub(crate) environment: Arc<[(BString, BString)]>,
+}
+
+/// Host view that reads a fixed environment snapshot and all other state live.
+///
+/// A background commit must validate an entry against the environment that the
+/// probe observed. The interpreter can change the process environment before the
+/// commit runs, so this view replaces only the environment.
+pub(crate) struct SnapshotEnvHost<'a> {
+    inner: &'a dyn Host,
+    environment: &'a [(BString, BString)],
+}
+
+impl<'a> SnapshotEnvHost<'a> {
+    /// Read live state from `inner` and the environment from `environment`.
+    pub(crate) fn new(inner: &'a dyn Host, environment: &'a [(BString, BString)]) -> Self {
+        Self { inner, environment }
+    }
+}
+
+impl Host for SnapshotEnvHost<'_> {
+    rcmake_host::forward_host!(inner, fs, process, services);
+
+    fn directory_times_track_names(&self) -> bool {
+        self.inner.directory_times_track_names()
+    }
+
+    fn open_read_with_metadata(
+        &self,
+        path: &Path,
+    ) -> HostResult<(
+        Box<dyn rcmake_host::ReadSeek + '_>,
+        Option<rcmake_host::Metadata>,
+    )> {
+        self.inner.open_read_with_metadata(path)
+    }
+
+    fn read_dir_bounded(
+        &self,
+        path: &Path,
+        limit: usize,
+    ) -> HostResult<(Vec<rcmake_host::DirEntry>, bool)> {
+        self.inner.read_dir_bounded(path, limit)
+    }
+
+    fn run_bounded_streaming(
+        &self,
+        request: &rcmake_host::RunRequest,
+        limit: usize,
+        on_output: &mut dyn FnMut(rcmake_host::Stream, &[u8]),
+    ) -> HostResult<rcmake_host::RunOutput> {
+        self.inner.run_bounded_streaming(request, limit, on_output)
+    }
+
+    fn run_bounded_confined_streaming(
+        &self,
+        request: &rcmake_host::RunRequest,
+        limit: usize,
+        scope: rcmake_host::WriteScope<'_>,
+        on_output: &mut dyn FnMut(rcmake_host::Stream, &[u8]),
+    ) -> HostResult<rcmake_host::RunOutput> {
+        self.inner
+            .run_bounded_confined_streaming(request, limit, scope, on_output)
+    }
+
+    // `env_epoch` keeps the default `None`: the fixed snapshot must not share an
+    // epoch value with the live environment of `inner`.
+
+    fn env_get(&self, key: &[u8]) -> Option<BString> {
+        let windows = self.inner.system().sysname == b"Windows";
+        self.environment.iter().rev().find_map(|(name, value)| {
+            (name.as_slice() == key || (windows && name.eq_ignore_ascii_case(key)))
+                .then(|| value.clone())
+        })
+    }
+
+    /// Validation never changes the environment, so the snapshot ignores writes.
+    fn env_set(&self, _key: &[u8], _value: Option<&[u8]>) {}
+
+    fn env_all(&self) -> Vec<(BString, BString)> {
+        self.environment.to_vec()
+    }
+}
+
+/// Estimate the heap bytes of an environment snapshot for queue admission limits.
+pub(super) fn environment_bytes(environment: &[(BString, BString)]) -> usize {
+    environment.iter().fold(0, |total, (name, value)| {
+        total.saturating_add(name.len().saturating_add(value.len()).saturating_add(16))
+    })
 }
 
 impl ProbeCache {
@@ -500,7 +592,8 @@ impl ProbeCache {
         let Some((trace, checks)) = journal.into_pure_inputs() else {
             return Err(ProbePublishOutcome::Skipped(SkipReason::Inputs(impure)));
         };
-        if recipe.environment != self.env.fingerprint(host) {
+        let environment = self.env.snapshot(host);
+        if recipe.environment != environment.fingerprint {
             return Err(ProbePublishOutcome::Skipped(SkipReason::Inputs(None)));
         }
         let bindings = recipe.bindings.clone().with_canonical(host);
@@ -521,7 +614,8 @@ impl ProbeCache {
             .saturating_add(payload.output.encoded_size_bound())
             .saturating_add(checks.encoded_size_bound())
             .saturating_add(trace.len().saturating_mul(128))
-            .saturating_add(artifact_bytes.as_ref().map_or(0, Vec::len));
+            .saturating_add(artifact_bytes.as_ref().map_or(0, Vec::len))
+            .saturating_add(environment_bytes(&environment.raw));
         Ok(PreparedPublish {
             key,
             recipe,
@@ -531,6 +625,7 @@ impl ProbeCache {
             trace,
             checks,
             retained_bytes,
+            environment: environment.raw,
         })
     }
 
@@ -555,8 +650,11 @@ impl ProbeCache {
                 artifact_bytes,
                 trace,
                 checks,
+                environment,
                 ..
             } = prepared;
+            let snapshot = SnapshotEnvHost::new(host, &environment);
+            let host: &dyn Host = &snapshot;
             self.with_store(
                 host,
                 config.clone(),
@@ -579,7 +677,7 @@ impl ProbeCache {
                     use rcmake_store::PublishOutcome;
                     let fresh_valid = || {
                         !cancelled()
-                            && recipe.environment == self.env.fingerprint(host)
+                            && recipe.environment == process_environment_fingerprint(&environment)
                             && entry.payload.checks.verify(host)
                     };
                     match store.put_entry_checked(
@@ -653,7 +751,8 @@ impl ProbeCache {
         if cancelled() {
             return ProbePublishOutcome::Skipped(SkipReason::Cancelled);
         }
-        if recipe.environment != self.env.fingerprint(host) {
+        let environment = self.env.snapshot(host);
+        if recipe.environment != environment.fingerprint {
             return ProbePublishOutcome::Skipped(SkipReason::Inputs(None));
         }
         let bindings = recipe.bindings.clone().with_canonical(host);
@@ -672,6 +771,7 @@ impl ProbeCache {
             trace: trace.clone(),
             checks: checks.clone(),
             retained_bytes: 0,
+            environment: environment.raw,
         };
         self.commit_prepared_publish(host, config, prepared, cancelled)
     }
@@ -1043,13 +1143,13 @@ pub(super) fn rebind_speculation(
 pub(super) fn rebind_speculation_with_publish(
     host: &dyn Host,
     recipe: &ProbeRecipe,
-    env_fingerprint: Digest,
+    environment: &CachedEnv,
     need_artifact: bool,
     spec: crate::configure::probe_pool::ChildResult,
 ) -> Option<(ObservedOutcome, PreparedPublish)> {
     let key = compute_probe_key(recipe);
     if compute_probe_key(&spec.recipe) != key
-        || recipe.environment != env_fingerprint
+        || recipe.environment != environment.fingerprint
         || !spec.journal.output().is_empty()
         || spec.journal.verified_inputs(host).is_none()
     {
@@ -1086,7 +1186,8 @@ pub(super) fn rebind_speculation_with_publish(
         .saturating_add(templated.output.encoded_size_bound())
         .saturating_add(checks.encoded_size_bound())
         .saturating_add(trace.len().saturating_mul(128))
-        .saturating_add(publish_bytes.as_ref().map_or(0, Vec::len));
+        .saturating_add(publish_bytes.as_ref().map_or(0, Vec::len))
+        .saturating_add(environment_bytes(&environment.raw));
     let prepared = PreparedPublish {
         key,
         recipe: spec.recipe,
@@ -1096,6 +1197,7 @@ pub(super) fn rebind_speculation_with_publish(
         trace,
         checks,
         retained_bytes,
+        environment: Arc::clone(&environment.raw),
     };
     Some((observed, prepared))
 }

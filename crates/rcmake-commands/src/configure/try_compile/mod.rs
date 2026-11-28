@@ -17,6 +17,7 @@ use args::{Options, Signature, parse};
 pub(super) use child::begin_probe_prelude;
 pub(crate) use child::finish_probe_prelude;
 use child::{ChildBuild, ChildConfig};
+pub use ide::{IdeProbeBackend, IdeProbeHook, IdeProbeRequest};
 use log::log_probe;
 use project::write_project;
 use run::run_executable;
@@ -30,6 +31,7 @@ pub(super) mod cache;
 mod cache_glob;
 mod capture;
 mod child;
+mod ide;
 mod imports;
 #[cfg(all(feature = "native", any(unix, windows)))]
 pub(super) mod journal;
@@ -315,14 +317,9 @@ fn initialize_probe(
     capture: &std::sync::Arc<capture::CapturingHost>,
 ) {
     crate::hermetic::inherit(cx, child);
-    #[cfg(all(feature = "native", any(unix, windows)))]
-    if let Some(runtime) = cx.session_data::<std::sync::Arc<active::ProbeRuntime>>() {
-        let runtime = std::sync::Arc::downgrade(runtime);
-        capture.attach_env_flush(std::sync::Arc::new(move || {
-            if let Some(runtime) = runtime.upgrade() {
-                runtime.flush_publisher();
-            }
-        }));
+    // A journaled child can also build a C# probe, so it gets the hook too.
+    if let Some(hook) = cx.session_data::<IdeProbeHook>() {
+        child.add_session_data(hook.clone());
     }
     #[cfg(all(feature = "native", any(unix, windows)))]
     if !journaled {

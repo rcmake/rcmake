@@ -98,6 +98,8 @@ pub(super) struct PreludeTrace {
     pub(super) listed_dirs: BTreeMap<PathBuf, Digest>,
     pub(super) read_links: BTreeMap<PathBuf, PathBuf>,
     pub(super) canonical_paths: BTreeMap<PathBuf, PathBuf>,
+    /// The on-disk spelling that [`Host::path_on_disk`] returned for each path.
+    pub(super) on_disk_paths: BTreeMap<PathBuf, PathBuf>,
 }
 
 #[cfg(all(feature = "native", any(unix, windows)))]
@@ -114,6 +116,7 @@ struct PreludeTracker {
     listed_dirs: BTreeMap<PathBuf, Digest>,
     read_links: BTreeMap<PathBuf, PathBuf>,
     canonical_paths: BTreeMap<PathBuf, PathBuf>,
+    on_disk_paths: BTreeMap<PathBuf, PathBuf>,
 }
 
 /// Record `value` for `key`. Return `false` when the map is full or when an earlier
@@ -174,6 +177,7 @@ impl PreludeTracker {
             listed_dirs: BTreeMap::new(),
             read_links: BTreeMap::new(),
             canonical_paths: BTreeMap::new(),
+            on_disk_paths: BTreeMap::new(),
         }
     }
 
@@ -359,6 +363,22 @@ impl PreludeTracker {
         }
     }
 
+    fn note_on_disk(&mut self, p: &Path, on_disk: &Path) {
+        if self.mutated_external {
+            return;
+        }
+        if self.scratch_relative(p).is_some()
+            || !observe(
+                &mut self.on_disk_paths,
+                MAX_TRACKED_DIRS,
+                p.to_path_buf(),
+                on_disk.to_path_buf(),
+            )
+        {
+            self.mutated_external = true;
+        }
+    }
+
     fn into_trace(self) -> PreludeTrace {
         PreludeTrace {
             mutated_external: self.mutated_external,
@@ -369,6 +389,7 @@ impl PreludeTracker {
             listed_dirs: self.listed_dirs,
             read_links: self.read_links,
             canonical_paths: self.canonical_paths,
+            on_disk_paths: self.on_disk_paths,
         }
     }
 }
@@ -401,8 +422,6 @@ pub(super) struct CapturingHost {
     prelude_tracker: Mutex<Option<PreludeTracker>>,
     #[cfg(all(feature = "native", any(unix, windows)))]
     verified_platform_queries: OnceLock<Arc<AtomicU64>>,
-    #[cfg(all(feature = "native", any(unix, windows)))]
-    env_flush: OnceLock<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl CapturingHost {
@@ -420,14 +439,7 @@ impl CapturingHost {
             prelude_tracker: Mutex::new(None),
             #[cfg(all(feature = "native", any(unix, windows)))]
             verified_platform_queries: OnceLock::new(),
-            #[cfg(all(feature = "native", any(unix, windows)))]
-            env_flush: OnceLock::new(),
         })
-    }
-
-    #[cfg(all(feature = "native", any(unix, windows)))]
-    pub(super) fn attach_env_flush(&self, flush: Arc<dyn Fn() + Send + Sync>) {
-        let _ = self.env_flush.set(flush);
     }
 
     #[cfg(all(feature = "native", any(unix, windows)))]
@@ -600,6 +612,14 @@ impl CapturingHost {
     #[cfg(all(feature = "native", any(unix, windows)))]
     fn note_canonicalize_result(&self, p: &Path, result: &HostResult<PathBuf>) {
         self.with_prelude_tracker(|tracker| tracker.note_canonicalize(p, result));
+    }
+
+    #[cfg(not(all(feature = "native", any(unix, windows))))]
+    fn note_on_disk_result(&self, _p: &Path, _on_disk: &Path) {}
+
+    #[cfg(all(feature = "native", any(unix, windows)))]
+    fn note_on_disk_result(&self, p: &Path, on_disk: &Path) {
+        self.with_prelude_tracker(|tracker| tracker.note_on_disk(p, on_disk));
     }
 
     /// Return the content digest of `bytes` that a full read of a file returned.
@@ -844,6 +864,12 @@ impl Host for CapturingHost {
         result
     }
 
+    fn path_on_disk(&self, p: &Path) -> PathBuf {
+        let on_disk = self.parent.path_on_disk(p);
+        self.note_on_disk_result(p, &on_disk);
+        on_disk
+    }
+
     fn metadata(&self, p: &Path, follow: Follow) -> HostResult<Metadata> {
         let result = self.parent.metadata(p, follow);
         self.note_metadata_result(p, follow, &result);
@@ -935,10 +961,6 @@ impl Host for CapturingHost {
 
     fn env_set(&self, key: &[u8], value: Option<&[u8]>) {
         self.note_external_mutation();
-        #[cfg(all(feature = "native", any(unix, windows)))]
-        if let Some(flush) = self.env_flush.get() {
-            flush();
-        }
         self.parent.env_set(key, value);
     }
 
@@ -1140,10 +1162,10 @@ impl Host for CapturingHost {
 
 #[cfg(all(test, feature = "native", unix))]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
-    use rcmake_host::{Host, PureHost};
+    use rcmake_host::{Host, HostResult, PureHost};
 
     use super::CapturingHost;
 
@@ -1201,7 +1223,7 @@ mod tests {
     }
 
     #[test]
-    fn child_env_mutation_flushes_parent_publisher_before_mutating_env() {
+    fn child_env_mutation_reaches_the_parent_environment_directly() {
         let inner = Arc::new(PureHost::default());
         let events = Arc::new(Mutex::new(Vec::<String>::new()));
         let parent: Arc<dyn Host> = Arc::new(RecordingEnvHost {
@@ -1209,29 +1231,40 @@ mod tests {
             events: Arc::clone(&events),
         });
         let capture = CapturingHost::for_test(parent, Path::new("/work"), inner.system());
-        let flush_events = Arc::clone(&events);
-        capture.attach_env_flush(Arc::new(move || {
-            flush_events
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push("flush".to_owned());
-        }));
 
-        // Normal reads must never trigger the flush hook.
         let _ = capture.env_get(b"FOO");
         assert!(events.lock().unwrap().is_empty());
 
-        // Set and remove both flush before mutating the parent environment.
         capture.env_set(b"FOO", Some(b"bar"));
+        assert_eq!(
+            inner.env_get(b"FOO"),
+            Some(rcmake_base::BString::from("bar"))
+        );
         capture.env_set(b"FOO", None);
+        assert_eq!(inner.env_get(b"FOO"), None);
         assert_eq!(
             *events.lock().unwrap(),
-            vec![
-                "flush".to_owned(),
-                "env_set(FOO=bar)".to_owned(),
-                "flush".to_owned(),
-                "env_remove(FOO)".to_owned(),
-            ]
+            vec!["env_set(FOO=bar)".to_owned(), "env_remove(FOO)".to_owned()]
         );
+    }
+
+    #[test]
+    fn path_on_disk_uses_the_parent_spelling_and_records_it_for_the_prelude() -> HostResult<()> {
+        let inner = Arc::new(PureHost::default());
+        let scratch = Path::new("/work/scratch");
+        inner.create_dir_all(scratch)?;
+        inner.seed_file(Path::new("/Tools/Include/Config.h"), b"")?;
+        let capture = CapturingHost::for_test(inner.clone(), Path::new("/work"), inner.system());
+        capture.begin_prelude_tracking(scratch);
+        capture.enter_prelude_body();
+        let asked = Path::new("/tools/include/config.h");
+        let on_disk = PathBuf::from("/Tools/Include/Config.h");
+        assert_eq!(capture.path_on_disk(asked), on_disk);
+        let trace = capture
+            .finish_prelude_tracking()
+            .ok_or_else(|| rcmake_host::HostError::unsupported("Expected a prelude trace."))?;
+        assert!(!trace.mutated_external);
+        assert_eq!(trace.on_disk_paths.get(asked), Some(&on_disk));
+        Ok(())
     }
 }

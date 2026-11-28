@@ -27,7 +27,7 @@ mod trace;
 pub(crate) use activate::ReplayState;
 
 #[cfg(feature = "replay")]
-pub use activate::ReplayHost;
+pub use activate::{ExecutableDigestSource, ReplayHost, SharedExecutableDigest};
 #[cfg(feature = "replay")]
 pub use frame::{EncodeError, EncodeJson, JsonSink, ObjectWriter};
 #[cfg(feature = "replay")]

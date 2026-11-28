@@ -20,6 +20,7 @@ use rcmake_host::{
 };
 use rcmake_store::{Digest, StoreConfig};
 
+use super::try_compile::prelude::PreparedPrelude;
 use super::try_compile::{
     cache::{
         Artifact, ObservedOutcome, PreparedPublish, ProbeCache, ProbePublishOutcome, SkipReason,
@@ -637,8 +638,50 @@ enum ClosingMode {
     Cancel,
 }
 
+/// One ordered publication for the background worker.
+enum PublishJob {
+    /// A probe result for `entries/probe-v1`.
+    Probe(Box<PreparedPublish>),
+    /// A try-compile prelude snapshot for `entries/prelude-v1`.
+    Prelude(PreparedPrelude),
+}
+
+impl PublishJob {
+    fn key(&self) -> Digest {
+        match self {
+            Self::Probe(job) => job.key,
+            Self::Prelude(job) => job.key(),
+        }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Probe(job) => job.retained_bytes,
+            Self::Prelude(job) => job.retained_bytes(),
+        }
+        .max(1)
+    }
+}
+
+/// Why the publisher did not queue a job.
+enum Refusal {
+    AlreadyQueued,
+    Cancelled,
+    SyncFallback,
+}
+
+/// What admission does with a queued job that has the key of a new job.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SameKey {
+    /// Keep the queued or active job and refuse the new job.
+    Keep,
+    /// Drop a pending job and queue the new job last. An active commit of the key
+    /// does not refuse it.
+    Replace,
+}
+
 struct PublishState {
-    pending: VecDeque<PreparedPublish>,
+    pending: VecDeque<PublishJob>,
     active: Option<Digest>,
     bytes: usize,
     closing: ClosingMode,
@@ -741,15 +784,61 @@ impl PublishQueue {
     /// returning [`EnqueueResult::SyncFallback`].
     pub(crate) fn enqueue(&self, job: PreparedPublish) -> EnqueueResult {
         let bytes = job.retained_bytes.max(1);
+        match self.admit(job.key, bytes, SameKey::Keep) {
+            Ok(state) => {
+                self.push(state, PublishJob::Probe(Box::new(job)), bytes);
+                EnqueueResult::Queued
+            }
+            Err(Refusal::AlreadyQueued) => EnqueueResult::AlreadyQueued,
+            Err(Refusal::Cancelled) => EnqueueResult::Cancelled,
+            Err(Refusal::SyncFallback) => EnqueueResult::SyncFallback(Box::new(job)),
+        }
+    }
+
+    /// Submit a prelude entry behind every earlier queued publication.
+    ///
+    /// Return the entry when the caller must commit it synchronously. A cancelled
+    /// publisher drops it. The entry replaces a pending entry with the same key, because
+    /// that older entry can fail its checks while the newer one passes them.
+    pub(crate) fn enqueue_prelude(&self, job: PreparedPrelude) -> Result<(), PreparedPrelude> {
+        let bytes = job.retained_bytes().max(1);
+        match self.admit(job.key(), bytes, SameKey::Replace) {
+            Ok(state) => {
+                self.push(state, PublishJob::Prelude(job), bytes);
+                Ok(())
+            }
+            Err(Refusal::AlreadyQueued | Refusal::Cancelled) => Ok(()),
+            Err(Refusal::SyncFallback) => Err(job),
+        }
+    }
+
+    /// Wait for queue space and return the locked state that accepts a job of `bytes`.
+    fn admit(
+        &self,
+        key: Digest,
+        bytes: usize,
+        same_key: SameKey,
+    ) -> Result<MutexGuard<'_, PublishState>, Refusal> {
         let mut state = self.shared.state();
         loop {
             if self.shared.aborted() || state.closing == ClosingMode::Cancel {
-                return EnqueueResult::Cancelled;
+                return Err(Refusal::Cancelled);
             }
-            if state.active == Some(job.key)
-                || state.pending.iter().any(|pending| pending.key == job.key)
-            {
-                return EnqueueResult::AlreadyQueued;
+            let queued = state
+                .pending
+                .iter()
+                .position(|pending| pending.key() == key);
+            match same_key {
+                SameKey::Keep if state.active == Some(key) || queued.is_some() => {
+                    return Err(Refusal::AlreadyQueued);
+                }
+                SameKey::Replace => {
+                    if let Some(stale) = queued.and_then(|index| state.pending.remove(index)) {
+                        state.bytes = state.bytes.saturating_sub(stale.retained_bytes());
+                        self.shared.changed.notify_all();
+                    }
+                }
+                SameKey::Keep => {}
             }
             let must_sync_after_drain =
                 state.closing == ClosingMode::Drain || bytes > self.shared.max_bytes;
@@ -758,7 +847,7 @@ impl PublishQueue {
                     state = self.shared.wait(state, CANCEL_POLL);
                     continue;
                 }
-                return EnqueueResult::SyncFallback(Box::new(job));
+                return Err(Refusal::SyncFallback);
             }
             if state.pending.len() >= self.shared.max_queue
                 || state.bytes.saturating_add(bytes) > self.shared.max_bytes
@@ -766,11 +855,14 @@ impl PublishQueue {
                 state = self.shared.wait(state, CANCEL_POLL);
                 continue;
             }
-            state.bytes = state.bytes.saturating_add(bytes);
-            state.pending.push_back(job);
-            self.shared.changed.notify_all();
-            return EnqueueResult::Queued;
+            return Ok(state);
         }
+    }
+
+    fn push(&self, mut state: MutexGuard<'_, PublishState>, job: PublishJob, bytes: usize) {
+        state.bytes = state.bytes.saturating_add(bytes);
+        state.pending.push_back(job);
+        self.shared.changed.notify_all();
     }
 
     /// Wait until any queued or in-flight publication for `key` finishes.
@@ -780,7 +872,7 @@ impl PublishQueue {
     pub(crate) fn wait_for(&self, key: Digest) -> bool {
         let mut state = self.shared.state();
         let contains = |state: &PublishState| {
-            state.active == Some(key) || state.pending.iter().any(|job| job.key == key)
+            state.active == Some(key) || state.pending.iter().any(|job| job.key() == key)
         };
         if !contains(&state) {
             return false;
@@ -789,17 +881,6 @@ impl PublishQueue {
             state = self.shared.wait(state, CANCEL_POLL);
         }
         true
-    }
-
-    /// Wait until every currently queued or active foreground publication finishes.
-    ///
-    /// Call before mutating shared process state (such as process environment variables)
-    /// so in-flight background publications validate against the state observed by the probe.
-    pub(crate) fn flush(&self) {
-        let mut state = self.shared.state();
-        while (state.active.is_some() || !state.pending.is_empty()) && !self.shared.aborted() {
-            state = self.shared.wait(state, CANCEL_POLL);
-        }
     }
 }
 
@@ -925,8 +1006,8 @@ fn publish_worker(
                     return;
                 }
                 if let Some(job) = state.pending.pop_front() {
-                    state.bytes = state.bytes.saturating_sub(job.retained_bytes.max(1));
-                    state.active = Some(job.key);
+                    state.bytes = state.bytes.saturating_sub(job.retained_bytes());
+                    state.active = Some(job.key());
                     shared.changed.notify_all();
                     break job;
                 }
@@ -937,6 +1018,15 @@ fn publish_worker(
             }
         };
         let _active = ActivePublishGuard { shared: &shared };
+        let job = match job {
+            PublishJob::Probe(job) => *job,
+            PublishJob::Prelude(job) => {
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    job.commit(host.as_ref(), &store, &cache, || shared.aborted());
+                }));
+                continue;
+            }
+        };
         let status = catch_unwind(AssertUnwindSafe(|| {
             cache.commit_prepared_publish(host.as_ref(), &store, job, || shared.aborted())
         }));

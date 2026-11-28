@@ -264,3 +264,32 @@ fn journal_deduplicates_subsumed_missing_checks_but_keeps_dangling_symlink() -> 
     assert!(checks.verify(&host));
     Ok(())
 }
+
+#[test]
+fn records_the_on_disk_spelling_and_rejects_a_case_change() -> HostResult<()> {
+    let host = PureHost::default();
+    let scratch = Path::new("/work/scratch");
+    host.create_dir_all(scratch)?;
+    host.seed_file(Path::new("/tools/Include/config.h"), b"")?;
+    let asked = Path::new("/tools/include/config.h");
+    let journal = JournalHost::new(&host, scratch, JournalMode::Observe, None)?;
+    assert_eq!(
+        journal.path_on_disk(asked),
+        PathBuf::from("/tools/Include/config.h")
+    );
+    let (_, checks) = journal
+        .finish()
+        .into_pure_inputs()
+        .ok_or_else(|| HostError::unsupported("Expected a pure journal."))?;
+    assert!(
+        checks
+            .0
+            .iter()
+            .any(|(check, _)| matches!(check, Check::OnDisk(path) if path == asked))
+    );
+    assert!(checks.verify(&host));
+    host.remove_dir_all(Path::new("/tools/Include"))?;
+    host.seed_file(Path::new("/tools/INCLUDE/config.h"), b"")?;
+    assert!(!checks.verify(&host));
+    Ok(())
+}

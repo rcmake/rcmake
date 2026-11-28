@@ -35,9 +35,20 @@ mod speculate;
 #[derive(Default)]
 struct ExecutableDigest {
     once: OnceLock<Option<Digest>>,
+    /// Path and metadata of the file that the background hash read, when the host
+    /// bound that metadata to the open handle that the hash read.
+    hashed: OnceLock<(PathBuf, rcmake_host::Metadata)>,
     inflight: Mutex<bool>,
     ready: Condvar,
     foreground_waiters: AtomicUsize,
+}
+
+impl rcmake_eval::journal::ExecutableDigestSource for ExecutableDigest {
+    fn executable_digest(&self, path: &Path) -> Option<([u8; 32], rcmake_host::Metadata)> {
+        let digest = (*self.once.get()?)?;
+        let (hashed, metadata) = self.hashed.get()?;
+        (hashed == path).then(|| (*digest.as_bytes(), metadata.clone()))
+    }
 }
 
 struct ExeInflightGuard<'a>(&'a ExecutableDigest);
@@ -80,9 +91,13 @@ impl ExecutableDigest {
         let should_cancel = || {
             cancel.load(Ordering::Relaxed) && self.foreground_waiters.load(Ordering::Acquire) == 0
         };
-        if let Ok(digest) = rcmake_store::file_digest_cancellable(host, &exe, &should_cancel)
+        if let Ok((digest, opened)) =
+            rcmake_store::bound_file_digest_cancellable(host, &exe, &should_cancel)
             && !should_cancel()
         {
+            if let Some(opened) = opened {
+                let _ = self.hashed.set((exe, opened));
+            }
             let _ = self.once.set(Some(digest));
         }
     }
@@ -292,16 +307,13 @@ impl ProbeRuntime {
         self.executable()
     }
 
-    /// Flush any queued foreground probe publications before shared process state mutates.
-    pub(in crate::configure) fn flush_publisher(&self) {
-        let queue = self
-            .publish_queue
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        if let Some(queue) = queue {
-            queue.flush();
-        }
+    /// Return the session executable digest for the configure journal.
+    pub(in crate::configure) fn shared_executable_digest(
+        &self,
+    ) -> rcmake_eval::journal::SharedExecutableDigest {
+        rcmake_eval::journal::SharedExecutableDigest(
+            Arc::clone(&self.executable) as Arc<dyn rcmake_eval::journal::ExecutableDigestSource>
+        )
     }
 
     /// Return a cached environment snapshot keyed by `Host::env_epoch`.
@@ -369,6 +381,24 @@ impl ProbeRuntime {
         match queue {
             Some(queue) => queue.enqueue(job),
             None => EnqueueResult::SyncFallback(Box::new(job)),
+        }
+    }
+
+    /// Queue a prelude entry behind earlier publications.
+    ///
+    /// Return the entry when no publisher accepts it, so that the caller commits it.
+    pub(super) fn enqueue_prelude(
+        &self,
+        job: super::prelude::PreparedPrelude,
+    ) -> Result<(), super::prelude::PreparedPrelude> {
+        let queue = self
+            .publish_queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match queue {
+            Some(queue) => queue.enqueue_prelude(job),
+            None => Err(job),
         }
     }
 
@@ -777,7 +807,7 @@ impl PreparedProbe {
                                 super::cache::rebind_speculation_with_publish(
                                     host,
                                     &self.recipe,
-                                    runtime.env_snapshot().fingerprint,
+                                    &runtime.env_snapshot(),
                                     need_artifact,
                                     spec,
                                 )?;
@@ -1241,6 +1271,7 @@ fn prefetch_toolchain(
             memo.prefetch_file_digest_cancellable(live.as_ref(), file, cancel);
         }
     };
+    let toolchain_roots = toolchain_search_roots(live.as_ref(), &files);
     let walk_sdk = || {
         let Some(sdk) = resolved_sdk.as_deref() else {
             return;
@@ -1248,15 +1279,20 @@ fn prefetch_toolchain(
         if !live.directory_times_track_names() {
             return;
         }
-        for root in [
+        let sdk_roots = [
             "usr/include",
             "System/Library/Frameworks",
             "System/Library/SubFrameworks",
-        ] {
+            "usr/include/c++/v1",
+        ]
+        .map(|root| sdk.join(root));
+        // The C++ standard library and the compiler headers are separate search roots
+        // under sealed directories, so coverage hashes each one by itself.
+        for root in sdk_roots.iter().chain(&toolchain_roots) {
             if cancel.load(Ordering::Relaxed) {
                 return;
             }
-            memo.prefetch_sdk_digest(live.as_ref(), &sdk.join(root), cancel);
+            memo.prefetch_sdk_digest(live.as_ref(), root, cancel);
         }
     };
 
@@ -1276,6 +1312,41 @@ fn prefetch_toolchain(
     } else {
         hash_files();
     }
+}
+
+/// Return the include roots of each resolved Clang toolchain in `tools`.
+///
+/// An Apple Clang driver at `<usr>/bin/clang` searches `<usr>/include` and
+/// `<usr>/lib/clang/<version>/include`. A wrong guess only walks one extra tree.
+fn toolchain_search_roots(host: &dyn Host, tools: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for tool in tools {
+        if !matches!(
+            tool.file_name().and_then(|name| name.to_str()),
+            Some("clang" | "clang++")
+        ) {
+            continue;
+        }
+        let Some(usr) = tool.parent().and_then(Path::parent) else {
+            continue;
+        };
+        let mut candidates = vec![usr.join("include")];
+        let resources = usr.join("lib/clang");
+        if let Ok((entries, _)) = host.read_dir_bounded(&resources, 4) {
+            candidates.extend(
+                entries
+                    .iter()
+                    .filter(|entry| entry.kind == FileKind::Dir)
+                    .map(|entry| resources.join(path::to_native(&entry.name)).join("include")),
+            );
+        }
+        for root in candidates {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    roots
 }
 
 fn xcrun_prefetch_query(host: &dyn Host, args: &[&str]) -> Option<PathBuf> {

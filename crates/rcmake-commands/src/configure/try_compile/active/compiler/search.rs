@@ -76,7 +76,7 @@ impl CompilerEvidence {
                 );
             }
         } else if compile {
-            let mut search = flags.search.clone();
+            let search = flags.search.clone();
             for pair in search.windows(2) {
                 if let [key, value] = pair
                     && matches!(
@@ -88,32 +88,29 @@ impl CompilerEvidence {
                     return None;
                 }
             }
-            search.extend([
-                "-x".into(),
-                if self.cxx { "c++".into() } else { "c".into() },
-                "-E".into(),
-                "-v".into(),
-                "-".into(),
-            ]);
-            let key = (
-                self.toolchain.driver.clone(),
-                search.clone(),
-                process_environment_fingerprint(env),
-            );
-            let mut memo = self.searches.lock().ok()?;
+            let search = search_query_args(search, self.cxx);
+            let query_env = locale_neutral_environment(env);
+            let key = search_key(&self.toolchain.driver, &search, &query_env);
+            let mut memo = self.searches.ready.lock().ok()?;
             let found = if let Some((paths, present)) = memo.get(&key)
                 && availability(self.host.as_ref(), paths)? == *present
             {
                 paths.clone()
             } else {
-                let output = query_in(
-                    self.host.as_ref(),
-                    &self.toolchain.driver,
-                    &search,
-                    &request.cwd,
-                    env.clone(),
-                )?;
-                let paths = include_searches(&output.stderr)?;
+                let prefetched = self.searches.take_pending(&key);
+                let paths = match prefetched {
+                    Some(paths) => paths,
+                    None => {
+                        let output = query_in(
+                            self.host.as_ref(),
+                            &self.toolchain.driver,
+                            &search,
+                            &request.cwd,
+                            query_env,
+                        )?;
+                        include_searches(&output.stderr)?
+                    }
+                };
                 if memo.len() < 128 {
                     memo.insert(
                         key,
@@ -246,6 +243,159 @@ impl CompilerEvidence {
     }
 }
 
+/// Include search lists keyed by driver, query arguments, and locale-neutral environment.
+///
+/// `pending` holds queries that started before the first compile asked for them. A
+/// consumer takes a pending result only for an identical key, so a wrong prediction
+/// only costs one background query.
+#[derive(Default)]
+pub(super) struct SearchMemo {
+    ready: Mutex<BTreeMap<SearchKey, SearchResult>>,
+    pending: Mutex<BTreeMap<SearchKey, PendingSearch>>,
+}
+
+type SearchKey = (PathBuf, Vec<BString>, Digest);
+/// Search directories and whether each one existed when it was recorded.
+type SearchResult = (Vec<PathBuf>, Vec<bool>);
+type PendingSearch = std::thread::JoinHandle<Option<Vec<PathBuf>>>;
+
+impl SearchMemo {
+    /// Forget every result, for example after the toolchain changed.
+    ///
+    /// Wait for each running query, so that no worker outlives the memo or the
+    /// toolchain state that started it.
+    pub(super) fn clear(&self) {
+        if let Ok(mut ready) = self.ready.lock() {
+            ready.clear();
+        }
+        self.join_pending();
+    }
+
+    fn join_pending(&self) {
+        let workers = self
+            .pending
+            .lock()
+            .map(|mut pending| std::mem::take(&mut *pending))
+            .unwrap_or_default();
+        for worker in workers.into_values() {
+            let _ = worker.join();
+        }
+    }
+
+    /// Start the include search query for `search` in the background.
+    ///
+    /// Do nothing when a result or a running query already exists for the same key.
+    pub(super) fn prefetch(
+        &self,
+        host: &Arc<dyn Host>,
+        driver: &Path,
+        search: Vec<BString>,
+        cxx: bool,
+        environment: &[(BString, BString)],
+    ) {
+        let args = search_query_args(search, cxx);
+        let query_env = locale_neutral_environment(environment);
+        let key = search_key(driver, &args, &query_env);
+        if self
+            .ready
+            .lock()
+            .map_or(true, |ready| ready.contains_key(&key))
+        {
+            return;
+        }
+        let Ok(mut pending) = self.pending.lock() else {
+            return;
+        };
+        if pending.contains_key(&key) || pending.len() >= 8 {
+            return;
+        }
+        let worker_host = Arc::clone(host);
+        let program = driver.to_path_buf();
+        let worker = std::thread::Builder::new()
+            .name("rcmake-search-prefetch".into())
+            .spawn(move || {
+                let cwd = worker_host.initial_cwd();
+                let output = query_in(worker_host.as_ref(), &program, &args, &cwd, query_env)?;
+                include_searches(&output.stderr)
+            });
+        if let Ok(worker) = worker {
+            pending.insert(key, worker);
+        }
+    }
+
+    fn take_pending(&self, key: &SearchKey) -> Option<Vec<PathBuf>> {
+        let worker = self.pending.lock().ok()?.remove(key)?;
+        worker.join().ok().flatten()
+    }
+}
+
+impl Drop for SearchMemo {
+    fn drop(&mut self) {
+        self.join_pending();
+    }
+}
+
+/// Return the `-E -v` query arguments for the search flags of one compile.
+fn search_query_args(mut search: Vec<BString>, cxx: bool) -> Vec<BString> {
+    search.extend([
+        "-x".into(),
+        if cxx { "c++".into() } else { "c".into() },
+        "-E".into(),
+        "-v".into(),
+        "-".into(),
+    ]);
+    search
+}
+
+fn search_key(driver: &Path, args: &[BString], query_env: &[(BString, BString)]) -> SearchKey {
+    (
+        driver.to_path_buf(),
+        args.to_vec(),
+        process_environment_fingerprint(query_env),
+    )
+}
+
+/// Predict the search flags of the first compile of a language, the ABI probe.
+///
+/// A try-compile child puts the language flags first and then one `-arch` pair for
+/// each Apple architecture (`rcmake-resolve` `lower::apple::arch::flags`). Return
+/// `None` when a flag or setting could add another search flag, so that no
+/// prediction is made.
+pub(super) fn predicted_first_search(cx: &Cx<'_>, cxx: bool) -> Option<Vec<BString>> {
+    let language: &[u8] = if cxx { b"CXX" } else { b"C" };
+    let language_var = |suffix: &[u8]| cx.var_or_empty(&[b"CMAKE_", language, suffix].concat());
+    if !language_var(b"_FLAGS").iter().all(u8::is_ascii_whitespace)
+        || !language_var(b"_COMPILER_TARGET").is_empty()
+        || !language_var(b"_COMPILER_APPLE_SYSROOT_REQUIRED").is_empty()
+        || !cx.var_or_empty(b"CMAKE_SYSROOT").is_empty()
+    {
+        return None;
+    }
+    if cx.var_or_empty(b"CMAKE_SYSTEM_NAME") != "Darwin" {
+        return (!cx.var_is_on(b"APPLE")).then(Vec::new);
+    }
+    if !cx.var_or_empty(b"CMAKE_OSX_SYSROOT").is_empty()
+        || !cx.var_or_empty(b"CMAKE_OSX_DEPLOYMENT_TARGET").is_empty()
+    {
+        return None;
+    }
+    let mut architectures = cx.var_or_empty(b"CMAKE_OSX_ARCHITECTURES");
+    if architectures.is_empty() {
+        architectures = cx.var_or_empty(b"_CMAKE_APPLE_ARCHS_DEFAULT");
+    }
+    let mut search = Vec::new();
+    for arch in architectures
+        .split(|&byte| byte == b';')
+        .filter(|arch| !arch.is_empty())
+    {
+        if !matches!(arch, b"arm64" | b"arm64e" | b"x86_64" | b"x86_64h") {
+            return None;
+        }
+        search.extend([BString::from("-arch"), BString::from(arch)]);
+    }
+    Some(search)
+}
+
 fn availability(host: &dyn Host, paths: &[PathBuf]) -> Option<Vec<bool>> {
     paths
         .iter()
@@ -320,6 +470,112 @@ fn link_search_query_args(search: &[BString]) -> Vec<BString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefetched_include_search_serves_only_an_identical_key() -> rcmake_host::HostResult<()> {
+        use rcmake_host::{ProcessResult, PureHost};
+
+        let host = Arc::new(PureHost::default());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        host.set_command_handler(move |_, request, _| {
+            let thread = std::thread::current().name().map(str::to_owned);
+            let locale: Vec<_> = request
+                .env
+                .iter()
+                .filter(|(name, _)| name.starts_with(b"LC_") || name == "LANG")
+                .cloned()
+                .collect();
+            if let Ok(mut seen) = record.lock() {
+                seen.push((thread, locale));
+            }
+            Ok(RunOutput {
+                stderr:
+                    b"#include <...> search starts here:\n /sdk/usr/include\nEnd of search list.\n"
+                        .to_vec(),
+                results: vec![ProcessResult::Exited(0)],
+                ..Default::default()
+            })
+        })?;
+        let host_dyn: Arc<dyn Host> = host.clone();
+        let driver = Path::new("/usr/bin/cc");
+        let arm64 = || vec![BString::from("-arch"), BString::from("arm64")];
+        let user = [
+            (BString::from("LANG"), BString::from("de_DE.UTF-8")),
+            (BString::from("PATH"), BString::from("/usr/bin")),
+        ];
+        let probe = [
+            (BString::from("LANG"), BString::from("C")),
+            (BString::from("LC_ALL"), BString::from("C")),
+            (BString::from("PATH"), BString::from("/usr/bin")),
+        ];
+        let key = |search: Vec<BString>, env: &[(BString, BString)]| {
+            search_key(
+                driver,
+                &search_query_args(search, false),
+                &locale_neutral_environment(env),
+            )
+        };
+
+        let memo = SearchMemo::default();
+        memo.prefetch(&host_dyn, driver, arm64(), false, &user);
+        let other = vec![BString::from("-arch"), BString::from("x86_64")];
+        assert_eq!(memo.take_pending(&key(other, &probe)), None);
+        assert_eq!(
+            memo.take_pending(&key(arm64(), &probe)),
+            Some(vec![PathBuf::from("/sdk/usr/include")])
+        );
+        assert_eq!(memo.take_pending(&key(arm64(), &probe)), None);
+
+        let seen = seen
+            .lock()
+            .map_err(|_| rcmake_host::HostError::unsupported("lock poisoned"))?;
+        let c = || BString::from("C");
+        assert_eq!(
+            *seen,
+            vec![(
+                Some("rcmake-search-prefetch".to_owned()),
+                vec![
+                    ("LANG".into(), c()),
+                    ("LC_ALL".into(), c()),
+                    ("LC_MESSAGES".into(), c())
+                ]
+            )]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn clearing_or_dropping_the_memo_waits_for_running_queries() -> rcmake_host::HostResult<()> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use rcmake_host::{ProcessResult, PureHost};
+
+        let host = Arc::new(PureHost::default());
+        let finished = Arc::new(AtomicUsize::new(0));
+        let done = Arc::clone(&finished);
+        host.set_command_handler(move |_, _, _| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            done.fetch_add(1, Ordering::SeqCst);
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                ..Default::default()
+            })
+        })?;
+        let host_dyn: Arc<dyn Host> = host.clone();
+        let driver = Path::new("/usr/bin/cc");
+        let environment = [(BString::from("PATH"), BString::from("/usr/bin"))];
+
+        let memo = SearchMemo::default();
+        memo.prefetch(&host_dyn, driver, Vec::new(), false, &environment);
+        memo.clear();
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
+
+        memo.prefetch(&host_dyn, driver, Vec::new(), true, &environment);
+        drop(memo);
+        assert_eq!(finished.load(Ordering::SeqCst), 2);
+        Ok(())
+    }
 
     #[test]
     fn print_search_dirs_forwards_attached_and_detached_sysroot() {

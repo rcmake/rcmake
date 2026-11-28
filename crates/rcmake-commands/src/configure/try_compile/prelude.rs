@@ -43,6 +43,8 @@ use super::project::outer_policies;
 #[path = "prelude_store.rs"]
 mod store;
 
+pub(in crate::configure) use store::PreparedPrelude;
+
 const MAX_PRELUDE_ENTRIES: usize = 16;
 
 /// Largest directory listing that a snapshot verifies.
@@ -191,6 +193,7 @@ pub(super) struct PreludeSnapshot {
     verified_dirs: Vec<(PathBuf, Digest)>,
     verified_links: Vec<(PathBuf, PathBuf)>,
     verified_canonical: Vec<(PathBuf, PathBuf)>,
+    verified_on_disk: Vec<(PathBuf, PathBuf)>,
     journal_slice: Option<PreludeJournalSlice>,
     /// Maximum recursion depth delta reached during prelude execution relative to `project()` entry.
     peak_depth_delta: usize,
@@ -216,8 +219,9 @@ impl PreludeSnapshot {
         self.peak_depth_delta
     }
 
-    /// Verify that every file, absence, existence, directory listing, symlink, and
-    /// canonicalization observed while capturing this prelude still matches live state.
+    /// Verify that every file, absence, existence, directory listing, symlink,
+    /// canonicalization, and on-disk spelling observed while capturing this prelude still
+    /// matches live state.
     fn is_valid(&self, host: &dyn Host, trace_memo: &TraceMemo) -> bool {
         self.verified_reads.iter().all(|(path, digest)| {
             trace_memo
@@ -239,6 +243,10 @@ impl PreludeSnapshot {
                 host.canonicalize_fresh(path)
                     .is_ok_and(|current| current == *canon)
             })
+            && self
+                .verified_on_disk
+                .iter()
+                .all(|(path, on_disk)| host.path_on_disk(path) == *on_disk)
     }
 
     /// Verify that every scratch-relative absence observed during capture still holds in the
@@ -676,6 +684,7 @@ impl PreludeCapture {
         let verified_links: Vec<(PathBuf, PathBuf)> = trace.read_links.into_iter().collect();
         let verified_canonical: Vec<(PathBuf, PathBuf)> =
             trace.canonical_paths.into_iter().collect();
+        let verified_on_disk: Vec<(PathBuf, PathBuf)> = trace.on_disk_paths.into_iter().collect();
 
         let snapshot = PreludeSnapshot {
             owner: Arc::downgrade(&self.cache),
@@ -690,6 +699,7 @@ impl PreludeCapture {
             verified_dirs,
             verified_links,
             verified_canonical,
+            verified_on_disk,
             journal_slice,
             peak_depth_delta: 0,
             platform_dir_bound: read_platform_dir_outside_stock.then(|| self.platform_dir.clone()),

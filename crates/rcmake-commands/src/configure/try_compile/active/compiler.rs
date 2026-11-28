@@ -12,7 +12,9 @@ use crate::configure::build_tool_facts::{BuildToolFacts, VerifiedNinja};
 use crate::configure::platform_queries::{PlatformQueries, RecordedQueries};
 
 use super::super::journal::{DependencyClosure, ProcessVerifier, SearchObservation, depfile};
-use super::super::plan::{CachedEnv, process_environment, process_environment_fingerprint};
+use super::super::plan::{
+    CachedEnv, locale_neutral_environment, process_environment, process_environment_fingerprint,
+};
 
 mod flags;
 mod hazards;
@@ -27,6 +29,7 @@ use flags::{
 };
 use hazards::source_hazards;
 use link::link_dependencies;
+use search::SearchMemo;
 pub(super) use selection::ProbeCompiler;
 use toolchain::{Family, ToolchainEvidence, query_in, query_in_exited};
 pub(in crate::configure) use toolchain::{ReuseWarningReason, compiler_reuse_warning};
@@ -238,8 +241,6 @@ pub(super) fn admit_link(flag: &[u8]) -> bool {
 }
 
 type ToolKey = (PathBuf, PathBuf, BString, bool, Digest);
-type SearchKey = (PathBuf, Vec<BString>, Digest);
-type SearchMemo = Mutex<BTreeMap<SearchKey, (Vec<PathBuf>, Vec<bool>)>>;
 
 #[derive(Default)]
 pub(super) struct SessionEvidence {
@@ -298,7 +299,7 @@ impl CompilerEvidence {
             memo.verify(host.as_ref(), &toolchain.tools) != VerifyOutcome::Hit
         }) {
             tools.remove(&key);
-            session.searches.lock().ok()?.clear();
+            session.searches.clear();
         }
         let (toolchain, platform) = if let Some(toolchain) = tools.get(&key) {
             (Arc::clone(toolchain), None)
@@ -333,6 +334,16 @@ impl CompilerEvidence {
             (toolchain, Some(platform))
         };
         drop(tools);
+        if toolchain.family != Family::Msvc
+            && cx.services().speed.probe_cache != rcmake_eval::ProbeCacheMode::Verify
+            && let Some(search) = search::predicted_first_search(cx, cxx)
+        {
+            // The first compile of a language waits for this query in `preflight`.
+            // Start it now so that it overlaps the child configure.
+            session
+                .searches
+                .prefetch(&host, &toolchain.driver, search, cxx, &env.raw);
+        }
         let mut archive = BTreeMap::new();
         if cx.var_or_empty(b"CMAKE_TRY_COMPILE_TARGET_TYPE") == "STATIC_LIBRARY" {
             for variable in [b"CMAKE_AR".as_slice(), b"CMAKE_RANLIB"] {

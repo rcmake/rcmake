@@ -8,6 +8,7 @@
 //! `Entry::trace` and [`JournalChecks`] (`Check::Environment`).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rcmake_base::BString;
 use rcmake_base::secret::{contains_sensitive_value, is_sensitive_name};
@@ -16,10 +17,12 @@ use rcmake_host::{Follow, Host};
 use rcmake_json::{FieldError, FromJson, ToJson, Value, deny_unknown, object, req};
 use rcmake_model::{CacheEntry, CacheType, PropertyMap};
 use rcmake_store::{
-    Digest, Domain, Entry, InputStamp, KeyHasher, StoreMode, path_from_json, path_to_json,
+    Digest, Domain, Entry, InputStamp, KeyHasher, StoreConfig, StoreMode, path_from_json,
+    path_to_json,
 };
 
 use super::super::active::ProbeRuntime;
+use super::super::cache::{ProbeCache, SnapshotEnvHost, environment_bytes};
 use super::super::journal::{JournalChecks, PreludeJournalSlice};
 use super::PreludeSnapshot;
 
@@ -122,6 +125,7 @@ pub(super) fn load(
         verified_dirs: Vec::new(),
         verified_links: Vec::new(),
         verified_canonical: Vec::new(),
+        verified_on_disk: Vec::new(),
         journal_slice: Some(journal_slice),
         peak_depth_delta: payload.peak_depth_delta,
         platform_dir_bound: None,
@@ -129,37 +133,163 @@ pub(super) fn load(
 }
 
 /// Persist a verified journaled prelude snapshot into [`Domain::PreludeV1`].
+/// A prelude entry prepared on the interpreter thread for a later store commit.
+pub(in crate::configure) struct PreparedPrelude {
+    key: Digest,
+    entry: Box<Entry<PersistedPrelude>>,
+    environment: Arc<[(BString, BString)]>,
+    retained_bytes: usize,
+}
+
+impl PreparedPrelude {
+    /// Return the persistent prelude key, which is unique among the pending entries of the
+    /// publish queue.
+    pub(in crate::configure) fn key(&self) -> Digest {
+        self.key
+    }
+
+    /// Return the estimated heap footprint for queue admission limits.
+    pub(in crate::configure) fn retained_bytes(&self) -> usize {
+        self.retained_bytes
+    }
+
+    /// Check every recorded observation again and write the entry under the store lock.
+    ///
+    /// The checks read the environment that the prelude observed and all other state
+    /// live. A changed observation refuses the entry, and so does `cancelled` when it
+    /// returns `true` before the write.
+    pub(in crate::configure) fn commit(
+        self,
+        host: &dyn Host,
+        config: &StoreConfig,
+        cache: &ProbeCache,
+        cancelled: impl Fn() -> bool,
+    ) {
+        if cancelled() {
+            return;
+        }
+        let Self {
+            key,
+            entry,
+            environment,
+            ..
+        } = self;
+        let snapshot = SnapshotEnvHost::new(host, &environment);
+        let host: &dyn Host = &snapshot;
+        let _ = cache.with_store(host, config.clone(), |store| {
+            let _ = store.put_entry_checked::<PersistedPrelude>(
+                Domain::PreludeV1,
+                key,
+                &entry,
+                |previous, _| previous.payload.checks.verify_prelude_fresh(host),
+                || !cancelled() && entry.payload.checks.verify_prelude_fresh(host),
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+impl PreparedPrelude {
+    /// Build a prelude entry with no variables or properties for publisher tests.
+    pub(in crate::configure) fn for_test(
+        key: Digest,
+        trace: rcmake_store::Trace,
+        checks: JournalChecks,
+        environment: Vec<(BString, BString)>,
+        retained_bytes: usize,
+    ) -> Self {
+        Self {
+            key,
+            entry: Box::new(Entry {
+                trace,
+                blobs: Vec::new(),
+                payload: PersistedPrelude {
+                    normal_vars: Vec::new(),
+                    cache_entries: Vec::new(),
+                    global_props: PropertyMap::default(),
+                    root_dir_props: PropertyMap::default(),
+                    verified_scratch_missing: Vec::new(),
+                    missing_scratch: Vec::new(),
+                    checks,
+                    peak_depth_delta: 0,
+                },
+            }),
+            environment: environment.into(),
+            retained_bytes,
+        }
+    }
+}
+
+/// Persist a completed prelude snapshot.
+///
+/// The interpreter thread prepares the entry. The ordered background publisher
+/// commits it when one runs, and this thread commits it otherwise.
 pub(super) fn publish(
     runtime: &ProbeRuntime,
     store_key: Digest,
     snapshot: &PreludeSnapshot,
     relocation_needles: &[BString],
 ) {
+    let Some(prepared) = prepare(runtime, store_key, snapshot, relocation_needles) else {
+        return;
+    };
+    if let Err(prepared) = runtime.enqueue_prelude(prepared) {
+        prepared.commit(
+            runtime.live_host().as_ref(),
+            runtime.store_config(),
+            runtime.probe_cache(),
+            || false,
+        );
+    }
+}
+
+fn prepare(
+    runtime: &ProbeRuntime,
+    store_key: Digest,
+    snapshot: &PreludeSnapshot,
+    relocation_needles: &[BString],
+) -> Option<PreparedPrelude> {
     if snapshot.platform_dir_bound.is_some() {
-        return;
+        return None;
     }
-    let config = runtime.store_config().clone();
-    if config.mode != StoreMode::ReadWrite {
-        return;
+    if runtime.store_config().mode != StoreMode::ReadWrite {
+        return None;
     }
-    let Some(slice) = snapshot.journal_slice.as_ref() else {
-        return;
-    };
+    let slice = snapshot.journal_slice.as_ref()?;
     if slice.has_path_matching(|path| path_contains_any(path, relocation_needles)) {
-        return;
+        return None;
     }
-    let Some((stamps, checks, missing_scratch)) = slice.persist_parts() else {
-        return;
-    };
-    let host = runtime.live_host().as_ref();
-    if payload_has_sensitive_data(host, &stamps, snapshot) {
-        return;
+    let (stamps, checks, missing_scratch) = slice.persist_parts()?;
+    // Screen the environment that the commit validates, not a later live read.
+    let environment = runtime.env_snapshot().raw;
+    let screened = SnapshotEnvHost::new(runtime.live_host().as_ref(), &environment);
+    if payload_has_sensitive_data(&screened, &stamps, snapshot) {
+        return None;
     }
     let verified_scratch_missing = snapshot
         .verified_scratch_missing
         .iter()
         .map(|(rel, follow)| (rel.clone(), *follow == Follow::Yes))
         .collect();
+    let retained_bytes = checks
+        .encoded_size_bound()
+        .saturating_add(stamps.len().saturating_mul(128))
+        .saturating_add(pairs_bytes(&snapshot.normal_vars))
+        .saturating_add(
+            snapshot
+                .cache_entries
+                .iter()
+                .fold(0, |total, (name, entry)| {
+                    total.saturating_add(
+                        name.len()
+                            .saturating_add(entry.value.len())
+                            .saturating_add(entry.help.len())
+                            .saturating_add(64),
+                    )
+                }),
+        )
+        .saturating_add(environment_bytes(&environment))
+        .saturating_add(PROPERTY_BYTES);
     let entry = Entry {
         trace: stamps,
         blobs: Vec::new(),
@@ -174,15 +304,21 @@ pub(super) fn publish(
             peak_depth_delta: snapshot.peak_depth_delta,
         },
     };
-    let _ = runtime.probe_cache().with_store(host, config, |store| {
-        let _ = store.put_entry_checked::<PersistedPrelude>(
-            Domain::PreludeV1,
-            store_key,
-            &entry,
-            |previous, _| previous.payload.checks.verify_prelude_fresh(host),
-            || entry.payload.checks.verify_prelude_fresh(host),
-        );
-    });
+    Some(PreparedPrelude {
+        key: store_key,
+        entry: Box::new(entry),
+        environment,
+        retained_bytes,
+    })
+}
+
+/// Queue-size estimate for the two property maps of a prelude entry.
+const PROPERTY_BYTES: usize = 4096;
+
+fn pairs_bytes(pairs: &[(BString, BString)]) -> usize {
+    pairs.iter().fold(0, |total, (name, value)| {
+        total.saturating_add(name.len().saturating_add(value.len()).saturating_add(16))
+    })
 }
 
 fn value_is_sensitive(bytes: &[u8]) -> bool {

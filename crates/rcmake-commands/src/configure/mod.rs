@@ -31,19 +31,10 @@ pub use session::ConfigureRuntime;
 #[cfg(test)]
 mod tests;
 mod try_compile;
+pub use try_compile::{IdeProbeBackend, IdeProbeHook, IdeProbeRequest};
 
 pub(crate) use enable_language::enable_languages;
 pub(crate) use try_compile::finish_probe_prelude;
-
-/// Flush any pending background probe publications before mutating shared process state.
-pub(crate) fn flush_probe_publisher(cx: &Cx<'_>) {
-    #[cfg(all(feature = "native", any(unix, windows)))]
-    if let Some(runtime) = cx.session_data::<std::sync::Arc<try_compile::active::ProbeRuntime>>() {
-        runtime.flush_publisher();
-    }
-    #[cfg(not(all(feature = "native", any(unix, windows))))]
-    let _ = cx;
-}
 
 pub(crate) fn register(registry: &mut Registry) {
     let project_only = CmdFlags { scriptable: false };

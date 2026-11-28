@@ -34,6 +34,19 @@ use crate::{CmdResult, Flow, HermeticMode, Interp, LedgerLevel, RunMode, RunOutc
 /// Base host used to verify journal inputs without a filesystem query cache.
 pub struct ReplayHost(pub Arc<dyn Host>);
 
+/// Source of a digest of the running executable that another component computed.
+///
+/// The configure journal uses this digest instead of reading the executable again.
+/// It accepts the digest only when the file identity that the source read before
+/// hashing equals the identity at session start and the identity at use.
+pub trait ExecutableDigestSource: Send + Sync {
+    /// Return the raw SHA-256 digest of `path` and the metadata read before hashing it.
+    fn executable_digest(&self, path: &Path) -> Option<([u8; 32], Metadata)>;
+}
+
+/// Session data that offers an [`ExecutableDigestSource`] to the configure journal.
+pub struct SharedExecutableDigest(pub Arc<dyn ExecutableDigestSource>);
+
 #[derive(Default)]
 pub(crate) struct ReplayObservations {
     pub(crate) vars: BTreeSet<BString>,
@@ -320,6 +333,7 @@ pub(crate) struct ReplaySession {
     program: PathBuf,
     executable: Option<JournalDigest>,
     startup_exe: Option<StartupExeIdentity>,
+    shared_executable: Option<Arc<SharedExecutableDigest>>,
     options: JournalDigest,
     root: RegionKey,
     source: Option<(BString, JournalDigest)>,
@@ -435,6 +449,9 @@ impl ReplaySession {
                 && s.model.variable_inputs.len() <= 4096
         });
         let receipts = interp.session_data::<Arc<ReplayReceipts>>().cloned();
+        let shared_executable = interp
+            .session_data::<Arc<SharedExecutableDigest>>()
+            .cloned();
         if let Some(receipts) = &receipts {
             let recorded = previous
                 .as_ref()
@@ -473,6 +490,7 @@ impl ReplaySession {
                 program,
                 executable,
                 startup_exe,
+                shared_executable,
                 options,
                 root,
                 previous,
@@ -532,6 +550,21 @@ impl ReplaySession {
         Some(index)
     }
 
+    /// Return the shared executable digest when it describes the startup executable.
+    fn shared_executable_digest(&self, expected: &StartupExeIdentity) -> Option<JournalDigest> {
+        let (bytes, hashed) = self
+            .shared_executable
+            .as_ref()?
+            .0
+            .executable_digest(&self.program)?;
+        if StartupExeIdentity::from_metadata(&hashed).as_ref() != Some(expected) {
+            return None;
+        }
+        let current = self.host.metadata_fresh(&self.program, Follow::Yes).ok()?;
+        (StartupExeIdentity::from_metadata(&current).as_ref() == Some(expected))
+            .then(|| JournalDigest::from_bytes(bytes))
+    }
+
     fn finish(mut self, setup: Option<SetupRecord>) -> Option<Vec<u8>> {
         let setup = setup?;
         let size = encoded_size(&setup, self.bytes_left)?;
@@ -554,7 +587,12 @@ impl ReplaySession {
             Some(digest) => digest,
             None => {
                 let expected = self.startup_exe.as_ref()?;
-                executable_digest_pinned(self.host.as_ref(), &self.program, Some(expected))?
+                match self.shared_executable_digest(expected) {
+                    Some(digest) => digest,
+                    None => {
+                        executable_digest_pinned(self.host.as_ref(), &self.program, Some(expected))?
+                    }
+                }
             }
         };
         if let Some(root) = &mut self.root_record {

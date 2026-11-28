@@ -7,7 +7,10 @@ use rcmake_eval::Cx;
 use rcmake_genex::ConfigId;
 use rcmake_host::{CommandSpec, Input, Output, ProcessResult, RunRequest, path};
 use rcmake_model::{DirId, GeneratorKind, ProjectModel};
-use rcmake_resolve::{BuildGraph, BuildStep, GenerationResult, GraphTarget};
+use rcmake_resolve::ide::IdeFlavor;
+use rcmake_resolve::{
+    BuildGraph, BuildStep, GenerationResult, GeneratorFacts, GraphTarget, ResolveOptions,
+};
 
 mod apple;
 pub(super) mod cross;
@@ -15,6 +18,7 @@ mod file_generate;
 
 use super::args::Options;
 use super::child::ProbeProfile;
+use super::ide::{IdeProbeHook, IdeProbeRequest};
 use super::seed::toolchain_variable;
 use super::{TIMEOUT, absolute, set_result};
 
@@ -82,6 +86,16 @@ pub(super) fn build_child(
     }
     for config in &plan.resolve_configs {
         apple::resolve(child, &mut model, directory, config).map_err(ChildError::Generate)?;
+    }
+    if let Some(hook) = csharp_ide_hook(child, &model) {
+        let probe = IdeProbe {
+            directory,
+            plan: &plan,
+            target,
+            generator_facts,
+            profile,
+        };
+        return build_ide_child(child, &hook, model, &probe);
     }
     let resolved = match generator_facts {
         Some(facts) => {
@@ -175,6 +189,194 @@ pub(super) fn build_child(
         profile.span(b"probe.build", start);
     }
     Ok((combined, artifact, header))
+}
+
+/// Get the IDE backend for a probe that CMake builds with the native tool:
+/// a C# probe of a Visual Studio generator. Other probes build in-process.
+///
+/// The probe inherits `ENABLED_LANGUAGES` from the parent project, so a C or C++
+/// probe of a `project(Foo C CXX CSharp)` parent also has `CSharp` there. Thus the
+/// probe takes the IDE path only when one of its own targets compiles C#.
+fn csharp_ide_hook(child: &Cx<'_>, model: &ProjectModel) -> Option<IdeProbeHook> {
+    if !matches!(model.generator, Some(GeneratorKind::VisualStudio(_))) {
+        return None;
+    }
+    let enabled = model
+        .global
+        .props
+        .get(b"ENABLED_LANGUAGES")
+        .is_some_and(|languages| {
+            list::split(languages, list::Empty::Drop)
+                .iter()
+                .any(|language| language == CSHARP)
+        });
+    (enabled && compiles_csharp(child, model))
+        .then(|| child.session_data::<IdeProbeHook>().cloned())
+        .flatten()
+}
+
+const CSHARP: &[u8] = b"CSharp";
+
+/// Check whether a target of the probe project links as C# or has a C# source.
+fn compiles_csharp(child: &Cx<'_>, model: &ProjectModel) -> bool {
+    let extensions = child
+        .peek_var(b"CMAKE_CSharp_SOURCE_FILE_EXTENSIONS")
+        .map_or_else(
+            || vec![BString::from("cs")],
+            |value| list::split(value, list::Empty::Drop),
+        );
+    model
+        .targets()
+        .filter(|(_, target)| target.origin == rcmake_model::TargetOrigin::Normal)
+        .any(|(_, target)| {
+            target
+                .props
+                .get(b"LINKER_LANGUAGE")
+                .is_some_and(|language| language == CSHARP)
+                || target
+                    .sources
+                    .iter()
+                    .any(|source| {
+                        match rcmake_resolve::lower::source_language(model, target, &source.value) {
+                            Some(language) => language == CSHARP,
+                            None => {
+                                let (_, extension) =
+                                    rcmake_base::path_lex::Lexical::new(&source.value)
+                                        .stem_extension(true);
+                                let extension = extension.strip_prefix(b".").unwrap_or(extension);
+                                extensions.iter().any(|item| item == extension)
+                            }
+                        }
+                    })
+        })
+}
+
+struct IdeProbe<'a> {
+    directory: &'a Path,
+    plan: &'a ChildConfigPlan,
+    target: Option<&'a [u8]>,
+    generator_facts: Option<std::sync::Arc<dyn GeneratorFacts>>,
+    profile: Option<&'a ProbeProfile>,
+}
+
+/// Write the probe project with the IDE backend and run its build processes,
+/// as `cmMakefile::TryCompile` does for an IDE generator.
+fn build_ide_child(
+    child: &mut Cx<'_>,
+    hook: &IdeProbeHook,
+    mut model: ProjectModel,
+    probe: &IdeProbe<'_>,
+) -> Result<(BuildOutcome, Option<PathBuf>, BString), ChildError> {
+    let resolve_start = probe.profile.map(ProbeProfile::now);
+    // `cmCoreTryCompile` writes `set(CMAKE_SUPPRESS_REGENERATION 1)`, so the
+    // probe solution has no `ZERO_CHECK` project.
+    model
+        .dir_mut(DirId::ROOT)
+        .vars
+        .insert("CMAKE_SUPPRESS_REGENERATION".into(), "1".into());
+    let options = ResolveOptions {
+        ide: Some(IdeFlavor::VisualStudio),
+        provenance: false,
+        generator_facts: probe.generator_facts.clone(),
+    };
+    let resolved = rcmake_resolve::resolve_with_options(
+        &model,
+        child.host(),
+        &probe.plan.resolve_configs,
+        &options,
+    )
+    .map_err(|error| ChildError::Generate(error.to_string()))?;
+    if model
+        .global
+        .props
+        .get(b"_RCMAKE_FILE_GENERATE_COUNT")
+        .is_some()
+    {
+        file_generate::write(&model, &resolved, child.host()).map_err(ChildError::Generate)?;
+    }
+    let config = &probe.plan.header_config;
+    let project_name = child.var_or_empty(b"CMAKE_PROJECT_NAME");
+    let make_program = child.var_or_empty(b"CMAKE_MAKE_PROGRAM");
+    let platform = child.var_or_empty(b"CMAKE_VS_PLATFORM_NAME");
+    let commands = hook
+        .0
+        .prepare(&IdeProbeRequest {
+            model: &model,
+            result: &resolved,
+            host: child.host(),
+            directory: probe.directory,
+            project_name: &project_name,
+            make_program: &make_program,
+            platform: &platform,
+            config: &config.0,
+            target: probe.target,
+        })
+        .map_err(ChildError::Generate)?;
+    let header = commands.first().map_or_else(BString::default, |command| {
+        let words: Vec<BString> = std::iter::once(command.program.clone())
+            .chain(command.args.iter().cloned())
+            .collect();
+        log_header(probe.directory, &words)
+    });
+    if let (Some(profile), Some(start)) = (probe.profile, resolve_start) {
+        profile.span(b"probe.resolve", start);
+    }
+    let build_start = probe.profile.map(ProbeProfile::now);
+    let mut outcome = BuildOutcome {
+        success: true,
+        ..BuildOutcome::default()
+    };
+    for command in commands {
+        let output = child
+            .host()
+            .run(
+                &RunRequest {
+                    pipeline: vec![command],
+                    cwd: probe.directory.to_path_buf(),
+                    env: child.host().env_all(),
+                    stdin: Input::Null,
+                    stdout: Output::Capture,
+                    stderr: Output::SharedWithStdout,
+                    timeout: Some(TIMEOUT),
+                    tee: false,
+                    default_error_mode: false,
+                },
+                &mut |_, _| {},
+            )
+            .map_err(|error| ChildError::Build(error.to_string()))?;
+        outcome.steps_run += 1;
+        outcome.output.extend_from_slice(&output.stdout);
+        let exit_code = match output.results.first() {
+            Some(ProcessResult::Exited(0)) => continue,
+            Some(ProcessResult::Exited(code)) => *code,
+            Some(ProcessResult::SpawnFailed(error)) => {
+                outcome
+                    .output
+                    .extend_from_slice(format!("{error}\n").as_bytes());
+                1
+            }
+            Some(ProcessResult::Signaled(_) | ProcessResult::TimedOut) | None => 1,
+        };
+        outcome.success = false;
+        outcome.exit_code = exit_code;
+        break;
+    }
+    if let (Some(profile), Some(start)) = (probe.profile, build_start) {
+        profile.span(b"probe.build", start);
+    }
+    let artifact = probe
+        .target
+        .and_then(|name| {
+            resolved.targets.iter().find(|resolved| {
+                resolved.config == *config
+                    && model
+                        .target(resolved.id)
+                        .is_some_and(|target| target.name.as_slice() == name)
+            })
+        })
+        .and_then(|resolved| resolved.artifacts.file.as_ref())
+        .map(|file| probe.directory.join(path::to_native(file)));
+    Ok((outcome, artifact, header))
 }
 
 fn select_graph<'a>(
@@ -596,6 +798,10 @@ fn build_log_header(
         }
         command.push(target);
     }
+    log_header(directory, &command)
+}
+
+fn log_header(directory: &Path, command: &[BString]) -> BString {
     let command = command
         .iter()
         .map(|word| rcmake_base::shell::quote(word).to_string())
