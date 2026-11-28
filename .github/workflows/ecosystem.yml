@@ -1435,6 +1435,45 @@ jobs:
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           }
+          # pkg-config only lets upstream RunCMake register FindPkgConfig, so every failure in
+          # this block gives a warning and never stops the shard. Use the native MinGW pkgconf
+          # of MSYS2 (pacman downloads over HTTPS and checks the package signature). The MSYS2
+          # and Strawberry bin directories also hold compilers, so copy only pkg-config and its
+          # library to a new directory, and run it once before PATH gets that directory.
+          try {
+            if (-not (Get-Command pkg-config.exe -ErrorAction SilentlyContinue)) {
+              $mingw = 'C:\msys64\mingw64\bin'
+              $candidates = @("$mingw\pkg-config.exe", "$mingw\pkgconf.exe", 'C:\Strawberry\c\bin\pkg-config.exe')
+              $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+              $pacman = 'C:\msys64\usr\bin\pacman.exe'
+              if (-not $found -and (Test-Path $pacman)) {
+                & $pacman -S --noconfirm --needed mingw-w64-x86_64-pkgconf
+                if ($LASTEXITCODE -ne 0) {
+                  & $pacman -Sy --noconfirm --needed mingw-w64-x86_64-pkgconf
+                }
+                $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+              }
+              if ($found) {
+                $shim = Join-Path $env:RUNNER_TEMP 'pkg-config-bin'
+                New-Item -ItemType Directory -Force -Path $shim | Out-Null
+                Copy-Item -LiteralPath $found -Destination (Join-Path $shim 'pkg-config.exe')
+                Get-ChildItem -LiteralPath (Split-Path $found) -Filter 'libpkgconf*.dll' |
+                  Copy-Item -Destination $shim
+                $version = & (Join-Path $shim 'pkg-config.exe') --version
+                if ($LASTEXITCODE -eq 0) {
+                  Write-Host "Using pkg-config $version from $found"
+                  $shim | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+                } else {
+                  Write-Host "::warning::pkg-config from $found does not run; FindPkgConfig stays unregistered."
+                }
+              } else {
+                Write-Host "::warning::No native pkg-config was found or installed; FindPkgConfig stays unregistered."
+              }
+            }
+          } catch {
+            Write-Host "::warning::pkg-config setup failed: $_; FindPkgConfig stays unregistered."
+          }
+          $global:LASTEXITCODE = 0
           if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
             $wix = Get-ChildItem "${env:ProgramFiles(x86)}" -Directory -Filter 'WiX Toolset v3.*' |
               Sort-Object Name -Descending | Select-Object -First 1

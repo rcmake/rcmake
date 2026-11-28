@@ -440,7 +440,7 @@ class LargeProjectTests(unittest.TestCase):
 
     def test_timeout_records_failure(self):
         argv = [sys.executable, "-c", "import time; time.sleep(10)"]
-        with contextlib.redirect_stdout(io.StringIO()):
+        with patch("large_projects_local.MIN_FREE", 0), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(RuntimeError, "timeout"):
                 runner.run_command(self.root, "timeout", argv, 0.1, os.environ.copy(), self.root)
         status = json.loads((self.root / "timeout.json").read_text())
@@ -460,7 +460,8 @@ class LargeProjectTests(unittest.TestCase):
 
     def test_memory_limit_stops_process(self):
         argv = [sys.executable, "-c", "import time; time.sleep(10)"]
-        with patch("large_projects_local.MAX_RSS", 0), contextlib.redirect_stdout(io.StringIO()):
+        with patch("large_projects_local.MAX_RSS", 0), patch("large_projects_local.MIN_FREE", 0), \
+                contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(RuntimeError, "memory limit"):
                 runner.run_command(self.root, "memory", argv, 5, os.environ.copy(), self.root)
         status = json.loads((self.root / "memory.json").read_text())
