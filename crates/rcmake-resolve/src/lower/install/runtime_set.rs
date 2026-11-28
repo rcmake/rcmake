@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use indexmap::{IndexMap, IndexSet};
 use rcmake_base::{list, path_lex::Lexical};
-use rcmake_diag::{PolicyId, PolicyStatus};
+use rcmake_diag::PolicyStatus;
 use rcmake_genex::{ArtifactKind, ArtifactPart};
 use rcmake_model::RuntimeDependencyInstall;
 
@@ -14,15 +14,59 @@ use super::{
     cmake_quoted_content, definition, matches_config, recorded_args,
 };
 
+/// Lower the unnamed set of the `install(TARGETS ... RUNTIME_DEPENDENCIES ...)` rule at
+/// `index`. The set has the targets of the rule as members.
+pub(super) fn lower_unnamed(
+    model: &ProjectModel,
+    targets: &[ResolvedTarget],
+    configs: &[ConfigId],
+    index: usize,
+    (eval, usage): (&mut EvaluateInstall<'_>, &UsageResolver<'_>),
+    actions: &mut Vec<InstallAction>,
+) -> Result<(), ResolveError> {
+    let (Some(filters), Some(rule)) = (
+        model.unnamed_runtime_dependencies.get(&index),
+        model.installs.get(index),
+    ) else {
+        return Ok(());
+    };
+    let InstallKind::Targets { targets: ids, .. } = &rule.kind else {
+        return Ok(());
+    };
+    let mut groups = super::unnamed_runtime_dependency_groups(model, index).into_iter();
+    let Some(library) = groups.next() else {
+        return Ok(());
+    };
+    let set = RuntimeDependencyInstall {
+        dir: rule.dir,
+        position: index + 1,
+        name: BString::default(),
+        backtrace: rule.backtrace.clone(),
+        library,
+        framework: groups.next(),
+        filters: filters.clone(),
+    };
+    let members = ids.iter().copied().collect();
+    lower(
+        model,
+        targets,
+        configs,
+        &set,
+        &members,
+        (eval, usage),
+        actions,
+    )
+}
+
 pub(super) fn lower(
     model: &ProjectModel,
     targets: &[ResolvedTarget],
     configs: &[ConfigId],
     set: &RuntimeDependencyInstall,
+    members: &IndexSet<TargetId>,
     (eval, usage): (&mut EvaluateInstall<'_>, &UsageResolver<'_>),
     actions: &mut Vec<InstallAction>,
 ) -> Result<(), ResolveError> {
-    let members = members(model, &set.name);
     let default = ConfigId::default();
     let multi = configs.len() > 1 || model.generator.is_some_and(|kind| kind.multi_config());
     let configs = if configs.is_empty() {
@@ -36,12 +80,12 @@ pub(super) fn lower(
         let groups = std::iter::once((false, &set.library))
             .chain(set.framework.iter().map(|options| (true, options)))
             .filter(|(_, options)| matches_config(options, config));
-        let inputs = Inputs::new(model, targets, usage, &members, config);
+        let inputs = Inputs::new(model, targets, usage, members, config);
         if inputs.files.iter().all(Vec::is_empty) {
             continue;
         }
         let mut evaluate = |value: &[u8]| eval(set.dir, config, &set.backtrace, value);
-        let scan = inputs.scan(model, set, &mut evaluate)?;
+        let scan = inputs.scan(set, &mut evaluate)?;
         for (framework, options) in groups {
             let key = if dll {
                 b"CMAKE_INSTALL_BINDIR".as_slice()
@@ -82,7 +126,8 @@ pub(super) fn lower(
     Ok(())
 }
 
-fn members(model: &ProjectModel, name: &[u8]) -> IndexSet<TargetId> {
+/// Collect the targets that install rules add to the named set `name`.
+pub(super) fn members(model: &ProjectModel, name: &[u8]) -> IndexSet<TargetId> {
     let mut members = IndexSet::new();
     for (index, rule) in model.installs.iter().enumerate() {
         let args = recorded_args(model, index);
@@ -168,16 +213,12 @@ impl Inputs {
 
     fn scan<E>(
         &self,
-        model: &ProjectModel,
         set: &RuntimeDependencyInstall,
         mut eval: impl FnMut(&[u8]) -> Result<BString, E>,
     ) -> Result<BString, E> {
-        let policy = model
-            .dir(set.dir)
-            .final_policies
-            .map_or(PolicyStatus::Warn, |policies| {
-                policies.get(PolicyId::new(207))
-            });
+        // CMake 4.5.1 records `CMP0207` at the `install()` call
+        // (`cmInstallCommand.cxx`), not at the end of the directory.
+        let policy = set.filters.cmp0207;
         let mut code = BString::default();
         if policy != PolicyStatus::Warn {
             code.extend_from_slice(b"block(SCOPE_FOR POLICIES)\ncmake_policy(SET CMP0207 ");

@@ -1,4 +1,5 @@
 use rcmake_base::{BString, path_lex::Lexical};
+use rcmake_diag::PolicyId;
 use rcmake_eval::{CmdResult, Cx, Flow};
 use rcmake_model::{
     InstallOptions, RuntimeDependencyFilters, RuntimeDependencyInstall, TargetId, TargetKind,
@@ -6,6 +7,10 @@ use rcmake_model::{
 use rcmake_resolve::ide::{BundleKind, bundle_kind};
 
 use super::{Result, common, fail, keyword, record_request, values, warn_absolute_destination};
+
+/// `file(GET_RUNTIME_DEPENDENCIES)` normalizes paths before matching. Each
+/// `install()` call records its own status.
+pub(super) const CMP0207: PolicyId = PolicyId::new(207);
 
 #[derive(Default)]
 struct DependencySetOptions {
@@ -24,7 +29,10 @@ pub(super) fn set(cx: &mut Cx<'_>, input: &[&[u8]]) -> CmdResult {
     let system = require_supported(cx, b"RUNTIME_DEPENDENCY_SET")?;
 
     let mut groups = DependencySetOptions::default();
-    let mut filters = RuntimeDependencyFilters::default();
+    let mut filters = RuntimeDependencyFilters {
+        cmp0207: cx.policy(CMP0207),
+        ..RuntimeDependencyFilters::default()
+    };
     let mut group = &mut groups.common;
     let mut options = options.iter().copied().peekable();
     while let Some(key) = options.next() {
@@ -33,19 +41,7 @@ pub(super) fn set(cx: &mut Cx<'_>, input: &[&[u8]]) -> CmdResult {
             b"RUNTIME" => group = &mut groups.runtime,
             b"FRAMEWORK" => group = &mut groups.framework,
             b"DESTINATION" | b"COMPONENT" if options.peek().is_none_or(|arg| keyword(arg)) => {}
-            key if filter_keyword(key) => {
-                let items = values(&mut options).into_iter().map(BString::from);
-                match key {
-                    b"DIRECTORIES" => filters.directories.extend(items),
-                    b"PRE_INCLUDE_REGEXES" => filters.pre_include_regexes.extend(items),
-                    b"PRE_EXCLUDE_REGEXES" => filters.pre_exclude_regexes.extend(items),
-                    b"POST_INCLUDE_REGEXES" => filters.post_include_regexes.extend(items),
-                    b"POST_EXCLUDE_REGEXES" => filters.post_exclude_regexes.extend(items),
-                    b"POST_INCLUDE_FILES" => filters.post_include_files.extend(items),
-                    b"POST_EXCLUDE_FILES" => filters.post_exclude_files.extend(items),
-                    _ => {}
-                }
-            }
+            key if filter_keyword(key) => add_filter(&mut filters, key, values(&mut options)),
             key if common(cx, b"RUNTIME_DEPENDENCY_SET", group, key, &mut options)? => {}
             _ => {
                 return Err(fail(
@@ -194,6 +190,21 @@ fn register_bundles(cx: &mut Cx<'_>, set: Option<&[u8]>, count: usize) -> Result
         props.set(key, "1".into());
     }
     Ok(())
+}
+
+/// Append the values of the filter keyword `key` to `filters`.
+pub(super) fn add_filter(filters: &mut RuntimeDependencyFilters, key: &[u8], items: Vec<&[u8]>) {
+    let list = match key {
+        b"DIRECTORIES" => &mut filters.directories,
+        b"PRE_INCLUDE_REGEXES" => &mut filters.pre_include_regexes,
+        b"PRE_EXCLUDE_REGEXES" => &mut filters.pre_exclude_regexes,
+        b"POST_INCLUDE_REGEXES" => &mut filters.post_include_regexes,
+        b"POST_EXCLUDE_REGEXES" => &mut filters.post_exclude_regexes,
+        b"POST_INCLUDE_FILES" => &mut filters.post_include_files,
+        b"POST_EXCLUDE_FILES" => &mut filters.post_exclude_files,
+        _ => return,
+    };
+    list.extend(items.into_iter().map(BString::from));
 }
 
 pub(super) fn filter_keyword(key: &[u8]) -> bool {

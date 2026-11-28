@@ -412,15 +412,22 @@ fn includes(
     let include_flag = configured_include
         .filter(|value| !value.is_empty())
         .map_or(b"-I".as_slice(), |value| value.as_slice());
-    let system_flag = match definition(
+    // `cmLocalGenerator::GetIncludeFlags` reads the system flag and its warning only when
+    // the include flag repeats, that is, when `CMAKE_INCLUDE_FLAG_SEP_<LANG>` is not defined.
+    let repeat_flag = definition(
         model,
         target.dir,
-        &[b"CMAKE_INCLUDE_SYSTEM_FLAG_", group.language.as_slice()].concat(),
-    ) {
+        &[b"CMAKE_INCLUDE_FLAG_SEP_", group.language.as_slice()].concat(),
+    )
+    .is_none();
+    let system_key = [b"CMAKE_INCLUDE_SYSTEM_FLAG_", group.language.as_slice()].concat();
+    let configured_system = definition(model, target.dir, &system_key).filter(|_| repeat_flag);
+    let system_flag = match configured_system {
         Some(value) if !value.is_empty() => value.as_slice(),
         Some(_) => include_flag,
         None => {
-            if super::artifacts::is_msvc(model, target.dir, &group.language)
+            if !repeat_flag
+                || super::artifacts::is_msvc(model, target.dir, &group.language)
                 || configured_include.is_some()
             {
                 include_flag
@@ -429,9 +436,21 @@ fn includes(
             }
         }
     };
+    // CMake appends `CMAKE_INCLUDE_SYSTEM_FLAG_<LANG>_WARNING` (`-external:W0` for MSVC) once,
+    // after the last include, when a defined system flag (also an empty one) was used.
+    let system_warning = configured_system
+        .and_then(|_| {
+            definition(
+                model,
+                target.dir,
+                &[system_key.as_slice(), b"_WARNING"].concat(),
+            )
+        })
+        .filter(|value| !value.trim_ascii().is_empty());
+    let mut system_flag_used = false;
     let mut paths = IndexSet::new();
     let mut frameworks = implicit_frameworks();
-    join_words(group.includes.iter().filter_map(|include| {
+    let mut flags = join_words(group.includes.iter().filter_map(|include| {
         let path = clean_include_path(&include.path.value);
         if implicit.contains(&include_identity(&path)) || !paths.insert(path.clone()) {
             return None;
@@ -447,12 +466,19 @@ fn includes(
             });
         }
         let flag = if include.system {
+            system_flag_used = true;
             system_flag
         } else {
             include_flag
         };
         Some(compile_argument(model, target, flag, &path))
-    }))
+    }));
+    if system_flag_used && let Some(warning) = system_warning {
+        flags.push(b' ');
+        flags.extend_from_slice(warning);
+        flags = flags.trim_ascii_end().into();
+    }
+    flags
 }
 
 fn clean_include_path(path: &[u8]) -> BString {
@@ -1219,6 +1245,95 @@ mod tests {
 
     fn text(parts: [&[&str]; 3]) -> BString {
         codemodel_flag_text(parts.map(|part| part.iter().map(|&piece| piece.into()).collect()))
+    }
+
+    fn msvc_include_flags(entries: &[(&str, bool)], extra: &[(&str, &str)]) -> BString {
+        use rcmake_model::{BT, TargetKind, TargetOrigin};
+
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        let vars = &mut model.dir_mut(DirId::ROOT).vars;
+        for &(key, value) in [
+            ("CMAKE_C_COMPILER_ID", "MSVC"),
+            ("CMAKE_INCLUDE_FLAG_C", "-I"),
+            ("CMAKE_INCLUDE_SYSTEM_FLAG_C", "-external:I"),
+            ("CMAKE_INCLUDE_SYSTEM_FLAG_C_WARNING", "-external:W0 "),
+        ]
+        .iter()
+        .chain(extra)
+        {
+            vars.insert(key.into(), value.into());
+        }
+        let target = Target::new(
+            "app".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        let group = CompileGroup {
+            language: "C".into(),
+            includes: entries
+                .iter()
+                .map(|&(path, system)| crate::InterfaceInclude {
+                    path: BT::new(path.into(), Default::default()),
+                    system,
+                })
+                .collect(),
+            ..CompileGroup::default()
+        };
+        includes(&model, &target, &group, None)
+    }
+
+    #[test]
+    fn msvc_system_include_warning_flag_follows_the_last_include_once() {
+        let entries = [
+            ("/src/user", false),
+            ("/src/other", false),
+            ("/sys/one", true),
+            ("/sys/two", true),
+        ];
+        assert_eq!(
+            msvc_include_flags(&entries, &[]),
+            "-I/src/user -I/src/other -external:I/sys/one -external:I/sys/two -external:W0"
+        );
+    }
+
+    #[test]
+    fn msvc_system_include_warning_flag_needs_a_system_include() {
+        assert_eq!(
+            msvc_include_flags(&[("/src/user", false)], &[]),
+            "-I/src/user"
+        );
+        assert_eq!(
+            msvc_include_flags(
+                &[("/sys/one", true)],
+                &[("CMAKE_INCLUDE_SYSTEM_FLAG_C_WARNING", "")]
+            ),
+            "-external:I/sys/one"
+        );
+    }
+
+    #[test]
+    fn empty_system_include_flag_still_adds_the_warning_flag() {
+        // `cmLocalGenerator::GetIncludeFlags` tests that the flag is defined, not its value.
+        assert_eq!(
+            msvc_include_flags(
+                &[("/sys/one", true)],
+                &[("CMAKE_INCLUDE_SYSTEM_FLAG_C", "")]
+            ),
+            "-I/sys/one -external:W0"
+        );
+    }
+
+    #[test]
+    fn include_flag_separator_disables_the_system_flag_and_its_warning() {
+        let flags = msvc_include_flags(
+            &[("/src/user", false), ("/sys/one", true)],
+            &[("CMAKE_INCLUDE_FLAG_SEP_C", ";")],
+        );
+        assert!(!flags.to_string().contains("-external:"), "{flags}");
     }
 
     #[test]

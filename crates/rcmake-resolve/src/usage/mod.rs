@@ -35,6 +35,7 @@ pub(crate) mod paths;
 pub(crate) mod provenance;
 mod wrappers;
 
+pub use artifacts::import_info_config;
 pub use host::{ModelGenexHost, ObjectPaths};
 pub use link::{ResolvedLinkItem, ResolvedLinkKind, collect_link_items};
 pub(crate) use link_options::traversal as link_property_traversal;
@@ -134,12 +135,36 @@ type UsagePaths = Vec<Vec<crate::Hop>>;
 
 const MAX_WALK_DEPTH: usize = 256;
 
+/// One artifact property lookup in progress: target, configuration, property name, and the
+/// class that a cycle error names (`OUTPUT_NAME`, `PDB_NAME`, or `OUTPUT_DIRECTORY`).
+type ArtifactFrame = (TargetId, rcmake_genex::ConfigId, BString, &'static str);
+
+/// The target, configuration, and class of one artifact name cycle.
+pub(crate) type ArtifactCycleKey = (TargetId, rcmake_genex::ConfigId, &'static str);
+
+/// Artifact name cycles found by one session and its forks.
+///
+/// CMake stores an empty name before it evaluates an artifact name. A lookup that finds the
+/// empty name reports that the name depends on itself and continues with the empty name,
+/// and every later lookup that finds it reports again. Poisoned keys stand for those empty
+/// names. Each key is reported once, in the order the cycles are found.
+#[derive(Debug, Default)]
+pub(crate) struct ArtifactCycles {
+    poisoned: IndexSet<ArtifactCycleKey>,
+    reported: IndexSet<ArtifactCycleKey>,
+    errors: Vec<(ArtifactCycleKey, ResolveError)>,
+}
+
 /// Evaluate usage requirements against one immutable project model.
 pub struct UsageResolver<'a> {
     model: &'a ProjectModel,
     ide: Option<crate::ide::IdeFlavor>,
     pub(crate) pch_objects: IndexMap<(TargetId, rcmake_genex::ConfigId), Vec<BString>>,
-    artifact_properties: Vec<(TargetId, rcmake_genex::ConfigId, BString)>,
+    /// Artifact property lookups in progress: target, configuration, property, and class.
+    artifact_properties: Vec<ArtifactFrame>,
+    /// Artifact name cycles that this session records instead of failing, shared with the
+    /// forks of the session. `None` makes a cycle an error, as before.
+    artifact_cycles: Option<Rc<RefCell<ArtifactCycles>>>,
     source_paths: Option<&'a SourcePaths<'a>>,
     pub(crate) source_reads: Option<Rc<RefCell<IndexSet<TargetId>>>>,
     traced_sources: Option<&'a IndexMap<TargetId, IndexSet<BString>>>,
@@ -254,6 +279,7 @@ impl<'a> WorkerUsageTemplate<'a> {
             ide: self.ide,
             pch_objects: self.pch_objects.clone(),
             artifact_properties: Vec::new(),
+            artifact_cycles: None,
             source_paths,
             source_reads: None,
             traced_sources: self.traced_sources,
@@ -355,6 +381,7 @@ impl<'a> UsageResolver<'a> {
             model,
             ide: crate::ide::IdeFlavor::from_model(model),
             artifact_properties: Vec::new(),
+            artifact_cycles: None,
             pch_objects: IndexMap::new(),
             runtime_install_targets: IndexSet::new(),
             source_paths: None,
@@ -409,6 +436,31 @@ impl<'a> UsageResolver<'a> {
         self.plain
             .get_or_insert_with(|| Box::new(UsageResolver::new(model)))
             .fresh()
+    }
+
+    /// Record artifact name cycles from now on, and continue each one with an empty name as
+    /// CMake does. Take the errors with [`Self::take_artifact_cycle_errors`].
+    pub(crate) fn record_artifact_cycles(&mut self) {
+        self.artifact_cycles
+            .get_or_insert_with(|| Rc::new(RefCell::new(ArtifactCycles::default())));
+    }
+
+    /// Stop recording artifact name cycles, so that later cycles are errors again. Return
+    /// the errors that were not taken yet.
+    pub(crate) fn stop_recording_artifact_cycles(
+        &mut self,
+    ) -> Vec<(ArtifactCycleKey, ResolveError)> {
+        let errors = self.take_artifact_cycle_errors();
+        self.artifact_cycles = None;
+        errors
+    }
+
+    /// Take the artifact name cycle errors recorded since the last call, in discovery order.
+    pub(crate) fn take_artifact_cycle_errors(&self) -> Vec<(ArtifactCycleKey, ResolveError)> {
+        self.artifact_cycles
+            .as_ref()
+            .map(|cycles| std::mem::take(&mut cycles.borrow_mut().errors))
+            .unwrap_or_default()
     }
 
     /// Clear the state that earlier queries left in this session, and return
@@ -828,6 +880,7 @@ impl<'a> UsageResolver<'a> {
             model: self.model,
             ide: self.ide,
             artifact_properties: self.artifact_properties.clone(),
+            artifact_cycles: self.artifact_cycles.clone(),
             pch_objects: self.pch_objects.clone(),
             runtime_install_targets: IndexSet::new(),
             source_paths: None,

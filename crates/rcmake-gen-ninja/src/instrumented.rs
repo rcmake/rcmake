@@ -476,10 +476,12 @@ fn compile_step_invocation<'a>(
 
 /// Collect every distinct `--launch` program across `result` in deterministic
 /// first-seen order, returning both the ordered list and a program-to-slot map.
+/// Collect the launcher programs of compile steps, each with whether its first use spelled it
+/// in double quotes, and the slot of each program.
 pub(crate) fn collect_launchers(
     result: &GenerationResult,
     windows: bool,
-) -> (Vec<BString>, BTreeMap<BString, usize>) {
+) -> (Vec<(BString, bool)>, BTreeMap<BString, usize>) {
     let mut ordered = Vec::new();
     let mut slots = BTreeMap::new();
     for graph in &result.graphs {
@@ -491,7 +493,8 @@ pub(crate) fn collect_launchers(
                 && !slots.contains_key(&program)
             {
                 let slot = ordered.len();
-                ordered.push(program.clone());
+                let quoted = invocation.shell.trim_ascii_start().starts_with(b"\"");
+                ordered.push((program.clone(), quoted));
                 slots.insert(program, slot);
             }
         }
@@ -566,10 +569,22 @@ pub(crate) fn launched(
     })
 }
 
-fn push_program_ninja(out: &mut Vec<u8>, bytes: &[u8], commands: &Commands) {
+/// Write a launcher program into a Ninja rule command.
+///
+/// CMake copies the launcher text exactly. It spells its own `ctest` launchers in double
+/// quotes (`"<ctest>" --launch` and `"<ctest>" --instrument` in `cmake.cxx`), so a program
+/// that was `quoted` keeps its quotes on Windows, and other programs get only the quotes
+/// that Windows needs.
+fn push_program_ninja(out: &mut Vec<u8>, bytes: &[u8], quoted: bool, commands: &Commands) {
     if commands.windows() {
         let mut word = Vec::new();
-        commands.word(bytes, &mut word);
+        if quoted {
+            word.push(b'"');
+            word.extend_from_slice(bytes);
+            word.push(b'"');
+        } else {
+            commands.word(bytes, &mut word);
+        }
         for byte in word {
             if byte == b'$' {
                 out.push(b'$');
@@ -616,7 +631,7 @@ pub(crate) fn emit_rules(
             ninja.0.extend_from_slice(b"\nrule ");
             ninja.0.extend_from_slice(rule);
             ninja.0.extend_from_slice(b"\n  command = ");
-            push_program_ninja(&mut ninja.0, program.as_slice(), commands);
+            push_program_ninja(&mut ninja.0, program.as_slice(), true, commands);
             ninja
                 .0
                 .extend_from_slice(b" --instrument $COMMAND\n  description = $DESC\n");
@@ -630,7 +645,7 @@ pub(crate) fn emit_rules(
             ninja.0.extend_from_slice(b"\nrule ");
             ninja.0.extend_from_slice(MSVC_INSTRUMENTED_RULE);
             ninja.0.extend_from_slice(b"\n  command = ");
-            push_program_ninja(&mut ninja.0, program.as_slice(), commands);
+            push_program_ninja(&mut ninja.0, program.as_slice(), true, commands);
             ninja.0.extend_from_slice(
                 b" --instrument $COMMAND\n  description = $DESC\n  deps = msvc\n",
             );
@@ -638,9 +653,9 @@ pub(crate) fn emit_rules(
     }
     let (programs, _) = collect_launchers(result, commands.windows());
     let build_dir_bytes = in_build_dir.then(|| path::from_native(build_dir));
-    for (slot, program) in programs.iter().enumerate() {
+    for (slot, (program, quoted)) in programs.iter().enumerate() {
         let mut command = Vec::new();
-        push_program_ninja(&mut command, program.as_slice(), commands);
+        push_program_ninja(&mut command, program.as_slice(), *quoted, commands);
         command.extend_from_slice(b" --launch $LAUNCH_ARGS -- $LAUNCHER $COMMAND");
         let command = match &build_dir_bytes {
             Some(dir) => commands.in_directory(&command, dir),
@@ -671,5 +686,42 @@ pub(crate) fn emit_rules(
                     .extend_from_slice(b"\n  description = $DESC\n  deps = msvc\n");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Commands, push_program_ninja};
+
+    fn program(bytes: &str, quoted: bool, commands: &Commands) -> String {
+        let mut out = Vec::new();
+        push_program_ninja(&mut out, bytes.as_bytes(), quoted, commands);
+        String::from_utf8(out).expect("UTF-8")
+    }
+
+    #[test]
+    fn windows_ctest_launcher_keeps_its_double_quotes_without_spaces() {
+        let windows = Commands::for_windows(b"cmd.exe");
+        assert_eq!(
+            program("D:/a/rcmake/target/stage/bin/ctest.exe", true, &windows),
+            "\"D:/a/rcmake/target/stage/bin/ctest.exe\""
+        );
+        assert_eq!(
+            program("C:/tools/$x/ctest.exe", true, &windows),
+            "\"C:/tools/$$x/ctest.exe\""
+        );
+    }
+
+    #[test]
+    fn windows_unquoted_launcher_gets_only_the_quotes_it_needs() {
+        let windows = Commands::for_windows(b"cmd.exe");
+        assert_eq!(
+            program(r"C:\Tools\ctest.exe", false, &windows),
+            r"C:\Tools\ctest.exe"
+        );
+        assert_eq!(
+            program("C:/Program Files/ctest.exe", false, &windows),
+            "\"C:/Program Files/ctest.exe\""
+        );
     }
 }

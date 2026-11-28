@@ -1,6 +1,8 @@
 mod app_bundle;
+mod artifact_cycles;
 mod excluded_export;
 mod generation_rules;
+mod ide_unity;
 mod languages;
 mod link_lines;
 mod parallel_determinism;

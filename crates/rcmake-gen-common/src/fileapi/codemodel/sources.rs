@@ -296,10 +296,12 @@ impl FileApi<'_, '_> {
         }
         if !self.result.target_depends.targets().is_empty() {
             let traced = self.result.target_depends.traced_sources(target.id);
-            let initial: Vec<&[u8]> = sources
-                .iter()
-                .map(|source| source.path.as_slice())
-                .collect();
+            let initial_paths = trace_roots(
+                sources.iter().map(|source| &source.path),
+                raw.map(|raw| &self.model.dir(raw.dir).source_props),
+                &target.metadata.binary_dir,
+            );
+            let initial: Vec<&[u8]> = initial_paths.iter().map(|path| path.as_slice()).collect();
             let utility = (target.metadata.kind == TargetKind::Utility).then(|| {
                 Lexical::new(&target.metadata.binary_dir)
                     .append(&[b"CMakeFiles/".as_slice(), &target.metadata.name].concat())
@@ -871,6 +873,36 @@ impl FileApi<'_, '_> {
             compile,
         }
     }
+}
+
+/// Return the paths whose producers start the trace, in queue order.
+/// `cmTargetTraceDependencies::Trace` follows the `OBJECT_DEPENDS` of a
+/// source before the command that generates the source itself.
+/// `FollowName` looks up a relative entry in `binary_dir`.
+fn trace_roots<'a>(
+    sources: impl Iterator<Item = &'a BString>,
+    props: Option<&IndexMap<BString, PropertyMap>>,
+    binary_dir: &[u8],
+) -> Vec<BString> {
+    let binary_dir = Lexical::new(binary_dir);
+    sources
+        .flat_map(|source| {
+            props
+                .and_then(|props| props.get(source))
+                .and_then(|props| props.get(b"OBJECT_DEPENDS"))
+                .map(|value| list::split(value, list::Empty::Drop))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|path| {
+                    if Lexical::new(&path).absolute() {
+                        path
+                    } else {
+                        Lexical::new(&binary_dir.append(&path)).normalize()
+                    }
+                })
+                .chain(std::iter::once(source.clone()))
+        })
+        .collect()
 }
 
 /// Order the traced sources of a target across all configuration graphs as
@@ -1542,7 +1574,7 @@ impl CompileData {
 
 #[cfg(test)]
 mod tests {
-    use super::{SourceGroupMatcher, trace_order_for_graphs};
+    use super::{SourceGroupMatcher, trace_order_for_graphs, trace_roots};
     use rcmake_base::BString;
     use rcmake_genex::ConfigId;
     use rcmake_resolve::{BuildGraph, BuildStep, CustomStep};
@@ -1650,6 +1682,81 @@ mod tests {
                 b"/build/Release/z.in.rule".as_slice(),
             ],
             "Release DEPENDS must be ordered from all config graphs, not only graphs[0]"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn object_depends_rule_is_traced_before_the_rule_of_its_source()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use indexmap::IndexMap;
+        use rcmake_model::{DirId, ProjectModel, PropertyMap, Target, TargetKind, TargetOrigin};
+
+        let mut model = ProjectModel::default();
+        let target_id = model.add_target(Target::new(
+            "KF6CoreAddons".into(),
+            TargetKind::SharedLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        ))?;
+        // qt_add_dbus_interface: qdbusxml2cpp writes the source and header, moc
+        // reads the header, and the source has the moc output in OBJECT_DEPENDS.
+        let mut graph = BuildGraph {
+            config: ConfigId("Release".into()),
+            steps: vec![
+                BuildStep::Custom(CustomStep {
+                    outputs: vec!["io/iface.cpp".into(), "io/iface.h".into()],
+                    depends: vec!["/src/io/iface.xml".into()],
+                    ..CustomStep::default()
+                }),
+                BuildStep::Custom(CustomStep {
+                    outputs: vec!["io/moc_iface.cpp".into()],
+                    depends: vec!["io/iface.h".into()],
+                    ..CustomStep::default()
+                }),
+            ],
+            ..BuildGraph::default()
+        };
+        graph
+            .custom_source_steps
+            .insert(target_id, [0, 1].into_iter().collect());
+        let source = BString::from("/build/io/iface.cpp");
+        let mut props = IndexMap::new();
+        let mut source_props = PropertyMap::default();
+        source_props.set("OBJECT_DEPENDS".into(), "/build/io/moc_iface.cpp".into());
+        props.insert(source.clone(), source_props);
+        let roots = trace_roots([&source].into_iter(), Some(&props), b"/build");
+        assert_eq!(
+            roots,
+            vec![
+                BString::from("/build/io/moc_iface.cpp"),
+                BString::from("/build/io/iface.cpp")
+            ]
+        );
+        // A relative entry names a file in the build directory of the target.
+        let mut relative_props = PropertyMap::default();
+        relative_props.set("OBJECT_DEPENDS".into(), "io/../io/moc_iface.cpp".into());
+        props.insert(source.clone(), relative_props);
+        assert_eq!(
+            trace_roots([&source].into_iter(), Some(&props), b"/build"),
+            roots
+        );
+        let initial: Vec<&[u8]> = roots.iter().map(|path| path.as_slice()).collect();
+        let traced: Vec<BString> = ["/build/io/iface.cpp.rule", "/build/io/moc_iface.cpp.rule"]
+            .into_iter()
+            .map(BString::from)
+            .collect();
+        let ordered =
+            trace_order_for_graphs(b"/build", &[graph], target_id, &initial, None, &traced);
+        let names: Vec<&[u8]> = ordered.iter().map(|path| path.as_slice()).collect();
+        assert_eq!(
+            names,
+            vec![
+                b"/build/io/moc_iface.cpp.rule".as_slice(),
+                b"/build/io/iface.cpp.rule".as_slice(),
+            ]
         );
         Ok(())
     }

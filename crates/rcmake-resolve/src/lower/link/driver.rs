@@ -502,6 +502,10 @@ fn is_clang_cl_toolset_name(toolset: &[u8]) -> bool {
     false
 }
 
+/// Whether a link-line argument has the form of a file that the link step depends on.
+///
+/// The form alone cannot tell a file from a plain library name: MSVC spells the name
+/// `other` as `other.lib`. The caller removes the spellings of plain names.
 pub(super) fn library_file(arg: &[u8]) -> bool {
     let library_extension = arg.ends_with(b".a")
         || arg.ends_with(b".o")
@@ -528,4 +532,54 @@ pub(in crate::lower) fn shared_library(name: &[u8]) -> bool {
     name.ends_with(b".dylib")
         || name.ends_with(b".so")
         || name.windows(4).any(|part| part == b".so.")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::library_file;
+
+    #[test]
+    fn build_root_msvc_files_have_the_form_of_files() {
+        for arg in ["foo.obj", "foo.lib", "OTHER.LIB"] {
+            assert!(library_file(arg.as_bytes()), "{arg}");
+        }
+    }
+
+    #[test]
+    fn msvc_library_paths_are_file_dependencies() {
+        for arg in [
+            "./other.lib",
+            "C:/path/other.lib",
+            "C:\\path\\other.lib",
+            "lib\\other.LIB",
+            "CMakeFiles/obj.dir/a.c.obj",
+        ] {
+            assert!(library_file(arg.as_bytes()), "{arg}");
+        }
+    }
+
+    #[test]
+    fn flags_are_not_file_dependencies() {
+        for arg in [
+            "-lother",
+            "-Wl,--whole-archive",
+            "/LIBPATH:C:/lib",
+            "/WHOLEARCHIVE:x.lib",
+        ] {
+            assert!(!library_file(arg.as_bytes()), "{arg}");
+        }
+    }
+
+    #[test]
+    fn unix_library_files_keep_their_classification() {
+        for arg in [
+            "libfoo.a",
+            "libfoo.so",
+            "libfoo.so.1",
+            "libfoo.dylib",
+            "/usr/lib/libz.tbd",
+        ] {
+            assert!(library_file(arg.as_bytes()), "{arg}");
+        }
+    }
 }

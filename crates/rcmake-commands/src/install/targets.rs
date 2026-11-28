@@ -2,19 +2,28 @@
 
 use rcmake_base::BString;
 use rcmake_eval::Cx;
-use rcmake_model::{InstallKind, InstallOptions, TargetId, UsageScope};
+use rcmake_model::{InstallKind, InstallOptions, RuntimeDependencyFilters, TargetId, UsageScope};
 
 use super::{
     Args, Result, apple, artifact, common, components, destination, fail, keyword, runtime,
     target_ids, unknown, value, values,
 };
 
+/// Result of [`parse`]: the rule kind, whether `LIBRARY NAMELINK_ONLY` is given, the
+/// install components, and the filters of an unnamed `RUNTIME_DEPENDENCIES` set.
+pub(super) type Parsed = (
+    InstallKind,
+    bool,
+    std::collections::BTreeSet<BString>,
+    Option<RuntimeDependencyFilters>,
+);
+
 pub(super) fn parse(
     cx: &mut Cx<'_>,
     args: &mut Args<'_>,
     options: &mut InstallOptions,
     destinations: &mut Vec<(usize, BString, bool)>,
-) -> Result<(InstallKind, bool, std::collections::BTreeSet<BString>)> {
+) -> Result<Parsed> {
     let argument_count = args.len() + 1;
     let names = values(args);
     let mut export = None;
@@ -22,6 +31,10 @@ pub(super) fn parse(
     let mut destination_argument = None;
     let mut group: Option<&[u8]> = None;
     let mut anonymous_dependencies = false;
+    let mut filters = RuntimeDependencyFilters {
+        cmp0207: cx.policy(runtime::CMP0207),
+        ..RuntimeDependencyFilters::default()
+    };
     let mut dependency_set = None;
     let mut transitive = false;
     let mut namelink = None;
@@ -40,7 +53,7 @@ pub(super) fn parse(
             b"RUNTIME_DEPENDENCIES" if group.is_none() => anonymous_dependencies = true,
             b"RUNTIME_DEPENDENCY_TARGETS" if group.is_none() => transitive = true,
             key if anonymous_dependencies && group.is_none() && runtime::filter_keyword(key) => {
-                values(args);
+                runtime::add_filter(&mut filters, key, values(args));
             }
             b"INCLUDES" => {
                 if args.next_if_eq(&b"DESTINATION".as_slice()).is_some()
@@ -173,6 +186,7 @@ pub(super) fn parse(
         InstallKind::Targets { targets, export },
         library_namelink_only,
         components,
+        anonymous_dependencies.then_some(filters),
     ))
 }
 

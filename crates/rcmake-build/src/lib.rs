@@ -562,11 +562,12 @@ fn run_with_env(
             }
         },
     );
-    let mut script = None;
+    // The scripts go away on each return path and on a panic.
+    let mut scripts = None;
     let batch = windows.then(|| windows::batch_rule(invocation)).flatten();
     let (program, args) = if let Some((launcher, shell)) = batch {
-        let (command, file) = windows::shell_command(host, &cwd, base_env, shell, created_dirs)?;
-        script = Some(file);
+        let (command, files) = windows::shell_command(host, &cwd, base_env, shell, created_dirs)?;
+        scripts = Some(files);
         if let Some((program, args)) = launcher.split_first() {
             let mut args = args.to_vec();
             args.push(command.program);
@@ -631,7 +632,7 @@ fn run_with_env(
         },
         &mut |_, _| {},
     );
-    let cleanup = script.map(|file| host.remove_file(&file)).transpose();
+    let cleanup = scripts.map_or(Ok(()), windows::TempFiles::remove);
     let result = result?;
     cleanup?;
     output.extend_from_slice(&result.stdout);

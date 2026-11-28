@@ -409,11 +409,7 @@ impl<'a> Context<'a> {
                         r#"CMAKE_INTDIR="$(Configuration)""#,
                     );
                 }
-                let members = match target {
-                    Some(target) => self.unity_members(ide, target)?,
-                    None => Vec::new(),
-                };
-                for source in ide.sources.iter().chain(&members) {
+                for source in &ide.sources {
                     let path = self.source_path(&string(&source.path));
                     let (kind, language) = match &source.kind {
                         IdeSourceKind::Compile { language } => (
@@ -492,7 +488,7 @@ impl<'a> Context<'a> {
                         item.tool_compile.clone_from(&source.compile);
                     }
                 }
-                self.mark_unity_sources(&mut plan, (ide, fact), &members, name);
+                self.mark_unity_sources(&mut plan, (ide, fact), name);
                 if let Some(resource) = ide
                     .compile
                     .iter()
@@ -813,6 +809,22 @@ impl<'a> Context<'a> {
         if rule.commands.is_empty() {
             return;
         }
+        if rule.utility && main.is_none() {
+            // As CMake does (`CreateUtilityOutput` and `GenerateRuleFile`),
+            // the command gets the symbolic output
+            // `<binary directory>/CMakeFiles/<target>` and the item
+            // `<top>/CMakeFiles/<md5 of that output directory>/<target>.rule`.
+            let target = self
+                .project
+                .target
+                .and_then(|id| self.model.target(id))
+                .map_or_else(|| self.project.name.clone(), |target| string(&target.name));
+            let output = join(&self.project.dir, &format!("CMakeFiles/{target}"));
+            let path = custom::rule_file(&self.settings.bin, &self.project.dir, &output, &[]);
+            rule.outputs.insert(0, output);
+            plan.rule(path, true, rule, config);
+            return;
+        }
         if main.is_none()
             && let Some((id, command)) = rule
                 .outputs
@@ -837,9 +849,6 @@ impl<'a> Context<'a> {
                 &format!("CMakeFiles/{}.dir/{guid}-{index}.rule", self.project.name),
             )
         });
-        if rule.outputs.is_empty() {
-            rule.outputs.push(format!("{path}.always"));
-        }
         plan.rule(path, synthetic, rule, config);
     }
 

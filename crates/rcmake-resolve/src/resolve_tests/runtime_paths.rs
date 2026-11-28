@@ -572,6 +572,177 @@ fn named_runtime_dependency_install_scans_between_the_surrounding_rules() -> Tes
     Ok(())
 }
 
+#[test]
+fn runtime_dependency_scans_use_the_cmp0207_status_of_their_install_call() -> TestResult {
+    use rcmake_model::{RuntimeDependencyFilters, RuntimeDependencyInstall};
+
+    let (mut model, host) = fixture("Linux")?;
+    let app = model.add_target(target("app", TargetKind::Executable, &["main.c"]))?;
+    install(&mut model, app);
+    for (key, arg) in ["TARGETS", "app", "RUNTIME_DEPENDENCY_SET", "sdk"]
+        .into_iter()
+        .enumerate()
+    {
+        model
+            .global
+            .props
+            .set(format!("_RCMAKE_INSTALL_0_ARG{key}").into(), arg.into());
+    }
+    // The end of the directory has `NEW`. Each rule must keep the status
+    // that its own `install()` call saw.
+    let mut policies = rcmake_diag::PolicyMap::default();
+    policies.set(PolicyId::new(207), PolicyStatus::New)?;
+    model.dir_mut(DirId::ROOT).final_policies = Some(policies);
+    for (component, cmp0207) in [
+        ("Old", PolicyStatus::Old),
+        ("New", PolicyStatus::New),
+        ("Unset", PolicyStatus::Warn),
+    ] {
+        model
+            .runtime_dependency_installs
+            .push(RuntimeDependencyInstall {
+                dir: DirId::ROOT,
+                position: 1,
+                name: "sdk".into(),
+                backtrace: Backtrace::default(),
+                library: InstallOptions {
+                    component: Some(component.into()),
+                    ..Default::default()
+                },
+                framework: None,
+                filters: RuntimeDependencyFilters {
+                    cmp0207,
+                    ..Default::default()
+                },
+            });
+    }
+    let result = resolve(&model, &host, &[])?;
+    let scans: Vec<_> = result
+        .install
+        .actions
+        .iter()
+        .filter_map(|action| match &action.kind {
+            InstallActionKind::Code(code) if code.contains_str("GET_RUNTIME_DEPENDENCIES") => {
+                Some((action.component.to_string(), code.to_string()))
+            }
+            _ => None,
+        })
+        .collect();
+    let [(old, old_code), (new, new_code), (unset, unset_code)] = scans.as_slice() else {
+        return Err(format!("Expected three runtime dependency scans: {scans:#?}").into());
+    };
+    assert_eq!([old, new, unset], ["Old", "New", "Unset"]);
+    assert!(old_code.starts_with("block(SCOPE_FOR POLICIES)\ncmake_policy(SET CMP0207 OLD)\n"));
+    assert!(old_code.ends_with(")\nendblock()"));
+    assert!(new_code.starts_with("block(SCOPE_FOR POLICIES)\ncmake_policy(SET CMP0207 NEW)\n"));
+    assert!(unset_code.starts_with("file(GET_RUNTIME_DEPENDENCIES"));
+    assert!(!unset_code.contains("CMP0207"));
+    Ok(())
+}
+
+#[test]
+fn unnamed_runtime_dependencies_scan_inside_the_range_of_their_rule() -> TestResult {
+    use rcmake_model::RuntimeDependencyFilters;
+
+    let (mut model, host) = fixture("Windows")?;
+    for (name, value) in [
+        ("CMAKE_HOST_SYSTEM_NAME", "Windows"),
+        ("CMAKE_IMPORT_LIBRARY_SUFFIX", ".lib"),
+    ] {
+        model.global.props.set(name.into(), value.into());
+    }
+    let exe = model.add_target(target("exe", TargetKind::Executable, &["main.c"]))?;
+    let index = model.add_install(InstallRule {
+        dir: DirId::ROOT,
+        backtrace: Backtrace::default(),
+        kind: InstallKind::Targets {
+            targets: vec![exe],
+            export: None,
+        },
+        options: InstallOptions {
+            destination: Some("out".into()),
+            component: Some("Runtime".into()),
+            ..Default::default()
+        },
+    });
+    let args = [
+        "TARGETS",
+        "exe",
+        "DESTINATION",
+        "out",
+        "RUNTIME_DEPENDENCIES",
+        "DIRECTORIES",
+        "/vendor path",
+        "POST_INCLUDE_REGEXES",
+        "^dep",
+    ];
+    for (key, arg) in args.into_iter().enumerate() {
+        model.global.props.set(
+            format!("_RCMAKE_INSTALL_{index}_ARG{key}").into(),
+            arg.into(),
+        );
+    }
+    model.unnamed_runtime_dependencies.insert(
+        index,
+        RuntimeDependencyFilters {
+            directories: vec!["/vendor path".into()],
+            post_include_regexes: vec!["^dep".into()],
+            ..Default::default()
+        },
+    );
+    model.add_install(InstallRule {
+        dir: DirId::ROOT,
+        backtrace: Backtrace::default(),
+        kind: InstallKind::Code("message(STATUS after)".into()),
+        options: InstallOptions::default(),
+    });
+    let result = resolve(&model, &host, &[])?;
+    let [exe, scan, copy, after] = result.install.actions.as_slice() else {
+        return Err(format!(
+            "Expected four install actions: {:#?}",
+            result.install.actions
+        )
+        .into());
+    };
+    assert!(matches!(exe.kind, InstallActionKind::Files { .. }));
+    let (InstallActionKind::Code(scan_code), InstallActionKind::Code(copy_code)) =
+        (&scan.kind, &copy.kind)
+    else {
+        return Err("Expected runtime dependency code.".into());
+    };
+    assert_eq!(scan.component, "Runtime");
+    assert!(scan_code.contains_str("file(GET_RUNTIME_DEPENDENCIES"));
+    assert!(scan_code.contains_str("EXECUTABLES\n"));
+    assert!(scan_code.contains_str("/build/exe"));
+    assert!(scan_code.contains_str("DIRECTORIES\n    \"/vendor path\""));
+    assert!(scan_code.contains_str("POST_INCLUDE_REGEXES\n    \"^dep\""));
+    assert!(copy_code.contains_str("${CMAKE_INSTALL_PREFIX}/out"));
+    assert!(copy_code.contains_str("TYPE EXECUTABLE"));
+    assert_eq!(
+        after.kind,
+        InstallActionKind::Code("message(STATUS after)".into())
+    );
+    assert_eq!(
+        result
+            .install
+            .directories
+            .get(&DirId::ROOT)
+            .map(Vec::as_slice),
+        Some(
+            [
+                crate::InstallEntry::Actions(0..3),
+                crate::InstallEntry::Actions(3..4)
+            ]
+            .as_slice()
+        )
+    );
+    assert!(
+        model.runtime_dependency_installs.is_empty(),
+        "an unnamed set must not be registered as a named set"
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn elf_links_private_import_stubs_without_adding_them_to_the_runtime_path() -> TestResult {
@@ -903,5 +1074,66 @@ fn msvc_implicit_link_libraries_do_not_double_append_lib_suffix() -> TestResult 
     assert!(!link.contains("UPPER.LIB.lib"), "{link}");
     assert!(link.contains("bare_rt.lib"), "{link}");
     assert!(!link.contains("msvcrt.lib"), "{link}");
+    Ok(())
+}
+
+#[test]
+fn dll_platform_with_a_soname_flag_writes_the_install_name_dir() -> TestResult {
+    let (mut model, host) = fixture("Windows")?;
+    for (name, value) in [
+        ("CMAKE_PLATFORM_HAS_INSTALLNAME", "1"),
+        ("CMAKE_SHARED_LIBRARY_SONAME_C_FLAG", "-install_name "),
+        ("CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG", "-Wl,-rpath,"),
+        (
+            "CMAKE_C_CREATE_SHARED_LIBRARY",
+            "<CMAKE_C_COMPILER> <SONAME_FLAG><TARGET_INSTALLNAME_DIR><TARGET_SONAME> -o <TARGET> <OBJECTS>",
+        ),
+    ] {
+        model.global.props.set(name.into(), value.into());
+    }
+    let mut custom = target("custom_dir", TargetKind::SharedLibrary, &["lib.c"]);
+    custom
+        .props
+        .set("INSTALL_NAME_DIR".into(), "/custom/dir".into());
+    custom
+        .props
+        .set("BUILD_WITH_INSTALL_NAME_DIR".into(), "ON".into());
+    model.add_target(custom)?;
+    let result = resolve(&model, &host, &[])?;
+    let graph = result.graphs.first().ok_or("Missing graph")?;
+    assert!(
+        graph
+            .install_name_dirs
+            .values()
+            .any(|dir| dir == "/custom/dir/"),
+        "{:?}",
+        graph.install_name_dirs
+    );
+    let link = recipe(&result, b"custom_dir")?;
+    assert!(
+        link.contains("-install_name /custom/dir/custom_dir.dll"),
+        "{link}"
+    );
+
+    let (mut model, host) = fixture("Windows")?;
+    model
+        .global
+        .props
+        .set("CMAKE_PLATFORM_HAS_INSTALLNAME".into(), "1".into());
+    let mut plain = target("plain", TargetKind::SharedLibrary, &["lib.c"]);
+    plain
+        .props
+        .set("BUILD_WITH_INSTALL_NAME_DIR".into(), "ON".into());
+    plain
+        .props
+        .set("INSTALL_NAME_DIR".into(), "/custom/dir".into());
+    model.add_target(plain)?;
+    let result = resolve(&model, &host, &[])?;
+    let graph = result.graphs.first().ok_or("Missing graph")?;
+    assert!(
+        graph.install_name_dirs.is_empty(),
+        "no soname flag, no install name: {:?}",
+        graph.install_name_dirs
+    );
     Ok(())
 }

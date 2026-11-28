@@ -687,19 +687,38 @@ impl UsageResolver<'_> {
         cmp0202_new: bool,
         postfix: Option<&BString>,
     ) -> Result<BString, ResolveError> {
-        let key = (id, config.clone(), BString::from("PDB_NAME"));
-        if self.artifact_properties.contains(&key) {
-            return Err(GenexError::ArtifactCycle {
-                target: target.name.clone(),
-                property: "PDB_NAME",
-            }
-            .into());
+        let frame = (id, config.clone(), BString::from("PDB_NAME"), "PDB_NAME");
+        if self.artifact_cycle(&frame, target)? {
+            return Ok(BString::default());
         }
         if self.artifact_properties.len() >= super::MAX_WALK_DEPTH {
             return Err(GenexError::TooDeep.into());
         }
         let mut resolver = self.fork_for_artifacts();
-        resolver.artifact_properties.push(key);
+        resolver.artifact_properties.push(frame.clone());
+        let name = resolver.pdb_output_name_in(
+            id,
+            config,
+            target,
+            category,
+            config_upper,
+            (cmp0202_new, postfix),
+        )?;
+        self.finish_artifact(&frame, &name);
+        Ok(name)
+    }
+
+    /// Compute the PDB output name in the session `self` that has the
+    /// `PDB_NAME` lookup of [`Self::pdb_output_name`] in progress.
+    fn pdb_output_name_in(
+        &mut self,
+        id: TargetId,
+        config: &ConfigId,
+        target: &Target,
+        category: &str,
+        config_upper: &BString,
+        (cmp0202_new, postfix): (bool, Option<&BString>),
+    ) -> Result<BString, ResolveError> {
         let pdb_names = if config_upper.is_empty() {
             vec!["PDB_NAME".to_owned()]
         } else {
@@ -721,10 +740,10 @@ impl UsageResolver<'_> {
             };
             let entry = BT::new(value.clone(), target.backtrace.clone());
             let (evaluated, _) =
-                resolver.eval_entry(id, target.dir, name.as_bytes(), &entry, &ctx, false)?;
+                self.eval_entry(id, target.dir, name.as_bytes(), &entry, &ctx, false)?;
             return Ok(evaluated);
         }
-        let output_name = resolver
+        let output_name = self
             .artifact_property(
                 id,
                 config,
@@ -796,13 +815,9 @@ impl UsageResolver<'_> {
         if !value.windows(2).any(|window| window == b"$<") {
             return Ok(Some(value.clone()));
         }
-        let key = (id, config.clone(), BString::from(name.as_str()));
-        if self.artifact_properties.contains(&key) {
-            return Err(GenexError::ArtifactCycle {
-                target: target.name.clone(),
-                property: class,
-            }
-            .into());
+        let frame = (id, config.clone(), BString::from(name.as_str()), class);
+        if self.artifact_cycle(&frame, target)? {
+            return Ok(Some(BString::default()));
         }
         if self.artifact_properties.len() >= super::MAX_WALK_DEPTH {
             return Err(GenexError::TooDeep.into());
@@ -814,10 +829,87 @@ impl UsageResolver<'_> {
         };
         let entry = BT::new(value.clone(), target.backtrace.clone());
         let mut resolver = self.fork_for_artifacts();
-        resolver.artifact_properties.push(key);
+        resolver.artifact_properties.push(frame.clone());
         let (value, _) =
             resolver.eval_entry(id, target.dir, name.as_bytes(), &entry, &ctx, false)?;
+        self.finish_artifact(&frame, &value);
         Ok(Some(value))
+    }
+
+    /// Finish the artifact property lookup `frame` with `value`.
+    ///
+    /// CMake stores the finished value over the empty name of the lookup in
+    /// progress (`cmGeneratorTarget::GetPDBOutputName` and `GetOutputName`).
+    /// A nonempty value thus ends the cycle state of the lookup: later lookups
+    /// get the value and report nothing. An empty value stays poisoned, so a
+    /// later lookup reports the cycle, as CMake does.
+    fn finish_artifact(&self, frame: &super::ArtifactFrame, value: &[u8]) {
+        if value.is_empty() {
+            return;
+        }
+        if let Some(cycles) = &self.artifact_cycles {
+            let (id, config, _, class) = frame;
+            cycles
+                .borrow_mut()
+                .poisoned
+                .shift_remove(&(*id, config.clone(), *class));
+        }
+    }
+
+    /// Check the artifact property lookup `frame` against the lookups in progress.
+    ///
+    /// Return `Ok(false)` when the lookup can go on. A session that does not record cycles
+    /// returns a cycle as an error. A recording session marks the lookups in progress for
+    /// the same target and configuration, from the repeated one to the newest, as poisoned
+    /// (CMake stores an empty name for them), records the error once, and returns
+    /// `Ok(true)`: the caller then continues with an empty name, as CMake does.
+    fn artifact_cycle(
+        &self,
+        frame: &super::ArtifactFrame,
+        target: &Target,
+    ) -> Result<bool, ResolveError> {
+        let (id, config, name, class) = frame;
+        let repeated =
+            self.artifact_properties
+                .iter()
+                .position(|(frame_id, frame_config, frame_name, _)| {
+                    frame_id == id && frame_config == config && frame_name == name
+                });
+        let Some(cycles) = &self.artifact_cycles else {
+            return match repeated {
+                Some(_) => Err(GenexError::ArtifactCycle {
+                    target: target.name.clone(),
+                    property: class,
+                }
+                .into()),
+                None => Ok(false),
+            };
+        };
+        let key = (*id, config.clone(), *class);
+        let mut cycles = cycles.borrow_mut();
+        if repeated.is_none() && !cycles.poisoned.contains(&key) {
+            return Ok(false);
+        }
+        if let Some(repeated) = repeated {
+            for (frame_id, frame_config, _, frame_class) in
+                self.artifact_properties.iter().skip(repeated)
+            {
+                if frame_id == id && frame_config == config {
+                    cycles
+                        .poisoned
+                        .insert((*frame_id, frame_config.clone(), *frame_class));
+                }
+            }
+        }
+        if cycles.reported.insert(key.clone()) {
+            let error = GenexError::ArtifactCycle {
+                target: target.name.clone(),
+                property: class,
+            }
+            .at(&target.backtrace, &self.model.dir(DirId::ROOT).source_dir);
+            cycles.errors.push((key, error.into()));
+        }
+        Ok(true)
     }
 
     /// Compute the object directory used by the selected generator.
@@ -1134,6 +1226,18 @@ pub(crate) fn imported_for_config(
         .props
         .get(&[property, b"_", config].concat())
         .cloned()
+}
+
+/// Return the upper-case configuration of the import information of an
+/// imported `target` for `config`: the configuration where
+/// `IMPORTED_LOCATION`, else `IMPORTED_IMPLIB`, is found after
+/// `MAP_IMPORTED_CONFIG_<CONFIG>` (`cmGeneratorTarget::ComputeImportInfo`).
+/// An empty value means the properties without a configuration suffix.
+#[must_use]
+pub fn import_info_config(target: &Target, config: &ConfigId) -> Option<BString> {
+    imported_property(target, b"IMPORTED_LOCATION", config)
+        .or_else(|| imported_property(target, b"IMPORTED_IMPLIB", config))
+        .map(|(_, selected)| selected)
 }
 
 pub(crate) fn imported_property(

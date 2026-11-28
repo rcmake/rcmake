@@ -94,10 +94,12 @@ pub struct PolicyInfo {
     pub summary: &'static str,
 }
 
-/// Active status of a single policy in a scope.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Active status of a single policy in a scope. The default is `Warn`, the
+/// status of a policy that no command set.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum PolicyStatus {
     /// Policy has not been explicitly set (`WARN`).
+    #[default]
     Warn,
     /// Policy explicitly set to `OLD`.
     Old,

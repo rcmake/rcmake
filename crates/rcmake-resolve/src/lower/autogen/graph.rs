@@ -666,7 +666,7 @@ fn add_rcc(
                 .iter()
                 .flat_map(|(config, paths)| paths.iter().map(|path| in_config(config, path))),
         );
-        let rcc_deps = tool_file_dependencies(model, &plan.rcc, plan.cross && plan.better);
+        let rcc_deps = rcc_file_dependencies(model, &plan.rcc, plan.cross && plan.better);
         driver
             .depends
             .extend(backtrace(origin, files.chain(rcc_deps)));
@@ -674,6 +674,25 @@ fn add_rcc(
         model.add_command(driver).map_err(model_error)?;
         Ok(None)
     }
+}
+
+/// `cmQtAutoGenInitializer::InitRccTargets` names a discovered `rcc` target
+/// (`Rcc.ExecutableTargetName`) before `AddAutogenExecutableToDependencies`
+/// names it again, so the rule lists the `rcc` file twice.
+fn rcc_file_dependencies(
+    model: &ProjectModel,
+    tool: &ToolPlan,
+    command_config: bool,
+) -> Vec<BString> {
+    let discovered = tool
+        .dependency
+        .filter(|_| tool.enabled)
+        .and_then(|id| model.target(id))
+        .map(|target| target.name.clone());
+    discovered
+        .into_iter()
+        .chain(tool_file_dependencies(model, tool, command_config))
+        .collect()
 }
 
 fn order_tool(model: &ProjectModel, tool: &ToolPlan, ordering: &mut IndexSet<BString>) {
@@ -1080,6 +1099,43 @@ mod tests {
         assert_eq!(
             tool_file_dependencies(&model, &explicit_override, false),
             vec![BString::from("/out/libexec/moc")]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rcc_rule_names_a_discovered_rcc_target_twice_and_an_explicit_rcc_once()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        let rcc_id = model.add_target(Target::new(
+            "Qt6::rcc".into(),
+            TargetKind::Executable,
+            TargetOrigin::Imported(rcmake_model::ImportedVisibility::Global),
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        ))?;
+        let discovered = ToolPlan {
+            enabled: true,
+            dependency: Some(rcc_id),
+            executable: ConfigValues {
+                default: "/qt/libexec/rcc".into(),
+                per_config: IndexMap::new(),
+            },
+            ..ToolPlan::default()
+        };
+        assert_eq!(
+            rcc_file_dependencies(&model, &discovered, false),
+            vec![BString::from("Qt6::rcc"), BString::from("Qt6::rcc")]
+        );
+        let explicit = ToolPlan {
+            dependency: None,
+            ..discovered
+        };
+        assert_eq!(
+            rcc_file_dependencies(&model, &explicit, false),
+            vec![BString::from("/qt/libexec/rcc")]
         );
         Ok(())
     }

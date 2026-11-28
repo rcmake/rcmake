@@ -186,9 +186,6 @@ pub(crate) fn render(ctx: &Context<'_>, plan: &Plan) -> String {
     xml.empty("PropertyGroup", &[("Label", "UserMacros")]);
     xml.start("PropertyGroup", &[]);
     xml.text("_ProjectFileVersion", &[], "10.0.20506.1");
-    if plan.items.values().any(|item| item.kind == Kind::Custom) {
-        xml.text("CustomBuildBeforeTargets", &[], "ClCompile;ResourceCompile");
-    }
     for name in &settings.configs {
         if let Some(config) = plan.configs.get(name) {
             let condition = settings.condition(name);
@@ -306,12 +303,15 @@ pub(crate) fn render(ctx: &Context<'_>, plan: &Plan) -> String {
         write_project_imports(&mut xml, ctx, target);
     }
     if !project.dependencies.is_empty() {
-        xml.start("ItemGroup", &[]);
-        for dep in project
+        // As in CMake, `ZERO_CHECK` comes first, then the other projects by name.
+        let mut dependencies = project
             .dependencies
             .iter()
             .filter_map(|&index| ctx.projects.get(index))
-        {
+            .collect::<Vec<_>>();
+        dependencies.sort_by_key(|dep| (dep.name != "ZERO_CHECK", dep.name.clone()));
+        xml.start("ItemGroup", &[]);
+        for dep in dependencies {
             let path = msbuild(&windows(&dep.path_from(&project.dir)));
             let mut attrs = vec![("Include", path.as_str())];
             let condition;

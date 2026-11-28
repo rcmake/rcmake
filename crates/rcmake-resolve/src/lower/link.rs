@@ -1,5 +1,7 @@
 //! Link and archive rules.
 
+use std::collections::HashSet;
+
 use indexmap::IndexSet;
 use rcmake_base::{BString, list, path_lex::Lexical, shell::quote, truth};
 use rcmake_diag::{PolicyId, PolicyStatus};
@@ -795,8 +797,19 @@ pub(super) fn link(
             }
         }
     }
+    // `cmGeneratorTarget::HasSOName`: a defined soname flag gives a DLL
+    // platform library its file name as the soname.
     let soname = if kind == LinkKind::SharedLibrary {
-        artifacts.soname_file.as_ref()
+        artifacts.soname_file.as_ref().or_else(|| {
+            let flag = [b"CMAKE_SHARED_LIBRARY_SONAME_", language, b"_FLAG"].concat();
+            (definition(model, target.dir, &flag).is_some()
+                && !target
+                    .props
+                    .get(b"NO_SONAME")
+                    .is_some_and(|v| truth::is_on(v)))
+            .then_some(artifacts.file.as_ref())
+            .flatten()
+        })
     } else {
         None
     };
@@ -1445,6 +1458,14 @@ fn link_libraries(
         .filter(|f| f.role != LinkFragmentRole::Flags);
     let windows = super::shell::windows_host(model, target.dir);
     let mut libraries = linked_libraries(step, windows);
+    // A bare spelling such as `other.lib` can be a plain library name, which is no file.
+    if libraries
+        .iter()
+        .any(|path| !path.contains(&b'/') && !path.contains(&b'\\'))
+    {
+        let names = plain_library_names(model, target, config, step, usage, windows);
+        libraries.retain(|path| !names.contains(path));
+    }
     let feature_files =
         feature_wrapped_library_files(model, target, config, step, usage, &libraries, windows);
     libraries.extend(feature_files);
@@ -1694,7 +1715,16 @@ fn feature_wrapped_library_files(
             return;
         }
         let path = match &item.kind {
-            crate::usage::ResolvedLinkKind::Raw if library_file(&item.text.value) => {
+            crate::usage::ResolvedLinkKind::Raw
+                if library_file(&item.text.value)
+                    && crate::resolve_link::plain_library_spelling(
+                        model,
+                        target,
+                        &step.language,
+                        &item.text.value,
+                    )
+                    .is_none() =>
+            {
                 Some(build_relative(model, &item.text.value))
             }
             crate::usage::ResolvedLinkKind::Library(dep) => {
@@ -1740,6 +1770,70 @@ fn feature_wrapped_library_files(
         }
     }
     files
+}
+
+/// Return the link-line spellings of the plain library names that `target` links.
+///
+/// `cmComputeLinkInformation::AddUserItem` adds no file dependency for a plain name such as
+/// `other`, which MSVC spells `other.lib`. A spelling that a full path or an object file also
+/// gives, such as `${CMAKE_BINARY_DIR}/other.lib` on a non-Windows Ninja build, is not
+/// returned, so that file stays a dependency.
+fn plain_library_names(
+    model: &ProjectModel,
+    target: &Target,
+    config: &ConfigId,
+    step: &LinkStep,
+    usage: &mut UsageResolver<'_>,
+    windows: bool,
+) -> HashSet<BString> {
+    let mut names = HashSet::new();
+    let Some(id) = model.find_target(target.dir, &target.name) else {
+        return names;
+    };
+    let ctx = EvalContext {
+        config: config.clone(),
+        link_language: Some(step.language.clone()),
+        ..EvalContext::default()
+    };
+    let Ok(items) = usage.ordered_links(id, &ctx) else {
+        return names;
+    };
+    let usage: &UsageResolver<'_> = usage;
+    let mut files = HashSet::new();
+    let mut visit = |item: &crate::usage::ResolvedLinkItem| {
+        let value = item.text.value.as_slice();
+        match &item.kind {
+            crate::usage::ResolvedLinkKind::Raw => {
+                if let Some(spelling) = crate::resolve_link::plain_library_spelling(
+                    model,
+                    target,
+                    &step.language,
+                    value,
+                ) {
+                    names.extend(link_fragment_args(&spelling, windows).unwrap_or_default());
+                } else if value.contains(&b'/') && !value.starts_with(b"-") {
+                    let path = build_relative(model, value);
+                    files.insert(BString::from([b"./".as_slice(), &path].concat()));
+                    files.insert(path);
+                }
+            }
+            crate::usage::ResolvedLinkKind::ObjectFile => {
+                files.insert(crate::resolve_link::object_file_link_path(
+                    model, usage, None, config, value,
+                ));
+            }
+            _ => {}
+        }
+    };
+    for item in &items {
+        if let crate::usage::ResolvedLinkKind::Group { members, .. } = &item.kind {
+            members.iter().for_each(&mut visit);
+        } else {
+            visit(item.as_ref());
+        }
+    }
+    names.retain(|name| !files.contains(name));
+    names
 }
 
 fn is_object_file_path(path: &[u8]) -> bool {
@@ -1793,6 +1887,113 @@ mod tests {
     use rcmake_model::{DirId, ProjectModel, Target, TargetKind, TargetOrigin};
 
     use super::*;
+
+    /// Return the file inputs of the `app` link step, with `app` linking `items`.
+    fn app_link_files(
+        system: &[(&str, &str)],
+        items: &[&str],
+    ) -> Result<Vec<BString>, Box<dyn std::error::Error>> {
+        use rcmake_host::PureHost;
+        use rcmake_model::{BT, LinkItem};
+
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        model.generator = Some(GeneratorKind::Ninja);
+        for &(name, value) in system {
+            model.global.props.set(name.into(), value.into());
+        }
+        let mut app = Target::new(
+            "app".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        app.sources
+            .push(BT::new("main.c".into(), Default::default()));
+        app.usage.link_libraries = Some(
+            items
+                .iter()
+                .map(|&item| LinkItem {
+                    text: BT::new(item.into(), Default::default()),
+                    lookup_dir: DirId::ROOT,
+                    opens_lookup_scope: false,
+                    closes_lookup_scope: false,
+                    scope: None,
+                })
+                .collect(),
+        );
+        model.add_target(app)?;
+        let host = PureHost::default();
+        host.seed_file(
+            std::path::Path::new("/src/main.c"),
+            b"int main(void){return 0;}\n",
+        )?;
+        let result = crate::resolve(&model, &host, &[])?;
+        let (inputs, implicit_inputs) = result.graphs[0]
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                BuildStep::Link {
+                    step,
+                    inputs,
+                    implicit_inputs,
+                    ..
+                } if step.output.ends_with(b"app.exe") || step.output == "app" => {
+                    Some((inputs, implicit_inputs))
+                }
+                _ => None,
+            })
+            .ok_or("missing app link step")?;
+        Ok(inputs.iter().chain(implicit_inputs).cloned().collect())
+    }
+
+    const MSVC: &[(&str, &str)] = &[
+        ("CMAKE_SYSTEM_NAME", "Windows"),
+        ("CMAKE_C_COMPILER", "cl.exe"),
+        ("CMAKE_C_COMPILER_ID", "MSVC"),
+    ];
+
+    #[test]
+    fn msvc_plain_library_names_are_not_ninja_link_inputs_but_build_root_files_are()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let files = app_link_files(MSVC, &["other", "SLD", "/out/foo.obj", "/out/foo.lib"])?;
+        for name in ["other.lib", "SLD.lib"] {
+            assert!(
+                !files.iter().any(|file| file == name),
+                "{name} in {files:?}"
+            );
+        }
+        assert!(files.iter().any(|file| file == "foo.obj"), "{files:?}");
+        assert!(
+            files
+                .iter()
+                .any(|file| file == "foo.lib" || file == "./foo.lib"),
+            "{files:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn build_root_msvc_named_files_stay_ninja_link_inputs_without_a_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let linux = [
+            ("CMAKE_SYSTEM_NAME", "Linux"),
+            ("CMAKE_C_COMPILER", "/usr/bin/cc"),
+            ("CMAKE_C_COMPILER_ID", "GNU"),
+        ];
+        // `/out/foo.lib` and `/out/bar.obj` shorten to `foo.lib` and `bar.obj` in the build
+        // root. The plain name `foo.lib` has the same spelling, but the full path stays.
+        let files = app_link_files(
+            &linux,
+            &["/out/foo.lib", "/out/bar.obj", "foo.lib", "baz.lib"],
+        )?;
+        assert!(files.iter().any(|file| file == "foo.lib"), "{files:?}");
+        assert!(files.iter().any(|file| file == "bar.obj"), "{files:?}");
+        assert!(!files.iter().any(|file| file == "baz.lib"), "{files:?}");
+        Ok(())
+    }
 
     #[test]
     fn append_flag_skips_whitespace_only_and_preserves_non_blank_spaces() {

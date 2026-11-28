@@ -173,7 +173,9 @@ pub(super) fn abstract_targets(
                 ) {
                 ArtifactSet {
                     file: artifact(ArtifactKind::File),
-                    import_file: artifact(ArtifactKind::ImportFile),
+                    import_file: has_import_library(model, raw, &config)
+                        .then(|| artifact(ArtifactKind::ImportFile))
+                        .flatten(),
                     ..Default::default()
                 }
             } else {
@@ -203,6 +205,63 @@ pub(super) fn abstract_targets(
             }
         })
         .collect()
+}
+
+/// Return whether the platform gives `raw` an import library
+/// (`cmGeneratorTarget::HasImportLibrary`). An `IMPORTED_IMPLIB` stub of a
+/// Linux shared library is not an import library.
+fn has_import_library(model: &ProjectModel, raw: &Target, config: &rcmake_genex::ConfigId) -> bool {
+    let set = |name: &[u8]| {
+        model
+            .definition(raw.dir, name)
+            .is_some_and(|value| !value.is_empty() && !value.ends_with(b"-NOTFOUND"))
+    };
+    let exports = raw
+        .props
+        .get(b"ENABLE_EXPORTS")
+        .is_some_and(|value| is_on(value));
+    let shared = raw.kind == TargetKind::SharedLibrary;
+    let executable_exports = raw.kind == TargetKind::Executable && exports;
+    let dll_platform = model
+        .definition(raw.dir, b"CMAKE_IMPORT_LIBRARY_SUFFIX")
+        .is_some_and(|suffix| !suffix.is_empty());
+    let aix = model
+        .definition(raw.dir, b"CMAKE_SYSTEM_NAME")
+        .is_some_and(|name| name == "AIX" || name == "OS400");
+    let text_stubs = model
+        .definition(raw.dir, b"APPLE")
+        .is_some_and(|value| is_on(value))
+        && set(b"CMAKE_TAPI")
+        && shared
+        && exports
+        && generates_text_stubs(model, raw);
+    (dll_platform && (shared || executable_exports) && !managed_only(raw, config))
+        || (aix && executable_exports)
+        || text_stubs
+}
+
+/// Xcode writes `.tbd` stubs unless the `GENERATE_TEXT_BASED_STUBS` attribute
+/// is set to a value other than `YES`. Other generators always write them.
+fn generates_text_stubs(model: &ProjectModel, raw: &Target) -> bool {
+    if model.generator != Some(GeneratorKind::Xcode) {
+        return true;
+    }
+    raw.props
+        .get(b"XCODE_ATTRIBUTE_GENERATE_TEXT_BASED_STUBS")
+        .or_else(|| model.definition(raw.dir, b"CMAKE_XCODE_ATTRIBUTE_GENERATE_TEXT_BASED_STUBS"))
+        .is_none_or(|value| value == "YES")
+}
+
+/// A managed-only imported assembly has no import library
+/// (`IMPORTED_COMMON_LANGUAGE_RUNTIME` other than empty or `netcore`). The
+/// property uses the mapped configuration of the import information.
+fn managed_only(raw: &Target, config: &rcmake_genex::ConfigId) -> bool {
+    let key = b"IMPORTED_COMMON_LANGUAGE_RUNTIME".as_slice();
+    rcmake_resolve::usage::import_info_config(raw, config)
+        .filter(|selected| !selected.is_empty())
+        .and_then(|selected| raw.props.get(&[key, b"_", &selected].concat()))
+        .or_else(|| raw.props.get(key))
+        .is_some_and(|value| !value.is_empty() && value != "netcore")
 }
 
 impl FileApi<'_, '_> {
@@ -1223,6 +1282,149 @@ mod tests {
         assert!(
             !build_only_frags.iter().any(|f| f == "-L/toolchain/cxx"),
             "{build_only_frags:?}"
+        );
+        Ok(())
+    }
+
+    fn imported_implib_artifacts(
+        vars: &[(&str, &str)],
+        exports: bool,
+    ) -> Result<ArtifactSet, Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.generator = Some(GeneratorKind::Ninja);
+        model.set_root_dirs("/src".into(), "/build".into());
+        for (name, value) in vars {
+            model
+                .dir_mut(DirId::ROOT)
+                .vars
+                .insert((*name).into(), (*value).into());
+        }
+        let mut imported = Target::new(
+            "import_framework".into(),
+            TargetKind::SharedLibrary,
+            TargetOrigin::Imported(rcmake_model::ImportedVisibility::Local),
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        imported.props.set(
+            "IMPORTED_LOCATION".into(),
+            "/usr/Frameworks/Foo.framework/Foo".into(),
+        );
+        imported.props.set(
+            "IMPORTED_IMPLIB".into(),
+            "/usr/Frameworks/Foo.framework/Foo.lib".into(),
+        );
+        if exports {
+            imported.props.set("ENABLE_EXPORTS".into(), "ON".into());
+        }
+        model.add_target(imported)?;
+        let abstract_targets = super::abstract_targets(&model, b"", &[]);
+        let target = abstract_targets
+            .into_iter()
+            .find(|target| target.metadata.name == "import_framework")
+            .ok_or("missing abstract target")?;
+        Ok(target.artifacts)
+    }
+
+    #[test]
+    fn imported_implib_is_an_artifact_only_where_cmake_has_import_libraries()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let linux = imported_implib_artifacts(&[("CMAKE_SYSTEM_NAME", "Linux")], false)?;
+        assert_eq!(
+            linux.file,
+            Some(rcmake_base::BString::from(
+                "/usr/Frameworks/Foo.framework/Foo"
+            ))
+        );
+        assert_eq!(linux.import_file, None, "Linux has no import library");
+
+        let windows = imported_implib_artifacts(
+            &[
+                ("CMAKE_SYSTEM_NAME", "Windows"),
+                ("CMAKE_IMPORT_LIBRARY_SUFFIX", ".lib"),
+            ],
+            false,
+        )?;
+        assert_eq!(
+            windows.import_file,
+            Some(rcmake_base::BString::from(
+                "/usr/Frameworks/Foo.framework/Foo.lib"
+            ))
+        );
+
+        let apple = [
+            ("CMAKE_SYSTEM_NAME", "Darwin"),
+            ("APPLE", "1"),
+            ("CMAKE_TAPI", "/usr/bin/tapi"),
+        ];
+        let stubs = imported_implib_artifacts(&apple, true)?;
+        assert_eq!(
+            stubs.import_file,
+            Some(rcmake_base::BString::from(
+                "/usr/Frameworks/Foo.framework/Foo.lib"
+            ))
+        );
+        let no_exports = imported_implib_artifacts(&apple, false)?;
+        assert_eq!(
+            no_exports.import_file, None,
+            "no text stubs without ENABLE_EXPORTS"
+        );
+        Ok(())
+    }
+
+    fn mapped_import_file(
+        runtime: &str,
+    ) -> Result<Option<rcmake_base::BString>, Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.generator = Some(GeneratorKind::Ninja);
+        model.set_root_dirs("/src".into(), "/build".into());
+        for (name, value) in [
+            ("CMAKE_SYSTEM_NAME", "Windows"),
+            ("CMAKE_IMPORT_LIBRARY_SUFFIX", ".lib"),
+        ] {
+            model
+                .dir_mut(DirId::ROOT)
+                .vars
+                .insert(name.into(), value.into());
+        }
+        let mut assembly = Target::new(
+            "assembly".into(),
+            TargetKind::SharedLibrary,
+            TargetOrigin::Imported(rcmake_model::ImportedVisibility::Local),
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        for (name, value) in [
+            ("IMPORTED_CONFIGURATIONS", "RELEASE"),
+            ("MAP_IMPORTED_CONFIG_DEBUG", "Release"),
+            ("IMPORTED_LOCATION_RELEASE", "/sdk/assembly.dll"),
+            ("IMPORTED_IMPLIB_RELEASE", "/sdk/assembly.lib"),
+            ("IMPORTED_COMMON_LANGUAGE_RUNTIME_RELEASE", runtime),
+        ] {
+            assembly.props.set(name.into(), value.into());
+        }
+        model.add_target(assembly)?;
+        let target = super::abstract_targets(&model, b"Debug", &[])
+            .into_iter()
+            .find(|target| target.metadata.name == "assembly")
+            .ok_or("missing abstract target")?;
+        Ok(target.artifacts.import_file)
+    }
+
+    #[test]
+    fn mapped_managed_only_assembly_has_no_import_library() -> Result<(), Box<dyn std::error::Error>>
+    {
+        assert_eq!(
+            mapped_import_file("pure")?,
+            None,
+            "Debug maps to a managed Release"
+        );
+        assert_eq!(
+            mapped_import_file("netcore")?,
+            Some(rcmake_base::BString::from("/sdk/assembly.lib")),
+            "a mixed assembly keeps its import library"
         );
         Ok(())
     }

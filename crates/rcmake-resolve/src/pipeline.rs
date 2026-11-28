@@ -23,7 +23,9 @@ use crate::{
     },
     target::resolve_target,
     unity,
-    usage::{MemoSnapshot, ResolvedLinkItem, ResolvedLinkKind, UsageResolver, handle},
+    usage::{
+        ArtifactCycleKey, MemoSnapshot, ResolvedLinkItem, ResolvedLinkKind, UsageResolver, handle,
+    },
 };
 
 mod autogen;
@@ -696,7 +698,25 @@ struct TargetResolveWork {
     dir: DirId,
     diag_events: Vec<DiagEvent>,
     provenance: Option<Provenance>,
+    /// Artifact name cycles found while the target resolved, in discovery order.
+    cycles: Vec<(ArtifactCycleKey, ResolveError)>,
     outcome: TargetResolveOutcome,
+}
+
+/// Report the artifact name cycle errors whose target, configuration, and class were not
+/// reported yet, in order. Return the last reported error.
+fn report_new_cycles(
+    paths: &SourcePaths<'_>,
+    reported: &mut IndexSet<ArtifactCycleKey>,
+    cycles: Vec<(ArtifactCycleKey, ResolveError)>,
+) -> Result<Option<ResolveError>, ResolveError> {
+    let mut last = None;
+    for (key, error) in cycles {
+        if reported.insert(key) {
+            last = Some(report_target_error(paths, error)?);
+        }
+    }
+    Ok(last)
 }
 
 /// Return `true` when a single `COMPILE_FEATURES` / `INTERFACE_COMPILE_FEATURES`
@@ -1003,14 +1023,23 @@ fn resolve_targets(
     let mut configured = ConfigTargets::default();
     let mut usage = UsageResolver::with_source_paths(model, paths);
     usage.provenance = provenance.then(Provenance::default);
-    // CMake reports the evaluation errors of each target and then fails.
+    // CMake reports the evaluation errors of each target and then fails. An artifact name
+    // cycle is such an error, and evaluation continues with an empty name.
+    usage.record_artifact_cycles();
+    let mut reported_cycles = IndexSet::new();
     let mut failed = None;
     if workers <= 1 || non_imported.len() <= 1 {
         for (id, target) in non_imported {
             let resolved = usage
                 .validate_compatible_declarations(id, &ctx, paths)
                 .and_then(|()| resolve_target(model, paths, &mut usage, id, target, &ctx));
+            let cycles = usage.take_artifact_cycle_errors();
+            let cycle_error = report_new_cycles(paths, &mut reported_cycles, cycles)?;
             let (mut facts, target_inputs) = match resolved {
+                Ok(_) if cycle_error.is_some() => {
+                    failed = cycle_error;
+                    continue;
+                }
                 Ok(resolved) => resolved,
                 Err(error) => {
                     failed = Some(report_target_error(paths, error)?);
@@ -1050,6 +1079,7 @@ fn resolve_targets(
             let buffered = BufferedHost::new(host, &events);
             let worker_paths = SourcePaths::for_worker(&buffered, shared_index, &events);
             let mut worker_usage = template.build(Some(&worker_paths), provenance);
+            worker_usage.record_artifact_cycles();
             let mut outputs = Vec::with_capacity(chunk.len());
             for &(id, target) in chunk {
                 worker_paths.reset_local_dedup();
@@ -1077,6 +1107,7 @@ fn resolve_targets(
                     }
                     Err(error) => TargetResolveOutcome::ResolveErr(error),
                 };
+                let cycles = worker_usage.take_artifact_cycle_errors();
                 let diag_events = events.take_events();
                 let target_provenance = worker_usage.provenance.as_mut().map(std::mem::take);
                 outputs.push(TargetResolveWork {
@@ -1084,6 +1115,7 @@ fn resolve_targets(
                     dir: target.dir,
                     diag_events,
                     provenance: target_provenance,
+                    cycles,
                     outcome,
                 });
             }
@@ -1096,7 +1128,12 @@ fn resolve_targets(
                 if let (Some(dest), Some(src)) = (&mut usage.provenance, work.provenance) {
                     dest.extend(src);
                 }
+                let cycle_error = report_new_cycles(paths, &mut reported_cycles, work.cycles)?;
                 let (facts, target_inputs) = match work.outcome {
+                    TargetResolveOutcome::Ok(_) if cycle_error.is_some() => {
+                        failed = cycle_error;
+                        continue;
+                    }
                     TargetResolveOutcome::Ok(boxed) => *boxed,
                     TargetResolveOutcome::ResolveErr(error) => {
                         failed = Some(report_target_error(paths, error)?);
@@ -1119,6 +1156,11 @@ fn resolve_targets(
                 configured.inputs.insert(work.id, target_inputs);
             }
         }
+    }
+    // Later queries of this session report a cycle as an error again.
+    let late_cycles = usage.stop_recording_artifact_cycles();
+    if let Some(error) = report_new_cycles(paths, &mut reported_cycles, late_cycles)? {
+        failed = Some(error);
     }
     if let Some(error) = failed {
         return Err(error);

@@ -669,6 +669,7 @@ impl IdeCompile {
                 })
                 .collect();
             collect_sources(
+                self.flavor,
                 facts,
                 model.dir(target.dir),
                 paths,
@@ -707,6 +708,7 @@ pub(crate) fn include(entry: &InterfaceInclude, flavor: IdeFlavor) -> IdeInclude
 }
 
 fn collect_sources(
+    flavor: IdeFlavor,
     facts: &mut IdeFacts,
     dir: &rcmake_model::Directory,
     paths: &SourcePaths<'_>,
@@ -762,6 +764,20 @@ fn collect_sources(
                 (IdeSourceKind::Header, None)
             } else if let Some((language, compile)) = compiled.swap_remove(&path) {
                 (IdeSourceKind::Compile { language }, compile)
+            } else if let Some(language) = inputs
+                .unity_members
+                .get(&path)
+                .filter(|_| flavor == IdeFlavor::VisualStudio)
+            {
+                // Visual Studio lists each unity member as `ClCompile` and builds it through
+                // the unity file. Xcode compiles every `Compile` source, so there a member
+                // stays a plain file.
+                (
+                    IdeSourceKind::Compile {
+                        language: language.clone(),
+                    },
+                    None,
+                )
             } else if paths.object_owner(&path).is_some() {
                 (IdeSourceKind::Object, None)
             } else if external_object(dir, &path) {

@@ -1242,3 +1242,46 @@ fn invalid_xml_names_fall_back_to_the_default_elements() {
     assert!(!project.contains("Bad Type"));
     assert!(!project.contains("&lt;Tool"));
 }
+
+#[test]
+fn project_references_put_zero_check_first_then_order_by_name() {
+    let (source, bin) = work_dirs();
+    let host = PureHost::new(bin.clone(), bin.join("cmake"));
+    let mut model = model_for(VsVersion::Vs17, &source, &bin);
+    external(&mut model, "external", "external.csproj", &[]);
+    external(&mut model, "AAA", "aaa.project", &[]);
+    generate(
+        VsVersion::Vs17,
+        &GenerationResult::default(),
+        &model,
+        &host,
+        &bin,
+    )
+    .expect("generate solution");
+    let all_build = contents(&host, &bin, "ALL_BUILD.vcxproj");
+    let names: Vec<_> = all_build
+        .split("<ProjectReference ")
+        .skip(1)
+        .map(|entry| element(entry, "<Name>", "</Name>"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "<Name>ZERO_CHECK</Name>",
+            "<Name>AAA</Name>",
+            "<Name>external</Name>"
+        ],
+        "{all_build}"
+    );
+    // The include_external_msproject `VSCSharpReference` check matches from
+    // the C# reference to the last `</ProjectReference>`, so no other
+    // reference may follow it.
+    let tail = all_build
+        .split_once(r#"<ProjectReference Include="external.csproj">"#)
+        .map(|(_, tail)| tail)
+        .expect("C# reference");
+    let tail = tail
+        .get(..tail.rfind("</ProjectReference>").expect("end"))
+        .unwrap_or_default();
+    assert!(!tail.contains("<ReferenceOutputAssembly>"), "{all_build}");
+}

@@ -1642,3 +1642,80 @@ fn sources_query_reports_an_invalid_expression_in_a_dependency_link_interface() 
     let memoized = UsageResolver::new(&model).with_objects_memo();
     assert_eq!(memoized.target_objects(top, &config, None), None);
 }
+
+/// A Windows model whose C linker writes PDB files.
+fn pdb_model() -> ProjectModel {
+    let mut model = model("Windows");
+    model
+        .global
+        .props
+        .set("CMAKE_C_LINKER_SUPPORTS_PDB".into(), "ON".into());
+    model
+}
+
+/// An executable that links as C.
+fn pdb_executable(model: &mut ProjectModel, name: &str) -> TargetId {
+    let id = add(model, name, TargetKind::Executable);
+    prop(model, id, "LINKER_LANGUAGE", "C");
+    id
+}
+
+/// Look up the PDB file name of `id` twice in one session that records artifact name
+/// cycles. Return both names and the recorded cycle messages.
+fn pdb_names_twice(model: &ProjectModel, id: TargetId) -> (Vec<Option<BString>>, Vec<String>) {
+    let mut resolver = UsageResolver::new(model);
+    resolver.record_artifact_cycles();
+    let config = ConfigId("Debug".into());
+    let names = (0..2)
+        .map(|_| resolver.artifact(id, ArtifactKind::PdbFile, ArtifactPart::Name, &config))
+        .collect();
+    let errors = resolver
+        .take_artifact_cycle_errors()
+        .into_iter()
+        .map(|(_, error)| error.to_string())
+        .collect();
+    (names, errors)
+}
+
+/// `cmGeneratorTarget::GetPDBOutputName` stores the finished name over the empty name of
+/// the lookup in progress. For `prefix$<TARGET_PDB_FILE_NAME:t>` the inner lookup reports
+/// the cycle and gets the empty name, and the outer lookup finishes with a nonempty name.
+/// A later lookup gets that name and reports nothing.
+#[test]
+fn a_pdb_name_cycle_with_a_nonempty_result_keeps_the_finished_name() {
+    let mut model = pdb_model();
+    let t = pdb_executable(&mut model, "t");
+    prop(&mut model, t, "PDB_NAME", "prefix$<TARGET_PDB_FILE_NAME:t>");
+    let (names, errors) = pdb_names_twice(&model, t);
+    assert_eq!(errors.len(), 1, "{errors:?} {names:?}");
+    assert!(
+        errors[0].contains("Target 't' PDB_NAME depends on itself."),
+        "{errors:?}"
+    );
+    // The inner `$<TARGET_PDB_FILE_NAME:t>` is `.pdb` around the empty name.
+    let finished = Some(BString::from("prefix.pdb.pdb"));
+    assert_eq!(names, [finished.clone(), finished]);
+}
+
+/// `empty1` of upstream `GenEx-TARGET_FILE/PDB_NAME-recursion.cmake` finishes with the
+/// nonempty name `.pdb`, so a later lookup gets that name and reports nothing. The
+/// resolve tests in `artifact_cycles` check the reports of both upstream targets.
+#[test]
+fn pdb_name_recursion_of_empty1_keeps_the_name_that_cmake_stores() {
+    let mut model = pdb_model();
+    let empty1 = pdb_executable(&mut model, "empty1");
+    prop(
+        &mut model,
+        empty1,
+        "PDB_NAME",
+        "$<TARGET_PDB_FILE_NAME:empty1>",
+    );
+    let (names, errors) = pdb_names_twice(&model, empty1);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("Target 'empty1' PDB_NAME depends on itself."),
+        "{errors:?}"
+    );
+    let finished = Some(BString::from(".pdb.pdb"));
+    assert_eq!(names, [finished.clone(), finished]);
+}

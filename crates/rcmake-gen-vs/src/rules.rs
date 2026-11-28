@@ -10,7 +10,11 @@ pub(crate) struct Rule {
     pub(crate) inputs: Vec<String>,
     pub(crate) outputs: Vec<String>,
     pub(crate) message: String,
-    pub(crate) always: bool,
+    /// The rule is the command of a utility target (`add_custom_target`).
+    /// As in CMake, it gets the symbolic output
+    /// `<binary directory>/CMakeFiles/<target>`, which no command creates,
+    /// so MSBuild runs the rule on each build.
+    pub(crate) utility: bool,
     /// MSBuild can run this rule in parallel with others (`BuildInParallel`).
     pub(crate) parallel: bool,
 }
@@ -44,7 +48,7 @@ impl From<&IdeCustomStep> for Rule {
                 .comment
                 .as_ref()
                 .map_or_else(String::new, |value| string(value)),
-            always: step.always_run || step.outputs.is_empty(),
+            utility: step.always_run || step.outputs.is_empty(),
             parallel: false,
         }
     }
@@ -127,31 +131,34 @@ pub(crate) fn set_path(run_path: &str) -> String {
     format!("set \"PATH={path};%PATH%\"")
 }
 
+/// Write the `CustomBuild` metadata of `rule` for one configuration, in the
+/// order of CMake (`WriteCustomRuleCpp`).
+///
+/// A utility rule has an empty `Message` when it has no `COMMENT`, as in
+/// CMake. Its output is symbolic, so `VerifyInputsAndOutputsExist` is
+/// `false`: Visual Studio 16.4 and later warn when an output is missing.
 pub(crate) fn metadata(xml: &mut Writer, rule: &Rule, condition: &str, run_path: Option<&str>) {
     let attrs = [("Condition", condition)];
     if rule.parallel {
         xml.text("BuildInParallel", &attrs, "true");
     }
-    xml.text("Command", &attrs, &script(&rule.commands, run_path));
-    if !rule.message.is_empty() {
+    if !rule.message.is_empty() || rule.utility {
         xml.text("Message", &attrs, &msbuild(&rule.message));
     }
-    if !rule.inputs.is_empty() {
-        let inputs = path_list(&rule.inputs);
-        xml.text(
-            "AdditionalInputs",
-            &attrs,
-            &format!("{inputs};%(AdditionalInputs)"),
-        );
-    }
+    xml.text("Command", &attrs, &script(&rule.commands, run_path));
+    let inputs = if rule.inputs.is_empty() {
+        "%(AdditionalInputs)".to_owned()
+    } else {
+        format!("{};%(AdditionalInputs)", path_list(&rule.inputs))
+    };
+    xml.text("AdditionalInputs", &attrs, &inputs);
     if !rule.outputs.is_empty() {
         xml.text("Outputs", &attrs, &path_list(&rule.outputs));
     }
-    if rule.always {
-        xml.text("BuildAlways", &attrs, "true");
+    xml.text("LinkObjects", &attrs, "false");
+    if rule.utility {
         xml.text("VerifyInputsAndOutputsExist", &attrs, "false");
     }
-    xml.text("LinkObjects", &attrs, "false");
 }
 
 fn path_list(paths: &[String]) -> String {
@@ -214,7 +221,7 @@ pub(crate) fn regeneration(
         inputs: inputs.to_vec(),
         outputs: stamps.to_vec(),
         message: "Checking Build System".into(),
-        always: false,
+        utility: false,
         parallel: false,
     }
 }

@@ -174,11 +174,18 @@ pub(crate) fn resolve_target<'a>(
             };
             source.value = value;
         }
-        if !inputs.sources.insert(source.value.clone())
-            || unity
-                .and_then(|plan| plan.file_for_source(&source.value, &ctx.config))
-                .is_some()
+        if !inputs.sources.insert(source.value.clone()) {
+            continue;
+        }
+        // A unity member gets no compile unit of its own: its unity file compiles it.
+        if let Some(plan) = unity
+            && let Some(file) = plan.file_for_source(&source.value, &ctx.config)
         {
+            if let Some(unity_file) = plan.files.get(file) {
+                inputs
+                    .unity_members
+                    .insert(source.value.clone(), unity_file.language.clone());
+            }
             continue;
         }
         let owner = paths.object_owner(&source.value);

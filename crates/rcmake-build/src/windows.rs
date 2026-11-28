@@ -5,13 +5,17 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rcmake_base::{BString, ByteSlice, shell::quote};
+use rcmake_base::{
+    BString, ByteSlice,
+    shell::{quote, windows_argument},
+};
 use rcmake_host::{CommandSpec, Host, HostError, WriteMode, path};
 use rcmake_resolve::Invocation;
 
 use crate::create_dir_cached;
 
 mod batch;
+mod inline;
 
 pub(super) fn absolute(base: &Path, value: &[u8]) -> PathBuf {
     // PureHost accepts drive and UNC paths on all platforms.
@@ -63,32 +67,100 @@ pub(super) fn prepare_outputs(
     Ok(())
 }
 
-pub(super) fn shell_command(
+/// Files that one build command uses and that go away after it runs.
+///
+/// The files are removed when the value drops, also when an error or a panic
+/// stops the command early. [`TempFiles::remove`] removes them and reports
+/// the first error.
+pub(super) struct TempFiles<'a> {
+    host: &'a dyn Host,
+    files: Vec<PathBuf>,
+}
+
+impl<'a> TempFiles<'a> {
+    pub(super) fn new(host: &'a dyn Host) -> Self {
+        Self {
+            host,
+            files: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, file: PathBuf) {
+        self.files.push(file);
+    }
+
+    /// Remove the files now. Return the first error.
+    pub(super) fn remove(mut self) -> Result<(), HostError> {
+        std::mem::take(&mut self.files)
+            .iter()
+            .map(|file| self.host.remove_file(file))
+            .fold(Ok(()), Result::and)
+    }
+}
+
+impl Drop for TempFiles<'_> {
+    fn drop(&mut self) {
+        for file in &self.files {
+            // An earlier error or panic explains the failure. A file left
+            // behind does not.
+            let _ = self.host.remove_file(file);
+        }
+    }
+}
+
+/// Write the batch script of `command`, and the NMake inline files that it
+/// uses, to `cwd`.
+///
+/// Return the `cmd.exe` command and the files to remove after it runs. The
+/// result does not include the inline files that a `<<KEEP` marker keeps.
+pub(super) fn shell_command<'a>(
+    host: &'a dyn Host,
+    cwd: &Path,
+    base_env: &[(BString, BString)],
+    command: BatchRule<'_>,
+    created_dirs: &mut HashSet<PathBuf>,
+) -> Result<(CommandSpec, TempFiles<'a>), HostError> {
+    let mut files = TempFiles::new(host);
+    let command = write_command(host, cwd, base_env, command, created_dirs, &mut files)?;
+    Ok((command, files))
+}
+
+fn write_command(
     host: &dyn Host,
     cwd: &Path,
     base_env: &[(BString, BString)],
     command: BatchRule<'_>,
     created_dirs: &mut HashSet<PathBuf>,
-) -> Result<(CommandSpec, PathBuf), HostError> {
-    // cmd.exe uses its own parser for /C. Put the script in a file so that the
-    // native process adapter only needs to pass simple arguments.
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let pid = host.system().pid;
-    let mut contents = Vec::from(b"@echo off\r\n".as_slice());
-    match command {
+    files: &mut TempFiles<'_>,
+) -> Result<CommandSpec, HostError> {
+    let (rule, lowered) = match command {
         BatchRule::Native(rule) => {
             if rule.contains(&0) {
                 return Err(HostError::unsupported(
                     "The Windows build rule contains a null byte.",
                 ));
             }
-            contents.extend_from_slice(rule);
+            (rule, false)
         }
-        BatchRule::Lowered(rule) => {
-            contents.extend(batch::render(rule, |args| {
-                prepare_outputs(host, cwd, args, created_dirs)
-            })?);
+        BatchRule::Lowered(rule) => (rule, true),
+    };
+    let substituted;
+    let rule = match inline::pieces(rule) {
+        Some(pieces) => {
+            substituted = with_inline_files(host, cwd, &pieces, lowered, created_dirs, files)?;
+            substituted.as_slice()
         }
+        None => rule,
+    };
+    // cmd.exe uses its own parser for /C. Put the script in a file so that the
+    // native process adapter only needs to pass simple arguments.
+    let mut contents = Vec::from(b"@echo off\r\n".as_slice());
+    if lowered {
+        contents.extend(batch::render(rule, |args| {
+            prepare_outputs(host, cwd, args, created_dirs)
+        })?);
+    } else {
+        contents.extend_from_slice(rule);
     }
     contents.extend_from_slice(b"\r\n");
     let program = base_env
@@ -97,20 +169,80 @@ pub(super) fn shell_command(
             (name.eq_ignore_ascii_case(b"COMSPEC") && !value.is_empty()).then(|| value.clone())
         })
         .unwrap_or_else(|| "cmd.exe".into());
+    let (file, name) = create_unique(host, cwd, "cmd", &contents)?;
+    files.push(file);
+    let args = vec![
+        "/D".into(),
+        "/V:OFF".into(),
+        "/C".into(),
+        format!(".\\{name}").into(),
+    ];
+    Ok(CommandSpec { program, args })
+}
+
+/// Write each inline file block of a rule to a response file, as `nmake`
+/// does, and return the rule with the file paths in place of the blocks.
+///
+/// A block with a file name writes that file in `cwd` and puts the name as
+/// written in the rule. A block without a name gets a unique file.
+fn with_inline_files(
+    host: &dyn Host,
+    cwd: &Path,
+    pieces: &[inline::Piece<'_>],
+    lowered: bool,
+    created_dirs: &mut HashSet<PathBuf>,
+    files: &mut TempFiles<'_>,
+) -> Result<Vec<u8>, HostError> {
+    let mut rule = Vec::new();
+    for piece in pieces {
+        match piece {
+            inline::Piece::Text(text) => rule.extend_from_slice(text),
+            inline::Piece::Body(block) => {
+                let contents = if lowered {
+                    let words = inline::posix_words(block.body);
+                    prepare_outputs(host, cwd, &words, created_dirs)?;
+                    inline::response_file(&words)
+                } else {
+                    [block.body, b"\r\n".as_slice()].concat()
+                };
+                let (file, spelling) = if let Some(name) = block.name {
+                    let file = absolute(cwd, name);
+                    host.write(&file, &contents, WriteMode::Truncate)?;
+                    (file, BString::from(name))
+                } else {
+                    let (file, _) = create_unique(host, cwd, "rsp", &contents)?;
+                    let spelling = path::from_native_cmake(&file);
+                    (file, spelling)
+                };
+                if !block.keep {
+                    files.push(file);
+                }
+                if lowered {
+                    rule.extend_from_slice(&quote(&spelling));
+                } else {
+                    windows_argument(&spelling, &mut rule, false);
+                }
+            }
+        }
+    }
+    Ok(rule)
+}
+
+/// Create a new file in `cwd` with a name that no other build step uses.
+fn create_unique(
+    host: &dyn Host,
+    cwd: &Path,
+    extension: &str,
+    contents: &[u8],
+) -> Result<(PathBuf, String), HostError> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let pid = host.system().pid;
     for _ in 0..64 {
         let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let name = format!("rcmake-build-{pid}-{sequence}.cmd");
+        let name = format!("rcmake-build-{pid}-{sequence}.{extension}");
         let file = cwd.join(&name);
-        match host.write(&file, &contents, WriteMode::CreateNew) {
-            Ok(()) => {
-                let args = vec![
-                    "/D".into(),
-                    "/V:OFF".into(),
-                    "/C".into(),
-                    format!(".\\{name}").into(),
-                ];
-                return Ok((CommandSpec { program, args }, file));
-            }
+        match host.write(&file, contents, WriteMode::CreateNew) {
+            Ok(()) => return Ok((file, name)),
             Err(error) if error.kind == ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }

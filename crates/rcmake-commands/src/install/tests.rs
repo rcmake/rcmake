@@ -1025,6 +1025,96 @@ fn runtime_dependency_installs_register_components() -> TestResult {
 }
 
 #[test]
+fn unnamed_runtime_dependencies_store_filters_at_the_rule_index() -> TestResult {
+    let (_, mut interp) = configure(
+        r#"
+        project(Demo LANGUAGES NONE)
+        set(CMAKE_HOST_SYSTEM_NAME Windows)
+        add_executable(exe main.c)
+        install(TARGETS exe DESTINATION d)
+        install(TARGETS exe DESTINATION d RUNTIME_DEPENDENCIES
+                DIRECTORIES a b PRE_EXCLUDE_REGEXES ".*" POST_INCLUDE_FILES f)
+        "#,
+        0,
+    )?;
+    let mut cx = interp.cx();
+    let model = cx.project();
+    assert_eq!(model.installs.len(), 2);
+    assert!(model.runtime_dependency_installs.is_empty());
+    assert_eq!(
+        model
+            .unnamed_runtime_dependencies
+            .keys()
+            .collect::<Vec<_>>(),
+        [&1]
+    );
+    assert_eq!(
+        model.unnamed_runtime_dependencies.get(&1),
+        Some(&rcmake_model::RuntimeDependencyFilters {
+            // The test interpreter sets all policies to `NEW`.
+            cmp0207: rcmake_diag::PolicyStatus::New,
+            directories: vec!["a".into(), "b".into()],
+            pre_exclude_regexes: vec![".*".into()],
+            post_include_files: vec!["f".into()],
+            ..Default::default()
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn runtime_dependency_rules_keep_the_cmp0207_status_of_their_call() -> TestResult {
+    use rcmake_diag::PolicyStatus;
+
+    let (_, mut interp) = configure(
+        r#"
+        cmake_policy(VERSION 3.10)
+        project(Demo LANGUAGES NONE)
+        set(CMAKE_HOST_SYSTEM_NAME Linux)
+        add_executable(exe main.c)
+        install(TARGETS exe DESTINATION d RUNTIME_DEPENDENCIES)
+        install(RUNTIME_DEPENDENCY_SET unset)
+        cmake_policy(SET CMP0207 OLD)
+        install(TARGETS exe DESTINATION d RUNTIME_DEPENDENCIES)
+        install(RUNTIME_DEPENDENCY_SET old)
+        cmake_policy(SET CMP0207 NEW)
+        install(TARGETS exe DESTINATION d RUNTIME_DEPENDENCIES)
+        install(RUNTIME_DEPENDENCY_SET new)
+        "#,
+        0,
+    )?;
+    let mut cx = interp.cx();
+    let model = cx.project();
+    let unnamed: Vec<_> = model
+        .unnamed_runtime_dependencies
+        .iter()
+        .map(|(index, filters)| (*index, filters.cmp0207))
+        .collect();
+    assert_eq!(
+        unnamed,
+        [
+            (0, PolicyStatus::Warn),
+            (1, PolicyStatus::Old),
+            (2, PolicyStatus::New)
+        ]
+    );
+    let named: Vec<_> = model
+        .runtime_dependency_installs
+        .iter()
+        .map(|set| (set.name.to_string(), set.filters.cmp0207))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("unset".to_owned(), PolicyStatus::Warn),
+            ("old".to_owned(), PolicyStatus::Old),
+            ("new".to_owned(), PolicyStatus::New),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn runtime_dependency_targets_flag_is_recorded_and_rejects_export() -> TestResult {
     let (_, mut interp) = configure(
         "install(TARGETS core RUNTIME_DEPENDENCY_TARGETS DESTINATION lib)",

@@ -294,12 +294,14 @@ fn install(cx: &mut Cx<'_>, input: &[ExpandedArg]) -> CmdResult {
     let mut extra_destinations = Vec::new();
     let mut library_namelink_only = false;
     let mut target_components = None;
+    let mut unnamed_dependencies = None;
     let kind = match *signature {
         b"TARGETS" => {
-            let (kind, namelink_only, components) =
+            let (kind, namelink_only, components, filters) =
                 targets::parse(cx, &mut args, &mut options, &mut extra_destinations)?;
             library_namelink_only = namelink_only;
             target_components = Some(components);
+            unnamed_dependencies = filters;
             kind
         }
         b"FILES" | b"PROGRAMS" | b"DIRECTORY" => {
@@ -413,6 +415,11 @@ fn install(cx: &mut Cx<'_>, input: &[ExpandedArg]) -> CmdResult {
         kind,
         options,
     });
+    if let Some(filters) = unnamed_dependencies {
+        cx.project()
+            .unnamed_runtime_dependencies
+            .insert(index, filters);
+    }
     let section = format!("_RCMAKE_INSTALL_{index}");
     if *signature == b"TARGETS" {
         let mut recorded: Vec<BString> = input.iter().copied().map(BString::from).collect();

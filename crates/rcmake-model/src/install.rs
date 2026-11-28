@@ -1,7 +1,7 @@
 //! Install rules, export sets, build-tree exports, and tests.
 
 use rcmake_base::BString;
-use rcmake_diag::Backtrace;
+use rcmake_diag::{Backtrace, PolicyStatus};
 
 use crate::{BT, DirId, PropertyMap, TargetId};
 
@@ -52,9 +52,14 @@ impl InstallOptions {
     }
 }
 
-/// Filter and search options for `install(RUNTIME_DEPENDENCY_SET ...)`.
+/// Filter, search, and policy options of the `file(GET_RUNTIME_DEPENDENCIES)`
+/// scan of one `install(RUNTIME_DEPENDENCY_SET ...)` or
+/// `install(TARGETS ... RUNTIME_DEPENDENCIES ...)` call.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuntimeDependencyFilters {
+    /// The `CMP0207` status at the `install()` call. CMake 4.5.1 records it per
+    /// call, so two calls in one directory can use different settings.
+    pub cmp0207: PolicyStatus,
     /// Additional search directories (`DIRECTORIES`).
     pub directories: Vec<BString>,
     /// `PRE_INCLUDE_REGEXES`.

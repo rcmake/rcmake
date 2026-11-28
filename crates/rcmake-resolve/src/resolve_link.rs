@@ -1274,6 +1274,25 @@ impl<'a> LinkLibraryFlags<'a> {
     }
 }
 
+/// Return the link-line spelling of a plain library name, such as `other.lib` for MSVC.
+///
+/// Return `None` for a flag, a path, or a `LINKER:` or `SHELL:` item. The spelling is the
+/// one that `append_link_item` writes for a raw item. A plain name is a user item in
+/// `cmComputeLinkInformation::AddUserItem`, which adds no file dependency.
+pub(crate) fn plain_library_spelling(
+    model: &ProjectModel,
+    target: &Target,
+    language: &[u8],
+    value: &[u8],
+) -> Option<BString> {
+    let path_or_flag = value.starts_with(b"-")
+        || value.starts_with(b"LINKER:")
+        || value.starts_with(b"SHELL:")
+        || value.contains(&b'/')
+        || value.contains(&b'\\');
+    (!path_or_flag).then(|| LinkLibraryFlags::new(model, target, language).library(value))
+}
+
 pub(crate) fn object_file_link_path(
     model: &ProjectModel,
     usage: &UsageResolver<'_>,

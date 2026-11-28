@@ -437,11 +437,13 @@ fn lower_install_rules(
             InstallEntry::Rule(index, rule, export) => (index, rule, export),
             InstallEntry::RuntimeSet(set) => {
                 let first = manifest.actions.len();
+                let members = runtime_set::members(model, &set.name);
                 runtime_set::lower(
                     model,
                     targets,
                     configs,
                     set,
+                    &members,
                     (eval, &*usage.fresh()),
                     &mut manifest.actions,
                 )?;
@@ -501,7 +503,15 @@ fn lower_install_rules(
                         &recorded,
                         &mut manifest,
                         &make_action,
-                        (eval, object_name, &mut facts),
+                        (&mut *eval, object_name, &mut facts),
+                    )?;
+                    runtime_set::lower_unnamed(
+                        model,
+                        targets,
+                        configs,
+                        index,
+                        (eval, &*usage.fresh()),
+                        &mut manifest.actions,
                     )?;
                     return Ok(());
                 }
@@ -949,11 +959,9 @@ pub fn unnamed_runtime_dependency_groups(
     if !installs_unnamed_runtime_dependencies(model, index) {
         return Vec::new();
     }
-    let dll_platform = model
-        .definition(rule.dir, b"CMAKE_IMPORT_LIBRARY_SUFFIX")
+    let dll_platform = definition(model, rule.dir, b"CMAKE_IMPORT_LIBRARY_SUFFIX")
         .is_some_and(|value| !value.is_empty());
-    let host_darwin = model
-        .definition(rule.dir, b"CMAKE_HOST_SYSTEM_NAME")
+    let host_darwin = definition(model, rule.dir, b"CMAKE_HOST_SYSTEM_NAME")
         .map_or(cfg!(target_os = "macos"), |value| value == b"Darwin");
     let primary: &[u8] = if dll_platform { b"RUNTIME" } else { b"LIBRARY" };
     let mut out = Vec::with_capacity(2);

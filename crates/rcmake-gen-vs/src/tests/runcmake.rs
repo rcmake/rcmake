@@ -919,7 +919,8 @@ fn source_group_matching_reports_a_used_up_step_budget() {
 }
 
 /// A unity build library: each unity file is a path and its member sources.
-/// `other` sources compile on their own.
+/// `other` sources compile on their own. As the resolver does for Visual
+/// Studio, the facts list each member as a `Compile` source without settings.
 fn unity_project(
     source: &Path,
     bin: &Path,
@@ -942,6 +943,9 @@ fn unity_project(
         let mut ide = IdeFacts::default();
         for (path, members) in unity_files {
             ide.sources.push(compile_source(path, "C"));
+            for member in members {
+                ide.sources.push(compile_source(member, "C"));
+            }
             ide.unity_files.push(rcmake_resolve::ide::IdeUnityFile {
                 path: path.as_str().into(),
                 language: "C".into(),
@@ -971,6 +975,12 @@ fn compile_items(project: &str) -> Vec<&str> {
 
 #[test]
 fn unity_builds_use_native_msbuild_unity_files() {
+    for toolset in [None, Some("v143")] {
+        native_unity_build(toolset);
+    }
+}
+
+fn native_unity_build(toolset: Option<&str>) {
     let (source, bin) = dirs();
     let top = string(&from_native(&bin));
     let dir = format!("{top}/CMakeFiles/tgt.dir/Unity");
@@ -982,7 +992,7 @@ fn unity_builds_use_native_msbuild_unity_files() {
         &bin,
         &[(unity.clone(), members.clone())],
         &[],
-        None,
+        toolset,
     );
     generate(VsVersion::Vs17, &result, &model, &host, &bin).expect("generate project");
     let project = contents(&host, &bin, "tgt.vcxproj");
@@ -1002,6 +1012,10 @@ fn unity_builds_use_native_msbuild_unity_files() {
             windows(member)
         );
         assert!(items.contains(&expected.as_str()), "{expected}\n{project}");
+        // MSBuild compiles the member only through the unity file.
+        let element = item_element(&project, "ClCompile", member);
+        assert!(!element.contains("ExcludedFromBuild"), "{element}");
+        assert!(!element.contains("<ObjectFileName "), "{element}");
     }
     // A member compiles through the unity file, so it has no object file name.
     assert!(!project.contains(r"s1.obj"), "{project}");
@@ -1045,32 +1059,51 @@ fn grouped_and_short_unity_builds_name_each_unity_directory() {
     assert!(items.contains(&alone_item.as_str()), "{project}");
 }
 
+/// A toolset without native unity builds, such as `v140` or `ClangCL`,
+/// compiles the unity file as a plain source. Each member stays in the
+/// project, and no configuration builds it on its own.
 #[test]
-fn old_toolsets_exclude_unity_members_from_the_build() {
-    let (source, bin) = dirs();
-    let top = string(&from_native(&bin));
-    let unity = format!("{top}/CMakeFiles/tgt.dir/Unity/unity_0_c.c");
-    let member = format!("{top}/s1.c");
-    let host = PureHost::new(bin.clone(), bin.join("cmake"));
-    let (model, result) = unity_project(
-        &source,
-        &bin,
-        &[(unity, vec![member.clone()])],
-        &[],
-        Some("v140"),
-    );
-    generate(VsVersion::Vs17, &result, &model, &host, &bin).expect("generate project");
-    let project = contents(&host, &bin, "tgt.vcxproj");
-    assert!(!project.contains("IncludeInUnityFile"), "{project}");
-    let (_, item) = project
-        .split_once(&format!(r#"<ClCompile Include="{}">"#, windows(&member)))
-        .expect("member item");
-    let (item, _) = item.split_once("</ClCompile>").expect("member item end");
-    assert_eq!(
-        item.matches(">true</ExcludedFromBuild>").count(),
-        2,
-        "{item}"
-    );
+fn toolsets_without_native_unity_builds_exclude_unity_members_from_the_build() {
+    for toolset in ["v140", "ClangCL"] {
+        let (source, bin) = dirs();
+        let top = string(&from_native(&bin));
+        let unity = format!("{top}/CMakeFiles/tgt.dir/Unity/unity_0_c.c");
+        let member = format!("{top}/s1.c");
+        let host = PureHost::new(bin.clone(), bin.join("cmake"));
+        let (model, result) = unity_project(
+            &source,
+            &bin,
+            &[(unity.clone(), vec![member.clone()])],
+            &[],
+            Some(toolset),
+        );
+        generate(VsVersion::Vs17, &result, &model, &host, &bin).expect("generate project");
+        let project = contents(&host, &bin, "tgt.vcxproj");
+        assert!(
+            !project.contains("IncludeInUnityFile"),
+            "{toolset}: {project}"
+        );
+        assert!(!project.contains("CustomUnityFile"), "{toolset}: {project}");
+        let item = item_element(&project, "ClCompile", &member);
+        assert_eq!(
+            item.matches(">true</ExcludedFromBuild>").count(),
+            2,
+            "{toolset}: {project}"
+        );
+        assert!(!item.contains("<ObjectFileName "), "{toolset}: {item}");
+        let unity_item = item_element(&project, "ClCompile", &unity);
+        assert!(
+            !unity_item.contains("ExcludedFromBuild"),
+            "{toolset}: {project}"
+        );
+        assert_eq!(
+            project
+                .matches(&format!(r#"<ClCompile Include="{}""#, windows(&member)))
+                .count(),
+            1,
+            "{toolset}: {project}"
+        );
+    }
 }
 
 #[test]

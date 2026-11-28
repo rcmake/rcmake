@@ -597,6 +597,94 @@ fn windows_compound_rule_uses_comspec_and_preserves_literal_arguments() -> Resul
     Ok(())
 }
 
+#[test]
+fn windows_nmake_inline_file_becomes_a_response_file() -> Result<(), HostError> {
+    use rcmake_base::{ByteSlice, shell::quote};
+
+    let host = PureHost::default();
+    host.env_set(b"COMSPEC", Some(b"C:/Windows/System32/cmd.exe"));
+    let files = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&files);
+    host.set_command_handler(move |host, request, _| {
+        let [tool] = request.pipeline.as_slice() else {
+            return Err(HostError::unsupported("Expected one command."));
+        };
+        let script = request
+            .cwd
+            .join(path::to_native(batch_test_name(&tool.args)?));
+        let contents = host.read(&script, ReadRange::All { limit: 4096 })?;
+        let line = contents
+            .strip_prefix(b"@echo off\r\n")
+            .and_then(|line| line.strip_suffix(b"\r\n"))
+            .ok_or_else(|| HostError::unsupported("Expected one batch line."))?;
+        let (command, response) = line
+            .split_once_str(b" @")
+            .ok_or_else(|| HostError::unsupported("Expected a response file argument."))?;
+        assert_eq!(command, br#""C:/MSVC Tools/cl.exe""#);
+        let name = response
+            .rsplit_str(b"/")
+            .next()
+            .ok_or_else(|| HostError::unsupported("Expected a response file name."))?;
+        assert!(name.ends_with(b".rsp"));
+        let response = request.cwd.join(path::to_native(name));
+        assert_eq!(
+            host.read(&response, ReadRange::All { limit: 4096 })?,
+            concat!(
+                r#"/nologo "-DCMAKE_INTDIR=\"Debug\"" "/FoCMakeFiles/t.dir/a b.obj" "#,
+                "/FdCMakeFiles/t.dir/ -c a.c\r\n",
+            )
+            .as_bytes(),
+        );
+        assert!(
+            host.metadata(&request.cwd.join("CMakeFiles").join("t.dir"), Follow::Yes)?
+                .kind
+                == FileKind::Dir
+        );
+        observed
+            .lock()
+            .map_err(|error| HostError::unsupported(error.to_string()))?
+            .extend([script, response]);
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            ..RunOutput::default()
+        })
+    })?;
+    let shell = BString::from(format!(
+        "{} @<<\n /nologo {} {} /FdCMakeFiles/t.dir/ -c a.c\n<<",
+        quote(b"C:/MSVC Tools/cl.exe"),
+        quote(br#"-DCMAKE_INTDIR="Debug""#),
+        quote(b"/FoCMakeFiles/t.dir/a b.obj"),
+    ));
+    let invocation = Invocation {
+        argv: vec!["sh".into(), "-c".into(), shell.clone()],
+        shell,
+        working_dir: None,
+        link_response: None,
+    };
+    assert_eq!(
+        run(
+            &host,
+            Path::new("/work"),
+            &invocation,
+            true,
+            false,
+            &mut Vec::new()
+        )?,
+        0
+    );
+    let files = files
+        .lock()
+        .map_err(|error| HostError::unsupported(error.to_string()))?;
+    assert_eq!(files.len(), 2);
+    for file in files.iter() {
+        assert_eq!(
+            host.metadata(file, Follow::No).unwrap_err().kind,
+            std::io::ErrorKind::NotFound
+        );
+    }
+    Ok(())
+}
+
 fn batch_test_name(args: &[BString]) -> Result<&[u8], HostError> {
     let [defaults, expansion, execute, script] = args else {
         return Err(HostError::unsupported(
@@ -610,4 +698,115 @@ fn batch_test_name(args: &[BString]) -> Result<&[u8], HostError> {
     script
         .strip_prefix(b".\\")
         .ok_or_else(|| HostError::unsupported("Expected a relative batch file path."))
+}
+
+/// Names of the files in `dir`, sorted.
+fn file_names(host: &dyn Host, dir: &Path) -> Result<Vec<String>, HostError> {
+    let mut names: Vec<String> = host
+        .read_dir(dir)?
+        .into_iter()
+        .filter(|entry| entry.kind == FileKind::File)
+        .map(|entry| String::from_utf8_lossy(&entry.name).into_owned())
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// Run the lowered Windows rule `shell` in `/work`. The command handler
+/// records the files in `/work` and their contents while the command runs.
+fn run_lowered_windows_rule(
+    host: &PureHost,
+    shell: &str,
+    stop: bool,
+) -> Result<Vec<(String, Vec<u8>)>, HostError> {
+    host.env_set(b"COMSPEC", Some(b"C:/Windows/System32/cmd.exe"));
+    host.create_dir_all(Path::new("/work"))?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&seen);
+    host.set_command_handler(move |host, request, _| {
+        let mut files = Vec::new();
+        for name in file_names(host, &request.cwd)? {
+            let contents = host.read(&request.cwd.join(&name), ReadRange::All { limit: 4096 })?;
+            files.push((name, contents));
+        }
+        *record
+            .lock()
+            .map_err(|error| HostError::unsupported(error.to_string()))? = files;
+        if stop {
+            std::panic::resume_unwind(Box::new("the command handler stops"));
+        }
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            ..RunOutput::default()
+        })
+    })?;
+    let invocation = Invocation {
+        argv: vec!["sh".into(), "-c".into(), shell.into()],
+        shell: shell.into(),
+        working_dir: None,
+        link_response: None,
+    };
+    let code = run(
+        host,
+        Path::new("/work"),
+        &invocation,
+        true,
+        false,
+        &mut Vec::new(),
+    )?;
+    assert_eq!(code, 0);
+    let seen = seen
+        .lock()
+        .map_err(|error| HostError::unsupported(error.to_string()))?
+        .clone();
+    Ok(seen)
+}
+
+#[test]
+fn windows_nmake_keep_markers_select_the_inline_files_that_stay() -> Result<(), HostError> {
+    let host = PureHost::default();
+    let seen = run_lowered_windows_rule(
+        &host,
+        "tool.exe @<<  \t\n/a\n<<KEEP && tool.exe @<<\n/b\n<<nokeep && tool.exe @<<named.rsp\n/c\n<<",
+        false,
+    )?;
+    let contents = |wanted: &[u8]| {
+        seen.iter()
+            .filter(|(_, contents)| contents.as_slice() == wanted)
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    };
+    let kept = contents(b"/a\r\n");
+    let [kept_name] = kept.as_slice() else {
+        return Err(HostError::unsupported(format!(
+            "Expected one /a file: {seen:?}"
+        )));
+    };
+    assert!(kept_name.ends_with(".rsp"), "{kept_name}");
+    assert_eq!(contents(b"/b\r\n").len(), 1, "{seen:?}");
+    assert_eq!(contents(b"/c\r\n"), ["named.rsp"]);
+    let script = seen
+        .iter()
+        .find(|(name, _)| name.ends_with(".cmd"))
+        .ok_or_else(|| HostError::unsupported("Expected the batch script."))?;
+    let script = String::from_utf8_lossy(&script.1);
+    assert!(script.contains("tool.exe @named.rsp"), "{script}");
+    assert!(!script.to_ascii_uppercase().contains("KEEP"), "{script}");
+    // Only the file of the `<<KEEP` block stays after the command.
+    assert_eq!(
+        file_names(&host, Path::new("/work"))?,
+        std::slice::from_ref(kept_name)
+    );
+    Ok(())
+}
+
+#[test]
+fn windows_inline_files_go_away_when_the_command_panics() -> Result<(), HostError> {
+    let host = PureHost::default();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_lowered_windows_rule(&host, "tool.exe @<<\n/a\n<<", true)
+    }));
+    assert!(outcome.is_err(), "The command handler must stop the run.");
+    assert_eq!(file_names(&host, Path::new("/work"))?, Vec::<String>::new());
+    Ok(())
 }

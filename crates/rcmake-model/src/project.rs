@@ -63,6 +63,12 @@ pub struct ProjectModel {
     pub installs: Vec<InstallRule>,
     /// Named runtime dependency set installers in call order.
     pub runtime_dependency_installs: Vec<crate::RuntimeDependencyInstall>,
+    /// Filters of unnamed `install(TARGETS ... RUNTIME_DEPENDENCIES ...)` sets, keyed by
+    /// the index of the install rule in [`ProjectModel::installs`].
+    ///
+    /// These sets are not in [`ProjectModel::runtime_dependency_installs`]. Install
+    /// lowering writes their scan and copy code in the range of the owning rule.
+    pub unnamed_runtime_dependencies: IndexMap<usize, crate::RuntimeDependencyFilters>,
     /// Properties by install file name.
     pub install_props: BTreeMap<BString, PropertyMap>,
     /// Export sets by name.

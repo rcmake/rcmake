@@ -482,7 +482,7 @@ impl Context<'_> {
                 .comment
                 .as_ref()
                 .map_or_else(String::new, |value| config_value(value)),
-            always: matches!(command.kind, CustomCommandKind::Utility(_))
+            utility: matches!(command.kind, CustomCommandKind::Utility(_))
                 || command.outputs.is_empty(),
             parallel: false,
         }
@@ -564,7 +564,7 @@ fn invocation_rule(step: &CustomStep) -> Rule {
             .comment
             .as_ref()
             .map_or_else(String::new, |value| string(value)),
-        always: step.outputs.is_empty(),
+        utility: step.outputs.is_empty(),
         parallel: false,
     }
 }

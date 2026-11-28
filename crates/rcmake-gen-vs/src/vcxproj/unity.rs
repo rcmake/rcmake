@@ -7,14 +7,10 @@
 //! compiles the members through the unity source that CMake generated.
 
 use rcmake_base::{path_lex::Lexical, truth};
-use rcmake_model::Target;
-use rcmake_resolve::{
-    ResolvedTarget,
-    ide::{IdeFacts, IdeSource, IdeSourceKind},
-};
+use rcmake_resolve::{ResolvedTarget, ide::IdeFacts};
 
 use super::{Context, Kind, Plan};
-use crate::{GenError, absolute, plan::RegexMatcher, string};
+use crate::{absolute, string};
 
 /// The unity build metadata of one `ClCompile` item.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,54 +32,10 @@ impl Context<'_> {
             .is_some_and(|value| truth::is_on(value))
     }
 
-    /// Make IDE sources for the unity members that the target settings do
-    /// not list. The group of each member is its source group.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the source group expressions use up the step
-    /// budget.
-    pub(super) fn unity_members(
-        &self,
-        ide: &IdeFacts,
-        target: &Target,
-    ) -> Result<Vec<IdeSource>, GenError> {
-        let dir = self.model.dir(target.dir);
-        let mut matcher = RegexMatcher::default();
-        let mut members: Vec<IdeSource> = Vec::new();
-        for unity in &ide.unity_files {
-            for member in &unity.member_sources {
-                let listed = ide.sources.iter().any(|source| source.path == *member)
-                    || members.iter().any(|source| source.path == *member);
-                if listed {
-                    continue;
-                }
-                let group =
-                    rcmake_resolve::ide::find_source_group(dir, member, &mut |pattern, text| {
-                        matcher.matches(pattern, text)
-                    });
-                matcher.check()?;
-                members.push(IdeSource {
-                    path: member.clone(),
-                    kind: IdeSourceKind::Compile {
-                        language: unity.language.clone(),
-                    },
-                    group,
-                    generated: false,
-                    excluded_configs: Vec::new(),
-                    file_set: None,
-                    package_location: None,
-                    skip_precompile_headers: false,
-                    compile: None,
-                });
-            }
-        }
-        Ok(members)
-    }
-
     /// Set the unity metadata of the sources of configuration `config`.
     ///
-    /// As in CMake:
+    /// The resolver lists each member source as a `Compile` source without
+    /// settings of its own. As in CMake:
     ///
     /// * A member source compiles through its unity source. With the `FULL`
     ///   intermediate directory strategy, it has no object file name of its
@@ -97,7 +49,6 @@ impl Context<'_> {
         &self,
         plan: &mut Plan,
         (ide, fact): (&IdeFacts, Option<&ResolvedTarget>),
-        members: &[IdeSource],
         config: &str,
     ) {
         if !self.unity_build() {
@@ -130,9 +81,7 @@ impl Context<'_> {
                 let Some(item) = plan.items.get_mut(&(Kind::Compile, path)) else {
                     continue;
                 };
-                if members.iter().any(|source| source.path == *member)
-                    && let Some(source) = item.configs.get_mut(config)
-                {
+                if let Some(source) = item.configs.get_mut(config) {
                     source.object = match (short, target, fact) {
                         (true, Some(target), Some(fact)) => absolute(
                             &self.settings.bin,

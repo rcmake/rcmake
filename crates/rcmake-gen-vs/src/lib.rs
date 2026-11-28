@@ -309,7 +309,7 @@ fn write_project<'a>(
     let plan = context.plan(usage)?;
     context.write_tool_imports(host, &plan, nasm_props_template)?;
     for item in plan.items.values().filter(|item| item.synthetic) {
-        write(host, &item.path, b"# MSBuild custom command\r\n")?;
+        write_rule_file(host, &item.path)?;
     }
     let path = context.project.path();
     write(host, &path, vcxproj::render(context, &plan).as_bytes())?;
@@ -501,6 +501,24 @@ fn write_always(host: &dyn Host, path: &str, data: &[u8]) -> Result<(), GenError
     }
     host.write(&native, data, rcmake_host::WriteMode::Truncate)
         .map_err(error)
+}
+
+/// Create the `.rule` file of a custom command item, as CMake does
+/// (`WriteCustomRule`): only when the file does not exist, and with the very
+/// old time 2001-01-01, so that the file never makes MSBuild run a rule
+/// again. As in CMake, a failure to set the time is not an error.
+fn write_rule_file(host: &dyn Host, path: &str) -> Result<(), GenError> {
+    const OLD: rcmake_host::FileTime = rcmake_host::FileTime {
+        secs: 978_307_200,
+        nanos: 0,
+    };
+    let native = rcmake_host::path::to_native(path.as_bytes());
+    if host.metadata(&native, Follow::Yes).is_ok() {
+        return Ok(());
+    }
+    write_output(host, &native, b"# generated from CMake\n")?;
+    let _ = host.set_times(&native, Some(OLD), Some(OLD));
+    Ok(())
 }
 
 fn write(host: &dyn Host, path: &str, data: &[u8]) -> Result<(), GenError> {

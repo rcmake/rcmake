@@ -362,7 +362,7 @@ impl Evaluator<'_> {
             if status == Some(rcmake_diag::PolicyStatus::Warn) {
                 self.host.policy_warning(
                     cmp0202,
-                    b"\n\"POSTFIX\" option is recognized only when the policy is set to NEW.  Since the policy is not set, the OLD behavior will be used.",
+                    b"\"POSTFIX\" option is recognized only when the policy is set to NEW.  Since the policy is not set, the OLD behavior will be used.",
                     call.ctx,
                 );
             }
