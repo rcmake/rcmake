@@ -54,7 +54,7 @@ Use this index to find guides, flag references, architecture notes, and verifica
 
 ## Architecture and design
 
-- [Architecture](ARCHITECTURE.md). Execution pipeline, resolution layers, all 40 crates, `Host` trait, and native stack guard.
+- [Architecture](ARCHITECTURE.md). Execution pipeline, resolution layers, all 41 crates, `Host` trait, and native stack guard.
   - [Execution pipeline](ARCHITECTURE.md#execution-pipeline)
   - [Workspace crate map](ARCHITECTURE.md#workspace-crate-map)
   - [The `Host` abstraction](ARCHITECTURE.md#the-host-abstraction)

@@ -25,8 +25,18 @@ FORBIDDEN_SPDX = re.compile(
     r"SPDX-" r"License-Identifier:\s*[^\n]*\b(A?L?GPL|MPL|SSPL|BUSL|CDDL|EPL)\b",
     re.IGNORECASE,
 )
-FORBIDDEN_UNSAFE_RE = re.compile(r"\bunsafe\s*(\{|fn\b|impl\b|trait\b)")
-ALLOW_UNSAFE_RE = re.compile(r"#!?\[allow\([^)]*unsafe_code[^)]*\)\]")
+# The patterns below run on Rust code after `rust_code` blanks the comments and
+# literals, so `\s` also matches a blanked comment between two words.
+UNSAFE_RE = re.compile(r"\bunsafe\b")
+UNSAFE_ITEM_RE = re.compile(r"\bunsafe\s+(fn|impl|trait|extern)\b")
+ALLOW_UNSAFE_RE = re.compile(r"\b(?:allow|expect|warn)\s*\([^)]*\bunsafe_code\b")
+# The start of a comment, a string literal, or a character literal.
+RUST_LITERAL_START = re.compile(r"""//|/\*|\b[bc]?r#*"|"|'""")
+RUST_RAW_STRING = re.compile(r'[bc]?r(#*)"')
+RUST_CHAR = re.compile(r"""'(?:[^'\\\n]|\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,8}\}|.))'""")
+# ADR-056: the only file that can allow `unsafe_code`. It can contain `unsafe`
+# blocks, and each `unsafe` needs a `// SAFETY:` comment directly above it.
+AUDITED_UNSAFE_FILES = {pathlib.Path("crates/rcmake-winproc/src/ffi.rs")}
 ORACLE_ENV_RE = re.compile(r"RCMAKE_ORACLE_CMAKE|RCMAKE_ORACLE_CTEST|RCMAKE_ORACLE_CPACK")
 CORE_CRATE_ALLOW_ORACLE = {"rcmake-harness"}
 
@@ -62,6 +72,100 @@ def iter_files(base: pathlib.Path):
             yield path
 
 
+def rust_code(content: str) -> str:
+    """Return `content` with its comments and literals replaced by spaces.
+
+    The function blanks line comments, nested block comments, string literals
+    (also raw, byte, and C strings), and character literals. Line breaks stay,
+    so offsets and line numbers do not change. A lifetime such as `'a` is code.
+    """
+    def blank(text: str) -> str:
+        return "".join("\n" if char == "\n" else " " for char in text)
+
+    out = []
+    index = 0
+    while (match := RUST_LITERAL_START.search(content, index)) is not None:
+        start = match.start()
+        out.append(content[index:start])
+        token = match.group()
+        if token == "//":
+            end = content.find("\n", start)
+            end = len(content) if end < 0 else end
+        elif token == "/*":
+            depth, end = 1, start + 2
+            while end < len(content) and depth:
+                if content.startswith("/*", end):
+                    depth, end = depth + 1, end + 2
+                elif content.startswith("*/", end):
+                    depth, end = depth - 1, end + 2
+                else:
+                    end += 1
+        elif token == "'":
+            char = RUST_CHAR.match(content, start)
+            if char is None:
+                out.append(token)
+                index = start + 1
+                continue
+            end = char.end()
+        elif token != '"':
+            hashes = RUST_RAW_STRING.match(content, start).group(1)
+            close = content.find('"' + hashes, match.end())
+            end = len(content) if close < 0 else close + 1 + len(hashes)
+        else:
+            end = start + 1
+            while end < len(content) and content[end] != '"':
+                end += 2 if content[end] == "\\" else 1
+            end = min(end + 1, len(content))
+        out.append(blank(content[start:end]))
+        index = end
+    out.append(content[index:])
+    return "".join(out)
+
+
+def line_number(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def check_audited_unsafe(rel: pathlib.Path, content: str, errors: list[str]) -> None:
+    """Allow only `unsafe` blocks with a `// SAFETY:` comment in an ADR-056 file.
+
+    Each `unsafe` token in the code needs a `// SAFETY:` line in the comment
+    lines directly above its line. The file can have no `unsafe fn`,
+    `unsafe impl`, `unsafe trait`, or `unsafe extern`.
+    """
+    code = rust_code(content)
+    lines = content.splitlines()
+    for match in UNSAFE_ITEM_RE.finditer(code):
+        errors.append(
+            f"unsafe {match.group(1)} in audited file {rel}:{line_number(code, match.start())}"
+        )
+    for match in UNSAFE_RE.finditer(code):
+        lineno = line_number(code, match.start())
+        above = lineno - 2
+        documented = False
+        while above >= 0 and lines[above].lstrip().startswith("//"):
+            if "SAFETY:" in lines[above]:
+                documented = True
+                break
+            above -= 1
+        if not documented:
+            errors.append(f"unsafe without a SAFETY comment directly above it in {rel}:{lineno}")
+
+
+def check_unsafe(rel: pathlib.Path, content: str, errors: list[str]) -> None:
+    """Check the `unsafe` rules of ADR-001 and ADR-056 for one Rust file."""
+    if "unsafe" not in content:
+        return
+    if rel in AUDITED_UNSAFE_FILES:
+        check_audited_unsafe(rel, content, errors)
+        return
+    code = rust_code(content)
+    if ALLOW_UNSAFE_RE.search(code):
+        errors.append(f"unsafe_code allow attribute in {rel}")
+    for match in UNSAFE_RE.finditer(code):
+        errors.append(f"unsafe keyword in {rel}:{line_number(code, match.start())}")
+
+
 def check_source(errors: list[str]) -> None:
     for directory in ("crates", "tools", "scripts", "modules"):
         for path in iter_files(ROOT / directory):
@@ -81,11 +185,7 @@ def check_source(errors: list[str]) -> None:
 
             if directory != "crates" or path.suffix != ".rs":
                 continue
-            if ALLOW_UNSAFE_RE.search(content):
-                errors.append(f"unsafe_code allow attribute in {rel}")
-            for lineno, line in enumerate(content.splitlines(), 1):
-                if not line.lstrip().startswith("//") and FORBIDDEN_UNSAFE_RE.search(line):
-                    errors.append(f"unsafe keyword in {rel}:{lineno}")
+            check_unsafe(rel, content, errors)
             if rel.parts[1] not in CORE_CRATE_ALLOW_ORACLE and ORACLE_ENV_RE.search(content):
                 errors.append(f"Core crate references oracle env var: {rel}")
 

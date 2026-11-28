@@ -51,7 +51,34 @@ struct MonitorClaim {
     claim_token: String,
 }
 
+/// A collector process that [`ProcessOps::spawn_detached`] started.
+struct SpawnedCollector {
+    pid: u32,
+    /// The process handle on Windows. While it is open, Windows does not give
+    /// `pid` to a new process, and `terminate_child` stops this exact process.
+    #[cfg(windows)]
+    process: Option<rcmake_winproc::SpawnedProcess>,
+}
+
+impl SpawnedCollector {
+    /// Return a collector that is known only by its identifier.
+    #[cfg_attr(
+        all(windows, not(test)),
+        expect(dead_code, reason = "On Windows, only the tests use it.")
+    )]
+    fn from_pid(pid: u32) -> Self {
+        Self {
+            pid,
+            #[cfg(windows)]
+            process: None,
+        }
+    }
+}
+
 trait ProcessOps {
+    /// Find the PID of the native build tool (`ninja`, `make`, and so on) that
+    /// started `--start-instrumentation`. `Err` gives the reason for a failure.
+    fn parent_build_pid(&self, host: &dyn Host) -> Result<u32, String>;
     fn parent_identity(&self, pid: u32) -> String;
     fn is_alive(&self, pid: u32) -> bool;
     fn wait_for_exit(&self, host: &dyn Host, pid: u32, expected_identity: Option<&str>);
@@ -62,13 +89,27 @@ trait ProcessOps {
         args: &[BString],
         env: &[(BString, BString)],
         stderr_log: &Path,
-    ) -> Result<u32, InstrumentError>;
-    fn terminate_child(&self, pid: u32);
+    ) -> Result<SpawnedCollector, InstrumentError>;
+    fn terminate_child(&self, child: &SpawnedCollector);
 }
 
 struct OsProcessOps;
 
 impl ProcessOps for OsProcessOps {
+    fn parent_build_pid(&self, host: &dyn Host) -> Result<u32, String> {
+        if let Some(pid) = host
+            .env_get(TEST_PARENT_PID_ENV)
+            .and_then(|value| value.to_string().parse::<u32>().ok())
+            .filter(|&pid| pid > 0)
+        {
+            return Ok(pid);
+        }
+        if host.system().sysname.as_slice() == b"PureOS" {
+            return Err("the synthetic host has no parent build process".to_owned());
+        }
+        platform::parent_build_pid(host)
+    }
+
     fn parent_identity(&self, pid: u32) -> String {
         platform::parent_identity(pid)
     }
@@ -90,12 +131,12 @@ impl ProcessOps for OsProcessOps {
         args: &[BString],
         env: &[(BString, BString)],
         stderr_log: &Path,
-    ) -> Result<u32, InstrumentError> {
+    ) -> Result<SpawnedCollector, InstrumentError> {
         platform::spawn_detached(exe, cwd, args, env, stderr_log)
     }
 
-    fn terminate_child(&self, pid: u32) {
-        platform::terminate_child(pid);
+    fn terminate_child(&self, child: &SpawnedCollector) {
+        platform::terminate_child(child);
     }
 }
 
@@ -224,22 +265,6 @@ fn wait_for_ready(
     }
 }
 
-/// Find the PID of the native build tool (`ninja`, `make`, etc.) that invoked
-/// `--start-instrumentation`.
-fn native_parent_pid(host: &dyn Host) -> Option<u32> {
-    if let Some(pid) = host
-        .env_get(TEST_PARENT_PID_ENV)
-        .and_then(|value| value.to_string().parse::<u32>().ok())
-        .filter(|&pid| pid > 0)
-    {
-        return Some(pid);
-    }
-    if host.system().sysname.as_slice() == b"PureOS" {
-        return None;
-    }
-    platform::parent_build_pid(host)
-}
-
 /// Handle `--start-instrumentation <build-dir>`.
 pub(crate) fn start(host: &dyn Host, args: &[BString]) -> Result<i32, InstrumentError> {
     start_with(host, args, &OsProcessOps)
@@ -266,13 +291,24 @@ fn start_with(
     let _lock = host.lock_file(&api.join(START_LOCK), None)?;
     let monitor = api.join(MONITOR_FILE);
     let synthetic = host.system().sysname.as_slice() == b"PureOS";
-    let parent_pid = native_parent_pid(host);
-    if !synthetic && parent_pid.is_none() {
-        // Parent build-tool PID lookup failed on a real OS host: abort daemon
-        // startup cleanly rather than prematurely running `postBuild` or writing
-        // a `build` snippet before the native build finishes.
-        return Ok(0);
-    }
+    let parent_pid = match ops.parent_build_pid(host) {
+        Ok(pid) => Some(pid),
+        Err(_) if synthetic => None,
+        Err(detail) => {
+            // Without the build tool PID, the collector cannot wait for the
+            // build to end. Skip the hooks and the `build` snippet instead of
+            // running `postBuild` too early. Keep exit code 0, as CMake does,
+            // and log the reason so that a failed CI run shows the cause.
+            record_daemon_error(
+                host,
+                &api,
+                &format!(
+                    "Build instrumentation: cannot find the parent build tool process: {detail}"
+                ),
+            );
+            return Ok(0);
+        }
+    };
     let parent_identity = parent_pid
         .map(|pid| ops.parent_identity(pid))
         .unwrap_or_default();
@@ -324,12 +360,14 @@ fn start_with(
         before,
         ready_file: &ready_file,
     });
-    let daemon_pid =
-        ops.spawn_detached(&exe, &build, &daemon_args, &host.env_all(), &stderr_log)?;
+    // `daemon` keeps the collector process handle (Windows) until this
+    // function returns, so `daemon_pid` cannot name another process here.
+    let daemon = ops.spawn_detached(&exe, &build, &daemon_args, &host.env_all(), &stderr_log)?;
+    let daemon_pid = daemon.pid;
     let ready = wait_for_ready(host, &ready_file, daemon_pid, ops);
     remove_optional(host, &ready_file);
     if !ready {
-        ops.terminate_child(daemon_pid);
+        ops.terminate_child(&daemon);
         let detail = read_daemon_log(host, &stderr_log);
         let message = if detail.is_empty() {
             format!(
@@ -539,11 +577,20 @@ mod platform {
     use rustix::io::Errno;
     use rustix::process::{Pid, getppid, test_kill_process};
 
+    use super::SpawnedCollector;
     use crate::InstrumentError;
 
-    pub(super) fn parent_build_pid(_host: &dyn Host) -> Option<u32> {
-        let ppid = getppid()?.as_raw_nonzero().get();
-        u32::try_from(ppid).ok().filter(|&pid| pid > 1)
+    pub(super) fn parent_build_pid(_host: &dyn Host) -> Result<u32, String> {
+        let ppid = getppid()
+            .ok_or_else(|| "the process has no parent".to_owned())?
+            .as_raw_nonzero()
+            .get();
+        match u32::try_from(ppid) {
+            Ok(pid) if pid > 1 => Ok(pid),
+            _ => Err(format!(
+                "the parent process {ppid} is not a build tool (the build tool exited)"
+            )),
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -644,7 +691,7 @@ mod platform {
         args: &[BString],
         env: &[(BString, BString)],
         stderr_log: &Path,
-    ) -> Result<u32, InstrumentError> {
+    ) -> Result<SpawnedCollector, InstrumentError> {
         let stderr = OpenOptions::new()
             .create(true)
             .write(true)
@@ -667,11 +714,15 @@ mod platform {
         let child = command
             .spawn()
             .map_err(|error| HostError::from_io(error, Some(exe.to_path_buf())))?;
-        Ok(child.id())
+        Ok(SpawnedCollector::from_pid(child.id()))
     }
 
-    pub(super) fn terminate_child(pid: u32) {
-        if let Ok(raw) = i32::try_from(pid)
+    /// Stop `child`. The collector is a child of this process, and no code
+    /// waits for it. So after it exits, its identifier stays reserved (a
+    /// zombie) until this process exits, and the signal cannot reach another
+    /// process.
+    pub(super) fn terminate_child(child: &SpawnedCollector) {
+        if let Ok(raw) = i32::try_from(child.pid)
             && raw > 0
         {
             let _ = nix::sys::signal::kill(
@@ -684,208 +735,159 @@ mod platform {
 
 #[cfg(windows)]
 mod platform {
+    use std::ffi::OsString;
     use std::fs::OpenOptions;
-    use std::os::windows::process::CommandExt;
     use std::path::Path;
-    use std::process::{Command, Stdio};
     use std::time::Duration;
 
     use rcmake_base::BString;
-    use rcmake_host::{
-        CommandSpec, Host, HostError, Input, Output, ProcessResult, RunRequest, path,
-    };
+    use rcmake_host::{Host, HostError, path};
+    use rcmake_winproc::{ProcessHandle, build_tool_ancestor, spawn_detached_isolated};
 
+    use super::SpawnedCollector;
     use crate::InstrumentError;
 
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    /// Launchers between the build tool and this process. The walk skips them:
+    /// `ninja.exe` starts the `ctest.exe` (or `cmake.exe`) shim, and the shim
+    /// starts `rcmake.exe`.
+    const LAUNCHERS: &[&str] = &["ctest.exe", "cmake.exe", "rcmake.exe", "cmd.exe"];
+    const MAX_LAUNCHER_DEPTH: usize = 6;
+    const REOPEN_INTERVAL: Duration = Duration::from_millis(100);
+    /// The number of failed `OpenProcess` or wait calls in a row after which
+    /// `wait_for_exit` stops. At `REOPEN_INTERVAL`, this is about 10 s.
+    const MAX_WAIT_FAILURES: u32 = 100;
+    /// The identity of a build tool whose identifier a newer process reuses.
+    /// It is equal to no creation time, so the collector sees the reused
+    /// identifier at once and finalizes, as CMake does when the build tool
+    /// is gone.
+    const EXITED_IDENTITY: &str = "exited";
 
-    fn powershell_path(host: &dyn Host) -> BString {
-        let root = host
-            .env_get(b"SystemRoot")
-            .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| BString::from(r"C:\Windows"));
-        let mut full = path::to_native(&root);
-        full.push(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        path::from_native(&full)
-    }
-
-    pub(super) fn parent_build_pid(host: &dyn Host) -> Option<u32> {
-        let my_pid = host.system().pid;
-        let script = format!(
-            "$cur = {my_pid}; for ($i = 0; $i -lt 6; $i++) {{ \
-             $p = Get-CimInstance Win32_Process -Filter \"ProcessId=$cur\" -ErrorAction SilentlyContinue; \
-             if (-not $p) {{ break }}; \
-             $pp = [int]$p.ParentProcessId; \
-             if ($pp -le 0) {{ break }}; \
-             $par = Get-CimInstance Win32_Process -Filter \"ProcessId=$pp\" -ErrorAction SilentlyContinue; \
-             if (-not $par) {{ Write-Output $pp; break }}; \
-             $name = $par.Name.ToLowerInvariant(); \
-             if ($name -in @('ctest.exe','cmake.exe','rcmake.exe','cmd.exe')) {{ $cur = $pp; continue }}; \
-             Write-Output $pp; break }}"
-        );
-        let request = RunRequest {
-            pipeline: vec![CommandSpec {
-                program: powershell_path(host),
-                args: vec![
-                    "-NoProfile".into(),
-                    "-NonInteractive".into(),
-                    "-Command".into(),
-                    script.into(),
-                ],
-            }],
-            cwd: host.initial_cwd(),
-            env: host.env_all(),
-            stdin: Input::Null,
-            stdout: Output::Capture,
-            stderr: Output::Null,
-            timeout: Some(Duration::from_secs(10)),
-            tee: false,
-            default_error_mode: false,
-        };
-        let output = host.run(&request, &mut |_, _| {}).ok()?;
-        if !matches!(output.results.as_slice(), [ProcessResult::Exited(0)]) {
-            return None;
-        }
-        std::str::from_utf8(&output.stdout)
-            .ok()?
-            .trim()
-            .parse::<u32>()
+    /// Return the `GetProcessTimes` creation time of `pid`, when this process
+    /// can open it.
+    fn creation_time(pid: u32) -> Option<u64> {
+        ProcessHandle::open(pid)
             .ok()
-            .filter(|&pid| pid > 0)
+            .flatten()
+            .and_then(|handle| handle.creation_time().ok())
     }
 
-    pub(super) fn parent_identity(_pid: u32) -> String {
-        String::new()
-    }
-
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Check whether a Windows PID is still alive without unsafe Win32 calls."
-    )]
-    fn query_alive(pid: u32) -> Option<bool> {
-        let output = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        if !output.status.success() {
-            return None;
+    pub(super) fn parent_build_pid(host: &dyn Host) -> Result<u32, String> {
+        match build_tool_ancestor(host.system().pid, LAUNCHERS, MAX_LAUNCHER_DEPTH) {
+            Ok(Some(pid)) => Ok(pid),
+            Ok(None) => Err(format!(
+                "no ancestor other than {} within {MAX_LAUNCHER_DEPTH} levels",
+                LAUNCHERS.join(", ")
+            )),
+            Err(error) => Err(format!("the process snapshot failed: {error}")),
         }
-        let text = std::str::from_utf8(&output.stdout).ok()?;
-        let needle = format!("\"{pid}\"");
-        Some(text.lines().any(|line| line.contains(&needle)))
+    }
+
+    /// Return the process creation time as the PID-reuse identity.
+    ///
+    /// The build tool started before this process. When the process with
+    /// `pid` started later, it reuses the identifier of a build tool that
+    /// exited, and the function returns [`EXITED_IDENTITY`].
+    pub(super) fn parent_identity(pid: u32) -> String {
+        let Some(created) = creation_time(pid) else {
+            return String::new();
+        };
+        if creation_time(std::process::id()).is_some_and(|own| created > own) {
+            return EXITED_IDENTITY.to_owned();
+        }
+        created.to_string()
     }
 
     pub(super) fn is_alive(pid: u32) -> bool {
-        query_alive(pid).unwrap_or(false)
+        match ProcessHandle::open(pid) {
+            Ok(Some(handle)) => handle.is_running().unwrap_or(true),
+            Ok(None) => false,
+            // The process exists but this process cannot open it (like EPERM).
+            Err(_) => true,
+        }
     }
 
-    pub(super) fn wait_for_exit(host: &dyn Host, pid: u32, _expected_identity: Option<&str>) {
-        // Distinguish "target process already exited" (exit 0) from PowerShell
-        // startup/runtime errors (non-zero or spawn failure) so we never finalize
-        // early while the native build is still running.
-        let script = format!(
-            "try {{ $p = Get-Process -Id {pid} -ErrorAction Stop; $p.WaitForExit(); exit 0 }} \
-             catch [System.ArgumentException] {{ exit 0 }} \
-             catch {{ if ($_.FullyQualifiedErrorId -like 'NoProcessFoundForGivenId*') {{ exit 0 }} else {{ exit 2 }} }}"
-        );
-        let request = RunRequest {
-            pipeline: vec![CommandSpec {
-                program: powershell_path(host),
-                args: vec![
-                    "-NoProfile".into(),
-                    "-NonInteractive".into(),
-                    "-Command".into(),
-                    script.into(),
-                ],
-            }],
-            cwd: host.initial_cwd(),
-            env: host.env_all(),
-            stdin: Input::Null,
-            stdout: Output::Null,
-            stderr: Output::Null,
-            timeout: None,
-            tee: false,
-            default_error_mode: false,
+    /// Return whether `handle` is a new process that reuses the identifier of
+    /// the build tool. `started` is the creation time of this collector. The
+    /// build tool started before the collector.
+    fn is_reused(
+        handle: &ProcessHandle,
+        expected_identity: Option<&str>,
+        started: Option<u64>,
+    ) -> bool {
+        let Ok(created) = handle.creation_time() else {
+            return false;
         };
-        let waited_ok = host
-            .run(&request, &mut |_, _| {})
-            .is_ok_and(|out| matches!(out.results.as_slice(), [ProcessResult::Exited(0)]));
-        if waited_ok {
-            return;
-        }
-        // Fallback: poll with `tasklist` until the process is confirmed gone.
-        let mut consecutive_errors = 0u32;
-        loop {
-            match query_alive(pid) {
-                Some(true) => {
-                    consecutive_errors = 0;
-                    host.sleep(Duration::from_millis(50));
-                }
-                Some(false) => break,
-                None => {
-                    consecutive_errors = consecutive_errors.saturating_add(1);
-                    if consecutive_errors >= 5 {
-                        break;
+        let other_identity = expected_identity
+            .filter(|expected| !expected.is_empty())
+            .is_some_and(|expected| created.to_string() != expected);
+        other_identity || started.is_some_and(|started| created > started)
+    }
+
+    pub(super) fn wait_for_exit(host: &dyn Host, pid: u32, expected_identity: Option<&str>) {
+        let started = creation_time(host.system().pid);
+        for _ in 0..MAX_WAIT_FAILURES {
+            match ProcessHandle::open(pid) {
+                Ok(None) => return,
+                Ok(Some(handle)) => {
+                    if is_reused(&handle, expected_identity, started) || handle.wait().is_ok() {
+                        return;
                     }
-                    host.sleep(Duration::from_millis(50));
                 }
+                Err(_) => {}
             }
+            // The open or the wait failed: try again so that the collector
+            // does not finalize while the build tool still runs. The limit
+            // stops a persistent failure, for example `ERROR_ACCESS_DENIED`,
+            // from keeping the collector alive for all time.
+            host.sleep(REOPEN_INTERVAL);
         }
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Detached build collector must close inherited stdio pipes and outlive the parent process without blocking Host::run."
-    )]
     pub(super) fn spawn_detached(
         exe: &Path,
         cwd: &Path,
         args: &[BString],
         env: &[(BString, BString)],
         stderr_log: &Path,
-    ) -> Result<u32, InstrumentError> {
+    ) -> Result<SpawnedCollector, InstrumentError> {
         let stderr = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(true)
             .open(stderr_log)
-            .map_or_else(|_| Stdio::null(), Stdio::from);
-        let mut command = Command::new(exe);
-        command
-            .args(args.iter().map(|arg| path::to_native(arg)))
-            .current_dir(cwd)
-            .env_clear()
-            .envs(
-                env.iter()
-                    .map(|(k, v)| (path::to_native(k), path::to_native(v))),
-            )
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(stderr)
-            .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-        let child = command
-            .spawn()
+            .or_else(|_| OpenOptions::new().write(true).open("NUL"))
+            .map_err(|error| HostError::from_io(error, Some(stderr_log.to_path_buf())))?;
+        let args: Vec<OsString> = args
+            .iter()
+            .map(|arg| path::to_native(arg).into_os_string())
+            .collect();
+        let env: Vec<(OsString, OsString)> = env
+            .iter()
+            .map(|(key, value)| {
+                (
+                    path::to_native(key).into_os_string(),
+                    path::to_native(value).into_os_string(),
+                )
+            })
+            .collect();
+        // The handle list keeps the collector from inheriting the output pipe
+        // of the build tool (CMake uses `uv_disable_stdio_inheritance`), so
+        // the build tool sees EOF when this step ends.
+        let process = spawn_detached_isolated(exe, &args, cwd, &env, &stderr)
             .map_err(|error| HostError::from_io(error, Some(exe.to_path_buf())))?;
-        Ok(child.id())
+        Ok(SpawnedCollector {
+            pid: process.pid(),
+            process: Some(process),
+        })
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Terminate an unready detached build collector child on startup timeout."
-    )]
-    pub(super) fn terminate_child(pid: u32) {
-        if pid == 0 {
-            return;
+    /// Stop `child` through its process handle, so that a new process that
+    /// reuses the identifier is never affected. A collector without a handle
+    /// is not stopped.
+    pub(super) fn terminate_child(child: &SpawnedCollector) {
+        if let Some(process) = &child.process {
+            let _ = process.terminate();
         }
-        let _ = Command::new("taskkill.exe")
-            .args(["/F", "/PID", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
     }
 }
 
@@ -896,10 +898,11 @@ mod platform {
     use rcmake_base::BString;
     use rcmake_host::Host;
 
+    use super::SpawnedCollector;
     use crate::InstrumentError;
 
-    pub(super) fn parent_build_pid(_host: &dyn Host) -> Option<u32> {
-        None
+    pub(super) fn parent_build_pid(_host: &dyn Host) -> Result<u32, String> {
+        Err("process queries are not supported on this platform".to_owned())
     }
 
     pub(super) fn parent_identity(_pid: u32) -> String {
@@ -918,11 +921,11 @@ mod platform {
         _args: &[BString],
         _env: &[(BString, BString)],
         _stderr_log: &Path,
-    ) -> Result<u32, InstrumentError> {
-        Ok(0)
+    ) -> Result<SpawnedCollector, InstrumentError> {
+        Ok(SpawnedCollector::from_pid(0))
     }
 
-    pub(super) fn terminate_child(_pid: u32) {}
+    pub(super) fn terminate_child(_child: &SpawnedCollector) {}
 }
 
 #[cfg(test)]
@@ -932,16 +935,19 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use rcmake_base::BString;
-    use rcmake_host::{Host, ProcessResult, PureHost, RunOutput, Stream, WriteMode, path};
+    use rcmake_host::{
+        Follow, Host, ProcessResult, PureHost, RunOutput, Stream, SystemInfo, WriteMode, path,
+    };
 
     use super::{
-        DAEMON_LOG, DaemonLaunch, MONITOR_FILE, ProcessOps, TEST_PARENT_PID_ENV, build_daemon_args,
-        read_monitor, start_with, wait_and_collect_with,
+        DAEMON_LOG, DaemonLaunch, MONITOR_FILE, OsProcessOps, ProcessOps, SpawnedCollector,
+        TEST_PARENT_PID_ENV, build_daemon_args, read_monitor, start_with, wait_and_collect_with,
     };
     use crate::files::{api_dir, json_files, read_json};
 
     struct MockOps {
         host: Arc<PureHost>,
+        parent_error: Option<String>,
         parent_identity: String,
         daemon_pid: u32,
         daemon_alive: AtomicBool,
@@ -953,6 +959,13 @@ mod tests {
     }
 
     impl ProcessOps for MockOps {
+        fn parent_build_pid(&self, host: &dyn Host) -> Result<u32, String> {
+            match &self.parent_error {
+                Some(detail) => Err(detail.clone()),
+                None => OsProcessOps.parent_build_pid(host),
+            }
+        }
+
         fn parent_identity(&self, _pid: u32) -> String {
             self.parent_identity.clone()
         }
@@ -970,7 +983,7 @@ mod tests {
             args: &[BString],
             _env: &[(BString, BString)],
             stderr_log: &Path,
-        ) -> Result<u32, crate::InstrumentError> {
+        ) -> Result<SpawnedCollector, crate::InstrumentError> {
             self.spawned.lock().unwrap().push(args.to_vec());
             if let Some(error_text) = &self.spawn_error_log {
                 self.host
@@ -992,12 +1005,12 @@ mod tests {
                 self.daemon_alive
                     .store(self.stay_alive_when_unready, Ordering::SeqCst);
             }
-            Ok(self.daemon_pid)
+            Ok(SpawnedCollector::from_pid(self.daemon_pid))
         }
 
-        fn terminate_child(&self, pid: u32) {
-            self.terminated.lock().unwrap().push(pid);
-            if pid == self.daemon_pid {
+        fn terminate_child(&self, child: &SpawnedCollector) {
+            self.terminated.lock().unwrap().push(child.pid);
+            if child.pid == self.daemon_pid {
                 self.daemon_alive.store(false, Ordering::SeqCst);
             }
         }
@@ -1093,6 +1106,7 @@ mod tests {
         let daemon_pid = host.system().pid;
         let ops = MockOps {
             host: Arc::clone(&host),
+            parent_error: None,
             parent_identity: "123456789".to_owned(),
             daemon_pid,
             daemon_alive: AtomicBool::new(false),
@@ -1144,6 +1158,7 @@ mod tests {
 
         let ops = MockOps {
             host: Arc::clone(&host),
+            parent_error: None,
             parent_identity: "555".to_owned(),
             daemon_pid: 8888,
             daemon_alive: AtomicBool::new(false),
@@ -1199,6 +1214,7 @@ mod tests {
         let daemon_pid = host.system().pid;
         let ops = MockOps {
             host: Arc::clone(&host),
+            parent_error: None,
             parent_identity: "777".to_owned(),
             daemon_pid,
             daemon_alive: AtomicBool::new(false),
@@ -1224,6 +1240,69 @@ mod tests {
         );
         assert!(host.stream_bytes(Stream::Stdout).is_empty());
         assert!(json_files(host.as_ref(), &data)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn parent_lookup_failure_logs_and_skips_hooks() -> Result<(), crate::InstrumentError> {
+        let host = Arc::new(PureHost::new(
+            PathBuf::from("/work"),
+            PathBuf::from("/stage/bin/ctest"),
+        ));
+        // A real OS host: a failed lookup must not fall back to the
+        // synchronous synthetic-host path.
+        host.set_system(SystemInfo {
+            sysname: BString::from("Windows"),
+            ..host.system()
+        })?;
+        let build = Path::new("/build");
+        let api = api_dir(build);
+        host.seed_file(
+            &api.join("query/build.json"),
+            br#"{"version":1,"hooks":["preBuild","postBuild"],"callbacks":["observe"]}"#,
+        )?;
+        let hook_ran = Arc::new(AtomicBool::new(false));
+        let hook_flag = Arc::clone(&hook_ran);
+        host.set_command_handler(move |_, _, _| {
+            hook_flag.store(true, Ordering::SeqCst);
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                ..RunOutput::default()
+            })
+        })?;
+        let ops = MockOps {
+            host: Arc::clone(&host),
+            parent_error: Some("probe".to_owned()),
+            parent_identity: String::new(),
+            daemon_pid: 4321,
+            daemon_alive: AtomicBool::new(false),
+            signal_ready: true,
+            stay_alive_when_unready: false,
+            spawn_error_log: None,
+            spawned: Mutex::new(Vec::new()),
+            terminated: Mutex::new(Vec::new()),
+        };
+
+        assert_eq!(
+            start_with(host.as_ref(), &[BString::from("/build")], &ops)?,
+            0
+        );
+        assert!(!hook_ran.load(Ordering::SeqCst), "preBuild must not run");
+        assert!(ops.spawned.lock().unwrap().is_empty());
+        assert!(
+            host.metadata(&api.join(MONITOR_FILE), Follow::No).is_err(),
+            "no monitor claim"
+        );
+        assert!(json_files(host.as_ref(), &api.join("data"))?.is_empty());
+        let log = host.read(
+            &api.join(DAEMON_LOG),
+            rcmake_host::ReadRange::All { limit: 4096 },
+        )?;
+        assert!(
+            String::from_utf8_lossy(&log)
+                .contains("cannot find the parent build tool process: probe"),
+            "daemon log must give the lookup failure"
+        );
         Ok(())
     }
 }

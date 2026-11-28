@@ -74,7 +74,7 @@ Yes.
 
 ## Does rcmake use unsafe Rust or copied CMake C++ code, and what is the licence?
 
-`rcmake` contains no copied or translated CMake C++ code, and all 40 workspace crates enforce `#![forbid(unsafe_code)]`. External Rust dependencies such as `rustix` and `memchr` use `unsafe` internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8. Rust and Python code in `crates/` and `tools/` is dual-licensed `MIT OR Apache-2.0`. Bundled CMake 4.5.1 `Modules/`, `Templates/`, `Help/`, and five derived tables stay under `BSD-3-Clause` with original copyright notices intact. See [PRIOR_ART.md](PRIOR_ART.md) and [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+`rcmake` contains no copied or translated CMake C++ code, and all 41 workspace crates forbid `unsafe` code, with one audited exception: `crates/rcmake-winproc/src/ffi.rs` holds the Windows process calls of [ADR-056](ADR.md#adr-056-windows-process-ffi-for-direct-build-instrumentation-rcmake-winproc). External Rust dependencies such as `rustix` and `memchr` use `unsafe` internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8. Rust and Python code in `crates/` and `tools/` is dual-licensed `MIT OR Apache-2.0`. Bundled CMake 4.5.1 `Modules/`, `Templates/`, `Help/`, and five derived tables stay under `BSD-3-Clause` with original copyright notices intact. See [PRIOR_ART.md](PRIOR_ART.md) and [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 ## How do I install rcmake and alias cmake, ctest, cpack, and ccmake?
 

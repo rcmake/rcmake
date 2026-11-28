@@ -59,6 +59,7 @@ We verified each decision below against the pinned CMake 4.5.1 oracle.
 - [ADR-053 Native NMake Makefiles generator on Windows](#adr-053-native-nmake-makefiles-generator-on-windows)
 - [ADR-054 Persona-gated developer experience commands and typo hints](#adr-054-persona-gated-developer-experience-commands-and-typo-hints)
 - [ADR-055 Windows code page conversion through encoding_rs](#adr-055-windows-code-page-conversion-through-encoding_rs)
+- [ADR-056 Windows process FFI for direct-build instrumentation (`rcmake-winproc`)](#adr-056-windows-process-ffi-for-direct-build-instrumentation-rcmake-winproc)
 
 ---
 
@@ -76,6 +77,7 @@ Accepted on 2026-11-23.
    - `rcmake-model` stays a separate crate so `rcmake-eval` contracts remain stable as the project model grows.
 3. **Mechanical enforcement through lints and `clippy.toml`.**
    - Set `unsafe_code = "forbid"` in workspace lints and place `#![forbid(unsafe_code)]` in every crate root.
+   - ADR-056 grants the only exception: the audited Windows FFI file `crates/rcmake-winproc/src/ffi.rs`.
    - Set `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `dbg_macro`, `print_stdout`, `print_stderr`, `exit`, `indexing_slicing`, `string_slice`, `iter_over_hash_type`, `disallowed_methods`, `missing_docs`, `unreachable_pub`, and `broken_intra_doc_links` to `warn` in `Cargo.toml`, and enforce them with `-D warnings` in `scripts/gate.sh`.
    - Configure `clippy.toml` to ban direct `std::fs::*`, `std::env::*`, `std::process::Command::new`, `std::process::exit`, and `std::time::{SystemTime,Instant}::now` across every crate except the explicitly `#[allow]`-annotated modules in `rcmake-host::native`, `rcmake-cli/src/main.rs`, and `rcmake-harness`.
 4. **Permissive dependency allowlist.** Permit only `MIT`, `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `Unicode-3.0`, and `0BSD`.
@@ -1028,3 +1030,57 @@ Add `encoding_rs` 0.8 with default features off and only `alloc` on. `rcmake_bas
 Rejected: a larger set of hand-written tables, because each table is unreviewed data. Rejected: PowerShell for each conversion, because it starts a process for each call and returned no output on CI.
 
 Related source files are [code page conversion](../crates/rcmake-base/src/codepage.rs), [code page queries](../crates/rcmake-host/src/codepage.rs), [execute_process](../crates/rcmake-commands/src/process_find/execute.rs), and [Ninja rules](../crates/rcmake-gen-ninja/src/lib.rs).
+
+---
+
+## ADR-056 Windows process FFI for direct-build instrumentation (`rcmake-winproc`)
+
+Accepted on 2026-11-28. This record is the only exception to the `unsafe_code = "forbid"` rule of ADR-001.
+
+### Context
+
+A user can run the native build tool directly, for example `ninja`, instead of `cmake --build`. Then the `START_INSTRUMENT` edge runs `ctest --start-instrumentation <build-dir>`. CMake 4.5.1 (`SpawnBuildDaemon`, `cmInstrumentation.cxx:929-1013`) does these steps:
+
+1. It calls `uv_disable_stdio_inheritance()`, so that the collector does not hold the output pipe of the build tool.
+2. It runs the `preBuild` hook.
+3. It finds the build tool with `uv_os_getppid()` and starts a detached collector.
+4. The collector polls `uv_kill(ppid, 0)`. When the build tool exits, the collector writes the `build` snippet and runs `postBuild`.
+
+Before this decision, the Windows path of `rcmake-instrument` had three defects:
+
+- **Parent lookup.** `parent_build_pid` started Windows PowerShell 5.1 with `Get-CimInstance` and a 10 s time limit. The RunCMake harness gives each suite a filtered environment and a new `LOCALAPPDATA`. There the lookup gave no PID, and `start_with` returned with no hooks and no log. Two `RunCMake.InstrumentationMakeProgram` cases failed on Windows: `cmake-command-make-program-verify` and `cmake-command-build-snippet-verify`.
+- **Handle inheritance.** On Windows, `std::process::Command` calls `CreateProcessW` with `bInheritHandles = TRUE`, and std has no handle-list API. The detached collector inherits every inheritable handle of the engine. Ninja → `ctest.exe` (the `rcmake-shim` copy) → `rcmake.exe` gives the engine two copies of the Ninja output pipe. Ninja waits for EOF on the edge, and the collector waits for Ninja to exit. A fix of the parent lookup alone changes the failure into a hang.
+- **Process identity.** `parent_identity` was empty on Windows, so a reused PID could match an old monitor claim. `is_alive` and `wait_for_exit` started `tasklist` and PowerShell.
+
+The safe alternatives fail as follows:
+
+- Rust std cannot set `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, and it cannot read a parent PID or a process creation time.
+- `SetHandleInformation` on the std handles (the libuv method) also needs FFI, and it is not sufficient. The engine does not know the value of the pipe handle that the shim leaked.
+- PowerShell (`[wmisearcher]` for the lookup and `ShellExecuteEx` for the launch) adds 1-3 s of start time to each direct build. `ShellExecuteEx` does Mark-of-the-Web zone checks, which can block `rcmake.exe` or show a prompt. It also cannot redirect stderr, so the collector log is lost.
+- The locked crates (`process-wrap`, `winapi-util`, `tokio`) have no API for these operations.
+
+### Decision
+
+1. **Crate.** Add `crates/rcmake-winproc`. Its `Cargo.toml` copies the workspace lints, with two changes: `unsafe_code = "deny"` (a crate cannot override `forbid`) and `clippy::undocumented_unsafe_blocks = "deny"`. Only `src/ffi.rs` has `#![allow(unsafe_code)]`, and only Windows compiles that file.
+2. **Rules for `src/ffi.rs`.**
+   - Each `unsafe` block has a `SAFETY:` comment directly above it. The file has no `unsafe fn`, `unsafe impl`, `unsafe trait`, or `unsafe extern`.
+   - Each handle that a Win32 call returns goes into an `OwnedHandle` immediately. A `Drop` guard deletes the `PROC_THREAD_ATTRIBUTE_LIST`. So no error path leaks a handle.
+   - The attribute list borrows the handle array (`HandleListAttribute<'a>`), and the array stays on the stack frame of the launch. So the borrow checker makes sure that the array does not move or drop before `CreateProcessW` returns and the list is deleted.
+   - Each Win32 failure becomes an `io::Error` with the Win32 error code. There is no `unwrap`, `expect`, or `panic!`.
+3. **Safe API.**
+   - `process_snapshot` and `build_tool_ancestor` use one `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)` for the full walk. The walk skips `ctest.exe`, `cmake.exe`, `rcmake.exe`, and `cmd.exe`, and has a depth limit and a cycle guard for reused PIDs. A parent cannot start after its child, so when both creation times are known and the parent is newer, the walk stops with no result: a new process reuses the identifier of a parent that exited.
+   - `ProcessHandle` (`open`, `creation_time`, `is_running`, `wait`) uses `SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION` access. The `GetProcessTimes` creation time is the PID-reuse identity, as `/proc/<pid>/stat` `starttime` is on Linux.
+   - `spawn_detached_isolated` returns a `SpawnedProcess` (`pid`, `handle`, `terminate`). It keeps the `CreateProcessW` process handle, so Windows cannot give the identifier to a new process while the value exists, and `terminate` (`TerminateProcess`, exit code 1) stops this exact process.
+   - `spawn_detached_isolated` passes `EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT` and `STARTF_USESTDHANDLES`. Its handle list has only an inheritable `NUL` handle (stdin and stdout) and an inheritable copy of the stderr log. It does not pass `CREATE_BREAKAWAY_FROM_JOB`, because `process-wrap` jobs do not set `JOB_OBJECT_LIMIT_BREAKAWAY_OK`. libuv omits the flag for the same reason.
+4. **Platform-neutral helpers.** The ancestor walk, the command line (`rcmake_base::shell::windows_argument`, with the program path first and always quoted), and the sorted environment block are in `src/lib.rs`. Their unit tests run on all hosts. `tests/windows_process.rs` runs on Windows CI. It proves that a std child holds a parent pipe open and that an isolated child does not.
+5. **Instrumentation.** `rcmake-instrument` uses `rcmake-winproc` for `parent_build_pid`, `parent_identity`, `is_alive`, `wait_for_exit`, `spawn_detached`, and `terminate_child`. The PowerShell, `tasklist`, and `taskkill` helpers are removed. The start step keeps the `SpawnedProcess` of the collector until it returns, so a startup failure stops the collector through its handle, not through a PID that a new process can reuse. `parent_identity` and `wait_for_exit` treat a process that started after the start step or the collector as a reused identifier. `wait_for_exit` stops after 100 failed `OpenProcess` or wait calls in a row (about 10 s), so a persistent failure does not keep the collector alive for all time. `ProcessOps::parent_build_pid` returns the failure reason. On a real OS host, a failed lookup writes `Build instrumentation: cannot find the parent build tool process: <reason>` to `.build-daemon.log`, skips the hooks, and keeps exit code 0, as CMake does.
+6. **Scanner.** `tools/measure/licence_scan.py` allows `allow(unsafe_code)` and `unsafe` blocks only in the files of `AUDITED_UNSAFE_FILES` (now only `crates/rcmake-winproc/src/ffi.rs`). The scanner first blanks the comments and literals of each Rust file. Then it rejects each `unsafe` token and each `allow`, `expect`, or `warn` of `unsafe_code`, with any spacing, in all other files. In the audited file, each `unsafe` token needs a `// SAFETY:` comment directly above its line, and `unsafe fn`, `unsafe impl`, `unsafe trait`, and `unsafe extern` are rejected. `tools/measure/test_licence_scan.py` tests these rules.
+7. **Dependencies.** `windows` 0.62.2 (`MIT OR Apache-2.0`) was already locked through `rcmake-host`. The new features (`Win32_Foundation`, `Win32_Security`, `Win32_System_Threading`, `Win32_System_Diagnostics_ToolHelp`, `Win32_Storage_FileSystem`) add no package to `Cargo.lock`.
+
+### Consequences
+
+- The workspace has one audited `unsafe` file. A new exception needs a new ADR and a new entry in `AUDITED_UNSAFE_FILES`.
+- Check the Windows code on any host with `cargo clippy --target x86_64-pc-windows-msvc -p rcmake-winproc --all-targets -- -D warnings`.
+- Open parity gap: when the collector does not start, `start_with` returns an error, so the build tool fails. CMake always returns 0. The unit tests lock the current behavior. A later change can align it.
+
+Related source files are [safe API](../crates/rcmake-winproc/src/lib.rs), [audited FFI](../crates/rcmake-winproc/src/ffi.rs), [Windows tests](../crates/rcmake-winproc/tests/windows_process.rs), [build daemon](../crates/rcmake-instrument/src/build_daemon.rs), and [licence scanner](../tools/measure/licence_scan.py).

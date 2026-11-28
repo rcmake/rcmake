@@ -68,7 +68,7 @@ Archive feature choices omit `zopfli`, `bumpalo`, and `xattr` from the lockfile.
 
 ## Internal workspace crates
 
-All 40 workspace crates use `MIT OR Apache-2.0` and enforce `#![forbid(unsafe_code)]`. The 35 shared library crates appear in `[workspace.dependencies]` of root `Cargo.toml`, alongside five leaf crates (`rcmake-cli`, `rcmake-shim`, `rcmake-harness`, `rcmake-fuzz`, and `rcmake-wasm`).
+All 41 workspace crates use `MIT OR Apache-2.0`. All crates except `rcmake-winproc` enforce `#![forbid(unsafe_code)]`. `rcmake-winproc` denies `unsafe_code` and allows it only in its audited `src/ffi.rs` (ADR-056). The 36 shared library crates appear in `[workspace.dependencies]` of root `Cargo.toml`, alongside five leaf crates (`rcmake-cli`, `rcmake-shim`, `rcmake-harness`, `rcmake-fuzz`, and `rcmake-wasm`).
 
 | Crate | Purpose |
 | --- | --- |
@@ -108,11 +108,13 @@ All 40 workspace crates use `MIT OR Apache-2.0` and enforce `#![forbid(unsafe_co
 | `rcmake-store` | Content-addressed probe store, input stamps, GC, and portable exchange |
 | `rcmake-syntax` | Raw-byte listfile parser and lossless concrete token stream |
 | `rcmake-tool-e` | Built-in `cmake -E` utilities and Fortran and Qt tool drivers |
+| `rcmake-winproc` | Audited Windows process FFI for direct-build instrumentation (ADR-056) |
 
 ## Windows host and 7-Zip support
 
 | Dependency | Locked version | Licence | Use |
 | --- | --- | --- | --- |
+| `windows` | `0.62.2` | `MIT OR Apache-2.0` | Win32 declarations for the `rcmake-host` process creation flags and the audited `rcmake-winproc` process FFI (ADR-056) |
 | `winapi-util` | `1.1.11` | `Unlicense OR MIT` | Read file identity and computer name through safe Windows APIs |
 | `winreg` | `0.56.0` | `MIT` | Read Windows release and build numbers from the registry |
 | `process-wrap` | `10.0.2` | `Apache-2.0 OR MIT` | Attach suspended child processes to Windows job objects for clean timeout termination |

@@ -6,6 +6,7 @@ members = [
     "crates/rcmake-diag",
     "crates/rcmake-syntax",
     "crates/rcmake-host",
+    "crates/rcmake-winproc",
     "crates/rcmake-regex",
     "crates/rcmake-expr",
     "crates/rcmake-model",
@@ -82,6 +83,7 @@ rcmake-json = { path = "crates/rcmake-json" }
 rcmake-diag = { path = "crates/rcmake-diag" }
 rcmake-syntax = { path = "crates/rcmake-syntax" }
 rcmake-host = { path = "crates/rcmake-host" }
+rcmake-winproc = { path = "crates/rcmake-winproc" }
 rcmake-regex = { path = "crates/rcmake-regex" }
 rcmake-expr = { path = "crates/rcmake-expr" }
 rcmake-model = { path = "crates/rcmake-model" }

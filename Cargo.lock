@@ -938,6 +938,7 @@ dependencies = [
  "rcmake-base",
  "rcmake-host",
  "rcmake-json",
+ "rcmake-winproc",
  "rustix",
  "thiserror",
  "tokio",
@@ -1081,6 +1082,14 @@ dependencies = [
  "rcmake-model",
  "rcmake-presets",
  "rcmake-resolve",
+]
+
+[[package]]
+name = "rcmake-winproc"
+version = "0.2.1"
+dependencies = [
+ "rcmake-base",
+ "windows",
 ]
 
 [[package]]

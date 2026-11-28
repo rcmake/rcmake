@@ -1,6 +1,6 @@
 # Architecture
 
-`rcmake` splits into 40 acyclic safe-Rust crates (`#![forbid(unsafe_code)]`) matching the four-stage execution model of CMake 4.5.1, plus clean-room interactive, diagnostic, Windows shim, and language tooling.
+`rcmake` splits into 41 acyclic Rust crates matching the four-stage execution model of CMake 4.5.1, plus clean-room interactive, diagnostic, Windows shim, and language tooling. All crates forbid `unsafe` code (`unsafe_code = "forbid"`). The only exception is the audited Windows FFI file `crates/rcmake-winproc/src/ffi.rs` (ADR-056).
 
 ## Contents
 
@@ -62,6 +62,7 @@ The "Depends on" column lists workspace crates only. Every crate except `rcmake-
 | `rcmake-json` | JsonCpp-compatible JSON parser and writers for `string(JSON)`, presets, File API, and SARIF | `base` |
 | `rcmake-diag` | Source spans, backtraces, CMake 4.5.1 diagnostic text, policy registry `CMP0000` to `CMP0226`, and SARIF 2.1.0 | `base`, `json` |
 | `rcmake-host` | `Host` trait for filesystem, environment, process, and clock access, plus `NativeHost`, `PureHost`, and conformance suite | `base` |
+| `rcmake-winproc` | Audited Windows process FFI: parent build tool lookup, process identity, and a detached launch that inherits only listed handles (ADR-056). Only `src/ffi.rs` contains `unsafe` code | `base` |
 | `rcmake-syntax` | Raw-byte lexer, strict `ListFile` parser, and lossless concrete token stream (`0..src.len()`) for `fmt`, `lint`, and `lsp` | `base`, `diag` |
 | `rcmake-regex` | Independent CMake (KWSys) byte regex engine with `CMAKE_MATCH_<n>` and glob conversion | `base` |
 | `rcmake-expr` | Variable expansion (`${}`, `$ENV{}`, `$CACHE{}`), escapes, `if()` and `while()` evaluation, and `configure_file` expansion | `base`, `diag`, `host`, `regex`, `syntax` |
@@ -92,7 +93,7 @@ The "Depends on" column lists workspace crates only. Every crate except `rcmake-
 | `rcmake-ctest` | `ctest` driver for `CTestTestfile.cmake`, parallel scheduling, GNU make jobserver, fixtures, resources, JUnit and dashboard XML, and `-S` scripts | `base`, `commands`, `diag`, `eval`, `expr`, `host`, `instrument`, `json`, `model`, `presets`, `regex` |
 | `rcmake-cpack` | `cpack` driver for archives (`TGZ`, `TXZ`, `TZST`, `TBZ2`, `TZ`, `TAR`, `STGZ`, `ZIP`, `7Z`), Linux `DEB` and `RPM`, `External`, macOS `Bundle`, `DragNDrop`, `productbuild`, Windows `WIX` (v3 and v4), and cross-platform `NSIS`, `NSIS64`, and `IFW` (ADR-010, ADR-042) | `archive`, `base`, `commands`, `diag`, `eval`, `host`, `json`, `presets` |
 | `rcmake-cps` | Common Package Specification 0.15.0 data model, writer, and validating reader (ADR-013) | `base`, `diag`, `json` |
-| `rcmake-instrument` | Instrumentation API v1 (data v1.2) queries, snippets, index files, hooks, and traces (ADR-013) | `base`, `host`, `json` |
+| `rcmake-instrument` | Instrumentation API v1 (data v1.2) queries, snippets, index files, hooks, and traces (ADR-013) | `base`, `host`, `json`, `winproc` (Windows) |
 | `rcmake-tool-e` | Built-in `cmake -E` utilities including `tar`, hashes, `cmake_ninja_dyndep`, and Fortran and Qt tool drivers | `archive`, `base`, `cxxmodules`, `diag`, `fortran`, `host`, `json` |
 | `rcmake-archive` | `tar`, gzip, xz, zstd, bzip2, zip, and 7-Zip codecs, path checks, and deterministic portable cache archives | `base`, `host` |
 | `rcmake-store` | Content-addressed probe blob store, input stamps, garbage collection, portable import and export, and remote cache recovery | `base`, `host`, `json` |
