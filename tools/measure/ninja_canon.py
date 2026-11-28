@@ -7,6 +7,7 @@ from collections import ChainMap
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from difflib import unified_diff
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ ASSIGNMENT = re.compile(r"([\w.-]+) *= *(.*)")
 SEPARATORS = {"|", "||", "|@"}
 PROGRESS = re.compile(r"^\[\d+/\d+\] ", re.MULTILINE)
 NINJA_SAFE_PATH = re.compile(r"[a-zA-Z0-9_+.,/\-]+")
+DEPFILE_PATH = re.compile(r"(?:^|[/\\])CMakeFiles/d/([0-9a-f]{64})\.d$")
 MAX_INCLUDE_DEPTH = 64
 MAX_VARIABLE_DEPTH = 64
 
@@ -216,6 +218,7 @@ class Normalizer:
     build: Path
     source: Path | None = None
     replacements: dict[Path, str] = field(default_factory=dict)
+    alias_replacements: dict[Path, str] = field(default_factory=dict)
     pattern: re.Pattern[str] = field(init=False, repr=False)
     labels: dict[str, str] = field(init=False, repr=False)
 
@@ -230,6 +233,12 @@ class Normalizer:
                              for spelling in (str(p), p.as_posix())}:
                 self.labels[absolute] = label
                 self.labels[shlex.quote(absolute)] = label
+        for path, label in self.alias_replacements.items():
+            alias_paths = (path.absolute(), path.parent.resolve() / path.name)
+            for absolute in {spelling for p in alias_paths
+                             for spelling in (str(p), p.as_posix())}:
+                self.labels[absolute] = label
+                self.labels[shlex.quote(absolute)] = label
         alternatives = "|".join(map(re.escape, sorted(self.labels, key=len, reverse=True)))
         self.pattern = re.compile(rf"(?:{alternatives})(?=$|[/\\\s'\":;,|)&\]])")
 
@@ -238,6 +247,66 @@ class Normalizer:
 
     def path(self, value: str) -> str:
         return self.text(Path(os.path.normpath(self.build / value)).as_posix()) if value else ""
+
+
+def _split_shell_segments(raw_command: str) -> list[list[str]]:
+    """Split a POSIX shell command line on command separators while honoring quotes."""
+    lexer = shlex.shlex(raw_command, posix=True, punctuation_chars=";&|")
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return []
+    segments: list[list[str]] = []
+    current: list[str] = []
+    for token in tokens:
+        if token in {"&&", "||", ";", "|"}:
+            if current:
+                segments.append(current)
+                current = []
+        else:
+            current.append(token)
+    if current:
+        segments.append(current)
+    return segments
+
+
+def verified_depfile_replacements(raw_command: str, normalize: Normalizer) -> dict[str, str]:
+    """Verify CMakeFiles/d/<sha256>.d hashes against cmake_transform_depfile inputs.
+
+    Each valid transform command hashes its original absolute depfile path with
+    SHA-256. When the recorded hash matches the original argument exactly, map
+    the lane-specific hash path to a stable digest of the normalized original
+    path so two lanes with different build roots compare identically while wrong
+    hashes still fail comparison.
+    """
+    if "cmake_transform_depfile" not in raw_command:
+        return {}
+    replacements: dict[str, str] = {}
+    for args in _split_shell_segments(raw_command):
+        if "cmake_transform_depfile" not in args:
+            continue
+        for idx in range(len(args) - 9):
+            if args[idx] == "-E" and args[idx + 1] == "cmake_transform_depfile":
+                original = args[idx + 8]
+                transformed = args[idx + 9]
+                match = DEPFILE_PATH.search(transformed.replace("\\", "/"))
+                if match is None:
+                    continue
+                actual_hash = match.group(1)
+                expected_hash = hashlib.sha256(original.encode("utf-8")).hexdigest()
+                if actual_hash != expected_hash:
+                    continue
+                normalized_original = normalize.path(original)
+                stable_hash = hashlib.sha256(normalized_original.encode("utf-8")).hexdigest()
+                replacements[f"CMakeFiles/d/{actual_hash}.d"] = f"CMakeFiles/d/{stable_hash}.d"
+    return replacements
+
+
+def apply_depfile_replacements(value: str, replacements: dict[str, str]) -> str:
+    for old, new in replacements.items():
+        value = value.replace(old, new)
+    return value
 
 
 def row_key(row: dict | str) -> str:
@@ -254,6 +323,17 @@ def canonicalize(
     parsed = read_manifest(normalize.build, manifest)
     rows = []
     for edge in parsed.edges:
+        raw_command = edge.evaluate("command")
+        edge_depfiles = verified_depfile_replacements(raw_command, normalize)
+
+        def edge_text(value: str) -> str:
+            text = normalize.text(value)
+            return apply_depfile_replacements(text, edge_depfiles) if edge_depfiles else text
+
+        def edge_depfile_path(value: str) -> str:
+            path = normalize.path(value)
+            return apply_depfile_replacements(path, edge_depfiles) if edge_depfiles else path
+
         row = {
             "outputs": sorted(map(normalize.path, edge.outputs)),
             "implicit_outputs": sorted(map(normalize.path, edge.implicit_outputs)),
@@ -266,12 +346,12 @@ def canonicalize(
             "order_only_inputs": sorted(map(normalize.path, edge.order_only_inputs)),
             "validations": sorted(map(normalize.path, edge.validations)),
             "dyndep": normalize.path(edge.evaluate("dyndep", shell_escape=False)),
-            "command": normalize.text(edge.evaluate("command")),
+            "command": edge_text(raw_command),
             "rspfile": normalize.path(edge.evaluate("rspfile", shell_escape=False)),
-            "rspfile_content": normalize.text(edge.evaluate("rspfile_content")),
+            "rspfile_content": edge_text(edge.evaluate("rspfile_content")),
         }
         if include_build_controls:
-            row["depfile"] = normalize.path(edge.evaluate("depfile", shell_escape=False))
+            row["depfile"] = edge_depfile_path(edge.evaluate("depfile", shell_escape=False))
             row["deps"] = normalize.text(edge.evaluate("deps", shell_escape=False))
             row["restat"] = normalize.text(edge.evaluate("restat", shell_escape=False))
             row["pool"] = normalize.text(edge.evaluate("pool", shell_escape=False))
@@ -335,7 +415,12 @@ def artifact_graph(rows: list[dict], normalize: Normalizer, artifacts: list[str]
 
 def normalized_commands(stdout: str, normalize: Normalizer) -> list[str]:
     """Return sorted Ninja commands with every occurrence retained."""
-    return sorted(normalize.text(command.removesuffix("\n"))
+    def normalize_command(raw_command: str) -> str:
+        depfile_map = verified_depfile_replacements(raw_command, normalize)
+        text = normalize.text(raw_command)
+        return apply_depfile_replacements(text, depfile_map) if depfile_map else text
+
+    return sorted(normalize_command(command.removesuffix("\n"))
                   for command in PROGRESS.split(stdout)[1:])
 
 

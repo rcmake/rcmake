@@ -167,7 +167,7 @@ jobs:
             mkdir -p target/stage/bin target/stage/share
             cp target/debug/rcmake.exe target/stage/bin/rcmake.exe
             cp target/debug/rcmake-shim.exe target/stage/bin/rcmake-shim.exe
-            for tool in cmake ctest cpack; do
+            for tool in cmake ctest cpack ccmake; do
               cp target/debug/rcmake-shim.exe "target/stage/bin/$tool.exe"
             done
             cp -R modules/cmake-4.5 target/stage/share/

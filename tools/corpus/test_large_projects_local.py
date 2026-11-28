@@ -467,6 +467,32 @@ class LargeProjectTests(unittest.TestCase):
         self.assertEqual(status["stop"], "memory limit")
         self.assertGreater(status["peak_group_rss_bytes_sampled"], 0)
 
+    def test_ccmake_alias_normalization_preserves_cmake_label(self):
+        engines = self.fake_engines()
+        self.script(engines["oracle"] / "ccmake", FAKE_CMAKE)
+        (engines["rcmake"] / "ccmake").symlink_to("rcmake")
+        for name, bin_dir in engines.items():
+            build = self.root / name / "build"
+            build.mkdir(parents=True)
+            (build / "build.ninja").write_text(
+                "rule EDIT\n"
+                "  command = $COMMAND\n"
+                "build CMakeFiles/edit_cache.util: EDIT\n"
+                f"  COMMAND = {bin_dir / 'ccmake'} -S{self.root / 'src'} -B{build}\n",
+                encoding="utf-8",
+            )
+            replacements = {bin_dir / tool: f"<{tool}>" for tool in runner.TOOLS}
+            if name == "rcmake":
+                replacements[bin_dir / "rcmake"] = "<cmake>"
+            normalizer = Normalizer(
+                build, self.root / "src", replacements, {bin_dir / "ccmake": "<ccmake>"}
+            )
+            self.assertEqual(normalizer.text(f"{bin_dir / 'ccmake'} -S{self.root / 'src'}"),
+                             "<ccmake> -S<source>")
+            if name == "rcmake":
+                self.assertEqual(normalizer.text(f"{bin_dir / 'rcmake'} -E echo hi"),
+                                 "<cmake> -E echo hi")
+
 
 if __name__ == "__main__":
     unittest.main()

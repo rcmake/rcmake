@@ -1713,23 +1713,21 @@ def pq_journal(args, root: Path, row: dict) -> None:
 
 
 def prelude_env(args, root: Path, row: dict) -> None:
-    """Require set(ENV{CFLAGS} -DPRELUDE_TRAP) between two checks to reach the second probe."""
+    """Require environment mutations between two checks to invalidate prelude reuse."""
     lists = """\
 cmake_minimum_required(VERSION 4.5)
 project(ProbePreludeEnv C)
 include(CheckCSourceCompiles)
 
-unset(CMAKE_C_FLAGS CACHE)
-unset(CMAKE_C_FLAGS)
-
 check_c_source_compiles(
-  "#ifdef PRELUDE_TRAP\\nint trap_must_not_be_set = ;\\n#endif\\nint main(void) { return 0; }"
+  "#if defined(__has_include)\\n#if __has_include(<prelude_env_trap.h>)\\nint trap_must_not_be_set = ;\\n#endif\\n#endif\\n#ifdef PRELUDE_TRAP\\nint trap_macro_must_not_be_set = ;\\n#endif\\nint main(void) { return 0; }"
   PRELUDE_ENV_BEFORE)
 
-set(ENV{CFLAGS} "-DPRELUDE_TRAP=1")
+set(ENV{CMAKE_C_COMPILER_LAUNCHER} "${CMAKE_CURRENT_SOURCE_DIR}/../prelude_launcher.sh")
+set(ENV{C_INCLUDE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/../env_inc")
 
 check_c_source_compiles(
-  "#ifndef PRELUDE_TRAP\\nint trap_must_be_set = ;\\n#endif\\nint main(void) { return 0; }"
+  "#include <prelude_env_trap.h>\\n#ifndef PRELUDE_ENV_HEADER_TRAP\\nint header_trap_must_be_set = ;\\n#endif\\n#ifndef PRELUDE_TRAP\\nint trap_must_be_set = ;\\n#endif\\nint main(void) { return 0; }"
   PRELUDE_ENV_AFTER)
 
 set(summary "")
@@ -1745,7 +1743,18 @@ message(STATUS "PreludeEnv ${PRELUDE_ENV_BEFORE}|${PRELUDE_ENV_AFTER}")
 """
     cache_keys = ("PRELUDE_ENV_BEFORE", "PRELUDE_ENV_AFTER")
     expected = b"PRELUDE_ENV_BEFORE=1\nPRELUDE_ENV_AFTER=1\n"
-    case = _write_custom_fixture(root, args.compiler, lists)
+    case = _write_custom_fixture(
+        root,
+        args.compiler,
+        lists,
+        extra_files={
+            "env_inc/prelude_env_trap.h": b"#define PRELUDE_ENV_HEADER_TRAP 1\n",
+            "prelude_launcher.sh": b"#!/bin/sh\nexec \"$@\" -DPRELUDE_TRAP=1\n",
+        },
+    )
+    launcher = case.root / "prelude_launcher.sh"
+    launcher.chmod(0o755)
+    backdate(launcher, case.root)
     calls = row["compiler_calls"] = {}
     compare_keys = ("results", "stdout", "stderr", "cache")
 
@@ -1792,18 +1801,17 @@ def prelude_policy(args, root: Path, row: dict) -> None:
     lists = """\
 cmake_minimum_required(VERSION 4.5)
 project(ProbePreludePolicy C)
-include(CheckCSourceCompiles)
 
 set(CMAKE_C_EXTENSIONS OFF)
 cmake_policy(SET CMP0128 NEW)
-check_c_source_compiles(
-  "#ifdef __STRICT_ANSI__\\nint main(void) { return 0; }\\n#else\\nint need_strict_ansi = ;\\n#endif\\n"
-  PRELUDE_POL_NEW)
+try_compile(PRELUDE_POL_NEW
+  SOURCE_FROM_CONTENT "probe_1.c"
+    "#ifdef __STRICT_ANSI__\\nint main(void) { return 0; }\\n#else\\nint need_strict_ansi = ;\\n#endif\\n")
 
 cmake_policy(SET CMP0128 OLD)
-check_c_source_compiles(
-  "#ifdef __STRICT_ANSI__\\nint main(void) { return 0; }\\n#else\\nint need_strict_ansi = ;\\n#endif\\n"
-  PRELUDE_POL_OLD)
+try_compile(PRELUDE_POL_OLD
+  SOURCE_FROM_CONTENT "probe_2.c"
+    "#ifdef __STRICT_ANSI__\\nint main(void) { return 0; }\\n#else\\nint need_strict_ansi = ;\\n#endif\\n")
 
 set(summary "")
 foreach(var IN ITEMS PRELUDE_POL_NEW PRELUDE_POL_OLD)
@@ -1926,7 +1934,7 @@ message(STATUS "PreludeFlags ${PRELUDE_FLAGS_A}|${PRELUDE_FLAGS_B}")
 
 
 def prelude_flag_collision(args, root: Path, row: dict) -> None:
-    """Require CMAKE_FLAGS -DCMAKE_C_FLAGS=-DX to bypass prelude reuse and match cold results."""
+    """Require CMAKE_FLAGS -DCMAKE_C_FLAGS=... to bypass prelude reuse and match CMake 4.5.1 flag shadowing."""
     lists = """\
 cmake_minimum_required(VERSION 4.5)
 project(ProbePreludeFlagCollision C)
@@ -1939,8 +1947,8 @@ try_compile(PRELUDE_COLLISION_BASE
 
 try_compile(PRELUDE_COLLISION_OVERRIDE
   SOURCE_FROM_CONTENT "probe_2.c"
-    "#ifndef X\\nint x_must_be_set = ;\\n#endif\\nint main(void) { return 0; }\\n"
-  CMAKE_FLAGS "-DCMAKE_C_FLAGS=-DX"
+    "#ifndef X\\nint x_must_be_set = ;\\n#endif\\n#ifdef IGNORED_COLLISION\\nint ignored_flag_leaked = ;\\n#endif\\nint main(void) { return 0; }\\n"
+  CMAKE_FLAGS "-DCMAKE_C_FLAGS=-DIGNORED_COLLISION" "-DCOMPILE_DEFINITIONS=-DX"
   OUTPUT_VARIABLE override_output
   NO_CACHE)
 
@@ -2782,7 +2790,7 @@ PRELUDE_CASES: tuple[CaseSpec, ...] = (
              "Verify an admitted probe journal records the same Check list with and without PlatformQueries (L1).",
              pq_journal),
     CaseSpec("prelude-env", "G3", "prelude",
-             "Observe set(ENV{CFLAGS} -DPRELUDE_TRAP) between two probes against --fresh and reuse-off.",
+             "Observe set(ENV{CMAKE_C_COMPILER_LAUNCHER} ...) and C_INCLUDE_PATH between two probes against --fresh and reuse-off.",
              prelude_env),
     CaseSpec("prelude-policy", "G3", "prelude",
              "Select a distinct prelude key when cmake_policy(SET CMP0128 OLD) changes between probes.",

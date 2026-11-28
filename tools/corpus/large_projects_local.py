@@ -60,9 +60,14 @@ from pathlib import Path
 import sys
 from ninja_canon import Normalizer, canonicalize
 
-build, source, replacements = sys.argv[1:]
+build, source, replacements, aliases = sys.argv[1:]
 paths = {Path(path): label for path, label in json.loads(replacements)}
-json.dump(canonicalize(Normalizer(Path(build), Path(source), paths)), sys.stdout, sort_keys=True)
+alias_paths = {Path(path): label for path, label in json.loads(aliases)}
+json.dump(
+    canonicalize(Normalizer(Path(build), Path(source), paths, alias_paths)),
+    sys.stdout,
+    sort_keys=True,
+)
 """
 
 VTK_SMOKE = (
@@ -432,8 +437,10 @@ def save_l1(log: Path, normalizer: Normalizer, tc: Toolchain, env: dict[str, str
     try:
         replacements = json.dumps([(str(path), label)
                                    for path, label in normalizer.replacements.items()])
+        aliases = json.dumps([(str(path), label)
+                              for path, label in normalizer.alias_replacements.items()])
         run_command(log, "edges", [tc.python, "-c", GRAPH_SCRIPT, normalizer.build,
-                                   normalizer.source, replacements], 180,
+                                   normalizer.source, replacements, aliases], 180,
                     env | {"PYTHONPATH": str(ROOT / "tools/measure")}, normalizer.build)
     except RUN_ERRORS as error:
         errors["edges.stdout"] = str(error)
@@ -526,7 +533,11 @@ def run_lane(engine: str, engines: dict[str, Path], pin: dict, lane: Path, log: 
     replacements.update({bin_dir / tool: f"<{tool}>" for tool in TOOLS})
     if candidate:
         replacements[bin_dir / "rcmake"] = "<cmake>"
-    normalizer = Normalizer(build, source, replacements)
+    alias_replacements = {}
+    editor = bin_dir / "ccmake"
+    if editor.is_file() and os.access(editor, os.X_OK):
+        alias_replacements[editor] = "<ccmake>"
+    normalizer = Normalizer(build, source, replacements, alias_replacements)
     save_l1(log, normalizer, tc, env)
     result["identity"] = "fail"
     verify_configure(log, build, bin_dir, peer, exec_log)

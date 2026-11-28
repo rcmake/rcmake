@@ -1237,105 +1237,194 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $msbuildVersionLines = @(& MSBuild.exe -nologo -version)
-          if ($LASTEXITCODE -ne 0) { throw "MSBuild.exe -version failed with exit code $LASTEXITCODE." }
-          $msbuildVersionRaw = ($msbuildVersionLines | Select-Object -Last 1).ToString().Trim()
-          if ($msbuildVersionRaw -notmatch '^(\d+)\.') {
-            throw "Unable to parse MSBuild version from: $msbuildVersionRaw"
+          function Emit-SdkWarning([string]$Message) {
+            $singleLine = ($Message -replace '\r?\n', ' ').Trim()
+            Write-Host "::warning::$singleLine"
           }
-          $msbuildMajor = [int]$Matches[1]
-          $dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
-          if (-not (Test-Path -LiteralPath $dotnet)) {
-            $cmd = Get-Command dotnet.exe -ErrorAction SilentlyContinue
-            if (-not $cmd) { throw 'x64 dotnet.exe is missing.' }
-            $dotnet = $cmd.Source
-          }
-          $sdkLines = @(& $dotnet --list-sdks)
-          if ($LASTEXITCODE -ne 0) { throw "dotnet --list-sdks failed with exit code $LASTEXITCODE." }
-          $allowedMajors = if ($msbuildMajor -ge 18) { @(8, 9, 10) } else { @(8, 9) }
-          $x86Root = ${env:ProgramFiles(x86)}
-          $candidates = @(foreach ($line in $sdkLines) {
-            if ($line -match '^\s*(\d+)\.(\d+)\.(\d+)(-[^\s]+)?\s+\[(.+)\]\s*$') {
-              $major = [int]$Matches[1]
-              $minor = [int]$Matches[2]
-              $patch = [int]$Matches[3]
-              $prerelease = $Matches[4]
-              $verStr = "$major.$minor.$patch$prerelease"
-              $sdkBase = $Matches[5].Trim()
-              if ($x86Root -and $sdkBase.StartsWith($x86Root, [StringComparison]::OrdinalIgnoreCase)) { continue }
-              if ($major -notin $allowedMajors) { continue }
-              $sdksPath = Join-Path (Join-Path $sdkBase $verStr) 'Sdks'
-              $netSdkProps = Join-Path $sdksPath 'Microsoft.NET.Sdk\Sdk\Sdk.props'
-              if (Test-Path -LiteralPath $netSdkProps) {
-                [PSCustomObject]@{
-                  Major      = $major
-                  Minor      = $minor
-                  Patch      = $patch
-                  IsStable   = [int]([string]::IsNullOrEmpty($prerelease))
-                  Version    = $verStr
-                  SdksPath   = $sdksPath
-                  DotnetRoot = Split-Path -Path $sdkBase -Parent
-                }
-              }
+          function Restore-EnvVar([string]$Name, $Previous) {
+            if ($null -eq $Previous) {
+              Remove-Item "Env:$Name" -ErrorAction SilentlyContinue
+            } else {
+              Set-Item "Env:$Name" -Value $Previous
             }
-          }) | Sort-Object -Property @{Expression = 'Major'; Descending = $true},
-                                     @{Expression = 'Minor'; Descending = $true},
-                                     @{Expression = 'Patch'; Descending = $true},
-                                     @{Expression = 'IsStable'; Descending = $true}
-          if (-not $candidates) {
-            throw "No compatible x64 .NET SDK ($($allowedMajors -join '/')) with Microsoft.NET.Sdk found for MSBuild $msbuildVersionRaw. Installed SDKs:`n$($sdkLines -join "`n")"
           }
-          $selected = $null
-          $lastError = ''
-          $probeDir = Join-Path $env:RUNNER_TEMP ("msbuild-sdk-probe-" + [Guid]::NewGuid().ToString('N'))
-          New-Item -ItemType Directory -Path $probeDir -Force | Out-Null
-          try {
-            foreach ($cand in $candidates) {
-              $probeProj = Join-Path $probeDir "probe-$($cand.Major).csproj"
-              $probeXml = "<Project Sdk=`"Microsoft.NET.Sdk`"><PropertyGroup><TargetFramework>net$($cand.Major).0</TargetFramework></PropertyGroup><Target Name=`"Ping`"><Message Importance=`"High`" Text=`"PROBE_SDK=`$(NETCoreSdkVersion)|`$(MicrosoftNETBuildTasksDirectoryRoot)`" /></Target></Project>"
-              Set-Content -LiteralPath $probeProj -Value $probeXml -Encoding utf8
-              $prevSdks = $env:MSBuildSDKsPath
-              $prevDotnetRoot = $env:DOTNET_ROOT
-              try {
-                $env:MSBuildSDKsPath = $cand.SdksPath
-                if (-not $env:DOTNET_ROOT) { $env:DOTNET_ROOT = $cand.DotnetRoot }
-                $output = @(& MSBuild.exe $probeProj /nologo /t:Ping /v:minimal 2>&1)
-                if ($LASTEXITCODE -eq 0) {
-                  $probeLine = $output | ForEach-Object { $_.ToString().Trim() } |
-                    Where-Object { $_ -like 'PROBE_SDK=*' } | Select-Object -Last 1
-                  if ($probeLine -and $probeLine -match '^PROBE_SDK=([^|]+)\|(.+)$') {
-                    $resolvedVer = $Matches[1].Trim()
-                    $resolvedTasksRoot = $Matches[2].Trim()
-                    $expectedSdksRoot = [IO.Path]::GetFullPath($cand.SdksPath).TrimEnd('\', '/') + '\'
-                    $actualTasksFull = [IO.Path]::GetFullPath($resolvedTasksRoot)
-                    if ($resolvedVer -ieq $cand.Version -and
-                        $actualTasksFull.StartsWith($expectedSdksRoot, [StringComparison]::OrdinalIgnoreCase)) {
-                      $selected = $cand
-                      break
-                    }
-                    $lastError = "MSBuild resolved SDK $resolvedVer ($actualTasksFull), expected $($cand.Version) under $expectedSdksRoot."
-                  } else {
-                    $lastError = "MSBuild Ping succeeded without PROBE_SDK marker. Output:`n$(($output | Out-String).Trim())"
+          function Invoke-SdkProbe($Candidate, [string]$ProbeProj, [bool]$DisableWorkloadResolver) {
+            $prevSdks = $env:MSBuildSDKsPath
+            $prevDotnetRoot = $env:DOTNET_ROOT
+            $prevWorkload = $env:MSBuildEnableWorkloadResolver
+            $prevEap = $ErrorActionPreference
+            try {
+              $env:MSBuildSDKsPath = $Candidate.SdksPath
+              if (-not $env:DOTNET_ROOT) { $env:DOTNET_ROOT = $Candidate.DotnetRoot }
+              if ($DisableWorkloadResolver) {
+                $env:MSBuildEnableWorkloadResolver = 'false'
+              } else {
+                Remove-Item Env:MSBuildEnableWorkloadResolver -ErrorAction SilentlyContinue
+              }
+              $ErrorActionPreference = 'Continue'
+              $output = @(& MSBuild.exe $ProbeProj /nologo /t:Ping /v:minimal 2>&1)
+              $exitCode = $LASTEXITCODE
+              $outputText = ($output | Out-String).Trim()
+              if ($exitCode -eq 0) {
+                $probeLine = $output | ForEach-Object { $_.ToString().Trim() } |
+                  Where-Object { $_ -like 'PROBE_SDK=*' } | Select-Object -Last 1
+                if ($probeLine -and $probeLine -match '^PROBE_SDK=([^|]+)\|(.+)$') {
+                  $resolvedVer = $Matches[1].Trim()
+                  $resolvedTasksRoot = $Matches[2].Trim()
+                  $expectedSdksRoot = [IO.Path]::GetFullPath($Candidate.SdksPath).TrimEnd('\', '/') + '\'
+                  $actualTasksFull = [IO.Path]::GetFullPath($resolvedTasksRoot)
+                  if ($resolvedVer -ieq $Candidate.Version -and
+                      $actualTasksFull.StartsWith($expectedSdksRoot, [StringComparison]::OrdinalIgnoreCase)) {
+                    return @{ Ok = $true; Output = $outputText; Error = '' }
                   }
-                } else {
-                  $lastError = ($output | Out-String).Trim()
+                  return @{
+                    Ok     = $false
+                    Output = $outputText
+                    Error  = "MSBuild resolved SDK $resolvedVer ($actualTasksFull), expected $($Candidate.Version) under $expectedSdksRoot."
+                  }
                 }
-              } finally {
-                if ($null -eq $prevSdks) { Remove-Item Env:MSBuildSDKsPath -ErrorAction SilentlyContinue } else { $env:MSBuildSDKsPath = $prevSdks }
-                if ($null -eq $prevDotnetRoot) { Remove-Item Env:DOTNET_ROOT -ErrorAction SilentlyContinue } else { $env:DOTNET_ROOT = $prevDotnetRoot }
+                return @{
+                  Ok     = $false
+                  Output = $outputText
+                  Error  = "MSBuild Ping succeeded without PROBE_SDK marker. Output: $outputText"
+                }
               }
+              return @{ Ok = $false; Output = $outputText; Error = $outputText }
+            } catch {
+              return @{ Ok = $false; Output = $_.Exception.Message; Error = $_.Exception.Message }
+            } finally {
+              $ErrorActionPreference = $prevEap
+              Restore-EnvVar 'MSBuildSDKsPath' $prevSdks
+              Restore-EnvVar 'DOTNET_ROOT' $prevDotnetRoot
+              Restore-EnvVar 'MSBuildEnableWorkloadResolver' $prevWorkload
             }
-          } finally {
-            Remove-Item -LiteralPath $probeDir -Recurse -Force -ErrorAction SilentlyContinue
           }
-          if (-not $selected) {
-            throw "MSBuild $msbuildVersionRaw could not load Microsoft.NET.Sdk from any candidate SDK. Last output:`n$lastError"
+          try {
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            $msbuildVersionLines = @(& MSBuild.exe -nologo -version 2>&1)
+            $msbuildExit = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+            if ($msbuildExit -ne 0) {
+              Emit-SdkWarning "MSBuild.exe -version failed with exit code $msbuildExit; continuing with runner defaults."
+              exit 0
+            }
+            $msbuildVersionRaw = ($msbuildVersionLines | Select-Object -Last 1).ToString().Trim()
+            if ($msbuildVersionRaw -notmatch '^(\d+)\.') {
+              Emit-SdkWarning "Unable to parse MSBuild version from '$msbuildVersionRaw'; continuing with runner defaults."
+              exit 0
+            }
+            $msbuildMajor = [int]$Matches[1]
+            $dotnet = Join-Path $env:ProgramFiles 'dotnet\dotnet.exe'
+            if (-not (Test-Path -LiteralPath $dotnet)) {
+              $cmd = Get-Command dotnet.exe -ErrorAction SilentlyContinue
+              if (-not $cmd) {
+                Emit-SdkWarning 'x64 dotnet.exe is missing; continuing with runner defaults.'
+                exit 0
+              }
+              $dotnet = $cmd.Source
+            }
+            $ErrorActionPreference = 'Continue'
+            $sdkLines = @(& $dotnet --list-sdks 2>&1)
+            $sdkExit = $LASTEXITCODE
+            $ErrorActionPreference = $prevEap
+            if ($sdkExit -ne 0) {
+              Emit-SdkWarning "dotnet --list-sdks failed with exit code $sdkExit; continuing with runner defaults."
+              exit 0
+            }
+            $allowedMajors = if ($msbuildMajor -ge 18) { @(8, 9, 10) } else { @(8, 9) }
+            $x86Root = ${env:ProgramFiles(x86)}
+            $candidates = @(foreach ($line in $sdkLines) {
+              if ($line -match '^\s*(\d+)\.(\d+)\.(\d+)(-[^\s]+)?\s+\[(.+)\]\s*$') {
+                $major = [int]$Matches[1]
+                $minor = [int]$Matches[2]
+                $patch = [int]$Matches[3]
+                $prerelease = $Matches[4]
+                $verStr = "$major.$minor.$patch$prerelease"
+                $sdkBase = $Matches[5].Trim()
+                if ($x86Root -and $sdkBase.StartsWith($x86Root, [StringComparison]::OrdinalIgnoreCase)) { continue }
+                if ($major -notin $allowedMajors) { continue }
+                $sdksPath = Join-Path (Join-Path $sdkBase $verStr) 'Sdks'
+                $netSdkProps = Join-Path $sdksPath 'Microsoft.NET.Sdk\Sdk\Sdk.props'
+                if (Test-Path -LiteralPath $netSdkProps) {
+                  $isPreferredBand = [int]($msbuildMajor -lt 18 -and $major -eq 9 -and $minor -eq 0 -and $patch -ge 300 -and $patch -lt 400)
+                  [PSCustomObject]@{
+                    IsPreferredBand = $isPreferredBand
+                    Major           = $major
+                    Minor           = $minor
+                    Patch           = $patch
+                    IsStable        = [int]([string]::IsNullOrEmpty($prerelease))
+                    Version         = $verStr
+                    SdksPath        = $sdksPath
+                    DotnetRoot      = Split-Path -Path $sdkBase -Parent
+                  }
+                }
+              }
+            }) | Sort-Object -Property @{Expression = 'IsPreferredBand'; Descending = $true},
+                                       @{Expression = 'Major'; Descending = $true},
+                                       @{Expression = 'Minor'; Descending = $true},
+                                       @{Expression = 'Patch'; Descending = $true},
+                                       @{Expression = 'IsStable'; Descending = $true}
+            if (-not $candidates) {
+              Emit-SdkWarning "No compatible x64 .NET SDK ($($allowedMajors -join '/')) with Microsoft.NET.Sdk found for MSBuild $msbuildVersionRaw; continuing with runner defaults."
+              exit 0
+            }
+            $selected = $null
+            $disableWorkloadResolver = $false
+            $sawWorkloadFailure = $false
+            $lastError = ''
+            $probeDir = Join-Path $env:RUNNER_TEMP ("msbuild-sdk-probe-" + [Guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $probeDir -Force | Out-Null
+            try {
+              foreach ($cand in $candidates) {
+                $probeProj = Join-Path $probeDir "probe-$($cand.Major).csproj"
+                $probeXml = "<Project Sdk=`"Microsoft.NET.Sdk`"><PropertyGroup><TargetFramework>net$($cand.Major).0</TargetFramework></PropertyGroup><Target Name=`"Ping`"><Message Importance=`"High`" Text=`"PROBE_SDK=`$(NETCoreSdkVersion)|`$(MicrosoftNETBuildTasksDirectoryRoot)`" /></Target></Project>"
+                Set-Content -LiteralPath $probeProj -Value $probeXml -Encoding utf8
+                $res = Invoke-SdkProbe $cand $probeProj $false
+                if ($res.Ok) {
+                  $selected = $cand
+                  $disableWorkloadResolver = $false
+                  break
+                }
+                if ($res.Output -match 'WorkloadAutoImportPropsLocator') {
+                  $sawWorkloadFailure = $true
+                }
+                $lastError = $res.Error
+              }
+              if (-not $selected -and $sawWorkloadFailure) {
+                foreach ($cand in $candidates) {
+                  $probeProj = Join-Path $probeDir "probe-$($cand.Major).csproj"
+                  $probeXml = "<Project Sdk=`"Microsoft.NET.Sdk`"><PropertyGroup><TargetFramework>net$($cand.Major).0</TargetFramework></PropertyGroup><Target Name=`"Ping`"><Message Importance=`"High`" Text=`"PROBE_SDK=`$(NETCoreSdkVersion)|`$(MicrosoftNETBuildTasksDirectoryRoot)`" /></Target></Project>"
+                  Set-Content -LiteralPath $probeProj -Value $probeXml -Encoding utf8
+                  $res = Invoke-SdkProbe $cand $probeProj $true
+                  if ($res.Ok) {
+                    $selected = $cand
+                    $disableWorkloadResolver = $true
+                    break
+                  }
+                  $lastError = $res.Error
+                }
+              }
+            } finally {
+              Remove-Item -LiteralPath $probeDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            if (-not $selected) {
+              Emit-SdkWarning "MSBuild $msbuildVersionRaw could not load Microsoft.NET.Sdk from any candidate SDK; continuing with runner defaults. Last output: $lastError"
+              exit 0
+            }
+            "MSBuildSDKsPath=$($selected.SdksPath)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            if (-not $env:DOTNET_ROOT) {
+              "DOTNET_ROOT=$($selected.DotnetRoot)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+            if ($disableWorkloadResolver) {
+              "MSBuildEnableWorkloadResolver=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+            $modeNote = if ($disableWorkloadResolver) { ', MSBuildEnableWorkloadResolver=false' } else { '' }
+            Write-Host "Configured MSBuild $msbuildVersionRaw with .NET SDK $($selected.Version) (MSBuildSDKsPath=$($selected.SdksPath)$modeNote)."
+          } catch {
+            Emit-SdkWarning "Unexpected error while configuring .NET SDK for MSBuild: $($_.Exception.Message); continuing with runner defaults."
+            exit 0
           }
-          "MSBuildSDKsPath=$($selected.SdksPath)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          if (-not $env:DOTNET_ROOT) {
-            "DOTNET_ROOT=$($selected.DotnetRoot)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          }
-          Write-Host "Configured MSBuild $msbuildVersionRaw with .NET SDK $($selected.Version) (MSBuildSDKsPath=$($selected.SdksPath))."
       - name: Install Windows build and packaging tools
         shell: pwsh
         run: |
