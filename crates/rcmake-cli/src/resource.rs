@@ -24,7 +24,7 @@ pub(crate) fn run(args: &[BString], host: &dyn Host) -> i32 {
     let cwd = host.initial_cwd();
     let source_dir = source
         .parent()
-        .map_or_else(|| path::from_native(&cwd), path::from_native);
+        .map_or_else(|| path::from_native_cmake(&cwd), path::from_native_cmake);
     let file = resolve_cli_path(host, temporary);
     let preprocessed = execute(
         host,

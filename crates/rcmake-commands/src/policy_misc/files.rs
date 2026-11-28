@@ -450,7 +450,9 @@ pub(super) fn filename_component(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdRe
             }
             #[cfg(not(unix))]
             {
-                resolve_abs_or_realpath(cx, &path_input, base_dir, component == b"REALPATH")
+                let resolved =
+                    resolve_abs_or_realpath(cx, &path_input, base_dir, component == b"REALPATH");
+                on_disk_case(cx.host(), &resolved)
             }
         }
         b"PROGRAM" => {
@@ -514,6 +516,15 @@ fn resolve_abs_or_realpath(
         normalized
     };
     path::from_native_cmake(&resolved)
+}
+
+/// Apply the CMake `GetActualCaseForPath` step that Windows hosts run after `ABSOLUTE` and
+/// `REALPATH`. The drive letter becomes upper case, and each existing component takes its
+/// on-disk spelling. A missing component and all components after it stay unchanged, so
+/// `c:/DoesNotExist/x` becomes `C:/DoesNotExist/x`.
+#[cfg(any(not(unix), test))]
+fn on_disk_case(host: &dyn rcmake_host::Host, full_path: &[u8]) -> BString {
+    path::from_native_cmake(&host.path_on_disk(&path::to_native(full_path)))
 }
 
 fn collapse_unix_rooted(path: &[u8]) -> BString {
@@ -720,7 +731,29 @@ fn program_path_in(
 
 #[cfg(test)]
 mod unit_tests {
-    use super::collapse_unix_rooted;
+    use std::path::{Path, PathBuf};
+
+    use rcmake_host::PureHost;
+
+    use super::{collapse_unix_rooted, on_disk_case};
+
+    #[test]
+    fn windows_actual_case_fixes_the_drive_and_existing_components_only()
+    -> rcmake_host::HostResult<()> {
+        let host = PureHost::new(PathBuf::from("/work"), PathBuf::from("/bin/cmake"));
+        host.seed_file(Path::new("C:/Tools/Include/stdio.h"), b"")?;
+        assert_eq!(
+            on_disk_case(&host, b"c:/DoesNotExist/mingw/include"),
+            "C:/DoesNotExist/mingw/include"
+        );
+        assert_eq!(
+            on_disk_case(&host, b"c:/tools/include/zz"),
+            "C:/Tools/Include/zz"
+        );
+        assert_eq!(on_disk_case(&host, b"c:/missing/tools"), "C:/missing/tools");
+        assert_eq!(on_disk_case(&host, b"relative/tools"), "relative/tools");
+        Ok(())
+    }
 
     #[test]
     fn collapses_synthetic_unix_rooted_paths_without_drive_prefix() {

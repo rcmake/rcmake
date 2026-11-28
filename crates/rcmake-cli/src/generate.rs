@@ -649,7 +649,7 @@ fn write_common(
     generator: GeneratorKind,
     write_compat_compdb: bool,
 ) -> Result<(), GenError> {
-    let binary_dir = path::from_native(bin);
+    let binary_dir = path::from_native_cmake(bin);
     let prefix = interp.cx().var(b"CMAKE_INSTALL_PREFIX");
     let prefix = prefix
         .as_ref()
@@ -1544,6 +1544,63 @@ set_source_files_properties(main.c PROPERTIES COMPILE_DEFINITIONS SRC_ONLY=1)
         assert!(rel.contains("VS_REL") && !rel.contains("VS_DBG"), "{rel}");
         assert!(dbg.contains("SRC_ONLY=1"), "{dbg}");
         assert!(dbg.contains("CMAKE_INTDIR"), "{dbg}");
+        Ok(())
+    }
+
+    #[test]
+    fn compat_compile_commands_spell_the_build_root_with_forward_slashes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let host = crate::driver_tests::project_host();
+        for (module, content) in [
+            (
+                "CMakeDetermineCCompiler.cmake",
+                "file(WRITE \"${CMAKE_PLATFORM_INFO_DIR}/CMakeCCompiler.cmake\" \"set(CMAKE_C_COMPILER_LOADED 1)\\n\")\n",
+            ),
+            ("CMakeCInformation.cmake", ""),
+            ("CMakeTestCCompiler.cmake", ""),
+        ] {
+            host.seed_file(
+                &Path::new("/usr/local/share/cmake-4.5/Modules").join(module),
+                content.as_bytes(),
+            )?;
+        }
+        host.seed_file(Path::new("/tools/cc"), b"")?;
+        host.seed_file(
+            Path::new("/work/CMakeLists.txt"),
+            b"cmake_minimum_required(VERSION 4.5)\nset(CMAKE_C_COMPILER /tools/cc)\nproject(example LANGUAGES C)\nadd_executable(app main.c)\n",
+        )?;
+        host.seed_file(Path::new("/work/main.c"), b"int main(void) { return 0; }\n")?;
+        let argv = [
+            "cmake",
+            "-S",
+            ".",
+            "-B",
+            "out",
+            "-G",
+            "Ninja",
+            "-DCMAKE_MAKE_PROGRAM=ninja",
+            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+        ]
+        .map(BString::from);
+        assert_eq!(
+            crate::run(&argv, host.clone()),
+            0,
+            "{}",
+            host.stream_bytes(Stream::Stderr)
+        );
+        let commands = String::from_utf8(host.read(
+            Path::new("/work/out/compile_commands.json"),
+            ReadRange::All { limit: 65536 },
+        )?)?;
+        assert!(
+            commands.contains("\"directory\": \"/work/out\""),
+            "{commands}"
+        );
+        assert!(
+            commands.contains("\"output\": \"/work/out/CMakeFiles/app.dir/main.c"),
+            "{commands}"
+        );
+        assert!(!commands.contains('\\'), "{commands}");
         Ok(())
     }
 }

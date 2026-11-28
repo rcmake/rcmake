@@ -370,7 +370,14 @@ fn display_path<'a>(path: &'a [u8], relative_base: Option<&[u8]>) -> &'a [u8] {
         return path;
     };
     let trimmed_base = base.strip_suffix(b"/").unwrap_or(base);
-    if let Some(rest) = path.strip_prefix(trimmed_base)
+    // `cmSystemTools::IsSubDirectory` ignores case on Windows.
+    let (prefix, rest) = path.split_at(trimmed_base.len().min(path.len()));
+    let under = if cfg!(windows) {
+        prefix.eq_ignore_ascii_case(trimmed_base)
+    } else {
+        prefix == trimmed_base
+    };
+    if under
         && let Some(rel) = rest.strip_prefix(b"/")
         && !rel.is_empty()
     {
@@ -384,6 +391,23 @@ mod tests {
     use super::*;
     use crate::{Backtrace, Frame, FrameKind};
     use std::sync::Arc;
+
+    #[test]
+    fn location_is_relative_to_a_forward_slash_base_only() {
+        let script = b"D:/t/x/cmake_install.cmake".as_slice();
+        let shown = |path: &'static [u8], base: &[u8]| display_path(path, Some(base));
+        assert_eq!(shown(script, b"D:/t/x"), b"cmake_install.cmake");
+        assert_eq!(shown(script, b"D:/t/x/"), b"cmake_install.cmake");
+        assert_eq!(shown(script, b"D:\\t\\x"), script);
+        assert_eq!(shown(script, b"D:/t/xy"), script);
+        assert_eq!(shown(b"D:/t", b"D:/t/x"), b"D:/t");
+        let expected: &[u8] = if cfg!(windows) {
+            b"cmake_install.cmake"
+        } else {
+            script
+        };
+        assert_eq!(shown(script, b"d:/T/x"), expected);
+    }
 
     #[test]
     fn prose_spacing_and_wrap_preserve_preformatted_lines() {

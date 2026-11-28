@@ -31,6 +31,8 @@ mod restart;
 pub(crate) mod speed;
 #[cfg(test)]
 mod tests;
+#[cfg(any(windows, feature = "vs-cross"))]
+mod vs_probe;
 
 use cache_glob::CacheGlob;
 use graphviz::write_graphviz;
@@ -789,6 +791,8 @@ impl<'a> ConfigureSession<'a> {
         );
         interp.cx().project().generator_spec = generator_spec;
         interp.add_session_data(setup);
+        #[cfg(any(windows, feature = "vs-cross"))]
+        interp.add_session_data(vs_probe::hook());
         interp.set_list_file_name(self.list_file.clone());
         interp.set_project_injection(true);
         set_directory_vars(&mut interp, &self.src, &self.bin);

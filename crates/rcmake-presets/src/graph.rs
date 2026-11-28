@@ -362,7 +362,8 @@ impl FileGraph<'_> {
                 })
                 .transpose();
         }
-        let metadata = match self.host.metadata(path, Follow::Yes) {
+        let host_path = self.host_path(path);
+        let metadata = match self.host.metadata(&host_path, Follow::Yes) {
             Ok(metadata) => metadata,
             Err(error) if error.kind == ErrorKind::NotFound => return Ok(None),
             Err(error) => {
@@ -383,7 +384,7 @@ impl FileGraph<'_> {
         let limit = schema::MAX_FILE_SIZE.min(left);
         let bytes = self
             .host
-            .read(path, ReadRange::All { limit })
+            .read(&host_path, ReadRange::All { limit })
             .map_err(|error| {
                 if capped_by_total && error.kind == ErrorKind::FileTooLarge {
                     PresetsError::new("Presets files exceed the 64 MiB total size limit")
@@ -431,9 +432,21 @@ impl FileGraph<'_> {
             path.to_path_buf()
         } else {
             self.host
-                .canonicalize(path)
+                .canonicalize(&self.host_path(path))
                 .unwrap_or_else(|_| path.to_path_buf())
         }
+    }
+
+    /// Return the spelling of `path` for host calls. Messages keep `path` itself.
+    fn host_path(&self, path: &Path) -> PathBuf {
+        on_cwd_drive(
+            &path::from_native(path),
+            &path::from_native(&self.host.initial_cwd()),
+        )
+        .map_or_else(
+            || path.to_path_buf(),
+            |qualified| path::to_native(&qualified),
+        )
     }
 
     fn visit(
@@ -882,6 +895,47 @@ fn minimum_version(field: &Field) -> Result<CmakeVersion, PresetsError> {
     Ok(version)
 }
 
+/// Return an absolute spelling of `path` for host calls when Windows resolves `path`
+/// against the working directory `cwd`, as `GetFullPathNameW` does when CMake opens a file.
+///
+/// - A rooted path without a drive, such as `/dir/file` or `\dir\file`, is on the drive
+///   of `cwd`.
+/// - A drive-relative path, such as `D:file`, is relative to `cwd` when `cwd` is on drive
+///   `D:`, and relative to the root `D:/` otherwise.
+///
+/// UNC paths, absolute drive paths, relative paths, and a `cwd` without a drive give `None`.
+/// Messages keep the original spelling, as in CMake.
+fn on_cwd_drive(path: &[u8], cwd: &[u8]) -> Option<BString> {
+    let separator = |byte: Option<&u8>| matches!(byte, Some(b'/' | b'\\'));
+    let drive = |bytes: &[u8]| {
+        bytes
+            .get(..2)
+            .filter(|drive| {
+                drive.first().is_some_and(u8::is_ascii_alphabetic) && drive.get(1) == Some(&b':')
+            })
+            .map(<[u8]>::to_vec)
+    };
+    let cwd_drive = drive(cwd)?;
+    if separator(path.first()) {
+        return (!separator(path.get(1))).then(|| [cwd_drive.as_slice(), path].concat().into());
+    }
+    let path_drive = drive(path)?;
+    let rest = path.get(2..).unwrap_or_default();
+    if separator(rest.first()) {
+        return None;
+    }
+    let base = if path_drive.eq_ignore_ascii_case(&cwd_drive) {
+        cwd.to_vec()
+    } else {
+        [path_drive.as_slice(), b"/"].concat()
+    };
+    if rest.is_empty() {
+        return Some(base.into());
+    }
+    let joint: &[u8] = if separator(base.last()) { b"" } else { b"/" };
+    Some([base.as_slice(), joint, rest].concat().into())
+}
+
 fn file_not_found(path: &Path) -> PresetsError {
     PresetsError::new(format!("File not found: {}", path::from_native_cmake(path)))
 }
@@ -905,6 +959,53 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use rcmake_host::PureHost;
+
+    #[test]
+    fn rooted_path_without_a_drive_uses_the_drive_of_the_working_directory() {
+        assert_eq!(
+            on_cwd_drive(b"/nonexistent/path/presets.json", b"D:/a/rcmake"),
+            Some("D:/nonexistent/path/presets.json".into())
+        );
+        assert_eq!(
+            on_cwd_drive(b"\\nonexistent\\presets.json", b"c:\\work"),
+            Some("c:\\nonexistent\\presets.json".into())
+        );
+    }
+
+    #[test]
+    fn drive_relative_path_uses_the_working_directory_of_that_drive() {
+        assert_eq!(
+            on_cwd_drive(b"D:presets.json", b"D:/a/rcmake"),
+            Some("D:/a/rcmake/presets.json".into())
+        );
+        assert_eq!(
+            on_cwd_drive(b"d:sub/presets.json", b"D:\\work\\"),
+            Some("D:\\work\\sub/presets.json".into())
+        );
+        assert_eq!(on_cwd_drive(b"D:", b"D:/a"), Some("D:/a".into()));
+        // Another drive has no working directory for this process: Windows uses its root.
+        assert_eq!(
+            on_cwd_drive(b"E:presets.json", b"D:/a/rcmake"),
+            Some("E:/presets.json".into())
+        );
+    }
+
+    #[test]
+    fn other_paths_keep_their_spelling_for_host_calls() {
+        for path in [
+            b"//server/share/presets.json".as_slice(),
+            b"\\\\server\\share\\presets.json",
+            b"C:/src/presets.json",
+            b"src/presets.json",
+            b"",
+        ] {
+            assert_eq!(on_cwd_drive(path, b"D:/a/rcmake"), None);
+        }
+        assert_eq!(
+            on_cwd_drive(b"/nonexistent/presets.json", b"/home/user"),
+            None
+        );
+    }
 
     #[test]
     fn rooted_missing_presets_file_preserves_leading_slash_in_error() {

@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::disallowed_methods, clippy::exit)]
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
@@ -29,13 +29,56 @@ fn allowed_tool(path: &Path) -> Option<&'static str> {
         .find(|allowed| stem.eq_ignore_ascii_case(allowed))
 }
 
+const ENGINE_NAME: &str = if cfg!(windows) {
+    "rcmake.exe"
+} else {
+    "rcmake"
+};
+
 fn sibling_engine(exe: &Path) -> Option<PathBuf> {
-    let engine_name = if cfg!(windows) {
-        "rcmake.exe"
-    } else {
-        "rcmake"
-    };
-    Some(exe.parent()?.join(engine_name))
+    Some(exe.parent()?.join(ENGINE_NAME))
+}
+
+/// Find the engine next to `exe`, else in an absolute directory of `path`.
+///
+/// A copy of a launcher, for example in a test tree, has no sibling engine.
+/// `is_engine` rejects a candidate that is not a file or that is the
+/// launcher itself, for example through a symbolic link.
+fn find_engine(
+    exe: &Path,
+    path: Option<&OsStr>,
+    is_engine: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let sibling = sibling_engine(exe)?;
+    if is_engine(&sibling) {
+        return Some(sibling);
+    }
+    std::env::split_paths(path?)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(ENGINE_NAME))
+        .find(|candidate| is_engine(candidate))
+}
+
+/// Return whether `candidate` is a file other than the launcher `exe`.
+fn is_other_file(candidate: &Path, exe: &Path) -> bool {
+    std::fs::metadata(candidate).is_ok_and(|meta| meta.is_file()) && !same_file(candidate, exe)
+}
+
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 fn write_stderr(message: &str) {
@@ -78,7 +121,7 @@ fn main() {
         std::process::exit(1);
     };
 
-    let Some(engine) = sibling_engine(&exe) else {
+    let Some(sibling) = sibling_engine(&exe) else {
         write_stderr(&format!(
             "{tool}: failed to determine parent directory for '{}'\n",
             exe.display()
@@ -86,14 +129,17 @@ fn main() {
         std::process::exit(1);
     };
 
-    if !std::fs::metadata(&engine).is_ok_and(|meta| meta.is_file()) {
+    let path = std::env::var_os("PATH");
+    let Some(engine) = find_engine(&exe, path.as_deref(), |candidate| {
+        is_other_file(candidate, &exe)
+    }) else {
         write_stderr(&format!(
-            "{tool}: sibling engine '{}' was not found next to '{}'\n",
-            engine.display(),
+            "{tool}: sibling engine '{}' was not found next to '{}' or on PATH\n",
+            sibling.display(),
             exe.display()
         ));
         std::process::exit(1);
-    }
+    };
 
     let mut raw_args = std::env::args_os();
     let orig_argv0: OsString = raw_args
@@ -165,6 +211,69 @@ mod tests {
         ] {
             assert_eq!(allowed_tool(Path::new(input)), None, "{input}");
         }
+    }
+
+    #[test]
+    fn copied_launcher_finds_the_engine_in_an_absolute_path_directory()
+    -> Result<(), std::env::JoinPathsError> {
+        let root = if cfg!(windows) { "C:\\" } else { "/" };
+        let stage = Path::new(root).join("stage").join("bin");
+        let copy = Path::new(root).join("project").join("nested").join("bin");
+        let launcher = copy.join(if cfg!(windows) { "cmake.exe" } else { "cmake" });
+        let installed = stage.join(ENGINE_NAME);
+        let path = std::env::join_paths([PathBuf::from("relative"), stage.clone()])?;
+        let exists = |candidate: &Path| {
+            candidate == installed || candidate == Path::new("relative").join(ENGINE_NAME)
+        };
+
+        assert_eq!(
+            find_engine(&launcher, Some(path.as_os_str()), exists),
+            Some(installed.clone()),
+            "a relative PATH entry is skipped"
+        );
+        let beside = stage.join(if cfg!(windows) { "cmake.exe" } else { "cmake" });
+        assert_eq!(
+            find_engine(&beside, None, exists),
+            Some(installed.clone()),
+            "the sibling engine needs no PATH"
+        );
+        assert_eq!(find_engine(&launcher, None, exists), None);
+        assert_eq!(
+            find_engine(&launcher, Some(path.as_os_str()), |_| false),
+            None
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn engine_link_back_to_the_launcher_is_skipped() -> std::io::Result<()> {
+        let root = std::env::temp_dir().join(format!("rcmake-shim-loop-{}", std::process::id()));
+        let launcher_dir = root.join("launcher");
+        let loop_dir = root.join("loop");
+        let engine_dir = root.join("engine");
+        for dir in [&launcher_dir, &loop_dir, &engine_dir] {
+            std::fs::create_dir_all(dir)?;
+        }
+        let launcher = launcher_dir.join("cmake");
+        std::fs::write(&launcher, b"launcher")?;
+        std::os::unix::fs::symlink(&launcher, loop_dir.join(ENGINE_NAME))?;
+        let engine = engine_dir.join(ENGINE_NAME);
+        std::fs::write(&engine, b"engine")?;
+        let is_engine = |candidate: &Path| is_other_file(candidate, &launcher);
+
+        let only_loop = std::env::join_paths([&loop_dir]).map_err(std::io::Error::other)?;
+        let found_loop = find_engine(&launcher, Some(only_loop.as_os_str()), is_engine);
+        let both = std::env::join_paths([&loop_dir, &engine_dir]).map_err(std::io::Error::other)?;
+        let found_engine = find_engine(&launcher, Some(both.as_os_str()), is_engine);
+        std::os::unix::fs::symlink(&launcher, launcher_dir.join(ENGINE_NAME))?;
+        let found_sibling = find_engine(&launcher, Some(both.as_os_str()), is_engine);
+        std::fs::remove_dir_all(&root)?;
+
+        assert_eq!(found_loop, None, "a link to the launcher is not an engine");
+        assert_eq!(found_engine, Some(engine.clone()));
+        assert_eq!(found_sibling, Some(engine), "a sibling link is skipped too");
+        Ok(())
     }
 
     #[test]

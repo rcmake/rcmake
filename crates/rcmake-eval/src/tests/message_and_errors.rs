@@ -225,3 +225,18 @@ fn issue_marks_command_failed_and_fatal_in_script_mode() {
     assert!(interp.fatal_occurred());
     assert!(interp.diag_engine().error_occurred());
 }
+
+#[cfg(windows)]
+#[test]
+fn script_mode_locations_use_a_forward_slash_working_directory() {
+    let host = Arc::new(PureHost::default());
+    let config = InterpConfig::new(
+        host,
+        RunMode::Script,
+        ROOT,
+        "/usr/local/bin/cmake",
+        r"D:\t\rc\build",
+    );
+    let interp = Interp::new(config, register_test);
+    assert_eq!(interp.render.relative_base, Some("D:/t/rc/build".into()));
+}

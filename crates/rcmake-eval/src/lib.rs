@@ -634,12 +634,13 @@ impl Interp {
         }
         let diag_state = config.diag.initial_state;
         let engine = DiagEngine::new(config.diag.clone());
+        // List file paths use forward slashes, so the base must too.
+        let initial_dir = rcmake_host::path::from_native_cmake(&config.cwd);
         let render = RenderOptions {
-            relative_base: Some(rcmake_host::path::from_native(&config.cwd)),
+            relative_base: Some(initial_dir.clone()),
             ..RenderOptions::default()
         };
         let started = config.host.monotonic();
-        let initial_dir = rcmake_host::path::from_native(&config.cwd);
         let cmake_modules_prefix = util::cat(&[
             &rcmake_host::path::from_native_cmake(&config.cmake_root),
             b"/Modules/",

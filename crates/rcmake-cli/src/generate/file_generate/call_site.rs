@@ -101,6 +101,14 @@ impl GenexHost for CallSitePolicies<'_> {
         self.inner.directory_policy_status(policy, ctx)
     }
 
+    fn target_policy_status(
+        &self,
+        target: TargetHandle,
+        policy: rcmake_diag::PolicyId,
+    ) -> Option<rcmake_diag::PolicyStatus> {
+        self.inner.target_policy_status(target, policy)
+    }
+
     fn policy_warning(&mut self, policy: PolicyId, detail: &[u8], ctx: &EvalContext) {
         if self.suppress_warnings {
             return;
@@ -241,5 +249,131 @@ impl GenexHost for CallSitePolicies<'_> {
 
     fn limits(&self) -> Limits {
         self.inner.limits()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rcmake_diag::{PolicyStatus, RenderOptions};
+    use rcmake_host::{PureHost, Stream};
+
+    use super::*;
+
+    /// One executable whose PDB base name is `app_pdb`. The directory leaves
+    /// CMP0202 unset, and the target records `target_status`.
+    struct PdbHost {
+        target_status: PolicyStatus,
+    }
+
+    impl GenexHost for PdbHost {
+        fn find_target(&self, name: &[u8]) -> Option<TargetHandle> {
+            (name == b"app").then_some(TargetHandle(1))
+        }
+        fn target_name(&self, _target: TargetHandle) -> BString {
+            "app".into()
+        }
+        fn raw_property(&self, _target: TargetHandle, name: &[u8]) -> Option<BString> {
+            match name {
+                b"TYPE" => Some("EXECUTABLE".into()),
+                b"LINKER_LANGUAGE" => Some("C".into()),
+                _ => None,
+            }
+        }
+        fn transitive_property(
+            &mut self,
+            _target: TargetHandle,
+            _name: &[u8],
+            _ctx: &EvalContext,
+        ) -> Result<InterfaceView, GenexError> {
+            Ok(InterfaceView::default())
+        }
+        fn artifact(
+            &self,
+            _target: TargetHandle,
+            kind: ArtifactKind,
+            part: ArtifactPart,
+            _config: &ConfigId,
+        ) -> Option<BString> {
+            (kind == ArtifactKind::PdbFile && part == ArtifactPart::BaseName)
+                .then(|| "app_pdb".into())
+        }
+        fn link_closure(
+            &mut self,
+            _target: TargetHandle,
+            _ctx: &EvalContext,
+        ) -> Result<Vec<TargetHandle>, GenexError> {
+            Ok(Vec::new())
+        }
+        fn definition(&self, name: &[u8]) -> Option<BString> {
+            (name == b"CMAKE_C_LINKER_SUPPORTS_PDB").then(|| "1".into())
+        }
+        fn target_policy_status(
+            &self,
+            _target: TargetHandle,
+            policy: PolicyId,
+        ) -> Option<PolicyStatus> {
+            (policy == PolicyId::new(202)).then_some(self.target_status)
+        }
+        fn directory_policy_status(
+            &self,
+            policy: PolicyId,
+            _ctx: &EvalContext,
+        ) -> Option<PolicyStatus> {
+            (policy == PolicyId::new(202)).then_some(PolicyStatus::Warn)
+        }
+    }
+
+    fn stderr_of(target_status: PolicyStatus) -> Result<String, Box<dyn std::error::Error>> {
+        let host = PureHost::default();
+        let mut inner = PdbHost { target_status };
+        let options = RenderOptions::default();
+        let mut call_site = CallSitePolicies {
+            inner: &mut inner,
+            policies: &[],
+            host: &host,
+            options: &options,
+            suppress_warnings: false,
+        };
+        let expression = rcmake_genex::parse(b"$<TARGET_PDB_FILE_BASE_NAME:app,POSTFIX:INCLUDE>")?;
+        let ctx = EvalContext {
+            site: rcmake_genex::EvalSite {
+                backtrace: rcmake_diag::Backtrace::default().push(rcmake_diag::Frame {
+                    file: b"/src/CMakeLists.txt".as_slice().into(),
+                    line: 7,
+                    name: Some(b"file".as_slice().into()),
+                    kind: rcmake_diag::FrameKind::Command,
+                }),
+                property: None,
+            },
+            ..EvalContext::default()
+        };
+        let (value, _) = rcmake_genex::evaluate(&expression, &ctx, &mut call_site)?;
+        assert_eq!(value, "app_pdb");
+        Ok(host.stream_bytes(Stream::Stderr).to_string())
+    }
+
+    #[test]
+    fn cmp0202_postfix_warning_follows_the_target_policy_with_one_blank_line()
+    -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(
+            stderr_of(PolicyStatus::New)?,
+            "",
+            "a NEW target never warns"
+        );
+
+        let warned = stderr_of(PolicyStatus::Warn)?;
+        assert_eq!(
+            warned.matches("Policy CMP0202 is not set").count(),
+            1,
+            "{warned}"
+        );
+        assert!(
+            warned.contains(
+                "suppress this warning.\n\n  \"POSTFIX\" option is recognized only when the policy is set to NEW."
+            ),
+            "{warned}"
+        );
+        assert!(!warned.contains("warning.\n\n\n"), "{warned}");
+        Ok(())
     }
 }

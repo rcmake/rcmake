@@ -8,8 +8,8 @@ use rcmake_host::{FileKind, Follow, path};
 
 use super::super::RootMode;
 use super::super::search_paths::{
-    cmake_paths, host_env_paths, is_file, resolved_lexical_path, search_path, split_env,
-    system_prefixes,
+    cmake_paths, host_env_paths, is_file, resolved_lexical_path, rooted_spelling, search_path,
+    split_env, system_prefixes,
 };
 use super::config::ConfigSearch;
 use super::{cat, trace::SearchTrace};
@@ -158,6 +158,8 @@ impl ConfigSearch<'_> {
                         }
                         if heading == PACKAGE_ROOT_HEADING {
                             spellings.insert(path.clone(), path::to_native(&value));
+                        } else if let Some(spelling) = rooted_spelling(&value) {
+                            spellings.insert(path.clone(), spelling);
                         }
                         Some(path)
                     })

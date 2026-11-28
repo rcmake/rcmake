@@ -45,10 +45,37 @@ pub(super) fn search_path(cx: &Cx<'_>, base: &Path, value: &[u8]) -> PathBuf {
     {
         path::to_native(&home).join(path::to_native(rest))
     } else {
-        base.join(native)
+        join_base(|| cx.host().initial_cwd(), base, native)
     };
     let full = path::from_native_cmake(&resolved);
     path::to_native(&Lexical::new(&full).normalize())
+}
+
+/// Return the host path of `value`, as CMake `CollapseFullPath` and Windows resolve it.
+///
+/// CMake joins only a value without a root to `base`. On Windows, a rooted value without a
+/// drive (`/x` or `\x`) is on the drive of the working directory `cwd`, as
+/// `GetFullPathNameW` resolves it. [`rooted_spelling`] gives the form that CMake shows.
+fn join_base(cwd: impl FnOnce() -> PathBuf, base: &Path, value: PathBuf) -> PathBuf {
+    if value.is_absolute() {
+        value
+    } else if value.has_root() {
+        cwd().join(value)
+    } else {
+        base.join(value)
+    }
+}
+
+/// Return the CMake spelling of a search path when it differs from its host path.
+///
+/// CMake keeps a rooted path without a drive, such as `/DebugRoot` on Windows, and shows
+/// it in that form. [`search_path`] adds the drive of the working directory for host calls.
+pub(super) fn rooted_spelling(value: &[u8]) -> Option<PathBuf> {
+    let native = path::to_native(value);
+    (native.has_root() && !native.is_absolute()).then(|| {
+        let full = path::from_native_cmake(&native);
+        path::to_native(&Lexical::new(&full).normalize())
+    })
 }
 
 pub(super) fn relative_suffix(value: &[u8]) -> PathBuf {
@@ -141,7 +168,38 @@ fn remove_install_prefixes(cx: &Cx<'_>, prefixes: &mut Vec<BString>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{BUILD_ENV_SEPARATOR, host_env_separator, split_env};
+    use rcmake_host::path;
+
+    use rcmake_base::BString;
+
+    use super::{BUILD_ENV_SEPARATOR, host_env_separator, join_base, rooted_spelling, split_env};
+
+    #[test]
+    fn rooted_search_path_without_a_drive_uses_the_drive_of_the_working_directory() {
+        let base = path::to_native(b"C:/src");
+        let join = |value: &[u8]| {
+            let cwd = || path::to_native(b"D:/work");
+            path::from_native_cmake(&join_base(cwd, &base, path::to_native(value)))
+        };
+        assert_eq!(join(b"sub/dir"), "C:/src/sub/dir");
+        let rooted = if cfg!(windows) {
+            "D:/DebugRoot"
+        } else {
+            "/DebugRoot"
+        };
+        assert_eq!(join(b"/DebugRoot"), rooted);
+        let spelling = |value: &[u8]| rooted_spelling(value).map(|p| path::from_native_cmake(&p));
+        assert_eq!(
+            spelling(b"/DebugRoot/../Root"),
+            cfg!(windows).then(|| BString::from("/Root"))
+        );
+        assert_eq!(spelling(b"C:/other"), None);
+        if cfg!(windows) {
+            assert_eq!(join(br"\DebugRoot"), "D:/DebugRoot");
+            assert_eq!(spelling(br"\DebugRoot"), Some(BString::from("/DebugRoot")));
+            assert_eq!(join(b"C:/other"), "C:/other");
+        }
+    }
 
     #[test]
     fn splits_environment_paths_for_the_selected_platform() {

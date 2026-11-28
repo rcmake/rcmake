@@ -143,12 +143,44 @@ fn invalid_shim_basename_and_missing_engine_are_rejected() -> io::Result<()> {
 
     // Valid shim name without sibling rcmake engine must fail cleanly with exit 1.
     let cmake = stage.install_shim("cmake")?;
-    let out = stage.command(&cmake).arg("--version").output()?;
+    let out = stage
+        .command(&cmake)
+        .env_remove("PATH")
+        .arg("--version")
+        .output()?;
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("sibling engine"),
         "expected missing sibling engine error, got: {stderr}"
+    );
+    Ok(())
+}
+
+#[test]
+fn copied_launcher_runs_the_engine_found_on_path() -> io::Result<()> {
+    let stage = Stage::new()?;
+    stage.install_engine()?;
+    let nested = stage.root.join("nested").join("bin");
+    fs::create_dir_all(&nested)?;
+    let copy = nested.join(exe_name("cmake"));
+    copy_executable(Path::new(SHIM_BIN), &copy)?;
+    let path = std::env::join_paths([&stage.bin_dir]).map_err(io::Error::other)?;
+    let out = stage
+        .command(&copy)
+        .env("PATH", path)
+        .arg("--version")
+        .output()?;
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).starts_with("cmake version "),
+        "stdout={}",
+        String::from_utf8_lossy(&out.stdout)
     );
     Ok(())
 }

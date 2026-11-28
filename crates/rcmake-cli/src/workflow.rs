@@ -131,7 +131,10 @@ pub(crate) fn run(args: &[BString], persona: crate::persona::Persona, host: Arc<
     else {
         error(
             host.as_ref(),
-            &format!("No such workflow preset in {}: \"{name}\"", cwd.display()),
+            &format!(
+                "No such workflow preset in {}: \"{name}\"",
+                rcmake_host::path::from_native_cmake(&cwd)
+            ),
         );
         presets::suggest_preset(
             host.as_ref(),
@@ -217,7 +220,10 @@ fn validate(
                     );
                 }
             };
-            format!("{reason} workflow step {label} in {}", cwd.display())
+            format!(
+                "{reason} workflow step {label} in {}",
+                rcmake_host::path::from_native_cmake(cwd)
+            )
         })?;
         if step.kind == PresetKind::Configure
             && let Some(dir) = preset.binary_dir
@@ -291,5 +297,43 @@ fn restore_environment(host: &dyn Host, original: &BTreeMap<BString, BString>) {
         .filter(|(name, value)| current.get(*name) != Some(*value))
     {
         host.env_set(name, Some(value));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use rcmake_base::BString;
+    use rcmake_host::Stream;
+
+    #[test]
+    fn workflow_step_errors_spell_the_directory_with_forward_slashes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let host = crate::driver_tests::project_host();
+        host.seed_file(Path::new("/work/CMakeLists.txt"), b"project(Flow NONE)\n")?;
+        host.seed_file(
+            Path::new("/work/CMakePresets.json"),
+            br#"{
+  "version": 6,
+  "configurePresets": [
+    {"name": "default", "hidden": true, "generator": "Ninja", "binaryDir": "out"}
+  ],
+  "workflowPresets": [
+    {"name": "wf", "steps": [{"type": "configure", "name": "default"}]}
+  ]
+}"#,
+        )?;
+        let argv = ["cmake", "--workflow", "--preset", "wf"].map(BString::from);
+        assert_eq!(crate::run(&argv, host.clone()), 1);
+        let stderr = host.stream_bytes(Stream::Stderr).to_string();
+        assert!(
+            stderr.contains(
+                "Cannot use hidden preset for workflow step of type \"configure\" named \"default\" in /work\n"
+            ),
+            "{stderr}"
+        );
+        assert!(!stderr.contains('\\'), "{stderr}");
+        Ok(())
     }
 }

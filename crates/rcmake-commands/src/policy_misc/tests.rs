@@ -1447,6 +1447,29 @@ fn filename_component_clean_and_dirty_unix_paths_match_normalization() -> TestRe
 }
 
 #[test]
+fn filename_component_absolute_takes_the_on_disk_case_only_on_windows() -> TestResult {
+    let (host, mut interp) = context(RunMode::Script);
+    host.seed_file(Path::new("C:/Tools/Include/stdio.h"), b"")?;
+    run(
+        &host,
+        &mut interp,
+        r#"
+        get_filename_component(missing "c:/DoesNotExist/mingw/include" ABSOLUTE)
+        get_filename_component(existing "c:/tools/include/zz" ABSOLUTE)
+        "#,
+        0,
+    )?;
+    let (missing, existing) = if cfg!(windows) {
+        ("C:/DoesNotExist/mingw/include", "C:/Tools/Include/zz")
+    } else {
+        ("c:/DoesNotExist/mingw/include", "c:/tools/include/zz")
+    };
+    assert_var(&mut interp, "missing", Some(missing));
+    assert_var(&mut interp, "existing", Some(existing));
+    Ok(())
+}
+
+#[test]
 fn parse_arguments_handles_duplicates_sorted_missing_and_many_argv() -> TestResult {
     let (host, mut interp) = context(RunMode::Script);
     run(

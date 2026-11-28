@@ -519,7 +519,11 @@ mod tests {
 }
 
 #[cfg(all(test, windows))]
-#[allow(clippy::unwrap_used, reason = "a fixture failure fails the test")]
+#[allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a fixture failure fails the test"
+)]
 mod windows_tests {
     use std::io::{self, Read, Write};
     use std::path::{Path, PathBuf};
