@@ -906,6 +906,7 @@ fn compressed_ar_archives_list_and_extract_within_bounds() -> TestResult {
                 options: &bounded_opts,
                 confined_links: false,
                 mac_extensions: false,
+                collect_names: true,
             },
             crate::extract::Listing::Names,
             1,

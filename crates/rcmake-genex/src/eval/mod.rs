@@ -17,6 +17,9 @@ mod strings;
 mod targets;
 mod trace;
 
+pub use strings::{
+    RandomFlavor, RandomScopeGuard, RandomState, bind_thread_random, shared_random_generate,
+};
 pub use trace::{GenexStep, GenexTrace, SkippedOperand};
 
 #[cfg(test)]
@@ -181,7 +184,7 @@ struct Evaluator<'a> {
     in_target_expression: bool,
     emitted_link_feature: bool,
     active_rules: Vec<(BString, BString)>,
-    random_state: Option<u32>,
+    random_state: Option<strings::RandomState>,
 }
 
 thread_local! {

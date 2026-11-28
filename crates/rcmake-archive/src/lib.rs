@@ -227,6 +227,7 @@ pub struct ExtractRequest<'a> {
     options: &'a ExtractOptions,
     confined_links: bool,
     mac_extensions: bool,
+    collect_names: bool,
 }
 
 /// `true` if the archive rules for macOS metadata apply, as in a CMake build for macOS.
@@ -264,11 +265,21 @@ impl ExtractOptions {
             options: self,
             confined_links: true,
             mac_extensions: MAC_EXTENSIONS,
+            collect_names: true,
         }
     }
 }
 
 impl ExtractRequest<'_> {
+    /// Skip collecting extracted entry names when the caller does not inspect the return value.
+    ///
+    /// Listing operations and verbose extractions still collect every name they emit.
+    #[must_use]
+    pub fn without_names(mut self) -> Self {
+        self.collect_names = false;
+        self
+    }
+
     /// Select the macOS metadata rules on every platform for in-memory tests.
     #[cfg(test)]
     pub(crate) fn with_mac_extensions(mut self, enabled: bool) -> Self {
@@ -283,6 +294,7 @@ impl<'a> From<&'a ExtractOptions> for ExtractRequest<'a> {
             options,
             confined_links: false,
             mac_extensions: MAC_EXTENSIONS,
+            collect_names: true,
         }
     }
 }

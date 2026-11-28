@@ -1,6 +1,9 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, BufReader, ErrorKind, Read, SeekFrom};
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rcmake_base::BString;
 use rcmake_host::{
@@ -45,6 +48,18 @@ const MIN_TAR_OVERHEAD: u64 = 64 * 1024;
 const MAX_EXTRACT_ENTRIES: usize = 500_000;
 /// The largest AppleDouble metadata entry that the macOS tar reader accepts.
 const MAX_MAC_METADATA: u64 = 16 * 1024 * 1024;
+/// Maximum worker threads used for parallel regular-file extraction.
+#[cfg(not(target_arch = "wasm32"))]
+const PARALLEL_WORKERS: usize = 4;
+/// Minimum independent regular files in a batch before spawning scoped workers.
+#[cfg(not(target_arch = "wasm32"))]
+const PARALLEL_MIN_FILES: usize = 8;
+/// Maximum independent regular files queued in a single extraction batch.
+const PARALLEL_BATCH_FILES: usize = 256;
+/// Maximum buffered payload bytes in flight across a file-backed extraction batch.
+const PARALLEL_BATCH_BYTES: usize = 2 * 1024 * 1024;
+/// Maximum cached relative directory paths verified within a single extraction batch.
+const MAX_VERIFIED_DIRS: usize = 512;
 
 pub(super) fn size_limit_message(ratio_capped: bool) -> &'static str {
     if ratio_capped {
@@ -159,6 +174,7 @@ pub(super) fn scan_tar_for_test(
         listing: Listing::Shared,
         touch: false,
         confined_links: false,
+        collect_names: true,
         names: Vec::new(),
         count: 0,
         bytes_left: stage::MAX_BYTES,
@@ -216,6 +232,10 @@ fn run_inner(
         listing,
         touch: options.touch,
         confined_links: request.confined_links,
+        collect_names: request.collect_names
+            || options.list_only
+            || options.verbose
+            || listing.time_formatter().is_some(),
         names: Vec::new(),
         count: 0,
         bytes_left: limit,
@@ -296,8 +316,9 @@ fn run_inner(
         for (entry, payload) in entries {
             unpack.entry(entry, payload, &mut staged)?;
         }
-        unpack.finish()?;
+        unpack.finish(&mut staged)?;
     }
+    drop(staged);
     emit_names(host, &scan.names, options.verbose);
     Ok(scan.names)
 }
@@ -309,6 +330,7 @@ struct Scan<'a> {
     listing: Listing<'a>,
     touch: bool,
     confined_links: bool,
+    collect_names: bool,
     names: Vec<BString>,
     count: usize,
     bytes_left: u64,
@@ -402,15 +424,17 @@ impl Scan<'_> {
             if !self.select(&name, &path)? {
                 continue;
             }
-            let entry_name = if let Some(format_time) = self.listing.time_formatter() {
-                let name = name.into_owned();
-                let line = tar_listing(&mut item, &name, format_time)?;
-                self.reserve_metadata(line.len().saturating_sub(name.len()))?;
-                line
-            } else {
-                BString::from(name.into_owned())
-            };
-            self.names.push(entry_name);
+            if self.collect_names {
+                let entry_name = if let Some(format_time) = self.listing.time_formatter() {
+                    let name = name.into_owned();
+                    let line = tar_listing(&mut item, &name, format_time)?;
+                    self.reserve_metadata(line.len().saturating_sub(name.len()))?;
+                    line
+                } else {
+                    BString::from(name.into_owned())
+                };
+                self.names.push(entry_name);
+            }
             if self.list_only {
                 continue;
             }
@@ -520,26 +544,33 @@ impl Scan<'_> {
                 } else {
                     Data::File(item.size)
                 };
-                let display = match self.listing.time_formatter() {
-                    Some(format_time) => listing_line(
-                        mode,
-                        b"0 ",
-                        b"0",
-                        &(if is_link { 0 } else { item.size }).to_string(),
-                        &format_time(mtime.unwrap_or_default()),
-                        &name,
-                    ),
-                    None => BString::from(name),
+                let order = self.count;
+                let name_index = if self.collect_names {
+                    let display = match self.listing.time_formatter() {
+                        Some(format_time) => listing_line(
+                            mode,
+                            b"0 ",
+                            b"0",
+                            &(if is_link { 0 } else { item.size }).to_string(),
+                            &format_time(mtime.unwrap_or_default()),
+                            &name,
+                        ),
+                        None => BString::from(name),
+                    };
+                    let idx = self.names.len();
+                    self.names.push(display);
+                    Some(idx)
+                } else {
+                    None
                 };
-                let index = self.names.len();
-                self.names.push(display);
                 if is_link && item.size > crate::MAX_NAME_BYTES as u64 {
                     return Err(ArchiveError::new(
                         "The 7-Zip symbolic link target is too long",
                     ));
                 }
                 needs_payload.then_some((
-                    index,
+                    order,
+                    name_index,
                     Entry {
                         path,
                         data,
@@ -557,7 +588,7 @@ impl Scan<'_> {
             return Ok(Vec::new());
         }
         seven_zip::read_entries(source, &archive, |item_index, item, reader| {
-            let Some((index, mut entry, is_link)) =
+            let Some((order, name_index, mut entry, is_link)) =
                 selected_entries.get_mut(item_index).and_then(Option::take)
             else {
                 return stage::copy(reader, &mut io::sink(), item.size);
@@ -566,7 +597,8 @@ impl Scan<'_> {
                 let target = read_payload(reader, item.size)?;
                 self.reserve_metadata(target.len().saturating_mul(2) + 4)?;
                 if self.listing.time_formatter().is_some()
-                    && let Some(name) = self.names.get_mut(index)
+                    && let Some(idx) = name_index
+                    && let Some(name) = self.names.get_mut(idx)
                 {
                     name.extend_from_slice(b" -> ");
                     name.extend_from_slice(&target);
@@ -582,7 +614,7 @@ impl Scan<'_> {
                 None
             };
             if !self.list_only {
-                entries.push((index, (entry, payload)));
+                entries.push((order, (entry, payload)));
             }
             Ok(())
         })?;
@@ -659,27 +691,29 @@ impl Scan<'_> {
             } else {
                 Vec::new()
             };
-            let display = if let Some(format_time) = formatter {
-                let mode = item.mode.unwrap_or(if is_dir { 0o40755 } else { 0o100644 });
-                let size = if is_link { 0 } else { item.size };
-                let mut line = listing_line(
-                    mode,
-                    b"0 ",
-                    b"0",
-                    &size.to_string(),
-                    &format_time(mtime.unwrap_or_default()),
-                    &name,
-                );
-                if is_link {
-                    line.extend_from_slice(b" -> ");
-                    line.extend_from_slice(&link);
-                }
-                line
-            } else {
-                BString::from(name)
-            };
-            self.reserve_metadata(display.len())?;
-            self.names.push(display);
+            if self.collect_names {
+                let display = if let Some(format_time) = formatter {
+                    let mode = item.mode.unwrap_or(if is_dir { 0o40755 } else { 0o100644 });
+                    let size = if is_link { 0 } else { item.size };
+                    let mut line = listing_line(
+                        mode,
+                        b"0 ",
+                        b"0",
+                        &size.to_string(),
+                        &format_time(mtime.unwrap_or_default()),
+                        &name,
+                    );
+                    if is_link {
+                        line.extend_from_slice(b" -> ");
+                        line.extend_from_slice(&link);
+                    }
+                    line
+                } else {
+                    BString::from(name)
+                };
+                self.reserve_metadata(display.len())?;
+                self.names.push(display);
+            }
             if self.list_only {
                 continue;
             }
@@ -993,11 +1027,44 @@ fn check_payload_size(data: &[u8], size: u64) -> Result<(), ArchiveError> {
     Ok(())
 }
 
+struct PendingFile {
+    relative: PathBuf,
+    path: PathBuf,
+    range: Range<usize>,
+    mode: Option<u32>,
+    mtime: Option<FileTime>,
+}
+
+fn fold_path(path: &Path) -> Vec<u8> {
+    let mut out = Vec::new();
+    for component in path.components() {
+        if let Component::Normal(part) = component {
+            if !out.is_empty() {
+                out.push(b'/');
+            }
+            if let Some(text) = part.to_str() {
+                out.extend_from_slice(text.to_lowercase().as_bytes());
+            } else {
+                out.extend_from_slice(&part.as_encoded_bytes().to_ascii_lowercase());
+            }
+        }
+    }
+    out
+}
+
 struct Unpack<'a> {
     host: &'a dyn Host,
     root: PathBuf,
+    /// Relative directory paths already verified/created as non-symlink directories
+    /// within the active regular-file batch (bounded and cleared on every barrier).
+    verified_dirs: HashSet<PathBuf>,
     directories: BTreeMap<PathBuf, (Option<u32>, Option<FileTime>)>,
     regular_members: Option<BTreeMap<PathBuf, (u64, u64)>>,
+    pending: Vec<PendingFile>,
+    pending_folded_paths: HashSet<Vec<u8>>,
+    pending_folded_ancestors: HashSet<Vec<u8>>,
+    pending_bytes: usize,
+    batch_buf: Vec<u8>,
     bytes_left: u64,
 }
 
@@ -1009,24 +1076,112 @@ impl<'a> Unpack<'a> {
         confined_links: bool,
     ) -> Result<Self, ArchiveError> {
         host.create_dir_all(destination)?;
+        let root = host.canonicalize(destination)?;
+        ensure_directory(host, &root, false)?;
         Ok(Self {
             host,
-            root: host.canonicalize(destination)?,
+            root,
+            verified_dirs: HashSet::new(),
             directories: BTreeMap::new(),
             regular_members: confined_links.then(BTreeMap::new),
+            pending: Vec::new(),
+            pending_folded_paths: HashSet::new(),
+            pending_folded_ancestors: HashSet::new(),
+            pending_bytes: 0,
+            batch_buf: Vec::new(),
             bytes_left,
         })
     }
 
-    fn checked_path(&self, relative: &Path, create_parents: bool) -> Result<PathBuf, ArchiveError> {
+    fn has_pending_collision(&self, folded: &[u8]) -> bool {
+        if self.pending_folded_paths.contains(folded)
+            || self.pending_folded_ancestors.contains(folded)
+        {
+            return true;
+        }
+        for (idx, &byte) in folded.iter().enumerate() {
+            if byte == b'/'
+                && let Some(prefix) = folded.get(..idx)
+                && self.pending_folded_paths.contains(prefix)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn record_pending_path(&mut self, folded: Vec<u8>) {
+        for (idx, &byte) in folded.iter().enumerate() {
+            if byte == b'/'
+                && let Some(prefix) = folded.get(..idx)
+            {
+                self.pending_folded_ancestors.insert(prefix.to_vec());
+            }
+        }
+        self.pending_folded_paths.insert(folded);
+    }
+
+    fn checked_path(
+        &mut self,
+        relative: &Path,
+        create_parents: bool,
+    ) -> Result<PathBuf, ArchiveError> {
         let relative_parent = relative.parent().unwrap_or(Path::new(""));
+        if !create_parents {
+            ensure_directory(self.host, &self.root, false)?;
+            let mut parent = self.root.clone();
+            for part in relative_parent {
+                parent.push(part);
+                ensure_directory(self.host, &parent, false)?;
+            }
+            return Ok(self.root.join(relative));
+        }
+        if self.verified_dirs.contains(relative_parent) {
+            return Ok(self.root.join(relative));
+        }
+        if !self.verified_dirs.contains(Path::new("")) {
+            ensure_directory(self.host, &self.root, false)?;
+            if self.verified_dirs.len() < MAX_VERIFIED_DIRS {
+                self.verified_dirs.insert(PathBuf::new());
+            }
+        }
+        let mut rel_acc = PathBuf::new();
         let mut parent = self.root.clone();
-        ensure_directory(self.host, &parent, false)?;
         for part in relative_parent {
+            rel_acc.push(part);
             parent.push(part);
-            ensure_directory(self.host, &parent, create_parents)?;
+            if !self.verified_dirs.contains(&rel_acc) {
+                ensure_directory(self.host, &parent, true)?;
+                if self.verified_dirs.len() < MAX_VERIFIED_DIRS {
+                    self.verified_dirs.insert(rel_acc.clone());
+                }
+            }
         }
         Ok(self.root.join(relative))
+    }
+
+    fn flush_pending(&mut self, stage: &Stage<'_>) -> Result<(), ArchiveError> {
+        self.verified_dirs.clear();
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let jobs = std::mem::take(&mut self.pending);
+        self.pending_folded_paths.clear();
+        self.pending_folded_ancestors.clear();
+        self.pending_bytes = 0;
+        let data: &[u8] = stage.memory_bytes().unwrap_or(self.batch_buf.as_slice());
+        let track_member = self.regular_members.is_some();
+        let outcome = extract_file_batch(self.host, &jobs, data, track_member);
+        self.batch_buf.clear();
+        let ids = outcome?;
+        if let Some(members) = &mut self.regular_members {
+            for (job, id) in jobs.into_iter().zip(ids) {
+                if let Some(dev_ino) = id {
+                    members.insert(job.relative, dev_ino);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn entry(
@@ -1035,34 +1190,79 @@ impl<'a> Unpack<'a> {
         payload: Option<Interval>,
         stage: &mut Stage<'_>,
     ) -> Result<(), ArchiveError> {
-        let host = self.host;
+        match entry.data {
+            Data::File(len) => {
+                let interval =
+                    payload.ok_or_else(|| ArchiveError::new("Missing staged archive entry"))?;
+                let folded = fold_path(&entry.path);
+                if stage.memory_bytes().is_some() {
+                    if self.has_pending_collision(&folded)
+                        || self.pending.len() >= PARALLEL_BATCH_FILES
+                    {
+                        self.flush_pending(stage)?;
+                    }
+                    let path = self.checked_path(&entry.path, true)?;
+                    let range = Stage::interval_range(interval)?;
+                    self.record_pending_path(folded);
+                    self.pending.push(PendingFile {
+                        relative: entry.path,
+                        path,
+                        range,
+                        mode: entry.mode,
+                        mtime: entry.mtime,
+                    });
+                } else if len > PARALLEL_BATCH_BYTES as u64 {
+                    self.flush_pending(stage)?;
+                    let path = self.checked_path(&entry.path, true)?;
+                    let host = self.host;
+                    remove_existing_file(host, &path)?;
+                    stage.publish(interval, &path)?;
+                    let id = finish_regular_file(
+                        host,
+                        &path,
+                        entry.mode,
+                        entry.mtime,
+                        self.regular_members.is_some(),
+                    )?;
+                    if let (Some(members), Some(dev_ino)) = (&mut self.regular_members, id) {
+                        members.insert(entry.path, dev_ino);
+                    }
+                    self.verified_dirs.clear();
+                } else {
+                    let len_usize = usize::try_from(len).map_err(archive_error)?;
+                    if self.has_pending_collision(&folded)
+                        || self.pending.len() >= PARALLEL_BATCH_FILES
+                        || self.pending_bytes.saturating_add(len_usize) > PARALLEL_BATCH_BYTES
+                    {
+                        self.flush_pending(stage)?;
+                    }
+                    let path = self.checked_path(&entry.path, true)?;
+                    let range = stage.read_into(interval, &mut self.batch_buf)?;
+                    self.pending_bytes = self.pending_bytes.saturating_add(len_usize);
+                    self.record_pending_path(folded);
+                    self.pending.push(PendingFile {
+                        relative: entry.path,
+                        path,
+                        range,
+                        mode: entry.mode,
+                        mtime: entry.mtime,
+                    });
+                }
+                return Ok(());
+            }
+            Data::Directory | Data::Symlink(_) | Data::HardLink(_) => {
+                self.flush_pending(stage)?;
+            }
+        }
         let path = self.checked_path(&entry.path, true)?;
+        let host = self.host;
         match entry.data {
             Data::Directory => {
                 ensure_directory(host, &path, true)?;
                 self.directories
                     .insert(entry.path, (entry.mode, entry.mtime));
             }
-            Data::File(_) => {
-                remove_existing_file(host, &path)?;
-                stage.publish(
-                    payload.ok_or_else(|| ArchiveError::new("Missing staged archive entry"))?,
-                    &path,
-                )?;
-                let mode = entry.mode.filter(|&mode| {
-                    cfg!(windows)
-                        || !host
-                            .metadata_fresh(&path, Follow::No)
-                            .is_ok_and(|metadata| {
-                                metadata.kind == FileKind::File && metadata.mode == mode & 0o777
-                            })
-                });
-                restore(host, &path, mode, entry.mtime)?;
-                if let Some(members) = &mut self.regular_members {
-                    let metadata = host.metadata(&path, Follow::No)?;
-                    members.insert(entry.path, (metadata.dev, metadata.ino));
-                }
-            }
+            Data::File(_) => {}
             Data::Symlink(target) => {
                 if let Some(members) = &mut self.regular_members {
                     let resolved =
@@ -1117,13 +1317,17 @@ impl<'a> Unpack<'a> {
                 }
             }
         }
+        self.verified_dirs.clear();
         Ok(())
     }
 
-    fn finish(self) -> Result<(), ArchiveError> {
+    fn finish(mut self, stage: &mut Stage<'_>) -> Result<(), ArchiveError> {
+        self.flush_pending(stage)?;
+        self.batch_buf = Vec::new();
         // Restore children first so a directory mode cannot prevent child writes.
-        for (relative, &(mode, mtime)) in self.directories.iter().rev() {
-            let path = self.checked_path(relative, false)?;
+        let directories = std::mem::take(&mut self.directories);
+        for (relative, (mode, mtime)) in directories.into_iter().rev() {
+            let path = self.checked_path(&relative, false)?;
             let metadata = existing(self.host, &path)?
                 .filter(|metadata| metadata.kind == FileKind::Dir)
                 .ok_or_else(|| conflict(&path))?;
@@ -1131,6 +1335,182 @@ impl<'a> Unpack<'a> {
             restore(self.host, &path, mode, mtime)?;
         }
         Ok(())
+    }
+}
+
+fn extract_file_batch(
+    host: &dyn Host,
+    jobs: &[PendingFile],
+    data: &[u8],
+    track_member: bool,
+) -> Result<Vec<Option<(u64, u64)>>, ArchiveError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if jobs.len() >= PARALLEL_MIN_FILES {
+        return extract_file_batch_parallel(host, jobs, data, track_member);
+    }
+    let mut members = Vec::with_capacity(if track_member { jobs.len() } else { 0 });
+    for job in jobs {
+        let contents = data
+            .get(job.range.clone())
+            .ok_or_else(|| ArchiveError::new("Invalid staged archive entry"))?;
+        let id =
+            extract_regular_file(host, &job.path, contents, job.mode, job.mtime, track_member)?;
+        if track_member {
+            members.push(id);
+        }
+    }
+    Ok(members)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type WorkerOutcome = (usize, Result<Option<(u64, u64)>, ArchiveError>);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn extract_file_batch_parallel(
+    host: &dyn Host,
+    jobs: &[PendingFile],
+    data: &[u8],
+    track_member: bool,
+) -> Result<Vec<Option<(u64, u64)>>, ArchiveError> {
+    let worker_count = PARALLEL_WORKERS.min(jobs.len());
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let results: Vec<Vec<WorkerOutcome>> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let next = &next;
+            let failed = &failed;
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                while !failed.load(Ordering::Acquire) {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(job) = jobs.get(index) else {
+                        break;
+                    };
+                    let outcome = match data.get(job.range.clone()) {
+                        Some(contents) => extract_regular_file(
+                            host,
+                            &job.path,
+                            contents,
+                            job.mode,
+                            job.mtime,
+                            track_member,
+                        ),
+                        None => Err(ArchiveError::new("Invalid staged archive entry")),
+                    };
+                    if outcome.is_err() {
+                        failed.store(true, Ordering::Release);
+                        local.push((index, outcome));
+                        break;
+                    }
+                    if track_member {
+                        local.push((index, outcome));
+                    }
+                }
+                local
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle.join().unwrap_or_else(|_| {
+                    vec![(
+                        usize::MAX,
+                        Err(ArchiveError::new("Archive extraction worker panicked")),
+                    )]
+                })
+            })
+            .collect()
+    });
+    let mut first_error: Option<(usize, ArchiveError)> = None;
+    let mut members = if track_member {
+        vec![None; jobs.len()]
+    } else {
+        Vec::new()
+    };
+    for worker_results in results {
+        for (index, outcome) in worker_results {
+            match outcome {
+                Ok(id) => {
+                    if let Some(slot) = members.get_mut(index) {
+                        *slot = id;
+                    }
+                }
+                Err(error) => {
+                    if first_error.as_ref().is_none_or(|(best, _)| index < *best) {
+                        first_error = Some((index, error));
+                    }
+                }
+            }
+        }
+    }
+    if let Some((_, error)) = first_error {
+        return Err(error);
+    }
+    Ok(members)
+}
+
+fn extract_regular_file(
+    host: &dyn Host,
+    path: &Path,
+    contents: &[u8],
+    mode: Option<u32>,
+    mtime: Option<FileTime>,
+    track_member: bool,
+) -> Result<Option<(u64, u64)>, ArchiveError> {
+    match host.write(path, contents, WriteMode::CreateNew) {
+        Ok(()) => {}
+        Err(error)
+            if matches!(
+                error.kind,
+                ErrorKind::AlreadyExists | ErrorKind::IsADirectory
+            ) =>
+        {
+            remove_existing_file(host, path)?;
+            if let Err(error) = host.write(path, contents, WriteMode::CreateNew) {
+                if error.kind != ErrorKind::AlreadyExists {
+                    let _ = host.remove_file(path);
+                }
+                return Err(error.into());
+            }
+        }
+        Err(error) => {
+            let _ = host.remove_file(path);
+            return Err(error.into());
+        }
+    }
+    finish_regular_file(host, path, mode, mtime, track_member)
+}
+
+fn finish_regular_file(
+    host: &dyn Host,
+    path: &Path,
+    mode: Option<u32>,
+    mtime: Option<FileTime>,
+    track_member: bool,
+) -> Result<Option<(u64, u64)>, ArchiveError> {
+    let mut observed_meta = None;
+    let mode = mode.filter(|&mode| {
+        if cfg!(windows) {
+            return true;
+        }
+        if let Ok(metadata) = host.metadata_fresh(path, Follow::No) {
+            let matches = metadata.kind == FileKind::File && metadata.mode == mode & 0o777;
+            observed_meta = Some(metadata);
+            !matches
+        } else {
+            true
+        }
+    });
+    restore(host, path, mode, mtime)?;
+    if track_member {
+        let metadata = match observed_meta {
+            Some(metadata) => metadata,
+            None => host.metadata(path, Follow::No)?,
+        };
+        Ok(Some((metadata.dev, metadata.ino)))
+    } else {
+        Ok(None)
     }
 }
 
@@ -1178,4 +1558,346 @@ fn restore(
         host.set_times(path, None, Some(mtime))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod parallel_tests {
+    use std::error::Error;
+    use std::path::{Path, PathBuf};
+
+    use rcmake_host::{FileKind, Follow, Host, PureHost, ReadRange};
+    use tar::{Builder, EntryType, Header};
+
+    use crate::{ExtractOptions, ExtractRequest, extract_archive};
+
+    type TestResult = Result<(), Box<dyn Error>>;
+
+    fn append_file(
+        builder: &mut Builder<Vec<u8>>,
+        path: &str,
+        body: &[u8],
+        mode: u32,
+        mtime: u64,
+    ) -> TestResult {
+        let mut header = Header::new_gnu();
+        header.set_entry_type(EntryType::Regular);
+        header.set_size(body.len() as u64);
+        header.set_mode(mode);
+        header.set_mtime(mtime);
+        builder.append_data(&mut header, path, body)?;
+        Ok(())
+    }
+
+    fn append_link(
+        builder: &mut Builder<Vec<u8>>,
+        path: &str,
+        kind: EntryType,
+        target: &str,
+    ) -> TestResult {
+        let mut header = Header::new_gnu();
+        header.set_entry_type(kind);
+        header.set_size(0);
+        header.set_mode(0o777);
+        header.set_mtime(0);
+        builder.append_link(&mut header, path, target)?;
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_extraction_preserves_contents_duplicates_permissions_and_links() -> TestResult {
+        let host = PureHost::new(PathBuf::from("/work"), PathBuf::from("/bin/rcmake"));
+        let archive = Path::new("/work/batch.tar");
+        let dest = PathBuf::from("/extract");
+        let mut builder = Builder::new(Vec::new());
+        // Create 32 independent regular files across nested directories (> PARALLEL_MIN_FILES)
+        // plus duplicate entries to test last-writer-wins barriers, permissions, and symlinks.
+        for i in 0..32_u32 {
+            let dir = format!("pkg/sub{}", i % 4);
+            let name = format!("{dir}/file_{i:02}.txt");
+            let mode = if i % 5 == 0 { 0o755 } else { 0o644 };
+            let body = format!("payload-{i:02}");
+            append_file(
+                &mut builder,
+                &name,
+                body.as_bytes(),
+                mode,
+                1_700_000_000 + u64::from(i),
+            )?;
+        }
+        // Duplicate entry inside the same regular-file run: last writer MUST win.
+        append_file(
+            &mut builder,
+            "pkg/sub0/file_00.txt",
+            b"overwritten-v2",
+            0o600,
+            1_700_001_000,
+        )?;
+        // Symlink and hardlink after regular-file batch require barrier flush first.
+        append_link(
+            &mut builder,
+            "pkg/latest",
+            EntryType::Symlink,
+            "sub0/file_00.txt",
+        )?;
+        append_link(
+            &mut builder,
+            "pkg/hard",
+            EntryType::Link,
+            "pkg/sub1/file_01.txt",
+        )?;
+        // Another batch of files after the link barrier.
+        for i in 32..44_u32 {
+            let name = format!("pkg/after/item_{i:02}.txt");
+            append_file(
+                &mut builder,
+                &name,
+                format!("after-{i}").as_bytes(),
+                0o640,
+                1_700_002_000,
+            )?;
+        }
+        host.seed_file(archive, &builder.into_inner()?)?;
+
+        let options = ExtractOptions {
+            destination: dest.clone(),
+            ..Default::default()
+        };
+        extract_archive(&host, archive, options.with_confined_links())?;
+
+        // Verify duplicate entry kept the second payload, mode, and mtime.
+        let dup = dest.join("pkg/sub0/file_00.txt");
+        assert_eq!(
+            host.read(&dup, ReadRange::All { limit: 64 })?,
+            b"overwritten-v2"
+        );
+        let dup_meta = host.metadata(&dup, Follow::No)?;
+        assert_eq!(dup_meta.mode & 0o777, 0o600);
+        assert_eq!(dup_meta.mtime.secs, 1_700_001_000);
+
+        // Verify all other files, permissions, and mtimes.
+        for i in 1..32_u32 {
+            let path = dest.join(format!("pkg/sub{}/file_{i:02}.txt", i % 4));
+            assert_eq!(
+                host.read(&path, ReadRange::All { limit: 64 })?,
+                format!("payload-{i:02}").as_bytes()
+            );
+            let meta = host.metadata(&path, Follow::No)?;
+            let expected_mode = if i % 5 == 0 { 0o755 } else { 0o644 };
+            assert_eq!(meta.mode & 0o777, expected_mode);
+            assert_eq!(meta.mtime.secs, 1_700_000_000 + i64::from(i));
+        }
+        for i in 32..44_u32 {
+            let path = dest.join(format!("pkg/after/item_{i:02}.txt"));
+            assert_eq!(
+                host.read(&path, ReadRange::All { limit: 64 })?,
+                format!("after-{i}").as_bytes()
+            );
+            assert_eq!(host.metadata(&path, Follow::No)?.mode & 0o777, 0o640);
+        }
+
+        // Verify symlink and confined hardlink survived parallel batching.
+        assert_eq!(
+            host.read_link(&dest.join("pkg/latest"))?,
+            Path::new("sub0/file_00.txt")
+        );
+        let hard = host.metadata(&dest.join("pkg/hard"), Follow::No)?;
+        let target = host.metadata(&dest.join("pkg/sub1/file_01.txt"), Follow::No)?;
+        assert_eq!(hard.kind, FileKind::File);
+        assert_eq!(hard.ino, target.ino);
+        assert_eq!(hard.nlink, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn parallel_extraction_rejects_traversal_and_supports_without_names() -> TestResult {
+        let host = PureHost::new(PathBuf::from("/work"), PathBuf::from("/bin/rcmake"));
+        let bad_archive = Path::new("/work/bad.tar");
+        let mut bad = Builder::new(Vec::new());
+        for i in 0..16_u32 {
+            append_file(&mut bad, &format!("ok/f{i}.txt"), b"ok", 0o644, 0)?;
+        }
+        bad.append_pax_extensions([("path", b"ok/../../escape".as_slice())])?;
+        append_file(&mut bad, "placeholder", b"evil", 0o644, 0)?;
+        host.seed_file(bad_archive, &bad.into_inner()?)?;
+
+        let bad_opts = ExtractOptions {
+            destination: PathBuf::from("/bad-extract"),
+            ..Default::default()
+        };
+        assert!(extract_archive(&host, bad_archive, &bad_opts).is_err());
+        assert!(
+            host.metadata(Path::new("/bad-extract"), Follow::No)
+                .is_err()
+        );
+        assert!(host.metadata(Path::new("/escape"), Follow::No).is_err());
+
+        // `without_names()` still extracts all files while returning an empty name list.
+        let good_archive = Path::new("/work/good.tar");
+        let mut good = Builder::new(Vec::new());
+        for i in 0..12_u32 {
+            append_file(
+                &mut good,
+                &format!("dir/f{i}.txt"),
+                format!("v{i}").as_bytes(),
+                0o644,
+                0,
+            )?;
+        }
+        host.seed_file(good_archive, &good.into_inner()?)?;
+        let good_opts = ExtractOptions {
+            destination: PathBuf::from("/quiet-extract"),
+            ..Default::default()
+        };
+        let names = extract_archive(
+            &host,
+            good_archive,
+            ExtractRequest::from(&good_opts).without_names(),
+        )?;
+        assert!(names.is_empty());
+        assert_eq!(
+            host.read(
+                Path::new("/quiet-extract/dir/f11.txt"),
+                ReadRange::All { limit: 16 }
+            )?,
+            b"v11"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn file_backed_parallel_extraction_spills_and_preserves_last_writer_wins() -> TestResult {
+        let host = PureHost::new(PathBuf::from("/work"), PathBuf::from("/bin/rcmake"));
+        let archive = Path::new("/work/spilled.tar");
+        let dest = PathBuf::from("/spilled-extract");
+        let mut builder = Builder::new(Vec::new());
+        // Total payload > 2 MiB forces Stage to spill to Storage::File and exercise
+        // bounded file-backed batching across multiple batches.
+        let chunk = vec![b'A'; 256 * 1024];
+        for i in 0..12_u32 {
+            let mut body = chunk.clone();
+            if let Some(first) = body.first_mut() {
+                *first = b'a' + (i as u8);
+            }
+            append_file(
+                &mut builder,
+                &format!("big/part_{i:02}.bin"),
+                &body,
+                0o644,
+                1_700_000_000,
+            )?;
+        }
+        // Overwrite part_00.bin after spill to verify last-writer-wins across batches.
+        append_file(
+            &mut builder,
+            "big/part_00.bin",
+            b"final-small",
+            0o644,
+            1_700_000_500,
+        )?;
+        host.seed_file(archive, &builder.into_inner()?)?;
+
+        let options = ExtractOptions {
+            destination: dest.clone(),
+            ..Default::default()
+        };
+        extract_archive(&host, archive, &options)?;
+        assert_eq!(
+            host.read(&dest.join("big/part_00.bin"), ReadRange::All { limit: 32 })?,
+            b"final-small"
+        );
+        for i in 1..12_u32 {
+            let path = dest.join(format!("big/part_{i:02}.bin"));
+            let meta = host.metadata(&path, Follow::No)?;
+            assert_eq!(meta.len, (256 * 1024) as u64);
+            let head = host.read(
+                &path,
+                ReadRange::Slice {
+                    offset: 0,
+                    len: Some(1),
+                },
+            )?;
+            assert_eq!(head, [b'a' + (i as u8)]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn case_folded_and_ancestor_descendant_collisions_flush_deterministically() -> TestResult {
+        use super::fold_path;
+
+        assert_eq!(
+            fold_path(Path::new("Pkg/Foo")),
+            fold_path(Path::new("pkg/foo"))
+        );
+
+        // Case-folded duplicate inside the same regular-file batch forces a barrier flush
+        // before writing the second entry.
+        let host = PureHost::new(PathBuf::from("/work"), PathBuf::from("/bin/rcmake"));
+        let case_archive = Path::new("/work/case.tar");
+        let case_dest = PathBuf::from("/case-extract");
+        let mut case_tar = Builder::new(Vec::new());
+        for i in 0..10_u32 {
+            append_file(&mut case_tar, &format!("d/f{i}.txt"), b"x", 0o644, 0)?;
+        }
+        append_file(&mut case_tar, "d/Foo", b"first", 0o644, 0)?;
+        append_file(&mut case_tar, "d/foo", b"second", 0o644, 0)?;
+        host.seed_file(case_archive, &case_tar.into_inner()?)?;
+        extract_archive(
+            &host,
+            case_archive,
+            &ExtractOptions {
+                destination: case_dest.clone(),
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(
+            host.read(&case_dest.join("d/foo"), ReadRange::All { limit: 16 })?,
+            b"second"
+        );
+
+        // File followed by descendant in the same batch must flush the file first and then
+        // deterministically fail with a directory conflict rather than racing.
+        let file_then_child = Path::new("/work/file_then_child.tar");
+        let mut tar1 = Builder::new(Vec::new());
+        for i in 0..10_u32 {
+            append_file(&mut tar1, &format!("ok/f{i}.txt"), b"x", 0o644, 0)?;
+        }
+        append_file(&mut tar1, "foo", b"file-body", 0o644, 0)?;
+        append_file(&mut tar1, "foo/bar", b"child-body", 0o644, 0)?;
+        host.seed_file(file_then_child, &tar1.into_inner()?)?;
+        assert!(
+            extract_archive(
+                &host,
+                file_then_child,
+                &ExtractOptions {
+                    destination: PathBuf::from("/conflict-1"),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+        );
+
+        // Descendant followed by ancestor file in the same batch must also flush first and
+        // deterministically reject overwriting the directory with a regular file.
+        let child_then_file = Path::new("/work/child_then_file.tar");
+        let mut tar2 = Builder::new(Vec::new());
+        for i in 0..10_u32 {
+            append_file(&mut tar2, &format!("ok/f{i}.txt"), b"x", 0o644, 0)?;
+        }
+        append_file(&mut tar2, "bar/baz", b"child-body", 0o644, 0)?;
+        append_file(&mut tar2, "bar", b"file-body", 0o644, 0)?;
+        host.seed_file(child_then_file, &tar2.into_inner()?)?;
+        assert!(
+            extract_archive(
+                &host,
+                child_then_file,
+                &ExtractOptions {
+                    destination: PathBuf::from("/conflict-2"),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+        );
+        Ok(())
+    }
 }

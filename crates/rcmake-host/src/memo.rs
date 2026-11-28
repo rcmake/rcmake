@@ -5,16 +5,16 @@
 mod scope;
 
 use core::time::Duration;
-use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsString;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::{
-    CopyOptions, DirEntry, FileLockGuard, FileTime, Follow, GracefulTimeout, Host, HostError,
-    HostResult, Metadata, RunOutput, RunRequest, Stream, WriteMode,
+    CopyOptions, DirEntry, FileKind, FileLockGuard, FileTime, Follow, GracefulTimeout, Host,
+    HostError, HostResult, Metadata, RunOutput, RunRequest, Stream, WriteMode,
 };
 use scope::{Affected, Dirs, ScopeState};
 
@@ -32,6 +32,53 @@ pub struct MemoStats {
 const MAX_CACHE_ENTRIES: usize = 8_192;
 const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
+/// The device and inode of a cached regular file for O(1) in-place write invalidation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct FileId {
+    dev: u64,
+    ino: u64,
+}
+
+impl FileId {
+    fn regular_file(metadata: &Metadata) -> Option<Self> {
+        (metadata.kind == FileKind::File && metadata.ino != 0).then_some(Self {
+            dev: metadata.dev,
+            ino: metadata.ino,
+        })
+    }
+}
+
+/// A value stored in one slot of [`Queries`].
+trait CachedValue: Clone {
+    fn retained_bytes(&self) -> usize;
+
+    fn file_id(&self) -> Option<FileId> {
+        None
+    }
+}
+
+impl CachedValue for Metadata {
+    fn retained_bytes(&self) -> usize {
+        0
+    }
+
+    fn file_id(&self) -> Option<FileId> {
+        FileId::regular_file(self)
+    }
+}
+
+impl CachedValue for Vec<DirEntry> {
+    fn retained_bytes(&self) -> usize {
+        listing_bytes(self)
+    }
+}
+
+impl CachedValue for PathBuf {
+    fn retained_bytes(&self) -> usize {
+        path_bytes(self)
+    }
+}
+
 #[derive(Default)]
 struct Queries {
     follow: Option<HostResult<Metadata>>,
@@ -44,6 +91,20 @@ struct Queries {
     bytes: usize,
     /// The objects that the queries of this path depend on.
     scope: ScopeState,
+}
+
+impl Queries {
+    /// Return the distinct regular-file identities held by metadata slots.
+    fn file_ids(&self) -> [Option<FileId>; 2] {
+        let extract = |slot: &Option<HostResult<Metadata>>| {
+            slot.as_ref()
+                .and_then(|result| result.as_ref().ok())
+                .and_then(FileId::regular_file)
+        };
+        let follow = extract(&self.follow);
+        let no_follow = extract(&self.no_follow).filter(|id| Some(*id) != follow);
+        [follow, no_follow]
+    }
 }
 
 const MAX_DIRECTORY_NAMES: usize = 4096;
@@ -109,6 +170,8 @@ fn negative_leaf(path: &Path) -> Option<(&Path, &[u8])> {
 struct Cache {
     // Keep exact spelling. A trailing separator can change the result.
     paths: BTreeMap<OsString, Queries>,
+    /// Regular-file identities mapped to exact keys in `paths` whose metadata slots reference them.
+    file_paths: HashMap<FileId, BTreeSet<OsString>>,
     entries: usize,
     bytes: usize,
     generation: u64,
@@ -155,10 +218,37 @@ enum Effect<'a> {
     Process(&'a [&'a Path]),
 }
 
+fn index_file_path(file_paths: &mut HashMap<FileId, BTreeSet<OsString>>, id: FileId, key: &OsStr) {
+    let entries = file_paths.entry(id).or_default();
+    if !entries.contains(key) {
+        entries.insert(key.to_owned());
+    }
+}
+
+fn merge_tracked(target: &mut BTreeMap<PathBuf, Tracked>, source: BTreeMap<PathBuf, Tracked>) {
+    if target.is_empty() {
+        *target = source;
+        return;
+    }
+    for (path, tracked) in source {
+        match target.entry(path) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(tracked);
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                let current = slot.get_mut();
+                current.revision = current.revision.max(tracked.revision);
+                current.scope = ScopeState::Pending;
+            }
+        }
+    }
+}
+
 impl Cache {
     /// Move the cached state out of the cache. Clear the listing miss counters.
     fn take(&mut self) -> Taken {
         self.directory_misses.clear();
+        self.file_paths.clear();
         Taken {
             paths: std::mem::take(&mut self.paths),
             entries: std::mem::take(&mut self.entries),
@@ -172,34 +262,79 @@ impl Cache {
 
     /// Merge state back into the cache. Other changes can have merged state too.
     fn restore(&mut self, taken: Taken) {
+        let Self {
+            paths,
+            file_paths,
+            entries,
+            bytes,
+            tracked,
+            directory_facts,
+            directory_bytes,
+            dirs,
+            ..
+        } = self;
         for (path, queries) in taken.paths {
-            if let std::collections::btree_map::Entry::Vacant(slot) = self.paths.entry(path) {
-                self.entries += queries.count;
-                self.bytes += queries.bytes;
+            if let std::collections::btree_map::Entry::Vacant(slot) = paths.entry(path) {
+                *entries += queries.count;
+                *bytes += queries.bytes;
+                for id in queries.file_ids().into_iter().flatten() {
+                    index_file_path(file_paths, id, slot.key().as_os_str());
+                }
                 slot.insert(queries);
             }
         }
         for (path, facts) in taken.directory_facts {
-            if let std::collections::btree_map::Entry::Vacant(slot) =
-                self.directory_facts.entry(path)
-            {
-                self.directory_bytes += facts.bytes;
+            if let std::collections::btree_map::Entry::Vacant(slot) = directory_facts.entry(path) {
+                *directory_bytes += facts.bytes;
                 slot.insert(facts);
             }
         }
-        for (path, tracked) in taken.tracked {
-            match self.tracked.entry(path) {
-                std::collections::btree_map::Entry::Vacant(slot) => {
-                    slot.insert(tracked);
-                }
-                std::collections::btree_map::Entry::Occupied(mut slot) => {
-                    let current = slot.get_mut();
-                    current.revision = current.revision.max(tracked.revision);
-                    current.scope = ScopeState::Pending;
+        merge_tracked(tracked, taken.tracked);
+        dirs.merge(taken.dirs);
+    }
+
+    /// Remove every query, directory fact, and secondary index entry.
+    fn clear_queries(&mut self) {
+        self.paths.clear();
+        self.file_paths.clear();
+        self.directory_facts.clear();
+        self.directory_misses.clear();
+        self.dirs.clear();
+        self.entries = 0;
+        self.bytes = 0;
+        self.directory_bytes = 0;
+    }
+
+    /// Clear every cached query and advance every tracked path to `generation`.
+    fn invalidate_all(&mut self, generation: u64) {
+        self.clear_queries();
+        for entry in self.tracked.values_mut() {
+            entry.revision = generation;
+            entry.scope = ScopeState::Pending;
+        }
+    }
+
+    /// Evict every cached path entry whose metadata references regular file `id`.
+    fn evict_file_id(&mut self, id: FileId) {
+        let Some(keys) = self.file_paths.remove(&id) else {
+            return;
+        };
+        for key in keys {
+            if let Some(queries) = self.paths.remove(&key) {
+                self.entries -= queries.count;
+                self.bytes -= queries.bytes;
+                for other_id in queries.file_ids().into_iter().flatten() {
+                    if other_id != id
+                        && let Some(entries) = self.file_paths.get_mut(&other_id)
+                    {
+                        entries.remove(&key);
+                        if entries.is_empty() {
+                            self.file_paths.remove(&other_id);
+                        }
+                    }
                 }
             }
         }
-        self.dirs.merge(taken.dirs);
     }
 }
 
@@ -487,12 +622,11 @@ impl<H: Host + ?Sized> MemoHost<H> {
         ))
     }
 
-    fn lookup<T: Clone>(
+    fn lookup<T: CachedValue>(
         &self,
         p: &Path,
         get: impl Fn(&Queries) -> &Option<HostResult<T>>,
         slot: impl FnOnce(&mut Queries) -> &mut Option<HostResult<T>>,
-        retained_bytes: impl FnOnce(&T) -> usize,
         query: impl FnOnce() -> HostResult<T>,
         listing_negatives: bool,
     ) -> HostResult<T> {
@@ -523,13 +657,14 @@ impl<H: Host + ?Sized> MemoHost<H> {
             return result;
         };
         let value_bytes = match &result {
-            Ok(value) => retained_bytes(value),
+            Ok(value) => value.retained_bytes(),
             Err(err) if err.kind == ErrorKind::NotFound => err
                 .os_message
                 .len()
                 .saturating_add(err.path.as_deref().map_or(0, path_bytes)),
             Err(_) => return result,
         };
+        let file_id = result.as_ref().ok().and_then(CachedValue::file_id);
         // Charge each query for its full path and a map slot.
         let bytes = value_bytes
             .saturating_add(path_bytes(p))
@@ -553,6 +688,9 @@ impl<H: Host + ?Sized> MemoHost<H> {
                 queries.bytes += bytes;
                 cache.entries += 1;
                 cache.bytes += bytes;
+                if let Some(id) = file_id {
+                    index_file_path(&mut cache.file_paths, id, p.as_os_str());
+                }
             }
         }
         // List the directory without the guard, so that other readers can proceed.
@@ -565,6 +703,77 @@ impl<H: Host + ?Sized> MemoHost<H> {
 
     fn begin_change_for(&self, paths: &[&Path]) -> ActiveChange<'_, H> {
         self.begin_change(Effect::Names(paths))
+    }
+
+    /// Begin an in-place content change to an existing regular file with identity `id`.
+    ///
+    /// Evicts only cached metadata entries referencing `id` (including hard links,
+    /// symlink targets, and aliased parent directories) in O(1) without scanning `paths`
+    /// or `directory_facts`. Advances all tracked generations so tracked roots that
+    /// contain uncached hard links or symlinked subdirectories to `id` never observe
+    /// stale generations. Leaves `clear_on_drop = true` until the caller verifies after
+    /// the write that `path` (`Follow::No`) still resolves to the same regular-file identity.
+    fn begin_in_place_file_change(&self, id: FileId) -> ActiveChange<'_, H> {
+        let overlap = {
+            let mut cache = self.write_cache();
+            cache.generation = cache.generation.wrapping_add(1);
+            cache.started = cache.started.wrapping_add(1);
+            let overlap = cache.active_changes != 0;
+            cache.active_changes += 1;
+            let generation = cache.generation;
+            if overlap {
+                cache.invalidate_all(generation);
+            } else {
+                cache.evict_file_id(id);
+                for entry in cache.tracked.values_mut() {
+                    entry.revision = generation;
+                    entry.scope = ScopeState::Pending;
+                }
+            }
+            overlap
+        };
+        ActiveChange {
+            host: self,
+            clear_on_drop: !overlap,
+        }
+    }
+
+    fn write_with(
+        &self,
+        p: &Path,
+        mode: WriteMode,
+        op: impl FnOnce() -> HostResult<()>,
+    ) -> HostResult<()> {
+        if mode == WriteMode::CreateNew {
+            let _change = self.begin_change_for(&[p]);
+            return op();
+        }
+        // Only direct regular files (`Follow::No`) may take the O(1) in-place path:
+        // replacing a symlink with its own target preserves `Follow::Yes` identity
+        // while changing `Follow::No` and removing the target name from `read_dir`.
+        let Some(before_id) = self
+            .base
+            .metadata_fresh(p, Follow::No)
+            .ok()
+            .and_then(|meta| FileId::regular_file(&meta))
+        else {
+            let _change = self.begin_change_for(&[p]);
+            return op();
+        };
+        let mut change = self.begin_in_place_file_change(before_id);
+        let result = op();
+        if change.clear_on_drop {
+            let same_file = self
+                .base
+                .metadata_fresh(p, Follow::No)
+                .ok()
+                .and_then(|meta| FileId::regular_file(&meta))
+                == Some(before_id);
+            if same_file {
+                change.clear_on_drop = false;
+            }
+        }
+        result
     }
 
     /// Start a change. Queries bypass the cache until the change ends.
@@ -637,7 +846,10 @@ impl<H: Host + ?Sized> MemoHost<H> {
         }
         cache.restore(taken);
         drop(cache);
-        ActiveChange { host: self }
+        ActiveChange {
+            host: self,
+            clear_on_drop: false,
+        }
     }
 
     fn change_path(&self, path: &Path) -> Option<PathBuf> {
@@ -671,13 +883,18 @@ impl<H: Host + ?Sized> Drop for MemoHost<H> {
 
 struct ActiveChange<'a, H: Host + ?Sized> {
     host: &'a MemoHost<H>,
+    clear_on_drop: bool,
 }
 
 impl<H: Host + ?Sized> Drop for ActiveChange<'_, H> {
     fn drop(&mut self) {
         let mut cache = self.host.write_cache();
+        let next_generation = cache.generation.wrapping_add(1);
+        if self.clear_on_drop {
+            cache.invalidate_all(next_generation);
+        }
         cache.active_changes -= 1;
-        cache.generation = cache.generation.wrapping_add(1);
+        cache.generation = next_generation;
         self.host.invalidations.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -694,15 +911,13 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
                 Follow::Yes => &mut queries.follow,
                 Follow::No => &mut queries.no_follow,
             },
-            |_| 0,
             || self.base.metadata(p, follow),
             true,
         )
     }
 
     fn write(&self, p: &Path, data: &[u8], mode: WriteMode) -> HostResult<()> {
-        let _change = self.begin_change_for(&[p]);
-        self.base.write(p, data, mode)
+        self.write_with(p, mode, || self.base.write(p, data, mode))
     }
 
     fn read_dir(&self, p: &Path) -> HostResult<Vec<DirEntry>> {
@@ -710,7 +925,6 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
             p,
             |queries| &queries.entries,
             |queries| &mut queries.entries,
-            |entries| listing_bytes(entries),
             || self.base.read_dir(p),
             false,
         )
@@ -723,6 +937,36 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
     }
 
     fn create_dir_all(&self, p: &Path) -> HostResult<()> {
+        let before = self
+            .base
+            .metadata_fresh(p, Follow::Yes)
+            .ok()
+            .filter(|meta| meta.kind == FileKind::Dir && meta.ino != 0)
+            .map(|meta| (meta.dev, meta.ino));
+        if let Some(before_id) = before {
+            let ticket = {
+                let cache = self.read_cache();
+                (cache.active_changes == 0).then_some(cache.started)
+            };
+            if let Some(ticket) = ticket {
+                let result = self.base.create_dir_all(p);
+                let unchanged = self
+                    .base
+                    .metadata_fresh(p, Follow::Yes)
+                    .ok()
+                    .filter(|meta| meta.kind == FileKind::Dir && meta.ino != 0)
+                    .is_some_and(|meta| (meta.dev, meta.ino) == before_id);
+                let no_concurrent_change = {
+                    let cache = self.read_cache();
+                    cache.active_changes == 0 && cache.started == ticket
+                };
+                if unchanged && no_concurrent_change {
+                    return result;
+                }
+                drop(self.begin_change(Effect::Global));
+                return result;
+            }
+        }
         let _change = self.begin_change_for(&[p]);
         self.base.create_dir_all(p)
     }
@@ -788,8 +1032,9 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
     }
 
     fn copy_file(&self, from: &Path, to: &Path, opts: CopyOptions) -> HostResult<()> {
-        let _change = self.begin_change_for(&[to]);
-        self.base.copy_file(from, to, opts)
+        self.write_with(to, WriteMode::Truncate, || {
+            self.base.copy_file(from, to, opts)
+        })
     }
 
     fn symlink(&self, target: &Path, link: &Path) -> HostResult<()> {
@@ -808,7 +1053,6 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
             p,
             |queries| &queries.canonical,
             |queries| &mut queries.canonical,
-            |path| path_bytes(path),
             || self.base.canonicalize(p),
             true,
         )
@@ -886,8 +1130,7 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
         input: &mut dyn std::io::Read,
         len: u64,
     ) -> HostResult<()> {
-        let _change = self.begin_change_for(&[p]);
-        self.base.write_from(p, mode, input, len)
+        self.write_with(p, mode, || self.base.write_from(p, mode, input, len))
     }
 
     fn run_controlled(
@@ -925,7 +1168,7 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CommandSpec, FileKind, Input, Output, PureHost, ReadRange, TimeoutSignal};
+    use crate::{CommandSpec, Input, Output, PureHost, ReadRange, TimeoutSignal};
     use rcmake_base::BString;
 
     use crate::HostError;
@@ -939,6 +1182,9 @@ mod tests {
         metadata_error: Mutex<Option<ErrorKind>>,
         observer: Mutex<Option<Observer>>,
         listing_gate: Mutex<Option<Arc<Gate>>>,
+        atomic_replace_writes: bool,
+        zero_ino: bool,
+        reject_create_dir_all: bool,
     }
 
     /// Pause a directory listing until the test releases it.
@@ -1005,7 +1251,11 @@ mod tests {
             {
                 return Err(HostError::from_io(kind.into(), Some(p.to_path_buf())));
             }
-            self.base.metadata(&map_mount(p), follow)
+            let mut meta = self.base.metadata(&map_mount(p), follow)?;
+            if self.zero_ino {
+                meta.ino = 0;
+            }
+            Ok(meta)
         }
 
         fn read(&self, p: &Path, range: ReadRange) -> HostResult<Vec<u8>> {
@@ -1017,7 +1267,24 @@ mod tests {
         }
 
         fn write(&self, p: &Path, data: &[u8], mode: WriteMode) -> HostResult<()> {
-            self.base.write(&map_mount(p), data, mode)?;
+            let target = map_mount(p);
+            if self.atomic_replace_writes {
+                let mut payload = if mode == WriteMode::Append
+                    && let Ok(existing) = self
+                        .base
+                        .read(&target, ReadRange::All { limit: 1024 * 1024 })
+                {
+                    existing
+                } else {
+                    Vec::new()
+                };
+                payload.extend_from_slice(data);
+                let staging = target.with_extension("atomic-tmp");
+                self.base.write(&staging, &payload, WriteMode::Truncate)?;
+                self.base.rename(&staging, &target)?;
+            } else {
+                self.base.write(&target, data, mode)?;
+            }
             let observer = self.observer.lock().map_err(|_| fixture_error())?.clone();
             if let Some(observer) = observer {
                 observer()?;
@@ -1044,6 +1311,12 @@ mod tests {
         }
 
         fn create_dir_all(&self, p: &Path) -> HostResult<()> {
+            if self.reject_create_dir_all {
+                return Err(HostError::from_io(
+                    ErrorKind::PermissionDenied.into(),
+                    Some(p.to_path_buf()),
+                ));
+            }
             self.base.create_dir_all(p)
         }
 
@@ -1092,8 +1365,13 @@ mod tests {
         }
 
         fn canonicalize(&self, p: &Path) -> HostResult<PathBuf> {
-            self.base.canonicalize(&map_mount(p))?;
-            Ok(p.to_path_buf())
+            let canonical = self.base.canonicalize(&map_mount(p))?;
+            if p.starts_with("/mount")
+                && let Ok(rest) = canonical.strip_prefix("/work")
+            {
+                return Ok(Path::new("/mount").join(rest));
+            }
+            Ok(canonical)
         }
 
         fn set_permissions(&self, p: &Path, mode: u32) -> HostResult<()> {
@@ -1774,5 +2052,396 @@ mod tests {
     #[cfg(windows)]
     fn directory_negatives_are_disabled_on_windows() {
         assert!(negative_leaf(Path::new("C:\\work\\missing")).is_none());
+    }
+
+    #[test]
+    fn create_dir_all_on_existing_dir_and_dir_symlink_preserves_cache() -> HostResult<()> {
+        let base = PureHost::default();
+        let dir = Path::new("/work/existing");
+        let dir_link = Path::new("/work/dir_link");
+        let file = Path::new("/work/file");
+        let dangling = Path::new("/work/dangling");
+        base.create_dir_all(dir)?;
+        base.symlink(dir, dir_link)?;
+        base.seed_file(file, b"keep")?;
+        base.symlink(Path::new("/work/missing_target"), dangling)?;
+        let memo = MemoHost::new(base);
+
+        // Populate cache entries and a tracked generation.
+        assert_eq!(memo.metadata(dir, Follow::Yes)?.kind, FileKind::Dir);
+        assert_eq!(memo.metadata(file, Follow::Yes)?.len, 4);
+        assert_eq!(memo.read_dir(Path::new("/work"))?.len(), 4);
+        assert_eq!(memo.canonicalize(dir_link)?, dir);
+        let gen_before = memo.stable_generation_for(Path::new("/work"));
+        assert!(gen_before.is_some());
+        let charges_before = recount(&memo);
+
+        // Existing directory and symlink-to-directory take the zero-invalidation fast path.
+        memo.create_dir_all(dir)?;
+        memo.create_dir_all(dir_link)?;
+        assert_eq!(memo.stats().invalidations, 0);
+        assert_eq!(recount(&memo), charges_before);
+        assert_eq!(memo.stable_generation_for(Path::new("/work")), gen_before);
+        assert!(
+            memo.read_cache()
+                .paths
+                .values()
+                .all(|queries| matches!(queries.scope, ScopeState::Pending))
+        );
+
+        let hits_before = memo.stats().hits;
+        assert_eq!(memo.metadata(dir, Follow::Yes)?.kind, FileKind::Dir);
+        assert_eq!(memo.metadata(file, Follow::Yes)?.len, 4);
+        assert_eq!(memo.read_dir(Path::new("/work"))?.len(), 4);
+        assert_eq!(memo.canonicalize(dir_link)?, dir);
+        assert_eq!(memo.stats().hits, hits_before + 4);
+
+        // Non-directory and dangling symlink still report errors cleanly.
+        assert!(memo.create_dir_all(file).is_err());
+        assert!(memo.create_dir_all(dangling).is_err());
+
+        // Creating a brand-new directory invalidates parent listings.
+        let created = Path::new("/work/created");
+        memo.create_dir_all(created)?;
+        assert_eq!(memo.metadata(created, Follow::No)?.kind, FileKind::Dir);
+        assert_eq!(memo.read_dir(Path::new("/work"))?.len(), 5);
+        recount(&memo);
+        Ok(())
+    }
+
+    #[test]
+    fn in_place_write_invalidates_aliases_and_preserves_unrelated_entries() -> HostResult<()> {
+        let base = PureHost::default();
+        let real_dir = Path::new("/work/real");
+        let alias_dir = Path::new("/work/alias_dir");
+        let unrelated_dir = Path::new("/work/unrelated");
+        let target = real_dir.join("target");
+        let alias_target = alias_dir.join("target");
+        let hard = Path::new("/work/hard");
+        let link = Path::new("/work/link");
+        let src = Path::new("/work/src");
+
+        base.seed_file(&target, b"abc")?;
+        base.symlink(real_dir, alias_dir)?;
+        base.hard_link(&target, hard)?;
+        base.symlink(&target, link)?;
+        base.seed_file(src, b"copied-payload")?;
+        let mut unrelated_files = Vec::new();
+        for idx in 0..32 {
+            let p = unrelated_dir.join(format!("f{idx}"));
+            base.seed_file(&p, b"u")?;
+            unrelated_files.push(p);
+        }
+
+        let memo = MemoHost::new(base);
+        // Prime cache for target, hard link, symlink, symlinked-dir alias, listings, and unrelated files.
+        assert_eq!(memo.metadata(&target, Follow::Yes)?.len, 3);
+        assert_eq!(memo.metadata(&target, Follow::No)?.len, 3);
+        assert_eq!(memo.metadata(&alias_target, Follow::Yes)?.len, 3);
+        assert_eq!(memo.metadata(&alias_target, Follow::No)?.len, 3);
+        assert_eq!(memo.metadata(hard, Follow::No)?.len, 3);
+        assert_eq!(memo.metadata(link, Follow::Yes)?.len, 3);
+        assert_eq!(memo.metadata(link, Follow::No)?.kind, FileKind::Symlink);
+        assert_eq!(memo.read_dir(real_dir)?.len(), 1);
+        assert_eq!(memo.read_dir(unrelated_dir)?.len(), 32);
+        for p in &unrelated_files {
+            assert_eq!(memo.metadata(p, Follow::No)?.len, 1);
+        }
+        let work_gen = memo.stable_generation_for(Path::new("/work"));
+        let other_gen = memo.stable_generation_for(Path::new("/other"));
+        assert!(work_gen.is_some());
+        assert!(other_gen.is_some());
+
+        // Append to existing file via direct path: evicts only entries for that inode in O(1).
+        memo.write(&target, b"def", WriteMode::Append)?;
+        let all = ReadRange::All { limit: 64 };
+        for alias in [target.as_path(), alias_target.as_path(), hard, link] {
+            assert_eq!(memo.read(alias, all)?, b"abcdef");
+            assert_eq!(memo.metadata(alias, Follow::Yes)?.len, 6);
+        }
+        assert_eq!(memo.metadata(&target, Follow::No)?.len, 6);
+        assert_eq!(memo.metadata(&alias_target, Follow::No)?.len, 6);
+        assert_eq!(memo.metadata(hard, Follow::No)?.len, 6);
+
+        // Unrelated entries and directory listings survived without scope resolution.
+        {
+            let cache = memo.read_cache();
+            for p in &unrelated_files {
+                let queries = cache.paths.get(p.as_os_str()).ok_or_else(fixture_error)?;
+                assert!(matches!(queries.scope, ScopeState::Pending));
+            }
+        }
+        let hits_before = memo.stats().hits;
+        assert_eq!(memo.read_dir(real_dir)?.len(), 1);
+        assert_eq!(memo.read_dir(unrelated_dir)?.len(), 32);
+        for p in &unrelated_files {
+            assert_eq!(memo.metadata(p, Follow::No)?.len, 1);
+        }
+        assert_eq!(memo.stats().hits, hits_before + 34);
+
+        // Tracked generations advance soundly on in-place file writes while preserving cached entries.
+        assert_ne!(memo.stable_generation_for(Path::new("/work")), work_gen);
+        assert_ne!(memo.stable_generation_for(Path::new("/other")), other_gen);
+        recount(&memo);
+
+        // Streamed append (`write_from`) and `copy_file` onto an existing file also invalidate aliases.
+        let mut extra: &[u8] = b"gh";
+        memo.write_from(&alias_target, WriteMode::Append, &mut extra, 2)?;
+        assert_eq!(memo.metadata(hard, Follow::No)?.len, 8);
+        assert_eq!(memo.metadata(link, Follow::Yes)?.len, 8);
+
+        memo.copy_file(src, hard, CopyOptions::default())?;
+        assert_eq!(memo.metadata(&target, Follow::Yes)?.len, 14);
+        assert_eq!(memo.metadata(&alias_target, Follow::Yes)?.len, 14);
+        assert_eq!(memo.metadata(link, Follow::Yes)?.len, 14);
+        recount(&memo);
+        Ok(())
+    }
+
+    #[test]
+    fn creating_new_file_invalidates_parent_listing_and_negative_lookups() -> HostResult<()> {
+        let base = PureHost::default();
+        let dir = Path::new("/work/dir");
+        let new_file = dir.join("fresh.inc");
+        let dangling = Path::new("/work/dangling_to_fresh");
+        let unrelated = Path::new("/work/unrelated");
+        base.create_dir_all(dir)?;
+        base.symlink(&new_file, dangling)?;
+        base.seed_file(unrelated, b"keep")?;
+
+        let memo = MemoHost::new(base);
+        assert!(memo.read_dir(dir)?.is_empty());
+        assert!(memo.metadata(&new_file, Follow::No).is_err());
+        assert!(memo.metadata(dangling, Follow::Yes).is_err());
+        assert!(memo.canonicalize(dangling).is_err());
+        assert_eq!(memo.metadata(unrelated, Follow::Yes)?.len, 4);
+
+        // First `WriteMode::Append` creates the file (Case B): parent listing and
+        // negative lookups (including the dangling symlink) must invalidate.
+        memo.write(&new_file, b"line1\n", WriteMode::Append)?;
+        assert_eq!(memo.read_dir(dir)?.len(), 1);
+        assert_eq!(memo.metadata(&new_file, Follow::No)?.len, 6);
+        assert_eq!(memo.metadata(dangling, Follow::Yes)?.len, 6);
+        assert_eq!(memo.canonicalize(dangling)?, new_file);
+        let hits_before = memo.stats().hits;
+        assert_eq!(memo.metadata(unrelated, Follow::Yes)?.len, 4);
+        assert_eq!(memo.stats().hits, hits_before + 1);
+        recount(&memo);
+        Ok(())
+    }
+
+    #[test]
+    fn atomic_rename_write_and_zero_inode_fall_back_soundly() -> HostResult<()> {
+        // Case 1: a host whose `write` replaces the target inode via atomic rename.
+        let base = ProbeHost {
+            atomic_replace_writes: true,
+            ..ProbeHost::default()
+        };
+        let target = Path::new("/work/replaced");
+        let hard = Path::new("/work/hard");
+        let unrelated = Path::new("/work/unrelated");
+        base.base.seed_file(target, b"old")?;
+        base.base.hard_link(target, hard)?;
+        base.base.seed_file(unrelated, b"stay")?;
+
+        let memo = MemoHost::new(base);
+        let old_meta = memo.metadata(target, Follow::No)?;
+        assert_eq!(memo.metadata(hard, Follow::No)?.ino, old_meta.ino);
+        assert_eq!(memo.metadata(unrelated, Follow::No)?.len, 4);
+        assert_eq!(memo.read_dir(Path::new("/work"))?.len(), 3);
+        let other_gen = memo.stable_generation_for(Path::new("/other"));
+        assert!(other_gen.is_some());
+
+        memo.write(target, b"replaced-contents", WriteMode::Truncate)?;
+        // Inode changed, so the fallback cleared all cached queries and advanced tracked roots.
+        assert_eq!(recount(&memo), (0, 0, 0));
+        assert_ne!(memo.stable_generation_for(Path::new("/other")), other_gen);
+        let new_meta = memo.metadata(target, Follow::No)?;
+        assert_ne!(new_meta.ino, old_meta.ino);
+        assert_eq!(new_meta.len, 17);
+        assert_eq!(memo.metadata(hard, Follow::No)?.len, 3);
+        recount(&memo);
+
+        // Case 2: a host that reports `ino == 0` (unknown file identity) falls back cleanly.
+        let zero_base = ProbeHost {
+            zero_ino: true,
+            ..ProbeHost::default()
+        };
+        let file = Path::new("/work/zero");
+        zero_base.base.seed_file(file, b"a")?;
+        let zero_memo = MemoHost::new(zero_base);
+        assert_eq!(zero_memo.metadata(file, Follow::Yes)?.len, 1);
+        zero_memo.write(file, b"bc", WriteMode::Append)?;
+        assert_eq!(zero_memo.metadata(file, Follow::Yes)?.len, 3);
+        recount(&zero_memo);
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn native_in_place_append_preserves_unrelated_pending_scopes() -> HostResult<()> {
+        let (_temp, base, root) = native_fixture()?;
+        let out_dir = root.join("build");
+        let glob_dir = root.join("src");
+        let alias_dir = root.join("build_link");
+        base.create_dir_all(&out_dir)?;
+        base.create_dir_all(&glob_dir)?;
+        base.symlink(&out_dir, &alias_dir)?;
+
+        let out_file = out_dir.join("tablegen.inc");
+        let alias_file = alias_dir.join("tablegen.inc");
+        let hard_file = root.join("tablegen_hard.inc");
+        base.write(&out_file, b"header\n", WriteMode::CreateNew)?;
+        base.hard_link(&out_file, &hard_file)?;
+
+        let mut glob_files = Vec::new();
+        for idx in 0..24 {
+            let file = glob_dir.join(format!("item_{idx}.cpp"));
+            base.write(&file, b"int x;\n", WriteMode::CreateNew)?;
+            glob_files.push(file);
+        }
+
+        let memo = MemoHost::from_shared(Arc::clone(&base));
+        for file in &glob_files {
+            assert_eq!(memo.metadata(file, Follow::No)?.len, 7);
+        }
+        let check_paths = [
+            out_dir.clone(),
+            alias_dir.clone(),
+            out_file.clone(),
+            alias_file.clone(),
+            hard_file.clone(),
+        ];
+        assert_matches_base(&memo, &base, &check_paths);
+
+        // Simulate repeated `file(APPEND)` calls (`create_dir_all` + `write(Append)`).
+        for round in 0..8 {
+            memo.create_dir_all(&out_dir)?;
+            memo.write(
+                &out_file,
+                format!("entry_{round}\n").as_bytes(),
+                WriteMode::Append,
+            )?;
+        }
+        assert_matches_base(&memo, &base, &check_paths);
+        // None of the unrelated glob entries were scanned or evicted.
+        {
+            let cache = memo.read_cache();
+            for file in &glob_files {
+                let queries = cache
+                    .paths
+                    .get(file.as_os_str())
+                    .ok_or_else(fixture_error)?;
+                assert!(matches!(queries.scope, ScopeState::Pending));
+            }
+        }
+        recount(&memo);
+        Ok(())
+    }
+
+    #[test]
+    fn create_dir_all_propagates_underlying_host_errors_on_existing_dir() -> HostResult<()> {
+        let base = ProbeHost {
+            reject_create_dir_all: true,
+            ..ProbeHost::default()
+        };
+        let guarded = Path::new("/work/guarded");
+        let file = Path::new("/work/file");
+        base.base.create_dir_all(guarded)?;
+        base.base.seed_file(file, b"keep")?;
+
+        let memo = MemoHost::new(base);
+        assert_eq!(memo.metadata(guarded, Follow::Yes)?.kind, FileKind::Dir);
+        assert_eq!(memo.metadata(file, Follow::Yes)?.len, 4);
+        let charges_before = recount(&memo);
+
+        assert!(matches!(
+            memo.create_dir_all(guarded),
+            Err(err) if err.kind == ErrorKind::PermissionDenied
+        ));
+        assert_eq!(memo.stats().invalidations, 0);
+        assert_eq!(recount(&memo), charges_before);
+        Ok(())
+    }
+
+    #[test]
+    fn in_place_write_bumps_tracked_root_with_uncached_hard_link() -> HostResult<()> {
+        let base = PureHost::default();
+        let file_a = Path::new("/root_a/file");
+        let hard_b = Path::new("/root_b/hl");
+        base.seed_file(file_a, b"init")?;
+        base.create_dir_all(Path::new("/root_b"))?;
+        base.hard_link(file_a, hard_b)?;
+        let mut unrelated = Vec::new();
+        for idx in 0..16 {
+            let path = Path::new("/root_c").join(format!("keep_{idx}"));
+            base.seed_file(&path, b"x")?;
+            unrelated.push(path);
+        }
+
+        let memo = MemoHost::new(base);
+        // Never query `/root_b/hl`, so it is absent from `file_paths`.
+        for path in &unrelated {
+            assert_eq!(memo.metadata(path, Follow::No)?.len, 1);
+        }
+        let root_b_gen = memo.stable_generation_for(Path::new("/root_b"));
+        assert!(root_b_gen.is_some());
+
+        memo.write(file_a, b"-more", WriteMode::Append)?;
+        assert_ne!(memo.stable_generation_for(Path::new("/root_b")), root_b_gen);
+        assert_eq!(memo.metadata(hard_b, Follow::No)?.len, 9);
+
+        // Unrelated cached entries stayed intact without scope resolution.
+        {
+            let cache = memo.read_cache();
+            for path in &unrelated {
+                let queries = cache
+                    .paths
+                    .get(path.as_os_str())
+                    .ok_or_else(fixture_error)?;
+                assert!(matches!(queries.scope, ScopeState::Pending));
+            }
+        }
+        let hits_before = memo.stats().hits;
+        for path in &unrelated {
+            assert_eq!(memo.metadata(path, Follow::No)?.len, 1);
+        }
+        assert_eq!(memo.stats().hits, hits_before + 16);
+        recount(&memo);
+        Ok(())
+    }
+
+    #[test]
+    fn symlink_pointing_to_atomic_tmp_replaced_invalidates_soundly() -> HostResult<()> {
+        let base = ProbeHost {
+            atomic_replace_writes: true,
+            ..ProbeHost::default()
+        };
+        let target = Path::new("/work/replaced");
+        let staging = Path::new("/work/replaced.atomic-tmp");
+        base.base.seed_file(staging, b"old")?;
+        base.base.symlink(staging, target)?;
+
+        let memo = MemoHost::new(base);
+        let before_yes = memo.metadata(target, Follow::Yes)?;
+        assert_eq!(before_yes.len, 3);
+        assert_eq!(memo.metadata(target, Follow::No)?.kind, FileKind::Symlink);
+        assert_eq!(memo.metadata(staging, Follow::No)?.ino, before_yes.ino);
+        assert_eq!(memo.canonicalize(target)?, staging);
+        assert_eq!(memo.read_dir(Path::new("/work"))?.len(), 2);
+
+        // Atomic write rewrites `staging` and renames it onto `target`, keeping
+        // `Follow::Yes` identity identical while turning `target` into a regular
+        // file and removing `staging` from `/work`.
+        memo.write(target, b"updated-via-rename", WriteMode::Truncate)?;
+        let after_no = memo.metadata(target, Follow::No)?;
+        assert_eq!(after_no.kind, FileKind::File);
+        assert_eq!(after_no.len, 18);
+        assert_eq!(memo.metadata(target, Follow::Yes)?.len, 18);
+        assert!(memo.metadata(staging, Follow::No).is_err());
+        assert_eq!(memo.canonicalize(target)?, target);
+        assert_eq!(memo.read_dir(Path::new("/work"))?.len(), 1);
+        recount(&memo);
+        Ok(())
     }
 }

@@ -129,6 +129,9 @@ impl Scan<'_> {
         header: &[u8; 60],
         size: u64,
     ) -> Result<(), ArchiveError> {
+        if !self.collect_names {
+            return Ok(());
+        }
         if let Some(format_time) = self.listing.time_formatter() {
             let mode =
                 0o100000 | (number(header.get(40..48).unwrap_or_default(), 8)? as u32 & 0o7777);

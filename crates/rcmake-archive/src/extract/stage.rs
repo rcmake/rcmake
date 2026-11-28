@@ -1,4 +1,5 @@
 use std::io::{self, Read, SeekFrom, Write};
+use std::ops::Range;
 use std::path::Path;
 
 use rcmake_host::{FileKind, Follow, Host, ScratchFile};
@@ -8,8 +9,8 @@ use crate::{ArchiveError, archive_error};
 pub(crate) const MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 pub(crate) const METADATA_BYTES: usize = 256 * 1024 * 1024;
 pub(crate) const BUFFER: usize = 64 * 1024;
-// Keep small archives in memory until validation completes.
-const MEMORY_BYTES: usize = 8 * 1024 * 1024;
+// Keep small archives in memory until validation completes while keeping peak RSS low.
+const MEMORY_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 pub(super) struct Interval {
@@ -71,7 +72,9 @@ impl<'a> Stage<'a> {
                 let mut file = self
                     .host
                     .scratch_file_in(scratch_directory(self.host, self.destination)?)?;
-                file.write_all(bytes).map_err(archive_error)?;
+                let previous = std::mem::take(bytes);
+                file.write_all(&previous).map_err(archive_error)?;
+                drop(previous);
                 copy(&mut file)?;
                 self.storage = Storage::File(file);
             }
@@ -81,16 +84,64 @@ impl<'a> Stage<'a> {
         Ok(Interval { offset: start, len })
     }
 
+    /// Return the contiguous in-memory staging slice when the stage has not spilled to disk.
+    pub(super) fn memory_bytes(&self) -> Option<&[u8]> {
+        match &self.storage {
+            Storage::Memory(bytes) => Some(bytes.as_slice()),
+            Storage::File(_) => None,
+        }
+    }
+
+    /// Convert a staged byte [`Interval`] into a checked in-memory byte range.
+    pub(super) fn interval_range(interval: Interval) -> Result<Range<usize>, ArchiveError> {
+        let start = usize::try_from(interval.offset).map_err(archive_error)?;
+        let end = usize::try_from(interval.len)
+            .ok()
+            .and_then(|len| start.checked_add(len))
+            .ok_or_else(|| ArchiveError::new("Invalid staged archive entry"))?;
+        Ok(start..end)
+    }
+
+    /// Append the bytes of `interval` into `out` and return its byte range inside `out`.
+    pub(super) fn read_into(
+        &mut self,
+        interval: Interval,
+        out: &mut Vec<u8>,
+    ) -> Result<Range<usize>, ArchiveError> {
+        let len = usize::try_from(interval.len).map_err(archive_error)?;
+        let start = out.len();
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| ArchiveError::new("Invalid staged archive entry"))?;
+        match &mut self.storage {
+            Storage::Memory(bytes) => {
+                let range = Self::interval_range(interval)?;
+                let slice = bytes
+                    .get(range)
+                    .ok_or_else(|| ArchiveError::new("Invalid staged archive entry"))?;
+                out.try_reserve(len).map_err(archive_error)?;
+                out.extend_from_slice(slice);
+            }
+            Storage::File(file) => {
+                file.seek(SeekFrom::Start(interval.offset))
+                    .map_err(archive_error)?;
+                out.try_reserve(len).map_err(archive_error)?;
+                out.resize(end, 0);
+                let slot = out
+                    .get_mut(start..end)
+                    .ok_or_else(|| ArchiveError::new("Invalid staged archive entry"))?;
+                file.read_exact(slot).map_err(archive_error)?;
+            }
+        }
+        Ok(start..end)
+    }
+
     pub(super) fn publish(&mut self, interval: Interval, dest: &Path) -> Result<(), ArchiveError> {
         match &mut self.storage {
             Storage::Memory(bytes) => {
-                let start = usize::try_from(interval.offset).map_err(archive_error)?;
-                let end = usize::try_from(interval.len)
-                    .ok()
-                    .and_then(|len| start.checked_add(len))
-                    .ok_or_else(|| ArchiveError::new("Invalid staged archive entry"))?;
+                let range = Self::interval_range(interval)?;
                 let contents = bytes
-                    .get(start..end)
+                    .get(range)
                     .ok_or_else(|| ArchiveError::new("Invalid staged archive entry"))?;
                 // Write the staged bytes directly. This does not copy them again.
                 self.host
@@ -133,7 +184,21 @@ pub(crate) fn copy(
     output: &mut dyn Write,
     size: u64,
 ) -> Result<(), ArchiveError> {
+    const STACK_BUFFER: usize = 8 * 1024;
+    if size < STACK_BUFFER as u64 {
+        let mut stack = [0_u8; STACK_BUFFER];
+        return copy_with_buffer(&mut reader, output, size, &mut stack);
+    }
     let mut buffer = vec![0; size.saturating_add(1).min(BUFFER as u64) as usize];
+    copy_with_buffer(&mut reader, output, size, &mut buffer)
+}
+
+fn copy_with_buffer(
+    reader: &mut impl Read,
+    output: &mut dyn Write,
+    size: u64,
+    buffer: &mut [u8],
+) -> Result<(), ArchiveError> {
     let mut left = size;
     loop {
         let n = left.saturating_add(1).min(buffer.len() as u64) as usize;

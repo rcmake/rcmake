@@ -301,6 +301,7 @@ mod windows_native {
 
     #[allow(
         clippy::exit,
+        clippy::disallowed_methods,
         reason = "Windows has no POSIX signal raise; terminate child trees and exit with STATUS_CONTROL_C_EXIT."
     )]
     pub(super) fn raise(_signal: i32) {

@@ -484,3 +484,440 @@ fn literal_scans_never_exceed_remaining_step_budget_window() -> Result<(), Regex
     assert_eq!(budget, 0);
     Ok(())
 }
+
+#[test]
+fn prefilter_matches_brute_force_across_edge_cases() -> Result<(), RegexError> {
+    let patterns: &[&[u8]] = &[
+        // Multi-literal alternations (shared first bytes, subsumed prefixes, groups, escapes)
+        b"foo|bar|baz",
+        b"foo|foobar|foobaz",
+        b"Cannot create parent directory|Cannot write file|Can't open",
+        b"(err|warn)ing|fatal",
+        br"foo\.bar|baz\+qux|\(ok\)",
+        b"a+b|c+d",
+        b"abc?|def?",
+        // Anchors in some or all branches
+        b"^foo|bar",
+        b"foo|^bar",
+        b"^foo|^bar",
+        b"^|bar",
+        b"^?foo|bar",
+        b"$|foo",
+        // Nullable and empty branches
+        b"a*|b",
+        b"foo|",
+        b"|foo",
+        b"()|foo",
+        b"()foo|bar",
+        b"a?b|c",
+        b"a?b?",
+        // Character classes & StartBytes fallback
+        b"[A-Z]err|[0-9]warn",
+        b"[^a-z]hit|miss",
+        b"[a-c]1|[x-z]2",
+        b"[^\x00-\xff]|abc",
+        b"[^\x00-\xff]",
+        // Case sensitivity
+        b"ERROR|error",
+        b"Foo|Bar",
+        // Non-ASCII UTF-8 bytes
+        b"\xc3\xa9|\xe2\x9c\x93|\xff\xfe",
+        b"[\x80-\xbf]x|[\xc0-\xff]y",
+        // Wildcard alternation
+        b"foo|.*bar",
+        b".*bar|foo",
+        // Disjoint greedy class loops
+        b"mkdir [^:]*: File exists",
+        b"(mkdir [^:]*): File exists",
+        b"[a-z]+:",
+        b"[^x]*$",
+        b"[^x]+$",
+        b"[^0-9]+[0-9]",
+    ];
+    let inputs: &[&[u8]] = &[
+        b"",
+        b"a",
+        b"foo",
+        b"xfoo",
+        b"foobar",
+        b"bar",
+        b"xbar",
+        b"warning fatal",
+        b"foo.bar baz+qux (ok)",
+        b"aaab ccccd",
+        b"ab de",
+        b"Cannot write file here",
+        b"Can't open file",
+        b"Aerr 9warn !hit miss b1 y2",
+        b"Error error ERROR Foo foo Bar",
+        b"prefix \xc3\xa9 middle \xe2\x9c\x93 end \xff\xfe",
+        b"abc\x80x\xc0y",
+        b"mkdir foo: File exists",
+        b"mkdir : File exists",
+        b"mkdir a:b: File exists",
+        b"mkdir no colon here",
+        b"no match here at all",
+    ];
+    let option_sets = [
+        MatchOptions {
+            bol_at_start: true,
+            allow_empty_at_start: true,
+        },
+        MatchOptions {
+            bol_at_start: false,
+            allow_empty_at_start: true,
+        },
+        MatchOptions {
+            bol_at_start: true,
+            allow_empty_at_start: false,
+        },
+        MatchOptions {
+            bol_at_start: false,
+            allow_empty_at_start: false,
+        },
+    ];
+
+    let mut scratch_a = program::Scratch::default();
+    let mut scratch_b = program::Scratch::default();
+    for &pattern in patterns {
+        let regex = Regex::new(pattern)?;
+        for &input in inputs {
+            let starts = if input.len() >= 2 {
+                vec![0, 1, input.len() / 2, input.len()]
+            } else {
+                vec![0, input.len()]
+            };
+            for start in starts {
+                for options in option_sets {
+                    let mut budget_fast = 500_000;
+                    let mut budget_brute = 500_000;
+                    let fast = program::find(
+                        &regex.program,
+                        input,
+                        start,
+                        options,
+                        &mut budget_fast,
+                        &mut scratch_a,
+                    );
+                    let brute = program::find_unprefiltered(
+                        &regex.program,
+                        input,
+                        start,
+                        options,
+                        &mut budget_brute,
+                        &mut scratch_b,
+                    );
+                    assert_eq!(
+                        fast, brute,
+                        "mismatch for pattern={pattern:?} input={input:?} start={start} options={options:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    // More than MAX_PREFILTER_PREFIXES branches falls back to StartBytes cleanly.
+    let many_branches = (0..300)
+        .map(|i| format!("word_{i:03}"))
+        .collect::<Vec<_>>()
+        .join("|");
+    let many_re = Regex::new(many_branches.as_bytes())?;
+    let hay = b"prefix text before word_299 suffix";
+    let mut budget_fast = 500_000;
+    let mut budget_brute = 500_000;
+    let fast = program::find(
+        &many_re.program,
+        hay,
+        0,
+        MatchOptions::default(),
+        &mut budget_fast,
+        &mut scratch_a,
+    );
+    let brute = program::find_unprefiltered(
+        &many_re.program,
+        hay,
+        0,
+        MatchOptions::default(),
+        &mut budget_brute,
+        &mut scratch_b,
+    );
+    assert_eq!(fast, brute);
+    assert_eq!(
+        fast.expect("budget")
+            .and_then(|caps| caps.groups.first().copied().flatten()),
+        Some((19, 27))
+    );
+    Ok(())
+}
+
+#[test]
+fn vcpkg_openblas_multi_alternative_prefilter_2mib_log() -> Result<(), RegexError> {
+    let pattern = concat!(
+        "LINK : fatal error LNK1102:|",
+        " fatal error C1060: |",
+        "LINK : fatal error LNK1318:|",
+        "LINK : fatal error LNK1104:|",
+        "LINK : fatal error LNK1201:|",
+        "ld terminated with signal 9|",
+        "Killed signal terminated program|",
+        "Cannot create parent directory|",
+        "Cannot write file|",
+        "Can't open|",
+        "mkdir [^:]*: File exists"
+    );
+    let regex = Regex::new(pattern.as_bytes())?;
+
+    // Build a realistic ~2 MiB OpenBLAS compiler log full of spaces, C/K/L/l/m tokens,
+    // including `mkdir -p` lines that trigger branch 11's prefix without matching `: File exists`.
+    let compile_line = b"[142/2048] /usr/bin/cc -DOPENBLAS_USE64BITINT -DLINUX -DKERNEL -DCMAKE_BUILD -I/tmp/src/kernel/arm64 -O2 -Wall -c dgemm_kernel.c:42: note: ok -o CMakeFiles/openblas.dir/kernel/dgemm_kernel.c.o && ld -v\n";
+    let mkdir_line =
+        b"[143/2048] mkdir -p CMakeFiles/openblas.dir/kernel && /usr/bin/cc -O2 -c sgemm.c\n";
+    let mut log = Vec::with_capacity(2 * 1024 * 1024 + 512);
+    let mut i = 0usize;
+    while log.len() < 2 * 1024 * 1024 {
+        if i.is_multiple_of(64) {
+            log.extend_from_slice(mkdir_line);
+        } else {
+            log.extend_from_slice(compile_line);
+        }
+        i += 1;
+    }
+    assert!(log.len() >= 2 * 1024 * 1024);
+
+    // Non-matching 2 MiB log must complete with a tiny fraction of the 50M step budget.
+    let initial_budget = 50_000_000u64;
+    let mut budget = initial_budget;
+    let result = regex.find_at(&log, 0, MatchOptions::default(), &mut budget);
+    assert_eq!(result, Ok(None));
+    let steps_used = initial_budget - budget;
+    assert!(
+        steps_used < 500_000,
+        "expected < 500k steps on 2 MiB log, used {steps_used}"
+    );
+
+    // Worst-case 2 MiB log with `mkdir ` on every single line and zero `:` must stay O(N).
+    let mkdir_stress_line =
+        b"mkdir -p build/openblas/kernel/arm64/dgemm_object_dir && cc -O2 -c dgemm.c -o dgemm.o\n";
+    let stress_log = mkdir_stress_line.repeat((2 * 1024 * 1024) / mkdir_stress_line.len() + 1);
+    let mut stress_budget = initial_budget;
+    assert_eq!(
+        regex.find_at(&stress_log, 0, MatchOptions::default(), &mut stress_budget),
+        Ok(None)
+    );
+    let stress_steps = initial_budget - stress_budget;
+    assert!(
+        stress_steps < 1_500_000,
+        "expected < 1.5M steps on mkdir stress log, used {stress_steps}"
+    );
+
+    // Every branch placed at the end of the 2 MiB log must match accurately within tiny steps.
+    let needles: &[&[u8]] = &[
+        b"LINK : fatal error LNK1102:",
+        b" fatal error C1060: ",
+        b"LINK : fatal error LNK1318:",
+        b"LINK : fatal error LNK1104:",
+        b"LINK : fatal error LNK1201:",
+        b"ld terminated with signal 9",
+        b"Killed signal terminated program",
+        b"Cannot create parent directory",
+        b"Cannot write file",
+        b"Can't open",
+        b"mkdir /tmp/build/dir: File exists",
+    ];
+    let base_len = log.len();
+    for &needle in needles {
+        log.truncate(base_len);
+        log.extend_from_slice(needle);
+        log.extend_from_slice(b"\ntrailing line\n");
+        let mut budget = initial_budget;
+        let caps = regex
+            .find_at(&log, 0, MatchOptions::default(), &mut budget)
+            .expect("must finish within budget")
+            .expect("must match branch");
+        assert_eq!(caps.groups[0], Some((base_len, base_len + needle.len())));
+        let steps_used = initial_budget - budget;
+        assert!(
+            steps_used < 500_000,
+            "expected < 500k steps for {needle:?}, used {steps_used}"
+        );
+    }
+
+    // Tiny budget on large input must still hit RegexLimit (strict budget metering).
+    log.truncate(base_len);
+    let mut tiny = 10u64;
+    assert_eq!(
+        regex.find_at(&log, 0, MatchOptions::default(), &mut tiny),
+        Err(RegexLimit)
+    );
+    assert_eq!(tiny, 0);
+
+    // Adversarial near-matches must charge comparison work to the budget.
+    let adversarial = b"LINK : fatal error LNK110X ".repeat(10_000);
+    let mut small = 50u64;
+    assert_eq!(
+        regex.find_at(&adversarial, 0, MatchOptions::default(), &mut small),
+        Err(RegexLimit)
+    );
+    assert_eq!(small, 0);
+    Ok(())
+}
+
+#[test]
+fn multi_literal_charges_bucket_comparisons_and_respects_budget() -> Result<(), RegexError> {
+    // 40 prefixes sharing first byte `'a'` plus `"az"` forces `common_len == 1`, so matching the
+    // last `"ab...39"` prefix must first reject 39 earlier 42-byte prefixes in the same bucket.
+    let mid = "b".repeat(40);
+    let mut branches: Vec<String> = (0..40).map(|i| format!("a{mid}{i:02}")).collect();
+    branches.push("az".to_owned());
+    let pattern = branches.join("|");
+    let regex = Regex::new(pattern.as_bytes())?;
+    let target = format!("a{mid}39");
+
+    // Tiny budget cannot afford scanning through 39 failed prefixes in the same bucket.
+    let mut tiny = 20u64;
+    assert_eq!(
+        regex.find_at(target.as_bytes(), 0, MatchOptions::default(), &mut tiny),
+        Err(RegexLimit)
+    );
+    assert_eq!(tiny, 0);
+
+    // Sufficient budget succeeds (~1,690 VM steps + ~103 prefilter bucket steps) and proves the
+    // prefilter charges failed bucket comparison bytes on top of VM steps.
+    let initial = 3_000u64;
+    let mut budget_fast = initial;
+    let mut budget_brute = initial;
+    let mut scratch_a = program::Scratch::default();
+    let mut scratch_b = program::Scratch::default();
+    let fast = program::find(
+        &regex.program,
+        target.as_bytes(),
+        0,
+        MatchOptions::default(),
+        &mut budget_fast,
+        &mut scratch_a,
+    )
+    .expect("sufficient budget")
+    .expect("must match last prefix");
+    let brute = program::find_unprefiltered(
+        &regex.program,
+        target.as_bytes(),
+        0,
+        MatchOptions::default(),
+        &mut budget_brute,
+        &mut scratch_b,
+    )
+    .expect("sufficient brute budget")
+    .expect("brute must match last prefix");
+    assert_eq!(fast.groups[0], Some((0, target.len())));
+    assert_eq!(fast, brute);
+    let steps_fast = initial - budget_fast;
+    let steps_brute = initial - budget_brute;
+    assert!(
+        steps_fast >= steps_brute + 80,
+        "expected bucket comparison work to be charged on top of VM ({steps_fast} vs {steps_brute})"
+    );
+
+    // Exact-cap rejection after ruling out the last possible start returns Ok(None), not RegexLimit.
+    let exact_re = Regex::new(b"ac|zz")?;
+    let mut exact_input = vec![b'x'; 14];
+    exact_input.extend_from_slice(b"ab");
+    let mut exact_budget = 1u64;
+    assert_eq!(
+        exact_re.find_at(&exact_input, 0, MatchOptions::default(), &mut exact_budget),
+        Ok(None)
+    );
+    assert_eq!(exact_budget, 0);
+
+    // Huge shared common prefix must still be capped to the remaining budget allowance.
+    let shared = "a".repeat(500);
+    let long_pattern = format!("x{shared}1|x{shared}2");
+    let long_regex = Regex::new(long_pattern.as_bytes())?;
+    let long_input = format!("x{shared}1");
+    let mut one_step = 1u64;
+    assert_eq!(
+        long_regex.find_at(
+            long_input.as_bytes(),
+            0,
+            MatchOptions::default(),
+            &mut one_step
+        ),
+        Err(RegexLimit)
+    );
+    assert_eq!(one_step, 0);
+    Ok(())
+}
+
+#[test]
+fn many_disjoint_class_repeats_stay_within_budget_and_match_backtracking() -> Result<(), RegexError>
+{
+    // Exclude `\n` in the class so each line stays bounded and earlier `k00 ...` lines cannot
+    // match across newlines to the final `: ok`.
+    let pattern = (0..64)
+        .map(|i| format!("k{i:02} [^:\n]*: ok"))
+        .collect::<Vec<_>>()
+        .join("|");
+    let regex = Regex::new(pattern.as_bytes())?;
+    assert_eq!(regex.program.num_disjoint_slots, 64);
+
+    // Repeat non-matching lines for every branch with no colon (two hits per line to exercise
+    // O(1) `class_stops` memoization reuse), then match the last branch.
+    let mut log = Vec::new();
+    for _ in 0..32 {
+        for i in 0..64 {
+            log.extend_from_slice(
+                format!("k{i:02} k{i:02} payload without colon on this line\n").as_bytes(),
+            );
+        }
+    }
+    let match_start = log.len();
+    let needle = b"k63 final: ok";
+    log.extend_from_slice(needle);
+    log.extend_from_slice(b"\n");
+
+    let initial_budget = 2_000_000u64;
+    let mut budget = initial_budget;
+    let caps = regex
+        .find_at(&log, 0, MatchOptions::default(), &mut budget)
+        .expect("dense class_stops lookup must stay cleanly within budget")
+        .expect("must match final branch");
+    assert_eq!(
+        caps.groups[0],
+        Some((match_start, match_start + needle.len()))
+    );
+    let steps_used = initial_budget - budget;
+    assert!(
+        steps_used < 1_000_000,
+        "expected < 1M steps across 64 disjoint slots, used {steps_used}"
+    );
+
+    // Verify backtracking to an earlier offset does not reuse a cached stop from a later offset.
+    let backtrack_re = Regex::new(b".*[^:]*:foo")?;
+    let mut scratch_a = program::Scratch::default();
+    let mut scratch_b = program::Scratch::default();
+    let mut budget_fast = 10_000u64;
+    let mut budget_brute = 10_000u64;
+    let input = b"aa:foo bb:bar";
+    let fast = program::find(
+        &backtrack_re.program,
+        input,
+        0,
+        MatchOptions::default(),
+        &mut budget_fast,
+        &mut scratch_a,
+    );
+    let brute = program::find_unprefiltered(
+        &backtrack_re.program,
+        input,
+        0,
+        MatchOptions::default(),
+        &mut budget_brute,
+        &mut scratch_b,
+    );
+    assert_eq!(fast, brute);
+    assert_eq!(
+        fast.expect("budget")
+            .and_then(|caps| caps.groups.first().copied().flatten()),
+        Some((0, 6))
+    );
+    Ok(())
+}

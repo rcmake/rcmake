@@ -353,6 +353,31 @@ mod tests {
         assert!(!registry.is_ignored(b""));
     }
 
+    #[test]
+    fn set_extensions_follows_last_enabled_language_precedence() {
+        let mut registry = LanguageRegistry::default();
+        registry.register_language(b"OBJC");
+        registry.set_extensions(b"OBJC", ["m"], ["h"]);
+        assert_eq!(
+            registry.language_for_extension(b".m"),
+            Some(&BString::from("OBJC"))
+        );
+
+        // Enabling C for the first time after OBJC follows FillExtensionToLanguageMap's
+        // last-writer-wins semantics; re-enabling an already-enabled language is gated in
+        // `enable_language` so it does not call `set_extensions` a second time.
+        registry.register_language(b"C");
+        registry.set_extensions(b"C", ["c", "m"], ["h"]);
+        assert_eq!(
+            registry.language_for_extension(b".c"),
+            Some(&BString::from("C"))
+        );
+        assert_eq!(
+            registry.language_for_extension(b".m"),
+            Some(&BString::from("C"))
+        );
+    }
+
     fn event(seq: u64, op: PropOp) -> PropEvent {
         PropEvent::new(seq, op, Some(b"old"), Some(b"new"), &Backtrace::default())
     }

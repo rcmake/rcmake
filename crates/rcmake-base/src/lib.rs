@@ -17,6 +17,7 @@ pub mod list_ops;
 pub mod path_lex;
 pub mod permissions;
 pub mod qt_resource;
+pub mod secret;
 pub mod shell;
 mod source_date_epoch;
 pub mod suggest;

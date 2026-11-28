@@ -572,3 +572,270 @@ fn native_streamed_output_is_outside_the_capture_limit() {
     assert_eq!(output.stderr, b"err");
     assert_eq!(output.results, [ProcessResult::Exited(0)]);
 }
+
+#[cfg(unix)]
+#[test]
+fn native_unix_fast_exit_signal_and_bounded_paths() {
+    let host = NativeHost::new().expect("native host");
+    let cwd = host.initial_cwd();
+
+    // Fast path (timeout = None) across 0-capture, 1-capture, and 2-capture shapes.
+    for (stdout, stderr, expected_out, expected_err) in [
+        (Output::Null, Output::Null, b"".as_slice(), b"".as_slice()),
+        (Output::Capture, Output::Null, b"ok", b""),
+        (Output::Capture, Output::SharedWithStdout, b"okerr", b""),
+        (Output::Capture, Output::Capture, b"ok", b"err"),
+    ] {
+        let mut req = request(&cwd, vec![shell("printf ok; printf err >&2")]);
+        req.timeout = None;
+        req.stdout = stdout;
+        req.stderr = stderr.clone();
+        let out = host.run(&req, &mut |_, _| {}).expect("fast path run");
+        assert_eq!(out.results, [ProcessResult::Exited(0)]);
+        assert_eq!(out.stdout, expected_out);
+        assert_eq!(out.stderr, expected_err);
+    }
+
+    // Signal classification on both fast path (timeout = None) and supervised path (timeout = Some).
+    for timeout in [None, Some(Duration::from_secs(5))] {
+        let mut req = request(&cwd, vec![shell("kill -9 $$")]);
+        req.timeout = timeout;
+        let out = host.run(&req, &mut |_, _| {}).expect("signaled child");
+        assert_eq!(out.results, [ProcessResult::Signaled(9)]);
+    }
+
+    // Output limit enforcement on 1-capture no-timeout, 2-capture no-timeout, and 2-capture timed.
+    for (stderr, timeout) in [
+        (Output::SharedWithStdout, None),
+        (Output::Capture, None),
+        (Output::Capture, Some(Duration::from_secs(5))),
+    ] {
+        let mut req = request(
+            &cwd,
+            vec![shell(
+                "head -c 65536 /dev/zero; head -c 65536 /dev/zero >&2",
+            )],
+        );
+        req.timeout = timeout;
+        req.stderr = stderr.clone();
+        assert!(
+            host.run_bounded(&req, 128).is_err(),
+            "expected output limit error for stderr={stderr:?} timeout={timeout:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn native_unix_multistage_partial_exit_and_graceful_timeout() {
+    let host = NativeHost::new().expect("native host");
+    let cwd = host.initial_cwd();
+
+    // Stage 1 exits immediately while stage 0 blocks until timeout: stage 1 keeps its exit code.
+    let mut req = request(&cwd, vec![shell("/bin/sleep 5"), shell("exit 7")]);
+    req.timeout = Some(Duration::from_millis(250));
+    let out = host.run(&req, &mut |_, _| {}).expect("partial timeout");
+    assert_eq!(
+        out.results,
+        [ProcessResult::TimedOut, ProcessResult::Exited(7)]
+    );
+
+    // Graceful timeout via run_controlled: child handles SIGTERM and exits within grace period.
+    let mut req = request(
+        &cwd,
+        vec![shell(
+            "trap 'printf caught; exit 0' TERM; printf ready; while :; do /bin/sleep 0.05; done",
+        )],
+    );
+    req.timeout = Some(Duration::from_millis(200));
+    let graceful = rcmake_host::GracefulTimeout {
+        signal: rcmake_host::TimeoutSignal::Terminate,
+        grace: Duration::from_secs(2),
+    };
+    let mut saw_ready = false;
+    let controlled = host
+        .run_controlled(
+            &req,
+            Some(graceful),
+            Some(Duration::from_secs(5)),
+            &mut |_, bytes| {
+                if bytes.windows(5).any(|w| w == b"ready") {
+                    saw_ready = true;
+                }
+                None
+            },
+        )
+        .expect("graceful controlled run");
+    assert!(saw_ready);
+    assert!(controlled.output.stdout.ends_with(b"caught"));
+    assert_eq!(controlled.output.results, [ProcessResult::TimedOut]);
+    assert_eq!(
+        controlled.timeout_signal,
+        Some(rcmake_host::TimeoutSignal::Terminate)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn native_timeout_and_output_limit_do_not_hang_on_detached_pipe_holder() {
+    struct PidFileGuard<'a> {
+        host: &'a NativeHost,
+        path: std::path::PathBuf,
+    }
+
+    impl Drop for PidFileGuard<'_> {
+        fn drop(&mut self) {
+            if let Ok(bytes) = self.host.read(&self.path, ReadRange::All { limit: 128 })
+                && let Ok(text) = std::str::from_utf8(&bytes)
+                && let Some(first) = text.split_whitespace().next()
+                && let Ok(raw) = first.parse::<i32>()
+                && raw > 0
+                && let Some(pid) = rustix::process::Pid::from_raw(raw)
+            {
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            }
+        }
+    }
+
+    // Portable helper that forks a child, calls `setsid()` to place it in a new session and
+    // process group, writes `<holder_pid> <holder_pgid> <parent_pgid>` to `$1`, signals readiness
+    // over a pipe before the parent continues, and then sleeps while holding the inherited pipe.
+    let detach_script = |pid_name: &str, redirect: &str| {
+        format!(
+            concat!(
+                "if command -v python3 >/dev/null 2>&1; then ",
+                "python3 -c 'import os, sys, time\n",
+                "r, w = os.pipe()\n",
+                "pp = os.getpgrp()\n",
+                "pid = os.fork()\n",
+                "if pid == 0:\n",
+                "    os.close(r)\n",
+                "    os.setsid()\n",
+                "    hp = os.getpgrp()\n",
+                "    with open(sys.argv[1], \"w\") as f:\n",
+                "        f.write(f\"{{os.getpid()}} {{hp}} {{pp}}\\n\")\n",
+                "    os.write(w, b\"1\")\n",
+                "    os.close(w)\n",
+                "    time.sleep(10)\n",
+                "    os._exit(0)\n",
+                "os.close(w)\n",
+                "os.read(r, 1)\n",
+                "os.close(r)' {pid_name} {redirect}; ",
+                "else ",
+                "perl -MPOSIX=setsid -e 'pipe(my $r, my $w) or die; my $pp = getpgrp(0); ",
+                "my $pid = fork(); die unless defined $pid; if ($pid == 0) {{ close $r; ",
+                "setsid() or die; my $hp = getpgrp(0); open(my $f, \">\", $ARGV[0]) or die; ",
+                "print $f \"$$ $hp $pp\\n\"; close $f; syswrite($w, \"1\"); close $w; ",
+                "sleep 10; exit 0; }} close $w; my $b; sysread($r, $b, 1); close $r;' ",
+                "{pid_name} {redirect}; fi"
+            ),
+            pid_name = pid_name,
+            redirect = redirect,
+        )
+    };
+
+    let parse_pid_info = |host: &NativeHost, path: &Path| -> (i32, i32, i32) {
+        let bytes = host
+            .read(path, ReadRange::All { limit: 128 })
+            .expect("read pid file");
+        let text = std::str::from_utf8(&bytes).expect("utf8 pid file");
+        let nums: Vec<i32> = text
+            .split_whitespace()
+            .map(|part| part.parse::<i32>().expect("pid integer"))
+            .collect();
+        assert_eq!(nums.len(), 3, "expected '<pid> <pgid> <parent_pgid>'");
+        (nums[0], nums[1], nums[2])
+    };
+
+    let host = NativeHost::new().expect("native host");
+    let temp = tempfile::tempdir().expect("temporary directory");
+    let inherited_path = host
+        .env_get(b"PATH")
+        .unwrap_or_else(|| BString::from("/usr/bin:/bin"));
+
+    // 1. Supervised timeout path: a detached session leader keeps stdout open after the stage
+    // exits and its process group is killed.
+    let pid_file = temp.path().join("holder.pid");
+    let _guard1 = PidFileGuard {
+        host: &host,
+        path: pid_file.clone(),
+    };
+    let mut req = request(
+        temp.path(),
+        vec![shell(&format!(
+            "{}; printf started",
+            detach_script("holder.pid", "2>/dev/null")
+        ))],
+    );
+    req.env
+        .push((BString::from("PATH"), inherited_path.clone()));
+    req.timeout = Some(Duration::from_millis(250));
+    let start = host.monotonic();
+    let result = host.run(&req, &mut |_, _| {}).expect("run");
+    let elapsed = host.monotonic() - start;
+    let (holder_pid, holder_pgid, parent_pgid) = parse_pid_info(&host, &pid_file);
+    assert_eq!(holder_pid, holder_pgid);
+    assert_ne!(holder_pgid, parent_pgid);
+    assert_eq!(result.stdout, b"started");
+    assert_eq!(result.results, [ProcessResult::TimedOut]);
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "timed-out run hung waiting on detached stdout holder ({elapsed:?})"
+    );
+
+    // 2. Dual-capture no-timeout fast path: stdout exceeds output limit while a detached session
+    // leader keeps stderr open.
+    let pid_file2 = temp.path().join("holder2.pid");
+    let _guard2 = PidFileGuard {
+        host: &host,
+        path: pid_file2.clone(),
+    };
+    let mut req = request(
+        temp.path(),
+        vec![shell(&format!(
+            "{}; head -c 65536 /dev/zero",
+            detach_script("holder2.pid", ">/dev/null")
+        ))],
+    );
+    req.env.push((BString::from("PATH"), inherited_path));
+    req.timeout = None;
+    req.stdout = Output::Capture;
+    req.stderr = Output::Capture;
+    let start = host.monotonic();
+    let bounded = host.run_bounded(&req, 128);
+    let elapsed = host.monotonic() - start;
+    let (holder_pid2, holder_pgid2, parent_pgid2) = parse_pid_info(&host, &pid_file2);
+    assert_eq!(holder_pid2, holder_pgid2);
+    assert_ne!(holder_pgid2, parent_pgid2);
+    assert!(bounded.is_err(), "expected output limit error");
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "output-limit fast path hung waiting on detached stderr holder ({elapsed:?})"
+    );
+
+    // 3. Closing both capture pipes before reading large `Input::Bytes` without a deadline must
+    // NOT cancel/truncate the stdin feed thread.
+    let stdin_copy = temp.path().join("stdin_copy.bin");
+    let payload = b"stdin-payload-0123456789\n".repeat(16_384);
+    let mut req = request(
+        temp.path(),
+        vec![shell("exec >/dev/null 2>&1; /bin/cat > stdin_copy.bin")],
+    );
+    req.timeout = None;
+    req.stdin = Input::Bytes(payload.clone());
+    req.stdout = Output::Capture;
+    req.stderr = Output::Capture;
+    let result = host.run(&req, &mut |_, _| {}).expect("stdin drain run");
+    assert_eq!(result.results, [ProcessResult::Exited(0)]);
+    assert!(result.stdout.is_empty() && result.stderr.is_empty());
+    assert_eq!(
+        host.read(
+            &stdin_copy,
+            ReadRange::All {
+                limit: payload.len() as u64 + 1,
+            },
+        )
+        .expect("read stdin copy"),
+        payload
+    );
+}

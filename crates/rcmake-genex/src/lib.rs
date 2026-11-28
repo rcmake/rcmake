@@ -15,8 +15,9 @@ mod parse;
 mod preprocess;
 
 pub use eval::{
-    GenexStep, GenexTrace, SkippedOperand, evaluate, evaluate_diagnostics, evaluate_traced,
-    evaluate_with_target_lookups,
+    GenexStep, GenexTrace, RandomFlavor, RandomScopeGuard, RandomState, SkippedOperand,
+    bind_thread_random, evaluate, evaluate_diagnostics, evaluate_traced,
+    evaluate_with_target_lookups, shared_random_generate,
 };
 pub use parse::{ParseCache, parse, render};
 pub use preprocess::{PreprocessMode, find_genex, genex_strip, rewrite_install_prefix, strip};
@@ -445,6 +446,18 @@ pub trait GenexHost {
 
     /// Return a seed for an unseeded random string expression.
     fn random_seed(&self) -> Option<u64> {
+        None
+    }
+
+    /// Generate a random string using an invocation-owned RNG, if the host provides one.
+    ///
+    /// Returning `None` falls back to the evaluator's default CMake-compatible RNG.
+    fn random_string(
+        &mut self,
+        _seed: Option<u32>,
+        _length: usize,
+        _alphabet: &[u8],
+    ) -> Option<BString> {
         None
     }
 

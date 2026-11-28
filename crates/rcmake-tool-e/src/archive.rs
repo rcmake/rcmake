@@ -3,8 +3,8 @@ use std::path::Path;
 
 use jiff::Timestamp;
 use rcmake_archive::{
-    ArchiveFormat, CreateOptions, ExtractOptions, SevenZipCompression, TarCompression,
-    ZipCompression, create_command_archive, extract_archive, list_command_archive,
+    ArchiveFormat, CreateOptions, ExtractOptions, ExtractRequest, SevenZipCompression,
+    TarCompression, ZipCompression, create_command_archive, extract_archive, list_command_archive,
     parse_archive_mtime,
 };
 use rcmake_base::BString;
@@ -587,7 +587,11 @@ fn extract(
             touch: opts.touch,
             ..Default::default()
         };
-        extract_archive(cx.host, &archive_path, &options)
+        let mut request = ExtractRequest::from(&options);
+        if !verbose {
+            request = request.without_names();
+        }
+        extract_archive(cx.host, &archive_path, request)
     };
     match result {
         Ok(names) => {

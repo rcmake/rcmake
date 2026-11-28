@@ -3,15 +3,20 @@
 use core::time::Duration;
 use std::fs::File;
 use std::io::{self, ErrorKind, PipeReader, PipeWriter, Read, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TryRecvError};
+use std::thread;
 use std::time::Instant;
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::OFlags;
 use rustix::io::Errno;
 use rustix::process::{
-    Pid, Signal, WaitId, WaitIdOptions, kill_process, kill_process_group, waitid,
+    Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus, kill_process, kill_process_group, waitid,
 };
 
 use super::super::{io_at, open_output};
@@ -51,6 +56,150 @@ fn nonblocking(fd: impl AsFd) -> io::Result<()> {
     Ok(())
 }
 
+/// Pipe-backed cancellation signal used to wake nonblocking reader and writer threads
+/// blocked in `poll(2)` with zero polling sleep.
+struct CancelSignal {
+    rx: PipeReader,
+    tx: Mutex<Option<PipeWriter>>,
+    cancelled: AtomicBool,
+}
+
+impl CancelSignal {
+    fn new() -> io::Result<Self> {
+        let (rx, tx) = io::pipe()?;
+        nonblocking(&tx)?;
+        Ok(Self {
+            rx,
+            tx: Mutex::new(Some(tx)),
+            cancelled: AtomicBool::new(false),
+        })
+    }
+
+    fn fd(&self) -> BorrowedFd<'_> {
+        self.rx.as_fd()
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        let writer = match self.tx.lock() {
+            Ok(mut guard) => guard.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        if let Some(mut tx) = writer {
+            // Best-effort byte write plus dropping `tx` guarantees both `POLLIN` and `POLLHUP`
+            // on `rx`, waking every thread polling `rx` immediately.
+            let _ = tx.write(&[1]);
+        }
+    }
+
+    /// Wait up to `timeout` for cancellation, returning `true` if cancelled.
+    fn wait_timeout(&self, timeout: Duration) -> bool {
+        if self.is_cancelled() {
+            return true;
+        }
+        let Ok(ts) = Timespec::try_from(timeout) else {
+            thread::sleep(timeout);
+            return self.is_cancelled();
+        };
+        let mut fds = [PollFd::from_borrowed_fd(self.fd(), PollFlags::IN)];
+        match poll(&mut fds, Some(&ts)) {
+            Ok(_) => {
+                let [cancel_fd] = fds;
+                !cancel_fd.revents().is_empty() || self.is_cancelled()
+            }
+            Err(Errno::INTR) => self.is_cancelled(),
+            Err(_) => {
+                thread::sleep(timeout);
+                self.is_cancelled()
+            }
+        }
+    }
+}
+
+enum ReadStep {
+    Bytes(usize),
+    Eof,
+    Cancelled,
+}
+
+/// Read from a nonblocking capture pipe, blocking in `poll(2)` until bytes arrive, EOF is
+/// reached, or `cancel` is triggered.
+fn read_cancellable(
+    pipe: &mut PipeReader,
+    buffer: &mut [u8],
+    cancel: &CancelSignal,
+) -> io::Result<ReadStep> {
+    loop {
+        if cancel.is_cancelled() {
+            return Ok(ReadStep::Cancelled);
+        }
+        match pipe.read(buffer) {
+            Ok(0) => return Ok(ReadStep::Eof),
+            Ok(n) => return Ok(ReadStep::Bytes(n)),
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {}
+            Err(err) => return Err(err),
+        }
+        let mut fds = [
+            PollFd::from_borrowed_fd(pipe.as_fd(), PollFlags::IN),
+            PollFd::from_borrowed_fd(cancel.fd(), PollFlags::IN),
+        ];
+        match poll(&mut fds, None) {
+            Ok(_) => {
+                let [_pipe_fd, cancel_fd] = fds;
+                if !cancel_fd.revents().is_empty() || cancel.is_cancelled() {
+                    return Ok(ReadStep::Cancelled);
+                }
+            }
+            Err(Errno::INTR) => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+/// Write remaining stdin bytes to a nonblocking pipe, blocking in `poll(2)` until the pipe
+/// accepts more data or `cancel` is triggered.
+fn write_cancellable(mut input: Feed<'_>, cancel: &CancelSignal, sender: SyncSender<Event>) {
+    while !input.bytes.is_empty() {
+        if cancel.is_cancelled() {
+            return;
+        }
+        match input.pipe.write(input.bytes) {
+            Ok(0) => return,
+            Ok(n) => input.bytes = input.bytes.get(n..).unwrap_or_default(),
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) if err.kind() == ErrorKind::BrokenPipe => return,
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                let mut fds = [
+                    PollFd::from_borrowed_fd(input.pipe.as_fd(), PollFlags::OUT),
+                    PollFd::from_borrowed_fd(cancel.fd(), PollFlags::IN),
+                ];
+                match poll(&mut fds, None) {
+                    Ok(_) => {
+                        let [_pipe_fd, cancel_fd] = fds;
+                        if !cancel_fd.revents().is_empty() || cancel.is_cancelled() {
+                            return;
+                        }
+                    }
+                    Err(Errno::INTR) => continue,
+                    Err(err) => {
+                        let _ = sender.send(Event::IoError(err.into()));
+                        return;
+                    }
+                }
+            }
+            Err(err) => {
+                let _ = sender.send(Event::IoError(err));
+                return;
+            }
+        }
+    }
+}
+
 fn destination(
     output: &Output,
     stream: Stream,
@@ -59,7 +208,6 @@ fn destination(
     Ok(match output {
         Output::Capture | Output::Stream => {
             let (reader, writer) = io_at_process(io::pipe())?;
-            io_at_process(nonblocking(&reader))?;
             capture.push(Capture {
                 pipe: reader,
                 stream,
@@ -93,7 +241,10 @@ fn process_input(input: &Input) -> HostResult<(Stdio, Option<Feed<'_>>)> {
         Input::File(path) => Ok((io_at(File::open(path), path)?.into(), None)),
         Input::Bytes(bytes) => {
             let (reader, writer) = io_at_process(io::pipe())?;
-            io_at_process(nonblocking(&writer))?;
+            if bytes.is_empty() {
+                drop(writer);
+                return Ok((reader.into(), None));
+            }
             Ok((
                 reader.into(),
                 Some(Feed {
@@ -119,24 +270,41 @@ struct Pipeline {
     grouped: bool,
 }
 
+fn exit_status_result(status: ExitStatus) -> Option<ProcessResult> {
+    status
+        .code()
+        .map(ProcessResult::Exited)
+        .or_else(|| status.signal().map(ProcessResult::Signaled))
+}
+
+fn waitid_status_result(status: WaitIdStatus) -> Option<ProcessResult> {
+    status
+        .exit_status()
+        .map(ProcessResult::Exited)
+        .or_else(|| status.terminating_signal().map(ProcessResult::Signaled))
+}
+
 fn child_status(child: &mut Child, grouped: bool) -> io::Result<Option<ProcessResult>> {
     if grouped {
         // Keep the leader's PID reserved until we finish or signal its group.
         let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
         let status = waitid(WaitId::Pid(Pid::from_child(child)), options)?;
-        Ok(status.and_then(|status| {
-            status
-                .exit_status()
-                .map(ProcessResult::Exited)
-                .or_else(|| status.terminating_signal().map(ProcessResult::Signaled))
-        }))
+        Ok(status.and_then(waitid_status_result))
     } else {
-        Ok(child.try_wait()?.and_then(|status| {
-            status
-                .code()
-                .map(ProcessResult::Exited)
-                .or_else(|| status.signal().map(ProcessResult::Signaled))
-        }))
+        Ok(child.try_wait()?.and_then(exit_status_result))
+    }
+}
+
+/// Block until `pid` terminates without reaping it so the parent retains PID ownership.
+fn wait_pid_nowait(pid: Pid) -> Result<Option<ProcessResult>, Errno> {
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+    loop {
+        match waitid(WaitId::Pid(pid), options) {
+            Ok(Some(status)) => return Ok(waitid_status_result(status)),
+            Ok(None) => continue,
+            Err(Errno::INTR) => continue,
+            Err(err) => return Err(err),
+        }
     }
 }
 
@@ -156,6 +324,48 @@ impl Pipeline {
             }
         }
         Ok(done)
+    }
+
+    fn live_pids(&self) -> Vec<(usize, Pid)> {
+        self.stages
+            .iter()
+            .enumerate()
+            .filter_map(|(index, stage)| {
+                if stage.result.is_none() {
+                    stage
+                        .child
+                        .as_ref()
+                        .map(|child| (index, Pid::from_child(child)))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    fn all_pids(&self) -> Vec<Pid> {
+        self.stages
+            .iter()
+            .filter_map(|stage| stage.child.as_ref().map(Pid::from_child))
+            .collect()
+    }
+
+    fn wait_all(&mut self) -> io::Result<()> {
+        for stage in &mut self.stages {
+            if let Some(mut child) = stage.child.take() {
+                let status = loop {
+                    match child.wait() {
+                        Ok(status) => break status,
+                        Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                        Err(err) => return Err(err),
+                    }
+                };
+                if stage.result.is_none() {
+                    stage.result = exit_status_result(status);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn reap(&mut self) {
@@ -183,7 +393,9 @@ impl Pipeline {
         }
     }
 
-    fn stop(&mut self) {
+    /// Terminate every stage (and its process group when `grouped`) without reaping so
+    /// scoped waiter and pipe threads can unblock and join before [`Self::reap`].
+    fn kill_all(&mut self) {
         for stage in &mut self.stages {
             if let Some(child) = &mut stage.child {
                 if self.grouped {
@@ -195,6 +407,10 @@ impl Pipeline {
                 }
             }
         }
+    }
+
+    fn stop(&mut self) {
+        self.kill_all();
         self.reap();
     }
 }
@@ -278,83 +494,698 @@ fn spawn_pipeline(
     Ok(())
 }
 
-fn pump_input(feed: &mut Option<Feed<'_>>) -> io::Result<bool> {
-    let Some(input) = feed else {
-        return Ok(false);
+/// Write as much of `feed` as fits in the OS pipe buffer without blocking.
+/// Clears `feed` if all bytes fit (or the child closed stdin), avoiding a feed thread for small inputs.
+/// Leaves `feed.pipe` in nonblocking mode for [`write_cancellable`].
+fn try_drain_feed_inline(feed: &mut Option<Feed<'_>>) -> io::Result<()> {
+    let Some(input) = feed.as_mut() else {
+        return Ok(());
     };
-    if !input.bytes.is_empty() {
+    nonblocking(&input.pipe)?;
+    while !input.bytes.is_empty() {
         match input.pipe.write(input.bytes) {
+            Ok(0) => break,
             Ok(n) => input.bytes = input.bytes.get(n..).unwrap_or_default(),
-            Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
-                return Ok(false);
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+            Err(err) if err.kind() == ErrorKind::BrokenPipe => {
+                input.bytes = &[];
+                break;
             }
-            Err(err) if err.kind() == ErrorKind::BrokenPipe => input.bytes = &[],
             Err(err) => return Err(err),
         }
     }
     if input.bytes.is_empty() {
         *feed = None;
     }
-    Ok(true)
+    Ok(())
 }
 
-/// Read the ready capture pipes. A retained chunk goes to `output` and, if `tee` is
-/// set, to `on_chunk`. A streamed chunk goes only to `on_chunk`. The last argument of
-/// `on_chunk` tells whether the chunk was retained.
-fn pump_output(
-    captures: &mut Vec<Capture>,
+fn output_limit_error() -> io::Error {
+    io::Error::other("Process output exceeds the size limit")
+}
+
+/// Read a single capture pipe on the current thread (no timeout, no concurrent pipe).
+fn read_single_capture(
+    mut capture: Capture,
     output: &mut RunOutput,
     tee: bool,
     output_limit: usize,
-    on_chunk: &mut dyn FnMut(Stream, &[u8], bool),
-) -> io::Result<bool> {
-    let mut busy = false;
+    on_output: &mut dyn FnMut(Stream, &[u8]),
+) -> io::Result<()> {
     let mut buffer = [0u8; 8192];
-    let mut error = None;
-    captures.retain_mut(|capture| match capture.pipe.read(&mut buffer) {
-        Ok(0) => false,
-        Ok(n) => {
-            let bytes = buffer.get(..n).unwrap_or_default();
-            busy = true;
-            if !capture.retain {
-                on_chunk(capture.stream, bytes, false);
-                return true;
+    loop {
+        match capture.pipe.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(n) => {
+                let bytes = buffer.get(..n).unwrap_or_default();
+                if !capture.retain {
+                    on_output(capture.stream, bytes);
+                    continue;
+                }
+                if output
+                    .stdout
+                    .len()
+                    .saturating_add(output.stderr.len())
+                    .saturating_add(n)
+                    > output_limit
+                {
+                    return Err(output_limit_error());
+                }
+                match capture.stream {
+                    Stream::Stdout => output.stdout.extend_from_slice(bytes),
+                    Stream::Stderr => output.stderr.extend_from_slice(bytes),
+                }
+                if tee {
+                    on_output(capture.stream, bytes);
+                }
             }
-            if output
-                .stdout
-                .len()
-                .saturating_add(output.stderr.len())
-                .saturating_add(n)
-                > output_limit
-            {
-                error = Some(io::Error::other("Process output exceeds the size limit"));
-                return false;
-            }
-            match capture.stream {
-                Stream::Stdout => output.stdout.extend_from_slice(bytes),
-                Stream::Stderr => output.stderr.extend_from_slice(bytes),
-            }
-            if tee {
-                on_chunk(capture.stream, bytes, true);
-            }
-            true
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
         }
-        Err(err) if matches!(err.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => true,
-        Err(err) => {
-            error = Some(err);
-            false
-        }
-    });
-    error.map_or(Ok(busy), Err)
+    }
 }
 
-pub(in crate::native) fn run_pipeline(
+fn reserve_output_bytes(used: &AtomicUsize, limit: usize, add: usize) -> bool {
+    let mut current = used.load(Ordering::Relaxed);
+    loop {
+        let Some(next) = current.checked_add(add) else {
+            return false;
+        };
+        if next > limit {
+            return false;
+        }
+        match used.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+fn read_retained_bounded(
+    mut pipe: PipeReader,
+    dest: &mut Vec<u8>,
+    used: &AtomicUsize,
+    limit: usize,
+    cancel: &CancelSignal,
+    pids: &[Pid],
+) -> io::Result<()> {
+    let mut buffer = [0u8; 8192];
+    loop {
+        match read_cancellable(&mut pipe, &mut buffer, cancel) {
+            Ok(ReadStep::Eof | ReadStep::Cancelled) => return Ok(()),
+            Ok(ReadStep::Bytes(n)) => {
+                if cancel.is_cancelled() {
+                    return Ok(());
+                }
+                if !reserve_output_bytes(used, limit, n) {
+                    cancel.cancel();
+                    for &pid in pids {
+                        let _ = kill_process(pid, Signal::KILL);
+                    }
+                    return Err(output_limit_error());
+                }
+                dest.extend_from_slice(buffer.get(..n).unwrap_or_default());
+            }
+            Err(err) => {
+                cancel.cancel();
+                for &pid in pids {
+                    let _ = kill_process(pid, Signal::KILL);
+                }
+                return Err(err);
+            }
+        }
+    }
+}
+
+/// RAII guard inside [`read_dual_captures_direct`]'s thread scope so spawn errors or panics
+/// immediately wake the sibling reader thread and kill child stages before joining.
+struct DualCaptureGuard<'a> {
+    cancel: &'a CancelSignal,
+    pids: &'a [Pid],
+    armed: bool,
+}
+
+impl Drop for DualCaptureGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.cancel.cancel();
+            for &pid in self.pids {
+                let _ = kill_process(pid, Signal::KILL);
+            }
+        }
+    }
+}
+
+/// Fast path for no-timeout capture of both stdout and stderr with `tee == false`:
+/// reads stdout on the current thread and spawns only one scoped thread for stderr.
+fn read_dual_captures_direct(
+    stdout_capture: Capture,
+    stderr_capture: Capture,
+    output: &mut RunOutput,
+    output_limit: usize,
+    pids: &[Pid],
+) -> HostResult<()> {
+    io_at_process(nonblocking(&stdout_capture.pipe))?;
+    io_at_process(nonblocking(&stderr_capture.pipe))?;
+    let cancel = io_at_process(CancelSignal::new())?;
+    let used = AtomicUsize::new(0);
+    let (stdout_buf, stderr_buf) = (&mut output.stdout, &mut output.stderr);
+    let (stdout_res, stderr_res) = thread::scope(|scope| {
+        let mut guard = DualCaptureGuard {
+            cancel: &cancel,
+            pids,
+            armed: true,
+        };
+        let stderr_thread = thread::Builder::new().spawn_scoped(scope, || {
+            read_retained_bounded(
+                stderr_capture.pipe,
+                stderr_buf,
+                &used,
+                output_limit,
+                &cancel,
+                pids,
+            )
+        });
+        let stderr_handle = match stderr_thread {
+            Ok(handle) => handle,
+            Err(err) => return (Err(err), Ok(())),
+        };
+        let stdout_res = read_retained_bounded(
+            stdout_capture.pipe,
+            stdout_buf,
+            &used,
+            output_limit,
+            &cancel,
+            pids,
+        );
+        let stderr_res = match stderr_handle.join() {
+            Ok(res) => res,
+            Err(_) => Err(io::Error::other("Stderr reader thread panicked")),
+        };
+        if stdout_res.is_ok() && stderr_res.is_ok() {
+            guard.armed = false;
+        }
+        (stdout_res, stderr_res)
+    });
+    io_at_process(stdout_res)?;
+    io_at_process(stderr_res)?;
+    Ok(())
+}
+
+enum Event {
+    Output {
+        stream: Stream,
+        retain: bool,
+        bytes: Vec<u8>,
+    },
+    CaptureClosed,
+    StageExited {
+        index: usize,
+        result: ProcessResult,
+    },
+    AllStagesExited,
+    IoError(io::Error),
+}
+
+fn capture_output(mut capture: Capture, cancel: &CancelSignal, sender: SyncSender<Event>) {
+    let mut buffer = [0u8; 8192];
+    loop {
+        match read_cancellable(&mut capture.pipe, &mut buffer, cancel) {
+            Ok(ReadStep::Eof) => {
+                let _ = sender.send(Event::CaptureClosed);
+                return;
+            }
+            Ok(ReadStep::Cancelled) => return,
+            Ok(ReadStep::Bytes(n)) => {
+                let Some(bytes) = buffer.get(..n) else {
+                    let _ =
+                        sender.send(Event::IoError(io::Error::other("Invalid pipe read length")));
+                    return;
+                };
+                if sender
+                    .send(Event::Output {
+                        stream: capture.stream,
+                        retain: capture.retain,
+                        bytes: bytes.to_vec(),
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            Err(err) => {
+                let _ = sender.send(Event::IoError(err));
+                return;
+            }
+        }
+    }
+}
+
+fn wait_stages(pids: Vec<(usize, Pid)>, cancel: &CancelSignal, sender: SyncSender<Event>) {
+    for (index, pid) in pids {
+        let mut backoff = Duration::from_millis(1);
+        let result = loop {
+            if cancel.is_cancelled() {
+                return;
+            }
+            match wait_pid_nowait(pid) {
+                Ok(Some(result)) => break result,
+                Ok(None) => {
+                    // On Linux, `waitid(WEXITED | WNOWAIT)` can leave a `CLD_TRAPPED` stop
+                    // pending; back off on the cancel pipe instead of spinning at 100% CPU.
+                    if cancel.wait_timeout(backoff) {
+                        return;
+                    }
+                    backoff = (backoff * 2).min(Duration::from_millis(10));
+                }
+                Err(Errno::CHILD) => return,
+                Err(err) => {
+                    let _ = sender.send(Event::IoError(err.into()));
+                    return;
+                }
+            }
+        };
+        if sender.send(Event::StageExited { index, result }).is_err() {
+            return;
+        }
+    }
+    let _ = sender.send(Event::AllStagesExited);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_supervised_event(
+    event: Event,
     req: &RunRequest,
+    pipeline: &mut Pipeline,
+    output: &mut RunOutput,
+    output_limit: usize,
+    on_output: &mut dyn FnMut(Stream, &[u8]),
+    update: Option<&mut crate::DeadlineUpdate<'_>>,
+    start: Instant,
+    timeout_signal: Option<TimeoutSignal>,
+    time_limit: &mut Option<Duration>,
+    active_captures: &mut usize,
+    done: &mut bool,
+) -> HostResult<()> {
+    match event {
+        Event::Output {
+            stream,
+            retain,
+            bytes,
+        } => {
+            if !retain {
+                on_output(stream, &bytes);
+            } else {
+                if output
+                    .stdout
+                    .len()
+                    .saturating_add(output.stderr.len())
+                    .saturating_add(bytes.len())
+                    > output_limit
+                {
+                    return io_at_process(Err(output_limit_error()));
+                }
+                match stream {
+                    Stream::Stdout => output.stdout.extend_from_slice(&bytes),
+                    Stream::Stderr => output.stderr.extend_from_slice(&bytes),
+                }
+                if req.tee {
+                    on_output(stream, &bytes);
+                }
+            }
+            if timeout_signal.is_none()
+                && let Some(delay) = update.and_then(|update| update(stream, &bytes))
+            {
+                *time_limit = Some(start.elapsed().saturating_add(delay));
+            }
+        }
+        Event::CaptureClosed => {
+            *active_captures = active_captures.saturating_sub(1);
+        }
+        Event::StageExited { index, result } => {
+            if let Some(stage) = pipeline.stages.get_mut(index)
+                && stage.result.is_none()
+            {
+                stage.result = Some(result);
+            }
+        }
+        Event::AllStagesExited => {
+            *done = true;
+        }
+        Event::IoError(err) => return io_at_process(Err(err)),
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drain_queued_events(
+    rx: &mpsc::Receiver<Event>,
+    max_events: usize,
+    req: &RunRequest,
+    pipeline: &mut Pipeline,
+    output: &mut RunOutput,
+    output_limit: usize,
+    on_output: &mut dyn FnMut(Stream, &[u8]),
+    mut update: Option<&mut crate::DeadlineUpdate<'_>>,
+    start: Instant,
+    timeout_signal: Option<TimeoutSignal>,
+    time_limit: &mut Option<Duration>,
+    active_captures: &mut usize,
+    done: &mut bool,
+    disconnected: &mut bool,
+) -> HostResult<()> {
+    for _ in 0..max_events {
+        match rx.try_recv() {
+            Ok(event) => apply_supervised_event(
+                event,
+                req,
+                pipeline,
+                output,
+                output_limit,
+                on_output,
+                update.as_deref_mut(),
+                start,
+                timeout_signal,
+                time_limit,
+                active_captures,
+                done,
+            )?,
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => {
+                *disconnected = true;
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remaining_time(
+    time_limit: Option<Duration>,
+    hard_limit: Option<Duration>,
+    start: Instant,
+) -> Option<Duration> {
+    let limit = match (time_limit, hard_limit) {
+        (Some(base), Some(hard)) => Some(base.min(hard)),
+        (base, hard) => base.or(hard),
+    };
+    limit.map(|timeout| timeout.saturating_sub(start.elapsed()))
+}
+
+fn drain_pending_io_error(rx: &mpsc::Receiver<Event>) -> HostResult<()> {
+    while let Ok(event) = rx.try_recv() {
+        if let Event::IoError(err) = event {
+            return io_at_process(Err(err));
+        }
+    }
+    Ok(())
+}
+
+/// RAII guard inside [`run_supervised`]'s thread scope so any error, timeout, or callback panic
+/// cancels worker polls, kills child stages when armed, and drops `rx` before scoped threads join.
+struct SupervisedGuard<'a> {
+    cancel: &'a CancelSignal,
+    pipeline: &'a mut Pipeline,
+    rx: mpsc::Receiver<Event>,
+    kill_on_drop: bool,
+}
+
+impl Drop for SupervisedGuard<'_> {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if self.kill_on_drop {
+            self.pipeline.kill_all();
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_supervised(
+    req: &RunRequest,
+    pipeline: &mut Pipeline,
+    captures: Vec<Capture>,
+    feed: Option<Feed<'_>>,
     mut graceful: Option<GracefulTimeout>,
     output_limit: usize,
     on_output: &mut dyn FnMut(Stream, &[u8]),
     hard_limit: Option<Duration>,
     mut update: Option<&mut crate::DeadlineUpdate<'_>>,
+    start: Instant,
+) -> HostResult<crate::ControlledOutput> {
+    /// Maximum number of queued channel events drained per loop iteration before re-checking
+    /// deadlines (2x channel capacity so all already-queued events are drained without starving
+    /// deadline enforcement under continuous streaming output).
+    const MAX_DRAIN_PER_TICK: usize = 32;
+
+    for capture in &captures {
+        io_at_process(nonblocking(&capture.pipe))?;
+    }
+    let cancel = io_at_process(CancelSignal::new())?;
+
+    let mut output = RunOutput::default();
+    let mut time_limit = req.timeout;
+    let mut timeout_signal = None;
+    let mut graceful_exit = false;
+    let live_pids = if pipeline.grouped {
+        pipeline.live_pids()
+    } else {
+        Vec::new()
+    };
+    let mut done = !pipeline.grouped || live_pids.is_empty();
+
+    let scope_result: HostResult<()> = thread::scope(|scope| {
+        let (tx, rx) = mpsc::sync_channel(16);
+        let mut guard = SupervisedGuard {
+            cancel: &cancel,
+            pipeline,
+            rx,
+            kill_on_drop: true,
+        };
+        let mut active_captures = captures.len();
+        let mut spawn_err: Option<HostError> = None;
+
+        for capture in captures {
+            let sender = tx.clone();
+            let cancel_ref = &cancel;
+            if let Err(err) = thread::Builder::new()
+                .spawn_scoped(scope, move || capture_output(capture, cancel_ref, sender))
+            {
+                spawn_err = Some(HostError::from_io(err, None));
+                break;
+            }
+        }
+        let feed_handle = if spawn_err.is_none() {
+            match feed
+                .map(|input| {
+                    let sender = tx.clone();
+                    let cancel_ref = &cancel;
+                    thread::Builder::new()
+                        .spawn_scoped(scope, move || write_cancellable(input, cancel_ref, sender))
+                })
+                .transpose()
+            {
+                Ok(handle) => handle,
+                Err(err) => {
+                    spawn_err = Some(HostError::from_io(err, None));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        if spawn_err.is_none() && !live_pids.is_empty() {
+            let sender = tx.clone();
+            let cancel_ref = &cancel;
+            if let Err(err) = thread::Builder::new()
+                .spawn_scoped(scope, move || wait_stages(live_pids, cancel_ref, sender))
+            {
+                spawn_err = Some(HostError::from_io(err, None));
+            }
+        }
+        drop(tx);
+
+        if let Some(err) = spawn_err {
+            return Err(err);
+        }
+
+        if !guard.pipeline.grouped && active_captures == 0 {
+            // No timeout and no capture pipes: let the stdin feed finish naturally while waiting
+            // for all stages to exit before cancelling any leftover stdin holder.
+            io_at_process(guard.pipeline.wait_all())?;
+            drain_pending_io_error(&guard.rx)?;
+            guard.kill_on_drop = false;
+            return Ok(());
+        }
+
+        let mut disconnected = false;
+        loop {
+            // Drain immediately available events before checking completion or deadline expiry
+            // so an output chunk (which may extend `time_limit`) or child exit that already
+            // arrived is never lost to a timeout race.
+            drain_queued_events(
+                &guard.rx,
+                MAX_DRAIN_PER_TICK,
+                req,
+                guard.pipeline,
+                &mut output,
+                output_limit,
+                on_output,
+                update.as_deref_mut(),
+                start,
+                timeout_signal,
+                &mut time_limit,
+                &mut active_captures,
+                &mut done,
+                &mut disconnected,
+            )?;
+
+            if done && active_captures == 0 {
+                if !guard.pipeline.grouped {
+                    // Captures reached EOF without a deadline; stages may still be reading stdin.
+                    // Wait for stages to finish before dropping `guard` cancels the feed thread.
+                    io_at_process(guard.pipeline.wait_all())?;
+                    drain_pending_io_error(&guard.rx)?;
+                    guard.kill_on_drop = false;
+                } else {
+                    graceful_exit = timeout_signal.is_some();
+                    guard.kill_on_drop = graceful_exit
+                        || feed_handle
+                            .as_ref()
+                            .is_some_and(|handle| !handle.is_finished());
+                }
+                break;
+            }
+
+            if disconnected {
+                if !guard.pipeline.grouped {
+                    io_at_process(guard.pipeline.wait_all())?;
+                    guard.kill_on_drop = false;
+                } else {
+                    done |= io_at_process(guard.pipeline.collect_status())?;
+                    if done {
+                        guard.kill_on_drop = false;
+                    }
+                }
+                break;
+            }
+
+            let remaining = remaining_time(time_limit, hard_limit, start);
+            if remaining == Some(Duration::ZERO) {
+                // Final bounded drain before signaling or killing so an already-queued output
+                // chunk (extending `time_limit`) or stage exit is never lost.
+                drain_queued_events(
+                    &guard.rx,
+                    MAX_DRAIN_PER_TICK,
+                    req,
+                    guard.pipeline,
+                    &mut output,
+                    output_limit,
+                    on_output,
+                    update.as_deref_mut(),
+                    start,
+                    timeout_signal,
+                    &mut time_limit,
+                    &mut active_captures,
+                    &mut done,
+                    &mut disconnected,
+                )?;
+                if (done && active_captures == 0)
+                    || remaining_time(time_limit, hard_limit, start) != Some(Duration::ZERO)
+                {
+                    continue;
+                }
+                if guard.pipeline.grouped {
+                    done |= io_at_process(guard.pipeline.collect_status())?;
+                }
+                if let Some(timeout) = graceful
+                    .take()
+                    .filter(|_| !done && !hard_limit.is_some_and(|hard| start.elapsed() >= hard))
+                {
+                    guard.pipeline.signal(timeout.signal);
+                    timeout_signal = Some(timeout.signal);
+                    time_limit = Some(start.elapsed().saturating_add(timeout.grace));
+                    continue;
+                }
+                if done
+                    && let Some(last) = guard
+                        .pipeline
+                        .stages
+                        .iter_mut()
+                        .rfind(|stage| stage.child.is_some())
+                {
+                    last.result = Some(ProcessResult::TimedOut);
+                }
+                break;
+            }
+
+            let received = match remaining {
+                Some(timeout) => guard.rx.recv_timeout(timeout),
+                None => guard.rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match received {
+                Ok(event) => apply_supervised_event(
+                    event,
+                    req,
+                    guard.pipeline,
+                    &mut output,
+                    output_limit,
+                    on_output,
+                    update.as_deref_mut(),
+                    start,
+                    timeout_signal,
+                    &mut time_limit,
+                    &mut active_captures,
+                    &mut done,
+                )?,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    if !guard.pipeline.grouped {
+                        io_at_process(guard.pipeline.wait_all())?;
+                        guard.kill_on_drop = false;
+                    } else {
+                        done |= io_at_process(guard.pipeline.collect_status())?;
+                        if done {
+                            guard.kill_on_drop = false;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(())
+    });
+
+    scope_result?;
+    if pipeline.grouped {
+        pipeline.reap();
+    } else {
+        io_at_process(pipeline.wait_all())?;
+    }
+
+    output.results = std::mem::take(&mut pipeline.stages)
+        .into_iter()
+        .map(|stage| {
+            if timeout_signal.is_some() {
+                ProcessResult::TimedOut
+            } else {
+                stage.result.unwrap_or(ProcessResult::TimedOut)
+            }
+        })
+        .collect();
+    Ok(crate::ControlledOutput {
+        output,
+        timeout_signal: timeout_signal.filter(|_| graceful_exit),
+    })
+}
+
+pub(in crate::native) fn run_pipeline(
+    req: &RunRequest,
+    graceful: Option<GracefulTimeout>,
+    output_limit: usize,
+    on_output: &mut dyn FnMut(Stream, &[u8]),
+    hard_limit: Option<Duration>,
+    update: Option<&mut crate::DeadlineUpdate<'_>>,
 ) -> HostResult<crate::ControlledOutput> {
     let start = Instant::now();
     let (input, mut feed) = process_input(&req.stdin)?;
@@ -373,86 +1204,73 @@ pub(in crate::native) fn run_pipeline(
         grouped: req.timeout.is_some() || hard_limit.is_some() || update.is_some(),
     };
     spawn_pipeline(req, input, stdout, stderr, &mut pipeline, start)?;
-    let mut output = RunOutput::default();
-    let mut time_limit = req.timeout;
-    let mut timeout_signal = None;
-    let mut graceful_exit = false;
-    let initial_pause = Duration::from_micros(100);
-    let mut pause = initial_pause;
-    loop {
-        let done = io_at_process(pipeline.collect_status())?;
-        let read = io_at_process(pump_output(
-            &mut captures,
-            &mut output,
-            req.tee || update.is_some(),
-            output_limit,
-            &mut |stream, bytes, retained| {
-                if req.tee || !retained {
-                    on_output(stream, bytes);
+    io_at_process(try_drain_feed_inline(&mut feed))?;
+
+    // Fast path for the common no-timeout case: avoid waiter thread and channel overhead.
+    if !pipeline.grouped && feed.is_none() {
+        let mut output = RunOutput::default();
+        match captures.len() {
+            0 => {
+                io_at_process(pipeline.wait_all())?;
+                output.results = std::mem::take(&mut pipeline.stages)
+                    .into_iter()
+                    .map(|stage| stage.result.unwrap_or(ProcessResult::TimedOut))
+                    .collect();
+                return Ok(crate::ControlledOutput {
+                    output,
+                    timeout_signal: None,
+                });
+            }
+            1 => {
+                if let Some(capture) = captures.pop() {
+                    io_at_process(read_single_capture(
+                        capture,
+                        &mut output,
+                        req.tee,
+                        output_limit,
+                        on_output,
+                    ))?;
                 }
-                if timeout_signal.is_none()
-                    && let Some(delay) = update.as_mut().and_then(|update| update(stream, bytes))
-                {
-                    time_limit = Some(start.elapsed().saturating_add(delay));
+                io_at_process(pipeline.wait_all())?;
+                output.results = std::mem::take(&mut pipeline.stages)
+                    .into_iter()
+                    .map(|stage| stage.result.unwrap_or(ProcessResult::TimedOut))
+                    .collect();
+                return Ok(crate::ControlledOutput {
+                    output,
+                    timeout_signal: None,
+                });
+            }
+            2 if !req.tee && captures.iter().all(|capture| capture.retain) => {
+                let mut iter = captures.into_iter();
+                if let (Some(first), Some(second)) = (iter.next(), iter.next()) {
+                    let pids = pipeline.all_pids();
+                    read_dual_captures_direct(first, second, &mut output, output_limit, &pids)?;
                 }
-            },
-        ))?;
-        if done && captures.is_empty() {
-            graceful_exit = timeout_signal.is_some();
-            if graceful_exit {
-                pipeline.stop();
-            } else {
-                pipeline.reap();
+                io_at_process(pipeline.wait_all())?;
+                output.results = std::mem::take(&mut pipeline.stages)
+                    .into_iter()
+                    .map(|stage| stage.result.unwrap_or(ProcessResult::TimedOut))
+                    .collect();
+                return Ok(crate::ControlledOutput {
+                    output,
+                    timeout_signal: None,
+                });
             }
-            break;
-        }
-        let limit = match (time_limit, hard_limit) {
-            (Some(base), Some(hard)) => Some(base.min(hard)),
-            (base, hard) => base.or(hard),
-        };
-        if limit.is_some_and(|timeout| start.elapsed() >= timeout) {
-            if let Some(timeout) = graceful
-                .take()
-                .filter(|_| !done && !hard_limit.is_some_and(|hard| start.elapsed() >= hard))
-            {
-                pipeline.signal(timeout.signal);
-                timeout_signal = Some(timeout.signal);
-                time_limit = Some(start.elapsed().saturating_add(timeout.grace));
-                pause = initial_pause;
-                continue;
-            }
-            if done
-                && let Some(last) = pipeline
-                    .stages
-                    .iter_mut()
-                    .rfind(|stage| stage.child.is_some())
-            {
-                last.result = Some(ProcessResult::TimedOut);
-            }
-            pipeline.stop();
-            break;
-        }
-        let wrote = io_at_process(pump_input(&mut feed))?;
-        if !read && !wrote {
-            let remaining = limit.map_or(pause, |timeout| timeout.saturating_sub(start.elapsed()));
-            std::thread::sleep(pause.min(remaining));
-            pause = (pause * 2).min(Duration::from_millis(2));
-        } else {
-            pause = initial_pause;
+            _ => {}
         }
     }
-    output.results = std::mem::take(&mut pipeline.stages)
-        .into_iter()
-        .map(|stage| {
-            if timeout_signal.is_some() {
-                ProcessResult::TimedOut
-            } else {
-                stage.result.unwrap_or(ProcessResult::TimedOut)
-            }
-        })
-        .collect();
-    Ok(crate::ControlledOutput {
-        output,
-        timeout_signal: timeout_signal.filter(|_| graceful_exit),
-    })
+
+    run_supervised(
+        req,
+        &mut pipeline,
+        captures,
+        feed,
+        graceful,
+        output_limit,
+        on_output,
+        hard_limit,
+        update,
+        start,
+    )
 }

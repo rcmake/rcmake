@@ -42,6 +42,15 @@ impl ByteClass {
             .is_some_and(|word| word & (1 << (byte % 64)) != 0);
         present != self.negated
     }
+
+    pub(crate) const fn bits(&self) -> [u64; 4] {
+        if self.negated {
+            let [w0, w1, w2, w3] = self.bits;
+            [!w0, !w1, !w2, !w3]
+        } else {
+            self.bits
+        }
+    }
 }
 
 pub(crate) enum Repeat {

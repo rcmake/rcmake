@@ -98,10 +98,6 @@ impl PackageGenerator for AppImage {
                 if icon_full != icon_dest {
                     link_into_appdir_root(host, &icon_rel, &icon_dest)?;
                 }
-                let dir_icon = app_dir.join(".DirIcon");
-                if host.metadata(&dir_icon, Follow::No).is_err() {
-                    let _ = host.symlink(Path::new(icon_name), &dir_icon);
-                }
             }
         }
 
@@ -619,6 +615,18 @@ mod tests {
                 .unwrap();
             let apprun_text = String::from_utf8_lossy(&apprun);
             assert!(apprun_text.contains("bin/app"), "{apprun_text}");
+            assert!(
+                host_cmd
+                    .metadata(&req.cwd.join("ApplicationIcon.png"), Follow::No)
+                    .is_ok(),
+                "root icon symlink should exist before invoking appimagetool"
+            );
+            assert!(
+                host_cmd
+                    .metadata(&req.cwd.join(".DirIcon"), Follow::No)
+                    .is_err(),
+                ".DirIcon must be left for appimagetool to create"
+            );
             let out = req
                 .cwd
                 .parent()
