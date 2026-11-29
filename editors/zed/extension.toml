@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+id = "rcmake"
+name = "Rcmake (CMake)"
+description = "CMake support from rcmake: highlighting, outline, and the rcmake-lsp language server."
+version = "0.3.0"
+schema_version = 1
+authors = ["rcmake contributors"]
+repository = "https://github.com/rcmake/rcmake"
+
+[grammars.cmake]
+repository = "https://github.com/uyha/tree-sitter-cmake"
+# v0.7.6
+rev = "a3ec2b2144daf7132e7ee824d8cab9610523d10f"
+
+[language_servers.rcmake-lsp]
+name = "rcmake-lsp"
+languages = ["CMake"]
+
+[language_servers.rcmake-lsp.language_ids]
+"CMake" = "cmake"

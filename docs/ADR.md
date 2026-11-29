@@ -1095,3 +1095,9 @@ On macOS, `faccessat` with `WRITE_OK` can report that access is denied when an a
 Use `calcifer-macos-acl` 0.1.0 (`MIT`) on macOS to read the ACL through an open directory descriptor. This crate has no dependencies. Keep the protected SDK listing only when the permissions check confirms that the directory has no ACL or the file system is read-only. If the check fails, validate the listing with fresh directory stamps. On Linux, use `faccessat` with the effective user ID.
 
 Rcmake calls the safe API and adds no foreign-function declarations. The [licence text](../third_party/licences/calcifer-macos-acl-MIT.txt) comes from the upstream source revision for the Cargo package.
+
+## ADR-058 First-party VS Code and Zed editor extensions
+
+Users of VS Code, Cursor, Windsurf, and Zed previously needed third-party extensions and manual LSP client wiring to use `rcmake-lsp` and `rcmake --debugger`.
+
+Add standalone first-party extensions under `editors/vscode/` (bundled via `esbuild` with `vscode-languageclient`, TextMate highlighting, zero-config `rcmake-lsp` discovery, preset selection, `compile_commands.json` sync, and native DAP pipe support gated by Workspace Trust) and `editors/zed/` (standalone `wasm32` crate using `zed_extension_api` 0.7.0 and `tree-sitter-cmake` v0.7.6, excluded from the root Cargo workspace via `exclude = ["editors/zed"]`). All direct and transitive extension dependencies use `MIT`, `ISC`, or `Apache-2.0` and are recorded in `docs/PRIOR_ART.md` and `THIRD_PARTY_NOTICES.md`.

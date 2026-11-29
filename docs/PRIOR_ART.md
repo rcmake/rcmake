@@ -9,6 +9,7 @@ The crate versions and licence expressions below come from the locked Cargo grap
 - [Archive codec dependencies](#archive-codec-dependencies)
 - [Internal workspace crates](#internal-workspace-crates)
 - [Windows host and 7-Zip support](#windows-host-and-7-zip-support)
+- [Editor extension dependencies](#editor-extension-dependencies)
 
 ## Vendored third-party assets
 
@@ -129,3 +130,16 @@ All 41 workspace crates use `MIT OR Apache-2.0`. All crates except `rcmake-winpr
 | `signal-hook-registry` | `1.4.8` | `Apache-2.0 OR MIT` | Transitive signal registry dependency of `tokio` `signal` feature |
 
 See the [7-Zip format specification](https://github.com/ip7z/7zip/blob/main/DOC/7zFormat.txt) for PPMd container headers.
+
+## Editor extension dependencies
+
+The standalone editor extensions in `editors/vscode/` and `editors/zed/` are not members of the root Cargo workspace. Their direct dependencies are recorded below.
+
+| Dependency | Locked version | SPDX licence | Location | Purpose |
+| --- | --- | --- | --- | --- |
+| `vscode-languageclient` | `9.0.1` | `MIT` | `editors/vscode/package.json` | LSP stdio client bundled into the VS Code extension (`dist/THIRD_PARTY_NOTICES.txt` carries notices for its 7 bundled `MIT`/`ISC` runtime dependencies) |
+| `esbuild` | `0.28.2` | `MIT` | `editors/vscode/package.json` | Bundle `editors/vscode/src/extension.ts` into `dist/extension.js` (dev-only) |
+| `typescript` | `5.9.3` | `Apache-2.0` | `editors/vscode/package.json` | Static type checking for `editors/vscode` (dev-only) |
+| `@types/node`, `@types/vscode` | `20.19.43`, `1.85.0` | `MIT` | `editors/vscode/package.json` | TypeScript declarations for Node and the VS Code Extension API (dev-only) |
+| `zed_extension_api` | `0.7.0` | `Apache-2.0` | `editors/zed/Cargo.toml` | Zed WebAssembly extension host API for `rcmake-lsp` discovery and release download |
+| `tree-sitter-cmake` | `v0.7.6` (`a3ec2b2144daf7132e7ee824d8cab9610523d10f`) | `MIT` | `editors/zed/extension.toml` | CMake Tree-sitter grammar fetched by Zed for highlighting, brackets, indents, and outline |

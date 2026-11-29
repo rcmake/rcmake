@@ -1,0 +1,253 @@
+{
+  "name": "rcmake",
+  "displayName": "Rcmake (CMake)",
+  "description": "CMake language support, language server, formatter, and debugger from rcmake.",
+  "publisher": "rcmake",
+  "version": "0.3.0",
+  "license": "MIT OR Apache-2.0",
+  "repository": "https://github.com/rcmake/rcmake",
+  "homepage": "https://rcmake.github.io/rcmake/",
+  "bugs": "https://github.com/rcmake/rcmake/issues",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters",
+    "Debuggers"
+  ],
+  "keywords": [
+    "cmake",
+    "CMakeLists",
+    "rcmake",
+    "lsp",
+    "dap"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onLanguage:cmake",
+    "workspaceContains:**/CMakeLists.txt",
+    "onDebugInitialConfigurations",
+    "onDebugResolve:rcmake"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In an untrusted workspace, the extension ignores binary paths from workspace settings, does not run configure, and turns off compile_commands.json sync.",
+      "restrictedConfigurations": [
+        "rcmake.lspPath",
+        "rcmake.executablePath"
+      ]
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "cmake",
+        "aliases": [
+          "CMake",
+          "cmake"
+        ],
+        "filenames": [
+          "CMakeLists.txt"
+        ],
+        "extensions": [
+          ".cmake",
+          ".cmake.in"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "cmake",
+        "scopeName": "source.cmake",
+        "path": "./syntaxes/cmake.tmLanguage.json"
+      }
+    ],
+    "configurationDefaults": {
+      "[cmake]": {
+        "editor.defaultFormatter": "rcmake.rcmake"
+      }
+    },
+    "configuration": {
+      "title": "Rcmake",
+      "properties": {
+        "rcmake.lspPath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Path to `rcmake-lsp`. Leave empty to find it automatically."
+        },
+        "rcmake.executablePath": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "markdownDescription": "Path to `rcmake`. The debugger and `compile_commands.json` sync use it. Leave empty to find it automatically."
+        },
+        "rcmake.buildDirectory": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "Build directory. `${workspaceFolder}` is supported."
+        },
+        "rcmake.configurePreset": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "Configure preset from `CMakePresets.json` or `CMakeUserPresets.json`."
+        },
+        "rcmake.dimInactiveBranches": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "markdownDescription": "Dim `if()` branches that the active configuration does not run. The language server must support this setting."
+        },
+        "rcmake.syncCompileCommandsOnSave": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "markdownDescription": "Refresh `compile_commands.json` when you save a CMake file. The language server must support this setting."
+        }
+      }
+    },
+    "commands": [
+      {
+        "command": "rcmake.restartLsp",
+        "title": "Restart Language Server",
+        "category": "Rcmake"
+      },
+      {
+        "command": "rcmake.selectPreset",
+        "title": "Select Configure Preset",
+        "category": "Rcmake"
+      },
+      {
+        "command": "rcmake.syncCompileCommands",
+        "title": "Sync compile_commands.json",
+        "category": "Rcmake"
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "cmake"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "rcmake",
+        "label": "Rcmake (CMake)",
+        "languages": [
+          "cmake"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "configure",
+                  "script"
+                ],
+                "enumDescriptions": [
+                  "Debug a project configure run.",
+                  "Debug a script run (-P)."
+                ],
+                "default": "configure"
+              },
+              "sourceDirectory": {
+                "type": "string",
+                "description": "Directory that holds the top-level CMakeLists.txt. It is also the working directory.",
+                "default": "${workspaceFolder}"
+              },
+              "buildDirectory": {
+                "type": "string",
+                "description": "Build directory for configure mode.",
+                "default": "${workspaceFolder}/build"
+              },
+              "preset": {
+                "type": "string",
+                "description": "Configure preset for configure mode."
+              },
+              "script": {
+                "type": "string",
+                "description": "Script file for script mode.",
+                "default": "${file}"
+              },
+              "configureArgs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "More command-line arguments, for example -DNAME=value.",
+                "default": []
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Environment variables to add for the run.",
+                "default": {}
+              },
+              "dapLog": {
+                "type": "string",
+                "description": "File that receives the debugger protocol log (--debugger-dap-log)."
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "rcmake",
+            "request": "launch",
+            "name": "Debug CMake configure",
+            "mode": "configure",
+            "sourceDirectory": "${workspaceFolder}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Rcmake: Debug configure",
+            "description": "Debug a project configure run.",
+            "body": {
+              "type": "rcmake",
+              "request": "launch",
+              "name": "Debug CMake configure",
+              "mode": "configure",
+              "sourceDirectory": "^\"\\${workspaceFolder}\"",
+              "buildDirectory": "^\"\\${workspaceFolder}/build\""
+            }
+          },
+          {
+            "label": "Rcmake: Debug script",
+            "description": "Debug the active script (-P).",
+            "body": {
+              "type": "rcmake",
+              "request": "launch",
+              "name": "Debug CMake script",
+              "mode": "script",
+              "script": "^\"\\${file}\""
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "scripts": {
+    "compile": "node esbuild.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/manifest.test.mjs",
+    "vscode:prepublish": "npm run typecheck && npm run compile",
+    "package": "npx --yes @vscode/vsce@4.1.1 package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "~20.19.0",
+    "@types/vscode": "~1.85.0",
+    "esbuild": "0.28.2",
+    "typescript": "~5.9.3",
+    "vscode-languageclient": "~9.0.1"
+  }
+}

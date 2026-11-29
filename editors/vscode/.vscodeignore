@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+**
+!package.json
+!README.md
+!LICENSE
+!LICENSE-MIT
+!LICENSE-APACHE
+!language-configuration.json
+!syntaxes/cmake.tmLanguage.json
+!dist/extension.js
+!dist/THIRD_PARTY_NOTICES.txt

@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["editors/zed"]
 members = [
     "crates/rcmake-base",
     "crates/rcmake-json",

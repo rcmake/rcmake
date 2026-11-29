@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+name = "CMake"
+grammar = "cmake"
+path_suffixes = ["CMakeLists.txt", "cmake", "cmake.in"]
+line_comments = ["# "]
+block_comment = ["#[[", "]]"]
+tab_size = 2
+autoclose_before = ")]}>"
+brackets = [
+  { start = "(", end = ")", close = true, newline = true },
+  { start = "{", end = "}", close = true, newline = false },
+  { start = "[", end = "]", close = true, newline = false },
+  { start = "<", end = ">", close = false, newline = false },
+  { start = "\"", end = "\"", close = true, newline = false, not_in = ["string", "comment"] },
+]
+increase_indent_pattern = "(?i)^\\s*(if|elseif|else|foreach|while|function|macro|block)\\s*\\([^#]*\\)\\s*(#.*)?$"
+decrease_indent_pattern = "(?i)^\\s*(elseif|else)\\b"

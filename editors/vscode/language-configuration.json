@@ -1,0 +1,36 @@
+{
+  "$comment": "SPDX-License-Identifier: MIT OR Apache-2.0",
+  "comments": {
+    "lineComment": "#",
+    "blockComment": ["#[[", "]]"]
+  },
+  "brackets": [
+    ["(", ")"],
+    ["{", "}"],
+    ["[", "]"]
+  ],
+  "autoClosingPairs": [
+    { "open": "(", "close": ")" },
+    { "open": "{", "close": "}" },
+    { "open": "[", "close": "]" },
+    { "open": "\"", "close": "\"", "notIn": ["string", "comment"] }
+  ],
+  "surroundingPairs": [
+    ["(", ")"],
+    ["{", "}"],
+    ["[", "]"],
+    ["\"", "\""],
+    ["<", ">"]
+  ],
+  "wordPattern": "(-?\\d*\\.\\d\\w*)|([^`~!@#%^&*()=+\\[{\\]}\\\\|;:'\",.<>/?\\s$]+)",
+  "indentationRules": {
+    "increaseIndentPattern": {
+      "pattern": "^\\s*(if|elseif|else|foreach|while|function|macro|block)\\s*\\(",
+      "flags": "i"
+    },
+    "decreaseIndentPattern": {
+      "pattern": "^\\s*(elseif|else|endif|endforeach|endwhile|endfunction|endmacro|endblock)\\b",
+      "flags": "i"
+    }
+  }
+}

@@ -1,0 +1,214 @@
+{
+  "information_for_contributors": [
+    "SPDX-License-Identifier: MIT OR Apache-2.0"
+  ],
+  "name": "CMake",
+  "scopeName": "source.cmake",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#definition" },
+    { "include": "#condition-command" },
+    { "include": "#control-command" },
+    { "include": "#builtin-command" },
+    { "include": "#user-command" },
+    { "include": "#substitution" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.cmake",
+          "begin": "#\\[(=*)\\[",
+          "end": "\\]\\1\\]",
+          "beginCaptures": { "0": { "name": "punctuation.definition.comment.begin.cmake" } },
+          "endCaptures": { "0": { "name": "punctuation.definition.comment.end.cmake" } }
+        },
+        {
+          "name": "comment.line.number-sign.cmake",
+          "match": "(#).*$",
+          "captures": { "1": { "name": "punctuation.definition.comment.cmake" } }
+        }
+      ]
+    },
+    "definition": {
+      "name": "meta.definition.function.cmake",
+      "begin": "(?i)\\b(function|macro)\\s*(\\()\\s*([A-Za-z_][A-Za-z0-9_]*)?",
+      "end": "\\)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.cmake" },
+        "2": { "name": "punctuation.section.arguments.begin.cmake" },
+        "3": { "name": "entity.name.function.cmake" }
+      },
+      "endCaptures": { "0": { "name": "punctuation.section.arguments.end.cmake" } },
+      "patterns": [ { "include": "#arguments" } ]
+    },
+    "condition-command": {
+      "name": "meta.command.condition.cmake",
+      "begin": "(?i)\\b(if|elseif|else|endif|while|endwhile)\\s*(\\()",
+      "end": "\\)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.cmake" },
+        "2": { "name": "punctuation.section.arguments.begin.cmake" }
+      },
+      "endCaptures": { "0": { "name": "punctuation.section.arguments.end.cmake" } },
+      "patterns": [ { "include": "#condition-arguments" } ]
+    },
+    "control-command": {
+      "name": "meta.command.control.cmake",
+      "begin": "(?i)\\b(foreach|endforeach|endfunction|endmacro|block|endblock|return|break|continue)\\s*(\\()",
+      "end": "\\)",
+      "beginCaptures": {
+        "1": { "name": "keyword.control.cmake" },
+        "2": { "name": "punctuation.section.arguments.begin.cmake" }
+      },
+      "endCaptures": { "0": { "name": "punctuation.section.arguments.end.cmake" } },
+      "patterns": [
+        {
+          "name": "keyword.other.cmake",
+          "match": "(?<![\\w.+/:\\-])(IN|ITEMS|LISTS|RANGE|ZIP_LISTS|SCOPE_FOR|PROPAGATE|POLICIES|VARIABLES)(?![\\w.+/:\\-])"
+        },
+        { "include": "#arguments" }
+      ]
+    },
+    "builtin-command": {
+      "name": "meta.command.cmake",
+      "begin": "(?i)\\b(add_compile_definitions|add_compile_options|add_custom_command|add_custom_target|add_definitions|add_dependencies|add_executable|add_library|add_link_options|add_subdirectory|add_test|cmake_host_system_information|cmake_language|cmake_minimum_required|cmake_parse_arguments|cmake_path|cmake_policy|configure_file|enable_language|enable_testing|execute_process|export|file|find_file|find_library|find_package|find_path|find_program|get_directory_property|get_filename_component|get_property|get_target_property|include|include_directories|include_guard|install|link_directories|link_libraries|list|mark_as_advanced|math|message|option|project|separate_arguments|set|set_directory_properties|set_property|set_source_files_properties|set_target_properties|set_tests_properties|source_group|string|target_compile_definitions|target_compile_features|target_compile_options|target_include_directories|target_link_directories|target_link_libraries|target_link_options|target_precompile_headers|target_sources|try_compile|try_run|unset)\\s*(\\()",
+      "end": "\\)",
+      "beginCaptures": {
+        "1": { "name": "support.function.cmake" },
+        "2": { "name": "punctuation.section.arguments.begin.cmake" }
+      },
+      "endCaptures": { "0": { "name": "punctuation.section.arguments.end.cmake" } },
+      "patterns": [ { "include": "#arguments" } ]
+    },
+    "user-command": {
+      "name": "meta.command.cmake",
+      "begin": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(\\()",
+      "end": "\\)",
+      "beginCaptures": {
+        "1": { "name": "entity.name.function.call.cmake" },
+        "2": { "name": "punctuation.section.arguments.begin.cmake" }
+      },
+      "endCaptures": { "0": { "name": "punctuation.section.arguments.end.cmake" } },
+      "patterns": [ { "include": "#arguments" } ]
+    },
+    "arguments": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#bracket-argument" },
+        { "include": "#string" },
+        { "include": "#variable" },
+        { "include": "#generator-expression" },
+        { "include": "#substitution" },
+        { "include": "#escape" },
+        { "include": "#group" },
+        { "include": "#keywords" },
+        { "include": "#constants" }
+      ]
+    },
+    "condition-arguments": {
+      "patterns": [
+        {
+          "name": "meta.group.cmake",
+          "begin": "\\(",
+          "end": "\\)",
+          "patterns": [ { "include": "#condition-arguments" } ]
+        },
+        {
+          "name": "keyword.operator.cmake",
+          "match": "(?<![\\w.+/:\\-])(AND|OR|NOT|COMMAND|POLICY|TARGET|TEST|DEFINED|EXISTS|IN_LIST|MATCHES|STREQUAL|STRLESS|STRGREATER|STRLESS_EQUAL|STRGREATER_EQUAL|EQUAL|LESS|GREATER|LESS_EQUAL|GREATER_EQUAL|VERSION_EQUAL|VERSION_LESS|VERSION_GREATER|VERSION_LESS_EQUAL|VERSION_GREATER_EQUAL|PATH_EQUAL|IS_ABSOLUTE|IS_DIRECTORY|IS_EXECUTABLE|IS_NEWER_THAN|IS_READABLE|IS_SYMLINK|IS_WRITABLE)(?![\\w.+/:\\-])"
+        },
+        { "include": "#arguments" }
+      ]
+    },
+    "group": {
+      "name": "meta.group.cmake",
+      "begin": "\\(",
+      "end": "\\)",
+      "patterns": [ { "include": "#arguments" } ]
+    },
+    "bracket-argument": {
+      "name": "string.unquoted.bracket.cmake",
+      "begin": "(?<![^\\s()])\\[(=*)\\[",
+      "end": "\\]\\1\\]",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.cmake" } },
+      "endCaptures": { "0": { "name": "punctuation.definition.string.end.cmake" } }
+    },
+    "string": {
+      "name": "string.quoted.double.cmake",
+      "begin": "\"",
+      "end": "\"",
+      "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.cmake" } },
+      "endCaptures": { "0": { "name": "punctuation.definition.string.end.cmake" } },
+      "patterns": [
+        { "include": "#escape" },
+        { "include": "#variable" },
+        { "include": "#generator-expression" },
+        { "include": "#substitution" }
+      ]
+    },
+    "escape": {
+      "name": "constant.character.escape.cmake",
+      "match": "\\\\(.|$)"
+    },
+    "variable": {
+      "name": "meta.variable.cmake",
+      "contentName": "variable.other.cmake",
+      "begin": "\\$(ENV|CACHE)?\\{",
+      "end": "\\}|(?=[\\s\"()])",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.variable.begin.cmake" },
+        "1": { "name": "storage.type.cmake" }
+      },
+      "endCaptures": { "0": { "name": "punctuation.definition.variable.end.cmake" } },
+      "patterns": [
+        { "include": "#escape" },
+        { "include": "#variable" }
+      ]
+    },
+    "substitution": {
+      "name": "variable.other.substitution.cmake",
+      "match": "@[A-Za-z0-9_.+/\\-]+@"
+    },
+    "generator-expression": {
+      "name": "meta.generator-expression.cmake",
+      "begin": "\\$<",
+      "end": ">|(?=[\")])",
+      "beginCaptures": { "0": { "name": "punctuation.definition.generator-expression.begin.cmake" } },
+      "endCaptures": { "0": { "name": "punctuation.definition.generator-expression.end.cmake" } },
+      "patterns": [
+        { "name": "support.function.generator-expression.cmake", "match": "(?<=\\$<)[A-Za-z_][A-Za-z0-9_]*" },
+        { "include": "#escape" },
+        { "include": "#variable" },
+        { "include": "#generator-expression" },
+        { "include": "#group" },
+        { "name": "punctuation.separator.generator-expression.cmake", "match": "[:,]" },
+        { "include": "#constants" }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "storage.modifier.cmake",
+          "match": "(?<![\\w.+/:\\-])(PUBLIC|PRIVATE|INTERFACE|IMPORTED|ALIAS|CACHE|PARENT_SCOPE|GLOBAL|STATIC|SHARED|OBJECT|MODULE)(?![\\w.+/:\\-])"
+        },
+        {
+          "name": "keyword.other.cmake",
+          "match": "(?<![\\w.+/:\\-])(AFTER|APPEND|ARCHIVE|BASE_DIRS|BEFORE|BOOL|BYPRODUCTS|COMMAND|COMMENT|COMPONENT|COMPONENTS|CONFIG|CONFIGURATIONS|CONFIGURE_DEPENDS|DEPENDS|DESCRIPTION|DESTINATION|DIRECTORY|EXACT|EXCLUDE_FROM_ALL|EXPORT|FATAL_ERROR|FILEPATH|FILES|FILE_SET|FORCE|GLOB|GLOB_RECURSE|HINTS|HOMEPAGE_URL|INCLUDES|INTERNAL|LANGUAGES|LIBRARY|NAME|NAMES|NAMESPACE|NO_DEFAULT_PATH|OPTIONAL|OPTIONAL_COMPONENTS|OUTPUT|OUTPUT_VARIABLE|PATH|PATHS|PATH_SUFFIXES|POST_BUILD|PRE_BUILD|PRE_LINK|PROPERTIES|PROPERTY|QUIET|REQUIRED|RESULT_VARIABLE|ERROR_VARIABLE|RUNTIME|SEND_ERROR|SOURCES|STATUS|STRING|SYSTEM|TARGET|TARGETS|TYPE|VERBATIM|VERSION|WARNING|WORKING_DIRECTORY|AUTHOR_WARNING|DEPRECATION)(?![\\w.+/:\\-])"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.cmake",
+          "match": "(?i)(?<![\\w.+/\\-])(ON|OFF|TRUE|FALSE|YES|NO|IGNORE|NOTFOUND|[A-Za-z0-9_]+-NOTFOUND)(?![\\w.+/\\-])"
+        },
+        {
+          "name": "constant.numeric.cmake",
+          "match": "(?<![\\w.+/\\-])\\d+(\\.\\d+){0,3}(\\.\\.\\.\\d+(\\.\\d+){0,3})?(?![\\w.+/\\-])"
+        }
+      ]
+    }
+  }
+}

@@ -4643,3 +4643,16 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 <!-- END GENERATED CARGO NOTICES -->
+
+## 3. Editor extensions (`editors/vscode` and `editors/zed`)
+
+The first-party editor extensions under `editors/vscode/` and `editors/zed/` use `MIT OR Apache-2.0` and are packaged separately from the core `rcmake` binaries. When `editors/vscode` is bundled, `node esbuild.mjs` writes full third-party licence texts for all bundled npm packages into `editors/vscode/dist/THIRD_PARTY_NOTICES.txt`.
+
+| Component | Locked version | SPDX licence | Upstream | Scope |
+| --- | --- | --- | --- | --- |
+| `vscode-languageclient` (with bundled `vscode-jsonrpc` `8.2.0`, `vscode-languageserver-protocol` `3.17.5`, `vscode-languageserver-types` `3.17.5`, `balanced-match` `1.0.2`, `brace-expansion` `2.1.8` [`MIT`]; `minimatch` `5.1.9`, `semver` `7.8.6` [`ISC`]) | `9.0.1` | `MIT` | <https://github.com/Microsoft/vscode-languageserver-node> | Bundled into `editors/vscode/dist/extension.js` |
+| `esbuild` | `0.28.2` | `MIT` | <https://github.com/evanw/esbuild> | Build-only bundler for `editors/vscode` |
+| `typescript` | `5.9.3` | `Apache-2.0` | <https://github.com/microsoft/TypeScript> | Typecheck-only devDependency for `editors/vscode` |
+| `@types/node`, `@types/vscode` | `20.19.43`, `1.85.0` | `MIT` | <https://github.com/DefinitelyTyped/DefinitelyTyped> | Typecheck-only devDependencies for `editors/vscode` |
+| `zed_extension_api` | `0.7.0` | `Apache-2.0` | <https://github.com/zed-industries/zed> | Standalone WebAssembly extension crate in `editors/zed` |
+| `tree-sitter-cmake` | `v0.7.6` (`a3ec2b2144daf7132e7ee824d8cab9610523d10f`) | `MIT` | <https://github.com/uyha/tree-sitter-cmake> | Referenced grammar fetched by Zed (not vendored) |

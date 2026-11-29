@@ -6,11 +6,11 @@
 
 - [Get the server](#get-the-server)
 - [Configure your editor](#configure-your-editor)
-  - [VS Code](#vs-code)
+  - [VS Code, Cursor, and Windsurf](#vs-code-cursor-and-windsurf)
+  - [Zed](#zed)
   - [Neovim 0.11 and later](#neovim-011-and-later)
   - [Neovim with nvim-lspconfig](#neovim-with-nvim-lspconfig)
   - [Helix](#helix)
-  - [Zed](#zed)
   - [Emacs with Eglot](#emacs-with-eglot)
   - [CLion and other JetBrains IDEs](#clion-and-other-jetbrains-ides)
   - [Other editors](#other-editors)
@@ -33,21 +33,21 @@ By default, the server looks for bundled CMake 4.5.1 modules in `share/cmake-4.5
 
 ## Configure your editor
 
-Each example below runs the `rcmake-lsp` command. If your editor does not have that `bin` directory on its `PATH`, replace `rcmake-lsp` with the absolute path to the executable. Set the workspace root to the directory that holds the top-level `CMakeLists.txt`.
+VS Code, Cursor, Windsurf, and Zed have first-party extensions in this repository that find the server without configuration. Until Marketplace, Open VSX, and Zed extension registry publication, install them from a source checkout as shown below. For other editors, each example below runs the `rcmake-lsp` command. If your editor does not have that `bin` directory on its `PATH`, replace `rcmake-lsp` with the absolute path to the executable. Set the workspace root to the directory that holds the top-level `CMakeLists.txt`.
 
-### VS Code
+### VS Code, Cursor, and Windsurf
 
-Install the [Generic LSP Client](https://marketplace.visualstudio.com/items?itemName=llllvvuu.llllvvuu-glspc) extension, ID `llllvvuu.llllvvuu-glspc`. Because VS Code has no built-in CMake language, also install an extension that registers the `cmake` language ID, such as [CMake](https://marketplace.visualstudio.com/items?itemName=twxs.cmake). Then add these keys to your workspace `.vscode/settings.json`.
+The extension in [`editors/vscode`](../../editors/vscode/README.md) starts the server, highlights CMake files, formats them, and debugs configure runs. Build and install it from that directory. In Cursor or Windsurf, replace `code` with the command of your editor.
 
-```json
-{
-	"glspc.serverCommand": "rcmake-lsp",
-	"glspc.serverCommandArguments": [],
-	"glspc.languageId": "cmake"
-}
+```sh
+npm install
+npm run package
+code --install-extension rcmake-0.3.0.vsix
 ```
 
-Generic LSP Client runs one server for one language ID. Editors that automatically pass `--stdio` or `--clientProcessId=<pid>` work without extra wrappers.
+### Zed
+
+The extension in [`editors/zed`](../../editors/zed/README.md) highlights CMake files and starts the server. If the server is not on `PATH`, the extension downloads the latest release. In Zed, run `zed: install dev extension` and select the `editors/zed` directory. Zed needs a Rust toolchain from [rustup](https://rustup.rs/) to build it.
 
 ### Neovim 0.11 and later
 
@@ -94,30 +94,6 @@ language-servers = ["rcmake-lsp"]
 ```
 
 Run `hx --health cmake` to check that Helix finds the server.
-
-### Zed
-
-Install the NeoCMake extension, named `neocmake`, which registers a CMake language server under the ID `cmake`. Then point that server to `rcmake-lsp` in your Zed `settings.json`.
-
-```json
-{
-	"lsp": {
-		"cmake": {
-			"binary": {
-				"path": "/absolute/path/to/rcmake-lsp",
-				"arguments": []
-			}
-		}
-	},
-	"languages": {
-		"CMake": {
-			"language_servers": ["cmake"]
-		}
-	}
-}
-```
-
-Zed needs an absolute `path`.
 
 ### Emacs with Eglot
 
