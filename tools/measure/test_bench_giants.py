@@ -178,6 +178,205 @@ class ParsingAndHelpersTests(unittest.TestCase):
         self.assertEqual(parsed["categories"]["check_*"]["inclusive"], "420.0 ms")
         self.assertIsNone(bg.parse_profile_summary("plain stderr without profile"))
 
+    def test_parse_profile_summary_real_rcmake_format_and_subphases(self):
+        stderr = "\n".join([
+            "CMake Warning: unrelated earlier diagnostic",
+            "Phases mentioned in warning text should be ignored",
+            "rcmake profile: 53.0 ms invocation wall time, 375 commands",
+            "Most time: execute_process (7 calls, 3.4 ms, 7.4%).",
+            "% of total uses 46.4 ms of recorded wall time.",
+            "",
+            "Phases",
+            "  Inclusive        Self % of total    Calls  Phase",
+            "    29.2 ms     <0.1 ms      62.9%        1  eval",
+            "    17.2 ms      1.5 ms      37.1%        1  generate",
+            "     6.4 ms      6.4 ms      13.8%        1    resolve",
+            "     7.1 ms      7.1 ms      15.3%        1    ninja",
+            "     2.2 ms      2.2 ms       4.7%        1    compdb",
+            "",
+            "Categories",
+            "  Inclusive        Self % of total    Calls  Category",
+            "     3.4 ms      3.4 ms       7.4%        7  execute_process",
+            "",
+            "Top list files (self time)",
+            "  Inclusive        Self % of total    Calls  List file",
+            "    29.2 ms      1.8 ms      62.9%        1  CMakeLists.txt",
+            "",
+            "Top commands (inclusive time)",
+            "  Inclusive        Self % of total    Calls  Command and source",
+            "    27.4 ms      9.3 ms      58.9%        1  builtin   project  CMakeLists.txt:2",
+            "Profile: /private/tmp/prof/flamegraph.html",
+            "Run files: /private/tmp/prof/run-1234",
+        ])
+        parsed = bg.parse_profile_summary(stderr)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["invocation_wall"], "53.0 ms")
+        self.assertEqual(parsed["invocation_wall_ms"], 53.0)
+        self.assertEqual(parsed["recorded_wall"], "46.4 ms")
+        self.assertEqual(parsed["recorded_wall_ms"], 46.4)
+        self.assertEqual(parsed["commands"], 375)
+        self.assertEqual(
+            set(parsed["phases"]),
+            {"eval", "generate", "resolve", "ninja", "compdb"},
+        )
+        self.assertEqual(parsed["phases"]["eval"]["inclusive_ms"], 29.2)
+        self.assertIsNone(parsed["phases"]["eval"]["self_ms"])
+        self.assertEqual(parsed["phases"]["eval"]["self"], "<0.1 ms")
+        self.assertEqual(parsed["phases"]["generate"]["inclusive_ms"], 17.2)
+        self.assertEqual(parsed["phases"]["resolve"]["inclusive_ms"], 6.4)
+        self.assertEqual(parsed["phases"]["ninja"]["inclusive_ms"], 7.1)
+        self.assertEqual(parsed["phases"]["compdb"]["inclusive_ms"], 2.2)
+        self.assertEqual(set(parsed["categories"]), {"execute_process"})
+        self.assertEqual(parsed["categories"]["execute_process"]["calls"], 7)
+
+        # Separate sub-phase section with a `Sub-phase` column header is also captured.
+        separate_subphases = "\n".join([
+            "rcmake profile: 1.20 s invocation wall time, 900 commands",
+            "",
+            "Phases",
+            "  Inclusive        Self % of total    Calls  Phase",
+            "     1.00 s      0.20 s      83.3%        1  eval",
+            "   200.0 ms     10.0 ms      16.7%        1  generate",
+            "",
+            "Generate sub-phases",
+            "  Inclusive        Self % of total    Calls  Sub-phase",
+            "    80.0 ms     80.0 ms       6.7%        1  resolve",
+            "    90.0 ms     90.0 ms       7.5%        1  ninja",
+            "    20.0 ms     20.0 ms       1.7%        1  compdb",
+        ])
+        parsed_sub = bg.parse_profile_summary(separate_subphases)
+        self.assertIsNotNone(parsed_sub)
+        assert parsed_sub is not None
+        self.assertEqual(parsed_sub["invocation_wall_ms"], 1200.0)
+        self.assertEqual(
+            set(parsed_sub["phases"]),
+            {"eval", "generate", "resolve", "ninja", "compdb"},
+        )
+        self.assertEqual(parsed_sub["phases"]["ninja"]["inclusive_ms"], 90.0)
+
+    def test_parse_profile_summary_against_live_release_binary(self):
+        rcmake_bin = bg.ROOT / "target/release/rcmake"
+        if not (rcmake_bin.is_file() and os.access(rcmake_bin, os.X_OK)):
+            self.skipTest("target/release/rcmake is not built in this checkout.")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            src = root / "src"
+            bld = root / "bld"
+            prof = root / "prof"
+            src.mkdir()
+            (src / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.20)\nproject(Tiny NONE)\nmessage(STATUS \"ok\")\n",
+                encoding="utf-8",
+            )
+            env = bg.benchmark_env(dict(os.environ))
+            generator = "Ninja" if bg.find_executable("ninja", env) else "Unix Makefiles"
+            res = bg.run_configure_once(
+                rcmake_bin,
+                src,
+                bld,
+                generator,
+                (),
+                root,
+                env,
+                30.0,
+                extra_flags=(f"--profile={prof}",),
+            )
+            self.assertTrue(res.ok, f"rcmake --profile failed: {res.error}\n{res.stderr}")
+            parsed = bg.parse_profile_summary(res.stderr)
+            self.assertIsNotNone(parsed, f"Failed to parse real --profile output:\n{res.stderr}")
+            assert parsed is not None
+            self.assertGreater(parsed["commands"], 0)
+            self.assertGreater(parsed["invocation_wall_ms"] or 0.0, 0.0)
+            self.assertIn("eval", parsed["phases"])
+            self.assertIn("generate", parsed["phases"])
+            self.assertEqual(parsed["phases"]["eval"]["calls"], 1)
+            self.assertEqual(parsed["phases"]["generate"]["calls"], 1)
+
+    def test_parse_ps_and_proc_status_self_rss(self):
+        self.assertEqual(bg.parse_ps_rss_bytes("  46880\n"), 46880 * bg.KIB)
+        self.assertEqual(bg.parse_ps_rss_bytes("RSS\n  1234\n"), 1234 * bg.KIB)
+        self.assertIsNone(bg.parse_ps_rss_bytes("   0\n"))
+        self.assertIsNone(bg.parse_ps_rss_bytes(""))
+
+        linux_status = (
+            "Name:\trcmake\n"
+            "VmPeak:\t  123456 kB\n"
+            "VmHWM:\t   45678 kB\n"
+            "VmRSS:\t   32000 kB\n"
+        )
+        self.assertEqual(bg.parse_proc_status_rss_bytes(linux_status), 45678 * bg.KIB)
+        linux_rss_only = "Name:\trcmake\nVmRSS:\t   32000 kB\n"
+        self.assertEqual(bg.parse_proc_status_rss_bytes(linux_rss_only), 32000 * bg.KIB)
+        self.assertIsNone(bg.parse_proc_status_rss_bytes("Name:\trcmake\nVmHWM:\t0 kB\n"))
+
+    def test_measure_command_isolates_self_rss_and_handles_fast_exit_fallback(self):
+        with TemporaryDirectory() as tmp:
+            cwd = Path(tmp).resolve()
+            env = bg.benchmark_env(dict(os.environ))
+            if platform.system() in ("Darwin", "Linux"):
+                # Parent stays small while spawning a transient heavy child process (~90 MiB).
+                child_script = (
+                    "import subprocess, sys, time\n"
+                    "buf = bytearray(8 * 1024 * 1024)\n"
+                    "buf[0] = 1\n"
+                    "subprocess.run([\n"
+                    "    sys.executable, '-c',\n"
+                    "    'b = bytearray(90 * 1024 * 1024); b[0] = 1; b[-1] = 1; import time; time.sleep(0.05)'\n"
+                    "], check=True)\n"
+                    "time.sleep(0.12)\n"
+                )
+                measured = bg.measure_command([sys.executable, "-c", child_script], cwd, env, 15.0)
+                self.assertTrue(measured.ok, measured.error)
+                self.assertIsNotNone(measured.peak_rss_bytes)
+                self.assertIsNotNone(measured.self_peak_rss_bytes)
+                assert measured.peak_rss_bytes is not None
+                assert measured.self_peak_rss_bytes is not None
+                self.assertGreater(measured.peak_rss_bytes, 80 * bg.MIB)
+                self.assertGreater(measured.self_peak_rss_bytes, 0)
+                self.assertLess(measured.self_peak_rss_bytes, measured.peak_rss_bytes - 30 * bg.MIB)
+
+                summary = bg.summarize_measurements([measured])
+                self.assertEqual(summary["peak_rss_bytes"], measured.peak_rss_bytes)
+                self.assertEqual(summary["peak_rss_kib"], measured.peak_rss_kib)
+                self.assertEqual(summary["peak_rss_mib"], measured.peak_rss_mib)
+                self.assertEqual(summary["self_peak_rss_bytes"], measured.self_peak_rss_bytes)
+                self.assertEqual(summary["self_peak_rss_kib"], measured.self_peak_rss_kib)
+                self.assertEqual(summary["self_peak_rss_mib"], measured.self_peak_rss_mib)
+
+            if platform.system() == "Darwin":
+                # Even a fast process gets an exact kernel-tracked self peak via WNOWAIT + proc_pid_rusage.
+                fast_live = bg.measure_command([sys.executable, "-c", "pass"], cwd, env, 15.0)
+                self.assertTrue(fast_live.ok, fast_live.error)
+                self.assertIsNotNone(fast_live.self_peak_rss_bytes)
+                self.assertGreater(fast_live.self_peak_rss_bytes or 0, 0)
+
+            # Parent memory isolation: a large allocation in the harness process must not leak into child peak_rss_bytes.
+            true_bin = "/usr/bin/true" if Path("/usr/bin/true").is_file() else "/bin/true"
+            if platform.system() in ("Darwin", "Linux") and Path(true_bin).is_file():
+                _parent_hog = bytearray(120 * 1024 * 1024)
+                _parent_hog[::4096] = bytes(len(_parent_hog) // 4096)
+                tiny = bg.measure_command([true_bin], cwd, env, 15.0)
+                del _parent_hog
+                self.assertTrue(tiny.ok, tiny.error)
+                self.assertIsNotNone(tiny.peak_rss_bytes)
+                self.assertLess(tiny.peak_rss_bytes or 0, 50 * bg.MIB)
+
+            # Fallback: if direct-process RSS query returns None, self RSS stays None cleanly.
+            with mock.patch.object(bg, "read_process_rss_bytes", return_value=None):
+                fast = bg.measure_command([sys.executable, "-c", "pass"], cwd, env, 15.0)
+            self.assertTrue(fast.ok, fast.error)
+            self.assertIsNone(fast.self_peak_rss_bytes)
+            self.assertIsNone(fast.self_peak_rss_kib)
+            self.assertIsNone(fast.self_peak_rss_mib)
+            if platform.system() in bg.RSS_CONFIG:
+                self.assertIsNotNone(fast.peak_rss_bytes)
+                self.assertGreater(fast.peak_rss_bytes or 0, 0)
+            fast_summary = bg.summarize_measurements([fast])
+            self.assertIsNone(fast_summary["self_peak_rss_bytes"])
+            self.assertIsNone(fast_summary["self_peak_rss_kib"])
+            self.assertIsNone(fast_summary["self_peak_rss_mib"])
+
     def test_ninja_rerun_cmakelists_and_leaf_selection_handles_escapes_and_fallback(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp) / "src dir"
@@ -368,8 +567,8 @@ class BenchmarkFlowTests(unittest.TestCase):
 
             if exe_name == "cmake":
                 if not is_fresh:
-                    return bg.CommandMeasurement(400.0, 180 * bg.MIB, 0)
-                return bg.CommandMeasurement(2000.0, 200 * bg.MIB, 0)
+                    return bg.CommandMeasurement(400.0, 180 * bg.MIB, 0, self_peak_rss_bytes=90 * bg.MIB)
+                return bg.CommandMeasurement(2000.0, 200 * bg.MIB, 0, self_peak_rss_bytes=100 * bg.MIB)
 
             probe_store = Path(env["RCMAKE_PROBE_CACHE_DIR"])
             entries_dir = probe_store / "entries" / "probe-v1"
@@ -377,18 +576,19 @@ class BenchmarkFlowTests(unittest.TestCase):
             entries_dir.mkdir(parents=True, exist_ok=True)
 
             if not is_fresh:
-                return bg.CommandMeasurement(40.0, 64 * bg.MIB, 0)
+                return bg.CommandMeasurement(40.0, 64 * bg.MIB, 0, self_peak_rss_bytes=32 * bg.MIB)
 
             if existing == 0:
                 for i in range(12):
                     (entries_dir / f"probe-{i}.entry").write_bytes(b"ok")
-                return bg.CommandMeasurement(1000.0, 96 * bg.MIB, 0)
+                return bg.CommandMeasurement(1000.0, 96 * bg.MIB, 0, self_peak_rss_bytes=48 * bg.MIB)
 
             return bg.CommandMeasurement(
                 250.0,
                 80 * bg.MIB,
                 0,
                 stderr="Rcmake probe cache: 12 hits, 0 misses\n",
+                self_peak_rss_bytes=40 * bg.MIB,
             )
 
         return runner, calls
@@ -438,9 +638,15 @@ class BenchmarkFlowTests(unittest.TestCase):
         self.assertEqual(report["summary"]["incremental_leaf_max_p95_ms"], 40.0)
         self.assertEqual(report["summary"]["cmake_max_peak_rss_mib"], 200.0)
         self.assertEqual(report["summary"]["rcmake_max_peak_rss_mib"], 96.0)
+        self.assertEqual(report["summary"]["cmake_max_self_peak_rss_mib"], 100.0)
+        self.assertEqual(report["summary"]["rcmake_max_self_peak_rss_mib"], 48.0)
 
         duckdb = report["projects"][0]
         self.assertEqual(duckdb["cold"]["speedup"], 2.0)
+        self.assertEqual(duckdb["cold"]["self_rss_ratio"], 2.08)
+        self.assertEqual(duckdb["cold"]["rcmake"]["peak_rss_kib"], 96 * 1024.0)
+        self.assertEqual(duckdb["cold"]["rcmake"]["self_peak_rss_kib"], 48 * 1024.0)
+        self.assertEqual(duckdb["cold"]["rcmake"]["self_peak_rss_mib"], 48.0)
         self.assertEqual(duckdb["warm_probe"]["speedup"], 8.0)
         self.assertEqual(duckdb["warm_probe"]["probe_cache"]["hits"], 12)
         self.assertEqual(duckdb["warm_probe"]["probe_cache"]["misses"], 0)
@@ -503,7 +709,114 @@ class BenchmarkFlowTests(unittest.TestCase):
         self.assertIn("8.00x", md_text)
         self.assertIn("12 hits / 0 misses", md_text)
         self.assertIn("## Generated Ninja build verification", md_text)
+        self.assertIn("Self RSS CMake / Rcmake (MiB)", md_text)
+        self.assertIn("Max self peak RSS: CMake 100.0 MiB, Rcmake 48.0 MiB.", md_text)
         self.assertEqual(stdout_buf.getvalue(), md_text)
+
+    def test_symlink_work_source_and_tmpdir_resolve_to_realpaths(self):
+        real_area = self.root / "real-area"
+        real_tmp = real_area / "tmp"
+        real_work = real_area / "work"
+        real_cache = real_area / "cache"
+        real_probe = real_area / "probe"
+        real_src = _make_project_tree(real_area / "src-qtbase")
+        for directory in (real_tmp, real_work, real_cache, real_probe):
+            directory.mkdir(parents=True, exist_ok=True)
+
+        link_area = self.root / "symlink-area"
+        link_area.mkdir()
+        link_tmp = link_area / "tmp-link"
+        link_work = link_area / "work-link"
+        link_cache = link_area / "cache-link"
+        link_probe = link_area / "probe-link"
+        link_src = link_area / "src-link"
+        link_tmp.symlink_to(real_tmp)
+        link_work.symlink_to(real_work)
+        link_cache.symlink_to(real_cache)
+        link_probe.symlink_to(real_probe)
+        link_src.symlink_to(real_src)
+
+        env = bg.benchmark_env({"PATH": os.environ.get("PATH", ""), "TMPDIR": str(link_tmp)})
+        self.assertEqual(env["TMPDIR"], str(real_tmp.resolve()))
+
+        t_env = bg.trial_env(
+            {"PATH": os.environ.get("PATH", ""), "TMPDIR": str(link_tmp)},
+            link_work,
+            probe_cache_dir=link_probe,
+        )
+        for key in ("HOME", "XDG_CACHE_HOME", "RCMAKE_CACHE_DIR", "RCMAKE_PROBE_CACHE_DIR", "TMPDIR"):
+            self.assertNotIn("symlink-area", t_env[key])
+            self.assertEqual(t_env[key], str(Path(t_env[key]).resolve()))
+
+        runner, calls = self._mock_runner()
+        spec = bg.load_project_catalog()["duckdb"]
+        result = bg.benchmark_project(
+            spec,
+            cmake_bin=self.cmake_bin,
+            rcmake_bin=self.rcmake_bin,
+            cache_dir=link_cache,
+            shared_probe_cache=link_probe,
+            work_root=link_work,
+            base_env={"PATH": os.environ.get("PATH", ""), "TMPDIR": str(link_tmp)},
+            runs=1,
+            generator="Ninja",
+            timeout=30.0,
+            clone_timeout=30.0,
+            package_manager="none",
+            source_overrides={"duckdb": link_src},
+            no_fetch=True,
+            verify_build=False,
+            verify_build_mode="both",
+            verify_target=None,
+            profile_diagnostics=True,
+            keep_builds=False,
+            runner=runner,
+        )
+        self.assertEqual(result["status"], "pass")
+        configure_calls = [c for c in calls if "-S" in c["argv"] and "-B" in c["argv"]]
+        self.assertTrue(configure_calls)
+        for call in configure_calls:
+            src_arg = call["argv"][call["argv"].index("-S") + 1]
+            bld_arg = call["argv"][call["argv"].index("-B") + 1]
+            for checked in (
+                src_arg,
+                bld_arg,
+                call["cwd"],
+                call["env"]["HOME"],
+                call["env"]["XDG_CACHE_HOME"],
+                call["env"]["TMPDIR"],
+            ):
+                self.assertNotIn("symlink-area", checked)
+                self.assertEqual(checked, str(Path(checked).resolve()))
+
+        # main() also resolves tempfile.mkdtemp() when TMPDIR points through a symlink (e.g. /tmp).
+        fake_temp = link_tmp / "rcmake-bench-giants-symlinked"
+        fake_temp.mkdir()
+        runner_main, main_calls = self._mock_runner()
+        with (
+            mock.patch.dict(os.environ, {"TMPDIR": str(link_tmp)}),
+            mock.patch.object(bg.tempfile, "mkdtemp", return_value=str(fake_temp)),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+        ):
+            rc = bg.main(
+                [
+                    "--rcmake", str(self.rcmake_bin),
+                    "--oracle", str(self.cmake_bin),
+                    "--projects", "duckdb",
+                    "--runs", "1",
+                    "--cache-dir", str(link_cache),
+                    "--source-dir", f"duckdb={link_src}",
+                ],
+                runner=runner_main,
+            )
+        self.assertEqual(rc, 0)
+        main_config_calls = [c for c in main_calls if "-B" in c["argv"]]
+        self.assertTrue(main_config_calls)
+        for call in main_config_calls:
+            bld_arg = call["argv"][call["argv"].index("-B") + 1]
+            self.assertNotIn("symlink-area", bld_arg)
+            self.assertTrue(bld_arg.startswith(str(real_tmp.resolve())))
 
     def test_no_fetch_marks_uncached_project_unavailable_without_git(self):
         runner, calls = self._mock_runner()

@@ -18,6 +18,7 @@ Example:
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 from http.client import HTTPException
 from contextlib import contextmanager
@@ -62,12 +63,16 @@ DEFAULT_PROJECTS = ("duckdb", "opencv", "protobuf", "qtbase", "llvm-project")
 QUICK_PROJECTS = ("duckdb", "protobuf")
 PKG_MANAGER_PROFILES = ("vcpkg", "conan")
 LLVM_SPARSE_PATHS = ("llvm", "clang", "cmake", "third-party")
+KIB = 1024
 MIB = 1024 * 1024
+SELF_RSS_POLL_INTERVAL = 0.025
 
 RSS_CONFIG = {
     "Darwin": ("-l", r"^\s*(\d+)\s+maximum resident set size$", 1),
     "Linux": ("-v", r"Maximum resident set size \(kbytes\):\s*(\d+)", 1024),
 }
+PROC_VMHWM_RE = re.compile(r"^VmHWM:\s*(\d+)\s*kB\b", re.MULTILINE)
+PROC_VMRSS_RE = re.compile(r"^VmRSS:\s*(\d+)\s*kB\b", re.MULTILINE)
 BASE_CMAKE_ARGS = (
     "-DCMAKE_BUILD_TYPE=Release",
     "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
@@ -89,11 +94,19 @@ PROBE_STATS_RE = re.compile(
 PROBE_KV_HITS_RE = re.compile(r"\bprobe_hits\s*[:=]\s*(\d+)\b", re.IGNORECASE)
 PROBE_KV_MISSES_RE = re.compile(r"\bprobe_misses\s*[:=]\s*(\d+)\b", re.IGNORECASE)
 PROFILE_HEADER_RE = re.compile(
-    r"^Rcmake profile:\s+([0-9.<]+\s*(?:ms|s))\s+invocation wall time,\s+(\d+)\s+commands$",
+    r"^rcmake profile:\s+([0-9.<]+\s*(?:ns|us|µs|ms|s))\s+invocation wall time,\s+(\d+)\s+commands\s*$",
+    re.MULTILINE | re.IGNORECASE,
+)
+PROFILE_RECORDED_RE = re.compile(
+    r"^% of total uses\s+([0-9.<]+\s*(?:ns|us|µs|ms|s))\s+of recorded wall time\.",
     re.MULTILINE,
 )
+PROFILE_DURATION_RE = re.compile(r"^([0-9]+(?:\.[0-9]+)?)\s*(ns|us|µs|ms|s)$")
 PROFILE_ROW_RE = re.compile(
-    r"^\s*([0-9.<]+\s*(?:ms|s)|—|-)\s+([0-9.<]+\s*(?:ms|s)|—|-)\s+([0-9.]+%|—|-)\s+(\d+|—|-)\s{2,}(.+?)\s*$"
+    r"^\s*([0-9.<]+\s*(?:ns|us|µs|ms|s)|—|-)\s+"
+    r"([0-9.<]+\s*(?:ns|us|µs|ms|s)|—|-)\s+"
+    r"([0-9.<]+%|—|-)\s+"
+    r"(\d+|—|-)\s{2,}(.+?)\s*$"
 )
 NINJA_STEP_RE = re.compile(r"^\[(\d+)/(\d+)\]\s+(.*)$")
 NINJA_OUTPUT_OBJ_RE = re.compile(
@@ -132,16 +145,35 @@ class CommandMeasurement:
     stderr: str = ""
     error: str | None = None
     timed_out: bool = False
+    self_peak_rss_bytes: int | None = None
 
     @property
     def ok(self) -> bool:
         return self.error is None and not self.timed_out and self.exit_code == 0
 
     @property
+    def peak_rss_kib(self) -> float | None:
+        if self.peak_rss_bytes is None:
+            return None
+        return round(self.peak_rss_bytes / KIB, 2)
+
+    @property
     def peak_rss_mib(self) -> float | None:
         if self.peak_rss_bytes is None:
             return None
         return round(self.peak_rss_bytes / MIB, 2)
+
+    @property
+    def self_peak_rss_kib(self) -> float | None:
+        if self.self_peak_rss_bytes is None:
+            return None
+        return round(self.self_peak_rss_bytes / KIB, 2)
+
+    @property
+    def self_peak_rss_mib(self) -> float | None:
+        if self.self_peak_rss_bytes is None:
+            return None
+        return round(self.self_peak_rss_bytes / MIB, 2)
 
 
 @dataclass(frozen=True)
@@ -356,6 +388,8 @@ def benchmark_env(inherited: dict[str, str]) -> dict[str, str]:
             if len(compiler) < 2 or compiler[1].startswith("-"):
                 raise ValueError(f"Set {key} to a compiler without a cache wrapper.")
             env[key] = shlex.join(compiler[1:])
+    if env.get("TMPDIR"):
+        env["TMPDIR"] = str(Path(env["TMPDIR"]).expanduser().resolve())
     return env
 
 
@@ -368,18 +402,22 @@ def trial_env(
     extra: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Set a private home and XDG cache, and select the probe cache for the trial."""
-    home = work / "home"
-    xdg_cache = work / "xdg-cache"
+    resolved_work = work.resolve()
+    home = resolved_work / "home"
+    xdg_cache = resolved_work / "xdg-cache"
     home.mkdir(parents=True, exist_ok=True)
     xdg_cache.mkdir(parents=True, exist_ok=True)
     env = {**base_env, "HOME": str(home), "XDG_CACHE_HOME": str(xdg_cache)}
     if probe_cache_dir is not None:
-        probe_cache_dir.mkdir(parents=True, exist_ok=True)
-        env["RCMAKE_CACHE_DIR"] = str(probe_cache_dir)
-        env["RCMAKE_PROBE_CACHE_DIR"] = str(probe_cache_dir)
+        resolved_probe = probe_cache_dir.resolve()
+        resolved_probe.mkdir(parents=True, exist_ok=True)
+        env["RCMAKE_CACHE_DIR"] = str(resolved_probe)
+        env["RCMAKE_PROBE_CACHE_DIR"] = str(resolved_probe)
         env["RCMAKE_PROBE_CACHE"] = probe_cache_mode
     if extra:
         env.update(extra)
+    if env.get("TMPDIR"):
+        env["TMPDIR"] = str(Path(env["TMPDIR"]).expanduser().resolve())
     return env
 
 
@@ -396,39 +434,165 @@ def parse_rss_output(system: str, stderr_text: str) -> int | None:
     return value * bytes_per_unit if value > 0 else None
 
 
+def parse_ps_rss_bytes(ps_output: str) -> int | None:
+    """Parse direct-process RSS in bytes from `ps -o rss=` output (reported in KiB)."""
+    for line in reversed(ps_output.splitlines()):
+        token = line.strip()
+        if token.isdigit():
+            value = int(token)
+            return value * KIB if value > 0 else None
+    return None
+
+
+class _DarwinRusageInfoV4(ctypes.Structure):
+    """Subset layout of macOS `struct rusage_info_v4` from `<sys/resource.h>`."""
+
+    _fields_ = [
+        ("ri_uuid", ctypes.c_uint8 * 16),
+        ("ri_user_time", ctypes.c_uint64),
+        ("ri_system_time", ctypes.c_uint64),
+        ("ri_pkg_idle_wkups", ctypes.c_uint64),
+        ("ri_interrupt_wkups", ctypes.c_uint64),
+        ("ri_pageins", ctypes.c_uint64),
+        ("ri_wired_size", ctypes.c_uint64),
+        ("ri_resident_size", ctypes.c_uint64),
+        ("ri_phys_footprint", ctypes.c_uint64),
+        ("ri_proc_start_abstime", ctypes.c_uint64),
+        ("ri_proc_exit_abstime", ctypes.c_uint64),
+        ("ri_child_user_time", ctypes.c_uint64),
+        ("ri_child_system_time", ctypes.c_uint64),
+        ("ri_child_pkg_idle_wkups", ctypes.c_uint64),
+        ("ri_child_interrupt_wkups", ctypes.c_uint64),
+        ("ri_child_pageins", ctypes.c_uint64),
+        ("ri_child_elapsed_abstime", ctypes.c_uint64),
+        ("ri_diskio_bytesread", ctypes.c_uint64),
+        ("ri_diskio_byteswritten", ctypes.c_uint64),
+        ("ri_cpu_time_qos_default", ctypes.c_uint64),
+        ("ri_cpu_time_qos_maintenance", ctypes.c_uint64),
+        ("ri_cpu_time_qos_background", ctypes.c_uint64),
+        ("ri_cpu_time_qos_utility", ctypes.c_uint64),
+        ("ri_cpu_time_qos_legacy", ctypes.c_uint64),
+        ("ri_cpu_time_qos_user_initiated", ctypes.c_uint64),
+        ("ri_cpu_time_qos_user_interactive", ctypes.c_uint64),
+        ("ri_billed_system_time", ctypes.c_uint64),
+        ("ri_serviced_system_time", ctypes.c_uint64),
+        ("ri_logical_writes", ctypes.c_uint64),
+        ("ri_lifetime_max_phys_footprint", ctypes.c_uint64),
+        ("ri_instructions", ctypes.c_uint64),
+        ("ri_cycles", ctypes.c_uint64),
+        ("ri_billed_energy", ctypes.c_uint64),
+        ("ri_serviced_energy", ctypes.c_uint64),
+        ("ri_interval_max_phys_footprint", ctypes.c_uint64),
+        ("ri_runnable_time", ctypes.c_uint64),
+    ]
+
+
+_DARWIN_LIBSYSTEM: Any = None
+_DARWIN_RUSAGE_INFO_V4 = 4
+
+
+def _darwin_proc_pid_rusage() -> Any:
+    global _DARWIN_LIBSYSTEM
+    if _DARWIN_LIBSYSTEM is None:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+        lib.proc_pid_rusage.restype = ctypes.c_int
+        _DARWIN_LIBSYSTEM = lib
+    return _DARWIN_LIBSYSTEM.proc_pid_rusage
+
+
+def parse_proc_status_rss_bytes(status_text: str) -> int | None:
+    """Parse direct-process peak RSS in bytes from Linux `/proc/<pid>/status`."""
+    for pattern in (PROC_VMHWM_RE, PROC_VMRSS_RE):
+        match = pattern.search(status_text)
+        if match:
+            value = int(match.group(1))
+            if value > 0:
+                return value * KIB
+    return None
+
+
+def read_process_rss_bytes(pid: int, system: str | None = None) -> int | None:
+    """Read direct-process lifetime peak memory in bytes for one PID without child aggregation.
+
+    On macOS, queries `proc_pid_rusage(RUSAGE_INFO_V4)` (`ri_lifetime_max_phys_footprint`)
+    in-process with zero subprocess forks. On Linux, reads `/proc/<pid>/status` `VmHWM`.
+    """
+    active_system = system or platform.system()
+    if active_system == "Linux":
+        try:
+            status_text = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        return parse_proc_status_rss_bytes(status_text)
+    if active_system == "Darwin":
+        try:
+            info = _DarwinRusageInfoV4()
+            rc = _darwin_proc_pid_rusage()(pid, _DARWIN_RUSAGE_INFO_V4, ctypes.byref(info))
+        except OSError:
+            return None
+        if rc != 0:
+            return None
+        value = int(info.ri_lifetime_max_phys_footprint or info.ri_phys_footprint)
+        return value if value > 0 else None
+    return None
+
+
 def measure_command(
     command: Sequence[str],
     cwd: Path,
     env: dict[str, str],
     timeout: float,
 ) -> CommandMeasurement:
-    """Run one command with wall-clock timing, timeout enforcement, and peak RSS capture."""
+    """Run one command with wall-clock timing, timeout enforcement, and total + self peak RSS."""
     system = platform.system()
     time_bin = Path("/usr/bin/time")
     rss_config = RSS_CONFIG.get(system)
     argv = list(map(str, command))
-    wrapped = [str(time_bin), rss_config[0], *argv] if rss_config and time_bin.is_file() else argv
+    # On Linux, CPython 3.10+ vfork copies the parent's peak RSS into the child's
+    # ru_maxrss at exec; keep `/usr/bin/time -v` on Linux when present so the small
+    # C wrapper isolates ru_maxrss from Python's own memory footprint.
+    use_darwin_wait4 = system == "Darwin" and hasattr(os, "wait4") and rss_config is not None
+    use_linux_time = system == "Linux" and rss_config is not None and time_bin.is_file()
+    use_wait4 = use_darwin_wait4 or (
+        system == "Linux" and not use_linux_time and hasattr(os, "wait4") and rss_config is not None
+    )
+    if use_wait4:
+        wrapped = argv
+    elif rss_config and time_bin.is_file():
+        wrapped = [str(time_bin), rss_config[0], *argv]
+    else:
+        wrapped = argv
     timed_out = threading.Event()
+    rusage: Any = None
+    self_peak_rss: int | None = None
     with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
         start = time.perf_counter()
         try:
-            proc = subprocess.Popen(
-                wrapped,
-                cwd=cwd,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=out_file,
-                stderr=err_file,
-                start_new_session=True,
-            )
+            popen_kwargs: dict[str, Any] = {
+                "cwd": cwd,
+                "env": env,
+                "stdin": subprocess.DEVNULL,
+                "stdout": out_file,
+                "stderr": err_file,
+            }
+            if os.name != "nt":
+                popen_kwargs["start_new_session"] = True
+            proc = subprocess.Popen(wrapped, **popen_kwargs)
         except OSError as exc:
             return CommandMeasurement(None, None, None, error=f"Failed to start command: {exc}")
 
         def kill_group() -> None:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            if hasattr(os, "killpg") and hasattr(signal, "SIGKILL"):
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
 
         def on_timeout() -> None:
             timed_out.set()
@@ -437,11 +601,32 @@ def measure_command(
         timer = threading.Timer(timeout, on_timeout)
         timer.start()
         try:
-            exit_code = proc.wait()
+            if use_wait4:
+                # Hold the exited process with WNOWAIT so we can read its exact
+                # kernel-tracked lifetime peak memory before wait4 reaps the PID
+                # (zero polling overhead, zero PID-reuse race).
+                if hasattr(os, "waitid") and hasattr(os, "P_PID") and hasattr(os, "WEXITED") and hasattr(os, "WNOWAIT"):
+                    try:
+                        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+                        self_peak_rss = read_process_rss_bytes(proc.pid, system)
+                    except (ChildProcessError, OSError):
+                        pass
+                _, status, rusage = os.wait4(proc.pid, 0)
+                exit_code = os.waitstatus_to_exitcode(status)
+                proc.returncode = exit_code
+            else:
+                exit_code = proc.wait()
             wall_ms = round((time.perf_counter() - start) * 1000.0, 2)
         except KeyboardInterrupt:
             kill_group()
-            proc.wait()
+            if use_wait4 and proc.returncode is None:
+                try:
+                    _, status, _ = os.wait4(proc.pid, 0)
+                    proc.returncode = os.waitstatus_to_exitcode(status)
+                except ChildProcessError:
+                    pass
+            else:
+                proc.wait()
             raise
         finally:
             timer.cancel()
@@ -452,7 +637,7 @@ def measure_command(
         stdout_text = out_file.read().decode("utf-8", errors="replace")
         stderr_text = err_file.read().decode("utf-8", errors="replace")
 
-    if timed_out.is_set():
+    if timed_out.is_set() and wall_ms >= timeout * 1000.0 * 0.95:
         return CommandMeasurement(
             wall_ms=None,
             peak_rss_bytes=None,
@@ -461,9 +646,16 @@ def measure_command(
             stderr=stderr_text[-4000:],
             error=f"Timed out after {timeout:g} s.",
             timed_out=True,
+            self_peak_rss_bytes=None,
         )
 
-    peak_rss = parse_rss_output(system, stderr_text) if rss_config else None
+    if use_wait4 and rusage is not None and rss_config is not None:
+        peak_rss = rusage.ru_maxrss * rss_config[2] if rusage.ru_maxrss > 0 else None
+    elif rss_config is not None:
+        peak_rss = parse_rss_output(system, stderr_text)
+    else:
+        peak_rss = None
+
     error: str | None = None
     if exit_code != 0:
         tail = "\n".join(
@@ -479,6 +671,7 @@ def measure_command(
         stdout=stdout_text,
         stderr=stderr_text,
         error=error,
+        self_peak_rss_bytes=self_peak_rss,
     )
 
 
@@ -528,34 +721,70 @@ def parse_probe_cache_stats(
     )
 
 
+def parse_profile_duration_ms(raw: str) -> float | None:
+    """Convert a formatted profile duration (`29.2 ms`, `1.42 s`) to milliseconds."""
+    match = PROFILE_DURATION_RE.match(raw.strip())
+    if not match:
+        return None
+    value = float(match.group(1))
+    unit = match.group(2)
+    scale = {"ns": 1e-6, "us": 1e-3, "µs": 1e-3, "ms": 1.0, "s": 1000.0}[unit]
+    return round(value * scale, 3)
+
+
 def parse_profile_summary(stderr_text: str) -> dict[str, Any] | None:
     """Parse phase and command-category timings from `rcmake --profile` stderr output."""
-    header = PROFILE_HEADER_RE.search(stderr_text)
-    if not header:
+    headers = list(PROFILE_HEADER_RE.finditer(stderr_text))
+    if not headers:
         return None
+    header = headers[-1]
+    body = stderr_text[header.end():]
+    recorded = PROFILE_RECORDED_RE.search(body)
     section: str | None = None
     phases: dict[str, dict[str, Any]] = {}
     categories: dict[str, dict[str, Any]] = {}
-    for line in stderr_text.splitlines():
+    for line in body.splitlines():
         stripped = line.strip()
-        if stripped.startswith("Phases can overlap"):
+        if not stripped:
+            continue
+        lower = stripped.lower()
+        if lower == "phases" or lower.startswith("phases ") or lower in {"sub-phases", "subphases"}:
             section = "phase"
             continue
-        if stripped.startswith("Command categories can overlap"):
+        if lower == "categories" or lower.startswith(("categories ", "command categories")):
             section = "category"
             continue
-        if stripped.startswith(("Top list files", "Top command call sites", "Profile files:")):
+        if lower.startswith("inclusive"):
+            if lower.endswith(("phase", "sub-phase", "subphase")):
+                section = "phase"
+            elif lower.endswith("category"):
+                section = "category"
+            else:
+                section = None
+            continue
+        if lower.startswith((
+            "top list files",
+            "top commands",
+            "top command call sites",
+            "profile:",
+            "profile files:",
+            "run files:",
+        )):
             section = None
             continue
-        if section is None or stripped.startswith("Inclusive"):
+        if section is None:
             continue
         row = PROFILE_ROW_RE.match(line)
         if not row:
+            if not line[:1].isspace():
+                section = None
             continue
         inclusive, self_time, percent, calls_raw, name = row.groups()
         entry = {
             "inclusive": inclusive,
+            "inclusive_ms": parse_profile_duration_ms(inclusive),
             "self": self_time,
+            "self_ms": parse_profile_duration_ms(self_time),
             "percent": percent,
             "calls": int(calls_raw) if calls_raw.isdigit() else None,
         }
@@ -564,12 +793,18 @@ def parse_profile_summary(stderr_text: str) -> dict[str, Any] | None:
         else:
             categories[name] = entry
     stats = parse_probe_cache_stats(stderr_text, 0, 0)
+    invocation_wall = header.group(1)
     result: dict[str, Any] = {
-        "invocation_wall": header.group(1),
+        "invocation_wall": invocation_wall,
+        "invocation_wall_ms": parse_profile_duration_ms(invocation_wall),
         "commands": int(header.group(2)),
         "phases": phases,
         "categories": categories,
     }
+    if recorded:
+        recorded_wall = recorded.group(1)
+        result["recorded_wall"] = recorded_wall
+        result["recorded_wall_ms"] = parse_profile_duration_ms(recorded_wall)
     if stats.source == "output":
         result["probe_hits"] = stats.hits
         result["probe_misses"] = stats.misses
@@ -732,11 +967,17 @@ def choose_fast_compile_target(
 
 
 def summarize_measurements(samples: Sequence[CommandMeasurement]) -> dict[str, Any]:
-    """Compute median, p95, range, peak RSS MiB, and exit codes across runs."""
+    """Compute median, p95, range, total & self peak RSS, and exit codes across runs."""
     successes = [sample for sample in samples if sample.ok and sample.wall_ms is not None]
     times = sorted(sample.wall_ms for sample in successes if sample.wall_ms is not None)
     rss_values = [sample.peak_rss_bytes for sample in successes if sample.peak_rss_bytes is not None]
     peak_rss_bytes = max(rss_values) if rss_values else None
+    self_rss_values = [
+        sample.self_peak_rss_bytes
+        for sample in successes
+        if sample.self_peak_rss_bytes is not None
+    ]
+    self_peak_rss_bytes = max(self_rss_values) if self_rss_values else None
     p95_ms = times[math.ceil(0.95 * len(times)) - 1] if times else None
     return {
         "runs": len(samples),
@@ -747,14 +988,26 @@ def summarize_measurements(samples: Sequence[CommandMeasurement]) -> dict[str, A
         "min_ms": round(times[0], 2) if times else None,
         "max_ms": round(times[-1], 2) if times else None,
         "peak_rss_bytes": peak_rss_bytes,
+        "peak_rss_kib": round(peak_rss_bytes / KIB, 2) if peak_rss_bytes is not None else None,
         "peak_rss_mib": round(peak_rss_bytes / MIB, 2) if peak_rss_bytes is not None else None,
+        "self_peak_rss_bytes": self_peak_rss_bytes,
+        "self_peak_rss_kib": (
+            round(self_peak_rss_bytes / KIB, 2) if self_peak_rss_bytes is not None else None
+        ),
+        "self_peak_rss_mib": (
+            round(self_peak_rss_bytes / MIB, 2) if self_peak_rss_bytes is not None else None
+        ),
         "exit_codes": [sample.exit_code for sample in samples],
         "errors": [sample.error for sample in samples if sample.error],
         "samples": [
             {
                 "wall_ms": sample.wall_ms,
                 "peak_rss_bytes": sample.peak_rss_bytes,
+                "peak_rss_kib": sample.peak_rss_kib,
                 "peak_rss_mib": sample.peak_rss_mib,
+                "self_peak_rss_bytes": sample.self_peak_rss_bytes,
+                "self_peak_rss_kib": sample.self_peak_rss_kib,
+                "self_peak_rss_mib": sample.self_peak_rss_mib,
                 "exit_code": sample.exit_code,
                 "error": sample.error,
                 "timed_out": sample.timed_out,
@@ -830,10 +1083,11 @@ def platform_extra_configure_args(
     work: Path,
 ) -> tuple[list[str], dict[str, str]]:
     """Return platform-specific configure arguments and environment additions."""
+    work = work.resolve()
     args: list[str] = [*BASE_CMAKE_ARGS, *spec.configure_args, *REGISTRY_FLAGS]
     extra_env: dict[str, str] = {}
     if spec.name == "opencv":
-        downloads = work / "opencv-downloads"
+        downloads = (work / "opencv-downloads").resolve()
         downloads.mkdir(parents=True, exist_ok=True)
         args.extend([
             f"-DOPENCV_DOWNLOAD_PATH={downloads}",
@@ -878,15 +1132,16 @@ def ensure_source(
     runner: CommandRunner = measure_command,
 ) -> tuple[Path | None, str | None]:
     """Return a ready source root (with source_subdir applied) or an unavailable reason."""
+    cache_dir = cache_dir.resolve()
     if spec.name in source_overrides:
-        root = source_overrides[spec.name]
-        cmake_source = root / spec.source_subdir
+        root = source_overrides[spec.name].resolve()
+        cmake_source = (root / spec.source_subdir).resolve()
         if not (cmake_source / "CMakeLists.txt").is_file():
             return None, f"Override source directory lacks {spec.source_subdir}/CMakeLists.txt: {root}"
         return cmake_source, None
 
     if spec.local_fixture is not None:
-        fixture = spec.local_fixture
+        fixture = spec.local_fixture.resolve()
         if not (fixture / "CMakeLists.txt").is_file():
             return None, f"Local fixture missing at {fixture}."
         dest = cache_dir / "sources" / spec.name
@@ -894,13 +1149,13 @@ def ensure_source(
             shutil.rmtree(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(fixture, dest)
-        return dest, None
+        return dest.resolve(), None
 
     dest = cache_dir / "sources" / spec.name
     if spec.archive:
         url, digest = spec.archive
         dest = dest.with_name(f"{spec.name}-{digest}")
-    cmake_source = dest / spec.source_subdir
+    cmake_source = (dest / spec.source_subdir).resolve()
     if (cmake_source / "CMakeLists.txt").is_file():
         return cmake_source, None
     if no_fetch:
@@ -910,7 +1165,7 @@ def ensure_source(
         dest.parent.mkdir(parents=True, exist_ok=True)
         try:
             with tempfile.TemporaryDirectory(prefix=f".{spec.name}-", dir=dest.parent) as directory:
-                staging = Path(directory)
+                staging = Path(directory).resolve()
                 archive = staging / "source.tar.gz"
                 download(url, digest, archive)
                 source = extract(archive, staging / "extracted")
@@ -923,14 +1178,14 @@ def ensure_source(
                         raise
         except (OSError, ValueError, HTTPException, tarfile.TarError) as error:
             return None, f"Cannot prepare the {spec.name} release archive: {error}"
-        return cmake_source, None
+        return (dest / spec.source_subdir).resolve(), None
 
     git_bin = find_executable("git", env)
     if git_bin is None:
         return None, "git executable is not available on PATH."
 
     (cache_dir / "sources").mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=f".clone-{spec.name}-", dir=cache_dir / "sources"))
+    staging = Path(tempfile.mkdtemp(prefix=f".clone-{spec.name}-", dir=cache_dir / "sources")).resolve()
     git_env = {**env, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
     try:
         steps: list[list[str]] = [
@@ -972,7 +1227,7 @@ def ensure_source(
         staging.rename(dest)
         if not (cmake_source / "CMakeLists.txt").is_file():
             return None, f"Cloned {spec.name} does not contain {spec.source_subdir}/CMakeLists.txt."
-        return cmake_source, None
+        return (dest / spec.source_subdir).resolve(), None
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
@@ -980,6 +1235,7 @@ def ensure_source(
 
 def prepare_abseil(spec, cache_dir, cmake, generator, env, timeout, no_fetch, runner):
     """Install a pinned Abseil package for reuse by both Protobuf configurations."""
+    cache_dir = cache_dir.resolve()
     compiler_env = (
         "PATH", "CC", "CXX", "CPPFLAGS", "CFLAGS", "CXXFLAGS", "LDFLAGS",
         "SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET", "INCLUDE", "LIB", "LIBPATH",
@@ -993,7 +1249,7 @@ def prepare_abseil(spec, cache_dir, cmake, generator, env, timeout, no_fetch, ru
     prefix = cache_dir / "pkg" / f"abseil-{spec.version}-{digest}"
     config = Path("lib/cmake/absl/abslConfig.cmake")
     if (prefix / config).is_file():
-        return prefix, None
+        return prefix.resolve(), None
 
     source, error = ensure_source(spec, cache_dir, {}, env, no_fetch=no_fetch,
                                   clone_timeout=timeout, runner=runner)
@@ -1001,7 +1257,7 @@ def prepare_abseil(spec, cache_dir, cmake, generator, env, timeout, no_fetch, ru
         return None, error
     prefix.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".abseil-", dir=prefix.parent) as directory:
-        work = Path(directory)
+        work = Path(directory).resolve()
         build = work / "build"
         install = work / "install"
         steps = (
@@ -1021,7 +1277,7 @@ def prepare_abseil(spec, cache_dir, cmake, generator, env, timeout, no_fetch, ru
         except OSError:
             if not (prefix / config).is_file():
                 raise
-    return prefix, None
+    return prefix.resolve(), None
 
 
 def prepare_package_manager_profile(
@@ -1036,6 +1292,9 @@ def prepare_package_manager_profile(
     runner: CommandRunner = measure_command,
 ) -> tuple[list[str], dict[str, str], str | None]:
     """Prepare vcpkg or Conan toolchain arguments; return an unavailable reason if missing."""
+    source_root = source_root.resolve()
+    cache_dir = cache_dir.resolve()
+    work = work.resolve()
     if profile == "none":
         return [], {}, None
 
@@ -1111,7 +1370,7 @@ def prepare_package_manager_profile(
             toolchain_matches = sorted(conan_out.rglob("conan_toolchain.cmake"))
             if not toolchain_matches:
                 return [], {}, f"conan install did not generate conan_toolchain.cmake under {conan_out}."
-            return [f"-DCMAKE_TOOLCHAIN_FILE={toolchain_matches[0]}"], extra_env, None
+            return [f"-DCMAKE_TOOLCHAIN_FILE={toolchain_matches[0].resolve()}"], extra_env, None
         toolchain_override = env.get("CONAN_TOOLCHAIN_FILE") or os.environ.get("CONAN_TOOLCHAIN_FILE")
         if not toolchain_override or not Path(toolchain_override).is_file():
             return [], {}, "Set CONAN_TOOLCHAIN_FILE to use --package-manager conan on giant projects."
@@ -1162,6 +1421,9 @@ def run_configure_once(
     runner: CommandRunner = measure_command,
 ) -> CommandMeasurement:
     """Execute one configure or reconfigure invocation and validate generated artifacts."""
+    source_root = source_root.resolve()
+    build_dir = build_dir.resolve()
+    cwd = cwd.resolve()
     cmd = [str(binary), "-S", str(source_root), "-B", str(build_dir)]
     if not is_reconfigure:
         cmd.extend(["-G", generator, *configure_args])
@@ -1179,6 +1441,7 @@ def run_configure_once(
             stdout=measurement.stdout,
             stderr=measurement.stderr,
             error=f"Configure did not generate CMakeCache.txt and {build_file}.",
+            self_peak_rss_bytes=measurement.self_peak_rss_bytes,
         )
     return measurement
 
@@ -1196,6 +1459,9 @@ def verify_generated_ninja(
     runner: CommandRunner = measure_command,
 ) -> dict[str, Any]:
     """Verify generated build.ninja dry-run parity and optional single-target compile parity."""
+    cmake_build = cmake_build.resolve()
+    rcmake_build = rcmake_build.resolve()
+    work = work.resolve()
     ninja_bin = find_executable("ninja", env)
     if ninja_bin is None:
         return {
@@ -1314,8 +1580,12 @@ def benchmark_project(
     leaf_edit: str = "comment",
 ) -> dict[str, Any]:
     """Run cold, warm probe-cache, incremental leaf, and optional build verification for one project."""
+    cache_dir = cache_dir.resolve()
+    shared_probe_cache = shared_probe_cache.resolve()
+    work_root = work_root.resolve()
     project_work = work_root / spec.name
     project_work.mkdir(parents=True, exist_ok=True)
+    project_work = project_work.resolve()
     binaries = {"cmake": cmake_bin, "rcmake": rcmake_bin}
 
     def unavailable_result(reason: str) -> dict[str, Any]:
@@ -1636,6 +1906,9 @@ def benchmark_project(
                 "rss_ratio": compute_rss_ratio(
                     cold_cmake["peak_rss_bytes"], cold_rcmake["peak_rss_bytes"]
                 ),
+                "self_rss_ratio": compute_rss_ratio(
+                    cold_cmake["self_peak_rss_bytes"], cold_rcmake["self_peak_rss_bytes"]
+                ),
             },
             "warm_probe": {
                 "cmake": warm_cmake,
@@ -1643,6 +1916,9 @@ def benchmark_project(
                 "speedup": compute_speedup(warm_cmake["median_ms"], warm_rcmake["median_ms"]),
                 "rss_ratio": compute_rss_ratio(
                     warm_cmake["peak_rss_bytes"], warm_rcmake["peak_rss_bytes"]
+                ),
+                "self_rss_ratio": compute_rss_ratio(
+                    warm_cmake["self_peak_rss_bytes"], warm_rcmake["self_peak_rss_bytes"]
                 ),
                 "probe_cache": probe_payload,
             },
@@ -1652,6 +1928,9 @@ def benchmark_project(
                 "speedup": compute_speedup(inc_cmake["median_ms"], inc_rcmake["median_ms"]),
                 "rss_ratio": compute_rss_ratio(
                     inc_cmake["peak_rss_bytes"], inc_rcmake["peak_rss_bytes"]
+                ),
+                "self_rss_ratio": compute_rss_ratio(
+                    inc_cmake["self_peak_rss_bytes"], inc_rcmake["self_peak_rss_bytes"]
                 ),
                 "leaf_file": leaf_rel.as_posix() if leaf_rel is not None else None,
                 "leaf_mode": leaf_mode,
@@ -1676,6 +1955,8 @@ def summarize_report(projects: Sequence[dict[str, Any]]) -> dict[str, Any]:
     inc_p95s: list[float] = []
     rcmake_rss: list[float] = []
     cmake_rss: list[float] = []
+    rcmake_self_rss: list[float] = []
+    cmake_self_rss: list[float] = []
 
     for project in projects:
         if project.get("status") == "unavailable":
@@ -1688,10 +1969,17 @@ def summarize_report(projects: Sequence[dict[str, Any]]) -> dict[str, Any]:
             phase = project.get(key) or {}
             if phase.get("speedup") is not None:
                 bucket.append(phase["speedup"])
-            for tool, rss_bucket in (("rcmake", rcmake_rss), ("cmake", cmake_rss)):
-                rss = (phase.get(tool) or {}).get("peak_rss_mib")
+            for tool, rss_bucket, self_bucket in (
+                ("rcmake", rcmake_rss, rcmake_self_rss),
+                ("cmake", cmake_rss, cmake_self_rss),
+            ):
+                tool_data = phase.get(tool) or {}
+                rss = tool_data.get("peak_rss_mib")
                 if rss is not None:
                     rss_bucket.append(rss)
+                self_rss = tool_data.get("self_peak_rss_mib")
+                if self_rss is not None:
+                    self_bucket.append(self_rss)
         inc_p95 = ((project.get("incremental_leaf") or {}).get("rcmake") or {}).get("p95_ms")
         if inc_p95 is not None:
             inc_p95s.append(inc_p95)
@@ -1707,6 +1995,8 @@ def summarize_report(projects: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "incremental_leaf_max_p95_ms": round(max(inc_p95s), 2) if inc_p95s else None,
         "rcmake_max_peak_rss_mib": round(max(rcmake_rss), 2) if rcmake_rss else None,
         "cmake_max_peak_rss_mib": round(max(cmake_rss), 2) if cmake_rss else None,
+        "rcmake_max_self_peak_rss_mib": round(max(rcmake_self_rss), 2) if rcmake_self_rss else None,
+        "cmake_max_self_peak_rss_mib": round(max(cmake_self_rss), 2) if cmake_self_rss else None,
     }
 
 
@@ -1756,10 +2046,12 @@ def render_markdown(report: dict[str, Any]) -> str:
         "Times are median wall-clock milliseconds (incremental leaf shows Rcmake median / p95; "
         "with fewer than 20 runs, p95 is the slowest run). "
         "Warm probe-cache compares a fresh build directory using a shared `RCMAKE_PROBE_CACHE` "
-        "against a fresh CMake 4.5.1 build directory. Peak RSS is the maximum across cold and warm runs in MiB.",
+        "against a fresh CMake 4.5.1 build directory. Peak RSS is the `ru_maxrss` maximum across "
+        "cold and warm runs in MiB (includes waited-for child probes on macOS/Linux); Self RSS is "
+        "the direct-process sampled peak RSS in MiB.",
         "",
-        "| Project | Cold CMake / Rcmake (ms) | Cold speedup | Warm CMake / Rcmake (ms) | Warm speedup | Probe cache | Inc leaf CMake / Rcmake med (p95) ms | Inc speedup | Peak RSS CMake / Rcmake (MiB) | Status |",
-        "| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | --- |",
+        "| Project | Cold CMake / Rcmake (ms) | Cold speedup | Warm CMake / Rcmake (ms) | Warm speedup | Probe cache | Inc leaf CMake / Rcmake med (p95) ms | Inc speedup | Peak RSS CMake / Rcmake (MiB) | Self RSS CMake / Rcmake (MiB) | Status |",
+        "| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | --- |",
     ]
 
     details: list[str] = []
@@ -1769,7 +2061,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         name = f"{project['name']} ({project['version']})"
         if project["status"] == "unavailable":
             lines.append(
-                f"| {name} | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | unavailable |"
+                f"| {name} | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | unavailable |"
             )
             details.append(f"- `{project['name']}` unavailable: {project['unavailable_reason']}")
             continue
@@ -1793,11 +2085,28 @@ def render_markdown(report: dict[str, Any]) -> str:
             default=None,
         )
         rss_col = f"{_fmt_rss(cmake_rss)} / {_fmt_rss(rcmake_rss)}"
+        cmake_self_rss = max(
+            (
+                v
+                for v in (cold["cmake"].get("self_peak_rss_mib"), warm["cmake"].get("self_peak_rss_mib"))
+                if v is not None
+            ),
+            default=None,
+        )
+        rcmake_self_rss = max(
+            (
+                v
+                for v in (cold["rcmake"].get("self_peak_rss_mib"), warm["rcmake"].get("self_peak_rss_mib"))
+                if v is not None
+            ),
+            default=None,
+        )
+        self_rss_col = f"{_fmt_rss(cmake_self_rss)} / {_fmt_rss(rcmake_self_rss)}"
 
         lines.append(
             f"| {name} | {cold_col} | {_fmt_ratio(cold['speedup'])} | "
             f"{warm_col} | {_fmt_ratio(warm['speedup'])} | {_fmt_probe_stats(warm.get('probe_cache'))} | "
-            f"{inc_col} | {_fmt_ratio(inc['speedup'])} | {rss_col} | {project['status']} |"
+            f"{inc_col} | {_fmt_ratio(inc['speedup'])} | {rss_col} | {self_rss_col} | {project['status']} |"
         )
 
         for phase_name, phase_data in (
@@ -1844,6 +2153,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- Worst incremental leaf Rcmake p95: {_fmt_ms(summary['incremental_leaf_max_p95_ms'])} ms.",
         f"- Max peak RSS: CMake {_fmt_rss(summary['cmake_max_peak_rss_mib'])} MiB, "
         f"Rcmake {_fmt_rss(summary['rcmake_max_peak_rss_mib'])} MiB.",
+        f"- Max self peak RSS: CMake {_fmt_rss(summary.get('cmake_max_self_peak_rss_mib'))} MiB, "
+        f"Rcmake {_fmt_rss(summary.get('rcmake_max_self_peak_rss_mib'))} MiB.",
     ])
 
     if build_rows:
@@ -2089,7 +2400,7 @@ def main(
     )
 
     load_avg = list(os.getloadavg()) if hasattr(os, "getloadavg") else None
-    temp_root = Path(tempfile.mkdtemp(prefix="rcmake-bench-giants-"))
+    temp_root = Path(tempfile.mkdtemp(prefix="rcmake-bench-giants-")).resolve()
     shared_probe_cache = (
         args.probe_cache_dir.expanduser().resolve()
         if args.probe_cache_dir is not None
