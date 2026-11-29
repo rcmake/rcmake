@@ -15,7 +15,9 @@ use rcmake_host::{
 use rcmake_json::{ReadOptions, Value, parse, write_compact};
 use rcmake_store::{Digest, Domain, InputStamp, KeyHasher, TraceMemo, file_digest};
 
-use super::try_compile::plan::{environment_fingerprint, process_environment};
+use super::try_compile::plan::{
+    environment_fingerprint, process_environment, process_environment_fingerprint,
+};
 
 mod prefetch;
 mod receipts;
@@ -1058,7 +1060,9 @@ fn query_env_fingerprint(env: &[(BString, BString)]) -> Digest {
         .filter(|(key, _)| !is_locale_env_var(key))
         .cloned()
         .collect();
-    environment_fingerprint(&filtered)
+    // Certified system queries do not use shell or job metadata. Use the same
+    // key before and after the try-compile child removes these variables.
+    process_environment_fingerprint(&filtered)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1424,7 +1428,7 @@ fn stamp_input_state(
     None
 }
 
-fn compute_input_state_digest(
+pub(super) fn compute_input_state_digest(
     host: &dyn Host,
     program: &Path,
     args: &[BString],
@@ -2459,7 +2463,7 @@ mod tests {
         // 1. Live prefetch handoff succeeds when executable is unchanged.
         let matching_queries = PlatformQueries::default();
         let dyn_host: Arc<dyn Host> = host.clone();
-        matching_queries.prefetch(&dyn_host, false, false);
+        matching_queries.prefetch(&dyn_host, false);
         let reused = take_or_launch(
             None,
             host.as_ref(),

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use rcmake_base::BString;
@@ -35,6 +36,89 @@ impl Family {
     }
 }
 
+pub(super) fn apple_selection(host: &dyn Host, env: &[(BString, BString)]) -> Option<Digest> {
+    let program = Path::new("/usr/bin/xcrun");
+    let state =
+        crate::configure::platform_queries::compute_input_state_digest(host, program, &[], env)?;
+    let mut key = rcmake_store::KeyHasher::new(rcmake_store::Domain::ProbeV1);
+    key.field(0, state.as_bytes());
+    for path in [
+        program,
+        Path::new("/var/select/developer_dir"),
+        Path::new("/var/db/xcode_select_link"),
+        Path::new("/usr/share/xcode-select/xcode_dir_link"),
+    ] {
+        match host.metadata_fresh(path, Follow::No) {
+            Ok(meta) => {
+                let stamp = rcmake_store::FastStat::from(&meta);
+                key.field(1, format!("{stamp:?}:{:?}", meta.ctime).as_bytes());
+            }
+            Err(error) if error.kind == ErrorKind::NotFound => key.field(1, b"missing"),
+            Err(_) => return None,
+        }
+    }
+    Some(key.finish())
+}
+
+type AppleQueryKey = (&'static [&'static str], Digest, Digest);
+type AppleQueryResult = Arc<OnceLock<Option<PathBuf>>>;
+
+/// Session memo shared by Apple toolchain discovery and prefetch.
+#[derive(Default)]
+pub(in crate::configure::try_compile) struct AppleToolQueries(
+    Mutex<BTreeMap<AppleQueryKey, AppleQueryResult>>,
+);
+
+impl AppleToolQueries {
+    pub(in crate::configure::try_compile) fn resolve(
+        &self,
+        host: &dyn Host,
+        words: &'static [&'static str],
+    ) -> Option<PathBuf> {
+        let program = Path::new("/usr/bin/xcrun");
+        let args: Vec<BString> = words.iter().copied().map(Into::into).collect();
+        let env = host.env_all();
+        let state = || apple_selection(host, &env);
+        let run = || {
+            let output = query_in(host, program, &args, &host.initial_cwd(), env.clone())?;
+            let raw = path::to_native(output.stdout.trim_ascii());
+            raw.is_absolute()
+                .then(|| host.canonicalize_fresh(&raw).ok())
+                .flatten()
+        };
+        let Some(before) = state() else { return run() };
+        let environment: Vec<_> = env
+            .iter()
+            .filter(|(name, _)| !super::super::super::plan::is_locale_variable(name))
+            .cloned()
+            .collect();
+        let key = (
+            words,
+            before,
+            super::super::super::plan::process_environment_fingerprint(&environment),
+        );
+        let slot = {
+            let mut cache = self.0.lock().ok()?;
+            if cache.len() >= 32 && !cache.contains_key(&key) {
+                cache.clear();
+            }
+            Arc::clone(cache.entry(key).or_default())
+        };
+        let result = slot.get_or_init(run).clone();
+        if result.is_none() || state() != Some(before) {
+            if let Ok(mut cache) = self.0.lock()
+                && cache
+                    .get(&key)
+                    .is_some_and(|entry| Arc::ptr_eq(entry, &slot))
+            {
+                cache.remove(&key);
+            }
+            return None;
+        }
+        result
+    }
+}
+
 pub(super) struct ToolchainEvidence {
     pub(super) family: Family,
     pub(super) driver: PathBuf,
@@ -56,19 +140,8 @@ struct AppleQueries {
 }
 
 impl ToolchainEvidence {
-    pub(super) fn discover(
-        host: &dyn Host,
-        family: Family,
-        program: &Path,
-        sdk: &Path,
-        cxx: bool,
-        memo: Arc<TraceMemo>,
-        previous: Option<&Self>,
-    ) -> Option<Self> {
-        if !program.is_absolute() {
-            return None;
-        }
-        let mut evidence = Self {
+    fn empty(family: Family, program: &Path, memo: Arc<TraceMemo>) -> Self {
+        Self {
             family,
             driver: program.to_owned(),
             sdk: None,
@@ -80,7 +153,24 @@ impl ToolchainEvidence {
             identities: Vec::new(),
             memo,
             apple_queries: None,
-        };
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn discover(
+        host: &dyn Host,
+        family: Family,
+        program: &Path,
+        sdk: &Path,
+        cxx: bool,
+        memo: Arc<TraceMemo>,
+        previous: Option<&Self>,
+        apple_tools: &AppleToolQueries,
+    ) -> Option<Self> {
+        if !program.is_absolute() {
+            return None;
+        }
+        let mut evidence = Self::empty(family, program, memo);
         for depth in 0..=2 {
             let driver = evidence.driver.clone();
             if excluded_launcher(&driver) {
@@ -110,7 +200,7 @@ impl ToolchainEvidence {
         }
 
         match family {
-            Family::AppleClang => evidence.apple(host, sdk, cxx, previous)?,
+            Family::AppleClang => evidence.apple(host, sdk, cxx, previous, apple_tools)?,
             Family::Clang => evidence.clang(host, cxx)?,
             Family::Gnu => evidence.gnu(host, cxx)?,
             Family::Msvc => evidence.msvc(host)?,
@@ -124,26 +214,25 @@ impl ToolchainEvidence {
         sdk: &Path,
         cxx: bool,
         previous: Option<&Self>,
+        apple_tools: &AppleToolQueries,
     ) -> Option<()> {
         if host.system().sysname != "Darwin" {
             return None;
         }
-        let name: &[u8] = if cxx { b"clang++" } else { b"clang" };
+        let driver_query: &[_] = if cxx {
+            &["--find", "clang++"]
+        } else {
+            &["--find", "clang"]
+        };
         let jobs: Vec<Job<'_, Option<PathBuf>>> = vec![
             Box::new(|| {
                 if sdk.is_absolute() {
                     return host.canonicalize(sdk).ok();
                 }
-                let output = query(
-                    host,
-                    Path::new("/usr/bin/xcrun"),
-                    &["--show-sdk-path".into()],
-                )?;
-                host.canonicalize(&path::to_native(output.stdout.trim_ascii()))
-                    .ok()
+                apple_tools.resolve(host, &["--show-sdk-path"])
             }),
-            Box::new(|| xcrun_find(host, name)),
-            Box::new(|| xcrun_find(host, b"ld")),
+            Box::new(|| apple_tools.resolve(host, driver_query)),
+            Box::new(|| apple_tools.resolve(host, &["--find", "ld"])),
         ];
         let [Some(Some(sdk)), Some(Some(driver)), Some(Some(linker))] =
             <[_; 3]>::try_from(concurrent::run_all(jobs)).ok()?
@@ -651,13 +740,6 @@ fn program_query(host: &dyn Host, driver: &Path, name: &str) -> Option<PathBuf> 
     })
 }
 
-fn xcrun_find(host: &dyn Host, name: &[u8]) -> Option<PathBuf> {
-    let program = Path::new("/usr/bin/xcrun");
-    let output = query(host, program, &["--find".into(), name.into()])?;
-    host.canonicalize(&path::to_native(output.stdout.trim_ascii()))
-        .ok()
-}
-
 fn vendor_tools(path: &Path) -> bool {
     path.starts_with(
         "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
@@ -746,6 +828,7 @@ mod tests {
                 false,
                 Arc::default(),
                 None,
+                &AppleToolQueries::default(),
             )
             .ok_or_else(|| HostError::unsupported("Expected toolchain evidence."))
         };

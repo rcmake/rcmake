@@ -2,15 +2,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
-use std::time::Duration;
 
 use rcmake_base::BString;
 use rcmake_build::BuildOutcome;
 use rcmake_diag::{Effect, MessageKind};
 use rcmake_eval::{Cx, LedgerLevel, ProbeCacheMode, Services};
-use rcmake_host::{
-    CommandSpec, FileKind, Follow, Host, Input, Output, ProcessResult, ReadRange, RunRequest, path,
-};
+use rcmake_host::{FileKind, Follow, Host, ReadRange, path};
 use rcmake_store::{Digest, Domain, KeyHasher, StoreConfig, StoreMode, TraceMemo};
 
 use crate::configure::build_tool_facts::BuildToolFacts;
@@ -21,7 +18,7 @@ use super::cache::{Artifact, ObservedOutcome, PreparedPublish, ProbeCache, Verif
 use super::journal::{CompileIntervals, Journal, JournalHost};
 use super::plan::{
     Admission, PathBindings, ProbeEligibility, ProbeRecipe, RcmakeBuildId, ReuseScope, Templated,
-    compute_probe_key, process_environment, process_environment_fingerprint,
+    compute_probe_key, process_environment_fingerprint,
 };
 use super::seed::TryCompileSeed;
 use super::template::TemplateCapture;
@@ -151,6 +148,9 @@ pub(in crate::configure) struct ProbeRuntime {
     purity_log: Option<PathBuf>,
     remote: Option<remote::RemoteProbe>,
     parallel_evidence_link: bool,
+    pool_started: OnceLock<()>,
+    probe_jobs: Option<std::num::NonZeroUsize>,
+    cancel: Option<rcmake_eval::CancelToken>,
     /// Background speculative lookahead worker pool spanning configure.
     pool: Mutex<Option<speculate::ActiveProbePool>>,
     /// Bounded ordered FIFO background publisher for foreground probe entries.
@@ -267,6 +267,9 @@ impl ProbeRuntime {
             compiler: compiler::SessionEvidence::default(),
             remote,
             parallel_evidence_link,
+            pool_started: OnceLock::new(),
+            probe_jobs: services.speed.probe_jobs,
+            cancel: services.cancel.clone(),
             pool: Mutex::new(None),
             publisher: Mutex::new(None),
             publish_queue: Mutex::new(None),
@@ -455,11 +458,20 @@ impl ProbeRuntime {
         let live = Arc::clone(&self.host);
         let memo = Arc::clone(&self.cache.memo);
         let cancel = Arc::clone(&self.prefetch_cancel);
+        let apple_tools = Arc::clone(&self.compiler.apple_tools);
         // A failure to start the thread only removes the speedup.
         let worker = std::thread::Builder::new()
             .name("rcmake-toolchain-prefetch".into())
             .spawn(move || {
-                prefetch_toolchain(&live, &memo, sysroot, compilers, has_cxx, &cancel);
+                prefetch_toolchain(
+                    &live,
+                    &memo,
+                    sysroot,
+                    compilers,
+                    has_cxx,
+                    &apple_tools,
+                    &cancel,
+                );
             });
         if let (Ok(worker), Some(slot)) = (worker, self.toolchain_prefetch.get())
             && let Ok(mut guard) = slot.lock()
@@ -610,8 +622,10 @@ impl PreparedProbe {
             }
             _ => return None,
         };
+        runtime.start_pool(cx);
         let store_mode = if runtime.mode == ProbeCacheMode::Off {
-            cx.session_data::<crate::configure::probe_pool::ProbeQueue>()?
+            runtime
+                .probe_queue()?
                 .available()
                 .then_some(StoreMode::ReadWrite)?
         } else {
@@ -763,7 +777,7 @@ impl PreparedProbe {
             .cache
             .lookup_for_probe(host, &runtime.store, &self.recipe, need_artifact)
             .or_else(|| {
-                let queue = cx.session_data::<crate::configure::probe_pool::ProbeQueue>()?;
+                let queue = runtime.probe_queue()?;
                 match queue.take(key) {
                     TakeResult::NotQueued => {
                         if runtime.mode == ProbeCacheMode::Off
@@ -1211,6 +1225,7 @@ fn prefetch_toolchain(
     sysroot: Option<PathBuf>,
     compilers: Vec<PathBuf>,
     has_cxx: bool,
+    apple_tools: &compiler::AppleToolQueries,
     cancel: &AtomicBool,
 ) {
     if cancel.load(Ordering::Relaxed) {
@@ -1229,7 +1244,7 @@ fn prefetch_toolchain(
     let known_sdk = sysroot.filter(|sdk| sdk.is_absolute());
     let run_xcrun = live.directory_times_track_names() && live.supports_process_execution();
     let (resolved_sdk, resolved_tools) = if run_xcrun && !cancel.load(Ordering::Relaxed) {
-        resolve_apple_prefetch_targets(live.as_ref(), known_sdk.as_deref(), has_cxx)
+        resolve_apple_prefetch_targets(live.as_ref(), known_sdk.as_deref(), has_cxx, apple_tools)
     } else {
         (known_sdk, Vec::new())
     };
@@ -1349,57 +1364,25 @@ fn toolchain_search_roots(host: &dyn Host, tools: &[PathBuf]) -> Vec<PathBuf> {
     roots
 }
 
-fn xcrun_prefetch_query(host: &dyn Host, args: &[&str]) -> Option<PathBuf> {
-    let mut env = host.env_all();
-    process_environment(&mut env);
-    let output = host
-        .run_bounded(
-            &RunRequest {
-                pipeline: vec![CommandSpec {
-                    program: "/usr/bin/xcrun".into(),
-                    args: args.iter().copied().map(BString::from).collect(),
-                }],
-                cwd: host.initial_cwd(),
-                env,
-                stdin: Input::Null,
-                stdout: Output::Capture,
-                stderr: Output::Null,
-                timeout: Some(Duration::from_secs(4)),
-                tee: false,
-                default_error_mode: false,
-            },
-            4096,
-        )
-        .ok()?;
-    if output.results.as_slice() != [ProcessResult::Exited(0)] {
-        return None;
-    }
-    let raw = path::to_native(output.stdout.trim_ascii());
-    raw.is_absolute()
-        .then(|| host.canonicalize(&raw).ok())
-        .flatten()
-}
-
 fn resolve_apple_prefetch_targets(
     host: &dyn Host,
     known_sdk: Option<&Path>,
     has_cxx: bool,
+    apple_tools: &compiler::AppleToolQueries,
 ) -> (Option<PathBuf>, Vec<PathBuf>) {
     use crate::configure::concurrent::{self, Job};
 
     let mut jobs: Vec<Job<'_, Option<PathBuf>>> = vec![
-        Box::new(|| xcrun_prefetch_query(host, &["--find", "clang"])),
-        Box::new(|| xcrun_prefetch_query(host, &["--find", "ld"])),
+        Box::new(|| apple_tools.resolve(host, &["--find", "clang"])),
+        Box::new(|| apple_tools.resolve(host, &["--find", "ld"])),
     ];
     if has_cxx {
         jobs.push(Box::new(|| {
-            xcrun_prefetch_query(host, &["--find", "clang++"])
+            apple_tools.resolve(host, &["--find", "clang++"])
         }));
     }
     if known_sdk.is_none() {
-        jobs.push(Box::new(|| {
-            xcrun_prefetch_query(host, &["--show-sdk-path"])
-        }));
+        jobs.push(Box::new(|| apple_tools.resolve(host, &["--show-sdk-path"])));
     }
     let mut results = concurrent::run_all(jobs).into_iter();
     let clang = results.next().flatten().flatten();

@@ -9,16 +9,13 @@
 //! stream), an unchanged executable, and an unchanged platform state. Otherwise the
 //! module runs its own query.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use rcmake_base::BString;
 use rcmake_host::{CommandSpec, Host, Input, Output, RunRequest};
 use rcmake_store::Digest;
 
 use super::{ObservedLaunch, PlatformQueries, Query, launch_observed, query};
-use crate::configure::try_compile::plan::process_environment;
 
 type Started = (Query, JoinHandle<ObservedLaunch>);
 
@@ -58,178 +55,156 @@ impl Drop for Prefetched {
     }
 }
 
-/// Locale variables that CMake sets to `C` around compiler identification and ABI
-/// detection (`CMakeDetermineCompilerId.cmake`, `CMakeDetermineCompilerABI.cmake`).
-const PROBE_LOCALE: [&str; 3] = ["LC_ALL", "LC_MESSAGES", "LANG"];
-
-/// Return the environments in which a configure session asks platform queries.
-///
-/// The session starts in `environment`. CMake then sets the probe locale to `C`
-/// and later restores each variable, which leaves an absent variable present and
-/// empty on POSIX hosts. Journaled try-compile children ask their queries with
-/// shell metadata removed (`process_environment`). Other callers ask with the
-/// complete environment.
-fn query_environments(
-    environment: &[(BString, BString)],
-    journaled_probes: bool,
-) -> Vec<Vec<(BString, BString)>> {
-    let with = |value: Option<&[u8]>| -> Vec<(BString, BString)> {
-        let mut map: BTreeMap<BString, BString> = environment.iter().cloned().collect();
-        for name in PROBE_LOCALE {
-            match value {
-                Some(value) => {
-                    map.insert(name.into(), value.into());
-                }
-                None => {
-                    map.entry(name.into()).or_default();
-                }
-            }
-        }
-        map.into_iter().collect()
-    };
-    let probe = with(Some(b"C"));
-    let restored = if cfg!(windows) {
-        environment.to_vec()
-    } else {
-        with(None)
-    };
-    let processed = |mut environment: Vec<(BString, BString)>| {
-        process_environment(&mut environment);
-        environment
-    };
-    let mut environments = vec![environment.to_vec(), restored.clone()];
-    if journaled_probes {
-        environments.extend([processed(probe), processed(restored)]);
-    } else {
-        environments.push(probe);
-    }
-    environments
-}
-
 impl PlatformQueries {
-    /// Start the queries that the Darwin platform modules run, in each environment
-    /// that the session asks them in.
+    /// Start the Darwin platform queries and the restored-locale Homebrew query.
     ///
     /// A later query takes a started result only for an equal key and an equal
     /// program digest, so an unused result changes nothing.
-    pub(in crate::configure) fn prefetch(
-        &self,
-        host: &Arc<dyn Host>,
-        warm_replay: bool,
-        journaled_probes: bool,
-    ) {
+    pub(in crate::configure) fn prefetch(&self, host: &Arc<dyn Host>, warm_replay: bool) {
         let cwd = host.initial_cwd();
         let Ok(mut pending) = self.1.0.lock() else {
             return;
         };
-        for env in query_environments(&host.env_all(), journaled_probes) {
-            for (program, args, stderr, receipt) in [
-                (
-                    "xcode-select",
-                    ["-print-path"].as_slice(),
-                    Output::Capture,
-                    false,
-                ),
-                (
-                    "sysctl",
-                    &["-q", "hw.optional.arm64"],
-                    Output::Capture,
-                    true,
-                ),
-                ("xcrun", &["--show-sdk-path"], Output::Capture, false),
-                ("sw_vers", &["-productVersion"], Output::Inherit, true),
-                ("brew", &["--prefix"], Output::Inherit, false),
-                ("/usr/bin/uname", &["-r"], Output::Null, true),
-                ("/usr/bin/uname", &["-m"], Output::Null, false),
-            ] {
-                if warm_replay && receipt {
-                    continue;
-                }
-                let request = RunRequest {
-                    pipeline: vec![CommandSpec {
-                        program: program.into(),
-                        args: args.iter().map(|&arg| arg.into()).collect(),
-                    }],
-                    cwd: cwd.clone(),
-                    env: env.clone(),
-                    stdin: Input::Inherit,
-                    stdout: Output::Capture,
-                    stderr,
-                    timeout: None,
-                    tee: false,
-                    default_error_mode: false,
-                };
-                let Some(key) = query(host.as_ref(), &request).filter(|key| !key.is_absent())
-                else {
-                    continue;
-                };
-                if pending.iter().any(|(started, _)| *started == key) {
-                    continue;
-                }
-                let worker = Arc::clone(host);
-                let digests = self.3.clone();
-                let started = key.clone();
-                if let Ok(handle) = std::thread::Builder::new()
-                    .name("rcmake-platform-query".into())
-                    .spawn(move || {
-                        launch_observed(digests.as_deref(), worker.as_ref(), &started, &request)
-                    })
-                {
-                    pending.push((key, handle));
-                }
+        let env = host.env_all();
+        for (program, args, stderr, receipt) in [
+            (
+                "xcode-select",
+                ["-print-path"].as_slice(),
+                Output::Capture,
+                false,
+            ),
+            (
+                "sysctl",
+                &["-q", "hw.optional.arm64"],
+                Output::Capture,
+                true,
+            ),
+            ("xcrun", &["--show-sdk-path"], Output::Capture, false),
+            ("sw_vers", &["-productVersion"], Output::Inherit, true),
+            ("brew", &["--prefix"], Output::Inherit, false),
+            ("/usr/bin/uname", &["-r"], Output::Null, true),
+            ("/usr/bin/uname", &["-m"], Output::Null, false),
+        ] {
+            if warm_replay && receipt {
+                continue;
             }
+            let request = RunRequest {
+                pipeline: vec![CommandSpec {
+                    program: program.into(),
+                    args: args.iter().map(|&arg| arg.into()).collect(),
+                }],
+                cwd: cwd.clone(),
+                env: env.clone(),
+                stdin: Input::Inherit,
+                stdout: Output::Capture,
+                stderr,
+                timeout: None,
+                tee: false,
+                default_error_mode: false,
+            };
+            if program == "brew" {
+                let mut restored = request.clone();
+                // CMake restores absent compiler-ID locale variables to empty values.
+                for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+                    if !restored.env.iter().any(|(key, _)| key == name) {
+                        restored.env.push((name.into(), Default::default()));
+                    }
+                }
+                restored
+                    .env
+                    .sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+                self.start_query(host, &mut pending, restored);
+            }
+            self.start_query(host, &mut pending, request);
+        }
+    }
+
+    fn start_query(&self, host: &Arc<dyn Host>, pending: &mut Vec<Started>, request: RunRequest) {
+        let Some(key) = query(host.as_ref(), &request).filter(|key| !key.is_absent()) else {
+            return;
+        };
+        if pending.iter().any(|(started, _)| *started == key) {
+            return;
+        }
+        let worker = Arc::clone(host);
+        let digests = self.3.clone();
+        let started = key.clone();
+        if let Ok(handle) = std::thread::Builder::new()
+            .name("rcmake-platform-query".into())
+            .spawn(move || launch_observed(digests.as_deref(), worker.as_ref(), &started, &request))
+        {
+            pending.push((key, handle));
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
+    use rcmake_host::{HostError, HostResult, ProcessResult, PureHost, RunOutput};
+    use rcmake_store::file_digest;
+    use std::path::Path;
+
     use super::*;
 
-    fn pairs(items: &[(&str, &str)]) -> Vec<(BString, BString)> {
-        items
-            .iter()
-            .map(|&(name, value)| (name.into(), value.into()))
-            .collect()
-    }
-
     #[test]
-    fn query_environments_follow_the_cmake_locale_changes() {
-        let start = pairs(&[("HOME", "/home"), ("LANG", "en_US.UTF-8"), ("PWD", "/work")]);
-        let probe = pairs(&[
-            ("HOME", "/home"),
-            ("LANG", "C"),
-            ("LC_ALL", "C"),
-            ("LC_MESSAGES", "C"),
-        ]);
-        let restored = if cfg!(windows) {
-            start.clone()
-        } else {
-            pairs(&[
-                ("HOME", "/home"),
-                ("LANG", "en_US.UTF-8"),
-                ("LC_ALL", ""),
-                ("LC_MESSAGES", ""),
-                ("PWD", "/work"),
-            ])
-        };
-        let mut restored_processed = restored.clone();
-        process_environment(&mut restored_processed);
+    fn homebrew_prefetch_covers_restored_empty_locales() -> HostResult<()> {
+        let host = Arc::new(PureHost::default());
+        let brew = Path::new("/opt/homebrew/bin/brew");
+        host.seed_file(brew, b"brew")?;
+        host.set_permissions(brew, 0o755)?;
+        host.env_set(b"PATH", Some(b"/opt/homebrew/bin"));
+        host.env_set(b"LANG", Some(b"en_US.UTF-8"));
+        host.set_command_handler(|_, request, _| {
+            let empty_locale = |name: &str| {
+                request
+                    .env
+                    .iter()
+                    .any(|(key, value)| key == name && value.is_empty())
+            };
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                stdout: if empty_locale("LC_ALL") && empty_locale("LC_MESSAGES") {
+                    b"/opt/homebrew/restored\n".to_vec()
+                } else {
+                    b"/opt/homebrew/initial\n".to_vec()
+                },
+                ..RunOutput::default()
+            })
+        })?;
+        let queries = PlatformQueries::default();
+        let dyn_host: Arc<dyn Host> = host.clone();
+        queries.prefetch(&dyn_host, false);
 
-        assert_eq!(
-            query_environments(&start, true),
-            vec![
-                start.clone(),
-                restored.clone(),
-                probe.clone(),
-                restored_processed
-            ]
-        );
-        let mut probe_complete = probe;
-        probe_complete.push(("PWD".into(), "/work".into()));
-        assert_eq!(
-            query_environments(&start, false),
-            vec![start, restored, probe_complete]
-        );
+        let digest = file_digest(host.as_ref(), brew)
+            .map_err(|err| HostError::unsupported(err.to_string()))?;
+        let mut request = RunRequest {
+            pipeline: vec![CommandSpec {
+                program: "brew".into(),
+                args: vec!["--prefix".into()],
+            }],
+            cwd: host.initial_cwd(),
+            env: host.env_all(),
+            stdin: Input::Inherit,
+            stdout: Output::Capture,
+            stderr: Output::Inherit,
+            timeout: None,
+            tee: false,
+            default_error_mode: false,
+        };
+        let take = |request: &RunRequest| -> HostResult<Vec<u8>> {
+            let key = query(host.as_ref(), request)
+                .ok_or_else(|| HostError::unsupported("Expected a Homebrew query key."))?;
+            let observed = queries
+                .1
+                .take(&key, digest)
+                .ok_or_else(|| HostError::unsupported("Expected a prefetched Homebrew result."))?;
+            Ok(observed.output?.stdout)
+        };
+        assert_eq!(take(&request)?, b"/opt/homebrew/initial\n");
+        host.env_set(b"LC_ALL", Some(b""));
+        host.env_set(b"LC_MESSAGES", Some(b""));
+        request.env = host.env_all();
+        assert_eq!(take(&request)?, b"/opt/homebrew/restored\n");
+        Ok(())
     }
 }

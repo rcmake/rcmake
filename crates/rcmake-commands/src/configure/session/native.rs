@@ -128,7 +128,7 @@ impl NativeSession {
                             metadata.kind == FileKind::File
                                 && metadata.len <= ConfigureSnapshot::<()>::frame_limit() as u64
                         });
-                queries.prefetch(&self.host(), warm_replay, self.probe.is_some());
+                queries.prefetch(&self.host(), warm_replay);
                 queries
             });
             interp.add_session_data(Arc::clone(queries));
@@ -157,7 +157,6 @@ impl NativeSession {
         if let Some(probe) = &self.probe {
             interp.add_session_data(Arc::clone(probe));
             interp.add_session_data(Arc::new(probe.shared_executable_digest()));
-            probe.start_pool(interp, &self.services);
         }
         let outcome = self.evaluate(interp, source, build, preloads);
         if let Some(probe) = &self.probe {

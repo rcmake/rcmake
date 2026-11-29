@@ -242,10 +242,13 @@ pub(super) fn admit_link(flag: &[u8]) -> bool {
 
 type ToolKey = (PathBuf, PathBuf, BString, bool, Digest);
 
+pub(super) use toolchain::AppleToolQueries;
+
 #[derive(Default)]
 pub(super) struct SessionEvidence {
     tools: Mutex<BTreeMap<ToolKey, Arc<ToolchainEvidence>>>,
     searches: Arc<SearchMemo>,
+    pub(super) apple_tools: Arc<AppleToolQueries>,
 }
 
 #[derive(Clone)]
@@ -323,6 +326,7 @@ impl CompilerEvidence {
                         cxx,
                         Arc::clone(memo),
                         previous,
+                        &session.apple_tools,
                     )
                 },
                 || platform_snapshot(host.as_ref(), cx, env),

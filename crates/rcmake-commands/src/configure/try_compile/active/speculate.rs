@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use rcmake_base::{BString, list};
-use rcmake_eval::{Cx, Interp, ProbeCacheMode, Services};
+use rcmake_eval::{Cx, ProbeCacheMode};
 use rcmake_host::{FileKind, Follow, Host, HostError, HostResult, ReadRange, WriteMode, path};
 
 use crate::configure::lookahead::{
@@ -198,9 +198,10 @@ fn isolated_scratch_parent(host: &dyn Host, source: &Path, build: &Path) -> Opti
 }
 
 impl ProbeRuntime {
-    pub(in crate::configure) fn start_pool(&self, interp: &mut Interp, services: &Services) {
+    pub(super) fn start_pool(&self, cx: &Cx<'_>) {
         if matches!(self.mode, ProbeCacheMode::Verify | ProbeCacheMode::ReadOnly)
-            || interp.has_command_observers()
+            || cx.observes_commands()
+            || self.pool_started.set(()).is_err()
         {
             return;
         }
@@ -211,12 +212,12 @@ impl ProbeRuntime {
         {
             return;
         }
-        let memory = physical_memory(host);
-        let limit = job_limit(host, memory, services.speed.probe_jobs);
-        if limit.requested <= 1 {
+        if job_limit(host, 0, self.probe_jobs).requested <= 1 {
             return;
         }
-        let cancel = services.cancel.clone().unwrap_or_default();
+        let memory = physical_memory(host);
+        let limit = job_limit(host, memory, self.probe_jobs);
+        let cancel = self.cancel.clone().unwrap_or_default();
         if self.mode == ProbeCacheMode::ReadWrite
             && limit.effective > 1
             && let Some(publisher) = ProbePublisher::spawn(
@@ -254,8 +255,7 @@ impl ProbeRuntime {
             process_verifier: None,
             store_generation: Arc::clone(&self.store_generation),
         });
-        let pool = ProbePool::spawn(context, memory, services.speed.probe_jobs, cancel);
-        interp.add_session_data(pool.queue());
+        let pool = ProbePool::spawn(context, memory, self.probe_jobs, cancel);
         let previous = self
             .pool
             .lock()
@@ -264,6 +264,10 @@ impl ProbeRuntime {
         if let Some(previous) = previous {
             previous.finish(None, &self.build);
         }
+    }
+
+    pub(super) fn probe_queue(&self) -> Option<ProbeQueue> {
+        Some(self.pool.lock().ok()?.as_ref()?.pool.queue())
     }
 
     pub(in crate::configure) fn end_configure(&self, ok: bool) {
@@ -384,7 +388,7 @@ impl PreparedProbe {
         if cx.observes_commands() || cx.trace_config().is_some() {
             return;
         }
-        let Some(queue) = cx.session_data::<ProbeQueue>().cloned() else {
+        let Some(queue) = self.runtime.probe_queue() else {
             return;
         };
         if !queue.has_capacity() {

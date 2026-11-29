@@ -484,6 +484,7 @@ impl<'a> SnapshotEnvHost<'a> {
 
 impl Host for SnapshotEnvHost<'_> {
     rcmake_host::forward_host!(inner, fs, process, services);
+    rcmake_host::forward_host!(@method inner, write_access_denied(p: &::std::path::Path) -> bool);
 
     fn directory_times_track_names(&self) -> bool {
         self.inner.directory_times_track_names()
