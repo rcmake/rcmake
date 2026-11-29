@@ -541,19 +541,22 @@ fn condition_checks_paths_using_policies_and_the_host() {
         .set_permissions(Path::new("/work/write_only"), 0o200)
         .unwrap();
     env.set("as_path", "old");
+    // Windows has no POSIX read or execute bits. There, CMake reports each
+    // existing file as readable, and each readable file as executable.
+    let windows = cfg!(windows);
     assert_conditions(
         &mut env,
         &[
             ("EXISTS old", true),
-            ("EXISTS write_only", false),
-            ("IS_READABLE write_only", false),
+            ("EXISTS write_only", windows),
+            ("IS_READABLE write_only", windows),
             ("EXISTS as_path", false),
             ("EXISTS link", false),
             (r#"EXISTS """#, false),
             ("IS_READABLE old", true),
             ("IS_WRITABLE old", false),
             ("IS_WRITABLE new", true),
-            ("IS_EXECUTABLE old", false),
+            ("IS_EXECUTABLE old", windows),
             ("IS_EXECUTABLE new", true),
             ("IS_DIRECTORY folder", true),
             ("IS_DIRECTORY old", false),

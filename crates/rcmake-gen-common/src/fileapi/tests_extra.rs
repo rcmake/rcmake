@@ -1636,12 +1636,14 @@ fn codemodel_source_group_precedence_unity_backtrace_and_cross_order_dependencie
     assert_eq!(group_of(b"fs_prop.h"), Some(br"FileSet\Prop".as_slice()));
     assert_eq!(group_of(b"fs.h"), Some(br"FileSet\Cmd".as_slice()));
     assert_eq!(group_of(b"plain_header"), Some(b"Header Files".as_slice()));
-    let backslash_path: &[u8] = if cfg!(windows) {
-        b"back/slash.c"
+    // CMake matches the regex against the full source path. On Windows,
+    // `CollapseFullPath` changes `\` to `/`, so `[\]` cannot match there.
+    let (backslash_path, backslash_group): (&[u8], &[u8]) = if cfg!(windows) {
+        (b"back/slash.c", b"RegexAll")
     } else {
-        br"back\slash.c"
+        (br"back\slash.c", b"Backslash")
     };
-    assert_eq!(group_of(backslash_path), Some(b"Backslash".as_slice()));
+    assert_eq!(group_of(backslash_path), Some(backslash_group));
     assert_eq!(group_of(b"a.c"), Some(b"RegexAll".as_slice()));
     assert_eq!(group_of(long_name.as_bytes()), Some(b"".as_slice()));
 

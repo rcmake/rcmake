@@ -15,7 +15,7 @@ use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rcmake_winproc::{
     ProcessHandle, SpawnedProcess, build_tool_ancestor, process_snapshot, spawn_detached_isolated,
@@ -24,6 +24,11 @@ use rcmake_winproc::{
 const HELPER_ENV: &str = "RCMAKE_WINPROC_TEST_HELPER";
 const PID_MARKER: &str = "RCMAKE_WINPROC_CHILD_PID=";
 const SLEEP_SECONDS: u64 = 5;
+/// How long G may still run after EOF. Windows closes the handles of an
+/// exiting process before it signals the process object, so G can be seen
+/// running for a short time after EOF. G sleeps `SLEEP_SECONDS`, so a child
+/// that still runs after this grace did not hold the pipe.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
 
 fn helper_mode() -> Option<String> {
     std::env::var(HELPER_ENV).ok()
@@ -83,8 +88,20 @@ fn helper_spawns_sleeper() -> io::Result<()> {
     Ok(())
 }
 
+/// Whether `handle` still runs `EXIT_GRACE` after the call.
+fn runs_after_grace(handle: &ProcessHandle) -> io::Result<bool> {
+    let start = Instant::now();
+    while handle.is_running()? {
+        if start.elapsed() >= EXIT_GRACE {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(false)
+}
+
 /// Run helper H in `mode` with stdout on a new pipe. Read the pipe to EOF.
-/// Return G's PID and whether G still ran when EOF came.
+/// Return G's PID and whether G still ran `EXIT_GRACE` after EOF.
 fn run_pipe_case(mode: &str) -> io::Result<(u32, bool)> {
     let (reader, writer) = io::pipe()?;
     let mut helper = {
@@ -118,7 +135,7 @@ fn run_pipe_case(mode: &str) -> io::Result<(u32, bool)> {
     let status = helper.wait()?;
     assert!(status.success(), "helper failed: {status}\n{output}");
     let (pid, handle) = child.ok_or_else(|| io::Error::other(format!("no PID in:\n{output}")))?;
-    let running = handle.is_running()?;
+    let running = runs_after_grace(&handle)?;
     handle.wait()?;
     Ok((pid, running))
 }

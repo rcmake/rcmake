@@ -475,6 +475,12 @@ mod tests {
     fn prefetched_include_search_serves_only_an_identical_key() -> rcmake_host::HostResult<()> {
         use rcmake_host::{ProcessResult, PureHost};
 
+        // The parser keeps only directories that are absolute on the host.
+        let include = if cfg!(windows) {
+            "C:/sdk/usr/include"
+        } else {
+            "/sdk/usr/include"
+        };
         let host = Arc::new(PureHost::default());
         let seen = Arc::new(Mutex::new(Vec::new()));
         let record = Arc::clone(&seen);
@@ -490,9 +496,10 @@ mod tests {
                 seen.push((thread, locale));
             }
             Ok(RunOutput {
-                stderr:
-                    b"#include <...> search starts here:\n /sdk/usr/include\nEnd of search list.\n"
-                        .to_vec(),
+                stderr: format!(
+                    "#include <...> search starts here:\n {include}\nEnd of search list.\n"
+                )
+                .into_bytes(),
                 results: vec![ProcessResult::Exited(0)],
                 ..Default::default()
             })
@@ -523,7 +530,7 @@ mod tests {
         assert_eq!(memo.take_pending(&key(other, &probe)), None);
         assert_eq!(
             memo.take_pending(&key(arm64(), &probe)),
-            Some(vec![PathBuf::from("/sdk/usr/include")])
+            Some(vec![PathBuf::from(include)])
         );
         assert_eq!(memo.take_pending(&key(arm64(), &probe)), None);
 

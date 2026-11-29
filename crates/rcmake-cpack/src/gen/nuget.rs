@@ -271,7 +271,8 @@ mod tests {
         )
         .unwrap();
 
-        let fake_nuget = root.join(format!("nuget{}", std::env::consts::EXE_SUFFIX));
+        // `find_program` tries no `.exe` suffix on the `PureOS` host system.
+        let fake_nuget = root.join("nuget");
         host.write(&fake_nuget, b"#!/bin/sh\n", WriteMode::Truncate)
             .unwrap();
         host.set_permissions(&fake_nuget, 0o755).unwrap();

@@ -711,7 +711,9 @@ fn vs_package_restore_uses_preset_and_cli_modes() {
     for (name, value) in [
         ("lib_REQUIRES_VS_PACKAGE_RESTORE", Some("ON")),
         ("app_REQUIRES_VS_PACKAGE_RESTORE", Some("ON")),
-        ("ALL_BUILD_REQUIRES_VS_PACKAGE_RESTORE", Some("ON")),
+        // CMake's `UpdateCache` checks only the package references of a
+        // direct dependency. `ALL_BUILD` depends on `app`, which has none.
+        ("ALL_BUILD_REQUIRES_VS_PACKAGE_RESTORE", None),
         ("plain_REQUIRES_VS_PACKAGE_RESTORE", None),
     ] {
         assert_eq!(

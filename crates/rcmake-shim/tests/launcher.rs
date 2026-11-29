@@ -297,7 +297,8 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/argv.txt" "${out}")
         "expected CMAKE_ARGV0 to preserve cmake shim name, got: {argv0:?}"
     );
 
-    let recorded = fs::read_to_string(stage.work_dir.join("argv.txt"))?;
+    // `file(WRITE)` writes in text mode, so Windows lines end in CRLF.
+    let recorded = fs::read_to_string(stage.work_dir.join("argv.txt"))?.replace("\r\n", "\n");
     // Index 0 = cmake shim, 1 = -P, 2 = script, 3 = --, 4.. = weird_args verbatim.
     for (idx, expected) in weird_args.iter().enumerate() {
         let needle = format!("{}=<{expected}>\n", idx + 4);

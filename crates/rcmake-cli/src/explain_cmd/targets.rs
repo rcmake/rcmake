@@ -738,9 +738,22 @@ mod tests {
 
     use super::*;
 
+    /// Host-absolute work root: `C:/work` on Windows and `/work` elsewhere.
+    const WORK: &str = if cfg!(windows) { "C:/work" } else { "/work" };
+
+    /// `rel` under [`WORK`].
+    fn work(rel: &str) -> PathBuf {
+        PathBuf::from(format!("{WORK}/{rel}"))
+    }
+
+    /// `text` with each `/work/` path moved under [`WORK`].
+    fn at_work(text: &str) -> Vec<u8> {
+        text.replace("/work/", &format!("{WORK}/")).into_bytes()
+    }
+
     fn seed_multi_target_project(host: &PureHost) {
         host.seed_file(
-            Path::new("/work/src/CMakeLists.txt"),
+            &work("src/CMakeLists.txt"),
             br#"cmake_minimum_required(VERSION 4.5)
 set(CMAKE_SYSTEM Generic)
 set(CMAKE_SYSTEM_LOADED 1)
@@ -755,28 +768,25 @@ add_subdirectory(sub)
         )
         .unwrap();
         host.seed_file(
-            Path::new("/work/src/sub/CMakeLists.txt"),
+            &work("src/sub/CMakeLists.txt"),
             b"add_library(sublib INTERFACE)\n",
         )
         .unwrap();
-        host.seed_file(
-            Path::new("/work/data/Modules/CMakeDetermineSystem.cmake"),
-            b"",
-        )
-        .unwrap();
+        host.seed_file(&work("data/Modules/CMakeDetermineSystem.cmake"), b"")
+            .unwrap();
         host.env_set(b"RCMAKE_VENDORED_DATA_ROOT", Some(b"data"));
     }
 
     #[test]
     fn evaluates_targets_in_memory_and_filters_imported_and_utility_by_default() {
         let host = Arc::new(PureHost::new(
-            PathBuf::from("/work"),
+            PathBuf::from(WORK),
             PathBuf::from("/bin/rcmake"),
         ));
         seed_multi_target_project(&host);
         host.seed_file(
-            Path::new("/work/out/CMakeCache.txt"),
-            b"CMAKE_HOME_DIRECTORY:INTERNAL=/work/src\nCMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_BUILD_TYPE:STRING=Debug\n",
+            &work("out/CMakeCache.txt"),
+            &at_work("CMAKE_HOME_DIRECTORY:INTERNAL=/work/src\nCMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_BUILD_TYPE:STRING=Debug\n"),
         )
         .unwrap();
 
@@ -804,14 +814,14 @@ add_subdirectory(sub)
 
         // `--all` + `--json` includes imported and utility targets.
         let host2 = Arc::new(PureHost::new(
-            PathBuf::from("/work"),
+            PathBuf::from(WORK),
             PathBuf::from("/bin/rcmake"),
         ));
         seed_multi_target_project(&host2);
         host2
             .seed_file(
-                Path::new("/work/out/CMakeCache.txt"),
-                b"CMAKE_HOME_DIRECTORY:INTERNAL=/work/src\nCMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_BUILD_TYPE:STRING=Debug\n",
+                &work("out/CMakeCache.txt"),
+                &at_work("CMAKE_HOME_DIRECTORY:INTERNAL=/work/src\nCMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_BUILD_TYPE:STRING=Debug\n"),
             )
             .unwrap();
         let code = crate::explain_cmd::run(
@@ -851,15 +861,15 @@ add_subdirectory(sub)
     #[test]
     fn reads_fresh_fileapi_codemodel_without_reevaluating() {
         let host = Arc::new(PureHost::new(
-            PathBuf::from("/work"),
+            PathBuf::from(WORK),
             PathBuf::from("/bin/rcmake"),
         ));
         host.seed_file(
-            Path::new("/work/out/CMakeCache.txt"),
-            b"CMAKE_HOME_DIRECTORY:INTERNAL=/work/src\nCMAKE_GENERATOR:INTERNAL=Ninja Multi-Config\nCMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n",
+            &work("out/CMakeCache.txt"),
+            &at_work("CMAKE_HOME_DIRECTORY:INTERNAL=/work/src\nCMAKE_GENERATOR:INTERNAL=Ninja Multi-Config\nCMAKE_CONFIGURATION_TYPES:STRING=Debug;Release\n"),
         )
         .unwrap();
-        let reply = Path::new("/work/out/.cmake/api/v1/reply");
+        let reply = &work("out/.cmake/api/v1/reply");
         host.create_dir_all(reply).unwrap();
         host.write(
             &reply.join("index-2026-01-01T00-00-00-0000.json"),
@@ -869,7 +879,8 @@ add_subdirectory(sub)
         .unwrap();
         host.write(
             &reply.join("codemodel-v2-abc.json"),
-            br#"{
+            &at_work(
+                r#"{
   "version": { "major": 2, "minor": 12 },
   "paths": { "source": "/work/src", "build": "/work/out" },
   "configurations": [
@@ -893,6 +904,7 @@ add_subdirectory(sub)
     }
   ]
 }"#,
+            ),
             HostWriteMode::Truncate,
         )
         .unwrap();
@@ -985,7 +997,7 @@ add_subdirectory(sub)
     #[test]
     fn evaluates_unconfigured_source_dir_with_dash_s_without_writing() {
         let host = Arc::new(PureHost::new(
-            PathBuf::from("/work"),
+            PathBuf::from(WORK),
             PathBuf::from("/bin/rcmake"),
         ));
         seed_multi_target_project(&host);
@@ -1000,8 +1012,7 @@ add_subdirectory(sub)
         assert!(stdout.contains("api"), "{stdout}");
         assert!(stdout.contains("sublib"), "{stdout}");
         assert!(
-            host.metadata(Path::new("/work/src/build"), Follow::Yes)
-                .is_err(),
+            host.metadata(&work("src/build"), Follow::Yes).is_err(),
             "overlay evaluation must not write to disk"
         );
     }
@@ -1010,16 +1021,16 @@ add_subdirectory(sub)
     fn codemodel_below_2_9_and_malformed_entries_fall_back_to_overlay_evaluation() {
         // 1. Codemodel 2.8 (without --all) falls back so header-only INTERFACE targets are not lost.
         let host = Arc::new(PureHost::new(
-            PathBuf::from("/work"),
+            PathBuf::from(WORK),
             PathBuf::from("/bin/rcmake"),
         ));
         seed_multi_target_project(&host);
         host.seed_file(
-            Path::new("/work/out/CMakeCache.txt"),
-            b"CMAKE_HOME_DIRECTORY:INTERNAL=/work/src\nCMAKE_GENERATOR:INTERNAL=Ninja\n",
+            &work("out/CMakeCache.txt"),
+            &at_work("CMAKE_HOME_DIRECTORY:INTERNAL=/work/src\nCMAKE_GENERATOR:INTERNAL=Ninja\n"),
         )
         .unwrap();
-        let reply = Path::new("/work/out/.cmake/api/v1/reply");
+        let reply = &work("out/.cmake/api/v1/reply");
         host.create_dir_all(reply).unwrap();
         host.write(
             &reply.join("index-2026-01-01T00-00-00-0000.json"),
@@ -1029,7 +1040,7 @@ add_subdirectory(sub)
         .unwrap();
         host.write(
             &reply.join("codemodel-v2-old.json"),
-            br#"{"version":{"major":2,"minor":8},"paths":{"source":"/work/src","build":"/work/out"},"configurations":[{"name":"","directories":[{"source":"."}],"targets":[]}]}"#,
+            &at_work(r#"{"version":{"major":2,"minor":8},"paths":{"source":"/work/src","build":"/work/out"},"configurations":[{"name":"","directories":[{"source":"."}],"targets":[]}]}"#),
             HostWriteMode::Truncate,
         )
         .unwrap();
@@ -1067,14 +1078,16 @@ add_subdirectory(sub)
 
         // 2. Malformed File API target entry (missing `type`) falls back instead of dropping targets.
         let host2 = Arc::new(PureHost::new(
-            PathBuf::from("/work"),
+            PathBuf::from(WORK),
             PathBuf::from("/bin/rcmake"),
         ));
         seed_multi_target_project(&host2);
         host2
             .seed_file(
-                Path::new("/work/out/CMakeCache.txt"),
-                b"CMAKE_HOME_DIRECTORY:INTERNAL=/work/src\nCMAKE_GENERATOR:INTERNAL=Ninja\n",
+                &work("out/CMakeCache.txt"),
+                &at_work(
+                    "CMAKE_HOME_DIRECTORY:INTERNAL=/work/src\nCMAKE_GENERATOR:INTERNAL=Ninja\n",
+                ),
             )
             .unwrap();
         host2.create_dir_all(reply).unwrap();
@@ -1088,7 +1101,7 @@ add_subdirectory(sub)
         host2
             .write(
                 &reply.join("codemodel-v2-bad.json"),
-                br#"{"version":{"major":2,"minor":12},"paths":{"source":"/work/src","build":"/work/out"},"configurations":[{"name":"","directories":[{"source":"."}],"targets":[{"name":"broken","directoryIndex":0,"jsonFile":"target-broken.json"}]}]}"#,
+                &at_work(r#"{"version":{"major":2,"minor":12},"paths":{"source":"/work/src","build":"/work/out"},"configurations":[{"name":"","directories":[{"source":"."}],"targets":[{"name":"broken","directoryIndex":0,"jsonFile":"target-broken.json"}]}]}"#),
                 HostWriteMode::Truncate,
             )
             .unwrap();
@@ -1125,11 +1138,11 @@ add_subdirectory(sub)
     #[test]
     fn json_reports_complete_false_when_overlay_denies_project_subprocess() {
         let host = Arc::new(PureHost::new(
-            PathBuf::from("/work"),
+            PathBuf::from(WORK),
             PathBuf::from("/bin/rcmake"),
         ));
         host.seed_file(
-            Path::new("/work/src/CMakeLists.txt"),
+            &work("src/CMakeLists.txt"),
             br#"cmake_minimum_required(VERSION 4.5)
 set(CMAKE_SYSTEM Generic)
 set(CMAKE_SYSTEM_LOADED 1)
@@ -1141,11 +1154,8 @@ add_library(app INTERFACE)
 "#,
         )
         .unwrap();
-        host.seed_file(
-            Path::new("/work/data/Modules/CMakeDetermineSystem.cmake"),
-            b"",
-        )
-        .unwrap();
+        host.seed_file(&work("data/Modules/CMakeDetermineSystem.cmake"), b"")
+            .unwrap();
         host.env_set(b"RCMAKE_VENDORED_DATA_ROOT", Some(b"data"));
 
         let code = crate::explain_cmd::run(

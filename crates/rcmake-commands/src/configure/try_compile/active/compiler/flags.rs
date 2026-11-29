@@ -819,6 +819,13 @@ mod tests {
     #[test]
     fn classify_admits_safe_pie_and_qtbase_compiler_linker_flags() {
         let cwd = Path::new(if cfg!(windows) { "C:/work" } else { "/work" });
+        // Path arguments must be absolute on the host.
+        let sdk = if cfg!(windows) { "C:/SDK" } else { "/SDK" };
+        let (frameworks, libs, sysroot) = (
+            format!("-F{sdk}/Frameworks"),
+            format!("-L{sdk}/lib"),
+            format!("--sysroot={sdk}"),
+        );
         let link = |extra: &[&str]| {
             ["probe.o", "-o", "probe"]
                 .into_iter()
@@ -845,12 +852,12 @@ mod tests {
                 "-arch",
                 "arm64",
                 "-isysroot",
-                "/SDK",
+                sdk,
                 "-mmacosx-version-min=12.0",
                 "-framework",
                 "CoreFoundation",
-                "-F/SDK/Frameworks",
-                "-L/SDK/lib",
+                &frameworks,
+                &libs,
                 "-lz",
             ],
             &["-rdynamic", "-Wl,-Bsymbolic-functions"],
@@ -871,7 +878,7 @@ mod tests {
         for safe in [
             &["-fPIE", "-fPIC", "-std=gnu++20", "-O2", "-g2", "-Wall"][..],
             &["-D", "HAVE_FOO=1", "-U", "OLD_BAR"],
-            &["--sysroot=/SDK", "-arch", "arm64e", "-stdlib=libc++"],
+            &[&sysroot, "-arch", "arm64e", "-stdlib=libc++"],
             &[
                 "-fcf-protection=full",
                 "-fstack-protector-strong",

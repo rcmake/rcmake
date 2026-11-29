@@ -557,6 +557,7 @@ fn patch_elf_rpaths(
 
 #[cfg(test)]
 mod tests {
+    use std::env::consts::EXE_SUFFIX;
     use std::sync::Arc;
 
     use rcmake_base::BString;
@@ -593,7 +594,7 @@ mod tests {
         )
         .unwrap();
 
-        let tool = root.join("bin/appimagetool");
+        let tool = root.join(format!("bin/appimagetool{EXE_SUFFIX}"));
         host.create_dir_all(&root.join("bin")).unwrap();
         host.write(&tool, b"#!/bin/sh\n", WriteMode::Truncate)
             .unwrap();
@@ -733,7 +734,7 @@ set(CPACK_INSTALLED_DIRECTORIES "{payload_str};/")
         let bin_dir = root.join("tools");
         host.create_dir_all(&bin_dir).unwrap();
         for tool in ["appimagetool", "patchelf"] {
-            let path = bin_dir.join(tool);
+            let path = bin_dir.join(format!("{tool}{EXE_SUFFIX}"));
             host.write(&path, b"#!/bin/sh\n", WriteMode::Truncate)
                 .unwrap();
             host.set_permissions(&path, 0o755).unwrap();
@@ -746,7 +747,10 @@ set(CPACK_INSTALLED_DIRECTORIES "{payload_str};/")
         host.set_command_handler(move |_, req, _| {
             let cmd = req.pipeline.first().unwrap();
             let prog = String::from_utf8_lossy(cmd.program.as_slice());
-            if prog.ends_with("patchelf") {
+            if prog
+                .strip_suffix(EXE_SUFFIX)
+                .is_some_and(|name| name.ends_with("patchelf"))
+            {
                 patchelf_calls_cmd.lock().unwrap().push(
                     cmd.args
                         .iter()
