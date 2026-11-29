@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -68,10 +69,56 @@ WIDE_SUITES = (
     "Make", "install", "export", "find_package", "SarifOutput", "MaxRecursionDepth", "CMP0054",
     "CMP0057", "CMP0118", "CMP0125", "CMP0126", "CMP0156", "target_link_libraries-ALIAS",
 )
-PROFILES = ("core", "wide", "policies", "all-macos", "linux", "windows")
+EXTENDED_PROFILE_SUITES = {
+    # Keep Android (shard 1/3), CTestResourceAllocation (shard 2/3), and
+    # Tutorial (shard 3/3) on distinct shards under 3-way round-robin sharding.
+    "extended-linux": (
+        "Android", "CTestResourceAllocation", "Tutorial",
+        "Autogen_1", "Autogen_2", "Autogen_3",
+        "Autogen_4", "Autogen_5", "Autogen_6",
+        "Autogen_7", "ctest_memcheck", "Emscripten",
+        "Swift", "Rust", "CPack_APK",
+        "CMP0104", "CTestCoverage", "ctest_coverage",
+        "FindOpenSSL", "FindSWIG", "UseSWIG",
+        "FindRuby", "FindGTK2", "CMakePresets",
+        "FileAPI", "Instrumentation", "CommandLine",
+    ),
+    "extended-macos": (
+        "Android", "CTestResourceAllocation",
+        "Swift", "Tutorial",
+        "Autogen_2", "Autogen_3",
+        "Autogen_4", "Autogen_5",
+        "Autogen_6", "Autogen_7",
+        "ctest_memcheck", "ctest_coverage",
+        "FindOpenSSL", "FindSWIG",
+        "UseSWIG", "FindRuby",
+        "Rust",
+    ),
+    "extended-windows": (
+        "CSharpCustomCommand", "CSharpReferenceImport",
+        "Autogen_2", "Autogen_3",
+        "Autogen_4", "Autogen_5",
+        "Autogen_6", "Autogen_7",
+        "FindOpenSSL", "FindSWIG",
+        "UseSWIG", "FindRuby",
+        "Rust",
+    ),
+}
+EXTENDED_PROFILES = tuple(EXTENDED_PROFILE_SUITES)
+PROFILES = ("core", "wide", "policies", "all-macos", "linux", "windows", *EXTENDED_PROFILES)
+PROFILE_HOSTS = {
+    "all-macos": "Darwin",
+    "linux": "Linux",
+    "windows": "Windows",
+    "extended-macos": "Darwin",
+    "extended-linux": "Linux",
+    "extended-windows": "Windows",
+}
 DEFAULT_TIMEOUT = 180
 CTEST_DEFAULT_TIMEOUT = 1500
 EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+ALL_PLATFORMS = frozenset({"Linux", "Darwin", "Windows"})
+POSIX_PLATFORMS = frozenset({"Linux", "Darwin"})
 MACOS_ONLY = frozenset("""
     AppleSDK AppleSilicon AppleTextStubs CMP0042 CMP0068 CMakePackage Framework
     INSTALL_NAME_DIR MacOSVersions XcFramework XcodeProject XcodeProject-Device XcodeProject-Embed
@@ -90,13 +137,259 @@ WINDOWS_ONLY = VS_SUITES | frozenset("""
 POSIX_ONLY = frozenset(
     "Byproducts CMP0152 CPackSymlinks FindPkgConfig PositionIndependentCode RuntimePath SymlinkTrees".split()
 )
-EXTERNAL_SUITES = frozenset("""
-    Android Autogen_2 Autogen_3 Autogen_4 Autogen_5 Autogen_6 Autogen_7 CMP0104 CMP0129
-    CPack_APK CSharpCustomCommand CSharpReferenceImport CTestCoverage CTestResourceAllocation
-    CUDA_architectures Diab Emscripten FASTBuild FindGTK2 FindMatlab FindOpenSSL FindRuby FindSWIG
-    IAR IncompatibleQt MetaCompileFeatures ObsoleteQtMacros Renesas Rust Swift SYCL TIClang
-    Tutorial UseSWIG ctest_coverage ctest_memcheck
-""".split())
+
+
+@dataclass(frozen=True)
+class SuiteRequirement:
+    """Structured external toolchain or upstream fixture requirements for one suite."""
+
+    platforms: frozenset[str]
+    required_tools: tuple[str, ...]
+    cmake_test_vars: tuple[str, ...]
+    allowed_env_vars: tuple[str, ...]
+    skip_reason: str
+    needs_internal_fixtures: bool = False
+    fixture_targets: tuple[str, ...] = ()
+
+
+_QT6_AUTOGEN_REQUIREMENT = SuiteRequirement(
+    platforms=ALL_PLATFORMS,
+    required_tools=(),
+    cmake_test_vars=("CMake_TEST_Qt6=ON",),
+    allowed_env_vars=("CMAKE_PREFIX_PATH", "Qt6_DIR"),
+    skip_reason="Requires a Qt 6 (or Qt 5) development installation with Widgets and moc/uic/rcc tools.",
+)
+_CUDA_REQUIREMENT = SuiteRequirement(
+    platforms=frozenset({"Linux", "Windows"}),
+    required_tools=("nvcc",),
+    cmake_test_vars=("CMake_TEST_CUDA=NVIDIA",),
+    allowed_env_vars=("CUDA_PATH", "CUDACXX", "CC"),
+    skip_reason="Requires a CUDA compiler toolchain (CMake_TEST_CUDA=NVIDIA or Clang).",
+)
+
+EXTERNAL_SUITE_REQUIREMENTS: dict[str, SuiteRequirement] = {
+    "Android": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=(),
+        cmake_test_vars=("CMake_TEST_ANDROID_NDK",),
+        allowed_env_vars=("ANDROID_NDK_HOME", "ANDROID_SDK_ROOT", "JAVA_HOME"),
+        skip_reason="Requires an Android NDK installation (ANDROID_NDK_HOME / CMake_TEST_ANDROID_NDK).",
+    ),
+    "Autogen_2": _QT6_AUTOGEN_REQUIREMENT,
+    "Autogen_3": _QT6_AUTOGEN_REQUIREMENT,
+    "Autogen_4": _QT6_AUTOGEN_REQUIREMENT,
+    "Autogen_5": _QT6_AUTOGEN_REQUIREMENT,
+    "Autogen_6": _QT6_AUTOGEN_REQUIREMENT,
+    "Autogen_7": _QT6_AUTOGEN_REQUIREMENT,
+    "CMP0104": _CUDA_REQUIREMENT,
+    "CMP0129": SuiteRequirement(
+        platforms=frozenset({"Linux"}),
+        required_tools=("lcc",),
+        cmake_test_vars=("CMake_TEST_Fortran=ON",),
+        allowed_env_vars=("CC", "FC"),
+        skip_reason="Requires the Elbrus LCC compiler toolchain.",
+    ),
+    "CPack_APK": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=("javac",),
+        cmake_test_vars=(
+            "CMake_TEST_CPACK_APK=ON",
+            "CMake_TEST_CPACK_APK_SDK_ROOT",
+            "CMake_TEST_CPACK_APK_TOOLCHAIN_FILE",
+        ),
+        allowed_env_vars=("ANDROID_SDK_ROOT", "ANDROID_NDK_HOME", "JAVA_HOME"),
+        skip_reason="Requires an Android SDK, Android NDK toolchain file, and JDK (JAVA_HOME).",
+    ),
+    "CSharpCustomCommand": SuiteRequirement(
+        platforms=frozenset({"Windows"}),
+        required_tools=("MSBuild.exe",),
+        cmake_test_vars=(),
+        allowed_env_vars=(),
+        skip_reason="Requires Visual Studio MSBuild with the C#/.NET managed workload on Windows.",
+    ),
+    "CSharpReferenceImport": SuiteRequirement(
+        platforms=frozenset({"Windows"}),
+        required_tools=("MSBuild.exe",),
+        cmake_test_vars=(),
+        allowed_env_vars=(),
+        skip_reason="Requires Visual Studio MSBuild with the C#/.NET managed workload on Windows (x64/x86).",
+    ),
+    "CTestCoverage": SuiteRequirement(
+        platforms=POSIX_PLATFORMS,
+        required_tools=("clang", "llvm-cov", "llvm-profdata"),
+        cmake_test_vars=("CMake_TEST_CLANG_COVERAGE=ON",),
+        allowed_env_vars=("CC",),
+        skip_reason="Requires Clang with llvm-cov and llvm-profdata (CMake_TEST_CLANG_COVERAGE=ON).",
+    ),
+    "CTestResourceAllocation": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=(),
+        cmake_test_vars=(),
+        allowed_env_vars=(),
+        skip_reason="Requires building upstream CMake's internal ctresalloc fixture without CMake_TEST_EXTERNAL_CMAKE.",
+        needs_internal_fixtures=True,
+        fixture_targets=("ctresalloc",),
+    ),
+    "CUDA_architectures": _CUDA_REQUIREMENT,
+    "Diab": SuiteRequirement(
+        platforms=frozenset({"Linux", "Windows"}),
+        required_tools=(),
+        cmake_test_vars=("CMake_TEST_Diab_TOOLCHAINS",),
+        allowed_env_vars=(),
+        skip_reason="Requires a proprietary Wind River Diab compiler toolchain.",
+    ),
+    "Emscripten": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=("emcc", "node"),
+        cmake_test_vars=("CMake_TEST_Emscripten_TOOLCHAINS", "CMake_TEST_Emscripten_NODE"),
+        allowed_env_vars=("EMSDK", "EM_CONFIG"),
+        skip_reason="Requires an Emscripten SDK (EMSDK, EM_CONFIG, emcc) and Node.js.",
+    ),
+    "FASTBuild": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=("fbuild",),
+        cmake_test_vars=(),
+        allowed_env_vars=(),
+        skip_reason="Requires the FASTBuild (fbuild) build tool and FASTBuild generator.",
+    ),
+    "FindGTK2": SuiteRequirement(
+        platforms=frozenset({"Linux"}),
+        required_tools=("pkg-config",),
+        cmake_test_vars=("CMake_TEST_FindGTK2=ON",),
+        allowed_env_vars=("PKG_CONFIG_PATH",),
+        skip_reason="Requires GTK2 development headers and libraries (libgtk2.0-dev).",
+    ),
+    "FindMatlab": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=("matlab",),
+        cmake_test_vars=("CMake_TEST_FindMatlab=ON",),
+        allowed_env_vars=(),
+        skip_reason="Requires a proprietary MATLAB or MATLAB Runtime installation.",
+    ),
+    "FindOpenSSL": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=(),
+        cmake_test_vars=("CMake_TEST_FindOpenSSL=ON",),
+        allowed_env_vars=("OPENSSL_ROOT_DIR",),
+        skip_reason="Requires OpenSSL development headers and libraries (OPENSSL_ROOT_DIR).",
+    ),
+    "FindRuby": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=("ruby",),
+        cmake_test_vars=("CMake_TEST_FindRuby=ON",),
+        allowed_env_vars=("RBENV_ROOT", "MY_RUBY_HOME"),
+        skip_reason="Requires a Ruby interpreter and development headers (ruby-dev).",
+    ),
+    "FindSWIG": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=("swig",),
+        cmake_test_vars=("CMake_TEST_UseSWIG=ON",),
+        allowed_env_vars=(),
+        skip_reason="Requires SWIG installed on PATH (CMake_TEST_UseSWIG=ON).",
+    ),
+    "IAR": SuiteRequirement(
+        platforms=frozenset({"Linux", "Windows"}),
+        required_tools=(),
+        cmake_test_vars=("CMake_TEST_IAR_TOOLCHAINS",),
+        allowed_env_vars=(),
+        skip_reason="Requires a proprietary IAR Systems compiler toolchain.",
+    ),
+    "IncompatibleQt": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=(),
+        cmake_test_vars=("CMake_TEST_Qt4=ON", "CMake_TEST_Qt5=ON"),
+        allowed_env_vars=("CMAKE_PREFIX_PATH",),
+        skip_reason="Requires both legacy Qt 4 and Qt 5 installations simultaneously.",
+    ),
+    "MetaCompileFeatures": SuiteRequirement(
+        platforms=frozenset({"Linux"}),
+        required_tools=(),
+        cmake_test_vars=(),
+        allowed_env_vars=("CC",),
+        skip_reason="Requires Cray, PGI, NVHPC, XL, IBMClang, or Fujitsu C++ compilers.",
+    ),
+    "ObsoleteQtMacros": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=("qmake",),
+        cmake_test_vars=("CMake_TEST_Qt4=ON",),
+        allowed_env_vars=("CMAKE_PREFIX_PATH",),
+        skip_reason="Requires a legacy Qt 4 installation (qmake).",
+    ),
+    "Renesas": SuiteRequirement(
+        platforms=frozenset({"Windows"}),
+        required_tools=(),
+        cmake_test_vars=("CMake_TEST_Renesas_TOOLCHAINS",),
+        allowed_env_vars=(),
+        skip_reason="Requires a proprietary Renesas compiler toolchain.",
+    ),
+    "Rust": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=("rustc",),
+        cmake_test_vars=("CMake_TEST_Rust=ON",),
+        allowed_env_vars=("RUSTUP_HOME", "CARGO_HOME"),
+        skip_reason="Requires a Rust compiler toolchain (rustc, RUSTUP_HOME, CARGO_HOME).",
+    ),
+    "Swift": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=("swiftc",),
+        cmake_test_vars=("CMake_TEST_Swift=ON",),
+        allowed_env_vars=(),
+        skip_reason="Requires a Swift compiler toolchain (swiftc).",
+    ),
+    "SYCL": SuiteRequirement(
+        platforms=frozenset({"Linux", "Windows"}),
+        required_tools=("icpx",),
+        cmake_test_vars=("CMake_TEST_SYCL=ON",),
+        allowed_env_vars=(),
+        skip_reason="Requires an Intel oneAPI DPC++/SYCL compiler toolchain.",
+    ),
+    "TIClang": SuiteRequirement(
+        platforms=frozenset({"Linux", "Windows"}),
+        required_tools=(),
+        cmake_test_vars=("CMake_TEST_TICLANG_TOOLCHAINS",),
+        allowed_env_vars=(),
+        skip_reason="Requires a Texas Instruments tiarmclang compiler toolchain.",
+    ),
+    "Tutorial": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=(),
+        cmake_test_vars=(),
+        allowed_env_vars=(),
+        skip_reason="Requires upstream CMake internal registration without CMake_TEST_EXTERNAL_CMAKE.",
+        needs_internal_fixtures=True,
+        fixture_targets=(),
+    ),
+    "UseSWIG": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=("swig",),
+        cmake_test_vars=("CMake_TEST_UseSWIG=ON", "CMake_TEST_FindPython3=ON"),
+        allowed_env_vars=(),
+        skip_reason="Requires SWIG and Python 3 development headers (CMake_TEST_UseSWIG=ON).",
+    ),
+    "ctest_coverage": SuiteRequirement(
+        platforms=POSIX_PLATFORMS,
+        required_tools=("gcov",),
+        cmake_test_vars=(),
+        allowed_env_vars=("CC",),
+        skip_reason="Requires gcov (COVERAGE_COMMAND) on PATH.",
+    ),
+    "ctest_memcheck": SuiteRequirement(
+        platforms=ALL_PLATFORMS,
+        required_tools=(),
+        cmake_test_vars=(),
+        allowed_env_vars=(),
+        skip_reason="Requires building upstream CMake's internal pseudo-memcheck fixtures without CMake_TEST_EXTERNAL_CMAKE.",
+        needs_internal_fixtures=True,
+        fixture_targets=(
+            "pseudo_valgrind", "pseudo_purify", "pseudo_BC", "pseudo_cuda-memcheck",
+            "pseudonl_valgrind", "pseudonl_purify", "pseudonl_BC", "memcheck_fail",
+        ),
+    ),
+}
+EXTERNAL_SUITES = frozenset(EXTERNAL_SUITE_REQUIREMENTS)
+INTERNAL_FIXTURE_SUITES = frozenset(
+    name for name, req in EXTERNAL_SUITE_REQUIREMENTS.items() if req.needs_internal_fixtures
+)
 ALIASES = {
     "macro": ("Syntax", "function", "CMP0219"),
     "unset": ("set", "CommandLine"),
@@ -112,6 +405,12 @@ HELPERS = {
 TEST_ENVIRONMENT = (
     "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES",
     "SDKROOT", "DEVELOPER_DIR", "RCMAKE_VENDORED_DATA_ROOT", "APPIMAGE_EXTRACT_AND_RUN",
+)
+EXTENDED_ENVIRONMENT = (
+    "JAVA_HOME", "RUSTUP_HOME", "CARGO_HOME", "CC", "CXX", "FC",
+    "EMSDK", "EM_CONFIG", "OPENSSL_ROOT_DIR", "ANDROID_NDK_HOME", "ANDROID_SDK_ROOT",
+    "CMAKE_PREFIX_PATH", "Qt6_DIR", "PKG_CONFIG_PATH", "CUDA_PATH", "CUDACXX",
+    "RBENV_ROOT", "MY_RUBY_HOME",
 )
 WINDOWS_ENVIRONMENT = (
     "SystemRoot", "SystemDrive", "ComSpec", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
@@ -171,9 +470,12 @@ def profile_suites(source, profile):
         return SUITE_GROUPS["all"]
     if profile == "wide":
         return SUITE_GROUPS["all"] + WIDE_SUITES
-    host = {"all-macos": "Darwin", "linux": "Linux", "windows": "Windows"}.get(
-        profile, platform.system(),
-    )
+    if profile in EXTENDED_PROFILE_SUITES:
+        return tuple(
+            name for name in EXTENDED_PROFILE_SUITES[profile]
+            if (source / name / "RunCMakeTest.cmake").is_file()
+        )
+    host = PROFILE_HOSTS.get(profile, platform.system())
     exclusions = EXTERNAL_SUITES | {
         "Darwin": LINUX_ONLY | WINDOWS_ONLY,
         "Linux": MACOS_ONLY | WINDOWS_ONLY,
@@ -183,6 +485,79 @@ def profile_suites(source, profile):
         entry.name for entry in sorted(source.iterdir())
         if entry.name not in exclusions and (entry / "RunCMakeTest.cmake").is_file()
         and (profile != "policies" or re.fullmatch(r"CMP\d+", entry.name))
+    )
+
+
+def allowed_environment_vars(suites, profile=None):
+    """Return the environment variable allowlist for the selected suites and profile."""
+    allowed = list(TEST_ENVIRONMENT)
+    if os.name == "nt":
+        allowed.extend(WINDOWS_ENVIRONMENT)
+    if profile in EXTENDED_PROFILES:
+        allowed.extend(EXTENDED_ENVIRONMENT)
+    for suite in suites:
+        requirement = EXTERNAL_SUITE_REQUIREMENTS.get(suite)
+        if requirement is not None:
+            allowed.extend(requirement.allowed_env_vars)
+    return tuple(dict.fromkeys(allowed))
+
+
+def _cmake_truthy(value):
+    """Return True if a CMake boolean/test-var string is truthy."""
+    if value is None:
+        return False
+    upper = str(value).strip().upper()
+    if upper in ("", "0", "OFF", "NO", "FALSE", "N", "IGNORE", "NOTFOUND") or upper.endswith("-NOTFOUND"):
+        return False
+    return True
+
+
+def _python_has_jsonschema():
+    """Return True when Python jsonschema is importable by the active interpreter."""
+    return importlib.util.find_spec("jsonschema") is not None
+
+
+def _lane_build_dirname(directory):
+    """Choose a lane subdirectory name that never collides with source/build/bin/gN."""
+    name = directory.name or "reg"
+    if name in ("source", "build", "bin") or re.fullmatch(r"g\d+", name):
+        return f"reg-{name}"
+    return name
+
+
+def _fixture_cache_stamp(driver, source, generator, options, test_vars):
+    """Compute a deterministic stamp for an upstream internal-fixture build tree."""
+    payload = json.dumps(
+        {
+            "driver": str(driver),
+            "source": source.as_posix(),
+            "generator": generator,
+            "options": list(options),
+            "test_vars": list(test_vars),
+        },
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _cache_matches(fixture_build, source, generator, expected_stamp):
+    """Return True when an existing fixture build tree matches source, generator, and options."""
+    cache_path = fixture_build / "CMakeCache.txt"
+    ctest_file = fixture_build / "CTestTestfile.cmake"
+    stamp_path = fixture_build / ".rcmake-fixture-stamp"
+    if not (cache_path.is_file() and ctest_file.is_file() and stamp_path.is_file()):
+        return False
+    if stamp_path.read_text(encoding="utf-8", errors="replace").strip() != expected_stamp:
+        return False
+    values = {}
+    for line in cache_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith(("CMAKE_HOME_DIRECTORY:", "CMAKE_GENERATOR:")):
+            key, _, rest = line.partition(":")
+            _, _, val = rest.partition("=")
+            values[key] = val
+    return (
+        values.get("CMAKE_HOME_DIRECTORY") == source.as_posix()
+        and values.get("CMAKE_GENERATOR") == generator
     )
 
 
@@ -284,9 +659,206 @@ def registration_generators(suites, driver, work, env, timeout):
     return generators
 
 
+def _extended_registration_options(profile_scope, profile, env, test_vars):
+    """Build CMake -D options for host registration based on suite requirements."""
+    test_var_map = {item.partition("=")[0]: item.partition("=")[2] for item in test_vars}
+    is_extended = profile in EXTENDED_PROFILES
+    options = ["-DCMake_TEST_FindPython3=ON"]
+    if "CMake_TEST_Qt5" not in test_var_map and "IncompatibleQt" not in profile_scope:
+        options.append("-DCMake_TEST_Qt5=OFF")
+    wants_qt6 = (
+        any(suite.startswith("Autogen_") and suite != "Autogen_1" for suite in profile_scope)
+        or (is_extended and "Autogen_1" in profile_scope)
+    )
+    if "CMake_TEST_Qt6" not in test_var_map:
+        options.append("-DCMake_TEST_Qt6=ON" if wants_qt6 else "-DCMake_TEST_Qt6=OFF")
+    options.append("-DCMake_TEST_NO_NETWORK=ON")
+    if "Swift" not in profile_scope and not _cmake_truthy(test_var_map.get("CMake_TEST_Swift")):
+        options.extend(("-DCMake_TEST_Swift=OFF", "-DCMAKE_Swift_COMPILER=NOTFOUND"))
+    fortran_enabled = (
+        _cmake_truthy(test_var_map.get("CMake_TEST_Fortran"))
+        or "CMP0129" in profile_scope
+        or (is_extended and bool(shutil.which("gfortran") or env.get("FC")))
+    )
+    if not fortran_enabled:
+        options.append("-DCMAKE_Fortran_COMPILER=NOTFOUND")
+    if "CMake_TEST_JSON_SCHEMA" not in test_var_map and is_extended and _python_has_jsonschema():
+        options.append("-DCMake_TEST_JSON_SCHEMA=ON")
+    if "CPack_NuGet" in profile_scope and shutil.which("nuget"):
+        options.append("-DCMake_TEST_CPACK_NUGET=ON")
+    if "CPack_WIX" in profile_scope and shutil.which("wix"):
+        options.append("-DCMake_TEST_CPACK_WIX4=ON")
+    if "CPack_WIX" in profile_scope and all(shutil.which(tool) for tool in ("candle", "light")):
+        options.append("-DCMake_TEST_CPACK_WIX3=ON")
+
+    added = {opt.removeprefix("-D").partition("=")[0] for opt in options} | set(test_var_map)
+
+    def add_option(key, value):
+        if key not in added:
+            options.append(f"-D{key}={value}")
+            added.add(key)
+
+    for suite in profile_scope:
+        requirement = EXTERNAL_SUITE_REQUIREMENTS.get(suite)
+        if requirement is None:
+            continue
+        for entry in requirement.cmake_test_vars:
+            if "=" not in entry:
+                continue
+            key, _, val = entry.partition("=")
+            if key in ("CMake_TEST_Qt4", "CMake_TEST_Qt5", "CMake_TEST_Qt6", "CMake_TEST_Swift",
+                       "CMake_TEST_Fortran", "CMake_TEST_FindPython3"):
+                continue
+            if key == "CMake_TEST_CUDA":
+                if shutil.which("nvcc"):
+                    add_option(key, val)
+                continue
+            if key == "CMake_TEST_CLANG_COVERAGE":
+                if shutil.which("llvm-cov") and shutil.which("llvm-profdata"):
+                    add_option(key, val)
+                continue
+            if key == "CMake_TEST_CPACK_APK":
+                sdk_root = test_var_map.get("CMake_TEST_CPACK_APK_SDK_ROOT") or env.get("ANDROID_SDK_ROOT")
+                if sdk_root:
+                    add_option(key, val)
+                    add_option("CMake_TEST_CPACK_APK_SDK_ROOT", sdk_root)
+                    ndk = env.get("ANDROID_NDK_HOME")
+                    if ndk:
+                        toolchain = Path(ndk) / "build" / "cmake" / "android.toolchain.cmake"
+                        if toolchain.is_file():
+                            add_option("CMake_TEST_CPACK_APK_TOOLCHAIN_FILE", toolchain.as_posix())
+                continue
+            add_option(key, val)
+
+    if "Android" in profile_scope and "CMake_TEST_ANDROID_STANDALONE_TOOLCHAIN" not in test_var_map:
+        ndk = env.get("ANDROID_NDK_HOME")
+        if ndk:
+            add_option("CMake_TEST_ANDROID_NDK", ndk)
+    if "Emscripten" in profile_scope:
+        emcc = shutil.which("emcc")
+        if emcc:
+            add_option("CMake_TEST_Emscripten_TOOLCHAINS", Path(emcc).resolve().parent.as_posix())
+        elif env.get("EMSDK"):
+            candidate = Path(env["EMSDK"]) / "upstream" / "emscripten"
+            if candidate.is_dir():
+                add_option("CMake_TEST_Emscripten_TOOLCHAINS", candidate.as_posix())
+        node = shutil.which("node")
+        if node:
+            add_option("CMake_TEST_Emscripten_NODE", node)
+
+    return options, fortran_enabled
+
+
+def _collect_ctest_registrations(
+    listing, selected, source, build, generator, visual_studio, timeout, use_upstream_timeout,
+):
+    """Parse CTest --show-only=json-v1 output into Registration entries and fixture targets."""
+    collected = defaultdict(list)
+    fixtures = set()
+    for test in json.loads(listing)["tests"]:
+        command = test.get("command", ())
+        if len(command) < 3 or command[-2] != "-P":
+            continue
+        script = Path(command[-1]).relative_to(source)
+        suite = script.parent.name
+        if suite not in selected or (suite in VS_SUITES and not visual_studio):
+            continue
+        arguments = tuple(command[1:-2])
+        properties = {prop["name"]: prop["value"] for prop in test["properties"]}
+        upstream_timeout = properties.get("TIMEOUT") or CTEST_DEFAULT_TIMEOUT
+        collected[suite].append(Registration(
+            test["name"].removeprefix("RunCMake."), generator, script, build, arguments,
+            Path(properties["WORKING_DIRECTORY"]).relative_to(build),
+            upstream_timeout if use_upstream_timeout else min(timeout, upstream_timeout),
+        ))
+        for argument in arguments:
+            value = argument.partition("=")[2]
+            if (not argument.startswith("-DRunCMake_BINARY_DIR=")
+                    and value.startswith(f"{build.as_posix()}/Tests/RunCMake/")):
+                fixture = Path(value)
+                if fixture.parent.name in ("RunCMake", "Debug") and fixture.suffix in ("", ".exe"):
+                    fixtures.add(fixture.stem)
+    if "pseudo_pvs" in fixtures:
+        # CMake searches for the converter in the analyzer's directory.
+        fixtures.add("pseudo_plog_converter")
+    return collected, fixtures
+
+
+def read_internal_registrations(
+    suites, driver, source, work, env, timeout, test_vars, use_upstream_timeout, inventory,
+    *, generators=None, fixture_build_dir=None, fortran_enabled=False,
+):
+    """Configure upstream CMake without CMake_TEST_EXTERNAL_CMAKE for internal fixture suites."""
+    registrations = defaultdict(list)
+    if not suites:
+        return registrations
+    available = generators or registration_generators(suites, driver, work, env, timeout)
+    if not available:
+        raise ValueError("No supported generator found for upstream internal fixture registration.")
+    generator = "Ninja" if "Ninja" in available else available[0]
+    visual_studio = generator.startswith("Visual Studio ")
+    preferred_vs, instance = visual_studio_instance(env)
+    fixture_build = Path(fixture_build_dir).resolve() if fixture_build_dir else (work / "internal-fixtures")
+    fixture_build.mkdir(parents=True, exist_ok=True)
+
+    options = [
+        "-DBUILD_TESTING=ON",
+        "-DCMAKE_BUILD_TYPE=Debug",
+        "-DCMake_ENABLE_DEBUGGER=OFF",
+        "-DCMake_TEST_NO_NETWORK=ON",
+        "-DCMake_TEST_Qt5=OFF",
+        "-DCMake_TEST_Qt6=OFF",
+        "-DCMake_TEST_Swift=OFF",
+        "-DCMAKE_Swift_COMPILER=NOTFOUND",
+    ]
+    if not fortran_enabled:
+        options.append("-DCMAKE_Fortran_COMPILER=NOTFOUND")
+    if visual_studio and preferred_vs and generator.startswith(preferred_vs):
+        options.append(f"-DCMAKE_GENERATOR_INSTANCE={instance}")
+
+    cache_path = fixture_build / "CMakeCache.txt"
+    stamp_path = fixture_build / ".rcmake-fixture-stamp"
+    expected_stamp = _fixture_cache_stamp(driver, source, generator, options, test_vars)
+    if not _cache_matches(fixture_build, source, generator, expected_stamp):
+        if cache_path.exists():
+            cache_path.unlink()
+        if stamp_path.exists():
+            stamp_path.unlink()
+        cmake_files = fixture_build / "CMakeFiles"
+        if cmake_files.is_dir():
+            shutil.rmtree(cmake_files)
+        checked_run([
+            driver, "-S", source, "-B", fixture_build, "-G", generator, *options,
+            *(f"-D{value}" for value in test_vars),
+        ], work, env, max(timeout, 600))
+        stamp_path.write_text(f"{expected_stamp}\n", encoding="utf-8")
+
+    if generator not in inventory["configured_generators"]:
+        inventory["configured_generators"].append(generator)
+    listing = checked_run([
+        companion(driver, "ctest"), "--test-dir", fixture_build, "-C", "Debug", "--show-only=json-v1",
+        "-R", r"^RunCMake\.",
+    ], work, env, timeout)
+    collected, fixtures = _collect_ctest_registrations(
+        listing, set(suites), source, fixture_build, generator, visual_studio, timeout, use_upstream_timeout,
+    )
+    for suite, entries in collected.items():
+        registrations[suite].extend(entries)
+        requirement = EXTERNAL_SUITE_REQUIREMENTS.get(suite)
+        if requirement is not None:
+            fixtures.update(requirement.fixture_targets)
+    if fixtures:
+        build_jobs = os.environ.get("RCMAKE_EVAL_FIXTURE_BUILD_JOBS", "2").strip() or "2"
+        checked_run([
+            driver, "--build", fixture_build, "--config", "Debug", "--parallel", build_jobs,
+            "--target", *sorted(fixtures),
+        ], work, env, max(timeout, 2400))
+    return registrations
+
+
 def read_registrations(
     suites, driver, source, work, env, timeout, test_vars, use_upstream_timeout, inventory,
-    *, registration_suites=None,
+    *, registration_suites=None, profile=None, fixture_build_dir=None,
 ):
     """Ask upstream CMake to register tests. Keep each registration with its arguments."""
     registrations = defaultdict(list)
@@ -298,84 +870,66 @@ def read_registrations(
     probe.touch()
     filesystem_case = int((work / probe.name.lower()).exists()
                           and any(entry.name == probe.name for entry in work.iterdir()))
-    options = ["-DCMake_TEST_FindPython3=ON", "-DCMake_TEST_Qt5=OFF", "-DCMake_TEST_Qt6=OFF",
-               "-DCMake_TEST_NO_NETWORK=ON", f"-DCMake_TEST_FILESYSTEM_CASE={filesystem_case}"]
-    if "Swift" not in profile_scope:
-        options.extend(("-DCMake_TEST_Swift=OFF", "-DCMAKE_Swift_COMPILER=NOTFOUND"))
-    options.append("-DCMAKE_Fortran_COMPILER=NOTFOUND")
-    if "CPack_NuGet" in profile_scope and shutil.which("nuget"):
-        options.append("-DCMake_TEST_CPACK_NUGET=ON")
-    if "CPack_WIX" in profile_scope and shutil.which("wix"):
-        options.append("-DCMake_TEST_CPACK_WIX4=ON")
-    if "CPack_WIX" in profile_scope and all(shutil.which(tool) for tool in ("candle", "light")):
-        options.append("-DCMake_TEST_CPACK_WIX3=ON")
-    preferred_vs, instance = visual_studio_instance(env)
-    configured_vs = False
-    vs_errors = []
-    for index, generator in enumerate(generators):
-        visual_studio = generator.startswith("Visual Studio ")
-        if visual_studio and configured_vs:
-            continue
-        build = work / f"g{index}"
-        generator_options = []
-        if preferred_vs and generator.startswith(preferred_vs):
-            generator_options.append(f"-DCMAKE_GENERATOR_INSTANCE={instance}")
-        try:
-            checked_run([
-                driver, "-S", source, "-B", build, "-G", generator, "-DBUILD_TESTING=ON",
-                "-DCMake_TEST_HOST_CMAKE=ON", "-DCMAKE_BUILD_TYPE=Debug", *options, *generator_options,
-                *(f"-D{value}" for value in test_vars),
+    options, fortran_enabled = _extended_registration_options(profile_scope, profile, env, test_vars)
+    options.append(f"-DCMake_TEST_FILESYSTEM_CASE={filesystem_case}")
+    internal_suites = [suite for suite in suites if suite in INTERNAL_FIXTURE_SUITES]
+    external_suites = [suite for suite in suites if suite not in INTERNAL_FIXTURE_SUITES]
+
+    if external_suites:
+        preferred_vs, instance = visual_studio_instance(env)
+        configured_vs = False
+        vs_errors = []
+        for index, generator in enumerate(generators):
+            visual_studio = generator.startswith("Visual Studio ")
+            if visual_studio and configured_vs:
+                continue
+            build = work / f"g{index}"
+            generator_options = []
+            if preferred_vs and generator.startswith(preferred_vs):
+                generator_options.append(f"-DCMAKE_GENERATOR_INSTANCE={instance}")
+            try:
+                checked_run([
+                    driver, "-S", source, "-B", build, "-G", generator, "-DBUILD_TESTING=ON",
+                    "-DCMake_TEST_HOST_CMAKE=ON", "-DCMAKE_BUILD_TYPE=Debug", *options, *generator_options,
+                    *(f"-D{value}" for value in test_vars),
+                ], work, env, timeout)
+            except ValueError as error:
+                if visual_studio:
+                    vs_errors.append(error)
+                    continue
+                if os.name == "nt" and index + 1 < len(generators):
+                    continue
+                raise
+            configured_vs |= visual_studio
+            inventory["configured_generators"].append(generator)
+            listing = checked_run([
+                companion(driver, "ctest"), "--test-dir", build, "-C", "Debug", "--show-only=json-v1",
+                "-R", r"^RunCMake\.",
             ], work, env, timeout)
-        except ValueError as error:
-            if visual_studio:
-                vs_errors.append(error)
-                continue
-            if os.name == "nt" and index + 1 < len(generators):
-                continue
-            raise
-        configured_vs |= visual_studio
-        inventory["configured_generators"].append(generator)
-        listing = checked_run([
-            companion(driver, "ctest"), "--test-dir", build, "-C", "Debug", "--show-only=json-v1",
-            "-R", r"^RunCMake\.",
-        ], work, env, timeout)
-        fixtures = set()
-        selected = set(suites) - registrations.keys()
-        for test in json.loads(listing)["tests"]:
-            command = test.get("command", ())
-            if len(command) < 3 or command[-2] != "-P":
-                continue
-            script = Path(command[-1]).relative_to(source)
-            suite = script.parent.name
-            if suite not in selected or (suite in VS_SUITES and not visual_studio):
-                continue
-            arguments = tuple(command[1:-2])
-            properties = {prop["name"]: prop["value"] for prop in test["properties"]}
-            upstream_timeout = properties.get("TIMEOUT") or CTEST_DEFAULT_TIMEOUT
-            registrations[suite].append(Registration(
-                test["name"].removeprefix("RunCMake."), generator, script, build, arguments,
-                Path(properties["WORKING_DIRECTORY"]).relative_to(build),
-                upstream_timeout if use_upstream_timeout else min(timeout, upstream_timeout),
-            ))
-            for argument in arguments:
-                value = argument.partition("=")[2]
-                if (not argument.startswith("-DRunCMake_BINARY_DIR=")
-                        and value.startswith(f"{build.as_posix()}/Tests/RunCMake/")):
-                    fixture = Path(value)
-                    if fixture.parent.name in ("RunCMake", "Debug") and fixture.suffix in ("", ".exe"):
-                        fixtures.add(fixture.stem)
-        if "pseudo_pvs" in fixtures:
-            # CMake searches for the converter in the analyzer's directory.
-            fixtures.add("pseudo_plog_converter")
-        if fixtures:
-            checked_run([
-                driver, "--build", build, "--config", "Debug", "--parallel", "2",
-                "--target", *sorted(fixtures),
-            ], work, env, timeout)
-        if set(suites) <= registrations.keys():
-            break
-    if vs_errors and not configured_vs:
-        raise vs_errors[0]
+            selected = set(external_suites) - registrations.keys()
+            collected, fixtures = _collect_ctest_registrations(
+                listing, selected, source, build, generator, visual_studio, timeout, use_upstream_timeout,
+            )
+            for suite, entries in collected.items():
+                registrations[suite].extend(entries)
+            if fixtures:
+                checked_run([
+                    driver, "--build", build, "--config", "Debug", "--parallel", "2",
+                    "--target", *sorted(fixtures),
+                ], work, env, timeout)
+            if set(external_suites) <= registrations.keys():
+                break
+        if vs_errors and not configured_vs:
+            raise vs_errors[0]
+
+    if internal_suites:
+        internal_regs = read_internal_registrations(
+            internal_suites, driver, source, work, env, timeout, test_vars, use_upstream_timeout,
+            inventory, generators=generators, fixture_build_dir=fixture_build_dir,
+            fortran_enabled=fortran_enabled,
+        )
+        for suite, entries in internal_regs.items():
+            registrations[suite].extend(entries)
     return registrations
 
 
@@ -405,7 +959,7 @@ def run_registered_suite(registrations, driver, target, source, root, tools, wra
     variants = {}
     occurrences = Counter()
     for entry in registrations:
-        build = root / entry.directory.name
+        build = root / _lane_build_dirname(entry.directory)
         cwd = build / entry.working_directory
         cwd.mkdir(parents=True, exist_ok=True)
         arguments = []
@@ -690,13 +1244,15 @@ def suite_environment(env, root):
 
 def evaluate(
     suites, driver, candidate, source, timeout, profile, test_vars, use_upstream_timeout, report,
-    *, jobs=1, registration_suites=None,
+    *, jobs=1, registration_suites=None, fixture_build_dir=None,
 ):
     """Run the selected suites in separate reference and candidate workspaces."""
     # A CLI case can print the test environment into the report.
-    env = {key: os.environ[key] for key in TEST_ENVIRONMENT if key in os.environ}
-    if os.name == "nt":
-        env.update({key: os.environ[key] for key in WINDOWS_ENVIRONMENT if key in os.environ})
+    env = {
+        key: os.environ[key]
+        for key in allowed_environment_vars(suites, profile=profile)
+        if key in os.environ
+    }
 
     ninja = shutil.which("ninja")
     generator = "Ninja" if ninja else "Unix Makefiles"
@@ -746,7 +1302,7 @@ def evaluate(
         modern_scope = [suite for suite in scope_suites if suite not in legacy]
         registered = read_registrations(
             modern, driver, source.parents[1], work, env, timeout, test_vars, use_upstream_timeout, inventory,
-            registration_suites=modern_scope,
+            registration_suites=modern_scope, profile=profile, fixture_build_dir=fixture_build_dir,
         ) if modern else {}
         inventory["suite_generators"] = {
             suite: sorted({entry.generator for entry in entries}) for suite, entries in registered.items()
@@ -1233,6 +1789,10 @@ def main():
                         help="Use the cmake executable in this stage directory.")
     parser.add_argument("--test-var", action="append", default=[], metavar="CMake_TEST_NAME=VALUE",
                         help="Set an upstream test option for the expanded harness. Repeat as needed.")
+    parser.add_argument(
+        "--fixture-build-dir", type=Path, metavar="DIRECTORY",
+        help="Cacheable build directory for upstream internal fixtures (ctresalloc, pseudo_valgrind, etc.).",
+    )
     args = parser.parse_args()
     timeout = DEFAULT_TIMEOUT if args.timeout is None else args.timeout
     if not math.isfinite(timeout) or timeout <= 0:
@@ -1316,7 +1876,7 @@ def main():
         inventory["expected_profile_suites"] = list(full_suites)
         inventory["profile_total_suites"] = len(full_suites)
         inventory["excluded_external"] = {
-            name: "Requires an external tool, package, or test fixture outside the standard profile."
+            name: EXTERNAL_SUITE_REQUIREMENTS[name].skip_reason
             for name in sorted(EXTERNAL_SUITES - set(full_suites))
             if (source / name / "RunCMakeTest.cmake").is_file()
         }
@@ -1330,7 +1890,7 @@ def main():
         if args.list:
             print("\n".join(suites))
             return 0
-        host = {"all-macos": "Darwin", "linux": "Linux", "windows": "Windows"}.get(args.profile)
+        host = PROFILE_HOSTS.get(args.profile)
         if host and platform.system() != host:
             raise ValueError(f"The {args.profile} profile requires a {host} host. Use --list-suites to list its suites.")
 
@@ -1357,8 +1917,12 @@ def main():
             engine_digest = sha256_file(engine_sibling)
             if engine_digest != report["tested_binary_sha256"]:
                 report["tested_engine_sha256"] = engine_digest
+        fixture_build_dir = args.fixture_build_dir
+        if fixture_build_dir is None and os.environ.get("RCMAKE_EVAL_FIXTURE_BUILD_DIR"):
+            fixture_build_dir = Path(os.environ["RCMAKE_EVAL_FIXTURE_BUILD_DIR"])
         evaluate(suites, driver, candidate, source, timeout, args.profile, args.test_var,
-                 args.timeout is None, report, jobs=args.jobs, registration_suites=full_suites)
+                 args.timeout is None, report, jobs=args.jobs, registration_suites=full_suites,
+                 fixture_build_dir=fixture_build_dir)
     except (KeyError, OSError, ValueError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
         error = (f"Source env/env.sh to set {exc.args[0]}." if isinstance(exc, KeyError)
                  else str(exc) or "Run interrupted.")

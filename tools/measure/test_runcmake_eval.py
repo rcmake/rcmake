@@ -208,7 +208,7 @@ class RegistrationTests(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.work = Path(temporary.name)
+        self.work = Path(temporary.name).resolve()
         self.source = self.work / "source"
         self.driver = self.work / "cmake"
 
@@ -654,6 +654,282 @@ class CheckScriptErrorTests(unittest.TestCase):
         prep_cases, prep_result = runcmake_eval.case_results(1, False, prep_err_log)
         self.assertEqual(len(prep_result["driver_errors"]), 1)
         self.assertTrue(prep_cases["CaseA", 1]["passed"])
+
+
+class ExtendedProfilesAndRequirementsTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.work = Path(temporary.name).resolve()
+        self.source = self.work / "source"
+        self.runcmake_dir = self.source / "Tests" / "RunCMake"
+        self.driver = self.work / "cmake"
+        all_names = (
+            set(runcmake_eval.EXTERNAL_SUITE_REQUIREMENTS)
+            | {suite for suites in runcmake_eval.EXTENDED_PROFILE_SUITES.values() for suite in suites}
+            | {"Autogen_1", "Syntax", "FindPkgConfig"}
+        )
+        for name in all_names:
+            (self.runcmake_dir / name).mkdir(parents=True, exist_ok=True)
+            (self.runcmake_dir / name / "RunCMakeTest.cmake").touch()
+
+    def test_requirement_table_has_structured_fields_and_covers_external_suites(self):
+        self.assertEqual(runcmake_eval.EXTERNAL_SUITES, frozenset(runcmake_eval.EXTERNAL_SUITE_REQUIREMENTS))
+        self.assertEqual(
+            runcmake_eval.INTERNAL_FIXTURE_SUITES,
+            frozenset({"Tutorial", "ctest_memcheck", "CTestResourceAllocation"}),
+        )
+        for name, req in runcmake_eval.EXTERNAL_SUITE_REQUIREMENTS.items():
+            with self.subTest(suite=name):
+                self.assertIsInstance(req, runcmake_eval.SuiteRequirement)
+                self.assertTrue(req.platforms <= runcmake_eval.ALL_PLATFORMS and req.platforms)
+                self.assertIsInstance(req.required_tools, tuple)
+                self.assertIsInstance(req.cmake_test_vars, tuple)
+                self.assertIsInstance(req.allowed_env_vars, tuple)
+                self.assertTrue(req.skip_reason.strip())
+        self.assertEqual(
+            runcmake_eval.EXTERNAL_SUITE_REQUIREMENTS["CTestResourceAllocation"].fixture_targets,
+            ("ctresalloc",),
+        )
+        self.assertIn(
+            "pseudo_valgrind",
+            runcmake_eval.EXTERNAL_SUITE_REQUIREMENTS["ctest_memcheck"].fixture_targets,
+        )
+        self.assertEqual(
+            runcmake_eval.EXTERNAL_SUITE_REQUIREMENTS["Tutorial"].fixture_targets,
+            (),
+        )
+
+    def test_extended_profiles_and_shard_isolation(self):
+        for profile, expected_host in (
+            ("extended-linux", "Linux"),
+            ("extended-macos", "Darwin"),
+            ("extended-windows", "Windows"),
+        ):
+            with self.subTest(profile=profile):
+                self.assertIn(profile, runcmake_eval.PROFILES)
+                self.assertEqual(runcmake_eval.PROFILE_HOSTS[profile], expected_host)
+                suites = runcmake_eval.profile_suites(self.runcmake_dir, profile)
+                self.assertEqual(suites, runcmake_eval.EXTENDED_PROFILE_SUITES[profile])
+
+        linux_suites = runcmake_eval.profile_suites(self.runcmake_dir, "extended-linux")
+        for required in (
+            "Autogen_1", "Autogen_2", "Autogen_7", "FindOpenSSL", "FindSWIG", "UseSWIG",
+            "FindRuby", "FindGTK2", "ctest_coverage", "CTestCoverage", "CMP0104",
+            "Android", "CPack_APK", "Emscripten", "Rust", "Swift",
+            "Tutorial", "ctest_memcheck", "CTestResourceAllocation",
+        ):
+            self.assertIn(required, linux_suites)
+        linux_shards = [runcmake_eval.select_shard_suites(linux_suites, i, 3) for i in (1, 2, 3)]
+        android_shard = next(i for i, shard in enumerate(linux_shards, 1) if "Android" in shard)
+        resalloc_shard = next(i for i, shard in enumerate(linux_shards, 1) if "CTestResourceAllocation" in shard)
+        self.assertNotEqual(android_shard, resalloc_shard)
+        self.assertFalse(set(linux_shards[android_shard - 1]) & runcmake_eval.INTERNAL_FIXTURE_SUITES)
+        self.assertIn("Tutorial", linux_shards[2])
+        self.assertIn("ctest_memcheck", linux_shards[1])
+
+        macos_suites = runcmake_eval.profile_suites(self.runcmake_dir, "extended-macos")
+        for required in (
+            "Swift", "ctest_coverage", "FindOpenSSL", "FindSWIG", "UseSWIG", "FindRuby",
+            "Autogen_2", "Autogen_7", "Rust", "Android", "Tutorial", "ctest_memcheck",
+            "CTestResourceAllocation",
+        ):
+            self.assertIn(required, macos_suites)
+
+        windows_suites = runcmake_eval.profile_suites(self.runcmake_dir, "extended-windows")
+        for required in (
+            "CSharpCustomCommand", "CSharpReferenceImport", "FindOpenSSL", "FindSWIG",
+            "UseSWIG", "FindRuby", "Rust", "Autogen_2", "Autogen_7",
+        ):
+            self.assertIn(required, windows_suites)
+
+    def test_allowed_environment_vars_passes_extended_toolchain_variables(self):
+        required = {
+            "JAVA_HOME", "RUSTUP_HOME", "CARGO_HOME", "CC", "EMSDK", "EM_CONFIG",
+            "OPENSSL_ROOT_DIR", "ANDROID_NDK_HOME", "ANDROID_SDK_ROOT",
+        }
+        extended_allowed = set(runcmake_eval.allowed_environment_vars(["FindOpenSSL"], profile="extended-linux"))
+        self.assertTrue(required <= extended_allowed)
+
+        per_suite_allowed = set(runcmake_eval.allowed_environment_vars(
+            ["Android", "Rust", "Emscripten", "FindOpenSSL", "ctest_coverage"],
+            profile=None,
+        ))
+        self.assertTrue(required <= per_suite_allowed)
+
+        for std_profile in ("all-macos", "linux", "windows"):
+            std_suites = runcmake_eval.profile_suites(self.runcmake_dir, std_profile)
+            expected_env = set(runcmake_eval.TEST_ENVIRONMENT)
+            if os.name == "nt":
+                expected_env |= set(runcmake_eval.WINDOWS_ENVIRONMENT)
+            self.assertEqual(
+                set(runcmake_eval.allowed_environment_vars(std_suites, profile=std_profile)),
+                expected_env,
+            )
+
+    def test_fortran_not_forced_notfound_when_enabled_or_extended_with_gfortran(self):
+        with patch.object(runcmake_eval.shutil, "which", return_value=None):
+            standard_opts, standard_fortran = runcmake_eval._extended_registration_options(
+                ["Syntax"], "linux", {}, [],
+            )
+            self.assertFalse(standard_fortran)
+            self.assertIn("-DCMAKE_Fortran_COMPILER=NOTFOUND", standard_opts)
+
+            explicit_opts, explicit_fortran = runcmake_eval._extended_registration_options(
+                ["Syntax"], "linux", {}, ["CMake_TEST_Fortran=ON"],
+            )
+            self.assertTrue(explicit_fortran)
+            self.assertNotIn("-DCMAKE_Fortran_COMPILER=NOTFOUND", explicit_opts)
+
+        with patch.object(
+            runcmake_eval.shutil,
+            "which",
+            side_effect=lambda tool: "/usr/bin/gfortran" if tool == "gfortran" else None,
+        ):
+            extended_opts, extended_fortran = runcmake_eval._extended_registration_options(
+                ["FindOpenSSL", "Autogen_1"], "extended-linux", {}, [],
+            )
+            self.assertTrue(extended_fortran)
+            self.assertNotIn("-DCMAKE_Fortran_COMPILER=NOTFOUND", extended_opts)
+            self.assertIn("-DCMake_TEST_Qt6=ON", extended_opts)
+            self.assertIn("-DCMake_TEST_FindOpenSSL=ON", extended_opts)
+
+    def test_internal_fixture_registration_builds_expected_targets_without_external_cmake(self):
+        fixture_dir = self.work / "cached-fixtures"
+        listing = json.dumps({"tests": [
+            {
+                "name": "RunCMake.CTestResourceAllocation",
+                "command": [
+                    str(self.driver),
+                    f"-DCTRESALLOC_COMMAND={fixture_dir.as_posix()}/bin/ctresalloc",
+                    "-P",
+                    str(self.source / "Tests" / "RunCMake" / "CTestResourceAllocation" / "RunCMakeTest.cmake"),
+                ],
+                "properties": [{"name": "WORKING_DIRECTORY", "value": str(fixture_dir)}],
+            },
+            {
+                "name": "RunCMake.ctest_memcheck",
+                "command": [
+                    str(self.driver),
+                    f"-DPSEUDO_VALGRIND={fixture_dir.as_posix()}/Tests/CMakeLib/PseudoMemcheck/valgrind",
+                    "-P",
+                    str(self.source / "Tests" / "RunCMake" / "ctest_memcheck" / "RunCMakeTest.cmake"),
+                ],
+                "properties": [{"name": "WORKING_DIRECTORY", "value": str(fixture_dir)}],
+            },
+            {
+                "name": "RunCMake.Tutorial",
+                "command": [
+                    str(self.driver),
+                    f"-DTutorial_SOURCE_DIR={self.source.as_posix()}/Help/guide/tutorial",
+                    "-P",
+                    str(self.source / "Tests" / "RunCMake" / "Tutorial" / "RunCMakeTest.cmake"),
+                ],
+                "properties": [{"name": "WORKING_DIRECTORY", "value": str(fixture_dir)}],
+            },
+        ]})
+        inventory = {"configured_generators": []}
+        with (
+            patch.object(runcmake_eval, "registration_generators", return_value=["Ninja"]),
+            patch.object(runcmake_eval, "checked_run", side_effect=("", listing, "")) as run_mock,
+        ):
+            regs = runcmake_eval.read_registrations(
+                ["Tutorial", "ctest_memcheck", "CTestResourceAllocation"],
+                self.driver, self.source, self.work, {}, 10, [], False, inventory,
+                profile="extended-linux", fixture_build_dir=fixture_dir,
+            )
+        self.assertEqual(set(regs.keys()), {"Tutorial", "ctest_memcheck", "CTestResourceAllocation"})
+        configure_cmd = list(map(str, run_mock.call_args_list[0].args[0]))
+        self.assertNotIn("-DCMake_TEST_HOST_CMAKE=ON", configure_cmd)
+        self.assertFalse(any(arg.startswith("-DCMake_TEST_EXTERNAL_CMAKE") for arg in configure_cmd))
+        self.assertIn(str(fixture_dir.resolve()), configure_cmd)
+        build_cmd = list(map(str, run_mock.call_args_list[2].args[0]))
+        targets = build_cmd[build_cmd.index("--target") + 1:]
+        self.assertEqual(
+            targets,
+            sorted([
+                "ctresalloc", "memcheck_fail", "pseudo_BC", "pseudo_cuda-memcheck",
+                "pseudo_purify", "pseudo_valgrind", "pseudonl_BC", "pseudonl_purify",
+                "pseudonl_valgrind",
+            ]),
+        )
+
+    def test_internal_fixture_registration_reuses_matching_cache_and_skips_build_for_tutorial_only(self):
+        fixture_dir = self.work / "cached-tutorial"
+        fixture_dir.mkdir()
+        (fixture_dir / "CMakeCache.txt").write_text(
+            f"CMAKE_HOME_DIRECTORY:INTERNAL={self.source.as_posix()}\n"
+            "CMAKE_GENERATOR:INTERNAL=Ninja\n",
+            encoding="utf-8",
+        )
+        (fixture_dir / "CTestTestfile.cmake").write_text("# generated\n", encoding="utf-8")
+        expected_options = [
+            "-DBUILD_TESTING=ON",
+            "-DCMAKE_BUILD_TYPE=Debug",
+            "-DCMake_ENABLE_DEBUGGER=OFF",
+            "-DCMake_TEST_NO_NETWORK=ON",
+            "-DCMake_TEST_Qt5=OFF",
+            "-DCMake_TEST_Qt6=OFF",
+            "-DCMake_TEST_Swift=OFF",
+            "-DCMAKE_Swift_COMPILER=NOTFOUND",
+            "-DCMAKE_Fortran_COMPILER=NOTFOUND",
+        ]
+        stamp = runcmake_eval._fixture_cache_stamp(self.driver, self.source, "Ninja", expected_options, [])
+        (fixture_dir / ".rcmake-fixture-stamp").write_text(f"{stamp}\n", encoding="utf-8")
+        listing = json.dumps({"tests": [{
+            "name": "RunCMake.Tutorial",
+            "command": [
+                str(self.driver),
+                f"-DTutorial_SOURCE_DIR={self.source.as_posix()}/Help/guide/tutorial",
+                "-P",
+                str(self.source / "Tests" / "RunCMake" / "Tutorial" / "RunCMakeTest.cmake"),
+            ],
+            "properties": [{"name": "WORKING_DIRECTORY", "value": str(fixture_dir)}],
+        }]})
+        inventory = {"configured_generators": []}
+        with (
+            patch.object(runcmake_eval, "registration_generators", return_value=["Ninja"]),
+            patch.object(runcmake_eval, "checked_run", side_effect=(listing,)) as run_mock,
+        ):
+            regs = runcmake_eval.read_registrations(
+                ["Tutorial"], self.driver, self.source, self.work, {}, 10, [], False, inventory,
+                fixture_build_dir=fixture_dir,
+            )
+        self.assertEqual(list(regs.keys()), ["Tutorial"])
+        self.assertEqual(run_mock.call_count, 1)
+
+    def test_internal_fixture_registration_reconfigures_on_mismatched_cache(self):
+        fixture_dir = self.work / "stale-tutorial"
+        fixture_dir.mkdir()
+        (fixture_dir / "CMakeCache.txt").write_text(
+            f"CMAKE_HOME_DIRECTORY:INTERNAL={self.source.as_posix()}\n"
+            "CMAKE_GENERATOR:INTERNAL=Unix Makefiles\n",
+            encoding="utf-8",
+        )
+        (fixture_dir / "CTestTestfile.cmake").write_text("# stale\n", encoding="utf-8")
+        (fixture_dir / ".rcmake-fixture-stamp").write_text("stale-stamp\n", encoding="utf-8")
+        listing = json.dumps({"tests": [{
+            "name": "RunCMake.Tutorial",
+            "command": [
+                str(self.driver),
+                f"-DTutorial_SOURCE_DIR={self.source.as_posix()}/Help/guide/tutorial",
+                "-P",
+                str(self.source / "Tests" / "RunCMake" / "Tutorial" / "RunCMakeTest.cmake"),
+            ],
+            "properties": [{"name": "WORKING_DIRECTORY", "value": str(fixture_dir)}],
+        }]})
+        inventory = {"configured_generators": []}
+        with (
+            patch.object(runcmake_eval, "registration_generators", return_value=["Ninja"]),
+            patch.object(runcmake_eval, "checked_run", side_effect=("", listing)) as run_mock,
+        ):
+            regs = runcmake_eval.read_registrations(
+                ["Tutorial"], self.driver, self.source, self.work, {}, 10, [], False, inventory,
+                fixture_build_dir=fixture_dir,
+            )
+        self.assertEqual(list(regs.keys()), ["Tutorial"])
+        self.assertEqual(run_mock.call_count, 2)
+        self.assertIn("-G", run_mock.call_args_list[0].args[0])
 
 
 if __name__ == "__main__":
