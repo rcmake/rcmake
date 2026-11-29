@@ -3,10 +3,14 @@
 """Compare pinned upstream projects with CMake 4.5.1 through PATH.
 
 The evaluator runs upstream build code.
+
+L1 compares configure results. L2 compares Ninja dry runs. L3 compares the build,
+CTest results, and installed files.
 """
 
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 from functools import lru_cache
 import json
 import os
@@ -16,17 +20,23 @@ import shutil
 import sys
 import tempfile
 import tomllib
+import xml.etree.ElementTree as ET
 
 from normalize import normalize_codemodel_abstract_target_ties
 from unseen_pool import CORPUS
 from unseen_select import validate_pin
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "measure"))
+from corpus_eval import install_tree  # noqa: E402
 from ninja_canon import Normalizer, canonicalize  # noqa: E402
 from oracle_prop_test import clean_environment, executable, run_command, write_json  # noqa: E402
-from path_swap_eval import TOOLS, succeeded, support_path, verify_path  # noqa: E402
+from path_swap_eval import EXE_SUFFIX, TOOLS, succeeded, support_path, verify_path  # noqa: E402
 
 LEVELS = ("L1", "L2", "L3")
+GENERATORS = ("Ninja", "Xcode", "Visual Studio 17 2022", "Visual Studio 18 2026")
+# A difference in one of these artifacts causes a second oracle configure.
+REPEAT_ARTIFACTS = frozenset({"cache", "codemodel", "ninja"})
+SCRATCH = None if os.name == "nt" else "/tmp"
 CACHE_ENTRY = re.compile(r'^((?:"[^"]*"|[^":]+):[A-Z]+)=(.*)$')
 DRY_RUN_PREFIX = re.compile(r"^\[\d+/\d+\] ", re.MULTILINE)
 DIAGNOSTIC_CATEGORIES = {
@@ -80,8 +90,12 @@ def codemodel(build, normalize):
     )
 
 
-def capture_l1(build, source, tool_paths, configure):
-    cache = cache_entries(build)
+def capture_l1(build, source, tool_paths, configure, generator="Ninja"):
+    errors = {}
+    try:
+        cache = cache_entries(build)
+    except (OSError, ValueError) as error:
+        cache, errors["cache"] = None, str(error)
     replacements = {}
     cache_tools = {}
     # Map tool locations and module roots to stable labels. The cmake label has
@@ -93,7 +107,7 @@ def capture_l1(build, source, tool_paths, configure):
         label = f"<{name}>"
         if name in tool_paths:
             replacements[tool_paths[name]] = label
-        path = cache.get(key, "")
+        path = (cache or {}).get(key, "")
         if Path(path).is_absolute():
             replacements[Path(path)] = label
             cache_tools[key] = label
@@ -101,11 +115,14 @@ def capture_l1(build, source, tool_paths, configure):
     artifacts = {
         "exit": configure["returncode"],
         "stderr": normalize.text(configure["stderr"]).strip(),
-        "cache": {key: cache_tools.get(key, normalize.text(value)) for key, value in cache.items()},
     }
-    errors = {}
-    for name, capture in (("codemodel", codemodel),
-                          ("ninja", lambda build, normalize: canonicalize(normalize))):
+    if cache is not None:
+        artifacts["cache"] = {key: cache_tools.get(key, normalize.text(value))
+                              for key, value in cache.items()}
+    captures = [("codemodel", codemodel)]
+    if generator == "Ninja":
+        captures.append(("ninja", lambda build, normalize: canonicalize(normalize)))
+    for name, capture in captures:
         try:
             artifacts[name] = capture(build, normalize)
         except (KeyError, OSError, ValueError, StopIteration, RecursionError) as error:
@@ -129,48 +146,146 @@ def clone(project, source, timeout, env, log):
     return result["stdout"].strip() == project["commit"] and (source / "CMakeLists.txt").is_file()
 
 
-def classify(result, default):
+def classify(result, default, diagnostics=True):
+    """Name a failure. Read diagnostic text only if the caller permits it."""
     code = result["returncode"]
     if result["error"]:
         return "timeout"
     if code < 0:
         return "crash"
-    for category, pattern in DIAGNOSTIC_CATEGORIES.items():
-        if re.search(pattern, result["stderr"], re.IGNORECASE):
-            return category
+    if diagnostics:
+        for category, pattern in DIAGNOSTIC_CATEGORIES.items():
+            if re.search(pattern, result["stderr"], re.IGNORECASE):
+                return category
     return default
 
 
-def configure_lane(run, timeout, env, tool_paths, log):
+def run_lane_command(command, cwd, timeout, env):
+    """Resolve argv[0] via lane PATH so Windows CreateProcessW uses the staged lane binary."""
+    resolved = shutil.which(str(command[0]), path=env.get("PATH"))
+    argv = [resolved or command[0], *command[1:]]
+    return run_command(argv, cwd, timeout, env)
+
+
+def configure_lane(run, args, env, tool_paths, log):
     source, build = run / "src", run / "build"
     (run / "home").mkdir()
     query = build / ".cmake/api/v1/query"
     query.mkdir(parents=True)
     (query / "codemodel-v2").touch()
-    configure = run_command(["cmake", "-S", source, "-B", build, "-G", "Ninja"],
-                            run, timeout, env)
+    platform = ["-A", args.arch] if args.arch else []
+    configure = run_lane_command(["cmake", "-S", source, "-B", build, "-G", args.generator, *platform],
+                                 run, args.timeout, env)
     log["L1"] = configure
     if not succeeded(configure):
         return None, {}, None
-    try:
-        artifacts, errors, normalize = capture_l1(build, source, tool_paths, configure)
-    except (OSError, ValueError) as error:
-        artifacts, errors, normalize = {}, {"cache": str(error)}, None
+    artifacts, errors, normalize = capture_l1(build, source, tool_paths, configure, args.generator)
     if errors:
         log["artifact_errors"] = errors
     return artifacts, errors, normalize
 
 
-def run_level(level, lane, run, timeout, env, log):
-    commands = {"L2": ["ninja", "-C", "build", "-n", "-v"],
-                "L3": ["cmake", "--build", "build", "--parallel", "2"]}
+@contextmanager
+def at_run_path(lane, run):
+    """Move one configured lane to the shared path for the duration of a step."""
     lane.rename(run)
     try:
-        result = run_command(commands[level], run, timeout, env)
-        log[level] = result
-        return result
+        yield
     finally:
         run.rename(lane)
+
+
+def oracle_unstable(run, spent, commit, differences, oracle, candidate, args, env, tool_paths, git_env, log):
+    """Check whether the oracle also changes every artifact (and cache key) that differs.
+
+    Configure the oracle again at the same path with a clean source tree. The
+    source tree comes from the candidate lane, so a passing project pays nothing.
+    """
+    run.rename(spent)
+    run.mkdir()
+    (spent / "src").rename(run / "src")
+    for command in (["git", "reset", "--quiet", "--hard", commit], ["git", "clean", "-ffdxq"]):
+        restored = run_command(command, run / "src", args.timeout, git_env)
+        log["clone"].append(restored)
+        if not succeeded(restored):
+            return False
+    repeat_log = {}
+    repeat, errors, _ = configure_lane(run, args, env, tool_paths, repeat_log)
+    log["oracle"]["L1_repeat"] = repeat_log["L1"]
+    if repeat is None or errors:
+        return False
+    for key in differences:
+        if key == "cache":
+            ref_cache = oracle.get("cache", {})
+            cand_cache = candidate.get("cache", {})
+            rep_cache = repeat.get("cache", {})
+            diff_keys = {k for k in set(ref_cache) | set(cand_cache) if ref_cache.get(k) != cand_cache.get(k)}
+            if not diff_keys or not all(rep_cache.get(k) != ref_cache.get(k) for k in diff_keys):
+                return False
+        elif repeat.get(key) == oracle.get(key):
+            return False
+    return True
+
+
+def junit_results(report, normalize):
+    """Return the name and outcome of each CTest case, without times or output."""
+    if not report.is_file():
+        return []
+    return sorted(
+        (normalize.text(case.attrib["name"]), case.get("status", "run"),
+         tuple(sorted(child.tag for child in case if child.tag in ("error", "failure", "skipped"))))
+        for case in ET.parse(report).iter("testcase")
+    )
+
+
+def capture_install_tree(prefix, normalize):
+    """Capture installed relative paths, entry types, symlink targets, and POSIX exec bits."""
+    entries = []
+    for entry in install_tree(prefix):
+        item = dict(entry)
+        full = prefix / entry["path"]
+        if entry.get("type") == "symlink":
+            item["target"] = normalize.text(os.readlink(full))
+        elif entry.get("type") == "file" and os.name != "nt":
+            item["executable"] = bool(full.lstat().st_mode & 0o111)
+        entries.append(item)
+    return entries
+
+
+def l3_commands(args, run):
+    multi_config = args.generator != "Ninja"
+    config = ["--config", args.config] if multi_config else []
+    return (
+        ("build", ["cmake", "--build", "build", "--parallel", "2", *config]),
+        ("ctest", ["ctest", "--test-dir", "build", *(["-C", args.config] if multi_config else []),
+                   "--output-junit", str(run / "l3.xml"), "--timeout", str(args.timeout), "-j", "2",
+                   "--no-tests=ignore"]),
+        ("install", ["cmake", "--install", "build", "--prefix", str(run / "install"), *config]),
+    )
+
+
+def run_l3(lane, run, args, env, log, normalize):
+    """Build, test, and install one lane. Stop at the first step that fails.
+
+    Return the comparable artifacts and the failed (step, command result) or None.
+    """
+    artifacts = {}
+    log["L3"] = {}
+    with at_run_path(lane, run):
+        for step, command in l3_commands(args, run):
+            if step == "install" and not (run / "build/cmake_install.cmake").is_file():
+                continue
+            outcome = log["L3"][step] = run_lane_command(command, run, args.timeout, env)
+            if not succeeded(outcome):
+                return artifacts, (step, outcome)
+            if step == "ctest":
+                try:
+                    artifacts[step] = junit_results(run / "l3.xml", normalize)
+                except (ET.ParseError, KeyError) as error:
+                    return artifacts, (step, {**outcome, "stderr": f"Invalid JUnit report: {error}"})
+            elif step == "install":
+                artifacts[step] = capture_install_tree(run / "install", normalize)
+    return artifacts, None
 
 
 def dry_commands(result, normalize):
@@ -185,8 +300,11 @@ def evaluate(project, root, args, envs, tool_paths):
     seed = root / "checkout"
     clone_env = {**clean_environment(), "GIT_TERMINAL_PROMPT": "0",
                  "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
-    if not clone(project, seed, args.timeout, clone_env, log["clone"]):
-        result["failure_category"] = classify(log["clone"][-1], "source")
+    if not clone(project, seed, args.clone_timeout, clone_env, log["clone"]):
+        last = log["clone"][-1]
+        # Git messages are not CMake diagnostics.
+        result["failure_category"] = ("clone-timeout" if last["error"]
+                                      else classify(last, "source", diagnostics=False))
         return result
 
     run = root / "run"
@@ -197,7 +315,7 @@ def evaluate(project, root, args, envs, tool_paths):
                              for env in envs]
     shutil.copytree(seed, run / "src", symlinks=True)
     oracle, oracle_errors, oracle_norm = configure_lane(
-        run, args.timeout, oracle_env, tool_paths[0], log["oracle"]
+        run, args, oracle_env, tool_paths[0], log["oracle"]
     )
     if oracle is None:
         levels["L1"] = "oracle-red"
@@ -211,8 +329,9 @@ def evaluate(project, root, args, envs, tool_paths):
     run.mkdir()
     seed.rename(run / "src")
     candidate, candidate_errors, candidate_norm = configure_lane(
-        run, args.timeout, rcmake_env, tool_paths[1], log["rcmake"]
+        run, args, rcmake_env, tool_paths[1], log["rcmake"]
     )
+    result["configure_usable"] = candidate is not None and not candidate_errors
     if candidate is None:
         levels["L1"] = "fail"
         result["failure_category"] = classify(log["rcmake"]["L1"], "configure")
@@ -221,41 +340,70 @@ def evaluate(project, root, args, envs, tool_paths):
     if candidate_errors or differences:
         levels["L1"] = "fail"
         result["l1_differences"] = differences
+        if (not candidate_errors and REPEAT_ARTIFACTS & set(differences)
+                and oracle_unstable(run, rcmake_dir, project["commit"], differences, oracle, candidate, args,
+                                    oracle_env, tool_paths[0], clone_env, log)):
+            levels["L1"] = result["failure_category"] = "oracle-unstable"
+            return result
         category = "generator" if {"codemodel", "ninja"} & set(differences) else "configure"
-        result["failure_category"] = classify(log["rcmake"]["L1"], category)
+        result["failure_category"] = classify(
+            log["rcmake"]["L1"], category,
+            diagnostics=candidate.get("stderr") != oracle["stderr"],
+        )
         return result
     levels["L1"] = "pass"
     if args.level == "L1":
         return result
 
     run.rename(rcmake_dir)
-    for level in LEVELS[1:LEVELS.index(args.level) + 1]:
-        reference = run_level(level, oracle_dir, run, args.timeout, oracle_env, log["oracle"])
+    if args.generator == "Ninja":
+        command = ["ninja", "-C", "build", "-n", "-v"]
+        with at_run_path(oracle_dir, run):
+            reference = log["oracle"]["L2"] = run_lane_command(command, run, args.timeout, oracle_env)
         if not succeeded(reference):
-            levels[level] = "oracle-red"
-            result["failure_category"] = "oracle-red"
-            break
-        candidate = run_level(level, rcmake_dir, run, args.timeout, rcmake_env, log["rcmake"])
-        if not succeeded(candidate):
-            levels[level] = "fail"
-            result["failure_category"] = classify(candidate, "generator" if level == "L2" else "build")
-            break
-        if level == "L2" and dry_commands(reference, oracle_norm) != dry_commands(candidate, candidate_norm):
-            levels[level] = "fail"
-            result["failure_category"] = "generator"
-            break
-        levels[level] = "pass"
+            levels["L2"] = result["failure_category"] = "oracle-red"
+            return result
+        with at_run_path(rcmake_dir, run):
+            dry_run = log["rcmake"]["L2"] = run_lane_command(command, run, args.timeout, rcmake_env)
+        if (not succeeded(dry_run)
+                or dry_commands(reference, oracle_norm) != dry_commands(dry_run, candidate_norm)):
+            levels["L2"] = "fail"
+            result["failure_category"] = (classify(dry_run, "generator")
+                                          if not succeeded(dry_run) else "generator")
+            return result
+        levels["L2"] = "pass"
+    if args.level == "L2":
+        return result
+
+    reference, failure = run_l3(oracle_dir, run, args, oracle_env, log["oracle"], oracle_norm)
+    if failure:
+        levels["L3"] = result["failure_category"] = "oracle-red"
+        return result
+    observed, failure = run_l3(rcmake_dir, run, args, rcmake_env, log["rcmake"], candidate_norm)
+    for step, _ in l3_commands(args, run):
+        if failure and failure[0] == step:
+            category = classify(failure[1], step, diagnostics=False)
+        elif reference.get(step) != observed.get(step):
+            category = step
+        else:
+            continue
+        levels["L3"] = "fail"
+        result["l3_differences"] = [step]
+        result["failure_category"] = category
+        return result
+    levels["L3"] = "pass"
     return result
 
 
 def setup_paths(root, args):
     stage = args.stage.absolute()
-    if not (stage / "cmake").is_file():
+    if not (stage / f"cmake{EXE_SUFFIX}").is_file():
         stage /= "bin"
     oracle = executable(args.oracle)
     tool_paths = [
-        {name: executable(oracle if name == "cmake" else oracle.with_name(name)) for name in TOOLS},
-        {name: executable(stage / name) for name in TOOLS},
+        {name: executable(oracle if name == "cmake" else oracle.with_name(name + EXE_SUFFIX))
+         for name in TOOLS},
+        {name: executable(stage / (name + EXE_SUFFIX)) for name in TOOLS},
     ]
     if tool_paths[0]["cmake"].resolve() == tool_paths[1]["cmake"].resolve():
         raise ValueError("The oracle and stage must use different executables.")
@@ -266,16 +414,20 @@ def setup_paths(root, args):
     support = support_path(root, path)
     envs = []
     for lane, tools in zip(("oracle", "rcmake"), tool_paths):
-        bin_dir = root / lane
-        bin_dir.mkdir()
-        for name, path in tools.items():
-            (bin_dir / name).symlink_to(path)
+        if os.name == "nt":
+            # Links need extra rights on Windows. Use the installation directory.
+            bin_dir = tools["cmake"].parent
+        else:
+            bin_dir = root / lane
+            bin_dir.mkdir()
+            for name, path in tools.items():
+                (bin_dir / name).symlink_to(path)
         lane_env = {**env, "PATH": os.pathsep.join(map(str, [bin_dir, *support])),
                     "NINJA_STATUS": "[%f/%t] "}
         verify_path(bin_dir, root, args.timeout, lane_env)
         envs.append(lane_env)
-        tools.update({name: bin_dir / name for name in TOOLS})
-    if not shutil.which("ninja", path=envs[0]["PATH"]):
+        tools.update({name: bin_dir / (name + EXE_SUFFIX) for name in TOOLS})
+    if args.generator == "Ninja" and not shutil.which("ninja", path=envs[0]["PATH"]):
         raise ValueError("Ninja is required on PATH.")
     return envs, tool_paths
 
@@ -311,18 +463,31 @@ def summary(results, level):
         rates[rung] = {"passed": passed, "eligible": eligible,
                        "rate": passed / eligible if eligible else None}
     histogram = Counter(result["failure_category"] for result in results if "failure_category" in result)
-    return {"pass_rates": rates, "failure_categories": dict(sorted(histogram.items()))}
+    # Only an oracle-green project has this field.
+    usable = [result["configure_usable"] for result in results if "configure_usable" in result]
+    usability = {"passed": sum(usable), "eligible": len(usable),
+                 "rate": sum(usable) / len(usable) if usable else None}
+    return {"configure_usability": usability, "pass_rates": rates,
+            "failure_categories": dict(sorted(histogram.items()))}
+
+
+def percent(rate):
+    return "—" if rate is None else f"{rate:.1%}"
 
 
 def markdown(report):
     lines = ["# Unseen corpus results", "",
              "Pass rates use the projects that reached each level and passed the oracle check.", ""]
     for split, data in report.items():
-        lines.extend((f"## {split}", "", "| Level | Passed | Eligible | Pass rate |",
+        usability = data["configure_usability"]
+        lines.extend((f"## {split}", "",
+                      f'Configure usability: {usability["passed"]} of {usability["eligible"]} '
+                      f'oracle-green projects ({percent(usability["rate"])}).', "",
+                      "| Level | Passed | Eligible | Pass rate |",
                       "| --- | ---: | ---: | ---: |"))
         for level, stats in data["pass_rates"].items():
-            rate = "—" if stats["rate"] is None else f'{stats["rate"]:.1%}'
-            lines.append(f'| {level} | {stats["passed"]} | {stats["eligible"]} | {rate} |')
+            lines.append(f'| {level} | {stats["passed"]} | {stats["eligible"]} | '
+                         f'{percent(stats["rate"])} |')
         lines.extend(("", "### Failure categories", ""))
         lines.extend(f"- {category} ({count})" for category, count in data["failure_categories"].items())
         if not data["failure_categories"]:
@@ -336,7 +501,7 @@ def markdown(report):
     return "\n".join(lines)
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, default=CORPUS / "unseen.toml")
     parser.add_argument("--split", choices=("dev", "holdout", "all"), default="dev")
@@ -345,36 +510,52 @@ def main():
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--oracle", type=Path, required=True)
     parser.add_argument("--level", choices=LEVELS, default="L1")
+    parser.add_argument("--generator", choices=GENERATORS, default="Ninja")
+    parser.add_argument("--arch", help="Set the platform (-A) for a Visual Studio generator.")
+    parser.add_argument("--config", default="Debug", help="Configuration for a multi-config generator.")
     parser.add_argument("--timeout", type=int, default=120, help="Set the time limit per command in seconds.")
+    parser.add_argument("--clone-timeout", type=int,
+                        help="Set the time limit per Git command. Default: max(--timeout, 240).")
     parser.add_argument("--out-json", type=Path, required=True)
     parser.add_argument("--out-md", type=Path, required=True)
     parser.add_argument("--show-holdout-details", action="store_true", help="Include holdout project details.")
-    args = parser.parse_args()
-    if args.timeout <= 0 or (args.limit is not None and args.limit <= 0):
-        parser.error("Use positive values for --timeout and --limit.")
+    args = parser.parse_args(argv)
+    if args.clone_timeout is None:
+        args.clone_timeout = max(args.timeout, 240)
+    if min(args.timeout, args.clone_timeout) <= 0 or (args.limit is not None and args.limit <= 0):
+        parser.error("Use positive values for --timeout, --clone-timeout, and --limit.")
+    if args.arch and not args.generator.startswith("Visual Studio"):
+        parser.error("Use --arch only with a Visual Studio generator.")
+    if args.level == "L2" and args.generator != "Ninja":
+        parser.error("L2 requires the Ninja generator.")
     if args.out_json.resolve() == args.out_md.resolve():
         parser.error("Specify separate JSON and Markdown output files.")
+    return parser, args
 
+
+def main():
+    parser, args = parse_args()
     results = {split: [] for split in ("dev", "holdout") if args.split in (split, "all")}
     try:
         projects = select_projects(args)
         if not projects:
             raise ValueError("The selection contains no projects.")
-        with tempfile.TemporaryDirectory(prefix="rcmake-unseen-tools-", dir="/tmp") as directory:
+        with tempfile.TemporaryDirectory(prefix="rcmake-unseen-tools-", dir=SCRATCH) as directory:
             envs, tool_paths = setup_paths(Path(directory).resolve(), args)
             for project in projects:
                 split = project["split"]
                 details = split == "dev" or args.show_holdout_details
                 if details:
                     print(f'Evaluate {project["name"]}.', flush=True)
-                with tempfile.TemporaryDirectory(prefix="rcmake-unseen-project-", dir="/tmp") as work:
+                with tempfile.TemporaryDirectory(prefix="rcmake-unseen-project-", dir=SCRATCH) as work:
                     try:
                         result = evaluate(project, Path(work).resolve(), args, envs, tool_paths)
                     except (OSError, KeyError, TypeError, ValueError) as error:
                         result = {"name": project["name"], "levels": {},
                                   "failure_category": "evaluation", "error": str(error)}
                 if not details:
-                    result = {key: result[key] for key in ("levels", "failure_category") if key in result}
+                    public = ("levels", "failure_category", "configure_usable")
+                    result = {key: result[key] for key in public if key in result}
                 results[split].append(result)
 
         report = {split: summary(rows, args.level) for split, rows in results.items()}

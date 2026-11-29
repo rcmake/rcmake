@@ -76,8 +76,9 @@ DRAFT_TEXT = {
 DIFF_FUZZ_STATUSES = frozenset({"pass", "fail", "oracle_error"})
 HOLDOUT_LEVELS = ("L1", "L2", "L3", "L4")
 HOLDOUT_FAILURE_CATEGORIES = frozenset({
-    "build", "configure", "crash", "evaluation", "find-module", "generator",
-    "genex", "oracle-red", "other", "policy", "source", "timeout",
+    "build", "clone-timeout", "configure", "crash", "ctest", "evaluation",
+    "find-module", "generator", "genex", "install", "oracle-red",
+    "oracle-unstable", "other", "policy", "source", "timeout",
     "unknown-command",
 })
 LARGE_PROJECT_STATES = {

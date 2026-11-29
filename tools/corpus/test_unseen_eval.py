@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Tests for unseen_eval L1 artifact capture and normalization."""
+"""Tests for unseen_eval capture, comparison, classification, and reports."""
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 CORPUS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(CORPUS_DIR))
@@ -128,6 +133,347 @@ class UnseenEvalCaptureL1Test(unittest.TestCase):
                 if row["outputs"] == ["<build>/CMakeFiles/edit_cache.util"]
             )
             self.assertEqual(edit_edge["command"], "<cmake> -S<source> -B<build>")
+
+
+# One program acts as cmake, ctest, and ninja. A JSON plan per lane sets its behavior.
+FAKE_TOOL = r"""
+import json, os, sys
+from pathlib import Path
+
+name, args = Path(sys.argv[0]).name, sys.argv[1:]
+plan = json.loads(Path(os.environ["FAKE_PLAN"]).read_text())
+calls = Path(os.environ["FAKE_PLAN"] + ".calls")
+step = {"ninja": "dry_run", "ctest": "ctest"}.get(name) or {
+    "-S": "configure", "--build": "build", "--install": "install"}[args[0]]
+dirty = step == "configure" and Path(args[1], "generated.txt").exists()
+with calls.open("a") as stream:
+    stream.write(json.dumps({"step": step, "args": args, "dirty": dirty}) + "\n")
+count = sum(json.loads(line)["step"] == step for line in calls.read_text().splitlines())
+
+
+def write(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+
+
+if step == "configure":
+    source, build = Path(args[1]), Path(args[3])
+    write(source / "generated.txt", "in-source output")
+    write(source / "CMakeLists.txt", "changed by configure")
+    sys.stderr.write(plan.get("stderr", ""))
+    if plan.get("configure_exit"):
+        sys.exit(plan["configure_exit"])
+    suffix = str(count) if plan.get("random_target") else ""
+    target = plan.get("target", "app") + suffix
+    if not plan.get("no_cache"):
+        write(build / "CMakeCache.txt", "VALUE:STRING=" + plan.get("cache", "same") + "\n")
+    reply = build / ".cmake/api/v1/reply"
+    write(reply / "index-1.json",
+          json.dumps({"objects": [{"kind": "codemodel", "jsonFile": "model.json"}]}))
+    write(reply / "model.json", json.dumps(
+        {"configurations": [{"name": "", "targets": [], "directory": target}]}))
+    if args[5] == "Ninja":
+        write(build / "build.ninja",
+              "rule r\n  command = cc $out\nbuild " + target + ": r\n")
+    if not plan.get("no_install_script"):
+        write(build / "cmake_install.cmake", "")
+elif step == "dry_run":
+    print("[1/1] cc app")
+elif step == "ctest":
+    report = Path(args[args.index("--output-junit") + 1])
+    cases = "".join(
+        '<testcase name="%s" status="%s" time="%d">%s</testcase>'
+        % (test, status, os.getpid(), "<failure/>" if status == "fail" else "")
+        for test, status in plan.get("tests", [["unit", "run"]]))
+    write(report, "<testsuite>" + cases + "</testsuite>")
+elif step == "install":
+    prefix = Path(args[args.index("--prefix") + 1])
+    for file in plan.get("files", ["bin/app"]):
+        write(prefix / file, str(os.getpid()))
+sys.exit(plan.get(step + "_exit", 0))
+"""
+
+
+def _options(*extra: str):
+    return unseen_eval.parse_args(
+        ["--stage", "stage", "--oracle", "cmake", "--out-json", "a.json", "--out-md", "a.md", *extra]
+    )[1]
+
+
+@unittest.skipIf(os.name == "nt", "The fake tools need POSIX executable scripts.")
+class UnseenEvalEvaluateTest(unittest.TestCase):
+    """Run evaluate() on a real Git checkout with controlled tool behavior."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        origin = self.root / "origin"
+        origin.mkdir()
+        (origin / "CMakeLists.txt").write_text("project(p)\n", encoding="utf-8")
+        git = ["git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+               "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + os.devnull]
+        for command in (["init", "--quiet"], ["add", "."], ["commit", "--quiet", "-m", "one"]):
+            subprocess.run([*git, *command], check=True, capture_output=True)
+        commit = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True,
+                                text=True).stdout.strip()
+        self.project = {"name": "fixture/project", "split": "dev", "url": str(origin),
+                        "commit": commit}
+        self.runs = 0
+
+    def _evaluate(self, oracle: dict, rcmake: dict, *options: str):
+        self.runs += 1
+        root = self.root / f"run-{self.runs}"
+        envs, tool_paths, plans = [], [], []
+        for lane, plan in (("oracle", oracle), ("rcmake", rcmake)):
+            bin_dir = root / "tools" / lane
+            bin_dir.mkdir(parents=True)
+            for tool in ("cmake", "ctest", "cpack", "ninja"):
+                (bin_dir / tool).write_text(f"#!{sys.executable}\n{FAKE_TOOL}", encoding="utf-8")
+                (bin_dir / tool).chmod(0o755)
+            plans.append(root / f"{lane}.json")
+            _write_json(plans[-1], plan)
+            envs.append({**os.environ, "FAKE_PLAN": str(plans[-1]),
+                         "PATH": os.pathsep.join((str(bin_dir), os.environ["PATH"]))})
+            tool_paths.append({name: bin_dir / name for name in ("cmake", "ctest", "cpack")})
+        work = root / "work"
+        work.mkdir()
+        result = unseen_eval.evaluate(self.project, work, _options(*options), envs, tool_paths)
+        calls = []
+        for plan_path in plans:
+            record = Path(f"{plan_path}.calls")
+            lines = record.read_text(encoding="utf-8").splitlines() if record.exists() else []
+            calls.append([json.loads(line) for line in lines])
+        return result, calls[0], calls[1]
+
+    @staticmethod
+    def _steps(calls: list) -> list[str]:
+        return [call["step"] for call in calls]
+
+    def test_l3_passes_when_only_times_and_contents_differ(self) -> None:
+        result, oracle, rcmake = self._evaluate({}, {}, "--level", "L3")
+        self.assertEqual(result["levels"], {"L1": "pass", "L2": "pass", "L3": "pass"}, result)
+        self.assertTrue(result["configure_usable"])
+        self.assertNotIn("failure_category", result)
+        expected = ["configure", "dry_run", "build", "ctest", "install"]
+        self.assertEqual(self._steps(oracle), expected)
+        self.assertEqual(self._steps(rcmake), expected)
+        commands = {call["step"]: call["args"] for call in rcmake}
+        self.assertEqual(commands["build"], ["--build", "build", "--parallel", "2"])
+        self.assertIn("--no-tests=ignore", commands["ctest"])
+        self.assertTrue(commands["ctest"][commands["ctest"].index("--output-junit") + 1]
+                        .endswith("run/l3.xml"))
+        self.assertNotIn("-C", commands["ctest"])
+        self.assertTrue(commands["install"][-1].endswith("run/install"))
+
+    def test_l3_names_the_first_step_that_differs(self) -> None:
+        cases = (
+            ({"build_exit": 1}, "build", "build"),
+            ({"tests": [["unit", "fail"]]}, "ctest", "ctest"),
+            ({"tests": []}, "ctest", "ctest"),
+            ({"ctest_exit": 8, "stderr": ""}, "ctest", "ctest"),
+            ({"files": ["bin/app", "include/extra.h"]}, "install", "install"),
+            ({"install_exit": 1}, "install", "install"),
+            ({"no_install_script": True}, "install", "install"),
+        )
+        for plan, step, category in cases:
+            with self.subTest(plan=plan):
+                result, _, _ = self._evaluate({}, plan, "--level", "L3")
+                self.assertEqual(result["levels"]["L3"], "fail", result)
+                self.assertEqual(result["l3_differences"], [step])
+                self.assertEqual(result["failure_category"], category)
+
+    def test_l3_skips_install_when_neither_lane_has_an_install_script(self) -> None:
+        plan = {"no_install_script": True}
+        result, _, rcmake = self._evaluate(plan, plan, "--level", "L3")
+        self.assertEqual(result["levels"]["L3"], "pass", result)
+        self.assertNotIn("install", self._steps(rcmake))
+
+    def test_l3_oracle_failure_is_oracle_red_and_skips_rcmake(self) -> None:
+        for step in ("build", "ctest", "install"):
+            with self.subTest(step=step):
+                result, _, rcmake = self._evaluate({f"{step}_exit": 1}, {}, "--level", "L3")
+                self.assertEqual(result["levels"]["L3"], "oracle-red", result)
+                self.assertEqual(result["failure_category"], "oracle-red")
+                self.assertNotIn("build", self._steps(rcmake))
+
+    def test_nondeterministic_oracle_is_unstable_and_repeats_on_clean_source(self) -> None:
+        plan = {"random_target": True}
+        # The two lanes have separate counters. Give rcmake a different target name.
+        result, oracle, _ = self._evaluate(plan, {**plan, "target": "other"})
+        self.assertEqual(result["levels"], {"L1": "oracle-unstable"}, result)
+        self.assertEqual(result["failure_category"], "oracle-unstable")
+        self.assertEqual(result["l1_differences"], ["codemodel", "ninja"])
+        self.assertEqual(self._steps(oracle), ["configure", "configure"])
+        self.assertEqual([call["dirty"] for call in oracle], [False, False])
+        self.assertEqual(oracle[0]["args"], oracle[1]["args"])
+
+    def test_stable_difference_stays_a_failure(self) -> None:
+        for oracle_plan, rcmake_plan in (
+            ({}, {"target": "other"}),
+            # The oracle is unstable, but the cache difference is stable.
+            ({"random_target": True}, {"target": "other", "cache": "wrong"}),
+        ):
+            with self.subTest(rcmake=rcmake_plan):
+                result, oracle, _ = self._evaluate(oracle_plan, rcmake_plan)
+                self.assertEqual(result["levels"], {"L1": "fail"}, result)
+                self.assertEqual(result["failure_category"], "generator")
+                self.assertEqual(self._steps(oracle), ["configure", "configure"])
+
+    def test_oracle_runs_once_unless_comparable_artifacts_differ(self) -> None:
+        for rcmake_plan in ({}, {"stderr": "other"}, {"configure_exit": 1}, {"no_cache": True}):
+            with self.subTest(rcmake=rcmake_plan):
+                _, oracle, _ = self._evaluate({}, rcmake_plan)
+                self.assertEqual(self._steps(oracle), ["configure"])
+
+    def test_matching_stderr_is_classified_by_artifact(self) -> None:
+        warning = "CMake Warning (CMP0167): Could not find generator expression\n"
+        for plan, category, usable in (({"cache": "wrong"}, "configure", True),
+                                       ({"target": "other"}, "generator", True),
+                                       ({"target": "other", "cache": "wrong"}, "generator", True),
+                                       ({"no_cache": True}, "configure", False)):
+            with self.subTest(plan=plan):
+                result, _, _ = self._evaluate({"stderr": warning}, {"stderr": warning, **plan})
+                self.assertEqual(result["failure_category"], category, result)
+                self.assertNotIn("stderr", result["l1_differences"])
+                self.assertEqual(result["configure_usable"], usable)
+
+    def test_different_stderr_or_failed_configure_uses_diagnostics(self) -> None:
+        message = "CMake Warning: Could not find thing\n"
+        result, _, _ = self._evaluate({}, {"stderr": message, "target": "other"})
+        self.assertEqual(result["failure_category"], "find-module", result)
+        result, _, _ = self._evaluate({}, {"stderr": message, "configure_exit": 1})
+        self.assertEqual(result["failure_category"], "find-module", result)
+        self.assertFalse(result["configure_usable"])
+
+    def test_oracle_configure_failure_has_no_usability_field(self) -> None:
+        result, _, rcmake = self._evaluate({"configure_exit": 1}, {})
+        self.assertEqual(result["levels"], {"L1": "oracle-red"})
+        self.assertNotIn("configure_usable", result)
+        self.assertEqual(rcmake, [])
+
+    def test_multi_config_generators_pass_configuration_and_skip_ninja_steps(self) -> None:
+        for generator, extra, platform in (
+            ("Xcode", [], []),
+            ("Visual Studio 17 2022", ["--arch", "ARM64"], ["-A", "ARM64"]),
+            ("Visual Studio 18 2026", [], []),
+        ):
+            with self.subTest(generator=generator):
+                result, _, rcmake = self._evaluate(
+                    {}, {}, "--level", "L3", "--generator", generator, "--config", "Release", *extra
+                )
+                self.assertEqual(result["levels"], {"L1": "pass", "L3": "pass"}, result)
+                commands = {call["step"]: call["args"] for call in rcmake}
+                self.assertNotIn("dry_run", commands)
+                self.assertEqual(commands["configure"][4:], ["-G", generator, *platform])
+                self.assertEqual(commands["build"][-2:], ["--config", "Release"])
+                self.assertEqual(commands["install"][-2:], ["--config", "Release"])
+                self.assertEqual(commands["ctest"][commands["ctest"].index("-C") + 1], "Release")
+
+    def test_clone_failures_separate_timeouts_from_source_errors(self) -> None:
+        for error, expected in (("Command timed out after 240 seconds.", "clone-timeout"),
+                                (None, "source")):
+            def fake_run(command, cwd, timeout, env, error=error):
+                self.assertEqual(timeout, 240)
+                return {"returncode": -9 if error else 128, "error": error, "stdout": "",
+                        "stderr": "fatal: could not find remote ref"}
+
+            with self.subTest(expected=expected), mock.patch.object(
+                    unseen_eval, "run_command", fake_run):
+                result, _, _ = self._evaluate({}, {})
+                self.assertEqual(result["failure_category"], expected)
+                self.assertEqual(result["levels"], {})
+
+
+class UnseenEvalOptionsAndReportTest(unittest.TestCase):
+    def test_option_defaults_and_rejected_combinations(self) -> None:
+        defaults = _options()
+        self.assertEqual((defaults.generator, defaults.config, defaults.arch), ("Ninja", "Debug", None))
+        self.assertEqual(defaults.clone_timeout, 240)
+        self.assertEqual(_options("--timeout", "600").clone_timeout, 600)
+        self.assertEqual(_options("--clone-timeout", "30").clone_timeout, 30)
+        for options in (["--arch", "x64"], ["--generator", "Xcode", "--arch", "arm64"],
+                        ["--generator", "Xcode", "--level", "L2"], ["--clone-timeout", "0"],
+                        ["--generator", "Unix Makefiles"]):
+            with self.subTest(options=options), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    _options(*options)
+
+    def test_summary_reports_usability_and_excludes_unstable_projects(self) -> None:
+        results = [
+            {"levels": {"L1": "pass"}, "configure_usable": True},
+            {"levels": {"L1": "fail"}, "configure_usable": True, "failure_category": "generator"},
+            {"levels": {"L1": "fail"}, "configure_usable": False, "failure_category": "configure"},
+            {"levels": {"L1": "oracle-unstable"}, "configure_usable": True,
+             "failure_category": "oracle-unstable"},
+            {"levels": {"L1": "oracle-red"}, "failure_category": "oracle-red"},
+            {"levels": {}, "failure_category": "clone-timeout"},
+        ]
+        data = unseen_eval.summary(results, "L1")
+        self.assertEqual(data["configure_usability"], {"passed": 3, "eligible": 4, "rate": 0.75})
+        self.assertEqual(data["pass_rates"]["L1"], {"passed": 1, "eligible": 3, "rate": 1 / 3})
+        self.assertEqual(data["failure_categories"]["oracle-unstable"], 1)
+        text = unseen_eval.markdown({"dev": data})
+        self.assertIn("Configure usability: 3 of 4 oracle-green projects (75.0%).", text)
+        self.assertIn("| L1 | 1 | 3 | 33.3% |", text)
+        empty = unseen_eval.markdown({"dev": unseen_eval.summary([], "L1")})
+        self.assertIn("Configure usability: 0 of 0 oracle-green projects (—).", empty)
+
+    def test_holdout_report_keeps_usability_without_project_details(self) -> None:
+        secret = "sealed-org/sealed-project"
+        project = {"name": secret, "split": "holdout"}
+        result = {"name": secret, "split": "holdout", "levels": {"L1": "fail"},
+                  "configure_usable": True, "failure_category": "generator",
+                  "l1_differences": ["ninja"], "commands": {"detail": secret}}
+        with tempfile.TemporaryDirectory() as tmp:
+            out_json, out_md = Path(tmp) / "r.json", Path(tmp) / "r.md"
+            argv = ["unseen_eval.py", "--split", "holdout", "--stage", "s", "--oracle", "o",
+                    "--out-json", str(out_json), "--out-md", str(out_md)]
+            output = io.StringIO()
+            with mock.patch.object(sys, "argv", argv), redirect_stdout(output), \
+                    mock.patch.object(unseen_eval, "select_projects", return_value=[project]), \
+                    mock.patch.object(unseen_eval, "setup_paths", return_value=([], [])), \
+                    mock.patch.object(unseen_eval, "evaluate", return_value=result):
+                unseen_eval.main()
+            written = out_json.read_text(encoding="utf-8") + out_md.read_text(encoding="utf-8")
+            self.assertNotIn(secret, written + output.getvalue())
+            report = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(report["holdout"]["configure_usability"]["passed"], 1)
+
+    def test_new_failure_categories_pass_holdout_leak_check(self) -> None:
+        import verify_release_receipts  # noqa: E402
+        payload = {
+            "holdout": {
+                "pass_rates": {"L1": {"passed": 1, "eligible": 2, "rate": 0.5}},
+                "failure_categories": {
+                    "clone-timeout": 1,
+                    "oracle-unstable": 1,
+                    "ctest": 1,
+                    "install": 1,
+                },
+            }
+        }
+        self.assertEqual(verify_release_receipts.find_holdout_leaks(payload), [])
+
+    def test_capture_install_tree_records_symlink_targets_and_exec_bits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prefix = root / "install"
+            (prefix / "bin").mkdir(parents=True)
+            app = prefix / "bin" / "app"
+            app.write_text("#!/bin/sh\n", encoding="utf-8")
+            app.chmod(0o755)
+            data = prefix / "bin" / "data.txt"
+            data.write_text("hi\n", encoding="utf-8")
+            data.chmod(0o644)
+            link = prefix / "bin" / "app-link"
+            link.symlink_to("app")
+            norm = unseen_eval.Normalizer(root / "build", root / "src", {})
+            tree = {entry["path"]: entry for entry in unseen_eval.capture_install_tree(prefix, norm)}
+            self.assertEqual(tree["bin/app-link"]["target"], "app")
+            if os.name != "nt":
+                self.assertTrue(tree["bin/app"]["executable"])
+                self.assertFalse(tree["bin/data.txt"]["executable"])
 
 
 if __name__ == "__main__":
