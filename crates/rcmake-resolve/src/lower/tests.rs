@@ -112,6 +112,85 @@ fn expands_known_placeholders_only() {
 }
 
 #[test]
+fn nmake_include_capture_wraps_the_compiler_launcher_and_uses_each_language_prefix() -> TestResult {
+    use rcmake_host::PureHost;
+    use rcmake_model::GeneratorKind;
+
+    let host = PureHost::default();
+    let mut model = fixture("Windows");
+    model.generator = Some(GeneratorKind::NMakeMakefiles);
+    for (key, value) in [
+        ("CMAKE_HOST_SYSTEM_NAME", "Windows"),
+        ("CMAKE_COMMAND", "cmake.exe"),
+        ("CMAKE_CL_SHOWINCLUDES_PREFIX", "Common prefix: "),
+        ("CMAKE_C_CL_SHOWINCLUDES_PREFIX", "C prefix: "),
+        ("CMAKE_CXX_CL_SHOWINCLUDES_PREFIX", "CXX prefix: "),
+        ("CMAKE_C_COMPILER_LAUNCHER", "launcher.exe"),
+        ("CMAKE_C_COMPILER", "cl.exe"),
+        ("CMAKE_CXX_COMPILER", "cl.exe"),
+        ("CMAKE_AR", "lib.exe"),
+        (
+            "CMAKE_C_COMPILE_OBJECT",
+            "<CMAKE_C_COMPILER> /showIncludes /Fo<OBJECT> -c <SOURCE>",
+        ),
+        (
+            "CMAKE_CXX_COMPILE_OBJECT",
+            "<CMAKE_CXX_COMPILER> /showIncludes /Fo<OBJECT> -c <SOURCE>",
+        ),
+    ] {
+        var(&mut model, key, value);
+    }
+    let mut target = raw_target("objects", TargetKind::ObjectLibrary);
+    // The add_library command copies the launcher variable to this property.
+    let launcher = definition(&model, DirId::ROOT, b"CMAKE_C_COMPILER_LAUNCHER")
+        .ok_or("Missing compiler launcher.")?;
+    target
+        .props
+        .set("C_COMPILER_LAUNCHER".into(), launcher.clone());
+    target
+        .props
+        .set("RULE_LAUNCH_COMPILE".into(), "rule-wrap.exe".into());
+    for source in ["first.c", "second.cpp"] {
+        host.seed_file(&std::path::Path::new("/project").join(source), b"")?;
+        target.sources.push(bt(source));
+    }
+    model.add_target(target)?;
+    let resolved = crate::resolve(&model, &host, &[])?;
+    let mut count = 0;
+    for step in &resolved.graphs[0].steps {
+        let BuildStep::Compile {
+            source,
+            invocation,
+            depfile,
+            ..
+        } = step
+        else {
+            continue;
+        };
+        let (prefix, compiler) = if source.ends_with(b".c") {
+            ("C prefix: ", "launcher.exe cl.exe")
+        } else {
+            ("CXX prefix: ", "cl.exe")
+        };
+        let command = std::str::from_utf8(&invocation.shell)?;
+        assert!(
+            command.starts_with("rule-wrap.exe \"cmake.exe\" -E cmake_cl_compile_depends "),
+            "{command}"
+        );
+        assert!(
+            command.contains(&format!(
+                "--filter-prefix=\"{prefix}\" -- {compiler} /showIncludes "
+            )),
+            "{command}"
+        );
+        assert!(depfile.is_some());
+        count += 1;
+    }
+    assert_eq!(count, 2);
+    Ok(())
+}
+
+#[test]
 fn windows_ninja_links_resources_and_import_libraries() -> TestResult {
     use rcmake_host::{Host, PureHost, ReadRange, path::to_native};
     use rcmake_model::{GeneratorKind, LinkItem, UsageField};

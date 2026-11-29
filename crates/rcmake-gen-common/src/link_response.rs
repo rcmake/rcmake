@@ -2,8 +2,13 @@
 
 use std::path::Path;
 
-use rcmake_base::{BString, hash::HashAlgo, shell::quote};
+use rcmake_base::{
+    BString,
+    hash::HashAlgo,
+    shell::{cmd_argument, quote},
+};
 use rcmake_host::{Host, path};
+use rcmake_resolve::lower::windows_arguments;
 use rcmake_resolve::{Invocation, ResponseQuoting, ResponseRole, ResponseSpan};
 
 use crate::{GenError, write_output};
@@ -16,6 +21,25 @@ pub fn command_line_limit(system: &[u8]) -> usize {
         b"Linux" => 128 * 1024,
         b"Windows" => 8191,
         _ => 120 * 1024,
+    }
+}
+
+/// Select the argument spans that need response files for a Makefiles rule.
+pub fn make_policy(
+    invocation: &Invocation,
+    limit: usize,
+) -> impl Fn(ResponseRole, usize, Option<bool>) -> bool {
+    let inline_prefix_over_limit = invocation.argv.is_empty()
+        && invocation
+            .shell
+            .split(|&byte| byte == b'\n')
+            .next()
+            .and_then(|line| line.windows(3).position(|bytes| bytes == b"@<<"))
+            .is_some_and(|prefix_len| prefix_len > limit);
+    move |role, length, setting| {
+        setting.unwrap_or(
+            role == ResponseRole::Objects && (length > limit / 2 || inline_prefix_over_limit),
+        )
     }
 }
 
@@ -88,8 +112,19 @@ pub fn rewrite_named(
     }
     let mut revised = invocation.clone();
     let mut files = Vec::with_capacity(spans.len());
+    let inline = invocation.argv.is_empty();
     for (ordinal, span) in spans.into_iter().enumerate().rev() {
-        let contents = encode(invocation.argv.get(span.argv.clone())?, settings.quoting);
+        let contents = if inline {
+            // NMake inline rules keep their arguments in the shell text.
+            let text = invocation.shell.get(span.shell.clone())?;
+            let args = windows_arguments(text);
+            if args.len() != span.argv.len() {
+                return None;
+            }
+            encode(&args, settings.quoting)
+        } else {
+            encode(invocation.argv.get(span.argv.clone())?, settings.quoting)
+        };
         let path = name(span.role, ordinal);
         let reference_path = if invocation
             .working_dir
@@ -107,16 +142,23 @@ pub fn rewrite_named(
         };
         let shell = references
             .iter()
-            .map(|argument| match settings.quoting {
-                ResponseQuoting::Gnu => quote(argument),
-                ResponseQuoting::Msvc => {
+            .map(|argument| match (inline, settings.quoting) {
+                (true, _) => {
+                    let mut out = Vec::new();
+                    cmd_argument(argument, &mut out);
+                    out.into()
+                }
+                (false, ResponseQuoting::Gnu) => quote(argument),
+                (false, ResponseQuoting::Msvc) => {
                     let mut out = Vec::new();
                     windows_argument(argument, &mut out, false);
                     out.into()
                 }
             })
             .collect::<Vec<_>>();
-        revised.argv.splice(span.argv, references);
+        if !inline {
+            revised.argv.splice(span.argv, references);
+        }
         revised.shell.splice(span.shell, shell.join(&b' '));
         files.push(File { path, contents });
     }

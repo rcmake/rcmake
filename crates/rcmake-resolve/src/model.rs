@@ -541,9 +541,9 @@ pub enum ResponseRole {
 pub struct ResponseSpan {
     /// Input role.
     pub role: ResponseRole,
-    /// Argument indices in the invocation, including any launcher prefix.
+    /// Argument indices in the command or the prefix before an NMake inline file.
     pub argv: std::ops::Range<usize>,
-    /// Byte indices in the POSIX shell command.
+    /// Byte indices in the shell command.
     pub shell: std::ops::Range<usize>,
 }
 

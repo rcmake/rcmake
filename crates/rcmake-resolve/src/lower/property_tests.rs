@@ -742,3 +742,84 @@ fn pch_database_copies_are_specific_to_the_destination_and_configuration() -> Te
     }
     Ok(())
 }
+
+#[test]
+fn windows_pch_consumers_share_one_copy_and_lock_for_unicode_path_case() -> TestResult {
+    for generator in [GeneratorKind::Ninja, GeneratorKind::NinjaMultiConfig] {
+        let host = PureHost::default();
+        for file in ["provider.cpp", "first.cpp", "second.cpp"] {
+            host.seed_file(&Path::new("/project").join(file), b"")?;
+        }
+        let mut model = linked_pch_model();
+        model.generator = Some(generator);
+        let mut provider = target("provider", TargetKind::StaticLibrary, "provider.cpp");
+        provider.usage.push(
+            UsageField::PrecompileHeaders,
+            BT::new("<vector>".into(), Default::default()),
+        );
+        provider
+            .props
+            .set("COMPILE_PDB_OUTPUT_DIRECTORY".into(), "symbols".into());
+        model.add_target(provider)?;
+        for (name, directory) in [("first", "$<1:ärea>"), ("second", "$<1:ÄREA>")] {
+            let mut consumer = target(name, TargetKind::Executable, &format!("{name}.cpp"));
+            consumer
+                .props
+                .set("PRECOMPILE_HEADERS_REUSE_FROM".into(), "provider".into());
+            consumer
+                .props
+                .set("COMPILE_PDB_OUTPUT_DIRECTORY".into(), directory.into());
+            consumer.usage.push(
+                UsageField::CompileOptions,
+                BT::new("/Zi".into(), Default::default()),
+            );
+            model.add_target(consumer)?;
+        }
+        let configs = ["Debug", "Release"].map(|name| rcmake_genex::ConfigId(name.into()));
+        let configs = if generator == GeneratorKind::NinjaMultiConfig {
+            model
+                .dir_mut(DirId::ROOT)
+                .vars
+                .insert("CMAKE_CONFIGURATION_TYPES".into(), "Debug;Release".into());
+            configs.as_slice()
+        } else {
+            &configs[..1]
+        };
+        let result = resolve(&model, &host, configs)?;
+        assert_eq!(result.graphs.len(), configs.len());
+        let mut locks = std::collections::HashSet::new();
+        for graph in &result.graphs {
+            let copies = graph.pch_pdb_targets.iter().copied().collect::<Vec<_>>();
+            let [copy] = copies.as_slice() else {
+                return Err("Expected one compile PDB copy target.".into());
+            };
+            for name in ["first", "second"] {
+                let target = graph
+                    .targets
+                    .iter()
+                    .find(|target| target.name == name)
+                    .ok_or("Missing PCH consumer.")?;
+                assert!(target.depends.contains(copy), "{target:?}");
+            }
+            let [index] = graph.targets[*copy].steps.as_slice() else {
+                return Err("Expected one compile PDB copy step.".into());
+            };
+            let Some(BuildStep::Custom(step)) = graph.steps.get(*index) else {
+                return Err("Expected a custom build step.".into());
+            };
+            assert_eq!(step.byproducts, ["ärea/provider.pdb"]);
+            let script = step.depends.last().ok_or("Missing copy script.")?;
+            let script = host.read(
+                &Path::new("/build").join(rcmake_host::path::to_native(script)),
+                ReadRange::All { limit: 10_000 },
+            )?;
+            let script = std::str::from_utf8(&script)?;
+            let mut lock_lines = script.lines().filter(|line| line.starts_with("file(LOCK "));
+            let lock = lock_lines.next().ok_or("Missing PDB lock.")?;
+            assert!(lock_lines.next().is_none());
+            locks.insert(lock.to_owned());
+        }
+        assert_eq!(locks.len(), 1, "{generator:?}");
+    }
+    Ok(())
+}

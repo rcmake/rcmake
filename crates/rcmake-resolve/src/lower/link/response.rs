@@ -99,19 +99,23 @@ fn boundary(byte: u8) -> bool {
 }
 
 fn spans(ordinary: &Invocation, marked: &Invocation, nmake: bool) -> Option<Vec<ResponseSpan>> {
-    let (ordinary_args, ranges) = rule_args_spanned(&ordinary.shell, nmake)?;
-    if ordinary_args != ordinary.argv
-        || ordinary_args.iter().any(|arg| {
-            MARKERS
-                .iter()
-                .any(|(_, begin, end, _)| arg == *begin || arg == *end)
-        })
-    {
+    let (ordinary_args, ranges) = response_args(ordinary, nmake)?;
+    if ordinary_args.iter().any(|arg| {
+        MARKERS
+            .iter()
+            .any(|(_, begin, end, _)| arg == *begin || arg == *end)
+    }) {
         return None;
     }
     let mut args = Vec::new();
     let mut spans = Vec::new();
-    let mut marked = marked.argv.iter();
+    let marked_prefix;
+    let mut marked = if marked.argv.is_empty() {
+        marked_prefix = response_args(marked, nmake)?.0;
+        marked_prefix.iter()
+    } else {
+        marked.argv.iter()
+    };
     while let Some(arg) = marked.next() {
         let Some((_, _, end, role)) = MARKERS.iter().find(|(_, begin, ..)| arg == *begin) else {
             args.push(arg);
@@ -140,19 +144,50 @@ fn shell_range(ranges: &[Range<usize>], argv: &Range<usize>) -> Option<Range<usi
     Some(ranges.first()?.start..ranges.last()?.end)
 }
 
+fn response_args(
+    invocation: &Invocation,
+    nmake: bool,
+) -> Option<(Vec<BString>, Vec<Range<usize>>)> {
+    if nmake && invocation.argv.is_empty() {
+        // NMake keeps the inline file in the shell text. Only use arguments before its opener.
+        let first_line = invocation.shell.split(|&byte| byte == b'\n').next()?;
+        if first_line.len() == invocation.shell.len() {
+            return None;
+        }
+        let opener = first_line.windows(3).position(|bytes| bytes == b"@<<")?;
+        let prefix = first_line.get(..opener)?;
+        return prefix
+            .last()
+            .filter(|byte| byte.is_ascii_whitespace())
+            .and_then(|_| rule_args_spanned(prefix, true));
+    }
+    let (args, ranges) = rule_args_spanned(&invocation.shell, nmake)?;
+    (args == invocation.argv).then_some((args, ranges))
+}
+
+pub(super) fn detach(
+    invocation: &mut Invocation,
+    nmake: bool,
+) -> Option<(Vec<BString>, Box<LinkResponse>)> {
+    let response = invocation.link_response.take()?;
+    let args = if invocation.argv.is_empty() {
+        response_args(invocation, nmake)?.0
+    } else {
+        invocation.argv.clone()
+    };
+    Some((args, response))
+}
+
 pub(super) fn rebase(
     invocation: &mut Invocation,
     original: &[BString],
     mut annotation: Box<LinkResponse>,
     nmake: bool,
 ) {
-    if !invocation.argv.ends_with(original) {
-        return;
-    }
-    let Some((args, ranges)) = rule_args_spanned(&invocation.shell, nmake) else {
+    let Some((args, ranges)) = response_args(invocation, nmake) else {
         return;
     };
-    if args != invocation.argv {
+    if !args.ends_with(original) {
         return;
     }
     let offset = args.len() - original.len();

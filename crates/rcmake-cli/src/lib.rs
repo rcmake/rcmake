@@ -21,6 +21,7 @@ mod install;
 mod instrumentation;
 mod lint_cmd;
 mod make_depends;
+mod msvc_compile_depends;
 mod open;
 mod options;
 mod persona;
@@ -337,6 +338,9 @@ fn run_cmake(
         if let [command, args @ ..] = sub_args {
             match command.as_slice() {
                 b"cmake_depends" if args.len() >= 4 => return make_depends::run(args, host),
+                b"cmake_cl_compile_depends" => {
+                    return msvc_compile_depends::run(args, host.as_ref());
+                }
                 b"cmake_llvm_rc" => return resource::run(args, host.as_ref()),
                 b"__instrument" => {
                     return match rcmake_instrument::launcher::run_launcher(host.as_ref(), args) {

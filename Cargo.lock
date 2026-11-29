@@ -597,6 +597,7 @@ dependencies = [
  "rcmake-base",
  "rcmake-cxxmodules",
  "rcmake-diag",
+ "rcmake-gen-common",
  "rcmake-host",
  "rcmake-resolve",
  "thiserror",

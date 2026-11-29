@@ -30,7 +30,7 @@ pub(super) fn prepare(
                     invocation,
                     build,
                     false,
-                    |role, length, setting| use_response(role, length, setting, limit),
+                    link_response::make_policy(invocation, limit),
                     |role, span| {
                         let number = ordinal + span + 1;
                         let file = match role {
@@ -59,10 +59,6 @@ pub(super) fn prepare(
     Ok(())
 }
 
-fn use_response(role: ResponseRole, length: usize, setting: Option<bool>, limit: usize) -> bool {
-    setting.unwrap_or(role == ResponseRole::Objects && length > limit / 2)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -70,17 +66,16 @@ mod tests {
     #[test]
     fn object_budget_depends_on_host_and_libraries_require_an_explicit_setting() {
         let length = 140 * 1024;
-        let darwin = link_response::command_line_limit(b"Darwin");
-        let linux = link_response::command_line_limit(b"Linux");
-        assert!(!use_response(ResponseRole::Objects, length, None, darwin));
-        assert!(use_response(ResponseRole::Objects, length, None, linux));
-        assert!(!use_response(ResponseRole::Libraries, length, None, linux));
-        assert!(!use_response(
-            ResponseRole::Objects,
-            length,
-            Some(false),
-            linux
-        ));
-        assert!(use_response(ResponseRole::Libraries, 1, Some(true), darwin));
+        let invocation = rcmake_resolve::Invocation::default();
+        let policy = |system| {
+            link_response::make_policy(&invocation, link_response::command_line_limit(system))
+        };
+        let darwin = policy(b"Darwin");
+        let linux = policy(b"Linux");
+        assert!(!darwin(ResponseRole::Objects, length, None));
+        assert!(linux(ResponseRole::Objects, length, None));
+        assert!(!linux(ResponseRole::Libraries, length, None));
+        assert!(!linux(ResponseRole::Objects, length, Some(false)));
+        assert!(darwin(ResponseRole::Libraries, 1, Some(true)));
     }
 }

@@ -286,10 +286,37 @@ fn path_key(model: &ProjectModel, target: &Target, path: &BString) -> BString {
     if definition(model, target.dir, b"CMAKE_SYSTEM_NAME")
         .is_some_and(|name| name.starts_with(b"Windows"))
     {
-        path.to_ascii_lowercase().into()
+        match std::str::from_utf8(path) {
+            Ok(path) => path
+                .chars()
+                .map(windows_path_uppercase)
+                .collect::<String>()
+                .into(),
+            Err(_) => path.to_ascii_uppercase().into(),
+        }
     } else {
         path.clone()
     }
+}
+
+fn windows_path_uppercase(ch: char) -> char {
+    if ch > '\u{ffff}' {
+        return ch;
+    }
+    let mut uppercase = ch.to_uppercase();
+    match (uppercase.next(), uppercase.next()) {
+        (Some(upper), None) if upper <= '\u{ffff}' => upper,
+        _ => ch,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn windows_path_uppercase_uses_one_code_unit_per_character() {
+    let key = |path: &str| path.chars().map(windows_path_uppercase).collect::<String>();
+    assert_eq!(key("ärea"), key("ÄREA"));
+    assert_ne!(key("İ"), key("i\u{0307}"));
+    assert_ne!(key("ß"), key("ss"));
 }
 
 fn copy_file(text: &mut BString, from: &[u8], to: &[u8]) {

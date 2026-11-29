@@ -89,6 +89,73 @@ fn success(output: &RunOutput) {
 }
 
 #[test]
+fn nmake_compiler_depfile_rebuilds_an_object_after_a_header_edit()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    fixture.write("main.cpp", b"#include \"value.h\"\n")?;
+    fixture.write("value.h", b"#define VALUE 1\n")?;
+    fixture.write(
+        "fake-cl",
+        b"printf 'Note: including file:  value.h\r\n'\ncp value.h main.cpp.obj\n",
+    )?;
+    fixture.write(
+        "CompilerDependInfo.cmake",
+        b"set(CMAKE_DEPENDS_DEPENDENCY_FILES main.cpp main.cpp.obj msvc main.cpp.obj.d)\n",
+    )?;
+    let cmake = env!("CARGO_BIN_EXE_rcmake");
+    fixture.write(
+        "Makefile",
+        format!(
+            "main.cpp.obj: main.cpp\n\t\"{cmake}\" -E cmake_cl_compile_depends --dep-file=main.cpp.obj.d --working-dir=. -- /bin/sh fake-cl /showIncludes\n-include compiler_depend.make\n"
+        )
+        .as_bytes(),
+    )?;
+    let build = || -> Result<(), Box<dyn std::error::Error>> {
+        success(&fixture.cmake(&[
+            "-E",
+            "cmake_depends",
+            "NMake Makefiles",
+            ".",
+            ".",
+            ".",
+            ".",
+            "CompilerDependInfo.cmake",
+        ])?);
+        success(&run(
+            &fixture.host,
+            &fixture.root,
+            "make",
+            &["main.cpp.obj"],
+        )?);
+        Ok(())
+    };
+    let object = fixture.root.join("main.cpp.obj");
+    build()?;
+    build()?;
+    let read = |path: &Path| fixture.host.read(path, ReadRange::All { limit: 4096 });
+    assert_eq!(read(&object)?, b"#define VALUE 1\n");
+    assert!(
+        String::from_utf8(read(&fixture.root.join("compiler_depend.make"))?)?
+            .contains("main.cpp.obj: main.cpp\nmain.cpp.obj: value.h")
+    );
+
+    let previous_build = fixture.host.metadata(&object, Follow::Yes)?.mtime;
+    let header = fixture.root.join("value.h");
+    fixture.write("value.h", b"#define VALUE 2\n")?;
+    fixture.host.set_times(
+        &header,
+        None,
+        Some(rcmake_host::FileTime {
+            secs: previous_build.secs + 1,
+            nanos: 0,
+        }),
+    )?;
+    build()?;
+    assert_eq!(read(&object)?, b"#define VALUE 2\n");
+    Ok(())
+}
+
+#[test]
 fn configure_file_template_edit_regenerates_build() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = Fixture::new()?;
     fixture.write(

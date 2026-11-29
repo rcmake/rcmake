@@ -12,6 +12,7 @@ repository.workspace = true
 rcmake-base.workspace = true
 rcmake-cxxmodules.workspace = true
 rcmake-diag.workspace = true
+rcmake-gen-common.workspace = true
 rcmake-host.workspace = true
 rcmake-resolve.workspace = true
 thiserror.workspace = true

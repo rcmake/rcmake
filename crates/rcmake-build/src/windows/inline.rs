@@ -142,7 +142,7 @@ fn line_break(text: &[u8]) -> Option<&[u8]> {
 
 /// Find the next opening line.
 ///
-/// As in the generator (`inline_blocks_complete`), the first line that has a
+/// As in the generator, the first line that has a
 /// `<<` and that a line ending follows opens one block for each `<<` on it.
 fn open(text: &[u8]) -> Option<Opening<'_>> {
     let mut line_start = 0;

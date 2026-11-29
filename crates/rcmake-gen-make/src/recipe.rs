@@ -192,18 +192,24 @@ pub(super) fn write_step(
         }
     }
     if let Some(depfile) = &step.depfile {
-        if dialect.is_nmake() {
-            out.push_str(b"!IF EXIST(\"");
-            make_recipe_text(out, depfile)?;
-            out.push_str(b"\")\n!INCLUDE \"");
-            make_recipe_text(out, depfile)?;
-            out.push_str(b"\"\n!ENDIF\n");
-        } else {
+        if !dialect.is_nmake() {
             out.push_str(b"-include ");
             make_word_for(dialect, out, depfile, Word::Input);
             out.push(b'\n');
+        } else if !compiler_depends::captures_msvc_includes(step) {
+            include_nmake_file(out, depfile)?;
         }
     }
+    Ok(())
+}
+
+pub(super) fn include_nmake_file(out: &mut Vec<u8>, file: &[u8]) -> Result<(), GenError> {
+    check_make_path_for(MakeDialect::NMake, file)?;
+    out.push_str(b"!IF EXIST(\"");
+    make_recipe_text(out, file)?;
+    out.push_str(b"\")\n!INCLUDE \"");
+    make_recipe_text(out, file)?;
+    out.push_str(b"\"\n!ENDIF\n");
     Ok(())
 }
 
@@ -312,27 +318,6 @@ pub(super) fn recipe_invocation(
 /// complete inline file block. Thus no line of the command becomes a line of
 /// the makefile.
 fn nmake_rule_text(out: &mut Vec<u8>, text: &[u8]) -> Result<(), GenError> {
-    if !inline_blocks_complete(text) {
-        return Err(invalid_graph("invalid byte in recipe"));
-    }
-    for (index, line) in text.split(|&byte| byte == b'\n').enumerate() {
-        if index != 0 {
-            out.push(b'\n');
-        }
-        make_recipe_text_for(MakeDialect::NMake, out, line)?;
-    }
-    Ok(())
-}
-
-/// Return whether each line feed of `text` is in a complete NMake inline file block.
-///
-/// Each `<<` on the command line opens one block. An optional file name
-/// and more command arguments can follow an opener. The text of the blocks follows on the
-/// next lines, in the order of the markers. A line that starts with `<<`
-/// closes one block, and a `KEEP` or `NOKEEP` keyword can follow the marker.
-/// After the closing marker of the last block, the command continues on the
-/// same line and can open more blocks. The last line must not open a block.
-fn inline_blocks_complete(text: &[u8]) -> bool {
     let mut open = 0_usize;
     let mut lines = text.split(|&byte| byte == b'\n').peekable();
     while let Some(line) = lines.next() {
@@ -344,24 +329,34 @@ fn inline_blocks_complete(text: &[u8]) -> bool {
             if open > 0 {
                 // The closing line of a block before the last block has only the marker.
                 if !rest.iter().all(|&byte| matches!(byte, b' ' | b'\t')) {
-                    return false;
+                    return Err(invalid_graph("invalid byte in recipe"));
                 }
+                out.extend_from_slice(line);
+                out.push(b'\n');
                 continue;
             }
             rest
         } else {
+            // NMake writes this line to the inline file. cmd.exe does not expand it.
+            escape_recipe_text(out, line, false)?;
+            out.push(b'\n');
             continue;
         };
         let markers = inline_markers(command);
+        escape_recipe_text(out, line, true)?;
         if lines.peek().is_none() {
-            return markers == 0;
+            if markers == 0 {
+                return Ok(());
+            }
+            break;
         }
         if markers == 0 {
-            return false;
+            break;
         }
         open = markers;
+        out.push(b'\n');
     }
-    open == 0
+    Err(invalid_graph("invalid byte in recipe"))
 }
 
 /// Count the inline file openers on one command line.
@@ -441,11 +436,19 @@ pub(super) fn make_recipe_text_for(
     out: &mut Vec<u8>,
     text: &[u8],
 ) -> Result<(), GenError> {
+    escape_recipe_text(out, text, dialect.is_nmake())
+}
+
+fn escape_recipe_text(
+    out: &mut Vec<u8>,
+    text: &[u8],
+    escape_percent: bool,
+) -> Result<(), GenError> {
     for &byte in text {
         match byte {
             b'\n' | b'\r' | b'\0' => return Err(invalid_graph("invalid byte in recipe")),
             b'$' => out.push_str(b"$$"),
-            b'%' if dialect.is_nmake() => out.push_str(b"%%"),
+            b'%' if escape_percent => out.push_str(b"%%"),
             _ => out.push(byte),
         }
     }

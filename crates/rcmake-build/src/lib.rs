@@ -11,6 +11,7 @@ use rcmake_cxxmodules::collate::{CollationInput, collate, read_modules_json, wri
 use rcmake_cxxmodules::p1689::parse_ddi;
 use rcmake_cxxmodules::tdi::write_tdi;
 use rcmake_cxxmodules::{CxxModulesJson, ModulesError, P1689File};
+use rcmake_gen_common::link_response;
 use rcmake_host::{
     CommandSpec, Host, HostError, Input, Output, ProcessResult, ReadRange, RunRequest, WriteMode,
     path,
@@ -80,6 +81,9 @@ pub enum BuildError {
     /// Module scans or collation produced an error.
     #[error(transparent)]
     Modules(#[from] ModulesError),
+    /// The executor could not write a link response file.
+    #[error("{0}")]
+    ResponseFile(BString),
 }
 
 /// Run the selected build steps in dependency order through `host`.
@@ -238,12 +242,33 @@ pub fn execute(
                 create_output_parent(host, &build_dir, file, &mut created_dirs)?;
             }
             steps_run += 1;
-            for invocation in invocations {
+            for (index, invocation) in invocations.iter().enumerate() {
+                let revised = if windows
+                    && invocation.argv.is_empty()
+                    && invocation.link_response.is_some()
+                    && let BuildStep::Link { step, .. } = step
+                    && let Some((revised, files)) = link_response::rewrite(
+                        invocation,
+                        (&step.output, &graph.config.0, index),
+                        &build_dir,
+                        link_response::make_policy(
+                            invocation,
+                            link_response::command_line_limit(b"Windows"),
+                        ),
+                    ) {
+                    for file in files {
+                        file.write(host, &build_dir)
+                            .map_err(|error| BuildError::ResponseFile(error.to_string().into()))?;
+                    }
+                    Some(revised)
+                } else {
+                    None
+                };
                 exit_code = run_with_env(
                     host,
                     &build_dir,
                     &base_env,
-                    invocation,
+                    revised.as_ref().unwrap_or(invocation),
                     windows,
                     options.verbose,
                     &mut output,

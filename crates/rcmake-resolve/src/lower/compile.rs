@@ -15,7 +15,9 @@ use super::artifacts::{compile_pdb, is_darwin};
 use super::launcher;
 use super::pch::PchFlags;
 use super::policy_flags::Flags;
-use super::shell::{join_words, raw_flags, rule_invocations};
+use super::shell::{
+    cmd_rule_value, join_words, raw_flags, rule_invocations, rule_invocations_with_flags,
+};
 use super::standard::{LanguageStandard, checked_standard_flag, codemodel_standard};
 use super::{definition, expand_rule, join, object_path, without_trailing_slashes};
 use crate::{
@@ -37,14 +39,25 @@ pub(crate) fn language_flags(
     config: &ConfigId,
     language: &[u8],
 ) -> Vec<BString> {
+    language_flag_values(model, target, config, language)
+        .map(|value| raw_flags(model, target.dir, value))
+        .collect()
+}
+
+fn language_flag_values<'a>(
+    model: &'a ProjectModel,
+    target: &Target,
+    config: &ConfigId,
+    language: &[u8],
+) -> impl Iterator<Item = &'a BString> + use<'a> {
     let base = [b"CMAKE_", language, b"_FLAGS"].concat();
     let configured = [base.as_slice(), b"_", &config.0.to_ascii_uppercase()].concat();
-    [base.as_slice(), configured.as_slice()]
-        .into_iter()
-        .filter_map(|key| {
-            definition(model, target.dir, key).map(|value| raw_flags(model, target.dir, value))
-        })
-        .collect()
+    [
+        definition(model, target.dir, &base),
+        definition(model, target.dir, &configured),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 fn compile_flags(
@@ -64,7 +77,7 @@ fn compile_flags(
         required_standard,
         position_independent,
         options,
-        false,
+        FlagText::Build,
     )?;
     Ok(parts.into_iter().flatten().collect())
 }
@@ -99,7 +112,7 @@ struct FlagPartsKey {
     position_independent: Option<bool>,
     architecture: Option<BString>,
     with_usage: bool,
-    for_codemodel: bool,
+    text: FlagText,
 }
 
 /// The [`compile_flag_parts`] results of one target, for each compile group.
@@ -175,6 +188,13 @@ fn resolve_system_include_dirs(
     usage.collect_system_include_dirs(target_id, &ctx)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum FlagText {
+    Build,
+    CodeModel,
+    NMakeRule,
+}
+
 /// The compile flags in three parts: the language and standard flags, the Apple
 /// architecture flags, and all later flags.
 #[expect(
@@ -189,10 +209,19 @@ fn compile_flag_parts(
     required_standard: Option<&[u8]>,
     position_independent: Option<bool>,
     (architecture, usage): (Option<&[u8]>, Option<&mut UsageResolver<'_>>),
-    for_codemodel: bool,
+    text: FlagText,
 ) -> Result<[Vec<BString>; 3], ResolveError> {
     let language = group.language.as_slice();
-    let mut leading = language_flags(model, target, config, language);
+    let nmake = text == FlagText::NMakeRule;
+    let for_codemodel = text == FlagText::CodeModel;
+    let mut leading = if nmake {
+        language_flag_values(model, target, config, language)
+            .cloned()
+            .collect()
+    } else {
+        language_flags(model, target, config, language)
+    };
+    let language_count = leading.len();
     let standard = checked_standard_flag(model, target, language, required_standard)?;
     leading.extend(standard);
     let policy = Flags::new(model, target, language);
@@ -202,7 +231,8 @@ fn compile_flag_parts(
         policy.ipo(config)
     };
     leading.extend(policy.ipo_compile(ipo));
-    let architectures = super::apple::arch::flags(model, target, config, language, architecture)?;
+    let mut architectures =
+        super::apple::arch::flags(model, target, config, language, architecture)?;
     let mut usage = usage;
     let mut flags = Vec::new();
     flags.extend(policy.compile(position_independent));
@@ -269,9 +299,23 @@ fn compile_flag_parts(
         flags.push(option.clone());
     }
     policy.append_color(&mut flags);
+    if nmake {
+        for piece in leading
+            .iter_mut()
+            .skip(language_count)
+            .chain(&mut architectures)
+            .chain(&mut flags)
+        {
+            *piece = cmd_rule_value(piece);
+        }
+    }
     let define_flags = &model.dir(target.dir).define_flags;
     if !define_flags.iter().all(u8::is_ascii_whitespace) {
-        let mut piece = raw_flags(model, target.dir, define_flags);
+        let mut piece = if nmake {
+            define_flags.clone()
+        } else {
+            raw_flags(model, target.dir, define_flags)
+        };
         piece.insert(0, b' ');
         flags.push(piece);
     }
@@ -297,7 +341,11 @@ fn compile_flag_parts(
                     .extend_from_slice(&framework_flag(model, target, language, &dir, system));
                 framework_flags.push(b' ');
             }
-            flags.push(framework_flags);
+            flags.push(if nmake {
+                cmd_rule_value(&framework_flags)
+            } else {
+                framework_flags
+            });
         }
     }
     Ok([leading, architectures, flags])
@@ -358,7 +406,7 @@ pub fn codemodel_compile_info(
         standard,
         None,
         (None, Some(usage)),
-        true,
+        FlagText::CodeModel,
     )?;
     let standard = codemodel_standard(model, target, &group.language, &features.entries);
     Ok((codemodel_flag_text(flags), standard))
@@ -683,6 +731,7 @@ pub(super) fn compile_arguments(
         position_independent,
         (None, None),
         None,
+        FlagText::Build,
     )?;
     let mut flags: Vec<BString> = base_parts.into_iter().flatten().collect();
     flags.extend(extra_flags);
@@ -703,6 +752,7 @@ fn compile_arguments_for_arch(
     position_independent: Option<bool>,
     architecture_and_usage: (Option<&[u8]>, Option<&mut UsageResolver<'_>>),
     flag_cache: Option<(&mut FlagPartsCache, usize)>,
+    text: FlagText,
 ) -> Result<CompileArguments, ResolveError> {
     let language = group.language.as_slice();
     let (architecture, mut usage) = architecture_and_usage;
@@ -734,7 +784,7 @@ fn compile_arguments_for_arch(
             required_standard,
             position_independent,
             architecture_and_usage,
-            false,
+            text,
         )
     };
     let base_parts = match flag_cache {
@@ -746,7 +796,7 @@ fn compile_arguments_for_arch(
                 position_independent,
                 architecture: architecture.map(BString::from),
                 with_usage: usage.is_some(),
-                for_codemodel: false,
+                text,
             };
             cache.get_or_compute(key, || compute((architecture, usage)))?
         }
@@ -848,6 +898,7 @@ pub(super) fn compile(
     usage: &mut UsageResolver<'_>,
 ) -> Result<LoweredCompile, ResolveError> {
     let language = group.language.as_slice();
+    let nmake = model.generator == Some(GeneratorKind::NMakeMakefiles);
     let source = join(&model.dir(target.dir).source_dir, &unit.source.value);
     let CompileArguments {
         base_parts,
@@ -864,6 +915,11 @@ pub(super) fn compile(
         settings.position_independent,
         (settings.pch.and_then(PchFlags::architecture), Some(usage)),
         settings.flag_cache,
+        if nmake {
+            FlagText::NMakeRule
+        } else {
+            FlagText::Build
+        },
     )?;
     if let Some(pch) = settings.pch {
         extra_flags.extend(pch.options(model, target, language));
@@ -971,25 +1027,33 @@ pub(super) fn compile(
     let ninja = model.generator.is_some_and(GeneratorKind::is_ninja);
     let expanded_dep_flags = dep_flags.map(|dep_flags| expand_rule(dep_flags, lookup_paths));
     let mut all_flags: Vec<BString> = base_parts.iter().flatten().cloned().collect();
-    all_flags.extend(extra_flags.iter().cloned());
+    let encode = |flag: &BString| {
+        if nmake {
+            cmd_rule_value(flag)
+        } else {
+            flag.clone()
+        }
+    };
+    all_flags.extend(extra_flags.iter().map(encode));
     let flags = if ninja {
         // Ninja trims the `FLAGS` binding; the rule adds the dependency flags after it.
         let flags = BString::from(join_words(all_flags).trim_ascii());
-        join_words([flags].into_iter().chain(expanded_dep_flags))
+        BString::from(join_words([flags].into_iter().chain(expanded_dep_flags)).trim_ascii())
     } else {
-        all_flags.extend(expanded_dep_flags);
+        all_flags.extend(expanded_dep_flags.iter().map(encode));
         join_words(all_flags)
     };
-    let invocations = rule_invocations(model, target.dir, template_text, |key| match key {
-        b"FLAGS" => Some(if ninja {
-            flags.trim_ascii().into()
-        } else {
-            flags.clone()
-        }),
-        b"DEFINES" => Some(defines.clone()),
-        b"INCLUDES" => Some(includes.clone()),
-        _ => lookup_paths(key),
-    });
+    let invocations = rule_invocations_with_flags(
+        model,
+        target.dir,
+        template_text,
+        Some(&flags),
+        |key| match key {
+            b"DEFINES" => Some(defines.clone()),
+            b"INCLUDES" => Some(includes.clone()),
+            _ => lookup_paths(key),
+        },
+    );
     let launch = launcher::Command {
         role: "compile",
         config,
@@ -998,6 +1062,14 @@ pub(super) fn compile(
         language: &group.language,
     };
     let compiler_index = compiler_command_index(template_text, language);
+    let writes_depfile = compiler_depfile
+        && (dep_flags.is_some_and(|f| has_placeholder(f, b"<DEP_FILE>"))
+            || has_placeholder(template_text, b"<DEP_FILE>"));
+    let captures_msvc_depfile = nmake
+        && !writes_depfile
+        && invocations
+            .get(compiler_index)
+            .is_some_and(uses_show_includes);
     let (invocation, launcher_prefix, rule_launcher_prefix) = finalize_compile_invocations_inner(
         model,
         target,
@@ -1006,6 +1078,7 @@ pub(super) fn compile(
         compiler_index,
         lookup_paths,
         settings.skip_file_set_linting,
+        captures_msvc_depfile.then_some(&depfile),
         usage,
     )?;
     let compile_db_command = ninja.then(|| {
@@ -1056,9 +1129,6 @@ pub(super) fn compile(
         }
         line
     });
-    let writes_depfile = compiler_depfile
-        && (dep_flags.is_some_and(|f| has_placeholder(f, b"<DEP_FILE>"))
-            || has_placeholder(template_text, b"<DEP_FILE>"));
     let byproducts = match settings.pch {
         Some(PchFlags::Create(plan)) if plan.companion_object.is_some() => {
             vec![plan.artifact.clone()]
@@ -1072,13 +1142,55 @@ pub(super) fn compile(
             object,
             source,
             invocation,
-            depfile: writes_depfile.then_some(depfile),
+            depfile: (writes_depfile || captures_msvc_depfile).then_some(depfile),
             modmap,
             dyndep: None,
         },
         launcher: launcher_prefix,
         compile_db_command,
     })
+}
+
+fn uses_show_includes(invocation: &crate::Invocation) -> bool {
+    super::shell::windows_arguments(&invocation.shell)
+        .iter()
+        .any(|arg| {
+            arg.eq_ignore_ascii_case(b"/showIncludes") || arg.eq_ignore_ascii_case(b"-showIncludes")
+        })
+}
+
+fn wrap_show_includes(
+    model: &ProjectModel,
+    target: &Target,
+    language: &[u8],
+    invocation: &mut crate::Invocation,
+    depfile: &[u8],
+) {
+    let cmake = definition(model, target.dir, b"CMAKE_COMMAND")
+        .map_or(b"cmake".as_slice(), |value| value.as_slice());
+    let prefix_var = [b"CMAKE_", language, b"_CL_SHOWINCLUDES_PREFIX"].concat();
+    let prefix = definition(model, target.dir, &prefix_var)
+        .or_else(|| definition(model, target.dir, b"CMAKE_CL_SHOWINCLUDES_PREFIX"))
+        .map_or(b"Note: including file: ".as_slice(), |value| {
+            value.as_slice()
+        });
+    let build_dir = &model.dir(DirId::ROOT).binary_dir;
+    let mut command = Vec::new();
+    rcmake_base::shell::windows_argument(cmake, &mut command, true);
+    command.extend_from_slice(b" -E cmake_cl_compile_depends");
+    for (flag, value) in [
+        (b" --dep-file=".as_slice(), depfile),
+        (b" --working-dir=", build_dir.as_slice()),
+        (b" --filter-prefix=", prefix),
+    ] {
+        command.extend_from_slice(flag);
+        rcmake_base::shell::windows_argument(value, &mut command, true);
+    }
+    command.extend_from_slice(b" -- ");
+    command.extend_from_slice(&invocation.shell);
+    let working_dir = invocation.working_dir.take();
+    *invocation = super::shell::rule_command(command.into(), true);
+    invocation.working_dir = working_dir;
 }
 
 /// Remove empty `<DEFINES>`, `<INCLUDES>`, and `<FLAGS>` placeholders (along
@@ -1150,6 +1262,7 @@ pub(super) fn finalize_compile_invocations(
         compiler_index,
         lookup_paths,
         skip_file_set_linting,
+        None,
         usage,
     )?;
     Ok((invocation, launcher_prefix))
@@ -1167,6 +1280,7 @@ fn finalize_compile_invocations_inner(
     compiler_index: usize,
     lookup_paths: impl Fn(&[u8]) -> Option<BString>,
     skip_file_set_linting: Option<bool>,
+    msvc_depfile: Option<&BString>,
     usage: &mut UsageResolver<'_>,
 ) -> Result<(crate::Invocation, Option<BString>, Option<BString>), ResolveError> {
     let nmake = model.generator == Some(GeneratorKind::NMakeMakefiles);
@@ -1186,6 +1300,9 @@ fn finalize_compile_invocations_inner(
             usage,
         )?;
         *invocation = launched;
+        if let Some(depfile) = msvc_depfile {
+            wrap_show_includes(model, target, launch.language, invocation, depfile);
+        }
         launcher_prefix = prefix;
     }
     let mut rule_launcher_prefix = None;
@@ -1475,6 +1592,7 @@ mod tests {
                 None,
                 (None, Some(usage)),
                 cache,
+                FlagText::Build,
             )
         };
         let fresh = |source: &[u8]| arguments(source, &mut UsageResolver::new(&model), None);

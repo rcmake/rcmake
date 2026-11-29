@@ -430,6 +430,16 @@ pub(super) fn rule_invocations(
     template: &[u8],
     lookup: impl Fn(&[u8]) -> Option<BString>,
 ) -> Vec<Invocation> {
+    rule_invocations_with_flags(model, dir, template, None, lookup)
+}
+
+pub(super) fn rule_invocations_with_flags(
+    model: &ProjectModel,
+    dir: DirId,
+    template: &[u8],
+    native_flags: Option<&BString>,
+    lookup: impl Fn(&[u8]) -> Option<BString>,
+) -> Vec<Invocation> {
     let nmake = model.generator == Some(GeneratorKind::NMakeMakefiles);
     let expander = RuleExpander {
         model,
@@ -444,14 +454,20 @@ pub(super) fn rule_invocations(
     list::split(template, list::Empty::Drop)
         .into_iter()
         .map(|rule| {
-            expand_rule_for(&rule, nmake, |key| {
-                lookup(key).or_else(|| {
+            expand_rule(&rule, |key| {
+                if key == b"FLAGS"
+                    && let Some(flags) = native_flags
+                {
+                    return Some(flags.clone());
+                }
+                let value = lookup(key).or_else(|| {
                     if key == b"CUDA_COMPILE_MODE" {
                         Some(expander.cuda_compile_mode(lookup(b"TARGET_NAME")))
                     } else {
                         expander.value(key)
                     }
-                })
+                })?;
+                Some(if nmake { cmd_rule_value(&value) } else { value })
             })
         })
         .filter(|shell| shell.iter().any(|b| !b.is_ascii_whitespace()))
@@ -472,7 +488,7 @@ pub(super) fn expand_rule_for(
 
 /// Convert POSIX quoting inserted in an expanded placeholder to Windows quoting.
 /// Literal template text and existing double-quoted words keep their syntax.
-fn cmd_rule_value(value: &[u8]) -> BString {
+pub(super) fn cmd_rule_value(value: &[u8]) -> BString {
     let mut output = Vec::with_capacity(value.len());
     let mut input = value;
     let mut double_quote = false;

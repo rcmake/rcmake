@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod build;
+mod compiler_depends;
 mod cuda;
 mod directory_info;
 mod fortran;
@@ -175,6 +176,9 @@ pub fn generate_with_dialect(
         if let Some(fortran) = &target.fortran {
             fortran.write(host, &build_dir, target)?;
         }
+        if let Some(dependencies) = &target.compiler_depends {
+            dependencies.write(host, &build_dir, target)?;
+        }
         write_makefile(host, &build_dir, &target.file, &contents)?;
     }
     if let Some(model) = model {
@@ -217,6 +221,7 @@ struct Target<'a> {
     rules: Vec<Step<'a>>,
     products: Vec<BString>,
     fortran: Option<fortran::TargetDepend<'a>>,
+    compiler_depends: Option<compiler_depends::TargetDepend>,
 }
 
 struct Step<'a> {
@@ -331,6 +336,7 @@ fn plan_targets<'a>(
             rules: Vec::new(),
             products: Vec::new(),
             fortran: resolved_target.and_then(|target| fortran::TargetDepend::new(target)),
+            compiler_depends: None,
         });
     }
 
@@ -420,6 +426,18 @@ fn plan_targets<'a>(
                 .products
                 .extend(step.outputs.iter().chain(&step.depfile).cloned());
             target.rules.push(step);
+        }
+        if dialect.is_nmake()
+            && target
+                .rules
+                .iter()
+                .any(compiler_depends::captures_msvc_includes)
+        {
+            let dependencies = compiler_depends::TargetDepend::new(target, project);
+            target
+                .products
+                .extend(dependencies.clean_products().into_iter().cloned());
+            target.compiler_depends = Some(dependencies);
         }
     }
 
@@ -853,6 +871,9 @@ fn dispatch(
         if let Some(fortran) = &target.fortran {
             recursive_make_for(dialect, &mut out, &target.file, &fortran.scan_goal);
         }
+        if let Some(dependencies) = &target.compiler_depends {
+            recursive_make_for(dialect, &mut out, &target.file, &dependencies.scan_goal);
+        }
         recursive_make_for(dialect, &mut out, &target.file, &target.goal);
         if report_progress {
             progress::complete(dialect, &mut out, target)?;
@@ -905,6 +926,9 @@ fn build_file(
     phony_for(dialect, &mut out, FORCE, []);
     if let Some(fortran) = &target.fortran {
         fortran.emit(dialect, &mut out, target, cmake, build_dir)?;
+    }
+    if let Some(dependencies) = &target.compiler_depends {
+        dependencies.emit(&mut out, build_dir)?;
     }
     for step in &target.rules {
         if cuda::emit(
@@ -1000,6 +1024,17 @@ fn make_word_for(dialect: MakeDialect, out: &mut Vec<u8>, value: &[u8], word: Wo
             _ => out.push(byte),
         }
     }
+}
+
+/// Append a path to an NMake dependency rule.
+///
+/// # Errors
+///
+/// Returns an error if NMake cannot represent the path.
+pub fn append_nmake_dependency_word(out: &mut Vec<u8>, value: &[u8]) -> Result<(), GenError> {
+    check_make_path_for(MakeDialect::NMake, value)?;
+    make_word_for(MakeDialect::NMake, out, value, Word::Input);
+    Ok(())
 }
 
 fn rule_for<'a>(

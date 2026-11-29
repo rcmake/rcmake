@@ -1174,10 +1174,7 @@ pub(super) fn link(
             language: &step.language,
         };
         let mut link = std::mem::take(invocation);
-        let annotated = link
-            .link_response
-            .take()
-            .map(|response| (link.argv.clone(), response));
+        let annotated = response::detach(&mut link, nmake);
         if kind != LinkKind::StaticArchive {
             link = command.launch_tool(model, target, b"_LINKER_LAUNCHER", link, usage)?;
         }

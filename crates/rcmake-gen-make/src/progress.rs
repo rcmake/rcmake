@@ -250,6 +250,7 @@ mod tests {
                 .collect(),
             products: Vec::new(),
             fortran: None,
+            compiler_depends: None,
         };
         // Diamond + chain + disconnected target:
         // 0 -> [1, 2], 1 -> [3], 2 -> [3], 3 -> [], 4 -> [0], 5 -> []

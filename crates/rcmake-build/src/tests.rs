@@ -598,6 +598,85 @@ fn windows_compound_rule_uses_comspec_and_preserves_literal_arguments() -> Resul
 }
 
 #[test]
+fn windows_direct_link_moves_objects_from_a_long_nmake_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    use rcmake_resolve::{LinkResponse, ResponseQuoting, ResponseRole, ResponseSpan};
+
+    let host = PureHost::default();
+    let mut system = host.system();
+    system.sysname = "Windows".into();
+    host.set_system(system)?;
+    let objects: Vec<BString> = (0..80)
+        .map(|index| format!("objs/object{index:02}.obj").into())
+        .collect();
+    let prefix = format!("link.exe /comment:{} ", "x".repeat(7000));
+    let start = prefix.len();
+    let mut shell = BString::from(prefix);
+    shell.extend_from_slice(&objects.join(&b' '));
+    let end = shell.len();
+    let limit = link_response::command_line_limit(b"Windows");
+    assert!(end > limit && end - start < limit / 2);
+    shell.extend_from_slice(b" @<<\n/out:app.exe\n<<");
+    let invocation = Invocation {
+        shell,
+        link_response: Some(Box::new(LinkResponse {
+            flag: "@".into(),
+            quoting: ResponseQuoting::Msvc,
+            objects: None,
+            libraries: None,
+            spans: vec![ResponseSpan {
+                role: ResponseRole::Objects,
+                argv: 2..2 + objects.len(),
+                shell: start..end,
+            }],
+            archive_batch: false,
+        })),
+        ..Invocation::default()
+    };
+    let graph = BuildGraph {
+        steps: vec![link("app.exe", vec![invocation])],
+        targets: vec![target("app", vec![0], Vec::new(), true)],
+        ..BuildGraph::default()
+    };
+    host.set_command_handler(move |host, request, _| {
+        use rcmake_resolve::lower::windows_arguments;
+
+        let script = request
+            .cwd
+            .join(path::to_native(batch_test_name(&request.pipeline[0].args)?));
+        let contents = host.read(&script, ReadRange::All { limit: 8192 })?;
+        let line = contents
+            .strip_prefix(b"@echo off\r\n")
+            .ok_or_else(|| HostError::unsupported("Expected a batch script."))?;
+        assert!(line.len() < limit);
+        let args = windows_arguments(line);
+        let [linker, _, object_file, inline_file] = args.as_slice() else {
+            return Err(HostError::unsupported("Expected two link response files."));
+        };
+        assert_eq!(linker, "link.exe");
+        let read_response = |arg: &BString| {
+            let name = arg
+                .strip_prefix(b"@")
+                .ok_or_else(|| HostError::unsupported("Expected a response file argument."))?;
+            host.read(
+                &request.cwd.join(path::to_native(name)),
+                ReadRange::All { limit: 4096 },
+            )
+        };
+        assert_eq!(windows_arguments(&read_response(object_file)?), objects);
+        assert_eq!(read_response(inline_file)?, b"/out:app.exe\r\n");
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            ..RunOutput::default()
+        })
+    })?;
+    let outcome = execute(&graph, &host, &BuildOptions::default())?;
+    assert!(outcome.success);
+    assert_eq!(outcome.steps_run, 1);
+    Ok(())
+}
+
+#[test]
 fn windows_nmake_inline_file_becomes_a_response_file() -> Result<(), HostError> {
     use rcmake_base::{ByteSlice, shell::quote};
 
