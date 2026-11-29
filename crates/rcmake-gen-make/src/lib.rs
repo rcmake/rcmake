@@ -12,7 +12,7 @@ mod progress;
 mod recipe;
 mod response;
 mod subdirectories;
-use recipe::{make_recipe_text, make_recipe_text_for, shell_invocation_for, write_step};
+use recipe::{make_recipe_text, make_recipe_text_for, recipe_invocation, write_step};
 
 pub use build::{build_commands, build_commands_for_dialect, build_commands_nmake};
 use plan_step::plan_step;
@@ -20,7 +20,7 @@ use plan_step::plan_step;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::path::Path;
 
-use rcmake_base::{BString, ByteSlice, ByteVec, shell::quote_always};
+use rcmake_base::{BString, ByteSlice, ByteVec, path_lex::Lexical, shell::quote_always};
 use rcmake_diag::{PolicyId, PolicyStatus};
 use rcmake_gen_common::GenError;
 use rcmake_host::{Host, WriteMode, path};
@@ -124,7 +124,7 @@ pub fn generate_with_dialect(
     let empty = BuildGraph::default();
     let graph = result.graphs.first().unwrap_or(&empty);
     let mut targets = plan_targets(result, graph, &build_dir, model, dialect)?;
-    response::prepare(&mut targets, &build_dir, host)?;
+    response::prepare(&mut targets, &build_dir, host, dialect)?;
     let cmake_command = result
         .metadata
         .cmake_command
@@ -305,20 +305,32 @@ fn plan_targets<'a>(
                 target.name
             )));
         }
-        let mut directory = b"CMakeFiles/".to_vec();
-        directory.push_str(name);
-        directory.push_str(b".dir/");
+        let fallback = [b"CMakeFiles/", name, b".dir"].concat();
+        let resolved_target = resolved.get(name);
+        let directory = resolved_target.map_or_else(
+            || BString::from(fallback.as_slice()),
+            |target| {
+                target.artifacts.object_dir.as_ref().map_or_else(
+                    || {
+                        Lexical::new(&build_path(&target.metadata.binary_dir, build_dir))
+                            .append(&fallback)
+                    },
+                    |directory| build_path(directory, build_dir),
+                )
+            },
+        );
+        check_make_path_for(dialect, &directory)?;
+        let directory = Lexical::new(&directory);
+        let file = directory.append(b"build.make");
         targets.push(Target {
             name,
-            file: [directory.as_slice(), b"build.make"].concat().into(),
-            goal: [directory.as_slice(), b"all"].concat().into(),
-            clean_goal: [directory.as_slice(), b"clean"].concat().into(),
+            file,
+            goal: directory.append(b"all"),
+            clean_goal: directory.append(b"clean"),
             dependencies: target.depends.iter().copied().collect(),
             rules: Vec::new(),
             products: Vec::new(),
-            fortran: resolved
-                .get(name)
-                .and_then(|target| fortran::TargetDepend::new(target)),
+            fortran: resolved_target.and_then(|target| fortran::TargetDepend::new(target)),
         });
     }
 
@@ -938,25 +950,7 @@ fn check_make_path_for(dialect: MakeDialect, value: &[u8]) -> Result<(), GenErro
 /// Double-quote one argument for Windows `cmd.exe` / NMake recipes.
 fn quote_cmd(value: &[u8]) -> BString {
     let mut out = Vec::with_capacity(value.len() + 2);
-    out.push(b'"');
-    let mut backslashes = 0_usize;
-    for &byte in value {
-        match byte {
-            b'\\' => backslashes += 1,
-            b'"' => {
-                out.resize(out.len() + backslashes * 2 + 1, b'\\');
-                out.push(b'"');
-                backslashes = 0;
-            }
-            _ => {
-                out.resize(out.len() + backslashes, b'\\');
-                backslashes = 0;
-                out.push(byte);
-            }
-        }
-    }
-    out.resize(out.len() + backslashes * 2, b'\\');
-    out.push(b'"');
+    rcmake_base::shell::windows_argument(value, &mut out, true);
     out.into()
 }
 

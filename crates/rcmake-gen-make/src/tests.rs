@@ -501,6 +501,192 @@ fn nmake_dialect_emits_windows_nmake_and_cmd_syntax() -> Result<(), Box<dyn std:
     Ok(())
 }
 
+#[test]
+fn nmake_resolves_windows_recipes_and_support_files() -> Result<(), Box<dyn std::error::Error>> {
+    use rcmake_model::{
+        BT, CacheEntry, CacheType, CustomCommand, CustomCommandKind, GeneratorKind, Target,
+        TargetEvent, TargetKind, TargetOrigin,
+    };
+
+    for (strategy, hello_dir, child_dir, hello_object) in [
+        (
+            "FULL",
+            "CMakeFiles/hello.dir",
+            "child dir/CMakeFiles/part.dir",
+            "hello.c.obj",
+        ),
+        (
+            "SHORT",
+            ".o/75d5d702",
+            "child dir/.o/2ac1f0fb",
+            "4efa03e1.obj",
+        ),
+    ] {
+        let root = Path::new("/build");
+        let host = PureHost::new(root.into(), "/tools/cmake.exe".into());
+        let mut model = ProjectModel::default();
+        model.generator = Some(GeneratorKind::NMakeMakefiles);
+        model.set_root_dirs("/source O'Brien".into(), "/build".into());
+        model.cache.insert(
+            "CMAKE_INTERMEDIATE_DIR_STRATEGY".into(),
+            CacheEntry {
+                value: strategy.into(),
+                ty: CacheType::String,
+                help: Default::default(),
+                advanced: false,
+                props: Default::default(),
+            },
+        );
+        for (key, value) in [
+            ("CMAKE_HOST_SYSTEM_NAME", "Windows"),
+            ("CMAKE_SYSTEM_NAME", "Windows"),
+            ("CMAKE_C_COMPILER_ID", "MSVC"),
+            ("CMAKE_C_COMPILER", r"C:\Program Files\O'Brien\cl.exe"),
+            ("CMAKE_AR", r"C:\Program Files\O'Brien\lib.exe"),
+            ("CMAKE_LINKER", r"C:\Program Files\O'Brien\link.exe"),
+            ("CMAKE_C_OUTPUT_EXTENSION", ".obj"),
+            ("CMAKE_EXECUTABLE_SUFFIX", ".exe"),
+            ("CMAKE_STATIC_LIBRARY_PREFIX", ""),
+            ("CMAKE_STATIC_LIBRARY_SUFFIX", ".lib"),
+            ("CMAKE_C_USE_RESPONSE_FILE_FOR_OBJECTS", "ON"),
+            (
+                "CMAKE_C_COMPILE_OBJECT",
+                "<CMAKE_C_COMPILER> /nologo /Fo<OBJECT> /c <SOURCE>",
+            ),
+            (
+                "CMAKE_C_LINK_EXECUTABLE",
+                "<CMAKE_LINKER> /out:<TARGET> <OBJECTS>",
+            ),
+        ] {
+            model
+                .dir_mut(DirId::ROOT)
+                .vars
+                .insert(key.into(), value.into());
+        }
+        let child = model.add_directory(
+            DirId::ROOT,
+            "/source O'Brien/sub".into(),
+            "/build/child dir".into(),
+            Default::default(),
+        )?;
+        model.dir_mut(child).vars = model.dir(DirId::ROOT).vars.clone();
+        model.dir_mut(child).vars.insert(
+            "CMAKE_C_COMPILE_OBJECT".into(),
+            concat!(
+                r#"cd /d "C:\work dir" && cmd /S /C ""C:\tool dir\log.exe" O'Brien";"#,
+                "<CMAKE_C_COMPILER> @<<\n /nologo /Fo<OBJECT> /c <SOURCE>\n<<",
+            )
+            .into(),
+        );
+        model.dir_mut(child).vars.insert(
+            "CMAKE_C_CREATE_STATIC_LIBRARY".into(),
+            "<CMAKE_AR> @<<\n /out:<TARGET> <OBJECTS>\n<<".into(),
+        );
+        let mut add_target = |name: &str, source: &str, kind, dir| {
+            let mut target = Target::new(
+                name.into(),
+                kind,
+                TargetOrigin::Normal,
+                dir,
+                Default::default(),
+                Default::default(),
+            );
+            target
+                .sources
+                .push(BT::new(source.into(), Default::default()));
+            if dir == DirId::ROOT {
+                target.props.set(
+                    "C_LINKER_LAUNCHER".into(),
+                    r"C:\Tools Folder\spy.exe;link arg".into(),
+                );
+            }
+            model.add_target(target)
+        };
+        let hello = add_target("hello", "hello.c", TargetKind::Executable, DirId::ROOT)?;
+        add_target("part", "O'Brien unit.c", TargetKind::StaticLibrary, child)?;
+        host.seed_file(Path::new("/source O'Brien/hello.c"), b"")?;
+        host.seed_file(Path::new("/source O'Brien/sub/O'Brien unit.c"), b"")?;
+
+        let mut event = CustomCommand::new(
+            DirId::ROOT,
+            CustomCommandKind::TargetEvent {
+                target: hello,
+                event: TargetEvent::PreLink,
+            },
+            Default::default(),
+            Default::default(),
+        );
+        event.verbatim = true;
+        event.working_directory = Some(r"C:\work dir".into());
+        event.command_lines.push(
+            [
+                r"C:\Tools Folder\spy.exe",
+                "O'Brien 50% $x",
+                ">",
+                "a b.log",
+                "2>&1",
+                "&&",
+                "echo",
+                "O'Brien",
+            ]
+            .map(BString::from)
+            .to_vec(),
+        );
+        model.add_command(event)?;
+
+        let result = rcmake_resolve::resolve(&model, &host, &[])?;
+        generate_nmake_with_model(&result, &host, root, &model)?;
+        let dispatch = read(&host, &root.join("CMakeFiles/Makefile2"));
+        for directory in [hello_dir, child_dir] {
+            assert!(
+                dispatch.contains(&format!("-f \"{directory}/build.make\"")),
+                "{dispatch}"
+            );
+            assert!(
+                dispatch.contains(&format!("\"{directory}/clean\"")),
+                "{dispatch}"
+            );
+        }
+        let hello = read(&host, &root.join(hello_dir).join("build.make"));
+        assert!(hello.contains(&format!(
+            r#""C:\Program Files\O'Brien\cl.exe" /nologo /Fo{hello_dir}/{hello_object} /c "/source O'Brien/hello.c""#,
+        )), "{hello}");
+        assert!(hello.contains(&format!(r#""C:\Tools Folder\spy.exe" "link arg" "C:\Program Files\O'Brien\link.exe" /out:hello.exe @{hello_dir}/objects1.rsp"#)), "{hello}");
+        assert!(
+            hello.contains(
+                r#""C:\Tools Folder\spy.exe" "O'Brien 50%% $$x" > "a b.log" 2>&1 && echo O'Brien"#
+            ),
+            "{hello}"
+        );
+        assert!(hello.contains("cd /d "), "{hello}");
+        assert_eq!(
+            read(&host, &root.join(hello_dir).join("objects1.rsp")),
+            format!("{hello_dir}/{hello_object}\n")
+        );
+
+        let child = read(&host, &root.join(child_dir).join("build.make"));
+        assert!(child.contains(&format!(r#"cd /d "C:\work dir" && cmd /S /C ""C:\tool dir\log.exe" O'Brien" && "C:\Program Files\O'Brien\cl.exe" @<<
+ /nologo /Fo"{child_dir}/"#)), "{child}");
+        assert!(
+            child.contains("/c \"/source O'Brien/sub/O'Brien unit.c\"\n<<"),
+            "{child}"
+        );
+        assert!(
+            child.contains(
+                "\"C:\\Program Files\\O'Brien\\lib.exe\" @<<\n /out:\"child dir/part.lib\""
+            ),
+            "{child}"
+        );
+        assert!(child.contains(&format!("\"{child_dir}/clean\"")), "{child}");
+        let child_wrapper = read(&host, &root.join("child dir/Makefile"));
+        assert!(
+            child_wrapper.contains(&format!("-f \"{child_dir}/build.make\"")),
+            "{child_wrapper}"
+        );
+    }
+    Ok(())
+}
+
 /// The `Make` `VerboseBuild` and `InstallNameDir` cases of CMake 4.5.1
 /// `RunCMake` with `NMake Makefiles` and MSVC. CMake sets
 /// `CMAKE_START_TEMP_FILE` to `@<<` and a line feed and `CMAKE_END_TEMP_FILE`

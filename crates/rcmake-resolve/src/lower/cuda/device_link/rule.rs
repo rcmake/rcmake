@@ -2,10 +2,10 @@
 
 use rcmake_base::{BString, list, path_lex::Lexical, shell::quote};
 use rcmake_genex::{ConfigId, EvalContext, UsageTraversal, evaluate, parse};
-use rcmake_model::{DirId, ProjectModel, Target};
+use rcmake_model::{DirId, GeneratorKind, ProjectModel, Target};
 
-use crate::lower::shell::{command, join_words};
-use crate::lower::{definition, expand_rule, object_dir};
+use crate::lower::shell::{expand_rule_for, join_words, rule_command};
+use crate::lower::{definition, object_dir};
 use crate::usage::{UsageResolver, handle};
 use crate::{Invocation, ResolveError};
 
@@ -78,6 +78,7 @@ impl Rule<'_> {
         let base = self.output.strip_suffix(extension).unwrap_or(self.output);
         let link_path = words(self.input.directories);
         let libraries = join_words([link_path.clone(), words(&self.input.libraries.args)]);
+        let nmake = self.model.generator == Some(GeneratorKind::NMakeMakefiles);
         let mut shell = BString::default();
         for rule in list::iter(template, list::Empty::Drop) {
             if rule.iter().all(u8::is_ascii_whitespace) {
@@ -88,8 +89,9 @@ impl Rule<'_> {
                 implicit(&rule, &arg1_key, &arg1),
                 toolchain.clone(),
             ]);
-            let expanded = expand_rule(
+            let expanded = expand_rule_for(
                 &join_words([launcher.clone(), rule.as_ref().into()]),
+                nmake,
                 |key| {
                     Some(match key {
                         b"TARGET" | b"OBJECT" => quote(self.output),
@@ -138,7 +140,7 @@ impl Rule<'_> {
                 "The device-link command is empty.".into(),
             ));
         }
-        Ok(command(shell))
+        Ok(rule_command(shell, nmake))
     }
 
     fn rule_launcher(&self) -> Result<BString, ResolveError> {

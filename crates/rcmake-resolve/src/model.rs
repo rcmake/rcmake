@@ -354,7 +354,7 @@ pub struct ArtifactSet {
     pub import_file: Option<BString>,
     /// Debug symbols file (`$<TARGET_PDB_FILE>`).
     pub pdb_file: Option<BString>,
-    /// Object file directory.
+    /// Object file directory, or the Make support directory for a utility target.
     pub object_dir: Option<BString>,
 }
 
@@ -569,7 +569,7 @@ pub struct LinkResponse {
 pub struct Invocation {
     /// Program and arguments.
     pub argv: Vec<BString>,
-    /// The same command as one POSIX `sh` command line.
+    /// The command text for the selected build shell.
     pub shell: BString,
     /// Working directory (`None` means the build directory).
     pub working_dir: Option<BString>,
@@ -921,6 +921,8 @@ pub struct BuildGraph {
     pub swift_actions: IndexMap<usize, SwiftAction>,
     /// Ninja-formatted `compile_commands.json` command lines keyed by compile step index in [`Self::steps`].
     pub compile_db_commands: BTreeMap<usize, BString>,
+    /// NMake inline file delimiters by target. Each entry holds the opening and closing text.
+    pub nmake_temp_file_markers: IndexMap<TargetId, [BString; 2]>,
     /// Additional configure-time input files (such as Apple bundle Info.plist templates)
     /// that must trigger build-system regeneration when modified.
     pub configure_inputs: Vec<BString>,

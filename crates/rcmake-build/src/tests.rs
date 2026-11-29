@@ -685,6 +685,53 @@ fn windows_nmake_inline_file_becomes_a_response_file() -> Result<(), HostError> 
     Ok(())
 }
 
+#[test]
+fn windows_native_inline_file_preserves_arguments_and_prepares_pdb_directory()
+-> Result<(), HostError> {
+    let host = PureHost::default();
+    host.create_dir_all(Path::new("/work"))?;
+    let arguments = br#" /nologo /Fd"pdb dir/O'Brien/compiler.pdb" /c a.c"#;
+    host.set_command_handler(move |host, request, _| {
+        let files = file_names(host, &request.cwd)?;
+        let response = files
+            .iter()
+            .find(|name| name.ends_with(".rsp"))
+            .ok_or_else(|| HostError::unsupported("Expected an inline response file."))?;
+        assert_eq!(
+            host.read(&request.cwd.join(response), ReadRange::All { limit: 4096 })?,
+            [arguments.as_slice(), b"\r\n"].concat(),
+        );
+        assert_eq!(
+            host.metadata(&request.cwd.join("pdb dir/O'Brien"), Follow::Yes)?
+                .kind,
+            FileKind::Dir,
+        );
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            ..RunOutput::default()
+        })
+    })?;
+    let invocation = Invocation {
+        shell: [b"cl.exe @<<\n".as_slice(), arguments, b"\n<<"]
+            .concat()
+            .into(),
+        ..Invocation::default()
+    };
+    assert_eq!(
+        run(
+            &host,
+            Path::new("/work"),
+            &invocation,
+            true,
+            false,
+            &mut Vec::new()
+        )?,
+        0
+    );
+    assert!(file_names(&host, Path::new("/work"))?.is_empty());
+    Ok(())
+}
+
 fn batch_test_name(args: &[BString]) -> Result<&[u8], HostError> {
     let [defaults, expansion, execute, script] = args else {
         return Err(HostError::unsupported(
@@ -796,6 +843,27 @@ fn windows_nmake_keep_markers_select_the_inline_files_that_stay() -> Result<(), 
     assert_eq!(
         file_names(&host, Path::new("/work"))?,
         std::slice::from_ref(kept_name)
+    );
+    Ok(())
+}
+
+#[test]
+fn windows_nmake_inline_opener_keeps_the_arguments_after_it() -> Result<(), HostError> {
+    let host = PureHost::default();
+    let seen = run_lowered_windows_rule(&host, "tool.exe @<< /quiet\n/a\n<<", false)?;
+    let script = seen
+        .iter()
+        .find(|(name, _)| name.ends_with(".cmd"))
+        .ok_or_else(|| HostError::unsupported("Expected the batch script."))?;
+    let script = String::from_utf8_lossy(&script.1);
+    let response = seen
+        .iter()
+        .find(|(name, contents)| name.ends_with(".rsp") && contents == b"/a\r\n")
+        .ok_or_else(|| HostError::unsupported(format!("Expected the /a file: {seen:?}")))?;
+    let command = script.lines().nth(1).unwrap_or_default();
+    assert!(
+        command.starts_with("tool.exe @") && command.ends_with(&format!("{} /quiet", response.0)),
+        "{script}"
     );
     Ok(())
 }

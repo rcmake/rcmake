@@ -169,6 +169,7 @@ pub(super) fn generate_multi(
         &programs.cmake,
         &programs.ninja,
         custom_clean,
+        configs.iter().any(|(graph, _)| graph.uses_msvc_deps()),
     )?;
     let regenerate = configure_command(result, build_dir, &programs.cmake, &commands, true);
     let rebuild = regenerate.clone();

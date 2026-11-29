@@ -182,15 +182,16 @@ fn values(model: &ProjectModel, target: &Target, language: &[u8], suffix: &[u8])
         .map_or_else(Vec::new, |value| list::split(value, list::Empty::Drop))
 }
 
-fn implicit_lib_base(lib: &[u8]) -> &[u8] {
-    lib.strip_suffix(b"_asneeded").unwrap_or(lib)
-}
-
+/// Return whether the driver of the linker language already links `lib`.
+///
+/// As in `cmComputeLinkInformation::AddImplicitLinkInfo`, only `gcc_s` and
+/// `gcc_s_asneeded` count as one library: GCC 16 `gcc` implies one and `g++` the
+/// other. Other names must match exactly, so `vendor_asneeded` is not `vendor`.
 fn implicit_lib_covered(driver_libs: &[BString], lib: &[u8]) -> bool {
-    let base = implicit_lib_base(lib);
-    driver_libs
-        .iter()
-        .any(|driver| implicit_lib_base(driver) == base)
+    const GCC_S: [&[u8]; 2] = [b"gcc_s", b"gcc_s_asneeded"];
+    driver_libs.iter().any(|driver| {
+        driver.as_slice() == lib || (GCC_S.contains(&driver.as_slice()) && GCC_S.contains(&lib))
+    })
 }
 
 fn ends_with_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
@@ -245,4 +246,26 @@ fn library_argument(
         b"".as_slice()
     };
     [flag, lib.as_slice(), effective_suffix].concat().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use rcmake_base::BString;
+
+    use super::implicit_lib_covered;
+
+    #[test]
+    fn only_gcc_s_and_gcc_s_asneeded_are_interchangeable() {
+        let driver: Vec<BString> = ["gcc_s", "vendor", "m"].map(BString::from).to_vec();
+        assert!(implicit_lib_covered(&driver, b"gcc_s_asneeded"));
+        assert!(implicit_lib_covered(&driver, b"gcc_s"));
+        assert!(implicit_lib_covered(&driver, b"vendor"));
+        assert!(!implicit_lib_covered(&driver, b"vendor_asneeded"));
+        assert!(!implicit_lib_covered(&driver, b"m_asneeded"));
+        let asneeded: Vec<BString> = ["gcc_s_asneeded", "vendor_asneeded"]
+            .map(BString::from)
+            .to_vec();
+        assert!(implicit_lib_covered(&asneeded, b"gcc_s"));
+        assert!(!implicit_lib_covered(&asneeded, b"vendor"));
+    }
 }

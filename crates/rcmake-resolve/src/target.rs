@@ -3,8 +3,8 @@ use rcmake_base::{BString, path_lex::Lexical, truth};
 use rcmake_diag::{Backtrace, MessageKind};
 use rcmake_genex::EvalContext;
 use rcmake_model::{
-    BT, DirId, FileSet, FileSetId, FileSetKind, ProjectModel, Target, TargetId, TargetKind,
-    UsageField, UsageScope,
+    BT, DirId, FileSet, FileSetId, FileSetKind, GeneratorKind, ProjectModel, Target, TargetId,
+    TargetKind, UsageField, UsageScope,
 };
 
 use crate::{
@@ -63,7 +63,7 @@ pub(crate) fn resolve_target<'a>(
         return Err(ResolveError::Reported(body));
     }
     let flavor = usage.ide();
-    let (artifacts, ide) = if let Some(flavor) = flavor {
+    let (mut artifacts, ide) = if let Some(flavor) = flavor {
         let (artifacts, facts) = ide_artifacts(model, usage, id, target, ctx, flavor)?;
         metadata.folder = facts.attributes.get(b"FOLDER".as_slice()).cloned();
         (artifacts, Some(facts))
@@ -83,6 +83,14 @@ pub(crate) fn resolve_target<'a>(
         };
         (artifacts, None)
     };
+    if target.kind == TargetKind::Utility
+        && matches!(
+            model.generator,
+            Some(GeneratorKind::UnixMakefiles | GeneratorKind::NMakeMakefiles)
+        )
+    {
+        artifacts.object_dir = Some(lower::artifacts::cmf_support_dir(model, target));
+    }
     let mut resolved = ResolvedTarget {
         fortran: None,
         id,

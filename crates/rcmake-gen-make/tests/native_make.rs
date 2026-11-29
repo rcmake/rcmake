@@ -303,6 +303,118 @@ fn native_make_builds_c_archive_and_executable_incrementally() {
 }
 
 #[test]
+fn native_make_short_support_directory_builds_and_cleans() {
+    use rcmake_model::{CacheEntry, CacheType};
+
+    let host = NativeHost::new().expect("native host");
+    let temp = TempDir {
+        host: &host,
+        path: run(
+            &host,
+            Path::new("/tmp"),
+            "/usr/bin/mktemp",
+            &["-d", "/tmp/rcmake-make-short.XXXXXX"],
+        )
+        .trim_end()
+        .into(),
+    };
+    let root = &temp.path;
+    let source = root.join("source");
+    let build = root.join("build");
+    let child_source = source.join("child");
+    let child_build = build.join("child");
+    host.create_dir_all(&child_source)
+        .expect("create source directory");
+    host.create_dir_all(&child_build)
+        .expect("create build directory");
+    host.write(
+        &child_source.join("hello.c"),
+        b"int main(void) { return 0; }\n",
+        WriteMode::Truncate,
+    )
+    .expect("write source");
+    host.write(
+        &root.join("record.sh"),
+        b"printf '%s\n' \"$*\" >> calls\nexec cc \"$@\"\n",
+        WriteMode::Truncate,
+    )
+    .expect("write compiler wrapper");
+
+    let mut model = ProjectModel::default();
+    model.generator = Some(GeneratorKind::UnixMakefiles);
+    model.set_root_dirs(path::from_native(&source), path::from_native(&build));
+    model.cache.insert(
+        "CMAKE_INTERMEDIATE_DIR_STRATEGY".into(),
+        CacheEntry {
+            value: "SHORT".into(),
+            ty: CacheType::String,
+            help: Default::default(),
+            advanced: false,
+            props: Default::default(),
+        },
+    );
+    let child = model
+        .add_directory(
+            DirId::ROOT,
+            path::from_native(&child_source),
+            path::from_native(&child_build),
+            Default::default(),
+        )
+        .expect("add directory");
+    for (key, value) in [
+        ("CMAKE_C_COMPILER", "/bin/sh"),
+        ("CMAKE_C_COMPILER_ARG1", "../record.sh"),
+    ] {
+        model.dir_mut(child).vars.insert(key.into(), value.into());
+    }
+    let mut target = Target::new(
+        "hello".into(),
+        TargetKind::Executable,
+        TargetOrigin::Normal,
+        child,
+        Default::default(),
+        Default::default(),
+    );
+    target
+        .sources
+        .push(BT::new("hello.c".into(), Default::default()));
+    model.add_target(target).expect("add target");
+
+    let result = resolve(&model, &host, &[]).expect("resolve model");
+    rcmake_gen_make::generate_with_model(&result, &host, &build, &model)
+        .expect("generate Makefiles");
+    let directory = result
+        .targets
+        .first()
+        .expect("resolved target")
+        .artifacts
+        .object_dir
+        .as_ref()
+        .expect("support directory")
+        .to_string();
+    assert!(directory.starts_with("child/.o/"), "{directory}");
+    let object = format!("{directory}/4efa03e1.o");
+    let make = |args: &[&str]| run(&host, &child_build, "/usr/bin/make", args);
+    let exists = |path: &str| host.metadata(&build.join(path), Follow::Yes).is_ok();
+    make(&["hello"]);
+    let calls = read(&host, &build.join("calls"));
+    assert_eq!(calls.lines().count(), 2, "{calls}");
+    assert!(calls.contains(&format!("-o {object}")), "{calls}");
+    assert!(exists(&object));
+    run(&host, &child_build, "./hello", &[]);
+    make(&["hello"]);
+    assert_eq!(read(&host, &build.join("calls")), calls);
+    make(&["clean"]);
+    assert!(!exists(&object));
+    assert!(!exists("child/hello"));
+    assert!(exists(&format!("{directory}/build.make")));
+    make(&["hello"]);
+    assert!(exists(&object));
+    run(&host, &child_build, "./hello", &[]);
+    assert_eq!(read(&host, &build.join("calls")), calls.repeat(2));
+}
+
+#[test]
 fn native_make_builds_install_and_test_inputs_on_demand() {
     use rcmake_base::hash::HashAlgo;
     use rcmake_model::{

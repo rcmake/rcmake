@@ -127,6 +127,21 @@ pub(crate) fn lower_with_inputs_workers(
         config: config.clone(),
         ..BuildGraph::default()
     };
+    if model.generator == Some(rcmake_model::GeneratorKind::NMakeMakefiles) {
+        for &(target, resolved) in &local {
+            let start = super::definition(model, target.dir, b"CMAKE_START_TEMP_FILE");
+            let end = super::definition(model, target.dir, b"CMAKE_END_TEMP_FILE");
+            if start.is_some() || end.is_some() {
+                graph.nmake_temp_file_markers.insert(
+                    resolved.id,
+                    [
+                        start.cloned().unwrap_or_else(|| "@<<\n".into()),
+                        end.cloned().unwrap_or_else(|| "\n<<".into()),
+                    ],
+                );
+            }
+        }
+    }
     let owned;
     let precompiled = if let Some(precompiled) = precompiled {
         precompiled

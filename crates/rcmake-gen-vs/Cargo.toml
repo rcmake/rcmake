@@ -13,6 +13,7 @@ md-5.workspace = true
 rcmake-base.workspace = true
 rcmake-diag.workspace = true
 rcmake-gen-common.workspace = true
+rcmake-genex.workspace = true
 rcmake-host.workspace = true
 rcmake-model.workspace = true
 rcmake-regex.workspace = true

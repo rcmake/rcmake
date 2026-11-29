@@ -1367,6 +1367,94 @@ fn compile_launcher_with_ctest_launch_splits_launcher_binding() {
 }
 
 #[test]
+fn non_windows_msvc_compiles_get_instrumented_and_launched_msvc_rules() {
+    use rcmake_model::ProjectModel;
+
+    let generate = |show_includes: &str| {
+        let mut model = ProjectModel::default();
+        model.global.props.set(
+            "RULE_LAUNCH_COMPILE".into(),
+            "/usr/bin/ctest --launch".into(),
+        );
+        let compile = |object: &str, invocation: Invocation| BuildStep::Compile {
+            byproducts: Vec::new(),
+            compile_input: None,
+            object: object.into(),
+            source: "/work/src/main.c".into(),
+            invocation,
+            depfile: None,
+            modmap: None,
+            dyndep: None,
+        };
+        let instrumented = Invocation {
+            argv: [
+                "/usr/bin/ctest",
+                "--instrument",
+                "--command-type",
+                "compile",
+                "--",
+                "clang-cl",
+                show_includes,
+                "-c",
+                "/work/src/main.c",
+            ]
+            .into_iter()
+            .filter(|arg| !arg.is_empty())
+            .map(BString::from)
+            .collect(),
+            ..Invocation::default()
+        };
+        let launched = Invocation {
+            shell: format!(
+                "\"/usr/bin/ctest\" --launch --target-name app -- clang-cl {show_includes} -c /work/src/main.c"
+            )
+            .into(),
+            ..Invocation::default()
+        };
+        let graph = BuildGraph {
+            steps: vec![
+                compile("CMakeFiles/app.dir/a.c.o", instrumented),
+                compile("CMakeFiles/app.dir/b.c.o", launched),
+            ],
+            targets: vec![GraphTarget {
+                name: "app".into(),
+                steps: vec![0, 1],
+                in_all: true,
+                ..GraphTarget::default()
+            }],
+            ..BuildGraph::default()
+        };
+        let result = GenerationResult {
+            graphs: vec![graph],
+            ..GenerationResult::default()
+        };
+        let host = PureHost::default();
+        super::generate_single_config_with_model(&result, &host, Path::new("/work/build"), &model)
+            .unwrap_or_else(|error| panic!("{error}"));
+        (
+            read(&host, "CMakeFiles/rules.ninja"),
+            read(&host, "build.ninja"),
+        )
+    };
+
+    let (rules, build) = generate("/showIncludes");
+    for rule in ["COMPILE_MSVC_INSTRUMENTED", "COMPILE_MSVC_LAUNCHED"] {
+        assert!(
+            rules.contains(&format!("rule {rule}\n")),
+            "{rule}:\n{rules}"
+        );
+        assert!(build.contains(&format!(": {rule} ")), "{rule}:\n{build}");
+    }
+    let (rules, _) = generate("");
+    for rule in ["COMPILE_MSVC_INSTRUMENTED", "COMPILE_MSVC_LAUNCHED"] {
+        assert!(
+            !rules.contains(&format!("rule {rule}\n")),
+            "{rule}:\n{rules}"
+        );
+    }
+}
+
+#[test]
 fn compile_launcher_preserves_distinct_programs_quoted_separator_and_prefix() {
     use rcmake_model::ProjectModel;
 

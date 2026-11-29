@@ -1,11 +1,11 @@
 use std::ops::Range;
 
 use rcmake_base::{BString, truth};
-use rcmake_model::{ProjectModel, Target};
+use rcmake_model::{GeneratorKind, ProjectModel, Target};
 
 use crate::lower::{
     definition,
-    shell::{rule_invocations, simple_args_spanned},
+    shell::{rule_args_spanned, rule_invocations},
 };
 use crate::{
     Invocation, LinkKind, LinkResponse, LinkStep, ResponseQuoting, ResponseRole, ResponseSpan,
@@ -60,8 +60,9 @@ pub(super) fn expand(
     if marked.len() != ordinary.len() {
         return ordinary;
     }
+    let nmake = model.generator == Some(GeneratorKind::NMakeMakefiles);
     for (ordinary, marked) in ordinary.iter_mut().zip(marked) {
-        if let Some(spans) = spans(ordinary, &marked) {
+        if let Some(spans) = spans(ordinary, &marked, nmake) {
             ordinary.link_response = Some(Box::new(LinkResponse {
                 spans,
                 ..settings.clone()
@@ -97,8 +98,8 @@ fn boundary(byte: u8) -> bool {
     byte.is_ascii_whitespace() || byte == b';'
 }
 
-fn spans(ordinary: &Invocation, marked: &Invocation) -> Option<Vec<ResponseSpan>> {
-    let (ordinary_args, ranges) = simple_args_spanned(&ordinary.shell)?;
+fn spans(ordinary: &Invocation, marked: &Invocation, nmake: bool) -> Option<Vec<ResponseSpan>> {
+    let (ordinary_args, ranges) = rule_args_spanned(&ordinary.shell, nmake)?;
     if ordinary_args != ordinary.argv
         || ordinary_args.iter().any(|arg| {
             MARKERS
@@ -143,11 +144,12 @@ pub(super) fn rebase(
     invocation: &mut Invocation,
     original: &[BString],
     mut annotation: Box<LinkResponse>,
+    nmake: bool,
 ) {
     if !invocation.argv.ends_with(original) {
         return;
     }
-    let Some((args, ranges)) = simple_args_spanned(&invocation.shell) else {
+    let Some((args, ranges)) = rule_args_spanned(&invocation.shell, nmake) else {
         return;
     };
     if args != invocation.argv {

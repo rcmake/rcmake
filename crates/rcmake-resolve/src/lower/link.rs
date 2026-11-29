@@ -12,7 +12,7 @@ use super::artifacts::{build_relative, is_darwin, is_msvc};
 use super::compile::language_flags;
 use super::launcher;
 use super::policy_flags::Flags;
-use super::shell::{command as shell_command, direct, join_words, simple_args};
+use super::shell::{direct, expand_rule_for, join_words, rule_command, simple_args};
 use super::{definition, join};
 use crate::{
     ArtifactSet, BuildStep, LinkFragmentRole, LinkKind, LinkStep, ResolveError, ResolvedTarget,
@@ -1107,6 +1107,7 @@ pub(super) fn link(
             0,
         )
     };
+    let nmake = model.generator == Some(GeneratorKind::NMakeMakefiles);
     let rule_launcher = target
         .props
         .get(b"RULE_LAUNCH_LINK")
@@ -1139,7 +1140,7 @@ pub(super) fn link(
         .transpose()?
         .filter(|value| !value.is_empty())
         .map(|prefix| {
-            super::expand_rule(&prefix, |key| match key {
+            expand_rule_for(&prefix, nmake, |key| match key {
                 b"LANGUAGE" => Some(step.language.clone()),
                 b"TARGET_NAME" => Some(quote(&target.name)),
                 b"TARGET_TYPE" => Some(target.kind.as_str().into()),
@@ -1181,11 +1182,11 @@ pub(super) fn link(
             link = command.launch_tool(model, target, b"_LINKER_LAUNCHER", link, usage)?;
         }
         if let Some(prefix) = &rule_launcher {
-            link = shell_command(join_words([prefix.clone(), link.shell]));
+            link = rule_command(join_words([prefix.clone(), link.shell]), nmake);
         }
         *invocation = command.wrap(model, target, link);
         if let Some((original, response)) = annotated {
-            response::rebase(invocation, &original, response);
+            response::rebase(invocation, &original, response, nmake);
         }
     }
     if lwyu.is_some()

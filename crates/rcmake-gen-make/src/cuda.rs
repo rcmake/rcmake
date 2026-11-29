@@ -5,14 +5,14 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use rcmake_base::{BString, path_lex::Lexical};
+use rcmake_base::{BString, path_lex::Lexical, shell::windows_argument};
 use rcmake_gen_common::GenError;
 use rcmake_host::Host;
 use rcmake_resolve::{BuildStep, DeviceLinkMode, Invocation};
 
 use crate::{
     FORCE, MakeDialect, Word, build_path, check_make_path_for, invalid_graph, make_recipe_text,
-    make_recipe_text_for, make_word_for, progress, quote_arg, rule_for, shell_invocation_for,
+    make_recipe_text_for, make_word_for, progress, quote_arg, recipe_invocation, rule_for,
 };
 
 /// Render one device-object rule. Return whether this module handled the step.
@@ -48,7 +48,7 @@ pub(crate) fn emit(
     let intermediates = intermediate_paths(mode).map(|path| build_path(path, build_dir));
     let output = build_path(output, build_dir);
     let mut inputs = prerequisites(dialect, inputs.iter().chain(link_depends), build_dir)?;
-    let response = response_invocation(host, build_dir, &output, mode)?;
+    let response = response_invocation(dialect, host, build_dir, &output, mode)?;
     if let Some((file, _)) = &response {
         inputs.insert(file.clone());
     }
@@ -131,6 +131,7 @@ pub(crate) fn emit(
 }
 
 fn response_invocation(
+    dialect: MakeDialect,
     host: &dyn Host,
     build_dir: &Path,
     output: &[u8],
@@ -150,15 +151,28 @@ fn response_invocation(
         return Ok(None);
     }
     let file: BString = [output, b".rsp"].concat().into();
-    let Some((command, args)) = response.rewrite(invocation, &file) else {
+    let reference = if invocation
+        .working_dir
+        .as_ref()
+        .is_some_and(|directory| rcmake_host::path::to_native(directory) != build_dir)
+    {
+        rcmake_host::path::from_native_cmake(&build_dir.join(rcmake_host::path::to_native(&file)))
+    } else {
+        file.clone()
+    };
+    let Some((command, args)) = response.rewrite(invocation, &reference) else {
         return Ok(None);
     };
     let mut contents = Vec::new();
-    for argument in args {
-        if !contents.is_empty() {
+    for (index, argument) in args.iter().enumerate() {
+        if index != 0 {
             contents.push(b' ');
         }
-        contents.extend_from_slice(&rcmake_base::shell::quote(&argument));
+        if dialect.is_nmake() {
+            windows_argument(argument, &mut contents, false);
+        } else {
+            contents.extend_from_slice(&rcmake_base::shell::quote(argument));
+        }
     }
     crate::write_makefile(host, build_dir, &file, &contents)?;
     Ok(Some((file, command)))
@@ -242,17 +256,17 @@ fn write_invocation(
     out: &mut Vec<u8>,
     invocation: &Invocation,
 ) -> Result<(), GenError> {
-    let command = shell_invocation_for(dialect, invocation)
+    let command = recipe_invocation(dialect, invocation, false)?
         .ok_or_else(|| invalid_graph("The device-link command is empty."))?;
     out.extend_from_slice(b"\t$(SILENT)");
-    make_recipe_text_for(dialect, out, &command)?;
+    out.extend_from_slice(&command);
     out.push(b'\n');
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use rcmake_resolve::CubinLink;
+    use rcmake_resolve::{CubinLink, DeviceLinkResponseFile};
 
     use super::*;
 
@@ -344,6 +358,52 @@ mod tests {
         for intermediate in &products[1..] {
             assert!(text.contains(&format!("ifeq ($(wildcard {intermediate}),)\n")));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn nmake_device_link_quotes_response_arguments_once() -> Result<(), GenError> {
+        use rcmake_host::{PureHost, ReadRange};
+
+        let host = PureHost::default();
+        host.env_set(b"CMAKE_CUDA_USE_RESPONSE_FILE_FOR_OBJECTS", Some(b"ON"));
+        let build = Path::new("/build");
+        let object = r"obj dir\O'Brien 50% $x.obj";
+        let library = r"C:\Program Files\O'Brien\device.lib";
+        let step = BuildStep::DeviceLink {
+            lang: "CUDA".into(),
+            output: "obj dir/device link.obj".into(),
+            inputs: vec![],
+            mode: DeviceLinkMode::Driver {
+                invocation: invocation(&[r"C:\CUDA Tools\nvcc.exe", "-dlink", object, library]),
+                response_file: Some(DeviceLinkResponseFile {
+                    flag: "--options-file ".into(),
+                    objects: vec![object.into()],
+                    libraries: vec![library.into()],
+                }),
+            },
+        };
+        let mut out = Vec::new();
+        assert!(emit(
+            MakeDialect::NMake,
+            &mut out,
+            build,
+            &step,
+            &[],
+            b"CMakeFiles/app.dir/build.make",
+            None,
+            &host,
+        )?);
+        let recipe = String::from_utf8_lossy(&out);
+        assert!(recipe.contains(r#""C:\CUDA Tools\nvcc.exe" "-dlink" "--options-file" "obj dir/device link.obj.rsp""#), "{recipe}");
+        let file = build.join("obj dir/device link.obj.rsp");
+        let contents = host
+            .read(&file, ReadRange::All { limit: 1024 })
+            .map_err(|error| GenError::Write {
+                path: rcmake_host::path::from_native(&file),
+                message: error.to_string().into(),
+            })?;
+        assert_eq!(contents, format!("\"{object}\" \"{library}\"").as_bytes());
         Ok(())
     }
 }

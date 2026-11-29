@@ -2,14 +2,19 @@ use rcmake_base::path_lex::Lexical;
 use rcmake_gen_common::link_response;
 use rcmake_resolve::ResponseRole;
 
-use super::{BuildStep, GenError, Host, Path, Target};
+use super::{BuildStep, GenError, Host, MakeDialect, Path, Target};
 
 pub(super) fn prepare(
     targets: &mut [Target<'_>],
     build: &Path,
     host: &dyn Host,
+    dialect: MakeDialect,
 ) -> Result<(), GenError> {
-    let limit = link_response::command_line_limit(&host.system().sysname);
+    let limit = if dialect.is_nmake() {
+        link_response::command_line_limit(b"Windows")
+    } else {
+        link_response::command_line_limit(&host.system().sysname)
+    };
     for target in targets {
         let directory = Lexical::new(&target.file).parent();
         let mut ordinal = 0;

@@ -1,7 +1,13 @@
-//! Process arguments and POSIX shell command lines.
+//! Process arguments and shell command lines.
 
-use rcmake_base::{BString, list, shell::quote, truth};
-use rcmake_model::{DirId, ProjectModel};
+use std::ops::Range;
+
+use rcmake_base::{
+    BString, list,
+    shell::{quote, windows_argument},
+    truth,
+};
+use rcmake_model::{DirId, GeneratorKind, ProjectModel};
 
 use super::{definition, expand_rule};
 use crate::Invocation;
@@ -102,27 +108,40 @@ pub(crate) fn windows_host(model: &ProjectModel, dir: DirId) -> bool {
     )
 }
 
-pub(super) fn windows_arguments(line: &[u8]) -> Vec<BString> {
+/// Read arguments that use Microsoft command-line quoting.
+#[must_use]
+pub fn windows_arguments(line: &[u8]) -> Vec<BString> {
+    parse_windows_arguments(line, |_, _| {}).0
+}
+
+fn parse_windows_arguments(
+    line: &[u8],
+    mut span: impl FnMut(usize, usize),
+) -> (Vec<BString>, bool) {
     let mut args = Vec::new();
-    let mut input = line.iter().copied().peekable();
-    while let Some(byte) = input.peek() {
+    let mut input = line.iter().copied().enumerate().peekable();
+    let mut shell_control = false;
+    while let Some((start, byte)) = input.peek().copied() {
         if byte.is_ascii_whitespace() {
             input.next();
+            shell_control |= matches!(byte, b'\n' | b'\r');
             continue;
         }
         let mut word = BString::default();
         let mut quoted = false;
-        while let Some(byte) = input.peek().copied() {
+        while let Some((_, byte)) = input.peek().copied() {
             if !quoted && byte.is_ascii_whitespace() {
                 break;
             }
             let mut slashes = 0;
-            while input.next_if_eq(&b'\\').is_some() {
+            while input.next_if(|&(_, byte)| byte == b'\\').is_some() {
                 slashes += 1;
             }
-            if input.next_if_eq(&b'"').is_some() {
+            if input.next_if(|&(_, byte)| byte == b'"').is_some() {
                 word.extend(std::iter::repeat_n(b'\\', slashes / 2));
-                if slashes % 2 == 1 || (quoted && input.next_if_eq(&b'"').is_some()) {
+                if slashes % 2 == 1
+                    || (quoted && input.next_if(|&(_, byte)| byte == b'"').is_some())
+                {
                     word.push(b'"');
                 } else {
                     quoted = !quoted;
@@ -130,15 +149,61 @@ pub(super) fn windows_arguments(line: &[u8]) -> Vec<BString> {
             } else {
                 word.extend(std::iter::repeat_n(b'\\', slashes));
                 if slashes == 0
-                    && let Some(byte) = input.next()
+                    && let Some((_, byte)) = input.next()
                 {
+                    shell_control |=
+                        matches!(byte, b'\n' | b'\r') || (!quoted && b"<>&|^()".contains(&byte));
                     word.push(byte);
                 }
             }
         }
+        shell_control |= quoted;
+        span(start, input.peek().map_or(line.len(), |&(index, _)| index));
         args.push(word);
     }
-    args
+    (args, shell_control)
+}
+
+pub(super) fn rule_args_spanned(
+    shell: &[u8],
+    nmake: bool,
+) -> Option<(Vec<BString>, Vec<Range<usize>>)> {
+    if !nmake {
+        return simple_args_spanned(shell);
+    }
+    let mut ranges = Vec::new();
+    let (args, shell_control) =
+        parse_windows_arguments(shell, |start, end| ranges.push(start..end));
+    if shell_control || args.first().is_none_or(|program| cmd_builtin(program)) {
+        return None;
+    }
+    Some((args, ranges))
+}
+
+fn cmd_builtin(program: &[u8]) -> bool {
+    if [b"cmd".as_slice(), b"cmd.exe"].iter().any(|name| {
+        program
+            .rsplit(|b| matches!(b, b'/' | b'\\'))
+            .next()
+            .is_some_and(|file| file.eq_ignore_ascii_case(name))
+    }) {
+        return true;
+    }
+    [
+        b"call".as_slice(),
+        b"cd",
+        b"chdir",
+        b"echo",
+        b"exit",
+        b"for",
+        b"if",
+        b"rem",
+        b"set",
+        b"setlocal",
+        b"endlocal",
+    ]
+    .iter()
+    .any(|name| program.eq_ignore_ascii_case(name))
 }
 
 pub(super) fn raw_flags(model: &ProjectModel, dir: DirId, value: &[u8]) -> BString {
@@ -161,6 +226,35 @@ pub(super) fn make_custom(
     direct_with_operators(argv, working_dir, |arg| {
         custom_shell_operator(arg) || (!verbatim && arg == b";")
     })
+}
+
+pub(super) fn nmake_custom(mut argv: Vec<BString>, working_dir: Option<BString>) -> Invocation {
+    let shell = join_words(argv.iter().enumerate().map(|(index, arg)| {
+        if index != 0 && custom_shell_operator(arg) {
+            arg.clone()
+        } else {
+            cmd_argument(arg)
+        }
+    }));
+    if argv.first().is_some_and(|program| {
+        program != b"$(MAKE)"
+            && (cmd_builtin(program) || argv.iter().skip(1).any(|arg| custom_shell_operator(arg)))
+    }) {
+        // The native executor runs shell commands through cmd.exe when there is no argv.
+        argv.clear();
+    }
+    Invocation {
+        argv,
+        shell,
+        working_dir,
+        link_response: None,
+    }
+}
+
+pub(super) fn cmd_argument(argument: &[u8]) -> BString {
+    let mut out = Vec::new();
+    rcmake_base::shell::cmd_argument(argument, &mut out);
+    out.into()
 }
 
 fn direct_with_operators(
@@ -190,6 +284,21 @@ pub(super) fn command(shell: BString) -> Invocation {
                 .is_some_and(|program| !is_shell_prefix(program))
         })
         .unwrap_or_else(|| vec!["sh".into(), "-c".into(), shell.clone()]);
+    Invocation {
+        argv,
+        shell,
+        working_dir: None,
+        link_response: None,
+    }
+}
+
+pub(super) fn rule_command(shell: BString, nmake: bool) -> Invocation {
+    if !nmake {
+        return command(shell);
+    }
+    let argv = rule_args_spanned(&shell, true)
+        .map(|(args, _)| args)
+        .unwrap_or_default();
     Invocation {
         argv,
         shell,
@@ -321,6 +430,7 @@ pub(super) fn rule_invocations(
     template: &[u8],
     lookup: impl Fn(&[u8]) -> Option<BString>,
 ) -> Vec<Invocation> {
+    let nmake = model.generator == Some(GeneratorKind::NMakeMakefiles);
     let expander = RuleExpander {
         model,
         dir,
@@ -334,7 +444,7 @@ pub(super) fn rule_invocations(
     list::split(template, list::Empty::Drop)
         .into_iter()
         .map(|rule| {
-            expand_rule(&rule, |key| {
+            expand_rule_for(&rule, nmake, |key| {
                 lookup(key).or_else(|| {
                     if key == b"CUDA_COMPILE_MODE" {
                         Some(expander.cuda_compile_mode(lookup(b"TARGET_NAME")))
@@ -345,8 +455,68 @@ pub(super) fn rule_invocations(
             })
         })
         .filter(|shell| shell.iter().any(|b| !b.is_ascii_whitespace()))
-        .map(command)
+        .map(|shell| rule_command(shell, nmake))
         .collect()
+}
+
+pub(super) fn expand_rule_for(
+    template: &[u8],
+    nmake: bool,
+    lookup: impl Fn(&[u8]) -> Option<BString>,
+) -> BString {
+    expand_rule(template, |key| {
+        let value = lookup(key)?;
+        Some(if nmake { cmd_rule_value(&value) } else { value })
+    })
+}
+
+/// Convert POSIX quoting inserted in an expanded placeholder to Windows quoting.
+/// Literal template text and existing double-quoted words keep their syntax.
+fn cmd_rule_value(value: &[u8]) -> BString {
+    let mut output = Vec::with_capacity(value.len());
+    let mut input = value;
+    let mut double_quote = false;
+    while let Some((&byte, rest)) = input.split_first() {
+        input = rest;
+        match byte {
+            b'\\' if double_quote => {
+                output.push(byte);
+                if let Some((&next, rest)) = input.split_first() {
+                    output.push(next);
+                    input = rest;
+                }
+            }
+            b'"' => {
+                double_quote = !double_quote;
+                output.push(byte);
+            }
+            b'\'' if !double_quote => {
+                if let Some((argument, rest)) = single_quoted_word(input) {
+                    windows_argument(&argument, &mut output, true);
+                    input = rest;
+                } else {
+                    output.push(byte);
+                }
+            }
+            _ => output.push(byte),
+        }
+    }
+    output.into()
+}
+
+fn single_quoted_word(mut input: &[u8]) -> Option<(Vec<u8>, &[u8])> {
+    let mut word = Vec::new();
+    loop {
+        let end = input.iter().position(|&byte| byte == b'\'')?;
+        word.extend_from_slice(input.get(..end)?);
+        let rest = input.get(end + 1..)?;
+        if let Some(next) = rest.strip_prefix(b"\\''") {
+            word.push(b'\'');
+            input = next;
+        } else {
+            return Some((word, rest));
+        }
+    }
 }
 
 struct RuleExpander<'a> {

@@ -610,13 +610,19 @@ fn push_double_quoted_ninja(out: &mut Vec<u8>, bytes: &[u8]) {
     out.push(b'"');
 }
 
+/// Write the instrumented and launched compile rules.
+///
+/// `msvc_deps` tells whether a compile step uses MSVC-style dependencies. The MSVC rule
+/// variants are written for it, and on every Windows host.
 pub(crate) fn emit_rules(
     ninja: &mut Ninja,
     result: &GenerationResult,
     build_dir: &Path,
     in_build_dir: bool,
     commands: &Commands,
+    msvc_deps: bool,
 ) {
+    let msvc_rules = msvc_deps || commands.windows();
     if let Some(program) = result.graphs.iter().find_map(|graph| {
         graph
             .steps
@@ -641,7 +647,7 @@ pub(crate) fn emit_rules(
                     .extend_from_slice(b"  depfile = $DEP_FILE\n  deps = gcc\n");
             }
         }
-        if commands.windows() {
+        if msvc_rules {
             ninja.0.extend_from_slice(b"\nrule ");
             ninja.0.extend_from_slice(MSVC_INSTRUMENTED_RULE);
             ninja.0.extend_from_slice(b"\n  command = ");
@@ -674,7 +680,7 @@ pub(crate) fn emit_rules(
                     .extend_from_slice(b"  depfile = $DEP_FILE\n  deps = gcc\n");
             }
         }
-        if commands.windows() {
+        if msvc_rules {
             for base_rule in [LAUNCHED_MSVC_RULE, LAUNCHED_SCANNED_MSVC_RULE] {
                 let rule = launched_rule_name(base_rule, slot);
                 ninja.0.extend_from_slice(b"\nrule ");

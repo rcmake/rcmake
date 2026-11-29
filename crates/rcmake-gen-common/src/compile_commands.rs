@@ -6,7 +6,11 @@ use std::{
     path::Path,
 };
 
-use rcmake_base::{BString, ByteSlice, path_lex::Lexical, shell::quote};
+use rcmake_base::{
+    BString, ByteSlice,
+    path_lex::Lexical,
+    shell::{quote, windows_argument},
+};
 use rcmake_host::{Host, path::from_native};
 use rcmake_json::{Value, write_styled};
 use rcmake_model::{GeneratorKind, TargetId};
@@ -22,6 +26,7 @@ pub fn render(graph: &BuildGraph, build_dir: &[u8]) -> Result<BString, GenError>
         &HashMap::new(),
         false,
         None,
+        &[],
     )
 }
 
@@ -63,7 +68,14 @@ pub fn render_selected(
         generator,
         GeneratorKind::UnixMakefiles | GeneratorKind::NMakeMakefiles
     ) {
-        return render_with_directories(graphs, build_dir, &HashMap::new(), true, objects.as_ref());
+        return render_with_directories(
+            graphs,
+            build_dir,
+            &HashMap::new(),
+            true,
+            objects.as_ref(),
+            &[],
+        );
     }
 
     let target_dirs: HashMap<_, _> = result
@@ -73,15 +85,43 @@ pub fn render_selected(
         .map(|target| (target.id, target.metadata.binary_dir.as_slice()))
         .collect();
     let directories = owned_compile_objects(graph)
-        .filter_map(|(id, object)| Some((object, *target_dirs.get(&id)?)))
+        .filter_map(|(id, object)| {
+            let directory = *target_dirs.get(&id)?;
+            let markers = graph.nmake_temp_file_markers.get(&id);
+            Some((object, (directory, markers)))
+        })
         .collect();
+    let markers: &[&[u8]] = if generator == GeneratorKind::NMakeMakefiles {
+        &NMAKE_TEMP_FILE_MARKERS
+    } else {
+        &[]
+    };
     render_with_directories(
         std::iter::once(graph),
         build_dir,
         &directories,
         false,
         objects.as_ref(),
+        markers,
     )
+}
+
+/// `CMAKE_START_TEMP_FILE` and `CMAKE_END_TEMP_FILE` for `NMake Makefiles`.
+///
+/// `Platform/Windows.cmake` sets them. The NMake recipe writes the compile flags into
+/// an inline file between them, and CMake removes both values from the compile
+/// database command.
+const NMAKE_TEMP_FILE_MARKERS: [&[u8]; 2] = [b"@<<\n", b"\n<<"];
+
+/// Remove every occurrence of each of `markers` from `shell`.
+fn without_markers<'a>(shell: &'a [u8], markers: &[&[u8]]) -> Cow<'a, [u8]> {
+    let mut out = Cow::Borrowed(shell);
+    for marker in markers {
+        if !marker.is_empty() && out.find(marker).is_some() {
+            out = Cow::Owned(out.replace(marker, b""));
+        }
+    }
+    out
 }
 
 fn owned_compile_objects(graph: &BuildGraph) -> impl Iterator<Item = (TargetId, &[u8])> {
@@ -99,14 +139,18 @@ fn owned_compile_objects(graph: &BuildGraph) -> impl Iterator<Item = (TargetId, 
         })
 }
 
+type MakeDirectories<'a> = HashMap<&'a [u8], (&'a [u8], Option<&'a [BString; 2]>)>;
+
 fn render_with_directories<'a>(
     graphs: impl IntoIterator<Item = &'a BuildGraph>,
     build_dir: &[u8],
-    directories: &HashMap<&[u8], &[u8]>,
+    directories: &MakeDirectories<'_>,
     ninja_style: bool,
     objects: Option<&HashSet<&[u8]>>,
+    temp_file_markers: &[&[u8]],
 ) -> Result<BString, GenError> {
     let mut out = BString::from(Vec::with_capacity(64 * 1024));
+    let nmake = !temp_file_markers.is_empty();
     out.push(b'[');
     let mut separator = b"\n".as_slice();
     for (graph, step_idx, step) in graphs.into_iter().flat_map(|graph| {
@@ -136,14 +180,26 @@ fn render_with_directories<'a>(
         } else {
             invocation.shell.as_slice()
         };
-        let shell = compiler_shell(raw_shell);
-        let (directory, command) = if let Some(&directory) = directories.get(object.as_slice()) {
+        let directory = directories.get(object.as_slice());
+        let target_markers = directory
+            .and_then(|(_, markers)| *markers)
+            .map(|markers| [markers[0].as_slice(), markers[1].as_slice()]);
+        let markers = if nmake {
+            target_markers
+                .as_ref()
+                .map_or(temp_file_markers, |markers| markers.as_slice())
+        } else {
+            temp_file_markers
+        };
+        let unmarked = without_markers(raw_shell, markers);
+        let shell = compiler_shell(&unmarked, nmake);
+        let (directory, command) = if let Some(&(directory, _)) = directory {
             // Makefiles uses the target directory for the command and the build root for `output`.
             let absolute_object = Lexical::new(build_dir).append(object);
             let local_object = Lexical::new(&absolute_object).relative(Lexical::new(directory));
             let paths = local_object
                 .filter(|path| path.as_slice() != object.as_slice())
-                .map(|path| (quote(object), quote(&path)));
+                .map(|path| (quote_object(object, nmake), quote_object(&path, nmake)));
             (
                 directory,
                 compile_command(
@@ -151,6 +207,7 @@ fn render_with_directories<'a>(
                     paths
                         .as_ref()
                         .map(|(from, to)| (from.as_slice(), to.as_slice())),
+                    nmake,
                 ),
             )
         } else {
@@ -159,7 +216,7 @@ fn render_with_directories<'a>(
                     .working_dir
                     .as_deref()
                     .map_or(build_dir, |v| v.as_ref()),
-                compile_command(shell, None),
+                compile_command(shell, None, nmake),
             )
         };
         let mut emit_record = |file: &[u8], out_object: &[u8]| {
@@ -212,7 +269,18 @@ fn render_with_directories<'a>(
     Ok(out)
 }
 
-fn compiler_shell(shell: &[u8]) -> &[u8] {
+fn quote_object(path: &[u8], nmake: bool) -> BString {
+    let posix = quote(path);
+    if nmake && posix != path {
+        let mut result = Vec::new();
+        windows_argument(path, &mut result, true);
+        result.into()
+    } else {
+        posix
+    }
+}
+
+fn compiler_shell(shell: &[u8], nmake: bool) -> &[u8] {
     if shell.find(b"__run_co_compile").is_none() {
         return shell;
     }
@@ -221,7 +289,7 @@ fn compiler_shell(shell: &[u8]) -> &[u8] {
     let mut helper = false;
     while !rest.is_empty() {
         rest = rest.trim_ascii_start();
-        let (word, tail) = rest.split_at(shell_word_len(rest));
+        let (word, tail) = rest.split_at(shell_word_len(rest, nmake));
         if word == b"__run_co_compile" && previous == b"-E" {
             helper = true;
         } else if helper && word == b"--" {
@@ -233,7 +301,7 @@ fn compiler_shell(shell: &[u8]) -> &[u8] {
     shell
 }
 
-fn is_msvc_style_shell(shell: &[u8]) -> bool {
+fn is_msvc_style_shell(shell: &[u8], nmake: bool) -> bool {
     let mut rest = shell;
     let mut word_index = 0usize;
     while !rest.is_empty() {
@@ -241,7 +309,7 @@ fn is_msvc_style_shell(shell: &[u8]) -> bool {
         if rest.is_empty() {
             break;
         }
-        let len = shell_word_len(rest);
+        let len = shell_word_len(rest, nmake);
         let (raw_word, tail) = rest.split_at_checked(len).unwrap_or((rest, b""));
         let word = raw_word
             .strip_prefix(b"\"")
@@ -292,14 +360,24 @@ fn is_msvc_style_shell(shell: &[u8]) -> bool {
     false
 }
 
-fn compile_command<'a>(shell: &'a [u8], object_paths: Option<(&[u8], &[u8])>) -> Cow<'a, [u8]> {
-    compile_command_with_depfiles(shell, object_paths, !is_msvc_style_shell(shell))
+fn compile_command<'a>(
+    shell: &'a [u8],
+    object_paths: Option<(&[u8], &[u8])>,
+    nmake: bool,
+) -> Cow<'a, [u8]> {
+    compile_command_with_depfiles(
+        shell,
+        object_paths,
+        !is_msvc_style_shell(shell, nmake),
+        nmake,
+    )
 }
 
 fn compile_command_with_depfiles<'a>(
     shell: &'a [u8],
     object_paths: Option<(&[u8], &[u8])>,
     strip_gnu_depfiles: bool,
+    nmake: bool,
 ) -> Cow<'a, [u8]> {
     if object_paths.is_none() && (!strip_gnu_depfiles || shell.find(b"-M").is_none()) {
         return Cow::Borrowed(shell);
@@ -310,7 +388,7 @@ fn compile_command_with_depfiles<'a>(
     let mut removed_depfile_flags = false;
     while !rest.is_empty() {
         let (word, following) = rest
-            .split_at_checked(shell_word_len(rest))
+            .split_at_checked(shell_word_len(rest, nmake))
             .unwrap_or((rest, b""));
         if strip_gnu_depfiles
             && (matches!(word, b"-MD" | b"-MMD" | b"-MT" | b"-MF" | b"-MQ") || skip_value)
@@ -323,9 +401,25 @@ fn compile_command_with_depfiles<'a>(
                 .count();
             rest = following.get(spaces..).unwrap_or_default();
         } else {
-            let word = object_paths
-                .filter(|(original, _)| word == *original)
-                .map_or(word, |(_, local)| local);
+            let output_flag = if nmake {
+                [b"/Fo", b"-Fo"]
+                    .into_iter()
+                    .find(|flag| word.starts_with(*flag))
+            } else {
+                None
+            };
+            let path = output_flag
+                .and_then(|flag| word.strip_prefix(flag))
+                .unwrap_or(word);
+            let word =
+                if let Some((_, local)) = object_paths.filter(|(original, _)| path == *original) {
+                    if let Some(flag) = output_flag {
+                        command.extend_from_slice(flag);
+                    }
+                    local
+                } else {
+                    word
+                };
             command.extend_from_slice(word);
             rest = following;
         }
@@ -338,8 +432,10 @@ fn compile_command_with_depfiles<'a>(
 }
 
 // Keep the original shell quoting, including quoted paths that contain spaces.
-fn shell_word_len(input: &[u8]) -> usize {
-    let separator = |byte: u8| byte.is_ascii_whitespace() || b";|&()<>".contains(&byte);
+fn shell_word_len(input: &[u8], nmake: bool) -> usize {
+    let separator = |byte: u8| {
+        byte.is_ascii_whitespace() || b"|&()<>".contains(&byte) || (!nmake && byte == b';')
+    };
     if input.first().copied().is_some_and(separator) {
         return 1;
     }
@@ -349,10 +445,16 @@ fn shell_word_len(input: &[u8]) -> usize {
         match (quote, byte) {
             (Some(b'\''), b'\'') | (Some(b'"'), b'"') => quote = None,
             (Some(b'\''), _) => {}
-            (_, b'\\') => {
+            (_, b'\\')
+                if !nmake
+                    || input
+                        .get(index + 1)
+                        .is_some_and(|byte| matches!(byte, b'\\' | b'"')) =>
+            {
                 bytes.next();
             }
-            (None, b'\'' | b'"') => quote = Some(byte),
+            (None, b'"') => quote = Some(byte),
+            (None, b'\'') if !nmake => quote = Some(byte),
             (None, byte) if separator(byte) => return index,
             _ => {}
         }
@@ -375,7 +477,7 @@ pub fn write_compile_commands(
 /// preserving MSVC runtime flags (`-MD`, `-MDd`, `-MT`, `-MTd`).
 #[must_use]
 pub fn clean_compile_shell(shell: &[u8]) -> BString {
-    compile_command(compiler_shell(shell), None)
+    compile_command(compiler_shell(shell, false), None, false)
         .into_owned()
         .into()
 }
@@ -385,11 +487,12 @@ pub fn clean_compile_shell(shell: &[u8]) -> BString {
 /// does not target an MSVC-style compiler.
 #[must_use]
 pub fn clean_compile_shell_for_dialect(shell: &[u8], strip_gnu_depfiles: bool) -> BString {
-    let inner = compiler_shell(shell);
+    let inner = compiler_shell(shell, false);
     compile_command_with_depfiles(
         inner,
         None,
-        strip_gnu_depfiles && !is_msvc_style_shell(inner),
+        strip_gnu_depfiles && !is_msvc_style_shell(inner, false),
+        false,
     )
     .into_owned()
     .into()
@@ -464,6 +567,14 @@ mod tests {
     use super::*;
 
     fn subdirectory_project(generator: GeneratorKind, binary_dir: &str) -> GenerationResult {
+        subdirectory_project_with(generator, binary_dir, &[])
+    }
+
+    fn subdirectory_project_with(
+        generator: GeneratorKind,
+        binary_dir: &str,
+        definitions: &[(&str, &str)],
+    ) -> GenerationResult {
         let mut model = ProjectModel::default();
         model.generator = Some(generator);
         model.set_root_dirs("/src".into(), "/out".into());
@@ -477,6 +588,9 @@ mod tests {
                 Default::default(),
             )
             .unwrap();
+        for &(name, value) in definitions {
+            model.dir_mut(child).vars.insert(name.into(), value.into());
+        }
         let mut target = Target::new(
             "sublib".into(),
             TargetKind::StaticLibrary,
@@ -492,6 +606,67 @@ mod tests {
         let host = PureHost::default();
         host.seed_file(Path::new("/src/sub/a.c"), b"").unwrap();
         rcmake_resolve::resolve(&model, &host, &[]).unwrap()
+    }
+
+    #[test]
+    fn nmake_compile_db_removes_the_inline_file_markers() {
+        let shell = "cl.exe @<<\n /nologo /DPCT=100 -c /src/a.c\n<<";
+        let graph = BuildGraph {
+            steps: vec![BuildStep::Compile {
+                byproducts: Vec::new(),
+                compile_input: None,
+                object: "CMakeFiles/app.dir/a.c.obj".into(),
+                source: "/src/a.c".into(),
+                invocation: rcmake_resolve::Invocation {
+                    shell: shell.into(),
+                    ..rcmake_resolve::Invocation::default()
+                },
+                depfile: None,
+                modmap: None,
+                dyndep: None,
+            }],
+            ..BuildGraph::default()
+        };
+        let result = GenerationResult::default();
+        let command = |generator| {
+            let output = render_for_generator(&result, &graph, b"/out", generator).unwrap();
+            let parsed = rcmake_json::parse(&output, &rcmake_json::ReadOptions::default()).unwrap();
+            parsed
+                .as_array()
+                .and_then(|items| items.first())
+                .and_then(|item| item.get("command"))
+                .and_then(rcmake_json::Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_default()
+        };
+        // CMake removes `@<<` with its line feed and the line feed with `<<`, nothing else.
+        assert_eq!(
+            command(GeneratorKind::NMakeMakefiles),
+            "cl.exe  /nologo /DPCT=100 -c /src/a.c"
+        );
+        assert_eq!(command(GeneratorKind::UnixMakefiles), shell);
+    }
+
+    #[test]
+    fn nmake_compile_db_uses_the_targets_inline_file_markers() {
+        let generator = GeneratorKind::NMakeMakefiles;
+        let result = subdirectory_project_with(
+            generator,
+            "/out/sub dir/O'Brien",
+            &[
+                (
+                    "CMAKE_C_COMPILE_OBJECT",
+                    "<CMAKE_C_COMPILER> @<<args.rsp\n<FLAGS> -c <SOURCE> /Fo<OBJECT>\n<<KEEP",
+                ),
+                ("CMAKE_START_TEMP_FILE", "@<<args.rsp\n"),
+                ("CMAKE_END_TEMP_FILE", "\n<<KEEP"),
+            ],
+        );
+        let output = render_for_generator(&result, &result.graphs[0], b"/out", generator).unwrap();
+        assert!(output.contains_str(" -c /src/sub/a.c"), "{output}");
+        assert!(output.contains_str("/FoCMakeFiles/sublib.dir/"), "{output}");
+        assert!(!output.contains_str("args.rsp"), "{output}");
+        assert!(!output.contains_str("<<KEEP"), "{output}");
     }
 
     #[test]
@@ -785,6 +960,7 @@ mod tests {
             &HashMap::new(),
             true,
             None,
+            &[],
         )
         .unwrap()
         .to_string();
@@ -848,6 +1024,7 @@ mod tests {
             &HashMap::new(),
             true,
             None,
+            &[],
         )
         .unwrap()
         .to_string();

@@ -2,11 +2,11 @@
 
 use rcmake_base::{BString, list};
 use rcmake_genex::{ConfigId, EvalContext};
-use rcmake_model::{DirId, ProjectModel, Target};
+use rcmake_model::{DirId, GeneratorKind, ProjectModel, Target};
 
 use super::{
     definition,
-    shell::{command, direct, join_words},
+    shell::{cmd_argument, command, direct, join_words, rule_command},
 };
 use crate::usage::UsageResolver;
 use crate::{Invocation, ResolveError};
@@ -59,6 +59,9 @@ impl Command<'_> {
         let mut args = self.tool_prefix(model, target, suffix, usage)?;
         if args.is_empty() {
             return Ok(invocation);
+        }
+        if model.generator == Some(GeneratorKind::NMakeMakefiles) {
+            return Ok(prepend_nmake(args, invocation));
         }
         let prefix = join_words(args.iter().map(|arg| quote(arg)));
         let shell = join_words([prefix, invocation.shell]);
@@ -135,7 +138,17 @@ impl Command<'_> {
             args.extend(["--source".into(), source.clone()]);
         }
         args.extend(["--language".into(), self.language.clone(), "--".into()]);
+        if model.generator == Some(GeneratorKind::NMakeMakefiles) {
+            return prepend_nmake(args, invocation);
+        }
         args.extend(invocation.argv);
         direct(args, invocation.working_dir)
     }
+}
+
+pub(super) fn prepend_nmake(args: Vec<BString>, invocation: Invocation) -> Invocation {
+    let prefix = join_words(args.iter().map(|arg| cmd_argument(arg)));
+    let mut launched = rule_command(join_words([prefix, invocation.shell]), true);
+    launched.working_dir = invocation.working_dir;
+    launched
 }

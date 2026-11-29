@@ -15,7 +15,7 @@ use super::artifacts::{compile_pdb, is_darwin};
 use super::launcher;
 use super::pch::PchFlags;
 use super::policy_flags::Flags;
-use super::shell::{command, join_words, raw_flags, rule_invocations};
+use super::shell::{join_words, raw_flags, rule_invocations};
 use super::standard::{LanguageStandard, checked_standard_flag, codemodel_standard};
 use super::{definition, expand_rule, join, object_path, without_trailing_slashes};
 use crate::{
@@ -1169,6 +1169,7 @@ fn finalize_compile_invocations_inner(
     skip_file_set_linting: Option<bool>,
     usage: &mut UsageResolver<'_>,
 ) -> Result<(crate::Invocation, Option<BString>, Option<BString>), ResolveError> {
+    let nmake = model.generator == Some(GeneratorKind::NMakeMakefiles);
     let mut launcher_prefix = None;
     let slot_index = if compiler_index < invocations.len() {
         compiler_index
@@ -1189,11 +1190,12 @@ fn finalize_compile_invocations_inner(
     }
     let mut rule_launcher_prefix = None;
     if let Some(prefix) = lint::rule_launcher(model, target, launch, usage)? {
-        let prefix = expand_rule(&prefix, lookup_paths);
+        let prefix = super::shell::expand_rule_for(&prefix, nmake, lookup_paths);
         let windows = super::shell::windows_host(model, target.dir);
         for invocation in &mut invocations {
             let working_dir = invocation.working_dir.take();
             let body = if windows
+                && !nmake
                 && !invocation.argv.is_empty()
                 && !matches!(
                     invocation.argv.as_slice(),
@@ -1208,7 +1210,7 @@ fn finalize_compile_invocations_inner(
                 std::mem::take(&mut invocation.shell)
             };
             let shell = join_words([prefix.clone(), body]);
-            *invocation = command(shell);
+            *invocation = super::shell::rule_command(shell, nmake);
             invocation.working_dir = working_dir;
         }
         rule_launcher_prefix = Some(prefix);
@@ -1228,7 +1230,7 @@ fn finalize_compile_invocations_inner(
                 }
                 line.extend_from_slice(&invocation.shell);
             }
-            command(line)
+            super::shell::rule_command(line, nmake)
         }
     };
     let invocation = launch.wrap(model, target, invocation);

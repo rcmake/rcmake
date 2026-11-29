@@ -72,6 +72,9 @@ pub(super) fn launch(
     if prefix.is_empty() {
         return Ok((invocation, None));
     }
+    if model.generator == Some(GeneratorKind::NMakeMakefiles) {
+        return Ok((launcher::prepend_nmake(prefix, invocation), launcher_shell));
+    }
     let has_simple_argv =
         simple_args(&invocation.shell).is_some_and(|args| args == invocation.argv);
     let prefix_shell = (!windows && has_simple_argv).then(|| {

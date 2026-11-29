@@ -73,6 +73,12 @@ pub fn windows_argument(word: &[u8], out: &mut Vec<u8>, force_quote: bool) {
     out.push(b'"');
 }
 
+/// Append an argument for an external command in `cmd.exe`.
+pub fn cmd_argument(word: &[u8], out: &mut Vec<u8>) {
+    let quote = word.iter().any(|byte| b"<>&|^()".contains(byte));
+    windows_argument(word, out, quote);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

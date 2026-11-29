@@ -435,7 +435,11 @@ pub(crate) fn short_support_dir(model: &ProjectModel, target: &Target) -> BStrin
     let short = [b".o/".as_slice(), &hash].concat();
     if matches!(
         model.generator,
-        Some(GeneratorKind::UnixMakefiles | GeneratorKind::VisualStudio(_))
+        Some(
+            GeneratorKind::UnixMakefiles
+                | GeneratorKind::NMakeMakefiles
+                | GeneratorKind::VisualStudio(_)
+        )
     ) {
         join(&relative, &short)
     } else {
@@ -455,6 +459,7 @@ pub(crate) fn short_object_paths(model: &ProjectModel) -> bool {
             GeneratorKind::Ninja
                 | GeneratorKind::NinjaMultiConfig
                 | GeneratorKind::UnixMakefiles
+                | GeneratorKind::NMakeMakefiles
                 | GeneratorKind::VisualStudio(_)
         )
     ) && model

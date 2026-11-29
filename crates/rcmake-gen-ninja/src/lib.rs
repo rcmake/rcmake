@@ -272,6 +272,7 @@ fn generate_single(
         &programs.cmake,
         &programs.ninja,
         !graph.clean_files.is_empty(),
+        graph.uses_msvc_deps(),
     )?;
     write_always(host, &build_dir.join("build.ninja"), &ninja.0)?;
     refresh_manifest_outputs(
@@ -441,6 +442,7 @@ fn write_rules(
     cmake_cmd: &[u8],
     ninja_cmd: &[u8],
     custom_clean: bool,
+    msvc_deps: bool,
 ) -> Result<(), GenError> {
     let uses_fortran = result.graphs.iter().any(fortran::uses_fortran);
     let mut ninja = if uses_modules || uses_fortran {
@@ -506,7 +508,14 @@ fn write_rules(
         ninja.0.extend_from_slice(cuda::RULES.as_bytes());
     }
     response::emit_rules(&mut ninja);
-    instrumented::emit_rules(&mut ninja, result, build_dir, !prefix.is_empty(), commands);
+    instrumented::emit_rules(
+        &mut ninja,
+        result,
+        build_dir,
+        !prefix.is_empty(),
+        commands,
+        msvc_deps,
+    );
     if has_instrumentation(result, model, host, build_dir) {
         emit_start_instrument_rule(&mut ninja, result, host, build_dir, commands, cmake_cmd);
     }

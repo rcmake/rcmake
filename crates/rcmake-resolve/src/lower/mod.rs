@@ -71,6 +71,7 @@ pub(crate) use pch::{IdeLowering, Plans as PchPlans};
 pub(crate) use shell::windows_host;
 pub use shell::{
     cmake_posix_quote, custom_shell_operator, rule_command_chain, simple_args as rule_arguments,
+    windows_arguments,
 };
 pub use standard::LanguageStandard;
 pub(crate) use standard::{

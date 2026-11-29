@@ -1247,23 +1247,20 @@ fn default_build<'m>(
     let Some(value) = model.definition(DirId::ROOT, key) else {
         return Ok(false);
     };
-    if !value.windows(2).any(|pair| pair == b"$<") {
+    if rcmake_genex::find_genex(value).is_none() {
         return Ok(truth::is_on(value));
     }
-    // The resolver evaluates an expression for a target. CMake evaluates this
-    // variable without a target, and a configuration or boolean expression
-    // gives the same value for each target.
-    let Some((id, _)) = model
-        .targets()
-        .find(|(_, target)| model.is_in_build_system(target))
-    else {
-        return Ok(truth::is_on(value));
+    // As in CMake, evaluate the variable for the configuration without a target,
+    // so an install-only project with no build-system target also works.
+    let context = rcmake_genex::EvalContext {
+        config: rcmake_genex::ConfigId(config.into()),
+        ..rcmake_genex::EvalContext::default()
     };
-    let evaluated = usage
-        .get_or_insert_with(|| UsageResolver::new(model))
-        .target_toolchain_property(id, config.as_bytes(), b"", b"", Some(value))
+    let resolver = usage.get_or_insert_with(|| UsageResolver::new(model));
+    let evaluated = rcmake_genex::parse(value)
+        .and_then(|ast| rcmake_genex::evaluate(&ast, &context, &mut resolver.host(DirId::ROOT)))
         .map_err(|error| GenError::Invalid(error.to_string().into()))?
-        .unwrap_or_default();
+        .0;
     Ok(truth::is_on(&evaluated))
 }
 

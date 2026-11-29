@@ -10,7 +10,7 @@ use rcmake_base::{
     shell::{quote, windows_argument},
 };
 use rcmake_host::{CommandSpec, FileKind, Follow, Host, HostError, WriteMode, path};
-use rcmake_resolve::Invocation;
+use rcmake_resolve::{Invocation, lower::windows_arguments};
 
 use crate::create_dir_cached;
 
@@ -213,6 +213,8 @@ fn with_inline_files(
                     prepare_outputs(host, cwd, &words, created_dirs)?;
                     inline::response_file(&words)
                 } else {
+                    let words = windows_arguments(block.body);
+                    prepare_outputs(host, cwd, &words, created_dirs)?;
                     [block.body, b"\r\n".as_slice()].concat()
                 };
                 let (file, spelling) = if let Some(name) = block.name {

@@ -207,10 +207,7 @@ pub(super) fn write_step(
     Ok(())
 }
 
-pub(super) fn shell_invocation_for(
-    dialect: MakeDialect,
-    invocation: &Invocation,
-) -> Option<Vec<u8>> {
+fn shell_invocation_for(dialect: MakeDialect, invocation: &Invocation) -> Option<Vec<u8>> {
     if invocation.shell.is_empty() && invocation.argv.is_empty() {
         return None;
     }
@@ -227,6 +224,13 @@ pub(super) fn shell_invocation_for(
                     command.push(b' ');
                 }
                 command.push_str(quote_cmd(arg));
+            }
+        } else if !invocation.argv.is_empty() && !uses_shell_body(invocation) {
+            for (index, arg) in invocation.argv.iter().enumerate() {
+                if index != 0 {
+                    command.push(b' ');
+                }
+                rcmake_base::shell::cmd_argument(arg, &mut command);
             }
         } else {
             command.push_str(&invocation.shell);
@@ -248,7 +252,22 @@ pub(super) fn shell_invocation_for(
     Some(command)
 }
 
-fn recipe_invocation(
+fn uses_shell_body(invocation: &Invocation) -> bool {
+    matches!(
+        invocation.argv.as_slice(),
+        [program, arguments @ .., script] if script == &invocation.shell
+            && arguments.last().is_some_and(|option| {
+                (program == b"sh" && option == b"-c")
+                    || (option.eq_ignore_ascii_case(b"/c")
+                        && program.rsplit(|&byte| matches!(byte, b'/' | b'\\')).next()
+                            .is_some_and(|name| {
+                                name.eq_ignore_ascii_case(b"cmd") || name.eq_ignore_ascii_case(b"cmd.exe")
+                            }))
+            })
+    )
+}
+
+pub(super) fn recipe_invocation(
     dialect: MakeDialect,
     invocation: &Invocation,
     custom: bool,

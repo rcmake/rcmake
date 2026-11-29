@@ -818,6 +818,42 @@ fn package_default_build_is_evaluated_for_each_configuration() {
 }
 
 #[test]
+fn install_default_build_is_evaluated_without_a_build_system_target() {
+    let (source, bin) = dirs();
+    let host = PureHost::new(bin.clone(), bin.join("cmake"));
+    let mut model = new_model(&source, &bin);
+    model.dir_mut(DirId::ROOT).vars.insert(
+        "CMAKE_VS_INCLUDE_INSTALL_TO_DEFAULT_BUILD".into(),
+        "$<CONFIG:Release>".into(),
+    );
+    model.installs.push(rcmake_model::InstallRule {
+        dir: DirId::ROOT,
+        backtrace: Default::default(),
+        kind: rcmake_model::InstallKind::Code("message(STATUS installing)".into()),
+        options: Default::default(),
+    });
+    assert_eq!(model.targets().count(), 0);
+    generate(
+        VsVersion::Vs17,
+        &GenerationResult::default(),
+        &model,
+        &host,
+        &bin,
+    )
+    .expect("generate solution");
+    let sln = contents(&host, &bin, "Demo.sln");
+    let install = guid::for_name(&model, &string(&from_native_cmake(&bin)), "INSTALL");
+    assert!(
+        sln.contains(&format!("{install}.Release|x64.Build.0")),
+        "{sln}"
+    );
+    assert!(
+        !sln.contains(&format!("{install}.Debug|x64.Build.0")),
+        "{sln}"
+    );
+}
+
+#[test]
 fn assembler_items_use_tool_overrides_and_settings() {
     let (source, bin) = dirs();
     let host = PureHost::new(bin.clone(), bin.join("cmake"));

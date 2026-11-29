@@ -434,6 +434,8 @@ impl<'a> Commands<'a> {
                 super::shell::ninja_custom(argv, working_dir.clone(), command.verbatim)
             } else if self.model.generator == Some(GeneratorKind::UnixMakefiles) {
                 make_custom(argv, working_dir.clone(), command.verbatim)
+            } else if self.model.generator == Some(GeneratorKind::NMakeMakefiles) {
+                super::shell::nmake_custom(argv, working_dir.clone())
             } else {
                 direct(argv, working_dir.clone())
             };

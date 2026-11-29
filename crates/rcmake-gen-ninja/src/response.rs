@@ -54,6 +54,18 @@ impl<'a> Graph<'a> {
         }
     }
 
+    /// Return `true` if a compile step of this graph uses MSVC-style dependencies.
+    ///
+    /// A cross build on a non-Windows host can also use `/showIncludes`.
+    pub(crate) fn uses_msvc_deps(&self) -> bool {
+        self.input.steps.iter().any(|step| match step {
+            rcmake_resolve::BuildStep::Compile {
+                object, invocation, ..
+            } => self.msvc_deps(object, invocation),
+            _ => false,
+        })
+    }
+
     pub(super) fn msvc_deps(&self, object: &BString, invocation: &Invocation) -> bool {
         if self.commands.raw_script(invocation).is_some_and(|script| {
             script

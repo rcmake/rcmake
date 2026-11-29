@@ -15,7 +15,8 @@
 //! One command line can open more than one inline file, for example
 //! `tool @<< @<<`. The blocks then follow in the order of the markers. The
 //! text of each block after the first starts on the line after the closing
-//! line of the block before it.
+//! line of the block before it. More command arguments can follow the last
+//! marker, for example `tool @<< /quiet`.
 
 use rcmake_base::{BString, shell::windows_argument};
 
@@ -42,9 +43,9 @@ pub(super) enum Piece<'a> {
 
 /// Split `rule` at its NMake inline file blocks.
 ///
-/// A block starts with `<<`, an optional file name, and optional spaces or
-/// tabs at the end of a line. Each other `<<` on that line also opens a
-/// block. The blocks follow in the order of their markers, and each block
+/// A block starts with `<<` and an optional file name on a line that a line
+/// ending follows. Each other `<<` on that line also opens a block, and more
+/// command arguments can follow the last marker. The blocks follow in the order of their markers, and each block
 /// ends at the next line that starts with `<<`. Text after the closing marker
 /// of the last block and its keyword continues the command line. Return
 /// `None` when a block is not complete, so that a here document such as
@@ -76,6 +77,9 @@ pub(super) fn pieces(rule: &[u8]) -> Option<Vec<Piece<'_>>> {
         }
         // The command text between the markers is in the opening line, and
         // the text after the last closing marker continues the command line.
+        if !opening.tail.is_empty() {
+            pieces.push(Piece::Text(opening.tail));
+        }
         rest = body;
     }
     if pieces.is_empty() {
@@ -97,8 +101,10 @@ struct Marker<'a> {
 
 /// The opening line of one or more inline files.
 struct Opening<'a> {
-    /// The markers of the line, in order. The last marker ends the line.
+    /// The markers of the line, in order.
     markers: Vec<Marker<'a>>,
+    /// The command arguments after the last marker, without trailing blanks.
+    tail: &'a [u8],
     /// The text after the line ending of the last marker.
     body: &'a [u8],
 }
@@ -136,39 +142,41 @@ fn line_break(text: &[u8]) -> Option<&[u8]> {
 
 /// Find the next opening line.
 ///
-/// The first marker whose file name and blanks end the line is the last
-/// marker of the line. All `<<` markers before it on the same line are the
-/// other markers.
+/// As in the generator (`inline_blocks_complete`), the first line that has a
+/// `<<` and that a line ending follows opens one block for each `<<` on it.
 fn open(text: &[u8]) -> Option<Opening<'_>> {
-    let mut offset = 0;
-    while let Some(found) = text
-        .get(offset..)?
-        .windows(2)
-        .position(|pair| pair == b"<<")
-    {
-        let last = marker(text, offset + found);
-        let rest = blanks(text.get(last.end..).unwrap_or_default());
-        if let Some(body) = line_break(rest) {
-            let line = text
-                .get(..last.start)
-                .and_then(|head| head.iter().rposition(|&byte| byte == b'\n'))
-                .map_or(0, |newline| newline + 1);
-            let mut markers = Vec::new();
-            let mut scan = line;
-            while let Some(found) = text
-                .get(scan..last.start)
-                .and_then(|head| head.windows(2).position(|pair| pair == b"<<"))
-            {
-                let earlier = marker(text, scan + found);
-                scan = earlier.end;
-                markers.push(earlier);
-            }
-            markers.push(last);
-            return Some(Opening { markers, body });
+    let mut line_start = 0;
+    loop {
+        let line_length = text
+            .get(line_start..)?
+            .iter()
+            .position(|&byte| byte == b'\n')?;
+        let line_end = line_start + line_length;
+        let mut markers = Vec::new();
+        let mut scan = line_start;
+        while let Some(found) = text
+            .get(scan..line_end)
+            .and_then(|line| line.windows(2).position(|pair| pair == b"<<"))
+        {
+            let found = marker(text, scan + found);
+            scan = found.end;
+            markers.push(found);
         }
-        offset = last.start + 2;
+        if let Some(last) = markers.last() {
+            let tail = text.get(last.end..line_end).unwrap_or_default();
+            let tail = tail.strip_suffix(b"\r").unwrap_or(tail);
+            let blank = tail
+                .iter()
+                .rposition(|byte| !matches!(byte, b' ' | b'\t'))
+                .map_or(0, |last| last + 1);
+            return Some(Opening {
+                markers,
+                tail: tail.get(..blank).unwrap_or_default(),
+                body: text.get(line_end + 1..).unwrap_or_default(),
+            });
+        }
+        line_start = line_end + 1;
     }
-    None
 }
 
 /// Find the closing marker. Return the inline file lines, whether the marker
@@ -314,7 +322,34 @@ mod tests {
         assert_eq!(pieces(b"cat <<EOF > out.txt"), None);
         assert_eq!(pieces(b"cat <<EOF\nline\nEOF"), None);
         assert_eq!(pieces(b"cl.exe @<<\n/nologo -c a.c"), None);
-        assert_eq!(pieces(b"cl.exe @<< /nologo\n-c a.c\n<<"), None);
+    }
+
+    #[test]
+    fn accepts_arguments_after_the_last_marker() {
+        assert_eq!(
+            pieces(b"cl.exe @<< /nologo \r\n-c a.c\r\n<< && echo done"),
+            Some(vec![
+                Piece::Text(b"cl.exe @"),
+                body(b"-c a.c"),
+                Piece::Text(b" /nologo"),
+                Piece::Text(b" && echo done"),
+            ])
+        );
+        assert_eq!(
+            pieces(b"tool @<<a.rsp @<< /quiet\n/a\n<<\n/b\n<<"),
+            Some(vec![
+                Piece::Text(b"tool @"),
+                Piece::Body(Block {
+                    body: b"/a",
+                    name: Some(b"a.rsp"),
+                    keep: false,
+                }),
+                Piece::Text(b" @"),
+                body(b"/b"),
+                Piece::Text(b" /quiet"),
+                Piece::Text(b""),
+            ])
+        );
     }
 
     #[test]

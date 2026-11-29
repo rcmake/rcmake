@@ -1213,9 +1213,13 @@ impl<'a> SourcePaths<'a> {
                             .is_none_or(|bin_idx| src_idx < bin_idx)
                     })
                 });
+            // The target-only index does not see other registrations. When the
+            // directory's source order binds the build tree first (for example a
+            // `GENERATED` property set before the target), that order wins, as the
+            // first matching `cmSourceFile` of `cmMakefile::GetSource` does.
             if explicit_prop_before
                 || binding == Some(Binding::Source)
-                || absolute_target_source_before
+                || (absolute_target_source_before && binding != Some(Binding::Binary))
             {
                 return Some(source_path.clone());
             }
@@ -2480,6 +2484,57 @@ fn relative_source_binds_to_a_later_generated_build_tree_path()
     assert_eq!(
         paths.find(model.dir(DirId::ROOT), b"intern/shared.hh"),
         Some("/src/intern/shared.hh".into())
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn earlier_generated_build_tree_registration_wins_over_a_later_absolute_target_source()
+-> Result<(), Box<dyn std::error::Error>> {
+    use rcmake_model::{Target, TargetKind, TargetOrigin};
+
+    let host = rcmake_host::PureHost::new(to_native(b"/src"), to_native(b"/bin/cmake"));
+    host.seed_file(&to_native(b"/src/intern/shared.hh"), b"")?;
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/src".into(), "/build".into());
+    let mut policies = rcmake_diag::PolicyMap::default();
+    policies.set(PolicyId::new(163), PolicyStatus::New)?;
+    let root = model.dir_mut(DirId::ROOT);
+    root.final_policies = Some(policies);
+    // set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/intern/shared.hh
+    //   PROPERTIES GENERATED TRUE)
+    // add_library(lib ${CMAKE_CURRENT_SOURCE_DIR}/intern/shared.hh intern/shared.hh)
+    root.props.set(
+        SOURCE_ORDER.into(),
+        b"A/build/intern/shared.hh\0A/src/intern/shared.hh\0Rintern/shared.hh\0"
+            .as_slice()
+            .into(),
+    );
+    root.source_props
+        .entry("/build/intern/shared.hh".into())
+        .or_default()
+        .set("GENERATED".into(), "TRUE".into());
+    let mut target = Target::new(
+        "lib".into(),
+        TargetKind::StaticLibrary,
+        TargetOrigin::Normal,
+        DirId::ROOT,
+        Backtrace::default(),
+        Default::default(),
+    );
+    for source in ["/src/intern/shared.hh", "intern/shared.hh"] {
+        target
+            .sources
+            .push(BT::new(source.into(), Backtrace::default()));
+    }
+    model.add_target(target)?;
+
+    let mut paths = SourcePaths::new(&host);
+    paths.index_source_records(&model);
+    assert_eq!(
+        paths.find(model.dir(DirId::ROOT), b"intern/shared.hh"),
+        Some("/build/intern/shared.hh".into())
     );
     Ok(())
 }
