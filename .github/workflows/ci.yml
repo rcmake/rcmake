@@ -167,7 +167,7 @@ jobs:
             mkdir -p target/stage/bin target/stage/share
             cp target/debug/rcmake.exe target/stage/bin/rcmake.exe
             cp target/debug/rcmake-shim.exe target/stage/bin/rcmake-shim.exe
-            for tool in cmake ctest cpack ccmake; do
+            for tool in cmake ctest cpack ccmake rcmake-lsp; do
               cp target/debug/rcmake-shim.exe "target/stage/bin/$tool.exe"
             done
             cp -R modules/cmake-4.5 target/stage/share/
@@ -177,10 +177,11 @@ jobs:
         run: |
           stage="$(cd target/stage/bin && pwd)"
           export PATH="$stage:$PATH"
-          for tool in cmake ctest cpack; do
+          for tool in cmake ctest cpack ccmake; do
             resolved="$(command -v "$tool")"
             test "${resolved%.exe}" = "$stage/$tool"
           done
+          ccmake --version
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
           cmake -S conformance/ecosystem/recursive-driver/sub -B "$work/build" -G Ninja

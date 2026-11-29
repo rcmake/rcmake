@@ -300,6 +300,9 @@ class GenerateManifestsTests(unittest.TestCase):
         version_yaml = winget_dir / "Rcmake.Rcmake.yaml"
         installer_yaml = winget_dir / "Rcmake.Rcmake.installer.yaml"
         locale_yaml = winget_dir / "Rcmake.Rcmake.locale.en-US.yaml"
+        locale_text = locale_yaml.read_text(encoding="utf-8")
+        self.assertIn("CMake 4.5.1 in Rust.", locale_text)
+        self.assertIn("It ships cmake, ctest, cpack, ccmake,", locale_text)
 
         if shutil.which("ruby"):
             script = (

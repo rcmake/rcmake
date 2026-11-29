@@ -562,14 +562,25 @@ mod tests {
 
     use rcmake_base::BString;
     use rcmake_host::path::from_native_cmake;
-    use rcmake_host::{Follow, Host, ProcessResult, ReadRange, RunOutput, Stream, WriteMode};
+    use rcmake_host::{
+        Follow, Host, ProcessResult, PureHost, ReadRange, RunOutput, Stream, WriteMode,
+    };
 
     use crate::generators::create_unrestricted;
-    use crate::generators::tests::package_host;
+
+    fn appimage_host() -> Arc<PureHost> {
+        // Tool lookup requires a native absolute PATH entry, including a drive on Windows.
+        let (cwd, exe) = if cfg!(windows) {
+            ("C:/work", "C:/bin/cpack.exe")
+        } else {
+            ("/work", "/bin/cpack")
+        };
+        Arc::new(PureHost::new(cwd.into(), exe.into()))
+    }
 
     #[test]
     fn appimage_prepares_appdir_and_invokes_appimagetool() {
-        let host = package_host();
+        let host = appimage_host();
         let root = host.initial_cwd();
         let payload = root.join("payload");
         host.create_dir_all(&payload.join("bin")).unwrap();
@@ -603,6 +614,11 @@ mod tests {
             b"PATH",
             Some(from_native_cmake(&root.join("bin")).as_slice()),
         );
+        let runtime = root.join("runtime.bin");
+        host.write(&runtime, b"runtime", WriteMode::Truncate)
+            .unwrap();
+        let runtime_cmake = from_native_cmake(&runtime);
+        let expected_runtime = runtime_cmake.clone();
 
         let host_cmd = Arc::clone(&host);
         host.set_command_handler(move |_, req, _| {
@@ -610,7 +626,7 @@ mod tests {
             assert_eq!(cmd.args.len(), 4);
             assert_eq!(cmd.args[1], "../GeneratorTest-1.2.3-Linux.AppImage");
             assert_eq!(cmd.args[2], "--runtime-file");
-            assert_eq!(cmd.args[3], "/runtime.bin");
+            assert_eq!(cmd.args[3], expected_runtime);
             let apprun = host_cmd
                 .read(&req.cwd.join("AppRun"), ReadRange::All { limit: 4096 })
                 .unwrap();
@@ -655,7 +671,7 @@ set(CPACK_PACKAGE_VERSION "1.2.3")
 set(CPACK_PACKAGE_FILE_NAME "GeneratorTest-1.2.3-Linux")
 set(CPACK_TOPLEVEL_TAG "Linux")
 set(CPACK_PACKAGE_ICON "ApplicationIcon.png")
-set(CPACK_APPIMAGE_RUNTIME_FILE "/runtime.bin")
+set(CPACK_APPIMAGE_RUNTIME_FILE "{runtime_cmake}")
 set(CPACK_INSTALLED_DIRECTORIES "{payload_str};/")
 "#
             )
@@ -671,7 +687,9 @@ set(CPACK_INSTALLED_DIRECTORIES "{payload_str};/")
         ];
         assert_eq!(
             crate::main_with_factory(&argv, host.clone(), create_unrestricted),
-            0
+            0,
+            "{}",
+            host.stream_bytes(Stream::Stderr),
         );
         let stdout = String::from_utf8_lossy(&host.stream_bytes(Stream::Stdout)).into_owned();
         let stderr = String::from_utf8_lossy(&host.stream_bytes(Stream::Stderr)).into_owned();
@@ -702,7 +720,7 @@ set(CPACK_INSTALLED_DIRECTORIES "{payload_str};/")
 
     #[test]
     fn appimage_shell_quotes_apprun_and_runs_patchelf_for_shared_libs() {
-        let host = package_host();
+        let host = appimage_host();
         let root = host.initial_cwd();
         let payload = root.join("payload");
         host.create_dir_all(&payload.join("bin")).unwrap();
@@ -803,7 +821,9 @@ set(CPACK_INSTALLED_DIRECTORIES "{payload_str};/")
         ];
         assert_eq!(
             crate::main_with_factory(&argv, host.clone(), create_unrestricted),
-            0
+            0,
+            "{}",
+            host.stream_bytes(Stream::Stderr),
         );
         let calls = patchelf_calls.lock().unwrap();
         assert_eq!(calls.len(), 2, "{calls:?}");

@@ -21,20 +21,21 @@ package = Path(package).resolve(strict=True)
 windows = target.endswith("-windows-msvc")
 suffix = ".exe" if windows else ""
 bin_dir = package / "bin"
-tool_names = ("rcmake", "cmake", "ctest", "cpack") if windows else ("rcmake", "cmake", "ctest", "cpack", "ccmake")
+tool_names = ("rcmake", "cmake", "ctest", "cpack", "ccmake")
 tools = [bin_dir / (tool + suffix) for tool in tool_names]
 lsp = bin_dir / ("rcmake-lsp" + suffix)
 verify_bin = bin_dir / ("rcmake-verify" + suffix)
 executables = [*tools, lsp, verify_bin]
-expected_count = "four" if windows else "five"
 if set(bin_dir.iterdir()) != set(executables) or not all(tool.is_file() for tool in executables):
-    sys.exit(f"Expected the {expected_count} CLI entry points, rcmake-lsp, and rcmake-verify in the extracted package.")
+    sys.exit("Expected all five CLI entry points, rcmake-lsp, and rcmake-verify in the extracted package.")
 
 for notice in (
     "LICENSE-MIT",
     "LICENSE-APACHE",
     "THIRD_PARTY_NOTICES.md",
     "third_party/licences/CMake-BSD-3-Clause.txt",
+    "third_party/licences/calcifer-macos-acl-MIT.txt",
+    "third_party/licences/encoding_rs-WHATWG-BSD-3-Clause.txt",
 ):
     notice_path = package / notice
     if notice_path.is_symlink() or not notice_path.is_file():
@@ -106,7 +107,7 @@ for variable in ("RCMAKE_VENDORED_DATA_ROOT", "DESTDIR", "CMAKE_INSTALL_MODE"):
     env.pop(variable, None)
 cmake = bin_dir / ("cmake" + suffix)
 cpack = bin_dir / ("cpack" + suffix)
-expected_versions = ("cmake", "cmake", "ctest", "cpack") if windows else ("cmake", "cmake", "ctest", "cpack", "ccmake")
+expected_versions = ("cmake", "cmake", "ctest", "cpack", "ccmake")
 rcmake_pkg_version = None
 for tool, expected in zip(tools, expected_versions):
     version = subprocess.check_output([tool, "--version"], env=env, text=True, timeout=15)
@@ -149,17 +150,19 @@ if not replies.get(1, {}).get("result", {}).get("capabilities") or (
     sys.exit("The packaged rcmake-lsp failed the initialize or shutdown request.")
 print("Verified rcmake-lsp initialize and shutdown.")
 
-verify_version = subprocess.check_output([verify_bin, "--version"], env=env, text=True, timeout=15)
-if not verify_version.startswith("rcmake-verify "):
-    sys.exit(f"Unexpected version output from {verify_bin.name}. Found {verify_version}")
-verify_pkg_version = verify_version.splitlines()[0].strip().split(None, 1)[1].strip()
 if not rcmake_pkg_version:
     sys.exit("rcmake --version did not report a package version token.")
-if verify_pkg_version != rcmake_pkg_version:
-    sys.exit(
-        f"Mismatched companion version: rcmake {rcmake_pkg_version} vs rcmake-verify {verify_pkg_version}."
-    )
-print(verify_version, end="", flush=True)
+for companion in (lsp, verify_bin):
+    version = subprocess.check_output([companion, "--version"], env=env, text=True, timeout=15)
+    header = version.partition("\n")[0].split()
+    if len(header) < 2 or header[0] != companion.stem:
+        sys.exit(f"Unexpected version output from {companion.name}. Found {version}")
+    if header[1] != rcmake_pkg_version:
+        sys.exit(
+            f"Mismatched companion version. Expected {rcmake_pkg_version} for "
+            f"{companion.stem}. Found {header[1]}."
+        )
+    print(version, end="", flush=True)
 rcmake_bin = bin_dir / ("rcmake" + suffix)
 subprocess.run([rcmake_bin, "verify", "--help"], env=env, check=True, timeout=15,
                stdout=subprocess.DEVNULL)

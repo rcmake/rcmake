@@ -10,8 +10,12 @@ rcmake extensions
   rcmake explain --targets [-B <build-dir>] [-S <source-dir>] [--config <cfg>]
                  [--all] [--json]
   rcmake preset show <name> [--kind configure|build|test|package|workflow]
-                 [-S <source-dir>] [--json]
-  rcmake diff-config <dirA> <dirB> [--config <cfg>] [--only <sections>] [--json]
+                 [-S <source-dir>] [--json] [--show-secrets]
+  rcmake diff-config <dir-or-snapshot-A> <dir-or-snapshot-B> [--config <cfg>]
+                 [--only <sections>] [--cache key|all|none] [--json]
+                 [--portable|--raw-paths]
+  rcmake diff-config --save <file> <build-dir> [--prepare] [--cache key|all|none]
+  rcmake diff-config --prepare <build-dir>...
   rcmake fmt [--check] [--diff] [--stdin [--stdin-filepath <path>]] [paths...]
   rcmake lint [--sarif] [--deny-warnings] [--list-rules] [paths...]
   rcmake verify [--json] [--timeout <secs>] [--oracle <path>] -- <configure args>
@@ -36,5 +40,6 @@ rcmake extensions
                                for this option is warn.
 
 Environment
+  RCMAKE_NO_HINTS=1            Suppress hints after failed find_package() calls.
   RCMAKE_ORACLE_MODE=1         Run in strict CMake compatibility mode
                                (disables rcmake subcommands and extensions).

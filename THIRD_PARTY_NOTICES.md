@@ -38,9 +38,11 @@ These crates compile third-party codec code into the `rcmake` binary. Their lice
 | `libbz2-rs-sys` (Rust port of bzip2/libbzip2 by Julian R Seward; Trifecta Tech Foundation and contributors) | `bzip2-1.0.6` | `third_party/licences/libbz2-rs-sys-bzip2-1.0.6.txt` |
 | `bzip2` Rust bindings | `MIT OR Apache-2.0` | Same terms as Rcmake (`LICENSE-MIT`, `LICENSE-APACHE`) |
 
-### Windows debugger transport of `rcmake-dap` (ADR-050)
+### Windows debugger and process support (ADR-050 and ADR-056)
 
-On Windows, `rcmake-dap` makes the `--debugger` named pipe through `tokio` (Tokio Contributors, `MIT`). `tokio` uses `mio` (Carl Lerche and contributors, `MIT`) for the I/O completion port and `windows-sys` (Microsoft, `MIT OR Apache-2.0`) for the Win32 declarations. Unix builds do not compile these crates. The generated table below lists their locked versions, and the licence texts come from the Cargo packages.
+On Windows, `rcmake-dap` uses `tokio` (Tokio Contributors, `MIT`) for the `--debugger` named pipe. `rcmake-instrument` uses `tokio` to handle `Ctrl+C` and `Ctrl+Break`. `tokio` uses `mio` (Carl Lerche and contributors, `MIT`) for the I/O completion port and `windows-sys` (Microsoft, `MIT OR Apache-2.0`) for Win32 declarations.
+
+`rcmake-winproc` and `rcmake-host` use `windows` 0.62.2 (Microsoft, `MIT OR Apache-2.0`) for Win32 process APIs. The table below gives the locked versions and licence texts from the Cargo packages.
 
 ### macOS access control lists in `rcmake-host` (ADR-057)
 
@@ -57,8 +59,9 @@ On Windows, `rcmake-dap` makes the `--debugger` named pipe through `tokio` (Toki
 
 <!-- BEGIN GENERATED CARGO NOTICES -->
 
-### Resolved crates for `rcmake-cli`
+### Resolved crates for shipped binaries
 
+The binary crates are `rcmake-cli`, `rcmake-harness` (`rcmake-verify`), and `rcmake-shim`.
 Cargo resolves this list for all targets. It includes normal and build dependencies.
 Where a licence offers a choice, Rcmake uses an option on the scanner's allowlist.
 The table links to the licence and notice files included in each crate.
@@ -97,23 +100,24 @@ The table links to the licence and notice files included in each crate.
 | `getrandom` | `0.4.3` | `MIT OR Apache-2.0` | <https://github.com/rust-random/getrandom> | The Rand Project Developers | [`LICENSE-APACHE`](#crate-notice-32), [`LICENSE-MIT`](#crate-notice-33) |
 | `hashbrown` | `0.17.2` | `MIT OR Apache-2.0` | <https://github.com/rust-lang/hashbrown> | — | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-34) |
 | `indexmap` | `2.14.2` | `Apache-2.0 OR MIT` | <https://github.com/indexmap-rs/indexmap> | — | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-35) |
-| `jiff` | `0.2.46` | `Unlicense OR MIT` | <https://github.com/BurntSushi/jiff> | Andrew Gallant &lt;jamslam@gmail.com&gt; | [`COPYING`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-37), [`UNLICENSE`](#crate-notice-38) |
-| `jiff-core` | `0.1.8` | `Unlicense OR MIT` | <https://github.com/BurntSushi/jiff> | Andrew Gallant &lt;jamslam@gmail.com&gt; | [`COPYING`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-37), [`UNLICENSE`](#crate-notice-38) |
-| `jiff-static` | `0.2.46` | `Unlicense OR MIT` | <https://github.com/BurntSushi/jiff> | Andrew Gallant &lt;jamslam@gmail.com&gt; | [`COPYING`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-37), [`UNLICENSE`](#crate-notice-38) |
-| `jiff-tzdb` | `0.1.9` | `Unlicense OR MIT` | <https://github.com/BurntSushi/jiff> | Andrew Gallant &lt;jamslam@gmail.com&gt; | [`COPYING`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-37), [`UNLICENSE`](#crate-notice-38) |
-| `jiff-tzdb-platform` | `0.1.3` | `Unlicense OR MIT` | <https://github.com/BurntSushi/jiff> | Andrew Gallant &lt;jamslam@gmail.com&gt; | [`COPYING`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-37), [`UNLICENSE`](#crate-notice-38) |
+| `itoa` | `1.0.19` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/itoa> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-3) |
+| `jiff` | `0.2.46` | `Unlicense OR MIT` | <https://github.com/BurntSushi/jiff> | Andrew Gallant &lt;jamslam@gmail.com&gt; | [`COPYING`](#crate-notice-37), [`LICENSE-MIT`](#crate-notice-38), [`UNLICENSE`](#crate-notice-39) |
+| `jiff-core` | `0.1.8` | `Unlicense OR MIT` | <https://github.com/BurntSushi/jiff> | Andrew Gallant &lt;jamslam@gmail.com&gt; | [`COPYING`](#crate-notice-37), [`LICENSE-MIT`](#crate-notice-38), [`UNLICENSE`](#crate-notice-39) |
+| `jiff-static` | `0.2.46` | `Unlicense OR MIT` | <https://github.com/BurntSushi/jiff> | Andrew Gallant &lt;jamslam@gmail.com&gt; | [`COPYING`](#crate-notice-37), [`LICENSE-MIT`](#crate-notice-38), [`UNLICENSE`](#crate-notice-39) |
+| `jiff-tzdb` | `0.1.9` | `Unlicense OR MIT` | <https://github.com/BurntSushi/jiff> | Andrew Gallant &lt;jamslam@gmail.com&gt; | [`COPYING`](#crate-notice-37), [`LICENSE-MIT`](#crate-notice-38), [`UNLICENSE`](#crate-notice-39) |
+| `jiff-tzdb-platform` | `0.1.3` | `Unlicense OR MIT` | <https://github.com/BurntSushi/jiff> | Andrew Gallant &lt;jamslam@gmail.com&gt; | [`COPYING`](#crate-notice-37), [`LICENSE-MIT`](#crate-notice-38), [`UNLICENSE`](#crate-notice-39) |
 | `jobserver` | `0.1.35` | `MIT OR Apache-2.0` | <https://github.com/rust-lang/jobserver-rs> | Alex Crichton &lt;alex@alexcrichton.com&gt; | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-13) |
 | `js-sys` | `0.3.107` | `MIT OR Apache-2.0` | <https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys> | The wasm-bindgen Developers | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-13) |
-| `keccak` | `0.1.6` | `Apache-2.0 OR MIT` | <https://github.com/RustCrypto/sponges/tree/master/keccak> | RustCrypto Developers | [`LICENSE-APACHE`](#crate-notice-7), [`LICENSE-MIT`](#crate-notice-39) |
-| `libbz2-rs-sys` | `0.2.7` | `bzip2-1.0.6` | <https://github.com/trifectatechfoundation/libbzip2-rs> | — | [`LICENSE`](#crate-notice-40) |
-| `libc` | `0.2.191` | `MIT OR Apache-2.0` | <https://github.com/rust-lang/libc> | — | [`LICENSE-APACHE`](#crate-notice-41), [`LICENSE-MIT`](#crate-notice-42) |
+| `keccak` | `0.1.6` | `Apache-2.0 OR MIT` | <https://github.com/RustCrypto/sponges/tree/master/keccak> | RustCrypto Developers | [`LICENSE-APACHE`](#crate-notice-7), [`LICENSE-MIT`](#crate-notice-40) |
+| `libbz2-rs-sys` | `0.2.7` | `bzip2-1.0.6` | <https://github.com/trifectatechfoundation/libbzip2-rs> | — | [`LICENSE`](#crate-notice-41) |
+| `libc` | `0.2.191` | `MIT OR Apache-2.0` | <https://github.com/rust-lang/libc> | — | [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-42) |
 | `liblzma` | `0.4.9` | `MIT OR Apache-2.0` | <https://github.com/portable-network-archive/liblzma-rs> | Alex Crichton &lt;alex@alexcrichton.com&gt;, Portable-Network-Archive Developers | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-43) |
 | `liblzma-sys` | `0.4.9` | `MIT OR Apache-2.0` | <https://github.com/portable-network-archive/liblzma-rs> | Alex Crichton &lt;alex@alexcrichton.com&gt;, Portable-Network-Archive Developers | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-43) |
 | `linux-raw-sys` | `0.12.1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | <https://github.com/sunfishcode/linux-raw-sys> | Dan Gohman &lt;dev@sunfishcode.online&gt; | [`COPYRIGHT`](#crate-notice-44), [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-Apache-2.0_WITH_LLVM-exception`](#crate-notice-45), [`LICENSE-MIT`](#crate-notice-3) |
 | `log` | `0.4.35` | `MIT OR Apache-2.0` | <https://github.com/rust-lang/log> | The Rust Project Developers | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-6) |
 | `lzma-rust2` | `0.25.0` | `Apache-2.0` | <https://github.com/hasenbanck/lzma-rust2/> | — | [`LICENSE`](#crate-notice-23) |
 | `md-5` | `0.10.6` | `MIT OR Apache-2.0` | <https://github.com/RustCrypto/hashes> | RustCrypto Developers | [`LICENSE-APACHE`](#crate-notice-7), [`LICENSE-MIT`](#crate-notice-46) |
-| `memchr` | `2.8.3` | `Unlicense OR MIT` | <https://github.com/BurntSushi/memchr> | Andrew Gallant &lt;jamslam@gmail.com&gt;, bluss | [`COPYING`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-37), [`UNLICENSE`](#crate-notice-38) |
+| `memchr` | `2.8.3` | `Unlicense OR MIT` | <https://github.com/BurntSushi/memchr> | Andrew Gallant &lt;jamslam@gmail.com&gt;, bluss | [`COPYING`](#crate-notice-37), [`LICENSE-MIT`](#crate-notice-38), [`UNLICENSE`](#crate-notice-39) |
 | `miniz_oxide` | `0.9.1` | `MIT OR Zlib OR Apache-2.0` | <https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide> | Frommi &lt;daniil.liferenko@gmail.com&gt;, oyvindln &lt;oyvindln@users.noreply.github.com&gt;, Rich Geldreich richgel99@gmail.com | [`LICENSE`](#crate-notice-47), [`LICENSE-APACHE.md`](#crate-notice-48), [`LICENSE-MIT.md`](#crate-notice-49), [`LICENSE-ZLIB.md`](#crate-notice-50) |
 | `mio` | `1.2.5` | `MIT` | <https://github.com/tokio-rs/mio> | Carl Lerche &lt;me@carllerche.com&gt;, Thomas de Zeeuw &lt;thomasdezeeuw@gmail.com&gt;, Tokio Contributors &lt;team@tokio.rs&gt; | [`LICENSE`](#crate-notice-51) |
 | `multiversion_no_op` | `1.0.0` | `Apache-2.0 OR MIT` | <https://github.com/hsivonen/multiversion_no_op> | Henri Sivonen &lt;hsivonen@hsivonen.fi&gt; | [`COPYRIGHT`](#crate-notice-52), [`LICENSE-APACHE`](#crate-notice-23), [`LICENSE-MIT`](#crate-notice-24) |
@@ -124,15 +128,17 @@ The table links to the licence and notice files included in each crate.
 | `portable-atomic` | `1.15.0` | `Apache-2.0 OR MIT` | <https://github.com/taiki-e/portable-atomic> | — | [`LICENSE-APACHE`](#crate-notice-48), [`LICENSE-MIT`](#crate-notice-3) |
 | `portable-atomic-util` | `0.2.8` | `Apache-2.0 OR MIT` | <https://github.com/taiki-e/portable-atomic-util> | — | [`LICENSE-APACHE`](#crate-notice-48), [`LICENSE-MIT`](#crate-notice-3) |
 | `ppmd-turbo` | `0.2.2` | `Apache-2.0` | <https://github.com/scryer-media/ppmd-turbo> | NZB Man | [`LICENSE`](#crate-notice-23) |
-| `proc-macro2` | `1.0.107` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/proc-macro2> | David Tolnay &lt;dtolnay@gmail.com&gt;, Alex Crichton &lt;alex@alexcrichton.com&gt; | [`LICENSE-APACHE`](#crate-notice-41), [`LICENSE-MIT`](#crate-notice-3) |
-| `process-wrap` | `10.0.2` | `Apache-2.0 OR MIT` | <https://github.com/watchexec/process-wrap> | Félix Saparelli &lt;felix@passcod.name&gt; | [`COPYRIGHT`](#crate-notice-54), [`LICENSE-APACHE`](#crate-notice-41), [`LICENSE-MIT`](#crate-notice-3) |
-| `quote` | `1.0.47` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/quote> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-41), [`LICENSE-MIT`](#crate-notice-3) |
+| `proc-macro2` | `1.0.107` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/proc-macro2> | David Tolnay &lt;dtolnay@gmail.com&gt;, Alex Crichton &lt;alex@alexcrichton.com&gt; | [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-3) |
+| `process-wrap` | `10.0.2` | `Apache-2.0 OR MIT` | <https://github.com/watchexec/process-wrap> | Félix Saparelli &lt;felix@passcod.name&gt; | [`COPYRIGHT`](#crate-notice-54), [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-3) |
+| `quote` | `1.0.47` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/quote> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-3) |
 | `r-efi` | `6.0.0` | `MIT OR Apache-2.0 OR LGPL-2.1-or-later` | <https://github.com/r-efi/r-efi> | — | [`AUTHORS`](#crate-notice-55) |
 | `rustix` | `1.1.6` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | <https://github.com/bytecodealliance/rustix> | Dan Gohman &lt;dev@sunfishcode.online&gt;, Jakub Konka &lt;kubkon@jakubkonka.com&gt; | [`COPYRIGHT`](#crate-notice-56), [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-Apache-2.0_WITH_LLVM-exception`](#crate-notice-45), [`LICENSE-MIT`](#crate-notice-3) |
-| `rustversion` | `1.0.23` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/rustversion> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-41), [`LICENSE-MIT`](#crate-notice-3) |
+| `rustversion` | `1.0.23` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/rustversion> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-3) |
 | `scopeguard` | `1.2.0` | `MIT OR Apache-2.0` | <https://github.com/bluss/scopeguard> | bluss | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-57) |
-| `serde_core` | `1.0.229` | `MIT OR Apache-2.0` | <https://github.com/serde-rs/serde> | Erick Tryzelaar &lt;erick.tryzelaar@gmail.com&gt;, David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-41), [`LICENSE-MIT`](#crate-notice-3) |
-| `serde_derive` | `1.0.229` | `MIT OR Apache-2.0` | <https://github.com/serde-rs/serde> | Erick Tryzelaar &lt;erick.tryzelaar@gmail.com&gt;, David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-41), [`LICENSE-MIT`](#crate-notice-3) |
+| `serde` | `1.0.229` | `MIT OR Apache-2.0` | <https://github.com/serde-rs/serde> | Erick Tryzelaar &lt;erick.tryzelaar@gmail.com&gt;, David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-3) |
+| `serde_core` | `1.0.229` | `MIT OR Apache-2.0` | <https://github.com/serde-rs/serde> | Erick Tryzelaar &lt;erick.tryzelaar@gmail.com&gt;, David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-3) |
+| `serde_derive` | `1.0.229` | `MIT OR Apache-2.0` | <https://github.com/serde-rs/serde> | Erick Tryzelaar &lt;erick.tryzelaar@gmail.com&gt;, David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-3) |
+| `serde_json` | `1.0.154` | `MIT OR Apache-2.0` | <https://github.com/serde-rs/json> | — | [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-3) |
 | `sevenz-rust2` | `0.25.0` | `Apache-2.0` | <https://github.com/hasenbanck/sevenz-rust> | — | [`LICENSE`](#crate-notice-23) |
 | `sha1` | `0.10.7` | `MIT OR Apache-2.0` | <https://github.com/RustCrypto/hashes> | RustCrypto Developers | [`LICENSE-APACHE`](#crate-notice-7), [`LICENSE-MIT`](#crate-notice-46) |
 | `sha2` | `0.10.9` | `MIT OR Apache-2.0` | <https://github.com/RustCrypto/hashes> | RustCrypto Developers | [`LICENSE-APACHE`](#crate-notice-7), [`LICENSE-MIT`](#crate-notice-46) |
@@ -145,22 +151,22 @@ The table links to the licence and notice files included in each crate.
 | `similar` | `2.7.0` | `Apache-2.0` | <https://github.com/mitsuhiko/similar> | Armin Ronacher &lt;armin.ronacher@active-4.com&gt;, Pierre-Étienne Meunier &lt;pe@pijul.org&gt;, Brandon Williams &lt;bwilliams.eng@gmail.com&gt; | [`LICENSE`](#crate-notice-4) |
 | `slab` | `0.4.12` | `MIT` | <https://github.com/tokio-rs/slab> | Carl Lerche &lt;me@carllerche.com&gt; | [`LICENSE`](#crate-notice-65) |
 | `socket2` | `0.6.5` | `MIT OR Apache-2.0` | <https://github.com/rust-lang/socket2> | Alex Crichton &lt;alex@alexcrichton.com&gt;, Thomas de Zeeuw &lt;thomasdezeeuw@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-13) |
-| `syn` | `2.0.119` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/syn> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-41), [`LICENSE-MIT`](#crate-notice-3) |
-| `syn` | `3.0.10` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/syn> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-41), [`LICENSE-MIT`](#crate-notice-3) |
+| `syn` | `2.0.119` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/syn> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-3) |
+| `syn` | `3.0.10` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/syn> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-3) |
 | `tar` | `0.4.46` | `MIT OR Apache-2.0` | <https://github.com/composefs/tar-rs> | Alex Crichton &lt;alex@alexcrichton.com&gt; | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-66) |
 | `tempfile` | `3.27.0` | `MIT OR Apache-2.0` | <https://github.com/Stebalien/tempfile> | Steven Allen &lt;steven@stebalien.com&gt;, The Rust Project Developers, Ashley Mannix &lt;ashleymannix@live.com.au&gt;, Jason White &lt;me@jasonwhite.io&gt; | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-67) |
-| `thiserror` | `2.0.21` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/thiserror> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-41), [`LICENSE-MIT`](#crate-notice-3) |
-| `thiserror-impl` | `2.0.21` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/thiserror> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-41), [`LICENSE-MIT`](#crate-notice-3) |
+| `thiserror` | `2.0.21` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/thiserror> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-3) |
+| `thiserror-impl` | `2.0.21` | `MIT OR Apache-2.0` | <https://github.com/dtolnay/thiserror> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-3) |
 | `tokio` | `1.48.0` | `MIT` | <https://github.com/tokio-rs/tokio> | Tokio Contributors &lt;team@tokio.rs&gt; | [`LICENSE`](#crate-notice-68) |
 | `typenum` | `1.20.1` | `MIT OR Apache-2.0` | <https://github.com/paholg/typenum> | — | [`LICENSE`](#crate-notice-69), [`LICENSE-APACHE`](#crate-notice-70), [`LICENSE-MIT`](#crate-notice-71) |
-| `unicode-ident` | `1.0.27` | `(MIT OR Apache-2.0) AND Unicode-3.0` | <https://github.com/dtolnay/unicode-ident> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-41), [`LICENSE-MIT`](#crate-notice-3), [`LICENSE-UNICODE`](#crate-notice-72) |
+| `unicode-ident` | `1.0.27` | `(MIT OR Apache-2.0) AND Unicode-3.0` | <https://github.com/dtolnay/unicode-ident> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-3), [`LICENSE-UNICODE`](#crate-notice-72) |
 | `version_check` | `0.9.5` | `MIT OR Apache-2.0` | <https://github.com/SergioBenitez/version_check> | Sergio Benitez &lt;sb@sergio.bz&gt; | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-73) |
 | `wasi` | `0.11.1+wasi-snapshot-preview1` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | <https://github.com/bytecodealliance/wasi> | The Cranelift Project Developers | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-Apache-2.0_WITH_LLVM-exception`](#crate-notice-45), [`LICENSE-MIT`](#crate-notice-3) |
 | `wasm-bindgen` | `0.2.130` | `MIT OR Apache-2.0` | <https://github.com/wasm-bindgen/wasm-bindgen> | The wasm-bindgen Developers | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-13) |
 | `wasm-bindgen-macro` | `0.2.130` | `MIT OR Apache-2.0` | <https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/macro> | The wasm-bindgen Developers | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-13) |
 | `wasm-bindgen-macro-support` | `0.2.130` | `MIT OR Apache-2.0` | <https://github.com/wasm-bindgen/wasm-bindgen/tree/main/crates/macro-support> | The wasm-bindgen Developers | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-13) |
 | `wasm-bindgen-shared` | `0.2.130` | `MIT OR Apache-2.0` | <https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/shared> | The wasm-bindgen Developers | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-13) |
-| `winapi-util` | `0.1.11` | `Unlicense OR MIT` | <https://github.com/BurntSushi/winapi-util> | Andrew Gallant &lt;jamslam@gmail.com&gt; | [`COPYING`](#crate-notice-36), [`LICENSE-MIT`](#crate-notice-74), [`UNLICENSE`](#crate-notice-38) |
+| `winapi-util` | `0.1.11` | `Unlicense OR MIT` | <https://github.com/BurntSushi/winapi-util> | Andrew Gallant &lt;jamslam@gmail.com&gt; | [`COPYING`](#crate-notice-37), [`LICENSE-MIT`](#crate-notice-74), [`UNLICENSE`](#crate-notice-39) |
 | `windows` | `0.62.2` | `MIT OR Apache-2.0` | <https://github.com/microsoft/windows-rs> | — | [`license-apache-2.0`](#crate-notice-75), [`license-mit`](#crate-notice-76) |
 | `windows-collections` | `0.3.2` | `MIT OR Apache-2.0` | <https://github.com/microsoft/windows-rs> | — | [`license-apache-2.0`](#crate-notice-75), [`license-mit`](#crate-notice-76) |
 | `windows-core` | `0.62.2` | `MIT OR Apache-2.0` | <https://github.com/microsoft/windows-rs> | — | [`license-apache-2.0`](#crate-notice-75), [`license-mit`](#crate-notice-76) |
@@ -176,6 +182,7 @@ The table links to the licence and notice files included in each crate.
 | `winreg` | `0.56.0` | `MIT` | <https://github.com/gentoo90/winreg-rs> | Igor Shaula &lt;gentoo90@gmail.com&gt; | [`LICENSE`](#crate-notice-77) |
 | `zip` | `2.6.1` | `MIT` | <https://github.com/zip-rs/zip2.git> | Mathijs van de Nes &lt;git@mathijs.vd-nes.nl&gt;, Marli Frost &lt;marli@frost.red&gt;, Ryan Levick &lt;ryan.levick@gmail.com&gt;, Chris Hennick &lt;hennickc@amazon.com&gt; | [`LICENSE`](#crate-notice-78) |
 | `zlib-rs` | `0.6.8` | `Zlib` | <https://github.com/trifectatechfoundation/zlib-rs> | — | [`LICENSE`](#crate-notice-79) |
+| `zmij` | `1.0.23` | `MIT` | <https://github.com/dtolnay/zmij> | David Tolnay &lt;dtolnay@gmail.com&gt; | [`LICENSE-MIT`](#crate-notice-3) |
 | `zstd` | `0.14.4` | `BSD-3-Clause` | <https://github.com/gyscos/zstd-rs> | Alexandre Bury &lt;alexandre.bury@gmail.com&gt; | [`LICENSE`](#crate-notice-80) |
 | `zstd-safe` | `8.3.0` | `BSD-3-Clause` | <https://github.com/gyscos/zstd-rs> | Alexandre Bury &lt;alexandre.bury@gmail.com&gt; | [`LICENSE`](#crate-notice-80) |
 | `zstd-sys` | `2.1.3+zstd.1.5.7` | `BSD-3-Clause AND BSD-2-Clause` | <https://github.com/gyscos/zstd-rs> | Alexandre Bury &lt;alexandre.bury@gmail.com&gt; | [`LICENSE`](#crate-notice-80), [`LICENSE.BSD-2-Clause`](#crate-notice-81), [`LICENSE.BSD-3-Clause`](#crate-notice-82) |
@@ -2407,151 +2414,6 @@ DEALINGS IN THE SOFTWARE.
 #### Crate notice 36
 
 ```text
-This project is dual-licensed under the Unlicense and MIT licenses.
-
-You may use this code under the terms of either license.
-```
-
-#### Crate notice 37
-
-```text
-The MIT License (MIT)
-
-Copyright (c) 2015 Andrew Gallant
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
-```
-
-#### Crate notice 38
-
-```text
-This is free and unencumbered software released into the public domain.
-
-Anyone is free to copy, modify, publish, use, compile, sell, or
-distribute this software, either in source code form or as a compiled
-binary, for any purpose, commercial or non-commercial, and by any
-means.
-
-In jurisdictions that recognize copyright laws, the author or authors
-of this software dedicate any and all copyright interest in the
-software to the public domain. We make this dedication for the benefit
-of the public at large and to the detriment of our heirs and
-successors. We intend this dedication to be an overt act of
-relinquishment in perpetuity of all present and future rights to this
-software under copyright law.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
-OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
-ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
-OTHER DEALINGS IN THE SOFTWARE.
-
-For more information, please refer to <http://unlicense.org/>
-```
-
-#### Crate notice 39
-
-```text
-Copyright (c) 2018-2022 RustCrypto Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-```
-
-#### Crate notice 40
-
-```text
---------------------------------------------------------------------------
-
-The original program, "bzip2", the associated library "libbzip2", and all
-documentation, are
-
-Copyright (C) 1996-2021 Julian R Seward.
-Copyright (C) 2019-2020 Federico Mena Quintero
-Copyright (C) 2021 Micah Snyder
-
-This Rust translation, "libbzip2-rs" is a derived work based on "bzip2" and
-"libbzip2", and is Copyright (C) 2024-2025 Trifecta Tech Foundation and contributors
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions
-are met:
-
-1. Redistributions of source code must retain the above copyright
-   notice, this list of conditions and the following disclaimer.
-
-2. The origin of this software must not be misrepresented; you must
-   not claim that you wrote the original software.  If you use this
-   software in a product, an acknowledgment in the product
-   documentation would be appreciated but is not required.
-
-3. Altered source versions must be plainly marked as such, and must
-   not be misrepresented as being the original software.
-
-4. The name of the author may not be used to endorse or promote
-   products derived from this software without specific prior written
-   permission.
-
-THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS
-OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
-DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
-GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
-WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
-NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-Julian Seward, jseward@acm.org
-bzip2/libbzip2 version 1.1.0 of 6 September 2010
-
---------------------------------------------------------------------------
-```
-
-#### Crate notice 41
-
-```text
                               Apache License
                         Version 2.0, January 2004
                      http://www.apache.org/licenses/
@@ -2728,6 +2590,151 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
    of your accepting any such warranty or additional liability.
 
 END OF TERMS AND CONDITIONS
+```
+
+#### Crate notice 37
+
+```text
+This project is dual-licensed under the Unlicense and MIT licenses.
+
+You may use this code under the terms of either license.
+```
+
+#### Crate notice 38
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2015 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+#### Crate notice 39
+
+```text
+This is free and unencumbered software released into the public domain.
+
+Anyone is free to copy, modify, publish, use, compile, sell, or
+distribute this software, either in source code form or as a compiled
+binary, for any purpose, commercial or non-commercial, and by any
+means.
+
+In jurisdictions that recognize copyright laws, the author or authors
+of this software dedicate any and all copyright interest in the
+software to the public domain. We make this dedication for the benefit
+of the public at large and to the detriment of our heirs and
+successors. We intend this dedication to be an overt act of
+relinquishment in perpetuity of all present and future rights to this
+software under copyright law.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+
+For more information, please refer to <http://unlicense.org/>
+```
+
+#### Crate notice 40
+
+```text
+Copyright (c) 2018-2022 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+#### Crate notice 41
+
+```text
+--------------------------------------------------------------------------
+
+The original program, "bzip2", the associated library "libbzip2", and all
+documentation, are
+
+Copyright (C) 1996-2021 Julian R Seward.
+Copyright (C) 2019-2020 Federico Mena Quintero
+Copyright (C) 2021 Micah Snyder
+
+This Rust translation, "libbzip2-rs" is a derived work based on "bzip2" and
+"libbzip2", and is Copyright (C) 2024-2025 Trifecta Tech Foundation and contributors
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. The origin of this software must not be misrepresented; you must
+   not claim that you wrote the original software.  If you use this
+   software in a product, an acknowledgment in the product
+   documentation would be appreciated but is not required.
+
+3. Altered source versions must be plainly marked as such, and must
+   not be misrepresented as being the original software.
+
+4. The name of the author may not be used to endorse or promote
+   products derived from this software without specific prior written
+   permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS
+OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Julian Seward, jseward@acm.org
+bzip2/libbzip2 version 1.1.0 of 6 September 2010
+
+--------------------------------------------------------------------------
 ```
 
 #### Crate notice 42
@@ -4636,12 +4643,3 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 <!-- END GENERATED CARGO NOTICES -->
-
-### Test harness crates
-
-The release binaries do not contain these crates. Only the `rcmake-harness`
-differential test tool uses them, so the generated list above omits them.
-
-| Crate | Version | SPDX licence | Repository | Authors | Licence and notice files |
-| --- | --- | --- | --- | --- | --- |
-| `similar` | `2.7.0` | `Apache-2.0` | <https://github.com/mitsuhiko/similar> | Armin Ronacher &lt;armin.ronacher@active-4.com&gt;, Pierre-Étienne Meunier &lt;pe@pijul.org&gt;, Brandon Williams &lt;bwilliams.eng@gmail.com&gt; | `LICENSE`: Apache License 2.0, the same licence as [`LICENSE-APACHE`](LICENSE-APACHE). The crate has no `NOTICE` file. |

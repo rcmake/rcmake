@@ -190,7 +190,7 @@ class DashboardTests(unittest.TestCase):
             "--runcmake-windows", smoke_win,
         )["tracks"]["runCmakeOs"]
         self.assertEqual(smoke_tracks["status"], "partial")
-        for row, expected in zip(smoke_tracks["platforms"], (371, 362, 367)):
+        for row, expected in zip(smoke_tracks["platforms"], (371, 362, 366)):
             self.assertTrue(row["partial"])
             self.assertEqual((row["completedSuites"], row["expectedSuites"], row["suitesTotal"]),
                              (7, expected, expected))
@@ -201,7 +201,7 @@ class DashboardTests(unittest.TestCase):
         # Full OS coverage with >= 99.0% case pass rate passes; < 99.0% or driver errors fail.
         full_mac = self.report("full-mac.json", make_suites(371, fail_count=2, case_total=10))
         full_lin = self.report("full-lin.json", make_suites(362, fail_count=0, case_total=10))
-        full_win = self.report("full-win.json", make_suites(367, fail_count=4, case_total=10))
+        full_win = self.report("full-win.json", make_suites(366, fail_count=4, case_total=10))
         full_tracks = self.build(
             "--runcmake-macos", full_mac,
             "--runcmake-linux", full_lin,
@@ -224,7 +224,7 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(bad_lin["status"], "fail")
 
         # All three OSes meeting coverage and >= 99.0% pass rate mark the track pass.
-        full_win_ok = self.report("full-win-ok.json", make_suites(367, fail_count=1, case_total=10))
+        full_win_ok = self.report("full-win-ok.json", make_suites(366, fail_count=1, case_total=10))
         all_ok = self.build(
             "--runcmake-macos", full_mac,
             "--runcmake-linux", full_lin,

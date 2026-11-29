@@ -121,7 +121,7 @@ def make_full_dashboard(commit: str = COMMIT_OK, binary: str = BINARY_OK) -> dic
         status="pass", suitesTotal=35, suitesPassed=35, casesPassed=350, casesTotal=350, passRate=100.0
     )
     tracks["runCmakeOs"]["status"] = "pass"
-    for plat, count in zip(tracks["runCmakeOs"]["platforms"], (371, 362, 367)):
+    for plat, count in zip(tracks["runCmakeOs"]["platforms"], (371, 362, 366)):
         plat.update(
             suitesTotal=count, suitesPassed=count, casesPassed=count * 5, casesTotal=count * 5,
             passRate=100.0, status="pass",
@@ -217,7 +217,7 @@ class VerifyReleaseReceiptsTests(unittest.TestCase):
         return {
             "runcmake_macos": make_runcmake_payload(371, 370, 1995, 2000, commit, binary),
             "runcmake_linux": make_runcmake_payload(362, 361, 1990, 2000, commit, binary),
-            "runcmake_windows": make_runcmake_payload(367, 365, 1988, 2000, commit, binary),
+            "runcmake_windows": make_runcmake_payload(366, 365, 1988, 2000, commit, binary),
             "independent_scenarios": {
                 **ident,
                 "mode": "differential",
@@ -528,7 +528,7 @@ class VerifyReleaseReceiptsTests(unittest.TestCase):
         payloads = self.build_valid_receipts()
         del payloads["cli_ux"]
         payloads["runcmake_macos"] = make_runcmake_payload(7, 7, 100, 100)
-        payloads["runcmake_windows"] = make_runcmake_payload(367, 360, 1970, 2000)
+        payloads["runcmake_windows"] = make_runcmake_payload(366, 360, 1970, 2000)
         manifest = self.write_manifest(payloads)
 
         code, _, stderr = self.run_cli("--manifest", str(manifest))

@@ -117,6 +117,71 @@ fn host() -> Arc<PureHost> {
 }
 
 #[test]
+fn redact_compile_and_link_values_before_comparison() {
+    let host = host();
+    for (root, secret, public) in [
+        ("/ba", "supersecret123", "PUBLIC=A"),
+        ("/bb", "othersecret456", "PUBLIC=B"),
+    ] {
+        let define = format!("API_KEY={secret}");
+        let link = format!("-DAPI_KEY={secret}");
+        seed(
+            &host,
+            root,
+            &["Debug"],
+            &[core(
+                &[("CXX", &[&define, public]), ("CXX", &[])],
+                &[(&link, "flags")],
+            )],
+            None,
+        );
+    }
+    let a = snapshot(&host, "/ba");
+    let b = snapshot(&host, "/bb");
+    let options = DiffOptions {
+        sections: [Section::Compile, Section::Link].into(),
+        ..DiffOptions::default()
+    };
+    let saved = crate::prepare_for_save(&a, &crate::SaveOptions::default());
+    assert_eq!(compare(&a, &saved, &options).exit_code(), 0);
+    let diff = compare(&a, &b, &options);
+    assert_eq!(diff.exit_code(), 1);
+    for output in [
+        crate::render_text(&a, &b, &diff, false),
+        crate::render_json(&a, &b, &diff).to_string(),
+    ] {
+        assert!(output.contains("PUBLIC=B"));
+        assert!(!output.contains("supersecret123"));
+        assert!(!output.contains("othersecret456"));
+    }
+}
+
+#[test]
+fn key_cache_keeps_boolean_values_for_sensitive_names() {
+    for (ty, value, included) in [
+        ("BOOL", "OFF", true),
+        ("BOOL", "", true),
+        ("BOOL", "NOTFOUND", true),
+        ("BOOL", "notfound", false),
+        ("BOOL", "secret123-NOTFOUND", false),
+        ("BOOL", "secret123", false),
+        ("STRING", "OFF", false),
+        ("BOOL", "API_KEY=secret123", false),
+    ] {
+        let record = CacheRecord {
+            ty: ty.into(),
+            value: value.into(),
+            help: BString::default(),
+        };
+        assert_eq!(
+            cache_set_includes(CacheSet::Key, b"CURL_DISABLE_COOKIES", &record),
+            included,
+            "{ty}={value}"
+        );
+    }
+}
+
+#[test]
 fn identical_trees_in_other_roots_have_no_differences() {
     let host = host();
     let groups: &[(&str, &[&str])] = &[("CXX", &["A"]), ("CXX", &["B"])];
@@ -771,7 +836,7 @@ fn posix_backslashes_do_not_collide_and_windows_quoted_spaces_normalize() {
     assert!(target.sources.contains_key(b"a\\b.c".as_slice()));
     assert!(target.sources.contains_key(b"a/b.c".as_slice()));
 
-    // Quoted Windows paths containing spaces normalize every backslash across spaces.
+    // Drive roots match across ASCII case differences and mixed separators.
     let mut win = snapshot(&host, "/ba");
     win.host = Some(crate::SnapshotHost {
         os: "Windows".into(),
@@ -783,14 +848,14 @@ fn posix_backslashes_do_not_collide_and_windows_quoted_spaces_normalize() {
     let win_settings = Arc::new(CompileSettings {
         defines: vec![
             r#"HDR="C:\Program Files\Foo\bar.h""#.into(),
-            r#"SRC="C:\Users\alice\My Project\Sub Dir\baz.h""#.into(),
+            r#"SRC="c:\USERS\ALICE\my project\Sub Dir\baz.h""#.into(),
         ],
         fragments: vec![r#"-I"C:\Program Files\SDK\Include""#.into()],
         ..CompileSettings::default()
     });
     let mut win_sources = BTreeMap::new();
     win_sources.insert(
-        BString::from(r"C:\Users\alice\My Project\Sub Dir\main.cpp"),
+        BString::from(r"C:/users/Alice/MY PROJECT/Sub Dir/main.cpp"),
         vec![win_settings],
     );
     win.targets.insert(

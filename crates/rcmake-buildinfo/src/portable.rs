@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rcmake_base::BString;
+use rcmake_base::secret::contains_sensitive_value;
 use rcmake_host::{FileKind, Follow, Host, ReadRange, WriteMode};
 use rcmake_json::{Object, ParseBudget, ReadOptions, Value};
 
@@ -108,7 +109,7 @@ impl std::error::Error for SnapshotError {}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SaveOptions {
     /// Cache entries retained in the saved snapshot. Defaults to [`CacheSet::Key`] so
-    /// secret-like cache variables are not persisted unless `--cache all` is chosen.
+    /// cache entries with sensitive names or values are only saved with `--cache all`.
     pub cache: CacheSet,
 }
 
@@ -131,6 +132,7 @@ fn snapshot_read_options() -> ReadOptions {
 pub fn prepare_for_save(snapshot: &BuildSnapshot, options: &SaveOptions) -> BuildSnapshot {
     let mut copy = snapshot.clone();
     normalize(&mut copy);
+    redact_command_values(&mut copy);
     match options.cache {
         CacheSet::None => {
             copy.cache.clear();
@@ -159,6 +161,45 @@ pub fn prepare_for_save(snapshot: &BuildSnapshot, options: &SaveOptions) -> Buil
         }
     }
     copy
+}
+
+/// Replace sensitive command values and preserve shared compile settings.
+pub(crate) fn redact_command_values(snapshot: &mut BuildSnapshot) {
+    fn redact(value: &mut BString) {
+        if contains_sensitive_value(value) {
+            *value = "<redacted>".into();
+        }
+    }
+
+    let mut sanitized = HashMap::new();
+    for target in snapshot.targets.values_mut() {
+        for fragment in target.link.iter_mut().flatten() {
+            redact(&mut fragment.fragment);
+        }
+        for settings in target.sources.values_mut().flatten() {
+            let replacement = sanitized.entry(Arc::as_ptr(settings)).or_insert_with(|| {
+                if !settings
+                    .defines
+                    .iter()
+                    .chain(&settings.fragments)
+                    .chain(&settings.launcher)
+                    .any(|value| contains_sensitive_value(value))
+                {
+                    return None;
+                }
+                let mut copy = (**settings).clone();
+                copy.defines
+                    .iter_mut()
+                    .chain(&mut copy.fragments)
+                    .chain(&mut copy.launcher)
+                    .for_each(redact);
+                Some(Arc::new(copy))
+            });
+            if let Some(replacement) = replacement {
+                *settings = Arc::clone(replacement);
+            }
+        }
+    }
 }
 
 fn hex_encode(bytes: &[u8]) -> BString {
@@ -1599,6 +1640,64 @@ mod tests {
         assert!(none.cache.is_empty());
         assert_eq!(none.saved_cache_set, Some(CacheSet::None));
         assert!(!none.evidence(Section::Cache).comparable());
+    }
+
+    #[test]
+    fn default_snapshot_redacts_sensitive_cache_entries_and_command_values() {
+        let mut snapshot = rich_snapshot();
+        for (name, value) in [
+            ("GITHUB_PAT", "example-secret-by-name"),
+            ("CMAKE_CXX_FLAGS", "-O2 -DAPI_KEY=ghp_example_flags"),
+        ] {
+            snapshot.cache.insert(
+                name.into(),
+                CacheRecord {
+                    ty: "STRING".into(),
+                    value: value.into(),
+                    help: BString::default(),
+                },
+            );
+        }
+        let target = snapshot.targets.values_mut().next().expect("target");
+        let compile = Arc::make_mut(&mut target.sources.values_mut().next().expect("source")[0]);
+        compile.defines.push("API_KEY=ghp_example_define".into());
+        compile.fragments.push("-DAPI_KEY=ghp_example_flags".into());
+        target
+            .link
+            .as_mut()
+            .expect("link fragments")
+            .push(LinkFragment {
+                role: "flags".into(),
+                fragment: "-O2 -DAPI_KEY=ghp_example_flags".into(),
+            });
+
+        let encoded = encode_snapshot(&snapshot, &SaveOptions::default()).expect("encode");
+        let text = core::str::from_utf8(&encoded).expect("UTF-8 JSON");
+        for secret in [
+            "example-secret-by-name",
+            "ghp_example_flags",
+            "ghp_example_define",
+        ] {
+            assert!(!text.contains(secret), "Snapshot contains {secret}");
+        }
+        let saved = decode_snapshot(&encoded, "default.json".into()).expect("decode");
+        assert!(!saved.cache.contains_key(b"GITHUB_PAT".as_slice()));
+        assert!(!saved.cache.contains_key(b"CMAKE_CXX_FLAGS".as_slice()));
+        assert!(saved.cache.contains_key(b"CMAKE_BUILD_TYPE".as_slice()));
+        let target = saved.targets.values().next().expect("target");
+        assert!(
+            target
+                .link
+                .as_ref()
+                .expect("link fragments")
+                .iter()
+                .any(|fragment| { fragment.role == "flags" && fragment.fragment == "<redacted>" })
+        );
+        let compile = &target.sources.values().next().expect("source")[0];
+        assert!(compile.defines.iter().any(|value| value == "<redacted>"));
+        assert!(compile.fragments.iter().any(|value| value == "<redacted>"));
+        assert!(compile.defines.iter().any(|value| value == "DEBUG=1"));
+        assert!(compile.fragments.iter().any(|value| value == "-O2"));
     }
 
     #[test]

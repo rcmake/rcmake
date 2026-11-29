@@ -11,6 +11,7 @@ use std::path::Path;
 use rcmake_base::{
     BString,
     path_lex::Lexical,
+    secret::{contains_sensitive_value, is_sensitive_name},
     suggest::{Threshold, closest},
 };
 use rcmake_host::{Host, Stream, path};
@@ -50,7 +51,7 @@ Options
                    shown in order: configure, build, test, package, workflow.
   -S <source-dir>  Read presets from this directory. Default: current directory.
   --json           Write one JSON report to standard output.
-  --show-secrets   Show unredacted values for sensitive env and cache keys.
+  --show-secrets   Show sensitive environment and cache values.
   -h, --help       Show this help.
 
 Examples
@@ -319,12 +320,8 @@ fn display_source_file(file: &Path, source_dir: &Path) -> BString {
         .unwrap_or(file_cmake)
 }
 
-fn is_sensitive_key(name: &[u8]) -> bool {
-    rcmake_base::secret::is_sensitive_name(name)
-}
-
 fn redacted_value(key: &[u8], value: &BString, show_secrets: bool) -> BString {
-    if !show_secrets && is_sensitive_key(key) {
+    if !show_secrets && (is_sensitive_name(key) || contains_sensitive_value(value.as_slice())) {
         BString::from(REDACTED)
     } else {
         value.clone()
@@ -1531,12 +1528,14 @@ mod tests {
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_CXX_FLAGS": "-O2 -DAPI_KEY=ghp_example_cache_token",
         "MY_API_KEY": "super-secret-api-key",
         "dbPassword": "super-secret-password"
       },
       "environment": {
         "CI_TOKEN": "ghp_secret_ci_token",
         "accessToken": "tok_camel_secret",
+        "BUILD_LABEL": "ghp_example_env_token",
         "MY_MODE": "prod"
       }
     }
@@ -1554,6 +1553,8 @@ mod tests {
             "super-secret-password",
             "ghp_secret_ci_token",
             "tok_camel_secret",
+            "ghp_example_cache_token",
+            "ghp_example_env_token",
         ] {
             assert!(!stdout.contains(leaked), "leaked secret in text: {stdout}");
         }
@@ -1561,6 +1562,8 @@ mod tests {
         assert!(stdout.contains("dbPassword=<redacted>"), "{stdout}");
         assert!(stdout.contains("CI_TOKEN=<redacted>"), "{stdout}");
         assert!(stdout.contains("accessToken=<redacted>"), "{stdout}");
+        assert!(stdout.contains("BUILD_LABEL=<redacted>"), "{stdout}");
+        assert!(stdout.contains("CMAKE_CXX_FLAGS=<redacted>"), "{stdout}");
         assert!(stdout.contains("CMAKE_BUILD_TYPE=Release"), "{stdout}");
         assert!(stdout.contains("MY_MODE=prod"), "{stdout}");
 
@@ -1575,6 +1578,8 @@ mod tests {
             "super-secret-password",
             "ghp_secret_ci_token",
             "tok_camel_secret",
+            "ghp_example_cache_token",
+            "ghp_example_env_token",
         ] {
             assert!(!stdout.contains(leaked), "leaked secret in json: {stdout}");
         }
@@ -1594,6 +1599,10 @@ mod tests {
             Some("<redacted>")
         );
         assert_eq!(env.get("MY_MODE").and_then(Value::as_str), Some("prod"));
+        assert_eq!(
+            env.get("BUILD_LABEL").and_then(Value::as_str),
+            Some("<redacted>")
+        );
         let cache = preset
             .get("settings")
             .and_then(|s| s.get("cacheVariables"))
@@ -1601,6 +1610,13 @@ mod tests {
         assert_eq!(
             cache
                 .get("MY_API_KEY")
+                .and_then(|v| v.get("value"))
+                .and_then(Value::as_str),
+            Some("<redacted>")
+        );
+        assert_eq!(
+            cache
+                .get("CMAKE_CXX_FLAGS")
                 .and_then(|v| v.get("value"))
                 .and_then(Value::as_str),
             Some("<redacted>")
@@ -1614,6 +1630,14 @@ mod tests {
         let (code, stdout, stderr) = invoke(&host_raw, &["show", "sec", "--show-secrets"]);
         assert_eq!(code, 0, "{stderr}");
         assert!(stdout.contains("CI_TOKEN=ghp_secret_ci_token"), "{stdout}");
+        assert!(
+            stdout.contains("BUILD_LABEL=ghp_example_env_token"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("CMAKE_CXX_FLAGS=-O2 -DAPI_KEY=ghp_example_cache_token"),
+            "{stdout}"
+        );
         assert!(
             stdout.contains("MY_API_KEY=super-secret-api-key"),
             "{stdout}"

@@ -51,7 +51,7 @@ PLATFORMS = {
 EXPECTED_OS_SUITES = {
     "macos-arm64": 371,
     "linux-x86_64": 362,
-    "windows-x86_64": 367,
+    "windows-x86_64": 366,
 }
 # Distinct CMP0066+ suites in the union of the CMake 4.5.1 OS profiles.
 EXPECTED_POLICY_SUITES = 35

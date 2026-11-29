@@ -313,12 +313,14 @@ def audit_dependencies(errors: list[str]) -> tuple[list[dict], int, int]:
     packages = {package["id"]: package for package in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
 
-    cli = next((key for key in members if packages[key]["name"] == "rcmake-cli"), None)
-    if cli is None:
-        raise ValueError("Cargo metadata has no rcmake-cli workspace member")
+    shipped_names = {"rcmake-cli", "rcmake-harness", "rcmake-shim"}
+    shipped_roots = {packages[key]["name"]: key for key in members
+                     if packages[key]["name"] in shipped_names}
+    if missing := shipped_names - shipped_roots.keys():
+        raise ValueError(f"Cargo metadata is missing workspace members: {', '.join(sorted(missing))}")
     workspace_deps = resolved_dependencies(nodes, members, {None, "build", "dev"}) - members
-    normal_deps = resolved_dependencies(nodes, [cli], {None}) - members
-    cli_deps = resolved_dependencies(nodes, [cli], {None, "build"}) - members
+    normal_deps = resolved_dependencies(nodes, shipped_roots.values(), {None}) - members
+    shipped_deps = resolved_dependencies(nodes, shipped_roots.values(), {None, "build"}) - members
 
     for key in sorted(workspace_deps):
         package = packages[key]
@@ -333,7 +335,7 @@ def audit_dependencies(errors: list[str]) -> tuple[list[dict], int, int]:
         except (ValueError, RecursionError) as exc:
             errors.append(f"Invalid SPDX licence expression for {name}: {expression} ({exc})")
 
-    return [packages[key] for key in sorted(cli_deps)], len(normal_deps), len(workspace_deps)
+    return [packages[key] for key in sorted(shipped_deps)], len(normal_deps), len(workspace_deps)
 
 
 def licence_files(package: dict) -> list[pathlib.Path]:
@@ -354,8 +356,9 @@ def table_text(value: str) -> str:
 
 def generate_notices(packages: list[dict]) -> str:
     rows = [
-        "### Resolved crates for `rcmake-cli`",
+        "### Resolved crates for shipped binaries",
         "",
+        "The binary crates are `rcmake-cli`, `rcmake-harness` (`rcmake-verify`), and `rcmake-shim`.",
         "Cargo resolves this list for all targets. It includes normal and build dependencies.",
         "Where a licence offers a choice, Rcmake uses an option on the scanner's allowlist.",
         "The table links to the licence and notice files included in each crate.",
@@ -502,7 +505,7 @@ def main() -> int:
         print(
             f"Licence scan passed for {workspace_count} workspace dependencies. "
             f"Cargo notices cover {normal_count} normal and {len(packages) - normal_count} "
-            "build-only rcmake-cli dependencies."
+            "build-only dependencies of the shipped binaries."
         )
     if args.check_hygiene or args.hygiene_only:
         print("Git hygiene scan passed.")

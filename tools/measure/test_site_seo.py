@@ -7,6 +7,7 @@ from html.parser import HTMLParser
 import json
 from pathlib import Path
 import struct
+import tomllib
 import unittest
 from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
@@ -438,7 +439,9 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(app.get("name"), "rcmake")
         self.assertEqual(app.get("applicationCategory"), "DeveloperApplication")
         self.assertEqual(app.get("operatingSystem"), "macOS, Linux, Windows, WebAssembly")
-        self.assertEqual(app.get("softwareVersion"), "0.2.1")
+        with (ROOT / "Cargo.toml").open("rb") as manifest:
+            version = tomllib.load(manifest)["workspace"]["package"]["version"]
+        self.assertEqual(app.get("softwareVersion"), version)
         self.assertEqual(
             app.get("license"),
             [

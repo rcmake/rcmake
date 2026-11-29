@@ -39,6 +39,7 @@ Each licence expression records the upstream terms. When an expression offers a 
 | `liblzma` | `0.4.9` | `MIT OR Apache-2.0` | Read and write xz streams via bundled `liblzma` |
 | `md-5` | `0.10.6` | `MIT OR Apache-2.0` | Compute MD5 digests and stable Visual Studio GUIDs |
 | `memchr` | `2.8.3` | `Unlicense OR MIT` | Fast byte search for list parsing and scanning |
+| `nix` | `0.31.4` | `MIT` | Manage process groups and signals in Unix build instrumentation |
 | `rustix` | `1.1.6` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | Safe POSIX syscalls for filesystem, `uname`, process groups, and `termios` raw mode in `ccmake` |
 | `serde` | `1.0.229` | `MIT OR Apache-2.0` | Serialize structured records for the test harness, evaluator journal, and probe store |
 | `serde_json` | `1.0.154` | `MIT OR Apache-2.0` | Read and write test harness manifests and evaluator journal records |
@@ -54,7 +55,7 @@ Each licence expression records the upstream terms. When an expression offers a 
 
 `encoding_rs` turns off its default features and enables only `alloc`. It adds `scopeguard` (1.2.0), `multiversion_no_op` (1.0.0), `simdutf8` (0.1.5, on x86 and AArch64, and on WebAssembly when SIMD is enabled), and `core_detect` (1.0.0, on x86) to the lockfile. Each uses `MIT OR Apache-2.0`. The `BSD-3-Clause` part of the `encoding_rs` licence covers the WHATWG index data in the crate.
 
-Archive feature choices omit `zopfli`, `bumpalo`, and `xattr` from the lockfile. On non-MSVC AArch64 targets, `sha2` enables `sha2-asm` (0.6.4, `MIT OR Apache-2.0`) for ARMv8 SHA-2 instructions.
+The lockfile includes `bumpalo` 3.20.4 (`MIT OR Apache-2.0`) through `wasm-bindgen-macro-support`. The archive features omit `zopfli` and `xattr`. On non-MSVC AArch64 targets, `sha2` enables `sha2-asm` 0.6.4 (`MIT`) for ARMv8 SHA-2 instructions.
 
 ## Archive codec dependencies
 
@@ -78,9 +79,9 @@ All 41 workspace crates use `MIT OR Apache-2.0`. All crates except `rcmake-winpr
 | `rcmake-base` | Shared byte strings, lists, versions, hashes, lexical paths, and limits |
 | `rcmake-build` | In-process build-graph execution for probes and build fallback |
 | `rcmake-buildinfo` | Bounded File API, cache, compile-database, and find-trace readers and comparator |
-| `rcmake-ccmake` | Clean-room Unix terminal cache editor (`ccmake`) with no `ncurses` |
+| `rcmake-ccmake` | Clean-room terminal cache editor (`ccmake`) for Unix and Windows |
 | `rcmake-commands` | Built-in CMake commands, `project()`, `try_compile()`, probe cache, and replay |
-| `rcmake-cpack` | Archives, Linux `DEB` and `RPM`, macOS `Bundle`, `DragNDrop`, `productbuild`, `WIX`, `NSIS`, `NSIS64`, and `IFW` |
+| `rcmake-cpack` | Archives, Linux `DEB`, `RPM`, and `AppImage`, macOS `Bundle`, `DragNDrop`, and `productbuild`, plus `WIX`, `NSIS`, `NSIS64`, `IFW`, and `NuGet` |
 | `rcmake-cps` | Common Package Specification 0.15.0 reader, validator, and writer |
 | `rcmake-ctest` | Test discovery, parallel scheduling, jobserver access, and reporting |
 | `rcmake-cxxmodules` | C++20 named module dependency scanning, `dyndep`, and module maps |
@@ -105,7 +106,7 @@ All 41 workspace crates use `MIT OR Apache-2.0`. All crates except `rcmake-winpr
 | `rcmake-presets` | CMake Presets schema v13 loader and resolver |
 | `rcmake-regex` | KWSys regular expression engine and glob converter |
 | `rcmake-resolve` | Target resolution, transitive usage graphs, CUDA, HIP, Swift, RPATH, and `BuildGraph` lowering |
-| `rcmake-shim` | Tiny dependency-free safe-Rust Windows launcher shim forwarding `cmake`, `ctest`, `cpack`, and `rcmake-lsp` to `rcmake.exe` |
+| `rcmake-shim` | Windows launcher shim that forwards `cmake`, `ctest`, `cpack`, `ccmake`, and `rcmake-lsp` to `rcmake.exe` |
 | `rcmake-store` | Content-addressed probe store, input stamps, GC, and portable exchange |
 | `rcmake-syntax` | Raw-byte listfile parser and lossless concrete token stream |
 | `rcmake-tool-e` | Built-in `cmake -E` utilities and Fortran and Qt tool drivers |
@@ -116,7 +117,7 @@ All 41 workspace crates use `MIT OR Apache-2.0`. All crates except `rcmake-winpr
 | Dependency | Locked version | Licence | Use |
 | --- | --- | --- | --- |
 | `windows` | `0.62.2` | `MIT OR Apache-2.0` | Win32 declarations for the `rcmake-host` process creation flags and the audited `rcmake-winproc` process FFI (ADR-056) |
-| `winapi-util` | `1.1.11` | `Unlicense OR MIT` | Read file identity and computer name through safe Windows APIs |
+| `winapi-util` | `0.1.11` | `Unlicense OR MIT` | Read file identity and computer name in `rcmake-host`. Set console mode and read console size in `rcmake-ccmake`. |
 | `winreg` | `0.56.0` | `MIT` | Read Windows release and build numbers from the registry |
 | `process-wrap` | `10.0.2` | `Apache-2.0 OR MIT` | Attach suspended child processes to Windows job objects for clean timeout termination |
 | `sevenz-rust2` | `0.25.0` | `Apache-2.0` | Read 7-Zip headers and encode or decode standard compression methods |

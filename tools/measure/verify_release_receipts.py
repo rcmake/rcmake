@@ -6,7 +6,7 @@ Checks that every receipt file and the compatibility dashboard snapshot share
 one exact release_commit SHA and one exact binary_sha256 digest, and enforces
 completeness and pass thresholds across all required tracks:
 
-  1. 3-OS Tests/RunCMake (>= 99.0% on macOS 371 / Linux 362 / Windows 367) and
+  1. 3-OS Tests/RunCMake (>= 99.0% on macOS 371 / Linux 362 / Windows 366) and
      20/20 independent black-box differential scenarios.
   2. Large C++ projects (10/10 L1 and L2), 64-shard vcpkg coverage, Conan
      ecosystem scenarios, and sealed unseen holdout aggregates (zero leaks).
@@ -57,7 +57,7 @@ RUNCMAKE_MIN_PASS_RATE = 99.0
 RUNCMAKE_MIN_SUITES = {
     "runcmake_macos": 371,
     "runcmake_linux": 362,
-    "runcmake_windows": 367,
+    "runcmake_windows": 366,
 }
 INDEPENDENT_MIN_SCENARIOS = 20
 LARGE_PROJECTS_MIN_COUNT = 10

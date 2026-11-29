@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use rcmake_base::BString;
+use rcmake_base::secret::{contains_sensitive_value, is_sensitive_name};
+use rcmake_base::truth::{is_off, is_on};
 
+use crate::portable::redact_command_values;
 use crate::snapshot::{
     Attribution, BuildSnapshot, CacheRecord, CompileSettings, Evidence, IncludeDir, LinkFragment,
     PackageObservation, PackageSnapshot, Section, SourceInvocations, TargetSnapshot,
@@ -344,16 +347,11 @@ fn root_matches_at(haystack: &[u8], root: &[u8], drive_root: bool, allow_backsla
     let Some(candidate) = haystack.get(..root.len()) else {
         return false;
     };
-    for (index, (&h, &r)) in candidate.iter().zip(root.iter()).enumerate() {
-        if index == 0 && drive_root {
-            if !h.eq_ignore_ascii_case(&r) {
-                return false;
-            }
-        } else if h != r && !(allow_backslash && r == b'/' && h == b'\\') {
-            return false;
-        }
-    }
-    true
+    candidate.iter().zip(root).all(|(&byte, &expected)| {
+        byte == expected
+            || (drive_root && byte.eq_ignore_ascii_case(&expected))
+            || (allow_backslash && expected == b'/' && byte == b'\\')
+    })
 }
 
 fn normalize_path_tail(out: &mut Vec<u8>, tail: &[u8], closing_quote: Option<u8>) -> usize {
@@ -637,82 +635,6 @@ pub fn normalize(snapshot: &mut BuildSnapshot) {
     snapshot.is_normalized = true;
 }
 
-fn split_identifier_tokens(name: &[u8]) -> Vec<Vec<u8>> {
-    let mut tokens = Vec::new();
-    let mut current = Vec::new();
-    let mut prev: Option<u8> = None;
-    for (idx, &byte) in name.iter().enumerate() {
-        if matches!(byte, b'_' | b'-' | b'.' | b':' | b'/') {
-            if !current.is_empty() {
-                tokens.push(std::mem::take(&mut current));
-            }
-            prev = None;
-            continue;
-        }
-        if !current.is_empty() && byte.is_ascii_uppercase() {
-            let next = name.get(idx + 1).copied();
-            let camel_boundary = prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit());
-            let acronym_boundary = prev.is_some_and(|p| p.is_ascii_uppercase())
-                && next.is_some_and(|n| n.is_ascii_lowercase());
-            if camel_boundary || acronym_boundary {
-                tokens.push(std::mem::take(&mut current));
-            }
-        }
-        current.push(byte.to_ascii_uppercase());
-        prev = Some(byte);
-    }
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-    tokens
-}
-
-/// Return whether a cache variable name looks like a credential or secret (for example
-/// `API_KEY`, `DB_PASSWORD`, `AUTH_TOKEN`, `clientSecret`, or `accessToken`).
-pub(crate) fn is_secret_cache_name(name: &[u8]) -> bool {
-    const SINGLE_SEGMENTS: [&[u8]; 12] = [
-        b"SECRET",
-        b"SECRETS",
-        b"PASSWORD",
-        b"PASSWD",
-        b"PASSPHRASE",
-        b"TOKEN",
-        b"TOKENS",
-        b"APIKEY",
-        b"PRIVKEY",
-        b"CREDENTIAL",
-        b"CREDENTIALS",
-        b"BEARER",
-    ];
-    const KEY_PREFIXES: [&[u8]; 12] = [
-        b"API",
-        b"PRIVATE",
-        b"ACCESS",
-        b"AUTH",
-        b"SIGNING",
-        b"ENCRYPTION",
-        b"MASTER",
-        b"CLIENT",
-        b"SSH",
-        b"GPG",
-        b"TLS",
-        b"SSL",
-    ];
-    let tokens = split_identifier_tokens(name);
-    if tokens
-        .iter()
-        .any(|segment| SINGLE_SEGMENTS.contains(&segment.as_slice()))
-    {
-        return true;
-    }
-    tokens.windows(2).any(|pair| {
-        matches!(
-            (pair.first().map(Vec::as_slice), pair.get(1).map(Vec::as_slice)),
-            (Some(prefix), Some(b"KEY" | b"KEYS")) if KEY_PREFIXES.contains(&prefix)
-        )
-    })
-}
-
 /// Return whether `name` with `record` is included by `set`.
 #[must_use]
 pub fn cache_set_includes(set: CacheSet, name: &[u8], record: &CacheRecord) -> bool {
@@ -725,10 +647,14 @@ pub fn cache_set_includes(set: CacheSet, name: &[u8], record: &CacheRecord) -> b
 
 fn key_cache_entry(name: &[u8], record: &CacheRecord) -> bool {
     const SKIP_SUFFIX: [&[u8]; 3] = [b"_BINARY_DIR", b"_SOURCE_DIR", b"_IS_TOP_LEVEL"];
+    let boolean = record.ty == b"BOOL"
+        && (is_on(&record.value)
+            || (is_off(&record.value) && !record.value.ends_with(b"-NOTFOUND")));
     if matches!(record.ty.as_slice(), b"INTERNAL" | b"STATIC")
         || matches!(name, b"CMAKE_CACHEFILE_DIR" | b"CMAKE_HOME_DIRECTORY")
         || SKIP_SUFFIX.iter().any(|suffix| name.ends_with(suffix))
-        || is_secret_cache_name(name)
+        || (!boolean && is_sensitive_name(name))
+        || contains_sensitive_value(&record.value)
     {
         return false;
     }
@@ -1334,6 +1260,8 @@ pub fn compare(a: &BuildSnapshot, b: &BuildSnapshot, options: &DiffOptions) -> C
         normalize(&mut a);
         normalize(&mut b);
     }
+    redact_command_values(&mut a);
+    redact_command_values(&mut b);
     let mut diff = ConfigDiff {
         normalized: options.normalize,
         ..ConfigDiff::default()

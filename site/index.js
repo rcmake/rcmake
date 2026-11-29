@@ -51,7 +51,7 @@ const RACE_MODES = {
 const DEFAULT_PLATFORMS = [
   { id: "macos-arm64", name: "macOS arm64", toolchain: "AppleClang with Ninja, Unix Makefiles, and Xcode", suitesTotal: 371, suitesPassed: null, status: "pending" },
   { id: "linux-x86_64", name: "Linux x86_64", toolchain: "GCC and Clang with Ninja and Unix Makefiles", suitesTotal: 362, suitesPassed: null, status: "pending" },
-  { id: "windows-x86_64", name: "Windows x86_64", toolchain: "MSVC with Ninja, Visual Studio 17, and Visual Studio 18", suitesTotal: 367, suitesPassed: null, status: "pending" }
+  { id: "windows-x86_64", name: "Windows x86_64", toolchain: "MSVC with Ninja, Visual Studio 17, and Visual Studio 18", suitesTotal: 366, suitesPassed: null, status: "pending" }
 ];
 
 function initTerminal(doc) {

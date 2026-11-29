@@ -39,8 +39,9 @@ Build directories can come from cmake or rcmake. rcmake reads them and never run
   --only <sections>     Compare only these sections, separated by commas:
                         targets, compile, link, toolchain, packages, cache.
   --cache <set>         Cache entries to compare or save: key, all, none. Default: key.
-  --no-normalize        Keep absolute paths. Do not replace build, source, and home
-                        roots. Cannot be used with --save or snapshot files.
+  --portable            Replace build, source, and home roots. This is the default.
+  --raw-paths           Keep absolute paths (same as --no-normalize).
+                        Use only when comparing build directories.
   --prepare             Create File API query files in each directory, then exit
                         (or prepare before --save).
   --json                Write one JSON report to standard output.
@@ -187,10 +188,13 @@ fn parse(args: &[BString]) -> Result<Invocation, String> {
                     _ => return Err("Use --cache key, --cache all, or --cache none.".into()),
                 };
             }
-            b"--no-normalize" | b"--prepare" | b"--json" if attached.is_some() => {
+            b"--portable" | b"--raw-paths" | b"--no-normalize" | b"--prepare" | b"--json"
+                if attached.is_some() =>
+            {
                 return Err(format!("{} takes no value.", String::from_utf8_lossy(flag)));
             }
-            b"--no-normalize" => options.normalize = false,
+            b"--portable" => options.normalize = true,
+            b"--raw-paths" | b"--no-normalize" => options.normalize = false,
             b"--prepare" => options.prepare = true,
             b"--json" => options.json = true,
             b"--color" => {
@@ -207,10 +211,7 @@ fn parse(args: &[BString]) -> Result<Invocation, String> {
     }
     if options.save.is_some() {
         if !options.normalize {
-            return Err(
-                "--no-normalize cannot be used with --save because snapshots are normalized when saved."
-                    .into(),
-            );
+            return Err("--save requires portable paths.".into());
         }
         if options.config.is_some() {
             return Err("--config cannot be used with --save.".into());
@@ -460,6 +461,12 @@ pub(crate) fn run(_argv0: Option<&BString>, args: &[BString], host: Arc<dyn Host
         if options.prepare {
             match prepare(host, &dir) {
                 Ok(created) => {
+                    if !created.is_empty() {
+                        host.write_out(
+                            Stream::Stderr,
+                            b"Note: Configure the build directory again to generate current File API codemodel data.\n",
+                        );
+                    }
                     for file in created {
                         host.write_out(
                             Stream::Stdout,
@@ -539,10 +546,7 @@ pub(crate) fn run(_argv0: Option<&BString>, args: &[BString], host: Arc<dyn Host
         return error(host, "Give two build directories or snapshots.");
     };
     if !options.normalize && (a_item.from_file || b_item.from_file) {
-        return error(
-            host,
-            "--no-normalize cannot be used with a snapshot file because snapshots are normalized when saved.",
-        );
+        return error(host, "Snapshot files require portable paths.");
     }
     let (a, b) = (&a_item.snapshot, &b_item.snapshot);
     let sections: std::collections::BTreeSet<Section> = options.only.map_or_else(
@@ -639,12 +643,27 @@ mod tests {
             Ok(Invocation::Run(_))
         ));
         assert_eq!(parse_args(&["-h"]), Ok(Invocation::Help));
-        for flag in ["--json=1", "--prepare=1", "--no-normalize=1"] {
+        for flag in [
+            "--json=1",
+            "--prepare=1",
+            "--no-normalize=1",
+            "--portable=1",
+            "--raw-paths=1",
+        ] {
             let name = flag.split('=').next().unwrap_or_default();
             assert_eq!(
                 parse_args(&["a", "b", flag]),
                 Err(format!("{name} takes no value.")),
             );
+        }
+        for (flags, expected) in [
+            (&["a", "b", "--raw-paths"][..], false),
+            (&["a", "b", "--raw-paths", "--portable"], true),
+        ] {
+            let Ok(Invocation::Run(options)) = parse_args(flags) else {
+                panic!("parse");
+            };
+            assert_eq!(options.normalize, expected);
         }
     }
 
@@ -956,6 +975,91 @@ MY_OPT:BOOL=ON\n";
     }
 
     #[test]
+    fn compile_defines_are_redacted_in_live_and_saved_comparisons() {
+        let host = Arc::new(PureHost::default());
+        for (root, secret, public) in [
+            ("/a", "supersecret123", "PUBLIC=A"),
+            ("/b", "othersecret456", "PUBLIC=B"),
+        ] {
+            host.seed_file(
+                Path::new(&format!("{root}/CMakeCache.txt")),
+                b"CMAKE_HOME_DIRECTORY:INTERNAL=/src\nCMAKE_BUILD_TYPE:STRING=Debug\n",
+            )
+            .expect("seed cache");
+            let target = format!(
+                r#"{{"name":"app","type":"EXECUTABLE",
+                     "compileGroups":[{{"language":"C","defines":[{{"define":"API_KEY={secret}"}},{{"define":"{public}"}}]}}],
+                     "sources":[{{"path":"app.c","compileGroupIndex":0}}]}}"#
+            );
+            let model = format!(
+                r#"{{"paths":{{"source":"/src","build":"{root}"}},
+                     "configurations":[{{"name":"Debug","targets":[{{"name":"app","id":"app::@1","jsonFile":"target.json"}}]}}]}}"#
+            );
+            for (file, data) in [
+                ("target.json", target.as_str()),
+                ("codemodel.json", model.as_str()),
+                ("toolchains.json", r#"{"toolchains":[]}"#),
+                (
+                    "index-2026-01-01T00-00-00-0000.json",
+                    r#"{"cmake":{"generator":{"name":"Ninja"},"version":{"string":"4.5.1"}},
+                        "objects":[{"kind":"codemodel","version":{"major":2,"minor":9},"jsonFile":"codemodel.json"},
+                                   {"kind":"toolchains","version":{"major":1,"minor":0},"jsonFile":"toolchains.json"}],"reply":{}}"#,
+                ),
+            ] {
+                host.seed_file(
+                    Path::new(&format!("{root}/.cmake/api/v1/reply/{file}")),
+                    data.as_bytes(),
+                )
+                .expect("seed File API reply");
+            }
+            let trace = rcmake_api::FindTraceDocument {
+                producer: "rcmake".into(),
+                build: root.into(),
+                source: "/src".into(),
+                cache: find_hints::stamp(
+                    host.as_ref(),
+                    format!("{root}/CMakeCache.txt").as_bytes(),
+                ),
+                inputs: Vec::new(),
+                inputs_complete: true,
+                environment: Some(Vec::new()),
+                completed: true,
+                store: Default::default(),
+            };
+            host.seed_file(
+                &Path::new(root).join(rcmake_api::FIND_TRACE_PATH),
+                &trace.to_bytes(),
+            )
+            .expect("seed find trace");
+        }
+        let run_args = |args: &[&str]| {
+            run(
+                None,
+                &args.iter().copied().map(BString::from).collect::<Vec<_>>(),
+                host.clone(),
+            )
+        };
+        assert_eq!(run_args(&["--save", "/s.json", "/a"]), 0);
+        assert_eq!(run_args(&["/a", "/s.json"]), 0);
+        let output = host.stream_bytes(Stream::Stdout);
+        assert!(output.contains_str("No differences."));
+        assert!(!output.contains_str("supersecret123"));
+
+        for args in [
+            ["/a", "/b", "--only", "compile", "--color=never"],
+            ["/a", "/b", "--only", "compile", "--json"],
+        ] {
+            let start = host.stream_bytes(Stream::Stdout).len();
+            assert_eq!(run_args(&args), 1);
+            let output = host.stream_bytes(Stream::Stdout);
+            let output = &output[start..];
+            assert!(output.contains_str("PUBLIC=B"));
+            assert!(!output.contains_str("supersecret123"));
+            assert!(!output.contains_str("othersecret456"));
+        }
+    }
+
+    #[test]
     fn save_supports_preset_prepare_and_cache_all() {
         let host = Arc::new(PureHost::default());
         host.seed_file(
@@ -982,20 +1086,22 @@ MY_OPT:BOOL=ON\n";
             )
         };
 
-        assert_eq!(
-            run_args(&[
-                "--save",
-                "/out/dev.json",
-                "--preset",
-                "dev",
-                "-S",
-                "/src",
-                "--prepare",
-                "--cache",
-                "all"
-            ]),
-            0
-        );
+        let save_args = [
+            "--save",
+            "/out/dev.json",
+            "--preset",
+            "dev",
+            "-S",
+            "/src",
+            "--prepare",
+            "--cache",
+            "all",
+        ];
+        assert_eq!(run_args(&save_args), 0);
+        let note = host.stream_bytes(Stream::Stderr);
+        assert!(note.contains_str("Configure the build directory again"));
+        assert_eq!(run_args(&save_args), 0);
+        assert_eq!(host.stream_bytes(Stream::Stderr), note);
         // --prepare created the 4 File API query files.
         for file in QUERY_FILES {
             assert!(

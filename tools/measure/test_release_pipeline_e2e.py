@@ -93,7 +93,7 @@ class ReleasePipelineTests(unittest.TestCase):
     def make_receipts(self):
         policy_suites = [f"CMP{i:04d}" for i in range(66, 99)] + ["CMP0223"]
         common = list(dict.fromkeys([*SUITE_GROUPS["all"], *policy_suites]))
-        for os_name, total in (("macos", 371), ("linux", 362), ("windows", 367)):
+        for os_name, total in (("macos", 371), ("linux", 362), ("windows", 366)):
             suites = common + [f"MockSuite{i:03d}" for i in range(total - len(common))]
             self.report(f"runcmake_{os_name}", {
                 "suites": {name: {"passed": 5, "total": 5} for name in suites},
@@ -262,7 +262,7 @@ class ReleasePipelineTests(unittest.TestCase):
         self.assertEqual(tracks["coreConformance"]["suitesAt100"], 62)
         self.assertEqual(tracks["policies"]["suitesPassed"], 35)
         self.assertEqual([row["suitesPassed"] for row in tracks["runCmakeOs"]["platforms"]],
-                         [371, 362, 367])
+                         [371, 362, 366])
         self.assertEqual(tracks["vcpkgMatrix"]["shardsPassed"], 64)
         giants = tracks["benchmarksAndGates"]["giantsBenchmark"]
         self.assertEqual(giants["summary"]["projectsPassed"], 2)

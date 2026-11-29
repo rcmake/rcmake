@@ -180,7 +180,7 @@ class AssembleReleaseReceiptsTests(unittest.TestCase):
     def populate_complete_directory_layout(self, target_dir: Path, commit: str = COMMIT, binary: str = DIGEST) -> None:
         """Create all 19 required release receipts using canonical names and nested dirs."""
         ident = {"release_commit": commit, "binary_sha256": binary}
-        for os_name, count in (("macos", 371), ("linux", 362), ("windows", 367)):
+        for os_name, count in (("macos", 371), ("linux", 362), ("windows", 366)):
             write_json(target_dir / f"runcmake-{os_name}.json", make_runcmake_payload(count, commit, binary))
 
         write_json(
@@ -326,7 +326,7 @@ class AssembleReleaseReceiptsTests(unittest.TestCase):
     def populate_flat_alias_layout(self, target_dir: Path, commit: str = COMMIT, binary: str = DIGEST) -> None:
         """Create all 19 required receipts + optional determinism & ide using flat short alias names."""
         ident = {"release_commit": commit, "binary_sha256": binary}
-        for os_name, count in (("macos", 371), ("linux", 362), ("windows", 367)):
+        for os_name, count in (("macos", 371), ("linux", 362), ("windows", 366)):
             write_json(target_dir / f"runcmake-{os_name}.json", make_runcmake_payload(count, commit, binary))
 
         write_json(

@@ -53,7 +53,7 @@ def ci_jobs(failed_job: str | None = None, omit_job: str | None = None) -> list[
 
 def ecosystem_artifacts(commit: str = COMMIT) -> dict[str, dict[str, str]]:
     """Return raw Ecosystem artifacts in the shape that ecosystem.yml uploads."""
-    windows = make_runcmake_payload(367)
+    windows = make_runcmake_payload(366)
     windows.pop("release_commit")
     windows.pop("binary_sha256")
     windows.update(profile="windows", rcmake_sha=commit)

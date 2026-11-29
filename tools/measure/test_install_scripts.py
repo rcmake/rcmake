@@ -33,6 +33,8 @@ DOC_FILES = (
     "LICENSE-MIT",
     "THIRD_PARTY_NOTICES.md",
     "third_party/licences/CMake-BSD-3-Clause.txt",
+    "third_party/licences/calcifer-macos-acl-MIT.txt",
+    "third_party/licences/encoding_rs-WHATWG-BSD-3-Clause.txt",
     "third_party/licences/zstd-BSD-3-Clause.txt",
 )
 MODULE_EXEC_HELPERS = (
@@ -1110,6 +1112,36 @@ class DistShTests(unittest.TestCase):
         )
         self.assertNotEqual(missing_notice_res.returncode, 0)
         self.assertIn("Missing THIRD_PARTY_NOTICES.md", missing_notice_res.stderr)
+
+    def test_dist_sh_verifies_windows_ccmake_and_licences(self) -> None:
+        package = self._build_extracted_package()
+        bin_dir = package / "bin"
+        for executable in bin_dir.iterdir():
+            executable.unlink()
+        for tool in ("rcmake", "cmake", "ctest", "cpack", "ccmake", "rcmake-lsp", "rcmake-verify"):
+            (bin_dir / f"{tool}.exe").write_bytes(b"MZ")
+        command = [
+            "/bin/bash", str(DIST_SH), "--verify-extracted", str(package),
+            "x86_64-pc-windows-msvc",
+        ]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        for missing, message in (
+            ("bin/ccmake.exe", "Expected all five CLI entry points"),
+            ("third_party/licences/calcifer-macos-acl-MIT.txt", "Missing third_party/licences/calcifer-macos-acl-MIT.txt"),
+            ("third_party/licences/encoding_rs-WHATWG-BSD-3-Clause.txt", "Missing third_party/licences/encoding_rs-WHATWG-BSD-3-Clause.txt"),
+        ):
+            with self.subTest(missing=missing):
+                path = package / missing
+                original = path.read_bytes()
+                path.unlink()
+                try:
+                    result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(message, result.stderr)
+                finally:
+                    path.write_bytes(original)
 
     def test_dist_sh_tar_normalization_and_receipt_writer_blocks(self) -> None:
         from tools.measure import verify_release_receipts as verifier
