@@ -413,6 +413,7 @@ pub struct MemoHost<H: Host + ?Sized> {
     hits: AtomicU64,
     misses: AtomicU64,
     invalidations: AtomicU64,
+    sdk_epoch: AtomicU64,
     measure: bool,
 }
 
@@ -437,6 +438,7 @@ impl<H: Host + ?Sized> MemoHost<H> {
             hits: AtomicU64::new(0),
             misses: AtomicU64::new(0),
             invalidations: AtomicU64::new(0),
+            sdk_epoch: AtomicU64::new(0),
             measure,
         }
     }
@@ -486,8 +488,34 @@ impl<H: Host + ?Sized> MemoHost<H> {
         Some(generation)
     }
 
+    /// Return the generation for a protected canonical SDK directory.
+    ///
+    /// Child processes with the same permissions preserve this generation. The caller
+    /// must prove that every directory in its listing is also protected.
+    /// Check the root directory's identity when using a retained listing.
+    /// A process can replace the root through a writable parent directory.
+    pub fn stable_sdk_generation_for(&self, path: &Path) -> Option<u64> {
+        let uid = self.base.effective_uid()?;
+        if uid == 0 || !path.is_absolute() || !self.base.directory_times_track_names() {
+            return None;
+        }
+        let epoch = self.sdk_epoch.load(Ordering::Acquire);
+        if self
+            .base
+            .metadata_fresh(path, Follow::No)
+            .is_ok_and(|meta| meta.kind == FileKind::Dir && meta.immutable_for(Some(uid)))
+            && self.base.write_access_denied(path)
+            && self.sdk_epoch.load(Ordering::Acquire) == epoch
+        {
+            Some(epoch)
+        } else {
+            None
+        }
+    }
+
     /// Invalidate queries after changes made through another host handle.
     pub fn clear(&self) {
+        self.sdk_epoch.fetch_add(1, Ordering::AcqRel);
         drop(self.begin_change(Effect::Global));
     }
 
@@ -973,6 +1001,10 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
 
     fn metadata_fresh(&self, p: &Path, follow: Follow) -> HostResult<Metadata> {
         self.base.metadata_fresh(p, follow)
+    }
+
+    fn write_access_denied(&self, p: &Path) -> bool {
+        self.base.write_access_denied(p)
     }
 
     fn open_read_with_metadata(
@@ -1650,6 +1682,68 @@ mod tests {
         assert_eq!(host.stats().invalidations, 3);
         Ok(())
     }
+    #[test]
+    #[cfg(unix)]
+    fn child_process_preserves_protected_sdk_generation() -> HostResult<()> {
+        struct ReliableHost {
+            base: PureHost,
+            writable: std::sync::atomic::AtomicBool,
+        }
+
+        impl Host for ReliableHost {
+            crate::forward_host!(base, fs, env, process, services);
+
+            fn directory_times_track_names(&self) -> bool {
+                true
+            }
+
+            fn write_access_denied(&self, _path: &Path) -> bool {
+                !self.writable.load(Ordering::Relaxed)
+            }
+        }
+
+        let base = PureHost::default();
+        let sdk = Path::new("/sdk");
+        let writable = Path::new("/work");
+        base.create_dir_all(sdk)?;
+        base.set_effective_uid(Some(501))?;
+        base.set_owner(writable, Some(501))?;
+        let memo = MemoHost::new(ReliableHost {
+            base,
+            writable: std::sync::atomic::AtomicBool::new(false),
+        });
+        let protected = memo.stable_sdk_generation_for(sdk);
+        assert!(protected.is_some());
+        assert!(memo.stable_sdk_generation_for(writable).is_none());
+        memo.base.writable.store(true, Ordering::Relaxed);
+        assert!(memo.stable_sdk_generation_for(sdk).is_none());
+        memo.base.writable.store(false, Ordering::Relaxed);
+        let work = memo.stable_generation_for(writable);
+        let request = RunRequest {
+            pipeline: vec![CommandSpec {
+                program: "mock".into(),
+                args: Vec::new(),
+            }],
+            cwd: writable.to_owned(),
+            env: Vec::new(),
+            stdin: Input::Null,
+            stdout: Output::Capture,
+            stderr: Output::Capture,
+            timeout: Some(Duration::from_secs(1)),
+            tee: false,
+            default_error_mode: false,
+        };
+        memo.base
+            .base
+            .set_command_handler(|_, _, _| Ok(RunOutput::default()))?;
+        memo.run_bounded(&request, 128)?;
+        assert_eq!(memo.stable_sdk_generation_for(sdk), protected);
+        assert_ne!(memo.stable_generation_for(writable), work);
+        memo.clear();
+        assert_ne!(memo.stable_sdk_generation_for(sdk), protected);
+        Ok(())
+    }
+
     #[test]
     #[cfg(unix)]
     fn directory_negatives_match_native_enoent_and_expire_on_create() -> HostResult<()> {

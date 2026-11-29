@@ -57,15 +57,39 @@ mod native {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
-    use rcmake_host::{Follow, Host, HostResult, MemoHost, Metadata, NativeHost, WriteMode};
+    use rcmake_host::{
+        Follow, Host, HostError, HostResult, MemoHost, Metadata, NativeHost, WriteMode,
+    };
 
-    use super::super::{Digest, TraceMemo, sdk_tree_listing_digest};
+    use super::super::{Digest, TraceMemo, sdk_tree_listing_digest, tree_listing_digest};
     use super::{io, sdk};
 
     /// A native host that reports every object as owned by the superuser
     /// without group or other write permission, as a system SDK is.
     struct SystemOwned {
         base: NativeHost,
+        writable: Option<PathBuf>,
+        redirect: std::sync::Mutex<Option<RootRedirect>>,
+        after_dir_read: std::sync::Mutex<Option<DirReadAction>>,
+    }
+
+    type DirReadAction = Box<dyn FnOnce() -> HostResult<()> + Send>;
+
+    struct RootRedirect {
+        read_root: PathBuf,
+        replacement: PathBuf,
+        link: PathBuf,
+    }
+
+    impl SystemOwned {
+        fn new(base: NativeHost) -> Self {
+            Self {
+                base,
+                writable: None,
+                redirect: Default::default(),
+                after_dir_read: Default::default(),
+            }
+        }
     }
 
     fn system_owned(mut metadata: Metadata) -> Metadata {
@@ -80,18 +104,52 @@ mod native {
         }
 
         fn metadata_fresh(&self, p: &Path, follow: Follow) -> HostResult<Metadata> {
-            self.base.metadata_fresh(p, follow).map(system_owned)
+            let metadata = self.base.metadata_fresh(p, follow)?;
+            let redirect = {
+                let mut slot = self
+                    .redirect
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if slot
+                    .as_ref()
+                    .is_some_and(|redirect| redirect.read_root == p)
+                {
+                    slot.take()
+                } else {
+                    None
+                }
+            };
+            if let Some(redirect) = redirect {
+                self.base.rename(&redirect.replacement, &redirect.link)?;
+            }
+            Ok(system_owned(metadata))
         }
 
         fn directory_times_track_names(&self) -> bool {
             true
         }
 
+        fn write_access_denied(&self, p: &Path) -> bool {
+            self.writable.as_deref() != Some(p)
+        }
+
+        fn read_dir(&self, p: &Path) -> HostResult<Vec<rcmake_host::DirEntry>> {
+            let entries = self.base.read_dir(p)?;
+            let action = self
+                .after_dir_read
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            if let Some(action) = action {
+                action()?;
+            }
+            Ok(entries)
+        }
+
         rcmake_host::forward_host!(@ base, read);
         rcmake_host::forward_host!(@ base, read_with_origin);
         rcmake_host::forward_host!(@ base, read_chunks);
         rcmake_host::forward_host!(@method base, write(p: &::std::path::Path, data: &[u8], mode: rcmake_host::WriteMode) -> rcmake_host::HostResult<()>);
-        rcmake_host::forward_host!(@method base, read_dir(p: &::std::path::Path) -> rcmake_host::HostResult<Vec<rcmake_host::DirEntry>>);
         rcmake_host::forward_host!(@method base, create_dir_all(p: &::std::path::Path) -> rcmake_host::HostResult<()>);
         rcmake_host::forward_host!(@method base, create_private_dir(p: &::std::path::Path) -> rcmake_host::HostResult<()>);
         rcmake_host::forward_host!(@method base, remove_file(p: &::std::path::Path) -> rcmake_host::HostResult<()>);
@@ -140,9 +198,7 @@ mod native {
         fn new(system: bool) -> HostResult<Self> {
             let temp = tempfile::tempdir().map_err(io)?;
             let native: Arc<dyn Host> = if system {
-                Arc::new(SystemOwned {
-                    base: NativeHost::new()?,
-                })
+                Arc::new(SystemOwned::new(NativeHost::new()?))
             } else {
                 Arc::new(NativeHost::new()?)
             };
@@ -173,6 +229,41 @@ mod native {
     /// Wait until the stamps of directories made now are usable.
     fn age() {
         std::thread::sleep(std::time::Duration::from_millis(2_100));
+    }
+
+    #[test]
+    fn ordinary_listing_retries_when_the_generation_changes() -> HostResult<()> {
+        let temp = tempfile::tempdir().map_err(io)?;
+        let native = Arc::new(SystemOwned::new(NativeHost::new()?));
+        let root = native.canonicalize(temp.path())?.join("Modules");
+        native.create_dir_all(&root)?;
+        let digest = tree_listing_digest(native.as_ref(), &root)?;
+        let base: Arc<dyn Host> = native.clone();
+        let host = Arc::new(MemoHost::from_shared(base));
+        let memo = TraceMemo::with_generation(Arc::clone(&host));
+        let arm = |action: DirReadAction| {
+            *native
+                .after_dir_read
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(action);
+        };
+        let change = Arc::clone(&host);
+        arm(Box::new(move || {
+            change.clear();
+            Ok(())
+        }));
+        assert_eq!(memo.tree_digest(host.as_ref(), &root)?, digest);
+
+        host.clear();
+        let change = Arc::clone(&host);
+        let file = root.join("NewModule.cmake");
+        arm(Box::new(move || {
+            change.write(&file, b"", WriteMode::CreateNew)
+        }));
+        let updated = memo.tree_digest(host.as_ref(), &root)?;
+        assert_ne!(updated, digest);
+        assert_eq!(updated, tree_listing_digest(native.as_ref(), &root)?);
+        Ok(())
     }
 
     #[test]
@@ -232,6 +323,151 @@ mod native {
             assert_ne!(fixture.digest(sdk)?, first[index], "{}", names[index]);
         }
         assert_eq!(fixture.memo.sdk_graph_hits(), hits);
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_stamps_validate_a_listing_when_the_generation_changes() -> HostResult<()> {
+        let fixture = Fixture::new(true)?;
+        let include = fixture.root.join("include");
+        fixture.native.create_dir_all(&include)?;
+        fixture
+            .native
+            .write(&include.join("a.h"), b"a", WriteMode::CreateNew)?;
+        age();
+        let digest = fixture.digest(&include)?;
+        let cached = fixture
+            .memo
+            .sdk
+            .lock()
+            .map_err(|_| io(std::io::Error::other("Cannot lock the SDK memo.")))?
+            .done
+            .get(&include)
+            .cloned()
+            .ok_or_else(|| HostError::unsupported("The SDK listing was not cached."))?;
+        let listing = super::super::SdkListing {
+            digest: cached.digest,
+            generation: cached.generation,
+            protected_generation: None,
+            links: Vec::new(),
+            target_generations: Default::default(),
+            dirs: cached.dirs.clone(),
+        };
+        assert!(listing.generation.is_some());
+        fixture.run_process();
+        let validate = || {
+            fixture.memo.try_cached_sdk(
+                fixture.host.as_ref(),
+                &include,
+                &include,
+                &listing,
+                listing.generation,
+            )
+        };
+        assert_eq!(validate()?, Some(digest));
+        fixture
+            .native
+            .write(&include.join("b.h"), b"b", WriteMode::CreateNew)?;
+        assert_eq!(validate()?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn protected_sdk_cache_detects_root_replacement() -> HostResult<()> {
+        let fixture = Fixture::new(true)?;
+        let root = fixture.root.join("include");
+        let native = fixture.native.as_ref();
+        native.create_dir_all(&root)?;
+        native.write(&root.join("a.h"), b"a", WriteMode::CreateNew)?;
+        age();
+        let digest = fixture.digest(&root)?;
+        let epoch = fixture.host.stable_sdk_generation_for(&root);
+
+        fixture.host.rename(&root, &fixture.root.join("old"))?;
+        fixture.host.create_dir_all(&root)?;
+        fixture
+            .host
+            .write(&root.join("b.h"), b"b", WriteMode::CreateNew)?;
+
+        assert_eq!(fixture.host.stable_sdk_generation_for(&root), epoch);
+        assert_ne!(fixture.digest(&root)?, digest);
+        Ok(())
+    }
+
+    #[test]
+    fn writable_sdk_subdirectory_disables_protected_reuse() -> HostResult<()> {
+        let temp = tempfile::tempdir().map_err(io)?;
+        let mut native = SystemOwned::new(NativeHost::new()?);
+        let include = sdk(&native, temp.path())?;
+        let include = native.canonicalize(&include)?;
+        let writable = include.join("sub");
+        native.writable = Some(writable.clone());
+        let host: Arc<dyn Host> = Arc::new(native);
+        let host = Arc::new(MemoHost::from_shared(host));
+        let memo = TraceMemo::with_generation(Arc::clone(&host));
+        age();
+        let before = memo.sdk_digest(host.as_ref(), &include)?;
+        assert!(host.stable_sdk_generation_for(&include).is_some());
+        let listing = memo
+            .sdk
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .done
+            .get(&include)
+            .cloned()
+            .ok_or_else(|| HostError::unsupported("The SDK listing was not cached."))?;
+        assert!(!listing.dirs.is_empty());
+        assert_eq!(listing.protected_generation, None);
+        let generation = memo.generation(&include);
+        host.write(&writable.join("new.h"), b"new", WriteMode::CreateNew)?;
+        assert_ne!(memo.generation(&include), generation);
+        assert_ne!(memo.sdk_digest(host.as_ref(), &include)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn protected_sdk_cache_checks_root_spelling_after_digest() -> HostResult<()> {
+        let temp = tempfile::tempdir().map_err(io)?;
+        let native = Arc::new(SystemOwned::new(NativeHost::new()?));
+        let parent = native.canonicalize(temp.path())?;
+        let canonical = sdk(native.as_ref(), &parent.join("a"))?;
+        let other = sdk(native.as_ref(), &parent.join("b"))?;
+        let link = parent.join("selected");
+        let replacement = parent.join("replacement");
+        native.symlink(Path::new("a"), &link)?;
+        native.symlink(Path::new("b"), &replacement)?;
+        let root = link.join("usr/include");
+        let base: Arc<dyn Host> = native.clone();
+        let host = Arc::new(MemoHost::from_shared(base));
+        let memo = TraceMemo::with_generation(Arc::clone(&host));
+        age();
+        memo.sdk_digest(host.as_ref(), &root)?;
+        let listing = memo
+            .sdk
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .done
+            .get(&canonical)
+            .cloned()
+            .ok_or_else(|| HostError::unsupported("The SDK listing was not cached."))?;
+        assert!(listing.protected_generation.is_some());
+        assert!(
+            memo.try_cached_sdk(host.as_ref(), &root, &canonical, &listing, None)?
+                .is_some()
+        );
+        *native
+            .redirect
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(RootRedirect {
+            read_root: root.clone(),
+            replacement,
+            link,
+        });
+        assert_eq!(
+            memo.try_cached_sdk(host.as_ref(), &root, &canonical, &listing, None)?,
+            None
+        );
+        assert_eq!(host.canonicalize_fresh(&root)?, other);
         Ok(())
     }
 
@@ -432,7 +668,7 @@ mod native {
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let host = Arc::new(CountingSystemHost {
-            inner: SystemOwned { base: native },
+            inner: SystemOwned::new(native),
             opens: AtomicUsize::new(0),
             gate: std::sync::Mutex::new(Some((
                 started_tx,
@@ -632,7 +868,7 @@ mod native {
         let (started_tx, started_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let host = Arc::new(GatedSystemHost {
-            inner: SystemOwned { base: native },
+            inner: SystemOwned::new(native),
             gate: std::sync::Mutex::new(Some((
                 started_tx,
                 Arc::new(std::sync::Mutex::new(release_rx)),

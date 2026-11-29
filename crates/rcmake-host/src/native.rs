@@ -175,6 +175,24 @@ impl Host for NativeHost {
         cfg!(unix)
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn write_access_denied(&self, p: &Path) -> bool {
+        use rustix::fs::{Access, AtFlags, CWD, accessat};
+        use rustix::io::Errno;
+
+        if !p.is_absolute() {
+            return false;
+        }
+        match accessat(CWD, p, Access::WRITE_OK, AtFlags::EACCESS) {
+            Err(Errno::ROFS) => true,
+            #[cfg(target_os = "linux")]
+            Err(Errno::ACCESS) => true,
+            #[cfg(target_os = "macos")]
+            Err(Errno::ACCESS) => platform::acl_is_empty(p),
+            _ => false,
+        }
+    }
+
     fn metadata(&self, p: &Path, follow: Follow) -> HostResult<Metadata> {
         HostError::require_absolute(p)?;
         platform::metadata(p, follow)
@@ -824,6 +842,50 @@ impl Host for NativeHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn directory_acl_can_grant_file_creation_when_write_access_fails() -> HostResult<()> {
+        use crate::{CommandSpec, Input, Output, ProcessResult};
+
+        let host = NativeHost::new()?;
+        if host.effective_uid() == Some(0) {
+            return Ok(());
+        }
+        let temp = tempfile::tempdir().map_err(|err| HostError::from_io(err, None))?;
+        let dir = temp.path().join("include");
+        host.create_dir_all(&dir)?;
+        host.set_permissions(&dir, 0o555)?;
+        assert!(host.write_access_denied(&dir));
+        let output = host.run_bounded(
+            &RunRequest {
+                pipeline: vec![CommandSpec {
+                    program: "/bin/chmod".into(),
+                    args: vec![
+                        "+a".into(),
+                        "everyone allow add_file".into(),
+                        crate::path::from_native(&dir),
+                    ],
+                }],
+                cwd: temp.path().into(),
+                env: host.env_all(),
+                stdin: Input::Null,
+                stdout: Output::Capture,
+                stderr: Output::Capture,
+                timeout: Some(Duration::from_secs(5)),
+                tee: false,
+                default_error_mode: false,
+            },
+            4096,
+        )?;
+        assert_eq!(output.results, [ProcessResult::Exited(0)], "{output:?}");
+        let denied = host.write_access_denied(&dir);
+        let created = host.write(&dir.join("new.h"), b"\n", WriteMode::CreateNew);
+        host.set_permissions(&dir, 0o755)?;
+        created?;
+        assert!(!denied);
+        Ok(())
+    }
 
     #[cfg(unix)]
     #[test]

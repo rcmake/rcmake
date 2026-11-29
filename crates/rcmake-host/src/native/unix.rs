@@ -19,6 +19,19 @@ use crate::{FileTime, Follow, Metadata, SystemInfo};
 pub(super) use super::cwd::logical_cwd;
 pub(super) use std::os::unix::fs::symlink;
 
+#[cfg(target_os = "macos")]
+pub(super) fn acl_is_empty(path: &Path) -> bool {
+    use std::os::fd::AsFd;
+
+    use rustix::fs::{Mode, OFlags, open};
+
+    // WRITE_OK can fail on macOS when an ACL grants a specific write action.
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    open(path, flags, Mode::empty()).is_ok_and(|directory| {
+        calcifer_macos_acl::read_acl(directory.as_fd()).is_ok_and(|acl| acl.is_empty())
+    })
+}
+
 pub(super) fn metadata(p: &Path, follow: Follow) -> HostResult<Metadata> {
     let m = io_at(
         match follow {

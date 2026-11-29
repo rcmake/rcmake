@@ -672,6 +672,7 @@ struct SdkListing {
     /// The configure generation of the listing, or `None` for a listing that
     /// only fresh stamps can validate.
     generation: Option<u64>,
+    protected_generation: Option<u64>,
     links: Vec<tree::SdkLink>,
     target_generations: BTreeMap<PathBuf, u64>,
     /// Fresh stamps of every visited directory, if all of them are usable.
@@ -716,6 +717,12 @@ impl TraceMemo {
 
     fn generation(&self, path: &Path) -> Option<u64> {
         self.generation_host.as_ref()?.stable_generation_for(path)
+    }
+
+    fn protected_generation(&self, path: &Path) -> Option<u64> {
+        self.generation_host
+            .as_ref()?
+            .stable_sdk_generation_for(path)
     }
 
     /// Return the number of SDK graphs that could not supply input coverage.
@@ -795,6 +802,23 @@ impl TraceMemo {
         listing: &SdkListing,
         generation: Option<u64>,
     ) -> HostResult<Option<Digest>> {
+        // A child of this user cannot change a protected SDK directory.
+        if let Some(protected) = listing.protected_generation
+            && let Some(root_stamp) = listing.dirs.first()
+            && root_stamp.path() == canonical
+            && self.protected_generation(canonical) == Some(protected)
+            && root_stamp.matches(host)
+            && tree::stamps_match(host, &[], &listing.links)
+        {
+            let digest = tree::sdk_root_digest_fresh(host, root, listing.digest)?;
+            if host.canonicalize_fresh(root)? != canonical {
+                return Ok(None);
+            }
+            if root_stamp.matches(host) && self.protected_generation(canonical) == Some(protected) {
+                self.sdk_graph_hits.fetch_add(1, Ordering::Relaxed);
+                return Ok(Some(digest));
+            }
+        }
         // Fast path 1: no change since the listing.
         if let Some(generation) = generation
             && listing.generation == Some(generation)
@@ -806,9 +830,8 @@ impl TraceMemo {
                 self.sdk_graph_hits.fetch_add(1, Ordering::Relaxed);
                 return Ok(Some(digest));
             }
-            return Err(HostError::unsupported(
-                "The host changed during the SDK listing.",
-            ));
+            // An unrelated write can change the generation during validation.
+            // Check the directory stamps before reporting a miss.
         }
         // Fast path 2: fresh stamps of every directory and link still match.
         if listing.stat_revalidatable()
@@ -943,6 +966,7 @@ impl TraceMemo {
         };
 
         let generation = self.generation(&canonical);
+        let protected_generation = self.protected_generation(&canonical);
         let stamped = stamps_reliable(host);
         let mut stamps = tree::DirStamps::default();
         let mut links = Vec::new();
@@ -973,47 +997,40 @@ impl TraceMemo {
             },
         )?;
         let dirs = usable_stamps(host, stamps, links_complete);
+        let protected_generation = protected_generation.filter(|&epoch| {
+            !dirs.is_empty()
+                && tree::protected_stamps_match(host, &canonical, &dirs, &links)
+                && self.protected_generation(&canonical) == Some(epoch)
+        });
         let digest = tree::sdk_root_digest_fresh(host, root, graph)?;
         if host.canonicalize_fresh(root)? != canonical {
             return Err(HostError::unsupported(
                 "The host changed during the SDK listing.",
             ));
         }
-        let (listing, generation_valid) = match generation {
-            Some(generation) => {
-                if self.generation(&canonical) != Some(generation) {
-                    return Err(HostError::unsupported(
-                        "The host changed during the SDK listing.",
-                    ));
-                }
-                let listing = SdkListing {
-                    digest: graph,
-                    generation: Some(generation),
-                    links,
-                    target_generations,
-                    dirs,
-                };
-                if links_complete && !self.sdk_links_match(host, &listing) {
-                    return Err(HostError::unsupported(
-                        "The host changed during the SDK listing.",
-                    ));
-                }
-                (listing, links_complete && targets_complete)
-            }
-            None => (
-                SdkListing {
-                    digest: graph,
-                    generation: None,
-                    links,
-                    target_generations,
-                    dirs,
-                },
-                false,
-            ),
+        let mut listing = SdkListing {
+            digest: graph,
+            generation,
+            protected_generation,
+            links,
+            target_generations,
+            dirs,
         };
-        let mut listing = listing;
-        if !generation_valid {
-            listing.generation = None;
+        if let Some(generation) = generation {
+            let stable = self.generation(&canonical) == Some(generation)
+                && (!links_complete || self.sdk_links_match(host, &listing));
+            if !stable
+                && (listing.dirs.is_empty()
+                    || !tree::stamps_match(host, &listing.dirs, &listing.links)
+                    || host.canonicalize_fresh(root)? != canonical)
+            {
+                return Err(HostError::unsupported(
+                    "The host changed during the SDK listing.",
+                ));
+            }
+            if !stable || !links_complete || !targets_complete {
+                listing.generation = None;
+            }
         }
         let keep = (listing.generation.is_some() || listing.stat_revalidatable())
             .then(|| Arc::new(listing));
@@ -1043,8 +1060,8 @@ impl TraceMemo {
 
     /// Check a stamped listing with fresh queries. Return the root digest on a match.
     ///
-    /// Every stamped directory is immutable to this user, so a process of this
-    /// configure cannot change it. A fresh stamp check detects other changes.
+    /// Fresh stamps detect changes to the names in each directory. Check write
+    /// access before retaining the listing for reuse without all these stamps.
     fn revalidate(
         &self,
         host: &dyn Host,
@@ -1068,31 +1085,38 @@ impl TraceMemo {
         };
         let before = generation.and_then(|generation| Some((generation, targets()?)));
         // Bind the requested spelling to the same canonical root again.
-        if host.canonicalize_fresh(root).ok()? != canonical
-            || !tree::stamps_match(host, &listing.dirs, &listing.links)
-        {
+        if host.canonicalize_fresh(root).ok()? != canonical {
+            return None;
+        }
+        let protected = self.protected_generation(canonical).filter(|_| {
+            tree::protected_stamps_match(host, canonical, &listing.dirs, &listing.links)
+        });
+        if protected.is_none() && !tree::stamps_match(host, &listing.dirs, &listing.links) {
             return None;
         }
         let digest = tree::sdk_root_digest_fresh(host, root, listing.digest).ok()?;
         if host.canonicalize_fresh(root).ok()? != canonical {
             return None;
         }
-        // The checks ran within one stable generation. Fast path 1 can use the
-        // listing until the next change.
-        if let Some((generation, target_generations)) = before
-            && self.generation(canonical) == Some(generation)
-            && targets().as_ref() == Some(&target_generations)
-        {
+        let stable = before.filter(|(generation, target_generations)| {
+            self.generation(canonical) == Some(*generation)
+                && targets().as_ref() == Some(target_generations)
+        });
+        let protected_generation =
+            protected.filter(|&epoch| self.protected_generation(canonical) == Some(epoch));
+        if stable.is_some() || protected_generation.is_some() {
+            let generation = stable.as_ref().map(|(generation, _)| *generation);
             self.store_sdk(
                 canonical.to_owned(),
                 SdkListing {
                     digest: listing.digest,
-                    generation: Some(generation),
+                    generation,
+                    protected_generation,
                     links: listing.links.clone(),
-                    target_generations,
+                    target_generations: stable.map(|(_, targets)| targets).unwrap_or_default(),
                     dirs: listing.dirs.clone(),
                 },
-                true,
+                generation.is_some(),
             );
         }
         Some(digest)
@@ -1160,6 +1184,7 @@ impl TraceMemo {
         let listing = Arc::new(SdkListing {
             digest: graph,
             generation: None,
+            protected_generation: None,
             links,
             target_generations: BTreeMap::new(),
             dirs,
@@ -1183,46 +1208,58 @@ impl TraceMemo {
         if self.verify {
             return tree_listing_digest(self.live.as_deref().unwrap_or(host), root);
         }
-        let canonical = host.canonicalize(root)?;
-        let Some(generation) = self.generation(&canonical) else {
-            return tree_listing_digest(host, root);
-        };
-        let root_link = if host.metadata(root, Follow::No)?.kind == FileKind::Symlink {
-            Some(host.read_link(root)?)
-        } else {
-            None
-        };
-        let mut ordinary = self
-            .ordinary
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let cached = ordinary.get(root).filter(|listing| {
-            listing.canonical == canonical
-                && listing.generation == generation
-                && listing.root_link == root_link
-        });
-        let (digest, confined) = match cached {
-            Some(listing) => (listing.digest, true),
-            None => tree::ordinary_tree(host, root)?,
-        };
-        if self.generation(&canonical) != Some(generation) || host.canonicalize(root)? != canonical
-        {
-            return Err(HostError::unsupported(
-                "The host changed during the search listing.",
-            ));
+        let canonical = host.canonicalize_fresh(root)?;
+        for _ in 0..2 {
+            let Some(generation) = self.generation(&canonical) else {
+                let digest = tree_listing_digest(host, root)?;
+                if host.canonicalize_fresh(root)? == canonical {
+                    return Ok(digest);
+                }
+                break;
+            };
+            let root_link = if host.metadata(root, Follow::No)?.kind == FileKind::Symlink {
+                Some(host.read_link(root)?)
+            } else {
+                None
+            };
+            let mut ordinary = self
+                .ordinary
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let cached = ordinary.get(root).filter(|listing| {
+                listing.canonical == canonical
+                    && listing.generation == generation
+                    && listing.root_link == root_link
+            });
+            let (digest, confined) = match cached {
+                Some(listing) => (listing.digest, true),
+                None => tree::ordinary_tree(host, root)?,
+            };
+            if host.canonicalize_fresh(root)? != canonical {
+                break;
+            }
+            // An unrelated process can change the generation during the walk.
+            // Read the listing again before reporting a cache miss.
+            if self.generation(&canonical) != Some(generation) {
+                continue;
+            }
+            if confined && cached.is_none() && (ordinary.len() < 256 || ordinary.contains_key(root))
+            {
+                ordinary.insert(
+                    root.to_owned(),
+                    OrdinaryListing {
+                        canonical,
+                        generation,
+                        root_link,
+                        digest,
+                    },
+                );
+            }
+            return Ok(digest);
         }
-        if confined && cached.is_none() && (ordinary.len() < 256 || ordinary.contains_key(root)) {
-            ordinary.insert(
-                root.to_owned(),
-                OrdinaryListing {
-                    canonical,
-                    generation,
-                    root_link,
-                    digest,
-                },
-            );
-        }
-        Ok(digest)
+        Err(HostError::unsupported(
+            "The host changed during the search listing.",
+        ))
     }
 
     /// Read the current metadata, then return or calculate the file digest.
@@ -1650,11 +1687,7 @@ pub(crate) fn missing(host: &dyn Host, path: &Path) -> bool {
 /// other write permission, and the effective user must not be the superuser.
 /// Access control lists are outside this check.
 pub(crate) fn immutable(metadata: &Metadata, effective_uid: Option<u32>) -> bool {
-    effective_uid.is_some_and(|uid| uid != 0)
-        && metadata
-            .owner
-            .is_some_and(|owner| Some(owner) != effective_uid)
-        && metadata.mode & 0o022 == 0
+    metadata.immutable_for(effective_uid)
 }
 
 /// Return `true` if fresh directory stamps on `host` can detect listing changes.

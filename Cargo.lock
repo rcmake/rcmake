@@ -58,6 +58,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "calcifer-macos-acl"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d623f1bbaccbe0d1c6a9e4d2366feef6e179ac4e235aa86342601caf29358df4"
+
+[[package]]
 name = "cc"
 version = "1.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -919,6 +925,7 @@ dependencies = [
 name = "rcmake-host"
 version = "0.2.1"
 dependencies = [
+ "calcifer-macos-acl",
  "jiff",
  "process-wrap",
  "rcmake-base",

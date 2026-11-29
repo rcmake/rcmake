@@ -42,6 +42,10 @@ These crates compile third-party codec code into the `rcmake` binary. Their lice
 
 On Windows, `rcmake-dap` makes the `--debugger` named pipe through `tokio` (Tokio Contributors, `MIT`). `tokio` uses `mio` (Carl Lerche and contributors, `MIT`) for the I/O completion port and `windows-sys` (Microsoft, `MIT OR Apache-2.0`) for the Win32 declarations. Unix builds do not compile these crates. The generated table below lists their locked versions, and the licence texts come from the Cargo packages.
 
+### macOS access control lists in `rcmake-host` (ADR-057)
+
+`calcifer-macos-acl` reads directory access control lists through an open descriptor. Its licence is MIT. See the [licence text](third_party/licences/calcifer-macos-acl-MIT.txt) from the upstream release revision.
+
 ### Windows code page data of `rcmake-base` (ADR-055)
 
 `rcmake-base` converts Windows console output and the Ninja `msvc_deps_prefix` value between UTF-8 and Windows code pages through `encoding_rs` (Mozilla Foundation, `(Apache-2.0 OR MIT) AND BSD-3-Clause`).
@@ -68,6 +72,7 @@ The table links to the licence and notice files included in each crate.
 | `bstr` | `1.14.0` | `MIT OR Apache-2.0` | <https://github.com/BurntSushi/bstr> | Andrew Gallant &lt;jamslam@gmail.com&gt; | [`COPYING`](#crate-notice-9), [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-10) |
 | `bumpalo` | `3.20.4` | `MIT OR Apache-2.0` | <https://github.com/fitzgen/bumpalo> | Nick Fitzgerald &lt;fitzgen@gmail.com&gt; | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-11) |
 | `bzip2` | `0.6.1` | `MIT OR Apache-2.0` | <https://github.com/trifectatechfoundation/bzip2-rs> | — | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-12) |
+| `calcifer-macos-acl` | `0.1.0` | `MIT` | <https://github.com/kazu-42/calcifer> | — | No notice file in the Cargo package |
 | `cc` | `1.11.3` | `MIT OR Apache-2.0` | <https://github.com/rust-lang/cc-rs> | — | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-13) |
 | `cfg-if` | `1.0.5` | `MIT OR Apache-2.0` | <https://github.com/rust-lang/cfg-if> | Alex Crichton &lt;alex@alexcrichton.com&gt; | [`LICENSE-APACHE`](#crate-notice-4), [`LICENSE-MIT`](#crate-notice-13) |
 | `cfg_aliases` | `0.2.2` | `MIT` | <https://github.com/katharostech/cfg_aliases> | Zicklag &lt;zicklag@katharostech.com&gt; | [`LICENSE`](#crate-notice-14) |

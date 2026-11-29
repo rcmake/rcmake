@@ -60,6 +60,7 @@ We verified each decision below against the pinned CMake 4.5.1 oracle.
 - [ADR-054 Persona-gated developer experience commands and typo hints](#adr-054-persona-gated-developer-experience-commands-and-typo-hints)
 - [ADR-055 Windows code page conversion through encoding_rs](#adr-055-windows-code-page-conversion-through-encoding_rs)
 - [ADR-056 Windows process FFI for direct-build instrumentation (`rcmake-winproc`)](#adr-056-windows-process-ffi-for-direct-build-instrumentation-rcmake-winproc)
+- [ADR-057 Access control lists for protected SDK directories](#adr-057-access-control-lists-for-protected-sdk-directories)
 
 ---
 
@@ -1084,3 +1085,11 @@ The safe alternatives fail as follows:
 - Open parity gap: when the collector does not start, `start_with` returns an error, so the build tool fails. CMake always returns 0. The unit tests lock the current behavior. A later change can align it.
 
 Related source files are [safe API](../crates/rcmake-winproc/src/lib.rs), [audited FFI](../crates/rcmake-winproc/src/ffi.rs), [Windows tests](../crates/rcmake-winproc/tests/windows_process.rs), [build daemon](../crates/rcmake-instrument/src/build_daemon.rs), and [licence scanner](../tools/measure/licence_scan.py).
+
+## ADR-057 Access control lists for protected SDK directories
+
+On macOS, `faccessat` with `WRITE_OK` can report that access is denied when an access control list (ACL) lets the user add files. We verified this on a directory with mode `0555` and an ACL that grants `add_file`.
+
+Use `calcifer-macos-acl` 0.1.0 (`MIT`) on macOS to read the ACL through an open directory descriptor. This crate has no dependencies. Keep the protected SDK listing only when the permissions check confirms that the directory has no ACL or the file system is read-only. If the check fails, validate the listing with fresh directory stamps. On Linux, use `faccessat` with the effective user ID.
+
+Rcmake calls the safe API and adds no foreign-function declarations. The [licence text](../third_party/licences/calcifer-macos-acl-MIT.txt) comes from the upstream source revision for the Cargo package.

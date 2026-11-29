@@ -31,6 +31,7 @@ Each licence expression records the upstream terms. When an expression offers a 
 | --- | --- | --- | --- |
 | `bstr` | `1.14.0` | `MIT OR Apache-2.0` | Store and manipulate CMake byte strings that may contain non-UTF-8 bytes |
 | `bzip2` | `0.6.1` | `MIT OR Apache-2.0` | Read and write bzip2 streams via the pure-Rust `libbz2-rs-sys` backend |
+| `calcifer-macos-acl` | `0.1.0` | `MIT` | Check whether a macOS SDK directory has an extended access control list (ADR-057) |
 | `encoding_rs` | `0.8.44` | `(Apache-2.0 OR MIT) AND BSD-3-Clause` | Convert Windows console output and the Ninja `msvc_deps_prefix` between UTF-8 and code pages such as 932 and 54936 (ADR-055) |
 | `flate2` | `1.1.11` | `MIT OR Apache-2.0` | Read and write gzip streams via the Rust `miniz_oxide` backend |
 | `indexmap` | `2.14.2` | `Apache-2.0 OR MIT` | Preserve insertion order for maps |

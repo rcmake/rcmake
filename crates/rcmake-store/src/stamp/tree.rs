@@ -174,8 +174,8 @@ impl DirStamp {
     /// Return `true` if a later change to the directory must give a different stamp.
     ///
     /// A zero inode, a missing change time, a whole-second change time, or a
-    /// change time within one second of `now` gives `false`. A directory that a
-    /// process of this user can change also gives `false`.
+    /// change time within one second of `now` gives `false`. The owner and
+    /// mode must also indicate that this user cannot write to the directory.
     pub(super) fn usable(&self, now: rcmake_host::FileTime, effective_uid: Option<u32>) -> bool {
         self.ino != 0
             && super::immutable(
@@ -198,7 +198,11 @@ impl DirStamp {
                 .is_some_and(|ctime| ctime.nanos != 0 && ctime.secs < now.secs.saturating_sub(1))
     }
 
-    fn matches(&self, host: &dyn Host) -> bool {
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(super) fn matches(&self, host: &dyn Host) -> bool {
         host.metadata_fresh(&self.path, Follow::No)
             .is_ok_and(|metadata| {
                 metadata.kind == FileKind::Dir
@@ -222,11 +226,37 @@ pub(super) struct DirStamps {
 
 /// Check all stamps and observed links with fresh queries.
 pub(super) fn stamps_match(host: &dyn Host, dirs: &[DirStamp], links: &[SdkLink]) -> bool {
+    stamps_match_with(host, dirs, links, None)
+}
+
+/// Check the stamps, links, and write access for a protected listing.
+pub(super) fn protected_stamps_match(
+    host: &dyn Host,
+    canonical: &Path,
+    dirs: &[DirStamp],
+    links: &[SdkLink],
+) -> bool {
+    stamps_match_with(host, dirs, links, Some(canonical))
+}
+
+fn stamps_match_with(
+    host: &dyn Host,
+    dirs: &[DirStamp],
+    links: &[SdkLink],
+    protected_root: Option<&Path>,
+) -> bool {
     let check = |index: usize| match index.checked_sub(dirs.len()) {
-        None => dirs.get(index).is_some_and(|stamp| stamp.matches(host)),
+        None => dirs.get(index).is_some_and(|stamp| {
+            protected_root.is_none_or(|root| {
+                stamp.path.starts_with(root) && host.write_access_denied(&stamp.path)
+            }) && stamp.matches(host)
+        }),
         Some(link) => links.get(link).is_some_and(|link| link.matches_fresh(host)),
     };
     let total = dirs.len() + links.len();
+    if total < 32 {
+        return (0..total).all(check);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         let next = AtomicUsize::new(0);
@@ -340,12 +370,39 @@ fn read_sdk_dir(
     Ok(snapshot)
 }
 
+/// Resolve a link whose entire chain stays in this directory.
+fn listed_link_target(
+    host: &dyn Host,
+    directory: &Path,
+    entries: &[rcmake_host::DirEntry],
+    target: &Path,
+) -> Option<(PathBuf, FileKind)> {
+    let mut target = target.to_owned();
+    // Keep the full spelling for the fallback, including trailing separators.
+    for _ in 0..16 {
+        let name = target.file_name()?.as_encoded_bytes();
+        if target.as_os_str().as_encoded_bytes() != name {
+            return None;
+        }
+        let index = entries
+            .binary_search_by(|entry| entry.name.as_slice().cmp(name))
+            .ok()?;
+        let path = directory.join(&target);
+        match entries.get(index)?.kind {
+            kind @ (FileKind::File | FileKind::Dir) => return Some((path, kind)),
+            FileKind::Symlink => target = host.read_link(&path).ok()?,
+            FileKind::Other => return None,
+        }
+    }
+    None
+}
+
 fn list_sdk_dir(host: &dyn Host, canonical: &Path, directory: &Path) -> HostResult<SdkDirSnapshot> {
     let mut entries = host.read_dir(directory)?;
     let entry_count = entries.len();
     entries.sort_unstable_by(|left, right| left.name.cmp(&right.name));
     let mut parsed = Vec::with_capacity(entry_count);
-    for entry in entries {
+    for entry in &entries {
         let name = rcmake_host::path::to_native(&entry.name);
         if !matches!(name.components().next(), Some(Component::Normal(_)))
             || name.components().count() != 1
@@ -360,9 +417,9 @@ fn list_sdk_dir(host: &dyn Host, canonical: &Path, directory: &Path) -> HostResu
         }
         let child = directory.join(name);
         match entry.kind {
-            FileKind::File => parsed.push(SdkEntry::File(entry.name)),
+            FileKind::File => parsed.push(SdkEntry::File(entry.name.clone())),
             FileKind::Dir => parsed.push(SdkEntry::Dir {
-                name: entry.name,
+                name: entry.name.clone(),
                 child,
             }),
             FileKind::Symlink => {
@@ -376,11 +433,24 @@ fn list_sdk_dir(host: &dyn Host, canonical: &Path, directory: &Path) -> HostResu
                         });
                     }
                 };
+                if let Some((resolved, kind)) =
+                    listed_link_target(host, directory, &entries, &target)
+                {
+                    parsed.push(SdkEntry::SymlinkResolved {
+                        name: entry.name.clone(),
+                        target,
+                        child,
+                        resolved,
+                        kind,
+                        observe: false,
+                    });
+                    continue;
+                }
                 let kind = match host.metadata(&child, Follow::Yes) {
                     Ok(stat) => stat.kind,
                     Err(error) if error.kind == ErrorKind::NotFound => {
                         parsed.push(SdkEntry::SymlinkMissing {
-                            name: entry.name,
+                            name: entry.name.clone(),
                             target,
                             child,
                         });
@@ -420,7 +490,7 @@ fn list_sdk_dir(host: &dyn Host, canonical: &Path, directory: &Path) -> HostResu
                         .components()
                         .any(|component| !matches!(component, Component::Normal(_)));
                 parsed.push(SdkEntry::SymlinkResolved {
-                    name: entry.name,
+                    name: entry.name.clone(),
                     target,
                     child,
                     resolved,

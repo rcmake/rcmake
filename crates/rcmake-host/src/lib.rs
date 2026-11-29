@@ -159,6 +159,19 @@ pub struct Metadata {
     pub owner: Option<u32>,
 }
 
+impl Metadata {
+    /// Check that Unix ownership and mode do not grant write access to the effective user.
+    ///
+    /// A missing owner, unknown user, superuser, or group or other write bit
+    /// gives `false`. This check does not inspect access control lists.
+    #[must_use]
+    pub fn immutable_for(&self, effective_uid: Option<u32>) -> bool {
+        effective_uid.is_some_and(|uid| uid != 0)
+            && self.owner.is_some_and(|owner| Some(owner) != effective_uid)
+            && self.mode & 0o022 == 0
+    }
+}
+
 /// One entry returned by [`Host::read_dir`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirEntry {
@@ -370,6 +383,14 @@ pub trait Host: Send + Sync {
     /// change. A host that caches metadata must override it. A wrapper host must forward it.
     fn metadata_fresh(&self, p: &Path, follow: Follow) -> HostResult<Metadata> {
         self.metadata(p, follow)
+    }
+
+    /// Check that the system denies write access to the effective user.
+    ///
+    /// This check includes access control lists. Return `false` if the host
+    /// cannot confirm that the system denies write access.
+    fn write_access_denied(&self, _p: &Path) -> bool {
+        false
     }
 
     /// Return `true` if each change to the names in a directory sets the

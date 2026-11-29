@@ -23,6 +23,9 @@ tempfile.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["event"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+calcifer-macos-acl = "=0.1.0"
+
 [target.'cfg(windows)'.dependencies]
 process-wrap = { version = "10.0.0", default-features = false, features = ["std", "job-object", "creation-flags"] }
 winapi-util = "0.1.11"
