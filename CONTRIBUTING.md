@@ -89,7 +89,7 @@ Complete [Set up](#set-up) first.
 
 ### No unsafe code
 
-The workspace sets `unsafe_code = "forbid"`, and every crate root declares `#![forbid(unsafe_code)]`. Any change that requires operating system access through a foreign function interface needs an accepted decision record in [`docs/ADR.md`](docs/ADR.md) first.
+The workspace sets `unsafe_code = "forbid"` and uses `#![forbid(unsafe_code)]` in crate roots. ADR-056 permits `unsafe` only in the audited file `crates/rcmake-winproc/src/ffi.rs`. Changes that require access to the operating system through a foreign function interface need an accepted decision record. See [`docs/ADR.md`](docs/ADR.md#adr-056-windows-process-ffi-for-direct-build-instrumentation-rcmake-winproc).
 
 ### Treat all input as untrusted
 

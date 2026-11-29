@@ -7,7 +7,7 @@ export const PIPELINE_MODEL = {
     { id: "syntax", label: "Syntax", tone: "r", sentence: "The syntax stage lexes and parses CMakeLists.txt and .cmake files into a syntax tree with source spans.", crates: ["syntax"] },
     { id: "eval", label: "Eval", tone: "r", sentence: "The evaluator runs CMake commands and tracks variables, policies, presets, and generator expressions.", crates: ["eval", "commands", "expr", "genex", "model", "presets"] },
     { id: "resolve", label: "Resolve", tone: "g", sentence: "The resolver builds the target graph, propagates usage requirements, and computes the final link order.", crates: ["resolve", "build", "cxxmodules", "fortran", "cps"] },
-    { id: "gen", label: "Generate", tone: "b", sentence: "The generators write build.ninja, Unix Makefiles, Xcode project.pbxproj files, and Visual Studio .vcxproj files.", crates: ["gen-common", "gen-ninja", "gen-make", "gen-xcode", "gen-vs"] }
+    { id: "gen", label: "Generate", tone: "b", sentence: "The generators write build.ninja, Unix Makefiles, NMake Makefiles, Xcode project.pbxproj files, and Visual Studio .vcxproj files.", crates: ["gen-common", "gen-ninja", "gen-make", "gen-xcode", "gen-vs"] }
   ],
   host: {
     id: "host",

@@ -55,7 +55,7 @@ Each licence expression records the upstream terms. When an expression offers a 
 
 `encoding_rs` turns off its default features and enables only `alloc`. It adds `scopeguard` (1.2.0), `multiversion_no_op` (1.0.0), `simdutf8` (0.1.5, on x86 and AArch64, and on WebAssembly when SIMD is enabled), and `core_detect` (1.0.0, on x86) to the lockfile. Each uses `MIT OR Apache-2.0`. The `BSD-3-Clause` part of the `encoding_rs` licence covers the WHATWG index data in the crate.
 
-The lockfile includes `bumpalo` 3.20.4 (`MIT OR Apache-2.0`) through `wasm-bindgen-macro-support`. The archive features omit `zopfli` and `xattr`. On non-MSVC AArch64 targets, `sha2` enables `sha2-asm` 0.6.4 (`MIT`) for ARMv8 SHA-2 instructions.
+The lockfile includes `bumpalo` 3.20.4 (`MIT OR Apache-2.0`) through `wasm-bindgen-macro-support`. The archive features omit `zopfli` and `xattr`. On non-Windows x86_64 and AArch64 targets, `sha2` enables `sha2-asm` 0.6.4 (`MIT`) for SHA-2 assembly routines.
 
 ## Archive codec dependencies
 

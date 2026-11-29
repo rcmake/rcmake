@@ -121,7 +121,7 @@ Use `rcmake explain --targets` to list project targets. Use `rcmake preset show 
 `rcmake` is an acyclic workspace of 41 crates and 57 ADRs in `docs/ADR.md`.
 
 1. **Foundation and language.** `rcmake-base`, `rcmake-json`, `rcmake-diag`, `rcmake-host`, `rcmake-syntax` (including lossless concrete tokens), `rcmake-regex` (independent KWSys dialect), `rcmake-expr`, and `rcmake-genex`.
-2. **Configure and resolution.** `rcmake-model`, `rcmake-eval` (with `DebugHook` and setup-checkpoint replay), `rcmake-commands`, `rcmake-presets`, `rcmake-resolve` (transitive usage, RPATH, CUDA, HIP, Swift, Fortran, Qt AUTOGEN, `BuildGraph`), `rcmake-build`, `rcmake-cxxmodules`, and `rcmake-fortran`.
+2. **Configure and resolution.** `rcmake-model`, `rcmake-eval` (with `DebugHook` and setup-checkpoint replay), `rcmake-commands`, `rcmake-presets`, `rcmake-resolve` (transitive usage, RPATH, CUDA, HIP, Swift, Fortran, Qt AUTOGEN, `BuildGraph`), `rcmake-build`, `rcmake-cxxmodules`, `rcmake-fortran`, and `rcmake-winproc`.
 3. **Generators, test, package, and storage.** `rcmake-gen-common`, `rcmake-gen-ninja`, `rcmake-gen-make`, `rcmake-gen-xcode`, `rcmake-gen-vs`, `rcmake-ctest`, `rcmake-cpack`, `rcmake-cps`, `rcmake-instrument`, `rcmake-tool-e`, `rcmake-archive`, `rcmake-store`, and `rcmake-fetch`.
 4. **Developer tools, front ends, and verification.** `rcmake-buildinfo`, `rcmake-language-tools`, `rcmake-ccmake`, `rcmake-dap`, `rcmake-cli`, `rcmake-shim`, `rcmake-api`, `rcmake-lsp`, `rcmake-wasm`, `rcmake-harness` (including `rcmake-verify`), and `rcmake-fuzz`.
 

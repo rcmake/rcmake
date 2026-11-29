@@ -122,7 +122,7 @@
               "name": "What is intentionally different or not implemented in rcmake?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "ccmake runs on macOS, Linux, and Windows. The --debugger Debug Adapter Protocol server uses Unix sockets on macOS and Linux and named pipes on Windows. CPack installer generators invoke native host packagers, and rcmake verify requires a user-supplied CMake 4.5.1 binary. Legacy extra generators, older Makefile variants, and Visual Studio 14 to 16 are omitted. Tar and CPack archives record uid 0 and gid 0, and try_compile runs in-process."
+                "text": "cmake-gui is not included. CPack installer generators invoke native host packagers, and rcmake verify requires a user-supplied CMake 4.5.1 binary. Legacy extra generators, older Makefile variants, and Visual Studio 14 to 16 are omitted. Tar and CPack archives record uid 0 and gid 0, and try_compile runs in-process."
               }
             },
             {
@@ -389,9 +389,9 @@
                 <td class="cmp-cell" data-cmp-gate="generators"><span class="cmp-cell-diff st-pending"><svg class="i" aria-hidden="true"><use href="#i-pending"/></svg><span>verification pending</span></span></td>
                 <td class="cmp-cell st-pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">yes</span></td>
               </tr>
-              <tr data-group="different" data-hl>
+              <tr data-group="same" data-hl>
                 <td><code>ccmake</code> TUI and <code>--debugger</code> DAP server</td>
-                <td class="cmp-cell">macOS, Linux, and Windows</td>
+                <td class="cmp-cell st-pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">yes</span></td>
                 <td class="cmp-cell st-pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">yes</span></td>
               </tr>
               <tr data-group="different">
@@ -561,7 +561,7 @@
         </details>
         <details class="faq-item">
           <summary>What is intentionally different or not implemented in rcmake?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p><code>ccmake</code> runs on macOS, Linux, and Windows. The <code>--debugger</code> Debug Adapter Protocol server uses Unix sockets on macOS and Linux and named pipes on Windows. CPack installer generators invoke native host packagers, and <code>rcmake verify</code> requires a user-supplied CMake 4.5.1 binary. Legacy extra generators, older Makefile variants, and Visual Studio 14 to 16 are omitted. Tar and CPack archives record uid 0 and gid 0, and <code>try_compile</code> runs in-process.</p></div></div>
+          <div class="faq-answer"><div class="faq-inner"><p><code>cmake-gui</code> is not included. CPack installer generators invoke native host packagers, and <code>rcmake verify</code> requires a user-supplied CMake 4.5.1 binary. Legacy extra generators, older Makefile variants, and Visual Studio 14 to 16 are omitted. Tar and CPack archives record uid 0 and gid 0, and <code>try_compile</code> runs in-process.</p></div></div>
         </details>
         <details class="faq-item">
           <summary>Does rcmake contain any unsafe Rust or copied CMake C++ code?</summary>

@@ -73,13 +73,18 @@ Create or update a CMake cache entry.
 Remove matching entries from the CMake cache.
 .TP
 .BI \-G " generator-name"
-Select a build system generator
-.RB ( Ninja ,
+Select a build system generator.
+Available generators include
+.BR Ninja ,
 .BR "Ninja Multi-Config" ,
 .BR "Unix Makefiles" ,
-or
 .B Xcode
-on macOS).
+on macOS, and
+.BR "NMake Makefiles" ,
+.BR "Visual Studio 17 2022" ,
+and
+.B "Visual Studio 18 2026"
+on Windows.
 .TP
 .BI \-T " toolset-name"
 Specify the generator toolset where supported.

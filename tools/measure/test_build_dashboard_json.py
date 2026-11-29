@@ -45,6 +45,17 @@ class DashboardTests(unittest.TestCase):
         gates = snapshot["tracks"]["benchmarksAndGates"]["gates"]
         return next(row for row in gates if row["id"] == identifier)
 
+    def test_reset_removes_reported_suite_count(self):
+        platforms = self.live_base["tracks"]["runCmakeOs"]["platforms"]
+        for platform in platforms:
+            platform["reportedSuites"] = 1
+
+        builder.reset_tracks_to_pending(self.live_base)
+
+        for platform in platforms:
+            self.assertNotIn("reportedSuites", platform)
+            self.assertEqual(platform["status"], "pending")
+
     def test_defaults_refresh_timestamp_without_replacing_results(self):
         self.assertEqual(builder.main(["--out", str(self.output)]), 0)
         result = builder.read_json(self.output)

@@ -261,7 +261,7 @@ def reset_tracks_to_pending(snapshot):
         expected = EXPECTED_OS_SUITES.get(platform["id"], platform["suitesTotal"])
         platform.update(suitesTotal=expected, suitesPassed=None, casesPassed=None,
                         casesTotal=None, passRate=None, status="pending", note=pending_note)
-        for key in ("partial", "expectedSuites", "completedSuites"):
+        for key in ("partial", "expectedSuites", "completedSuites", "reportedSuites"):
             platform.pop(key, None)
 
     boss = tracks["bossFight"]
