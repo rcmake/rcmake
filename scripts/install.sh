@@ -362,6 +362,7 @@ case "$mode" in
       Linux:x86_64) target=x86_64-unknown-linux-gnu ;;
       Linux:aarch64|Linux:arm64) target=aarch64-unknown-linux-gnu ;;
       Darwin:arm64) target=aarch64-apple-darwin ;;
+      Darwin:x86_64) target=x86_64-apple-darwin ;;
       *) die 'No release archive for this host. Use --from-source in a checkout on Linux or macOS.' ;;
     esac
     releases=https://github.com/rcmake/rcmake/releases

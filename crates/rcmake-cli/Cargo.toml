@@ -11,6 +11,17 @@ readme = "../../README.md"
 keywords = ["cmake", "build-system", "ctest", "cpack"]
 categories = ["command-line-utilities", "development-tools::build-utils"]
 
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/rcmake-{ version }-{ target }.{ archive-format }"
+bin-dir = "rcmake-{ version }-{ target }/bin/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-fmt = "zip"
+
 [[bin]]
 name = "rcmake"
 path = "src/main.rs"

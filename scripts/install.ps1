@@ -159,6 +159,41 @@ function Enable-Tls12 {
     }
 }
 
+function Get-WindowsReleaseTarget {
+    # PowerShell 7+ asks the runtime. Windows PowerShell 5.1 reads the environment,
+    # where PROCESSOR_ARCHITEW6432 is set only for a 32-bit process on a 64-bit system.
+    $architecture = if ($PSVersionTable.PSVersion.Major -ge 6) {
+        [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+    } elseif ($env:PROCESSOR_ARCHITEW6432) {
+        $env:PROCESSOR_ARCHITEW6432
+    } else {
+        $env:PROCESSOR_ARCHITECTURE
+    }
+    switch ("$architecture".ToUpperInvariant()) {
+        'ARM64' { return 'aarch64-pc-windows-msvc' }
+        { $_ -eq 'X64' -or $_ -eq 'AMD64' } { return 'x86_64-pc-windows-msvc' }
+        default { Stop-Install "No release archive for the Windows architecture '$architecture'." }
+    }
+}
+
+function Select-ReleaseTarget {
+    # Releases before 0.3.0 have no ARM64 archive. Windows 11 on ARM64 runs the
+    # x64 archive through emulation.
+    param(
+        [Parameter(Mandatory)][string]$Target,
+        [Parameter(Mandatory)][string]$ChecksumPath
+    )
+    if ($Target -ne 'aarch64-pc-windows-msvc') {
+        return $Target
+    }
+    $entries = Read-ChecksumEntries -ChecksumPath $ChecksumPath
+    if (@($entries | Where-Object { $_.Name.EndsWith("-$Target.zip") }).Count -gt 0) {
+        return $Target
+    }
+    Write-Host 'This release has no ARM64 archive. Install the x64 archive.'
+    return 'x86_64-pc-windows-msvc'
+}
+
 function Invoke-Download {
     param(
         [Parameter(Mandatory)][string]$Uri,
@@ -664,7 +699,6 @@ if ($AliasCmake) {
     }
 }
 
-$target = 'x86_64-pc-windows-msvc'
 $releases = 'https://github.com/rcmake/rcmake/releases'
 $versionPattern = '^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.+-]+)?$'
 
@@ -703,6 +737,7 @@ try {
             } catch {
                 Stop-Install "Could not download $checksumUrl ($($_.Exception.Message)). If no release is published yet, clone the repository and build from source with scripts/stage.sh (or scripts/install.sh --from-source on Linux or macOS)."
             }
+            $target = Select-ReleaseTarget -Target (Get-WindowsReleaseTarget) -ChecksumPath $checksumPath
             $archiveRegex = "^rcmake-[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.+-]+)?-$([regex]::Escape($target))\.zip$"
             $entries = Read-ChecksumEntries -ChecksumPath $checksumPath
             $matched = @($entries | Where-Object { $_.Name -cmatch $archiveRegex })
@@ -714,8 +749,6 @@ try {
         } else {
             $cleanVersion = $Version -replace '^v', ''
             $tag = "v$cleanVersion"
-            $archiveName = "rcmake-$cleanVersion-$target.zip"
-            $archiveUrl = "$releases/download/$tag/$archiveName"
             $sumsUrl = "$releases/download/$tag/SHA256SUMS.txt"
             $checksumPath = Join-Path $downloadWork 'SHA256SUMS.txt'
             Write-Host "Download release checksums for $tag."
@@ -724,6 +757,9 @@ try {
             } catch {
                 Stop-Install "Could not download $sumsUrl ($($_.Exception.Message)). If no release is published yet, clone the repository and build from source with scripts/stage.sh (or scripts/install.sh --from-source on Linux or macOS)."
             }
+            $target = Select-ReleaseTarget -Target (Get-WindowsReleaseTarget) -ChecksumPath $checksumPath
+            $archiveName = "rcmake-$cleanVersion-$target.zip"
+            $archiveUrl = "$releases/download/$tag/$archiveName"
         }
 
         $archivePath = Join-Path $downloadWork $archiveName

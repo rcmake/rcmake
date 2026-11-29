@@ -29,10 +29,15 @@ CMAKE_DATA_SUBDIR = "share/cmake-4.5"
 
 TARGETS = {
     "macos_arm64": ("aarch64-apple-darwin", "tar.gz"),
+    "macos_x64": ("x86_64-apple-darwin", "tar.gz"),
     "linux_x64": ("x86_64-unknown-linux-gnu", "tar.gz"),
     "linux_arm64": ("aarch64-unknown-linux-gnu", "tar.gz"),
     "windows_x64": ("x86_64-pc-windows-msvc", "zip"),
+    "windows_arm64": ("aarch64-pc-windows-msvc", "zip"),
 }
+# A release before SIX_TARGET_VERSION can omit the targets in ADDED_TARGETS.
+SIX_TARGET_VERSION = (0, 3, 0)
+ADDED_TARGETS = frozenset({"macos_x64", "windows_arm64"})
 
 
 class ManifestError(ValueError):
@@ -102,16 +107,22 @@ def parse_checksums(text: str) -> dict[str, str]:
 
 
 def resolve_target_hashes(version: str, checksums: dict[str, str]) -> dict[str, str]:
-    """Extract and verify SHA-256 digests for all required release archives."""
+    """Map each target of the release to the SHA-256 digest of its archive.
+
+    The keys of the result are the targets that the manifests describe. Version
+    0.3.0 and later must have all six archives. An earlier version must have the
+    four original archives, and can have the two later archives.
+    """
+    release = tuple(int(part) for part in re.split(r"[-+]", version, maxsplit=1)[0].split("."))
     missing: list[str] = []
     resolved: dict[str, str] = {}
     for key in TARGETS:
         filename = archive_name(version, key)
         digest = checksums.get(filename)
-        if digest is None:
-            missing.append(filename)
-        else:
+        if digest is not None:
             resolved[key] = digest
+        elif release >= SIX_TARGET_VERSION or key not in ADDED_TARGETS:
+            missing.append(filename)
     if missing:
         joined = ", ".join(missing)
         raise ManifestError(
@@ -134,6 +145,24 @@ def render_homebrew(
 ) -> str:
     """Render the Homebrew Ruby formula (ADR-052 libexec layout)."""
     macos_arm_url = download_url(repo, version, archive_name(version, "macos_arm64"))
+    macos_arm = (
+        "    on_arm do\n"
+        f'      url "{macos_arm_url}"\n'
+        f'      sha256 "{hashes["macos_arm64"]}"\n'
+        "    end\n"
+    )
+    if "macos_x64" in hashes:
+        macos_x64_url = download_url(repo, version, archive_name(version, "macos_x64"))
+        macos_blocks = (
+            f"{macos_arm}"
+            "\n"
+            "    on_intel do\n"
+            f'      url "{macos_x64_url}"\n'
+            f'      sha256 "{hashes["macos_x64"]}"\n'
+            "    end\n"
+        )
+    else:
+        macos_blocks = f"    depends_on arch: :arm64\n\n{macos_arm}"
     linux_x64_url = download_url(repo, version, archive_name(version, "linux_x64"))
     linux_arm_url = download_url(repo, version, archive_name(version, "linux_arm64"))
     return (
@@ -152,12 +181,7 @@ def render_homebrew(
         "  end\n"
         "\n"
         "  on_macos do\n"
-        "    depends_on arch: :arm64\n"
-        "\n"
-        "    on_arm do\n"
-        f'      url "{macos_arm_url}"\n'
-        f'      sha256 "{hashes["macos_arm64"]}"\n'
-        "    end\n"
+        f"{macos_blocks}"
         "  end\n"
         "\n"
         "  on_linux do\n"
@@ -224,20 +248,27 @@ def render_scoop(
     homepage: str = DEFAULT_HOMEPAGE,
 ) -> str:
     """Render the Scoop bucket JSON manifest."""
-    win_archive = archive_name(version, "windows_x64")
-    win_dir = f"rcmake-{version}-x86_64-pc-windows-msvc"
+    architecture: dict[str, dict[str, str]] = {}
+    autoupdate: dict[str, dict[str, str]] = {}
+    for scoop_arch, key in (("64bit", "windows_x64"), ("arm64", "windows_arm64")):
+        if key not in hashes:
+            continue
+        triple, ext = TARGETS[key]
+        architecture[scoop_arch] = {
+            "url": download_url(repo, version, archive_name(version, key)),
+            "hash": hashes[key],
+            "extract_dir": f"rcmake-{version}-{triple}",
+        }
+        autoupdate[scoop_arch] = {
+            "url": download_url(repo, "$version", f"rcmake-$version-{triple}.{ext}"),
+            "extract_dir": f"rcmake-$version-{triple}",
+        }
     manifest = {
         "version": version,
         "description": f"Native Rust drop-in replacement for CMake {CMAKE_COMPAT_VERSION}",
         "homepage": homepage,
         "license": "MIT OR Apache-2.0",
-        "architecture": {
-            "64bit": {
-                "url": download_url(repo, version, win_archive),
-                "hash": hashes["windows_x64"],
-                "extract_dir": win_dir,
-            }
-        },
+        "architecture": architecture,
         "bin": [
             "bin/rcmake.exe",
             "bin/rcmake-lsp.exe",
@@ -251,12 +282,7 @@ def render_scoop(
             "github": f"https://github.com/{repo}",
         },
         "autoupdate": {
-            "architecture": {
-                "64bit": {
-                    "url": f"https://github.com/{repo}/releases/download/v$version/rcmake-$version-x86_64-pc-windows-msvc.zip",
-                    "extract_dir": "rcmake-$version-x86_64-pc-windows-msvc",
-                }
-            },
+            "architecture": autoupdate,
             "hash": {
                 "url": "$baseurl/SHA256SUMS.txt",
             },
@@ -280,17 +306,43 @@ def render_winget_version(version: str) -> str:
     )
 
 
+def _winget_nested_files(version: str, key: str, indent: str) -> str:
+    """Render the NestedInstallerFiles block for one Windows archive."""
+    root = f"rcmake-{version}-{TARGETS[key][0]}"
+    lines = [f"{indent}NestedInstallerFiles:"]
+    for tool in ("rcmake", "rcmake-lsp", "rcmake-verify"):
+        lines.append(f"{indent}  - RelativeFilePath: {root}\\bin\\{tool}.exe")
+        lines.append(f"{indent}    PortableCommandAlias: {tool}")
+    return "".join(f"{line}\n" for line in lines)
+
+
 def render_winget_installer(
     version: str,
     hashes: dict[str, str],
     *,
     repo: str = DEFAULT_REPO,
 ) -> str:
-    """Render the WinGet installer manifest."""
-    win_archive = archive_name(version, "windows_x64")
-    win_dir = f"rcmake-{version}-x86_64-pc-windows-msvc"
-    win_url = download_url(repo, version, win_archive)
-    win_sha_upper = hashes["windows_x64"].upper()
+    """Render the WinGet installer manifest.
+
+    With one Windows archive, NestedInstallerFiles is at the top level. With two
+    archives, each installer entry names the files in its own archive directory.
+    """
+    windows = [
+        (winget_arch, key)
+        for winget_arch, key in (("x64", "windows_x64"), ("arm64", "windows_arm64"))
+        if key in hashes
+    ]
+    per_installer = len(windows) > 1
+    shared_files = "" if per_installer else _winget_nested_files(version, "windows_x64", "")
+    installers = ""
+    for winget_arch, key in windows:
+        installers += (
+            f"  - Architecture: {winget_arch}\n"
+            f"    InstallerUrl: {download_url(repo, version, archive_name(version, key))}\n"
+            f"    InstallerSha256: {hashes[key].upper()}\n"
+        )
+        if per_installer:
+            installers += _winget_nested_files(version, key, "    ")
     return (
         "# SPDX-License-Identifier: MIT OR Apache-2.0\n"
         "# Generated by scripts/generate-manifests.py — do not edit by hand.\n"
@@ -300,17 +352,9 @@ def render_winget_installer(
         f"PackageVersion: {version}\n"
         "InstallerType: zip\n"
         "NestedInstallerType: portable\n"
-        "NestedInstallerFiles:\n"
-        f"  - RelativeFilePath: {win_dir}\\bin\\rcmake.exe\n"
-        "    PortableCommandAlias: rcmake\n"
-        f"  - RelativeFilePath: {win_dir}\\bin\\rcmake-lsp.exe\n"
-        "    PortableCommandAlias: rcmake-lsp\n"
-        f"  - RelativeFilePath: {win_dir}\\bin\\rcmake-verify.exe\n"
-        "    PortableCommandAlias: rcmake-verify\n"
+        f"{shared_files}"
         "Installers:\n"
-        "  - Architecture: x64\n"
-        f"    InstallerUrl: {win_url}\n"
-        f"    InstallerSha256: {win_sha_upper}\n"
+        f"{installers}"
         "ManifestType: installer\n"
         f"ManifestVersion: {WINGET_SCHEMA_VERSION}\n"
     )

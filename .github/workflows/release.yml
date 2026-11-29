@@ -24,12 +24,18 @@ jobs:
         include:
           - os: macos-15
             target: aarch64-apple-darwin
+          - os: macos-15
+            target: x86_64-apple-darwin
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
           - os: windows-2025
             target: x86_64-pc-windows-msvc
+            msvc_arch: x64
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            msvc_arch: arm64
     env:
       RELEASE_TARGET: ${{ matrix.target }}
     steps:
@@ -67,12 +73,15 @@ jobs:
       - name: Build and test the extracted tarball
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          # Only the macOS builds read this value.
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: scripts/dist.sh --target "$RELEASE_TARGET"
 
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
         with:
-          arch: x64
+          arch: ${{ matrix.msvc_arch }}
       - name: Build and test the extracted ZIP archive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -209,13 +218,15 @@ jobs:
           prefix="rcmake-$RELEASE_VERSION"
           archives=(
             "$prefix-aarch64-apple-darwin.tar.gz"
+            "$prefix-x86_64-apple-darwin.tar.gz"
             "$prefix-x86_64-unknown-linux-gnu.tar.gz"
             "$prefix-aarch64-unknown-linux-gnu.tar.gz"
             "$prefix-x86_64-pc-windows-msvc.zip"
+            "$prefix-aarch64-pc-windows-msvc.zip"
           )
           files=(*)
           if [[ ${#files[@]} -ne $((${#archives[@]} * 2)) ]]; then
-            printf 'Expected four archives and four matching checksum files.\n' >&2
+            printf 'Expected six archives and six matching checksum files.\n' >&2
             exit 1
           fi
           for archive in "${archives[@]}"; do
@@ -301,4 +312,112 @@ jobs:
             gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
           else
             gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag --generate-notes
+          fi
+
+  publish-manifests:
+    name: Publish package manager manifests
+    # A prerelease or build-metadata tag (v0.3.0-rc.1, v0.3.0+1) must not reach package managers.
+    if: github.ref_type == 'tag' && !contains(github.ref_name, '-') && !contains(github.ref_name, '+')
+    needs: [prepare-release, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - id: download
+        uses: actions/download-artifact@v7
+        with:
+          name: manifests
+          path: manifests
+      - name: Update the Homebrew tap and the Scoop bucket
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.TAP_DEPLOY_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::notice::TAP_DEPLOY_TOKEN is not set. The Homebrew tap and the Scoop bucket did not change."
+            exit 0
+          fi
+          gh auth setup-git
+          publish() {
+            local repo="$1" source="$2" destination="$3" clone
+            clone="$(mktemp -d)"
+            gh repo clone "$repo" "$clone" -- --depth 1
+            mkdir -p "$clone/$(dirname "$destination")"
+            cp "$source" "$clone/$destination"
+            git -C "$clone" add -- "$destination"
+            if git -C "$clone" diff --cached --quiet; then
+              echo "::notice::$repo already has the manifest for $RELEASE_TAG."
+              return
+            fi
+            git -C "$clone" \
+              -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "chore: update rcmake to $RELEASE_TAG"
+            git -C "$clone" push origin HEAD
+            echo "::notice::Updated $repo to $RELEASE_TAG."
+          }
+          rc=0
+          publish rcmake/homebrew-tap manifests/homebrew/rcmake.rb Formula/rcmake.rb || rc=1
+          publish rcmake/scoop-bucket manifests/scoop/rcmake.json bucket/rcmake.json || rc=1
+          exit "$rc"
+      - name: Open or update the WinGet pull request
+        # A tap or bucket failure must not stop the WinGet submission.
+        if: ${{ !cancelled() && steps.download.outcome == 'success' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::notice::WINGET_TOKEN is not set. No WinGet pull request was opened."
+            exit 0
+          fi
+          shopt -s nullglob
+          manifest_files=(manifests/winget/*.yaml)
+          (( ${#manifest_files[@]} > 0 ))
+          upstream=microsoft/winget-pkgs
+          version="${RELEASE_TAG#v}"
+          branch="rcmake-$version"
+          owner="$(gh api user --jq .login)"
+          fork="$owner/winget-pkgs"
+          gh repo fork "$upstream" --clone=false
+          if ! gh api "repos/$fork/git/ref/heads/$branch" --silent 2>/dev/null; then
+            # Sync an existing fork with upstream master before creating the branch, and wait for a fresh fork.
+            created=false
+            for _ in 1 2 3 4 5 6; do
+              gh api -X POST "repos/$fork/merge-upstream" -f branch=master --silent 2>/dev/null || true
+              base="$(gh api "repos/$fork/git/ref/heads/master" --jq .object.sha 2>/dev/null || true)"
+              if [[ -n "$base" ]] && gh api "repos/$fork/git/refs" -f ref="refs/heads/$branch" -f sha="$base" --silent; then
+                created=true
+                break
+              fi
+              sleep 10
+            done
+            [[ "$created" == true ]]
+          fi
+          for file in "${manifest_files[@]}"; do
+            path="manifests/r/Rcmake/Rcmake/$version/$(basename "$file")"
+            content="$(base64 -w 0 "$file")"
+            current=""
+            sha=()
+            if response="$(gh api "repos/$fork/contents/$path?ref=$branch" 2>/dev/null)"; then
+              current="$(jq -r .content <<<"$response" | tr -d '\n')"
+              sha=(-f "sha=$(jq -r .sha <<<"$response")")
+            fi
+            if [[ "$current" != "$content" ]]; then
+              gh api -X PUT "repos/$fork/contents/$path" --silent \
+                -f message="Add Rcmake.Rcmake $version ($(basename "$file"))" \
+                -f content="$content" -f branch="$branch" ${sha[@]+"${sha[@]}"}
+            fi
+          done
+          existing="$(gh pr list --repo "$upstream" --state all --head "$branch" \
+            --json url,headRepositoryOwner \
+            | jq -r --arg owner "$owner" 'map(select(.headRepositoryOwner.login == $owner)) | .[0].url // ""')"
+          if [[ -n "$existing" ]]; then
+            echo "::notice::The WinGet pull request for $version is $existing."
+          else
+            url="$(gh pr create --repo "$upstream" --base master --head "$owner:$branch" \
+              --title "New version: Rcmake.Rcmake version $version" \
+              --body "Release notes: https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG")"
+            echo "::notice::Opened the WinGet pull request $url."
           fi

@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -35,6 +36,23 @@ SAMPLE_HASHES = {
     "rcmake-0.2.2-aarch64-unknown-linux-gnu.tar.gz": "3" * 64,
     "rcmake-0.2.2-x86_64-pc-windows-msvc.zip": "a" * 63 + "f",
 }
+
+
+SIX_TARGET_TRIPLES = (
+    ("aarch64-apple-darwin", "tar.gz"),
+    ("x86_64-apple-darwin", "tar.gz"),
+    ("x86_64-unknown-linux-gnu", "tar.gz"),
+    ("aarch64-unknown-linux-gnu", "tar.gz"),
+    ("x86_64-pc-windows-msvc", "zip"),
+    ("aarch64-pc-windows-msvc", "zip"),
+)
+
+
+def six_target_hashes(version: str) -> dict[str, str]:
+    return {
+        f"rcmake-{version}-{triple}.{ext}": digit * 64
+        for digit, (triple, ext) in zip("abcdef", SIX_TARGET_TRIPLES)
+    }
 
 
 def make_checksums_text(entries: dict[str, str], *, binary_star: bool = False) -> str:
@@ -363,6 +381,154 @@ class GenerateManifestsTests(unittest.TestCase):
                 "https://github.com/rcmake/rcmake/releases/tag/v0.2.2",
             )
             self.assertEqual(loc_doc["ManifestType"], "defaultLocale")
+
+    def generate(self, version: str, hashes: dict[str, str]) -> tuple[int, str]:
+        self.checksums_file.write_text(make_checksums_text(hashes), encoding="utf-8")
+        code, _, stderr = self.run_cli(
+            "--version", version, "--checksums", str(self.checksums_file), "--out-dir", str(self.out_dir)
+        )
+        return code, stderr
+
+    def test_six_target_release_covers_every_architecture(self) -> None:
+        code, stderr = self.generate("0.3.0", six_target_hashes("0.3.0"))
+        self.assertEqual(code, 0, msg=stderr)
+        releases = "https://github.com/rcmake/rcmake/releases/download/v0.3.0"
+
+        formula = (self.out_dir / "homebrew" / "rcmake.rb").read_text(encoding="utf-8")
+        macos = formula.split("  on_macos do\n")[1].split("  on_linux do\n")[0]
+        self.assertEqual(
+            macos,
+            "    on_arm do\n"
+            f'      url "{releases}/rcmake-0.3.0-aarch64-apple-darwin.tar.gz"\n'
+            f'      sha256 "{"a" * 64}"\n'
+            "    end\n"
+            "\n"
+            "    on_intel do\n"
+            f'      url "{releases}/rcmake-0.3.0-x86_64-apple-darwin.tar.gz"\n'
+            f'      sha256 "{"b" * 64}"\n'
+            "    end\n"
+            "  end\n"
+            "\n",
+        )
+        self.assertNotIn("depends_on arch:", formula)
+
+        scoop = json.loads((self.out_dir / "scoop" / "rcmake.json").read_text(encoding="utf-8"))
+        for arch, triple, digit in (
+            ("64bit", "x86_64-pc-windows-msvc", "e"),
+            ("arm64", "aarch64-pc-windows-msvc", "f"),
+        ):
+            with self.subTest(arch=arch):
+                self.assertEqual(
+                    scoop["architecture"][arch],
+                    {
+                        "url": f"{releases}/rcmake-0.3.0-{triple}.zip",
+                        "hash": digit * 64,
+                        "extract_dir": f"rcmake-0.3.0-{triple}",
+                    },
+                )
+                self.assertEqual(
+                    scoop["autoupdate"]["architecture"][arch],
+                    {
+                        "url": f"https://github.com/rcmake/rcmake/releases/download/v$version/rcmake-$version-{triple}.zip",
+                        "extract_dir": f"rcmake-$version-{triple}",
+                    },
+                )
+
+        if shutil.which("ruby"):
+            installer = self.out_dir / "winget" / "Rcmake.Rcmake.installer.yaml"
+            result = subprocess.run(
+                ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load_file(ARGV[0]))", str(installer)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+            document = json.loads(result.stdout)
+            self.assertNotIn("NestedInstallerFiles", document)
+            self.assertEqual(
+                document["Installers"],
+                [
+                    {
+                        "Architecture": arch,
+                        "InstallerUrl": f"{releases}/rcmake-0.3.0-{triple}.zip",
+                        "InstallerSha256": digit.upper() * 64,
+                        "NestedInstallerFiles": [
+                            {
+                                "RelativeFilePath": f"rcmake-0.3.0-{triple}\\bin\\{tool}.exe",
+                                "PortableCommandAlias": tool,
+                            }
+                            for tool in ("rcmake", "rcmake-lsp", "rcmake-verify")
+                        ],
+                    }
+                    for arch, triple, digit in (
+                        ("x64", "x86_64-pc-windows-msvc", "e"),
+                        ("arm64", "aarch64-pc-windows-msvc", "f"),
+                    )
+                ],
+            )
+
+    def test_release_0_3_0_and_later_requires_all_six_archives(self) -> None:
+        for version in ("0.3.0-rc.1", "0.3.0", "0.10.0", "1.0.0"):
+            for triple in ("x86_64-apple-darwin", "aarch64-pc-windows-msvc"):
+                with self.subTest(version=version, missing=triple):
+                    hashes = six_target_hashes(version)
+                    missing = next(name for name in hashes if triple in name)
+                    del hashes[missing]
+                    code, stderr = self.generate(version, hashes)
+                    self.assertNotEqual(code, 0)
+                    self.assertIn(missing, stderr)
+                    self.assertFalse(self.out_dir.exists())
+
+    def test_release_before_0_3_0_can_add_the_new_archives(self) -> None:
+        code, stderr = self.generate("0.2.2", six_target_hashes("0.2.2"))
+        self.assertEqual(code, 0, msg=stderr)
+        scoop = json.loads((self.out_dir / "scoop" / "rcmake.json").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(scoop["architecture"]), ["64bit", "arm64"])
+        self.assertIn("on_intel do", (self.out_dir / "homebrew" / "rcmake.rb").read_text(encoding="utf-8"))
+
+    def test_checked_in_manifests_match_the_generator(self) -> None:
+        formula = (PACKAGING_DIR / "homebrew" / "rcmake.rb").read_text(encoding="utf-8")
+        scoop = json.loads((PACKAGING_DIR / "scoop" / "rcmake.json").read_text(encoding="utf-8"))
+        hashes = {
+            url.rsplit("/", 1)[1]: digest
+            for url, digest in re.findall(r'url "(\S+)"\n\s+sha256 "([0-9a-f]{64})"', formula)
+        }
+        hashes.update(
+            (entry["url"].rsplit("/", 1)[1], entry["hash"]) for entry in scoop["architecture"].values()
+        )
+        self.checksums_file.write_text(make_checksums_text(hashes), encoding="utf-8")
+        code, _, stderr = self.run_cli(
+            "--version",
+            scoop["version"],
+            "--checksums",
+            str(self.checksums_file),
+            "--out-dir",
+            str(PACKAGING_DIR),
+            "--check",
+        )
+        self.assertEqual(code, 0, msg=stderr)
+
+    def test_release_workflow_and_installers_name_the_same_targets(self) -> None:
+        workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        expected = sorted(gen.TARGETS.values())
+        built = re.findall(r"^            target: (\S+)$", workflow, re.MULTILINE)
+        self.assertEqual(sorted(built), sorted(triple for triple, _ in expected))
+        verified = re.findall(r'^            "\$prefix-(.+?)\.(tar\.gz|zip)"$', workflow, re.MULTILINE)
+        self.assertEqual(sorted(verified), expected)
+
+        install_sh = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
+        install_ps1 = (ROOT / "scripts" / "install.ps1").read_text(encoding="utf-8")
+        cargo = (ROOT / "crates" / "rcmake-cli" / "Cargo.toml").read_text(encoding="utf-8")
+        for triple, ext in expected:
+            with self.subTest(target=triple):
+                if ext == "zip":
+                    self.assertIn(f"'{triple}'", install_ps1)
+                    self.assertIn(
+                        f'[package.metadata.binstall.overrides.{triple}]\npkg-fmt = "zip"', cargo
+                    )
+                else:
+                    self.assertIn(f"target={triple} ;;", install_sh)
 
     def test_checked_in_manifests_are_valid(self) -> None:
         homebrew = PACKAGING_DIR / "homebrew" / "rcmake.rb"

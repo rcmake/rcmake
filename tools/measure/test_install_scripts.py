@@ -7,6 +7,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import stat
@@ -341,6 +342,7 @@ class InstallShTests(unittest.TestCase):
             ("Linux", "aarch64"): "aarch64-unknown-linux-gnu",
             ("Linux", "arm64"): "aarch64-unknown-linux-gnu",
             ("Darwin", "arm64"): "aarch64-apple-darwin",
+            ("Darwin", "x86_64"): "x86_64-apple-darwin",
         }.get((os.uname().sysname, os.uname().machine))
         if host is None:
             self.skipTest("No release archive for this host.")
@@ -399,6 +401,53 @@ class InstallShTests(unittest.TestCase):
         urls = log.read_text(encoding="utf-8").splitlines()
         self.assertEqual(urls[0], "https://github.com/rcmake/rcmake/releases/latest/download/SHA256SUMS.txt")
         self.assertIn("/latest/download/rcmake-0.2.0-", urls[1])
+
+    def test_release_download_selects_the_archive_for_each_host(self) -> None:
+        fake_bin = self.root / "fake-bin"
+        fake_bin.mkdir()
+        log = self.root / "curl.log"
+        curl = fake_bin / "curl"
+        uname = fake_bin / "uname"
+        for sysname, machine, target in (
+            ("Darwin", "arm64", "aarch64-apple-darwin"),
+            ("Darwin", "x86_64", "x86_64-apple-darwin"),
+            ("Linux", "x86_64", "x86_64-unknown-linux-gnu"),
+            ("Linux", "aarch64", "aarch64-unknown-linux-gnu"),
+        ):
+            with self.subTest(host=(sysname, machine)):
+                # The fake curl serves only the checksums, so the archive download fails.
+                sums = "".join(
+                    f"{'0' * 64}  rcmake-0.3.0-{triple}.tar.gz\n"
+                    for triple in (
+                        "aarch64-apple-darwin",
+                        "x86_64-apple-darwin",
+                        "x86_64-unknown-linux-gnu",
+                        "aarch64-unknown-linux-gnu",
+                    )
+                )
+                curl.write_text(
+                    "#!/bin/sh\n"
+                    'while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; https://*) url="$1" ;; esac; shift; done\n'
+                    f'printf "%s\\n" "$url" >> "{log}"\n'
+                    'case "$url" in */SHA256SUMS.txt) ;; *) exit 22 ;; esac\n'
+                    f'printf "%s" "{sums}" > "$out"\n',
+                    encoding="utf-8",
+                )
+                curl.chmod(0o755)
+                uname.write_text(
+                    f'#!/bin/sh\ncase "$1" in -s) echo {sysname} ;; -m) echo {machine} ;; esac\n',
+                    encoding="utf-8",
+                )
+                uname.chmod(0o755)
+                log.unlink(missing_ok=True)
+                res = self.run_install(path_entries=[str(fake_bin)])
+                self.assertNotEqual(res.returncode, 0)
+                self.assertEqual(
+                    log.read_text(encoding="utf-8").splitlines()[-1],
+                    "https://github.com/rcmake/rcmake/releases/latest/download/"
+                    f"rcmake-0.3.0-{target}.tar.gz",
+                    res.stderr,
+                )
 
     def test_version_argument_errors(self) -> None:
         archive = _make_fake_archive(self.archives)
@@ -1287,6 +1336,10 @@ class InstallPs1Tests(unittest.TestCase):
         for needle in (
             "https://github.com/rcmake/rcmake/releases",
             "x86_64-pc-windows-msvc",
+            "aarch64-pc-windows-msvc",
+            "RuntimeInformation]::OSArchitecture",
+            "$env:PROCESSOR_ARCHITEW6432",
+            "$env:PROCESSOR_ARCHITECTURE",
             "Get-FileHash -Algorithm SHA256",
             "System.IO.Compression.FileSystem",
             "[IO.Compression.ZipFile]::OpenRead",
@@ -1333,6 +1386,56 @@ class InstallPs1Tests(unittest.TestCase):
         self.assertNotRegex(content, r"\[IO\.Path\]::GetFullPath\([^,)]+,")
         # Never recursively wipe share\doc\rcmake during uninstall (preserve user files).
         self.assertNotIn("Remove-Item -LiteralPath $docDir -Recurse", content)
+
+    def test_pwsh_download_selects_the_archive_for_the_host_if_available(self) -> None:
+        pwsh = shutil.which("pwsh")
+        if pwsh is None:
+            self.skipTest("pwsh is not installed")
+        host = {"arm64": "aarch64", "aarch64": "aarch64", "x86_64": "x86_64", "amd64": "x86_64"}.get(
+            platform.machine().lower()
+        )
+        if host is None:
+            self.skipTest("No release archive for this host.")
+
+        web_request = "Invoke-WebRequest -Uri $Uri -OutFile $Destination -UseBasicParsing -TimeoutSec 600"
+        source = INSTALL_PS1.read_text(encoding="utf-8")
+        self.assertIn(web_request, source)
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            served = root / "served"
+            served.mkdir()
+            # The download serves only the checksums, so the archive download fails.
+            script = root / "install.ps1"
+            script.write_text(
+                source.replace(
+                    web_request,
+                    "Copy-Item -LiteralPath (Join-Path $env:FAKE_SERVED (Split-Path -Leaf $Uri)) "
+                    "-Destination $Destination",
+                ),
+                encoding="utf-8",
+            )
+            for version, published, expected in (
+                ("0.3.0", ("x86_64", "aarch64"), host),
+                ("0.2.2", ("x86_64",), "x86_64"),
+            ):
+                (served / "SHA256SUMS.txt").write_text(
+                    "".join(f"{'0' * 64}  rcmake-{version}-{arch}-pc-windows-msvc.zip\n" for arch in published),
+                    encoding="ascii",
+                )
+                for arguments in ((), ("-Version", version)):
+                    with self.subTest(version=version, arguments=arguments):
+                        result = subprocess.run(
+                            [pwsh, "-NoProfile", "-NonInteractive", "-File", str(script),
+                             "-Prefix", str(root / "prefix"), *arguments],
+                            env={**os.environ, "FAKE_SERVED": str(served), "NO_COLOR": "1"},
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                            text=True,
+                            timeout=60,
+                        )
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn(f"Download rcmake-{version}-{expected}-pc-windows-msvc.zip.", result.stdout,
+                                      result.stderr)
 
     def test_pwsh_syntax_if_available(self) -> None:
         pwsh = shutil.which("pwsh")

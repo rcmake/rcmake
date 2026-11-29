@@ -56,7 +56,7 @@ HOME_PATH_EXAMPLES = {
 }
 HYGIENE_SUFFIXES = {
     ".bash", ".bat", ".cfg", ".cmake", ".cmd", ".conf", ".env", ".fish",
-    ".ini", ".js", ".json", ".md", ".mdx", ".mk", ".pl", ".plist", ".ps1",
+    ".ini", ".js", ".json", ".md", ".mdx", ".mk", ".nix", ".pl", ".plist", ".ps1",
     ".py", ".rb", ".rst", ".sh", ".toml", ".ts", ".txt", ".xml", ".yaml",
     ".yml", ".zsh",
 }

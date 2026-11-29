@@ -1101,3 +1101,11 @@ Rcmake calls the safe API and adds no foreign-function declarations. The [licenc
 Users of VS Code, Cursor, Windsurf, and Zed previously needed third-party extensions and manual LSP client wiring to use `rcmake-lsp` and `rcmake --debugger`.
 
 Add standalone first-party extensions under `editors/vscode/` (bundled via `esbuild` with `vscode-languageclient`, TextMate highlighting, zero-config `rcmake-lsp` discovery, preset selection, `compile_commands.json` sync, and native DAP pipe support gated by Workspace Trust) and `editors/zed/` (standalone `wasm32` crate using `zed_extension_api` 0.7.0 and `tree-sitter-cmake` v0.7.6, excluded from the root Cargo workspace via `exclude = ["editors/zed"]`). All direct and transitive extension dependencies use `MIT`, `ISC`, or `Apache-2.0` and are recorded in `docs/PRIOR_ART.md` and `THIRD_PARTY_NOTICES.md`.
+
+## ADR-059 Six-target release matrix, Nix flake, cargo-binstall metadata, and automated manifest publishing
+
+Extend ADR-052 to six release targets from `0.3.0` onward by adding Intel macOS (`x86_64-apple-darwin`, cross-compiled on `macos-15` with `MACOSX_DEPLOYMENT_TARGET=11.0`) and Windows ARM64 (`aarch64-pc-windows-msvc`, built natively on `windows-11-arm` with `ilammy/msvc-dev-cmd` `arch: arm64`), while keeping `< 0.3.0` four-target manifest generation and `install.ps1` ARM64-to-x64 fallback intact.
+
+Add a root Nix flake (`flake.nix`, `flake.lock`) using pinned `NixOS/nixpkgs` (`nixos-unstable` plus `nixpkgs-26.05-darwin` solely for `x86_64-darwin`) and `oxalica/rust-overlay` (`MIT` inputs, following root `nixpkgs`) to build with `rust-toolchain.toml`. The default `rcmake` package keeps compatibility symlinks, `ccmake.1`, and `share/cmake-4.5` inside `libexec/rcmake/` so it coexists cleanly with `nixpkgs#cmake`; `rcmake-dropin` layers `cmake`, `ctest`, `cpack`, `ccmake`, and `ccmake.1` via `symlinkJoin`.
+
+Add `[package.metadata.binstall]` to `crates/rcmake-cli/Cargo.toml` (documenting its single-binary `RCMAKE_VENDORED_DATA_ROOT` limitation in `packaging/README.md`) and add a tag-only, non-prerelease `publish-manifests` job to `.github/workflows/release.yml` gated on optional `TAP_DEPLOY_TOKEN` and `WINGET_TOKEN` secrets.

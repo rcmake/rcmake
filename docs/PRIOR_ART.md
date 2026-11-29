@@ -10,6 +10,7 @@ The crate versions and licence expressions below come from the locked Cargo grap
 - [Internal workspace crates](#internal-workspace-crates)
 - [Windows host and 7-Zip support](#windows-host-and-7-zip-support)
 - [Editor extension dependencies](#editor-extension-dependencies)
+- [Nix flake inputs](#nix-flake-inputs)
 
 ## Vendored third-party assets
 
@@ -143,3 +144,13 @@ The standalone editor extensions in `editors/vscode/` and `editors/zed/` are not
 | `@types/node`, `@types/vscode` | `20.19.43`, `1.85.0` | `MIT` | `editors/vscode/package.json` | TypeScript declarations for Node and the VS Code Extension API (dev-only) |
 | `zed_extension_api` | `0.7.0` | `Apache-2.0` | `editors/zed/Cargo.toml` | Zed WebAssembly extension host API for `rcmake-lsp` discovery and release download |
 | `tree-sitter-cmake` | `v0.7.6` (`a3ec2b2144daf7132e7ee824d8cab9610523d10f`) | `MIT` | `editors/zed/extension.toml` | CMake Tree-sitter grammar fetched by Zed for highlighting, brackets, indents, and outline |
+
+## Nix flake inputs
+
+The root [`flake.nix`](../flake.nix) and [`flake.lock`](../flake.lock) are build-time packaging definitions outside the Cargo workspace. Their pinned upstream inputs are recorded below.
+
+| Input | Pinned revision | SPDX licence | Location | Purpose |
+| --- | --- | --- | --- | --- |
+| `NixOS/nixpkgs` (`nixos-unstable`) | `e713fda5ec9fad59317d86214b1ee646a11896ea` | `MIT` | `flake.nix`, `flake.lock` | Build environment, `makeRustPlatform`, `symlinkJoin`, and smoke-check tools for Linux and `aarch64-darwin` |
+| `NixOS/nixpkgs` (`nixpkgs-26.05-darwin`) | `0732118be1a711f9188b85151bf9e5e0428b6171` | `MIT` | `flake.nix`, `flake.lock` | Last Nixpkgs branch with `x86_64-darwin` support, read only when building for Intel macOS |
+| `oxalica/rust-overlay` | `2218bb2a9ebb59adb5280d7be8e67ac792d26a01` | `MIT` | `flake.nix`, `flake.lock` | Resolve the pinned Rust toolchain from `rust-toolchain.toml` (`nixpkgs` follows root `nixpkgs`) |
