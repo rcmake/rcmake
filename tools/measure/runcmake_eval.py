@@ -85,7 +85,11 @@ WINDOWS_ONLY = VS_SUITES | frozenset("""
     CMP0194 CMP0212 CPack_NuGet CPack_WIX MSVCDebugInformationFormat MSVCDefaultFlags
     MSVCRuntimeChecks MSVCRuntimeLibrary MSVCRuntimeTypeInfo Win32GenEx
 """.split())
-POSIX_ONLY = frozenset("Byproducts CMP0152 CPackSymlinks PositionIndependentCode RuntimePath SymlinkTrees".split())
+# FindPkgConfig_IMPORTED_TARGET.cmake:80 expects the POSIX or MinGW lib*.a name.
+# MSVC finds the .lib file, so the upstream reference check fails on this runner.
+POSIX_ONLY = frozenset(
+    "Byproducts CMP0152 CPackSymlinks FindPkgConfig PositionIndependentCode RuntimePath SymlinkTrees".split()
+)
 EXTERNAL_SUITES = frozenset("""
     Android Autogen_2 Autogen_3 Autogen_4 Autogen_5 Autogen_6 Autogen_7 CMP0104 CMP0129
     CPack_APK CSharpCustomCommand CSharpReferenceImport CTestCoverage CTestResourceAllocation

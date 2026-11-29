@@ -1262,10 +1262,10 @@ jobs:
                 Remove-Item Env:MSBuildEnableWorkloadResolver -ErrorAction SilentlyContinue
               }
               $ErrorActionPreference = 'Continue'
-              $output = @(& MSBuild.exe $ProbeProj /nologo /t:Ping /v:minimal 2>&1)
+              $output = @(& MSBuild.exe $ProbeProj /nologo /restore /t:Build /v:minimal /nr:false /p:UseSharedCompilation=false 2>&1)
               $exitCode = $LASTEXITCODE
               $outputText = ($output | Out-String).Trim()
-              if ($exitCode -eq 0) {
+              if ($exitCode -eq 0 -and $outputText -notmatch '\bMSB4018\b') {
                 $probeLine = $output | ForEach-Object { $_.ToString().Trim() } |
                   Where-Object { $_ -like 'PROBE_SDK=*' } | Select-Object -Last 1
                 if ($probeLine -and $probeLine -match '^PROBE_SDK=([^|]+)\|(.+)$') {
@@ -1286,7 +1286,7 @@ jobs:
                 return @{
                   Ok     = $false
                   Output = $outputText
-                  Error  = "MSBuild Ping succeeded without PROBE_SDK marker. Output: $outputText"
+                  Error  = "MSBuild restore and build succeeded without PROBE_SDK marker. Output: $outputText"
                 }
               }
               return @{ Ok = $false; Output = $outputText; Error = $outputText }
@@ -1347,7 +1347,7 @@ jobs:
                 $sdksPath = Join-Path (Join-Path $sdkBase $verStr) 'Sdks'
                 $netSdkProps = Join-Path $sdksPath 'Microsoft.NET.Sdk\Sdk\Sdk.props'
                 if (Test-Path -LiteralPath $netSdkProps) {
-                  $isPreferredBand = [int]($msbuildMajor -lt 18 -and $major -eq 9 -and $minor -eq 0 -and $patch -ge 300 -and $patch -lt 400)
+                  $isPreferredBand = [int]($msbuildMajor -lt 18 -and $major -eq 8)
                   [PSCustomObject]@{
                     IsPreferredBand = $isPreferredBand
                     Major           = $major
@@ -1371,39 +1371,27 @@ jobs:
             }
             $selected = $null
             $disableWorkloadResolver = $false
-            $sawWorkloadFailure = $false
             $lastError = ''
             $probeDir = Join-Path $env:RUNNER_TEMP ("msbuild-sdk-probe-" + [Guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Path $probeDir -Force | Out-Null
             try {
-              foreach ($cand in $candidates) {
-                $probeProj = Join-Path $probeDir "probe-$($cand.Major).csproj"
-                $probeXml = "<Project Sdk=`"Microsoft.NET.Sdk`"><PropertyGroup><TargetFramework>net$($cand.Major).0</TargetFramework></PropertyGroup><Target Name=`"Ping`"><Message Importance=`"High`" Text=`"PROBE_SDK=`$(NETCoreSdkVersion)|`$(MicrosoftNETBuildTasksDirectoryRoot)`" /></Target></Project>"
-                Set-Content -LiteralPath $probeProj -Value $probeXml -Encoding utf8
-                $res = Invoke-SdkProbe $cand $probeProj $false
-                if ($res.Ok) {
-                  $selected = $cand
-                  $disableWorkloadResolver = $false
-                  break
-                }
-                if ($res.Output -match 'WorkloadAutoImportPropsLocator') {
-                  $sawWorkloadFailure = $true
-                }
-                $lastError = $res.Error
-              }
-              if (-not $selected -and $sawWorkloadFailure) {
+              foreach ($disableResolver in @($false, $true)) {
                 foreach ($cand in $candidates) {
-                  $probeProj = Join-Path $probeDir "probe-$($cand.Major).csproj"
-                  $probeXml = "<Project Sdk=`"Microsoft.NET.Sdk`"><PropertyGroup><TargetFramework>net$($cand.Major).0</TargetFramework></PropertyGroup><Target Name=`"Ping`"><Message Importance=`"High`" Text=`"PROBE_SDK=`$(NETCoreSdkVersion)|`$(MicrosoftNETBuildTasksDirectoryRoot)`" /></Target></Project>"
+                  $candidateDir = Join-Path $probeDir ([Guid]::NewGuid().ToString('N'))
+                  New-Item -ItemType Directory -Path $candidateDir | Out-Null
+                  $probeProj = Join-Path $candidateDir 'probe.csproj'
+                  $probeXml = "<Project Sdk=`"Microsoft.NET.Sdk`"><PropertyGroup><TargetFramework>net$($cand.Major).0</TargetFramework><OutputType>Library</OutputType></PropertyGroup><Target Name=`"ReportSdk`" AfterTargets=`"Build`"><Message Importance=`"High`" Text=`"PROBE_SDK=`$(NETCoreSdkVersion)|`$(MicrosoftNETBuildTasksDirectoryRoot)`" /></Target></Project>"
                   Set-Content -LiteralPath $probeProj -Value $probeXml -Encoding utf8
-                  $res = Invoke-SdkProbe $cand $probeProj $true
+                  Set-Content -LiteralPath (Join-Path $candidateDir 'Probe.cs') -Value 'internal class Probe { }' -Encoding utf8
+                  $res = Invoke-SdkProbe $cand $probeProj $disableResolver
                   if ($res.Ok) {
                     $selected = $cand
-                    $disableWorkloadResolver = $true
+                    $disableWorkloadResolver = $disableResolver
                     break
                   }
                   $lastError = $res.Error
                 }
+                if ($selected) { break }
               }
             } finally {
               Remove-Item -LiteralPath $probeDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -1435,45 +1423,6 @@ jobs:
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           }
-          # pkg-config only lets upstream RunCMake register FindPkgConfig, so every failure in
-          # this block gives a warning and never stops the shard. Use the native MinGW pkgconf
-          # of MSYS2 (pacman downloads over HTTPS and checks the package signature). The MSYS2
-          # and Strawberry bin directories also hold compilers, so copy only pkg-config and its
-          # library to a new directory, and run it once before PATH gets that directory.
-          try {
-            if (-not (Get-Command pkg-config.exe -ErrorAction SilentlyContinue)) {
-              $mingw = 'C:\msys64\mingw64\bin'
-              $candidates = @("$mingw\pkg-config.exe", "$mingw\pkgconf.exe", 'C:\Strawberry\c\bin\pkg-config.exe')
-              $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-              $pacman = 'C:\msys64\usr\bin\pacman.exe'
-              if (-not $found -and (Test-Path $pacman)) {
-                & $pacman -S --noconfirm --needed mingw-w64-x86_64-pkgconf
-                if ($LASTEXITCODE -ne 0) {
-                  & $pacman -Sy --noconfirm --needed mingw-w64-x86_64-pkgconf
-                }
-                $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-              }
-              if ($found) {
-                $shim = Join-Path $env:RUNNER_TEMP 'pkg-config-bin'
-                New-Item -ItemType Directory -Force -Path $shim | Out-Null
-                Copy-Item -LiteralPath $found -Destination (Join-Path $shim 'pkg-config.exe')
-                Get-ChildItem -LiteralPath (Split-Path $found) -Filter 'libpkgconf*.dll' |
-                  Copy-Item -Destination $shim
-                $version = & (Join-Path $shim 'pkg-config.exe') --version
-                if ($LASTEXITCODE -eq 0) {
-                  Write-Host "Using pkg-config $version from $found"
-                  $shim | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-                } else {
-                  Write-Host "::warning::pkg-config from $found does not run; FindPkgConfig stays unregistered."
-                }
-              } else {
-                Write-Host "::warning::No native pkg-config was found or installed; FindPkgConfig stays unregistered."
-              }
-            }
-          } catch {
-            Write-Host "::warning::pkg-config setup failed: $_; FindPkgConfig stays unregistered."
-          }
-          $global:LASTEXITCODE = 0
           if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
             $wix = Get-ChildItem "${env:ProgramFiles(x86)}" -Directory -Filter 'WiX Toolset v3.*' |
               Sort-Object Name -Descending | Select-Object -First 1

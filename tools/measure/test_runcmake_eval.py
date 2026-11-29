@@ -340,6 +340,15 @@ class VisualStudioRegistrationTests(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
 
+    def test_find_pkg_config_runs_only_on_posix_profiles(self):
+        suite = self.work / "FindPkgConfig"
+        suite.mkdir()
+        (suite / "RunCMakeTest.cmake").touch()
+        self.assertNotIn("FindPkgConfig", runcmake_eval.profile_suites(self.work, "windows"))
+        for profile in ("linux", "all-macos"):
+            with self.subTest(profile=profile):
+                self.assertIn("FindPkgConfig", runcmake_eval.profile_suites(self.work, profile))
+
     def test_windows_environment_keeps_visual_studio_and_system_variables(self):
         required = {
             "TEMP", "TMP", "WINDIR", "ALLUSERSPROFILE", "CommonProgramFiles", "CommonProgramFiles(x86)",
