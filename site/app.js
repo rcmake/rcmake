@@ -1,7 +1,7 @@
 /* rcmake shared site helpers. Plain ES module, importable in Node. MIT OR Apache-2.0. */
 
 const STATUSES = ["pass", "partial", "fail", "pending"];
-const ICON_BY_STATUS = { pass: "i-check", partial: "i-differs", fail: "i-cross", pending: "i-pending" };
+const ICON_BY_STATUS = { pass: "i-check", partial: "i-differs", fail: "i-cross", pending: "i-unmeasured" };
 
 export const TRACK_LABELS = Object.freeze({
   coreConformance: "Core suites",

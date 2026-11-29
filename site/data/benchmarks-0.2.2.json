@@ -1,0 +1,212 @@
+{
+  "commit": "0e9111c5887f644078ad565814cd061505ef4ce0",
+  "binarySha256": "5960468516d8e5a881adc59a860ec82230697ae484a3133c967bb7381c522861",
+  "rcmakeVersion": "0.2.2",
+  "targetCmakeVersion": "4.5.1",
+  "hardware": "Apple M1",
+  "memoryGiB": 16.0,
+  "benchEval": [
+    {
+      "name": "-P var-expansion",
+      "speedup": 1.817982456140351,
+      "rcmakeMedianMs": 27.36,
+      "rcmakePeakRssMiB": 4.2,
+      "cmakeMedianMs": 49.74,
+      "cmakePeakRssMiB": 11.0
+    },
+    {
+      "name": "-P lists",
+      "speedup": 3.510925151092515,
+      "rcmakeMedianMs": 21.51,
+      "rcmakePeakRssMiB": 5.4,
+      "cmakeMedianMs": 75.52,
+      "cmakePeakRssMiB": 12.5
+    },
+    {
+      "name": "-P foreach-while",
+      "speedup": 2.5075914423740513,
+      "rcmakeMedianMs": 28.98,
+      "rcmakePeakRssMiB": 4.2,
+      "cmakeMedianMs": 72.67,
+      "cmakePeakRssMiB": 11.6
+    },
+    {
+      "name": "-P regex",
+      "speedup": 3.311486486486486,
+      "rcmakeMedianMs": 14.8,
+      "rcmakePeakRssMiB": 5.1,
+      "cmakeMedianMs": 49.01,
+      "cmakePeakRssMiB": 11.2
+    },
+    {
+      "name": "-P string-json",
+      "speedup": 2.841458245019076,
+      "rcmakeMedianMs": 94.36,
+      "rcmakePeakRssMiB": 5.2,
+      "cmakeMedianMs": 268.12,
+      "cmakePeakRssMiB": 12.2
+    },
+    {
+      "name": "-P math",
+      "speedup": 3.7629826897470044,
+      "rcmakeMedianMs": 30.04,
+      "rcmakePeakRssMiB": 4.3,
+      "cmakeMedianMs": 113.04,
+      "cmakePeakRssMiB": 11.3
+    },
+    {
+      "name": "-P function-calls",
+      "speedup": 2.4325620767494356,
+      "rcmakeMedianMs": 35.44,
+      "rcmakePeakRssMiB": 4.5,
+      "cmakeMedianMs": 86.21,
+      "cmakePeakRssMiB": 10.9
+    },
+    {
+      "name": "-E tar cf (tar)",
+      "speedup": 13.145796495740234,
+      "rcmakeMedianMs": 62.21,
+      "rcmakePeakRssMiB": 14.9,
+      "cmakeMedianMs": 817.8,
+      "cmakePeakRssMiB": 10.0
+    },
+    {
+      "name": "-E tar czf (tgz)",
+      "speedup": 12.26726985494758,
+      "rcmakeMedianMs": 69.63,
+      "rcmakePeakRssMiB": 5.0,
+      "cmakeMedianMs": 854.17,
+      "cmakePeakRssMiB": 10.3
+    },
+    {
+      "name": "-E tar xf (tar)",
+      "speedup": 1.2277831247994866,
+      "rcmakeMedianMs": 187.02,
+      "rcmakePeakRssMiB": 7.8,
+      "cmakeMedianMs": 229.62,
+      "cmakePeakRssMiB": 10.3
+    },
+    {
+      "name": "-E tar xf (tgz)",
+      "speedup": 1.0315840859165242,
+      "rcmakeMedianMs": 204.85,
+      "rcmakePeakRssMiB": 7.9,
+      "cmakeMedianMs": 211.32,
+      "cmakePeakRssMiB": 10.4
+    },
+    {
+      "name": "-E sha256sum (64 MiB)",
+      "speedup": 5.390255439924314,
+      "rcmakeMedianMs": 42.28,
+      "rcmakePeakRssMiB": 3.3,
+      "cmakeMedianMs": 227.9,
+      "cmakePeakRssMiB": 9.3
+    },
+    {
+      "name": "-E copy_directory",
+      "speedup": 1.3004507354104067,
+      "rcmakeMedianMs": 252.92,
+      "rcmakePeakRssMiB": 3.6,
+      "cmakeMedianMs": 328.91,
+      "cmakePeakRssMiB": 9.4
+    },
+    {
+      "name": "configure 100 targets (cold)",
+      "speedup": 1.2068258590564938,
+      "rcmakeMedianMs": 429.25,
+      "rcmakePeakRssMiB": 38.9,
+      "cmakeMedianMs": 518.03,
+      "cmakePeakRssMiB": 36.0
+    },
+    {
+      "name": "configure 100 targets (warm)",
+      "speedup": 1.9166200961216049,
+      "rcmakeMedianMs": 89.47,
+      "rcmakePeakRssMiB": 24.5,
+      "cmakeMedianMs": 171.48,
+      "cmakePeakRssMiB": 22.7
+    },
+    {
+      "name": "configure 500 targets (cold)",
+      "speedup": 2.2369252505492287,
+      "rcmakeMedianMs": 1288.17,
+      "rcmakePeakRssMiB": 142.2,
+      "cmakeMedianMs": 2881.54,
+      "cmakePeakRssMiB": 116.2
+    },
+    {
+      "name": "configure 500 targets (warm)",
+      "speedup": 2.6453464710292383,
+      "rcmakeMedianMs": 933.7,
+      "rcmakePeakRssMiB": 131.6,
+      "cmakeMedianMs": 2469.96,
+      "cmakePeakRssMiB": 114.2
+    },
+    {
+      "name": "corpus zlib 1.3.1 (cold)",
+      "speedup": 1.3328692451093755,
+      "rcmakeMedianMs": 847.54,
+      "rcmakePeakRssMiB": 46.6,
+      "cmakeMedianMs": 1129.66,
+      "cmakePeakRssMiB": 35.9
+    },
+    {
+      "name": "corpus fmt 11.2.0 (cold)",
+      "speedup": 1.1730122276705357,
+      "rcmakeMedianMs": 805.55,
+      "rcmakePeakRssMiB": 42.6,
+      "cmakeMedianMs": 944.92,
+      "cmakePeakRssMiB": 38.2
+    },
+    {
+      "name": "corpus nlohmann/json 3.12.0 (cold)",
+      "speedup": 1.3388173527348435,
+      "rcmakeMedianMs": 441.89,
+      "rcmakePeakRssMiB": 38.8,
+      "cmakeMedianMs": 591.61,
+      "cmakePeakRssMiB": 38.0
+    }
+  ],
+  "benchConfigure": [
+    {
+      "name": "synthetic (cold configure)",
+      "speedup": 1.3343921652381412,
+      "rcmakeMedianMs": 2935.585875005927,
+      "rcmakePeakRssMiB": 40.15625,
+      "cmakeMedianMs": 3917.2227919916622,
+      "cmakePeakRssMiB": 36.359375
+    },
+    {
+      "name": "synthetic (warm probe-cache configure)",
+      "speedup": 7.157719305935433,
+      "rcmakeMedianMs": 522.3607500083745,
+      "rcmakePeakRssMiB": 35.796875,
+      "cmakeMedianMs": 3738.9116249978542,
+      "cmakePeakRssMiB": 35.953125
+    },
+    {
+      "name": "synthetic (incremental-leaf)",
+      "speedup": 2.2438359847920575,
+      "rcmakeMedianMs": 61.45679095061496,
+      "rcmakePeakRssMiB": 24.203125,
+      "cmakeMedianMs": 137.89895904483274,
+      "cmakePeakRssMiB": 21.203125
+    },
+    {
+      "name": "Local FetchContent (cold FetchContent configure)",
+      "speedup": 1.2606262350419173,
+      "rcmakeMedianMs": 332.29466702323407,
+      "rcmakePeakRssMiB": 26.859375,
+      "cmakeMedianMs": 418.8993750140071,
+      "cmakePeakRssMiB": 26.859375
+    },
+    {
+      "name": "Local FetchContent (warm-fetch)",
+      "speedup": 1.7333895199563374,
+      "rcmakeMedianMs": 180.35299994517118,
+      "rcmakePeakRssMiB": 17.34375,
+      "cmakeMedianMs": 312.6219999976456,
+      "cmakePeakRssMiB": 16.359375
+    }
+  ]
+}

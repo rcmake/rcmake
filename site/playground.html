@@ -10,6 +10,8 @@
   <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://rcmake.github.io/rcmake/playground.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://rcmake.github.io/rcmake/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://rcmake.github.io/rcmake/llms-full.txt">
+  <link rel="alternate" type="application/atom+xml" title="rcmake releases" href="https://rcmake.github.io/rcmake/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="rcmake">
   <meta property="og:type" content="website">
@@ -94,7 +96,7 @@
     <symbol id="i-check" viewBox="0 0 20 20"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></symbol>
     <symbol id="i-cross" viewBox="0 0 20 20"><path d="M6 6l8 8M14 6l-8 8"/></symbol>
     <symbol id="i-differs" viewBox="0 0 20 20"><path d="M4 8.5c2-2 4-2 6 0s4 2 6 0M4 12.5c2-2 4-2 6 0s4 2 6 0"/></symbol>
-    <symbol id="i-pending" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5" stroke-dasharray="1.5 2.6"/></symbol>
+    <symbol id="i-unmeasured" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5" stroke-dasharray="1.5 2.6"/></symbol>
     <symbol id="i-copy" viewBox="0 0 20 20"><rect x="7" y="7" width="9" height="9" rx="1.5"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7"/></symbol>
     <symbol id="i-graph" viewBox="0 0 20 20"><circle cx="5" cy="5" r="2"/><circle cx="5" cy="15" r="2"/><circle cx="15" cy="10" r="2"/><path d="M7 5.8l6 3.2M7 14.2l6-3.2"/></symbol>
     <symbol id="i-multi" viewBox="0 0 20 20"><circle cx="5" cy="6" r="1.75"/><circle cx="5" cy="14" r="1.75"/><path d="M7 6h3M7 14h3"/><rect x="11" y="3.5" width="6" height="5" rx="1"/><rect x="11" y="11.5" width="6" height="5" rx="1"/></symbol>
@@ -112,13 +114,13 @@
   <div class="scroll-progress" aria-hidden="true"></div>
   <header class="topbar is-solid">
     <div class="topbar-inner">
-      <a class="brand" href="./index.html" aria-label="rcmake home">
+      <a class="brand" href="./" aria-label="rcmake home">
         <img class="mark-dark" src="./assets/rcmake-mark-dark.svg" alt="" width="22" height="22">
         <img class="mark-light" src="./assets/rcmake-mark.svg" alt="" width="22" height="22">
         <span>rcmake</span>
       </a>
       <nav class="nav" aria-label="Primary">
-        <a class="opt-overview" href="./index.html">Overview</a>
+        <a class="opt-overview" href="./">Overview</a>
         <a href="./playground.html" aria-current="page">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
       </nav>
@@ -137,7 +139,7 @@
     <h1 class="visually-hidden">rcmake playground</h1>
     <noscript>
       <div class="noscript-banner noscript-bench">
-        <strong>JavaScript and WebAssembly are required for the live playground.</strong> This page loads <code>rcmake_wasm.wasm</code> on <code>PureHost</code> to run CMake 4.5.1 configure, <code>Ninja</code> and <code>Ninja Multi-Config</code> generation, diagnostics, and <code>rcmake explain</code> locally in your browser with no server. Enable JavaScript to run it, or read the <a href="./index.html">overview</a>, <a href="./llms.txt">llms.txt</a>, or the <a href="https://github.com/rcmake/rcmake">GitHub repository</a>.
+        <strong>JavaScript and WebAssembly are required for the live playground.</strong> This page loads <code>rcmake_wasm.wasm</code> on <code>PureHost</code> to run CMake 4.5.1 configure, <code>Ninja</code> and <code>Ninja Multi-Config</code> generation, diagnostics, and <code>rcmake explain</code> locally in your browser with no server. Enable JavaScript to run it, or read the <a href="./">overview</a>, <a href="./llms.txt">llms.txt</a>, or the <a href="https://github.com/rcmake/rcmake">GitHub repository</a>.
       </div>
     </noscript>
     <nav class="jump-nav jump-nav-compact" aria-label="Jump to workbench section">
@@ -223,8 +225,22 @@
       </section>
     </div>
     <footer id="playground-legal" class="bench-legal" aria-label="License and notices">
-      <span>MIT OR Apache-2.0. Bundles CMake 4.5.1 Modules/, Templates/, and Help/ under BSD-3-Clause. Not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
-      <span class="bench-legal-links"><a href="./index.html">Overview</a> · <a href="./dashboard.html">Compatibility</a> · <a href="https://github.com/rcmake/rcmake/blob/main/docs/README.md">Docs</a> · <a href="https://github.com/rcmake/rcmake">GitHub</a></span>
+      <span>MIT OR Apache-2.0. The bundled CMake 4.5.1 modules, templates, and help use BSD-3-Clause. Not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
+      <nav class="footer-nav" aria-label="Footer">
+        <a href="./">Overview</a>
+        <a href="./cmake-replacement.html">CMake replacement</a>
+        <a href="./faster-cmake.html">Faster CMake</a>
+        <a href="./cmake-vs-rcmake.html">Compare</a>
+        <a href="./benchmarks.html">Benchmarks</a>
+        <a href="./install.html">Install</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+        <a href="./llms.txt">LLMs.txt</a>
+        <a href="./llms-full.txt">LLMs full</a>
+        <a href="./feed.xml">Atom feed</a>
+        <a href="https://github.com/rcmake/rcmake">GitHub</a>
+        <a href="https://github.com/rcmake/rcmake/blob/main/docs/README.md">Docs</a>
+      </nav>
     </footer>
   </main>
 

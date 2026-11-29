@@ -4,6 +4,31 @@
 
 `rcmake` 0.2.2 contains no copied or translated CMake C++ source code, and the core engine never invokes an upstream `cmake` binary at runtime. The audited Windows process interface in `rcmake-winproc/src/ffi.rs` contains the only project `unsafe` blocks. External Rust crates such as `rustix` and `memchr` use `unsafe` internally, and the native binary statically links `zstd` 1.5.7 and `liblzma` 5.8. Rust and Python code in this repository is dual-licensed under `MIT OR Apache-2.0`, while bundled CMake 4.5.1 `Modules/`, `Templates/`, `Help/`, and derived tables stay under `BSD-3-Clause`. `rcmake` is not affiliated with Kitware, and CMake is a trademark of Kitware, Inc.
 
+## Verified v0.2.2 parity and speed results (commit `0e9111c5887f`)
+
+- Upstream Tests/RunCMake matched CMake 4.5.1 in 27,953 / 27,953 cases (100.00%) across 1,099 / 1,099 suites on macOS, Linux, and Windows.
+- The `FindPkgConfig` suite runs only on POSIX systems. The Windows results exclude it.
+- Strict L1 configure and L2 Ninja dry-run parity passed on 10 / 10 large C++ projects.
+- Across 64 / 64 vcpkg shards, all 1,520 / 1,520 ports with an observed CMake configure matched (100.00%). The run inspected 2,621 ports.
+- rcmake ran faster in 40 / 40 benchmark workloads. Speedups ranged from 1.03x to 13.15x.
+- The geometric means across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM were 1.25x cold, 1.72x with a warm probe cache, and 1.50x after a leaf edit.
+- On the sealed set of 240 repositories, 44 / 80 eligible repositories passed strict L1 parity (55.00%). An eligible repository configured with CMake.
+- The seeded fuzz tests ran 14,000,000 inputs across 14 formats, with 0 failures.
+
+## Guides and canonical pages
+
+- [Overview](https://rcmake.github.io/rcmake/)
+- [CMake replacement](https://rcmake.github.io/rcmake/cmake-replacement.html)
+- [Faster CMake](https://rcmake.github.io/rcmake/faster-cmake.html)
+- [Compare](https://rcmake.github.io/rcmake/cmake-vs-rcmake.html)
+- [Benchmarks](https://rcmake.github.io/rcmake/benchmarks.html)
+- [Install](https://rcmake.github.io/rcmake/install.html)
+- [Playground](https://rcmake.github.io/rcmake/playground.html)
+- [Compatibility](https://rcmake.github.io/rcmake/dashboard.html)
+- [Full technical reference](https://rcmake.github.io/rcmake/llms-full.txt)
+- [Release scorecard data](https://rcmake.github.io/rcmake/data/latest.json)
+- [Atom release feed](https://rcmake.github.io/rcmake/feed.xml)
+
 ## CMake 4.5.1 parity
 
 - **CLI tools in one binary.** Inspects `argv[0]` to run as `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, or `rcmake-lsp` (`rcmake lsp`). Covers configure, generate, `-P` scripts, `-E` utilities, `--build`, `--install`, `--workflow`, `--find-package`, `--sarif-output`, and `--debugger` over Unix sockets or Windows named pipes. `ctest` handles parallel runs, GNU make jobserver access, fixtures, resources, JUnit and dashboard XML, and `-S` scripts. `cpack` handles archives (`TGZ`, `TXZ`, `TZST`, `TBZ2`, `TZ`, `TAR`, `STGZ`, `ZIP`, `7Z`), Linux `DEB` and `RPM`, `External`, macOS `Bundle`, `DragNDrop`, and `productbuild`, Windows `WIX` (v3 and v4), and cross-platform `NSIS`, `NSIS64`, and `IFW`.
@@ -44,11 +69,7 @@
 - Reproducible `tar` and CPack archives record uid 0 and gid 0, `try_compile` runs in-process, and `--version` prints `<tool> version 4.5.1` on line 1 and `rcmake 0.2.2` on line 2.
 - CUDA, HIP, and Swift target lowering are shipped, while standard CI runners lack GPU hardware and full Swift or HIP toolchains.
 
-## Site and documentation
+## Project documentation
 
-- [Overview](https://rcmake.github.io/rcmake/) covers install commands, CMake 4.5.1 comparison, pipeline, generators, languages, and FAQ.
-- [Browser playground](https://rcmake.github.io/rcmake/playground.html) runs WebAssembly configure, Ninja generation, diagnostics, and `rcmake explain` locally.
-- [Compatibility report](https://rcmake.github.io/rcmake/dashboard.html) and [latest.json](https://rcmake.github.io/rcmake/data/latest.json) publish differential test results and benchmarks.
-- [Full technical reference](https://rcmake.github.io/rcmake/llms-full.txt) documents all CLI tools, architecture, caching, limits, and common questions.
 - [Documentation index](https://github.com/rcmake/rcmake/blob/main/docs/README.md) links to [README](https://github.com/rcmake/rcmake/blob/main/README.md), [TOOLING.md](https://github.com/rcmake/rcmake/blob/main/docs/TOOLING.md), [CACHING.md](https://github.com/rcmake/rcmake/blob/main/docs/CACHING.md), [FAQ.md](https://github.com/rcmake/rcmake/blob/main/docs/FAQ.md), [ENV_VARS.md](https://github.com/rcmake/rcmake/blob/main/docs/ENV_VARS.md), [ARCHITECTURE.md](https://github.com/rcmake/rcmake/blob/main/docs/ARCHITECTURE.md), [ADR.md](https://github.com/rcmake/rcmake/blob/main/docs/ADR.md) (57 ADRs), [BUILD_WRITEUP.md](https://github.com/rcmake/rcmake/blob/main/docs/BUILD_WRITEUP.md), [PRIOR_ART.md](https://github.com/rcmake/rcmake/blob/main/docs/PRIOR_ART.md), [rcmake-lsp README](https://github.com/rcmake/rcmake/blob/main/crates/rcmake-lsp/README.md), and [rcmake-api README](https://github.com/rcmake/rcmake/blob/main/crates/rcmake-api/README.md).
 - [GitHub repository](https://github.com/rcmake/rcmake) hosts source code, prebuilt releases, and parity bug reports.

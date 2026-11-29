@@ -6,7 +6,7 @@ const STATUS_META = {
   pass: { id: "i-check", word: "pass" },
   partial: { id: "i-differs", word: "partial" },
   fail: { id: "i-cross", word: "fail" },
-  pending: { id: "i-pending", word: "pending" }
+  pending: { id: "i-unmeasured", word: "pending" }
 };
 
 export function isMeasured(v) {
@@ -127,7 +127,7 @@ export function statTile({ label, value, total, unit = "", detail = "", status, 
   const ok = isMeasured(value);
   const st = ok ? normalizeStatus(status) : "pending";
   const main = ok
-    ? `${escapeHtml(compactNumber(value))}${isMeasured(total) ? `<span class="tile-total">/${escapeHtml(compactNumber(total))}</span>` : ""}${unit ? `<span class="tile-unit">${safeText(unit)}</span>` : ""}`
+    ? `${escapeHtml(formatNumber(value))}${isMeasured(total) ? `<span class="tile-total"> / ${escapeHtml(formatNumber(total))}</span>` : ""}${unit ? `<span class="tile-unit">${safeText(unit)}</span>` : ""}`
     : `<span class="tile-pending">${isMeasured(total) ? `${escapeHtml(formatNumber(total))}${unit ? ` ${safeText(unit)}` : ""}` : "pending"}</span>`;
   const foot = ok ? safeText(detail) : "pending";
   const ariaParts = [

@@ -3,26 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>rcmake, a drop-in CMake 4.5.1 replacement in safe Rust</title>
-  <meta name="description" content="rcmake 0.2.2 replaces CMake 4.5.1 in Rust. It provides cmake, ccmake, ctest, and cpack with Ninja, NMake Makefiles, Xcode, and Visual Studio.">
+  <title>rcmake, a faster drop-in CMake 4.5.1 replacement in safe Rust</title>
+  <meta name="description" content="Faster drop-in CMake 4.5.1 replacement in safe Rust. 100% RunCMake parity on three OSes, 10 / 10 large C++ projects, and faster in all 40 benchmarks.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://rcmake.github.io/rcmake/">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://rcmake.github.io/rcmake/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://rcmake.github.io/rcmake/llms-full.txt">
+  <link rel="alternate" type="application/atom+xml" title="rcmake releases" href="https://rcmake.github.io/rcmake/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="rcmake">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="rcmake, a drop-in CMake 4.5.1 replacement in safe Rust">
-  <meta property="og:description" content="rcmake 0.2.2 replaces CMake 4.5.1 in Rust. It provides cmake, ccmake, ctest, and cpack with Ninja, NMake Makefiles, Xcode, and Visual Studio.">
+  <meta property="og:title" content="rcmake, a faster drop-in CMake 4.5.1 replacement in safe Rust">
+  <meta property="og:description" content="Faster drop-in CMake 4.5.1 replacement in safe Rust. 100% RunCMake parity on three OSes, 10 / 10 large C++ projects, and faster in all 40 benchmarks.">
   <meta property="og:url" content="https://rcmake.github.io/rcmake/">
   <meta property="og:image" content="https://rcmake.github.io/rcmake/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="rcmake is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="rcmake, a drop-in CMake 4.5.1 replacement in safe Rust">
-  <meta name="twitter:description" content="rcmake 0.2.2 replaces CMake 4.5.1 in Rust. It provides cmake, ccmake, ctest, and cpack with Ninja, NMake Makefiles, Xcode, and Visual Studio.">
+  <meta name="twitter:title" content="rcmake, a faster drop-in CMake 4.5.1 replacement in safe Rust">
+  <meta name="twitter:description" content="Faster drop-in CMake 4.5.1 replacement in safe Rust. 100% RunCMake parity on three OSes, 10 / 10 large C++ projects, and faster in all 40 benchmarks.">
   <meta name="twitter:image" content="https://rcmake.github.io/rcmake/assets/og-card.png">
   <meta name="twitter:image:alt" content="rcmake is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
@@ -71,7 +73,10 @@
             "Includes rcmake explain --targets, rcmake preset show, rcmake diff-config, lossless rcmake fmt, 8-rule rcmake lint, isolated rcmake verify, rcmake doctor drift detection, and multi-config compile_commands.json",
             "Profiles configures with --profile, audits inputs with --hermetic, and pins dependencies with --fetch-lock",
             "Provides an in-process Rust API in rcmake-api and compiles to wasm32-unknown-unknown and wasm32-wasip1"
-          ]
+          ],
+          "keywords": "CMake replacement, faster CMake configure, Rust build tools, CMake probe cache, incremental configure, Ninja",
+          "releaseNotes": "https://github.com/rcmake/rcmake/releases/tag/v0.2.2",
+          "sameAs": "https://github.com/rcmake/rcmake"
         },
         {
           "@type": "FAQPage",
@@ -140,6 +145,22 @@
                 "@type": "Answer",
                 "text": "Yes. All OS access goes through rcmake_host::Host, so rcmake-api compiles with --no-default-features to wasm32-unknown-unknown and wasm32-wasip1 on PureHost, powering the zero-server browser playground. For editors, rcmake-lsp (or rcmake lsp) runs over stdio and provides hover with evaluated values, completion, go to definition, symbols, semantic tokens, quick fixes, lossless formatting, and all 8 static lint rules in VS Code, Neovim, Helix, Zed, Emacs, and CLion."
               }
+            },
+            {
+              "@type": "Question",
+              "name": "How much faster is rcmake than CMake 4.5.1?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "In v0.2.2, rcmake ran faster in all 40 measured workloads, with speedups of 1.03x to 13.15x. Across five large C++ projects, the geometric mean speedups were 1.25x cold, 1.72x with a warm probe cache, and 1.50x after a leaf edit. See the benchmark tables for exact timings and test conditions."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How does rcmake compare to Meson and Bazel?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "rcmake reads your existing CMakeLists.txt files. Meson and Bazel use their own build definitions. Ninja runs the build rules that rcmake generates. See the comparison guide for details."
+              }
             }
           ]
         }
@@ -162,7 +183,7 @@
     <symbol id="i-cross" viewBox="0 0 20 20"><path d="M6 6l8 8M14 6l-8 8"/></symbol>
     <symbol id="i-differs" viewBox="0 0 20 20"><path d="M4 8.5c2-2 4-2 6 0s4 2 6 0M4 12.5c2-2 4-2 6 0s4 2 6 0"/></symbol>
     <symbol id="i-gap" viewBox="0 0 20 20"><path d="M6 10h8"/></symbol>
-    <symbol id="i-pending" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5" stroke-dasharray="1.5 2.6"/></symbol>
+    <symbol id="i-unmeasured" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5" stroke-dasharray="1.5 2.6"/></symbol>
     <symbol id="i-copy" viewBox="0 0 20 20"><rect x="7" y="7" width="9" height="9" rx="2"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7"/></symbol>
     <symbol id="i-replay" viewBox="0 0 20 20"><path d="M4 10a6 6 0 1 0 1.8-4.3M4 4v3.5h3.5"/></symbol>
     <symbol id="i-play" viewBox="0 0 20 20"><path d="M6.5 4.5v11l9-5.5z"/></symbol>
@@ -175,13 +196,13 @@
   <div class="scroll-progress" aria-hidden="true"></div>
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="./index.html" aria-label="rcmake home">
+      <a class="brand" href="./" aria-label="rcmake home">
         <img class="mark-dark" src="./assets/rcmake-mark-dark.svg" alt="" width="22" height="22">
         <img class="mark-light" src="./assets/rcmake-mark.svg" alt="" width="22" height="22">
         <span>rcmake</span>
       </a>
       <nav class="nav" aria-label="Primary">
-        <a class="opt-overview" href="./index.html" aria-current="page">Overview</a>
+        <a class="opt-overview" href="./" aria-current="page">Overview</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
       </nav>
@@ -261,9 +282,9 @@
           <div class="window-bar">
             <span class="window-dots" aria-hidden="true"><i></i><i></i><i></i></span>
             <div class="seg" role="group" aria-label="Comparison modes" id="race-modes" data-test="race-modes">
-              <button type="button" aria-pressed="true" data-race-mode="warm">Warm probe cache</button>
-              <button type="button" aria-pressed="false" data-race-mode="leaf">Leaf edit</button>
-              <button type="button" aria-pressed="false" data-race-mode="cold">500 targets</button>
+              <button type="button" aria-pressed="true" data-race-mode="warm" disabled>Warm probe cache</button>
+              <button type="button" aria-pressed="false" data-race-mode="leaf" disabled>Leaf edit</button>
+              <button type="button" aria-pressed="false" data-race-mode="cold" disabled>500 targets</button>
             </div>
             <button type="button" class="icon-btn" id="race-replay" aria-label="Replay comparison" data-test="race-replay">
               <svg class="i" aria-hidden="true"><use href="#i-replay"/></svg>
@@ -280,9 +301,9 @@
                 <li style="--line-idx:3">-- Generating done</li>
                 <li style="--line-idx:4">-- Build files have been written to: &lt;project&gt;/build-2</li>
               </ol>
-              <div class="race-bar-wrap" id="race-bar-cmake" data-test="race-bar-cmake" data-status="pending">
-                <div class="bar-track is-pending" data-loop></div>
-                <div class="race-bar-meta"><span class="dim">cmake 4.5.1</span><span class="dim"><span data-value></span>pending</span></div>
+              <div class="race-bar-wrap" id="race-bar-cmake" data-test="race-bar-cmake" data-status="pass">
+                <div class="bar-track"><div class="bar-fill is-cmake" style="--v:1"></div></div>
+                <div class="race-bar-meta"><span class="dim">cmake 4.5.1</span><span class="dim" data-value>1.00×</span></div>
               </div>
             </div>
             <div class="race-lane is-rcmake" data-test="race-lane-rcmake">
@@ -295,13 +316,13 @@
                 <li style="--line-idx:3">-- Generating done</li>
                 <li style="--line-idx:4">-- Build files have been written to: &lt;project&gt;/build-2</li>
               </ol>
-              <div class="race-bar-wrap" id="race-bar-rcmake" data-test="race-bar-rcmake" data-status="pending">
-                <div class="bar-track is-pending" data-loop></div>
-                <div class="race-bar-meta"><span class="muted">rcmake</span><span class="dim"><span data-value></span>pending</span></div>
+              <div class="race-bar-wrap" id="race-bar-rcmake" data-test="race-bar-rcmake" data-status="pass">
+                <div class="bar-track"><div class="bar-fill is-rcmake" style="--v:0.1397"></div></div>
+                <div class="race-bar-meta"><span class="muted">rcmake</span><span data-value>7.16× faster</span></div>
               </div>
             </div>
           </div>
-          <p class="race-foot" id="race-caption" data-test="race-caption">CMake has no cross-tree probe cache.</p>
+          <p class="race-foot" id="race-caption" data-test="race-caption">Synthetic configure on a fresh build tree. rcmake uses a warm probe cache.</p>
         </figure>
         <div id="home-load-error" class="load-error" hidden></div>
       </div>
@@ -313,10 +334,21 @@
         <div class="card verify" data-reveal>
           <div class="verify-os">
             <span class="eyebrow">Tests/RunCMake</span>
-            <div class="os-strips" id="waffle-panel" data-animate data-test="runcmake-waffles"></div>
+            <p><strong>27,953 / 27,953 cases (100.00%)</strong> across 1,099 suites on macOS, Linux, and Windows.</p>
+            <div class="os-strips" id="waffle-panel" data-animate data-test="runcmake-waffles">
+              <figure class="os-strip" data-status="pass" aria-label="macOS arm64. 371 of 371 Tests/RunCMake suites pass." data-test="os-strip-macos-arm64"><div class="os-head"><span class="os-name">macOS<span class="os-arch">arm64</span></span><span class="os-val"><span data-value>100% · 371/371</span><span class="st st-pass" data-status="pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">pass</span></span></span></div><div class="bar-track" aria-hidden="true"><div class="bar-fill is-pass" style="--v:1"></div></div></figure>
+              <figure class="os-strip" data-status="pass" aria-label="Linux x86_64. 362 of 362 Tests/RunCMake suites pass." data-test="os-strip-linux-x86_64"><div class="os-head"><span class="os-name">Linux<span class="os-arch">x86_64</span></span><span class="os-val"><span data-value>100% · 362/362</span><span class="st st-pass" data-status="pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">pass</span></span></span></div><div class="bar-track" aria-hidden="true"><div class="bar-fill is-pass" style="--v:1"></div></div></figure>
+              <figure class="os-strip" data-status="pass" aria-label="Windows x86_64. 366 of 366 Tests/RunCMake suites pass." data-test="os-strip-windows-x86_64"><div class="os-head"><span class="os-name">Windows<span class="os-arch">x86_64</span></span><span class="os-val"><span data-value>100% · 366/366</span><span class="st st-pass" data-status="pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">pass</span></span></span></div><div class="bar-track" aria-hidden="true"><div class="bar-fill is-pass" style="--v:1"></div></div></figure>
+            </div>
           </div>
-          <div class="tiles" id="gauge-grid" data-test="soundness-gauges" data-reveal-stagger></div>
+          <div class="tiles" id="gauge-grid" data-test="soundness-gauges">
+              <figure class="tile" data-status="pass" aria-label="Seeded fuzz inputs. 14,000,000. 0 panics." data-test="gauge-fuzz"><div class="tile-num" data-value>14,000,000</div><figcaption class="tile-label">Seeded fuzz inputs</figcaption><div class="tile-foot"><span class="st st-pass" data-status="pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">pass</span></span><span>0 panics</span></div></figure>
+              <figure class="tile" data-status="pass" aria-label="WASI smoke. 6 of 6." data-test="gauge-wasi"><div class="tile-num" data-value>6<span class="tile-total"> / 6</span></div><figcaption class="tile-label">WASI smoke</figcaption><div class="tile-foot"><span class="st st-pass" data-status="pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">pass</span></span><span></span></div></figure>
+              <figure class="tile" data-status="pass" aria-label="Core conformance. 62 of 62. at 100%." data-test="gauge-core"><div class="tile-num" data-value>62<span class="tile-total"> / 62</span></div><figcaption class="tile-label">Core conformance</figcaption><div class="tile-foot"><span class="st st-pass" data-status="pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">pass</span></span><span>at 100%</span></div></figure>
+              <figure class="tile" data-status="fail" aria-label="Sealed holdout. 44 of 80. L1 strict parity." data-test="gauge-holdout"><div class="tile-num" data-value>44<span class="tile-total"> / 80</span></div><figcaption class="tile-label">Sealed holdout</figcaption><div class="tile-foot"><span class="st st-fail" data-status="fail"><svg class="i" aria-hidden="true"><use href="#i-cross"/></svg><span class="visually-hidden">fail</span></span><span>L1 strict parity</span></div></figure>
+          </div>
         </div>
+        <p>All 10 / 10 large C++ projects passed configure and Ninja dry-run parity. All 1,520 / 1,520 scored vcpkg ports matched CMake configure.</p>
         <div class="band-cta" data-reveal>
           <a class="btn btn-soft" href="./dashboard.html" data-test="full-report-link">
             <span>View full compatibility report</span>
@@ -329,7 +361,11 @@
     <section class="band" id="speed">
       <div class="container">
         <h2 class="band-title" data-reveal>Speed</h2>
-        <div class="card speed-panel" id="speed-panel" data-animate data-reveal data-test="speed-chart"></div>
+        <div class="card speed-panel" id="speed-panel" data-animate data-reveal data-test="speed-chart">
+          <p><strong>40 / 40 benchmarks faster</strong> with speedups of 1.03x to 13.15x against CMake 4.5.1.</p>
+          <p>Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM, the geometric means were 1.25x cold, 1.72x with a warm probe cache, and 1.50x after a leaf edit.</p>
+          <p><a href="./benchmarks.html">See all benchmark results</a></p>
+        </div>
       </div>
     </section>
 
@@ -371,7 +407,7 @@
               </tr>
               <tr data-group="same" data-hl>
                 <td>Policies <code data-policy-range>CMP0066-CMP0226</code> <span class="muted">with <code>CMP0000-CMP0065</code> always NEW</span></td>
-                <td class="cmp-cell" data-cmp-gate="policies"><span class="cmp-cell-diff st-pending"><svg class="i" aria-hidden="true"><use href="#i-pending"/></svg><span>verification pending</span></span></td>
+                <td class="cmp-cell st-pass" data-cmp-gate="policies"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">yes</span></td>
                 <td class="cmp-cell st-pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">yes</span></td>
               </tr>
               <tr data-group="same">
@@ -385,8 +421,8 @@
                 <td class="cmp-cell st-pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">yes</span></td>
               </tr>
               <tr data-group="same" data-hl>
-                <td>Ninja, Unix Makefiles, NMake Makefiles, Xcode, and Visual Studio 2022 and 2026 generators</td>
-                <td class="cmp-cell" data-cmp-gate="generators"><span class="cmp-cell-diff st-pending"><svg class="i" aria-hidden="true"><use href="#i-pending"/></svg><span>verification pending</span></span></td>
+                <td>Ninja, Ninja Multi-Config, Unix Makefiles, NMake Makefiles, Xcode, and Visual Studio 2022 and 2026 generators</td>
+                <td class="cmp-cell st-pass" data-cmp-gate="generators"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">yes</span></td>
                 <td class="cmp-cell st-pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">yes</span></td>
               </tr>
               <tr data-group="same" data-hl>
@@ -535,6 +571,19 @@
       </div>
     </section>
 
+    <section class="band" id="guides">
+      <div class="container">
+        <h2 class="band-title">Deep dives and guides</h2>
+        <div class="guide-cards">
+          <a class="card guide-card" href="./cmake-replacement.html"><h3>Replace CMake</h3><p>Keep your CMake files and verify the switch on your project.</p></a>
+          <a class="card guide-card" href="./faster-cmake.html"><h3>Speed up CMake configure</h3><p>Reuse compiler checks in local builds and CI.</p></a>
+          <a class="card guide-card" href="./cmake-vs-rcmake.html"><h3>Compare build tools</h3><p>Compare rcmake with CMake, Meson, Bazel, and Ninja.</p></a>
+          <a class="card guide-card" href="./benchmarks.html"><h3>Read the benchmarks</h3><p>See wall time and peak memory for every measured workload.</p></a>
+          <a class="card guide-card" href="./install.html"><h3>Install rcmake</h3><p>Install on macOS, Linux, or Windows, or set up a GitHub Actions job.</p></a>
+        </div>
+      </div>
+    </section>
+
     <section class="band" id="faq">
       <div class="container narrow">
         <h2 class="band-title" data-reveal>Common questions</h2>
@@ -571,6 +620,14 @@
           <summary>Can I run rcmake in WebAssembly or use an editor language server?</summary>
           <div class="faq-answer"><div class="faq-inner"><p>Yes. All OS access goes through <code>rcmake_host::Host</code>, so <code>rcmake-api</code> compiles with <code>--no-default-features</code> to <code>wasm32-unknown-unknown</code> and <code>wasm32-wasip1</code> on <code>PureHost</code>, powering the zero-server browser playground. For editors, <code>rcmake-lsp</code> (or <code>rcmake lsp</code>) runs over stdio and provides hover with evaluated values, completion, go to definition, symbols, semantic tokens, quick fixes, lossless formatting, and all 8 static lint rules in VS Code, Neovim, Helix, Zed, Emacs, and CLion.</p></div></div>
         </details>
+        <details class="faq-item">
+          <summary>How much faster is rcmake than CMake 4.5.1?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p>In v0.2.2, rcmake ran faster in all 40 measured workloads, with speedups of 1.03x to 13.15x. Across five large C++ projects, the geometric mean speedups were 1.25x cold, 1.72x with a warm probe cache, and 1.50x after a leaf edit. See the <a href="./benchmarks.html">benchmark tables</a> for exact timings and test conditions.</p></div></div>
+        </details>
+        <details class="faq-item">
+          <summary>How does rcmake compare to Meson and Bazel?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p>rcmake reads your existing CMakeLists.txt files. Meson and Bazel use their own build definitions. Ninja runs the build rules that rcmake generates. See the <a href="./cmake-vs-rcmake.html">comparison guide</a> for details.</p></div></div>
+        </details>
         </div>
       </div>
     </section>
@@ -578,21 +635,29 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <a class="brand brand-sm" href="./index.html">
+      <a class="brand brand-sm" href="./">
         <img class="mark-dark" src="./assets/rcmake-mark-dark.svg" alt="" width="18" height="18">
         <img class="mark-light" src="./assets/rcmake-mark.svg" alt="" width="18" height="18">
         <span>rcmake</span>
       </a>
       <nav class="footer-nav" aria-label="Footer">
+        <a href="./">Overview</a>
+        <a href="./cmake-replacement.html">CMake replacement</a>
+        <a href="./faster-cmake.html">Faster CMake</a>
+        <a href="./cmake-vs-rcmake.html">Compare</a>
+        <a href="./benchmarks.html">Benchmarks</a>
+        <a href="./install.html">Install</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+        <a href="./llms.txt">LLMs.txt</a>
+        <a href="./llms-full.txt">LLMs full</a>
+        <a href="./feed.xml">Atom feed</a>
         <a href="https://github.com/rcmake/rcmake">GitHub</a>
         <a href="https://github.com/rcmake/rcmake/blob/main/docs/README.md">Docs</a>
-        <a href="./dashboard.html">Compatibility</a>
-        <a href="./playground.html">Playground</a>
-        <a href="./llms.txt">LLMs.txt</a>
       </nav>
     </div>
     <div class="container footer-legal">
-      <span>MIT OR Apache-2.0. Bundles CMake 4.5.1 Modules/, Templates/, and Help/ under BSD-3-Clause.</span>
+      <span>MIT OR Apache-2.0. The bundled CMake 4.5.1 modules, templates, and help use BSD-3-Clause.</span>
       <span>rcmake is an independent project and is not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
     </div>
   </footer>

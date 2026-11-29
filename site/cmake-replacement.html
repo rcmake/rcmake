@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>rcmake, a drop-in CMake replacement written in Rust</title>
+  <meta name="description" content="Replace CMake 4.5.1 with rcmake in safe Rust. Keep your CMakeLists.txt files and presets, review verified compatibility, and test the switch locally.">
+  <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
+  <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
+  <link rel="canonical" href="https://rcmake.github.io/rcmake/cmake-replacement.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://rcmake.github.io/rcmake/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://rcmake.github.io/rcmake/llms-full.txt">
+  <link rel="alternate" type="application/atom+xml" title="rcmake releases" href="https://rcmake.github.io/rcmake/feed.xml">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <meta property="og:site_name" content="rcmake">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="rcmake, a drop-in CMake replacement written in Rust">
+  <meta property="og:description" content="Replace CMake 4.5.1 with rcmake in safe Rust. Keep your CMakeLists.txt files and presets, review verified compatibility, and test the switch locally.">
+  <meta property="og:url" content="https://rcmake.github.io/rcmake/cmake-replacement.html">
+  <meta property="og:image" content="https://rcmake.github.io/rcmake/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="rcmake is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="rcmake, a drop-in CMake replacement written in Rust">
+  <meta name="twitter:description" content="Replace CMake 4.5.1 with rcmake in safe Rust. Keep your CMakeLists.txt files and presets, review verified compatibility, and test the switch locally.">
+  <meta name="twitter:image" content="https://rcmake.github.io/rcmake/assets/og-card.png">
+  <meta name="twitter:image:alt" content="rcmake is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "@id": "https://rcmake.github.io/rcmake/cmake-replacement.html#article",
+          "url": "https://rcmake.github.io/rcmake/cmake-replacement.html",
+          "headline": "rcmake, a drop-in CMake replacement written in Rust",
+          "description": "Replace CMake 4.5.1 with rcmake in safe Rust. Keep your CMakeLists.txt files and presets, review verified compatibility, and test the switch locally.",
+          "datePublished": "2026-11-29",
+          "dateModified": "2026-11-29",
+          "inLanguage": "en",
+          "mainEntityOfPage": "https://rcmake.github.io/rcmake/cmake-replacement.html",
+          "author": {
+            "@type": "Organization",
+            "name": "rcmake",
+            "url": "https://github.com/rcmake/rcmake"
+          },
+          "image": "https://rcmake.github.io/rcmake/assets/og-card.png"
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            {
+              "@type": "ListItem",
+              "position": 1,
+              "name": "Overview",
+              "item": "https://rcmake.github.io/rcmake/"
+            },
+            {
+              "@type": "ListItem",
+              "position": 2,
+              "name": "CMake replacement",
+              "item": "https://rcmake.github.io/rcmake/cmake-replacement.html"
+            }
+          ]
+        },
+        {
+          "@type": "FAQPage",
+          "@id": "https://rcmake.github.io/rcmake/cmake-replacement.html#faq",
+          "mainEntity": [
+            {
+              "@type": "Question",
+              "name": "Can I keep my existing CMakeLists.txt files?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Yes. rcmake reads CMakeLists.txt files, CMake Presets v13, and CMakeCache.txt. Start with a fresh build directory to compare results with CMake 4.5.1."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Does rcmake require upstream CMake?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "The rcmake engine runs on its own. The separate rcmake-verify companion needs a CMake 4.5.1 binary for explicit side-by-side checks."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How do I replace cmake in a build script?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Install with --alias-cmake on macOS or Linux, or -AliasCmake on Windows. Put the install bin directory first on PATH and check cmake --version from the same environment as the build."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Does rcmake work with vcpkg and Conan?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Yes. In v0.2.2, rcmake matched CMake configure results on 1,520 / 1,520 scored vcpkg ports. It also passed 2 / 2 Conan ecosystem scenarios."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  </script>
+  <script>
+    document.documentElement.classList.add("js");
+    try {
+      const saved = localStorage.getItem("rcmake-theme");
+      const fallback = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.dataset.theme = saved === "light" || saved === "dark" ? saved : fallback;
+    } catch (_) {}
+  </script>
+</head>
+<body>
+  <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
+    <symbol id="i-sun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.5"/><path d="M10 2.5v1.5M10 16v1.5M2.5 10H4M16 10h1.5M4.7 4.7l1 1M14.3 14.3l1 1M4.7 15.3l1-1M14.3 5.7l1-1"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 20 20"><path d="M15.5 12.5A6.5 6.5 0 0 1 7.5 4.5a6.5 6.5 0 1 0 8 8z"/></symbol>
+  </svg>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <header class="topbar guide-topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="rcmake home">
+        <img class="mark-dark" src="./assets/rcmake-mark-dark.svg" alt="" width="22" height="22">
+        <img class="mark-light" src="./assets/rcmake-mark.svg" alt="" width="22" height="22">
+        <span>rcmake</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a class="opt-overview" href="./">Overview</a>
+        <a href="./#guides">Guides</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+      </nav>
+      <div class="topbar-actions">
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme" data-test="theme-toggle">
+          <span class="theme-knob" aria-hidden="true"></span>
+          <svg class="i theme-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+          <svg class="i theme-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container guide">
+    <nav class="guide-crumb" aria-label="Breadcrumb">
+      <a href="./">Overview</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">CMake replacement</span>
+    </nav>
+    <header class="guide-head">
+      <h1>A drop-in CMake replacement in Rust</h1>
+      <p>Yes. rcmake is a drop-in replacement for CMake 4.5.1 written in safe Rust. It reads your existing <code>CMakeLists.txt</code> files and generates build files for the same toolchain. One binary provides <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, and <code>cpack</code> entry points.</p>
+    </header>
+    <noscript>
+      <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
+    </noscript>
+    <section class="guide-section">
+      <h2>Verified compatibility in v0.2.2</h2>
+      <p>The release matches CMake 4.5.1 on 27,953 / 27,953 upstream cases across macOS, Linux, and Windows. The tests cover 1,099 suites. The <a href="./dashboard.html">compatibility report</a> explains the test scope and links to the frozen data.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="rcmake v0.2.2 compatibility">
+      <table class="guide-table">
+        <caption>rcmake v0.2.2 compatibility</caption>
+        <thead><tr><th scope="col">Area</th><th scope="col">Coverage</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">Tests/RunCMake</th><td>27,953 / 27,953 cases (100.00%) across 1,099 / 1,099 suites</td></tr>
+        <tr><th scope="row">Large C++ projects</th><td>10 / 10 passed strict L1 configure and L2 Ninja dry-run parity</td></tr>
+        <tr><th scope="row">vcpkg</th><td>1,520 / 1,520 ports with an observed CMake configure matched across 64 / 64 shards</td></tr>
+        <tr><th scope="row">Policies</th><td>161 active policies from CMP0066 to CMP0226. CMP0000 to CMP0065 always use NEW behavior.</td></tr>
+        <tr><th scope="row">Presets and File API</th><td>Presets schema v13 and File API codemodel v2.12</td></tr>
+        <tr><th scope="row">Generators</th><td>Ninja, Ninja Multi-Config, Unix Makefiles, NMake Makefiles, Xcode, Visual Studio 17 2022, and Visual Studio 18 2026</td></tr>
+        </tbody>
+      </table>
+    </div>
+      <p class="guide-callout">On a sealed set of 240 repositories, 44 of the 80 that configured with CMake passed strict configure parity (55.00%). Verify your own project before changing the build in production. Use upstream CMake if your workflow requires <code>cmake-gui</code> or an omitted generator.</p>
+    </section>
+
+    <section class="guide-section">
+      <h2>Switch tools without rewriting your project</h2>
+      <ol class="guide-steps">
+        <li><strong>Install the release.</strong> Follow the <a href="./install.html">installation guide</a>. Pass <code>--alias-cmake</code> on macOS or Linux, or <code>-AliasCmake</code> on Windows, to give your existing scripts the command names they expect.</li>
+        <li><strong>Verify your project.</strong> Keep a separate CMake 4.5.1 binary available. The verifier stages isolated copies and checks configure results, the File API model, and Ninja dry-run commands.</li>
+      </ol>
+      <pre class="guide-code"><code>rcmake verify --oracle /path/to/cmake-4.5.1 -- -S . -G Ninja</code></pre>
+      <ol class="guide-steps" start="3">
+        <li><strong>Choose a mode.</strong> Use the <code>cmake</code> alias for the compatibility persona, which follows the upstream command and output conventions. Call <code>rcmake</code> for the native persona, which adds the shared probe cache, incremental replay, and inspection tools.</li>
+        <li><strong>Run your build and tests.</strong> Use the same generator, compiler, and options you already use. Start in a fresh build directory for the first comparison.</li>
+      </ol>
+      <pre class="guide-code"><code>cmake -S . -B build-rcmake -G Ninja
+cmake --build build-rcmake
+ctest --test-dir build-rcmake</code></pre>
+      <p>See <a href="./faster-cmake.html">how to speed up configure</a> once your project passes its checks.</p>
+    </section>
+
+    <section id="faq" class="guide-section">
+      <h2>Frequently asked questions</h2>
+      <div class="faq-list">
+      <details class="faq-item">
+        <summary>Can I keep my existing CMakeLists.txt files?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes. rcmake reads CMakeLists.txt files, CMake Presets v13, and CMakeCache.txt. Start with a fresh build directory to compare results with CMake 4.5.1.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Does rcmake require upstream CMake?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>The rcmake engine runs on its own. The separate rcmake-verify companion needs a CMake 4.5.1 binary for explicit side-by-side checks.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How do I replace cmake in a build script?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Install with --alias-cmake on macOS or Linux, or -AliasCmake on Windows. Put the install bin directory first on PATH and check cmake --version from the same environment as the build.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Does rcmake work with vcpkg and Conan?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes. In v0.2.2, rcmake matched CMake configure results on 1,520 / 1,520 scored vcpkg ports. It also passed 2 / 2 Conan ecosystem scenarios.</p></div></div>
+      </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <a class="brand brand-sm" href="./">
+        <img class="mark-dark" src="./assets/rcmake-mark-dark.svg" alt="" width="18" height="18">
+        <img class="mark-light" src="./assets/rcmake-mark.svg" alt="" width="18" height="18">
+        <span>rcmake</span>
+      </a>
+      <nav class="footer-nav" aria-label="Footer">
+        <a href="./">Overview</a>
+        <a href="./cmake-replacement.html">CMake replacement</a>
+        <a href="./faster-cmake.html">Faster CMake</a>
+        <a href="./cmake-vs-rcmake.html">Compare</a>
+        <a href="./benchmarks.html">Benchmarks</a>
+        <a href="./install.html">Install</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+        <a href="./llms.txt">LLMs.txt</a>
+        <a href="./llms-full.txt">LLMs full</a>
+        <a href="./feed.xml">Atom feed</a>
+        <a href="https://github.com/rcmake/rcmake">GitHub</a>
+        <a href="https://github.com/rcmake/rcmake/blob/main/docs/README.md">Docs</a>
+      </nav>
+    </div>
+    <div class="container footer-legal">
+      <span>MIT OR Apache-2.0. The bundled CMake 4.5.1 modules, templates, and help use BSD-3-Clause.</span>
+      <span>rcmake is an independent project and is not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

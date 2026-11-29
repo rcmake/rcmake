@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>rcmake vs CMake, Meson, Bazel, and Ninja</title>
+  <meta name="description" content="Compare rcmake, CMake, Meson, Bazel, and Ninja by build files, configure performance, caching, package managers, and the work required to switch.">
+  <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
+  <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
+  <link rel="canonical" href="https://rcmake.github.io/rcmake/cmake-vs-rcmake.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://rcmake.github.io/rcmake/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://rcmake.github.io/rcmake/llms-full.txt">
+  <link rel="alternate" type="application/atom+xml" title="rcmake releases" href="https://rcmake.github.io/rcmake/feed.xml">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <meta property="og:site_name" content="rcmake">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="rcmake vs CMake, Meson, Bazel, and Ninja">
+  <meta property="og:description" content="Compare rcmake, CMake, Meson, Bazel, and Ninja by build files, configure performance, caching, package managers, and the work required to switch.">
+  <meta property="og:url" content="https://rcmake.github.io/rcmake/cmake-vs-rcmake.html">
+  <meta property="og:image" content="https://rcmake.github.io/rcmake/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="rcmake is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="rcmake vs CMake, Meson, Bazel, and Ninja">
+  <meta name="twitter:description" content="Compare rcmake, CMake, Meson, Bazel, and Ninja by build files, configure performance, caching, package managers, and the work required to switch.">
+  <meta name="twitter:image" content="https://rcmake.github.io/rcmake/assets/og-card.png">
+  <meta name="twitter:image:alt" content="rcmake is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "@id": "https://rcmake.github.io/rcmake/cmake-vs-rcmake.html#article",
+          "url": "https://rcmake.github.io/rcmake/cmake-vs-rcmake.html",
+          "headline": "rcmake vs CMake, Meson, Bazel, and Ninja",
+          "description": "Compare rcmake, CMake, Meson, Bazel, and Ninja by build files, configure performance, caching, package managers, and the work required to switch.",
+          "datePublished": "2026-11-29",
+          "dateModified": "2026-11-29",
+          "inLanguage": "en",
+          "mainEntityOfPage": "https://rcmake.github.io/rcmake/cmake-vs-rcmake.html",
+          "author": {
+            "@type": "Organization",
+            "name": "rcmake",
+            "url": "https://github.com/rcmake/rcmake"
+          },
+          "image": "https://rcmake.github.io/rcmake/assets/og-card.png"
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            {
+              "@type": "ListItem",
+              "position": 1,
+              "name": "Overview",
+              "item": "https://rcmake.github.io/rcmake/"
+            },
+            {
+              "@type": "ListItem",
+              "position": 2,
+              "name": "Compare",
+              "item": "https://rcmake.github.io/rcmake/cmake-vs-rcmake.html"
+            }
+          ]
+        },
+        {
+          "@type": "FAQPage",
+          "@id": "https://rcmake.github.io/rcmake/cmake-vs-rcmake.html#faq",
+          "mainEntity": [
+            {
+              "@type": "Question",
+              "name": "Can Meson or Bazel replace CMake without rewriting the build?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "A full move normally requires Meson or Bazel project definitions. Meson can consume some CMake subprojects. Bazel can call external build systems through rules."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Does rcmake replace Ninja?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "rcmake generates build.ninja when you select the Ninja generator. Ninja still runs the generated build rules."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Is rcmake faster than Meson or Bazel?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "The v0.2.2 benchmarks compare rcmake with CMake 4.5.1. They do not measure Meson setup or Bazel build analysis."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Which tool keeps my CMake presets and toolchain files?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "CMake and rcmake both read CMake presets and toolchain files. Verify a switch to rcmake with the compiler, package manager, and generator you use in production."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  </script>
+  <script>
+    document.documentElement.classList.add("js");
+    try {
+      const saved = localStorage.getItem("rcmake-theme");
+      const fallback = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.dataset.theme = saved === "light" || saved === "dark" ? saved : fallback;
+    } catch (_) {}
+  </script>
+</head>
+<body>
+  <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
+    <symbol id="i-sun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.5"/><path d="M10 2.5v1.5M10 16v1.5M2.5 10H4M16 10h1.5M4.7 4.7l1 1M14.3 14.3l1 1M4.7 15.3l1-1M14.3 5.7l1-1"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 20 20"><path d="M15.5 12.5A6.5 6.5 0 0 1 7.5 4.5a6.5 6.5 0 1 0 8 8z"/></symbol>
+  </svg>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <header class="topbar guide-topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="rcmake home">
+        <img class="mark-dark" src="./assets/rcmake-mark-dark.svg" alt="" width="22" height="22">
+        <img class="mark-light" src="./assets/rcmake-mark.svg" alt="" width="22" height="22">
+        <span>rcmake</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a class="opt-overview" href="./">Overview</a>
+        <a href="./#guides">Guides</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+      </nav>
+      <div class="topbar-actions">
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme" data-test="theme-toggle">
+          <span class="theme-knob" aria-hidden="true"></span>
+          <svg class="i theme-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+          <svg class="i theme-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container guide">
+    <nav class="guide-crumb" aria-label="Breadcrumb">
+      <a href="./">Overview</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">Compare</span>
+    </nav>
+    <header class="guide-head">
+      <h1>rcmake vs CMake, Meson, Bazel, and Ninja</h1>
+      <p>Choose rcmake when you want to keep an existing CMake project and try a faster configure engine. Meson and Bazel use their own project definitions. Ninja runs the build rules that rcmake, CMake, and other generators write.</p>
+    </header>
+    <noscript>
+      <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
+    </noscript>
+    <section class="guide-section">
+      <h2>What each tool does</h2>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="C and C++ build tool comparison">
+      <table class="guide-table">
+        <caption>C and C++ build tool comparison</caption>
+        <thead><tr><th scope="col">Area</th><th scope="col">rcmake 0.2.2</th><th scope="col">CMake 4.5.1</th><th scope="col">Meson</th><th scope="col">Bazel</th><th scope="col">Ninja</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">Project input</th><td>CMakeLists.txt and CMake Presets</td><td>CMakeLists.txt and CMake Presets</td><td>meson.build, with support for some CMake subprojects</td><td>BUILD files and Starlark rules</td><td>Generated build.ninja rules</td></tr>
+        <tr><th scope="row">Configure speed</th><td>Faster in every measured release workload, including configure cases</td><td>Baseline for the rcmake benchmarks</td><td>Measures its own setup workflow</td><td>Uses loading and analysis phases</td><td>Runs generated build rules</td></tr>
+        <tr><th scope="row">Caching</th><td>Verified cross-tree compiler probes and incremental configure replay in native mode</td><td>CMakeCache.txt and check results in each build tree</td><td>Compiler checks in its own configure process</td><td>Local and remote build action caching</td><td>Tracks inputs, outputs, and dependencies for incremental builds</td></tr>
+        <tr><th scope="row">Output and execution</th><td>Ninja, Ninja Multi-Config, Unix Makefiles, NMake Makefiles, Xcode, and Visual Studio</td><td>Ninja, Makefiles, IDE projects, and other generators</td><td>Ninja and IDE backends</td><td>Runs actions itself and supports remote execution</td><td>Executes build.ninja</td></tr>
+        <tr><th scope="row">vcpkg and Conan</th><td>Existing CMake integrations with verified release scenarios</td><td>CMake toolchains and package integrations</td><td>Meson dependencies and subprojects, with Conan MesonToolchain support</td><td>External repositories and build rules</td><td>Uses dependencies from the generator</td></tr>
+        <tr><th scope="row">Developer tools</th><td>Language server, fmt, lint, explain, and diff-config</td><td>File API, trace, configure log, and debugger</td><td>Introspection and configure log</td><td>query, cquery, and aquery</td><td>Build graph and command inspection</td></tr>
+        <tr><th scope="row">Safety boundary</th><td>Safe Rust core with an audited Windows process interface. Configure can run project commands.</td><td>Native C++ engine. Configure can run project commands.</td><td>Python implementation. Project definitions can run external commands.</td><td>Sandboxing for supported build actions. Rules and settings control its scope.</td><td>Executes the commands in its build rules.</td></tr>
+        </tbody>
+      </table>
+    </div>
+      <p>Only rcmake and CMake appear in the <a href="./benchmarks.html">v0.2.2 benchmark dataset</a>. See the upstream documentation for <a href="https://mesonbuild.com/Dependencies.html">Meson dependencies</a>, <a href="https://docs.conan.io/2/reference/tools/meson/mesontoolchain.html">Conan for Meson</a>, <a href="https://bazel.build/remote/caching">Bazel remote caching</a>, <a href="https://bazel.build/docs/sandboxing">Bazel sandboxing</a>, and the <a href="https://ninja-build.org/manual.html">Ninja manual</a>.</p>
+    </section>
+
+    <section class="guide-section">
+      <h2>Which tool should I pick?</h2>
+      <dl class="guide-choices">
+        <dt>rcmake</dt><dd>Keep your CMake files and package setup. Use <a href="./cmake-replacement.html">the migration guide</a> to check your existing build and measure configure speed with your toolchain.</dd>
+        <dt>CMake</dt><dd>Use upstream CMake when your build needs behavior or a generator outside the tested rcmake scope.</dd>
+        <dt>Meson</dt><dd>Consider Meson for a new native project, or when your team can maintain Meson build definitions and wants its dependency and setup model.</dd>
+        <dt>Bazel</dt><dd>Consider Bazel when your team can maintain build rules and wants shared caches or remote execution for build actions across a large repository.</dd>
+        <dt>Ninja</dt><dd>Keep Ninja installed if you select the Ninja generator. It reads the generated rules and invokes the compiler and linker.</dd>
+      </dl>
+    </section>
+
+    <section id="faq" class="guide-section">
+      <h2>Frequently asked questions</h2>
+      <div class="faq-list">
+      <details class="faq-item">
+        <summary>Can Meson or Bazel replace CMake without rewriting the build?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>A full move normally requires Meson or Bazel project definitions. Meson can consume some CMake subprojects. Bazel can call external build systems through rules.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Does rcmake replace Ninja?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>rcmake generates build.ninja when you select the Ninja generator. Ninja still runs the generated build rules.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Is rcmake faster than Meson or Bazel?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>The v0.2.2 benchmarks compare rcmake with CMake 4.5.1. They do not measure Meson setup or Bazel build analysis.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Which tool keeps my CMake presets and toolchain files?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>CMake and rcmake both read CMake presets and toolchain files. Verify a switch to rcmake with the compiler, package manager, and generator you use in production.</p></div></div>
+      </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <a class="brand brand-sm" href="./">
+        <img class="mark-dark" src="./assets/rcmake-mark-dark.svg" alt="" width="18" height="18">
+        <img class="mark-light" src="./assets/rcmake-mark.svg" alt="" width="18" height="18">
+        <span>rcmake</span>
+      </a>
+      <nav class="footer-nav" aria-label="Footer">
+        <a href="./">Overview</a>
+        <a href="./cmake-replacement.html">CMake replacement</a>
+        <a href="./faster-cmake.html">Faster CMake</a>
+        <a href="./cmake-vs-rcmake.html">Compare</a>
+        <a href="./benchmarks.html">Benchmarks</a>
+        <a href="./install.html">Install</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+        <a href="./llms.txt">LLMs.txt</a>
+        <a href="./llms-full.txt">LLMs full</a>
+        <a href="./feed.xml">Atom feed</a>
+        <a href="https://github.com/rcmake/rcmake">GitHub</a>
+        <a href="https://github.com/rcmake/rcmake/blob/main/docs/README.md">Docs</a>
+      </nav>
+    </div>
+    <div class="container footer-legal">
+      <span>MIT OR Apache-2.0. The bundled CMake 4.5.1 modules, templates, and help use BSD-3-Clause.</span>
+      <span>rcmake is an independent project and is not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

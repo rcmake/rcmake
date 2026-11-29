@@ -573,13 +573,11 @@ async function init(doc) {
     data = await loadLatestData();
   } catch (err) {
     console.error("Failed to load data/latest.json:", err);
-    root.classList?.remove("is-loading");
-    root.innerHTML = '<p class="load-error">Could not load data/latest.json. Serve the site over HTTP.</p>';
+    root.insertAdjacentHTML("afterbegin", '<p class="load-error">Could not load the live report. The release scorecard is below.</p>');
     return;
   }
   try {
     doc.getElementById("report-meta").textContent = snapshotMeta(data);
-    root.classList?.remove("is-loading");
     root.innerHTML = renderReport(data);
     buildRail(doc, data);
     wireProjectFilter(doc);
@@ -595,8 +593,7 @@ async function init(doc) {
     }
   } catch (err) {
     console.error("Failed to render compatibility report:", err);
-    root.classList?.remove("is-loading");
-    root.innerHTML = '<p class="load-error">Could not render the compatibility report from data/latest.json.</p>';
+    root.insertAdjacentHTML("afterbegin", '<p class="load-error">Could not render the interactive report.</p>');
   }
 }
 

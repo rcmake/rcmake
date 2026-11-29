@@ -4,17 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>rcmake compatibility report for CMake 4.5.1 parity and benchmarks</title>
-  <meta name="description" content="Compatibility report for rcmake 0.2.2 against CMake 4.5.1 on macOS, Linux, and Windows.">
+  <meta name="description" content="Read verified rcmake v0.2.2 compatibility results against CMake 4.5.1 across macOS, Linux, and Windows, plus configure speed and soundness checks.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://rcmake.github.io/rcmake/dashboard.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://rcmake.github.io/rcmake/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://rcmake.github.io/rcmake/llms-full.txt">
+  <link rel="alternate" type="application/atom+xml" title="rcmake releases" href="https://rcmake.github.io/rcmake/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="rcmake">
   <meta property="og:type" content="website">
   <meta property="og:title" content="rcmake compatibility report for CMake 4.5.1 parity and benchmarks">
-  <meta property="og:description" content="Compatibility report for rcmake 0.2.2 against CMake 4.5.1 on macOS, Linux, and Windows.">
+  <meta property="og:description" content="Read verified rcmake v0.2.2 compatibility results against CMake 4.5.1 across macOS, Linux, and Windows, plus configure speed and soundness checks.">
   <meta property="og:url" content="https://rcmake.github.io/rcmake/dashboard.html">
   <meta property="og:image" content="https://rcmake.github.io/rcmake/assets/og-card.png">
   <meta property="og:image:width" content="1200">
@@ -22,7 +24,7 @@
   <meta property="og:image:alt" content="rcmake is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="rcmake compatibility report for CMake 4.5.1 parity and benchmarks">
-  <meta name="twitter:description" content="Compatibility report for rcmake 0.2.2 against CMake 4.5.1 on macOS, Linux, and Windows.">
+  <meta name="twitter:description" content="Read verified rcmake v0.2.2 compatibility results against CMake 4.5.1 across macOS, Linux, and Windows, plus configure speed and soundness checks.">
   <meta name="twitter:image" content="https://rcmake.github.io/rcmake/assets/og-card.png">
   <meta name="twitter:image:alt" content="rcmake is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
@@ -102,7 +104,7 @@
     <symbol id="i-check" viewBox="0 0 20 20"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></symbol>
     <symbol id="i-cross" viewBox="0 0 20 20"><path d="M6 6l8 8M14 6l-8 8"/></symbol>
     <symbol id="i-differs" viewBox="0 0 20 20"><path d="M4 8.5c2-2 4-2 6 0s4 2 6 0M4 12.5c2-2 4-2 6 0s4 2 6 0"/></symbol>
-    <symbol id="i-pending" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5" stroke-dasharray="1.5 2.6"/></symbol>
+    <symbol id="i-unmeasured" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5" stroke-dasharray="1.5 2.6"/></symbol>
     <symbol id="i-lock" viewBox="0 0 20 20"><rect x="4" y="9" width="12" height="8" rx="1.5"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></symbol>
     <symbol id="i-file" viewBox="0 0 20 20"><path d="M5 2.5h6.5L15 6v11.5H5zM11.5 2.5V6H15"/></symbol>
     <symbol id="i-sun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.5"/><path d="M10 2.5v1.5M10 16v1.5M2.5 10H4M16 10h1.5M4.7 4.7l1 1M14.3 14.3l1 1M4.7 15.3l1-1M14.3 5.7l1-1"/></symbol>
@@ -113,13 +115,13 @@
   <div class="scroll-progress" aria-hidden="true"></div>
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="./index.html" aria-label="rcmake home">
+      <a class="brand" href="./" aria-label="rcmake home">
         <img class="mark-dark" src="./assets/rcmake-mark-dark.svg" alt="" width="22" height="22">
         <img class="mark-light" src="./assets/rcmake-mark.svg" alt="" width="22" height="22">
         <span>rcmake</span>
       </a>
       <nav class="nav" aria-label="Primary">
-        <a class="opt-overview" href="./index.html">Overview</a>
+        <a class="opt-overview" href="./">Overview</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html" aria-current="page">Compatibility</a>
       </nav>
@@ -141,7 +143,7 @@
         <header class="report-head">
           <h1>Compatibility report</h1>
           <div class="report-meta">
-            <span id="report-meta">commit pending · CMake 4.5.1 · not yet generated</span>
+            <span id="report-meta">v0.2.2 · commit 0e9111c5887f · CMake 4.5.1 · 2026-11-29</span>
             <a class="report-json-link" href="./data/latest.json"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg><span>latest.json</span></a>
           </div>
           <nav class="jump-nav jump-nav-left" aria-label="Jump to section">
@@ -157,32 +159,74 @@
         </header>
         <nav class="rail-mobile" id="report-rail-mobile" aria-label="Report sections"></nav>
         <noscript>
-          <div class="noscript-banner">
-            <strong>JavaScript is required to render the interactive charts.</strong> This is the <code>rcmake</code> 0.2.2 compatibility report. The dataset compares <code>rcmake</code> 0.2.2 with CMake 4.5.1 across upstream <code>Tests/RunCMake</code>, 62 core suites, and 35 policy suites covering <code>CMP0066</code> to <code>CMP0226</code>. It also tracks 20 black-box scenarios (679 checks), L1 configure, cache, File API, and graph-edge parity plus L2 Ninja dry-run parity on 10 large C++ projects, a 240-repository blind holdout, 64 <code>vcpkg</code> shards, seeded generative fuzzing across 14 targets, WebAssembly and WASI checks, probe-cache and mutation-replay soundness gates, and configure speed benchmarks. Rcmake passed all 366 Windows suites across six shards. The <code>FindPkgConfig</code> suite runs only on POSIX systems. Inspect the raw dataset in <a href="./data/latest.json">data/latest.json</a> or read <a href="./llms.txt">llms.txt</a>.
-          </div>
+          <div class="noscript-banner">The static report is below. Read <a href="./data/latest.json">data/latest.json</a> for the raw results or <a href="./llms.txt">llms.txt</a> for a text summary.</div>
         </noscript>
-        <div id="report" class="is-loading" data-test="report-body"></div>
+        <div id="report" data-test="report-body">
+          <section id="summary" class="report-section">
+            <h2>Release scorecard</h2>
+            <div class="guide-table-wrap" tabindex="0" role="region" aria-label="rcmake v0.2.2 compared with CMake 4.5.1">
+              <table class="guide-table">
+                <caption>rcmake v0.2.2 compared with CMake 4.5.1</caption>
+                <thead><tr><th scope="col">Track</th><th scope="col">Verified result</th></tr></thead>
+                <tbody>
+                  <tr id="runcmake"><th scope="row">Tests/RunCMake</th><td>27,953 / 27,953 cases (100.00%) across 1,099 / 1,099 suites.</td></tr>
+                  <tr id="core"><th scope="row">Core suites and policies</th><td>62 / 62 core suites (10,695 / 10,695 cases). 35 / 35 policy suites (1,208 / 1,208 cases) from CMP0066 to CMP0226.</td></tr>
+                  <tr><th scope="row">Black-box scenarios</th><td>20 / 20 independent scenarios with 679 / 679 checks.</td></tr>
+                  <tr id="projects"><th scope="row">Large C++ projects</th><td>10 / 10 passed strict L1 configure parity and L2 Ninja dry-run parity. duckdb, opencv, vtk, qtbase, llvm-project, pytorch, kcoreaddons, boost, rclcpp, blender.</td></tr>
+                  <tr id="vcpkg"><th scope="row">vcpkg</th><td>64 / 64 shards and 2,621 ports inspected. 1,520 / 1,520 ports with an observed CMake configure matched (100.00%, 0 mismatches). rcmake completed 1,827 installs. CMake completed 1,812.</td></tr>
+                  <tr id="holdout"><th scope="row">Sealed holdout</th><td>44 / 80 eligible repositories out of 240 sealed repositories had strict L1 parity (55.00%, up from 39.24% in v0.2.1).</td></tr>
+                  <tr id="speed"><th scope="row">Benchmarks</th><td>40 / 40 measured workloads ran faster (1.03x to 13.15x). Large-project geometric means were 1.25x cold, 1.72x with a warm probe cache, and 1.50x after a leaf edit.</td></tr>
+                  <tr id="gates"><th scope="row">Soundness and fuzzing</th><td>14,000,000 seeded fuzz inputs across 14 formats, 0 failures. 1,000 / 1,000 differential fuzz cases. 16 / 16 standard probe cache checks, 39 / 39 extended probe cache checks, and 20 / 20 mutation replay checks.</td></tr>
+                  <tr><th scope="row">Platform and tool checks</th><td>6 / 6 WebAssembly and WASI checks, 9 / 9 CLI usability checks, 2 / 2 Conan scenarios, and 6 / 6 completed CI runs.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <h3>Upstream suites by operating system</h3>
+            <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Tests/RunCMake platform results">
+              <table class="guide-table">
+                <caption>Tests/RunCMake platform results</caption>
+                <thead><tr><th scope="col">Platform</th><th scope="col">Suites passed</th><th scope="col">Cases passed</th><th scope="col">Pass rate</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">macOS arm64</th><td>371 / 371</td><td>9,706 / 9,706</td><td>100.00%</td></tr>
+                  <tr><th scope="row">Linux x86_64</th><td>362 / 362</td><td>9,373 / 9,373</td><td>100.00%</td></tr>
+                  <tr><th scope="row">Windows x86_64</th><td>366 / 366</td><td>8,874 / 8,874</td><td>100.00%</td></tr>
+                  <tr><th scope="row">Total</th><td>1,099 / 1,099</td><td>27,953 / 27,953</td><td>100.00%</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>Linux also passed 496 / 496 cases across 7 / 7 extended suites. Windows ran across six shards. The <code>FindPkgConfig</code> suite runs only on POSIX systems.</p>
+            <p><a href="./benchmarks.html">See all benchmark results and the test method</a>.</p>
+          </section>
+        </div>
       </div>
     </div>
   </main>
 
   <footer class="footer">
     <div class="container footer-inner">
-      <a class="brand brand-sm" href="./index.html">
+      <a class="brand brand-sm" href="./">
         <img class="mark-dark" src="./assets/rcmake-mark-dark.svg" alt="" width="18" height="18">
         <img class="mark-light" src="./assets/rcmake-mark.svg" alt="" width="18" height="18">
         <span>rcmake</span>
       </a>
       <nav class="footer-nav" aria-label="Footer">
+        <a href="./">Overview</a>
+        <a href="./cmake-replacement.html">CMake replacement</a>
+        <a href="./faster-cmake.html">Faster CMake</a>
+        <a href="./cmake-vs-rcmake.html">Compare</a>
+        <a href="./benchmarks.html">Benchmarks</a>
+        <a href="./install.html">Install</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+        <a href="./llms.txt">LLMs.txt</a>
+        <a href="./llms-full.txt">LLMs full</a>
+        <a href="./feed.xml">Atom feed</a>
         <a href="https://github.com/rcmake/rcmake">GitHub</a>
         <a href="https://github.com/rcmake/rcmake/blob/main/docs/README.md">Docs</a>
-        <a href="./index.html">Overview</a>
-        <a href="./playground.html">Playground</a>
-        <a href="./llms.txt">LLMs.txt</a>
       </nav>
     </div>
     <div class="container footer-legal">
-      <span>MIT OR Apache-2.0. Bundles CMake 4.5.1 Modules/, Templates/, and Help/ under BSD-3-Clause.</span>
+      <span>MIT OR Apache-2.0. The bundled CMake 4.5.1 modules, templates, and help use BSD-3-Clause.</span>
       <span>rcmake is an independent project and is not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
     </div>
   </footer>

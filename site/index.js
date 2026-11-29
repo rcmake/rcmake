@@ -1,6 +1,6 @@
 /* rcmake home page controller. MIT OR Apache-2.0. */
 
-import { copyWithFeedback, escapeHtml, formatNumber, initRovingGroup, isPreFreezeGate, loadLatestData, normalizeStatus, revealScan, statusHtml } from "./app.js";
+import { copyWithFeedback, escapeHtml, formatNumber, initRovingGroup, isPreFreezeGate, loadLatestData, normalizeStatus, statusHtml } from "./app.js";
 import { formatSpeed, isMeasured, normalizeGiants, osStripsHtml, speedupBars, statRow, statTile } from "./charts.js";
 import { createMotionController, prefersReducedMotion } from "./motion.js";
 import { initPipeline } from "./pipeline.js";
@@ -16,7 +16,7 @@ const RACE_MODES = {
       "-- Generating done",
       "-- Build files have been written to: <project>/build-2"
     ],
-    caption: "CMake does not share probe results across build trees, so it runs compiler probes again in every new build directory.",
+    caption: "Synthetic configure on a fresh build tree. rcmake uses a warm probe cache.",
     key: "warmProbeSpeedup",
     kind: "ratio"
   },
@@ -98,6 +98,7 @@ function initRace(doc, motion) {
   };
 
   const render = () => {
+    if (!bench) return;
     const cfg = RACE_MODES[mode];
     const m = bench?.[cfg.key];
     const val = m?.value;
@@ -157,15 +158,23 @@ function initRace(doc, motion) {
     timer = setTimeout(() => widget.classList.add("is-bars"), 460);
   };
 
+  const buttons = modeTabs.querySelectorAll("[data-race-mode]");
   initRovingGroup(modeTabs, "[data-race-mode]", (b) => {
+    if (!bench) return;
     mode = b.dataset.raceMode;
-    modeTabs.querySelectorAll("[data-race-mode]").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.raceMode === mode)));
+    buttons.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
     play();
   });
   replayBtn?.addEventListener("click", play);
-  render();
   motion.observeReveal(widget, play);
-  return { setData(d, g = null) { bench = d; giants = g; widget.classList.contains("is-in") ? play() : render(); } };
+  return {
+    setData(d, g = null) {
+      bench = d;
+      giants = g;
+      buttons.forEach((b) => { b.disabled = !bench; });
+      widget.classList.contains("is-in") ? play() : render();
+    }
+  };
 }
 
 function renderSnapshot(el, data) {
@@ -180,10 +189,10 @@ function renderSnapshot(el, data) {
   const fails = fuzz.failures ?? 0;
 
   el.innerHTML = [
-    statTile({ label: "Fuzz inputs", value: fuzz.passed, detail: fails === 0 ? "0 panics" : fails === 1 ? "1 failure" : `${formatNumber(fails)} failures`, status: fuzzPre ? "partial" : fuzz.status, tag: fuzzPre ? "pre-freeze" : "", testId: "gauge-fuzz" }),
-    statTile({ label: "WASI checks", value: wasi.passed, total: wasi.total ?? 6, status: wasiPre ? "partial" : wasi.status, tag: wasiPre ? "pre-freeze" : "", testId: "gauge-wasi" }),
-    statTile({ label: "Core suites", value: core.suitesAt100, total: core.suitesTotal ?? 62, unit: isMeasured(core.suitesAt100) ? "" : "suites", detail: "at 100%", status: core.status, testId: "gauge-core" }),
-    statTile({ label: "Blind holdout", value: hold.reposPassed, total: hold.reposTotal ?? 240, unit: isMeasured(hold.reposPassed) ? "" : "repos", detail: hold.levelPassRates?.L2?.eligible ? "L2 build graph" : "L1 strict parity", status: hold.status, testId: "gauge-holdout" })
+    statTile({ label: "Seeded fuzz inputs", value: fuzz.passed, detail: fails === 0 ? "0 panics" : fails === 1 ? "1 failure" : `${formatNumber(fails)} failures`, status: fuzzPre ? "partial" : fuzz.status, tag: fuzzPre ? "pre-freeze" : "", testId: "gauge-fuzz" }),
+    statTile({ label: "WASI smoke", value: wasi.passed, total: wasi.total ?? 6, status: wasiPre ? "partial" : wasi.status, tag: wasiPre ? "pre-freeze" : "", testId: "gauge-wasi" }),
+    statTile({ label: "Core conformance", value: core.suitesAt100, total: core.suitesTotal ?? 62, unit: isMeasured(core.suitesAt100) ? "" : "suites", detail: "at 100%", status: core.status, testId: "gauge-core" }),
+    statTile({ label: "Sealed holdout", value: hold.reposPassed, total: hold.reposTotal ?? 240, unit: isMeasured(hold.reposPassed) ? "" : "repos", detail: hold.levelPassRates?.L2?.eligible ? "L2 build graph" : "L1 strict parity", status: hold.status, testId: "gauge-holdout" })
   ].join("");
 }
 
@@ -288,10 +297,6 @@ async function init() {
   initPipeline(document.getElementById("pipeline-widget"), motion);
 
   const [waffles, gauges, speed, errEl] = ["waffle-panel", "gauge-grid", "speed-panel", "home-load-error"].map((id) => document.getElementById(id));
-  waffles.innerHTML = osStripsHtml(DEFAULT_PLATFORMS);
-  renderSnapshot(gauges, null);
-  revealScan(gauges);
-  renderSpeed(speed, null, motion);
 
   let data;
   try {
@@ -313,7 +318,7 @@ async function init() {
       if (st === "pass") {
         cell.classList.add("st-pass");
         cell.innerHTML = '<svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">yes</span>';
-      } else if (st === "partial" || st === "fail") {
+      } else {
         cell.innerHTML = statusHtml(st);
       }
     };
@@ -321,7 +326,6 @@ async function init() {
     syncCmpGate("generators", data?.tracks?.runCmakeOs?.status);
     waffles.innerHTML = osStripsHtml(data?.tracks?.runCmakeOs?.platforms || DEFAULT_PLATFORMS);
     renderSnapshot(gauges, data);
-    revealScan(gauges);
     const giants = normalizeGiants(data?.tracks?.benchmarksAndGates);
     renderSpeed(speed, data?.tracks?.benchmarksAndGates?.benchmarks, motion, giants);
     race.setData(data?.tracks?.benchmarksAndGates?.benchmarks || null, giants);

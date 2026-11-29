@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>rcmake vs CMake 4.5.1 configure and tool benchmarks</title>
+  <meta name="description" content="See all 40 rcmake v0.2.2 benchmark results against CMake 4.5.1, with configure and tool timings, speedups, peak memory, and reproduction steps.">
+  <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
+  <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
+  <link rel="canonical" href="https://rcmake.github.io/rcmake/benchmarks.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://rcmake.github.io/rcmake/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://rcmake.github.io/rcmake/llms-full.txt">
+  <link rel="alternate" type="application/atom+xml" title="rcmake releases" href="https://rcmake.github.io/rcmake/feed.xml">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <meta property="og:site_name" content="rcmake">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="rcmake vs CMake 4.5.1 configure and tool benchmarks">
+  <meta property="og:description" content="See all 40 rcmake v0.2.2 benchmark results against CMake 4.5.1, with configure and tool timings, speedups, peak memory, and reproduction steps.">
+  <meta property="og:url" content="https://rcmake.github.io/rcmake/benchmarks.html">
+  <meta property="og:image" content="https://rcmake.github.io/rcmake/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="rcmake is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="rcmake vs CMake 4.5.1 configure and tool benchmarks">
+  <meta name="twitter:description" content="See all 40 rcmake v0.2.2 benchmark results against CMake 4.5.1, with configure and tool timings, speedups, peak memory, and reproduction steps.">
+  <meta name="twitter:image" content="https://rcmake.github.io/rcmake/assets/og-card.png">
+  <meta name="twitter:image:alt" content="rcmake is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "@id": "https://rcmake.github.io/rcmake/benchmarks.html#article",
+          "url": "https://rcmake.github.io/rcmake/benchmarks.html",
+          "headline": "rcmake vs CMake 4.5.1 configure and tool benchmarks",
+          "description": "See all 40 rcmake v0.2.2 benchmark results against CMake 4.5.1, with configure and tool timings, speedups, peak memory, and reproduction steps.",
+          "datePublished": "2026-11-29",
+          "dateModified": "2026-11-29",
+          "inLanguage": "en",
+          "mainEntityOfPage": "https://rcmake.github.io/rcmake/benchmarks.html",
+          "author": {
+            "@type": "Organization",
+            "name": "rcmake",
+            "url": "https://github.com/rcmake/rcmake"
+          },
+          "image": "https://rcmake.github.io/rcmake/assets/og-card.png"
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            {
+              "@type": "ListItem",
+              "position": 1,
+              "name": "Overview",
+              "item": "https://rcmake.github.io/rcmake/"
+            },
+            {
+              "@type": "ListItem",
+              "position": 2,
+              "name": "Benchmarks",
+              "item": "https://rcmake.github.io/rcmake/benchmarks.html"
+            }
+          ]
+        },
+        {
+          "@type": "Dataset",
+          "@id": "https://rcmake.github.io/rcmake/benchmarks.html#dataset",
+          "name": "rcmake v0.2.2 benchmarks against CMake 4.5.1",
+          "description": "Median wall time, speedup, and peak resident memory for 40 matched configure, script, and command workloads on Apple M1.",
+          "url": "https://rcmake.github.io/rcmake/benchmarks.html",
+          "datePublished": "2026-11-29",
+          "version": "0.2.2",
+          "license": [
+            "https://spdx.org/licenses/MIT.html",
+            "https://spdx.org/licenses/Apache-2.0.html"
+          ],
+          "isAccessibleForFree": true,
+          "creator": {
+            "@type": "Organization",
+            "name": "rcmake",
+            "url": "https://github.com/rcmake/rcmake"
+          },
+          "distribution": [
+            {
+              "@type": "DataDownload",
+              "encodingFormat": "application/json",
+              "contentUrl": "https://rcmake.github.io/rcmake/data/latest.json"
+            },
+            {
+              "@type": "DataDownload",
+              "encodingFormat": "application/json",
+              "contentUrl": "https://rcmake.github.io/rcmake/data/benchmarks-0.2.2.json"
+            }
+          ]
+        }
+      ]
+    }
+  </script>
+  <script>
+    document.documentElement.classList.add("js");
+    try {
+      const saved = localStorage.getItem("rcmake-theme");
+      const fallback = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.dataset.theme = saved === "light" || saved === "dark" ? saved : fallback;
+    } catch (_) {}
+  </script>
+</head>
+<body>
+  <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
+    <symbol id="i-sun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.5"/><path d="M10 2.5v1.5M10 16v1.5M2.5 10H4M16 10h1.5M4.7 4.7l1 1M14.3 14.3l1 1M4.7 15.3l1-1M14.3 5.7l1-1"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 20 20"><path d="M15.5 12.5A6.5 6.5 0 0 1 7.5 4.5a6.5 6.5 0 1 0 8 8z"/></symbol>
+  </svg>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <header class="topbar guide-topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="rcmake home">
+        <img class="mark-dark" src="./assets/rcmake-mark-dark.svg" alt="" width="22" height="22">
+        <img class="mark-light" src="./assets/rcmake-mark.svg" alt="" width="22" height="22">
+        <span>rcmake</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a class="opt-overview" href="./">Overview</a>
+        <a href="./#guides">Guides</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+      </nav>
+      <div class="topbar-actions">
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme" data-test="theme-toggle">
+          <span class="theme-knob" aria-hidden="true"></span>
+          <svg class="i theme-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+          <svg class="i theme-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container guide">
+    <nav class="guide-crumb" aria-label="Breadcrumb">
+      <a href="./">Overview</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">Benchmarks</span>
+    </nav>
+    <header class="guide-head">
+      <h1>rcmake and CMake 4.5.1 benchmark results</h1>
+      <p>rcmake v0.2.2 ran faster than CMake 4.5.1 in all 40 measured workloads, with speedups of 1.03x to 13.15x. The highest result was for <code>-E tar cf</code>. Across the five large C++ projects the geometric means were 1.25x cold, 1.72x with a warm probe cache, and 1.50x after a leaf edit.</p>
+    </header>
+    <noscript>
+      <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
+    </noscript>
+    <section class="guide-section" id="method">
+      <h2>Method and source data</h2>
+      <p>The release benchmark ran on an Apple M1 with 16 GiB of memory against pinned CMake 4.5.1. The frozen rcmake source commit is <a href="https://github.com/rcmake/rcmake/commit/0e9111c5887f644078ad565814cd061505ef4ce0"><code>0e9111c5887f</code></a>. The evaluation and configure lanes used 5 measured runs per case. The large-project lane used 3. Configure runs used Ninja.</p>
+      <p>Speedup is the CMake median time divided by the rcmake median time. The tables show median wall time in milliseconds and peak resident set size (RSS) in mebibytes. Values are shown to two decimal places. The largest reported peak across the large-project runs was 377.30 MiB for rcmake and 376.91 MiB for CMake.</p>
+      <p>The <a href="./data/latest.json">release scorecard JSON</a> contains the large-project results. The <a href="./data/benchmarks-0.2.2.json">evaluation and configure results JSON</a> contains the other rows, transcribed from the frozen benchmark receipts.</p>
+      <p>Set up the compiler, Ninja, and pinned CMake binary as described in the <a href="https://github.com/rcmake/rcmake/blob/0e9111c5887f644078ad565814cd061505ef4ce0/docs/BUILD_WRITEUP.md">build and measurement write-up</a>. Run the benchmark lanes with <a href="https://github.com/rcmake/rcmake/blob/0e9111c5887f644078ad565814cd061505ef4ce0/scripts/reproduce-scorecard.sh"><code>scripts/reproduce-scorecard.sh</code></a> from the frozen source checkout.</p>
+      <pre class="guide-code"><code>source env/env.sh
+scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants</code></pre>
+    </section>
+
+    <section class="guide-section">
+      <h2>Evaluation and tools</h2>
+      <p>These workloads cover script evaluation, archive and file commands, synthetic projects, and cold configure for zlib, fmt, and nlohmann/json.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Evaluation and tools (bench-eval)">
+      <table class="guide-table" id="bench-eval">
+        <caption>Evaluation and tools (bench-eval)</caption>
+        <thead><tr><th scope="col">Workload</th><th scope="col">rcmake (ms)</th><th scope="col">CMake 4.5.1 (ms)</th><th scope="col">Speedup</th><th scope="col">rcmake peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">-P var-expansion</th><td>27.36</td><td>49.74</td><td>1.82x</td><td>4.20</td><td>11.00</td></tr>
+        <tr><th scope="row">-P lists</th><td>21.51</td><td>75.52</td><td>3.51x</td><td>5.40</td><td>12.50</td></tr>
+        <tr><th scope="row">-P foreach-while</th><td>28.98</td><td>72.67</td><td>2.51x</td><td>4.20</td><td>11.60</td></tr>
+        <tr><th scope="row">-P regex</th><td>14.80</td><td>49.01</td><td>3.31x</td><td>5.10</td><td>11.20</td></tr>
+        <tr><th scope="row">-P string-json</th><td>94.36</td><td>268.12</td><td>2.84x</td><td>5.20</td><td>12.20</td></tr>
+        <tr><th scope="row">-P math</th><td>30.04</td><td>113.04</td><td>3.76x</td><td>4.30</td><td>11.30</td></tr>
+        <tr><th scope="row">-P function-calls</th><td>35.44</td><td>86.21</td><td>2.43x</td><td>4.50</td><td>10.90</td></tr>
+        <tr><th scope="row">-E tar cf (tar)</th><td>62.21</td><td>817.80</td><td>13.15x</td><td>14.90</td><td>10.00</td></tr>
+        <tr><th scope="row">-E tar czf (tgz)</th><td>69.63</td><td>854.17</td><td>12.27x</td><td>5.00</td><td>10.30</td></tr>
+        <tr><th scope="row">-E tar xf (tar)</th><td>187.02</td><td>229.62</td><td>1.23x</td><td>7.80</td><td>10.30</td></tr>
+        <tr><th scope="row">-E tar xf (tgz)</th><td>204.85</td><td>211.32</td><td>1.03x</td><td>7.90</td><td>10.40</td></tr>
+        <tr><th scope="row">-E sha256sum (64 MiB)</th><td>42.28</td><td>227.90</td><td>5.39x</td><td>3.30</td><td>9.30</td></tr>
+        <tr><th scope="row">-E copy_directory</th><td>252.92</td><td>328.91</td><td>1.30x</td><td>3.60</td><td>9.40</td></tr>
+        <tr><th scope="row">configure 100 targets (cold)</th><td>429.25</td><td>518.03</td><td>1.21x</td><td>38.90</td><td>36.00</td></tr>
+        <tr><th scope="row">configure 100 targets (warm)</th><td>89.47</td><td>171.48</td><td>1.92x</td><td>24.50</td><td>22.70</td></tr>
+        <tr><th scope="row">configure 500 targets (cold)</th><td>1288.17</td><td>2881.54</td><td>2.24x</td><td>142.20</td><td>116.20</td></tr>
+        <tr><th scope="row">configure 500 targets (warm)</th><td>933.70</td><td>2469.96</td><td>2.65x</td><td>131.60</td><td>114.20</td></tr>
+        <tr><th scope="row">corpus zlib 1.3.1 (cold)</th><td>847.54</td><td>1129.66</td><td>1.33x</td><td>46.60</td><td>35.90</td></tr>
+        <tr><th scope="row">corpus fmt 11.2.0 (cold)</th><td>805.55</td><td>944.92</td><td>1.17x</td><td>42.60</td><td>38.20</td></tr>
+        <tr><th scope="row">corpus nlohmann/json 3.12.0 (cold)</th><td>441.89</td><td>591.61</td><td>1.34x</td><td>38.80</td><td>38.00</td></tr>
+        </tbody>
+      </table>
+    </div>
+    </section>
+
+    <section class="guide-section">
+      <h2>Probe cache and configure replay</h2>
+      <p>Warm-probe runs start from a new build tree. Leaf-edit runs change one directory script in an existing tree. In warm-fetch, rcmake reads cached content with the origins hidden and CMake fetches with the origins visible.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Configure scenarios (bench-configure)">
+      <table class="guide-table" id="bench-configure">
+        <caption>Configure scenarios (bench-configure)</caption>
+        <thead><tr><th scope="col">Workload</th><th scope="col">rcmake (ms)</th><th scope="col">CMake 4.5.1 (ms)</th><th scope="col">Speedup</th><th scope="col">rcmake peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">synthetic (cold configure)</th><td>2935.59</td><td>3917.22</td><td>1.33x</td><td>40.16</td><td>36.36</td></tr>
+        <tr><th scope="row">synthetic (warm probe-cache configure)</th><td>522.36</td><td>3738.91</td><td>7.16x</td><td>35.80</td><td>35.95</td></tr>
+        <tr><th scope="row">synthetic (incremental-leaf)</th><td>61.46</td><td>137.90</td><td>2.24x</td><td>24.20</td><td>21.20</td></tr>
+        <tr><th scope="row">Local FetchContent (cold FetchContent configure)</th><td>332.29</td><td>418.90</td><td>1.26x</td><td>26.86</td><td>26.86</td></tr>
+        <tr><th scope="row">Local FetchContent (warm-fetch)</th><td>180.35</td><td>312.62</td><td>1.73x</td><td>17.34</td><td>16.36</td></tr>
+        </tbody>
+      </table>
+    </div>
+    </section>
+
+    <section class="guide-section">
+      <h2>Large C++ projects</h2>
+      <p>Cold runs start with a fresh build tree and an empty probe cache. Warm-probe runs start with a fresh tree and reuse the rcmake probe cache. Leaf-edit runs measure reconfigure after a change to one <code>CMakeLists.txt</code> file.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Large project configure runs (bench-giants)">
+      <table class="guide-table" id="bench-giants">
+        <caption>Large project configure runs (bench-giants)</caption>
+        <thead><tr><th scope="col">Workload</th><th scope="col">rcmake (ms)</th><th scope="col">CMake 4.5.1 (ms)</th><th scope="col">Speedup</th><th scope="col">rcmake peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">DuckDB v1.3.2 (Cold)</th><td>1526.78</td><td>1828.51</td><td>1.20x</td><td>98.67</td><td>71.14</td></tr>
+        <tr><th scope="row">DuckDB v1.3.2 (Warm probe cache)</th><td>1186.69</td><td>1802.78</td><td>1.52x</td><td>91.72</td><td>71.11</td></tr>
+        <tr><th scope="row">DuckDB v1.3.2 (Leaf edit)</th><td>605.21</td><td>904.82</td><td>1.50x</td><td>85.81</td><td>67.31</td></tr>
+        <tr><th scope="row">OpenCV 4.12.0 (Cold)</th><td>17748.85</td><td>25936.95</td><td>1.46x</td><td>179.56</td><td>179.45</td></tr>
+        <tr><th scope="row">OpenCV 4.12.0 (Warm probe cache)</th><td>17717.30</td><td>26030.75</td><td>1.47x</td><td>179.53</td><td>179.52</td></tr>
+        <tr><th scope="row">OpenCV 4.12.0 (Leaf edit)</th><td>1511.07</td><td>3125.56</td><td>2.07x</td><td>179.36</td><td>179.36</td></tr>
+        <tr><th scope="row">Protobuf v36.2 (Cold)</th><td>1247.15</td><td>1526.05</td><td>1.22x</td><td>61.69</td><td>43.73</td></tr>
+        <tr><th scope="row">Protobuf v36.2 (Warm probe cache)</th><td>736.29</td><td>1529.35</td><td>2.08x</td><td>59.88</td><td>43.73</td></tr>
+        <tr><th scope="row">Protobuf v36.2 (Leaf edit)</th><td>240.35</td><td>310.11</td><td>1.29x</td><td>40.38</td><td>24.55</td></tr>
+        <tr><th scope="row">Qt Base v6.8.3 (Cold)</th><td>19254.19</td><td>23268.84</td><td>1.21x</td><td>289.30</td><td>244.05</td></tr>
+        <tr><th scope="row">Qt Base v6.8.3 (Warm probe cache)</th><td>13351.79</td><td>23315.30</td><td>1.75x</td><td>260.52</td><td>254.95</td></tr>
+        <tr><th scope="row">Qt Base v6.8.3 (Leaf edit)</th><td>7723.51</td><td>11146.68</td><td>1.44x</td><td>266.64</td><td>245.50</td></tr>
+        <tr><th scope="row">LLVM llvmorg-20.1.8 (Cold)</th><td>18779.52</td><td>22529.81</td><td>1.20x</td><td>377.30</td><td>376.41</td></tr>
+        <tr><th scope="row">LLVM llvmorg-20.1.8 (Warm probe cache)</th><td>12004.81</td><td>21924.93</td><td>1.83x</td><td>329.25</td><td>376.91</td></tr>
+        <tr><th scope="row">LLVM llvmorg-20.1.8 (Leaf edit)</th><td>4466.56</td><td>5869.92</td><td>1.31x</td><td>356.39</td><td>366.98</td></tr>
+        </tbody>
+      </table>
+    </div>
+      <p>See <a href="./faster-cmake.html">how to reuse the probe cache</a> in your own build.</p>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <a class="brand brand-sm" href="./">
+        <img class="mark-dark" src="./assets/rcmake-mark-dark.svg" alt="" width="18" height="18">
+        <img class="mark-light" src="./assets/rcmake-mark.svg" alt="" width="18" height="18">
+        <span>rcmake</span>
+      </a>
+      <nav class="footer-nav" aria-label="Footer">
+        <a href="./">Overview</a>
+        <a href="./cmake-replacement.html">CMake replacement</a>
+        <a href="./faster-cmake.html">Faster CMake</a>
+        <a href="./cmake-vs-rcmake.html">Compare</a>
+        <a href="./benchmarks.html">Benchmarks</a>
+        <a href="./install.html">Install</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+        <a href="./llms.txt">LLMs.txt</a>
+        <a href="./llms-full.txt">LLMs full</a>
+        <a href="./feed.xml">Atom feed</a>
+        <a href="https://github.com/rcmake/rcmake">GitHub</a>
+        <a href="https://github.com/rcmake/rcmake/blob/main/docs/README.md">Docs</a>
+      </nav>
+    </div>
+    <div class="container footer-legal">
+      <span>MIT OR Apache-2.0. The bundled CMake 4.5.1 modules, templates, and help use BSD-3-Clause.</span>
+      <span>rcmake is an independent project and is not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

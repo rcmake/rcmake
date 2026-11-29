@@ -3,13 +3,15 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime
 from html.parser import HTMLParser
 import json
 from pathlib import Path
+import re
 import struct
 import tomllib
 import unittest
-from urllib.parse import urlparse
+from urllib.parse import unquote, urljoin, urlparse
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -17,6 +19,7 @@ SITE_DIR = ROOT / "site"
 SITE_ORIGIN = "https://rcmake.github.io/rcmake/"
 REPO_URL = "https://github.com/rcmake/rcmake"
 
+ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
 SITEMAP_NS = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
 EM_DASH = "\u2014"
 EN_DASH = "\u2013"
@@ -26,7 +29,9 @@ REQUIRED_CRAWLERS = (
     "*",
     "Googlebot",
     "Bingbot",
+    "DuckDuckBot",
     "Applebot",
+    "Applebot-Extended",
     "OAI-SearchBot",
     "GPTBot",
     "ChatGPT-User",
@@ -36,31 +41,55 @@ REQUIRED_CRAWLERS = (
     "PerplexityBot",
     "Perplexity-User",
     "Google-Extended",
+    "Meta-ExternalAgent",
+    "Amazonbot",
+    "YouBot",
 )
 
-EXPECTED_SITEMAP = {
-    f"{SITE_ORIGIN}": "1.0",
-    f"{SITE_ORIGIN}playground.html": "0.9",
-    f"{SITE_ORIGIN}dashboard.html": "0.9",
-    f"{SITE_ORIGIN}llms.txt": "0.8",
-    f"{SITE_ORIGIN}llms-full.txt": "0.7",
-    f"{SITE_ORIGIN}data/latest.json": "0.6",
+EXPECTED_PAGES = {
+    "index.html": "rcmake, a faster drop-in CMake 4.5.1 replacement in safe Rust",
+    "dashboard.html": "rcmake compatibility report for CMake 4.5.1 parity and benchmarks",
+    "playground.html": "rcmake WebAssembly playground for CMake 4.5.1 and Ninja",
+    "cmake-replacement.html": "rcmake, a drop-in CMake replacement written in Rust",
+    "faster-cmake.html": "Faster CMake configure times with rcmake in safe Rust",
+    "cmake-vs-rcmake.html": "rcmake vs CMake, Meson, Bazel, and Ninja",
+    "benchmarks.html": "rcmake vs CMake 4.5.1 configure and tool benchmarks",
+    "install.html": "Install rcmake on macOS, Linux, Windows, and CI",
 }
 
-EXPECTED_PAGES = {
-    "index.html": {
-        "title": "rcmake, a drop-in CMake 4.5.1 replacement in safe Rust",
-        "canonical": SITE_ORIGIN,
-    },
-    "playground.html": {
-        "title": "rcmake WebAssembly playground for CMake 4.5.1 and Ninja",
-        "canonical": f"{SITE_ORIGIN}playground.html",
-    },
-    "dashboard.html": {
-        "title": "rcmake compatibility report for CMake 4.5.1 parity and benchmarks",
-        "canonical": f"{SITE_ORIGIN}dashboard.html",
-    },
+EXPECTED_GRAPHS = {
+    "index.html": {"WebSite", "SoftwareApplication", "FAQPage"},
+    "dashboard.html": {"Dataset", "BreadcrumbList"},
+    "playground.html": {"WebApplication", "BreadcrumbList"},
+    "cmake-replacement.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
+    "faster-cmake.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
+    "cmake-vs-rcmake.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
+    "benchmarks.html": {"TechArticle", "Dataset", "BreadcrumbList"},
+    "install.html": {"HowTo", "BreadcrumbList", "FAQPage"},
 }
+
+FAQ_COUNTS = {
+    "index.html": 10,
+    "cmake-replacement.html": 4,
+    "faster-cmake.html": 4,
+    "cmake-vs-rcmake.html": 4,
+    "install.html": 3,
+}
+
+EXPECTED_ALTERNATES = {
+    f"{SITE_ORIGIN}llms.txt": "text/plain",
+    f"{SITE_ORIGIN}llms-full.txt": "text/plain",
+    f"{SITE_ORIGIN}feed.xml": "application/atom+xml",
+}
+
+EXPECTED_SITEMAP = {
+    SITE_ORIGIN: "index.html",
+    **{f"{SITE_ORIGIN}{name}": name for name in EXPECTED_PAGES if name != "index.html"},
+    **{f"{SITE_ORIGIN}{name}": name for name in ("llms.txt", "llms-full.txt", "data/latest.json", "feed.xml")},
+}
+
+VERIFICATION_FILE = "google2f74e80c9b2d96cd.html"
+INDEXNOW_KEY = "7b4e9c2a1f8d6053b2e74a91c6d38f05"
 
 FAKE_VERIFICATION_META = {
     "google-site-verification",
@@ -80,7 +109,7 @@ def resolve_site_url(url: str) -> Path | None:
         return None
     parsed = urlparse(url)
     base_path = urlparse(SITE_ORIGIN).path
-    rel = parsed.path[len(base_path):]
+    rel = unquote(parsed.path[len(base_path):])
     if not rel or rel.endswith("/"):
         rel = f"{rel}index.html"
     return SITE_DIR / rel
@@ -95,6 +124,13 @@ class PageSeoParser(HTMLParser):
         self.meta_by_name: dict[str, str] = {}
         self.meta_by_prop: dict[str, str] = {}
         self.links: list[dict[str, str]] = []
+        self.ids: set[str] = set()
+        self.references: list[str] = []
+        self.footer_links: set[str] = set()
+        self.main_parts: list[str] = []
+        self.has_faq = False
+        self._in_footer = False
+        self._in_main = False
         self.jsonld_blocks: list[str] = []
         self.noscript_blocks: list[str] = []
         self.faq_items: list[tuple[str, str]] = []
@@ -115,6 +151,18 @@ class PageSeoParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         t = tag.lower()
+
+        if attr_map.get("id"):
+            self.ids.add(attr_map["id"])
+        for attr in ("href", "src"):
+            if attr_map.get(attr):
+                self.references.append(attr_map[attr])
+        if t == "footer":
+            self._in_footer = True
+        if t == "main":
+            self._in_main = True
+        if t == "a" and self._in_footer:
+            self.footer_links.add(attr_map.get("href", ""))
 
         if t == "title":
             self._in_title = True
@@ -137,6 +185,7 @@ class PageSeoParser(HTMLParser):
                 self._noscript_buf = []
 
         if t == "section" and attr_map.get("id") == "faq":
+            self.has_faq = True
             self._faq_section_depth = 1
         elif self._faq_section_depth > 0:
             if t == "section":
@@ -154,6 +203,10 @@ class PageSeoParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
+        if t == "footer":
+            self._in_footer = False
+        if t == "main":
+            self._in_main = False
         if t == "title":
             self._in_title = False
         elif t == "script" and self._in_jsonld:
@@ -180,6 +233,8 @@ class PageSeoParser(HTMLParser):
                 self._faq_section_depth -= 1
 
     def handle_data(self, data: str) -> None:
+        if self._in_main and not self._in_jsonld:
+            self.main_parts.append(data)
         if self._in_title:
             self.title_parts.append(data)
         if self._in_jsonld:
@@ -194,6 +249,10 @@ class PageSeoParser(HTMLParser):
     @property
     def title(self) -> str:
         return normalize_ws("".join(self.title_parts))
+
+    @property
+    def main_text(self) -> str:
+        return normalize_ws("".join(self.main_parts))
 
 
 def parse_page(filename: str) -> tuple[str, PageSeoParser]:
@@ -220,6 +279,34 @@ def collect_urls(obj: object) -> list[str]:
     return found
 
 
+class BenchmarkRowsParser(HTMLParser):
+    """Read each table row with a scope=row header."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.rows: list[list[str]] = []
+        self._cell: list[str] | None = None
+        self._row: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "th" and dict(attrs).get("scope") == "row":
+            self._row = []
+        if self._row is not None and tag in ("th", "td"):
+            self._cell = []
+
+    def handle_data(self, data: str) -> None:
+        if self._cell is not None:
+            self._cell.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("th", "td") and self._row is not None and self._cell is not None:
+            self._row.append(normalize_ws("".join(self._cell)))
+            self._cell = None
+        if tag == "tr" and self._row is not None:
+            self.rows.append(self._row)
+            self._row = None
+
+
 class SiteSeoTests(unittest.TestCase):
     def test_robots_txt(self) -> None:
         robots_path = SITE_DIR / "robots.txt"
@@ -227,7 +314,8 @@ class SiteSeoTests(unittest.TestCase):
         text = robots_path.read_text(encoding="utf-8")
         self.assertNotIn(EM_DASH, text)
         self.assertIn(f"Sitemap: {SITE_ORIGIN}sitemap.xml", text)
-        self.assertIn(f"{SITE_ORIGIN}llms.txt", text)
+        for url in EXPECTED_ALTERNATES:
+            self.assertIn(f"# {url}", text)
 
         rules: dict[str, list[tuple[str, str]]] = {}
         current_agents: list[str] = []
@@ -251,7 +339,7 @@ class SiteSeoTests(unittest.TestCase):
         for crawler in REQUIRED_CRAWLERS:
             self.assertIn(crawler, rules, f"robots.txt missing User-agent: {crawler}")
             self.assertIn(("allow", "/"), rules[crawler], f"robots.txt must Allow: / for {crawler}")
-            self.assertNotIn(("disallow", "/"), rules[crawler], f"robots.txt must not Disallow: / for {crawler}")
+            self.assertFalse(any(key == "disallow" and value for key, value in rules[crawler]), crawler)
 
     def test_sitemap_xml(self) -> None:
         sitemap_path = SITE_DIR / "sitemap.xml"
@@ -260,20 +348,60 @@ class SiteSeoTests(unittest.TestCase):
         root = tree.getroot()
         self.assertEqual(root.tag, f"{{{SITEMAP_NS['sm']}}}urlset")
 
-        found: dict[str, str] = {}
-        for url_el in root.findall("sm:url", SITEMAP_NS):
-            loc = url_el.findtext("sm:loc", default="", namespaces=SITEMAP_NS).strip()
-            priority = url_el.findtext("sm:priority", default="", namespaces=SITEMAP_NS).strip()
-            self.assertTrue(loc, "Empty <loc> in sitemap.xml")
-            self.assertNotIn(loc, found, f"Duplicate URL in sitemap.xml: {loc}")
-            found[loc] = priority
+        scorecard = json.loads((SITE_DIR / "data/latest.json").read_text(encoding="utf-8"))
+        release_date = datetime.fromisoformat(scorecard["generatedAt"]).date()
+        actual = {}
+        for entry in root.findall("sm:url", SITEMAP_NS):
+            url = entry.findtext("sm:loc", namespaces=SITEMAP_NS)
+            self.assertNotIn(url, actual)
+            lastmod = date.fromisoformat(entry.findtext("sm:lastmod", namespaces=SITEMAP_NS))
+            self.assertGreaterEqual(lastmod, release_date, url)
+            path = resolve_site_url(url)
+            self.assertIsNotNone(path, url)
+            self.assertTrue(path.is_file(), url)
+            actual[url] = path.relative_to(SITE_DIR).as_posix()
 
-            local_file = resolve_site_url(loc)
-            self.assertIsNotNone(local_file, f"Sitemap URL outside canonical origin: {loc}")
-            assert local_file is not None
-            self.assertTrue(local_file.is_file(), f"Sitemap URL target missing on disk: {local_file}")
+        self.assertEqual(actual, EXPECTED_SITEMAP)
 
-        self.assertEqual(found, EXPECTED_SITEMAP)
+    def test_release_feed_and_verification_files(self) -> None:
+        self.assertEqual(
+            (SITE_DIR / VERIFICATION_FILE).read_bytes(),
+            f"google-site-verification: {VERIFICATION_FILE}".encode(),
+        )
+        self.assertEqual((SITE_DIR / f"{INDEXNOW_KEY}.txt").read_bytes(), INDEXNOW_KEY.encode())
+
+        feed = ET.parse(SITE_DIR / "feed.xml").getroot()
+        self.assertEqual(feed.tag, f"{{{ATOM_NS['atom']}}}feed")
+        self.assertEqual(feed.findtext("atom:title", namespaces=ATOM_NS), "rcmake releases")
+        self.assertEqual(feed.findtext("atom:author/atom:name", namespaces=ATOM_NS), "rcmake")
+        self.assertEqual(feed.findtext("atom:id", namespaces=ATOM_NS), f"{SITE_ORIGIN}feed.xml")
+        scorecard = json.loads((SITE_DIR / "data/latest.json").read_text(encoding="utf-8"))
+        updated_text = feed.findtext("atom:updated", namespaces=ATOM_NS)
+        utc_timestamp = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
+        self.assertRegex(updated_text, utc_timestamp)
+        updated = datetime.fromisoformat(updated_text)
+        self.assertGreaterEqual(updated, datetime.fromisoformat(scorecard["generatedAt"]))
+        self.assertEqual(
+            {link.get("rel"): link.get("href") for link in feed.findall("atom:link", ATOM_NS)},
+            {"self": f"{SITE_ORIGIN}feed.xml", "alternate": f"{SITE_ORIGIN}dashboard.html"},
+        )
+        entries = feed.findall("atom:entry", ATOM_NS)
+        self.assertTrue(entries)
+        release_prefix = f"{REPO_URL}/releases/tag/"
+        releases = [entry.findtext("atom:id", namespaces=ATOM_NS) for entry in entries]
+        self.assertEqual(releases[0], f"{release_prefix}v{scorecard['rcmakeVersion']}")
+        self.assertEqual(len(releases), len(set(releases)))
+        for entry, release in zip(entries, releases):
+            with self.subTest(release=release):
+                self.assertTrue(release.startswith(release_prefix))
+                version = release.removeprefix(release_prefix)
+                self.assertRegex(version, r"^v\d+\.\d+\.\d+$")
+                self.assertEqual(entry.findtext("atom:title", namespaces=ATOM_NS), f"rcmake {version}")
+                self.assertEqual(entry.find("atom:link[@rel='alternate']", ATOM_NS).get("href"), release)
+                timestamp = entry.findtext("atom:updated", namespaces=ATOM_NS)
+                self.assertRegex(timestamp, utc_timestamp)
+                self.assertLessEqual(datetime.fromisoformat(timestamp), updated)
+                self.assertTrue(entry.findtext("atom:summary", namespaces=ATOM_NS).strip())
 
     def test_llms_txt_and_full_reference(self) -> None:
         llms_path = SITE_DIR / "llms.txt"
@@ -327,9 +455,10 @@ class SiteSeoTests(unittest.TestCase):
             ):
                 self.assertIn(required_fact, content, f"Missing required fact {required_fact!r} in {name}")
 
-        self.assertIn(f"{SITE_ORIGIN}llms-full.txt", llms)
-        self.assertIn(f"{SITE_ORIGIN}playground.html", llms)
-        self.assertIn(f"{SITE_ORIGIN}dashboard.html", llms)
+        for url in EXPECTED_SITEMAP.keys() - {f"{SITE_ORIGIN}llms.txt"}:
+            self.assertIn(f"]({url})", llms)
+        for name in EXPECTED_PAGES.keys() - {"index.html", "dashboard.html", "playground.html"}:
+            self.assertIn(f"]({SITE_ORIGIN}{name})", full)
 
     def test_manifest_webmanifest(self) -> None:
         manifest_path = SITE_DIR / "manifest.webmanifest"
@@ -344,31 +473,29 @@ class SiteSeoTests(unittest.TestCase):
             self.assertTrue((SITE_DIR / src).is_file(), f"Manifest icon missing: {src}")
 
     def test_html_meta_og_twitter_links_and_noscript(self) -> None:
-        for filename, expected in EXPECTED_PAGES.items():
+        for filename, title in EXPECTED_PAGES.items():
             raw, page = parse_page(filename)
-            self.assertNotIn(EM_DASH, raw, f"Em dash found in {filename}")
-            self.assertEqual(page.title, expected["title"], f"Unexpected <title> in {filename}")
+            canonical = SITE_ORIGIN if filename == "index.html" else f"{SITE_ORIGIN}{filename}"
+            for character in (EM_DASH, EN_DASH, *CURLY_QUOTES):
+                self.assertNotIn(character, raw, filename)
+            if filename in {"index.html", "dashboard.html"}:
+                self.assertNotRegex(page.main_text.lower(), r"\b(?:pending|not yet generated)\b", filename)
+            self.assertEqual(page.title, title, f"Unexpected <title> in {filename}")
 
             desc = page.meta_by_name.get("description", "")
-            self.assertTrue(80 <= len(desc) <= 170, f"Description length {len(desc)} out of range in {filename}")
+            self.assertTrue(80 <= len(desc) <= 160, f"Description length {len(desc)} out of range in {filename}")
 
-            robots = page.meta_by_name.get("robots", "")
-            for directive in ("index", "follow", "max-image-preview:large", "max-snippet:-1"):
-                self.assertIn(directive, robots, f"Missing robots directive {directive} in {filename}")
+            robots = page.meta_by_name.get("robots", "").lower().split(",")
+            self.assertEqual(set(map(str.strip, robots)), {"index", "follow", "max-image-preview:large", "max-snippet:-1"})
 
             for token_name in FAKE_VERIFICATION_META:
                 self.assertNotIn(token_name, page.meta_by_name, f"Unexpected verification meta {token_name} in {filename}")
 
             canonicals = [link.get("href") for link in page.links if link.get("rel") == "canonical"]
-            self.assertEqual(canonicals, [expected["canonical"]], f"Canonical link mismatch in {filename}")
+            self.assertEqual(canonicals, [canonical], f"Canonical link mismatch in {filename}")
 
-            llms_alts = [
-                link for link in page.links
-                if link.get("rel") == "alternate"
-                and link.get("type") == "text/plain"
-                and link.get("href") == f"{SITE_ORIGIN}llms.txt"
-            ]
-            self.assertEqual(len(llms_alts), 1, f"Missing LLMs.txt alternate link in {filename}")
+            alternates = [(link.get("href"), link.get("type")) for link in page.links if link.get("rel") == "alternate"]
+            self.assertCountEqual(alternates, EXPECTED_ALTERNATES.items(), filename)
 
             manifests = [link.get("href") for link in page.links if link.get("rel") == "manifest"]
             self.assertEqual(manifests, ["./manifest.webmanifest"], f"Missing manifest link in {filename}")
@@ -387,8 +514,8 @@ class SiteSeoTests(unittest.TestCase):
                 self.assertTrue(page.meta_by_prop.get(prop), f"Missing {prop} in {filename}")
 
             self.assertEqual(page.meta_by_prop["og:site_name"], "rcmake")
-            self.assertEqual(page.meta_by_prop["og:url"], expected["canonical"])
-            self.assertEqual(page.meta_by_prop["og:title"], expected["title"])
+            self.assertEqual(page.meta_by_prop["og:url"], canonical)
+            self.assertEqual(page.meta_by_prop["og:title"], title)
             self.assertEqual(page.meta_by_prop["og:description"], desc)
             self.assertEqual(page.meta_by_prop["og:image:width"], "1200")
             self.assertEqual(page.meta_by_prop["og:image:height"], "630")
@@ -410,7 +537,7 @@ class SiteSeoTests(unittest.TestCase):
             ):
                 self.assertTrue(page.meta_by_name.get(name), f"Missing {name} in {filename}")
             self.assertEqual(page.meta_by_name["twitter:card"], "summary_large_image")
-            self.assertEqual(page.meta_by_name["twitter:title"], expected["title"])
+            self.assertEqual(page.meta_by_name["twitter:title"], title)
             self.assertEqual(page.meta_by_name["twitter:description"], desc)
             self.assertEqual(page.meta_by_name["twitter:image"], page.meta_by_prop["og:image"])
 
@@ -422,13 +549,80 @@ class SiteSeoTests(unittest.TestCase):
             if filename == "index.html":
                 self.assertIn("GitHub", combined_noscript)
 
-    def test_index_jsonld_and_faq_exact_parity(self) -> None:
+    def test_internal_links_and_footer_navigation(self) -> None:
+        pages = {filename: parse_page(filename)[1] for filename in EXPECTED_PAGES}
+        footer_targets = EXPECTED_SITEMAP.keys() - {f"{SITE_ORIGIN}data/latest.json"}
+        footer_targets |= {REPO_URL, f"{REPO_URL}/blob/main/docs/README.md"}
+        for filename, page in pages.items():
+            with self.subTest(page=filename):
+                base = urljoin(SITE_ORIGIN, filename)
+                self.assertLessEqual(footer_targets, {urljoin(base, href) for href in page.footer_links})
+                for href in page.references:
+                    url = urljoin(base, href)
+                    parsed = urlparse(href)
+                    if parsed.scheme or parsed.netloc:
+                        path = resolve_site_url(url)
+                        if path is None:
+                            continue
+                    else:
+                        path = resolve_site_url(url)
+                        self.assertIsNotNone(path, f"Relative URL leaves site: {href}")
+                    self.assertTrue(path.is_file(), f"Missing target: {href}")
+                    fragment = unquote(urlparse(url).fragment)
+                    if fragment and path.name in pages and path.parent == SITE_DIR:
+                        self.assertIn(fragment, pages[path.name].ids, f"Missing fragment: {href}")
+
+    def test_all_jsonld_graphs_and_visible_faq_parity(self) -> None:
+        for filename, types in EXPECTED_GRAPHS.items():
+            with self.subTest(page=filename):
+                _, page = parse_page(filename)
+                self.assertEqual(len(page.jsonld_blocks), 1)
+                payload = json.loads(page.jsonld_blocks[0])
+                self.assertEqual(payload.get("@context"), "https://schema.org")
+                graph = payload["@graph"]
+                self.assertCountEqual([node["@type"] for node in graph], types)
+                nodes = {node["@type"]: node for node in graph}
+                canonical = SITE_ORIGIN if filename == "index.html" else f"{SITE_ORIGIN}{filename}"
+                if "Dataset" in nodes:
+                    self.assertEqual(
+                        nodes["Dataset"]["license"],
+                        ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"],
+                    )
+                    self.assertIs(nodes["Dataset"]["isAccessibleForFree"], True)
+                if "BreadcrumbList" in nodes:
+                    crumbs = nodes["BreadcrumbList"]["itemListElement"]
+                    self.assertEqual([crumb["position"] for crumb in crumbs], [1, 2])
+                    self.assertEqual([crumb["item"] for crumb in crumbs], [SITE_ORIGIN, canonical])
+                if "HowTo" in nodes:
+                    self.assertGreaterEqual(len(nodes["HowTo"]["step"]), 3)
+                    for step in nodes["HowTo"]["step"]:
+                        step_url, _, fragment = step["url"].partition("#")
+                        self.assertEqual(step_url, canonical)
+                        self.assertIn(fragment, page.ids)
+                        self.assertTrue(step["name"] and step["text"])
+
+                self.assertEqual(page.has_faq, "FAQPage" in nodes)
+                expected_count = FAQ_COUNTS.get(filename, 0)
+                entities = nodes.get("FAQPage", {}).get("mainEntity", [])
+                self.assertEqual(len(entities), expected_count)
+                self.assertEqual(len(page.faq_items), expected_count)
+                self.assertEqual(len(set(question for question, _ in page.faq_items)), expected_count)
+                for entity, (question, answer) in zip(entities, page.faq_items):
+                    self.assertEqual(entity["@type"], "Question")
+                    self.assertEqual(entity["acceptedAnswer"]["@type"], "Answer")
+                    self.assertTrue(question and answer)
+                    self.assertEqual(normalize_ws(entity["name"]), question)
+                    self.assertEqual(normalize_ws(entity["acceptedAnswer"]["text"]), answer)
+
+                for url in collect_urls(payload):
+                    path = resolve_site_url(url)
+                    if path is not None:
+                        self.assertTrue(path.is_file(), url)
+
+    def test_index_software_application(self) -> None:
         _, page = parse_page("index.html")
-        self.assertEqual(len(page.jsonld_blocks), 1, "index.html must contain one JSON-LD script block")
         payload = json.loads(page.jsonld_blocks[0])
-        self.assertEqual(payload.get("@context"), "https://schema.org")
-        graph = payload.get("@graph", [])
-        by_type = {node.get("@type"): node for node in graph if isinstance(node, dict)}
+        by_type = {node["@type"]: node for node in payload["@graph"]}
 
         self.assertIn("WebSite", by_type)
         self.assertEqual(by_type["WebSite"].get("name"), "rcmake")
@@ -455,26 +649,10 @@ class SiteSeoTests(unittest.TestCase):
         self.assertIsInstance(app.get("featureList"), list)
         self.assertGreaterEqual(len(app["featureList"]), 6)
 
-        self.assertIn("FAQPage", by_type)
-        faq_entities = by_type["FAQPage"].get("mainEntity", [])
-        self.assertEqual(len(faq_entities), 8, "FAQPage must have exactly 8 questions")
-        self.assertEqual(len(page.faq_items), 8, "Visible #faq section must have exactly 8 <details class='faq-item'>")
-
-        for idx, (entity, (vis_q, vis_a)) in enumerate(zip(faq_entities, page.faq_items), start=1):
-            self.assertEqual(entity.get("@type"), "Question", f"FAQ #{idx} missing @type Question")
-            ans = entity.get("acceptedAnswer", {})
-            self.assertEqual(ans.get("@type"), "Answer", f"FAQ #{idx} missing @type Answer")
-            json_q = normalize_ws(entity.get("name", ""))
-            json_a = normalize_ws(ans.get("text", ""))
-            self.assertEqual(json_q, vis_q, f"FAQ #{idx} question text mismatch between JSON-LD and visible <summary>")
-            self.assertEqual(json_a, vis_a, f"FAQ #{idx} answer text mismatch between JSON-LD and visible #faq")
-            self.assertNotIn(EM_DASH, json_q)
-            self.assertNotIn(EM_DASH, json_a)
-
-        for url in collect_urls(payload):
-            local_file = resolve_site_url(url)
-            if local_file is not None:
-                self.assertTrue(local_file.is_file(), f"JSON-LD site URL missing on disk: {url} -> {local_file}")
+        self.assertTrue(app["isAccessibleForFree"])
+        self.assertEqual(app["releaseNotes"], f"{REPO_URL}/releases/tag/v{version}")
+        self.assertEqual(app["sameAs"], REPO_URL)
+        self.assertIn("CMake replacement", app["keywords"])
 
     def test_playground_and_dashboard_jsonld(self) -> None:
         _, pg = parse_page("playground.html")
@@ -485,11 +663,6 @@ class SiteSeoTests(unittest.TestCase):
         self.assertIn("WebApplication", pg_by_type)
         self.assertEqual(pg_by_type["WebApplication"].get("url"), f"{SITE_ORIGIN}playground.html")
         self.assertEqual(pg_by_type["WebApplication"].get("applicationCategory"), "DeveloperApplication")
-        self.assertIn("BreadcrumbList", pg_by_type)
-        pg_crumbs = pg_by_type["BreadcrumbList"].get("itemListElement", [])
-        self.assertEqual([c.get("position") for c in pg_crumbs], [1, 2])
-        self.assertEqual(pg_crumbs[0].get("item"), SITE_ORIGIN)
-        self.assertEqual(pg_crumbs[1].get("item"), f"{SITE_ORIGIN}playground.html")
 
         _, dash = parse_page("dashboard.html")
         self.assertEqual(len(dash.jsonld_blocks), 1)
@@ -504,17 +677,100 @@ class SiteSeoTests(unittest.TestCase):
             any(d.get("contentUrl") == f"{SITE_ORIGIN}data/latest.json" for d in dist if isinstance(d, dict)),
             "Dataset distribution must point to data/latest.json",
         )
-        self.assertIn("BreadcrumbList", dash_by_type)
-        dash_crumbs = dash_by_type["BreadcrumbList"].get("itemListElement", [])
-        self.assertEqual([c.get("position") for c in dash_crumbs], [1, 2])
-        self.assertEqual(dash_crumbs[0].get("item"), SITE_ORIGIN)
-        self.assertEqual(dash_crumbs[1].get("item"), f"{SITE_ORIGIN}dashboard.html")
 
-        for payload in (pg_payload, dash_payload):
-            for url in collect_urls(payload):
-                local_file = resolve_site_url(url)
-                if local_file is not None:
-                    self.assertTrue(local_file.is_file(), f"JSON-LD site URL missing on disk: {url} -> {local_file}")
+    def test_all_benchmark_rows_match_frozen_data(self) -> None:
+        scorecard = json.loads((SITE_DIR / "data/latest.json").read_text(encoding="utf-8"))
+        version = scorecard["rcmakeVersion"]
+        path = f"data/benchmarks-{version}.json"
+        extra = json.loads((SITE_DIR / path).read_text(encoding="utf-8"))
+        for field in ("commit", "binarySha256", "rcmakeVersion", "targetCmakeVersion"):
+            self.assertEqual(extra[field], scorecard[field])
+
+        giants = scorecard["tracks"]["benchmarksAndGates"]["giantsBenchmark"]["projects"]
+        raw, page = parse_page("benchmarks.html")
+        graph = json.loads(page.jsonld_blocks[0])["@graph"]
+        dataset = next(node for node in graph if node["@type"] == "Dataset")
+        self.assertCountEqual(
+            [download["contentUrl"] for download in dataset["distribution"]],
+            [f"{SITE_ORIGIN}data/latest.json", f"{SITE_ORIGIN}{path}"],
+        )
+
+        names = {"duckdb": "DuckDB", "opencv": "OpenCV", "protobuf": "Protobuf", "qtbase": "Qt Base", "llvm-project": "LLVM"}
+        modes = {"cold": "Cold", "warmProbe": "Warm probe cache", "incrementalLeaf": "Leaf edit"}
+        groups = {
+            "bench-eval": extra["benchEval"],
+            "bench-configure": extra["benchConfigure"],
+            "bench-giants": [
+                {"name": f"{names[project['name']]} {project['version']} ({label})", **project[mode]}
+                for project in giants
+                for mode, label in modes.items()
+            ],
+        }
+        self.assertEqual([len(rows) for rows in groups.values()], [20, 5, 15])
+        seen_speedups = []
+        for table, rows in groups.items():
+            markup = raw.split(f'id="{table}">', 1)[1].split("</table>", 1)[0]
+            parser = BenchmarkRowsParser()
+            parser.feed(markup)
+            expected = []
+            for row in rows:
+                seen_speedups.append(row["speedup"])
+                expected.append([
+                    row["name"], f"{row['rcmakeMedianMs']:.2f}", f"{row['cmakeMedianMs']:.2f}",
+                    f"{row['speedup']:.2f}x", f"{row['rcmakePeakRssMiB']:.2f}", f"{row['cmakePeakRssMiB']:.2f}",
+                ])
+            self.assertEqual(parser.rows, expected, table)
+        self.assertGreater(min(seen_speedups), 1)
+        span = f"{min(seen_speedups):.2f}x to {max(seen_speedups):.2f}x"
+        for name in ("benchmarks.html", "index.html", "dashboard.html", "llms.txt", "llms-full.txt"):
+            self.assertIn(span, (SITE_DIR / name).read_text(encoding="utf-8"), name)
+
+    def test_static_scorecard_has_completed_results(self) -> None:
+        scorecard = json.loads((SITE_DIR / "data/latest.json").read_text(encoding="utf-8"))
+        tracks = scorecard["tracks"]
+        platforms = tracks["runCmakeOs"]["platforms"]
+        cases = sum(p["casesPassed"] for p in platforms)
+        total = sum(p["casesTotal"] for p in platforms)
+        ports = tracks["vcpkgMatrix"]
+        expected = (
+            f"{cases:,} / {total:,}",
+            f"{ports['portsPassed']:,} / {ports['portsTotal']:,}",
+            f"{tracks['bossFight']['l2Passed']} / {tracks['bossFight']['projectsTotal']}",
+            "100.00%",
+        )
+        for filename in ("index.html", "dashboard.html", "cmake-replacement.html"):
+            _, page = parse_page(filename)
+            for fact in expected:
+                self.assertIn(fact, page.main_text, filename)
+
+    def test_static_home_snapshot_matches_scorecard(self) -> None:
+        raw, page = parse_page("index.html")
+        self.assertIn("44 / 80", page.main_text)
+
+        scorecard = json.loads((SITE_DIR / "data/latest.json").read_text(encoding="utf-8"))
+        tracks = scorecard["tracks"]
+        gates = {gate["id"]: gate for gate in tracks["benchmarksAndGates"]["gates"]}
+        fuzz, wasi = gates["fuzz"], gates["wasi"]
+        core, hold = tracks["coreConformance"], tracks["unseenHoldout"]
+        expected = [
+            ("gauge-fuzz", "Seeded fuzz inputs", f"{fuzz['passed']:,}", fuzz["status"], "0 panics"),
+            ("gauge-wasi", "WASI smoke", f"{wasi['passed']} / {wasi['total']}", wasi["status"], ""),
+            ("gauge-core", "Core conformance", f"{core['suitesAt100']} / {core['suitesTotal']}", core["status"], "at 100%"),
+            ("gauge-holdout", "Sealed holdout", f"{hold['reposPassed']} / {hold['reposTotal']}", hold["status"], "L1 strict parity"),
+        ]
+        grid = re.search(r'<div\b[^>]*\bid="gauge-grid"[^>]*>(.*?</figure>)\s*</div>', raw, re.DOTALL)
+        self.assertIsNotNone(grid)
+        markup = grid[1].replace(" data-value>", ' data-value="">')
+        tiles = ET.fromstring(f"<grid>{markup}</grid>")
+        actual = []
+        for tile in tiles:
+            self.assertEqual(tile.tag, "figure")
+            self.assertEqual(tile.get("class"), "tile")
+            value = "".join(tile.find("div[@class='tile-num']").itertext())
+            label = tile.findtext("figcaption[@class='tile-label']")
+            detail = tile.find("div[@class='tile-foot']")[-1].text or ""
+            actual.append((tile.get("data-test"), label, value, tile.get("data-status"), detail))
+        self.assertEqual(actual, expected)
 
 
 if __name__ == "__main__":

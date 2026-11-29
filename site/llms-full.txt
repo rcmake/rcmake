@@ -4,6 +4,85 @@
 
 The canonical website is https://rcmake.github.io/rcmake/ and the GitHub repository is https://github.com/rcmake/rcmake. The browser playground lives at https://rcmake.github.io/rcmake/playground.html, the compatibility report lives at https://rcmake.github.io/rcmake/dashboard.html with its machine-readable dataset at https://rcmake.github.io/rcmake/data/latest.json, and the concise index lives at https://rcmake.github.io/rcmake/llms.txt.
 
+## Verified v0.2.2 benchmark and parity summary
+
+The scorecard records the frozen source commit `0e9111c5887f` on 2026-11-29. All comparisons use CMake 4.5.1.
+
+- Upstream Tests/RunCMake matched CMake 4.5.1 in 27,953 / 27,953 cases (100.00%) across 1,099 / 1,099 suites on macOS, Linux, and Windows.
+- Strict L1 configure and L2 Ninja dry-run parity passed on 10 / 10 large C++ projects.
+- Across 64 / 64 vcpkg shards, all 1,520 / 1,520 ports with an observed CMake configure matched (100.00%). The run inspected 2,621 ports.
+- rcmake ran faster in 40 / 40 benchmark workloads. Speedups ranged from 1.03x to 13.15x.
+- The geometric means across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM were 1.25x cold, 1.72x with a warm probe cache, and 1.50x after a leaf edit.
+- On the sealed set of 240 repositories, 44 / 80 eligible repositories passed strict L1 parity (55.00%). An eligible repository configured with CMake.
+- The seeded fuzz tests ran 14,000,000 inputs across 14 formats, with 0 failures.
+
+| Platform | Suites passed | Cases passed | Pass rate |
+| --- | --- | --- | --- |
+| macOS arm64 | 371 / 371 | 9,706 / 9,706 | 100.00% |
+| Linux x86_64 | 362 / 362 | 9,373 / 9,373 | 100.00% |
+| Windows x86_64 | 366 / 366 | 8,874 / 8,874 | 100.00% |
+| Total | 1,099 / 1,099 | 27,953 / 27,953 | 100.00% |
+
+Linux also passed 496 / 496 cases across 7 / 7 extended suites. Windows ran across six shards. `FindPkgConfig` runs only on POSIX systems.
+
+The release passed 62 / 62 core suites with 10,695 / 10,695 cases, and 35 / 35 policy suites with 1,208 / 1,208 cases. It passed 20 / 20 independent scenarios with 679 / 679 checks. It passed 1,000 / 1,000 differential fuzz cases.
+
+The large-project benchmarks used an Apple M1. Speedup is the CMake median wall time divided by the rcmake median wall time. Peak resident set size (RSS) is shown in mebibytes. The largest reported peak was 377.30 MiB for rcmake and 376.91 MiB for CMake.
+
+| Workload | rcmake (ms) | CMake 4.5.1 (ms) | Speedup | rcmake peak RSS (MiB) | CMake peak RSS (MiB) |
+| --- | --- | --- | --- | --- | --- |
+| DuckDB v1.3.2 (Cold) | 1526.78 | 1828.51 | 1.20x | 98.67 | 71.14 |
+| DuckDB v1.3.2 (Warm probe cache) | 1186.69 | 1802.78 | 1.52x | 91.72 | 71.11 |
+| DuckDB v1.3.2 (Leaf edit) | 605.21 | 904.82 | 1.50x | 85.81 | 67.31 |
+| OpenCV 4.12.0 (Cold) | 17748.85 | 25936.95 | 1.46x | 179.56 | 179.45 |
+| OpenCV 4.12.0 (Warm probe cache) | 17717.30 | 26030.75 | 1.47x | 179.53 | 179.52 |
+| OpenCV 4.12.0 (Leaf edit) | 1511.07 | 3125.56 | 2.07x | 179.36 | 179.36 |
+| Protobuf v36.2 (Cold) | 1247.15 | 1526.05 | 1.22x | 61.69 | 43.73 |
+| Protobuf v36.2 (Warm probe cache) | 736.29 | 1529.35 | 2.08x | 59.88 | 43.73 |
+| Protobuf v36.2 (Leaf edit) | 240.35 | 310.11 | 1.29x | 40.38 | 24.55 |
+| Qt Base v6.8.3 (Cold) | 19254.19 | 23268.84 | 1.21x | 289.30 | 244.05 |
+| Qt Base v6.8.3 (Warm probe cache) | 13351.79 | 23315.30 | 1.75x | 260.52 | 254.95 |
+| Qt Base v6.8.3 (Leaf edit) | 7723.51 | 11146.68 | 1.44x | 266.64 | 245.50 |
+| LLVM llvmorg-20.1.8 (Cold) | 18779.52 | 22529.81 | 1.20x | 377.30 | 376.41 |
+| LLVM llvmorg-20.1.8 (Warm probe cache) | 12004.81 | 21924.93 | 1.83x | 329.25 | 376.91 |
+| LLVM llvmorg-20.1.8 (Leaf edit) | 4466.56 | 5869.92 | 1.31x | 356.39 | 366.98 |
+
+Selected synthetic and small-project configure runs
+
+| Workload | rcmake (ms) | CMake 4.5.1 (ms) | Speedup | rcmake peak RSS (MiB) | CMake peak RSS (MiB) |
+| --- | --- | --- | --- | --- | --- |
+| corpus zlib 1.3.1 (cold) | 847.54 | 1129.66 | 1.33x | 46.60 | 35.90 |
+| corpus fmt 11.2.0 (cold) | 805.55 | 944.92 | 1.17x | 42.60 | 38.20 |
+| corpus nlohmann/json 3.12.0 (cold) | 441.89 | 591.61 | 1.34x | 38.80 | 38.00 |
+| configure 100 targets (cold) | 429.25 | 518.03 | 1.21x | 38.90 | 36.00 |
+| configure 100 targets (warm) | 89.47 | 171.48 | 1.92x | 24.50 | 22.70 |
+| configure 500 targets (cold) | 1288.17 | 2881.54 | 2.24x | 142.20 | 116.20 |
+| configure 500 targets (warm) | 933.70 | 2469.96 | 2.65x | 131.60 | 114.20 |
+| synthetic (cold configure) | 2935.59 | 3917.22 | 1.33x | 40.16 | 36.36 |
+| synthetic (warm probe-cache configure) | 522.36 | 3738.91 | 7.16x | 35.80 | 35.95 |
+| synthetic (incremental-leaf) | 61.46 | 137.90 | 2.24x | 24.20 | 21.20 |
+| Local FetchContent (cold FetchContent configure) | 332.29 | 418.90 | 1.26x | 26.86 | 26.86 |
+| Local FetchContent (warm-fetch) | 180.35 | 312.62 | 1.73x | 17.34 | 16.36 |
+
+See the [full benchmark tables](https://rcmake.github.io/rcmake/benchmarks.html), [release scorecard](https://rcmake.github.io/rcmake/data/latest.json), and [evaluation and configure results](https://rcmake.github.io/rcmake/data/benchmarks-0.2.2.json) for all workloads and reproduction steps.
+
+## rcmake vs CMake, Meson, Bazel, and Ninja
+
+- rcmake and CMake configure projects from `CMakeLists.txt` and CMake presets. Use rcmake to keep those files and measure native configure speed. Use upstream CMake when your project requires an omitted feature.
+- Meson uses `meson.build` and can use some CMake dependencies and subprojects. Bazel uses `BUILD` files and Starlark rules. It supports remote caching and execution for build actions. The rcmake scorecard does not compare their speed.
+- Ninja reads generated build rules and runs the build. rcmake generates those rules when you select the Ninja generator.
+
+## Guides
+
+- [Overview](https://rcmake.github.io/rcmake/)
+- [CMake replacement](https://rcmake.github.io/rcmake/cmake-replacement.html)
+- [Faster CMake](https://rcmake.github.io/rcmake/faster-cmake.html)
+- [Compare](https://rcmake.github.io/rcmake/cmake-vs-rcmake.html)
+- [Benchmarks](https://rcmake.github.io/rcmake/benchmarks.html)
+- [Install](https://rcmake.github.io/rcmake/install.html)
+- [Playground](https://rcmake.github.io/rcmake/playground.html)
+- [Compatibility](https://rcmake.github.io/rcmake/dashboard.html)
+
 ## 1. Identity, licensing, and safety boundaries
 
 `rcmake` contains no copied or translated CMake C++ source code, and the core engine never invokes an upstream `cmake` binary at runtime. One multi-call executable provides `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, and the Language Server Protocol server (`rcmake-lsp` symlink or `rcmake lsp`). An isolated sibling companion binary (`rcmake-verify`, built from `crates/rcmake-harness`) executes explicit side-by-side comparisons when you invoke `rcmake verify`.
