@@ -20,16 +20,15 @@ pub fn is_sensitive_name(name: &[u8]) -> bool {
             continue;
         }
         let is_upper = byte.is_ascii_uppercase();
-        let prev_lower = idx
-            .checked_sub(1)
-            .and_then(|i| name.get(i))
-            .is_some_and(u8::is_ascii_lowercase);
-        let prev_upper = idx
-            .checked_sub(1)
-            .and_then(|i| name.get(i))
-            .is_some_and(u8::is_ascii_uppercase);
+        let previous = idx.checked_sub(1).and_then(|i| name.get(i));
         let next_lower = name.get(idx + 1).is_some_and(u8::is_ascii_lowercase);
-        if is_upper && !current.is_empty() && (prev_lower || (prev_upper && next_lower)) {
+        if is_upper
+            && previous.is_some_and(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || (byte.is_ascii_uppercase() && next_lower)
+            })
+        {
             words.push(std::mem::take(&mut current));
         }
         current.push(char::from(byte.to_ascii_lowercase()));
@@ -93,14 +92,19 @@ pub fn is_sensitive_name(name: &[u8]) -> bool {
     false
 }
 
-/// Return whether `value` appears to contain a secret, credential, private key block,
-/// bearer/API token, or an embedded sensitive `-D<NAME>=<VALUE>` / `<NAME>=<VALUE>` pair.
+/// Check whether `value` contains a known secret pattern.
+///
+/// Patterns include private key blocks, bearer and API tokens, passwords in
+/// URL authorities, and sensitive variable assignments.
 #[must_use]
 pub fn contains_sensitive_value(value: &[u8]) -> bool {
     if value.is_empty() {
         return false;
     }
-    if contains_pem_private_key(value) || contains_bearer_header(value) {
+    if contains_pem_private_key(value)
+        || contains_bearer_header(value)
+        || contains_credentialed_url(value)
+    {
         return true;
     }
     for token in value.split(|&b| b.is_ascii_whitespace() || b == b';') {
@@ -171,6 +175,50 @@ fn contains_bearer_header(value: &[u8]) -> bool {
     false
 }
 
+fn contains_credentialed_url(value: &[u8]) -> bool {
+    let is_scheme_byte = |byte: &u8| byte.is_ascii_alphanumeric() || b"+.-".contains(byte);
+    for (index, marker) in value.windows(3).enumerate() {
+        if marker != b"://" {
+            continue;
+        }
+        let before = value.get(..index).unwrap_or_default();
+        let scheme_start = before
+            .iter()
+            .rposition(|byte| !is_scheme_byte(byte))
+            .map_or(0, |position| position + 1);
+        if scheme_start == index
+            || before
+                .get(..scheme_start)
+                .and_then(|prefix| prefix.last())
+                .is_some_and(|&byte| byte == b'_' || !byte.is_ascii())
+        {
+            continue;
+        }
+        let authority = value
+            .get(index + 3..)
+            .unwrap_or_default()
+            .split(|&byte| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'?' | b'#'))
+            .next()
+            .unwrap_or_default();
+        let mut parts = authority.splitn(2, |&byte| byte == b'@');
+        let userinfo = parts.next().unwrap_or_default();
+        let Some(host) = parts.next() else {
+            continue;
+        };
+        if trim_quotes(host)
+            .first()
+            .is_some_and(|&byte| !matches!(byte, b':' | b'@'))
+            && userinfo
+                .iter()
+                .position(|&byte| byte == b':')
+                .is_some_and(|colon| colon + 1 < userinfo.len())
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn looks_like_known_token(token: &[u8]) -> bool {
     const PREFIXES: &[&[u8]] = &[
         b"ghp_",
@@ -219,6 +267,8 @@ mod tests {
             b"OAUTH_CREDENTIAL",
             b"RCMAKE_CACHE_REMOTE_TOKEN",
             b"GITHUB_PAT",
+            b"V2Token",
+            b"OAuth2Secret",
         ] {
             assert!(
                 is_sensitive_name(sensitive),
@@ -238,6 +288,13 @@ mod tests {
             b"PATH",
             b"CC",
             b"CFLAGS",
+            b"SHA256",
+            b"C99",
+            b"WIN32",
+            b"X86_64",
+            b"UTF8",
+            b"MP4Encoder",
+            b"HTTP2Client",
         ] {
             assert!(
                 !is_sensitive_name(safe),
@@ -250,6 +307,7 @@ mod tests {
     #[test]
     fn sensitive_values_catch_embedded_defines_tokens_and_pem_blocks() {
         assert!(contains_sensitive_value(b"-O2 -DAPI_KEY=supersecret"));
+        assert!(contains_sensitive_value(b"V2Token=sample-value"));
         assert!(contains_sensitive_value(
             b"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9"
         ));
@@ -264,5 +322,32 @@ mod tests {
         assert!(!contains_sensitive_value(
             b"/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
         ));
+    }
+
+    #[test]
+    fn sensitive_values_detect_passwords_in_url_authorities() {
+        for sensitive in [
+            b" https://user:sample-password@example.invalid/repo".as_slice(),
+            b"MIRROR_URL=https://user:sample-password@example.invalid/repo",
+            b"-DCLONE_URL:STRING='Git+ssh://user:p;ass@[::1]:2222/repo'",
+            b"2https://user:sample-password@example.invalid/repo",
+            b"redis://:sample-password@cache.example/0",
+        ] {
+            assert!(contains_sensitive_value(sensitive));
+        }
+        for safe in [
+            b"MIRROR_URL=https://example.invalid:443/repo".as_slice(),
+            b"https://user@example.invalid/repo",
+            b"https://user:@example.invalid/repo",
+            b"https://user:sample-password@/repo",
+            b"https://user:sample-password@:443/repo",
+            b"https://user:sample-password @example.invalid/repo",
+            b"https://example.invalid/user:sample-password@repo",
+            b"https://example.invalid?user:sample-password@repo",
+            b"https://example.invalid#user:sample-password@repo",
+            b"git_custom://user:sample-password@example.invalid/repo",
+        ] {
+            assert!(!contains_sensitive_value(safe));
+        }
     }
 }

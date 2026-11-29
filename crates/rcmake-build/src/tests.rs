@@ -988,6 +988,90 @@ fn windows_named_inline_file_never_truncates_through_a_link() -> Result<(), Host
 }
 
 #[test]
+fn windows_named_inline_file_refuses_a_linked_parent_before_writing() -> Result<(), HostError> {
+    let host = PureHost::default();
+    let cwd = Path::new("/work");
+    let target = Path::new("/outside");
+    let sentinel = target.join("nested/named.rsp");
+    host.seed_file(&sentinel, b"keep")?;
+    host.symlink(target, &cwd.join("parent"))?;
+
+    let result = windows::shell_command(
+        &host,
+        cwd,
+        &[],
+        windows::BatchRule::Native(b"tool.exe @<<parent/nested/named.rsp\n/c\n<<"),
+        &mut HashSet::new(),
+    );
+    let Err(error) = result else {
+        panic!("The write must reject a linked parent.");
+    };
+    assert_eq!(error.kind, std::io::ErrorKind::InvalidInput);
+    assert_eq!(error.path, Some(cwd.join("parent")));
+    assert_eq!(host.read_regular(&sentinel, 64)?, b"keep");
+    Ok(())
+}
+
+#[test]
+fn windows_named_inline_file_refuses_a_parent_replaced_with_a_link_during_cleanup()
+-> Result<(), HostError> {
+    let host = PureHost::default();
+    let cwd = Path::new("/work");
+    let parent = cwd.join("parent");
+    let target = Path::new("/outside");
+    let sentinel = target.join("nested/named.rsp");
+    host.seed_file(&sentinel, b"keep")?;
+    host.create_dir_all(&parent.join("nested"))?;
+
+    let (_, files) = windows::shell_command(
+        &host,
+        cwd,
+        &[],
+        windows::BatchRule::Native(b"tool.exe @<<parent/nested/named.rsp\n/c\n<<"),
+        &mut HashSet::new(),
+    )?;
+    assert_eq!(
+        host.read_regular(&parent.join("nested/named.rsp"), 64)?,
+        b"/c\r\n"
+    );
+    host.rename(&parent, &cwd.join("moved"))?;
+    host.symlink(target, &parent)?;
+
+    let error = files
+        .remove()
+        .expect_err("Cleanup must reject a linked parent.");
+    assert_eq!(error.kind, std::io::ErrorKind::InvalidInput);
+    assert_eq!(error.path, Some(parent));
+    assert_eq!(host.read_regular(&sentinel, 64)?, b"keep");
+    Ok(())
+}
+
+#[test]
+fn windows_named_inline_file_accepts_a_link_above_the_working_directory() -> Result<(), HostError> {
+    let host = PureHost::default();
+    let target = Path::new("/actual");
+    let cwd = Path::new("/work/alias/build");
+    let inline = target.join("build/nested/named.rsp");
+    host.create_dir_all(&target.join("build/nested"))?;
+    host.symlink(target, Path::new("/work/alias"))?;
+
+    let (_, files) = windows::shell_command(
+        &host,
+        cwd,
+        &[],
+        windows::BatchRule::Native(b"tool.exe @<<nested/named.rsp\n/c\n<<"),
+        &mut HashSet::new(),
+    )?;
+    assert_eq!(host.read_regular(&inline, 64)?, b"/c\r\n");
+    files.remove()?;
+    assert_eq!(
+        host.metadata(&inline, Follow::No).unwrap_err().kind,
+        std::io::ErrorKind::NotFound
+    );
+    Ok(())
+}
+
+#[test]
 fn windows_named_inline_file_reports_an_invalid_parent() -> Result<(), HostError> {
     let host = PureHost::default();
     host.seed_file(Path::new("/work/parent"), b"keep")?;

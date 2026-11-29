@@ -16,7 +16,7 @@ use std::thread::JoinHandle;
 use rcmake_host::{CommandSpec, Host, Input, Output, RunRequest};
 use rcmake_store::Digest;
 
-use super::{ObservedLaunch, PlatformQueries, Query, launch_observed_at, query};
+use super::{ObservedLaunch, PlatformQueries, Query, launch_observed, query};
 
 type Started = (Query, JoinHandle<ObservedLaunch>);
 
@@ -124,10 +124,7 @@ impl PlatformQueries {
         let Some(key) = query(host.as_ref(), &request).filter(|key| !key.is_absent()) else {
             return;
         };
-        let Ok(program) = host.canonicalize(&key.program) else {
-            return;
-        };
-        if !known_program(&key.program, &program) {
+        if !known_program(host.as_ref(), &key.program) {
             return;
         }
         if pending.iter().any(|(started, _)| *started == key) {
@@ -138,43 +135,42 @@ impl PlatformQueries {
         let started = key.clone();
         if let Ok(handle) = std::thread::Builder::new()
             .name("rcmake-platform-query".into())
-            .spawn(move || {
-                launch_observed_at(
-                    digests.as_deref(),
-                    worker.as_ref(),
-                    &started,
-                    &request,
-                    &program,
-                )
-            })
+            .spawn(move || launch_observed(digests.as_deref(), worker.as_ref(), &started, &request))
         {
             pending.push((key, handle));
         }
     }
 }
 
-fn known_program(selected: &Path, canonical: &Path) -> bool {
-    if selected.file_name().is_some_and(|name| name == "brew") {
-        return [
-            "/opt/homebrew/bin/brew",
-            "/opt/homebrew/Library/Homebrew/brew.sh",
-            "/usr/local/bin/brew",
-            "/usr/local/Homebrew/bin/brew",
-            "/usr/local/Homebrew/Library/Homebrew/brew.sh",
-        ]
-        .iter()
-        .any(|path| canonical == Path::new(path));
+fn known_program(host: &dyn Host, selected: &Path) -> bool {
+    const HOMEBREW_LAUNCHERS: &[&str] = &[
+        "/opt/homebrew/bin/brew",
+        "/usr/local/bin/brew",
+        "/usr/local/Homebrew/bin/brew",
+    ];
+    const HOMEBREW_SCRIPTS: &[&str] = &[
+        "/opt/homebrew/Library/Homebrew/brew.sh",
+        "/usr/local/Homebrew/Library/Homebrew/brew.sh",
+    ];
+    const SYSTEM_PROGRAMS: &[&str] = &[
+        "/usr/bin/xcode-select",
+        "/usr/sbin/sysctl",
+        "/usr/bin/xcrun",
+        "/usr/bin/sw_vers",
+        "/usr/bin/uname",
+    ];
+    let contains = |paths: &[&str], path: &Path| paths.iter().any(|&item| path == Path::new(item));
+    let homebrew = contains(HOMEBREW_LAUNCHERS, selected);
+    if !homebrew && !contains(SYSTEM_PROGRAMS, selected) {
+        return false;
     }
-    selected == canonical
-        && [
-            "/usr/bin/xcode-select",
-            "/usr/sbin/sysctl",
-            "/usr/bin/xcrun",
-            "/usr/bin/sw_vers",
-            "/usr/bin/uname",
-        ]
-        .iter()
-        .any(|path| canonical == Path::new(path))
+    host.canonicalize(selected).is_ok_and(|canonical| {
+        if homebrew {
+            contains(HOMEBREW_LAUNCHERS, &canonical) || contains(HOMEBREW_SCRIPTS, &canonical)
+        } else {
+            canonical == selected
+        }
+    })
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -200,14 +196,34 @@ mod tests {
     }
 
     #[test]
-    fn homebrew_prefetch_covers_restored_empty_locales() -> HostResult<()> {
+    fn path_shadowed_homebrew_symlink_is_not_prefetched() -> HostResult<()> {
         let host = Arc::new(PureHost::default());
         let brew = Path::new("/opt/homebrew/bin/brew");
         host.seed_file(brew, b"brew")?;
         host.set_permissions(brew, 0o755)?;
+        host.create_dir_all(Path::new("/tmp/shadow/bin"))?;
+        host.symlink(brew, Path::new("/tmp/shadow/bin/brew"))?;
+        host.env_set(b"PATH", Some(b"/tmp/shadow/bin:/opt/homebrew/bin"));
+        let queries = PlatformQueries::default();
+        let dyn_host: Arc<dyn Host> = host;
+        queries.prefetch(&dyn_host, false);
+        assert!(queries.1.0.lock().expect("pending queries").is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn homebrew_prefetch_covers_restored_empty_locales() -> HostResult<()> {
+        let host = Arc::new(PureHost::default());
+        let brew = Path::new("/opt/homebrew/bin/brew");
+        let script = Path::new("/opt/homebrew/Library/Homebrew/brew.sh");
+        host.seed_file(script, b"brew")?;
+        host.set_permissions(script, 0o755)?;
+        host.create_dir_all(Path::new("/opt/homebrew/bin"))?;
+        host.symlink(script, brew)?;
         host.env_set(b"PATH", Some(b"/opt/homebrew/bin"));
         host.env_set(b"LANG", Some(b"en_US.UTF-8"));
         host.set_command_handler(|_, request, _| {
+            assert_eq!(request.pipeline[0].program, "/opt/homebrew/bin/brew");
             let empty_locale = |name: &str| {
                 request
                     .env

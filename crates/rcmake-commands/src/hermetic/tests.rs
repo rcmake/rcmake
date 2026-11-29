@@ -960,6 +960,7 @@ struct SysnameHost {
     inner: Arc<PureHost>,
     sysname: &'static str,
     inaccessible: Option<PathBuf>,
+    remove_on_fresh_probe: Option<(PathBuf, PathBuf)>,
 }
 
 impl Host for SysnameHost {
@@ -971,6 +972,17 @@ impl Host for SysnameHost {
             ));
         }
         self.inner.metadata(path, follow)
+    }
+
+    fn metadata_fresh(&self, path: &Path, follow: Follow) -> HostResult<rcmake_host::Metadata> {
+        if let Some((probe, file)) = &self.remove_on_fresh_probe
+            && probe == path
+            && let Err(error) = self.inner.remove_file(file)
+            && error.kind != ErrorKind::NotFound
+        {
+            return Err(error);
+        }
+        self.metadata(path, follow)
     }
 
     fn read(&self, path: &Path, range: ReadRange) -> HostResult<Vec<u8>> {
@@ -1165,6 +1177,7 @@ fn strict_windows_never_trusts_systemroot_from_environment() -> HostResult<()> {
         inner: Arc::clone(&inner),
         sysname: "Windows",
         inaccessible: None,
+        remove_on_fresh_probe: None,
     });
     let mut services = Services::default();
     services.speed.hermetic = HermeticMode::Strict;
@@ -1216,18 +1229,20 @@ fn strict_windows_blocks_an_unapproved_exe_sibling_of_an_approved_program() -> H
     let batch = absolute("/approved/bin/run.bat");
     let com = absolute("/approved/bin/run.com");
     let blocked = absolute("/approved/bin/blocked.cmd");
+    let disappearing = absolute("/approved/bin/disappearing");
     let siblings = [
         absolute("/approved/bin/tool.exe"),
         absolute("/approved/bin/tool..exe"),
         absolute("/approved/bin/run.cmd.exe"),
         absolute("/approved/bin/run.bat.exe"),
         absolute("/approved/bin/run.com.exe"),
+        absolute("/approved/bin/disappearing.exe"),
     ];
 
     let inner = Arc::new(PureHost::new(source.clone(), exe.clone()));
     inner.seed_file(&source.join("CMakeLists.txt"), b"")?;
     inner.create_dir_all(&build)?;
-    for file in [&exe, &tool, &dotted, &batch, &com, &blocked]
+    for file in [&exe, &tool, &dotted, &batch, &com, &blocked, &disappearing]
         .into_iter()
         .chain(&siblings)
     {
@@ -1252,6 +1267,10 @@ fn strict_windows_blocks_an_unapproved_exe_sibling_of_an_approved_program() -> H
         inner: Arc::clone(&inner),
         sysname: "Windows",
         inaccessible: Some(absolute("/approved/bin/blocked.cmd.exe")),
+        remove_on_fresh_probe: Some((
+            absolute("/approved/bin/disappearing..exe"),
+            disappearing.clone(),
+        )),
     });
     let mut services = Services::default();
     services.speed.hermetic = HermeticMode::Strict;
@@ -1276,6 +1295,7 @@ fn strict_windows_blocks_an_unapproved_exe_sibling_of_an_approved_program() -> H
 
     for (program, sibling) in [
         (&tool, &siblings[0]),
+        (&tool, &siblings[1]),
         (&dotted, &tool),
         (&batch, &tool),
         (&com, &tool),
@@ -1286,9 +1306,16 @@ fn strict_windows_blocks_an_unapproved_exe_sibling_of_an_approved_program() -> H
     let error = run(&[&blocked], &blocked)?.expect("The metadata error must stop the launch.");
     assert_eq!(error.kind, ErrorKind::PermissionDenied);
     assert_eq!(error.path, Some(absolute("/approved/bin/blocked.cmd.exe")));
+    let error = run(&[&disappearing], &disappearing)?
+        .expect("An unapproved sibling must stop the launch if the approved file disappears.");
+    assert_eq!(error.os_message, "RCMAKE_HERMETIC_PROCESS");
+    assert_eq!(
+        inner.metadata(&disappearing, Follow::No).unwrap_err().kind,
+        ErrorKind::NotFound
+    );
     assert_eq!(spawns.load(Ordering::Relaxed), 0);
     assert!(run(&[&siblings[0]], &siblings[0])?.is_none());
-    assert!(run(&[&tool, &siblings[1]], &tool)?.is_none());
+    assert!(run(&[&tool, &siblings[0], &siblings[1]], &tool)?.is_none());
     assert!(run(&[&dotted, &siblings[2]], &dotted)?.is_none());
     assert_eq!(
         *launched.lock().unwrap(),
@@ -1363,6 +1390,7 @@ fn strict_darwin_rejects_symlink_into_case_only_lookalike_directory() -> HostRes
         inner,
         sysname: "Darwin",
         inaccessible: None,
+        remove_on_fresh_probe: None,
     });
     let mut services = Services::default();
     services.speed.hermetic = HermeticMode::Strict;

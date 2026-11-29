@@ -1,10 +1,12 @@
 #![allow(clippy::disallowed_methods)]
 
 use core::time::Duration;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TryRecvError, TrySendError};
@@ -244,11 +246,40 @@ struct Feed<'a> {
     bytes: &'a [u8],
 }
 
-fn process_input(input: &Input) -> HostResult<(Stdio, Option<Feed<'_>>)> {
+fn open_process_input(path: &Path, has_deadline: bool) -> HostResult<File> {
+    if !has_deadline {
+        return io_at(File::open(path), path);
+    }
+
+    // Open without waiting for a writer, even if the input path now names a FIFO.
+    let file = io_at(
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(OFlags::NONBLOCK.bits().cast_signed())
+            .open(path),
+        path,
+    )?;
+    let kind = io_at(file.metadata(), path)?.file_type();
+    if kind.is_fifo() || kind.is_socket() {
+        return Err(HostError::from_io(
+            io::Error::new(
+                ErrorKind::InvalidInput,
+                "Process input cannot use a FIFO or socket when a time limit applies.",
+            ),
+            Some(path.to_path_buf()),
+        ));
+    }
+    let flags = rustix::fs::fcntl_getfl(&file).map_err(|error| from_errno(error, Some(path)))?;
+    rustix::fs::fcntl_setfl(&file, flags - OFlags::NONBLOCK)
+        .map_err(|error| from_errno(error, Some(path)))?;
+    Ok(file)
+}
+
+fn process_input(input: &Input, has_deadline: bool) -> HostResult<(Stdio, Option<Feed<'_>>)> {
     match input {
         Input::Inherit => Ok((Stdio::inherit(), None)),
         Input::Null => Ok((Stdio::null(), None)),
-        Input::File(path) => Ok((io_at(File::open(path), path)?.into(), None)),
+        Input::File(path) => Ok((open_process_input(path, has_deadline)?.into(), None)),
         Input::Bytes(bytes) => {
             let (reader, writer) = io_at_process(io::pipe())?;
             if bytes.is_empty() {
@@ -1400,7 +1431,8 @@ pub(in crate::native) fn run_pipeline(
     update: Option<&mut crate::DeadlineUpdate<'_>>,
 ) -> HostResult<crate::ControlledOutput> {
     let start = Instant::now();
-    let (input, mut feed) = process_input(&req.stdin)?;
+    let (input, mut feed) =
+        process_input(&req.stdin, req.timeout.is_some() || hard_limit.is_some())?;
     let mut captures = Vec::new();
     let mut stdout = destination(&req.stdout, Stream::Stdout, &mut captures)?;
     let stderr = if req.stderr == Output::SharedWithStdout {

@@ -2838,17 +2838,26 @@ mod tests {
         assert!(!run_case("var-name", &|_, _, child| {
             child.cx().set_var(b"DB_PASSWORD", "hunter2".into());
         })?);
+        assert!(!run_case("versioned-var-name", &|_, _, child| {
+            child.cx().set_var(b"V2Token", "sample-value".into());
+        })?);
         // Serializing an embedded secret flag value refuses persistence.
         assert!(!run_case("flag-value", &|_, _, child| {
             child
                 .cx()
                 .set_var(b"CMAKE_C_FLAGS", "-O2 -DAPI_KEY=supersecret".into());
         })?);
-        // Serializing a credentialed URL value refuses persistence.
-        assert!(!run_case("url-cred", &|_, _, child| {
+        assert!(!run_case("versioned-flag", &|_, _, child| {
             child
                 .cx()
-                .set_var(b"REPO_URL", "https://user:pass@example.invalid/repo".into());
+                .set_var(b"CMAKE_C_FLAGS", "-O2 -DV2Token=sample-value".into());
+        })?);
+        // Serializing a credentialed URL value refuses persistence.
+        assert!(!run_case("url-cred", &|_, _, child| {
+            child.cx().set_var(
+                b"CMAKE_C_FLAGS",
+                "-DMIRROR_URL=https://user:sample-password@example.invalid/repo".into(),
+            );
         })?);
         // Serializing a sensitive cache entry refuses persistence.
         assert!(!run_case("cache-secret", &|_, _, child| {

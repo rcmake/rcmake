@@ -965,6 +965,57 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn process_deadlines_allow_dev_null_and_reject_a_writerless_fifo() -> io::Result<()> {
+        use crate::{CommandSpec, Input, Output, ProcessResult};
+
+        let dir = tempfile::tempdir()?;
+        let fifo = dir.path().join("fifo");
+        create_fifo(&fifo)?;
+        let limit = Some(Duration::from_secs(1));
+        for (timeout, hard_limit) in [(limit, None), (None, limit)] {
+            for (input, is_fifo) in [(PathBuf::from("/dev/null"), false), (fifo.clone(), true)] {
+                let req = RunRequest {
+                    pipeline: vec![CommandSpec {
+                        program: "/bin/cat".into(),
+                        args: Vec::new(),
+                    }],
+                    cwd: dir.path().to_path_buf(),
+                    env: Vec::new(),
+                    stdin: Input::File(input.clone()),
+                    stdout: Output::Capture,
+                    stderr: Output::Capture,
+                    timeout,
+                    tee: false,
+                    default_error_mode: false,
+                };
+                let host = NativeHost::new().map_err(io::Error::other)?;
+                let (send, receive) = std::sync::mpsc::channel();
+                let worker = std::thread::spawn(move || {
+                    let result = host.run_controlled(&req, None, hard_limit, &mut |_, _| None);
+                    let _ = send.send(result);
+                });
+                let result = receive
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(io::Error::other)?;
+                worker
+                    .join()
+                    .map_err(|_| io::Error::other("The process input check failed."))?;
+                if is_fifo {
+                    let error = result.expect_err("The process must reject a FIFO as input.");
+                    assert_eq!(error.kind, ErrorKind::InvalidInput);
+                    assert_eq!(error.path, Some(input));
+                } else {
+                    let output = result.map_err(io::Error::other)?.output;
+                    assert_eq!(output.results, [ProcessResult::Exited(0)]);
+                    assert!(output.stdout.is_empty());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn jobserver_opens_a_fifo_and_rejects_other_files() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let fifo = dir.path().join("make fifo");

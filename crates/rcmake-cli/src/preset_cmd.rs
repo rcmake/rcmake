@@ -1530,12 +1530,16 @@ mod tests {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_CXX_FLAGS": "-O2 -DAPI_KEY=ghp_example_cache_token",
         "MY_API_KEY": "super-secret-api-key",
-        "dbPassword": "super-secret-password"
+        "dbPassword": "super-secret-password",
+        "MIRROR_URL": "https://user:sample-password@example.invalid/repo",
+        "V2Token": "sample-value"
       },
       "environment": {
         "CI_TOKEN": "ghp_secret_ci_token",
         "accessToken": "tok_camel_secret",
         "BUILD_LABEL": "ghp_example_env_token",
+        "MIRROR_URL": "https://user:sample-password@example.invalid/repo",
+        "V2Token": "sample-value",
         "MY_MODE": "prod"
       }
     }
@@ -1548,14 +1552,17 @@ mod tests {
             .unwrap();
         let (code, stdout, stderr) = invoke(&host_text, &["show", "sec"]);
         assert_eq!(code, 0, "{stderr}");
-        for leaked in [
+        let sensitive_values = [
             "super-secret-api-key",
             "super-secret-password",
             "ghp_secret_ci_token",
             "tok_camel_secret",
             "ghp_example_cache_token",
             "ghp_example_env_token",
-        ] {
+            "sample-password",
+            "sample-value",
+        ];
+        for leaked in sensitive_values {
             assert!(!stdout.contains(leaked), "leaked secret in text: {stdout}");
         }
         assert!(stdout.contains("MY_API_KEY=<redacted>"), "{stdout}");
@@ -1564,6 +1571,8 @@ mod tests {
         assert!(stdout.contains("accessToken=<redacted>"), "{stdout}");
         assert!(stdout.contains("BUILD_LABEL=<redacted>"), "{stdout}");
         assert!(stdout.contains("CMAKE_CXX_FLAGS=<redacted>"), "{stdout}");
+        assert!(stdout.contains("MIRROR_URL=<redacted>"), "{stdout}");
+        assert!(stdout.contains("V2Token=<redacted>"), "{stdout}");
         assert!(stdout.contains("CMAKE_BUILD_TYPE=Release"), "{stdout}");
         assert!(stdout.contains("MY_MODE=prod"), "{stdout}");
 
@@ -1573,14 +1582,7 @@ mod tests {
             .unwrap();
         let (code, stdout, stderr) = invoke(&host_json, &["show", "sec", "--json"]);
         assert_eq!(code, 0, "{stderr}");
-        for leaked in [
-            "super-secret-api-key",
-            "super-secret-password",
-            "ghp_secret_ci_token",
-            "tok_camel_secret",
-            "ghp_example_cache_token",
-            "ghp_example_env_token",
-        ] {
+        for leaked in sensitive_values {
             assert!(!stdout.contains(leaked), "leaked secret in json: {stdout}");
         }
         let parsed = rcmake_json::parse(stdout.as_bytes(), &rcmake_json::ReadOptions::default())
@@ -1607,6 +1609,16 @@ mod tests {
             .get("settings")
             .and_then(|s| s.get("cacheVariables"))
             .expect("cacheVariables");
+        for name in ["MIRROR_URL", "V2Token"] {
+            assert_eq!(env.get(name).and_then(Value::as_str), Some("<redacted>"));
+            assert_eq!(
+                cache
+                    .get(name)
+                    .and_then(|v| v.get("value"))
+                    .and_then(Value::as_str),
+                Some("<redacted>")
+            );
+        }
         assert_eq!(
             cache
                 .get("MY_API_KEY")
@@ -1642,6 +1654,11 @@ mod tests {
             stdout.contains("MY_API_KEY=super-secret-api-key"),
             "{stdout}"
         );
+        assert!(
+            stdout.contains("MIRROR_URL=https://user:sample-password@example.invalid/repo"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("V2Token=sample-value"), "{stdout}");
     }
 
     #[test]

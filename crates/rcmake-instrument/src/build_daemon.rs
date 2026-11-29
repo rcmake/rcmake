@@ -38,6 +38,7 @@ use crate::{
 const MONITOR_FILE: &str = ".build-monitor.pid";
 const START_LOCK: &str = ".build-start.lock";
 const DAEMON_LOG: &str = ".build-daemon.log";
+const START_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
 const READY_TIMEOUT: Duration = Duration::from_secs(5);
 const READY_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const TEST_PARENT_PID_ENV: &[u8] = b"_RCMAKE_INSTRUMENT_TEST_PARENT_PID";
@@ -174,13 +175,31 @@ fn write_monitor(
     Ok(())
 }
 
-/// Refuse to write `file` through a symbolic link or into an entry that is not a regular file.
-///
-/// Accept a missing file, because the write creates it.
+fn checked_api_dir(host: &dyn Host, build: &Path) -> Result<PathBuf, InstrumentError> {
+    let cmake = build.join(".cmake");
+    let instrumentation = cmake.join("instrumentation");
+    let api = api_dir(build);
+    for dir in [&cmake, &instrumentation, &api] {
+        match host.metadata_fresh(dir, Follow::No) {
+            Ok(entry) if entry.kind == FileKind::Dir => {}
+            Ok(_) => {
+                return Err(invalid(format!(
+                    "Build instrumentation requires a directory at {}. Symbolic links are not allowed.",
+                    dir.display()
+                )));
+            }
+            Err(error) if error.kind == ErrorKind::NotFound => break,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(api)
+}
+
+/// Require a regular file or allow the caller to create a missing file.
 fn require_regular_or_missing(host: &dyn Host, file: &Path) -> Result<(), InstrumentError> {
     match host.metadata_fresh(file, Follow::No) {
         Ok(entry) if entry.kind != FileKind::File => Err(invalid(format!(
-            "Build instrumentation: refusing to write {}: it is not a regular file.",
+            "Build instrumentation cannot use {} because it is not a regular file.",
             file.display()
         ))),
         Err(error) if error.kind != ErrorKind::NotFound => Err(error.into()),
@@ -309,13 +328,25 @@ fn start_with(
         .first()
         .ok_or_else(|| invalid("Missing build directory for --start-instrumentation."))?;
     let build = absolute(host, &path::to_native(build_arg));
+    let api = checked_api_dir(host, &build)?;
     let queries = read_queries(host, &build)?;
     if queries.is_empty() {
         return Ok(0);
     }
-    let api = api_dir(&build);
     host.create_dir_all(&api)?;
-    let _lock = host.lock_file(&api.join(START_LOCK), None)?;
+    let api = checked_api_dir(host, &build)?;
+    let lock = api.join(START_LOCK);
+    require_regular_or_missing(host, &lock)?;
+    let _lock = match host.lock_file(&lock, Some(START_LOCK_TIMEOUT)) {
+        Ok(lock) => lock,
+        Err(error) if error.kind == ErrorKind::TimedOut => {
+            checked_api_dir(host, &build)?;
+            require_regular_or_missing(host, &lock)?;
+            return Ok(0);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    checked_api_dir(host, &build)?;
     let monitor = api.join(MONITOR_FILE);
     let stderr_log = api.join(DAEMON_LOG);
     require_regular_or_missing(host, &monitor)?;
@@ -351,6 +382,7 @@ fn start_with(
     }
 
     run_hook(host, &build, Hook::PreBuild)?;
+    checked_api_dir(host, &build)?;
 
     let dynamic = queries.iter().any(|query| {
         query
@@ -518,6 +550,9 @@ fn wait_and_collect_with(
         cpu_load: before_cpu,
     });
 
+    let api = checked_api_dir(host, &build)?;
+    let lock = api.join(START_LOCK);
+    require_regular_or_missing(host, &lock)?;
     if let Some(ready_file) = &ready_file {
         let pid_text = format!("{}\n", host.system().pid);
         host.write(ready_file, pid_text.as_bytes(), WriteMode::CreateNew)?;
@@ -525,11 +560,13 @@ fn wait_and_collect_with(
 
     ops.wait_for_exit(host, parent_pid, parent_identity.as_deref());
 
-    let api = api_dir(&build);
+    checked_api_dir(host, &build)?;
+    require_regular_or_missing(host, &lock)?;
     if let Some(expected_token) = claim_token.as_deref() {
-        let Ok(_lock) = host.lock_file(&api.join(START_LOCK), Some(Duration::from_secs(5))) else {
+        let Ok(_lock) = host.lock_file(&lock, Some(START_LOCK_TIMEOUT)) else {
             return Ok(0);
         };
+        checked_api_dir(host, &build)?;
         let active = read_monitor(host, &api.join(MONITOR_FILE))?.is_some_and(|claim| {
             claim.daemon_pid == host.system().pid && claim.claim_token == expected_token
         });
@@ -539,6 +576,7 @@ fn wait_and_collect_with(
     }
 
     let result = finalize_build(host, &build, time_start, before);
+    checked_api_dir(host, &build)?;
     let log_result = if let Err(error) = &result {
         record_daemon_error(
             host,
@@ -549,7 +587,9 @@ fn wait_and_collect_with(
         Ok(())
     };
 
-    if let Ok(_lock) = host.lock_file(&api.join(START_LOCK), Some(Duration::from_secs(5))) {
+    require_regular_or_missing(host, &lock)?;
+    if let Ok(_lock) = host.lock_file(&lock, Some(START_LOCK_TIMEOUT)) {
+        checked_api_dir(host, &build)?;
         let monitor = api.join(MONITOR_FILE);
         if read_monitor(host, &monitor)?.is_some_and(|claim| {
             claim.daemon_pid == host.system().pid
@@ -968,9 +1008,11 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
 
     use rcmake_base::BString;
     use rcmake_host::{
@@ -978,8 +1020,9 @@ mod tests {
     };
 
     use super::{
-        DAEMON_LOG, DaemonLaunch, MONITOR_FILE, OsProcessOps, ProcessOps, SpawnedCollector,
-        TEST_PARENT_PID_ENV, build_daemon_args, read_monitor, start_with, wait_and_collect_with,
+        DAEMON_LOG, DaemonLaunch, MONITOR_FILE, OsProcessOps, ProcessOps, START_LOCK,
+        START_LOCK_TIMEOUT, SpawnedCollector, TEST_PARENT_PID_ENV, build_daemon_args, read_monitor,
+        start_with, wait_and_collect_with,
     };
     use crate::files::{api_dir, json_files, read_json};
 
@@ -1105,9 +1148,9 @@ mod tests {
     }
 
     #[test]
-    fn start_refuses_a_linked_log_or_monitor_without_truncating_the_target()
+    fn start_refuses_a_linked_log_monitor_or_lock_without_changing_the_target()
     -> Result<(), crate::InstrumentError> {
-        for name in [DAEMON_LOG, MONITOR_FILE] {
+        for name in [DAEMON_LOG, MONITOR_FILE, START_LOCK] {
             let host = Arc::new(PureHost::new(
                 PathBuf::from("/work"),
                 PathBuf::from("/stage/bin/ctest"),
@@ -1144,6 +1187,77 @@ mod tests {
                 "{name}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn daemon_refuses_symlinks_in_the_api_directory_path() -> Result<(), crate::InstrumentError> {
+        let build = Path::new("/work/build");
+        let checks = [
+            (".cmake", "instrumentation/v1"),
+            (".cmake/instrumentation", "v1"),
+            (".cmake/instrumentation/v1", ""),
+        ];
+        for (linked_directory, remaining_path) in checks {
+            let host = PureHost::default();
+            let target = Path::new("/outside");
+            let outside_api = target.join(remaining_path);
+            let sentinel = outside_api.join(START_LOCK);
+            host.seed_file(&sentinel, b"keep")?;
+            host.seed_file(&outside_api.join("query/plain.json"), br#"{"version":1}"#)?;
+            let link = build.join(linked_directory);
+            if let Some(parent) = link.parent() {
+                host.create_dir_all(parent)?;
+            }
+            host.symlink(target, &link)?;
+
+            let build_arg = path::from_native_cmake(build);
+            let error = start_with(&host, std::slice::from_ref(&build_arg), &OsProcessOps)
+                .expect_err("The start must reject a linked directory.");
+            assert!(error.to_string().contains("Symbolic links"), "{error}");
+            let ready = outside_api.join("ready");
+            let args = [
+                "--build-dir".into(),
+                build_arg,
+                "--parent-pid".into(),
+                "1".into(),
+                "--ready-file".into(),
+                path::from_native_cmake(&api_dir(build).join("ready")),
+            ];
+            let error = wait_and_collect_with(&host, &args, &OsProcessOps)
+                .expect_err("The collector must reject a linked directory.");
+            assert!(error.to_string().contains("Symbolic links"), "{error}");
+            assert_eq!(host.read_regular(&sentinel, 64)?, b"keep");
+            assert_eq!(
+                host.metadata(&ready, Follow::No).unwrap_err().kind,
+                ErrorKind::NotFound
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn start_skips_daemon_while_another_caller_holds_the_lock() -> Result<(), crate::InstrumentError>
+    {
+        let host = Arc::new(PureHost::default());
+        let build = Path::new("/work/build");
+        let api = api_dir(build);
+        host.seed_file(&api.join("query/plain.json"), br#"{"version":1}"#)?;
+        let lock = api.join(START_LOCK);
+        let guard = host.lock_file(&lock, None)?;
+        let (send, receive) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = start_with(
+                host.as_ref(),
+                &[path::from_native_cmake(build)],
+                &OsProcessOps,
+            );
+            let _ = send.send(result);
+        });
+        let result = receive.recv_timeout(START_LOCK_TIMEOUT + Duration::from_secs(2));
+        drop(guard);
+        worker.join().expect("The start thread must finish.");
+        assert_eq!(result.expect("The lock wait must end.")?, 0);
         Ok(())
     }
 

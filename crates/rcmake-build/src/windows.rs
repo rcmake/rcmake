@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rcmake_base::{
@@ -74,26 +74,29 @@ pub(super) fn prepare_outputs(
 /// the first error.
 pub(super) struct TempFiles<'a> {
     host: &'a dyn Host,
-    files: Vec<PathBuf>,
+    cwd: PathBuf,
+    files: Vec<TempFile>,
+}
+
+enum TempFile {
+    Unique(PathBuf),
+    NamedInline(PathBuf),
 }
 
 impl<'a> TempFiles<'a> {
-    pub(super) fn new(host: &'a dyn Host) -> Self {
+    fn new(host: &'a dyn Host, cwd: &Path) -> Self {
         Self {
             host,
+            cwd: cwd.to_path_buf(),
             files: Vec::new(),
         }
-    }
-
-    fn push(&mut self, file: PathBuf) {
-        self.files.push(file);
     }
 
     /// Remove the files now. Return the first error.
     pub(super) fn remove(mut self) -> Result<(), HostError> {
         std::mem::take(&mut self.files)
             .iter()
-            .map(|file| remove_written(self.host, file))
+            .map(|file| remove_written(self.host, &self.cwd, file))
             .fold(Ok(()), Result::and)
     }
 }
@@ -103,19 +106,68 @@ impl Drop for TempFiles<'_> {
         for file in &self.files {
             // An earlier error or panic explains the failure. A file left
             // behind does not.
-            let _ = remove_written(self.host, file);
+            let _ = remove_written(self.host, &self.cwd, file);
         }
     }
 }
 
 /// Remove a file that the executor wrote. Leave the entry when the command
 /// replaced it with a link, a directory, or another special file.
-fn remove_written(host: &dyn Host, file: &Path) -> Result<(), HostError> {
-    match host.metadata(file, Follow::No) {
-        Ok(entry) if entry.kind != FileKind::File => Ok(()),
-        Err(error) if error.kind != ErrorKind::NotFound => Err(error),
-        _ => host.remove_file(file),
+fn remove_written(host: &dyn Host, cwd: &Path, file: &TempFile) -> Result<(), HostError> {
+    let file = match file {
+        TempFile::Unique(file) => file,
+        TempFile::NamedInline(file) => {
+            check_inline_parents(host, cwd, file)?;
+            file
+        }
+    };
+    match host.metadata_fresh(file, Follow::No) {
+        Ok(entry) if entry.kind == FileKind::File => match host.remove_file(file) {
+            Err(error) if error.kind == ErrorKind::NotFound => Ok(()),
+            result => result,
+        },
+        Ok(_) => Ok(()),
+        Err(error) if error.kind == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
     }
+}
+
+fn check_inline_parents(host: &dyn Host, cwd: &Path, file: &Path) -> Result<(), HostError> {
+    // Trust the working directory as given. Check all parents if `..` goes above it.
+    let in_cwd = file.strip_prefix(cwd).is_ok_and(|relative| {
+        relative
+            .components()
+            .try_fold(0usize, |depth, component| match component {
+                Component::Normal(_) => Some(depth + 1),
+                Component::ParentDir => depth.checked_sub(1),
+                _ => Some(depth),
+            })
+            .is_some()
+    });
+    let parents: Vec<_> = file
+        .ancestors()
+        .skip(1)
+        .take_while(|parent| !in_cwd || *parent != cwd)
+        .filter(|parent| {
+            parent
+                .parent()
+                .is_some_and(|path| !path.as_os_str().is_empty())
+        })
+        .collect();
+    for parent in parents.into_iter().rev() {
+        let error = match host.metadata_fresh(parent, Follow::No) {
+            Ok(entry) if entry.kind == FileKind::Dir => continue,
+            Ok(entry) if entry.kind == FileKind::Symlink => std::io::Error::new(
+                ErrorKind::InvalidInput,
+                "A named inline file cannot have a symbolic link in its parent path.",
+            ),
+            Ok(_) => ErrorKind::NotADirectory.into(),
+            Err(error) if error.kind == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        return Err(HostError::from_io(error, Some(parent.to_path_buf())));
+    }
+    Ok(())
 }
 
 /// Write the batch script of `command`, and the NMake inline files that it
@@ -130,7 +182,7 @@ pub(super) fn shell_command<'a>(
     command: BatchRule<'_>,
     created_dirs: &mut HashSet<PathBuf>,
 ) -> Result<(CommandSpec, TempFiles<'a>), HostError> {
-    let mut files = TempFiles::new(host);
+    let mut files = TempFiles::new(host, cwd);
     let command = write_command(host, cwd, base_env, command, created_dirs, &mut files)?;
     Ok((command, files))
 }
@@ -180,7 +232,7 @@ fn write_command(
         })
         .unwrap_or_else(|| "cmd.exe".into());
     let (file, name) = create_unique(host, cwd, "cmd", &contents)?;
-    files.push(file);
+    files.files.push(TempFile::Unique(file));
     let args = vec![
         "/D".into(),
         "/V:OFF".into(),
@@ -219,15 +271,16 @@ fn with_inline_files(
                 };
                 let (file, spelling) = if let Some(name) = block.name {
                     let file = absolute(cwd, name);
+                    check_inline_parents(host, cwd, &file)?;
                     host.write(&file, &contents, WriteMode::TruncateRegular)?;
-                    (file, BString::from(name))
+                    (TempFile::NamedInline(file), BString::from(name))
                 } else {
                     let (file, _) = create_unique(host, cwd, "rsp", &contents)?;
                     let spelling = path::from_native_cmake(&file);
-                    (file, spelling)
+                    (TempFile::Unique(file), spelling)
                 };
                 if !block.keep {
-                    files.push(file);
+                    files.files.push(file);
                 }
                 if lowered {
                     rule.extend_from_slice(&quote(&spelling));

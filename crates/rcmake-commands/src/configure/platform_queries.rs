@@ -695,16 +695,7 @@ fn launch_observed(
     key: &Query,
     request: &RunRequest,
 ) -> ObservedLaunch {
-    launch_observed_at(digests, host, key, request, &key.program)
-}
-
-fn launch_observed_at(
-    digests: Option<&TraceMemo>,
-    host: &dyn Host,
-    key: &Query,
-    request: &RunRequest,
-    program: &Path,
-) -> ObservedLaunch {
+    let program = &key.program;
     let program_before = program_digest(digests, host, program).ok();
     let before = compute_input_state_digest(host, &key.program, &key.args, &request.env);
     let output = launch(host, program, request);

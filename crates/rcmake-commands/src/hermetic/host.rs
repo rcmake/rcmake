@@ -369,35 +369,31 @@ impl HermeticHost {
             require_allowed(decision, ViolationKind::UnapprovedProcess)?;
             if decision == AuditDecision::Allow || decision == AuditDecision::Warn {
                 self.state().inputs.path(InputKind::Program, &executable);
-                if self.mode == HermeticMode::Strict && executable.is_absolute() {
-                    let mut launch = executable;
-                    if self.windows {
-                        // The audit approved an existing file. Pass the same
-                        // spelling to the launcher even if the file then disappears.
-                        launch = path::windows_exact_program(
-                            &request.cwd,
-                            &path::from_native(&launch),
-                            |_| true,
-                        );
-                        if let Some(sibling) = windows_exe_sibling(&launch) {
-                            self.check_exe_sibling(&sibling)?;
-                        }
-                    }
-                    stage.program = path::from_native(&launch);
-                } else if self.windows && executable.is_absolute() {
-                    let exact = path::windows_exact_program(
+                if !executable.is_absolute() {
+                    continue;
+                }
+                let launch = if self.windows {
+                    // The file can disappear after approval. Check the suffixes of
+                    // both spellings before the Windows launcher uses either one.
+                    let marked = path::windows_exact_program(
                         &request.cwd,
                         &path::from_native(&executable),
                         |_| true,
                     );
-                    if let Some(sibling) = windows_exe_sibling(&exact) {
+                    if let Some(sibling) = windows_exe_sibling(&marked) {
                         self.check_exe_sibling(&sibling)?;
                     }
-                    if exact != executable
+                    if marked != executable
                         && let Some(sibling) = windows_exe_sibling(&executable)
                     {
                         self.check_exe_sibling(&sibling)?;
                     }
+                    marked
+                } else {
+                    executable
+                };
+                if self.mode == HermeticMode::Strict {
+                    stage.program = path::from_native(&launch);
                 }
             }
         }

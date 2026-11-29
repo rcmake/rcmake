@@ -119,19 +119,33 @@ fn host() -> Arc<PureHost> {
 #[test]
 fn redact_compile_and_link_values_before_comparison() {
     let host = host();
-    for (root, secret, public) in [
-        ("/ba", "supersecret123", "PUBLIC=A"),
-        ("/bb", "othersecret456", "PUBLIC=B"),
+    for (root, secret, password, token, public) in [
+        (
+            "/ba",
+            "supersecret123",
+            "sample-password",
+            "sample-value",
+            "PUBLIC=A",
+        ),
+        (
+            "/bb",
+            "othersecret456",
+            "other-password",
+            "other-value",
+            "PUBLIC=B",
+        ),
     ] {
         let define = format!("API_KEY={secret}");
         let link = format!("-DAPI_KEY={secret}");
+        let mirror = format!("MIRROR_URL=https://user:{password}@example.invalid/repo");
+        let token = format!("V2Token={token}");
         seed(
             &host,
             root,
             &["Debug"],
             &[core(
-                &[("CXX", &[&define, public]), ("CXX", &[])],
-                &[(&link, "flags")],
+                &[("CXX", &[&define, &mirror, &token, public]), ("CXX", &[])],
+                &[(&link, "flags"), (&mirror, "flags"), (&token, "flags")],
             )],
             None,
         );
@@ -151,8 +165,16 @@ fn redact_compile_and_link_values_before_comparison() {
         crate::render_json(&a, &b, &diff).to_string(),
     ] {
         assert!(output.contains("PUBLIC=B"));
-        assert!(!output.contains("supersecret123"));
-        assert!(!output.contains("othersecret456"));
+        for secret in [
+            "supersecret123",
+            "othersecret456",
+            "sample-password",
+            "other-password",
+            "sample-value",
+            "other-value",
+        ] {
+            assert!(!output.contains(secret));
+        }
     }
 }
 
@@ -785,6 +807,8 @@ fn secret_cache_filter_splits_camel_and_pascal_case() {
         b"dbPassword",
         b"myAPIKey",
         b"AWSClientSecret",
+        b"V2Token",
+        b"OAuth2Secret",
     ] {
         assert!(
             !cache_set_includes(CacheSet::Key, secret, &string_record),

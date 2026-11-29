@@ -977,9 +977,21 @@ MY_OPT:BOOL=ON\n";
     #[test]
     fn compile_defines_are_redacted_in_live_and_saved_comparisons() {
         let host = Arc::new(PureHost::default());
-        for (root, secret, public) in [
-            ("/a", "supersecret123", "PUBLIC=A"),
-            ("/b", "othersecret456", "PUBLIC=B"),
+        for (root, secret, password, token, public) in [
+            (
+                "/a",
+                "supersecret123",
+                "sample-password",
+                "sample-value",
+                "PUBLIC=A",
+            ),
+            (
+                "/b",
+                "othersecret456",
+                "other-password",
+                "other-value",
+                "PUBLIC=B",
+            ),
         ] {
             host.seed_file(
                 Path::new(&format!("{root}/CMakeCache.txt")),
@@ -988,7 +1000,11 @@ MY_OPT:BOOL=ON\n";
             .expect("seed cache");
             let target = format!(
                 r#"{{"name":"app","type":"EXECUTABLE",
-                     "compileGroups":[{{"language":"C","defines":[{{"define":"API_KEY={secret}"}},{{"define":"{public}"}}]}}],
+                     "compileGroups":[{{"language":"C","defines":[
+                         {{"define":"API_KEY={secret}"}},
+                         {{"define":"MIRROR_URL=https://user:{password}@example.invalid/repo"}},
+                         {{"define":"V2Token={token}"}},
+                         {{"define":"{public}"}}]}}],
                      "sources":[{{"path":"app.c","compileGroupIndex":0}}]}}"#
             );
             let model = format!(
@@ -1040,10 +1056,19 @@ MY_OPT:BOOL=ON\n";
             )
         };
         assert_eq!(run_args(&["--save", "/s.json", "/a"]), 0);
+        let saved = host
+            .read(
+                Path::new("/s.json"),
+                rcmake_host::ReadRange::All { limit: 1 << 20 },
+            )
+            .expect("read snapshot");
         assert_eq!(run_args(&["/a", "/s.json"]), 0);
         let output = host.stream_bytes(Stream::Stdout);
         assert!(output.contains_str("No differences."));
-        assert!(!output.contains_str("supersecret123"));
+        for secret in ["supersecret123", "sample-password", "sample-value"] {
+            assert!(!saved.contains_str(secret));
+            assert!(!output.contains_str(secret));
+        }
 
         for args in [
             ["/a", "/b", "--only", "compile", "--color=never"],
@@ -1054,8 +1079,16 @@ MY_OPT:BOOL=ON\n";
             let output = host.stream_bytes(Stream::Stdout);
             let output = &output[start..];
             assert!(output.contains_str("PUBLIC=B"));
-            assert!(!output.contains_str("supersecret123"));
-            assert!(!output.contains_str("othersecret456"));
+            for secret in [
+                "supersecret123",
+                "othersecret456",
+                "sample-password",
+                "other-password",
+                "sample-value",
+                "other-value",
+            ] {
+                assert!(!output.contains_str(secret));
+            }
         }
     }
 
