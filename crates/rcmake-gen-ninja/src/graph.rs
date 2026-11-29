@@ -582,10 +582,15 @@ impl<'a> Graph<'a> {
                                     nodes.outputs.push(candidate);
                                 }
                             }
+                            let pch_copy = input.pch_pdb_provider_outputs.contains_key(&index);
                             for name in &custom.byproducts {
                                 let node = graph.node(name);
                                 if !nodes.outputs.contains(&node) {
-                                    nodes.outputs.push(node);
+                                    if pch_copy {
+                                        nodes.byproducts.push(node);
+                                    } else {
+                                        nodes.outputs.push(node);
+                                    }
                                 }
                             }
                             if nodes.outputs.is_empty() {
@@ -1414,7 +1419,7 @@ impl<'a> Graph<'a> {
                 }
                 let duplicate = nodes.byproducts.iter().any(|node| emitted.contains(node));
                 if duplicate {
-                    if !nodes.link {
+                    if !nodes.link && !self.input.pch_pdb_provider_outputs.contains_key(&index) {
                         continue;
                     }
                     let mut unique = nodes.clone();
@@ -1740,6 +1745,14 @@ impl<'a> Graph<'a> {
         }
     }
 
+    fn pch_provider_node(nodes: &StepNodes<'_>) -> BString {
+        let output = nodes
+            .outputs
+            .first()
+            .map_or(b"".as_slice(), |path| path.as_slice());
+        [output, b".provider"].concat().into()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn emit_step(
         &self,
@@ -1754,6 +1767,21 @@ impl<'a> Graph<'a> {
     ) -> Result<(), GenError> {
         if nodes.outputs.is_empty() {
             return Ok(());
+        }
+        if let Some(outputs) = self.input.pch_pdb_provider_outputs.get(&step_index) {
+            // The phony edge propagates a change in the provider's output
+            // to the copy rule. The files also order that rule after the provider.
+            ninja.edge(
+                b"phony",
+                Edge {
+                    outputs: &[Self::pch_provider_node(nodes)],
+                    inputs: &outputs
+                        .iter()
+                        .map(|path| self.node(path))
+                        .collect::<Vec<_>>(),
+                    ..Edge::default()
+                },
+            );
         }
         let mut language_inputs = Vec::new();
         let mut plan = match step {

@@ -149,6 +149,7 @@ pub(crate) fn lower_with_inputs_workers(
         owned = pch::Plans::new(model, &resolved_targets, inputs, config, usage)?;
         &owned
     };
+    let pdb_copies = pch::pdb::Copies::new(model, &local, inputs, precompiled, usage)?;
     let commands = Commands::new(
         model,
         &resolved_targets,
@@ -230,7 +231,7 @@ pub(crate) fn lower_with_inputs_workers(
             let objects = plan.add_compile_steps(
                 &artifacts,
                 &commands,
-                precompiled,
+                (precompiled, &pdb_copies),
                 &resolved_targets,
                 &lint,
                 fortran.get(&resolved.id),
@@ -353,7 +354,7 @@ pub(crate) fn lower_with_inputs_workers(
                         &resolved_targets,
                         &target_indices,
                         &commands,
-                        precompiled,
+                        (precompiled, &pdb_copies),
                         traced_commands,
                         rule_steps,
                         target_ide_pch.clone(),
@@ -451,6 +452,7 @@ pub(crate) fn lower_with_inputs_workers(
         &mut graph.targets,
         trace.as_ref(),
     )?;
+    pdb_copies.add_steps(model, &target_indices, &mut graph, usage)?;
     if matches!(
         model.generator,
         Some(GeneratorKind::Ninja | GeneratorKind::NinjaMultiConfig | GeneratorKind::UnixMakefiles)
@@ -1291,7 +1293,7 @@ fn lower_one_target_parallel(
     resolved_targets: &IndexMap<TargetId, &ResolvedTarget>,
     target_indices: &IndexMap<TargetId, usize>,
     commands: &Commands<'_>,
-    precompiled: &pch::Plans,
+    (precompiled, pdb_copies): (&pch::Plans, &pch::pdb::Copies),
     traced_commands: Option<&IndexMap<TargetId, IndexSet<rcmake_model::CommandId>>>,
     rule_steps: &[BuildStep],
     mut target_ide_pch: Option<Vec<crate::ide::IdePch>>,
@@ -1317,7 +1319,7 @@ fn lower_one_target_parallel(
     let objects = plan.add_compile_steps(
         &artifacts,
         commands,
-        precompiled,
+        (precompiled, pdb_copies),
         resolved_targets,
         &lint,
         None,

@@ -907,6 +907,10 @@ pub struct BuildGraph {
     pub utility_steps: IndexSet<usize>,
     /// Generated precompiled header files and flags by target.
     pub pch_details: IndexMap<TargetId, PchDetails>,
+    /// Indices of the shared targets that copy compile PDB files.
+    pub pch_pdb_targets: IndexSet<usize>,
+    /// Provider completion files by compile PDB copy step index.
+    pub pch_pdb_provider_outputs: IndexMap<usize, Vec<BString>>,
     /// Shell-escaped compiler launcher prefixes keyed by compile object path.
     pub compile_launchers: IndexMap<BString, BString>,
     /// Additional explicit outputs of a link edge (for example one-step Swift

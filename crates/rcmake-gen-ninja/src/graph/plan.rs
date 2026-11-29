@@ -568,9 +568,11 @@ impl<'a> Graph<'a> {
                         .outputs
                         .first()
                         .is_some_and(|output| output.ends_with(b".util"));
+                let pch_provider = self.input.pch_pdb_provider_outputs.get(&step_index);
                 let resolved = custom
                     .depends
                     .iter()
+                    .filter(|input| pch_provider.is_none_or(|outputs| !outputs.contains(input)))
                     .map(|input| self.custom_input(input))
                     .collect::<Vec<_>>();
                 // CMake also lists the absolute path of each file in the build tree,
@@ -632,6 +634,11 @@ impl<'a> Graph<'a> {
                     plan.bind(b"restat", b"1".as_slice());
                 }
                 plan.order_only = targets.into_iter().map(|input| input.node).collect();
+                if let Some(outputs) = pch_provider {
+                    plan.implicit_inputs.push(Self::pch_provider_node(nodes));
+                    plan.order_only
+                        .extend(outputs.iter().map(|path| self.node(path)));
+                }
                 plan.implicit_outputs.extend(aliases);
                 let script = nodes
                     .outputs

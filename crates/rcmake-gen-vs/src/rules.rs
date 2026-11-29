@@ -1,8 +1,8 @@
 //! MSBuild custom commands, build events, and regeneration rules.
 
-use rcmake_resolve::ide::IdeCustomStep;
+use rcmake_resolve::{CustomStep, ide::IdeCustomStep};
 
-use crate::{Project, Settings, join, msbuild, string, windows, xml::Writer};
+use crate::{Project, Settings, absolute, join, msbuild, string, windows, xml::Writer};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Rule {
@@ -23,6 +23,37 @@ pub(crate) struct Rule {
 pub(crate) struct Command {
     pub(crate) argv: Vec<String>,
     pub(crate) dir: String,
+}
+
+impl Rule {
+    pub(crate) fn from_pch_pdb_step(step: &CustomStep, build: &str) -> Self {
+        let path = |value: &rcmake_base::BString| absolute(build, &string(value));
+        Self {
+            commands: step
+                .invocations
+                .iter()
+                .map(|invocation| Command {
+                    argv: invocation.argv.iter().map(|arg| string(arg)).collect(),
+                    dir: invocation
+                        .working_dir
+                        .as_ref()
+                        .map_or_else(|| build.into(), path),
+                })
+                .collect(),
+            inputs: step.depends.iter().map(path).collect(),
+            outputs: step
+                .outputs
+                .iter()
+                .chain(&step.byproducts)
+                .map(path)
+                .collect(),
+            message: step
+                .comment
+                .as_ref()
+                .map_or_else(String::new, |value| string(value)),
+            ..Self::default()
+        }
+    }
 }
 
 impl From<&IdeCustomStep> for Rule {

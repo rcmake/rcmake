@@ -560,6 +560,13 @@ impl<'a> Context<'a> {
 
             if let Some(utility) = self.project.utility {
                 self.utility(&mut plan, &mut config, name, utility);
+            } else if self.project.target.is_none() {
+                for (index, step) in steps.iter().enumerate() {
+                    if let BuildStep::Custom(step) = step {
+                        let rule = Rule::from_pch_pdb_step(step, &self.settings.bin);
+                        self.custom(&mut plan, name, index, None, rule);
+                    }
+                }
             }
             config.link_incremental = config.link.take("LinkIncremental");
             config.generate_manifest = config.link.take("GenerateManifest");
@@ -593,7 +600,8 @@ impl<'a> Context<'a> {
     /// inputs are the listfiles of the directory. The group of the item is
     /// the source group of the file in its directory.
     fn listfile_rule(&self, plan: &mut Plan) {
-        if !matches!(self.project.utility, None | Some(UtilityKind::AllBuild))
+        if (self.project.target.is_none() && self.project.utility.is_none())
+            || !matches!(self.project.utility, None | Some(UtilityKind::AllBuild))
             || !self
                 .projects
                 .iter()

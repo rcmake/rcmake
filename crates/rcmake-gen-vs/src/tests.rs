@@ -1168,3 +1168,109 @@ mod link;
 mod managed;
 mod runcmake;
 mod utility;
+
+#[test]
+fn pch_database_uses_one_project_for_all_consumers() -> Result<(), Box<dyn std::error::Error>> {
+    let host = PureHost::default();
+    let bin = Path::new("/out");
+    let mut model = ProjectModel::default();
+    model.generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
+    model.set_root_dirs("/src".into(), "/out".into());
+    let vars = &mut model.dir_mut(DirId::ROOT).vars;
+    for (key, value) in [
+        ("CMAKE_CONFIGURATION_TYPES", "Debug"),
+        ("CMAKE_SYSTEM_NAME", "Windows"),
+        ("CMAKE_CXX_COMPILER", "cl.exe"),
+        ("CMAKE_CXX_COMPILER_ID", "MSVC"),
+        ("CMAKE_CXX_FLAGS", "/ZI"),
+        ("CMAKE_LINK_PCH", "ON"),
+        ("CMAKE_PCH_COPY_COMPILE_PDB", "ON"),
+        ("CMAKE_PCH_EXTENSION", ".pch"),
+        ("CMAKE_CXX_COMPILE_OPTIONS_CREATE_PCH", "/Yc<PCH_HEADER>"),
+        ("CMAKE_CXX_COMPILE_OPTIONS_USE_PCH", "/Yu<PCH_HEADER>"),
+    ] {
+        vars.insert(key.into(), value.into());
+    }
+    let sub = model.add_directory(
+        DirId::ROOT,
+        "/src/sub".into(),
+        "/out/sub".into(),
+        Default::default(),
+    )?;
+    model.dir_mut(sub).vars = model.dir(DirId::ROOT).vars.clone();
+    let mut provider = target("provider", TargetKind::StaticLibrary, "provider.cpp");
+    provider
+        .usage
+        .push(UsageField::PrecompileHeaders, bt("<vector>"));
+    provider.props.set(
+        "COMPILE_PDB_OUTPUT_DIRECTORY_DEBUG".into(),
+        "/out/provider-symbols".into(),
+    );
+    model.add_target(provider)?;
+    for (name, dir, source, output) in [
+        ("first", DirId::ROOT, "first.cpp", "/out/shared"),
+        ("second", sub, "second.cpp", "/out/sub/../shared"),
+        ("third", DirId::ROOT, "third.cpp", "/out/shared"),
+    ] {
+        let mut consumer = target(name, TargetKind::Executable, source);
+        consumer.dir = dir;
+        consumer
+            .props
+            .set("PRECOMPILE_HEADERS_REUSE_FROM".into(), "provider".into());
+        consumer
+            .props
+            .set("COMPILE_PDB_OUTPUT_DIRECTORY_DEBUG".into(), output.into());
+        model.add_target(consumer)?;
+    }
+    for file in [
+        "/src/provider.cpp",
+        "/src/first.cpp",
+        "/src/sub/second.cpp",
+        "/src/third.cpp",
+    ] {
+        host.seed_file(Path::new(file), b"")?;
+    }
+    let result = rcmake_resolve::resolve_with_options(
+        &model,
+        &host,
+        &[rcmake_genex::ConfigId("Debug".into())],
+        &rcmake_resolve::ResolveOptions {
+            ide: Some(rcmake_resolve::ide::IdeFlavor::VisualStudio),
+            ..Default::default()
+        },
+    )?;
+    let graph = result.graphs.first().ok_or("Missing build graph.")?;
+    let copy = graph
+        .pch_pdb_targets
+        .first()
+        .and_then(|&index| graph.targets.get(index))
+        .ok_or("Missing PDB copy target.")?;
+    assert_eq!(graph.pch_pdb_targets.len(), 1);
+    let copy_project = format!("{}.vcxproj", copy.name);
+    generate(VsVersion::Vs17, &result, &model, &host, bin)?;
+
+    let read = |path: &Path| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(string(&host.read(path, ReadRange::All { limit: 100_000 })?))
+    };
+    let xml = read(&bin.join("CMakeFiles/rcmake-pch-pdb").join(&copy_project))?;
+    assert!(xml.contains("provider.vcxproj"), "{xml}");
+    assert_eq!(
+        xml.matches("Copy the compiler program database").count(),
+        1,
+        "{xml}"
+    );
+    assert!(xml.contains(r"shared\provider.pdb"), "{xml}");
+    assert!(xml.contains(r"shared\provider.idb"), "{xml}");
+    for path in ["first.vcxproj", "sub/second.vcxproj", "third.vcxproj"] {
+        let xml = read(&bin.join(path))?;
+        assert!(xml.contains(&copy_project), "{xml}");
+        assert!(
+            xml.lines().any(|line| {
+                line.contains("<ProgramDataBaseFileName ")
+                    && line.ends_with(r">\out\shared\provider.pdb</ProgramDataBaseFileName>")
+            }),
+            "{xml}"
+        );
+    }
+    Ok(())
+}

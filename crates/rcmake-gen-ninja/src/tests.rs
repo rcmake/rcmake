@@ -1050,6 +1050,65 @@ fn prep_targets_preserve_user_outputs_and_select_dependencies()
 }
 
 #[test]
+fn cross_config_shared_pch_database_keeps_each_copy_stamp() -> Result<(), Box<dyn std::error::Error>>
+{
+    let host = PureHost::default();
+    let dir = Path::new(if cfg!(windows) {
+        "C:/work/build"
+    } else {
+        "/work/build"
+    });
+    host.seed_file(
+        &dir.join("CMakeCache.txt"),
+        b"CMAKE_CROSS_CONFIGS:STRING=all\n",
+    )?;
+
+    let graphs = ["Debug", "Release"].map(|config| {
+        let provider = BString::from(format!("{config}/provider.lib"));
+        let mut graph = BuildGraph::default();
+        graph.config.0 = config.into();
+        graph.steps.push(BuildStep::Custom(CustomStep {
+            outputs: vec![format!("{config}/copy.stamp").into()],
+            byproducts: vec!["shared/provider.pdb".into()],
+            depends: vec![provider.clone()],
+            invocations: vec![Invocation {
+                argv: vec!["cmake".into(), "-P".into(), "copy.cmake".into()],
+                shell: "cmake -P copy.cmake".into(),
+                ..Invocation::default()
+            }],
+            ..CustomStep::default()
+        }));
+        graph.pch_pdb_provider_outputs.insert(0, vec![provider]);
+        graph
+    });
+    let result = GenerationResult {
+        configs: graphs.iter().map(|graph| graph.config.clone()).collect(),
+        graphs: graphs.into(),
+        ..GenerationResult::default()
+    };
+    generate_multi_config(&result, &host, dir)?;
+
+    for entry_config in ["Debug", "Release"] {
+        let manifest = read_in(&host, dir, &format!("CMakeFiles/impl-{entry_config}.ninja"));
+        let copies: Vec<_> = manifest
+            .lines()
+            .filter_map(|line| line.split_once(": CUSTOM_COMMAND"))
+            .map(|(outputs, _)| outputs)
+            .filter(|outputs| outputs.contains("/copy.stamp"))
+            .collect();
+        assert_eq!(copies.len(), 2, "{manifest}");
+        for config in ["Debug", "Release"] {
+            let edge = copies
+                .iter()
+                .find(|edge| edge.starts_with(&format!("build {config}/copy.stamp ")))
+                .ok_or("Missing a PDB copy stamp.")?;
+            assert_eq!(edge.contains("shared/provider.pdb"), config == entry_config);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn multi_config_utilities_alias_default_and_cross_configurations()
 -> Result<(), Box<dyn std::error::Error>> {
     let host = PureHost::default();

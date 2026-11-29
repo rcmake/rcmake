@@ -439,9 +439,8 @@ fn apple_universal_pch_uses_one_create_per_architecture() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn linked_pch_has_two_outputs_and_reuse_links_the_provider_object_once() -> TestResult {
-    let mut model = model(
+fn linked_pch_model() -> ProjectModel {
+    model(
         "Windows",
         &[
             ("CMAKE_CXX_COMPILER", "cl.exe"),
@@ -472,7 +471,12 @@ fn linked_pch_has_two_outputs_and_reuse_links_the_provider_object_once() -> Test
                 "/Yu<PCH_HEADER>;/FI<PCH_HEADER>;/Fp<PCH_FILE>",
             ),
         ],
-    );
+    )
+}
+
+#[test]
+fn linked_pch_has_two_outputs_and_reuse_links_the_provider_object_once() -> TestResult {
+    let mut model = linked_pch_model();
     let mut provider = target("provider", TargetKind::ObjectLibrary, "provider.cpp");
     provider.usage.push(
         UsageField::PrecompileHeaders,
@@ -525,5 +529,216 @@ fn linked_pch_has_two_outputs_and_reuse_links_the_provider_object_once() -> Test
             .values()
             .any(|files| files.contains(pch))
     );
+    Ok(())
+}
+
+#[test]
+fn pch_consumers_share_one_compile_pdb_copy_and_merge_edit_and_continue() -> TestResult {
+    let host = PureHost::default();
+    for file in ["provider.cpp", "other.cpp", "first.cpp", "second.cpp"] {
+        host.seed_file(&Path::new("/project").join(file), b"")?;
+    }
+    for (kind, destination, provider_count) in [
+        (TargetKind::ObjectLibrary, "shared", 1),
+        (TargetKind::StaticLibrary, "shared", 1),
+        (TargetKind::StaticLibrary, "symbols", 1),
+        (TargetKind::StaticLibrary, "shared", 2),
+    ] {
+        let mut model = linked_pch_model();
+        for name in ["provider", "other"].into_iter().take(provider_count) {
+            let mut provider = target(name, kind, &format!("{name}.cpp"));
+            provider.usage.push(
+                UsageField::PrecompileHeaders,
+                BT::new("<vector>".into(), Default::default()),
+            );
+            provider
+                .props
+                .set("COMPILE_PDB_NAME".into(), "shared".into());
+            let dir = if name == "provider" {
+                "symbols"
+            } else {
+                "other"
+            };
+            provider
+                .props
+                .set("COMPILE_PDB_OUTPUT_DIRECTORY".into(), dir.into());
+            model.add_target(provider)?;
+        }
+        for (name, dir, owner, flag) in [
+            ("first", destination.to_owned(), "provider", "/Zi"),
+            (
+                "second",
+                format!("sub/../{destination}"),
+                if provider_count == 1 {
+                    "provider"
+                } else {
+                    "other"
+                },
+                "/ZI",
+            ),
+        ] {
+            let mut consumer = target(name, TargetKind::Executable, &format!("{name}.cpp"));
+            consumer
+                .props
+                .set("PRECOMPILE_HEADERS_REUSE_FROM".into(), owner.into());
+            consumer
+                .props
+                .set("COMPILE_PDB_OUTPUT_DIRECTORY".into(), dir.into());
+            consumer.usage.push(
+                UsageField::CompileOptions,
+                BT::new(flag.into(), Default::default()),
+            );
+            model.add_target(consumer)?;
+        }
+
+        let result = resolve(&model, &host, &[]);
+        if provider_count == 2 {
+            let Err(error) = result else {
+                return Err("Expected the resolver to reject two PCH providers.".into());
+            };
+            assert!(
+                error.to_string().contains("provider and other use the same compile PDB destination /build/shared/shared.pdb"),
+                "{error}",
+            );
+            continue;
+        }
+        let result = result?;
+        let graph = result.graphs.first().ok_or("Missing build graph.")?;
+        if destination == "symbols" {
+            assert!(graph.pch_pdb_targets.is_empty());
+            continue;
+        }
+        let indices = graph.pch_pdb_targets.iter().copied().collect::<Vec<_>>();
+        let [copy_index] = indices.as_slice() else {
+            return Err("Expected one shared PDB copy target.".into());
+        };
+        let copy = graph
+            .targets
+            .get(*copy_index)
+            .ok_or("Missing copy target.")?;
+        let [provider] = copy.depends.as_slice() else {
+            return Err("Expected one PCH provider.".into());
+        };
+        for target in graph
+            .targets
+            .iter()
+            .filter(|target| target.name != "provider" && target.name != copy.name)
+        {
+            assert!(target.depends.contains(copy_index), "{target:?}");
+        }
+        let [step] = copy.steps.as_slice() else {
+            return Err("Expected one shared PDB copy step.".into());
+        };
+        let Some(BuildStep::Custom(step)) = graph.steps.get(*step) else {
+            return Err("Expected a custom build step.".into());
+        };
+        assert_eq!(step.byproducts, ["shared/shared.pdb", "shared/shared.idb"]);
+        let script = step.depends.last().ok_or("Missing copy script.")?;
+        let script = host.read(
+            &Path::new("/build").join(rcmake_host::path::to_native(script)),
+            ReadRange::All { limit: 10_000 },
+        )?;
+        let lock = std::str::from_utf8(&script)?
+            .lines()
+            .find_map(|line| line.strip_prefix("file(LOCK \""))
+            .ok_or("Missing PDB lock.")?;
+        assert!(
+            lock.starts_with("/build/CMakeFiles/rcmake-pch-pdb/"),
+            "{lock}"
+        );
+        assert!(
+            lock.ends_with(".lock\" GUARD PROCESS TIMEOUT 30)"),
+            "{lock}"
+        );
+        let completion: Vec<_> = graph
+            .targets
+            .get(*provider)
+            .ok_or("Missing provider target.")?
+            .steps
+            .iter()
+            .filter_map(|&step| match graph.steps.get(step)? {
+                BuildStep::Compile { object, .. } if kind == TargetKind::ObjectLibrary => {
+                    Some(object.clone())
+                }
+                BuildStep::Link { step, .. } => Some(step.output.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            step.depends.split_last().ok_or("Missing copy inputs.")?.1,
+            completion
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn pch_database_copies_are_specific_to_the_destination_and_configuration() -> TestResult {
+    let host = PureHost::default();
+    for file in ["provider.cpp", "first.cpp", "second.cpp", "embedded.cpp"] {
+        host.seed_file(&Path::new("/project").join(file), b"")?;
+    }
+    let mut model = linked_pch_model();
+    model.generator = Some(GeneratorKind::NinjaMultiConfig);
+    model
+        .dir_mut(DirId::ROOT)
+        .vars
+        .insert("CMAKE_CONFIGURATION_TYPES".into(), "Debug;Release".into());
+    let mut provider = target("provider", TargetKind::StaticLibrary, "provider.cpp");
+    provider.usage.push(
+        UsageField::PrecompileHeaders,
+        BT::new("<vector>".into(), Default::default()),
+    );
+    provider
+        .props
+        .set("COMPILE_PDB_OUTPUT_DIRECTORY".into(), "symbols".into());
+    model.add_target(provider)?;
+    for (name, flag) in [("first", "/Zi"), ("second", "/ZI"), ("embedded", "/Z7")] {
+        let mut consumer = target(name, TargetKind::Executable, &format!("{name}.cpp"));
+        consumer
+            .props
+            .set("PRECOMPILE_HEADERS_REUSE_FROM".into(), "provider".into());
+        consumer.props.set(
+            "COMPILE_PDB_OUTPUT_DIRECTORY_DEBUG".into(),
+            format!("{name}-debug").into(),
+        );
+        consumer.props.set(
+            "COMPILE_PDB_OUTPUT_DIRECTORY_RELEASE".into(),
+            format!("{name}-release").into(),
+        );
+        consumer.usage.push(
+            UsageField::CompileOptions,
+            BT::new(flag.into(), Default::default()),
+        );
+        model.add_target(consumer)?;
+    }
+    let configs = ["Debug", "Release"].map(|name| rcmake_genex::ConfigId(name.into()));
+    let result = resolve(&model, &host, &configs)?;
+    assert_eq!(result.graphs.len(), 2);
+    for graph in result.graphs {
+        let config = graph.config.0.to_ascii_lowercase();
+        let config = std::str::from_utf8(&config)?;
+        let mut byproducts: Vec<_> = graph
+            .pch_pdb_targets
+            .iter()
+            .filter_map(|&index| graph.targets.get(index))
+            .flat_map(|target| &target.steps)
+            .filter_map(|&index| match graph.steps.get(index) {
+                Some(BuildStep::Custom(step)) => Some(&step.byproducts),
+                _ => None,
+            })
+            .flatten()
+            .map(ToString::to_string)
+            .collect();
+        byproducts.sort();
+        assert_eq!(
+            byproducts,
+            [
+                format!("first-{config}/provider.pdb"),
+                format!("second-{config}/provider.idb"),
+                format!("second-{config}/provider.pdb"),
+            ]
+        );
+    }
     Ok(())
 }

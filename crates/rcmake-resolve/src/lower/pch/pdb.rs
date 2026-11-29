@@ -1,120 +1,329 @@
-use rcmake_base::{BString, hash::HashAlgo, path_lex::Lexical, truth};
-use rcmake_model::{DirId, ProjectModel, Target, TargetId};
+use indexmap::{IndexMap, IndexSet};
+use rcmake_base::{BString, hash::HashAlgo, truth};
+use rcmake_model::{DirId, ProjectModel, Target, TargetId, TargetKind};
 
 use crate::lower::{
-    artifacts::compile_pdb_path,
-    definition, join, language_flags, msvc_debug_options, object_dir,
+    artifacts::{build_relative, compile_pdb_path, model_path},
+    definition, join, language_flags, msvc_debug_options,
     shell::{direct, simple_args},
 };
-use crate::{CompileGroup, CustomStep, ResolveError, ResolvedTarget, usage::UsageResolver};
+use crate::{
+    BuildGraph, BuildStep, CompileGroup, CustomStep, GraphTarget, ResolveError, ResolvedTarget,
+    sources::TargetInputs, usage::UsageResolver,
+};
 
-use super::{Plan, write_source};
+use super::{Plans, skip_unit, write_source};
 
-pub(in crate::lower) struct Copy {
-    pub(in crate::lower) destination: BString,
-    pub(in crate::lower) step: Option<CustomStep>,
+#[derive(Default)]
+pub(in crate::lower) struct Copies {
+    databases: IndexMap<(TargetId, usize), Database>,
+    requests: IndexMap<BString, Request>,
 }
 
-pub(in crate::lower) fn prepare(
-    model: &ProjectModel,
-    target: &Target,
-    resolved: &ResolvedTarget,
-    owner_id: TargetId,
-    plan: &Plan,
-    group: &CompileGroup,
-    usage: &mut UsageResolver<'_>,
-) -> Result<Option<Copy>, ResolveError> {
-    let Some(host) = usage.source_paths().map(|paths| paths.host) else {
-        return Ok(None);
-    };
-    if !definition(model, target.dir, b"CMAKE_PCH_COPY_COMPILE_PDB")
-        .is_some_and(|value| truth::is_on(value))
-    {
-        return Ok(None);
-    }
-    let Some(owner) = model.target(owner_id) else {
-        return Ok(None);
-    };
-    let config = &resolved.config;
-    let id = resolved.id;
-    let root = &model.dir(DirId::ROOT).binary_dir;
-    let from = compile_pdb_path(model, owner, Some(owner_id), true, config, usage)?;
-    if owner_id == id {
-        let full_from = join(root, &from);
-        if let Some(parent) = rcmake_host::path::to_native(&full_from).parent() {
-            let _ = host.create_dir_all(parent);
+pub(in crate::lower) struct Database {
+    pub(in crate::lower) path: BString,
+    pub(in crate::lower) stamp: Option<BString>,
+}
+
+struct Request {
+    name: BString,
+    script: BString,
+    stamp: BString,
+    lock: BString,
+    provider: TargetId,
+    from: BString,
+    to: BString,
+    idb: bool,
+    copy: bool,
+    consumers: IndexSet<TargetId>,
+}
+
+impl Copies {
+    pub(in crate::lower) fn new(
+        model: &ProjectModel,
+        local: &[(&Target, &ResolvedTarget)],
+        inputs: &IndexMap<TargetId, TargetInputs>,
+        plans: &Plans,
+        usage: &mut UsageResolver<'_>,
+    ) -> Result<Self, ResolveError> {
+        let mut copies = Self::default();
+        if usage.source_paths().is_none() {
+            return Ok(copies);
         }
-        return Ok(Some(Copy {
-            destination: from,
-            step: None,
-        }));
+        let root = &model.dir(DirId::ROOT).binary_dir;
+        for &(target, resolved) in local {
+            if !definition(model, target.dir, b"CMAKE_PCH_COPY_COMPILE_PDB")
+                .is_some_and(|value| truth::is_on(value))
+            {
+                continue;
+            }
+            let mut seen = IndexSet::new();
+            for unit in &resolved.compile_units {
+                let Some(group) = resolved.compile_groups.get(unit.group) else {
+                    continue;
+                };
+                if skip_unit(model, target, unit, inputs.get(&resolved.id))
+                    || !seen.insert(unit.group)
+                {
+                    continue;
+                }
+                let Some((provider, pch)) = plans.find(model, target, resolved, &group.language)?
+                else {
+                    continue;
+                };
+                if !pch.iter().any(|plan| plan.companion_object.is_some()) {
+                    continue;
+                }
+                let Some(owner) = model.target(provider) else {
+                    continue;
+                };
+                let from =
+                    compile_pdb_path(model, owner, Some(provider), true, &resolved.config, usage)?;
+                if provider == resolved.id {
+                    copies.databases.insert(
+                        (resolved.id, unit.group),
+                        Database {
+                            path: from,
+                            stamp: None,
+                        },
+                    );
+                    continue;
+                }
+                let Some(idb) = debug_format(model, target, resolved, group)? else {
+                    continue;
+                };
+                let local = compile_pdb_path(
+                    model,
+                    target,
+                    Some(resolved.id),
+                    false,
+                    &resolved.config,
+                    usage,
+                )?;
+                let dir = if local.ends_with(b"/") {
+                    &local
+                } else {
+                    model_path(&local).parent()
+                };
+                let from = model_path(&join(root, &from)).normalize();
+                let to =
+                    model_path(&join(root, &join(dir, model_path(&from).filename()))).normalize();
+                let key = path_key(model, target, &to);
+                let copy = key != path_key(model, target, &from);
+                let request = copies.requests.entry(key.clone()).or_insert_with(|| {
+                    let identity = [key.as_slice(), b"\0", owner.name.as_slice()].concat();
+                    let digest = HashAlgo::Sha256.hex_digest(&identity);
+                    let lock_digest = HashAlgo::Sha256.hex_digest(&key);
+                    let shared_dir = b"CMakeFiles/rcmake-pch-pdb";
+                    let dir = join(shared_dir, &resolved.config.0);
+                    Request {
+                        name: format!("rcmake-pch-pdb-{digest}").into(),
+                        script: join(&dir, format!("{digest}.cmake").as_bytes()),
+                        stamp: join(&dir, format!("{digest}.stamp").as_bytes()),
+                        lock: join(shared_dir, format!("{lock_digest}.lock").as_bytes()),
+                        provider,
+                        from,
+                        to,
+                        idb,
+                        copy,
+                        consumers: IndexSet::new(),
+                    }
+                });
+                if request.provider != provider {
+                    let first = model.target(request.provider).map(|target| &target.name);
+                    return Err(ResolveError::Message(
+                        format!(
+                            "The PCH providers {} and {} use the same compile PDB destination {}.",
+                            first.cloned().unwrap_or_default(),
+                            owner.name,
+                            request.to,
+                        )
+                        .into(),
+                    ));
+                }
+                request.idb |= idb;
+                request.consumers.insert(resolved.id);
+                copies.databases.insert(
+                    (resolved.id, unit.group),
+                    Database {
+                        path: build_relative(model, &request.to),
+                        stamp: request.copy.then(|| request.stamp.clone()),
+                    },
+                );
+            }
+        }
+        Ok(copies)
     }
 
-    let extensions = debug_extensions(model, target, resolved, group)?;
-    if extensions.is_empty() {
-        return Ok(None);
+    pub(in crate::lower) fn database(&self, target: TargetId, group: usize) -> Option<&Database> {
+        self.databases.get(&(target, group))
     }
-    let local = compile_pdb_path(model, target, Some(id), false, config, usage)?;
-    let directory = if local.ends_with(b"/") {
-        &local
-    } else {
-        Lexical::new(&local).parent()
-    };
-    let destination = join(directory, Lexical::new(&from).filename());
-    if Lexical::new(&destination).equal(Lexical::new(&from)) {
-        return Ok(Some(Copy {
-            destination,
-            step: None,
-        }));
+
+    pub(in crate::lower) fn add_steps(
+        self,
+        model: &ProjectModel,
+        target_indices: &IndexMap<TargetId, usize>,
+        graph: &mut BuildGraph,
+        usage: &UsageResolver<'_>,
+    ) -> Result<(), ResolveError> {
+        let Some(host) = usage.source_paths().map(|paths| paths.host) else {
+            return Ok(());
+        };
+        let root = &model.dir(DirId::ROOT).binary_dir;
+        for request in self.requests.into_values() {
+            if !request.copy {
+                continue;
+            }
+            let Some((provider_index, provider)) = target_indices
+                .get(&request.provider)
+                .copied()
+                .zip(model.target(request.provider))
+            else {
+                continue;
+            };
+            let mut depends = completion_files(graph, provider_index, provider.kind);
+            if depends.is_empty() {
+                return Err(ResolveError::Message(
+                    format!("The PCH provider {} has no build output.", provider.name).into(),
+                ));
+            }
+            let script_path = join(root, &request.script);
+            let stamp_path = join(root, &request.stamp);
+            let lock_path = join(root, &request.lock);
+            write_source(host, &script_path, &request.script(&stamp_path, &lock_path))?;
+            let mut byproducts = vec![build_relative(model, &request.to)];
+            if request.idb {
+                byproducts.push(build_relative(model, &with_extension(&request.to, b".idb")));
+            }
+            let program = definition(model, provider.dir, b"CMAKE_COMMAND")
+                .cloned()
+                .unwrap_or_else(|| "cmake".into());
+            let step = graph.steps.len();
+            graph.pch_pdb_provider_outputs.insert(step, depends.clone());
+            depends.push(request.script);
+            graph.steps.push(BuildStep::Custom(CustomStep {
+                outputs: vec![request.stamp],
+                byproducts,
+                depends,
+                invocations: vec![direct(vec![program, "-P".into(), script_path], None)],
+                comment: Some("Copy the compiler program database".into()),
+                ..Default::default()
+            }));
+
+            let index = graph.targets.len();
+            graph.pch_pdb_targets.insert(index);
+            graph.targets.push(GraphTarget {
+                name: request.name,
+                steps: vec![step],
+                depends: vec![provider_index],
+                in_all: false,
+            });
+            for consumer in request.consumers {
+                if let Some(target) = target_indices
+                    .get(&consumer)
+                    .and_then(|&index| graph.targets.get_mut(index))
+                {
+                    target.depends.push(index);
+                }
+            }
+        }
+        Ok(())
     }
-    let id = HashAlgo::Sha256.hex_digest(&group.language);
-    let dir = object_dir(model, target, config);
-    let script = join(&dir, format!("copy-pch-{id}.cmake").as_bytes());
-    let stamp = join(&dir, format!("copy-pch-{id}.stamp").as_bytes());
-    let from = join(root, &from);
-    let to = join(root, &destination);
-    let to_dir = Lexical::new(&to).parent();
-    let mut text = BString::from("cmake_minimum_required(VERSION 4.5)\nfile(MAKE_DIRECTORY ");
-    quote(&mut text, to_dir);
-    text.extend_from_slice(b")\nfile(LOCK ");
-    quote(&mut text, &[to.as_slice(), b".lock"].concat());
-    text.extend_from_slice(b" GUARD PROCESS TIMEOUT 30)\n");
-    for extension in extensions {
-        text.extend_from_slice(b"set(from ");
-        quote(&mut text, &with_extension(&from, extension));
-        text.extend_from_slice(b")\nset(to ");
-        quote(&mut text, &with_extension(&to, extension));
-        text.extend_from_slice(b")\nforeach(attempt RANGE 1 30)\n  file(COPY_FILE \"${from}\" \"${to}\" ONLY_IF_DIFFERENT RESULT result)\n  if(result STREQUAL \"0\")\n    break()\n  endif()\n  execute_process(COMMAND \"${CMAKE_COMMAND}\" -E sleep 1)\nendforeach()\nif(NOT result STREQUAL \"0\")\n  message(FATAL_ERROR \"Cannot copy ${from} to ${to}. ${result}\")\nendif()\n");
-    }
-    text.extend_from_slice(b"file(TOUCH ");
-    quote(&mut text, &join(root, &stamp));
-    text.extend_from_slice(b")\n");
-    let absolute_script = join(root, &script);
-    write_source(host, &absolute_script, &text)?;
-    let program = definition(model, target.dir, b"CMAKE_COMMAND")
-        .cloned()
-        .unwrap_or_else(|| "cmake".into());
-    let step = CustomStep {
-        outputs: vec![stamp],
-        depends: vec![plan.artifact.clone(), script],
-        invocations: vec![direct(vec![program, "-P".into(), absolute_script], None)],
-        comment: Some("Copy the compiler program database".into()),
-        ..Default::default()
-    };
-    Ok(Some(Copy {
-        destination,
-        step: Some(step),
-    }))
 }
 
-fn debug_extensions(
+impl Request {
+    fn script(&self, stamp: &[u8], lock: &[u8]) -> BString {
+        let mut text = BString::from("cmake_minimum_required(VERSION 4.5)\nfile(MAKE_DIRECTORY ");
+        quote(&mut text, model_path(&self.to).parent());
+        text.extend_from_slice(b")\nfile(LOCK ");
+        quote(&mut text, lock);
+        text.extend_from_slice(b" GUARD PROCESS TIMEOUT 30)\n");
+        copy_file(&mut text, &self.from, &self.to);
+        if self.idb {
+            copy_file(
+                &mut text,
+                &with_extension(&self.from, b".idb"),
+                &with_extension(&self.to, b".idb"),
+            );
+        }
+        text.extend_from_slice(b"set(stamp ");
+        quote(&mut text, stamp);
+        text.extend_from_slice(
+            br#")
+if(copied OR NOT EXISTS "${stamp}")
+  file(TOUCH "${stamp}")
+endif()
+"#,
+        );
+        text
+    }
+}
+
+fn completion_files(graph: &BuildGraph, index: usize, kind: TargetKind) -> Vec<BString> {
+    let steps = graph
+        .targets
+        .get(index)
+        .into_iter()
+        .flat_map(|target| &target.steps)
+        .filter_map(|&step| graph.steps.get(step));
+    if kind == TargetKind::ObjectLibrary {
+        return steps
+            .filter_map(|step| match step {
+                BuildStep::Compile { object, .. } => Some(object.clone()),
+                _ => None,
+            })
+            .collect();
+    }
+    steps
+        .filter_map(|step| match step {
+            BuildStep::Link { step, .. } => Some(step.output.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn path_key(model: &ProjectModel, target: &Target, path: &BString) -> BString {
+    if definition(model, target.dir, b"CMAKE_SYSTEM_NAME")
+        .is_some_and(|name| name.starts_with(b"Windows"))
+    {
+        path.to_ascii_lowercase().into()
+    } else {
+        path.clone()
+    }
+}
+
+fn copy_file(text: &mut BString, from: &[u8], to: &[u8]) {
+    text.extend_from_slice(b"set(from ");
+    quote(text, from);
+    text.extend_from_slice(b")\nset(to ");
+    quote(text, to);
+    text.extend_from_slice(
+        br#")
+if(NOT EXISTS "${from}" OR NOT EXISTS "${to}" OR NOT "${to}" IS_NEWER_THAN "${from}")
+  foreach(attempt RANGE 1 30)
+    file(COPY_FILE "${from}" "${to}" RESULT result INPUT_MAY_BE_RECENT)
+    if(result STREQUAL "0")
+      break()
+    endif()
+    if(attempt LESS 30)
+      execute_process(COMMAND "${CMAKE_COMMAND}" -E sleep 1)
+    endif()
+  endforeach()
+  if(NOT result STREQUAL "0")
+    message(FATAL_ERROR "Cannot copy ${from} to ${to}. ${result}")
+  endif()
+  set(copied TRUE)
+endif()
+"#,
+    );
+}
+
+fn debug_format(
     model: &ProjectModel,
     target: &Target,
     resolved: &ResolvedTarget,
     group: &CompileGroup,
-) -> Result<&'static [&'static [u8]], ResolveError> {
-    const PDB_ONLY: &[&[u8]] = &[b".pdb"];
-    const PDB_AND_IDB: &[&[u8]] = &[b".pdb", b".idb"];
+) -> Result<Option<bool>, ResolveError> {
     let flags = language_flags(model, target, &resolved.config, &group.language)
         .into_iter()
         .flat_map(|flags| simple_args(&flags).unwrap_or_default())
@@ -134,13 +343,13 @@ fn debug_extensions(
         }));
     Ok(flags
         .filter_map(|flag| match flag.as_slice() {
-            b"/ZI" | b"-ZI" => Some(PDB_AND_IDB),
-            b"/Zi" | b"-Zi" => Some(PDB_ONLY),
-            b"/Z7" | b"-Z7" => Some(&[][..]),
+            b"/ZI" | b"-ZI" => Some(Some(true)),
+            b"/Zi" | b"-Zi" => Some(Some(false)),
+            b"/Z7" | b"-Z7" => Some(None),
             _ => None,
         })
         .next_back()
-        .unwrap_or_default())
+        .flatten())
 }
 
 fn with_extension(path: &[u8], extension: &[u8]) -> BString {

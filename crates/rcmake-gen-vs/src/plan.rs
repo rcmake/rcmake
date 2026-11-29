@@ -338,6 +338,7 @@ pub(super) fn plan<'a>(
             (root.dir, members)
         })
         .collect();
+    add_pch_pdb_projects(&mut projects, &settings, model, result, &indices)?;
     let dependencies = target_dependencies(model, result, &resolved);
     connect_projects(
         &mut projects,
@@ -755,6 +756,80 @@ fn add_utility_projects(
         root: utilities,
         all_build,
     })
+}
+
+fn add_pch_pdb_projects(
+    projects: &mut Vec<Project>,
+    settings: &Settings,
+    model: &ProjectModel,
+    result: &GenerationResult,
+    indices: &TargetIndices,
+) -> Result<(), GenError> {
+    let mut copies = BTreeMap::new();
+    for graph in &result.graphs {
+        let mut config_copies = HashMap::new();
+        for &copy_index in &graph.pch_pdb_targets {
+            let Some(copy) = graph.targets.get(copy_index) else {
+                continue;
+            };
+            let project = match copies.entry(&copy.name) {
+                std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let name = string(&copy.name);
+                    if projects
+                        .iter()
+                        .any(|project| project.name.eq_ignore_ascii_case(&name))
+                    {
+                        return Err(GenError::Invalid(
+                            format!("Visual Studio target name is reserved: {name}").into(),
+                        ));
+                    }
+                    let index = projects.len();
+                    projects.push(Project {
+                        guid: guid::for_name(model, &settings.bin, &name),
+                        name,
+                        flavor: Flavor::Native,
+                        type_id: project_type::DEFAULT.to_owned(),
+                        platform: settings.platform.clone(),
+                        dir: join(&settings.bin, "CMakeFiles/rcmake-pch-pdb"),
+                        source: settings.source.clone(),
+                        folder: String::new(),
+                        kind: TargetKind::Utility,
+                        target: None,
+                        utility: None,
+                        dependencies: BTreeSet::new(),
+                        in_all: vec![false; settings.configs.len()],
+                        build: vec![true; settings.configs.len()],
+                        deploy: vec![false; settings.configs.len()],
+                    });
+                    *entry.insert(index)
+                }
+            };
+            if let Some(project) = projects.get_mut(project) {
+                project.dependencies.extend(
+                    copy.depends
+                        .iter()
+                        .filter_map(|&provider| graph.target_ids.get(provider))
+                        .filter_map(|id| indices.get(id).copied()),
+                );
+            }
+            config_copies.insert(copy_index, project);
+        }
+        if config_copies.is_empty() {
+            continue;
+        }
+        for (target, id) in graph.targets.iter().zip(&graph.target_ids) {
+            if let Some(project) = indices.get(id).and_then(|&index| projects.get_mut(index)) {
+                project.dependencies.extend(
+                    target
+                        .depends
+                        .iter()
+                        .filter_map(|dep| config_copies.get(dep).copied()),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 fn target_dependencies(

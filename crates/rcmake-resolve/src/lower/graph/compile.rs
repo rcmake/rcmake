@@ -20,7 +20,7 @@ impl TargetPlan<'_> {
         &mut self,
         artifacts: &ArtifactSet,
         commands: &Commands<'_>,
-        precompiled: &pch::Plans,
+        (precompiled, pdb_copies): (&pch::Plans, &pch::pdb::Copies),
         resolved_targets: &IndexMap<TargetId, &ResolvedTarget>,
         lint: &IndexMap<BString, bool>,
         fortran: Option<&fortran::FortranPlan>,
@@ -73,7 +73,6 @@ impl TargetPlan<'_> {
             }
         }
         let mut pch_languages = IndexSet::new();
-        let mut pdb_copies = IndexMap::new();
         let mut ide_pch = ide_pch;
         let one_step_swift = super::super::compile::is_one_step_swift(model, target)
             && resolved
@@ -153,44 +152,20 @@ impl TargetPlan<'_> {
             } else {
                 precompiled.find(model, target, resolved, &group.language)?
             };
-            if let Some((owner, plans)) = &pch
-                && let Some(plan) = plans.iter().find(|plan| plan.companion_object.is_some())
-                && let indexmap::map::Entry::Vacant(entry) =
-                    pdb_copies.entry(group.language.clone())
+            let pdb = pch
+                .as_ref()
+                .and_then(|_| pdb_copies.database(resolved.id, unit.group));
+            if let Some(pdb) = pdb
+                && let Some(headers) = &mut ide_pch
+                && let Some(header) = headers
+                    .iter_mut()
+                    .find(|header| header.language == group.language)
             {
-                let result =
-                    pch::pdb::prepare(model, target, resolved, *owner, plan, group, usage)?;
-                if let Some(copy) = &result {
-                    if let Some(step) = &copy.step {
-                        if let Some(events) = &mut self.ide_steps {
-                            events.push(ide_custom_step(
-                                model,
-                                step,
-                                IdeCustomPhase::PreBuild,
-                                false,
-                            ));
-                        } else {
-                            self.steps.insert(push_offset(
-                                graph_steps,
-                                step_offset,
-                                BuildStep::Custom(step.clone()),
-                            ));
-                        }
-                    }
-                    if let Some(headers) = &mut ide_pch
-                        && let Some(header) = headers
-                            .iter_mut()
-                            .find(|header| header.language == group.language)
-                    {
-                        header.compile_pdb = Some(super::super::join(
-                            &model.dir(DirId::ROOT).binary_dir,
-                            &copy.destination,
-                        ));
-                    }
-                }
-                entry.insert(result);
+                header.compile_pdb = Some(super::super::join(
+                    &model.dir(DirId::ROOT).binary_dir,
+                    &pdb.path,
+                ));
             }
-            let pdb = pdb_copies.get(&group.language).and_then(Option::as_ref);
             if let Some((owner, plans)) = &pch {
                 if *owner != resolved.id {
                     self.dependencies.insert(*owner);
@@ -208,7 +183,7 @@ impl TargetPlan<'_> {
                 } else if pch_languages.insert(&group.language) {
                     if let Some(host) = usage.source_paths().map(|paths| paths.host) {
                         let compile_pdb = if let Some(copy) = pdb {
-                            Some(copy.destination.clone())
+                            Some(copy.path.clone())
                         } else if super::super::artifacts::is_msvc(
                             model,
                             target.dir,
@@ -257,7 +232,7 @@ impl TargetPlan<'_> {
                                 position_independent,
                                 skip_file_set_linting: None,
                                 compile_input: None,
-                                pch_compile_pdb: pdb.map(|copy| &copy.destination),
+                                pch_compile_pdb: pdb.map(|copy| &copy.path),
                                 // The synthetic PCH unit has no group index of
                                 // its own, so its flags are not cached.
                                 flag_cache: None,
@@ -310,7 +285,7 @@ impl TargetPlan<'_> {
                     skip_file_set_linting: lint
                         .get(&Lexical::new(&unit.source.value).normalize())
                         .copied(),
-                    pch_compile_pdb: pdb.map(|copy| &copy.destination),
+                    pch_compile_pdb: pdb.map(|copy| &copy.path),
                     compile_input: fortran.and_then(|plan| plan.compile_input(&unit.object)),
                     flag_cache,
                 },
@@ -334,11 +309,9 @@ impl TargetPlan<'_> {
                             .flat_map(|plan| [plan.header.clone(), plan.artifact.clone()]),
                     );
                 }
-                requires.extend(
-                    pdb.and_then(|copy| copy.step.as_ref())
-                        .into_iter()
-                        .flat_map(|step| step.outputs.iter().cloned()),
-                );
+                if let Some(stamp) = pdb.and_then(|copy| copy.stamp.as_ref()) {
+                    requires.insert(stamp.clone());
+                }
                 if !requires.is_empty() {
                     compile_inputs.insert(object.clone(), requires.into_iter().collect());
                 }
