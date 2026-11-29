@@ -162,6 +162,7 @@ fn generate(
             "CMAKE_C_ARCHIVE_CREATE",
             "<CMAKE_C_COMPILER> link <TARGET> <OBJECTS>",
         ),
+        ("CMAKE_C_ARCHIVE_FINISH", ""),
         (
             "CMAKE_C_LINK_EXECUTABLE",
             "<CMAKE_C_COMPILER> link <TARGET> <OBJECTS>",
