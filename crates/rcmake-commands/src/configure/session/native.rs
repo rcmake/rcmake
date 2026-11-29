@@ -128,7 +128,11 @@ impl NativeSession {
                             metadata.kind == FileKind::File
                                 && metadata.len <= ConfigureSnapshot::<()>::frame_limit() as u64
                         });
-                queries.prefetch(&self.host(), warm_replay);
+                // Run the fixed, read-only queries below the memo. A process that runs
+                // through `MemoHost` holds a global change, which stops memo lookups for
+                // the whole startup. With a memo, `evaluated` is the memo's base host;
+                // without one, it is the host that `host()` gives (with any audit layer).
+                queries.prefetch(&self.evaluated, warm_replay);
                 queries
             });
             interp.add_session_data(Arc::clone(queries));

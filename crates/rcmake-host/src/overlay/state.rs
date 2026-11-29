@@ -277,6 +277,43 @@ impl<H: Host + ?Sized> State<H> {
         }
     }
 
+    pub(super) fn path_spelling_may_change(&self, p: &Path) -> bool {
+        self.policy
+            .with_absolute(p, |parsed| {
+                let mut names = Vec::new();
+                for part in parsed.parts(false, p)? {
+                    match part {
+                        Part::Name(name, _) => names.push(name),
+                        Part::Parent => {
+                            names.pop();
+                        }
+                        Part::Directory => {}
+                    }
+                }
+                let root = parsed.root.as_deref().unwrap_or_default();
+                let mut path = path::to_native(root);
+                let mut key = Key::root(self.policy, root);
+                let mut names = names.into_iter().peekable();
+                while let Some(name) = names.next() {
+                    key = key.child(&self.policy.name_key(&name));
+                    if self.paths.contains_key(&key) {
+                        return Ok(true);
+                    }
+                    if names.peek().is_some() {
+                        path = child_path(&path, &name);
+                        // A link can lead to entries with different overlay keys.
+                        match self.base.metadata(&path, Follow::No) {
+                            Ok(meta) if meta.kind == FileKind::Symlink => return Ok(true),
+                            Err(error) if error.kind != ErrorKind::NotFound => return Err(error),
+                            Ok(_) | Err(_) => {}
+                        }
+                    }
+                }
+                Ok(false)
+            })
+            .unwrap_or(true)
+    }
+
     pub(super) fn new_node(&mut self, kind: FileKind, now: FileTime) -> Node {
         self.next_ino += 1;
         Node {

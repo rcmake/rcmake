@@ -959,10 +959,17 @@ fn rich_violation_reporter_uses_source_map_and_never_reads_disk() -> HostResult<
 struct SysnameHost {
     inner: Arc<PureHost>,
     sysname: &'static str,
+    inaccessible: Option<PathBuf>,
 }
 
 impl Host for SysnameHost {
     fn metadata(&self, path: &Path, follow: Follow) -> HostResult<rcmake_host::Metadata> {
+        if self.inaccessible.as_deref() == Some(path) {
+            return Err(HostError::from_io(
+                ErrorKind::PermissionDenied.into(),
+                Some(path.to_path_buf()),
+            ));
+        }
         self.inner.metadata(path, follow)
     }
 
@@ -1157,6 +1164,7 @@ fn strict_windows_never_trusts_systemroot_from_environment() -> HostResult<()> {
     let win_host: Arc<dyn Host> = Arc::new(SysnameHost {
         inner: Arc::clone(&inner),
         sysname: "Windows",
+        inaccessible: None,
     });
     let mut services = Services::default();
     services.speed.hermetic = HermeticMode::Strict;
@@ -1198,6 +1206,138 @@ fn strict_windows_never_trusts_systemroot_from_environment() -> HostResult<()> {
     Ok(())
 }
 
+#[test]
+fn strict_windows_blocks_an_unapproved_exe_sibling_of_an_approved_program() -> HostResult<()> {
+    let source = absolute("/project");
+    let build = absolute("/build");
+    let exe = absolute("/stage/bin/rcmake.exe");
+    let tool = absolute("/approved/bin/tool");
+    let dotted = absolute("/approved/bin/run.cmd");
+    let batch = absolute("/approved/bin/run.bat");
+    let com = absolute("/approved/bin/run.com");
+    let blocked = absolute("/approved/bin/blocked.cmd");
+    let siblings = [
+        absolute("/approved/bin/tool.exe"),
+        absolute("/approved/bin/tool..exe"),
+        absolute("/approved/bin/run.cmd.exe"),
+        absolute("/approved/bin/run.bat.exe"),
+        absolute("/approved/bin/run.com.exe"),
+    ];
+
+    let inner = Arc::new(PureHost::new(source.clone(), exe.clone()));
+    inner.seed_file(&source.join("CMakeLists.txt"), b"")?;
+    inner.create_dir_all(&build)?;
+    for file in [&exe, &tool, &dotted, &batch, &com, &blocked]
+        .into_iter()
+        .chain(&siblings)
+    {
+        inner.seed_file(file, b"")?;
+        inner.set_permissions(file, 0o755)?;
+    }
+    let spawns = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&spawns);
+    let launched = Arc::new(Mutex::new(Vec::new()));
+    let observed = Arc::clone(&launched);
+    inner.set_command_handler(move |_, request, _| {
+        counter.fetch_add(1, Ordering::Relaxed);
+        observed.lock().unwrap().extend(
+            request
+                .pipeline
+                .iter()
+                .map(|stage| path::to_native(&stage.program)),
+        );
+        Ok(Default::default())
+    })?;
+    let win_host: Arc<dyn Host> = Arc::new(SysnameHost {
+        inner: Arc::clone(&inner),
+        sysname: "Windows",
+        inaccessible: Some(absolute("/approved/bin/blocked.cmd.exe")),
+    });
+    let mut services = Services::default();
+    services.speed.hermetic = HermeticMode::Strict;
+    let run = |allowed: &[&PathBuf], program: &Path| -> HostResult<Option<HostError>> {
+        let mut list = Vec::new();
+        for path in allowed {
+            if !list.is_empty() {
+                list.push(b';');
+            }
+            list.extend_from_slice(&path::from_native(path));
+        }
+        inner.env_set(b"RCMAKE_HERMETIC_ALLOW_PROGRAMS", Some(&list));
+        let runtime = HermeticRuntime::new(Arc::clone(&win_host), &source, &build, &services)
+            .ok_or_else(|| HostError::unsupported("Cannot create the audit runtime."))?;
+        let program = path::from_native(program);
+        let result = runtime
+            .host()
+            .run_bounded(&request(win_host.as_ref(), &[program.as_slice()]), 1024);
+        assert_eq!(result.is_err(), runtime.denied());
+        Ok(result.err())
+    };
+
+    for (program, sibling) in [
+        (&tool, &siblings[0]),
+        (&dotted, &tool),
+        (&batch, &tool),
+        (&com, &tool),
+    ] {
+        let error = run(&[program, sibling], program)?.expect("The sibling must require approval.");
+        assert_eq!(error.os_message, "RCMAKE_HERMETIC_PROCESS");
+    }
+    let error = run(&[&blocked], &blocked)?.expect("The metadata error must stop the launch.");
+    assert_eq!(error.kind, ErrorKind::PermissionDenied);
+    assert_eq!(error.path, Some(absolute("/approved/bin/blocked.cmd.exe")));
+    assert_eq!(spawns.load(Ordering::Relaxed), 0);
+    assert!(run(&[&siblings[0]], &siblings[0])?.is_none());
+    assert!(run(&[&tool, &siblings[1]], &tool)?.is_none());
+    assert!(run(&[&dotted, &siblings[2]], &dotted)?.is_none());
+    assert_eq!(
+        *launched.lock().unwrap(),
+        [siblings[0].clone(), absolute("/approved/bin/tool."), dotted]
+    );
+    assert_eq!(spawns.load(Ordering::Relaxed), 3);
+    Ok(())
+}
+
+#[test]
+fn windows_exe_sibling_follows_the_spawner_suffix_rule() {
+    let dir = absolute("/dir");
+    let sibling = |name: &str| {
+        let program = path::from_native(&dir.join(name));
+        let launch = path::windows_exact_program(&dir, &program, |_| true);
+        host::windows_exe_sibling(&launch)
+    };
+    assert_eq!(sibling("tool"), Some(dir.join("tool..exe")));
+    assert_eq!(sibling("tool."), Some(dir.join("tool..exe")));
+    assert_eq!(sibling("my.tool"), Some(dir.join("my.tool.exe")));
+    assert_eq!(sibling("run.cmd"), Some(dir.join("run.cmd.exe")));
+    assert_eq!(sibling("run.bat"), Some(dir.join("run.bat.exe")));
+    assert_eq!(sibling("run.com"), Some(dir.join("run.com.exe")));
+    assert!(sibling("tool.EXE").is_none());
+}
+
+#[test]
+fn path_on_disk_spells_only_allowed_paths() -> HostResult<()> {
+    let (inner, runtime) = setup(HermeticMode::Strict)?;
+    inner.seed_file(&absolute("/project/Sub/File.txt"), b"")?;
+    inner.symlink(&absolute("/project/Sub"), &absolute("/project/link"))?;
+    let host = runtime.host();
+    assert_eq!(
+        host.path_on_disk(&absolute("/project/sub/file.txt")),
+        absolute("/project/Sub/File.txt")
+    );
+    assert!(!runtime.denied());
+    assert_eq!(
+        host.path_on_disk(&absolute("/project/link/File.txt")),
+        absolute("/project/Sub/File.txt")
+    );
+    assert!(!runtime.denied());
+    let outside = absolute("/private/DATA");
+    assert_eq!(inner.path_on_disk(&outside), absolute("/private/data"));
+    assert_eq!(host.path_on_disk(&outside), outside);
+    assert!(runtime.denied());
+    Ok(())
+}
+
 #[cfg(not(windows))]
 #[test]
 fn strict_darwin_rejects_symlink_into_case_only_lookalike_directory() -> HostResult<()> {
@@ -1222,6 +1362,7 @@ fn strict_darwin_rejects_symlink_into_case_only_lookalike_directory() -> HostRes
     let darwin_host: Arc<dyn Host> = Arc::new(SysnameHost {
         inner,
         sysname: "Darwin",
+        inaccessible: None,
     });
     let mut services = Services::default();
     services.speed.hermetic = HermeticMode::Strict;

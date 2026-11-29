@@ -1,5 +1,6 @@
 //! Check input operations before the host uses them.
 
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -44,6 +45,11 @@ impl Host for HermeticHost {
 
     fn read(&self, path: &Path, range: ReadRange) -> HostResult<Vec<u8>> {
         self.inner.read(&self.guard_path(path)?, range)
+    }
+
+    fn read_regular(&self, path: &Path, limit: u64) -> HostResult<Vec<u8>> {
+        self.guard_path(path)?;
+        self.inner.read_regular(path, limit)
     }
 
     fn read_chunks(&self, path: &Path, consume: &mut dyn FnMut(&[u8])) -> HostResult<()> {
@@ -127,6 +133,13 @@ impl Host for HermeticHost {
     fn canonicalize_fresh(&self, path: &Path) -> HostResult<PathBuf> {
         self.inner
             .canonicalize_fresh(&self.guard_metadata_path(path)?)
+    }
+
+    fn path_on_disk(&self, path: &Path) -> PathBuf {
+        match self.guard_metadata_path(path) {
+            Ok(checked) => self.inner.path_on_disk(&checked),
+            Err(_) => path.to_path_buf(),
+        }
     }
 
     fn set_permissions(&self, path: &Path, mode: u32) -> HostResult<()> {
@@ -357,11 +370,68 @@ impl HermeticHost {
             if decision == AuditDecision::Allow || decision == AuditDecision::Warn {
                 self.state().inputs.path(InputKind::Program, &executable);
                 if self.mode == HermeticMode::Strict && executable.is_absolute() {
-                    stage.program = path::from_native(&executable);
+                    let mut launch = executable;
+                    if self.windows {
+                        // The audit approved an existing file. Pass the same
+                        // spelling to the launcher even if the file then disappears.
+                        launch = path::windows_exact_program(
+                            &request.cwd,
+                            &path::from_native(&launch),
+                            |_| true,
+                        );
+                        if let Some(sibling) = windows_exe_sibling(&launch) {
+                            self.check_exe_sibling(&sibling)?;
+                        }
+                    }
+                    stage.program = path::from_native(&launch);
+                } else if self.windows && executable.is_absolute() {
+                    let exact = path::windows_exact_program(
+                        &request.cwd,
+                        &path::from_native(&executable),
+                        |_| true,
+                    );
+                    if let Some(sibling) = windows_exe_sibling(&exact) {
+                        self.check_exe_sibling(&sibling)?;
+                    }
+                    if exact != executable
+                        && let Some(sibling) = windows_exe_sibling(&executable)
+                    {
+                        self.check_exe_sibling(&sibling)?;
+                    }
                 }
             }
         }
         Ok(request)
+    }
+
+    /// Require approval for `sibling` if it exists.
+    ///
+    /// The Windows spawner can run `sibling` in place of the approved executable.
+    /// See [`windows_exe_sibling`].
+    fn check_exe_sibling(&self, sibling: &Path) -> HostResult<()> {
+        // `GetFileAttributesW` in the spawner does not follow links, so any entry counts.
+        match self.inner.metadata_fresh(sibling, Follow::No) {
+            Ok(_) => {}
+            Err(error) if error.kind == ErrorKind::NotFound => return Ok(()),
+            Err(_) if self.mode != HermeticMode::Strict => return Ok(()),
+            Err(error) => {
+                self.context.deny();
+                return Err(error);
+            }
+        }
+        let checked = match self.inner.canonicalize_fresh(sibling) {
+            Ok(path) => path,
+            Err(_) if self.mode != HermeticMode::Strict => sibling.to_path_buf(),
+            Err(error) => {
+                self.context.deny();
+                return Err(error);
+            }
+        };
+        let decision =
+            self.audit(|audit, site| audit.check_process(self.inner.as_ref(), site, &checked));
+        require_allowed(decision, ViolationKind::UnapprovedProcess)?;
+        self.state().inputs.path(InputKind::Program, &checked);
+        Ok(())
     }
 
     fn is_source_date_epoch(&self, key: &[u8]) -> bool {
@@ -505,6 +575,21 @@ impl HermeticHost {
         }
         None
     }
+}
+
+/// Return the file that Rust tries before the exact Windows launch path.
+pub(super) fn windows_exe_sibling(launch: &Path) -> Option<PathBuf> {
+    let bytes = launch.as_os_str().as_encoded_bytes();
+    let has_exe_suffix = bytes
+        .len()
+        .checked_sub(4)
+        .and_then(|start| bytes.get(start..))
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".exe"));
+    (!has_exe_suffix && launch.file_name().is_some()).then(|| {
+        let mut sibling = launch.as_os_str().to_os_string();
+        sibling.push(".exe");
+        sibling.into()
+    })
 }
 
 fn trusted_git_env(name: &[u8]) -> bool {

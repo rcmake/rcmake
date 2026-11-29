@@ -120,6 +120,15 @@ mod tests {
     /// enabled languages of the parent, the given targets of the probe
     /// project, and a build tool that exits with `exit`.
     fn run_probe(languages: &str, targets: &str, exit: i32) -> TestResult<Outcome> {
+        run_probe_config(languages, targets, exit, "")
+    }
+
+    fn run_probe_config(
+        languages: &str,
+        targets: &str,
+        exit: i32,
+        config: &str,
+    ) -> TestResult<Outcome> {
         let host = Arc::new(PureHost::default());
         let commands = Arc::new(Mutex::new(Vec::<String>::new()));
         let record = Arc::clone(&commands);
@@ -153,6 +162,7 @@ mod tests {
             format!(
                 "cmake_minimum_required(VERSION 4.5)\n\
                  set(CMAKE_MAKE_PROGRAM \"{DRIVE}/vs/MSBuild.exe\")\n\
+                 set(CMAKE_TRY_COMPILE_CONFIGURATION \"{config}\")\n\
                  try_compile(OK PROJECT Child SOURCE_DIR \"{DRIVE}/work/child\" \
                  BINARY_DIR \"{DRIVE}/work/child-build\" TARGET app OUTPUT_VARIABLE out NO_LOG)\n\
                  file(WRITE \"{DRIVE}/work/result.txt\" \"${{OK}}\\n${{out}}\")\n"
@@ -264,6 +274,27 @@ mod tests {
         let csharp = run_probe("C;CXX;CSharp", CSHARP_PROBE, 0)?;
         assert_eq!(csharp.seen.len(), 1, "{:?}", csharp.seen);
         assert_eq!(csharp.commands, ["MSBuild.exe app.csproj /v:n"]);
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_selected_configuration_can_route_a_probe_to_msbuild() -> TestResult {
+        let targets = "set(CMAKE_CONFIGURATION_TYPES Debug Release)\n\
+                       set(CMAKE_CSharp_SOURCE_FILE_EXTENSIONS cs)\n\
+                       add_library(app SHARED app.c $<$<CONFIG:Release>:app.cs>)\n";
+        let debug = run_probe_config("C;CSharp", targets, 0, "Debug")?;
+        assert!(debug.seen.is_empty(), "{:?}", debug.seen);
+        assert!(
+            !debug
+                .commands
+                .iter()
+                .any(|command| command.contains("MSBuild"))
+        );
+
+        let release = run_probe_config("C;CSharp", targets, 0, "Release")?;
+        assert_eq!(release.seen.len(), 1, "{:?}", release.seen);
+        assert_eq!(release.seen[0].config, "Release");
+        assert_eq!(release.commands, ["MSBuild.exe app.csproj /v:n"]);
         Ok(())
     }
 

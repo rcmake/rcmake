@@ -122,6 +122,33 @@ pub fn path_on_disk(host: &dyn crate::Host, path: &Path) -> PathBuf {
     path_on_disk_with(path, |dir| host.read_dir(dir))
 }
 
+/// Return the Windows program spelling that the native spawner passes to Rust.
+///
+/// Resolve paths with a directory against `cwd`. Give an existing file without
+/// an extension a trailing dot. Rust then checks `tool..exe` instead of
+/// `tool.exe`, and Windows removes the trailing dot when it opens `tool.`.
+pub fn windows_exact_program(
+    cwd: &Path,
+    program: &[u8],
+    is_file: impl FnOnce(&Path) -> bool,
+) -> PathBuf {
+    let native = to_native(program);
+    let Some(name) = program
+        .iter()
+        .rposition(|&byte| matches!(byte, b'/' | b'\\'))
+        .and_then(|separator| program.get(separator + 1..))
+    else {
+        return native;
+    };
+    let path = cwd.join(native);
+    if !name.is_empty() && !name.contains(&b'.') && is_file(&path) {
+        let mut marked = path.into_os_string();
+        marked.push(".");
+        return marked.into();
+    }
+    path
+}
+
 /// Split a backslash-form (`\\server\share\...`) or slash-form (`//server/share/...`)
 /// UNC prefix into `(root_prefix, trailing_bytes, component_separator)`.
 fn split_unc_root(raw: &[u8]) -> Option<(BString, &[u8], u8)> {

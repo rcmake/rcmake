@@ -695,15 +695,25 @@ fn launch_observed(
     key: &Query,
     request: &RunRequest,
 ) -> ObservedLaunch {
-    let program_before = program_digest(digests, host, &key.program).ok();
+    launch_observed_at(digests, host, key, request, &key.program)
+}
+
+fn launch_observed_at(
+    digests: Option<&TraceMemo>,
+    host: &dyn Host,
+    key: &Query,
+    request: &RunRequest,
+    program: &Path,
+) -> ObservedLaunch {
+    let program_before = program_digest(digests, host, program).ok();
     let before = compute_input_state_digest(host, &key.program, &key.args, &request.env);
-    let output = launch(host, key, request);
-    let program_after = program_digest(digests, host, &key.program).ok();
+    let output = launch(host, program, request);
+    let program_after = program_digest(digests, host, program).ok();
     let (program_digest, state_digest) = match (program_before, program_after) {
         (Some(a), Some(b)) if a == b => {
             let state_digest = match &output {
                 Ok(result) => finalize_state_digest(host, key, request, before, result)
-                    .filter(|_| program_digest(digests, host, &key.program).ok() == Some(a)),
+                    .filter(|_| program_digest(digests, host, program).ok() == Some(a)),
                 Err(_) => None,
             };
             (Some(a), state_digest)
@@ -739,10 +749,10 @@ fn finalize_state_digest(
 }
 
 /// Run an admitted query with captured output and no input.
-fn launch(host: &dyn Host, key: &Query, request: &RunRequest) -> HostResult<RunOutput> {
+fn launch(host: &dyn Host, program: &Path, request: &RunRequest) -> HostResult<RunOutput> {
     let mut captured = request.clone();
     if let Some(command) = captured.pipeline.first_mut() {
-        command.program = path::from_native(&key.program);
+        command.program = path::from_native(program);
     }
     captured.stdin = Input::Null;
     if captured.stderr == Output::Inherit {

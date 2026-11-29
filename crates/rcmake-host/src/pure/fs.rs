@@ -396,9 +396,17 @@ impl FileSystem {
         })
     }
 
-    pub(super) fn read(&mut self, path: &Path, range: ReadRange) -> HostResult<Vec<u8>> {
-        let (_, ino) = self.existing(path, Follow::Yes)?;
+    pub(super) fn read(
+        &mut self,
+        path: &Path,
+        range: ReadRange,
+        follow: Follow,
+    ) -> HostResult<Vec<u8>> {
+        let (_, ino) = self.existing(path, follow)?;
         let Data::File(bytes) = &self.inode(ino, path)?.data else {
+            if follow == Follow::No {
+                return Err(SyntheticError::InvalidInput.at(Some(path)));
+            }
             return Err(SyntheticError::IsADirectory.at(Some(path)));
         };
         let bytes = match range {
@@ -442,10 +450,10 @@ impl FileSystem {
     }
 
     pub(super) fn write(&mut self, path: &Path, bytes: &[u8], mode: WriteMode) -> HostResult<()> {
-        let follow = if mode == WriteMode::CreateNew {
-            Follow::No
-        } else {
+        let follow = if mode.follows_final_link() {
             Follow::Yes
+        } else {
+            Follow::No
         };
         let resolved = self.resolve(path, follow, Missing::Leaf)?;
         if let Some(ino) = self.paths.get(&resolved).copied() {
@@ -456,9 +464,12 @@ impl FileSystem {
             let now = self.now;
             let inode = self.inode_mut(ino, path)?;
             let Data::File(data) = &mut inode.data else {
+                if follow == Follow::No {
+                    return Err(SyntheticError::InvalidInput.at(Some(path)));
+                }
                 return Err(SyntheticError::IsADirectory.at(Some(path)));
             };
-            if mode == WriteMode::Truncate {
+            if !mode.appends() {
                 data.clear();
             }
             data.extend_from_slice(bytes);

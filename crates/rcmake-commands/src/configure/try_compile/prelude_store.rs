@@ -256,10 +256,19 @@ fn prepare(
         return None;
     }
     let slice = snapshot.journal_slice.as_ref()?;
-    if slice.has_path_matching(|path| path_contains_any(path, relocation_needles)) {
+    if slice.has_path_matching(|path| {
+        path_contains_any(path, relocation_needles) || path_is_sensitive(path)
+    }) {
         return None;
     }
     let (stamps, checks, missing_scratch) = slice.persist_parts()?;
+    let mut scratch_paths = missing_scratch
+        .iter()
+        .map(|(rel, _)| rel)
+        .chain(snapshot.verified_scratch_missing.iter().map(|(rel, _)| rel));
+    if scratch_paths.any(|rel| path_is_sensitive(rel)) {
+        return None;
+    }
     // Screen the environment that the commit validates, not a later live read.
     let environment = runtime.env_snapshot().raw;
     let screened = SnapshotEnvHost::new(runtime.live_host().as_ref(), &environment);
@@ -378,6 +387,15 @@ fn payload_has_sensitive_data(
         return true;
     }
     prop_map_is_sensitive(&snapshot.global_props) || prop_map_is_sensitive(&snapshot.root_dir_props)
+}
+
+/// Return `true` if `path` or one of its components holds a credential.
+///
+/// The secret filter checks whole tokens, so a token in a middle component, as in
+/// `/src/ghp_0123456789/config.h`, needs the component check.
+pub(super) fn path_is_sensitive(path: &Path) -> bool {
+    let cmake = rcmake_host::path::from_native_cmake(path);
+    value_is_sensitive(&cmake) || cmake.split(|&byte| byte == b'/').any(value_is_sensitive)
 }
 
 fn path_contains_any(path: &Path, needles: &[BString]) -> bool {

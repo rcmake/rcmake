@@ -2872,7 +2872,28 @@ mod tests {
                 .props
                 .set("PRIVATE_KEY_PROP".into(), "abc".into());
         })?);
+        // An observation path without a credential still persists.
+        assert!(run_case("plain-path", &|_, cap, _| {
+            let _ = cap.metadata(Path::new("/work/deps/plain/config.h"), Follow::No);
+        })?);
+        // An observation path with a token component refuses persistence.
+        assert!(!run_case("path-token", &|_, cap, _| {
+            let _ = cap.metadata(
+                Path::new("/work/deps/ghp_0123456789abcdef/config.h"),
+                Follow::No,
+            );
+        })?);
         Ok(())
+    }
+
+    #[test]
+    fn persisted_prelude_path_filter_finds_credentials_in_any_component() {
+        let sensitive = |path: &str| store::path_is_sensitive(Path::new(path));
+        assert!(sensitive("/work/deps/ghp_0123456789abcdef/config.h"));
+        assert!(sensitive("password=hunter2/probe.h"));
+        assert!(sensitive("CMakeFiles/AKIAABCDEFGHIJKLMNOP"));
+        assert!(!sensitive("/work/deps/plain/config.h"));
+        assert!(!sensitive("CMakeFiles/pkgRedirects"));
     }
 
     #[test]

@@ -1675,6 +1675,39 @@ fn parse_linker_identity(
 }
 
 #[cfg(test)]
+mod advice_tests {
+    use rcmake_model::GeneratorKind;
+
+    /// The formatted body must match `BadCompilerC-stderr-NMake.txt` of CMake 4.5.1.
+    #[test]
+    fn nmake_compiler_advice_renders_as_cmake_does() {
+        let body = rcmake_base::BString::from(
+            [
+                b"The CMAKE_C_COMPILER:\n  no-C-compiler\nis not a full path and was not found \
+                  in the PATH.\n"
+                    .as_slice(),
+                &super::compiler_advice(GeneratorKind::NMakeMakefiles, b"C", Some(b"CC")),
+            ]
+            .concat(),
+        );
+        let expected = "  The CMAKE_C_COMPILER:\n\
+                        \n    no-C-compiler\n\
+                        \n  is not a full path and was not found in the PATH.\n\
+                        \n  To use the NMake generator with Visual C++, cmake must be run from a shell\n\
+                        \x20 that can use the compiler cl from the command line.  This environment is\n\
+                        \x20 unable to invoke the cl compiler.  To fix this problem, run cmake from the\n\
+                        \x20 Visual Studio Command Prompt (vcvarsall.bat).\n\
+                        \n  Tell CMake where to find the compiler by setting either the environment\n\
+                        \x20 variable \"CC\" or the CMake cache entry CMAKE_C_COMPILER to the full path to\n\
+                        \x20 the compiler, or to the compiler name if it is in the PATH.\n";
+        assert_eq!(
+            rcmake_diag::format_paragraphs(&body, 2, 77).to_string(),
+            expected
+        );
+    }
+}
+
+#[cfg(test)]
 mod identification_tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;

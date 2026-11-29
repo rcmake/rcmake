@@ -9,13 +9,14 @@
 //! stream), an unchanged executable, and an unchanged platform state. Otherwise the
 //! module runs its own query.
 
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use rcmake_host::{CommandSpec, Host, Input, Output, RunRequest};
 use rcmake_store::Digest;
 
-use super::{ObservedLaunch, PlatformQueries, Query, launch_observed, query};
+use super::{ObservedLaunch, PlatformQueries, Query, launch_observed_at, query};
 
 type Started = (Query, JoinHandle<ObservedLaunch>);
 
@@ -47,10 +48,10 @@ impl Prefetched {
 
 impl Drop for Prefetched {
     fn drop(&mut self) {
-        if let Ok(pending) = self.0.get_mut() {
-            for (_, handle) in pending.drain(..) {
-                let _ = handle.join();
-            }
+        // A poisoned lock still gives its workers, so none outlives the session.
+        let pending = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        for (_, handle) in pending.drain(..) {
+            let _ = handle.join();
         }
     }
 }
@@ -98,7 +99,7 @@ impl PlatformQueries {
                 stdin: Input::Inherit,
                 stdout: Output::Capture,
                 stderr,
-                timeout: None,
+                timeout: Some(std::time::Duration::from_secs(60)),
                 tee: false,
                 default_error_mode: false,
             };
@@ -123,6 +124,12 @@ impl PlatformQueries {
         let Some(key) = query(host.as_ref(), &request).filter(|key| !key.is_absent()) else {
             return;
         };
+        let Ok(program) = host.canonicalize(&key.program) else {
+            return;
+        };
+        if !known_program(&key.program, &program) {
+            return;
+        }
         if pending.iter().any(|(started, _)| *started == key) {
             return;
         }
@@ -131,20 +138,66 @@ impl PlatformQueries {
         let started = key.clone();
         if let Ok(handle) = std::thread::Builder::new()
             .name("rcmake-platform-query".into())
-            .spawn(move || launch_observed(digests.as_deref(), worker.as_ref(), &started, &request))
+            .spawn(move || {
+                launch_observed_at(
+                    digests.as_deref(),
+                    worker.as_ref(),
+                    &started,
+                    &request,
+                    &program,
+                )
+            })
         {
             pending.push((key, handle));
         }
     }
 }
 
+fn known_program(selected: &Path, canonical: &Path) -> bool {
+    if selected.file_name().is_some_and(|name| name == "brew") {
+        return [
+            "/opt/homebrew/bin/brew",
+            "/opt/homebrew/Library/Homebrew/brew.sh",
+            "/usr/local/bin/brew",
+            "/usr/local/Homebrew/bin/brew",
+            "/usr/local/Homebrew/Library/Homebrew/brew.sh",
+        ]
+        .iter()
+        .any(|path| canonical == Path::new(path));
+    }
+    selected == canonical
+        && [
+            "/usr/bin/xcode-select",
+            "/usr/sbin/sysctl",
+            "/usr/bin/xcrun",
+            "/usr/bin/sw_vers",
+            "/usr/bin/uname",
+        ]
+        .iter()
+        .any(|path| canonical == Path::new(path))
+}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
+    use super::*;
     use rcmake_host::{HostError, HostResult, ProcessResult, PureHost, RunOutput};
     use rcmake_store::file_digest;
-    use std::path::Path;
 
-    use super::*;
+    #[test]
+    fn path_shadowed_homebrew_is_not_prefetched() -> HostResult<()> {
+        let host = Arc::new(PureHost::default());
+        for brew in ["/tmp/shadow/bin/brew", "/opt/homebrew/bin/brew"] {
+            let brew = Path::new(brew);
+            host.seed_file(brew, b"brew")?;
+            host.set_permissions(brew, 0o755)?;
+        }
+        host.env_set(b"PATH", Some(b"/tmp/shadow/bin:/opt/homebrew/bin"));
+        let queries = PlatformQueries::default();
+        let dyn_host: Arc<dyn Host> = host;
+        queries.prefetch(&dyn_host, false);
+        assert!(queries.1.0.lock().expect("pending queries").is_empty());
+        Ok(())
+    }
 
     #[test]
     fn homebrew_prefetch_covers_restored_empty_locales() -> HostResult<()> {

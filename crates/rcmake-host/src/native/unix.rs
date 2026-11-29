@@ -1,6 +1,6 @@
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use rcmake_base::BString;
@@ -73,6 +73,15 @@ pub(super) fn from_std(m: &fs::Metadata) -> Metadata {
 
 pub(super) fn open_input(path: &Path) -> io::Result<File> {
     File::open(path)
+}
+
+pub(super) fn no_follow_regular(options: &mut OpenOptions) {
+    use rustix::fs::OFlags;
+    options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed());
+}
+
+pub(super) fn is_reparse_point(_metadata: &fs::Metadata) -> bool {
+    false
 }
 
 pub(super) fn remove_file(path: &Path) -> io::Result<()> {

@@ -208,6 +208,57 @@ impl<H: Host + ?Sized> OverlayHost<H> {
         self.state.write().map_err(|_| poisoned())
     }
 
+    fn path_on_disk_using(
+        &self,
+        p: &Path,
+        mut base_spelling: impl FnMut(&Path) -> PathBuf,
+    ) -> PathBuf {
+        let Ok(state) = self.read_state() else {
+            return base_spelling(p);
+        };
+        if state.policy.case_sensitive || state.paths.is_empty() {
+            return base_spelling(p);
+        }
+        let base = base_spelling(p);
+        if !state.path_spelling_may_change(p)
+            && (base == p || !state.path_spelling_may_change(&base))
+        {
+            return base;
+        }
+        path::path_on_disk_with_fallback(
+            p,
+            |dir| {
+                let resolved = state.existing(dir, Follow::Yes)?;
+                let node = resolved.existing(dir)?;
+                if node.stat.kind != FileKind::Dir {
+                    return Err(SyntheticError::NotADirectory.at(Some(dir)));
+                }
+                state.children(&resolved, node)
+            },
+            |dir, part, _entries| {
+                let resolved = state.existing(dir, Follow::Yes).ok()?;
+                let backing = resolved.existing(dir).ok()?.backing(dir).ok()?;
+                let spelled = base_spelling(&backing.join(path::to_native(part)));
+                let name = path::from_native(Path::new(spelled.file_name()?));
+                // The base may expand a Windows short name. Keep that name
+                // only if the entry is still visible in the overlay.
+                let entry = dir.join(path::to_native(&name));
+                let child = state.existing(&entry, Follow::No).ok()?;
+                if child
+                    .existing(&entry)
+                    .ok()?
+                    .backing(&entry)
+                    .ok()?
+                    .file_name()
+                    != spelled.file_name()
+                {
+                    return None;
+                }
+                Some(name)
+            },
+        )
+    }
+
     fn set_entry_times(
         &self,
         p: &Path,
@@ -502,6 +553,20 @@ impl<H: Host + ?Sized> Host for OverlayHost<H> {
         }
     }
 
+    fn read_regular(&self, p: &Path, limit: u64) -> HostResult<Vec<u8>> {
+        let state = self.read_state()?;
+        let resolved = state.existing(p, Follow::No)?;
+        let node = resolved.existing(p)?;
+        node.require_file(p)?;
+        let Some(bytes) = state.bytes(node) else {
+            return self.base.read_regular(node.backing(p)?, limit);
+        };
+        if bytes.0.len() as u64 > limit {
+            return Err(SyntheticError::FileTooLarge.at(Some(p)));
+        }
+        Ok(bytes.0.to_vec())
+    }
+
     fn read_chunks(&self, p: &Path, consume: &mut dyn FnMut(&[u8])) -> HostResult<()> {
         let state = self.read_state()?;
         let resolved = state.existing(p, Follow::Yes)?;
@@ -524,20 +589,16 @@ impl<H: Host + ?Sized> Host for OverlayHost<H> {
 
     fn write(&self, p: &Path, data: &[u8], mode: WriteMode) -> HostResult<()> {
         let mut state = self.write_state()?;
-        let follow = if mode == WriteMode::CreateNew {
-            Follow::No
-        } else {
+        let follow = if mode.follows_final_link() {
             Follow::Yes
+        } else {
+            Follow::No
         };
         let dest = state.destination(p, follow)?;
         if mode == WriteMode::CreateNew && dest.entry.node.is_some() {
             return Err(SyntheticError::AlreadyExists.at(Some(p)));
         }
-        let append = dest
-            .entry
-            .node
-            .clone()
-            .filter(|_| mode == WriteMode::Append);
+        let append = dest.entry.node.clone().filter(|_| mode.appends());
         let prefix_len = append.as_ref().map_or(0, |node| state.stat(node).len);
         let prefix_len = usize::try_from(prefix_len).map_err(|_| budget_error(p))?;
         let len = prefix_len.saturating_add(data.len());
@@ -772,6 +833,10 @@ impl<H: Host + ?Sized> Host for OverlayHost<H> {
 
     fn canonicalize(&self, p: &Path) -> HostResult<PathBuf> {
         Ok(self.read_state()?.existing(p, Follow::Yes)?.entry.path)
+    }
+
+    fn path_on_disk(&self, p: &Path) -> PathBuf {
+        self.path_on_disk_using(p, |p| self.base.path_on_disk(p))
     }
 
     fn set_permissions(&self, p: &Path, mode: u32) -> HostResult<()> {

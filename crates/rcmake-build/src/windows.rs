@@ -9,7 +9,7 @@ use rcmake_base::{
     BString, ByteSlice,
     shell::{quote, windows_argument},
 };
-use rcmake_host::{CommandSpec, Host, HostError, WriteMode, path};
+use rcmake_host::{CommandSpec, FileKind, Follow, Host, HostError, WriteMode, path};
 use rcmake_resolve::Invocation;
 
 use crate::create_dir_cached;
@@ -93,7 +93,7 @@ impl<'a> TempFiles<'a> {
     pub(super) fn remove(mut self) -> Result<(), HostError> {
         std::mem::take(&mut self.files)
             .iter()
-            .map(|file| self.host.remove_file(file))
+            .map(|file| remove_written(self.host, file))
             .fold(Ok(()), Result::and)
     }
 }
@@ -103,8 +103,18 @@ impl Drop for TempFiles<'_> {
         for file in &self.files {
             // An earlier error or panic explains the failure. A file left
             // behind does not.
-            let _ = self.host.remove_file(file);
+            let _ = remove_written(self.host, file);
         }
+    }
+}
+
+/// Remove a file that the executor wrote. Leave the entry when the command
+/// replaced it with a link, a directory, or another special file.
+fn remove_written(host: &dyn Host, file: &Path) -> Result<(), HostError> {
+    match host.metadata(file, Follow::No) {
+        Ok(entry) if entry.kind != FileKind::File => Ok(()),
+        Err(error) if error.kind != ErrorKind::NotFound => Err(error),
+        _ => host.remove_file(file),
     }
 }
 
@@ -207,7 +217,7 @@ fn with_inline_files(
                 };
                 let (file, spelling) = if let Some(name) = block.name {
                     let file = absolute(cwd, name);
-                    host.write(&file, &contents, WriteMode::Truncate)?;
+                    host.write(&file, &contents, WriteMode::TruncateRegular)?;
                     (file, BString::from(name))
                 } else {
                     let (file, _) = create_unique(host, cwd, "rsp", &contents)?;

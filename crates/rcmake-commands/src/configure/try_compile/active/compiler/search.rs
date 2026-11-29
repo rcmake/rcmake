@@ -265,18 +265,21 @@ impl SearchMemo {
     /// Wait for each running query, so that no worker outlives the memo or the
     /// toolchain state that started it.
     pub(super) fn clear(&self) {
-        if let Ok(mut ready) = self.ready.lock() {
-            ready.clear();
-        }
+        self.ready
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         self.join_pending();
     }
 
+    /// Join every running query. A poisoned lock still gives its workers, so none leaks.
     fn join_pending(&self) {
-        let workers = self
-            .pending
-            .lock()
-            .map(|mut pending| std::mem::take(&mut *pending))
-            .unwrap_or_default();
+        let workers = std::mem::take(
+            &mut *self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         for worker in workers.into_values() {
             let _ = worker.join();
         }
@@ -470,6 +473,34 @@ fn link_search_query_args(search: &[BString]) -> Vec<BString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropping_a_poisoned_memo_still_joins_its_workers() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let finished = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&finished);
+        let memo = Arc::new(SearchMemo::default());
+        let worker = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            flag.store(true, Ordering::SeqCst);
+            None
+        });
+        let key = (PathBuf::from("/cc"), Vec::new(), Digest::hash(b"env"));
+        memo.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, worker);
+        let poisoner = Arc::clone(&memo);
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.pending.lock();
+            panic!("poison the pending lock");
+        })
+        .join();
+        assert!(memo.pending.is_poisoned());
+        drop(Arc::into_inner(memo));
+        assert!(finished.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn prefetched_include_search_serves_only_an_identical_key() -> rcmake_host::HostResult<()> {

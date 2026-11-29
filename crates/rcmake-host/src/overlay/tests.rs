@@ -85,6 +85,66 @@ fn insensitive_keys_cover_base_symlinks_and_moved_entries() -> HostResult<()> {
 }
 
 #[test]
+fn path_on_disk_checks_overlay_entries_before_the_base() -> HostResult<()> {
+    let base = Arc::new(PureHost::default());
+    base.seed_file(Path::new("/Tools/Include/config.h"), b"base")?;
+    let asked = Path::new("/tools/include/CONFIG.H");
+    let unchanged = OverlayHost::with_path_policy(Arc::clone(&base), policy(false));
+    assert_eq!(
+        unchanged.path_on_disk(asked),
+        Path::new("/Tools/Include/config.h")
+    );
+
+    let host = OverlayHost::with_path_policy(Arc::clone(&base), policy(false));
+    host.create_dir_all(Path::new("/tools/GENERATED"))?;
+    host.write(
+        Path::new("/tools/GENERATED/Out.h"),
+        b"new",
+        WriteMode::CreateNew,
+    )?;
+    assert_eq!(
+        host.path_on_disk(Path::new("/TOOLS/generated/out.H")),
+        Path::new("/Tools/GENERATED/Out.h")
+    );
+    host.remove_file(Path::new("/Tools/Include/config.h"))?;
+    assert_eq!(
+        host.path_on_disk(asked),
+        Path::new("/Tools/Include/CONFIG.H")
+    );
+    assert_eq!(
+        base.path_on_disk(asked),
+        Path::new("/Tools/Include/config.h")
+    );
+    Ok(())
+}
+
+#[test]
+fn path_on_disk_expands_base_short_names_after_an_unrelated_edit() -> HostResult<()> {
+    let base = Arc::new(PureHost::default());
+    let long = Path::new("C:/Program Files");
+    let short = Path::new("C:/PROGRA~1");
+    let compiler = long.join("CMake/bin/cmake.exe");
+    base.seed_file(&compiler, b"base")?;
+    let host = OverlayHost::with_path_policy(Arc::clone(&base), policy(false));
+    host.create_dir_all(Path::new("C:/Build"))?;
+    let asked = short.join("cmake/BIN/CMAKE.EXE");
+    let spelling_calls = std::cell::Cell::new(0);
+    let base_spelling = |p: &Path| {
+        spelling_calls.set(spelling_calls.get() + 1);
+        let p = p
+            .strip_prefix(short)
+            .map_or_else(|_| p.to_path_buf(), |tail| long.join(tail));
+        base.path_on_disk(&p)
+    };
+    assert_eq!(host.path_on_disk_using(&asked, base_spelling), compiler);
+    assert_eq!(spelling_calls.get(), 1);
+
+    host.rename(long, Path::new("C:/Applications"))?;
+    assert_eq!(host.path_on_disk_using(&asked, base_spelling), asked);
+    Ok(())
+}
+
+#[test]
 fn normalizes_drive_and_unc_aliases() -> HostResult<()> {
     let base = PureHost::default();
     base.create_dir_all(Path::new("C:/work"))?;

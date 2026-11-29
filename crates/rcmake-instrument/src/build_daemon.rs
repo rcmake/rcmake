@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rcmake_base::BString;
-use rcmake_host::{Follow, Host, ReadRange, WriteMode, path};
+use rcmake_host::{FileKind, Follow, Host, HostError, WriteMode, path};
 
 use crate::files::{absolute, api_dir, epoch_millis, newest_content};
 use crate::hooks::run_hook;
@@ -140,9 +140,14 @@ impl ProcessOps for OsProcessOps {
     }
 }
 
-fn read_monitor(host: &dyn Host, file: &Path) -> Option<MonitorClaim> {
-    let bytes = host.read(file, ReadRange::All { limit: 512 }).ok()?;
-    let text = std::str::from_utf8(&bytes).ok()?;
+fn read_monitor(host: &dyn Host, file: &Path) -> Result<Option<MonitorClaim>, InstrumentError> {
+    Ok(read_optional_regular(host, file, 512)?
+        .as_deref()
+        .and_then(parse_monitor))
+}
+
+fn parse_monitor(bytes: &[u8]) -> Option<MonitorClaim> {
+    let text = std::str::from_utf8(bytes).ok()?;
     let mut lines = text.lines();
     let parent_pid = lines.next()?.trim().parse::<u32>().ok()?;
     let daemon_pid = lines.next()?.trim().parse::<u32>().ok()?;
@@ -165,31 +170,51 @@ fn write_monitor(
         "{}\n{}\n{}\n{}\n",
         claim.parent_pid, claim.daemon_pid, claim.parent_identity, claim.claim_token
     );
-    host.write(file, content.as_bytes(), WriteMode::Truncate)?;
+    host.write(file, content.as_bytes(), WriteMode::TruncateRegular)?;
     Ok(())
 }
 
-fn remove_optional(host: &dyn Host, file: &Path) {
-    let _ = match host.remove_file(file) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    };
+/// Refuse to write `file` through a symbolic link or into an entry that is not a regular file.
+///
+/// Accept a missing file, because the write creates it.
+fn require_regular_or_missing(host: &dyn Host, file: &Path) -> Result<(), InstrumentError> {
+    match host.metadata_fresh(file, Follow::No) {
+        Ok(entry) if entry.kind != FileKind::File => Err(invalid(format!(
+            "Build instrumentation: refusing to write {}: it is not a regular file.",
+            file.display()
+        ))),
+        Err(error) if error.kind != ErrorKind::NotFound => Err(error.into()),
+        Ok(_) | Err(_) => Ok(()),
+    }
 }
 
-fn record_daemon_error(host: &dyn Host, api: &Path, message: &str) {
+fn read_optional_regular(
+    host: &dyn Host,
+    file: &Path,
+    limit: u64,
+) -> Result<Option<Vec<u8>>, InstrumentError> {
+    match host.read_regular(file, limit) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn remove_optional(host: &dyn Host, file: &Path) -> Result<(), InstrumentError> {
+    match host.remove_file(file) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn record_daemon_error(host: &dyn Host, api: &Path, message: &str) -> Result<(), InstrumentError> {
     let log = api.join(DAEMON_LOG);
     let mut line = Vec::with_capacity(message.len() + 1);
     line.extend_from_slice(message.as_bytes());
     line.push(b'\n');
-    let _ = host.write(&log, &line, WriteMode::Append);
-}
-
-fn read_daemon_log(host: &dyn Host, file: &Path) -> String {
-    match host.read(file, ReadRange::All { limit: 4096 }) {
-        Ok(bytes) => String::from_utf8_lossy(&bytes).trim().to_owned(),
-        Err(_) => String::new(),
-    }
+    host.write(&log, &line, WriteMode::AppendRegular)?;
+    Ok(())
 }
 
 fn is_ctest_exe(exe: &Path) -> bool {
@@ -249,17 +274,19 @@ fn wait_for_ready(
     ready_file: &Path,
     daemon_pid: u32,
     ops: &dyn ProcessOps,
-) -> bool {
+) -> Result<bool, InstrumentError> {
+    let pid_text = format!("{daemon_pid}\n");
+    let is_ready = || -> Result<bool, InstrumentError> {
+        Ok(read_optional_regular(host, ready_file, 32)?
+            .is_some_and(|bytes| bytes == pid_text.as_bytes()))
+    };
     let start = host.monotonic();
     loop {
-        if host.metadata(ready_file, Follow::No).is_ok() {
-            return true;
+        if is_ready()? {
+            return Ok(true);
         }
-        if !ops.is_alive(daemon_pid) {
-            return host.metadata(ready_file, Follow::No).is_ok();
-        }
-        if host.monotonic().saturating_sub(start) >= READY_TIMEOUT {
-            return host.metadata(ready_file, Follow::No).is_ok();
+        if !ops.is_alive(daemon_pid) || host.monotonic().saturating_sub(start) >= READY_TIMEOUT {
+            return is_ready();
         }
         host.sleep(READY_POLL_INTERVAL);
     }
@@ -290,6 +317,9 @@ fn start_with(
     host.create_dir_all(&api)?;
     let _lock = host.lock_file(&api.join(START_LOCK), None)?;
     let monitor = api.join(MONITOR_FILE);
+    let stderr_log = api.join(DAEMON_LOG);
+    require_regular_or_missing(host, &monitor)?;
+    require_regular_or_missing(host, &stderr_log)?;
     let synthetic = host.system().sysname.as_slice() == b"PureOS";
     let parent_pid = match ops.parent_build_pid(host) {
         Ok(pid) => Some(pid),
@@ -305,14 +335,14 @@ fn start_with(
                 &format!(
                     "Build instrumentation: cannot find the parent build tool process: {detail}"
                 ),
-            );
+            )?;
             return Ok(0);
         }
     };
     let parent_identity = parent_pid
         .map(|pid| ops.parent_identity(pid))
         .unwrap_or_default();
-    if let (Some(parent), Some(claim)) = (parent_pid, read_monitor(host, &monitor))
+    if let (Some(parent), Some(claim)) = (parent_pid, read_monitor(host, &monitor)?)
         && claim.parent_pid == parent
         && claim.parent_identity == parent_identity
         && ops.is_alive(claim.daemon_pid)
@@ -347,8 +377,15 @@ fn start_with(
         ".build-daemon-ready-{parent_pid}-{}-{claim_serial}.tmp",
         host.system().pid
     ));
-    let stderr_log = api.join(DAEMON_LOG);
-    remove_optional(host, &ready_file);
+    match host.metadata_fresh(&ready_file, Follow::No) {
+        Ok(_) => {
+            return Err(
+                HostError::from_io(ErrorKind::AlreadyExists.into(), Some(ready_file)).into(),
+            );
+        }
+        Err(error) if error.kind != ErrorKind::NotFound => return Err(error.into()),
+        Err(_) => {}
+    }
 
     let daemon_args = build_daemon_args(&DaemonLaunch {
         exe: &exe,
@@ -365,10 +402,20 @@ fn start_with(
     let daemon = ops.spawn_detached(&exe, &build, &daemon_args, &host.env_all(), &stderr_log)?;
     let daemon_pid = daemon.pid;
     let ready = wait_for_ready(host, &ready_file, daemon_pid, ops);
-    remove_optional(host, &ready_file);
-    if !ready {
+    let cleanup = if matches!(ready, Ok(true)) {
+        remove_optional(host, &ready_file)
+    } else {
+        Ok(())
+    };
+    if !matches!(ready, Ok(true)) || cleanup.is_err() {
         ops.terminate_child(&daemon);
-        let detail = read_daemon_log(host, &stderr_log);
+    }
+    let ready = ready?;
+    cleanup?;
+    if !ready {
+        let log = read_optional_regular(host, &stderr_log, 4096)?.unwrap_or_default();
+        let detail = String::from_utf8_lossy(&log);
+        let detail = detail.trim();
         let message = if detail.is_empty() {
             format!(
                 "Build instrumentation collector (pid {daemon_pid}) exited before entering wait handler."
@@ -376,11 +423,11 @@ fn start_with(
         } else {
             format!("Build instrumentation collector (pid {daemon_pid}) failed to start: {detail}")
         };
-        record_daemon_error(host, &api, &message);
+        record_daemon_error(host, &api, &message)?;
         return Err(invalid(message));
     }
 
-    write_monitor(
+    let result = write_monitor(
         host,
         &monitor,
         &MonitorClaim {
@@ -389,7 +436,11 @@ fn start_with(
             parent_identity,
             claim_token,
         },
-    )?;
+    );
+    if result.is_err() {
+        ops.terminate_child(&daemon);
+    }
+    result?;
     Ok(0)
 }
 
@@ -469,48 +520,48 @@ fn wait_and_collect_with(
 
     if let Some(ready_file) = &ready_file {
         let pid_text = format!("{}\n", host.system().pid);
-        let _ = host.write(ready_file, pid_text.as_bytes(), WriteMode::Truncate);
+        host.write(ready_file, pid_text.as_bytes(), WriteMode::CreateNew)?;
     }
 
     ops.wait_for_exit(host, parent_pid, parent_identity.as_deref());
 
     let api = api_dir(&build);
     if let Some(expected_token) = claim_token.as_deref() {
-        let active = host
-            .lock_file(&api.join(START_LOCK), Some(Duration::from_secs(5)))
-            .ok()
-            .is_some_and(|_lock| {
-                read_monitor(host, &api.join(MONITOR_FILE)).is_some_and(|claim| {
-                    claim.daemon_pid == host.system().pid && claim.claim_token == expected_token
-                })
-            });
+        let Ok(_lock) = host.lock_file(&api.join(START_LOCK), Some(Duration::from_secs(5))) else {
+            return Ok(0);
+        };
+        let active = read_monitor(host, &api.join(MONITOR_FILE))?.is_some_and(|claim| {
+            claim.daemon_pid == host.system().pid && claim.claim_token == expected_token
+        });
         if !active {
             return Ok(0);
         }
     }
 
     let result = finalize_build(host, &build, time_start, before);
-    if let Err(error) = &result {
+    let log_result = if let Err(error) = &result {
         record_daemon_error(
             host,
             &api,
             &format!("post-build collection failed: {error}"),
-        );
-    }
+        )
+    } else {
+        Ok(())
+    };
 
     if let Ok(_lock) = host.lock_file(&api.join(START_LOCK), Some(Duration::from_secs(5))) {
         let monitor = api.join(MONITOR_FILE);
-        if read_monitor(host, &monitor).is_some_and(|claim| {
+        if read_monitor(host, &monitor)?.is_some_and(|claim| {
             claim.daemon_pid == host.system().pid
                 && claim_token
                     .as_deref()
                     .is_none_or(|token| claim.claim_token == token)
         }) {
-            remove_optional(host, &monitor);
+            remove_optional(host, &monitor)?;
         }
     }
 
-    result?;
+    log_result.and(result)?;
     Ok(0)
 }
 
@@ -566,14 +617,13 @@ fn finalize_build(
 
 #[cfg(unix)]
 mod platform {
-    use std::fs::OpenOptions;
     use std::os::unix::process::CommandExt;
     use std::path::Path;
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
     use rcmake_base::BString;
-    use rcmake_host::{Host, HostError, path};
+    use rcmake_host::{Host, HostError, NativeHost, path};
     use rustix::io::Errno;
     use rustix::process::{Pid, getppid, test_kill_process};
 
@@ -692,12 +742,7 @@ mod platform {
         env: &[(BString, BString)],
         stderr_log: &Path,
     ) -> Result<SpawnedCollector, InstrumentError> {
-        let stderr = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(stderr_log)
-            .map_or_else(|_| Stdio::null(), Stdio::from);
+        let stderr = Stdio::from(NativeHost::open_regular_output(stderr_log)?);
         let mut command = Command::new(exe);
         command
             .args(args.iter().map(|arg| path::to_native(arg)))
@@ -736,12 +781,11 @@ mod platform {
 #[cfg(windows)]
 mod platform {
     use std::ffi::OsString;
-    use std::fs::OpenOptions;
     use std::path::Path;
     use std::time::Duration;
 
     use rcmake_base::BString;
-    use rcmake_host::{Host, HostError, path};
+    use rcmake_host::{Host, HostError, NativeHost, path};
     use rcmake_winproc::{ProcessHandle, build_tool_ancestor, spawn_detached_isolated};
 
     use super::SpawnedCollector;
@@ -850,13 +894,7 @@ mod platform {
         env: &[(BString, BString)],
         stderr_log: &Path,
     ) -> Result<SpawnedCollector, InstrumentError> {
-        let stderr = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(stderr_log)
-            .or_else(|_| OpenOptions::new().write(true).open("NUL"))
-            .map_err(|error| HostError::from_io(error, Some(stderr_log.to_path_buf())))?;
+        let stderr = NativeHost::open_regular_output(stderr_log)?;
         let args: Vec<OsString> = args
             .iter()
             .map(|arg| path::to_native(arg).into_os_string())
@@ -997,7 +1035,7 @@ mod tests {
                     self.host.write(
                         &ready_path,
                         format!("{}\n", self.daemon_pid).as_bytes(),
-                        WriteMode::Truncate,
+                        WriteMode::CreateNew,
                     )?;
                 }
                 self.daemon_alive.store(true, Ordering::SeqCst);
@@ -1067,6 +1105,113 @@ mod tests {
     }
 
     #[test]
+    fn start_refuses_a_linked_log_or_monitor_without_truncating_the_target()
+    -> Result<(), crate::InstrumentError> {
+        for name in [DAEMON_LOG, MONITOR_FILE] {
+            let host = Arc::new(PureHost::new(
+                PathBuf::from("/work"),
+                PathBuf::from("/stage/bin/ctest"),
+            ));
+            let api = api_dir(Path::new("/build"));
+            host.seed_file(&api.join("query/plain.json"), br#"{"version":1}"#)?;
+            host.env_set(TEST_PARENT_PID_ENV, Some(b"7777"));
+            let target = Path::new("/home/user/keep.txt");
+            host.seed_file(target, b"keep")?;
+            host.symlink(target, &api.join(name))?;
+            let ops = MockOps {
+                host: Arc::clone(&host),
+                parent_error: None,
+                parent_identity: "555".to_owned(),
+                daemon_pid: 8888,
+                daemon_alive: AtomicBool::new(true),
+                signal_ready: true,
+                stay_alive_when_unready: false,
+                spawn_error_log: None,
+                spawned: Mutex::new(Vec::new()),
+                terminated: Mutex::new(Vec::new()),
+            };
+
+            let error = start_with(host.as_ref(), &[BString::from("/build")], &ops)
+                .expect_err("a linked file must stop the start");
+            assert!(
+                error.to_string().contains("not a regular file"),
+                "{name}: {error}"
+            );
+            assert!(ops.spawned.lock().unwrap().is_empty(), "{name}");
+            assert_eq!(
+                host.read(target, rcmake_host::ReadRange::All { limit: 64 })?,
+                b"keep",
+                "{name}"
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_outputs_refuse_links_and_truncate_or_append_regular_files()
+    -> Result<(), crate::InstrumentError> {
+        let host = rcmake_host::NativeHost::new()?;
+        let dir = std::env::temp_dir().join(format!("rcmake-daemon-log-{}", std::process::id()));
+        let _ = host.remove_dir_all(&dir);
+        host.create_dir_all(&dir)?;
+        let target = dir.join("target.txt");
+        let log = dir.join(DAEMON_LOG);
+        let monitor = dir.join(MONITOR_FILE);
+        let all = rcmake_host::ReadRange::All { limit: 64 };
+        host.write(&target, b"keep", WriteMode::Truncate)?;
+        host.symlink(&target, &log)?;
+        host.symlink(&target, &monitor)?;
+        let claim = super::MonitorClaim {
+            parent_pid: 17,
+            daemon_pid: 51,
+            parent_identity: "parent".to_owned(),
+            claim_token: "claim".to_owned(),
+        };
+        assert!(rcmake_host::NativeHost::open_regular_output(&log).is_err());
+        assert!(super::record_daemon_error(&host, &dir, "failure").is_err());
+        assert!(super::write_monitor(&host, &monitor, &claim).is_err());
+        assert!(read_monitor(&host, &monitor).is_err());
+        assert_eq!(host.read(&target, all)?, b"keep");
+        host.remove_file(&log)?;
+        host.remove_file(&monitor)?;
+        host.write(&log, b"old", WriteMode::Truncate)?;
+        rcmake_host::NativeHost::open_regular_output(&log)?;
+        assert!(host.read(&log, all)?.is_empty());
+        super::record_daemon_error(&host, &dir, "failure")?;
+        assert_eq!(host.read_regular(&log, 64)?, b"failure\n");
+        super::write_monitor(&host, &monitor, &claim)?;
+        assert_eq!(read_monitor(&host, &monitor)?, Some(claim));
+        host.remove_dir_all(&dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn collector_refuses_a_ready_file_that_already_exists() -> Result<(), crate::InstrumentError> {
+        let host = PureHost::default();
+        let ready = Path::new("/work/ready");
+        let target = Path::new("/work/target");
+        host.seed_file(target, b"keep")?;
+        host.symlink(target, ready)?;
+        let args = [
+            "--build-dir".into(),
+            "/work".into(),
+            "--parent-pid".into(),
+            "1".into(),
+            "--ready-file".into(),
+            path::from_native(ready),
+        ];
+        let error = wait_and_collect_with(&host, &args, &OsProcessOps)
+            .expect_err("The collector must create the ready file.");
+        assert!(matches!(
+            error,
+            crate::InstrumentError::Host(error) if error.kind == std::io::ErrorKind::AlreadyExists
+        ));
+        assert_eq!(host.read_regular(target, 64)?, b"keep");
+        Ok(())
+    }
+
+    #[test]
     fn forced_regeneration_claims_one_collector_and_keeps_claim_through_post_build()
     -> Result<(), crate::InstrumentError> {
         let host = Arc::new(PureHost::new(
@@ -1092,7 +1237,9 @@ mod tests {
             if let rcmake_json::Value::Object(map) = &index
                 && let Some(rcmake_json::Value::String(hook)) = map.get(b"hook".as_slice())
             {
-                if hook == "postBuild" && read_monitor(host, &monitor_path).is_some() {
+                if hook == "postBuild"
+                    && read_monitor(host, &monitor_path).is_ok_and(|v| v.is_some())
+                {
                     claim_flag.store(true, Ordering::SeqCst);
                 }
                 host.write_out(Stream::Stdout, format!("{hook}\n").as_bytes());
@@ -1139,7 +1286,7 @@ mod tests {
             "monitor claim must remain alive through build snippet publication and postBuild"
         );
         assert_eq!(host.stream_bytes(Stream::Stdout), "preBuild\npostBuild\n");
-        assert!(read_monitor(host.as_ref(), &api.join(MONITOR_FILE)).is_none());
+        assert!(read_monitor(host.as_ref(), &api.join(MONITOR_FILE))?.is_none());
         assert!(json_files(host.as_ref(), &data)?.is_empty());
         Ok(())
     }
@@ -1176,7 +1323,7 @@ mod tests {
             message.contains("invalid option --wait-and-collect"),
             "message={message}"
         );
-        assert!(read_monitor(host.as_ref(), &api.join(MONITOR_FILE)).is_none());
+        assert!(read_monitor(host.as_ref(), &api.join(MONITOR_FILE))?.is_none());
         let log_bytes = host.read(
             &api.join(DAEMON_LOG),
             rcmake_host::ReadRange::All { limit: 4096 },
@@ -1228,7 +1375,7 @@ mod tests {
         let _ = start_with(host.as_ref(), &[BString::from("/build")], &ops)
             .expect_err("ready handshake timeout must fail start");
         assert_eq!(*ops.terminated.lock().unwrap(), vec![daemon_pid]);
-        assert!(read_monitor(host.as_ref(), &api.join(MONITOR_FILE)).is_none());
+        assert!(read_monitor(host.as_ref(), &api.join(MONITOR_FILE))?.is_none());
 
         // Even if a delayed collector somehow outlived termination and entered
         // `wait_and_collect`, its claim token is absent from `.build-monitor.pid`

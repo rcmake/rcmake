@@ -948,6 +948,10 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
         self.write_with(p, mode, || self.base.write(p, data, mode))
     }
 
+    fn read_regular(&self, p: &Path, limit: u64) -> HostResult<Vec<u8>> {
+        self.base.read_regular(p, limit)
+    }
+
     fn read_dir(&self, p: &Path) -> HostResult<Vec<DirEntry>> {
         self.lookup(
             p,

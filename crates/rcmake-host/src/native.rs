@@ -64,6 +64,14 @@ impl NativeHost {
         })
     }
 
+    /// Open a regular output file and truncate it. A link at the final component is an error.
+    ///
+    /// Use this for an output handle that a child process needs to inherit.
+    pub fn open_regular_output(path: &Path) -> HostResult<File> {
+        HostError::require_absolute(path)?;
+        open_output(path, WriteMode::TruncateRegular)
+    }
+
     fn set_entry_times(
         &self,
         p: &Path,
@@ -112,13 +120,35 @@ fn file_kind(kind: FileType) -> FileKind {
 
 fn open_output(path: &Path, mode: WriteMode) -> HostResult<File> {
     let mut options = OpenOptions::new();
-    options.write(true);
+    options.write(mode != WriteMode::AppendRegular);
     match mode {
         WriteMode::Truncate => options.create(true).truncate(true),
         WriteMode::Append => options.create(true).append(true),
         WriteMode::CreateNew => options.create_new(true),
+        WriteMode::TruncateRegular => {
+            let file = open_regular(path, options.create(true))?;
+            io_at(file.set_len(0), path)?;
+            return Ok(file);
+        }
+        WriteMode::AppendRegular => return open_regular(path, options.create(true).append(true)),
     };
     io_at(options.open(path), path)
+}
+
+fn open_regular(path: &Path, options: &mut OpenOptions) -> HostResult<File> {
+    platform::no_follow_regular(options);
+    let file = io_at(options.open(path), path)?;
+    let metadata = io_at(file.metadata(), path)?;
+    if !metadata.is_file() || platform::is_reparse_point(&metadata) {
+        return io_at(
+            Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "The path is not a regular file.",
+            )),
+            path,
+        );
+    }
+    Ok(file)
 }
 
 /// Interval between two lock attempts while [`Host::lock_file`] waits with a timeout.
@@ -291,6 +321,20 @@ impl Host for NativeHost {
                     p,
                 )?;
             }
+        }
+        Ok(bytes)
+    }
+
+    fn read_regular(&self, p: &Path, limit: u64) -> HostResult<Vec<u8>> {
+        HostError::require_absolute(p)?;
+        let file = open_regular(p, OpenOptions::new().read(true))?;
+        let mut bytes = Vec::new();
+        io_at(
+            file.take(limit.saturating_add(1)).read_to_end(&mut bytes),
+            p,
+        )?;
+        if bytes.len() as u64 > limit {
+            return Err(SyntheticError::FileTooLarge.at(Some(p)));
         }
         Ok(bytes)
     }
@@ -889,16 +933,42 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn regular_file_operations_reject_a_fifo_without_waiting_for_a_peer() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let fifo = dir.path().join("fifo");
+        create_fifo(&fifo)?;
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || -> HostResult<()> {
+            let host = NativeHost::new()?;
+            assert!(NativeHost::open_regular_output(&fifo).is_err());
+            assert!(host.read_regular(&fifo, 64).is_err());
+            assert!(
+                host.write(&fifo, b"write", WriteMode::TruncateRegular)
+                    .is_err()
+            );
+            assert!(
+                host.write(&fifo, b"write", WriteMode::AppendRegular)
+                    .is_err()
+            );
+            let _ = send.send(());
+            Ok(())
+        });
+        receive
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(io::Error::other)?;
+        worker
+            .join()
+            .map_err(|_| io::Error::other("The FIFO check failed."))?
+            .map_err(io::Error::other)?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn jobserver_opens_a_fifo_and_rejects_other_files() -> io::Result<()> {
         let dir = tempfile::tempdir()?;
         let fifo = dir.path().join("make fifo");
-        if !std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()?
-            .success()
-        {
-            return Err(io::Error::other("Cannot create test FIFO"));
-        }
+        create_fifo(&fifo)?;
         let host = NativeHost::new().map_err(io::Error::other)?;
         let auth = |path: &Path| [b"fifo:".as_slice(), &crate::path::from_native(path)].concat();
         let mut pipe = host
@@ -912,6 +982,18 @@ mod tests {
         fs::write(&file, b"file")?;
         assert!(host.open_jobserver(&auth(&file)).is_none());
         assert!(host.open_jobserver(b"2147483647,2147483646").is_none());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn create_fifo(fifo: &Path) -> io::Result<()> {
+        if !std::process::Command::new("mkfifo")
+            .arg(fifo)
+            .status()?
+            .success()
+        {
+            return Err(io::Error::other("Cannot create test FIFO"));
+        }
         Ok(())
     }
 

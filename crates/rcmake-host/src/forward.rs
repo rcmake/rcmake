@@ -17,6 +17,7 @@ macro_rules! forward_host {
         $crate::forward_host!(@method $base, metadata_fresh(p: &::std::path::Path, follow: $crate::Follow) -> $crate::HostResult<$crate::Metadata>);
         $crate::forward_host!(@ $base, read);
         $crate::forward_host!(@ $base, read_with_origin);
+        $crate::forward_host!(@method $base, read_regular(p: &::std::path::Path, limit: u64) -> $crate::HostResult<Vec<u8>>);
         $crate::forward_host!(@ $base, read_chunks);
         $crate::forward_host!(@method $base, write(p: &::std::path::Path, data: &[u8], mode: $crate::WriteMode) -> $crate::HostResult<()>);
         $crate::forward_host!(@method $base, read_dir(p: &::std::path::Path) -> $crate::HostResult<Vec<$crate::DirEntry>>);

@@ -4,7 +4,7 @@
 //! [`decode`] converts such output to UTF-8. [`encode`] gives the bytes that such a program
 //! prints for UTF-8 text.
 //!
-//! The IBM OEM code pages 437, 850, and 863 use tables in this module. ISO 8859-1 (28591)
+//! The IBM OEM code pages 437, 850, 858, and 863 use tables in this module. ISO 8859-1 (28591)
 //! maps each byte to the code point with the same value. The other code pages use the
 //! [WHATWG Encoding Standard](https://encoding.spec.whatwg.org/) codecs of [`encoding_rs`].
 
@@ -26,6 +26,7 @@ fn codec(code_page: u32) -> Option<Codec> {
         28591 => return Some(Codec::Latin1),
         437 => return Some(Codec::Oem(&CP437_HIGH)),
         850 => return Some(Codec::Oem(&CP850_HIGH)),
+        858 => return Some(Codec::Oem(&CP858_HIGH)),
         863 => return Some(Codec::Oem(&CP863_HIGH)),
         866 => encoding_rs::IBM866,
         874 => encoding_rs::WINDOWS_874,
@@ -152,6 +153,13 @@ const CP850_HIGH: [char; 128] = [
     '\u{00B0}', '\u{00A8}', '\u{00B7}', '\u{00B9}', '\u{00B3}', '\u{00B2}', '\u{25A0}', '\u{00A0}',
 ];
 
+/// Code page 858 is code page 850 with the euro sign at byte `0xD5` in place of U+0131.
+const CP858_HIGH: [char; 128] = {
+    let mut table = CP850_HIGH;
+    table[0xD5 - 0x80] = '\u{20AC}';
+    table
+};
+
 const CP863_HIGH: [char; 128] = [
     '\u{00C7}', '\u{00FC}', '\u{00E9}', '\u{00E2}', '\u{00C2}', '\u{00E0}', '\u{00B6}', '\u{00E7}',
     '\u{00EA}', '\u{00EB}', '\u{00E8}', '\u{00EF}', '\u{00EE}', '\u{2017}', '\u{00C0}', '\u{00A7}',
@@ -209,6 +217,20 @@ mod tests {
     }
 
     #[test]
+    fn code_page_858_is_code_page_850_with_the_euro_sign() {
+        assert_eq!(
+            decode(FRENCH_437, 858).as_deref(),
+            Some(FRENCH),
+            "Remarque\\xff:"
+        );
+        assert_eq!(encode(FRENCH, 858).as_deref(), Some(FRENCH_437));
+        assert_eq!(decode(b"\xd5", 858).as_deref(), Some("\u{20ac}"));
+        assert_eq!(encode("\u{20ac}", 858).as_deref(), Some(&b"\xd5"[..]));
+        assert_eq!(decode(b"\xd5", 850).as_deref(), Some("\u{131}"));
+        assert_eq!(encode("\u{131}", 858), None);
+    }
+
+    #[test]
     fn unmappable_characters_and_unknown_code_pages_do_not_encode() {
         assert_eq!(encode("caf\u{e9} \u{65e5}", 437), None);
         assert_eq!(encode("\u{20ac}", 932), None);
@@ -235,7 +257,7 @@ mod tests {
     #[test]
     fn oem_tables_round_trip_every_byte() {
         let bytes: Vec<u8> = (0..=u8::MAX).collect();
-        for code_page in [437, 850, 863] {
+        for code_page in [437, 850, 858, 863] {
             let text = decode(&bytes, code_page).unwrap_or_default();
             assert_eq!(text.chars().count(), 256, "{code_page}");
             assert_eq!(encode(&text, code_page), Some(bytes.clone()), "{code_page}");

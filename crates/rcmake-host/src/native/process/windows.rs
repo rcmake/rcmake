@@ -134,11 +134,13 @@ impl Pipeline {
         stdout: Destination,
         stderr: Option<Destination>,
         start: Instant,
+        hard_limit: Option<Duration>,
     ) -> HostResult<()> {
+        let limit = earliest_limit(req.timeout, hard_limit);
         let mut next_input = input;
         let mut specs = req.pipeline.iter().peekable();
         while let Some(spec) = specs.next() {
-            if req.timeout.is_some_and(|limit| start.elapsed() >= limit) {
+            if limit.is_some_and(|limit| start.elapsed() >= limit) {
                 self.stages.push(Stage {
                     job: None,
                     result: Some(ProcessResult::TimedOut),
@@ -152,10 +154,11 @@ impl Pipeline {
                 (process_io(stdout.stdio())?, Stdio::null())
             };
             let program = crate::path::to_native(&spec.program);
-            let mut command =
-                Command::new(super::exact_program_for(&req.cwd, &spec.program, |path| {
-                    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
-                }));
+            let mut command = Command::new(crate::path::windows_exact_program(
+                &req.cwd,
+                &spec.program,
+                |path| std::fs::metadata(path).is_ok_and(|meta| meta.is_file()),
+            ));
             command
                 .args(spec.args.iter().map(|arg| crate::path::to_native(arg)))
                 .env_clear()
@@ -222,6 +225,14 @@ fn capture_output((stream, mut reader): Capture, sender: SyncSender<io::Result<E
     }
 }
 
+/// Return the earlier of the soft `time_limit` and the `hard_limit`.
+fn earliest_limit(time_limit: Option<Duration>, hard_limit: Option<Duration>) -> Option<Duration> {
+    match (time_limit, hard_limit) {
+        (Some(base), Some(hard)) => Some(base.min(hard)),
+        (base, hard) => base.or(hard),
+    }
+}
+
 struct Supervisor<'a> {
     req: &'a RunRequest,
     start: Instant,
@@ -279,10 +290,7 @@ impl Supervisor<'_> {
                         break;
                     }
                     let pause = Duration::from_millis(2);
-                    let limit = match (time_limit, self.hard_limit) {
-                        (Some(base), Some(hard)) => Some(base.min(hard)),
-                        (base, hard) => base.or(hard),
-                    };
+                    let limit = earliest_limit(time_limit, self.hard_limit);
                     let remaining = limit.map(|limit| limit.saturating_sub(self.start.elapsed()));
                     if remaining == Some(Duration::ZERO) {
                         if done
@@ -375,7 +383,7 @@ pub(in crate::native) fn run_pipeline(
         Some(destination(&req.stderr, Stream::Stderr, &mut captures)?)
     };
     let mut pipeline = Pipeline::default();
-    pipeline.spawn(req, input, stdout, stderr, start)?;
+    pipeline.spawn(req, input, stdout, stderr, start, hard_limit)?;
     Supervisor {
         req,
         start,

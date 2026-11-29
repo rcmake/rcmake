@@ -101,6 +101,20 @@ pub enum WriteMode {
     Append,
     /// Create only if the path does not already exist.
     CreateNew,
+    /// Create or truncate a regular file without following a link at the final component.
+    TruncateRegular,
+    /// Create or append to a regular file without following a link at the final component.
+    AppendRegular,
+}
+
+impl WriteMode {
+    fn follows_final_link(self) -> bool {
+        matches!(self, Self::Truncate | Self::Append)
+    }
+
+    fn appends(self) -> bool {
+        matches!(self, Self::Append | Self::AppendRegular)
+    }
 }
 
 /// Options for [`Host::copy_file`].
@@ -408,6 +422,15 @@ pub trait Host: Send + Sync {
     /// Read a file and preserve the caller's path when an overlay resolves it.
     fn read_with_origin(&self, p: &Path, range: ReadRange, _origin: &Path) -> HostResult<Vec<u8>> {
         self.read(p, range)
+    }
+
+    /// Read up to `limit` bytes from a regular file without following a link at the final component.
+    ///
+    /// Return an error if the file exceeds the limit or the host cannot open it with these rules.
+    fn read_regular(&self, _p: &Path, _limit: u64) -> HostResult<Vec<u8>> {
+        Err(HostError::unsupported(
+            "This host cannot read a file without following the final link.",
+        ))
     }
 
     /// Read a file in order and pass each chunk to `consume`.

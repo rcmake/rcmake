@@ -337,7 +337,13 @@ impl Host for PureHost {
     }
 
     fn read(&self, p: &Path, range: ReadRange) -> HostResult<Vec<u8>> {
-        self.lock()?.fs.read(p, range)
+        self.lock()?.fs.read(p, range, Follow::Yes)
+    }
+
+    fn read_regular(&self, p: &Path, limit: u64) -> HostResult<Vec<u8>> {
+        self.lock()?
+            .fs
+            .read(p, ReadRange::All { limit }, Follow::No)
     }
 
     fn write(&self, p: &Path, data: &[u8], mode: WriteMode) -> HostResult<()> {

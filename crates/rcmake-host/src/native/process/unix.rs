@@ -437,15 +437,12 @@ fn spawn_pipeline(
     stdout: Destination,
     stderr: Option<Destination>,
     pipeline: &mut Pipeline,
-    start: Instant,
+    deadlines: &Deadlines,
 ) -> HostResult<()> {
     let mut next_input = Some(input);
     let mut specs = req.pipeline.iter().peekable();
     while let Some(spec) = specs.next() {
-        if req
-            .timeout
-            .is_some_and(|timeout| start.elapsed() >= timeout)
-        {
+        if deadlines.remaining() == Some(Duration::ZERO) {
             pipeline.stages.push(Stage {
                 child: None,
                 result: Some(ProcessResult::TimedOut),
@@ -1418,7 +1415,8 @@ pub(in crate::native) fn run_pipeline(
         stages: Vec::new(),
         grouped: req.timeout.is_some() || hard_limit.is_some() || update.is_some(),
     };
-    spawn_pipeline(req, input, stdout, stderr, &mut pipeline, start)?;
+    let spawn_deadlines = Deadlines::new(start, req.timeout, hard_limit);
+    spawn_pipeline(req, input, stdout, stderr, &mut pipeline, &spawn_deadlines)?;
     io_at_process(try_drain_feed_inline(&mut feed))?;
 
     // Fast path for the common no-timeout case: avoid waiter thread and channel overhead.
@@ -1767,6 +1765,31 @@ mod tests {
             panic!("one stage: {:?}", controlled.output.results);
         };
         result.clone()
+    }
+
+    #[test]
+    fn expired_hard_limit_starts_no_pipeline_stage() {
+        let marker = std::env::temp_dir().join(format!(
+            "rcmake-hard-limit-{}-{:?}",
+            std::process::id(),
+            thread::current().id()
+        ));
+        let touch = format!("echo started > '{}'", marker.display());
+        let req = request(vec![shell(&touch), shell(&touch)]);
+        let controlled = run_pipeline(
+            &req,
+            None,
+            usize::MAX,
+            &mut |_, _| {},
+            Some(Duration::ZERO),
+            None,
+        )
+        .expect("the pipeline reports its stages");
+        assert_eq!(
+            controlled.output.results,
+            [ProcessResult::TimedOut, ProcessResult::TimedOut]
+        );
+        assert!(!marker.exists(), "no stage may start after the hard limit");
     }
 
     #[test]

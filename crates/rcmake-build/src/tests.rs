@@ -801,6 +801,57 @@ fn windows_nmake_keep_markers_select_the_inline_files_that_stay() -> Result<(), 
 }
 
 #[test]
+fn windows_named_inline_file_never_truncates_through_a_link() -> Result<(), HostError> {
+    let host = PureHost::default();
+    host.env_set(b"COMSPEC", Some(b"C:/Windows/System32/cmd.exe"));
+    host.create_dir_all(Path::new("/work"))?;
+    let target = Path::new("/secret/target.txt");
+    host.seed_file(target, b"keep")?;
+    host.symlink(target, Path::new("/work/named.rsp"))?;
+    host.set_command_handler(|_, _, _| {
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            ..RunOutput::default()
+        })
+    })?;
+    let shell = "tool.exe @<<named.rsp\n/c\n<<";
+    let invocation = Invocation {
+        argv: vec!["sh".into(), "-c".into(), shell.into()],
+        shell: shell.into(),
+        working_dir: None,
+        link_response: None,
+    };
+    let error = run(
+        &host,
+        Path::new("/work"),
+        &invocation,
+        true,
+        false,
+        &mut Vec::new(),
+    )
+    .expect_err("a linked inline file must stop the command");
+    assert_eq!(error.kind, std::io::ErrorKind::InvalidInput, "{error:?}");
+    assert_eq!(host.read(target, ReadRange::All { limit: 64 })?, b"keep");
+    assert_eq!(
+        host.metadata(Path::new("/work/named.rsp"), Follow::No)?
+            .kind,
+        FileKind::Symlink
+    );
+    Ok(())
+}
+
+#[test]
+fn windows_named_inline_file_reports_an_invalid_parent() -> Result<(), HostError> {
+    let host = PureHost::default();
+    host.seed_file(Path::new("/work/parent"), b"keep")?;
+    let error = run_lowered_windows_rule(&host, "tool.exe @<<parent/named.rsp\n/c\n<<", false)
+        .expect_err("The inline file requires a parent directory.");
+    assert_eq!(error.kind, std::io::ErrorKind::NotADirectory);
+    assert_eq!(host.read_regular(Path::new("/work/parent"), 64)?, b"keep");
+    Ok(())
+}
+
+#[test]
 fn windows_inline_files_go_away_when_the_command_panics() -> Result<(), HostError> {
     let host = PureHost::default();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
