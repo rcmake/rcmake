@@ -501,6 +501,183 @@ fn nmake_dialect_emits_windows_nmake_and_cmd_syntax() -> Result<(), Box<dyn std:
     Ok(())
 }
 
+/// The `Make` `VerboseBuild` and `InstallNameDir` cases of CMake 4.5.1
+/// `RunCMake` with `NMake Makefiles` and MSVC. CMake sets
+/// `CMAKE_START_TEMP_FILE` to `@<<` and a line feed and `CMAKE_END_TEMP_FILE`
+/// to a line feed and `<<`. `VerboseBuild` removes the markers from the compile
+/// rule only, so the link rule keeps its inline file. `InstallNameDir` keeps
+/// the markers in the compile rule.
+#[test]
+fn nmake_rule_commands_keep_their_inline_files() -> Result<(), Box<dyn std::error::Error>> {
+    use rcmake_resolve::{LinkKind, LinkStep};
+
+    let root = Path::new("/build");
+    let host = PureHost::new(root.into(), "/tools/cmake.exe".into());
+    let compile = "C:\\VC\\bin\\cl.exe  /nologo /DDEFINE_FOR_VERBOSE_DETECTION /DWIN32 -DMASK=(1<<3) \
+                   /FoCMakeFiles\\hello.dir\\hello.c.obj /FdCMakeFiles\\hello.dir\\ /FS -c D:\\src\\hello.c";
+    let marked_compile = "C:\\VC\\bin\\cl.exe @<<\n /nologo /D \"PCT=100%\" \
+                          /FoCMakeFiles\\lib.dir\\hello.c.obj -c D:\\src\\hello.c\n<<";
+    let link = "\"C:/CMake/bin/cmake.exe\" -E vs_link_exe --intdir=CMakeFiles\\hello.dir \
+                --rc=rc.exe --mt=mt.exe --manifests -- C:\\VC\\bin\\link.exe /nologo \
+                CMakeFiles\\hello.dir\\hello.c.obj  @<<\n /out:hello.exe /implib:hello.lib \
+                /pdb:hello.pdb /version:0.0 /machine:x64 kernel32.lib $(EXTRA) \n<<";
+    let pre_build = "echo \"PRE_BUILD <<\"";
+    let post_build = "echo \"POST_BUILD <<\"";
+    let link_step = |output: &str, object: &str, shell: &str| BuildStep::Link {
+        inputs: vec![object.into()],
+        implicit_inputs: Vec::new(),
+        step: LinkStep {
+            kind: LinkKind::Executable,
+            language: "C".into(),
+            fragments: Vec::new(),
+            output: output.into(),
+        },
+        invocations: [pre_build, shell, post_build].map(invocation).to_vec(),
+    };
+    let compile_step = |object: &str, shell: &str| BuildStep::Compile {
+        byproducts: Vec::new(),
+        compile_input: None,
+        object: object.into(),
+        source: "D:/src/hello.c".into(),
+        invocation: invocation(shell),
+        depfile: None,
+        modmap: None,
+        dyndep: None,
+    };
+    let result = GenerationResult {
+        graphs: vec![BuildGraph {
+            steps: vec![
+                compile_step("CMakeFiles/hello.dir/hello.c.obj", compile),
+                link_step("hello.exe", "CMakeFiles/hello.dir/hello.c.obj", link),
+                compile_step("CMakeFiles/lib.dir/hello.c.obj", marked_compile),
+            ],
+            targets: vec![
+                graph_target("hello", vec![0, 1], Vec::new(), true),
+                graph_target("lib", vec![2], Vec::new(), true),
+            ],
+            ..BuildGraph::default()
+        }],
+        ..GenerationResult::default()
+    };
+
+    generate_nmake_makefiles(&result, &host, root)?;
+    let hello = read(&host, &root.join("CMakeFiles/hello.dir/build.make"));
+    assert!(
+        hello.contains(&format!("\t$(SILENT){compile}\n")),
+        "{hello}"
+    );
+    let pre_build = hello.find(pre_build).ok_or("Missing PRE_BUILD command.")?;
+    let link_command = hello
+        .find(" -E vs_link_exe ")
+        .ok_or("Missing link command.")?;
+    let post_build = hello
+        .find(post_build)
+        .ok_or("Missing POST_BUILD command.")?;
+    assert!(
+        pre_build < link_command && link_command < post_build,
+        "{hello}"
+    );
+    assert!(
+        hello.contains(
+            "\t$(SILENT)\"C:/CMake/bin/cmake.exe\" -E vs_link_exe --intdir=CMakeFiles\\hello.dir \
+             --rc=rc.exe --mt=mt.exe --manifests -- C:\\VC\\bin\\link.exe /nologo \
+             CMakeFiles\\hello.dir\\hello.c.obj  @<<\n /out:hello.exe /implib:hello.lib \
+             /pdb:hello.pdb /version:0.0 /machine:x64 kernel32.lib $$(EXTRA) \n<<\n"
+        ),
+        "{hello}"
+    );
+    let lib = read(&host, &root.join("CMakeFiles/lib.dir/build.make"));
+    assert!(
+        lib.contains(
+            "\t$(SILENT)C:\\VC\\bin\\cl.exe @<<\n /nologo /D \"PCT=100%%\" \
+             /FoCMakeFiles\\lib.dir\\hello.c.obj -c D:\\src\\hello.c\n<<\n"
+        ),
+        "{lib}"
+    );
+
+    // Unix Makefiles have no inline files, so the same command is not valid there.
+    let error = generate_unix_makefiles(&result, &host, root)
+        .err()
+        .ok_or("Unix Makefiles accepted a line feed in a recipe.")?;
+    assert!(
+        error.to_string().contains("invalid byte in recipe"),
+        "{error}"
+    );
+    Ok(())
+}
+
+#[test]
+fn nmake_rejects_line_feeds_outside_inline_files() -> Result<(), Box<dyn std::error::Error>> {
+    let root = Path::new("/build");
+    let host = PureHost::new(root.into(), "/tools/cmake.exe".into());
+    let generate = |shell: &str, custom: bool| {
+        let step = if custom {
+            BuildStep::Custom(CustomStep {
+                outputs: vec!["out.txt".into()],
+                invocations: vec![invocation(shell)],
+                ..CustomStep::default()
+            })
+        } else {
+            BuildStep::Compile {
+                byproducts: Vec::new(),
+                compile_input: None,
+                object: "CMakeFiles/t.dir/a.c.obj".into(),
+                source: "D:/src/a.c".into(),
+                invocation: invocation(shell),
+                depfile: None,
+                modmap: None,
+                dyndep: None,
+            }
+        };
+        let result = GenerationResult {
+            graphs: vec![BuildGraph {
+                steps: vec![step],
+                targets: vec![graph_target("t", vec![0], Vec::new(), true)],
+                ..BuildGraph::default()
+            }],
+            ..GenerationResult::default()
+        };
+        generate_nmake_makefiles(&result, &host, root)
+    };
+    for shell in [
+        "cl.exe /c a.c\nall: evil",
+        "cl.exe @<<\n/nologo -c a.c",
+        "cl.exe @<<\n/nologo\n<<\nevil:",
+        "cl.exe @<<\n/nologo\n<< && echo <<",
+        "cl.exe @<< @<<\n/a\n<< more\n/b\n<<",
+        "cl.exe /c a.c\0",
+        "cl.exe /c a.c\r",
+        "cl.exe @<<\r\n/nologo\r\n<<",
+    ] {
+        let error = generate(shell, false)
+            .err()
+            .ok_or_else(|| format!("accepted {shell:?}"))?;
+        assert!(
+            error.to_string().contains("invalid byte in recipe"),
+            "{error}"
+        );
+    }
+    for shell in [
+        "cl.exe @<<",
+        "cl.exe -DMASK=(1<<3) /c a.c",
+        "cl.exe @<<\n/nologo\n<<",
+        "cl.exe @<< /Fo:a.obj\n/nologo -c a.c\n<<",
+        "cl.exe @<<\n<<",
+        "link.exe @<<one.rsp @<<two.rsp\n/a\n<<KEEP\n/b\n<<nokeep && echo @<<\n/c\n<<",
+    ] {
+        generate(shell, false)?;
+    }
+    // A custom command keeps the strict rule.
+    let error = generate("echo @<<\n/a\n<<", true)
+        .err()
+        .ok_or("A custom command accepted a line feed.")?;
+    assert!(
+        error.to_string().contains("invalid byte in recipe"),
+        "{error}"
+    );
+    Ok(())
+}
+
 #[test]
 fn nmake_adds_space_before_colon_for_single_letter_targets()
 -> Result<(), Box<dyn std::error::Error>> {

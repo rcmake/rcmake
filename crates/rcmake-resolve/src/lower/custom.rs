@@ -773,6 +773,21 @@ impl<'a> Commands<'a> {
                 }
                 let (mut step, command_deps, trace_inputs) =
                     self.lower_command(command_id, command, usage)?;
+                // Target events can become link invocations, which allow inline files.
+                if event.is_some()
+                    && self.model.generator == Some(GeneratorKind::NMakeMakefiles)
+                    && step.invocations.iter().any(|invocation| {
+                        invocation.shell.contains(&b'\n')
+                            || invocation
+                                .working_dir
+                                .as_ref()
+                                .is_some_and(|dir| dir.contains(&b'\n'))
+                    })
+                {
+                    return Err(ResolveError::Message(
+                        "A custom command in an NMake recipe contains a line feed.".into(),
+                    ));
+                }
                 if event.is_none()
                     && self.model.generator.is_some_and(GeneratorKind::is_ninja)
                     && let Some(target) = self.model.target(id)

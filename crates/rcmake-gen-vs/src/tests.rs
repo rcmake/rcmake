@@ -2,7 +2,10 @@ use std::path::Path;
 
 use rcmake_gen_common::ide::{BuildRequest, Jobs};
 use rcmake_gen_common::write_if_changed;
-use rcmake_host::{NativeHost, PureHost, ReadRange, path::to_native};
+use rcmake_host::{
+    NativeHost, PureHost, ReadRange,
+    path::{from_native, to_native},
+};
 use rcmake_model::{
     BT, CacheEntry, CacheType, CustomCommand, CustomCommandKind, GeneratorKind, GeneratorSpec,
     InstallKind, InstallRule, Target, TargetEvent, TargetKind, TargetOrigin, UsageField,

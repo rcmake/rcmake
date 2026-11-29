@@ -16,10 +16,7 @@ fn dirs() -> (std::path::PathBuf, std::path::PathBuf) {
 fn new_model(source: &Path, bin: &Path) -> ProjectModel {
     let mut model = ProjectModel::default();
     model.generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
-    model.set_root_dirs(
-        rcmake_host::path::from_native_cmake(source),
-        rcmake_host::path::from_native_cmake(bin),
-    );
+    model.set_root_dirs(from_native_cmake(source), from_native_cmake(bin));
     let root = model.dir_mut(DirId::ROOT);
     root.vars
         .insert("CMAKE_VS_PLATFORM_NAME".into(), "x64".into());
@@ -30,7 +27,7 @@ fn new_model(source: &Path, bin: &Path) -> ProjectModel {
 }
 
 fn src(source: &Path, name: &str) -> String {
-    format!("{}/{name}", string(&from_native(source)))
+    format!("{}/{name}", string(&from_native_cmake(source)))
 }
 
 fn compile_source(path: &str, language: &str) -> IdeSource {
@@ -303,7 +300,7 @@ fn deploy_and_default_build_follow_cmake_rules() {
     );
     generate(VsVersion::Vs17, &result, &model, &host, &bin).expect("generate solution");
     let sln = contents(&host, &bin, "Demo.sln");
-    let guid = |name: &str| guid::for_name(&model, &string(&from_native(&bin)), name);
+    let guid = |name: &str| guid::for_name(&model, &string(&from_native_cmake(&bin)), name);
     let (lib, tool, all, package) = (
         guid("lib"),
         guid("tool"),
@@ -465,7 +462,7 @@ fn custom_commands_use_cmake_rule_files_and_parallel_policy() {
     let (source, bin) = dirs();
     let host = PureHost::new(bin.clone(), bin.join("cmake"));
     let mut model = new_model(&source, &bin);
-    let top = string(&from_native(&bin));
+    let top = string(&from_native_cmake(&bin));
     let tool = model
         .add_target(target("tool", TargetKind::Utility, ""))
         .expect("utility");
@@ -666,7 +663,7 @@ fn commands_that_share_a_main_dependency_keep_both_rules() {
             props: Default::default(),
         },
     );
-    let top = string(&from_native(&bin));
+    let top = string(&from_native_cmake(&bin));
     let tool = model
         .add_target(target("tool", TargetKind::Utility, ""))
         .expect("utility");
@@ -697,7 +694,7 @@ fn commands_that_share_a_main_dependency_keep_both_rules() {
     assert!(project.contains("cmake -E echo second"), "{project}");
     // The listfile rule runs the stamp check of CMake for its directory.
     for expected in [
-        format!("-S{} -B{top}", string(&from_native(&source))),
+        format!("-S{} -B{top}", string(&from_native_cmake(&source))),
         format!("--check-stamp-file {top}/CMakeFiles/generate.stamp --compile-no-warning-as-error"),
         "<UseUtf8Encoding>Always</UseUtf8Encoding>".to_owned(),
     ] {
@@ -809,7 +806,7 @@ fn package_default_build_is_evaluated_for_each_configuration() {
     )
     .expect("generate solution");
     let sln = contents(&host, &bin, "Demo.sln");
-    let package = guid::for_name(&model, &string(&from_native(&bin)), "PACKAGE");
+    let package = guid::for_name(&model, &string(&from_native_cmake(&bin)), "PACKAGE");
     assert!(
         sln.contains(&format!("{package}.Release|x64.Build.0")),
         "{sln}"
@@ -982,7 +979,7 @@ fn unity_builds_use_native_msbuild_unity_files() {
 
 fn native_unity_build(toolset: Option<&str>) {
     let (source, bin) = dirs();
-    let top = string(&from_native(&bin));
+    let top = string(&from_native_cmake(&bin));
     let dir = format!("{top}/CMakeFiles/tgt.dir/Unity");
     let unity = format!("{dir}/unity_0_c.c");
     let members: Vec<String> = (1..=3).map(|index| format!("{top}/s{index}.c")).collect();
@@ -1026,7 +1023,7 @@ fn native_unity_build(toolset: Option<&str>) {
 #[test]
 fn grouped_and_short_unity_builds_name_each_unity_directory() {
     let (source, bin) = dirs();
-    let top = string(&from_native(&bin));
+    let top = string(&from_native_cmake(&bin));
     // The SHORT strategy puts the unity files in `CMakeFiles/<hash>`.
     let dir = format!("{top}/CMakeFiles/9bc0d702/Unity");
     let pool_a: Vec<String> = (1..=4).map(|index| format!("{top}/s{index}.c")).collect();
@@ -1066,7 +1063,7 @@ fn grouped_and_short_unity_builds_name_each_unity_directory() {
 fn toolsets_without_native_unity_builds_exclude_unity_members_from_the_build() {
     for toolset in ["v140", "ClangCL"] {
         let (source, bin) = dirs();
-        let top = string(&from_native(&bin));
+        let top = string(&from_native_cmake(&bin));
         let unity = format!("{top}/CMakeFiles/tgt.dir/Unity/unity_0_c.c");
         let member = format!("{top}/s1.c");
         let host = PureHost::new(bin.clone(), bin.join("cmake"));
@@ -1111,7 +1108,10 @@ fn each_directory_gets_generation_stamp_files() {
     let (source, bin) = dirs();
     let host = PureHost::new(bin.clone(), bin.join("cmake"));
     let mut model = new_model(&source, &bin);
-    let (src_dir, bin_dir) = (string(&from_native(&source)), string(&from_native(&bin)));
+    let (src_dir, bin_dir) = (
+        string(&from_native_cmake(&source)),
+        string(&from_native_cmake(&bin)),
+    );
     model.dir_mut(DirId::ROOT).listfiles = vec![
         format!("{src_dir}/CMakeLists.txt").into(),
         format!("{src_dir}/cmake/extra.cmake").into(),
@@ -1169,7 +1169,7 @@ fn item_element<'a>(project: &'a str, tag: &str, path: &str) -> &'a str {
 #[test]
 fn cuda_unity_members_are_not_compiled_on_their_own() {
     let (source, bin) = dirs();
-    let top = string(&from_native(&bin));
+    let top = string(&from_native_cmake(&bin));
     let unity = format!("{top}/CMakeFiles/tgt.dir/Unity/unity_0_c.c");
     let kernel = format!("{top}/kernel.cu");
     let host = PureHost::new(bin.clone(), bin.join("cmake"));
@@ -1216,7 +1216,7 @@ fn cuda_unity_members_are_not_compiled_on_their_own() {
 #[test]
 fn short_unity_members_keep_their_hashed_object_names() {
     let (source, bin) = dirs();
-    let top = string(&from_native(&bin));
+    let top = string(&from_native_cmake(&bin));
     let unity = format!("{top}/CMakeFiles/9bc0d702/Unity/unity_0_c.c");
     let member = format!("{top}/s1.c");
     let host = PureHost::new(bin.clone(), bin.join("cmake"));
@@ -1280,4 +1280,114 @@ fn generation_stamps_are_rewritten_on_each_generation() {
     for (name, before) in files.iter().zip(first) {
         assert_ne!(modified(name), before, "{name}");
     }
+}
+
+/// The `VS10Project` cases `UnityBuildPCH` and `UnityBuildPCHShort` of CMake
+/// 4.5.1 `RunCMake`, from the model through the resolver.
+///
+/// MSVC links the object of the source that makes the precompiled header,
+/// so the header file is that object with the `.pch` extension
+/// (`cmGeneratorTarget::GetPchFile`). Visual Studio puts the object in the
+/// intermediate directory of the configuration. With the `FULL` strategy,
+/// the object is named after its source, for example `cmake_pch.obj`. With
+/// the `SHORT` strategy, the object has a hashed name.
+#[test]
+fn unity_build_pch_output_files_are_in_the_intermediate_directory()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (source, bin) = dirs();
+    let top = string(&from_native_cmake(&bin));
+    let support = "CMakeFiles/UnityBuildPCH.dir";
+    for (strategy, intermediate) in [
+        (
+            "FULL",
+            format!("{top}/UnityBuildPCH.dir/Debug/cmake_pch.pch"),
+        ),
+        ("SHORT", format!("{top}/.o/30e3d702/Debug/")),
+    ] {
+        let host = PureHost::new(bin.clone(), bin.join("cmake"));
+        let mut model = new_model(&source, &bin);
+        model.cache.insert(
+            "CMAKE_INTERMEDIATE_DIR_STRATEGY".into(),
+            CacheEntry {
+                value: strategy.into(),
+                ty: CacheType::String,
+                help: BString::default(),
+                advanced: false,
+                props: Default::default(),
+            },
+        );
+        for (name, value) in [
+            ("CMAKE_SYSTEM_NAME", "Windows"),
+            ("CMAKE_C_COMPILER", "cl.exe"),
+            ("CMAKE_C_COMPILER_ID", "MSVC"),
+            ("CMAKE_C_SOURCE_FILE_EXTENSIONS", "c"),
+            ("CMAKE_C_OUTPUT_EXTENSION", ".obj"),
+            ("CMAKE_LINK_PCH", "ON"),
+            ("CMAKE_PCH_EXTENSION", ".pch"),
+            (
+                "CMAKE_C_COMPILE_OBJECT",
+                "<CMAKE_C_COMPILER> <FLAGS> /Fo<OBJECT> -c <SOURCE>",
+            ),
+            (
+                "CMAKE_C_COMPILE_OPTIONS_CREATE_PCH",
+                "/Yc<PCH_HEADER>;/FI<PCH_HEADER>;/Fp<PCH_FILE>",
+            ),
+            (
+                "CMAKE_C_COMPILE_OPTIONS_USE_PCH",
+                "/Yu<PCH_HEADER>;/FI<PCH_HEADER>;/Fp<PCH_FILE>",
+            ),
+        ] {
+            model.global.props.set(name.into(), value.into());
+        }
+        let mut lib = target(
+            "UnityBuildPCH",
+            TargetKind::StaticLibrary,
+            "UnityBuildPCH.c",
+        );
+        lib.props.set("UNITY_BUILD".into(), "ON".into());
+        lib.usage.push(
+            UsageField::PrecompileHeaders,
+            bt(&src(&source, "UnityBuildPCH.h")),
+        );
+        model.add_target(lib)?;
+        host.seed_file(
+            &source.join("UnityBuildPCH.c"),
+            b"int f(void) { return 0; }",
+        )?;
+        host.seed_file(&source.join("UnityBuildPCH.h"), b"")?;
+        let mut configs = GenerationResult::default().configs;
+        configs.resize_with(2, Default::default);
+        for (config, name) in configs.iter_mut().zip(["Debug", "Release"]) {
+            config.0 = name.into();
+        }
+        let result = rcmake_resolve::resolve_with_options(
+            &model,
+            &host,
+            &configs,
+            &rcmake_resolve::ResolveOptions {
+                ide: Some(rcmake_resolve::ide::IdeFlavor::VisualStudio),
+                provenance: false,
+                generator_facts: None,
+            },
+        )?;
+        generate(VsVersion::Vs17, &result, &model, &host, &bin)?;
+        let project = contents(&host, &bin, "UnityBuildPCH.vcxproj");
+        let outputs: Vec<&str> = project
+            .split("<PrecompiledHeaderOutputFile")
+            .skip(1)
+            .filter_map(|tail| tail.split_once('>')?.1.split_once('<'))
+            .map(|(value, _)| value)
+            .collect();
+        assert!(!outputs.is_empty(), "{project}");
+        for output in &outputs {
+            assert!(!output.contains(support), "{strategy}: {output}\n{project}");
+            if output.contains("/Debug/") {
+                assert!(
+                    output.starts_with(&intermediate) && output.ends_with(".pch"),
+                    "{strategy}: {output} is not in {intermediate}"
+                );
+            }
+        }
+    }
+    Ok(())
 }

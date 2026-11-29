@@ -12,10 +12,7 @@ fn work_dirs() -> (std::path::PathBuf, std::path::PathBuf) {
 fn model_for(version: VsVersion, source: &Path, bin: &Path) -> ProjectModel {
     let mut model = ProjectModel::default();
     model.generator = Some(GeneratorKind::VisualStudio(version));
-    model.set_root_dirs(
-        rcmake_host::path::from_native_cmake(source),
-        rcmake_host::path::from_native_cmake(bin),
-    );
+    model.set_root_dirs(from_native_cmake(source), from_native_cmake(bin));
     model
         .dir_mut(DirId::ROOT)
         .vars
@@ -537,7 +534,7 @@ fn target_facts(
                 name: name.into(),
                 kind,
                 source_dir: Default::default(),
-                binary_dir: from_native(bin),
+                binary_dir: from_native_cmake(bin),
                 backtrace: Default::default(),
                 folder: None,
                 exclude_from_all: false,
@@ -593,8 +590,8 @@ fn sdk_style_csharp_projects_follow_the_dotnet_sdk() {
     let (source, bin) = work_dirs();
     let host = PureHost::new(bin.clone(), bin.join("cmake"));
     let mut model = model_for(VsVersion::Vs17, &source, &bin);
-    let src = from_native(&source);
-    let out = from_native(&bin);
+    let src = from_native_cmake(&source);
+    let out = from_native_cmake(&bin);
     let src = string(&src);
     let out = string(&out);
     let mut app = target("foo", TargetKind::Executable, "");
@@ -787,7 +784,7 @@ fn classic_csharp_projects_use_msbuild_targets_and_the_solution_platform() {
     let host = PureHost::new(bin.clone(), bin.join("cmake"));
     for version in [VsVersion::Vs17, VsVersion::Vs18] {
         let mut model = model_for(version, &source, &bin);
-        let src = string(&from_native(&source));
+        let src = string(&from_native_cmake(&source));
         // An explicitly empty `DOTNET_SDK` selects a classic project.
         let mut lib = target("baz", TargetKind::SharedLibrary, "");
         lib.props.set("DOTNET_SDK".into(), "".into());
@@ -850,7 +847,7 @@ fn classic_csharp_projects_use_msbuild_targets_and_the_solution_platform() {
             "<PropertyGroup Condition=\"'$(Configuration)|$(Platform)'=='Debug|x64'\" Label=\"Configuration\">",
             "</PropertyGroup>",
         );
-        let windows_out = windows(&string(&from_native(&bin)));
+        let windows_out = windows(&string(&from_native_cmake(&bin)));
         let lines = debug
             .lines()
             .skip(1)
@@ -999,7 +996,7 @@ fn check_debug_libraries(
     let (source, bin) = work_dirs();
     let host = PureHost::new(bin.clone(), bin.join("cmake"));
     let mut model = model_for(VsVersion::Vs17, &source, &bin);
-    let src = string(&from_native(&source));
+    let src = string(&from_native_cmake(&source));
     let mut policies = rcmake_diag::PolicyMap::default();
     if let Some(policy) = policy {
         policies
@@ -1195,7 +1192,7 @@ fn invalid_xml_names_fall_back_to_the_default_elements() {
     let (source, bin) = work_dirs();
     let host = PureHost::new(bin.clone(), bin.join("cmake"));
     let mut model = model_for(VsVersion::Vs17, &source, &bin);
-    let src = string(&from_native(&source));
+    let src = string(&from_native_cmake(&source));
     let app = model
         .add_target(target("app", TargetKind::Executable, ""))
         .expect("C# executable");
@@ -1284,4 +1281,97 @@ fn project_references_put_zero_check_first_then_order_by_name() {
         .get(..tail.rfind("</ProjectReference>").expect("end"))
         .unwrap_or_default();
     assert!(!tail.contains("<ReferenceOutputAssembly>"), "{all_build}");
+}
+
+/// The `VS10Project` cases `VsCSharpCustomTags` and `VsCSharpReferenceProps`
+/// of CMake 4.5.1 `RunCMake`. A C# target of type `STATIC_LIBRARY` gets a
+/// deprecation warning when CMake generates its project. CMake generates
+/// `foo2` before `foo`, because `foo` links to `foo2`.
+#[test]
+fn csharp_static_libraries_get_a_deprecation_diagnostic_in_target_order() {
+    let (source, bin) = work_dirs();
+    let src = string(&from_native_cmake(&source));
+    let setup = |cache: &[(&str, &str)]| {
+        let mut model = model_for(VsVersion::Vs17, &source, &bin);
+        for (name, value) in cache {
+            model.cache.insert((*name).into(), cache_entry(value));
+        }
+        let foo = model
+            .add_target(target("foo", TargetKind::StaticLibrary, ""))
+            .expect("foo");
+        let foo2 = model
+            .add_target(target("foo2", TargetKind::StaticLibrary, ""))
+            .expect("foo2");
+        let shared = model
+            .add_target(target("bar", TargetKind::SharedLibrary, ""))
+            .expect("bar");
+        let ide = |config: &str| IdeFacts {
+            sources: vec![ide_source(&format!("{src}/foo.cs"), Some("CSharp"))],
+            compile: vec![csharp_compile(config)],
+            ..Default::default()
+        };
+        let mut result = GenerationResult::default();
+        for (id, name, kind) in [
+            (foo, "foo", TargetKind::StaticLibrary),
+            (foo2, "foo2", TargetKind::StaticLibrary),
+            (shared, "bar", TargetKind::SharedLibrary),
+        ] {
+            target_facts(&mut result, id, name, kind, &bin, ide);
+        }
+        for fact in result.targets.iter_mut().filter(|fact| fact.id == foo) {
+            fact.dependencies.push(foo2);
+        }
+        (model, result)
+    };
+    let diagnostic = |kind: &str, name: &str, footer: &str| {
+        format!(
+            "CMake {kind} (deprecated) in CMakeLists.txt:\n  The C# target \"{name}\" is of type STATIC_LIBRARY.  This is discouraged (and\n  may be disabled in future).  Make it a SHARED library instead.\n{footer}\n\n"
+        )
+    };
+    let warning = |name: &str| {
+        diagnostic(
+            "Warning",
+            name,
+            "This warning is for project developers.  Use -Wno-author or -Wno-deprecated\nto suppress it.",
+        )
+    };
+
+    let host = PureHost::new(bin.clone(), bin.join("cmake"));
+    let (model, result) = setup(&[]);
+    generate(VsVersion::Vs17, &result, &model, &host, &bin).expect("generate");
+    assert_eq!(
+        string(&host.stream_bytes(Stream::Stderr)),
+        format!("{}{}", warning("foo2"), warning("foo"))
+    );
+
+    // `-Wno-deprecated` and `-DCMAKE_WARN_DEPRECATED=OFF` give this cache.
+    let host = PureHost::new(bin.clone(), bin.join("cmake"));
+    let (model, result) = setup(&[
+        ("CMAKE_WARN_DEPRECATED", "OFF"),
+        ("CMAKE_ERROR_DEPRECATED", "OFF"),
+    ]);
+    generate(VsVersion::Vs17, &result, &model, &host, &bin).expect("generate");
+    assert!(host.stream_bytes(Stream::Stderr).is_empty());
+
+    // `-Werror=deprecated` gives this cache. The project files are written,
+    // and then the generate step fails.
+    let host = PureHost::new(bin.clone(), bin.join("cmake"));
+    let (model, result) = setup(&[
+        ("CMAKE_WARN_DEPRECATED", "ON"),
+        ("CMAKE_ERROR_DEPRECATED", "ON"),
+    ]);
+    let error = generate(VsVersion::Vs17, &result, &model, &host, &bin)
+        .expect_err("a deprecation error fails the generate step");
+    let footer = "This error is for project developers.  Use -Wno-error=author or\n-Wno-error=deprecated to suppress it.";
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "{}{}",
+            diagnostic("Error", "foo2", footer),
+            diagnostic("Error", "foo", footer)
+        )
+    );
+    assert!(host.stream_bytes(Stream::Stderr).is_empty());
+    assert!(exists(&host, &bin.join("foo.csproj")));
+    assert!(exists(&host, &bin.join("Project.sln")));
 }

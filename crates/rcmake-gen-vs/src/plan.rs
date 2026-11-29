@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
-use rcmake_base::{list, truth};
+use rcmake_base::{BString, list, truth};
 use rcmake_gen_common::{
     GenError, glob,
     ide::{
@@ -9,7 +9,7 @@ use rcmake_gen_common::{
         rerun_inputs, targets_for_root_indexed, utility_targets,
     },
 };
-use rcmake_host::Host;
+use rcmake_host::{Host, Stream};
 use rcmake_model::{
     CommandId, CustomCommand, CustomCommandKind, DirId, GeneratorKind, ProjectModel, Target,
     TargetId, TargetKind, VsVersion,
@@ -135,6 +135,9 @@ pub(super) struct SolutionPlan<'a> {
     pub(super) inputs: Vec<String>,
     pub(super) solutions: Vec<Solution>,
     pub(super) regenerate: bool,
+    /// The rendered deprecation errors of the targets. The generate step
+    /// fails after it writes the files.
+    pub(super) deprecation_errors: BString,
 }
 
 /// The kind of project file behind one solution project.
@@ -344,6 +347,9 @@ pub(super) fn plan<'a>(
         &utilities,
         &scoped_targets,
     )?;
+    // CMake issues the target diagnostics when it generates the target
+    // projects, before it writes the solutions.
+    let deprecation_errors = warn_csharp_static_libraries(host, model, &projects);
     let regenerate = utilities.root.contains_key("ZERO_CHECK");
     let mut inputs = regeneration_inputs(result, &settings);
     if regenerate && glob::write_verification(Some(model), bin, host)? {
@@ -376,7 +382,92 @@ pub(super) fn plan<'a>(
         inputs,
         solutions,
         regenerate,
+        deprecation_errors,
     })
+}
+
+/// Issue the deprecation diagnostic of each C# target of type
+/// `STATIC_LIBRARY`, as CMake does when it generates the project of the
+/// target (`cmVisualStudio10TargetGenerator::Generate`).
+///
+/// Write each warning to standard error, and return the text of the errors.
+fn warn_csharp_static_libraries(
+    host: &dyn Host,
+    model: &ProjectModel,
+    projects: &[Project],
+) -> BString {
+    let mut errors = BString::default();
+    for index in generation_order(model, projects) {
+        let Some(project) = projects.get(index) else {
+            continue;
+        };
+        let Some(target) = project.target.and_then(|id| model.target(id)) else {
+            continue;
+        };
+        if project.flavor != Flavor::CSharp || target.kind != TargetKind::StaticLibrary {
+            continue;
+        }
+        let body = format!(
+            "The C# target \"{}\" is of type STATIC_LIBRARY. This is discouraged (and may be disabled in future). Make it a SHARED library instead.",
+            project.name
+        );
+        match diag::deprecation(model, target.dir, body) {
+            Some(diagnostic) if diagnostic.error => errors.extend_from_slice(&diagnostic.text),
+            Some(diagnostic) => host.write_out(Stream::Stderr, &diagnostic.text),
+            None => {}
+        }
+    }
+    errors
+}
+
+/// Return the indices of the target projects in the order in which CMake
+/// generates them.
+///
+/// CMake generates the targets of one directory after the other
+/// (`cmLocalVisualStudio7Generator::Generate`). In a directory, a target
+/// comes after the targets that it depends on
+/// (`cmGlobalGenerator::ComputeTargetOrder`). Other targets keep the order
+/// in which the project creates them.
+fn generation_order(model: &ProjectModel, projects: &[Project]) -> Vec<usize> {
+    let ranks: HashMap<DirId, usize> = model
+        .dirs()
+        .enumerate()
+        .map(|(rank, (id, _))| (id, rank))
+        .collect();
+    let mut targets: Vec<(usize, usize)> = projects
+        .iter()
+        .enumerate()
+        .filter_map(|(index, project)| {
+            let target = model.target(project.target?)?;
+            Some((*ranks.get(&target.dir)?, index))
+        })
+        .collect();
+    targets.sort_unstable();
+    let mut visited = vec![false; projects.len()];
+    let mut order = vec![usize::MAX; projects.len()];
+    let mut next = 0_usize;
+    for &(_, root) in &targets {
+        let mut stack = vec![(root, false)];
+        while let Some((index, finished)) = stack.pop() {
+            if finished {
+                if let Some(slot) = order.get_mut(index) {
+                    *slot = next;
+                    next += 1;
+                }
+                continue;
+            }
+            match visited.get_mut(index) {
+                Some(seen) if !*seen => *seen = true,
+                _ => continue,
+            }
+            stack.push((index, true));
+            if let Some(project) = projects.get(index) {
+                stack.extend(project.dependencies.iter().rev().map(|&dep| (dep, false)));
+            }
+        }
+    }
+    targets.sort_by_key(|&(rank, index)| (rank, order.get(index).copied().unwrap_or(usize::MAX)));
+    targets.into_iter().map(|(_, index)| index).collect()
 }
 
 fn target_projects(

@@ -275,9 +275,101 @@ fn recipe_invocation(
             recipe.push(b')');
         }
     } else if let Some(command) = shell_invocation_for(dialect, invocation) {
-        make_recipe_text_for(dialect, &mut recipe, &command)?;
+        if dialect.is_nmake() && !custom && command.contains(&b'\n') {
+            nmake_rule_text(&mut recipe, &command)?;
+        } else {
+            make_recipe_text_for(dialect, &mut recipe, &command)?;
+        }
     }
     Ok((!recipe.is_empty()).then_some(recipe))
+}
+
+/// Write an NMake compile or link command, which can contain NMake inline files.
+///
+/// For `NMake Makefiles`, CMake sets `CMAKE_START_TEMP_FILE` to `@<<` and a
+/// line feed, and `CMAKE_END_TEMP_FILE` to a line feed and `<<`. CMake writes
+/// the rule command with these line feeds, and `nmake` writes the lines
+/// between the markers to a temporary file. A line feed is valid only in a
+/// complete inline file block. Thus no line of the command becomes a line of
+/// the makefile.
+fn nmake_rule_text(out: &mut Vec<u8>, text: &[u8]) -> Result<(), GenError> {
+    if !inline_blocks_complete(text) {
+        return Err(invalid_graph("invalid byte in recipe"));
+    }
+    for (index, line) in text.split(|&byte| byte == b'\n').enumerate() {
+        if index != 0 {
+            out.push(b'\n');
+        }
+        make_recipe_text_for(MakeDialect::NMake, out, line)?;
+    }
+    Ok(())
+}
+
+/// Return whether each line feed of `text` is in a complete NMake inline file block.
+///
+/// Each `<<` on the command line opens one block. An optional file name
+/// and more command arguments can follow an opener. The text of the blocks follows on the
+/// next lines, in the order of the markers. A line that starts with `<<`
+/// closes one block, and a `KEEP` or `NOKEEP` keyword can follow the marker.
+/// After the closing marker of the last block, the command continues on the
+/// same line and can open more blocks. The last line must not open a block.
+fn inline_blocks_complete(text: &[u8]) -> bool {
+    let mut open = 0_usize;
+    let mut lines = text.split(|&byte| byte == b'\n').peekable();
+    while let Some(line) = lines.next() {
+        let command = if open == 0 {
+            line
+        } else if let Some(marker) = line.strip_prefix(b"<<") {
+            open -= 1;
+            let rest = without_keep_keyword(marker);
+            if open > 0 {
+                // The closing line of a block before the last block has only the marker.
+                if !rest.iter().all(|&byte| matches!(byte, b' ' | b'\t')) {
+                    return false;
+                }
+                continue;
+            }
+            rest
+        } else {
+            continue;
+        };
+        let markers = inline_markers(command);
+        if lines.peek().is_none() {
+            return markers == 0;
+        }
+        if markers == 0 {
+            return false;
+        }
+        open = markers;
+    }
+    open == 0
+}
+
+/// Count the inline file openers on one command line.
+fn inline_markers(mut line: &[u8]) -> usize {
+    let mut markers = 0;
+    while let Some(start) = line.find(b"<<") {
+        line = line.get(start + 2..).unwrap_or_default();
+        markers += 1;
+    }
+    markers
+}
+
+/// Remove a `KEEP` or `NOKEEP` keyword in any case from the start of `text`.
+fn without_keep_keyword(text: &[u8]) -> &[u8] {
+    for word in [b"NOKEEP".as_slice(), b"KEEP"] {
+        let rest = text.get(word.len()..).unwrap_or_default();
+        if text
+            .get(..word.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(word))
+            && rest
+                .first()
+                .is_none_or(|&byte| !byte.is_ascii_alphanumeric() && byte != b'_')
+        {
+            return rest;
+        }
+    }
+    text
 }
 
 fn write_custom_arguments(

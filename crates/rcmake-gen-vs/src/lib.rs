@@ -18,7 +18,7 @@ use rcmake_gen_common::{
     compile_commands_native::{ConfigDatabase, MultiConfigCompileDatabase},
     write_output,
 };
-use rcmake_host::{FileKind, Follow, Host, Stream, SystemInfo, path::from_native};
+use rcmake_host::{FileKind, Follow, Host, Stream, SystemInfo, path::from_native_cmake};
 use rcmake_model::{DirId, ParsedToolset, ProjectModel, Target, TargetId, VsVersion};
 use rcmake_resolve::{GenerationResult, usage::UsageResolver};
 
@@ -175,12 +175,17 @@ pub fn generate_with_compile_db(
         )?;
     }
     // CMake prints each error when it finds it and fails the generate step at
-    // the end. The caller prints the last error.
+    // the end. The caller prints the last error. The deprecation errors come
+    // first, because CMake issues them when it starts a target.
     if let Some((last, others)) = errors.split_last() {
+        host.write_out(Stream::Stderr, &plan.deprecation_errors);
         for error in others {
             host.write_out(Stream::Stderr, format!("CMake Error: {error}\n").as_bytes());
         }
         return Err(GenError::Invalid(last.as_str().into()));
+    }
+    if !plan.deprecation_errors.is_empty() {
+        return Err(GenError::Invalid(plan.deprecation_errors));
     }
     let db = databases.map(|configs| MultiConfigCompileDatabase {
         configs,
@@ -383,7 +388,7 @@ impl Settings {
         }
         let mut unique = BTreeSet::new();
         configs.retain(|name| unique.insert(name.to_ascii_lowercase()));
-        let bin = string(&from_native(bin));
+        let bin = string(&from_native_cmake(bin));
         let cuda_toolset = toolset.and_then(|toolset| toolset.cuda.as_ref());
         let cuda_toolkit = var(b"CMAKE_VS_PLATFORM_TOOLSET_CUDA_CUSTOM_DIR")
             .or_else(|| {
@@ -420,7 +425,7 @@ impl Settings {
             .or_else(|| {
                 rcmake_host::discover_cmake_root(host, result.metadata.cmake_command.as_ref())
                     .1
-                    .map(|root| string(&from_native(&root)))
+                    .map(|root| string(&from_native_cmake(&root)))
             })
             .map(|root| join(&root, "Templates/MSBuild"));
         let executable = |primary: Option<&BString>, key: &[u8], default: &str| {

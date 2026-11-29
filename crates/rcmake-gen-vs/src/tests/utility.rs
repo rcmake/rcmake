@@ -25,11 +25,11 @@ fn check_environment_var() -> Result<(PureHost, String, String, String), Box<dyn
     let (source, bin) = dirs();
     let host = PureHost::new(bin.clone(), bin.join("cmake"));
     host.create_dir_all(&bin)?;
-    let source_dir = string(&from_native(&source));
-    let bin_dir = string(&from_native(&bin));
+    let source_dir = string(&from_native_cmake(&source));
+    let bin_dir = string(&from_native_cmake(&bin));
     let mut model = ProjectModel::default();
     model.generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
-    model.set_root_dirs(from_native(&source), from_native(&bin));
+    model.set_root_dirs(from_native_cmake(&source), from_native_cmake(&bin));
     let root = model.dir_mut(DirId::ROOT);
     for (name, value) in [
         ("CMAKE_VS_PLATFORM_NAME", "x64"),
