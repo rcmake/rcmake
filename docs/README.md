@@ -74,6 +74,7 @@ Use this index to find guides, flag references, architecture notes, and verifica
   - [Hard bugs differential testing exposed](BUILD_WRITEUP.md#hard-bugs-differential-testing-exposed)
   - [Scorecard and limitations](BUILD_WRITEUP.md#scorecard-and-limitations)
   - [One command for each claim](BUILD_WRITEUP.md#one-command-for-each-claim)
+- [My reflections](REFLECTIONS.md). Seven-day build log, token burn ledger, model roles, delegation loops, and takeaways.
 - [Contributing](../CONTRIBUTING.md). Coding standards, clean-room boundary, and local gate commands.
 - [Contributors](../CONTRIBUTORS.md). Maintainers and attributions.
 - [Security policy](../SECURITY.md). Vulnerability reporting process.
