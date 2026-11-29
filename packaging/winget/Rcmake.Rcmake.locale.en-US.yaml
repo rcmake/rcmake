@@ -3,7 +3,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
 
 PackageIdentifier: Rcmake.Rcmake
-PackageVersion: 0.2.1
+PackageVersion: 0.2.2
 PackageLocale: en-US
 Publisher: Rcmake Contributors
 PublisherUrl: https://github.com/rcmake
@@ -11,12 +11,12 @@ PublisherSupportUrl: https://github.com/rcmake/rcmake/issues
 PackageName: rcmake
 PackageUrl: https://rcmake.github.io/rcmake/
 License: MIT OR Apache-2.0
-LicenseUrl: https://github.com/rcmake/rcmake/blob/v0.2.1/LICENSE-MIT
+LicenseUrl: https://github.com/rcmake/rcmake/blob/v0.2.2/LICENSE-MIT
 Copyright: Copyright (c) Rcmake Contributors
 ShortDescription: Native Rust drop-in replacement for CMake 4.5.1
 Description: >-
-  rcmake is an independent reimplementation of CMake 4.5.1 in safe Rust.
-  It ships cmake, ctest, cpack, and the rcmake-lsp language server alongside
+  rcmake is an independent reimplementation of CMake 4.5.1 in Rust.
+  It ships cmake, ctest, cpack, ccmake, and the rcmake-lsp language server alongside
   the isolated rcmake-verify parity checker and bundled CMake 4.5.1 modules.
   Default portable aliases expose rcmake, rcmake-lsp, and rcmake-verify
   without conflicting with an existing CMake installation.
@@ -31,7 +31,7 @@ Tags:
   - lsp
   - ninja
   - rust
-ReleaseNotesUrl: https://github.com/rcmake/rcmake/releases/tag/v0.2.1
+ReleaseNotesUrl: https://github.com/rcmake/rcmake/releases/tag/v0.2.2
 Documentations:
   - DocumentLabel: Documentation
     DocumentUrl: https://rcmake.github.io/rcmake/

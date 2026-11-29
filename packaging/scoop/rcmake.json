@@ -1,13 +1,13 @@
 {
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Native Rust drop-in replacement for CMake 4.5.1",
   "homepage": "https://rcmake.github.io/rcmake/",
   "license": "MIT OR Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/rcmake/rcmake/releases/download/v0.2.1/rcmake-0.2.1-x86_64-pc-windows-msvc.zip",
-      "hash": "802759ec7abd5b5bb33c05c9debdab03c8a75ef23c7d590905d9fa8b999a9559",
-      "extract_dir": "rcmake-0.2.1-x86_64-pc-windows-msvc"
+      "url": "https://github.com/rcmake/rcmake/releases/download/v0.2.2/rcmake-0.2.2-x86_64-pc-windows-msvc.zip",
+      "hash": "f8393ed2293904ea5032e12cc3b5e81391fe53caf95e07c17a796cdcb58ecc45",
+      "extract_dir": "rcmake-0.2.2-x86_64-pc-windows-msvc"
     }
   },
   "bin": [

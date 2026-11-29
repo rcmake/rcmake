@@ -3,19 +3,19 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 
 PackageIdentifier: Rcmake.Rcmake
-PackageVersion: 0.2.1
+PackageVersion: 0.2.2
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
-  - RelativeFilePath: rcmake-0.2.1-x86_64-pc-windows-msvc\bin\rcmake.exe
+  - RelativeFilePath: rcmake-0.2.2-x86_64-pc-windows-msvc\bin\rcmake.exe
     PortableCommandAlias: rcmake
-  - RelativeFilePath: rcmake-0.2.1-x86_64-pc-windows-msvc\bin\rcmake-lsp.exe
+  - RelativeFilePath: rcmake-0.2.2-x86_64-pc-windows-msvc\bin\rcmake-lsp.exe
     PortableCommandAlias: rcmake-lsp
-  - RelativeFilePath: rcmake-0.2.1-x86_64-pc-windows-msvc\bin\rcmake-verify.exe
+  - RelativeFilePath: rcmake-0.2.2-x86_64-pc-windows-msvc\bin\rcmake-verify.exe
     PortableCommandAlias: rcmake-verify
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/rcmake/rcmake/releases/download/v0.2.1/rcmake-0.2.1-x86_64-pc-windows-msvc.zip
-    InstallerSha256: 802759EC7ABD5B5BB33C05C9DEBDAB03C8A75EF23C7D590905D9FA8B999A9559
+    InstallerUrl: https://github.com/rcmake/rcmake/releases/download/v0.2.2/rcmake-0.2.2-x86_64-pc-windows-msvc.zip
+    InstallerSha256: F8393ED2293904EA5032E12CC3B5E81391FE53CAF95E07C17A796CDCB58ECC45
 ManifestType: installer
 ManifestVersion: 1.9.0

@@ -4,7 +4,7 @@
 class Rcmake < Formula
   desc "Native Rust drop-in replacement for CMake 4.5.1"
   homepage "https://rcmake.github.io/rcmake/"
-  version "0.2.1"
+  version "0.2.2"
   license any_of: ["MIT", "Apache-2.0"]
 
   livecheck do
@@ -16,20 +16,20 @@ class Rcmake < Formula
     depends_on arch: :arm64
 
     on_arm do
-      url "https://github.com/rcmake/rcmake/releases/download/v0.2.1/rcmake-0.2.1-aarch64-apple-darwin.tar.gz"
-      sha256 "f24156707985438009dcc5b7811c0abc90b3c8bd0b9c17baab1c2816719651c7"
+      url "https://github.com/rcmake/rcmake/releases/download/v0.2.2/rcmake-0.2.2-aarch64-apple-darwin.tar.gz"
+      sha256 "0ff59ba1bab26df807de8e02f59d481cc71f3f698c962d9ddd362b98761f9dbc"
     end
   end
 
   on_linux do
     on_intel do
-      url "https://github.com/rcmake/rcmake/releases/download/v0.2.1/rcmake-0.2.1-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "0c933e9854bba80563fcfd119d20001ff4bff1e6b7a4f3c1872a27d08580dd20"
+      url "https://github.com/rcmake/rcmake/releases/download/v0.2.2/rcmake-0.2.2-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "ce58667e7b40ee2c367e565fbc15bdd421697051d53959803cdf6deb6feee089"
     end
 
     on_arm do
-      url "https://github.com/rcmake/rcmake/releases/download/v0.2.1/rcmake-0.2.1-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "7790a3a77a7c17bd4ff309a55eb0ef7d76d91bd4832533041dfdd13931abcae7"
+      url "https://github.com/rcmake/rcmake/releases/download/v0.2.2/rcmake-0.2.2-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "add0b5c72f50323da695139f6f320feed336f4baa0ac00b26366c9634f2292db"
     end
   end
 
