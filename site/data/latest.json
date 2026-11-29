@@ -1,99 +1,99 @@
 {
   "$schema": "./dashboard.schema.json",
   "schemaVersion": 1,
-  "generatedAt": "2026-11-28T05:28:00Z",
-  "commit": "2a16da12e77c7d0c982fbe075db05873b9785e9e",
-  "rcmakeVersion": "0.2.1",
+  "generatedAt": "2026-11-29T16:06:20Z",
+  "commit": "0e9111c5887f644078ad565814cd061505ef4ce0",
+  "rcmakeVersion": "0.2.2",
   "targetCmakeVersion": "4.5.1",
   "statusNote": "CI reports 6 of 6 completed runs as successful. Open runs total 0.",
   "tracks": {
     "coreConformance": {
       "label": "Core suites",
-      "status": "fail",
+      "status": "pass",
       "suitesTotal": 62,
-      "suitesAt100": 46,
-      "casesPassed": 8539,
-      "casesTotal": 8748,
-      "passRate": 97.61,
+      "suitesAt100": 62,
+      "casesPassed": 10695,
+      "casesTotal": 10695,
+      "passRate": 100.0,
       "note": "Case counts include each reported OS run of a matching suite.",
       "highlights": [
         {
           "suite": "CommandLine",
-          "passed": 1168,
-          "total": 1196,
-          "status": "fail"
+          "passed": 1200,
+          "total": 1200,
+          "status": "pass"
         },
         {
           "suite": "CMakePresets",
-          "passed": 620,
+          "passed": 628,
           "total": 628,
-          "status": "fail"
+          "status": "pass"
         },
         {
           "suite": "CTestCommandLine",
-          "passed": 580,
+          "passed": 606,
           "total": 606,
-          "status": "fail"
+          "status": "pass"
         },
         {
           "suite": "CPack",
-          "passed": 1012,
-          "total": 1027,
-          "status": "fail"
+          "passed": 1378,
+          "total": 1378,
+          "status": "pass"
         },
         {
           "suite": "CommandLineTar",
-          "passed": 182,
-          "total": 182,
+          "passed": 273,
+          "total": 273,
           "status": "pass"
         },
         {
           "suite": "File_Archive",
-          "passed": 130,
-          "total": 130,
+          "passed": 195,
+          "total": 195,
           "status": "pass"
         },
         {
           "suite": "Instrumentation",
-          "passed": 311,
-          "total": 324,
-          "status": "fail"
+          "passed": 480,
+          "total": 480,
+          "status": "pass"
         },
         {
           "suite": "SarifOutput",
-          "passed": 14,
-          "total": 14,
+          "passed": 21,
+          "total": 21,
           "status": "pass"
         },
         {
           "suite": "cmake_language",
-          "passed": 364,
-          "total": 364,
+          "passed": 546,
+          "total": 546,
           "status": "pass"
         },
         {
           "suite": "GoogleTest",
-          "passed": 359,
-          "total": 360,
-          "status": "fail"
+          "passed": 369,
+          "total": 369,
+          "status": "pass"
         }
       ]
     },
     "policies": {
       "label": "Policies (CMP0066-CMP0226)",
-      "status": "fail",
+      "status": "pass",
       "baselineAlwaysNew": "CMP0000-CMP0065",
       "activeRange": "CMP0066-CMP0226",
       "suitesTotal": 35,
-      "suitesPassed": 30,
-      "casesPassed": 911,
-      "casesTotal": 932,
-      "passRate": 97.75,
+      "suitesPassed": 35,
+      "casesPassed": 1208,
+      "casesTotal": 1208,
+      "passRate": 100.0,
       "note": "Case counts include each reported OS run of a matching suite."
     },
     "runCmakeOs": {
       "label": "Tests/RunCMake by OS",
-      "status": "fail",
+      "status": "pass",
       "note": "Results from the OS reports.",
       "platforms": [
         {
@@ -101,56 +101,56 @@
           "name": "macOS arm64",
           "toolchain": "AppleClang + Ninja, Unix Makefiles, Xcode",
           "suitesTotal": 371,
-          "suitesPassed": 348,
-          "casesPassed": 9641,
+          "suitesPassed": 371,
+          "casesPassed": 9706,
           "casesTotal": 9706,
-          "passRate": 99.33,
+          "passRate": 100.0,
           "status": "pass",
           "note": "Full OS report: 371 suites completed (minimum 371).",
           "expectedSuites": 371,
           "completedSuites": 371,
-          "partial": false,
-          "reportedSuites": 371
+          "reportedSuites": 371,
+          "partial": false
         },
         {
           "id": "linux-x86_64",
           "name": "Linux x86_64",
           "toolchain": "GCC + Clang + Ninja, Unix Makefiles",
           "suitesTotal": 362,
-          "suitesPassed": 341,
-          "casesPassed": 9310,
+          "suitesPassed": 362,
+          "casesPassed": 9373,
           "casesTotal": 9373,
-          "passRate": 99.33,
+          "passRate": 100.0,
           "status": "pass",
           "note": "Full OS report: 362 suites completed (minimum 362).",
           "expectedSuites": 362,
           "completedSuites": 362,
-          "partial": false,
-          "reportedSuites": 362
+          "reportedSuites": 362,
+          "partial": false
         },
         {
           "id": "windows-x86_64",
           "name": "Windows x86_64",
           "toolchain": "MSVC with Ninja and Visual Studio 17 and 18",
-          "suitesTotal": 367,
-          "suitesPassed": 68,
-          "casesPassed": 2401,
-          "casesTotal": 2692,
-          "passRate": 89.19,
-          "status": "fail",
-          "note": "Partial OS report: 122 of 367 expected suites reported (115 complete, 7 incomplete).",
-          "expectedSuites": 367,
-          "completedSuites": 115,
-          "partial": true,
-          "reportedSuites": 122
+          "suitesTotal": 366,
+          "suitesPassed": 366,
+          "casesPassed": 8874,
+          "casesTotal": 8874,
+          "passRate": 100.0,
+          "status": "pass",
+          "note": "Full OS report: 366 suites completed (minimum 366).",
+          "expectedSuites": 366,
+          "completedSuites": 366,
+          "reportedSuites": 366,
+          "partial": false
         }
       ]
     },
     "bossFight": {
       "label": "Large projects",
-      "status": "fail",
+      "status": "pass",
       "projectsTotal": 10,
-      "l1Passed": 2,
+      "l1Passed": 10,
       "l2Passed": 10,
       "note": "L1 compares configure output. L2 compares Ninja dry-run commands. L3 builds targets. L4 runs tests and install checks.",
       "projects": [
@@ -192,7 +192,7 @@
             "CommonCore",
             "FiltersCore"
           ],
-          "l1": "fail",
+          "l1": "pass",
           "l2": "pass",
           "l3": "pending",
           "l4": "pending"
@@ -206,7 +206,7 @@
             "Core",
             "Network"
           ],
-          "l1": "fail",
+          "l1": "pass",
           "l2": "pass",
           "l3": "pending",
           "l4": "pending"
@@ -219,7 +219,7 @@
           "targets": [
             "clang"
           ],
-          "l1": "fail",
+          "l1": "pass",
           "l2": "pass",
           "l3": "pending",
           "l4": "pending"
@@ -232,7 +232,7 @@
           "targets": [
             "torch_cpu"
           ],
-          "l1": "fail",
+          "l1": "pass",
           "l2": "pass",
           "l3": "pending",
           "l4": "pending"
@@ -245,7 +245,7 @@
           "targets": [
             "KF6CoreAddons"
           ],
-          "l1": "fail",
+          "l1": "pass",
           "l2": "pass",
           "l3": "pending",
           "l4": "pending"
@@ -258,7 +258,7 @@
           "targets": [
             "boost_filesystem"
           ],
-          "l1": "fail",
+          "l1": "pass",
           "l2": "pass",
           "l3": "pending",
           "l4": "pending"
@@ -271,7 +271,7 @@
           "targets": [
             "rclcpp"
           ],
-          "l1": "fail",
+          "l1": "pass",
           "l2": "pass",
           "l3": "pending",
           "l4": "pending"
@@ -284,7 +284,7 @@
           "targets": [
             "blender"
           ],
-          "l1": "fail",
+          "l1": "pass",
           "l2": "pass",
           "l3": "pending",
           "l4": "pending"
@@ -297,9 +297,9 @@
       "label": "Blind holdout (240 sealed repositories)",
       "sealed": true,
       "status": "fail",
-      "reposTotal": 79,
-      "reposPassed": 31,
-      "passRate": 39.24,
+      "reposTotal": 80,
+      "reposPassed": 44,
+      "passRate": 55.0,
       "policy": "Blind holdout corpus. Holdout entries are never inspected during development, and dashboard reports and receipts publish only aggregate pass rates and failure category counts.",
       "note": "Repository counts from the blind holdout report.",
       "categories": [
@@ -348,61 +348,62 @@
       ],
       "levelPassRates": {
         "L1": {
-          "passed": 31,
-          "eligible": 79,
-          "passRate": 39.24
+          "passed": 44,
+          "eligible": 80,
+          "passRate": 55.0
         }
       },
       "failureCategories": {
         "configure": 3,
-        "find-module": 1,
-        "generator": 34,
-        "oracle-red": 151,
-        "policy": 10,
+        "evaluation": 1,
+        "find-module": 2,
+        "generator": 22,
+        "oracle-red": 153,
+        "policy": 9,
         "source": 2,
-        "timeout": 8
+        "timeout": 4
       }
     },
     "vcpkgMatrix": {
       "label": "vcpkg CMake port comparisons (64 shards)",
-      "status": "fail",
+      "status": "pass",
       "shardsTotal": 64,
       "shardsCompleted": 64,
-      "shardsPassed": 34,
-      "portsTotal": 1529,
-      "portsPassed": 1488,
-      "passRate": 97.32,
-      "note": "The pass rate uses 1,529 scored CMake ports. 2,621 / 2,621 expected ports inspected in the reported shards.",
+      "shardsPassed": 64,
+      "portsTotal": 1520,
+      "portsPassed": 1520,
+      "passRate": 100.0,
+      "note": "The pass rate uses 1,520 scored CMake ports. 2,621 / 2,621 expected ports inspected in the reported shards.",
       "shards": [
         {
           "shard": 0,
           "status": "pass",
-          "portsTotal": 24,
-          "portsPassed": 24,
+          "portsTotal": 23,
+          "portsPassed": 23,
           "portsFailed": 0,
-          "durationSeconds": 4159.378,
-          "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
+          "durationSeconds": 3415.003,
+          "note": "23 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 1,
-          "status": "fail",
-          "portsTotal": 19,
-          "portsPassed": 18,
-          "portsFailed": 1,
-          "durationSeconds": 5493.109,
-          "note": "19 scored CMake ports. 41 / 41 expected ports inspected.",
+          "status": "pass",
+          "portsTotal": 21,
+          "portsPassed": 21,
+          "portsFailed": 0,
+          "durationSeconds": 4446.542,
+          "note": "21 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 2,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 27,
-          "portsPassed": 26,
-          "portsFailed": 1,
-          "durationSeconds": 4011.758,
+          "portsPassed": 27,
+          "portsFailed": 0,
+          "durationSeconds": 3977.454,
           "note": "27 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -410,11 +411,11 @@
         {
           "shard": 3,
           "status": "pass",
-          "portsTotal": 23,
-          "portsPassed": 23,
+          "portsTotal": 24,
+          "portsPassed": 24,
           "portsFailed": 0,
-          "durationSeconds": 4806.262,
-          "note": "23 scored CMake ports. 41 / 41 expected ports inspected.",
+          "durationSeconds": 4245.071,
+          "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
@@ -424,18 +425,18 @@
           "portsTotal": 24,
           "portsPassed": 24,
           "portsFailed": 0,
-          "durationSeconds": 3030.169,
+          "durationSeconds": 2864.306,
           "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 5,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 24,
-          "portsPassed": 23,
-          "portsFailed": 1,
-          "durationSeconds": 5380.554,
+          "portsPassed": 24,
+          "portsFailed": 0,
+          "durationSeconds": 5400.067,
           "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -443,33 +444,33 @@
         {
           "shard": 6,
           "status": "pass",
-          "portsTotal": 20,
-          "portsPassed": 20,
+          "portsTotal": 19,
+          "portsPassed": 19,
           "portsFailed": 0,
-          "durationSeconds": 4520.016,
-          "note": "20 scored CMake ports. 41 / 41 expected ports inspected.",
+          "durationSeconds": 4947.165,
+          "note": "19 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 7,
           "status": "pass",
-          "portsTotal": 17,
-          "portsPassed": 17,
+          "portsTotal": 15,
+          "portsPassed": 15,
           "portsFailed": 0,
-          "durationSeconds": 5126.692,
-          "note": "17 scored CMake ports. 41 / 41 expected ports inspected.",
+          "durationSeconds": 5889.136,
+          "note": "15 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 8,
-          "status": "fail",
-          "portsTotal": 18,
-          "portsPassed": 17,
-          "portsFailed": 1,
-          "durationSeconds": 4659.455,
-          "note": "18 scored CMake ports. 41 / 41 expected ports inspected.",
+          "status": "pass",
+          "portsTotal": 16,
+          "portsPassed": 16,
+          "portsFailed": 0,
+          "durationSeconds": 5905.576,
+          "note": "16 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
@@ -479,7 +480,7 @@
           "portsTotal": 24,
           "portsPassed": 24,
           "portsFailed": 0,
-          "durationSeconds": 5082.66,
+          "durationSeconds": 4857.452,
           "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -487,11 +488,11 @@
         {
           "shard": 10,
           "status": "pass",
-          "portsTotal": 25,
-          "portsPassed": 25,
+          "portsTotal": 24,
+          "portsPassed": 24,
           "portsFailed": 0,
-          "durationSeconds": 4939.401,
-          "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
+          "durationSeconds": 5482.769,
+          "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
@@ -501,7 +502,7 @@
           "portsTotal": 28,
           "portsPassed": 28,
           "portsFailed": 0,
-          "durationSeconds": 4426.017,
+          "durationSeconds": 4386.516,
           "note": "28 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -509,11 +510,11 @@
         {
           "shard": 12,
           "status": "pass",
-          "portsTotal": 23,
-          "portsPassed": 23,
+          "portsTotal": 24,
+          "portsPassed": 24,
           "portsFailed": 0,
-          "durationSeconds": 3670.103,
-          "note": "23 scored CMake ports. 41 / 41 expected ports inspected.",
+          "durationSeconds": 5624.049,
+          "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
@@ -523,7 +524,7 @@
           "portsTotal": 21,
           "portsPassed": 21,
           "portsFailed": 0,
-          "durationSeconds": 6175.09,
+          "durationSeconds": 6637.389,
           "note": "21 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -531,11 +532,11 @@
         {
           "shard": 14,
           "status": "pass",
-          "portsTotal": 26,
-          "portsPassed": 26,
+          "portsTotal": 28,
+          "portsPassed": 28,
           "portsFailed": 0,
-          "durationSeconds": 4903.254,
-          "note": "26 scored CMake ports. 41 / 41 expected ports inspected.",
+          "durationSeconds": 3661.247,
+          "note": "28 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
@@ -545,7 +546,7 @@
           "portsTotal": 22,
           "portsPassed": 22,
           "portsFailed": 0,
-          "durationSeconds": 4592.984,
+          "durationSeconds": 4382.581,
           "note": "22 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -556,7 +557,7 @@
           "portsTotal": 25,
           "portsPassed": 25,
           "portsFailed": 0,
-          "durationSeconds": 2782.246,
+          "durationSeconds": 2549.434,
           "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -567,19 +568,19 @@
           "portsTotal": 20,
           "portsPassed": 20,
           "portsFailed": 0,
-          "durationSeconds": 5265.646,
+          "durationSeconds": 5023.431,
           "note": "20 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 18,
-          "status": "fail",
-          "portsTotal": 24,
-          "portsPassed": 23,
-          "portsFailed": 1,
-          "durationSeconds": 4670.773,
-          "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
+          "status": "pass",
+          "portsTotal": 25,
+          "portsPassed": 25,
+          "portsFailed": 0,
+          "durationSeconds": 3438.74,
+          "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
@@ -589,7 +590,7 @@
           "portsTotal": 28,
           "portsPassed": 28,
           "portsFailed": 0,
-          "durationSeconds": 2787.768,
+          "durationSeconds": 2614.921,
           "note": "28 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -597,11 +598,11 @@
         {
           "shard": 20,
           "status": "pass",
-          "portsTotal": 17,
-          "portsPassed": 17,
+          "portsTotal": 18,
+          "portsPassed": 18,
           "portsFailed": 0,
-          "durationSeconds": 4759.62,
-          "note": "17 scored CMake ports. 41 / 41 expected ports inspected.",
+          "durationSeconds": 4200.682,
+          "note": "18 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
@@ -611,7 +612,7 @@
           "portsTotal": 24,
           "portsPassed": 24,
           "portsFailed": 0,
-          "durationSeconds": 2911.793,
+          "durationSeconds": 4543.314,
           "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -622,7 +623,7 @@
           "portsTotal": 25,
           "portsPassed": 25,
           "portsFailed": 0,
-          "durationSeconds": 3465.981,
+          "durationSeconds": 3342.585,
           "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -633,7 +634,7 @@
           "portsTotal": 27,
           "portsPassed": 27,
           "portsFailed": 0,
-          "durationSeconds": 2716.845,
+          "durationSeconds": 2504.666,
           "note": "27 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -644,40 +645,40 @@
           "portsTotal": 25,
           "portsPassed": 25,
           "portsFailed": 0,
-          "durationSeconds": 2845.505,
+          "durationSeconds": 3341.268,
           "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 25,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 20,
-          "portsPassed": 19,
-          "portsFailed": 1,
-          "durationSeconds": 3698.136,
+          "portsPassed": 20,
+          "portsFailed": 0,
+          "durationSeconds": 3557.087,
           "note": "20 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 26,
-          "status": "fail",
-          "portsTotal": 25,
-          "portsPassed": 24,
-          "portsFailed": 1,
-          "durationSeconds": 3837.111,
-          "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
+          "status": "pass",
+          "portsTotal": 23,
+          "portsPassed": 23,
+          "portsFailed": 0,
+          "durationSeconds": 4635.076,
+          "note": "23 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 27,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 24,
-          "portsPassed": 23,
-          "portsFailed": 1,
-          "durationSeconds": 4242.381,
+          "portsPassed": 24,
+          "portsFailed": 0,
+          "durationSeconds": 3657.219,
           "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -688,183 +689,183 @@
           "portsTotal": 30,
           "portsPassed": 30,
           "portsFailed": 0,
-          "durationSeconds": 3418.119,
+          "durationSeconds": 3283.449,
           "note": "30 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 29,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 26,
-          "portsPassed": 24,
-          "portsFailed": 2,
-          "durationSeconds": 5321.2,
+          "portsPassed": 26,
+          "portsFailed": 0,
+          "durationSeconds": 4874.275,
           "note": "26 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 30,
-          "status": "fail",
-          "portsTotal": 25,
-          "portsPassed": 24,
-          "portsFailed": 1,
-          "durationSeconds": 5151.403,
-          "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
-          "portsInspected": 41,
-          "portsExpected": 41
-        },
-        {
-          "shard": 31,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 24,
-          "portsPassed": 23,
-          "portsFailed": 1,
-          "durationSeconds": 4964.466,
+          "portsPassed": 24,
+          "portsFailed": 0,
+          "durationSeconds": 5173.774,
           "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
+          "shard": 31,
+          "status": "pass",
+          "portsTotal": 23,
+          "portsPassed": 23,
+          "portsFailed": 0,
+          "durationSeconds": 5355.653,
+          "note": "23 scored CMake ports. 41 / 41 expected ports inspected.",
+          "portsInspected": 41,
+          "portsExpected": 41
+        },
+        {
           "shard": 32,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 29,
-          "portsPassed": 28,
-          "portsFailed": 1,
-          "durationSeconds": 4396.644,
+          "portsPassed": 29,
+          "portsFailed": 0,
+          "durationSeconds": 4138.503,
           "note": "29 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 33,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 23,
-          "portsPassed": 21,
-          "portsFailed": 2,
-          "durationSeconds": 5863.555,
+          "portsPassed": 23,
+          "portsFailed": 0,
+          "durationSeconds": 5382.088,
           "note": "23 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 34,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 19,
-          "portsPassed": 18,
-          "portsFailed": 1,
-          "durationSeconds": 2919.529,
+          "portsPassed": 19,
+          "portsFailed": 0,
+          "durationSeconds": 2812.009,
           "note": "19 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 35,
-          "status": "fail",
-          "portsTotal": 25,
-          "portsPassed": 24,
-          "portsFailed": 1,
-          "durationSeconds": 5277.97,
-          "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
+          "status": "pass",
+          "portsTotal": 23,
+          "portsPassed": 23,
+          "portsFailed": 0,
+          "durationSeconds": 6343.515,
+          "note": "23 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 36,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 23,
-          "portsPassed": 22,
-          "portsFailed": 1,
-          "durationSeconds": 4482.752,
+          "portsPassed": 23,
+          "portsFailed": 0,
+          "durationSeconds": 4775.82,
           "note": "23 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 37,
-          "status": "fail",
-          "portsTotal": 25,
-          "portsPassed": 23,
-          "portsFailed": 2,
-          "durationSeconds": 3795.636,
-          "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
+          "status": "pass",
+          "portsTotal": 24,
+          "portsPassed": 24,
+          "portsFailed": 0,
+          "durationSeconds": 4524.48,
+          "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 38,
-          "status": "fail",
-          "portsTotal": 25,
-          "portsPassed": 24,
-          "portsFailed": 1,
-          "durationSeconds": 4860.494,
-          "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
+          "status": "pass",
+          "portsTotal": 22,
+          "portsPassed": 22,
+          "portsFailed": 0,
+          "durationSeconds": 6089.422,
+          "note": "22 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 39,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 31,
-          "portsPassed": 30,
-          "portsFailed": 1,
-          "durationSeconds": 2509.994,
+          "portsPassed": 31,
+          "portsFailed": 0,
+          "durationSeconds": 2238.133,
           "note": "31 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 40,
-          "status": "fail",
-          "portsTotal": 23,
-          "portsPassed": 22,
-          "portsFailed": 1,
-          "durationSeconds": 5273.175,
-          "note": "23 scored CMake ports. 41 / 41 expected ports inspected.",
+          "status": "pass",
+          "portsTotal": 25,
+          "portsPassed": 25,
+          "portsFailed": 0,
+          "durationSeconds": 3961.431,
+          "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 41,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 29,
-          "portsPassed": 27,
-          "portsFailed": 2,
-          "durationSeconds": 4416.484,
+          "portsPassed": 29,
+          "portsFailed": 0,
+          "durationSeconds": 4303.851,
           "note": "29 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 42,
-          "status": "fail",
-          "portsTotal": 24,
-          "portsPassed": 22,
-          "portsFailed": 2,
-          "durationSeconds": 4071.87,
-          "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
+          "status": "pass",
+          "portsTotal": 23,
+          "portsPassed": 23,
+          "portsFailed": 0,
+          "durationSeconds": 5045.336,
+          "note": "23 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 43,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 25,
-          "portsPassed": 23,
-          "portsFailed": 2,
-          "durationSeconds": 5072.462,
+          "portsPassed": 25,
+          "portsFailed": 0,
+          "durationSeconds": 4939.958,
           "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 44,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 25,
-          "portsPassed": 23,
-          "portsFailed": 2,
-          "durationSeconds": 5078.629,
+          "portsPassed": 25,
+          "portsFailed": 0,
+          "durationSeconds": 4165.13,
           "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -872,22 +873,22 @@
         {
           "shard": 45,
           "status": "pass",
-          "portsTotal": 27,
-          "portsPassed": 27,
+          "portsTotal": 25,
+          "portsPassed": 25,
           "portsFailed": 0,
-          "durationSeconds": 3581.491,
-          "note": "27 scored CMake ports. 41 / 41 expected ports inspected.",
+          "durationSeconds": 4399.769,
+          "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 46,
           "status": "pass",
-          "portsTotal": 25,
-          "portsPassed": 25,
+          "portsTotal": 24,
+          "portsPassed": 24,
           "portsFailed": 0,
-          "durationSeconds": 5192.717,
-          "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
+          "durationSeconds": 5458.839,
+          "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
@@ -897,7 +898,7 @@
           "portsTotal": 19,
           "portsPassed": 19,
           "portsFailed": 0,
-          "durationSeconds": 5558.005,
+          "durationSeconds": 5442.326,
           "note": "19 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -908,30 +909,30 @@
           "portsTotal": 22,
           "portsPassed": 22,
           "portsFailed": 0,
-          "durationSeconds": 4217.994,
+          "durationSeconds": 3886.0,
           "note": "22 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 49,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 25,
-          "portsPassed": 23,
-          "portsFailed": 2,
-          "durationSeconds": 4606.08,
+          "portsPassed": 25,
+          "portsFailed": 0,
+          "durationSeconds": 4384.814,
           "note": "25 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 50,
-          "status": "fail",
-          "portsTotal": 24,
+          "status": "pass",
+          "portsTotal": 23,
           "portsPassed": 23,
-          "portsFailed": 1,
-          "durationSeconds": 5249.146,
-          "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
+          "portsFailed": 0,
+          "durationSeconds": 5386.748,
+          "note": "23 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
@@ -941,18 +942,18 @@
           "portsTotal": 23,
           "portsPassed": 23,
           "portsFailed": 0,
-          "durationSeconds": 4168.101,
+          "durationSeconds": 3418.419,
           "note": "23 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 52,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 29,
-          "portsPassed": 27,
-          "portsFailed": 2,
-          "durationSeconds": 4215.264,
+          "portsPassed": 29,
+          "portsFailed": 0,
+          "durationSeconds": 4040.458,
           "note": "29 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -960,11 +961,11 @@
         {
           "shard": 53,
           "status": "pass",
-          "portsTotal": 30,
-          "portsPassed": 30,
+          "portsTotal": 29,
+          "portsPassed": 29,
           "portsFailed": 0,
-          "durationSeconds": 3998.006,
-          "note": "30 scored CMake ports. 41 / 41 expected ports inspected.",
+          "durationSeconds": 4978.433,
+          "note": "29 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
@@ -974,7 +975,7 @@
           "portsTotal": 29,
           "portsPassed": 29,
           "portsFailed": 0,
-          "durationSeconds": 4291.743,
+          "durationSeconds": 4152.755,
           "note": "29 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -985,18 +986,18 @@
           "portsTotal": 29,
           "portsPassed": 29,
           "portsFailed": 0,
-          "durationSeconds": 5432.014,
+          "durationSeconds": 6482.791,
           "note": "29 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 56,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 24,
-          "portsPassed": 23,
-          "portsFailed": 1,
-          "durationSeconds": 4137.923,
+          "portsPassed": 24,
+          "portsFailed": 0,
+          "durationSeconds": 3897.247,
           "note": "24 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -1004,32 +1005,32 @@
         {
           "shard": 57,
           "status": "pass",
-          "portsTotal": 20,
-          "portsPassed": 20,
+          "portsTotal": 21,
+          "portsPassed": 21,
           "portsFailed": 0,
-          "durationSeconds": 3942.602,
-          "note": "20 scored CMake ports. 41 / 41 expected ports inspected.",
+          "durationSeconds": 3522.266,
+          "note": "21 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 58,
           "status": "pass",
-          "portsTotal": 16,
-          "portsPassed": 16,
+          "portsTotal": 20,
+          "portsPassed": 20,
           "portsFailed": 0,
-          "durationSeconds": 4681.632,
-          "note": "16 scored CMake ports. 41 / 41 expected ports inspected.",
+          "durationSeconds": 3498.994,
+          "note": "20 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
         },
         {
           "shard": 59,
-          "status": "fail",
+          "status": "pass",
           "portsTotal": 19,
-          "portsPassed": 17,
-          "portsFailed": 2,
-          "durationSeconds": 3995.436,
+          "portsPassed": 19,
+          "portsFailed": 0,
+          "durationSeconds": 3302.417,
           "note": "19 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -1040,7 +1041,7 @@
           "portsTotal": 20,
           "portsPassed": 20,
           "portsFailed": 0,
-          "durationSeconds": 5700.302,
+          "durationSeconds": 4457.021,
           "note": "20 scored CMake ports. 41 / 41 expected ports inspected.",
           "portsInspected": 41,
           "portsExpected": 41
@@ -1048,33 +1049,33 @@
         {
           "shard": 61,
           "status": "pass",
-          "portsTotal": 24,
-          "portsPassed": 24,
+          "portsTotal": 23,
+          "portsPassed": 23,
           "portsFailed": 0,
-          "durationSeconds": 3696.73,
-          "note": "24 scored CMake ports. 40 / 40 expected ports inspected.",
+          "durationSeconds": 4601.255,
+          "note": "23 scored CMake ports. 40 / 40 expected ports inspected.",
           "portsInspected": 40,
           "portsExpected": 40
         },
         {
           "shard": 62,
           "status": "pass",
-          "portsTotal": 20,
-          "portsPassed": 20,
+          "portsTotal": 21,
+          "portsPassed": 21,
           "portsFailed": 0,
-          "durationSeconds": 5819.634,
-          "note": "20 scored CMake ports. 40 / 40 expected ports inspected.",
+          "durationSeconds": 4556.436,
+          "note": "21 scored CMake ports. 40 / 40 expected ports inspected.",
           "portsInspected": 40,
           "portsExpected": 40
         },
         {
           "shard": 63,
-          "status": "fail",
-          "portsTotal": 24,
-          "portsPassed": 22,
-          "portsFailed": 2,
-          "durationSeconds": 4652.875,
-          "note": "24 scored CMake ports. 40 / 40 expected ports inspected.",
+          "status": "pass",
+          "portsTotal": 23,
+          "portsPassed": 23,
+          "portsFailed": 0,
+          "durationSeconds": 4201.473,
+          "note": "23 scored CMake ports. 40 / 40 expected ports inspected.",
           "portsInspected": 40,
           "portsExpected": 40
         }
@@ -1087,7 +1088,7 @@
       "benchmarks": {
         "warmProbeSpeedup": {
           "label": "New tree, shared probe cache",
-          "value": 5.42,
+          "value": 7.16,
           "unit": "x",
           "baseline": "vs CMake 4.5.1 new build tree (CMake has no cross-tree probe cache)",
           "status": "pass",
@@ -1095,7 +1096,7 @@
         },
         "incrementalLeafP95Ms": {
           "label": "Leaf edit reconfigure (p95)",
-          "value": 82.51679199747741,
+          "value": 66.87758298357949,
           "unit": "ms",
           "baseline": "single-file change replay",
           "status": "pass",
@@ -1103,7 +1104,7 @@
         },
         "coldConfigureSpeedup": {
           "label": "Cold 500-target configure (empty probe cache)",
-          "value": 2.130958394065779,
+          "value": 2.2369252505492287,
           "unit": "x",
           "baseline": "vs CMake 4.5.1, synthetic 500-library C project",
           "status": "pass",
@@ -1111,7 +1112,7 @@
         },
         "peakRssMiB": {
           "label": "500-target peak RSS",
-          "value": 140.6,
+          "value": 142.2,
           "unit": "MiB",
           "baseline": "native release binary, cold configure",
           "status": "pass",
@@ -1207,16 +1208,16 @@
         "status": "pass",
         "runs": 3,
         "reproducer": "python3 tools/measure/bench_giants.py --projects duckdb,opencv,protobuf,qtbase,llvm-project --runs 3",
-        "generatedAt": "2026-11-27T23:03:49Z",
+        "generatedAt": "2026-11-29T09:45:06Z",
         "summary": {
           "projectsTotal": 5,
           "projectsPassed": 5,
-          "coldSpeedupGeomean": 1.06,
-          "warmProbeSpeedupGeomean": 1.36,
-          "incrementalLeafSpeedupGeomean": 1.09,
-          "incrementalLeafMaxP95Ms": 12427.77,
-          "rcmakeMaxPeakRssMiB": 391.36,
-          "cmakeMaxPeakRssMiB": 392.33
+          "coldSpeedupGeomean": 1.25,
+          "warmProbeSpeedupGeomean": 1.72,
+          "incrementalLeafSpeedupGeomean": 1.5,
+          "incrementalLeafMaxP95Ms": 7745.46,
+          "rcmakeMaxPeakRssMiB": 377.3,
+          "cmakeMaxPeakRssMiB": 376.91
         },
         "projects": [
           {
@@ -1225,28 +1226,28 @@
             "version": "v1.3.2",
             "status": "pass",
             "cold": {
-              "cmakeMedianMs": 2293.15,
-              "rcmakeMedianMs": 2265.67,
-              "speedup": 1.01,
-              "cmakePeakRssMiB": 73.2,
-              "rcmakePeakRssMiB": 90.45
+              "cmakeMedianMs": 1828.51,
+              "rcmakeMedianMs": 1526.78,
+              "speedup": 1.2,
+              "cmakePeakRssMiB": 71.14,
+              "rcmakePeakRssMiB": 98.67
             },
             "warmProbe": {
-              "cmakeMedianMs": 1978.12,
-              "rcmakeMedianMs": 1511.46,
-              "speedup": 1.31,
-              "cmakePeakRssMiB": 73.16,
-              "rcmakePeakRssMiB": 89.27,
+              "cmakeMedianMs": 1802.78,
+              "rcmakeMedianMs": 1186.69,
+              "speedup": 1.52,
+              "cmakePeakRssMiB": 71.11,
+              "rcmakePeakRssMiB": 91.72,
               "probeCacheHits": null,
               "probeCacheMisses": 0
             },
             "incrementalLeaf": {
-              "cmakeMedianMs": 957.23,
-              "rcmakeMedianMs": 867.32,
-              "rcmakeP95Ms": 963.59,
-              "speedup": 1.1,
-              "cmakePeakRssMiB": 69.22,
-              "rcmakePeakRssMiB": 86.06,
+              "cmakeMedianMs": 904.82,
+              "rcmakeMedianMs": 605.21,
+              "rcmakeP95Ms": 622.63,
+              "speedup": 1.5,
+              "cmakePeakRssMiB": 67.31,
+              "rcmakePeakRssMiB": 85.81,
               "leafFile": "extension/core_functions/aggregate/algebraic/CMakeLists.txt"
             }
           },
@@ -1256,28 +1257,28 @@
             "version": "4.12.0",
             "status": "pass",
             "cold": {
-              "cmakeMedianMs": 29932.97,
-              "rcmakeMedianMs": 20322.21,
-              "speedup": 1.47,
-              "cmakePeakRssMiB": 179.55,
-              "rcmakePeakRssMiB": 179.58
+              "cmakeMedianMs": 25936.95,
+              "rcmakeMedianMs": 17748.85,
+              "speedup": 1.46,
+              "cmakePeakRssMiB": 179.45,
+              "rcmakePeakRssMiB": 179.56
             },
             "warmProbe": {
-              "cmakeMedianMs": 27784.57,
-              "rcmakeMedianMs": 18576.24,
-              "speedup": 1.5,
-              "cmakePeakRssMiB": 179.56,
-              "rcmakePeakRssMiB": 179.38,
+              "cmakeMedianMs": 26030.75,
+              "rcmakeMedianMs": 17717.3,
+              "speedup": 1.47,
+              "cmakePeakRssMiB": 179.52,
+              "rcmakePeakRssMiB": 179.53,
               "probeCacheHits": null,
               "probeCacheMisses": 0
             },
             "incrementalLeaf": {
-              "cmakeMedianMs": 3048.87,
-              "rcmakeMedianMs": 1505.89,
-              "rcmakeP95Ms": 4218.67,
-              "speedup": 2.02,
-              "cmakePeakRssMiB": 179.53,
-              "rcmakePeakRssMiB": 179.42,
+              "cmakeMedianMs": 3125.56,
+              "rcmakeMedianMs": 1511.07,
+              "rcmakeP95Ms": 2426.12,
+              "speedup": 2.07,
+              "cmakePeakRssMiB": 179.36,
+              "rcmakePeakRssMiB": 179.36,
               "leafFile": "3rdparty/libjpeg-turbo/simd/CMakeLists.txt"
             }
           },
@@ -1287,28 +1288,28 @@
             "version": "v36.2",
             "status": "pass",
             "cold": {
-              "cmakeMedianMs": 1485.18,
-              "rcmakeMedianMs": 1726.97,
-              "speedup": 0.86,
-              "cmakePeakRssMiB": 43.58,
-              "rcmakePeakRssMiB": 55.39
+              "cmakeMedianMs": 1526.05,
+              "rcmakeMedianMs": 1247.15,
+              "speedup": 1.22,
+              "cmakePeakRssMiB": 43.73,
+              "rcmakePeakRssMiB": 61.69
             },
             "warmProbe": {
-              "cmakeMedianMs": 1487.76,
-              "rcmakeMedianMs": 928.68,
-              "speedup": 1.6,
-              "cmakePeakRssMiB": 43.67,
-              "rcmakePeakRssMiB": 57.03,
+              "cmakeMedianMs": 1529.35,
+              "rcmakeMedianMs": 736.29,
+              "speedup": 2.08,
+              "cmakePeakRssMiB": 43.73,
+              "rcmakePeakRssMiB": 59.88,
               "probeCacheHits": null,
               "probeCacheMisses": 0
             },
             "incrementalLeaf": {
-              "cmakeMedianMs": 282.22,
-              "rcmakeMedianMs": 370.36,
-              "rcmakeP95Ms": 375.68,
-              "speedup": 0.76,
-              "cmakePeakRssMiB": 24.0,
-              "rcmakePeakRssMiB": 40.58,
+              "cmakeMedianMs": 310.11,
+              "rcmakeMedianMs": 240.35,
+              "rcmakeP95Ms": 241.49,
+              "speedup": 1.29,
+              "cmakePeakRssMiB": 24.55,
+              "rcmakePeakRssMiB": 40.38,
               "leafFile": "third_party/utf8_range/CMakeLists.txt"
             }
           },
@@ -1318,28 +1319,28 @@
             "version": "v6.8.3",
             "status": "pass",
             "cold": {
-              "cmakeMedianMs": 25088.04,
-              "rcmakeMedianMs": 23286.14,
-              "speedup": 1.08,
-              "cmakePeakRssMiB": 252.27,
-              "rcmakePeakRssMiB": 295.78
+              "cmakeMedianMs": 23268.84,
+              "rcmakeMedianMs": 19254.19,
+              "speedup": 1.21,
+              "cmakePeakRssMiB": 244.05,
+              "rcmakePeakRssMiB": 289.3
             },
             "warmProbe": {
-              "cmakeMedianMs": 23839.33,
-              "rcmakeMedianMs": 26347.51,
-              "speedup": 0.9,
-              "cmakePeakRssMiB": 251.81,
-              "rcmakePeakRssMiB": 297.12,
+              "cmakeMedianMs": 23315.3,
+              "rcmakeMedianMs": 13351.79,
+              "speedup": 1.75,
+              "cmakePeakRssMiB": 254.95,
+              "rcmakePeakRssMiB": 260.52,
               "probeCacheHits": null,
               "probeCacheMisses": 0
             },
             "incrementalLeaf": {
-              "cmakeMedianMs": 11488.09,
-              "rcmakeMedianMs": 11910.66,
-              "rcmakeP95Ms": 12427.77,
-              "speedup": 0.96,
-              "cmakePeakRssMiB": 242.45,
-              "rcmakePeakRssMiB": 289.0,
+              "cmakeMedianMs": 11146.68,
+              "rcmakeMedianMs": 7723.51,
+              "rcmakeP95Ms": 7745.46,
+              "speedup": 1.44,
+              "cmakePeakRssMiB": 245.5,
+              "rcmakePeakRssMiB": 266.64,
               "leafFile": "cmake/QtBuildInternals/QtStandaloneTestTemplateProject/CMakeLists.txt"
             }
           },
@@ -1349,28 +1350,28 @@
             "version": "llvmorg-20.1.8",
             "status": "pass",
             "cold": {
-              "cmakeMedianMs": 24864.89,
-              "rcmakeMedianMs": 25226.07,
-              "speedup": 0.99,
-              "cmakePeakRssMiB": 392.33,
-              "rcmakePeakRssMiB": 385.56
+              "cmakeMedianMs": 22529.81,
+              "rcmakeMedianMs": 18779.52,
+              "speedup": 1.2,
+              "cmakePeakRssMiB": 376.41,
+              "rcmakePeakRssMiB": 377.3
             },
             "warmProbe": {
-              "cmakeMedianMs": 23325.12,
-              "rcmakeMedianMs": 14151.39,
-              "speedup": 1.65,
-              "cmakePeakRssMiB": 391.42,
-              "rcmakePeakRssMiB": 391.36,
+              "cmakeMedianMs": 21924.93,
+              "rcmakeMedianMs": 12004.81,
+              "speedup": 1.83,
+              "cmakePeakRssMiB": 376.91,
+              "rcmakePeakRssMiB": 329.25,
               "probeCacheHits": null,
               "probeCacheMisses": 0
             },
             "incrementalLeaf": {
-              "cmakeMedianMs": 6832.63,
-              "rcmakeMedianMs": 7130.15,
-              "rcmakeP95Ms": 9187.83,
-              "speedup": 0.96,
-              "cmakePeakRssMiB": 382.5,
-              "rcmakePeakRssMiB": 374.19,
+              "cmakeMedianMs": 5869.92,
+              "rcmakeMedianMs": 4466.56,
+              "rcmakeP95Ms": 4864.13,
+              "speedup": 1.31,
+              "cmakePeakRssMiB": 366.98,
+              "rcmakePeakRssMiB": 356.39,
               "leafFile": "benchmarks/CMakeLists.txt"
             }
           }
@@ -1396,14 +1397,14 @@
       }
     }
   },
-  "releaseSha": "2a16da12e77c7d0c982fbe075db05873b9785e9e",
-  "binarySha256": "65dd838bc16209894c636d45839bc2e379f9fee8424f7972e2d17b8658a1b8fd",
+  "releaseSha": "0e9111c5887f644078ad565814cd061505ef4ce0",
+  "binarySha256": "5960468516d8e5a881adc59a860ec82230697ae484a3133c967bb7381c522861",
   "knownParityGaps": [
-    "Full RunCMake passed 9,310 of 9,373 cases (99.33 percent) across all 362 Linux suites with zero incomplete suites and 496 of 496 (100 percent) on Linux extended conformance, and passed 9,641 of 9,706 cases (99.33 percent) across all 371 macOS suites with zero incomplete suites after fixing RunCMake check-script SEND_ERROR attribution on the verbatim CI log (cross-checked locally on Apple Silicon at 9,641 passes). On Windows, RunCMake shard 3 of 3 ran 122 of 367 suites (115 clean plus 7 incomplete suites, 4 where CMake 4.5.1 itself errored on Windows temp paths plus EnvSbom, InstallSbom, and Ninja) at 2,401 of 2,692 cases (89.19 percent), while shards 1 and 2 hit the 165-minute step timeout before writing JSON and remain tracked for expanded Windows sharding in v0.2.2. All 10 large C++ projects passed strict L2 Ninja dry-run parity alongside matching diagnostics and CMakeCache.txt (10 of 10, up from 7 of 10 in v0.2.0), with duckdb and opencv passing all four L1 checks while codemodel or graph-edge differences remain on the other 8 projects. All 64 vcpkg shards completed across 2,621 ports with 1,488 of 1,529 observed CMake configures passing (97.32 percent, 41 configure mismatches, 436 non-CMake ports, 656 oracle-blocked ports, and 1,782 vs 1,831 installs). The sealed 240-repository unseen holdout completed all 6 shards at 31 of 79 oracle-green repositories passing strict L1 parity (39.24 percent, up from 26.87 percent in v0.2.0), with 151 oracle-red, 8 timeouts, 2 source errors, and 48 L1 differences (34 generator, 10 policy, 3 configure, and 1 find-module). Quiet-host unloaded benchmarks passed all 5 giants at 1.06x cold geomean, 1.36x warm probe-cache geomean, 1.09x incremental leaf geomean, and 391.4 MiB peak RSS (below CMake 4.5.1 at 392.3 MiB), while cold protobuf (0.86x), cold llvm-project (0.99x), warm qtbase (0.90x), and leaf-edit protobuf (0.76x), qtbase (0.96x), and llvm-project (0.96x) remain targets for further speedup."
+    "RunCMake matched CMake 4.5.1 in 362 of 362 Linux suites (9,373 of 9,373 cases), 371 of 371 macOS suites (9,706 of 9,706 cases), and 366 of 366 Windows suites (8,874 of 8,874 cases across six shards). Linux also passed all 496 extended conformance cases. The `FindPkgConfig` suite runs only on POSIX systems. All 10 large C++ projects passed strict L1 configure parity and L2 Ninja dry-run parity. The 64 vcpkg shards covered 2,621 ports. Rcmake matched all 1,520 port results with an observed CMake configure (100.00 percent, zero mismatches). Of the other ports, 433 installed with CMake without an observed CMake configure, and 668 failed with CMake before configure. Rcmake completed 1,827 installs. CMake completed 1,812. On the sealed unseen holdout, 44 of the 80 repositories that configured with CMake passed strict L1 parity (55.00 percent, up from 39.24 percent in v0.2.1). The other 36 eligible repositories still had parity differences. Rcmake was faster in all 40 benchmark cases. Across five large projects, the geometric mean speedups were 1.25x for cold configure, 1.72x for warm configure with a shared probe cache, and 1.50x after a leaf edit. Peak resident memory was 377.3 MiB for Rcmake and 376.9 MiB for CMake."
   ],
   "receipt": {
-    "commit": "2a16da12e77c7d0c982fbe075db05873b9785e9e",
-    "binarySha256": "65dd838bc16209894c636d45839bc2e379f9fee8424f7972e2d17b8658a1b8fd",
-    "binarySizeBytes": 16062544
+    "commit": "0e9111c5887f644078ad565814cd061505ef4ce0",
+    "binarySha256": "5960468516d8e5a881adc59a860ec82230697ae484a3133c967bb7381c522861",
+    "binarySizeBytes": 17585376
   }
 }
