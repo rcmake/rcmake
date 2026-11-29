@@ -541,7 +541,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rcmake-api"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "indexmap",
  "jiff",
@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-archive"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "bzip2",
  "crc32fast",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-base"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "bstr",
  "encoding_rs",
@@ -592,7 +592,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-build"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-cxxmodules",
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-buildinfo"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-host",
@@ -613,7 +613,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-ccmake"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-model",
@@ -623,7 +623,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "jiff",
  "rcmake-api",
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-commands"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "indexmap",
  "jiff",
@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-cpack"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-archive",
  "rcmake-base",
@@ -699,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-cps"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-diag",
@@ -709,7 +709,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-ctest"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-commands",
@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-cxxmodules"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-json",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-dap"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-diag",
@@ -749,7 +749,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-diag"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-json",
@@ -758,7 +758,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-eval"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "indexmap",
  "rcmake-base",
@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-expr"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-diag",
@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-fetch"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-host",
@@ -798,14 +798,14 @@ dependencies = [
 
 [[package]]
 name = "rcmake-fortran"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
 ]
 
 [[package]]
 name = "rcmake-fuzz"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-archive",
  "rcmake-base",
@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-gen-common"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "indexmap",
  "jiff",
@@ -842,7 +842,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-gen-make"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-diag",
@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-gen-ninja"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-cxxmodules",
@@ -870,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-gen-vs"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "md-5",
  "rcmake-base",
@@ -885,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-gen-xcode"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-diag",
@@ -899,7 +899,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-genex"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-diag",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-harness"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-buildinfo",
@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-host"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "calcifer-macos-acl",
  "jiff",
@@ -940,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-instrument"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "nix",
  "rcmake-base",
@@ -954,7 +954,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-json"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "thiserror",
@@ -962,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-language-tools"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-diag",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-lsp"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-api",
  "rcmake-base",
@@ -992,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-model"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "indexmap",
  "rcmake-base",
@@ -1002,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-presets"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "indexmap",
  "rcmake-base",
@@ -1015,7 +1015,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-regex"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "thiserror",
@@ -1023,7 +1023,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-resolve"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "indexmap",
  "rcmake-base",
@@ -1039,11 +1039,11 @@ dependencies = [
 
 [[package]]
 name = "rcmake-shim"
-version = "0.2.1"
+version = "0.2.2"
 
 [[package]]
 name = "rcmake-store"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-host",
@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-syntax"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "rcmake-diag",
@@ -1064,7 +1064,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-tool-e"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "jiff",
  "rcmake-archive",
@@ -1078,7 +1078,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-wasm"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-api",
  "rcmake-base",
@@ -1094,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "rcmake-winproc"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "rcmake-base",
  "windows",

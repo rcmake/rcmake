@@ -25,7 +25,7 @@ data into <Prefix>\share\cmake-4.5, licences and third-party notices into
 The default Prefix is %LOCALAPPDATA%\rcmake.
 
 Options:
-  -Version <ver>     Release version to download, or "latest" (default: latest).
+  -Version <ver>     Release version such as v0.2.2 or 0.2.2 (default: latest).
   -Prefix <dir>      Installation root (default: %LOCALAPPDATA%\rcmake).
   -Archive <path>    Install a local .zip archive. The script checks
                      <path>.sha256 if that file exists.

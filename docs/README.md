@@ -1,6 +1,6 @@
 # rcmake documentation
 
-Use this index to find guides, flag references, architecture notes, and verification details for `rcmake` 0.2.1.
+Use this index to find guides, flag references, architecture notes, and verification details for `rcmake` 0.2.2.
 
 ## Contents
 
@@ -29,7 +29,8 @@ Use this index to find guides, flag references, architecture notes, and verifica
 
 - [Native developer tooling](TOOLING.md). Complete guide to opt-in `rcmake` workflow commands.
   - [`rcmake explain`](TOOLING.md#provenance-and-inspection-with-rcmake-explain) for flags, definitions, includes, dependency paths, `find_package`, and generator expressions
-  - [`rcmake diff-config`](TOOLING.md#build-tree-comparison-with-rcmake-diff-config) for build directory and preset comparison
+  - [`rcmake preset show`](TOOLING.md#inspect-presets-and-unused-definitions) for resolved preset values
+  - [`rcmake diff-config`](TOOLING.md#build-tree-comparison-with-rcmake-diff-config) for build directory, preset, and portable snapshot comparison
   - [`rcmake fmt` and `rcmake lint`](TOOLING.md#lossless-formatting-and-static-linting) for lossless formatting, 8 lint rules, and `.rcmake.toml`
   - [`rcmake verify`](TOOLING.md#side-by-side-parity-checks-with-rcmake-verify) for isolated parity checks with `rcmake-verify`
   - [Multi-configuration compile databases](TOOLING.md#multi-configuration-compile-databases)
@@ -60,7 +61,7 @@ Use this index to find guides, flag references, architecture notes, and verifica
   - [The `Host` abstraction](ARCHITECTURE.md#the-host-abstraction)
   - [CMake 4.5.1 invariants](ARCHITECTURE.md#cmake-451-invariants)
   - [Native stack use](ARCHITECTURE.md#native-stack-use)
-- [Architecture decision records](ADR.md). 48 ADRs documenting storage, generators, host isolation, replay checkpoints, `ccmake`, DAP, Windows launcher shims, and native tooling.
+- [Architecture decision records](ADR.md). 57 ADRs documenting storage, generators, host isolation, replay checkpoints, `ccmake`, DAP, Windows launcher shims, and native tooling.
 - [Prior art and dependency licence log](PRIOR_ART.md). Vendored CMake 4.5.1 assets, direct Rust dependencies, archive codecs, and Windows libraries.
   - [Vendored third-party assets](PRIOR_ART.md#vendored-third-party-assets)
   - [Direct third-party dependencies](PRIOR_ART.md#direct-third-party-dependencies)

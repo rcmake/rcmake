@@ -1,16 +1,16 @@
 # rcmake technical reference
 
-> Technical reference for `rcmake` 0.2.1, an independent drop-in reimplementation of CMake 4.5.1 in safe Rust.
+> Technical reference for `rcmake` 0.2.2, an independent drop-in reimplementation of CMake 4.5.1 in safe Rust.
 
 The canonical website is https://rcmake.github.io/rcmake/ and the GitHub repository is https://github.com/rcmake/rcmake. The browser playground lives at https://rcmake.github.io/rcmake/playground.html, the compatibility report lives at https://rcmake.github.io/rcmake/dashboard.html with its machine-readable dataset at https://rcmake.github.io/rcmake/data/latest.json, and the concise index lives at https://rcmake.github.io/rcmake/llms.txt.
 
 ## 1. Identity, licensing, and safety boundaries
 
-`rcmake` contains no copied or translated CMake C++ source code, and the core engine never invokes an upstream `cmake` binary at runtime. One multi-call executable provides `cmake`, `ccmake` on macOS and Linux, `ctest`, `cpack`, and the Language Server Protocol server (`rcmake-lsp` symlink or `rcmake lsp`). An isolated sibling companion binary (`rcmake-verify`, built from `crates/rcmake-harness`) executes explicit side-by-side comparisons when you invoke `rcmake verify`.
+`rcmake` contains no copied or translated CMake C++ source code, and the core engine never invokes an upstream `cmake` binary at runtime. One multi-call executable provides `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, and the Language Server Protocol server (`rcmake-lsp` symlink or `rcmake lsp`). An isolated sibling companion binary (`rcmake-verify`, built from `crates/rcmake-harness`) executes explicit side-by-side comparisons when you invoke `rcmake verify`.
 
 `rcmake` is not affiliated with Kitware, and CMake is a trademark of Kitware, Inc.
 
-- All 40 workspace crates in `crates/rcmake-*` enforce `#![forbid(unsafe_code)]` and workspace `unsafe_code = "forbid"` in `Cargo.toml`.
+- The audited Windows process interface in `rcmake-winproc/src/ffi.rs` contains the only project `unsafe` blocks (ADR-056).
 - Workspace Clippy lints reject `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `indexing_slicing`, `string_slice`, `iter_over_hash_type`, and direct `std` filesystem, environment, process, and clock calls in engine crates.
 - Reachable input paths return structured diagnostics bounded by `rcmake_base::Limits` on recursion depth, macro expansion, loops, regular expression steps, and file sizes.
 - External Rust crates such as `rustix` and `memchr` use `unsafe` internally, and the native binary statically links `zstd` 1.5.7 (`zstd-sys`) and `liblzma` 5.8 (`liblzma-sys`). Gzip uses `flate2` with `miniz_oxide`, and bzip2 uses `libbz2-rs-sys` in Rust.
@@ -28,8 +28,8 @@ The canonical website is https://rcmake.github.io/rcmake/ and the GitHub reposit
 
 ### Command-line tools
 
-- **`cmake`.** Configure and generate, `-P` scripts, `-E` utilities (`tar`, hashes, `cmake_ninja_dyndep`, Fortran and Qt drivers, capabilities), `--build`, `--install`, `--workflow`, `--find-package`, `--preset`, `--sarif-output`, and `--debugger`, `--debugger-pipe`, and `--debugger-dap-log` Debug Adapter Protocol server over Unix domain sockets (`-E capabilities` reports `"debugger": true` on Unix).
-- **`ccmake`.** Clean-room safe-Rust interactive terminal cache editor on macOS and Linux with no `ncurses` dependency, distinct configure (`c`) and generate (`g`) phases over a retained configure session, captured child output scrollback, and raw-mode restoration on exit.
+- **`cmake`.** Configure and generate, `-P` scripts, `-E` utilities (`tar`, hashes, `cmake_ninja_dyndep`, Fortran and Qt drivers, capabilities), `--build`, `--install`, `--workflow`, `--find-package`, `--preset`, `--sarif-output`, and `--debugger`, `--debugger-pipe`, and `--debugger-dap-log` Debug Adapter Protocol server over Unix domain sockets on macOS and Linux and named pipes on Windows. `-E capabilities` reports `"debugger": true` on these platforms.
+- **`ccmake`.** Clean-room safe-Rust interactive terminal cache editor on macOS, Linux, and Windows with no `ncurses` dependency, distinct configure (`c`) and generate (`g`) phases over a retained configure session, captured child output scrollback, and raw-mode restoration on exit.
 - **`ctest`.** Evaluates `CTestTestfile.cmake` with parallel scheduling, GNU make jobserver access, fixtures, resource specs, labels, repeat modes, JUnit and dashboard XML, `discover_tests()`, and `-S` scripts.
 - **`cpack`.** Evaluates `CPackConfig.cmake` and writes archives (`TGZ`, `TXZ`, `TZST`, `TBZ2`, `TZ`, `TAR`, `STGZ`, `ZIP`, `7Z`, plus `ZIP_*` and `7Z_*` compression variants), Linux `DEB` and `RPM`, `External`, macOS `Bundle`, `DragNDrop`, and `productbuild`, Windows `WIX` (v3 and v4), and cross-platform `NSIS`, `NSIS64`, and `IFW` (honoring optional `RCMAKE_CPACK_TOOL_TIMEOUT`).
 
@@ -40,6 +40,7 @@ The canonical website is https://rcmake.github.io/rcmake/ and the GitHub reposit
 | `Ninja` | `build.ninja` | macOS, Linux, Windows | Response files, depfiles, `dyndep` for C++20 modules, Swift multi-edge rules |
 | `Ninja Multi-Config` | `build.ninja`, `build-<Config>.ninja` | macOS, Linux, Windows | Per-config build files, `CMAKE_INTDIR`, native multi-config `compile_commands.json` |
 | `Unix Makefiles` | `Makefile` | macOS, Linux | Recursive Makefiles, header scanning, `--output-sync` |
+| `NMake Makefiles` | `Makefile` | Windows | Requires Microsoft NMake |
 | `Xcode` | `project.pbxproj` | macOS | Schemes, workspace settings, XCFramework and Swift rules, `xcodebuild` plan |
 | `Visual Studio 17 2022` | `.sln`, `.vcxproj`, `.vcxproj.filters` | Windows | Stable GUIDs, MSBuild command plan |
 | `Visual Studio 18 2026` | `.slnx`, `.vcxproj`, `.vcxproj.filters` | Windows | Stable GUIDs, MSBuild command plan |
@@ -91,9 +92,11 @@ Every completed native configure writes `CMakeFiles/rcmake/toolchain-inputs-v1.j
 - **Package diagnosis.** `rcmake explain --find <pkg>` and `rcmake explain why-not <pkg>` read `CMakeFiles/rcmake/find-trace.v1.json` when fresh or re-evaluate in memory, supporting `--call <n>`, `--all-candidates`, and `--fresh`.
 - **Generator expression evaluation.** `rcmake explain --eval '<expr>'` and `rcmake explain <target> --eval-property <prop>` evaluate expressions across configs with `--target`, `--config`, `--lang`, `--link-lang`, `--directory`, `--link`, `--command-config`, `--output-config`, and `--no-steps`.
 
+Use `rcmake explain --targets` to list project targets. Use `rcmake preset show <name>` to inspect a resolved preset without configuring. Native configure can suggest corrections for unused `-D` variables.
+
 ### Build tree comparison with `rcmake diff-config`
 
-`rcmake diff-config <dirA> <dirB>` (or `--preset <a> --preset <b> -S <src>`) compares any two `rcmake` or official `cmake` build directories across `targets`, `compile`, `link`, `toolchain`, `packages`, and `cache` without invoking `cmake`. Supports `--only`, `--config a[:b]`, `--target`, `--cache key|all|none`, `--no-normalize`, `--json`, and `--prepare` (which plants the four stateless File API query files). Exits 0 on match with complete evidence, 1 on differences, and 2 on invalid arguments or incomplete evidence.
+`rcmake diff-config <dirA> <dirB>` (or `--preset <a> --preset <b> -S <src>`) compares any two `rcmake` or official `cmake` build directories across `targets`, `compile`, `link`, `toolchain`, `packages`, and `cache` without invoking `cmake`. Use `--save` to write a portable snapshot for comparison on another machine. Supports `--only`, `--config a[:b]`, `--target`, `--cache key|all|none`, `--no-normalize`, `--json`, and `--prepare` (which plants the four stateless File API query files). Exits 0 on match with complete evidence, 1 on differences, and 2 on invalid arguments or incomplete evidence.
 
 ### Lossless formatting and static linting
 
@@ -113,9 +116,9 @@ Every completed native configure writes `CMakeFiles/rcmake/toolchain-inputs-v1.j
 - **Hermetic checks (`--hermetic=warn` or `strict`).** Audits undeclared environment, file, process, and network access with `RCMAKE_HERMETIC_ALLOW_*` allowlists.
 - **FetchContent lockfiles (`--fetch-lock=off`, `auto`, `update`, `frozen`).** Pins archive hashes and Git commits in `rcmake-fetch.lock`, with native prefetch for declared pinned sources and `RCMAKE_FETCH_OFFLINE=1` for offline builds.
 
-## 5. Architecture across 40 crates and the `Host` trait
+## 5. Architecture across 41 crates and the `Host` trait
 
-`rcmake` is an acyclic workspace of 40 crates and 48 ADRs in `docs/ADR.md`.
+`rcmake` is an acyclic workspace of 41 crates and 57 ADRs in `docs/ADR.md`.
 
 1. **Foundation and language.** `rcmake-base`, `rcmake-json`, `rcmake-diag`, `rcmake-host`, `rcmake-syntax` (including lossless concrete tokens), `rcmake-regex` (independent KWSys dialect), `rcmake-expr`, and `rcmake-genex`.
 2. **Configure and resolution.** `rcmake-model`, `rcmake-eval` (with `DebugHook` and setup-checkpoint replay), `rcmake-commands`, `rcmake-presets`, `rcmake-resolve` (transitive usage, RPATH, CUDA, HIP, Swift, Fortran, Qt AUTOGEN, `BuildGraph`), `rcmake-build`, `rcmake-cxxmodules`, and `rcmake-fortran`.
@@ -137,14 +140,15 @@ Prebuilt releases target `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aa
 - **Linux and macOS.** `curl -fsSL https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.sh | bash` installs `rcmake`, `rcmake-lsp`, `rcmake-verify`, `share/cmake-4.5`, completions, and `rcmake(1)` plus `ccmake(1)` into `~/.local` with SHA-256 verification. Pass `--alias-cmake` to symlink `cmake`, `ctest`, `cpack`, and `ccmake`, or `--uninstall` to remove installed files. Verify build provenance with `gh attestation verify rcmake-<version>-<target>.tar.gz --repo rcmake/rcmake`.
 - **Windows.** `irm https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.ps1 | iex` installs `rcmake.exe`, `rcmake-lsp.exe`, `rcmake-verify.exe`, and `share\cmake-4.5` into `%LOCALAPPDATA%\rcmake`. Download `install.ps1` to pass `-AliasCmake`, `-Prefix`, `-Version`, `-Archive`, `-Force`, or `-Uninstall`.
 
+- The release workflow builds Homebrew, Scoop, and WinGet manifests from the release checksums.
+
 ## 8. Intentional differences, limits, and troubleshooting
 
-1. **Windows `ccmake` and `--debugger`.** Both work on macOS and Linux in `0.2.1`, while Windows `ccmake` TUI and Windows debugger named pipes are deferred and Windows builds report `"debugger": false`.
-2. **No `cmake-gui`.** Graphical desktop setup is not included.
-3. **External tools for installers and verify.** CPack installer generators invoke host packaging tools (`pkgbuild` and `productbuild`, `makensis`, `wix`, `binarycreator`), and `rcmake verify` requires a user-supplied CMake 4.5.1 binary.
-4. **Omitted legacy generators.** CodeBlocks, CodeLite, Eclipse CDT4, Kate, Sublime Text 2, `NMake`, `MSYS`, `MinGW`, `Borland`, `Watcom`, `Green Hills MULTI`, `FASTBuild`, and Visual Studio 14 to 16 are omitted.
-5. **GPU and Swift CI coverage.** CUDA, HIP, and Swift target lowering are shipped, while standard CI runners lack GPU hardware and full Swift or HIP toolchains.
-6. **Reproducible archives, in-process `try_compile`, `--version`, and `CMAKE_STRIP`.** Archives record uid 0 and gid 0, `try_compile` runs in-process without MSBuild-only or Xcode-only probe attributes, `--version` line 2 prints `rcmake 0.2.1`, and `--install --strip` skips CMake false `CMAKE_STRIP` values.
+1. **No `cmake-gui`.** Graphical desktop setup is not included.
+2. **External tools for installers and verify.** CPack installer generators invoke host packaging tools (`pkgbuild` and `productbuild`, `makensis`, `wix`, `binarycreator`), and `rcmake verify` requires a user-supplied CMake 4.5.1 binary.
+3. **Omitted legacy generators.** CodeBlocks, CodeLite, Eclipse CDT4, Kate, Sublime Text 2, `MSYS`, `MinGW`, `Borland`, `Watcom`, `Green Hills MULTI`, `FASTBuild`, and Visual Studio 14 to 16 are omitted.
+4. **GPU and Swift CI coverage.** CUDA, HIP, and Swift target lowering are shipped, while standard CI runners lack GPU hardware and full Swift or HIP toolchains.
+5. **Reproducible archives, in-process `try_compile`, `--version`, and `CMAKE_STRIP`.** Archives record uid 0 and gid 0, `try_compile` runs in-process without MSBuild-only or Xcode-only probe attributes, `--version` line 2 prints `rcmake 0.2.2`, and `--install --strip` skips CMake false `CMAKE_STRIP` values.
 
 Troubleshooting tips cover `type -a cmake` for PATH precedence, `RCMAKE_VENDORED_DATA_ROOT` for `CMAKE_ROOT`, invoking `rcmake` (not `cmake`) for native flags, `rcmake doctor -B <build>` for cache drift, `RCMAKE_PROBE_CACHE=verify` for probe checks, and `rcmake verify` or `RCMAKE_ORACLE_MODE=1` for parity bug triage.
 

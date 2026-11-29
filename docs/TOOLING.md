@@ -5,6 +5,7 @@ Invoking the binary as `rcmake` unlocks opt-in diagnostic, formatting, linting, 
 ## Contents
 
 - [Provenance and inspection with rcmake explain](#provenance-and-inspection-with-rcmake-explain)
+- [Inspect presets and unused definitions](#inspect-presets-and-unused-definitions)
 - [Build tree comparison with rcmake diff-config](#build-tree-comparison-with-rcmake-diff-config)
 - [Lossless formatting and static linting](#lossless-formatting-and-static-linting)
 - [Side-by-side parity checks with rcmake verify](#side-by-side-parity-checks-with-rcmake-verify)
@@ -16,6 +17,8 @@ Invoking the binary as `rcmake` unlocks opt-in diagnostic, formatting, linting, 
 ## Provenance and inspection with `rcmake explain`
 
 `rcmake explain` evaluates a configured build directory in memory without spawning external processes or modifying files on disk. Pass `-B <build>` if the build directory is not the current directory, `--json` for structured `rcmake-explain-v1` output, or `--color=auto`, `--color=always`, or `--color=never`.
+
+Use `rcmake explain --targets -B build` to list project targets with their type and source directory. The command reads a current File API reply or evaluates the project in memory. Use `--config` to select a configuration, `--all` to include imported, utility, and synthetic targets, and `--json` for structured output.
 
 ### Target and variable provenance
 
@@ -54,6 +57,12 @@ rcmake explain app --eval-property COMPILE_OPTIONS -B build --lang CXX --no-step
 
 Wrap expressions in single quotes so the shell does not expand `$<`, or pass `@<file>` to read up to 64 KiB from disk. Context overrides accept `--target <name>`, `--config <cfg>`, `--lang <lang>`, `--link-lang <lang>`, `--directory <dir>`, `--link`, `--command-config <cfg>`, and `--output-config <cfg>`.
 
+## Inspect presets and unused definitions
+
+Run `rcmake preset show <name> -S .` to inspect a preset without configuring the project. It resolves includes, inheritance, macros, and conditions. The output hides sensitive environment and cache values by default. Use `--json` for structured output.
+
+During native configure, an unused `-D` definition can get a spelling hint when the name has one close match. Compatibility mode uses the CMake 4.5.1 diagnostic.
+
 ## Build tree comparison with `rcmake diff-config`
 
 `rcmake diff-config` compares two configured build directories produced by either `rcmake` or official `cmake` without invoking `cmake`. It reads CMake File API replies, `CMakeCache.txt`, `compile_commands.json`, and saved native find traces.
@@ -63,6 +72,8 @@ rcmake diff-config build-main build-pr
 rcmake diff-config --preset debug --preset release -S . --only compile,link
 rcmake diff-config build-a build-b --config Debug:Release --target app --json
 ```
+
+Use `rcmake diff-config --save snapshot.json build-main` to save a portable snapshot. Compare it with a live build directory or a second snapshot on another machine.
 
 Use `--only` with any comma-separated subset of `targets`, `compile`, `link`, `toolchain`, `packages`, and `cache`. Control cache noise with `--cache key` (default), `--cache all`, or `--cache none`, and keep absolute paths with `--no-normalize`.
 
@@ -160,11 +171,11 @@ rcmake -S . -B build -G "Ninja Multi-Config" --export-compile-commands
 
 ### Terminal cache editor (`ccmake`)
 
-On macOS and Linux, `ccmake` (or `rcmake ccmake`) launches a clean-room safe-Rust terminal cache editor with no `ncurses` dependency. It runs configure (`c`) and generate (`g`) in separate phases over a retained in-process configure session, captures child output in a bounded scrollback buffer, and restores terminal raw mode on exit. See [docs/man/ccmake.1](man/ccmake.1) for all options and key bindings. Windows terminal support is deferred in `0.2.1`.
+On macOS, Linux, and Windows, `ccmake` (or `rcmake ccmake`) launches a clean-room safe-Rust terminal cache editor with no `ncurses` dependency. It runs configure (`c`) and generate (`g`) in separate phases over a retained in-process configure session, captures child output in a bounded scrollback buffer, and restores terminal raw mode on exit. See [docs/man/ccmake.1](man/ccmake.1) for all options and key bindings.
 
 ### Debug Adapter Protocol server (`--debugger`)
 
-On macOS and Linux, `--debugger`, `--debugger-pipe=<path>`, and `--debugger-dap-log=<file>` start a CMake 4.5.1 Debug Adapter Protocol server over a Unix domain socket for configure runs and `-P` scripts. `-E capabilities` reports `"debugger": true` on Unix. Incremental replay turns off automatically whenever a debugger attaches so breakpoints always pause live execution. Windows named-pipe transport is deferred in `0.2.1`.
+Use `--debugger --debugger-pipe=<path>` to start a CMake 4.5.1 Debug Adapter Protocol server for configure runs and `-P` scripts. Use a Unix domain socket path on macOS and Linux or `\\.\pipe\<name>` on Windows. Pass `--debugger-dap-log=<file>` to record protocol messages. `-E capabilities` reports `"debugger": true` on these platforms. The debugger disables incremental replay so breakpoints pause live execution.
 
 ## Profiling, hermetic audits, FetchContent lockfiles, and diagnostics
 

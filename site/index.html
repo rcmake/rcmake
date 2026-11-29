@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>rcmake, a drop-in CMake 4.5.1 replacement in safe Rust</title>
-  <meta name="description" content="rcmake replaces CMake 4.5.1 in safe Rust. One binary runs cmake, ccmake, ctest, cpack, and rcmake-lsp with Ninja, Xcode, Visual Studio, explain, fmt, lint, and Wasm.">
+  <meta name="description" content="rcmake 0.2.2 replaces CMake 4.5.1 in Rust. It provides cmake, ccmake, ctest, and cpack with Ninja, NMake Makefiles, Xcode, and Visual Studio.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
@@ -14,7 +14,7 @@
   <meta property="og:site_name" content="rcmake">
   <meta property="og:type" content="website">
   <meta property="og:title" content="rcmake, a drop-in CMake 4.5.1 replacement in safe Rust">
-  <meta property="og:description" content="rcmake replaces CMake 4.5.1 in safe Rust. One binary runs cmake, ccmake, ctest, cpack, and rcmake-lsp with Ninja, Xcode, Visual Studio, explain, fmt, lint, and Wasm.">
+  <meta property="og:description" content="rcmake 0.2.2 replaces CMake 4.5.1 in Rust. It provides cmake, ccmake, ctest, and cpack with Ninja, NMake Makefiles, Xcode, and Visual Studio.">
   <meta property="og:url" content="https://rcmake.github.io/rcmake/">
   <meta property="og:image" content="https://rcmake.github.io/rcmake/assets/og-card.png">
   <meta property="og:image:width" content="1200">
@@ -22,7 +22,7 @@
   <meta property="og:image:alt" content="rcmake is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="rcmake, a drop-in CMake 4.5.1 replacement in safe Rust">
-  <meta name="twitter:description" content="rcmake replaces CMake 4.5.1 in safe Rust. One binary runs cmake, ccmake, ctest, cpack, and rcmake-lsp with Ninja, Xcode, Visual Studio, explain, fmt, lint, and Wasm.">
+  <meta name="twitter:description" content="rcmake 0.2.2 replaces CMake 4.5.1 in Rust. It provides cmake, ccmake, ctest, and cpack with Ninja, NMake Makefiles, Xcode, and Visual Studio.">
   <meta name="twitter:image" content="https://rcmake.github.io/rcmake/assets/og-card.png">
   <meta name="twitter:image:alt" content="rcmake is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
@@ -44,11 +44,11 @@
           "@id": "https://rcmake.github.io/rcmake/#software",
           "name": "rcmake",
           "alternateName": ["rcmake-lsp", "ccmake", "rcmake-verify"],
-          "description": "rcmake is an independent drop-in reimplementation of CMake 4.5.1 in safe Rust. One binary runs as cmake, ccmake on Unix, ctest, cpack, and rcmake-lsp, reading existing CMakeLists.txt files, presets, and caches and writing compatible build trees.",
+          "description": "rcmake is an independent drop-in reimplementation of CMake 4.5.1 in safe Rust. One binary runs as cmake, ccmake on macOS, Linux, and Windows, ctest, cpack, and rcmake-lsp, reading existing CMakeLists.txt files, presets, and caches and writing compatible build trees.",
           "url": "https://rcmake.github.io/rcmake/",
           "applicationCategory": "DeveloperApplication",
           "operatingSystem": "macOS, Linux, Windows, WebAssembly",
-          "softwareVersion": "0.2.1",
+          "softwareVersion": "0.2.2",
           "license": [
             "https://spdx.org/licenses/MIT.html",
             "https://spdx.org/licenses/Apache-2.0.html"
@@ -63,12 +63,12 @@
             "priceCurrency": "USD"
           },
           "featureList": [
-            "One binary runs cmake, Unix ccmake, ctest, cpack, and rcmake-lsp with CMake 4.5.1 compatibility",
-            "Generates Ninja, Ninja Multi-Config, Unix Makefiles, Xcode, Visual Studio 17 2022, and Visual Studio 18 2026 build trees",
-            "Supports policies CMP0000 to CMP0226, Presets v13, File API codemodel v2.12, CPS 0.15.0, SPDX 3.0.1 SBOM, Instrumentation API v1, Unix --debugger DAP, and SARIF 2.1.0",
+            "One binary runs cmake, ccmake, ctest, cpack, and rcmake-lsp with CMake 4.5.1 compatibility",
+            "Generates Ninja, Ninja Multi-Config, Unix Makefiles, NMake Makefiles, Xcode, Visual Studio 17 2022, and Visual Studio 18 2026 build trees",
+            "Supports policies CMP0000 to CMP0226, Presets v13, File API codemodel v2.12, CPS 0.15.0, SPDX 3.0.1 SBOM, Instrumentation API v1, --debugger over Unix sockets and Windows named pipes, and SARIF 2.1.0",
             "Supports C, C++20 named modules, Objective-C, Fortran, CUDA, HIP, Swift, Qt AUTOGEN, and CPack archives plus productbuild, NSIS, NSIS64, WIX, and IFW",
             "Caches verified compiler probes across projects with portable CI cache export and import plus sound incremental replay under toolchains and presets",
-            "Includes rcmake explain, rcmake diff-config, lossless rcmake fmt, 8-rule rcmake lint, isolated rcmake verify, rcmake doctor drift detection, and multi-config compile_commands.json",
+            "Includes rcmake explain --targets, rcmake preset show, rcmake diff-config, lossless rcmake fmt, 8-rule rcmake lint, isolated rcmake verify, rcmake doctor drift detection, and multi-config compile_commands.json",
             "Profiles configures with --profile, audits inputs with --hermetic, and pins dependencies with --fetch-lock",
             "Provides an in-process Rust API in rcmake-api and compiles to wasm32-unknown-unknown and wasm32-wasip1"
           ]
@@ -82,7 +82,7 @@
               "name": "Is rcmake a drop-in replacement for CMake 4.5.1?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Yes. A single rcmake binary inspects argv[0] to run as cmake, ccmake on Unix, ctest, cpack, or rcmake-lsp. It reads existing CMakeLists.txt files, Presets v13, and CMakeCache.txt, then writes compatible build trees. Starting it as cmake, ccmake, ctest, or cpack, or setting RCMAKE_ORACLE_MODE=1, selects compatibility mode matching CMake 4.5.1."
+                "text": "Yes. A single rcmake binary inspects argv[0] to run as cmake, ccmake on macOS, Linux, and Windows, ctest, cpack, or rcmake-lsp. It reads existing CMakeLists.txt files, Presets v13, and CMakeCache.txt, then writes compatible build trees. Starting it as cmake, ccmake, ctest, or cpack, or setting RCMAKE_ORACLE_MODE=1, selects compatibility mode matching CMake 4.5.1."
               }
             },
             {
@@ -90,7 +90,7 @@
               "name": "Which generators, languages, and package managers does rcmake support?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "rcmake generates Ninja, Ninja Multi-Config, Unix Makefiles, Xcode on macOS, and Visual Studio 17 2022 and Visual Studio 18 2026 on Windows. It supports C, C++ with C++20 and C++23 named modules, Objective-C, Objective-C++, Fortran, CUDA, HIP, Swift, ASM, MASM, NASM, Windows RC, and Qt AUTOGEN. CPack covers archives, DEB, RPM, External, Bundle, DragNDrop, productbuild, NSIS, NSIS64, WIX v3 and v4, and IFW, alongside vcpkg, Conan, and FetchContent."
+                "text": "rcmake generates Ninja, Ninja Multi-Config, Unix Makefiles, NMake Makefiles on Windows, Xcode on macOS, and Visual Studio 17 2022 and Visual Studio 18 2026 on Windows. It supports C, C++ with C++20 and C++23 named modules, Objective-C, Objective-C++, Fortran, CUDA, HIP, Swift, ASM, MASM, NASM, Windows RC, and Qt AUTOGEN. CPack covers archives, DEB, RPM, External, Bundle, DragNDrop, productbuild, NSIS, NSIS64, WIX v3 and v4, and IFW, alongside vcpkg, Conan, and FetchContent."
               }
             },
             {
@@ -103,10 +103,10 @@
             },
             {
               "@type": "Question",
-              "name": "What native developer tools come with rcmake 0.2.1?",
+              "name": "What native developer tools come with rcmake 0.2.2?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Opt-in native tools include rcmake explain for flags, definitions, includes, dependency paths, find_package rejections, and generator expressions, rcmake diff-config to compare any two cmake or rcmake build directories, rcmake fmt and 8-rule rcmake lint configured by .rcmake.toml, rcmake verify for side-by-side CMake 4.5.1 checks in an isolated companion binary, multi-config compile_commands.json export, --profile flame graphs, --hermetic audits, and --fetch-lock."
+                "text": "Opt-in native tools include rcmake explain for flags, definitions, includes, dependency paths, find_package rejections, and generator expressions, rcmake diff-config to compare any two cmake or rcmake build directories, rcmake fmt and 8-rule rcmake lint configured by .rcmake.toml, rcmake verify for side-by-side CMake 4.5.1 checks in an isolated companion binary, multi-config compile_commands.json export, --profile flame graphs, --hermetic audits, and --fetch-lock. Use rcmake explain --targets to list targets and rcmake preset show to inspect a resolved preset. Native configure can suggest a correction for an unused -D variable."
               }
             },
             {
@@ -114,7 +114,7 @@
               "name": "How do I install rcmake and alias cmake, ctest, cpack, and ccmake?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "On Linux and macOS, run curl -fsSL https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.sh | bash to install rcmake, rcmake-lsp, rcmake-verify, shell completions, and man pages into ~/.local. Append -s -- --alias-cmake after bash to symlink cmake, ctest, cpack, and ccmake. On Windows, run scripts/install.ps1 with -AliasCmake for aliases, or extract the x86_64-pc-windows-msvc ZIP archive from GitHub Releases. Intel Macs build from source with scripts/install.sh --from-source."
+                "text": "On Linux and macOS, run curl -fsSL https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.sh | bash to install rcmake, rcmake-lsp, rcmake-verify, shell completions, and man pages into ~/.local. Append -s -- --alias-cmake after bash to symlink cmake, ctest, cpack, and ccmake. On Windows, run scripts/install.ps1 with -AliasCmake for aliases, or extract the x86_64-pc-windows-msvc ZIP archive from GitHub Releases. The release workflow builds Homebrew, Scoop, and WinGet manifests from the release checksums. Intel Macs build from source with scripts/install.sh --from-source."
               }
             },
             {
@@ -122,7 +122,7 @@
               "name": "What is intentionally different or not implemented in rcmake?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "ccmake and the --debugger DAP server work on macOS and Linux, while Windows ccmake TUI and Windows debugger named pipes are deferred and cmake-gui is not included. CPack installer generators invoke native host packagers, and rcmake verify requires a user-supplied CMake 4.5.1 binary. Legacy extra generators, older Makefile variants, and Visual Studio 14 to 16 are omitted. Tar and CPack archives record uid 0 and gid 0, and try_compile runs in-process."
+                "text": "ccmake runs on macOS, Linux, and Windows. The --debugger Debug Adapter Protocol server uses Unix sockets on macOS and Linux and named pipes on Windows. CPack installer generators invoke native host packagers, and rcmake verify requires a user-supplied CMake 4.5.1 binary. Legacy extra generators, older Makefile variants, and Visual Studio 14 to 16 are omitted. Tar and CPack archives record uid 0 and gid 0, and try_compile runs in-process."
               }
             },
             {
@@ -130,7 +130,7 @@
               "name": "Does rcmake contain any unsafe Rust or copied CMake C++ code?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "No. rcmake contains no copied or translated CMake C++ code, and all 40 workspace crates enforce #![forbid(unsafe_code)]. External Rust crates such as rustix and memchr use unsafe internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8. Bundled CMake 4.5.1 Modules/, Templates/, and Help/ files stay under BSD-3-Clause, while Rust and Python code in this repository uses MIT OR Apache-2.0."
+                "text": "rcmake contains no copied or translated CMake C++ code. The only project file with unsafe Rust is the audited Windows process interface in rcmake-winproc/src/ffi.rs. External Rust crates such as rustix and memchr use unsafe internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8. Bundled CMake 4.5.1 Modules/, Templates/, and Help/ files stay under BSD-3-Clause, while Rust and Python code in this repository uses MIT OR Apache-2.0."
               }
             },
             {
@@ -250,7 +250,7 @@
     <noscript>
       <div class="container">
         <div class="noscript-banner">
-          <strong>JavaScript is disabled.</strong> Live charts and interactive filters need JavaScript, while the comparison tables, generator matrix, and common questions below stay readable. rcmake 0.2.1 supports <code>Ninja</code>, <code>Ninja Multi-Config</code>, <code>Unix Makefiles</code>, <code>Xcode</code>, <code>Visual Studio 17 2022</code>, and <code>Visual Studio 18 2026</code>. Native mode adds a shared probe cache with portable CI archives, sound incremental replay under toolchains and presets, drift checks, <code>explain</code>, <code>diff-config</code>, <code>fmt</code>, <code>lint</code>, <code>verify</code>, multi-config <code>compile_commands.json</code>, <code>--profile</code>, <code>--hermetic</code>, <code>--fetch-lock</code>, and <code>rcmake-lsp</code>. Read <a href="./llms.txt">llms.txt</a>, <a href="./llms-full.txt">llms-full.txt</a>, or the <a href="https://github.com/rcmake/rcmake">GitHub repository</a>.
+          <strong>JavaScript is disabled.</strong> Live charts and interactive filters need JavaScript, while the comparison tables, generator matrix, and common questions below stay readable. rcmake 0.2.2 supports <code>Ninja</code>, <code>Ninja Multi-Config</code>, <code>Unix Makefiles</code>, <code>NMake Makefiles</code> on Windows, <code>Xcode</code>, <code>Visual Studio 17 2022</code>, and <code>Visual Studio 18 2026</code>. Native mode adds a shared probe cache with portable CI archives, sound incremental replay under toolchains and presets, drift checks, <code>explain --targets</code>, <code>preset show</code>, <code>diff-config</code>, <code>fmt</code>, <code>lint</code>, <code>verify</code>, multi-config <code>compile_commands.json</code>, <code>--profile</code>, <code>--hermetic</code>, <code>--fetch-lock</code>, and <code>rcmake-lsp</code>. Read <a href="./llms.txt">llms.txt</a>, <a href="./llms-full.txt">llms-full.txt</a>, or the <a href="https://github.com/rcmake/rcmake">GitHub repository</a>.
         </div>
       </div>
     </noscript>
@@ -385,13 +385,13 @@
                 <td class="cmp-cell st-pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">yes</span></td>
               </tr>
               <tr data-group="same" data-hl>
-                <td>Ninja, Unix Makefiles, Xcode, and Visual Studio 2022 and 2026 generators</td>
+                <td>Ninja, Unix Makefiles, NMake Makefiles, Xcode, and Visual Studio 2022 and 2026 generators</td>
                 <td class="cmp-cell" data-cmp-gate="generators"><span class="cmp-cell-diff st-pending"><svg class="i" aria-hidden="true"><use href="#i-pending"/></svg><span>verification pending</span></span></td>
                 <td class="cmp-cell st-pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">yes</span></td>
               </tr>
               <tr data-group="different" data-hl>
                 <td><code>ccmake</code> TUI and <code>--debugger</code> DAP server</td>
-                <td class="cmp-cell"><span class="cmp-cell-diff st-partial"><svg class="i" aria-hidden="true"><use href="#i-differs"/></svg><span class="visually-hidden">differs</span><span>macOS and Linux, Windows deferred</span></span></td>
+                <td class="cmp-cell">macOS, Linux, and Windows</td>
                 <td class="cmp-cell st-pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">yes</span></td>
               </tr>
               <tr data-group="different">
@@ -460,7 +460,7 @@
                 <td class="cmp-cell st-pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">yes</span></td>
               </tr>
               <tr data-group="not-in-rcmake">
-                <td><code>MinGW Makefiles</code>, <code>NMake Makefiles</code>, and <code>MSYS Makefiles</code></td>
+                <td><code>MinGW Makefiles</code> and <code>MSYS Makefiles</code></td>
                 <td class="cmp-cell dim"><svg class="i" aria-hidden="true"><use href="#i-gap"/></svg><span class="visually-hidden">not available</span></td>
                 <td class="cmp-cell st-pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">yes</span></td>
               </tr>
@@ -494,7 +494,7 @@
           <li>Syntax lexes and parses CMake language files.</li>
           <li>Eval runs commands and tracks variables, policies, and generator expressions.</li>
           <li>Resolve builds the target graph, usage requirements, and link order.</li>
-          <li>Generate writes build.ninja, Unix Makefiles, project.pbxproj, and .vcxproj files.</li>
+          <li>Generate writes build.ninja, Unix Makefiles, NMake Makefiles, project.pbxproj, and .vcxproj files.</li>
           <li>Host abstracts OS access. NativeHost reads disk, environment, processes, and clock, while PureHost keeps files in memory for tests, editors, and wasm32.</li>
         </ol>
       </div>
@@ -510,6 +510,7 @@
               <li><span class="gen-name">Ninja</span><span class="gen-files">build.ninja</span><span class="os-tags"><span>macOS</span><span>Linux</span><span>Windows</span></span></li>
               <li><span class="gen-name">Ninja Multi-Config</span><span class="gen-files">build.ninja build-&lt;Config&gt;.ninja</span><span class="os-tags"><span>macOS</span><span>Linux</span><span>Windows</span></span></li>
               <li><span class="gen-name">Unix Makefiles</span><span class="gen-files">Makefile</span><span class="os-tags"><span>macOS</span><span>Linux</span></span></li>
+              <li><span class="gen-name">NMake Makefiles</span><span class="gen-files">Makefile</span><span class="os-tags"><span>Windows</span></span></li>
               <li><span class="gen-name">Xcode</span><span class="gen-files">project.pbxproj</span><span class="os-tags"><span>macOS</span></span></li>
               <li><span class="gen-name">Visual Studio 17 2022 and 18 2026</span><span class="gen-files">.sln .slnx .vcxproj</span><span class="os-tags"><span>Windows</span></span></li>
             </ul>
@@ -540,31 +541,31 @@
         <div class="faq-list" data-test="faq-list" data-reveal-stagger>
         <details class="faq-item">
           <summary>Is rcmake a drop-in replacement for CMake 4.5.1?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p>Yes. A single <code>rcmake</code> binary inspects <code>argv[0]</code> to run as <code>cmake</code>, <code>ccmake</code> on Unix, <code>ctest</code>, <code>cpack</code>, or <code>rcmake-lsp</code>. It reads existing <code>CMakeLists.txt</code> files, Presets v13, and <code>CMakeCache.txt</code>, then writes compatible build trees. Starting it as <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, or <code>cpack</code>, or setting <code>RCMAKE_ORACLE_MODE=1</code>, selects compatibility mode matching CMake 4.5.1.</p></div></div>
+          <div class="faq-answer"><div class="faq-inner"><p>Yes. A single <code>rcmake</code> binary inspects <code>argv[0]</code> to run as <code>cmake</code>, <code>ccmake</code> on macOS, Linux, and Windows, <code>ctest</code>, <code>cpack</code>, or <code>rcmake-lsp</code>. It reads existing <code>CMakeLists.txt</code> files, Presets v13, and <code>CMakeCache.txt</code>, then writes compatible build trees. Starting it as <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, or <code>cpack</code>, or setting <code>RCMAKE_ORACLE_MODE=1</code>, selects compatibility mode matching CMake 4.5.1.</p></div></div>
         </details>
         <details class="faq-item">
           <summary>Which generators, languages, and package managers does rcmake support?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p><code>rcmake</code> generates <code>Ninja</code>, <code>Ninja Multi-Config</code>, <code>Unix Makefiles</code>, <code>Xcode</code> on macOS, and <code>Visual Studio 17 2022</code> and <code>Visual Studio 18 2026</code> on Windows. It supports C, C++ with C++20 and C++23 named modules, Objective-C, Objective-C++, Fortran, CUDA, HIP, Swift, ASM, MASM, NASM, Windows RC, and Qt AUTOGEN. CPack covers archives, <code>DEB</code>, <code>RPM</code>, <code>External</code>, <code>Bundle</code>, <code>DragNDrop</code>, <code>productbuild</code>, <code>NSIS</code>, <code>NSIS64</code>, <code>WIX</code> v3 and v4, and <code>IFW</code>, alongside <code>vcpkg</code>, Conan, and <code>FetchContent</code>.</p></div></div>
+          <div class="faq-answer"><div class="faq-inner"><p><code>rcmake</code> generates <code>Ninja</code>, <code>Ninja Multi-Config</code>, <code>Unix Makefiles</code>, <code>NMake Makefiles</code> on Windows, <code>Xcode</code> on macOS, and <code>Visual Studio 17 2022</code> and <code>Visual Studio 18 2026</code> on Windows. It supports C, C++ with C++20 and C++23 named modules, Objective-C, Objective-C++, Fortran, CUDA, HIP, Swift, ASM, MASM, NASM, Windows RC, and Qt AUTOGEN. CPack covers archives, <code>DEB</code>, <code>RPM</code>, <code>External</code>, <code>Bundle</code>, <code>DragNDrop</code>, <code>productbuild</code>, <code>NSIS</code>, <code>NSIS64</code>, <code>WIX</code> v3 and v4, and <code>IFW</code>, alongside <code>vcpkg</code>, Conan, and <code>FetchContent</code>.</p></div></div>
         </details>
         <details class="faq-item">
           <summary>How do the probe cache, incremental replay, and drift checks work?</summary>
           <div class="faq-answer"><div class="faq-inner"><p>In native mode, <code>rcmake</code> caches verified compiler probes across projects after checking SHA-256 input digests, runs up to four literal compile probes in parallel, and shares caches across CI runners via <code>rcmake cache export</code> and <code>import</code>. Incremental replay reuses unchanged directory subtrees even with <code>vcpkg</code> toolchains, configure presets, <code>-C</code> scripts, and <code>PreLoad.cmake</code> by validating setup checkpoints. Native configures and <code>rcmake doctor -B</code> also detect stale <code>CMakeCache.txt</code> drift when compilers or toolchains change.</p></div></div>
         </details>
         <details class="faq-item">
-          <summary>What native developer tools come with rcmake 0.2.1?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p>Opt-in native tools include <code>rcmake explain</code> for flags, definitions, includes, dependency paths, <code>find_package</code> rejections, and generator expressions, <code>rcmake diff-config</code> to compare any two <code>cmake</code> or <code>rcmake</code> build directories, <code>rcmake fmt</code> and 8-rule <code>rcmake lint</code> configured by <code>.rcmake.toml</code>, <code>rcmake verify</code> for side-by-side CMake 4.5.1 checks in an isolated companion binary, multi-config <code>compile_commands.json</code> export, <code>--profile</code> flame graphs, <code>--hermetic</code> audits, and <code>--fetch-lock</code>.</p></div></div>
+          <summary>What native developer tools come with rcmake 0.2.2?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p>Opt-in native tools include <code>rcmake explain</code> for flags, definitions, includes, dependency paths, <code>find_package</code> rejections, and generator expressions, <code>rcmake diff-config</code> to compare any two <code>cmake</code> or <code>rcmake</code> build directories, <code>rcmake fmt</code> and 8-rule <code>rcmake lint</code> configured by <code>.rcmake.toml</code>, <code>rcmake verify</code> for side-by-side CMake 4.5.1 checks in an isolated companion binary, multi-config <code>compile_commands.json</code> export, <code>--profile</code> flame graphs, <code>--hermetic</code> audits, and <code>--fetch-lock</code>. Use <code>rcmake explain --targets</code> to list targets and <code>rcmake preset show</code> to inspect a resolved preset. Native configure can suggest a correction for an unused <code>-D</code> variable.</p></div></div>
         </details>
         <details class="faq-item">
           <summary>How do I install rcmake and alias cmake, ctest, cpack, and ccmake?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p>On Linux and macOS, run <code>curl -fsSL https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.sh | bash</code> to install <code>rcmake</code>, <code>rcmake-lsp</code>, <code>rcmake-verify</code>, shell completions, and man pages into <code>~/.local</code>. Append <code>-s -- --alias-cmake</code> after <code>bash</code> to symlink <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code>. On Windows, run <code>scripts/install.ps1</code> with <code>-AliasCmake</code> for aliases, or extract the <code>x86_64-pc-windows-msvc</code> ZIP archive from GitHub Releases. Intel Macs build from source with <code>scripts/install.sh --from-source</code>.</p></div></div>
+          <div class="faq-answer"><div class="faq-inner"><p>On Linux and macOS, run <code>curl -fsSL https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.sh | bash</code> to install <code>rcmake</code>, <code>rcmake-lsp</code>, <code>rcmake-verify</code>, shell completions, and man pages into <code>~/.local</code>. Append <code>-s -- --alias-cmake</code> after <code>bash</code> to symlink <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code>. On Windows, run <code>scripts/install.ps1</code> with <code>-AliasCmake</code> for aliases, or extract the <code>x86_64-pc-windows-msvc</code> ZIP archive from GitHub Releases. The release workflow builds Homebrew, Scoop, and WinGet manifests from the release checksums. Intel Macs build from source with <code>scripts/install.sh --from-source</code>.</p></div></div>
         </details>
         <details class="faq-item">
           <summary>What is intentionally different or not implemented in rcmake?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p><code>ccmake</code> and the <code>--debugger</code> DAP server work on macOS and Linux, while Windows <code>ccmake</code> TUI and Windows debugger named pipes are deferred and <code>cmake-gui</code> is not included. CPack installer generators invoke native host packagers, and <code>rcmake verify</code> requires a user-supplied CMake 4.5.1 binary. Legacy extra generators, older Makefile variants, and Visual Studio 14 to 16 are omitted. Tar and CPack archives record uid 0 and gid 0, and <code>try_compile</code> runs in-process.</p></div></div>
+          <div class="faq-answer"><div class="faq-inner"><p><code>ccmake</code> runs on macOS, Linux, and Windows. The <code>--debugger</code> Debug Adapter Protocol server uses Unix sockets on macOS and Linux and named pipes on Windows. CPack installer generators invoke native host packagers, and <code>rcmake verify</code> requires a user-supplied CMake 4.5.1 binary. Legacy extra generators, older Makefile variants, and Visual Studio 14 to 16 are omitted. Tar and CPack archives record uid 0 and gid 0, and <code>try_compile</code> runs in-process.</p></div></div>
         </details>
         <details class="faq-item">
           <summary>Does rcmake contain any unsafe Rust or copied CMake C++ code?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p>No. <code>rcmake</code> contains no copied or translated CMake C++ code, and all 40 workspace crates enforce <code>#![forbid(unsafe_code)]</code>. External Rust crates such as <code>rustix</code> and <code>memchr</code> use <code>unsafe</code> internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8. Bundled CMake 4.5.1 <code>Modules/</code>, <code>Templates/</code>, and <code>Help/</code> files stay under <code>BSD-3-Clause</code>, while Rust and Python code in this repository uses <code>MIT OR Apache-2.0</code>.</p></div></div>
+          <div class="faq-answer"><div class="faq-inner"><p><code>rcmake</code> contains no copied or translated CMake C++ code. The only project file with <code>unsafe</code> Rust is the audited Windows process interface in <code>rcmake-winproc/src/ffi.rs</code>. External Rust crates such as <code>rustix</code> and <code>memchr</code> use <code>unsafe</code> internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8. Bundled CMake 4.5.1 <code>Modules/</code>, <code>Templates/</code>, and <code>Help/</code> files stay under <code>BSD-3-Clause</code>, while Rust and Python code in this repository uses <code>MIT OR Apache-2.0</code>.</p></div></div>
         </details>
         <details class="faq-item">
           <summary>Can I run rcmake in WebAssembly or use an editor language server?</summary>

@@ -949,7 +949,7 @@ mod tests {
         );
         assert_eq!(code, 0);
         let out = host.stream_bytes(Stream::Stdout);
-        assert_eq!(out, b"cmake version 4.5.1\nrcmake 0.2.1\n");
+        assert_eq!(out, b"cmake version 4.5.1\nrcmake 0.2.2\n");
     }
 
     #[test]

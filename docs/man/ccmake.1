@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: MIT OR Apache-2.0
-.TH CCMAKE 1 "2026-11-28" "rcmake 0.2.1" "User Commands"
+.TH CCMAKE 1 "2026-11-29" "rcmake 0.2.2" "User Commands"
 .SH NAME
 ccmake \- interactive terminal cache editor provided by rcmake
 .SH SYNOPSIS
@@ -29,13 +29,9 @@ is a clean-room Rust interactive terminal cache editor matching CMake 4.5.1
 .BR ccmake .
 It is built into the multi-call
 .B rcmake
-binary with no
-.B ncurses
-or
-.B unsafe
-code dependencies, and starts through the
+binary. Start it through the
 .B ccmake
-symlink or as
+alias or as
 .BR "rcmake ccmake" .
 .PP
 The editor runs configure and generate in two separate phases over a retained
@@ -54,10 +50,8 @@ configure commands never corrupt the terminal display.
 Terminal raw mode is restored on exit and on unexpected termination.
 .PP
 .B ccmake
-requires an interactive Unix terminal (macOS or Linux) of at least 65 columns
-by 6 rows.
-Windows is not yet supported in
-.BR "rcmake 0.2.1" .
+requires an interactive terminal on macOS, Linux, or Windows.
+Use a terminal with at least 65 columns and 6 rows.
 When invoked with no arguments,
 .B ccmake
 prints short usage text and exits with status 0.
@@ -114,7 +108,7 @@ Accepted and ignored for compatibility with upstream CMake 4.5.1.
 Print usage, version information
 .RB ( "ccmake version 4.5.1"
 and
-.BR "rcmake 0.2.1" ),
+.BR "rcmake 0.2.2" ),
 or bundled CMake 4.5.1 reference topics.
 .PP
 Matching upstream CMake 4.5.1,

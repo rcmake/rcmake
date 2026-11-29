@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: MIT OR Apache-2.0
-.TH RCMAKE 1 "2026-11-28" "rcmake 0.2.1" "User Commands"
+.TH RCMAKE 1 "2026-11-29" "rcmake 0.2.2" "User Commands"
 .SH NAME
 rcmake \- native Rust CMake 4.5.1 compatible build system driver
 .SH SYNOPSIS
@@ -85,6 +85,22 @@ rcmake \- native Rust CMake 4.5.1 compatible build system driver
 .RB [ \-\-json ]
 .RB [ \-\-color=auto|always|never ]
 .br
+.B rcmake explain \-\-targets
+.RB [ \-B
+.IR build-dir ]
+.RB [ \-\-config
+.IR cfg ]
+.RB [ \-\-all ]
+.RB [ \-\-json ]
+.br
+.B rcmake preset show
+.I name
+.RB [ \-\-kind
+.IR kind ]
+.RB [ \-S
+.IR source-dir ]
+.RB [ \-\-json ]
+.br
 .B rcmake diff-config
 .I dirA
 .I dirB
@@ -100,6 +116,10 @@ rcmake \- native Rust CMake 4.5.1 compatible build system driver
 .br
 .B rcmake diff-config \-\-prepare
 .IR build-dir ...
+.br
+.B rcmake diff-config \-\-save
+.I snapshot.json
+.I build-dir
 .br
 .B rcmake fmt
 .RB [ \-\-check ]
@@ -200,6 +220,7 @@ scripts, and
 .IR PreLoad.cmake ),
 the native subcommands
 .RB ( explain ,
+.BR "preset show" ,
 .BR diff-config ,
 .BR fmt ,
 .BR lint ,
@@ -451,7 +472,28 @@ Print only the evaluated result without intermediate steps.
 .BR \-\-json ", " \-\-color=auto | always | never
 Emit JSON or control terminal color.
 .RE
+.TP
+.B rcmake explain \-\-targets
+List project targets with their type and relative source directory.
+Use
+.B \-\-config
+to select a configuration,
+.B \-\-all
+to include imported, utility, and synthetic targets, and
+.B \-\-json
+for structured output.
+.SS Preset inspection
+.BI "rcmake preset show " name
+shows the resolved preset without configuring the project.
+Use
+.B \-\-kind
+to select a configure, build, test, package, or workflow preset.
+The command hides sensitive environment and cache values by default.
 .SS Diff-config subcommand
+Use
+.B \-\-save
+to write a portable JSON snapshot of a build directory.
+Compare a snapshot with a live build directory or a second snapshot.
 .TP
 .BI "rcmake diff-config " dirA " " dirB
 Compare two configured build directories produced by either
@@ -882,6 +924,8 @@ Preload a script to populate the cache before configuring.
 .TP
 .BI \-D " var" "[:" type "]=" value
 Create or update a CMake cache entry.
+In native mode, the unused-variable diagnostic can suggest a correction
+when the unused name has one close match.
 .TP
 .BI \-U " globbing-expr"
 Remove matching entries from the CMake cache.
@@ -890,6 +934,8 @@ Remove matching entries from the CMake cache.
 Select a build system generator.
 Supported generators are
 .BR "Unix Makefiles" ,
+.B "NMake Makefiles"
+on Windows,
 .BR Ninja ,
 .BR "Ninja Multi-Config" ,
 .B Xcode
@@ -978,12 +1024,14 @@ Enable configure and find-command debug diagnostics.
 .BR \-\-debugger ", " \-\-debugger-pipe=\fIpath\fP ", " \-\-debugger-dap-log=\fIfile\fP
 Start the CMake 4.5.1 Debug Adapter Protocol server for a configure or
 .B \-P
-script run over a Unix domain socket at
-.I path
-on macOS and Linux, optionally recording DAP traffic to
+script run.
+Use a Unix domain socket path on macOS and Linux or a Windows named pipe
+such as
+.BR \e\e.\epipe\ecmake-dap .
+Use
+.B \-\-debugger-dap-log
+to record protocol messages to
 .IR file .
-Windows named-pipe transport is not yet supported in
-.BR "rcmake 0.2.1" .
 .TP
 .BI \-\-sarif-output= file
 Write SARIF 2.1.0 diagnostic output to
@@ -1008,7 +1056,7 @@ user File API config directory.
 Print usage, version information
 .RB ( "cmake version 4.5.1"
 and
-.BR "rcmake 0.2.1" ),
+.BR "rcmake 0.2.2" ),
 or bundled CMake 4.5.1 reference topics
 .RB ( \-\-help-command ,
 .BR \-\-help-diagnostic ,
@@ -1070,18 +1118,14 @@ and
 .SS ccmake
 Started through the
 .B ccmake
-symlink or as
-.B "rcmake ccmake"
-on Unix (macOS and Linux), the binary runs a clean-room Rust interactive
+alias or as
+.BR "rcmake ccmake" ,
+the binary runs an interactive
 terminal cache editor with distinct configure and generate phases, captured
-child output, and no
-.B ncurses
-dependency.
+child output, and support for macOS, Linux, and Windows.
 See
 .BR ccmake (1)
 for options and interactive key bindings.
-Windows is not yet supported in
-.BR "rcmake 0.2.1" .
 .SS ctest
 When started through a
 .B ctest

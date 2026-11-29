@@ -1,6 +1,6 @@
 # rcmake FAQ
 
-Direct answers on CMake 4.5.1 parity, native developer tooling, caching, installation, and limits in `rcmake` 0.2.1.
+Direct answers on CMake 4.5.1 parity, native developer tooling, caching, installation, and limits in `rcmake` 0.2.2.
 
 ## Contents
 
@@ -19,7 +19,7 @@ Direct answers on CMake 4.5.1 parity, native developer tooling, caching, install
 
 ## Is rcmake a drop-in replacement for CMake 4.5.1 in Rust?
 
-Yes. `rcmake` is an independent reimplementation of CMake 4.5.1 in safe Rust with no copied or translated CMake C++ code, and the core engine never calls an upstream `cmake` binary at runtime. On Unix, one multi-call binary provides `cmake`, `ccmake`, `ctest`, `cpack`, and `rcmake-lsp` through symbolic links that select the tool from `argv[0]`, while Windows packages ship one `rcmake.exe` engine beside tiny safe-Rust launcher shims for `cmake.exe`, `ctest.exe`, `cpack.exe`, and `rcmake-lsp.exe`. The isolated sibling binary `rcmake-verify` runs explicit side-by-side comparisons when you invoke `rcmake verify`.
+Yes. `rcmake` is an independent reimplementation of CMake 4.5.1 in safe Rust with no copied or translated CMake C++ code, and the core engine never calls an upstream `cmake` binary at runtime. On Unix, one multi-call binary provides `cmake`, `ccmake`, `ctest`, `cpack`, and `rcmake-lsp` through symbolic links that select the tool from `argv[0]`, while Windows packages ship one `rcmake.exe` engine beside tiny safe-Rust launcher shims for `cmake.exe`, `ctest.exe`, `cpack.exe`, `ccmake.exe`, and `rcmake-lsp.exe`. The isolated sibling binary `rcmake-verify` runs explicit side-by-side comparisons when you invoke `rcmake verify`.
 
 `rcmake` reads existing `CMakeLists.txt` files, Presets v13 (`CMakePresets.json` and `CMakeUserPresets.json`), and `CMakeCache.txt`, then writes compatible build trees. `rcmake` is not affiliated with Kitware, and CMake is a trademark of Kitware, Inc.
 
@@ -32,9 +32,9 @@ Yes. `rcmake` is an independent reimplementation of CMake 4.5.1 in safe Rust wit
 
 ## Which generators, languages, and CMake 4.5.1 interfaces are supported?
 
-- **Generators.** `Ninja` and `Ninja Multi-Config` on macOS, Linux, and Windows, `Unix Makefiles` on macOS and Linux, `Xcode` on macOS, and `Visual Studio 17 2022` and `Visual Studio 18 2026` on Windows.
+- **Generators.** `Ninja` and `Ninja Multi-Config` on macOS, Linux, and Windows, `Unix Makefiles` on macOS and Linux, `NMake Makefiles` on Windows, `Xcode` on macOS, and `Visual Studio 17 2022` and `Visual Studio 18 2026` on Windows.
 - **Languages.** C (C90 to C23), C++ (including C++20 and C++23 named modules with `CXX_MODULES` and Ninja `dyndep`), Objective-C, Objective-C++, Fortran with `.mod` scanning, CUDA (NVCC and Clang, separable compilation, device linking), HIP (AMD ROCm, SPIR-V, and NVIDIA), Swift (`CMP0157` split compilation, `CMP0195`, `CMP0215`, `CMP0216`), `ASM`, `ASM_MASM`, `ASM_NASM`, Windows `RC`, and Qt `AUTOMOC`, `AUTOUIC`, and `AUTORCC`.
-- **Command-line tools.** `cmake` (configure, generate, `-P`, `-E`, `--build`, `--install`, `--workflow`, `--find-package`, `--preset`, `--sarif-output`, and `--debugger` DAP server on Unix), `ccmake` (clean-room Rust TUI on macOS and Linux), `ctest` (parallel runs, GNU make jobserver, fixtures, resources, labels, repeat modes, JUnit and dashboard XML, `-S` scripts), and `cpack` (archive formats `TGZ`, `TXZ`, `TZST`, `TBZ2`, `TZ`, `TAR`, `STGZ`, `ZIP`, `7Z`, Linux `DEB` and `RPM`, `External`, macOS `Bundle`, `DragNDrop`, and `productbuild`, Windows `WIX` v3 and v4, and cross-platform `NSIS`, `NSIS64`, and `IFW`).
+- **Command-line tools.** `cmake` (configure, generate, `-P`, `-E`, `--build`, `--install`, `--workflow`, `--find-package`, `--preset`, `--sarif-output`, and `--debugger` Debug Adapter Protocol server over Unix sockets or Windows named pipes), `ccmake` (terminal cache editor on macOS, Linux, and Windows), `ctest` (parallel runs, GNU make jobserver, fixtures, resources, labels, repeat modes, JUnit and dashboard XML, `-S` scripts), and `cpack` (archive formats `TGZ`, `TXZ`, `TZST`, `TBZ2`, `TZ`, `TAR`, `STGZ`, `ZIP`, `7Z`, Linux `DEB` and `RPM`, `External`, macOS `Bundle`, `DragNDrop`, and `productbuild`, Windows `WIX` v3 and v4, and cross-platform `NSIS`, `NSIS64`, and `IFW`).
 - **Interfaces.** Policies `CMP0000` to `CMP0226` (`CMP0000` to `CMP0065` always NEW, 161 active policies from `CMP0066` to `CMP0226`), Presets v13, File API (`codemodel` v2.12, `cache` v2, `toolchains` v1, `cmakeFiles` v1, `configureLog` v1), CPS 0.15.0, SPDX 3.0.1 SBOM, Instrumentation API v1, `cmake_diagnostic()` with SARIF 2.1.0, and `compile_commands.json`.
 
 ## Does rcmake work with vcpkg, Conan, find_package, and FetchContent?
@@ -81,20 +81,19 @@ Yes.
 Prebuilt releases cover `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, and `x86_64-pc-windows-msvc`. Intel Macs build from source.
 
 - **Linux and macOS.** Run `curl -fsSL https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.sh | bash` to install `rcmake`, `rcmake-lsp`, `rcmake-verify`, `share/cmake-4.5`, shell completions, and `rcmake(1)` plus `ccmake(1)` into `~/.local`. Add `-s -- --alias-cmake` after `bash` to symlink `cmake`, `ctest`, `cpack`, and `ccmake` to `rcmake`, and place `~/.local/bin` first on `PATH`. Verify archive provenance with `gh attestation verify rcmake-<version>-<target>.tar.gz --repo rcmake/rcmake`.
-- **Windows.** Run `irm https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.ps1 | iex` on PowerShell 5.1 or newer, or download `install.ps1` and run `.\install.ps1 -AliasCmake` (for `cmake`, `ctest`, and `cpack`).
+- **Windows.** Run `irm https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.ps1 | iex` on PowerShell 5.1 or newer, or download `install.ps1` and run `.\install.ps1 -AliasCmake` (for `cmake`, `ctest`, `cpack`, and `ccmake`).
 - **From source.** Run `git clone https://github.com/rcmake/rcmake.git && cd rcmake && scripts/install.sh --from-source` with Rust 1.99.1 and Python 3.
 - **Uninstall.** Run `scripts/install.sh --uninstall` (or `install.ps1 -Uninstall`). Delete the local cache directory separately if you want to reclaim cache space.
 
 ## What is intentionally different or not implemented in rcmake?
 
-- **Windows `ccmake` and Windows `--debugger`.** Both `ccmake` and `--debugger` DAP server work on macOS and Linux in `0.2.1`. Windows terminal UI and Windows named-pipe DAP transport are deferred, and Windows builds report `"debugger": false` in `-E capabilities`.
 - **No `cmake-gui`.** Graphical desktop setup is not included.
 - **External tools for CPack installers and `rcmake verify`.** CPack installer generators invoke the host packaging binary (`pkgbuild` and `productbuild`, `makensis`, `wix` or `candle` and `light`, `binarycreator`), and `rcmake verify` requires a user-supplied CMake 4.5.1 binary.
-- **Omitted legacy and niche generators.** Legacy extra generators (CodeBlocks, CodeLite, Eclipse CDT4, Kate, Sublime Text 2), older Makefile variants (`NMake`, `MSYS`, `MinGW`, `Borland`, `Watcom`), `Green Hills MULTI`, `FASTBuild`, and Visual Studio 14 to 16 are omitted.
+- **Omitted legacy and niche generators.** Legacy extra generators (CodeBlocks, CodeLite, Eclipse CDT4, Kate, Sublime Text 2), older Makefile variants (`MSYS`, `MinGW`, `Borland`, `Watcom`), `Green Hills MULTI`, `FASTBuild`, and Visual Studio 14 to 16 are omitted.
 - **GPU and Swift CI coverage.** CUDA, HIP, and Swift target lowering and build-graph generation are implemented, while standard CI runners lack GPU hardware and full Swift or HIP toolchains.
 - **Reproducible archives.** `cmake -E tar` and CPack archive writers record uid 0 and gid 0 for deterministic output.
 - **In-process `try_compile`.** Probes run through `rcmake-build` instead of Ninja, Make, MSBuild, or xcodebuild, so MSBuild-only and Xcode-only attributes (`CMAKE_GENERATOR_TOOLSET`, `CMAKE_XCODE_ATTRIBUTE_*`) do not affect probes.
-- **`--version` line 2.** Line 1 prints `<tool> version 4.5.1` and line 2 prints `rcmake 0.2.1` instead of Kitware's maintainer line.
+- **`--version` line 2.** Line 1 prints `<tool> version 4.5.1` and line 2 prints `rcmake 0.2.2` instead of Kitware's maintainer line.
 - **`CMAKE_STRIP` install guard.** `cmake --install --strip` emits a strip step only when `CMAKE_STRIP` is not a CMake false value.
 
 ## How do I check parity on my project or report a bug?

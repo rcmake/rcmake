@@ -28,7 +28,7 @@ Do not edit generated files by hand. After a release builds `SHA256SUMS.txt`, re
 
 ```sh
 python3 scripts/generate-manifests.py \
-  --version 0.2.1 \
+  --version 0.2.2 \
   --checksums dist/SHA256SUMS.txt \
   --out-dir packaging
 ```
@@ -37,7 +37,7 @@ Verify that checked-in manifests match `SHA256SUMS.txt` without writing files (u
 
 ```sh
 python3 scripts/generate-manifests.py \
-  --version 0.2.1 \
+  --version 0.2.2 \
   --checksums dist/SHA256SUMS.txt \
   --out-dir packaging \
   --check

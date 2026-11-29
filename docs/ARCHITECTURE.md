@@ -52,7 +52,7 @@ Because generator expressions such as `$<TARGET_PROPERTY:...>` query transitive 
 
 ## Workspace crate map
 
-The "Depends on" column lists workspace crates only. Every crate except `rcmake-base` depends on `rcmake-base`.
+The "Depends on" column lists workspace crates only. See [ADR-001 through ADR-057](ADR.md) for the design decisions.
 
 ### Foundation and language
 
@@ -87,7 +87,7 @@ The "Depends on" column lists workspace crates only. Every crate except `rcmake-
 | --- | --- | --- |
 | `rcmake-gen-common` | Shared generator outputs including File API, `compile_commands.json` (plus native multi-config databases), `cmake_install.cmake`, `CTestTestfile.cmake`, exports, CPS, and SBOM | `base`, `cps`, `diag`, `genex`, `host`, `json`, `model`, `regex`, `resolve` |
 | `rcmake-gen-ninja` | `Ninja` and `Ninja Multi-Config` generators with response files, depfiles, Swift multi-edge rules, and C++20 `dyndep` | `base`, `cxxmodules`, `diag`, `gen-common`, `genex`, `host`, `model`, `resolve` |
-| `rcmake-gen-make` | `Unix Makefiles` generator with header dependency scanning and grouped parallel output | `base`, `diag`, `gen-common`, `genex`, `host`, `model`, `resolve` |
+| `rcmake-gen-make` | `Unix Makefiles` and Windows `NMake Makefiles` generators (ADR-053) | `base`, `diag`, `gen-common`, `genex`, `host`, `model`, `resolve` |
 | `rcmake-gen-xcode` | `Xcode` generator for `project.pbxproj`, schemes, workspace settings, Swift settings, and `xcodebuild` plans (ADR-014) | `base`, `diag`, `gen-common`, `host`, `model`, `resolve` |
 | `rcmake-gen-vs` | `Visual Studio 17 2022` (`.sln`) and `18 2026` (`.slnx`) generators for `.vcxproj`, filters, stable GUIDs, and MSBuild plans (ADR-015) | `base`, `diag`, `gen-common`, `genex`, `host`, `model`, `resolve` |
 | `rcmake-ctest` | `ctest` driver for `CTestTestfile.cmake`, parallel scheduling, GNU make jobserver, fixtures, resources, JUnit and dashboard XML, and `-S` scripts | `base`, `commands`, `diag`, `eval`, `expr`, `host`, `instrument`, `json`, `model`, `presets`, `regex` |
@@ -105,10 +105,10 @@ The "Depends on" column lists workspace crates only. Every crate except `rcmake-
 | --- | --- | --- |
 | `rcmake-buildinfo` | Bounded readers and 6-section comparator for File API replies, `CMakeCache.txt`, `compile_commands.json`, and find traces, never invoking `cmake` (ADR-043) | `base`, `host`, `json` |
 | `rcmake-language-tools` | `.rcmake.toml` configuration loader, bounded file discovery, lossless formatter (`rcmake fmt`), and 8-rule static linter (`rcmake lint`) (ADR-044) | `base`, `diag`, `expr`, `host`, `json`, `syntax` |
-| `rcmake-ccmake` | Clean-room Unix terminal cache editor (`ccmake`) with `Terminal` and `CacheDriver` traits, no `ncurses` (ADR-040) | `base`, `model` |
-| `rcmake-dap` | CMake 4.5.1 `--debugger` Debug Adapter Protocol server over Unix domain sockets with bounded frames and nonblocking writer (ADR-041) | `base`, `diag`, `eval`, `host`, `json`, `model` |
+| `rcmake-ccmake` | Terminal cache editor (`ccmake`) for macOS, Linux, and Windows (ADR-040 and ADR-049) | `base`, `model` |
+| `rcmake-dap` | CMake 4.5.1 `--debugger` Debug Adapter Protocol server over Unix domain sockets and Windows named pipes with bounded frames (ADR-041 and ADR-050) | `base`, `diag`, `eval`, `host`, `json`, `model` |
 | `rcmake-cli` | Multi-call `rcmake` binary dispatching `cmake`, `ccmake`, `ctest`, `cpack`, `rcmake-lsp`, and native subcommands (`explain`, `diff-config`, `fmt`, `lint`, `verify`, `doctor`, `cache`) | `api`, `archive`, `base`, `buildinfo`, `ccmake`, `commands`, `cpack`, `ctest`, `dap`, `diag`, `eval`, `gen-common`, `gen-make`, `gen-ninja`, `gen-vs` (Windows or `vs-cross`), `gen-xcode` (macOS or `xcode-cross`), `genex`, `host`, `instrument`, `json`, `language-tools`, `lsp`, `model`, `presets`, `resolve`, `store`, `syntax`, `tool-e` |
-| `rcmake-shim` | Tiny dependency-free safe-Rust Windows launcher shim forwarding `cmake.exe`, `ctest.exe`, `cpack.exe`, and `rcmake-lsp.exe` to sibling `rcmake.exe` (ADR-048) | none |
+| `rcmake-shim` | Tiny dependency-free safe-Rust Windows launcher shim forwarding `cmake.exe`, `ctest.exe`, `cpack.exe`, `ccmake.exe`, and `rcmake-lsp.exe` to sibling `rcmake.exe` (ADR-048) | none |
 | `rcmake-api` | In-process `run_configure`, workspace index, provenance, and `explain` queries, compiling to WebAssembly with `--no-default-features` (ADR-023, ADR-024) | `base`, `commands`, `diag`, `eval`, `genex`, `host`, `json`, `model`, `resolve`, `syntax` |
 | `rcmake-lsp` | CMake LSP server sharing `rcmake-language-tools` formatting and 8 lint rules plus optional `eval` snapshot hover and `stdio` binary | `api` (opt), `base`, `diag`, `genex` (opt), `host`, `json`, `language-tools`, `model` (opt), `resolve` (opt), `syntax` |
 | `rcmake-wasm` | Browser playground WASI runtime on `PureHost`, built into `site/wasm/` with no `unsafe` and no `wasm-bindgen` | `api`, `base`, `diag`, `gen-common`, `gen-ninja`, `host`, `json`, `model`, `presets`, `resolve` |

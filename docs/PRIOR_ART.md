@@ -1,6 +1,6 @@
 # Prior art and dependency licence log
 
-The crate versions and licence expressions below come from the locked Cargo graph for `rcmake` 0.2.1.
+The crate versions and licence expressions below come from the locked Cargo graph for `rcmake` 0.2.2.
 
 ## Contents
 
