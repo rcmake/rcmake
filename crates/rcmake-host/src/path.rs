@@ -351,7 +351,10 @@ fn fold_short_name(name: &[u8]) -> Vec<u8> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{from_native, path_on_disk_with, path_on_disk_with_fallback, same_file_entry};
+    use super::{
+        from_native, from_native_cmake, path_on_disk_with, path_on_disk_with_fallback,
+        same_file_entry,
+    };
     use crate::{DirEntry, FileKind};
 
     /// A fake volume: `C:/Program Files` (short name `PROGRA~1`) holds `CMake`. `C:/bin`
@@ -381,7 +384,8 @@ mod tests {
     }
 
     fn fake_identity(path: &Path) -> Option<(u64, u64)> {
-        match from_native(path).as_slice() {
+        // On Windows, `Path::join` adds `\`, so `C:/bin` joined with a name is `C:/bin\<name>`.
+        match from_native_cmake(path).as_slice() {
             b"C:/Program Files" | b"C:/PROGRA~1" => Some((7, 1)),
             b"C:/Windows" => Some((7, 2)),
             b"C:/Program Files/CMake" => Some((7, 3)),

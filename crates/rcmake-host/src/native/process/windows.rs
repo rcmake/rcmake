@@ -152,7 +152,10 @@ impl Pipeline {
                 (process_io(stdout.stdio())?, Stdio::null())
             };
             let program = crate::path::to_native(&spec.program);
-            let mut command = Command::new(&program);
+            let mut command =
+                Command::new(super::exact_program_for(&req.cwd, &spec.program, |path| {
+                    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+                }));
             command
                 .args(spec.args.iter().map(|arg| crate::path::to_native(arg)))
                 .env_clear()

@@ -25,20 +25,25 @@ impl UsageResolver<'_> {
     }
 }
 
+/// Whether the host that configured `model` uses Windows path rules.
+///
+/// The top-level source directory is always absolute on the host. A drive
+/// letter in that directory therefore shows a Windows host, whatever
+/// `CMAKE_HOST_SYSTEM_NAME` or the host system name says.
 fn windows_host_path_rules(model: &ProjectModel, dir: DirId, host: Option<&dyn Host>) -> bool {
+    let drive_root = model.dir(DirId::ROOT).source_dir.get(1) == Some(&b':');
     if let Some(host_system) = crate::lower::definition(model, dir, b"CMAKE_HOST_SYSTEM_NAME") {
         if host_system == b"CYGWIN" {
             return false;
         }
         if !host_system.is_empty() {
-            return host_system.starts_with(b"Windows");
+            return host_system.starts_with(b"Windows") || drive_root;
         }
     }
     if let Some(host) = host {
-        return host.system().sysname.starts_with(b"Windows")
-            || model.dir(DirId::ROOT).source_dir.get(1) == Some(&b':');
+        return host.system().sysname.starts_with(b"Windows") || drive_root;
     }
-    cfg!(windows) || model.dir(DirId::ROOT).source_dir.get(1) == Some(&b':')
+    cfg!(windows) || drive_root
 }
 
 pub(crate) fn windows_path_rules(

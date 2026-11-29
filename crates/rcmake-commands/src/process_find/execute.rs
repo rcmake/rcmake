@@ -7,8 +7,8 @@ use rcmake_eval::args::{KeywordParser, Parsed, Slot};
 use rcmake_eval::{CmdError, CmdResult, Cx, Flow};
 use rcmake_expr::ExpandedArg;
 use rcmake_host::{
-    CommandSpec, FileKind, Follow, Host, HostError, Input, Output, ProcessResult, RunOutput,
-    RunRequest, Stream, codepage, path,
+    CommandSpec, Host, HostError, Input, Output, ProcessResult, RunOutput, RunRequest, Stream,
+    codepage, path,
 };
 
 use super::{cat, environment};
@@ -121,17 +121,7 @@ pub(super) fn execute_process(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResul
         }
     }
     let execute = || {
-        let mut exec_request = request.clone();
-        if cfg!(windows) {
-            for command in &mut exec_request.pipeline {
-                if let Some(adjusted) =
-                    windows_extensionless_program(host, &exec_request.cwd, &command.program)
-                {
-                    command.program = adjusted;
-                }
-            }
-        }
-        host.run(&exec_request, &mut |stream, bytes| {
+        host.run(&request, &mut |stream, bytes| {
             let echo = match stream {
                 Stream::Stdout => echo_stdout,
                 Stream::Stderr => echo_stderr,
@@ -309,20 +299,6 @@ fn check_encoding(cx: &mut Cx<'_>, parsed: &Parsed) -> ProcessEncoding {
             default
         }
     }
-}
-
-fn windows_extensionless_program(host: &dyn Host, cwd: &Path, program: &[u8]) -> Option<BString> {
-    let sep_pos = program
-        .iter()
-        .rposition(|&byte| byte == b'/' || byte == b'\\')?;
-    let name = program.get(sep_pos + 1..)?;
-    if name.is_empty() || name.contains(&b'.') {
-        return None;
-    }
-    let full = cwd.join(path::to_native(program));
-    host.metadata(&full, Follow::Yes)
-        .is_ok_and(|meta| meta.kind == FileKind::File)
-        .then(|| [program, b"."].concat().into())
 }
 
 fn decode_process_output<'a>(
@@ -709,8 +685,6 @@ fn fatal_error_for(
 
 #[cfg(test)]
 mod unit_tests {
-    use std::path::Path;
-
     use rcmake_host::{HostResult, ProcessResult, PureHost};
 
     use super::*;
@@ -743,27 +717,6 @@ mod unit_tests {
             fatal_error_for(Fatal::Last, &[normal_neg], &[neg_msg], true),
             Some(BString::from("last command failed"))
         );
-    }
-
-    #[test]
-    fn resolves_windows_extensionless_executable_when_file_exists() -> HostResult<()> {
-        let cwd = Path::new("/work");
-        let host = PureHost::new(cwd.to_path_buf(), cwd.join("cmake"));
-        host.seed_file(&cwd.join("exe"), b"MZ")?;
-        host.seed_file(&cwd.join("exe.exe"), b"MZ")?;
-        assert_eq!(
-            windows_extensionless_program(&host, cwd, b"/work/exe"),
-            Some(BString::from("/work/exe."))
-        );
-        assert_eq!(
-            windows_extensionless_program(&host, cwd, b"/work/exe.exe"),
-            None
-        );
-        assert_eq!(
-            windows_extensionless_program(&host, cwd, b"/work/missing"),
-            None
-        );
-        Ok(())
     }
 
     #[test]
