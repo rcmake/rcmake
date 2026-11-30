@@ -557,6 +557,7 @@ fn fixture(
             always_run: false,
         };
         result.targets.push(ResolvedTarget {
+            rust_main_crate_root: None,
             fortran: None,
             id: app,
             config: config.clone(),

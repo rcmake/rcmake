@@ -991,6 +991,7 @@ mod tests {
         languages: &[&str],
     ) -> ResolvedTarget {
         ResolvedTarget {
+            rust_main_crate_root: None,
             id,
             config: ConfigId::default(),
             metadata: TargetMetadata {

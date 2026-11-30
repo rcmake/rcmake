@@ -527,6 +527,7 @@ fn target_facts(
     for config in result.configs.clone() {
         let facts = ide(&string(&config.0));
         result.targets.push(ResolvedTarget {
+            rust_main_crate_root: None,
             fortran: None,
             id,
             config,

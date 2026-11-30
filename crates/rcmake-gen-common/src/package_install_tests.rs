@@ -240,6 +240,7 @@ fn fixture(
         };
         result.configs.push(config.clone());
         result.targets.push(ResolvedTarget {
+            rust_main_crate_root: None,
             fortran: None,
             id: core,
             config,

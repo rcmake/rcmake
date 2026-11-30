@@ -28,6 +28,10 @@ mod response;
 const PARALLEL_STEP_THRESHOLD: usize = 64;
 const PARALLEL_TARGET_THRESHOLD: usize = 64;
 const MAX_RENDER_WORKERS: usize = 4;
+/// The number of steps or targets that one render worker takes from one batch.
+/// A batch is about 1 MiB of manifest text on large projects.
+#[cfg(not(target_arch = "wasm32"))]
+const RENDER_BATCH_PER_WORKER: usize = 256;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn render_worker_count(item_count: usize, threshold: usize, max_workers: usize) -> usize {
@@ -91,6 +95,32 @@ where
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         })
         .collect()
+}
+
+/// Render buffers that the workers of one batch give back for the next batch.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct BufferPool(std::sync::Mutex<Vec<Vec<u8>>>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BufferPool {
+    /// Return an empty buffer from the pool, or a new buffer with `capacity` bytes.
+    fn take(&self, capacity: usize) -> Vec<u8> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pop()
+            .unwrap_or_else(|| Vec::with_capacity(capacity))
+    }
+
+    /// Clear `buffer` and keep it for a later batch.
+    fn give(&self, mut buffer: Vec<u8>) {
+        buffer.clear();
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(buffer);
+    }
 }
 
 enum PlannedStepNodes<'s, 'a> {
@@ -1339,15 +1369,20 @@ impl<'a> Graph<'a> {
         }
     }
 
+    /// Return an empty in-memory manifest with space for the whole graph.
+    #[cfg(test)]
     pub(crate) fn manifest(&self) -> Ninja {
+        Ninja::from_bytes(Vec::with_capacity(self.manifest_capacity()))
+    }
+
+    /// Return the start capacity of an in-memory manifest for this graph.
+    pub(crate) fn manifest_capacity(&self) -> usize {
         // Allow space for edge syntax and commands in addition to the alias paths.
-        let capacity = self
-            .input
+        self.input
             .steps
             .len()
             .saturating_mul(256)
-            .saturating_add(self.order_only_alias_bytes);
-        Ninja(Vec::with_capacity(capacity))
+            .saturating_add(self.order_only_alias_bytes)
     }
 
     pub(crate) fn set_compile_metadata(&mut self, result: &'a GenerationResult) {
@@ -1495,25 +1530,34 @@ impl<'a> Graph<'a> {
         });
         #[cfg(not(target_arch = "wasm32"))]
         if step_workers > 1 && planned_steps.len() > 1 {
-            let rendered = map_render_chunks(&planned_steps, step_workers, |chunk| {
-                let mut local = Ninja(Vec::with_capacity(chunk.len().saturating_mul(256)));
-                for &(index, step, ref nodes) in chunk {
-                    self.emit_step(
-                        &mut local,
-                        index,
-                        step,
-                        nodes.as_ref(),
-                        cmake,
-                        modmap_flag,
-                        exports,
-                        custom_inputs.get(&index),
-                    )?;
+            // Render one batch at a time, so that only one batch of text is in memory.
+            // The worker buffers go back to `buffers` for the next batch.
+            let buffers = BufferPool::default();
+            for batch in planned_steps.chunks(RENDER_BATCH_PER_WORKER.saturating_mul(step_workers))
+            {
+                let rendered = map_render_chunks(batch, step_workers, |chunk| {
+                    let mut local =
+                        Ninja::from_bytes(buffers.take(chunk.len().saturating_mul(256)));
+                    for &(index, step, ref nodes) in chunk {
+                        self.emit_step(
+                            &mut local,
+                            index,
+                            step,
+                            nodes.as_ref(),
+                            cmake,
+                            modmap_flag,
+                            exports,
+                            custom_inputs.get(&index),
+                        )?;
+                    }
+                    Ok::<Ninja, GenError>(local)
+                });
+                for slot in rendered {
+                    let local = slot?;
+                    ninja.0.extend_from_slice(&local.0);
+                    buffers.give(local.0);
                 }
-                Ok::<Ninja, GenError>(local)
-            });
-            for slot in rendered {
-                let local = slot?;
-                ninja.0.extend_from_slice(&local.0);
+                ninja.spill();
             }
         } else {
             for &(index, step, ref nodes) in &planned_steps {
@@ -1527,6 +1571,7 @@ impl<'a> Graph<'a> {
                     exports,
                     custom_inputs.get(&index),
                 )?;
+                ninja.spill();
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -1646,19 +1691,28 @@ impl<'a> Graph<'a> {
         });
         #[cfg(not(target_arch = "wasm32"))]
         if target_workers > 1 && phony_targets.len() > 1 {
-            let rendered = map_render_chunks(&phony_targets, target_workers, |chunk| {
-                let mut local = Ninja(Vec::with_capacity(chunk.len().saturating_mul(128)));
-                for &(index, target, alias) in chunk {
-                    emit_phony_target(&mut local, index, target, alias);
+            let buffers = BufferPool::default();
+            for batch in
+                phony_targets.chunks(RENDER_BATCH_PER_WORKER.saturating_mul(target_workers))
+            {
+                let rendered = map_render_chunks(batch, target_workers, |chunk| {
+                    let mut local =
+                        Ninja::from_bytes(buffers.take(chunk.len().saturating_mul(128)));
+                    for &(index, target, alias) in chunk {
+                        emit_phony_target(&mut local, index, target, alias);
+                    }
+                    local
+                });
+                for local in rendered {
+                    ninja.0.extend_from_slice(&local.0);
+                    buffers.give(local.0);
                 }
-                local
-            });
-            for local in rendered {
-                ninja.0.extend_from_slice(&local.0);
+                ninja.spill();
             }
         } else {
             for &(index, target, alias) in &phony_targets {
                 emit_phony_target(ninja, index, target, alias);
+                ninja.spill();
             }
         }
         #[cfg(target_arch = "wasm32")]

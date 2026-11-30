@@ -41,7 +41,7 @@ impl Graph<'_> {
         // from the owners of the command and the reversed target dependencies.
         let mut command_owners: Option<HashMap<CommandId, Vec<usize>>> = None;
         let mut reverse_depends: Option<Vec<Vec<usize>>> = None;
-        let mut reach: HashMap<CommandId, Vec<bool>> = HashMap::new();
+        let mut reach: HashMap<CommandId, TargetSet> = HashMap::new();
         // Carry cross-config command executable/utility dependencies for utility
         // custom targets (`add_custom_target`), matching `cmGlobalNinjaGenerator.cxx:1673`.
         for &step_idx in &self.input.utility_steps {
@@ -71,7 +71,7 @@ impl Graph<'_> {
             let Some(targets) = owners.0.get(&local.command) else {
                 continue;
             };
-            let command_reach: &[bool] = reach.entry(local.command).or_insert_with(|| {
+            let command_reach: &TargetSet = reach.entry(local.command).or_insert_with(|| {
                 let reverse = reverse_depends.get_or_insert_with(|| {
                     reverse_edges(self.input.targets.len(), |index| {
                         self.input
@@ -159,7 +159,7 @@ impl Graph<'_> {
         &self,
         file_graph: &Self,
         root: usize,
-        reach: &[bool],
+        reach: &TargetSet,
         shared: bool,
     ) -> BTreeSet<BString> {
         let mut nodes = BTreeSet::new();
@@ -172,7 +172,7 @@ impl Graph<'_> {
         file_graph: &Self,
         root_file_config: bool,
         root: usize,
-        command_reach: Option<&[bool]>,
+        command_reach: Option<&TargetSet>,
         shared: bool,
         nodes: &mut BTreeSet<BString>,
     ) {
@@ -188,9 +188,9 @@ impl Graph<'_> {
                     let graph = if file_config { file_graph } else { self };
                     // A target of this graph that reaches the command does not
                     // add its own node.
-                    if !command_reach.is_some_and(|reach| {
-                        !file_config && reach.get(dependency).copied().unwrap_or(false)
-                    }) {
+                    if !command_reach
+                        .is_some_and(|reach| !file_config && reach.contains(dependency))
+                    {
                         nodes.extend(graph.concrete_node(dependency));
                     }
                     // A target that needs this command can have prerequisites of its own.
@@ -302,28 +302,67 @@ fn reverse_edges<'d>(count: usize, depends: impl Fn(usize) -> &'d [usize]) -> Ve
 ///
 /// One search over the reversed edges (`reverse`, from [`reverse_edges`])
 /// answers the question for all targets, also when the edges have cycles.
-fn reach_from(reverse: &[Vec<usize>], owners: impl IntoIterator<Item = usize>) -> Vec<bool> {
-    let mut reaches = vec![false; reverse.len()];
+fn reach_from(reverse: &[Vec<usize>], owners: impl IntoIterator<Item = usize>) -> TargetSet {
+    let mut reaches = TargetSet::new(reverse.len());
     let mut pending = Vec::new();
     for owner in owners {
-        if let Some(mark) = reaches.get_mut(owner)
-            && !*mark
-        {
-            *mark = true;
+        if reaches.insert(owner) {
             pending.push(owner);
         }
     }
     while let Some(index) = pending.pop() {
         for &user in reverse.get(index).map_or(&[][..], Vec::as_slice) {
-            if let Some(mark) = reaches.get_mut(user)
-                && !*mark
-            {
-                *mark = true;
+            if reaches.insert(user) {
                 pending.push(user);
             }
         }
     }
     reaches
+}
+
+/// A set of target indices below a fixed length, with one bit for each target.
+///
+/// The generator keeps one set for each custom command, so a bit for each target
+/// uses an eighth of the memory of a `bool` for each target.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct TargetSet {
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl TargetSet {
+    /// Return an empty set for the indices `0..len`.
+    fn new(len: usize) -> Self {
+        Self {
+            words: vec![0; len.div_ceil(64)],
+            len,
+        }
+    }
+
+    /// Return `true` if the set contains `index`. An index past the end is never
+    /// in the set.
+    pub(super) fn contains(&self, index: usize) -> bool {
+        index < self.len
+            && self
+                .words
+                .get(index / 64)
+                .is_some_and(|word| word >> (index % 64) & 1 == 1)
+    }
+
+    /// Add `index`, and return `true` if the set did not contain it. An index past
+    /// the end is not added.
+    fn insert(&mut self, index: usize) -> bool {
+        if index >= self.len {
+            return false;
+        }
+        let Some(word) = self.words.get_mut(index / 64) else {
+            return false;
+        };
+        let bit = 1_u64 << (index % 64);
+        let added = *word & bit == 0;
+        *word |= bit;
+        added
+    }
 }
 
 #[cfg(test)]
@@ -359,7 +398,7 @@ mod tests {
         // Include one index past the end, which names no target.
         for start in 0..=depends.len() {
             assert_eq!(
-                reach.get(start).copied().unwrap_or(false),
+                reach.contains(start),
                 reaches_by_walk(depends, &owners, start),
                 "start {start}, depends {depends:?}, owners {owners:?}",
             );
@@ -393,8 +432,26 @@ mod tests {
         let reverse = reverse_edges(depends.len(), |index| {
             depends.get(index).map_or(&[][..], Vec::as_slice)
         });
-        assert_eq!(reach_from(&reverse, [2]), vec![true, true, true, true]);
-        assert_eq!(reach_from(&reverse, [0]), vec![true, false, false, true]);
-        assert_eq!(reach_from(&reverse, [3]), vec![false, false, false, true]);
+        let bits = |owner: usize| {
+            let reach = reach_from(&reverse, [owner]);
+            (0..5)
+                .map(|index| reach.contains(index))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bits(2), vec![true, true, true, true, false]);
+        assert_eq!(bits(0), vec![true, false, false, true, false]);
+        assert_eq!(bits(3), vec![false, false, false, true, false]);
+    }
+
+    #[test]
+    fn target_set_spans_word_boundaries() {
+        let mut set = super::TargetSet::new(130);
+        for index in [0, 63, 64, 127, 129] {
+            assert!(set.insert(index));
+            assert!(!set.insert(index));
+        }
+        assert!(!set.insert(130));
+        let members: Vec<usize> = (0..140).filter(|&index| set.contains(index)).collect();
+        assert_eq!(members, vec![0, 63, 64, 127, 129]);
     }
 }

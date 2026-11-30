@@ -241,6 +241,7 @@ pub(super) fn abstract_targets(
                 ArtifactSet::default()
             };
             ResolvedTarget {
+                rust_main_crate_root: None,
                 fortran: None,
                 id,
                 config: config.clone(),
@@ -1269,6 +1270,7 @@ mod tests {
         let result = GenerationResult {
             configs: vec![Default::default()],
             targets: vec![ResolvedTarget {
+                rust_main_crate_root: None,
                 id,
                 config: Default::default(),
                 metadata: TargetMetadata {

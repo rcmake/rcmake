@@ -21,6 +21,7 @@ pub(crate) use link::framework_bundle_name;
 mod modules;
 mod pch;
 mod policy_flags;
+pub(crate) mod rust;
 mod shell;
 mod standard;
 pub(crate) mod swift;
@@ -159,9 +160,27 @@ pub(crate) fn without_trailing_slashes(path: &[u8]) -> &[u8] {
 }
 
 /// Expand the `<NAME>` placeholders of a rule template with `lookup`. Unknown
-/// placeholders stay as written.
+/// placeholders stay as written, so a later pass can expand them.
 #[must_use]
 pub fn expand_rule(template: &[u8], lookup: impl Fn(&[u8]) -> Option<BString>) -> BString {
+    expand_rule_pass(template, lookup, false)
+}
+
+/// Expand the `<NAME>` placeholders of a rule template in the final pass.
+/// `cmRulePlaceholderExpander::ExpandVariable` gives an unknown placeholder its
+/// bare name, so `dep-info=<DEP_FILE>` in a link rule becomes `dep-info=DEP_FILE`.
+pub(crate) fn expand_rule_final(
+    template: &[u8],
+    lookup: impl Fn(&[u8]) -> Option<BString>,
+) -> BString {
+    expand_rule_pass(template, lookup, true)
+}
+
+fn expand_rule_pass(
+    template: &[u8],
+    lookup: impl Fn(&[u8]) -> Option<BString>,
+    final_pass: bool,
+) -> BString {
     let mut out = Vec::with_capacity(template.len());
     let mut rest = template;
     while let Some(open) = rest.iter().position(|&b| b == b'<') {
@@ -175,6 +194,11 @@ pub fn expand_rule(template: &[u8], lookup: impl Fn(&[u8]) -> Option<BString>) -
         match (tail.get(name_len), lookup(name)) {
             (Some(b'>'), Some(value)) if !name.is_empty() => {
                 out.extend_from_slice(&value);
+                rest = tail.get(name_len + 1..).unwrap_or_default();
+            }
+            // An unexpanded `$<CONFIG>` stays a generator expression.
+            (Some(b'>'), None) if final_pass && !name.is_empty() && out.last() != Some(&b'$') => {
+                out.extend_from_slice(name);
                 rest = tail.get(name_len + 1..).unwrap_or_default();
             }
             _ => {

@@ -259,6 +259,7 @@ fn fixture(source: &Path, build: &Path) -> TestResult<(ProjectModel, GenerationR
             });
         }
         result.targets.push(ResolvedTarget {
+            rust_main_crate_root: None,
             fortran: None,
             id,
             config: Default::default(),

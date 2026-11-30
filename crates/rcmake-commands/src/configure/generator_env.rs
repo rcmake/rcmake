@@ -114,18 +114,14 @@ pub(super) fn initialize(cx: &mut Cx<'_>, generator: GeneratorKind) -> Result<()
             if let Some(toolset) = toolset {
                 cx.set_var(b"CMAKE_XCODE_PLATFORM_TOOLSET", toolset.clone());
             }
-            if !cx
+            // `cmGlobalXCodeGenerator::FindMakeProgram` finds its build tool
+            // directly and sets a normal variable, not a cache entry.
+            if cx
                 .var(b"CMAKE_MAKE_PROGRAM")
-                .is_some_and(|v| !v.is_empty() && !rcmake_base::truth::is_off(&v))
-                && let Some(xcodebuild) = find_xcodebuild(cx)
+                .is_none_or(|v| rcmake_base::truth::is_off(&v))
             {
-                add_cache(
-                    cx,
-                    b"CMAKE_MAKE_PROGRAM",
-                    xcodebuild,
-                    CacheType::Filepath,
-                    "Path to a program.",
-                );
+                let xcodebuild = find_xcodebuild(cx).unwrap_or_else(|| "xcodebuild".into());
+                cx.set_var(b"CMAKE_MAKE_PROGRAM", xcodebuild);
             }
         }
         (GeneratorKind::VisualStudio(version), ParsedToolset::Vs(toolset)) => {

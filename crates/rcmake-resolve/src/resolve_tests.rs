@@ -5,9 +5,11 @@ mod generation_rules;
 mod ide_unity;
 mod languages;
 mod link_lines;
+mod model_copies;
 mod parallel_determinism;
 mod parity;
 mod runtime_paths;
+mod rust;
 mod target_depends;
 mod wave7b;
 

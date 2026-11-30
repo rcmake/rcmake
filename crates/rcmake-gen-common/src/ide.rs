@@ -567,6 +567,7 @@ mod tests {
             ..GenerationResult::default()
         };
         let resolved = |id, dependencies: Vec<TargetId>| ResolvedTarget {
+            rust_main_crate_root: None,
             fortran: None,
             id,
             config: rcmake_genex::ConfigId("Debug".into()),
@@ -628,6 +629,7 @@ mod tests {
             .add_target(target("lib", TargetKind::StaticLibrary))
             .expect("lib");
         let resolved = |id, kind, language: &str| ResolvedTarget {
+            rust_main_crate_root: None,
             fortran: None,
             id,
             config: rcmake_genex::ConfigId("Debug".into()),

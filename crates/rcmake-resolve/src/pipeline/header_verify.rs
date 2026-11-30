@@ -4,7 +4,8 @@ use std::path::Path;
 use indexmap::{IndexMap, IndexSet};
 use rcmake_base::{BString, list, path_lex::Lexical, truth};
 use rcmake_diag::{
-    DiagCategory, Diagnostic, Effect, MessageKind, PolicyId, PolicyStatus, RenderOptions, render,
+    Backtrace, DiagCategory, Diagnostic, Effect, Frame, FrameKind, MessageKind, PolicyId,
+    PolicyStatus, RenderOptions, render,
 };
 use rcmake_genex::ConfigId;
 use rcmake_host::{Host, ReadRange, Stream, WriteMode, path};
@@ -19,7 +20,7 @@ use crate::{
     cxx_modules::generation_location,
     file_sets::set_files,
     lower::{definition, source_language},
-    sources::{SourcePaths, TargetInputs, properties},
+    sources::{SourcePaths, TargetInputs, absolute_path, properties},
     usage::UsageResolver,
 };
 
@@ -377,12 +378,13 @@ fn verification_target(
     } else {
         TargetKind::ObjectLibrary
     };
+    let backtrace = generate_time_backtrace(model, original.dir);
     let mut target = Target::new(
         name,
         kind,
         TargetOrigin::Normal,
         original.dir,
-        original.backtrace.clone(),
+        backtrace.clone(),
         original.policies.policies,
     );
     target.props.set("EXCLUDE_FROM_ALL".into(), "TRUE".into());
@@ -394,7 +396,7 @@ fn verification_target(
         .policies
         .set(PolicyId::new(119), PolicyStatus::New)
         .map_err(|error| ResolveError::Message(error.to_string().into()))?;
-    let original_name = BT::new(original.name.clone(), original.backtrace.clone());
+    let original_name = BT::new(original.name.clone(), backtrace.clone());
     match side {
         Side::Interface
             if original.kind != TargetKind::Executable || is_on(original, b"ENABLE_EXPORTS") =>
@@ -495,9 +497,7 @@ fn verification_target(
             .concat()
             .into()
         };
-        target
-            .sources
-            .push(BT::new(entry, original.backtrace.clone()));
+        target.sources.push(BT::new(entry, backtrace.clone()));
     }
     Ok(target)
 }
@@ -541,7 +541,7 @@ fn add_aggregate(
         TargetKind::Utility,
         TargetOrigin::Normal,
         DirId::ROOT,
-        Default::default(),
+        generate_time_backtrace(model, DirId::ROOT),
         Default::default(),
     );
     target.props.set("EXCLUDE_FROM_ALL".into(), "TRUE".into());
@@ -550,6 +550,21 @@ fn add_aggregate(
         .map(|dep| BT::new(dep, Default::default()))
         .collect();
     add_target(model, target).map(|_| ())
+}
+
+/// Return the backtrace of a directory at generate time: the directory
+/// listfile only, with no command (`cmMakefile::GetBacktrace` after the
+/// configure step). CMake gives it to targets that the generator adds.
+fn generate_time_backtrace(model: &ProjectModel, dir: DirId) -> Backtrace {
+    let source_dir = &model.dir(dir).source_dir;
+    Backtrace::default().push(Frame {
+        file: absolute_path(source_dir, b"CMakeLists.txt")
+            .as_slice()
+            .into(),
+        line: 0,
+        name: None,
+        kind: FrameKind::ModuleInclude,
+    })
 }
 
 fn add_target(model: &mut ProjectModel, target: Target) -> Result<TargetId, ResolveError> {
@@ -600,4 +615,101 @@ fn policy_warning(model: &ProjectModel, host: &dyn Host, target: &Target) {
         warning.insert(start, b'\n');
     }
     host.write_out(Stream::Stderr, &warning);
+}
+
+#[cfg(test)]
+mod tests {
+    use rcmake_host::PureHost;
+
+    use super::*;
+
+    fn listfile_only(trace: &Backtrace, file: &[u8]) -> Result<(), String> {
+        let frames: Vec<_> = trace.frames().collect();
+        let [frame] = frames.as_slice() else {
+            return Err(format!("expected one frame: {trace:?}"));
+        };
+        assert_eq!(&*frame.file, file);
+        assert_eq!(frame.line, 0);
+        assert!(frame.name.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn verification_targets_use_the_generate_time_directory_backtrace()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        let sub = model.add_directory(
+            DirId::ROOT,
+            "/src/sub".into(),
+            "/out/sub".into(),
+            Backtrace::default(),
+        )?;
+        let call = Backtrace::default().push(Frame {
+            file: b"/src/sub/CMakeLists.txt".as_slice().into(),
+            line: 3,
+            name: Some(b"add_library".as_slice().into()),
+            kind: FrameKind::Command,
+        });
+        let original = Target::new(
+            "lib".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            sub,
+            call,
+            Default::default(),
+        );
+        let host = PureHost::default();
+        let configs = [ConfigId::default()];
+        let empty = verification_target(
+            &mut model,
+            &host,
+            &original,
+            Side::Interface,
+            "lib_verify_interface_header_sets".into(),
+            IndexMap::new(),
+            &configs,
+        )?;
+        listfile_only(&empty.backtrace, b"/src/sub/CMakeLists.txt")?;
+
+        let stubs = IndexMap::from([(
+            BString::from("lib.h.cxx"),
+            Stub {
+                header: "/src/sub/lib.h".into(),
+                language: "CXX".into(),
+                inputs: IndexMap::from([(ConfigId::default(), BString::from("/src/sub/lib.h"))]),
+            },
+        )]);
+        let verify = verification_target(
+            &mut model,
+            &host,
+            &original,
+            Side::Interface,
+            "lib_verify_interface_header_sets".into(),
+            stubs,
+            &configs,
+        )?;
+        listfile_only(&verify.backtrace, b"/src/sub/CMakeLists.txt")?;
+        let link = verify
+            .usage
+            .link_libraries
+            .as_ref()
+            .and_then(|items| items.first())
+            .ok_or("missing link item")?;
+        listfile_only(&link.text.backtrace, b"/src/sub/CMakeLists.txt")?;
+        let source = verify.sources.first().ok_or("missing stub source")?;
+        listfile_only(&source.backtrace, b"/src/sub/CMakeLists.txt")?;
+
+        add_aggregate(
+            &mut model,
+            "all_verify_header_sets".into(),
+            vec!["lib_verify_interface_header_sets".into()],
+        )?;
+        let id = model
+            .find_target(DirId::ROOT, b"all_verify_header_sets")
+            .ok_or("missing aggregate")?;
+        let aggregate = model.target(id).ok_or("missing aggregate target")?;
+        listfile_only(&aggregate.backtrace, b"/src/CMakeLists.txt")?;
+        Ok(())
+    }
 }

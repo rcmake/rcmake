@@ -30,7 +30,8 @@ pub(crate) fn instantiate_rules(
     if selected.is_empty() {
         return Ok(None);
     }
-    let mut prepared = model.clone();
+    // Copy the model for the first change only.
+    let mut prepared: Option<ProjectModel> = None;
     let diagnostics = SourcePaths::new(host);
     let mut instances = 0_usize;
     for (id, target, set, name, dir, rule) in selected {
@@ -187,7 +188,9 @@ pub(crate) fn instantiate_rules(
                     instance_props.set(key, value);
                 }
             }
-            prepared.store_custom_rule(None, instance.clone(), instance_props);
+            prepared
+                .get_or_insert_with(|| model.clone())
+                .store_custom_rule(None, instance.clone(), instance_props);
             let words = |key: &[u8]| {
                 rule.get(key)
                     .map_or_else(Vec::new, |value| list::split(value, list::Empty::Drop))
@@ -242,9 +245,11 @@ pub(crate) fn instantiate_rules(
                 .collect();
             generated.extend(command.outputs.iter().cloned());
             prepared
+                .get_or_insert_with(|| model.clone())
                 .add_command(command)
                 .map_err(|error| ResolveError::Message(error.to_string().into()))?;
         }
+        let prepared = prepared.get_or_insert_with(|| model.clone());
         if let Some(input) = prepared.file_set_mut(id) {
             input.files.clear();
             if existing.is_none() {
@@ -263,7 +268,7 @@ pub(crate) fn instantiate_rules(
             }
         }
     }
-    Ok(Some(prepared))
+    Ok(prepared)
 }
 
 /// Replace the `<RULE>` pattern in a `$<RULE_PROPERTY:<RULE>,prop>`

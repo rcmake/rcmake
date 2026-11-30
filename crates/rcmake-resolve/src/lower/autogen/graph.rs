@@ -70,8 +70,9 @@ pub(super) fn prepare(
         return Ok(None);
     }
 
+    // Diagnostics without a planned target do not change the model.
     let mut plan = AutogenPlan {
-        model: model.clone(),
+        model: (!targets.is_empty()).then(|| model.clone()),
         diagnostics,
         reconfigure_inputs: Vec::new(),
         info_outputs: Vec::new(),
@@ -86,7 +87,9 @@ pub(super) fn prepare(
         let global_moc = variable_on(model, origin.dir, b"CMAKE_GLOBAL_AUTOGEN_TARGET");
         let global_rcc = variable_on(model, origin.dir, b"CMAKE_GLOBAL_AUTORCC_TARGET");
         let folder = utility_folder(model, origin);
-        let overlay = &mut plan.model;
+        let Some(overlay) = plan.model.as_mut() else {
+            continue;
+        };
         overlay
             .target_mut(target_plan.id)
             .ok_or_else(missing_origin)?
@@ -131,7 +134,9 @@ pub(super) fn prepare(
             add_include(overlay, target_plan, origin)?;
         }
     }
-    global.finish(&mut plan.model)?;
+    if let Some(overlay) = plan.model.as_mut() {
+        global.finish(overlay)?;
+    }
     stable_unique(&mut plan.clean_paths);
     stable_unique(&mut plan.reconfigure_inputs);
     Ok(Some(plan))

@@ -5,9 +5,7 @@ use std::collections::BTreeMap;
 
 use indexmap::{IndexMap, IndexSet};
 use rcmake_base::{BString, path_lex::Lexical, shell::quote, truth, version};
-use rcmake_diag::{
-    Diagnostic, Effect, Location, MessageKind, PolicyId, PolicyStatus, RenderOptions,
-};
+use rcmake_diag::{Diagnostic, Effect, MessageKind, PolicyId, PolicyStatus, RenderOptions};
 use rcmake_genex::{ConfigId, EvalContext, UsageTraversal};
 use rcmake_host::Stream;
 use rcmake_model::{DirId, GeneratorKind, ProjectModel, Target, TargetId, TargetKind};
@@ -207,9 +205,9 @@ pub(crate) fn target_flags(
                             effect: Effect::None,
                             category: None,
                             policy: None,
-                            location: Location::Backtrace(super::listed_backtrace(
-                                &target.backtrace,
-                            )),
+                            // `cmLocalGenerator::IssueDiagnostic` at generate time
+                            // names the directory listfile, with no call stack.
+                            location: crate::cxx_modules::generation_location(model, target),
                             body: format!(
                                 "Unknown Swift_COMPILATION_MODE on target '{}'",
                                 target.name
@@ -606,21 +604,17 @@ pub(crate) fn lower_target(
         object_outputs.push(module_object_filename.clone());
         None
     } else {
-        // `cmNinjaTargetGenerator::GenerateSwiftOutputFileMap` places the map and
-        // default `.swiftdeps` under `<support_dir>/<config>/` even on single-config
-        // Ninja when `CMAKE_BUILD_TYPE` is non-empty.
-        let map_dir =
-            if !config.0.is_empty() && !model.generator.is_some_and(GeneratorKind::multi_config) {
-                join(&obj_dir, &config.0)
-            } else {
-                obj_dir.clone()
-            };
+        let map_dir = output_map_dir(model, &obj_dir, config);
         let target_swift_deps = target
             .props
             .get(b"Swift_DEPENDENCIES_FILE")
             .filter(|v| !v.is_empty())
             .cloned()
-            .unwrap_or_else(|| join(&map_dir, &[target.name.as_slice(), b".swiftdeps"].concat()));
+            .unwrap_or_else(|| {
+                [map_dir.as_slice(), b"/", &target.name, b".swiftdeps"]
+                    .concat()
+                    .into()
+            });
         let mut global = BTreeMap::new();
         global.insert(
             "swift-dependencies".into(),
@@ -629,7 +623,7 @@ pub(crate) fn lower_target(
         let mut root = BTreeMap::new();
         root.insert(BString::default(), rcmake_json::Value::Object(global));
         root.extend(map_entries);
-        let map_path = join(&map_dir, b"output-file-map.json");
+        let map_path = BString::from([map_dir.as_slice(), b"/output-file-map.json"].concat());
         let json = rcmake_json::write_styled(&rcmake_json::Value::Object(root), "  ");
         common_flags.push("-output-file-map".into());
         common_flags.push(quote(&map_path));
@@ -758,11 +752,13 @@ pub(crate) fn lower_target(
             } else {
                 join_words([BString::from(trimmed), quote(rsp_file)])
             };
-            let rsp_invocations = rule_invocations(model, target.dir, template, |key| match key {
-                b"FLAGS" => Some(rsp_ref.clone()),
-                b"DEFINES" | b"INCLUDES" | b"SOURCE" => Some(BString::default()),
-                _ => lookup_paths(key),
-            });
+            let rsp_template =
+                without_empty_placeholders(template, &[b"DEFINES", b"INCLUDES", b"SOURCE"]);
+            let rsp_invocations =
+                rule_invocations(model, target.dir, &rsp_template, |key| match key {
+                    b"FLAGS" => Some(rsp_ref.clone()),
+                    _ => lookup_paths(key),
+                });
             let (rsp_inv, _) = super::compile::finalize_compile_invocations(
                 model,
                 target,
@@ -914,6 +910,54 @@ pub(crate) fn lower_target(
         module_output: importable.then_some(mod_file_path),
         output_file_map,
     }))
+}
+
+/// Return the directory of a Swift output file map and its default
+/// `.swiftdeps` file. `cmNinjaTargetGenerator::GenerateSwiftOutputFileMap`
+/// uses `<support_dir>/<config>` without a path collapse, so an empty
+/// single-config name gives `<support_dir>/` and a later `//`. The object
+/// directory of a multi-config generator already ends with the config.
+pub(super) fn output_map_dir(model: &ProjectModel, obj_dir: &[u8], config: &ConfigId) -> BString {
+    if model.generator.is_some_and(GeneratorKind::multi_config) {
+        obj_dir.into()
+    } else {
+        [obj_dir, b"/", &config.0].concat().into()
+    }
+}
+
+/// Remove the `names` placeholders, which expand to empty, from each command of
+/// a rule template. `cmPlaceholderExpander::ExpandVariables` drops the space
+/// before an empty placeholder that has a space on each side, and Ninja trims
+/// the command. Thus `-c <DEFINES> <FLAGS> <INCLUDES> <SOURCE>` gives
+/// `-c <FLAGS>`.
+fn without_empty_placeholders(template: &[u8], names: &[&[u8]]) -> BString {
+    let commands = rcmake_base::list::split(template, rcmake_base::list::Empty::Keep)
+        .into_iter()
+        .map(|command| {
+            let mut out: Vec<u8> = Vec::with_capacity(command.len());
+            let mut rest = command.as_slice();
+            while let Some(open) = rest.iter().position(|&b| b == b'<') {
+                out.extend_from_slice(rest.get(..open).unwrap_or_default());
+                let tail = rest.get(open + 1..).unwrap_or_default();
+                let name = names.iter().find(|name| {
+                    tail.strip_prefix(**name)
+                        .is_some_and(|after| after.first() == Some(&b'>'))
+                });
+                let Some(name) = name else {
+                    out.push(b'<');
+                    rest = tail;
+                    continue;
+                };
+                rest = tail.get(name.len() + 1..).unwrap_or_default();
+                if out.last() == Some(&b' ') && rest.first() == Some(&b' ') {
+                    out.pop();
+                }
+            }
+            out.extend_from_slice(rest);
+            BString::from(out.trim_ascii())
+        })
+        .collect::<Vec<_>>();
+    BString::from(commands.join(&b';'))
 }
 
 #[cfg(test)]
@@ -1139,7 +1183,7 @@ mod tests {
         // Verify output-file-map.json recorded on BuildGraph with absolute source keys.
         let map_bytes = graph
             .swift_output_file_maps
-            .get(b"CMakeFiles/mylib.dir/output-file-map.json".as_slice())
+            .get(b"CMakeFiles/mylib.dir//output-file-map.json".as_slice())
             .ok_or("missing output-file-map.json in BuildGraph")?;
         let map_text = std::str::from_utf8(map_bytes)?;
         assert!(map_text.contains("/work/src/a/dup.swift"), "{map_text}");
@@ -1470,6 +1514,99 @@ mod tests {
                 action.kind
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn output_file_map_keeps_the_raw_config_separator() {
+        let mut model = swift_model(PolicyStatus::New);
+        let dir = b"CMakeFiles/L.dir".as_slice();
+        assert_eq!(
+            super::output_map_dir(&model, dir, &ConfigId::default()),
+            "CMakeFiles/L.dir/"
+        );
+        assert_eq!(
+            super::output_map_dir(&model, dir, &ConfigId("Debug".into())),
+            "CMakeFiles/L.dir/Debug"
+        );
+        model.generator = Some(GeneratorKind::NinjaMultiConfig);
+        assert_eq!(
+            super::output_map_dir(&model, b"CMakeFiles/L.dir/Debug", &ConfigId("Debug".into())),
+            "CMakeFiles/L.dir/Debug"
+        );
+    }
+
+    #[test]
+    fn response_file_template_drops_empty_placeholders_like_cmake() {
+        let template =
+            b"<CMAKE_Swift_COMPILER> -j 4 -num-threads 4 <DEFINES> <FLAGS> <INCLUDES> <SOURCE>";
+        assert_eq!(
+            super::without_empty_placeholders(template, &[b"DEFINES", b"INCLUDES", b"SOURCE"]),
+            "<CMAKE_Swift_COMPILER> -j 4 -num-threads 4 <FLAGS>"
+        );
+        assert_eq!(
+            super::without_empty_placeholders(b"a <SOURCE>;b <DEFINES>c", &[b"DEFINES", b"SOURCE"]),
+            "a;b c"
+        );
+    }
+
+    #[test]
+    fn swift_shared_library_link_has_no_invented_create_flag_and_a_trimmed_soname_flag()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let host = PureHost::default();
+        host.create_dir_all(std::path::Path::new("/work/src"))?;
+        host.write(
+            std::path::Path::new("/work/src/L.swift"),
+            b"",
+            WriteMode::Truncate,
+        )?;
+        let mut model = swift_model(PolicyStatus::New);
+        let root = model.dir_mut(DirId::ROOT);
+        root.vars
+            .insert("CMAKE_SYSTEM_NAME".into(), "Darwin".into());
+        root.vars
+            .insert("CMAKE_PLATFORM_HAS_INSTALLNAME".into(), "1".into());
+        root.vars
+            .insert("CMAKE_SHARED_LIBRARY_PREFIX".into(), "lib".into());
+        root.vars
+            .insert("CMAKE_SHARED_LIBRARY_SUFFIX".into(), ".dylib".into());
+        root.vars.insert(
+            "CMAKE_SHARED_LIBRARY_SONAME_Swift_FLAG".into(),
+            "-Xlinker -install_name -Xlinker ".into(),
+        );
+        root.vars.insert(
+            "CMAKE_Swift_CREATE_SHARED_LIBRARY".into(),
+            "<CMAKE_Swift_COMPILER> -emit-library -o <TARGET> <OBJECTS> <LINK_FLAGS> <SONAME_FLAG> <TARGET_INSTALLNAME_DIR><TARGET_SONAME>".into(),
+        );
+        let policies = swift_policies(PolicyStatus::New, PolicyStatus::New, PolicyStatus::New);
+        let lib = add_swift_target(
+            &mut model,
+            "L",
+            TargetKind::SharedLibrary,
+            &["L.swift"],
+            policies,
+        )?;
+        model
+            .target_mut(lib)
+            .ok_or("missing lib")?
+            .props
+            .set("INSTALL_NAME_DIR".into(), "@rpath".into());
+        let result = resolve(&model, &host, &[ConfigId::default()])?;
+        let graph = result.graphs.first().ok_or("missing graph")?;
+        let shell = graph
+            .steps
+            .iter()
+            .find_map(|step| match step {
+                BuildStep::Link { invocations, .. } => invocations.first(),
+                _ => None,
+            })
+            .map(|invocation| invocation.shell.to_string())
+            .ok_or("missing link step")?;
+        assert!(!shell.contains("-dynamiclib"), "{shell}");
+        assert!(
+            shell.contains("-Xlinker -install_name -Xlinker @rpath/libL.dylib"),
+            "{shell}"
+        );
         Ok(())
     }
 }

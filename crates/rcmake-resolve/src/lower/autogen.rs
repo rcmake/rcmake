@@ -45,7 +45,9 @@ pub(crate) struct ConfiguredSources {
 /// Model overlay and metadata for Qt automatic generation.
 pub(crate) struct AutogenPlan {
     /// Model with Qt utility targets, custom commands, sources, and compile includes.
-    pub(crate) model: ProjectModel,
+    /// `None` when the plan has no target, so that the model does not change and
+    /// the resolve does not copy it.
+    pub(crate) model: Option<ProjectModel>,
     /// Author diagnostics from target selection and input scanning.
     pub(crate) diagnostics: Vec<Diagnostic>,
     /// Source manifests that cause reconfiguration when they change.
@@ -79,7 +81,9 @@ impl AutogenPlan {
         host: &dyn Host,
         resolved: &[ResolvedTarget],
     ) -> Result<(), ResolveError> {
-        info::write_info(host, &self.model, &self.targets, resolved)
+        self.model.as_ref().map_or(Ok(()), |model| {
+            info::write_info(host, model, &self.targets, resolved)
+        })
     }
 }
 
@@ -505,6 +509,8 @@ mod tests {
         );
         let stamp = plan
             .model
+            .as_ref()
+            .ok_or("Expected a changed model.")?
             .commands()
             .map(|(_, command)| command)
             .find(|command| command.kind == CustomCommandKind::Output && command.depfile.is_some())
@@ -574,11 +580,15 @@ mod tests {
         })?;
         assert!(
             plan.model
+                .as_ref()
+                .ok_or("Expected a changed model.")?
                 .find_target(DirId::ROOT, b"sample_autogen")
                 .is_some()
         );
         assert!(
             plan.model
+                .as_ref()
+                .ok_or("Expected a changed model.")?
                 .find_target(DirId::ROOT, b"earlier_autogen")
                 .is_none()
         );
@@ -685,8 +695,10 @@ mod tests {
         )?;
         let ordering = plan
             .model
+            .as_ref()
+            .ok_or("Expected a changed model.")?
             .find_target(DirId::ROOT, b"sample_autogen_timestamp_deps")
-            .and_then(|id| plan.model.target(id))
+            .and_then(|id| plan.model.as_ref().and_then(|model| model.target(id)))
             .ok_or("Expected an AUTOGEN timestamp dependency target.")?;
         Ok(ordering
             .utility_deps
@@ -742,6 +754,8 @@ mod tests {
         )?;
         let stamp = plan
             .model
+            .as_ref()
+            .ok_or("Expected a changed model.")?
             .commands()
             .map(|(_, command)| command)
             .find(|command| {
@@ -763,8 +777,10 @@ mod tests {
         );
         let target = plan
             .model
+            .as_ref()
+            .ok_or("Expected a changed model.")?
             .find_target(DirId::ROOT, b"sample")
-            .and_then(|id| plan.model.target(id))
+            .and_then(|id| plan.model.as_ref().and_then(|model| model.target(id)))
             .ok_or("Expected the sample target.")?;
         for (config, source) in [
             ("Debug", "debug"),

@@ -209,6 +209,7 @@ mod tests {
             })?;
         }
         let resolved = ResolvedTarget {
+            rust_main_crate_root: None,
             id: target_id,
             config: rcmake_genex::ConfigId::default(),
             metadata: TargetMetadata {

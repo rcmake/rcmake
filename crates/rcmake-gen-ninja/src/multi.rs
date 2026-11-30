@@ -173,102 +173,107 @@ pub(super) fn generate_multi(
     )?;
     let regenerate = configure_command(result, build_dir, &programs.cmake, &commands, true);
     let rebuild = regenerate.clone();
+    let mut rerun_inputs = Vec::new();
     for (index, (graph, files)) in configs.iter().enumerate() {
-        let mut ninja = graph.manifest();
-        ninja.include(&graph.node(RULES_PATH.as_bytes()));
+        let implementation = build_dir.join(path::to_native(&files.implementation));
+        let capacity = graph.manifest_capacity();
         let mut emitted = HashSet::new();
-        let included = std::iter::once(index).chain(
-            selection
-                .cross
-                .iter()
-                .copied()
-                .filter(|&other| other != index),
-        );
-        let owners = graph::CustomOwners::new(
-            included
+        rerun_inputs = crate::stream::write_manifest(host, &implementation, capacity, |ninja| {
+            ninja.include(&graph.node(RULES_PATH.as_bytes()));
+            let included = std::iter::once(index).chain(
+                selection
+                    .cross
+                    .iter()
+                    .copied()
+                    .filter(|&other| other != index),
+            );
+            let owners = graph::CustomOwners::new(
+                included
+                    .clone()
+                    .filter_map(|index| configs.get(index).map(|(graph, _)| graph)),
+            );
+            for (output_index, (output, files)) in included
                 .clone()
-                .filter_map(|index| configs.get(index).map(|(graph, _)| graph)),
-        );
-        for (output_index, (output, files)) in included
-            .clone()
-            .filter_map(|selected| configs.get(selected).map(|config| (selected, config)))
-        {
-            let cross = (index != output_index)
-                .then(|| {
-                    result
-                        .cross_graphs
-                        .get(&(graph.input.config.clone(), output.input.config.clone()))
-                })
-                .flatten()
-                .map(|input| {
-                    let artifacts = config_artifacts(result, input);
-                    let mut variant = Graph::with_context(
-                        input,
-                        &artifacts,
-                        build_dir,
-                        output.config,
-                        &prefix,
-                        commands.clone(),
-                        model,
-                        Some(result),
-                    )?;
-                    variant.add_aliases(&artifacts, model, result);
-                    variant.resolve_custom_inputs(model, host);
-                    variant.set_compile_metadata(result);
-                    variant.set_command_settings(model, host);
-                    variant.prepare_custom_scripts(host)?;
-                    Ok::<_, GenError>(variant)
-                })
-                .transpose()?;
-            let output_graph = cross.as_ref().unwrap_or(output);
-            let custom_inputs =
-                output_graph.inherited_custom_inputs(graph, &owners, !selection.cross.is_empty());
-            let graph = output_graph;
-            graph.emit_into(
-                &mut ninja,
-                &programs.cmake,
-                &module_flag,
-                &exports,
-                Some(&mut emitted),
-                &custom_inputs,
-            )?;
-            graph.emit_clean_inputs(&mut ninja);
-            files.prep.emit(&mut ninja, graph);
-            emit_config_utilities(&mut ninja, output, &programs, &rebuild);
-        }
-        if !cross.is_empty() {
-            files.prep.emit_all_aliases(&mut ninja, &cross);
-        }
-        emit_clean(
-            &mut ninja,
-            graph,
-            &files.implementation,
-            &programs,
-            included.filter_map(|selected| configs.get(selected).map(|(graph, _)| graph)),
-            &cross,
-        );
-        if !cross.is_empty() {
-            graph.emit_aliases(&mut ninja, Some(b"all"), &cross, &emitted);
-        }
-        let regen_pos = ninja.0.len();
-        emit_regeneration(
-            &mut ninja,
-            graph,
-            host,
-            &manifests,
-            result,
-            &regenerate,
-            verify_globs.then_some(programs.cmake.as_slice()),
-            has_cache,
-        );
-        crate::emit_start_instrument_edges(
-            &mut ninja, graph, regen_pos, result, model, host, build_dir,
-        );
-        crate::write_always(
-            host,
-            &build_dir.join(path::to_native(&files.implementation)),
-            &ninja.0,
-        )?;
+                .filter_map(|selected| configs.get(selected).map(|config| (selected, config)))
+            {
+                let cross = (index != output_index)
+                    .then(|| {
+                        result
+                            .cross_graphs
+                            .get(&(graph.input.config.clone(), output.input.config.clone()))
+                    })
+                    .flatten()
+                    .map(|input| {
+                        let artifacts = config_artifacts(result, input);
+                        let mut variant = Graph::with_context(
+                            input,
+                            &artifacts,
+                            build_dir,
+                            output.config,
+                            &prefix,
+                            commands.clone(),
+                            model,
+                            Some(result),
+                        )?;
+                        variant.add_aliases(&artifacts, model, result);
+                        variant.resolve_custom_inputs(model, host);
+                        variant.set_compile_metadata(result);
+                        variant.set_command_settings(model, host);
+                        variant.prepare_custom_scripts(host)?;
+                        Ok::<_, GenError>(variant)
+                    })
+                    .transpose()?;
+                let output_graph = cross.as_ref().unwrap_or(output);
+                let custom_inputs = output_graph.inherited_custom_inputs(
+                    graph,
+                    &owners,
+                    !selection.cross.is_empty(),
+                );
+                let graph = output_graph;
+                graph.emit_into(
+                    ninja,
+                    &programs.cmake,
+                    &module_flag,
+                    &exports,
+                    Some(&mut emitted),
+                    &custom_inputs,
+                )?;
+                graph.emit_clean_inputs(ninja);
+                files.prep.emit(ninja, graph);
+                emit_config_utilities(ninja, output, &programs, &rebuild);
+            }
+            if !cross.is_empty() {
+                files.prep.emit_all_aliases(ninja, &cross);
+            }
+            emit_clean(
+                ninja,
+                graph,
+                &files.implementation,
+                &programs,
+                included.filter_map(|selected| configs.get(selected).map(|(graph, _)| graph)),
+                &cross,
+            );
+            if !cross.is_empty() {
+                graph.emit_aliases(ninja, Some(b"all"), &cross, &emitted);
+            }
+            ninja.spill();
+            // The rerun edge offset stays valid because nothing spills after this point.
+            let regen_pos = ninja.0.len();
+            let rerun_inputs = emit_regeneration(
+                ninja,
+                graph,
+                host,
+                &manifests,
+                result,
+                &regenerate,
+                verify_globs.then_some(programs.cmake.as_slice()),
+                has_cache,
+            );
+            crate::emit_start_instrument_edges(
+                ninja, graph, regen_pos, result, model, host, build_dir,
+            );
+            Ok(rerun_inputs)
+        })?;
         write_entry(
             host,
             build_dir,
@@ -299,7 +304,15 @@ pub(super) fn generate_multi(
             default.node(&files.implementation),
         ]);
     }
-    crate::refresh_manifest_outputs(host, build_dir, default.prefix, &manifests, &written);
+    crate::refresh_manifest_outputs(
+        host,
+        build_dir,
+        default.prefix,
+        &manifests,
+        &written,
+        &rerun_inputs,
+    );
+    crate::restat::restat_manifests(host, build_dir, default.prefix, &programs, &manifests);
     let db = export_targets.map(|selected| {
         crate::compile_db::collect(&configs, selection.default, build_dir, selected)
     });
@@ -662,6 +675,7 @@ mod tests {
         let make_target =
             |id: TargetId, name: &str, kind: TargetKind, config: &str, file: Option<&str>| {
                 ResolvedTarget {
+                    rust_main_crate_root: None,
                     id,
                     config: ConfigId(config.into()),
                     metadata: TargetMetadata {

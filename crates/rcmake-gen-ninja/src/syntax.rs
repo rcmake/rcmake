@@ -2,8 +2,12 @@
 
 use rcmake_base::{BString, shell::quote_always};
 
+use crate::stream::Spill;
+
+/// Ninja manifest text. The buffer holds the text that is not yet written. A
+/// streaming manifest sends the buffer to a writer at each [`Ninja::spill`] point.
 #[derive(Default)]
-pub(crate) struct Ninja(pub(crate) Vec<u8>);
+pub(crate) struct Ninja(pub(crate) Vec<u8>, Option<Spill>);
 
 #[derive(Default)]
 pub(crate) struct Edge<'a> {
@@ -15,6 +19,44 @@ pub(crate) struct Edge<'a> {
 }
 
 impl Ninja {
+    /// Return an in-memory manifest that starts with `bytes`.
+    pub(crate) fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self(bytes, None)
+    }
+
+    /// Return an empty manifest that sends its text through `spill`.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn streaming(spill: Spill) -> Self {
+        Self(
+            Vec::with_capacity(spill_capacity(spill.threshold())),
+            Some(spill),
+        )
+    }
+
+    /// Send the buffer to the writer when it is full. Call this only between edges.
+    /// Code that keeps an offset into the buffer must not call it before it uses
+    /// the offset.
+    pub(crate) fn spill(&mut self) {
+        if let Some(spill) = &mut self.1
+            && self.0.len() >= spill.threshold()
+        {
+            let next = spill.empty_buffer(spill_capacity(spill.threshold()));
+            spill.send(std::mem::replace(&mut self.0, next));
+        }
+    }
+
+    /// Send the remaining text and close the stream. Return `true` if a chunk was lost.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn finish_stream(mut self) -> bool {
+        let Some(mut spill) = self.1.take() else {
+            return false;
+        };
+        if !self.0.is_empty() {
+            spill.send(std::mem::take(&mut self.0));
+        }
+        spill.lost()
+    }
+
     pub(crate) fn edge(&mut self, rule: &[u8], edge: Edge<'_>) {
         self.0.extend_from_slice(b"build");
         self.paths(b"", edge.outputs);
@@ -80,6 +122,13 @@ impl Ninja {
             }
         }
     }
+}
+
+/// Leave space for the edge that crosses the threshold.
+fn spill_capacity(threshold: usize) -> usize {
+    threshold
+        .saturating_add(threshold / 4)
+        .min(crate::stream::SPILL_BYTES * 2)
 }
 
 pub(crate) fn shell_word(word: &[u8], out: &mut Vec<u8>) {

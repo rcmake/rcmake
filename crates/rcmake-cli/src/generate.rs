@@ -742,16 +742,14 @@ fn write_common(
             && !generator.is_ide()
             && let Some(graph) = result.graphs.first()
         {
-            write(
+            common::compile_commands::write_selected(
                 host,
                 &bin.join("compile_commands.json"),
-                common::compile_commands::render_selected(
-                    result,
-                    graph,
-                    &binary_dir,
-                    generator,
-                    Some(&export_commands),
-                ),
+                result,
+                graph,
+                &binary_dir,
+                generator,
+                Some(&export_commands),
             )?;
         }
     }

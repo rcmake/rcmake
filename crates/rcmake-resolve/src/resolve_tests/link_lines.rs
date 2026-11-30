@@ -198,3 +198,61 @@ fn private_shared_dependency_must_follow_the_library_that_lists_it() -> TestResu
     assert_eq!(libraries, ["libmid.dylib", "libleaf.dylib"]);
     Ok(())
 }
+
+#[test]
+fn xcode_links_the_real_file_name_of_a_versioned_shared_library() -> TestResult {
+    for generator in [
+        rcmake_model::GeneratorKind::Xcode,
+        rcmake_model::GeneratorKind::Ninja,
+    ] {
+        let mut model = project();
+        model.generator = Some(generator);
+        for (name, value) in [
+            ("CMAKE_SHARED_LIBRARY_PREFIX", "lib"),
+            ("CMAKE_SHARED_LIBRARY_SUFFIX", ".dylib"),
+            ("CMAKE_C_CREATE_SHARED_LIBRARY", "cc <OBJECTS> -o <TARGET>"),
+            (
+                "CMAKE_C_LINK_EXECUTABLE",
+                "cc <OBJECTS> -o <TARGET> <LINK_LIBRARIES>",
+            ),
+        ] {
+            model.global.props.set(name.into(), value.into());
+        }
+        let host = PureHost::default();
+        host.seed_file(Path::new("/src/z.c"), b"")?;
+        host.seed_file(Path::new("/src/app.c"), b"")?;
+        let mut z = target("z", TargetKind::SharedLibrary, &["z.c"]);
+        z.props.set("VERSION".into(), "1.4.0.1".into());
+        z.props.set("SOVERSION".into(), "1".into());
+        model.add_target(z)?;
+        let mut app = target("app", TargetKind::Executable, &["app.c"]);
+        app.usage.link_libraries = Some(vec![LinkItem {
+            text: BT::new("z".into(), Backtrace::default()),
+            lookup_dir: DirId::ROOT,
+            opens_lookup_scope: false,
+            closes_lookup_scope: false,
+            scope: Some(UsageScope::Private),
+        }]);
+        model.add_target(app)?;
+        let result = resolve(&model, &host, &[])?;
+        let app = result
+            .targets
+            .iter()
+            .find(|target| model.target(target.id).is_some_and(|raw| raw.name == "app"))
+            .ok_or("Expected the executable.")?;
+        let link = app.link.as_ref().ok_or("Expected a link step.")?;
+        let libraries: Vec<_> = link
+            .fragments
+            .iter()
+            .filter(|fragment| fragment.role == LinkFragmentRole::Libraries)
+            .map(|fragment| fragment.text.value.clone())
+            .collect();
+        assert!(
+            libraries
+                .iter()
+                .any(|library| library.ends_with(b"libz.1.4.0.1.dylib")),
+            "{generator:?}: {libraries:?}"
+        );
+    }
+    Ok(())
+}

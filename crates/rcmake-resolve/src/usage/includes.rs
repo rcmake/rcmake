@@ -262,7 +262,7 @@ impl UsageResolver<'_> {
         record: bool,
     ) -> Result<Vec<InterfaceInclude>, ResolveError> {
         use UsageField::*;
-        let (usage, chains) = self.collect_usage(target, IncludeDirectories, ctx, record)?;
+        let (usage, chains) = self.collect_usage(target, IncludeDirectories, ctx, record, false)?;
         let mut ctx = context(target, ctx, UsageTraversal::Compile);
         ctx.head.get_or_insert(handle(target));
         let system = self.collect_system_include_dirs_in_context(target, &ctx)?;

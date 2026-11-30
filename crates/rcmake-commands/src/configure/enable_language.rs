@@ -27,6 +27,7 @@ use rcmake_host::{
 };
 use rcmake_model::{CacheEntry, CacheType, GeneratorKind, VsVersion};
 
+use crate::policy_misc::experimental::feature_enabled;
 use crate::policy_misc::properties::known_features;
 
 const CMP0132: PolicyId = PolicyId::new(132);
@@ -384,7 +385,7 @@ impl Bootstrap {
             let _ = cx.host().create_dir_all(&platform_dir);
         }
 
-        self.determine_system(cx)?;
+        self.determine_system(cx, &languages)?;
         if let Some(active) = post_system_in_progress {
             cx.global()
                 .props
@@ -393,6 +394,7 @@ impl Bootstrap {
 
         let mut states = Vec::with_capacity(languages.len());
         for name in languages {
+            check_experimental_language(cx, &name)?;
             let need_test = self.determine_compiler(cx, &name)?;
             states.push(LanguageState { name, need_test });
         }
@@ -423,6 +425,24 @@ impl Bootstrap {
         Ok(())
     }
 
+    /// `cmGlobalNinjaGenerator::CheckLanguages`: Ninja builds one Swift module
+    /// per target, so it rejects more than one Apple architecture.
+    fn check_languages(&self, cx: &mut Cx<'_>, languages: &[BString]) -> Result<(), CmdError> {
+        if self.generator.is_ninja()
+            && languages.iter().any(|lang| lang == b"Swift")
+            && cx.var_or_empty(b"CMAKE_OSX_ARCHITECTURES").contains(&b';')
+        {
+            cx.issue(
+                MessageKind::Error,
+                Effect::Fatal,
+                None,
+                "multiple values for CMAKE_OSX_ARCHITECTURES not supported with Swift".into(),
+            );
+            return Err(CmdError::Reported);
+        }
+        Ok(())
+    }
+
     /// `true` when `${CMAKE_ROOT}/Modules` holds the platform bootstrap modules.
     fn has_modules(&self, cx: &mut Cx<'_>) -> bool {
         let file = cat(&[
@@ -447,7 +467,7 @@ impl Bootstrap {
 
     /// Load or determine the target system, find the build tool, and run the top-level
     /// includes and `CMakeSystemSpecificInitialize.cmake`.
-    fn determine_system(&self, cx: &mut Cx<'_>) -> Result<(), CmdError> {
+    fn determine_system(&self, cx: &mut Cx<'_>, languages: &[BString]) -> Result<(), CmdError> {
         let system_file = cat(&[&self.root_bin, b"/CMakeSystem.cmake"]);
         let read_system = !cx.var_defined(b"CMAKE_SYSTEM_LOADED");
         if read_system && exists(cx, &path::to_native(&system_file)) {
@@ -489,6 +509,7 @@ impl Bootstrap {
             self.find_make_program(cx)?;
             top_level_includes(cx)?;
         }
+        self.check_languages(cx, languages)?;
         if !cx.var_defined(b"CMAKE_SYSTEM_SPECIFIC_INITIALIZE_LOADED") {
             self.require_module(cx, "CMakeSystemSpecificInitialize.cmake")?;
         }
@@ -1137,6 +1158,20 @@ pub(super) fn modules_file(cx: &mut Cx<'_>, file: &[u8]) -> Option<BString> {
         }
         (user, bundled) => user.or(bundled),
     }
+}
+
+/// `cmGlobalGenerator::EnableLanguage`: an experimental language needs its
+/// activation value before CMake looks for its compiler.
+fn check_experimental_language(cx: &mut Cx<'_>, lang: &[u8]) -> Result<(), CmdError> {
+    if !matches!(lang, b"Rust" | b"SYCL") || feature_enabled(cx, lang)? {
+        return Ok(());
+    }
+    let body = format!(
+        "Experimental {} support is not enabled.",
+        String::from_utf8_lossy(lang)
+    );
+    cx.issue(MessageKind::Error, Effect::Fatal, None, body.into());
+    Err(CmdError::Reported)
 }
 
 /// `cmMakefile::ReadListFile`: run `file` in the current variable and policy scope.

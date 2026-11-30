@@ -13,6 +13,7 @@ use crate::{
     syntax::{Edge, Ninja},
 };
 
+/// Write the edge that runs CMake again, and return the implicit inputs of that edge.
 #[expect(
     clippy::too_many_arguments,
     reason = "Regeneration edge emission reads host state, manifest outputs, and command lines."
@@ -26,7 +27,7 @@ pub(super) fn emit_regeneration(
     regenerate: &[u8],
     verify: Option<&[u8]>,
     has_cache: bool,
-) {
+) -> Vec<BString> {
     let listfile_exists = |file: &BString| {
         let native = path::to_native(file);
         let full = if native.is_absolute() {
@@ -110,6 +111,7 @@ pub(super) fn emit_regeneration(
             },
         );
     }
+    listfiles
 }
 
 pub(super) fn source_directory(result: &GenerationResult, build_dir: &Path) -> PathBuf {

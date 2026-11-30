@@ -333,7 +333,7 @@ impl<'a> Commands<'a> {
         }
         for dep in command.depends.iter().map(|entry| &entry.value) {
             for dep in list::split(&eval.value(dep)?, list::Empty::Drop) {
-                depends.push(self.dependency_path(
+                if let Some(path) = self.dependency_path(
                     command.dir,
                     &dep,
                     cmp0212,
@@ -343,7 +343,9 @@ impl<'a> Commands<'a> {
                     &mut target_dependencies,
                     (&mut depends_cross, &mut depends_local),
                     &mut trace_map,
-                ));
+                ) {
+                    depends.push(path);
+                }
             }
         }
         for dep in command.implicit_depends.iter().map(|(_, file)| file) {
@@ -567,7 +569,7 @@ impl<'a> Commands<'a> {
         dependencies: &mut IndexSet<(TargetId, ConfigId)>,
         (depends_cross, depends_local): (&mut IndexSet<TargetId>, &mut IndexSet<TargetId>),
         trace_map: &mut std::collections::BTreeMap<BString, (BString, Option<BString>)>,
-    ) -> BString {
+    ) -> Option<BString> {
         let name = Lexical::new(dep).filename();
         if !name.is_empty() {
             let is_full = paths.map_or_else(
@@ -616,7 +618,16 @@ impl<'a> Commands<'a> {
                     } else {
                         depends_cross.insert(id);
                     }
-                    return self.artifact(id, target, command_config).map_or_else(
+                    // `cmLocalGenerator::GetRealDependency`: an INTERFACE library
+                    // has no file on which to depend. Without a build-system
+                    // presence it also has no target node, so it contributes the
+                    // target-level dependency only.
+                    if target.kind == TargetKind::InterfaceLibrary
+                        && !self.model.is_in_build_system(target)
+                    {
+                        return None;
+                    }
+                    return Some(self.artifact(id, target, command_config).map_or_else(
                         || {
                             if command_config == self.config {
                                 target.name.clone()
@@ -627,11 +638,11 @@ impl<'a> Commands<'a> {
                             }
                         },
                         |path| build_relative(self.model, &path),
-                    );
+                    ));
                 }
             }
         }
-        self.resolve_file_dependency(dir, dep, paths, own_outputs, trace_map)
+        Some(self.resolve_file_dependency(dir, dep, paths, own_outputs, trace_map))
     }
 
     fn resolve_file_dependency(

@@ -803,6 +803,14 @@ impl<'a> UsageResolver<'a> {
         self
     }
 
+    /// Return whether a walk of `name` records the consumer link backtrace of
+    /// each inherited contribution. `SOURCES` and `LINK_OPTIONS` always do, as
+    /// the generated sources and the link step use that backtrace outside the
+    /// File API too.
+    fn tracks_first_links(&self, name: &[u8]) -> bool {
+        self.codemodel_backtraces || matches!(name, b"SOURCES" | b"LINK_OPTIONS")
+    }
+
     /// Attribute inherited usage to the consumer's first link edge for the File API.
     #[must_use]
     pub fn for_codemodel(model: &'a ProjectModel) -> Self {
@@ -977,7 +985,7 @@ impl<'a> UsageResolver<'a> {
         field: UsageField,
         ctx: &EvalContext,
     ) -> Result<UsageValue, ResolveError> {
-        self.collect_usage(target, field, ctx, false)
+        self.collect_usage(target, field, ctx, false, false)
             .map(|(value, _)| value)
     }
 
@@ -987,7 +995,10 @@ impl<'a> UsageResolver<'a> {
         field: UsageField,
         ctx: &EvalContext,
     ) -> Result<UsageValue, ResolveError> {
-        let (value, chains) = self.collect_usage(target, field, ctx, self.provenance.is_some())?;
+        // A resolver that records provenance keeps the provider origin of each
+        // entry, which `rcmake explain` reports.
+        let record = self.provenance.is_some();
+        let (value, chains) = self.collect_usage(target, field, ctx, record, !record)?;
         if let (Some(provenance), Some(chains)) = (&mut self.provenance, chains) {
             for (entry, hops) in value.entries.iter().zip(chains) {
                 provenance.record(
@@ -1003,12 +1014,16 @@ impl<'a> UsageResolver<'a> {
         Ok(value)
     }
 
+    /// Collect a usage property. With `link_step`, an inherited link option
+    /// has the backtrace of the consumer link item that brought it, as the link
+    /// step of `cmGeneratorTarget::GetLinkOptions` gives it.
     fn collect_usage(
         &mut self,
         target: TargetId,
         field: UsageField,
         ctx: &EvalContext,
         record: bool,
+        link_step: bool,
     ) -> Result<(UsageValue, Option<UsagePaths>), ResolveError> {
         let name = field.name().as_bytes();
         let mut ctx = self.property_context(target, name, ctx)?;
@@ -1059,7 +1074,11 @@ impl<'a> UsageResolver<'a> {
                         entries,
                     )?;
                 }
-                let codemodel_bt = if self.codemodel_backtraces {
+                // `cmEvaluatedTargetProperty`: an inherited entry has the
+                // backtrace of the consumer link item that brought it.
+                let codemodel_bt = if self.codemodel_backtraces
+                    || (link_step && field == UsageField::LinkOptions)
+                {
                     result.first_link_bt(contrib_idx)
                 } else {
                     None
@@ -1286,7 +1305,7 @@ impl<'a> UsageResolver<'a> {
     }
 
     fn is_memoized(&self, target: TargetId, name: &[u8], ctx: &EvalContext) -> bool {
-        let need_first_links = self.codemodel_backtraces || name == b"SOURCES";
+        let need_first_links = self.tracks_first_links(name);
         let mut key = self.memo_key(target, name, ctx);
         if self
             .memo_get(&key)
@@ -1410,7 +1429,7 @@ impl<'a> UsageResolver<'a> {
             return Ok((Arc::default(), 0));
         }
         let is_iface = name.starts_with(b"INTERFACE_");
-        let need_first_links = self.codemodel_backtraces || name == b"SOURCES";
+        let need_first_links = self.tracks_first_links(name);
         let start_seq = visited.len();
         let mut key = self.memo_key(target, name, ctx);
         let lookup_cached = |this: &Self,
@@ -1553,7 +1572,7 @@ impl<'a> UsageResolver<'a> {
             interface_property_name(name)
         };
         let (links, flags) = self.usage_links(id, interface, ctx)?;
-        let track_first_links = self.codemodel_backtraces || name == b"SOURCES";
+        let track_first_links = self.tracks_first_links(name);
         let mut result = WalkValue {
             has_first_links: track_first_links,
             flags: own.flags.union(flags),
@@ -1840,7 +1859,9 @@ mod codemodel_backtrace_tests {
         BT, DirId, LinkItem, ProjectModel, Target, TargetKind, TargetOrigin, UsageField, UsageScope,
     };
 
-    use super::UsageResolver;
+    use rcmake_base::BString;
+
+    use super::{UsageResolver, UsageValue, provenance};
 
     fn trace(file: &str, line: u32, command: &str) -> Backtrace {
         Backtrace::default().push(Frame {
@@ -1914,6 +1935,98 @@ mod codemodel_backtrace_tests {
             collected.entries[1].backtrace.same_call(&link_bt),
             "inherited INTERFACE_SOURCES must carry consumer target_link_libraries backtrace"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn inherited_link_options_carry_the_consumer_link_item_backtrace_only_in_the_link_step()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/build".into());
+        let option_bt = trace("/src/CMakeLists.txt", 4, "target_link_options");
+        let mut opts = Target::new(
+            "opts".into(),
+            TargetKind::InterfaceLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            trace("/src/CMakeLists.txt", 3, "add_library"),
+            Default::default(),
+        );
+        opts.usage.push(
+            UsageField::InterfaceLinkOptions,
+            BT::new("-Wl,-dead_strip".into(), option_bt.clone()),
+        );
+        model.add_target(opts)?;
+        let mut mid = Target::new(
+            "mid".into(),
+            TargetKind::StaticLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            trace("/src/CMakeLists.txt", 5, "add_library"),
+            Default::default(),
+        );
+        let mid_link_bt = trace("/src/CMakeLists.txt", 6, "target_link_libraries");
+        mid.usage.link_libraries = Some(vec![link_item(
+            "opts",
+            UsageScope::Public,
+            mid_link_bt.clone(),
+        )]);
+        mid.usage.interface_link_libraries =
+            Some(vec![link_item("opts", UsageScope::Public, mid_link_bt)]);
+        model.add_target(mid)?;
+        let own_bt = trace("/src/CMakeLists.txt", 8, "target_link_options");
+        let link_bt = trace("/src/CMakeLists.txt", 9, "target_link_libraries");
+        let mut app = Target::new(
+            "app".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            trace("/src/CMakeLists.txt", 7, "add_executable"),
+            Default::default(),
+        );
+        app.usage.push(
+            UsageField::LinkOptions,
+            BT::new("-Wl,-headerpad_max_install_names".into(), own_bt.clone()),
+        );
+        app.usage.link_libraries =
+            Some(vec![link_item("mid", UsageScope::Private, link_bt.clone())]);
+        let app_id = model.add_target(app)?;
+
+        let values = |collected: &UsageValue| -> Vec<BString> {
+            collected.entries.iter().map(|e| e.value.clone()).collect()
+        };
+        let expected = ["-Wl,-headerpad_max_install_names", "-Wl,-dead_strip"];
+
+        // A plain resolver keeps the provider origin, which `rcmake explain` reports.
+        let mut resolver = UsageResolver::new(&model);
+        let ctx = EvalContext::default();
+        let collected = resolver.collect(app_id, UsageField::LinkOptions, &ctx)?;
+        assert_eq!(values(&collected), expected);
+        assert!(collected.entries[0].backtrace.same_call(&own_bt));
+        assert!(
+            collected.entries[1].backtrace.same_call(&option_bt),
+            "plain collect must keep the target_link_options backtrace of the provider"
+        );
+
+        // The link step gives an inherited option the consumer link item backtrace.
+        let collected = resolver.collect_for_result(app_id, UsageField::LinkOptions, &ctx)?;
+        assert_eq!(values(&collected), expected);
+        assert!(collected.entries[0].backtrace.same_call(&own_bt));
+        assert!(
+            collected.entries[1].backtrace.same_call(&link_bt),
+            "the link step must carry the consumer target_link_libraries backtrace"
+        );
+
+        // A link step that records provenance keeps the provider origin.
+        let mut resolver = UsageResolver::new(&model);
+        resolver.provenance = Some(provenance::Provenance::default());
+        let collected = resolver.collect_for_result(app_id, UsageField::LinkOptions, &ctx)?;
+        assert!(collected.entries[1].backtrace.same_call(&option_bt));
+
+        // The File API resolver gives the consumer link item backtrace.
+        let mut resolver = UsageResolver::for_codemodel(&model);
+        let collected = resolver.collect(app_id, UsageField::LinkOptions, &ctx)?;
+        assert!(collected.entries[1].backtrace.same_call(&link_bt));
         Ok(())
     }
 

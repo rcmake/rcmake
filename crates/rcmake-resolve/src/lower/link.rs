@@ -331,6 +331,8 @@ pub fn codemodel_link_flags(
                     .iter()
                     .map(|flag| super::compile::codemodel_flag_quote(model, target, flag)),
             );
+        } else if language == b"Rust" {
+            language_flags.extend(super::rust::target_flags(target));
         } else if language == b"Swift" && split_swift {
             let compiler_version = definition(model, target.dir, b"CMAKE_Swift_COMPILER_VERSION")
                 .map_or(b"".as_slice(), |value| value.as_slice());
@@ -510,6 +512,8 @@ pub(super) fn link(
                     .iter()
                     .map(|flag| quote(flag)),
             );
+        } else if language == b"Rust" {
+            lang_flags.extend(super::rust::target_flags(target));
         }
         [
             join_link_flags(lang_flags).trim_ascii(),
@@ -558,6 +562,8 @@ pub(super) fn link(
                     .iter()
                     .map(|flag| quote(flag)),
             );
+        } else if language == b"Rust" {
+            driver.extend(super::rust::target_flags(target));
         }
         driver.extend(arch);
         join_words(driver)
@@ -573,8 +579,10 @@ pub(super) fn link(
     };
     let mut flags = Vec::new();
     let language_flags = [b"CMAKE_", language, b"_LINK_FLAGS"].concat();
+    // CMake has no built-in default: an unset creation flag variable is empty.
     let create = creation_flags(model, target, step.kind, language)
-        .map_or_else(|| kind.default_create_flag(darwin).into(), Clone::clone);
+        .cloned()
+        .unwrap_or_default();
     flags.push(parse_flags(create)?);
     let include_linker_flags = match kind {
         LinkKind::Executable => language != b"Swift" || (split_swift && policy_new(214)),
@@ -700,6 +708,26 @@ pub(super) fn link(
         deduplicate_darwin_flags(&mut flags);
     }
     let mut inputs = objects.clone();
+    // `cmNinjaNormalTargetGenerator::WriteLinkStatement`: a Rust link step links
+    // each rlib as a crate and compiles the main crate root, an explicit input.
+    let rust_link = (language == b"Rust").then(|| {
+        let root = target_inputs
+            .and_then(|inputs| inputs.rust_main_crate_root.clone())
+            .or_else(|| {
+                super::rust::main_crate_root(
+                    model,
+                    usage.source_paths(),
+                    target,
+                    target.sources.iter().map(|source| &source.value),
+                )
+            })
+            .map(|root| build_relative(model, &root));
+        let (crates, natives) = super::rust::link_arguments(&objects, quote);
+        (root, crates, natives)
+    });
+    if let Some((Some(root), ..)) = &rust_link {
+        inputs.push(root.clone());
+    }
     let mut implicit_inputs = Vec::new();
     let mut before_link = Vec::new();
     if kind != LinkKind::StaticArchive {
@@ -748,7 +776,13 @@ pub(super) fn link(
         })
         .map(|path| build_relative(model, &path))
         .collect::<Vec<_>>();
-    inputs.extend(manifests.iter().cloned());
+    // `cmNinjaTargetGenerator::ComputeLinkDeps`: manifests are implicit link
+    // dependencies, not explicit inputs.
+    for path in &manifests {
+        if !implicit_inputs.contains(path) {
+            implicit_inputs.push(path.clone());
+        }
+    }
     let manifests = join_words(manifests.iter().map(|path| quote(path)));
     let runtime =
         super::cuda::runtime::host_args(model, target, config, &step, link_languages, usage)?;
@@ -830,6 +864,13 @@ pub(super) fn link(
             }
         })
     });
+    // Ninja trims each variable binding (`cmGlobalNinjaGenerator::WriteVariable`),
+    // so a flag such as `-Xlinker -install_name -Xlinker ` loses its last space.
+    let soname_flag = if model.generator.is_some_and(GeneratorKind::is_ninja) {
+        BString::from(soname_flag.trim_ascii())
+    } else {
+        soname_flag
+    };
     let has_install_name = definition(model, target.dir, b"CMAKE_PLATFORM_HAS_INSTALLNAME")
         .map_or(darwin, |value| truth::is_on(value));
     let install_name_dir = if has_install_name && soname.is_some() {
@@ -926,16 +967,16 @@ pub(super) fn link(
             }
         }
         if one_step_swift && !map_entries.is_empty() {
+            let map_dir = super::swift::output_map_dir(model, &object_dir, config);
             let swift_deps = target
                 .props
                 .get(b"Swift_DEPENDENCIES_FILE")
                 .filter(|value| !value.is_empty())
                 .cloned()
                 .unwrap_or_else(|| {
-                    join(
-                        &object_dir,
-                        &[target.name.as_slice(), b".swiftdeps"].concat(),
-                    )
+                    [map_dir.as_slice(), b"/", &target.name, b".swiftdeps"]
+                        .concat()
+                        .into()
                 });
             let mut global = std::collections::BTreeMap::new();
             global.insert(
@@ -945,7 +986,7 @@ pub(super) fn link(
             let mut root = std::collections::BTreeMap::new();
             root.insert(BString::default(), rcmake_json::Value::Object(global));
             root.extend(map_entries);
-            let map_path = join(&object_dir, b"output-file-map.json");
+            let map_path = BString::from([map_dir.as_slice(), b"/output-file-map.json"].concat());
             let json = rcmake_json::write_styled(&rcmake_json::Value::Object(root), "  ");
             driver = join_words([driver.clone(), "-output-file-map".into(), quote(&map_path)]);
             swift_output_file_map = Some((map_path, json));
@@ -1011,6 +1052,12 @@ pub(super) fn link(
         b"SWIFT_LIBRARY_NAME" => swift_library_name.as_ref().map(|v| quote(v)),
         b"SWIFT_MODULE" => swift_module.as_ref().map(|v| quote(v)),
         b"MANIFESTS" => Some(manifests.clone()),
+        b"RUST_MAIN_CRATE_ROOT" => rust_link.as_ref().map(|(root, ..)| {
+            root.as_ref()
+                .map_or_else(BString::default, |root| quote(root))
+        }),
+        b"RUST_LINK_CRATES" => rust_link.as_ref().map(|(_, crates, _)| crates.clone()),
+        b"RUST_NATIVE_OBJECTS" => rust_link.as_ref().map(|(.., natives)| natives.clone()),
         b"TARGET_SONAME" => Some(soname.map_or_else(BString::default, quote)),
         b"SONAME_FLAG" => Some(soname_flag.clone()),
         b"TARGET_INSTALLNAME_DIR" => Some(if install_name_dir.is_empty() {

@@ -231,8 +231,16 @@ fn compile_flag_parts(
         policy.ipo(config)
     };
     leading.extend(policy.ipo_compile(ipo));
+    // `cmLocalXCodeGenerator` turns off `EmitUniversalBinaryFlags`, so the File
+    // API compile fragments of an Xcode project have no architecture, sysroot,
+    // or deployment target flags. The Xcode project gives them. A compile
+    // command that rcmake runs itself, such as a `try_compile` check, needs them.
     let mut architectures =
-        super::apple::arch::flags(model, target, config, language, architecture)?;
+        if for_codemodel && model.generator == Some(rcmake_model::GeneratorKind::Xcode) {
+            Vec::new()
+        } else {
+            super::apple::arch::flags(model, target, config, language, architecture)?
+        };
     let mut usage = usage;
     let mut flags = Vec::new();
     flags.extend(policy.compile(position_independent));
@@ -268,6 +276,8 @@ fn compile_flag_parts(
             config,
             usage.as_deref_mut(),
         )?);
+    } else if language == b"Rust" {
+        flags.extend(super::rust::target_flags(target));
     }
 
     flags.extend(
@@ -787,7 +797,7 @@ fn compile_arguments_for_arch(
             text,
         )
     };
-    let base_parts = match flag_cache {
+    let mut base_parts = match flag_cache {
         Some((cache, group_index)) => {
             let key = FlagPartsKey {
                 config: config.clone(),
@@ -811,7 +821,7 @@ fn compile_arguments_for_arch(
             quote(value)
         }
     };
-    let mut extra_flags: Vec<BString> = group
+    let extra_flags: Vec<BString> = group
         .flags
         .iter()
         .filter(|flag| !flag.value.is_empty() && flag.value.as_slice() != b"SHELL:")
@@ -849,7 +859,11 @@ fn compile_arguments_for_arch(
             &[b"CMAKE_", language, b"_COMPILE_OPTIONS_EXPLICIT_LANGUAGE"].concat(),
         )
     {
-        extra_flags.extend(
+        // `cmNinjaTargetGenerator::ComputeFlagsForObject`: the explicit language
+        // flag comes before every other flag so user flags can override it.
+        let [leading, ..] = &mut base_parts;
+        leading.splice(
+            0..0,
             list::split(options, list::Empty::Drop)
                 .into_iter()
                 .map(|value| quote_option(&value)),
@@ -1016,6 +1030,7 @@ pub(super) fn compile(
             Lexical::new(&object).parent()
         })),
         b"TARGET_COMPILE_PDB" => Some(quote(&compile_pdb)),
+        b"RUST_EMIT" if language == b"Rust" => Some(super::rust::emit(model, target, &source)),
         b"TARGET_PDB" => Some(
             artifacts
                 .pdb_file
@@ -1617,8 +1632,15 @@ mod tests {
         // source-specific explicit-language flags stayed outside the cache.
         assert_eq!(cache.hits, 1);
         assert_eq!(cache.parts.len(), 1);
-        assert!(!fresh(b"/src/a.cpp")?.extra_flags.contains(&"-x".into()));
-        assert!(fresh(b"/src/b.c")?.extra_flags.contains(&"-x".into()));
+        assert!(!fresh(b"/src/a.cpp")?.base_parts[0].contains(&"-x".into()));
+        // The explicit-language flag comes first, before the language flags.
+        let explicit = fresh(b"/src/b.c")?.base_parts;
+        assert_eq!(explicit[0][..2], ["-x", "c++"], "{explicit:?}");
+        assert!(
+            explicit[0]
+                .iter()
+                .any(|flag| flag.windows(5).any(|w| w == b"-Wall"))
+        );
 
         // Another group index is another key.
         arguments(b"/src/a.cpp", &mut usage, Some((&mut cache, 1)))?;

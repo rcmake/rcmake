@@ -1086,7 +1086,7 @@ fn dll_platform_with_a_soname_flag_writes_the_install_name_dir() -> TestResult {
         ("CMAKE_SHARED_LIBRARY_RUNTIME_C_FLAG", "-Wl,-rpath,"),
         (
             "CMAKE_C_CREATE_SHARED_LIBRARY",
-            "<CMAKE_C_COMPILER> <SONAME_FLAG><TARGET_INSTALLNAME_DIR><TARGET_SONAME> -o <TARGET> <OBJECTS>",
+            "<CMAKE_C_COMPILER> <SONAME_FLAG> <TARGET_INSTALLNAME_DIR><TARGET_SONAME> -o <TARGET> <OBJECTS>",
         ),
     ] {
         model.global.props.set(name.into(), value.into());

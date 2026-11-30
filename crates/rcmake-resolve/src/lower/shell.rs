@@ -454,7 +454,7 @@ pub(super) fn rule_invocations_with_flags(
     list::split(template, list::Empty::Drop)
         .into_iter()
         .map(|rule| {
-            expand_rule(&rule, |key| {
+            super::expand_rule_final(&rule, |key| {
                 if key == b"FLAGS"
                     && let Some(flags) = native_flags
                 {

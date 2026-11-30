@@ -116,28 +116,26 @@ fn resolve_project(
     collect_source_errors: bool,
     workers_override: Option<usize>,
 ) -> Result<GenerationResult, ResolveError> {
-    // Direct callers can supply a model before finalization.
-    let mut owned_model: Option<ProjectModel> = None;
-    {
-        let mut entries = crate::usage::includes::pending_current_dir_interfaces(model).peekable();
-        if entries.peek().is_some() {
-            let mut finalized = model.clone();
-            crate::usage::includes::append_current_dir_interfaces(&mut finalized, entries);
-            owned_model = Some(finalized);
-        }
+    // The passes before source indexing change one model: the first change
+    // copies the caller's model, and a later change edits that copy. Custom
+    // rule instantiation reads one model and writes another, so it makes a new
+    // copy. Direct callers can supply a model before finalization.
+    let mut prepared = std::borrow::Cow::Borrowed(model);
+    let pending: Vec<_> =
+        crate::usage::includes::pending_current_dir_interfaces(&prepared).collect();
+    if !pending.is_empty() {
+        crate::usage::includes::append_current_dir_interfaces(prepared.to_mut(), pending);
     }
-    if let Some(updated) = rule_output_sets::prepare(owned_model.as_ref().unwrap_or(model))? {
-        owned_model = Some(updated);
+    rule_output_sets::prepare(&mut prepared)?;
+    if let Some(updated) = crate::target::instantiate_rules(&prepared, host)? {
+        prepared = std::borrow::Cow::Owned(updated);
     }
-    if let Some(updated) =
-        crate::target::instantiate_rules(owned_model.as_ref().unwrap_or(model), host)?
-    {
-        owned_model = Some(updated);
-    }
-    crate::exports::source_sets::validate(owned_model.as_ref().unwrap_or(model))?;
-    if let Some(updated) = intdir::prepare(owned_model.as_ref().unwrap_or(model), host)? {
-        owned_model = Some(updated);
-    }
+    crate::exports::source_sets::validate(&prepared)?;
+    intdir::prepare(&mut prepared, host)?;
+    let owned_model = match prepared {
+        std::borrow::Cow::Owned(updated) => Some(updated),
+        std::borrow::Cow::Borrowed(_) => None,
+    };
     let model = owned_model.as_ref().unwrap_or(model);
     intdir::warn_collisions(model, host);
     link_tags::validate(model, host)?;
@@ -172,9 +170,9 @@ fn resolve_project(
     }
     paths.index_source_records(model);
     let autogen = autogen::prepare(model, &mut paths, &configs)?;
-    let model = if let Some(plan) = &autogen {
-        paths.index_source_records(&plan.model);
-        &plan.model
+    let model = if let Some(changed) = autogen.as_ref().and_then(|plan| plan.model.as_ref()) {
+        paths.index_source_records(changed);
+        changed
     } else {
         model
     };
@@ -464,7 +462,7 @@ fn resolve_project(
     crate::file_sets::clean_lint_fixes(model, host, &graphs);
     let resolved_model = prepared
         .map(|prepared| Box::new(prepared.model))
-        .or_else(|| autogen.map(|autogen| Box::new(autogen.model)))
+        .or_else(|| autogen.and_then(|autogen| autogen.model).map(Box::new))
         .or_else(|| owned_model.map(Box::new));
     Ok(GenerationResult {
         configs,
@@ -998,6 +996,27 @@ fn resolve_targets(
 ) -> Result<ConfigTargets, ResolveError> {
     paths.index_generated(model, config)?;
     validate_file_sets(model, paths, config)?;
+    // Target resolution writes no source file, so each target reuses the
+    // source lookups of the targets before it.
+    paths.set_stat_memo(true);
+    let resolved = resolve_config_targets(
+        model,
+        paths,
+        config,
+        (provenance, objects_current),
+        workers_override,
+    );
+    paths.set_stat_memo(false);
+    resolved
+}
+
+fn resolve_config_targets(
+    model: &ProjectModel,
+    paths: &mut SourcePaths<'_>,
+    config: &ConfigId,
+    (provenance, objects_current): (bool, bool),
+    workers_override: Option<usize>,
+) -> Result<ConfigTargets, ResolveError> {
     if !(objects_current && paths.objects_config() == Some(config)) {
         paths.index_objects(model, config);
     }
@@ -1074,53 +1093,63 @@ fn resolve_targets(
         let template = usage.worker_template();
         let shared_index = paths.shared_index();
         let host = paths.host;
-        let chunks = crate::parallel::map_chunks(&non_imported, workers, |chunk| {
-            let events = DiagBuffer::new();
-            let buffered = BufferedHost::new(host, &events);
-            let worker_paths = SourcePaths::for_worker(&buffered, shared_index, &events);
-            let mut worker_usage = template.build(Some(&worker_paths), provenance);
-            worker_usage.record_artifact_cycles();
-            let mut outputs = Vec::with_capacity(chunk.len());
-            for &(id, target) in chunk {
-                worker_paths.reset_local_dedup();
-                let outcome = match worker_usage
-                    .validate_compatible_declarations(id, &ctx, &worker_paths)
-                    .and_then(|()| {
-                        resolve_target(model, &worker_paths, &mut worker_usage, id, target, &ctx)
-                    }) {
-                    Ok((mut facts, target_inputs)) => {
-                        match validate_object_sources(
-                            model,
-                            &worker_paths,
-                            &mut worker_usage,
-                            target,
-                            &facts,
-                            &target_inputs,
-                            &ctx,
-                        ) {
-                            Ok(()) => {
-                                assign_file_set_source_groups(model, target, &mut facts);
-                                TargetResolveOutcome::Ok(Box::new((facts, target_inputs)))
+        // The sources of a target are most of its resolution cost.
+        let weight = |(_, target): &(TargetId, &Target)| 1 + target.sources.len();
+        let chunks =
+            crate::parallel::map_weighted_chunks(&non_imported, workers, weight, |chunk| {
+                let events = DiagBuffer::new();
+                let buffered = BufferedHost::new(host, &events);
+                let worker_paths = SourcePaths::for_worker(&buffered, shared_index, &events);
+                let mut worker_usage = template.build(Some(&worker_paths), provenance);
+                worker_usage.record_artifact_cycles();
+                let mut outputs = Vec::with_capacity(chunk.len());
+                for &(id, target) in chunk {
+                    worker_paths.reset_local_dedup();
+                    let outcome = match worker_usage
+                        .validate_compatible_declarations(id, &ctx, &worker_paths)
+                        .and_then(|()| {
+                            resolve_target(
+                                model,
+                                &worker_paths,
+                                &mut worker_usage,
+                                id,
+                                target,
+                                &ctx,
+                            )
+                        }) {
+                        Ok((mut facts, target_inputs)) => {
+                            match validate_object_sources(
+                                model,
+                                &worker_paths,
+                                &mut worker_usage,
+                                target,
+                                &facts,
+                                &target_inputs,
+                                &ctx,
+                            ) {
+                                Ok(()) => {
+                                    assign_file_set_source_groups(model, target, &mut facts);
+                                    TargetResolveOutcome::Ok(Box::new((facts, target_inputs)))
+                                }
+                                Err(error) => TargetResolveOutcome::ObjectSourcesErr(error),
                             }
-                            Err(error) => TargetResolveOutcome::ObjectSourcesErr(error),
                         }
-                    }
-                    Err(error) => TargetResolveOutcome::ResolveErr(error),
-                };
-                let cycles = worker_usage.take_artifact_cycle_errors();
-                let diag_events = events.take_events();
-                let target_provenance = worker_usage.provenance.as_mut().map(std::mem::take);
-                outputs.push(TargetResolveWork {
-                    id,
-                    dir: target.dir,
-                    diag_events,
-                    provenance: target_provenance,
-                    cycles,
-                    outcome,
-                });
-            }
-            (outputs, worker_usage.take_local_memos())
-        });
+                        Err(error) => TargetResolveOutcome::ResolveErr(error),
+                    };
+                    let cycles = worker_usage.take_artifact_cycle_errors();
+                    let diag_events = events.take_events();
+                    let target_provenance = worker_usage.provenance.as_mut().map(std::mem::take);
+                    outputs.push(TargetResolveWork {
+                        id,
+                        dir: target.dir,
+                        diag_events,
+                        provenance: target_provenance,
+                        cycles,
+                        outcome,
+                    });
+                }
+                (outputs, worker_usage.take_local_memos())
+            });
         for (outputs, worker_memos) in chunks {
             usage.absorb_memos(worker_memos);
             for work in outputs {
@@ -1534,6 +1563,12 @@ fn link_languages(
                         .compile_groups
                         .iter()
                         .map(|group| group.language.as_slice())
+                        .chain(
+                            facts
+                                .rust_main_crate_root
+                                .is_some()
+                                .then_some(b"Rust".as_slice()),
+                        )
                 });
             lower::linker_language(model, target, languages).map(|language| (id, language))
         })

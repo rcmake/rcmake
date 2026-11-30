@@ -16,7 +16,11 @@ use rcmake_json::{Value, write_styled};
 use rcmake_model::{GeneratorKind, TargetId};
 use rcmake_resolve::{BuildGraph, BuildStep, GenerationResult};
 
-use crate::{GenError, write_if_changed};
+use crate::GenError;
+
+#[path = "compile_commands_stream.rs"]
+mod stream;
+pub use stream::write_selected;
 
 /// Render `compile_commands.json` for one build graph.
 pub fn render(graph: &BuildGraph, build_dir: &[u8]) -> Result<BString, GenError> {
@@ -27,6 +31,7 @@ pub fn render(graph: &BuildGraph, build_dir: &[u8]) -> Result<BString, GenError>
         false,
         None,
         &[],
+        &mut |_| Ok(()),
     )
 }
 
@@ -52,6 +57,25 @@ pub fn render_selected(
     generator: GeneratorKind,
     selection: Option<&HashSet<TargetId>>,
 ) -> Result<BString, GenError> {
+    render_selected_into(result, graph, build_dir, generator, selection, &mut |_| {
+        Ok(())
+    })
+}
+
+/// The callback that receives the rendered text after each record. It can take the
+/// text out of the buffer to keep the buffer small.
+type Flush<'a> = dyn FnMut(&mut BString) -> Result<(), GenError> + 'a;
+
+/// [`render_selected`] that gives the text to `flush` after each record, and returns
+/// the text that `flush` did not take.
+fn render_selected_into(
+    result: &GenerationResult,
+    graph: &BuildGraph,
+    build_dir: &[u8],
+    generator: GeneratorKind,
+    selection: Option<&HashSet<TargetId>>,
+    flush: &mut Flush<'_>,
+) -> Result<BString, GenError> {
     let graphs = if generator == GeneratorKind::NinjaMultiConfig {
         result.graphs.as_slice()
     } else {
@@ -75,6 +99,7 @@ pub fn render_selected(
             true,
             objects.as_ref(),
             &[],
+            flush,
         );
     }
 
@@ -103,6 +128,7 @@ pub fn render_selected(
         false,
         objects.as_ref(),
         markers,
+        flush,
     )
 }
 
@@ -148,6 +174,7 @@ fn render_with_directories<'a>(
     ninja_style: bool,
     objects: Option<&HashSet<&[u8]>>,
     temp_file_markers: &[&[u8]],
+    flush: &mut Flush<'_>,
 ) -> Result<BString, GenError> {
     let mut out = BString::from(Vec::with_capacity(64 * 1024));
     let nmake = !temp_file_markers.is_empty();
@@ -258,6 +285,7 @@ fn render_with_directories<'a>(
         } else {
             emit_record(source, object);
         }
+        flush(&mut out)?;
     }
     if separator == b",\n" {
         out.push(b'\n');
@@ -468,8 +496,19 @@ pub fn write_compile_commands(
     build_dir: &Path,
     host: &dyn Host,
 ) -> Result<(), GenError> {
-    let content = render(graph, &from_native(build_dir))?;
-    write_if_changed(host, &build_dir.join("compile_commands.json"), &content)
+    let dir = from_native(build_dir);
+    let path = build_dir.join("compile_commands.json");
+    stream::write_chunked(host, &path, stream::CHUNK_BYTES, |flush| {
+        render_with_directories(
+            std::iter::once(graph),
+            &dir,
+            &HashMap::new(),
+            false,
+            None,
+            &[],
+            flush,
+        )
+    })
 }
 
 /// Strip `cmake -E __run_co_compile ... --` wrapper prefix and GNU/Clang depfile
@@ -961,6 +1000,7 @@ mod tests {
             true,
             None,
             &[],
+            &mut |_| Ok(()),
         )
         .unwrap()
         .to_string();
@@ -1025,6 +1065,7 @@ mod tests {
             true,
             None,
             &[],
+            &mut |_| Ok(()),
         )
         .unwrap()
         .to_string();
@@ -1057,5 +1098,62 @@ mod tests {
             b"/usr/bin/cc -DFOO=1 -o main.c.o -c main.c".as_slice()
         );
         assert_eq!(clean_compile_shell_for_dialect(gnu, false), gnu.as_slice());
+    }
+    #[test]
+    fn streamed_write_matches_render_for_generator() {
+        let steps = (0..2000)
+            .map(|index| BuildStep::Compile {
+                byproducts: Vec::new(),
+                compile_input: None,
+                object: format!("CMakeFiles/app.dir/src_{index}.c.o").into(),
+                source: format!("/src/dir \"q\"/src_{index}.c").into(),
+                invocation: Invocation {
+                    shell: format!("cc -DN={index} -c '/src/dir \"q\"/src_{index}.c'").into(),
+                    ..Invocation::default()
+                },
+                depfile: None,
+                modmap: None,
+                dyndep: None,
+            })
+            .collect();
+        let large = BuildGraph {
+            steps,
+            ..BuildGraph::default()
+        };
+        let empty = GenerationResult::default();
+        let subdirectory = subdirectory_project(GeneratorKind::UnixMakefiles, "/out/sub");
+        let cases = [
+            (&empty, &large, GeneratorKind::Ninja),
+            (&empty, &large, GeneratorKind::NMakeMakefiles),
+            (
+                &subdirectory,
+                &subdirectory.graphs[0],
+                GeneratorKind::UnixMakefiles,
+            ),
+            (
+                &subdirectory,
+                &subdirectory.graphs[0],
+                GeneratorKind::NinjaMultiConfig,
+            ),
+        ];
+        for (result, graph, generator) in cases {
+            let expected = render_for_generator(result, graph, b"/out", generator).unwrap();
+            let host = PureHost::default();
+            host.create_dir_all(Path::new("/out")).unwrap();
+            let path = Path::new("/out/compile_commands.json");
+            for _ in 0..2 {
+                write_selected(&host, path, result, graph, b"/out", generator, None).unwrap();
+                let written = host
+                    .read(path, rcmake_host::ReadRange::All { limit: 1 << 24 })
+                    .unwrap();
+                assert!(written == expected.as_slice(), "{generator:?}");
+            }
+        }
+        assert!(
+            render_for_generator(&empty, &large, b"/out", GeneratorKind::Ninja)
+                .unwrap()
+                .len()
+                > 4 * stream::CHUNK_BYTES
+        );
     }
 }

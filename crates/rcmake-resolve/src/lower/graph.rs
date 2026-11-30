@@ -327,7 +327,14 @@ pub(crate) fn lower_with_inputs_workers(
                     (index, target, resolved, ide.pch.get(&resolved.id).cloned())
                 })
                 .collect();
-            crate::parallel::map_chunks(&indexed, workers, |chunk| {
+            // The compile units of a target are most of its lowering cost.
+            let weight = |(_, _, resolved, _): &(
+                usize,
+                &Target,
+                &ResolvedTarget,
+                Option<Vec<crate::ide::IdePch>>,
+            )| 1 + resolved.compile_units.len();
+            crate::parallel::map_weighted_chunks(&indexed, workers, weight, |chunk| {
                 let events = crate::sources::DiagBuffer::new();
                 let buffered =
                     shared_paths.map(|(_, host)| crate::sources::BufferedHost::new(host, &events));
@@ -1141,7 +1148,13 @@ fn link_step(
                 .iter()
                 .filter_map(|unit| resolved.compile_groups.get(unit.group))
                 .filter(|group| !group.language.is_empty())
-                .map(|group| group.language.as_slice()),
+                .map(|group| group.language.as_slice())
+                .chain(
+                    resolved
+                        .rust_main_crate_root
+                        .is_some()
+                        .then_some(b"Rust".as_slice()),
+                ),
         )
         .ok_or_else(|| {
             ResolveError::Message(

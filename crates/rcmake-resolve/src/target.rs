@@ -92,6 +92,7 @@ pub(crate) fn resolve_target<'a>(
         artifacts.object_dir = Some(lower::artifacts::cmf_support_dir(model, target));
     }
     let mut resolved = ResolvedTarget {
+        rust_main_crate_root: None,
         fortran: None,
         id,
         config: ctx.config.clone(),
@@ -247,6 +248,27 @@ pub(crate) fn resolve_target<'a>(
             validate_module_source(model, paths, target, &source.value, language.as_ref())?;
         }
         let Some(language) = language else { continue };
+        if language == b"Rust" && target.kind != TargetKind::ObjectLibrary {
+            // `cmGeneratorTarget::ComputeKindedSources`: the link step compiles
+            // the main crate root, so it gets no compile unit.
+            let path = Lexical::new(&lower::join(&dir.source_dir, &source.value)).normalize();
+            match &inputs.rust_main_crate_root {
+                Some(root) if *root == path => continue,
+                Some(_) => {}
+                None => {
+                    let named = lower::rust::named_crate_root(target).map(|root| {
+                        paths.find(dir, root).map_or_else(
+                            || absolute_path(&dir.source_dir, root),
+                            |found| Lexical::new(&found).normalize(),
+                        )
+                    });
+                    if named.is_none_or(|named| named == path) {
+                        inputs.rust_main_crate_root = Some(path);
+                        continue;
+                    }
+                }
+            }
+        }
         if member.is_some_and(|member| {
             member.set.kind == FileSetKind::Sources
                 && member
@@ -498,6 +520,7 @@ pub(crate) fn resolve_target<'a>(
         validate_module_scanning(model, paths, target, &inputs, file_sets)?;
     }
     resolved.dependencies = dependencies.into_iter().collect();
+    resolved.rust_main_crate_root = inputs.rust_main_crate_root.clone();
     Ok((resolved, inputs))
 }
 

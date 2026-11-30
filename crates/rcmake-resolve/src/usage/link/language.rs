@@ -104,6 +104,10 @@ impl UsageResolver<'_> {
                     .iter()
                     .map(|group| group.language.clone()),
             );
+            // The link step compiles the Rust main crate root.
+            if facts.rust_main_crate_root.is_some() {
+                languages.insert(BString::from("Rust"));
+            }
             if object_dependencies {
                 dependencies.extend(
                     facts
@@ -136,10 +140,14 @@ impl UsageResolver<'_> {
                     facts(dependency)
                         .into_iter()
                         .flat_map(|facts| {
+                            let rust = (library.kind == TargetKind::StaticLibrary
+                                && facts.rust_main_crate_root.is_some())
+                            .then(|| BString::from("Rust"));
                             facts
                                 .compile_groups
                                 .iter()
                                 .map(|group| group.language.clone())
+                                .chain(rust)
                         })
                         .collect()
                 };

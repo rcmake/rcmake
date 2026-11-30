@@ -1,5 +1,7 @@
 //! Validate the target intermediate directory strategies.
 
+use std::borrow::Cow;
+
 use indexmap::{IndexMap, map::Entry};
 use rcmake_base::BString;
 use rcmake_diag::MessageKind;
@@ -17,10 +19,9 @@ use crate::{
 /// The cache entry has priority over the environment variable. The supported
 /// strategies are `FULL` and `SHORT`.
 pub(super) fn prepare(
-    model: &ProjectModel,
+    model: &mut Cow<'_, ProjectModel>,
     host: &dyn Host,
-) -> Result<Option<ProjectModel>, ResolveError> {
-    let mut initialized = None;
+) -> Result<(), ResolveError> {
     for (name, kind) in [
         (b"CMAKE_INTERMEDIATE_DIR_STRATEGY".as_slice(), ""),
         (b"CMAKE_AUTOGEN_INTERMEDIATE_DIR_STRATEGY", "autogen "),
@@ -28,19 +29,18 @@ pub(super) fn prepare(
         let value = if let Some(entry) = model.cache.get(name) {
             entry.value.clone()
         } else if let Some(value) = host.env_get(name) {
-            initialized
-                .get_or_insert_with(|| model.clone())
-                .cache
-                .insert(
-                    name.into(),
-                    CacheEntry {
-                        value: value.clone(),
-                        ty: CacheType::String,
-                        help: Default::default(),
-                        advanced: false,
-                        props: Default::default(),
-                    },
-                );
+            // The first change copies the model, or changes a copy that an
+            // earlier pass made.
+            model.to_mut().cache.insert(
+                name.into(),
+                CacheEntry {
+                    value: value.clone(),
+                    ty: CacheType::String,
+                    help: Default::default(),
+                    advanced: false,
+                    props: Default::default(),
+                },
+            );
             value
         } else {
             continue;
@@ -55,7 +55,7 @@ pub(super) fn prepare(
         );
         return Err(ResolveError::Reported(body.into()));
     }
-    Ok(initialized)
+    Ok(())
 }
 
 /// Warn when two targets select the same `SHORT` intermediate directory.

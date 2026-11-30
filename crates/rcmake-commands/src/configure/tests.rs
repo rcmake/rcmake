@@ -736,6 +736,13 @@ fn enable_language_sets_xcode_defaults_without_xcodebuild() -> TestResult {
         Some("12".into())
     );
     assert_eq!(var(&mut interp, "CMAKE_XCODE_PLATFORM_TOOLSET"), None);
+    // `cmGlobalXCodeGenerator::FindMakeProgram`: a normal variable that falls
+    // back to the bare tool name, never a cache entry.
+    assert_eq!(
+        var(&mut interp, "CMAKE_MAKE_PROGRAM"),
+        Some("xcodebuild".into())
+    );
+    assert!(interp.cx().cache().get(b"CMAKE_MAKE_PROGRAM").is_none());
     Ok(())
 }
 
@@ -1383,3 +1390,84 @@ fn ninja_wrapper_script_is_not_reused_across_directories_via_build_tool_facts() 
 }
 
 mod project_install;
+
+#[test]
+fn ninja_rejects_swift_with_several_apple_architectures() -> TestResult {
+    use rcmake_host::{ProcessResult, RunOutput};
+
+    let host = new_host();
+    seed_modules(&host, &["Swift"])?;
+    host.seed_file(
+        &Path::new(ROOT).join("CMakeNinjaFindMake.cmake"),
+        b"set(CMAKE_MAKE_PROGRAM /bin/ninja CACHE FILEPATH \"\")\n",
+    )?;
+    host.set_command_handler(|_, _, _| {
+        Ok(RunOutput {
+            stdout: b"1.12.1\n".to_vec(),
+            results: vec![ProcessResult::Exited(0)],
+            ..RunOutput::default()
+        })
+    })?;
+    let mut interp = interp(&host, Vec::new());
+    interp.cx().project().generator = Some(rcmake_model::GeneratorKind::Ninja);
+    configure(
+        &host,
+        &mut interp,
+        "set(CMAKE_OSX_ARCHITECTURES \"arm64;x86_64\")\nproject(P Swift)",
+        1,
+    )?;
+    let stderr = host.stream_bytes(Stream::Stderr).to_string();
+    assert!(
+        stderr.contains("multiple values for CMAKE_OSX_ARCHITECTURES not supported with Swift"),
+        "{stderr}"
+    );
+    // CMake checks the languages before it loads the system initialization.
+    assert!(
+        !global(&mut interp, "BOOT_LOG")
+            .unwrap_or_default()
+            .to_string()
+            .contains("CMakeSystemSpecificInitialize"),
+    );
+    Ok(())
+}
+
+#[test]
+fn rust_needs_the_experimental_activation_value() -> TestResult {
+    let host = new_host();
+    seed_modules(&host, &["Rust"])?;
+    let mut first = interp(&host, Vec::new());
+    configure(&host, &mut first, "project(P Rust)", 1)?;
+    let stderr = host.stream_bytes(Stream::Stderr).to_string();
+    assert!(
+        stderr.contains("Experimental Rust support is not enabled."),
+        "{stderr}"
+    );
+    assert!(
+        !global(&mut first, "BOOT_LOG")
+            .unwrap_or_default()
+            .to_string()
+            .contains("CMakeDetermineRustCompiler"),
+    );
+
+    let host = new_host();
+    seed_modules(&host, &["Rust"])?;
+    let mut second = interp(&host, Vec::new());
+    configure(
+        &host,
+        &mut second,
+        "set(CMAKE_EXPERIMENTAL_RUST \"b6fdddce-bf66-41a5-bc5f-077f6fa4d2a1\")\nproject(P Rust)",
+        0,
+    )?;
+    let stderr = host.stream_bytes(Stream::Stderr).to_string();
+    assert!(
+        stderr.contains("CMake's support for the Rust programming language is experimental."),
+        "{stderr}"
+    );
+    assert!(
+        global(&mut second, "BOOT_LOG")
+            .unwrap_or_default()
+            .to_string()
+            .contains("CMakeDetermineRustCompiler"),
+    );
+    Ok(())
+}

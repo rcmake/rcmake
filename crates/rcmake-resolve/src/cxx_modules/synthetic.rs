@@ -588,6 +588,7 @@ mod tests {
 
     fn unscanned_consumer(id: rcmake_model::TargetId, name: &str) -> ResolvedTarget {
         ResolvedTarget {
+            rust_main_crate_root: None,
             id,
             config: ConfigId("Release".into()),
             metadata: TargetMetadata {

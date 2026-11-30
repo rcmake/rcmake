@@ -842,6 +842,7 @@ fn module_pipeline_writes_edges_and_target_metadata() -> Result<(), Box<dyn std:
             ..BuildGraph::default()
         });
         result.targets.push(ResolvedTarget {
+            rust_main_crate_root: None,
             fortran: None,
             id,
             config,
@@ -2443,6 +2444,7 @@ fn wave_c2_targets_aliases_order_depends_and_link_edges() -> Result<(), Box<dyn 
 
     let resolved = |id, name: &str, kind: TargetKind, target_dir: &str, artifacts: ArtifactSet| {
         ResolvedTarget {
+            rust_main_crate_root: None,
             id,
             config: ConfigId::default(),
             metadata: TargetMetadata {
@@ -3025,6 +3027,7 @@ fn utility_custom_target_inherits_transitive_dependency_artifacts_as_order_only(
         ..BuildGraph::default()
     };
     let resolved = |id, name: &str, kind: TargetKind, output: Option<&str>| ResolvedTarget {
+        rust_main_crate_root: None,
         id,
         config: ConfigId::default(),
         metadata: TargetMetadata {
@@ -4014,6 +4017,7 @@ fn link_custom_step_keeps_pre_link_colon_prefix_when_post_build_present()
     };
     let result = GenerationResult {
         targets: vec![ResolvedTarget {
+            rust_main_crate_root: None,
             fortran: None,
             id,
             config: ConfigId::default(),
@@ -5021,6 +5025,7 @@ fn dir_all_includes_interface_targets_and_aliases_keep_first_target()
         ..BuildGraph::default()
     };
     let make_resolved = |id, name: &str, kind, file: Option<&str>| rcmake_resolve::ResolvedTarget {
+        rust_main_crate_root: None,
         id,
         config: rcmake_genex::ConfigId::default(),
         metadata: rcmake_resolve::TargetMetadata {
@@ -5119,6 +5124,7 @@ fn wave5b_windows_dll_alias_link_warning_rerun_and_multi_start_instrument()
         ..GenerationResult::default()
     };
     result.targets.push(ResolvedTarget {
+        rust_main_crate_root: None,
         id: shared_id,
         config: ConfigId("Debug".into()),
         metadata: TargetMetadata {
@@ -5363,6 +5369,7 @@ fn versioned_framework_binary_symlink_omitted_from_ninja_implicit_outputs()
         configs: vec![ConfigId::default()],
         targets: vec![
             ResolvedTarget {
+                rust_main_crate_root: None,
                 id: qt_id,
                 config: ConfigId::default(),
                 metadata: TargetMetadata {
@@ -5392,6 +5399,7 @@ fn versioned_framework_binary_symlink_omitted_from_ninja_implicit_outputs()
                 ide: None,
             },
             ResolvedTarget {
+                rust_main_crate_root: None,
                 id: foo_id,
                 config: ConfigId::default(),
                 metadata: TargetMetadata {

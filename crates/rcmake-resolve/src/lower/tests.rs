@@ -83,6 +83,7 @@ fn resolve_target(
     };
     let artifacts = compute_artifacts(model, &raw, config);
     Ok(ResolvedTarget {
+        rust_main_crate_root: None,
         fortran: None,
         id: model.add_target(raw)?,
         config: config.clone(),
@@ -435,6 +436,16 @@ fn windows_ninja_links_resources_and_import_libraries() -> TestResult {
             .iter()
             .any(|arg| arg == b"C:/Source Tree/exports file.def")
     );
+    assert!(
+        implicit_inputs
+            .iter()
+            .any(|arg| arg == b"C:/Source Tree/main.manifest")
+    );
+    assert!(
+        !inputs
+            .iter()
+            .any(|arg| arg == b"C:/Source Tree/main.manifest")
+    );
     let [dll] = dll.as_slice() else {
         return Err("Expected one DLL link command.".into());
     };
@@ -693,6 +704,12 @@ fn darwin_shared_library_uses_install_name_versions_and_symlinks() -> TestResult
         &mut model,
         "CMAKE_C_CREATE_SHARED_LIBRARY",
         "<CMAKE_C_COMPILER> <LANGUAGE_COMPILE_FLAGS> <LINK_FLAGS> -o <TARGET> <SONAME_FLAG> <TARGET_INSTALLNAME_DIR><TARGET_SONAME> <OBJECTS> <LINK_LIBRARIES>",
+    );
+    // `Platform/Darwin.cmake` sets the creation flag. CMake has no default.
+    var(
+        &mut model,
+        "CMAKE_SHARED_LIBRARY_CREATE_C_FLAGS",
+        "-dynamiclib",
     );
     let mut raw = raw_target("foo", TargetKind::SharedLibrary);
     for (key, value) in [
@@ -2057,6 +2074,48 @@ fn custom_command_preserves_duplicate_depends() -> TestResult {
 }
 
 #[test]
+fn custom_command_depends_on_sourceless_interface_library_is_target_level_only() -> TestResult {
+    let mut model = fixture("Linux");
+    model.generator = Some(rcmake_model::GeneratorKind::Ninja);
+    model.add_target(raw_target("iface", TargetKind::InterfaceLibrary))?;
+    let mut with_sources = raw_target("iface_src", TargetKind::InterfaceLibrary);
+    with_sources.sources.push(bt("iface.h"));
+    model.add_target(with_sources)?;
+    model.add_target(raw_target("util", TargetKind::Utility))?;
+    let mut cmd = CustomCommand::new(
+        DirId::ROOT,
+        CustomCommandKind::Output,
+        Default::default(),
+        Default::default(),
+    );
+    cmd.outputs.push(bt("verify"));
+    cmd.depends
+        .extend([bt("iface"), bt("iface_src"), bt("util")]);
+    cmd.command_lines.push(vec![
+        "cmake".into(),
+        "-E".into(),
+        "touch".into(),
+        "verify".into(),
+    ]);
+    model.add_command(cmd)?;
+    let host = rcmake_host::PureHost::default();
+    host.seed_file(std::path::Path::new("/project/iface.h"), b"")?;
+    let result = crate::resolve(&model, &host, &[])?;
+    let step = result.graphs[0]
+        .steps
+        .iter()
+        .find_map(|step| match step {
+            BuildStep::Custom(step) if step.outputs.iter().any(|out| out == b"verify") => {
+                Some(step)
+            }
+            _ => None,
+        })
+        .ok_or("Expected custom step")?;
+    assert_eq!(step.depends, ["iface_src", "util"]);
+    Ok(())
+}
+
+#[test]
 fn custom_target_depends_attaches_main_dependency_command_on_existing_source() -> TestResult {
     let mut model = fixture("Linux");
     model.generator = Some(rcmake_model::GeneratorKind::Ninja);
@@ -3267,4 +3326,63 @@ fn cluster6_and_7_stdlib_cmp0155_bmi_abs_headers_soxr_unity_and_vs_short() -> Te
         ide.pch
     );
     Ok(())
+}
+
+#[test]
+fn xcode_omits_apple_architecture_flags_only_from_codemodel_compile_fragments() -> TestResult {
+    let mut model = fixture("Darwin");
+    var(&mut model, "ENABLED_LANGUAGES", "C");
+    var(&mut model, "CMAKE_OSX_ARCHITECTURES", "arm64;x86_64");
+    var(&mut model, "CMAKE_OSX_SYSROOT", "/SDKs/MacOSX.sdk");
+    var(&mut model, "CMAKE_OSX_DEPLOYMENT_TARGET", "13.0");
+    let target = raw_target("app", TargetKind::Executable);
+    model.add_target(target.clone())?;
+    let config = ConfigId::default();
+    let group = CompileGroup {
+        language: "C".into(),
+        ..CompileGroup::default()
+    };
+    let apple_flags = ["-arch", "-isysroot", "-mmacosx-version-min=13.0"];
+    let has = |text: &[u8], flag: &str| text.windows(flag.len()).any(|w| w == flag.as_bytes());
+    for generator in [
+        rcmake_model::GeneratorKind::Ninja,
+        rcmake_model::GeneratorKind::Xcode,
+    ] {
+        model.generator = Some(generator);
+        // A compile command that rcmake runs, such as a `try_compile` check,
+        // needs the SDK to compile and link.
+        let (build, _, _) = super::compile::compile_arguments(
+            &model,
+            &target,
+            &config,
+            &group,
+            None,
+            b"/project/main.c",
+            None,
+        )?;
+        let build = BString::from(build.join(&b' '));
+        for flag in apple_flags {
+            assert!(has(&build, flag), "{generator:?} {flag}: {build}");
+        }
+        let mut usage = crate::usage::UsageResolver::new(&model);
+        let (codemodel, _) =
+            super::codemodel_compile_info(&model, &target, &config, &group, &mut usage)?;
+        for flag in apple_flags {
+            let expected = generator != rcmake_model::GeneratorKind::Xcode;
+            assert_eq!(
+                has(&codemodel, flag),
+                expected,
+                "{generator:?} {flag}: {codemodel}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn final_rule_expansion_names_unknown_placeholders_but_keeps_generator_expressions() {
+    let expanded = expand_rule_final(b"x $<CONFIG> dep-info=<DEP_FILE> -o <TARGET>", |key| {
+        (key == b"TARGET").then(|| BString::from("app"))
+    });
+    assert_eq!(expanded, "x $<CONFIG> dep-info=DEP_FILE -o app");
 }

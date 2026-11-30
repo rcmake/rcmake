@@ -672,6 +672,56 @@ fn object_name_with_suffix<'a>(
     short: bool,
     custom_install_name: Option<&[u8]>,
 ) -> (BString, &'a [u8]) {
+    let language = crate::sources::properties(model.dir(target.dir), &source.into())
+        .get(b"LANGUAGE")
+        .cloned()
+        .or_else(|| source_language(model, target, source));
+    if language
+        .as_ref()
+        .is_some_and(|language| language == b"Rust")
+    {
+        let (suffix, lib_prefix) = super::rust::object_suffix(model, target, source);
+        let (name, _) = object_name_with_language_suffix(
+            model,
+            target,
+            source,
+            short,
+            custom_install_name,
+            suffix,
+        );
+        let name = if lib_prefix {
+            super::rust::with_lib_prefix(&name)
+        } else {
+            name
+        };
+        return (name, suffix);
+    }
+    let suffix = language
+        .and_then(|lang| {
+            if lang == "CUDA"
+                && let Some(extension) = super::cuda::output_extension(target)
+            {
+                return Some(extension);
+            }
+            definition(
+                model,
+                target.dir,
+                &[b"CMAKE_", lang.as_slice(), b"_OUTPUT_EXTENSION"].concat(),
+            )
+            .map(|value| value.as_slice())
+        })
+        .unwrap_or(b".o");
+    object_name_with_language_suffix(model, target, source, short, custom_install_name, suffix)
+}
+
+fn object_name_with_language_suffix<'a>(
+    model: &ProjectModel,
+    target: &Target,
+    source: &[u8],
+    short: bool,
+    custom_install_name: Option<&[u8]>,
+    suffix: &'a [u8],
+) -> (BString, &'a [u8]) {
     let dir = model.dir(target.dir);
     let root = model.dir(DirId::ROOT);
     let absolute = model_path(&join(&dir.source_dir, source)).normalize();
@@ -699,24 +749,6 @@ fn object_name_with_suffix<'a>(
         .flatten()
         .min_by_key(rank);
 
-    let suffix = crate::sources::properties(dir, &source.into())
-        .get(b"LANGUAGE")
-        .cloned()
-        .or_else(|| source_language(model, target, source))
-        .and_then(|lang| {
-            if lang == "CUDA"
-                && let Some(extension) = super::cuda::output_extension(target)
-            {
-                return Some(extension);
-            }
-            definition(
-                model,
-                target.dir,
-                &[b"CMAKE_", lang.as_slice(), b"_OUTPUT_EXTENSION"].concat(),
-            )
-            .map(|value| value.as_slice())
-        })
-        .unwrap_or(b".o");
     if short {
         let hash_input = relative.unwrap_or_else(|| absolute.normalize());
         let hash = sha3_prefix(&hash_input, 8);

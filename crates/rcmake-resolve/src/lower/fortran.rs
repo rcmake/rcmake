@@ -782,6 +782,7 @@ mod tests {
         let id = model.add_target(target)?;
         let directory = format!("CMakeFiles/{name}.dir");
         Ok(ResolvedTarget {
+            rust_main_crate_root: None,
             id,
             config: ConfigId::default(),
             metadata: crate::TargetMetadata {

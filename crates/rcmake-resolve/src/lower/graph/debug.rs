@@ -252,7 +252,9 @@ fn utility_names(model: &ProjectModel, host: &dyn Host) -> Vec<&'static str> {
     if has_file("CPackConfig.cmake") {
         utilities.push(if vs { "PACKAGE" } else { "package" });
     }
-    if !vs && has_file("CPackSourceConfig.cmake") {
+    // `GetPackageSourceTargetName` is null for Visual Studio and Xcode.
+    let xcode = model.generator == Some(GeneratorKind::Xcode);
+    if !vs && !xcode && has_file("CPackSourceConfig.cmake") {
         utilities.push("package_source");
     }
     if is_on(b"CMAKE_TESTING_ENABLED") {
@@ -274,4 +276,31 @@ fn utility_names(model: &ProjectModel, host: &dyn Host) -> Vec<&'static str> {
         }
     }
     utilities
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use rcmake_host::PureHost;
+    use rcmake_model::{GeneratorKind, ProjectModel};
+
+    #[test]
+    fn package_source_is_a_utility_except_for_visual_studio_and_xcode()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/build".into());
+        let host = PureHost::default();
+        host.seed_file(Path::new("/build/CPackSourceConfig.cmake"), b"")?;
+        for (generator, expected) in [(GeneratorKind::Ninja, true), (GeneratorKind::Xcode, false)] {
+            model.generator = Some(generator);
+            let names = super::utility_names(&model, &host);
+            assert_eq!(
+                names.contains(&"package_source"),
+                expected,
+                "{generator:?}: {names:?}"
+            );
+        }
+        Ok(())
+    }
 }

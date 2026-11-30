@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Deref;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use indexmap::{IndexMap, IndexSet};
 use rcmake_base::{BString, list, path_lex::Lexical, truth};
@@ -348,6 +348,9 @@ pub(crate) struct TargetInputs {
     /// Sources that a unity file includes, each with the language of its unity file.
     pub(crate) unity_members: IndexMap<BString, BString>,
     pub(crate) file_set_order: Option<crate::FileSetOrder>,
+    /// The absolute path of the Rust main crate root. The link step compiles it,
+    /// so it has no compile unit (`SourceKindRustMainCrateRoot`).
+    pub(crate) rust_main_crate_root: Option<BString>,
 }
 
 pub(crate) enum DiagEvent {
@@ -689,11 +692,25 @@ pub(crate) struct SourceIndex<'a> {
     /// Whether a Mach-O file uses `@rpath`, for each path and file stamp that
     /// this resolve read. All workers of the resolve share it.
     macho_rpath: Mutex<BTreeMap<(BString, FileStamp), bool>>,
+    /// The real path of each directory that this resolve canonicalized. All
+    /// workers of the resolve share it, so each directory is resolved once.
+    canonical_dirs: Mutex<HashMap<BString, BString>>,
+    /// The implicit link directories of each directory and link language, as
+    /// written and as real paths. All workers of the resolve share them.
+    implicit_link_dirs: Mutex<HashMap<(DirId, BString), Arc<ImplicitLinkDirs>>>,
+    /// The file kind of each source path that a lookup read, while a phase that
+    /// writes no source file keeps it (see [`SourcePaths::set_stat_memo`]).
+    /// `None` when no such phase runs. All workers of the resolve share it.
+    stat_memo: Mutex<Option<HashMap<BString, Option<FileKind>>>>,
     /// The configuration of the last `index_objects` call, cleared when the
     /// source records change. It does not track the other inputs of
     /// `index_objects`; see [`SourcePaths::objects_config`].
     objects_config: Option<ConfigId>,
 }
+
+/// The implicit link directories of one directory and link language: the
+/// normalized paths and their real paths.
+pub(crate) type ImplicitLinkDirs = (IndexSet<BString>, IndexSet<BString>);
 
 /// The facts that change when a file changes: length, device, inode,
 /// modification time, and status change time.
@@ -754,6 +771,9 @@ impl<'a> SourcePaths<'a> {
                 header_only: IndexMap::new(),
                 unity: None,
                 macho_rpath: Mutex::default(),
+                canonical_dirs: Mutex::default(),
+                implicit_link_dirs: Mutex::default(),
+                stat_memo: Mutex::default(),
                 objects_config: None,
             })),
             extension_warnings: RefCell::default(),
@@ -1113,8 +1133,10 @@ impl<'a> SourcePaths<'a> {
                     )
                 })
         };
+        // A file without metadata does not exist, so it cannot use `@rpath`.
+        // Do not open it: a link step can name a library that is not built yet.
         let Some(before) = stamp() else {
-            return probe(self.host, &native).unwrap_or(false);
+            return false;
         };
         let key = (BString::from(path), before);
         if let Some(found) = self
@@ -1134,6 +1156,95 @@ impl<'a> SourcePaths<'a> {
             cache.insert(key, found);
         }
         found
+    }
+
+    /// Keep the file kind of each source path that a lookup reads, or stop and
+    /// forget them. Turn it on only for a phase that writes no source file and
+    /// no directory, so that a kept result stays true for the phase.
+    pub(crate) fn set_stat_memo(&self, on: bool) {
+        if let Ok(mut memo) = self.stat_memo.lock() {
+            *memo = on.then(HashMap::new);
+        }
+    }
+
+    /// Return the kind of the file at `path` after symbolic links, or `None`
+    /// when it has no metadata.
+    fn file_kind(&self, path: &[u8]) -> Option<FileKind> {
+        let lookup = || {
+            self.host
+                .metadata(&to_native(path), Follow::Yes)
+                .ok()
+                .map(|metadata| metadata.kind)
+        };
+        // `None` when no memo is active, `Some(None)` for a path not read yet.
+        let kept = self
+            .stat_memo
+            .lock()
+            .ok()
+            .and_then(|memo| memo.as_ref().map(|memo| memo.get(path).copied()));
+        match kept {
+            None => return lookup(),
+            Some(Some(kind)) => return kind,
+            Some(None) => {}
+        }
+        // Read the file without the lock, so other workers do not wait.
+        let kind = lookup();
+        if let Ok(mut memo) = self.stat_memo.lock()
+            && let Some(memo) = memo.as_mut()
+        {
+            memo.insert(path.into(), kind);
+        }
+        kind
+    }
+
+    /// Return the real path of `dir` without trailing slashes, or `dir` when it
+    /// cannot be resolved. Keep the result for this resolve.
+    pub(crate) fn canonical_dir(&self, dir: &[u8]) -> BString {
+        if let Some(found) = self
+            .canonical_dirs
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(dir).cloned())
+        {
+            return found;
+        }
+        let real = self.host.canonicalize(&to_native(dir)).map_or_else(
+            |_| BString::from(dir),
+            |real| {
+                crate::lower::without_trailing_slashes(&rcmake_host::path::from_native_cmake(&real))
+                    .into()
+            },
+        );
+        if let Ok(mut cache) = self.canonical_dirs.lock() {
+            cache.insert(dir.into(), real.clone());
+        }
+        real
+    }
+
+    /// Return the implicit link directories of `dir` and `language`. `compute`
+    /// gives them on the first request of this resolve.
+    pub(crate) fn implicit_link_dirs(
+        &self,
+        dir: DirId,
+        language: &[u8],
+        compute: impl FnOnce() -> ImplicitLinkDirs,
+    ) -> Arc<ImplicitLinkDirs> {
+        let key = (dir, BString::from(language));
+        if let Some(found) = self
+            .implicit_link_dirs
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&key).cloned())
+        {
+            return found;
+        }
+        // Compute without the lock, so other workers do not wait for the
+        // filesystem. Two workers can compute the same equal value.
+        let computed = Arc::new(compute());
+        match self.implicit_link_dirs.lock() {
+            Ok(mut cache) => Arc::clone(cache.entry(key).or_insert(computed)),
+            Err(_) => computed,
+        }
     }
 
     pub(crate) fn object_owner(&self, path: &[u8]) -> Option<TargetId> {
@@ -1184,10 +1295,10 @@ impl<'a> SourcePaths<'a> {
         if !Lexical::new(source).absolute()
             && source_path != binary_path
             && !self.generated_in(dir, source_path)
-            && self
-                .host
-                .metadata(&to_native(source_path), Follow::Yes)
-                .is_ok_and(|metadata| matches!(metadata.kind, FileKind::File | FileKind::Dir))
+            && matches!(
+                self.file_kind(source_path),
+                Some(FileKind::File | FileKind::Dir)
+            )
         {
             let explicit_prop_before =
                 dir.source_props
@@ -1244,10 +1355,7 @@ impl<'a> SourcePaths<'a> {
             .and_then(|props| props.get(b"\0rcmake-source-location"))
             && (self.generated_in(dir, path)
                 || self.objects.contains_key(path)
-                || self
-                    .host
-                    .metadata(&to_native(path), Follow::Yes)
-                    .is_ok_and(|metadata| matches!(metadata.kind, FileKind::File | FileKind::Dir)))
+                || matches!(self.file_kind(path), Some(FileKind::File | FileKind::Dir)))
         {
             return Some(path.clone());
         }
@@ -1256,11 +1364,7 @@ impl<'a> SourcePaths<'a> {
         }
         [source_path, binary_path]
             .into_iter()
-            .find(|path| {
-                self.host
-                    .metadata(&to_native(path), Follow::Yes)
-                    .is_ok_and(|metadata| matches!(metadata.kind, FileKind::File | FileKind::Dir))
-            })
+            .find(|path| matches!(self.file_kind(path), Some(FileKind::File | FileKind::Dir)))
             .cloned()
     }
 
@@ -1281,11 +1385,7 @@ impl<'a> SourcePaths<'a> {
             return AmbiguousMatch::None;
         }
         // A relative extensionless name is exact if it exists in the source tree.
-        if self
-            .host
-            .metadata(&to_native(source_path), Follow::Yes)
-            .is_ok_and(|metadata| metadata.kind == FileKind::File)
-        {
+        if self.file_kind(source_path) == Some(FileKind::File) {
             return AmbiguousMatch::None;
         }
         let is_abs_lookup = Lexical::new(source).absolute();
@@ -1293,11 +1393,7 @@ impl<'a> SourcePaths<'a> {
             matches_source_name(candidate, source_path)
                 || matches_source_name(candidate, binary_path)
         };
-        let exists = |path: &[u8]| {
-            self.host
-                .metadata(&to_native(path), Follow::Yes)
-                .is_ok_and(|metadata| metadata.kind == FileKind::File)
-        };
+        let exists = |path: &[u8]| self.file_kind(path) == Some(FileKind::File);
         let first = self
             .source_records
             .get(&dir.binary_dir)
@@ -1406,9 +1502,7 @@ impl<'a> SourcePaths<'a> {
     }
 
     pub(crate) fn is_directory(&self, path: &[u8]) -> bool {
-        self.host
-            .metadata(&to_native(path), Follow::Yes)
-            .is_ok_and(|metadata| metadata.kind == FileKind::Dir)
+        self.file_kind(path) == Some(FileKind::Dir)
     }
 
     pub(crate) fn missing_sources(&self) -> bool {
@@ -1457,10 +1551,7 @@ impl<'a> SourcePaths<'a> {
                             .concat()
                             .into();
                         if self.generated_in(dir, &candidate)
-                            || self
-                                .host
-                                .metadata(&to_native(&candidate), Follow::Yes)
-                                .is_ok_and(|metadata| metadata.kind == FileKind::File)
+                            || self.file_kind(&candidate) == Some(FileKind::File)
                         {
                             let warning_key = (dir.binary_dir.clone(), identity);
                             if status == PolicyStatus::Warn
@@ -2267,18 +2358,18 @@ fn macho_rpath_probe_runs_once_for_each_file_of_a_resolve() -> Result<(), Box<dy
         assert!(!paths.macho_uses_rpath(b"/lib/libB.dylib", probe));
     }
     assert_eq!(calls.get(), 2);
-    // A file without metadata is probed each time and not kept.
+    // A file without metadata does not exist and is not opened.
     assert!(!paths.macho_uses_rpath(b"/lib/missing.dylib", probe));
     assert!(!paths.macho_uses_rpath(b"/lib/missing.dylib", probe));
-    assert_eq!(calls.get(), 4);
+    assert_eq!(calls.get(), 2);
     // A failed read is probed again each time.
     assert!(!paths.macho_uses_rpath(b"/lib/libC.dylib", probe));
     assert!(!paths.macho_uses_rpath(b"/lib/libC.dylib", probe));
-    assert_eq!(calls.get(), 6);
+    assert_eq!(calls.get(), 4);
     // A changed file has a new stamp and is probed again.
     host.seed_file(std::path::Path::new("/lib/libA.dylib"), b"A changed")?;
     assert!(paths.macho_uses_rpath(b"/lib/libA.dylib", probe));
-    assert_eq!(calls.get(), 7);
+    assert_eq!(calls.get(), 5);
     Ok(())
 }
 
@@ -2606,5 +2697,61 @@ fn unbound_relative_source_keeps_the_source_tree_over_another_directorys_output(
         paths.find(model.dir(DirId::ROOT), b"intern/shared.hh"),
         Some("/build/intern/shared.hh".into())
     );
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn implicit_link_directories_resolve_once_for_each_directory_and_language()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::cell::Cell;
+
+    let host = rcmake_host::PureHost::default();
+    host.create_dir_all(std::path::Path::new("/sdk/usr/lib"))?;
+    let paths = SourcePaths::new(&host);
+    assert_eq!(paths.canonical_dir(b"/sdk/usr/lib/"), "/sdk/usr/lib");
+    // The resolve keeps the first result, so a later change does not cost a
+    // second walk of the path.
+    host.remove_dir_all(std::path::Path::new("/sdk"))?;
+    assert_eq!(paths.canonical_dir(b"/sdk/usr/lib/"), "/sdk/usr/lib");
+
+    let computed = Cell::new(0);
+    let compute = || {
+        computed.set(computed.get() + 1);
+        (
+            IndexSet::from_iter([BString::from("/lib")]),
+            IndexSet::from_iter([BString::from("/usr/lib")]),
+        )
+    };
+    let first = paths.implicit_link_dirs(DirId::ROOT, b"C", compute);
+    let second = paths.implicit_link_dirs(DirId::ROOT, b"C", compute);
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(computed.get(), 1);
+    paths.implicit_link_dirs(DirId::ROOT, b"CXX", compute);
+    assert_eq!(computed.get(), 2);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn stat_memo_keeps_source_lookups_only_while_it_is_on() -> Result<(), Box<dyn std::error::Error>> {
+    let host = rcmake_host::PureHost::default();
+    host.seed_file(std::path::Path::new("/src/a.c"), b"")?;
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/src".into(), "/build".into());
+    let paths = SourcePaths::new(&host);
+    let dir = model.dir(DirId::ROOT);
+    paths.set_stat_memo(true);
+    assert_eq!(paths.find(dir, b"a.c"), Some(BString::from("/src/a.c")));
+    assert_eq!(paths.find(dir, b"b.c"), None);
+    // The memo answers from the first lookups, without the filesystem.
+    host.remove_file(std::path::Path::new("/src/a.c"))?;
+    host.seed_file(std::path::Path::new("/src/b.c"), b"")?;
+    assert_eq!(paths.find(dir, b"a.c"), Some(BString::from("/src/a.c")));
+    assert_eq!(paths.find(dir, b"b.c"), None);
+    // Without the memo, each lookup reads the filesystem again.
+    paths.set_stat_memo(false);
+    assert_eq!(paths.find(dir, b"a.c"), None);
+    assert_eq!(paths.find(dir, b"b.c"), Some(BString::from("/src/b.c")));
     Ok(())
 }

@@ -4,6 +4,7 @@ use std::{
     cell::RefCell,
     cmp::Reverse,
     collections::{BTreeMap, BinaryHeap, HashMap},
+    sync::Arc,
 };
 
 use rcmake_host::{Follow, Host, path};
@@ -22,6 +23,7 @@ use crate::{
         install_rpath::{ElfRpathEdit, MachORpathEdit, RuntimeEdit},
         is_darwin, join, target_property,
     },
+    sources::{ImplicitLinkDirs, SourcePaths},
     usage::UsageResolver,
 };
 
@@ -215,7 +217,7 @@ impl RuntimePaths {
         (libraries, usage): (&RuntimeLibraries, &mut UsageResolver<'_>),
     ) -> Result<Self, ResolveError> {
         let host = usage.source_paths().map(|paths| paths.host);
-        let implicit = implicit_directories(model, target, &step.language, host);
+        let implicit = implicit_directories(model, target, &step.language, usage.source_paths());
         let mut paths = |installs, skip| {
             if on(model, target, b"CMAKE_SKIP_RPATH") || skip {
                 return Ok(IndexSet::new());
@@ -400,12 +402,7 @@ pub(super) fn runtime_libraries(
         link_language: Some(step.language.clone()),
         ..EvalContext::default()
     };
-    let implicit = implicit_directories(
-        model,
-        target,
-        &step.language,
-        usage.source_paths().map(|paths| paths.host),
-    );
+    let implicit = implicit_directories(model, target, &step.language, usage.source_paths());
     let dll = crate::lower::artifacts::is_dll_platform(model, target.dir);
     if !dll || runtime_setting(model, target, step, b"_FLAG").is_some() {
         result.user_dirs.extend(
@@ -614,65 +611,74 @@ fn rpath_link_variable<'a>(
 }
 
 pub(in crate::lower) struct ImplicitDirs<'a> {
-    host: Option<&'a dyn Host>,
-    paths: IndexSet<BString>,
-    canonical: IndexSet<BString>,
+    source_paths: Option<&'a SourcePaths<'a>>,
+    dirs: Arc<ImplicitLinkDirs>,
     cache: RefCell<BTreeMap<BString, BString>>,
 }
 
 impl ImplicitDirs<'_> {
     pub(in crate::lower) fn contains(&self, dir: &[u8]) -> bool {
         let dir = super::super::without_trailing_slashes(dir);
-        self.paths.contains(dir)
-            || self.host.is_some_and(|host| {
+        let (paths, canonical) = &*self.dirs;
+        paths.contains(dir)
+            || self.source_paths.is_some_and(|source_paths| {
                 let mut cache = self.cache.borrow_mut();
                 let real = cache
                     .entry(dir.into())
-                    .or_insert_with(|| canonical_dir(host, dir));
-                self.canonical.contains(real.as_slice())
+                    .or_insert_with(|| source_paths.canonical_dir(dir));
+                canonical.contains(real.as_slice())
             })
     }
 }
 
-fn canonical_dir(host: &dyn Host, dir: &[u8]) -> BString {
-    host.canonicalize(&path::to_native(dir)).map_or_else(
-        |_| dir.into(),
-        |real| super::super::without_trailing_slashes(&path::from_native_cmake(&real)).into(),
-    )
-}
-
+/// Return the implicit link directories of the directory of `target` for
+/// `language`. With `source_paths`, also return their real paths, which this
+/// resolve computes once for each directory and language.
 fn implicit_directories<'a>(
     model: &ProjectModel,
     target: &Target,
     language: &[u8],
-    host: Option<&'a dyn Host>,
+    source_paths: Option<&'a SourcePaths<'a>>,
 ) -> ImplicitDirs<'a> {
-    let platform = definition(
-        model,
-        target.dir,
-        b"CMAKE_PLATFORM_IMPLICIT_LINK_DIRECTORIES",
-    )
-    .map_or(Vec::new(), |value| list::split(value, list::Empty::Drop));
-    let language_key = [b"CMAKE_", language, b"_IMPLICIT_LINK_DIRECTORIES"].concat();
-    let language = definition(model, target.dir, &language_key)
+    let compute = |real: bool| {
+        let platform = definition(
+            model,
+            target.dir,
+            b"CMAKE_PLATFORM_IMPLICIT_LINK_DIRECTORIES",
+        )
         .map_or(Vec::new(), |value| list::split(value, list::Empty::Drop));
-    let arch = definition(model, target.dir, b"CMAKE_LIBRARY_ARCHITECTURE")
-        .filter(|arch| !arch.is_empty());
-    let multiarch = platform
-        .iter()
-        .filter_map(|dir| arch.map(|arch| join(dir, arch)));
-    let paths: IndexSet<BString> = multiarch
-        .chain(platform.iter().cloned())
-        .chain(language)
-        .map(|dir| super::super::without_trailing_slashes(&Lexical::new(&dir).normalize()).into())
-        .collect();
-    let canonical = host.map_or_else(IndexSet::new, |host| {
-        paths.iter().map(|dir| canonical_dir(host, dir)).collect()
-    });
+        let language_key = [b"CMAKE_", language, b"_IMPLICIT_LINK_DIRECTORIES"].concat();
+        let language = definition(model, target.dir, &language_key)
+            .map_or(Vec::new(), |value| list::split(value, list::Empty::Drop));
+        let arch = definition(model, target.dir, b"CMAKE_LIBRARY_ARCHITECTURE")
+            .filter(|arch| !arch.is_empty());
+        let multiarch = platform
+            .iter()
+            .filter_map(|dir| arch.map(|arch| join(dir, arch)));
+        let paths: IndexSet<BString> = multiarch
+            .chain(platform.iter().cloned())
+            .chain(language)
+            .map(|dir| {
+                super::super::without_trailing_slashes(&Lexical::new(&dir).normalize()).into()
+            })
+            .collect();
+        let canonical = source_paths
+            .filter(|_| real)
+            .map_or_else(IndexSet::new, |source_paths| {
+                paths
+                    .iter()
+                    .map(|dir| source_paths.canonical_dir(dir))
+                    .collect()
+            });
+        (paths, canonical)
+    };
+    let dirs = source_paths.map_or_else(
+        || Arc::new(compute(false)),
+        |source_paths| source_paths.implicit_link_dirs(target.dir, language, || compute(true)),
+    );
     ImplicitDirs {
-        host,
-        paths,
-        canonical,
+        source_paths,
+        dirs,
         cache: RefCell::default(),
     }
 }

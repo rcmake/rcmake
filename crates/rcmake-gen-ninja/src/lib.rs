@@ -18,6 +18,8 @@ mod multi;
 mod prep;
 mod regenerate;
 mod response;
+mod restat;
+mod stream;
 use regenerate::{
     cache_setting, configuration_setting, configure_command, emit_regeneration, read_cache,
 };
@@ -226,71 +228,89 @@ fn generate_single(
         .metadata(&build_dir.join("CMakeCache.txt"), Follow::Yes)
         .is_ok();
     let regenerate = configure_command(result, build_dir, &programs.cmake, &commands, true);
-    let mut ninja = graph.manifest();
-    ninja.include(&graph.node(RULES_PATH.as_bytes()));
-    graph.emit(&mut ninja, &programs.cmake, &module_flag, &exports)?;
-    graph.emit_entry_aliases(&mut ninja);
-    graph.emit_assumed_sources(&mut ninja, model);
-    prep.emit(&mut ninja, &graph);
-    let regen_pos = ninja.0.len();
-    emit_regeneration(
-        &mut ninja,
-        &graph,
-        host,
-        &manifests,
-        result,
-        &regenerate,
-        verify_globs.then_some(programs.cmake.as_slice()),
-        has_cache,
-    );
-    emit_start_instrument_edges(
-        &mut ninja, &graph, regen_pos, result, model, host, build_dir,
-    );
-    emit_utilities(
-        &mut ninja,
-        &graph,
-        b"build.ninja",
-        &programs,
-        &regenerate,
-        install::Scope::Single,
-    );
-    if graph.prefix.is_empty() {
-        ninja.0.extend_from_slice(b"default all\n");
-    }
+    let manifest = build_dir.join("build.ninja");
+    let rerun_inputs =
+        stream::write_manifest(host, &manifest, graph.manifest_capacity(), |ninja| {
+            ninja.include(&graph.node(RULES_PATH.as_bytes()));
+            graph.emit(ninja, &programs.cmake, &module_flag, &exports)?;
+            ninja.spill();
+            graph.emit_entry_aliases(ninja);
+            graph.emit_assumed_sources(ninja, model);
+            prep.emit(ninja, &graph);
+            ninja.spill();
+            // The rerun edge offset stays valid because nothing spills after this point.
+            let regen_pos = ninja.0.len();
+            let rerun_inputs = emit_regeneration(
+                ninja,
+                &graph,
+                host,
+                &manifests,
+                result,
+                &regenerate,
+                verify_globs.then_some(programs.cmake.as_slice()),
+                has_cache,
+            );
+            emit_start_instrument_edges(ninja, &graph, regen_pos, result, model, host, build_dir);
+            emit_utilities(
+                ninja,
+                &graph,
+                b"build.ninja",
+                &programs,
+                &regenerate,
+                install::Scope::Single,
+            );
+            if graph.prefix.is_empty() {
+                ninja.0.extend_from_slice(b"default all\n");
+            }
 
-    if !graph.clean_files.is_empty() {
-        clean::write_clean_additional_script(host, build_dir, &[&graph])?;
-    }
-    write_rules(
-        result,
-        host,
-        build_dir,
-        uses_modules,
-        false,
-        model,
-        &commands,
-        &programs.cmake,
-        &programs.ninja,
-        !graph.clean_files.is_empty(),
-        graph.uses_msvc_deps(),
-    )?;
-    write_always(host, &build_dir.join("build.ninja"), &ninja.0)?;
+            if !graph.clean_files.is_empty() {
+                clean::write_clean_additional_script(host, build_dir, &[&graph])?;
+            }
+            write_rules(
+                result,
+                host,
+                build_dir,
+                uses_modules,
+                false,
+                model,
+                &commands,
+                &programs.cmake,
+                &programs.ninja,
+                !graph.clean_files.is_empty(),
+                graph.uses_msvc_deps(),
+            )?;
+            Ok(rerun_inputs)
+        })?;
+    let written = [graph.node(b"build.ninja")];
+    let output_prefix = graph.prefix;
+    // Free the generator graph before the time refresh and the Ninja run.
+    drop(prep);
+    drop(graph);
     refresh_manifest_outputs(
         host,
         build_dir,
-        graph.prefix,
+        output_prefix,
         &manifests,
-        &[graph.node(b"build.ninja")],
+        &written,
+        &rerun_inputs,
     );
+    restat::restat_manifests(host, build_dir, output_prefix, &programs, &manifests);
     Ok(())
 }
 
+/// Give each manifest output a modification time that is not older than the time of
+/// any rerun input, the written manifests, and the current time.
+///
+/// Ninja runs CMake again when an output of the rerun edge is older than an input.
+/// An input can be newer than a manifest that was written in the same second, or
+/// newer than the current time on a skewed clock. `build.ninja` gets the time too.
 pub(crate) fn refresh_manifest_outputs(
     host: &dyn Host,
     build_dir: &Path,
     prefix: &[u8],
     manifests: &[BString],
     written: &[BString],
+    inputs: &[BString],
 ) {
     let manifest_path = |node: &BString| -> std::path::PathBuf {
         let stripped = if !prefix.is_empty() {
@@ -307,25 +327,19 @@ pub(crate) fn refresh_manifest_outputs(
             build_dir.join(native)
         }
     };
-    let mut target_mtime = None;
-    for candidate in written.iter().map(&manifest_path).chain([
+    let mut target_mtime = host.now();
+    for candidate in written.iter().chain(inputs).map(&manifest_path).chain([
         build_dir.join(rcmake_gen_common::glob::STAMP),
         build_dir.join(rcmake_gen_common::glob::SCRIPT),
     ]) {
-        if let Ok(meta) = host.metadata(&candidate, Follow::Yes) {
-            target_mtime = Some(match target_mtime {
-                Some(current) if current >= meta.mtime => current,
-                _ => meta.mtime,
-            });
+        if let Ok(meta) = host.metadata(&candidate, Follow::Yes)
+            && meta.mtime > target_mtime
+        {
+            target_mtime = meta.mtime;
         }
     }
-    let Some(target_mtime) = target_mtime else {
-        return;
-    };
-    for node in manifests {
-        if written.contains(node) {
-            continue;
-        }
+    let extra = written.iter().filter(|node| !manifests.contains(node));
+    for node in manifests.iter().chain(extra) {
         let path = manifest_path(node);
         if let Ok(meta) = host.metadata(&path, Follow::Yes)
             && meta.mtime < target_mtime
@@ -457,9 +471,9 @@ fn write_rules(
         if uses_fortran {
             rules.push_str(fortran::RULES);
         }
-        Ninja(rules.into_bytes())
+        Ninja::from_bytes(rules.into_bytes())
     } else {
-        Ninja(RULES.as_bytes().to_vec())
+        Ninja::from_bytes(RULES.as_bytes().to_vec())
     };
     ninja.0.extend_from_slice(b"\nrule CLEAN\n");
     let mut clean_cmd = ninja_cmd.to_vec();
@@ -653,6 +667,8 @@ struct Programs {
     ctest_arguments: Vec<BString>,
     cpack: Vec<u8>,
     ninja: Vec<u8>,
+    /// The unquoted `CMAKE_MAKE_PROGRAM` path, when one is set.
+    make_program: Option<BString>,
     package: bool,
     package_source: bool,
     package_inputs: Vec<BString>,
@@ -722,6 +738,7 @@ impl Programs {
             b"CMAKE_SKIP_PACKAGE_ALL_DEPENDENCY",
         )
         .is_some_and(|value| rcmake_base::truth::is_on(&value));
+        let make_program = setting(definition(b"CMAKE_MAKE_PROGRAM"), b"CMAKE_MAKE_PROGRAM");
         Self {
             cmake: program(cmake, b"cmake"),
             ctest: program(
@@ -733,10 +750,10 @@ impl Programs {
             ),
             ctest_arguments: result.metadata.ctest_arguments.clone(),
             cpack: program(cpack, b"cpack"),
-            ninja: program(
-                setting(definition(b"CMAKE_MAKE_PROGRAM"), b"CMAKE_MAKE_PROGRAM"),
-                b"ninja",
-            ),
+            ninja: program(make_program.clone(), b"ninja"),
+            // A `NOTFOUND` value names no program, so `restat` must not run it.
+            make_program: make_program
+                .filter(|value| value != b"NOTFOUND" && !value.ends_with(b"-NOTFOUND")),
             package: has_config("CPackConfig.cmake"),
             package_source: has_config("CPackSourceConfig.cmake"),
             testing: model.is_none()
@@ -988,6 +1005,9 @@ fn insert_rerun_input(buf: &mut Vec<u8>, start: usize, node: &BString) {
     }
     buf.splice(insert_at..insert_at, encoded);
 }
+
+#[cfg(test)]
+mod manifest_tests;
 
 #[cfg(test)]
 mod tests;

@@ -734,6 +734,7 @@ fn codemodel_wave_c2_backtraces_artifacts_dependencies_installers_and_source_gro
 
     let release = rcmake_genex::ConfigId("Release".into());
     let mk_target = |id, name: &str, kind, backtrace, artifacts, compile_units| ResolvedTarget {
+        rust_main_crate_root: None,
         id,
         config: release.clone(),
         metadata: TargetMetadata {
@@ -1140,6 +1141,7 @@ fn codemodel_wave_c2_target_file_installers_config_destinations_and_runtime_path
         configs: vec![cfg.clone()],
         graphs: vec![graph],
         targets: vec![ResolvedTarget {
+            rust_main_crate_root: None,
             id: lib_id,
             config: cfg.clone(),
             metadata: TargetMetadata {
@@ -1547,6 +1549,7 @@ fn codemodel_source_group_precedence_unity_backtrace_and_cross_order_dependencie
         });
     } else {
         result.targets.push(ResolvedTarget {
+            rust_main_crate_root: None,
             id: unity_id,
             config: rcmake_genex::ConfigId::default(),
             metadata: TargetMetadata {

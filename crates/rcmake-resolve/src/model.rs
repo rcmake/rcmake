@@ -147,6 +147,8 @@ pub struct ResolvedTarget {
     pub fortran: Option<FortranTargetInfo>,
     /// IDE facts. `None` unless [`ResolveOptions::ide`] is set.
     pub ide: Option<Box<ide::IdeFacts>>,
+    /// Resolved absolute path of the Rust main crate root, if any.
+    pub rust_main_crate_root: Option<BString>,
 }
 
 /// Supply build tool capabilities during resolution.
@@ -464,15 +466,6 @@ impl LinkKind {
             Self::StaticArchive => b"CMAKE_STATIC_LIBRARY_CREATE_",
         };
         [prefix, language, b"_FLAGS"].concat().into()
-    }
-
-    pub(crate) fn default_create_flag(self, darwin: bool) -> &'static [u8] {
-        match self {
-            Self::SharedLibrary if darwin => b"-dynamiclib",
-            Self::ModuleLibrary if darwin => b"-bundle",
-            Self::SharedLibrary | Self::ModuleLibrary => b"-shared",
-            Self::Executable | Self::StaticArchive => b"",
-        }
     }
 
     pub(crate) fn target_flags_property(self) -> &'static [u8] {

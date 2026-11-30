@@ -135,6 +135,7 @@ mod tests {
         let result = GenerationResult {
             configs: vec![config.clone()],
             targets: vec![ResolvedTarget {
+                rust_main_crate_root: None,
                 fortran: None,
                 id,
                 config,

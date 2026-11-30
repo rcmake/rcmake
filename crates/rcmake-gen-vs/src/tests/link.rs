@@ -38,6 +38,7 @@ fn writes_windows_link_artifacts_and_resource_options() {
         compile: None,
     };
     result.targets.push(ResolvedTarget {
+        rust_main_crate_root: None,
         fortran: None,
         id: shared,
         config: release,
@@ -143,6 +144,7 @@ fn writes_the_configured_module_definition_pre_link_command()
     let result = GenerationResult {
         configs: vec![config.clone()],
         targets: vec![ResolvedTarget {
+            rust_main_crate_root: None,
             id,
             config: config.clone(),
             metadata: TargetMetadata {

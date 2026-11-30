@@ -1003,6 +1003,20 @@ pub fn codemodel_frameworks<'a>(
     .collect())
 }
 
+/// Return whether a target link item links the real file name of the library
+/// (`cmComputeLinkInformation::AddTargetItem` calls `GetFullPath(..., realname=true)`
+/// for these generators).
+fn links_real_file_name(model: &ProjectModel) -> bool {
+    matches!(
+        model.generator,
+        Some(
+            rcmake_model::GeneratorKind::Ninja
+                | rcmake_model::GeneratorKind::NinjaMultiConfig
+                | rcmake_model::GeneratorKind::Xcode
+        )
+    )
+}
+
 fn append_link_item(
     model: &ProjectModel,
     usage: &UsageResolver<'_>,
@@ -1042,45 +1056,41 @@ fn append_link_item(
                 ));
                 return;
             }
-            let path = if let Some(imported) =
-                model.target(*id).filter(|target| target.is_imported())
-            {
-                lower::compute_artifacts(model, imported, config).linker_file
-            } else if let Some(target) = resolved.get(id) {
-                target
-                    .artifacts
-                    .import_file
-                    .as_ref()
-                    .or_else(|| {
-                        if matches!(
-                            model.generator,
-                            Some(
-                                rcmake_model::GeneratorKind::Ninja
-                                    | rcmake_model::GeneratorKind::NinjaMultiConfig
-                            )
-                        ) {
-                            target
-                                .artifacts
-                                .file
-                                .as_ref()
-                                .or(target.artifacts.linker_file.as_ref())
-                        } else {
-                            target
-                                .artifacts
-                                .linker_file
-                                .as_ref()
-                                .or(target.artifacts.file.as_ref())
-                        }
-                    })
-                    .cloned()
-            } else {
-                usage
-                    .artifact(*id, ArtifactKind::ImportFile, ArtifactPart::Full, config)
-                    .or_else(|| {
-                        usage.artifact(*id, ArtifactKind::LinkerFile, ArtifactPart::Full, config)
-                    })
-                    .or_else(|| usage.artifact(*id, ArtifactKind::File, ArtifactPart::Full, config))
-            };
+            let path =
+                if let Some(imported) = model.target(*id).filter(|target| target.is_imported()) {
+                    lower::compute_artifacts(model, imported, config).linker_file
+                } else if let Some(target) = resolved.get(id) {
+                    target
+                        .artifacts
+                        .import_file
+                        .as_ref()
+                        .or_else(|| {
+                            if links_real_file_name(model) {
+                                target
+                                    .artifacts
+                                    .file
+                                    .as_ref()
+                                    .or(target.artifacts.linker_file.as_ref())
+                            } else {
+                                target
+                                    .artifacts
+                                    .linker_file
+                                    .as_ref()
+                                    .or(target.artifacts.file.as_ref())
+                            }
+                        })
+                        .cloned()
+                } else {
+                    let [first, second] = if links_real_file_name(model) {
+                        [ArtifactKind::File, ArtifactKind::LinkerFile]
+                    } else {
+                        [ArtifactKind::LinkerFile, ArtifactKind::File]
+                    };
+                    usage
+                        .artifact(*id, ArtifactKind::ImportFile, ArtifactPart::Full, config)
+                        .or_else(|| usage.artifact(*id, first, ArtifactPart::Full, config))
+                        .or_else(|| usage.artifact(*id, second, ArtifactPart::Full, config))
+                };
             if let Some(path) = path {
                 if lower::is_darwin(model, dir)
                     && model.target(*id).is_some_and(|target| {
@@ -1420,6 +1430,73 @@ mod tests {
             b"/opt/Foo.framework/Versions/A/Helpers/helper.app/Contents/MacOS/helper";
         assert_eq!(framework_root(&app, true, helper), None);
         assert_eq!(framework_root(&app, false, helper), None);
+    }
+
+    #[test]
+    fn unresolved_target_link_item_links_the_real_file_name_for_ninja_and_xcode()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use rcmake_model::{GeneratorKind, TargetKind, TargetOrigin};
+
+        let new_target = |name: &str, kind| {
+            Target::new(
+                BString::from(name),
+                kind,
+                TargetOrigin::Normal,
+                DirId::ROOT,
+                Default::default(),
+                Default::default(),
+            )
+        };
+        for (generator, expected) in [
+            (GeneratorKind::Ninja, "libz.so.1.4"),
+            (GeneratorKind::Xcode, "libz.1.4.so"),
+            (GeneratorKind::UnixMakefiles, "libz.so"),
+        ] {
+            let mut model = ProjectModel::default();
+            model.set_root_dirs("/src".into(), "/out".into());
+            model.generator = Some(generator);
+            for (name, value) in [
+                ("CMAKE_SYSTEM_NAME", "Linux"),
+                ("CMAKE_SHARED_LIBRARY_PREFIX", "lib"),
+                ("CMAKE_SHARED_LIBRARY_SUFFIX", ".so"),
+                ("CMAKE_SHARED_LIBRARY_SONAME_C_FLAG", "-Wl,-soname,"),
+            ] {
+                model.global.props.set(name.into(), value.into());
+            }
+            let mut z = new_target("z", TargetKind::SharedLibrary);
+            z.props.set("VERSION".into(), "1.4".into());
+            z.props.set("SOVERSION".into(), "1".into());
+            let z_id = model.add_target(z)?;
+            let app = new_target("app", TargetKind::Executable);
+            model.add_target(app.clone())?;
+            let usage = UsageResolver::new(&model);
+            let naming = LinkLibraryFlags::new(&model, &app, b"C");
+            let item = ResolvedLinkItem {
+                text: BT::new("z".into(), Default::default()),
+                kind: ResolvedLinkKind::Library(z_id),
+                feature: None,
+                direct: true,
+                scope: rcmake_model::UsageScope::Private,
+                injected_by: None,
+            };
+            let mut fragments = Vec::new();
+            // No resolved facts for `z`: the fallback reads the artifact properties.
+            append_link_item(
+                &model,
+                &usage,
+                &IndexMap::new(),
+                (DirId::ROOT, &naming),
+                &ConfigId::default(),
+                &item,
+                &mut fragments,
+            );
+            let texts: Vec<_> = fragments.iter().map(|f| f.text.value.clone()).collect();
+            assert!(
+                texts.iter().any(|text| text.ends_with(expected.as_bytes())),
+                "{generator:?}: {texts:?}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

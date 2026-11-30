@@ -141,12 +141,15 @@ impl<'a> Flags<'a> {
     }
 
     pub(super) fn pie_link(&self, position_independent: Option<bool>) -> Vec<BString> {
-        if self.target.kind != TargetKind::Executable
-            || self.target.policies.policies.get(PolicyId::new(83)) != PolicyStatus::New
-        {
+        if self.target.kind != TargetKind::Executable {
             return Vec::new();
         }
-        let Some(pic) = position_independent.or_else(|| self.position_independent()) else {
+        let pic = (self.target.policies.policies.get(PolicyId::new(83)) == PolicyStatus::New)
+            .then(|| position_independent.or_else(|| self.position_independent()))
+            .flatten();
+        // `cmLocalGenerator::AppendPositionIndependentLinkerFlags`: rustc enables
+        // PIE by default, so an unset value selects the NO_PIE options for Rust.
+        let Some(pic) = pic.or_else(|| (self.language == b"Rust").then_some(false)) else {
             return Vec::new();
         };
         let (supported, options): (&[u8], &[u8]) = if pic {
