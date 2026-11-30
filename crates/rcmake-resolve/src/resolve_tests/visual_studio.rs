@@ -241,6 +241,70 @@ fn compile_pdb_without_a_name_is_not_written() -> TestResult {
     Ok(())
 }
 
+/// Resolve a static library `pch` that makes a precompiled header, with
+/// `provider` properties, and an executable `app` that reuses the header.
+/// Return the compiler program databases of `pch` and `app`.
+fn reused_pch_pdbs(
+    provider: &[(&str, &str)],
+) -> Result<(Option<BString>, Option<BString>), Box<dyn std::error::Error>> {
+    let mut model = vs_project();
+    let mut pch = target("pch", TargetKind::StaticLibrary, &["a.cpp"]);
+    pch.usage.push(
+        rcmake_model::UsageField::PrecompileHeaders,
+        entry("<vector>"),
+    );
+    for (name, value) in provider {
+        pch.props.set((*name).into(), (*value).into());
+    }
+    let pch = model.add_target(pch)?;
+    let mut app = target("app", TargetKind::Executable, &["main.cpp"]);
+    app.props
+        .set("PRECOMPILE_HEADERS_REUSE_FROM".into(), "pch".into());
+    let app = model.add_target(app)?;
+    let result = resolve_vs(&model, &["/src/a.cpp", "/src/main.cpp"])?;
+    let pdb = |id| -> Result<Option<BString>, String> {
+        Ok(resolved(&result, id)?
+            .ide
+            .as_deref()
+            .ok_or("missing IDE facts")?
+            .compile_pdb
+            .clone())
+    };
+    Ok((pdb(pch)?, pdb(app)?))
+}
+
+#[test]
+fn reused_precompiled_headers_name_the_pdb_with_the_provider_prefix() -> TestResult {
+    // `GetCompilePDBName` of the provider: its output prefix and its name. The
+    // directory is the support directory of each target, with the configuration
+    // subdirectory of `ComputePDBOutputDir`.
+    let (pch, app) = reused_pch_pdbs(&[("PREFIX", "lib")])?;
+    assert_eq!(
+        pch,
+        Some(BString::from("/out/CMakeFiles/pch.dir/Debug/libpch.pdb"))
+    );
+    assert_eq!(
+        app,
+        Some(BString::from("/out/CMakeFiles/app.dir/Debug/libpch.pdb"))
+    );
+    // A provider name takes the provider prefix too.
+    let (_, app) = reused_pch_pdbs(&[("PREFIX", "lib"), ("COMPILE_PDB_NAME", "shared")])?;
+    assert_eq!(
+        app,
+        Some(BString::from("/out/CMakeFiles/app.dir/Debug/libshared.pdb"))
+    );
+    // Without a prefix, the name is the provider name.
+    let (_, app) = reused_pch_pdbs(&[])?;
+    assert_eq!(
+        app,
+        Some(BString::from("/out/CMakeFiles/app.dir/Debug/pch.pdb"))
+    );
+    // A provider with `DISABLE_PRECOMPILE_HEADERS` gives no reuse.
+    let (_, app) = reused_pch_pdbs(&[("DISABLE_PRECOMPILE_HEADERS", "ON")])?;
+    assert_eq!(app, None);
+    Ok(())
+}
+
 /// Resolve a target of `kind` with `sources` and return its module definition.
 fn module_definition(
     kind: TargetKind,

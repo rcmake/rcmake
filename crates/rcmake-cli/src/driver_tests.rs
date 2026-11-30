@@ -586,6 +586,16 @@ fn install_validates_directory_and_flags() {
             &["-B", "out", "--install-prefix"],
             "CMake Error: No install directory specified for --install-prefix",
         ),
+        // CMake 4.5.1 refuses a relative install prefix in both spellings.
+        (
+            &["-B", "out", "--install-prefix", "rel"],
+            "CMake Error: Absolute paths are required for --install-prefix\n\
+             CMake Error: Run 'cmake --help' for all supported options.\n",
+        ),
+        (
+            &["-B", "out", "--install-prefix=rel/x"],
+            "CMake Error: Absolute paths are required for --install-prefix\n",
+        ),
         (
             &["--install", "absent"],
             "CMake Error: Not a file: /work/absent/cmake_install.cmake",

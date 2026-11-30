@@ -912,10 +912,16 @@ mod tests {
 
     #[test]
     fn long_flags_take_a_value_after_a_space() {
+        let prefix = if cfg!(windows) { "C:/opt/x" } else { "/opt/x" };
         let opts = run_options(
             parse_with(
                 Persona::Compat,
-                &["--toolchain tc.cmake", "--install-prefix=/opt/x", "-S", "s"],
+                &[
+                    "--toolchain tc.cmake",
+                    &format!("--install-prefix={prefix}"),
+                    "-S",
+                    "s",
+                ],
             )
             .1,
         );
@@ -931,7 +937,7 @@ mod tests {
             values,
             [
                 ("CMAKE_TOOLCHAIN_FILE".into(), "tc.cmake".into()),
-                ("CMAKE_INSTALL_PREFIX".into(), "/opt/x".into())
+                ("CMAKE_INSTALL_PREFIX".into(), prefix.into())
             ]
         );
     }

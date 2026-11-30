@@ -145,9 +145,14 @@ impl Query {
         (admitted && query.allowed()).then_some(query)
     }
 
-    /// The program of the query, for a diagnostic.
+    /// The program of the query.
     pub(super) fn program(&self) -> &[u8] {
         &self.program
+    }
+
+    /// The working directory of the query.
+    pub(super) fn cwd(&self) -> &Path {
+        &self.cwd
     }
 
     /// Run the query again on `host`, with the current session environment.
@@ -193,6 +198,12 @@ impl Query {
             timeout,
             limit,
         }
+    }
+
+    /// Return this query with the working directory `cwd`.
+    pub(super) fn in_dir(mut self, cwd: &str) -> Self {
+        self.cwd = cwd.into();
+        self
     }
 }
 

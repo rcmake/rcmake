@@ -21,6 +21,13 @@ pub(super) fn parse(
                     "No install directory specified for --install-prefix",
                 )
             };
+            let value = arg.required(message)?;
+            // CMake 4.5.1 accepts only an absolute install prefix
+            // (`cmCMakePath::IsAbsolute`).
+            if arg.flag == b"--install-prefix" && !rcmake_host::path::to_native(value).is_absolute()
+            {
+                return Err("Absolute paths are required for --install-prefix".into());
+            }
             opts.cache_edits.push(CacheEdit::Define(CacheDefine {
                 name: name.into(),
                 ty: Some(if arg.flag == b"--toolchain" {
@@ -28,7 +35,7 @@ pub(super) fn parse(
                 } else {
                     CacheType::Path
                 }),
-                value: arg.required(message)?.into(),
+                value: value.into(),
             }));
         }
         b"-C" => {

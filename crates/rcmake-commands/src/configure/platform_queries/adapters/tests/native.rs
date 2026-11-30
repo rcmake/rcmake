@@ -314,6 +314,40 @@ fn shell_scripts_and_other_tools_never_get_receipts_with_seatbelt() -> TestResul
 }
 
 #[test]
+fn python_version_receipts_replay_across_empty_build_directories_with_seatbelt() -> TestResult {
+    let Some(mut session) = session("pyreloc")? else {
+        return Ok(());
+    };
+    let Some(python) = find(&session.host, "python3") else {
+        return Ok(());
+    };
+    if super::super::installation_prefix(&session.host.canonicalize(&python)?).is_none() {
+        return Ok(());
+    }
+    let other = session.dir.join("another-build-directory");
+    session.host.create_dir_all(&other)?;
+    let version = ["-c", "import sys; print(sys.version_info[:2])"];
+    let first = session.request("python3", &version, &session.dir.join("work"));
+    let expected = session.live(&first).ok_or("python3 does not run")?;
+    assert_eq!(
+        session.run(&first),
+        Some((expected.clone(), ReceiptUse::Recorded))
+    );
+    let second = session.request("python3", &version, &other);
+    assert_eq!(session.run(&second), Some((expected, ReceiptUse::Replayed)));
+    // The certifying run left no empty working directory in the store.
+    let left: Vec<_> = session
+        .host
+        .read_dir(&session.dir.join("store/tmp"))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| entry.name.starts_with(b"receipt-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    Ok(())
+}
+
+#[test]
 fn an_edit_of_a_pythonpath_module_misses_with_seatbelt() -> TestResult {
     let Some(mut session) = session("pymodule")? else {
         return Ok(());

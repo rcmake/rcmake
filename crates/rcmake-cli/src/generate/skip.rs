@@ -32,10 +32,12 @@ mod codec;
 mod observe;
 #[cfg(test)]
 pub(in crate::generate) mod tests;
+mod trust;
 
 use codec::Sidecar;
 pub(crate) use observe::Observer;
 use observe::{Probe, Stamp, observe};
+use trust::TrustedQueries;
 
 /// The sidecar file, relative to the build directory.
 pub(crate) const SIDECAR: &str = "CMakeFiles/rcmake/generation.v1.bin";
@@ -209,7 +211,8 @@ fn decide(
     if let Some(reason) = gate.blocked {
         return Err((reason, Some(recording)));
     }
-    match matching_sidecar(host, bin, &recording) {
+    let trusted = TrustedQueries::new(interp.cx().project(), host, bin);
+    match matching_sidecar(host, bin, &recording, &trusted) {
         Ok(sidecar) => Ok(Box::new(Candidate {
             sidecar,
             measure: gate.measure,
@@ -267,6 +270,7 @@ fn matching_sidecar(
     host: &dyn Host,
     bin: &Path,
     recording: &Recording,
+    trusted: &TrustedQueries,
 ) -> Result<Sidecar, &'static str> {
     let file = bin.join(SIDECAR);
     let data = host
@@ -295,6 +299,17 @@ fn matching_sidecar(
         if !equal {
             return Err(domain);
         }
+    }
+    // The sidecar is a file in the build tree. Before any process starts, each
+    // program and working directory that it names must come from the live state.
+    if !trusted.admits_restat(&sidecar.rerun) {
+        return Err("restat-untrusted");
+    }
+    if sidecar.stamps.iter().any(|(probe, _)| match probe {
+        Probe::Query(query) => !trusted.admits(query),
+        _ => false,
+    }) {
+        return Err("query-untrusted");
     }
     // A cached query could give an old answer for a file that changed on disk.
     host.release_cache();

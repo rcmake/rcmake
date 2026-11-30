@@ -68,32 +68,31 @@ macro_rules! forward_extra {
     };
 }
 
-/// The maximum number of program paths that the host remembers.
-const MAX_REMEMBERED_PROGRAMS: usize = 16;
-
 /// A [`Host`] that runs read-only `cmake -E` commands of this executable in the
 /// process, and sends every other operation to its inner host.
 ///
 /// The host runs a request in the process only when all of these conditions are
 /// true:
 ///
+/// - The request is not bounded: the `run_bounded*` methods always go to the
+///   inner host, so that no output above the limit is buffered or sent.
 /// - The request has one pipeline stage and no timeout.
 /// - Stdin is [`Input::Inherit`] or [`Input::Null`].
 /// - Stdout is [`Output::Capture`], [`Output::Inherit`], or [`Output::Null`].
 ///   Stderr is one of these or [`Output::SharedWithStdout`].
 /// - The environment does not set `RCMAKE_EXEC_LOG`, because the child would add
 ///   a record to that log.
-/// - The working directory is an existing directory.
+/// - The working directory is an existing absolute directory.
 /// - The program has the file stem `cmake` or `rcmake`, and it is this executable
-///   (by path or by canonical path).
+///   (by path, or by its canonical path now).
 /// - The arguments are `-E` and a command from a fixed read-only set, with an
 ///   argument list that does not print the usage text or read stdin.
+/// - Each file argument is absolute, or relative with no root and no drive
+///   (`same_in_child`), so that it names the same file in the child.
 pub struct InProcessToolEHost {
     inner: Arc<dyn Host>,
     /// The executable path and its canonical path, found on first use.
     exe: OnceLock<Option<(PathBuf, PathBuf)>>,
-    /// Other program paths and whether each one is this executable.
-    programs: Mutex<Vec<(PathBuf, bool)>>,
 }
 
 impl InProcessToolEHost {
@@ -103,7 +102,6 @@ impl InProcessToolEHost {
         Self {
             inner,
             exe: OnceLock::new(),
-            programs: Mutex::new(Vec::new()),
         }
     }
 
@@ -142,6 +140,7 @@ impl InProcessToolEHost {
                 .env
                 .iter()
                 .any(|(key, value)| key == "RCMAKE_EXEC_LOG" && !value.is_empty())
+            || !req.cwd.is_absolute()
             || !self.is_self(&command.program)
             || !self
                 .inner
@@ -162,7 +161,7 @@ impl InProcessToolEHost {
             exe_display: &display,
             capabilities: &|| Value::Null,
         };
-        let code = rcmake_tool_e::run(args, &ctx);
+        let code = child_exit_code(rcmake_tool_e::run(args, &ctx));
         let writes = capture
             .writes
             .into_inner()
@@ -216,41 +215,44 @@ impl InProcessToolEHost {
         else {
             return false;
         };
-        if path == *exe || path == *canonical {
-            return true;
-        }
-        let Ok(mut programs) = self.programs.lock() else {
-            return false;
-        };
-        if let Some((_, known)) = programs.iter().find(|(known, _)| *known == path) {
-            return *known;
-        }
-        let matched = self
-            .inner
-            .canonicalize(&path)
-            .is_ok_and(|resolved| resolved == *canonical);
-        if programs.len() < MAX_REMEMBERED_PROGRAMS {
-            programs.push((path, matched));
-        }
-        matched
+        // A link can point somewhere else at each request, so resolve it each
+        // time and remember nothing.
+        path == *exe
+            || path == *canonical
+            || self
+                .inner
+                .canonicalize(&path)
+                .is_ok_and(|resolved| resolved == *canonical)
     }
+}
 
-    fn run_bounded_in_process(
-        &self,
-        req: &RunRequest,
-        limit: usize,
-        on_output: &mut dyn FnMut(Stream, &[u8]),
-    ) -> Option<HostResult<RunOutput>> {
-        self.try_run(req, on_output).map(|output| {
-            if output.stdout.len().saturating_add(output.stderr.len()) > limit {
-                Err(HostError::unsupported(
-                    "Process output exceeds the size limit",
-                ))
-            } else {
-                Ok(output)
-            }
-        })
+/// Return the exit code that a parent sees from a child `cmake` that returns
+/// `code`, as `main` gives it to the operating system. On Unix, the status keeps
+/// only the low 8 bits. On Windows, `main` calls `std::process::exit(code)`, and
+/// the parent reads the same value.
+fn child_exit_code(code: i32) -> i32 {
+    #[cfg(windows)]
+    {
+        code
     }
+    #[cfg(not(windows))]
+    {
+        code & 0xff
+    }
+}
+
+/// Return whether the file argument `arg` names the same file in this process
+/// (`cwd.join(arg)`) and in a child that starts in `cwd`: an absolute path, or a
+/// relative path with no root and no drive. On Windows, `C:file` and `\file`
+/// depend on the current directory of a drive or of the process, which can
+/// differ between the two.
+fn same_in_child(arg: &[u8]) -> bool {
+    let path = rcmake_host::path::to_native(arg);
+    path.is_absolute()
+        || !matches!(
+            path.components().next(),
+            Some(std::path::Component::Prefix(_) | std::path::Component::RootDir)
+        )
 }
 
 /// Return whether `args` (after `-E`) select a read-only command with an
@@ -264,13 +266,20 @@ fn read_only_arguments(args: &[BString]) -> bool {
     }
     match command.as_slice() {
         b"compare_files" => match rest {
-            [_, _] => true,
-            [flag, _, _] => flag == b"--ignore-eol".as_slice(),
+            [first, second] => same_in_child(first) && same_in_child(second),
+            [flag, first, second] => {
+                flag == b"--ignore-eol".as_slice() && same_in_child(first) && same_in_child(second)
+            }
             _ => false,
         },
         b"true" | b"false" | b"echo" | b"echo_append" => true,
         // A `-` argument reads stdin, and no argument prints the usage text.
-        _ => !rest.is_empty() && rest.iter().all(|file| file != b"-".as_slice()),
+        _ => {
+            !rest.is_empty()
+                && rest
+                    .iter()
+                    .all(|file| file != b"-".as_slice() && same_in_child(file))
+        }
     }
 }
 
@@ -392,9 +401,10 @@ impl Host for InProcessToolEHost {
         }
     }
 
+    // A bounded request goes to the inner host, which stops reading at the limit.
+    // The in-process run would buffer the whole output first.
     fn run_bounded(&self, req: &RunRequest, limit: usize) -> HostResult<RunOutput> {
-        self.run_bounded_in_process(req, limit, &mut |_, _| {})
-            .unwrap_or_else(|| self.inner.run_bounded(req, limit))
+        self.inner.run_bounded(req, limit)
     }
 
     fn run_bounded_confined(
@@ -403,8 +413,7 @@ impl Host for InProcessToolEHost {
         limit: usize,
         scope: WriteScope<'_>,
     ) -> HostResult<RunOutput> {
-        self.run_bounded_in_process(req, limit, &mut |_, _| {})
-            .unwrap_or_else(|| self.inner.run_bounded_confined(req, limit, scope))
+        self.inner.run_bounded_confined(req, limit, scope)
     }
 
     fn run_bounded_streaming(
@@ -413,8 +422,7 @@ impl Host for InProcessToolEHost {
         limit: usize,
         on_output: &mut dyn FnMut(Stream, &[u8]),
     ) -> HostResult<RunOutput> {
-        self.run_bounded_in_process(req, limit, on_output)
-            .unwrap_or_else(|| self.inner.run_bounded_streaming(req, limit, on_output))
+        self.inner.run_bounded_streaming(req, limit, on_output)
     }
 
     fn run_bounded_confined_streaming(
@@ -424,11 +432,8 @@ impl Host for InProcessToolEHost {
         scope: WriteScope<'_>,
         on_output: &mut dyn FnMut(Stream, &[u8]),
     ) -> HostResult<RunOutput> {
-        self.run_bounded_in_process(req, limit, on_output)
-            .unwrap_or_else(|| {
-                self.inner
-                    .run_bounded_confined_streaming(req, limit, scope, on_output)
-            })
+        self.inner
+            .run_bounded_confined_streaming(req, limit, scope, on_output)
     }
 
     fn run_with_timeout_signal(

@@ -367,31 +367,34 @@ pub(crate) fn process_environment(environment: &mut Vec<(BString, BString)>) {
     environment.retain(|(name, _)| keep_process_variable(name));
 }
 
+/// Shell and job metadata that the fingerprint of a certified tool request
+/// ([`process_environment_fingerprint`]) leaves out.
+pub(crate) const SESSION_VARIABLES: &[&[u8]] = &[
+    b"PWD",
+    b"OLDPWD",
+    b"SHLVL",
+    b"_",
+    b"TERM_SESSION_ID",
+    b"ITERM_SESSION_ID",
+    b"XDG_SESSION_ID",
+    b"GITHUB_RUN_ID",
+    b"GITHUB_RUN_NUMBER",
+    b"GITHUB_RUN_ATTEMPT",
+    b"CI_JOB_ID",
+    b"CI_PIPELINE_ID",
+    b"BUILDKITE_BUILD_ID",
+    b"CIRCLE_BUILD_NUM",
+    b"RCMAKE_PROBE_PURITY_LOG",
+    b"RCMAKE_MEASURE_PROBE_INTERVALS",
+    b"RCMAKE_MEASURE_PRELUDE",
+    b"RCMAKE_NO_PRELUDE_REUSE",
+    b"RCMAKE_NO_PRELUDE_CACHE",
+    b"RCMAKE_PROBE_JOBS",
+    b"RCMAKE_PROBE_CACHE_DIR",
+];
+
 fn keep_process_variable(name: &[u8]) -> bool {
-    !matches!(
-        name,
-        b"PWD"
-            | b"OLDPWD"
-            | b"SHLVL"
-            | b"_"
-            | b"TERM_SESSION_ID"
-            | b"ITERM_SESSION_ID"
-            | b"XDG_SESSION_ID"
-            | b"GITHUB_RUN_ID"
-            | b"GITHUB_RUN_NUMBER"
-            | b"GITHUB_RUN_ATTEMPT"
-            | b"CI_JOB_ID"
-            | b"CI_PIPELINE_ID"
-            | b"BUILDKITE_BUILD_ID"
-            | b"CIRCLE_BUILD_NUM"
-            | b"RCMAKE_PROBE_PURITY_LOG"
-            | b"RCMAKE_MEASURE_PROBE_INTERVALS"
-            | b"RCMAKE_MEASURE_PRELUDE"
-            | b"RCMAKE_NO_PRELUDE_REUSE"
-            | b"RCMAKE_NO_PRELUDE_CACHE"
-            | b"RCMAKE_PROBE_JOBS"
-            | b"RCMAKE_PROBE_CACHE_DIR"
-    )
+    !SESSION_VARIABLES.contains(&name)
 }
 
 /// Return `true` for a variable that selects only the message language of a tool.

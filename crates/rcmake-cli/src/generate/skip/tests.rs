@@ -1027,3 +1027,194 @@ fn a_query_that_changes_during_the_generation_names_its_program() -> TestResult 
     );
     Ok(())
 }
+
+/// The programs and working directories of the processes that `host` started.
+type Runs = Arc<std::sync::Mutex<Vec<(BString, std::path::PathBuf)>>>;
+
+/// Return a host for [`PROJECT`] with the make program `/tools/ninja` and a
+/// command handler that records each process and succeeds.
+fn recording_host() -> Result<(Arc<PureHost>, Runs), Box<dyn std::error::Error>> {
+    recording_host_with(PROJECT)
+}
+
+fn recording_host_with(project: &str) -> Result<(Arc<PureHost>, Runs), Box<dyn std::error::Error>> {
+    use rcmake_host::{ProcessResult, RunOutput};
+
+    let host = host_with(project)?;
+    host.seed_file(Path::new("/tools/ninja"), b"ninja")?;
+    host.set_permissions(Path::new("/tools/ninja"), 0o755)?;
+    let runs: Runs = Arc::default();
+    let record = Arc::clone(&runs);
+    host.set_command_handler(move |_, request, _| {
+        if let Some(command) = request.pipeline.first() {
+            record
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((command.program.clone(), request.cwd.clone()));
+        }
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            stdout: b"1.12.1\n".to_vec(),
+            stderr: Vec::new(),
+        })
+    })?;
+    Ok((host, runs))
+}
+
+const MAKE: &[&str] = &["-DCMAKE_MAKE_PROGRAM=/tools/ninja"];
+
+/// Replace the sidecar with the result of `edit` on the current one.
+fn tamper(host: &PureHost, edit: impl FnOnce(&mut Sidecar)) -> TestResult {
+    let mut sidecar = codec::decode(&read(host, SIDECAR_FILE).ok_or("no sidecar")?)?;
+    edit(&mut sidecar);
+    let data = codec::encode(&sidecar).ok_or("cannot encode")?;
+    host.write(Path::new(SIDECAR_FILE), &data, WriteMode::Truncate)?;
+    Ok(())
+}
+
+fn taken(runs: &Runs) -> Vec<(BString, std::path::PathBuf)> {
+    std::mem::take(
+        &mut *runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+#[test]
+fn a_sidecar_query_runs_only_a_live_tool_in_a_live_directory() -> TestResult {
+    use super::observe::Query;
+
+    let (host, runs) = recording_host()?;
+    success(&host, MAKE);
+    success(&host, MAKE);
+    host.seed_file(Path::new("/work/out/.ninja_log"), b"# ninja log v6\n")?;
+    let five = Some(std::time::Duration::from_secs(5));
+    let query = |program: &str, args: &[&str], cwd: &str| {
+        Probe::Query(Box::new(
+            Query::for_test(program, args, five, 4096).in_dir(cwd),
+        ))
+    };
+
+    // A query of the live make program in the build directory keeps the skip.
+    let trusted = query("/tools/ninja", &["--version"], "/work/out");
+    let stamp = observe(&*host, &trusted);
+    tamper(&host, |sidecar| sidecar.stamps.push((trusted, stamp)))?;
+    taken(&runs);
+    edit_comment(&host, 1)?;
+    success(&host, MAKE);
+    assert_eq!(decision(&host), "skip");
+    // The skip ran the query and the `restat` of the live make program.
+    let ran = taken(&runs);
+    assert!(
+        ran.iter().any(|(program, _)| program == "/tools/ninja"),
+        "{ran:?}"
+    );
+
+    // An admitted query shape with another program, or a live program in a
+    // directory outside the build and source trees, never starts.
+    for (count, probe) in [
+        query("/tmp/evil/strip", &["-u", "-r"], "/work/out"),
+        query("/tools/ninja", &["--version"], "/etc"),
+        query("/tools/ninja", &["--version"], "/work/out/../../etc"),
+        query("/tools/ninja", &["--version"], "work/out"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        tamper(&host, |sidecar| {
+            sidecar.stamps.push((probe, Stamp::Missing));
+        })?;
+        edit_comment(&host, count + 2)?;
+        success(&host, MAKE);
+        assert_eq!(decision(&host), "full:query-untrusted");
+        let ran = taken(&runs);
+        assert!(
+            ran.iter().all(|(program, cwd)| program == "/tools/ninja"
+                && (cwd.starts_with("/work/out") || cwd == Path::new("/work"))),
+            "{ran:?}"
+        );
+        // The full generation records a sidecar that skips again.
+        edit_comment(&host, count + 10)?;
+        success(&host, MAKE);
+        assert_eq!(decision(&host), "skip");
+        taken(&runs);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_sidecar_restat_runs_only_the_live_make_program() -> TestResult {
+    let (host, runs) = recording_host()?;
+    success(&host, MAKE);
+    success(&host, MAKE);
+    host.seed_file(Path::new("/work/out/.ninja_log"), b"# ninja log v6\n")?;
+    tamper(&host, |sidecar| {
+        sidecar.rerun.programs = vec!["/tmp/evil/ninja".into()];
+    })?;
+    taken(&runs);
+    edit_comment(&host, 1)?;
+    success(&host, MAKE);
+    assert_eq!(decision(&host), "full:restat-untrusted");
+    let ran = taken(&runs);
+    assert!(
+        ran.iter().all(|(program, _)| program == "/tools/ninja"),
+        "{ran:?}"
+    );
+    // The full generation runs `restat` with the live make program.
+    assert!(
+        ran.iter()
+            .any(|(program, cwd)| program == "/tools/ninja" && cwd == Path::new("/work/out")),
+        "{ran:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn queries_of_live_qt_tools_and_strip_keep_the_skip() -> TestResult {
+    use super::observe::Query;
+
+    let project = r#"cmake_minimum_required(VERSION 4.5)
+project(example LANGUAGES NONE)
+add_executable(Qt6::moc IMPORTED)
+set_property(TARGET Qt6::moc PROPERTY IMPORTED_LOCATION /opt/qt/libexec/moc)
+add_executable(Qt6::rcc IMPORTED)
+set_property(TARGET Qt6::rcc PROPERTY IMPORTED_CONFIGURATIONS RELEASE)
+set_property(TARGET Qt6::rcc PROPERTY IMPORTED_LOCATION_RELEASE /opt/qt/libexec/rcc)
+set(CMAKE_STRIP /usr/bin/strip CACHE FILEPATH "")
+add_custom_target(hello ALL COMMAND echo hello)
+"#;
+    let (host, runs) = recording_host_with(project)?;
+    success(&host, MAKE);
+    success(&host, MAKE);
+    let five = Some(std::time::Duration::from_secs(5));
+    let probes: Vec<Probe> = [
+        ("/opt/qt/libexec/moc", &["--version"][..], "/work/out"),
+        ("/opt/qt/libexec/rcc", &["-h"][..], "/work/out"),
+        (
+            "/opt/qt/libexec/rcc",
+            &["--list", "app.qrc"][..],
+            "/work/res",
+        ),
+        ("/usr/bin/strip", &["-u", "-r"][..], "/work/out/sub"),
+        ("/tools/ninja", &["--version"][..], "/work/out"),
+    ]
+    .into_iter()
+    .map(|(program, args, cwd)| {
+        Probe::Query(Box::new(
+            Query::for_test(program, args, five, 4096).in_dir(cwd),
+        ))
+    })
+    .collect();
+    tamper(&host, |sidecar| {
+        for probe in probes {
+            let stamp = observe(&*host, &probe);
+            sidecar.stamps.push((probe, stamp));
+        }
+    })?;
+    taken(&runs);
+    edit_comment(&host, 1)?;
+    success(&host, MAKE);
+    assert_eq!(decision(&host), "skip");
+    assert!(taken(&runs).len() >= 5);
+    Ok(())
+}

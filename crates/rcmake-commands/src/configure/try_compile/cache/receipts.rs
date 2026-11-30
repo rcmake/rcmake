@@ -91,17 +91,22 @@ pub(in crate::configure) struct ReceiptPlan {
     pub(in crate::configure) key_check: Option<KeyCheck>,
 }
 
-/// A private copy of a program, for a program that the caller removes when the
-/// command returns. The profile and the `checks` of the plan name the copy.
+/// A new directory for the certifying run, with an optional private copy of the
+/// program, for a program that the caller removes when the command returns. The
+/// profile and the `checks` of the plan name the copy.
 ///
-/// The certifier writes the copy just before the certifying run and removes its
-/// directory after the run, so a certification that never starts leaves no file.
+/// The certifying run starts in the directory. Without a copy, the directory
+/// stays empty, so the certifying run sees another working directory than the
+/// live run.
+///
+/// The certifier writes the directory just before the certifying run and removes
+/// it after the run, so a certification that never starts leaves no file.
 pub(in crate::configure) struct Staged {
-    /// A new directory for the copy. The certifying run starts in it.
+    /// A new directory in [`stage_dir`]. The certifying run starts in it.
     pub(in crate::configure) dir: PathBuf,
-    /// The path of the copy in `dir`.
-    pub(in crate::configure) program: PathBuf,
-    /// The program bytes. `checks` holds their digest.
+    /// The path of the copy in `dir`, or `None` to run the program of the request.
+    pub(in crate::configure) program: Option<PathBuf>,
+    /// The program bytes, empty without a copy. `checks` holds their digest.
     pub(in crate::configure) bytes: Vec<u8>,
 }
 
@@ -111,8 +116,9 @@ impl Staged {
         u64::try_from(self.bytes.len()).unwrap_or(u64::MAX)
     }
 
-    /// Write the copy, and register its directory in `gate` first. Return `None`
-    /// if the configure abandoned the certifier or on a host error.
+    /// Write the directory and the copy, and register the directory in `gate`
+    /// first. Return `None` if the configure abandoned the certifier or on a host
+    /// error.
     ///
     /// The returned guard removes the directory. The write holds the lock of
     /// `gate`, so the end of the configure removes a directory that this write
@@ -125,14 +131,12 @@ impl Staged {
             }
             state.staged.push(self.dir.clone());
             host.create_dir_all(&self.dir)
-                .and_then(|()| {
-                    host.write(
-                        &self.program,
-                        &self.bytes,
-                        rcmake_host::WriteMode::CreateNew,
-                    )
+                .and_then(|()| match &self.program {
+                    Some(program) => host
+                        .write(program, &self.bytes, rcmake_host::WriteMode::CreateNew)
+                        .and_then(|()| host.set_permissions(program, 0o700)),
+                    None => Ok(()),
                 })
-                .and_then(|()| host.set_permissions(&self.program, 0o700))
                 .is_ok()
         };
         let guard = StagedDir {
@@ -146,12 +150,58 @@ impl Staged {
     /// The request of the certifying run: the copy, started in its directory.
     fn request(&self, request: &RunRequest) -> RunRequest {
         let mut staged = request.clone();
-        if let Some(command) = staged.pipeline.first_mut() {
-            command.program = rcmake_host::path::from_native(&self.program);
+        if let Some(program) = &self.program
+            && let Some(command) = staged.pipeline.first_mut()
+        {
+            command.program = rcmake_host::path::from_native(program);
         }
         staged.cwd = self.dir.clone();
         staged
     }
+}
+
+/// The number of the next [`stage_dir`] of this process.
+static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+
+/// Return a new path for a [`Staged`] directory of the store of `config`:
+/// `<canonical root>/tmp/receipt-<kind><pid>-<time>-<count>`, where `kind` is
+/// empty or ends with `-`. The garbage collection of the store removes a
+/// `tmp/receipt-*` directory that is older than one hour.
+pub(in crate::configure) fn stage_dir(
+    host: &dyn Host,
+    config: &StoreConfig,
+    kind: &str,
+) -> PathBuf {
+    let writable = config.mode == StoreMode::ReadWrite;
+    let time = host.now();
+    stage_parent(host, &config.root, writable).join(format!(
+        "receipt-{kind}{}-{}-{}-{}",
+        host.system().pid,
+        time.secs,
+        time.nanos,
+        NEXT_STAGE.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// Return the directory that holds the [`Staged`] directories of the store at
+/// `root`: the canonical path of `<root>/tmp`. If `writable`, make the directory
+/// first. A store that is not writable never certifies, so it makes no copy.
+///
+/// The Seatbelt profile of the certifying run allows the execution of one exact
+/// path. On macOS, `/tmp` is a link to `/private/tmp`, and the kernel checks the
+/// resolved path. Thus a copy under a path with a link would always get a
+/// declined receipt. If the directory cannot be made or resolved, the result
+/// is `<root>/tmp`, and the certification of the copy fails without a receipt.
+pub(in crate::configure) fn stage_parent(
+    host: &dyn Host,
+    root: &std::path::Path,
+    writable: bool,
+) -> PathBuf {
+    let parent = root.join("tmp");
+    if writable && host.create_dir_all(&parent).is_err() {
+        return parent;
+    }
+    host.canonicalize(&parent).unwrap_or(parent)
 }
 
 /// The registered directory of a written [`Staged`] copy. The drop removes the
@@ -278,6 +328,10 @@ pub(in crate::configure) fn run(
     let Ok(result) = &output else {
         return Some((output, ReceiptUse::Live));
     };
+    // Output above the limit can never certify, so it is not copied or queued.
+    if result.stdout.len().saturating_add(result.stderr.len()) > MAX_PROCESS_RECEIPT_BYTES {
+        return Some((output, ReceiptUse::Live));
+    }
     let job = Certification {
         key,
         config,
@@ -423,7 +477,7 @@ impl Certifier {
     }
 
     /// Certify on the calling thread (`true`) or on the background thread.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(in crate::configure) fn set_foreground(&self, foreground: bool) {
         self.foreground.store(foreground, Ordering::Relaxed);
     }
@@ -549,7 +603,7 @@ impl Certifier {
     /// Wait until the background thread certified each queued request. Tests use
     /// this to see the receipts of the background mode. A later miss starts a new
     /// thread.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(in crate::configure) fn join(&self) {
         self.close(Duration::from_secs(60));
     }
@@ -783,7 +837,7 @@ mod tests {
         let _ = host.remove_dir_all(&base);
         let staged = |name: &str| Staged {
             dir: base.join(name),
-            program: base.join(name).join("program"),
+            program: Some(base.join(name).join("program")),
             bytes: b"bytes".to_vec(),
         };
         let gate = Gate::default();

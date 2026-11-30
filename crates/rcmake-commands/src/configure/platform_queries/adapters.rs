@@ -28,19 +28,23 @@
 //!
 //! The `git` key binds the working directory, and `PWD` when it names that
 //! directory, because `git` prints paths below it. A Python snippet that cannot
-//! name the working directory gets a key without it: the key binds the entries of
-//! the working directory that Python can import (`sys.path[0]`). So two build
-//! directories with the same such entries share a receipt, and a new `sys.py` in
-//! either of them gives another key. The sandbox refuses reads of the module files
-//! there, so the certifying run of an import from the working directory fails. A
-//! package directory without `__init__.py` needs no read, so the key also binds the
-//! working directory if the snippet names such an entry. An adapter never accepts `cmake`, `rcmake`, `ctest`,
+//! name the working directory gets a key that binds the entries of the working
+//! directory that Python can import (`sys.path[0]`). If no such entry can change
+//! an import, the key leaves out the directory: the snippet names no package
+//! directory there, and no module file is there. Then the certifying run starts
+//! in a new empty directory with a path of another length, and with other values
+//! of the shell session variables. Output that depends on the directory or on
+//! these variables in any way differs between the two runs, so its receipt is
+//! declined. So two build directories without such entries share a receipt, and
+//! a new `sys.py` in either of them gives another key that binds the directory.
+//! An adapter never accepts `cmake`, `rcmake`, `ctest`,
 //! or `cpack`, a request with an input or output file, or a request that echoes
 //! its output. The live run always uses the request of the caller unchanged.
 //! Only the certifying sandboxed run captures an inherited standard error.
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use rcmake_base::BString;
 use rcmake_eval::Cx;
@@ -50,10 +54,11 @@ use rcmake_host::{
 };
 use rcmake_store::{Digest, Domain, InputStamp, KeyHasher, Trace, TraceMemo, TreePolicy};
 
+use super::super::try_compile::active::ProbeRuntime;
 use super::super::try_compile::cache::receipts::{
-    self, KeyCheck, ReceiptPlan, ReceiptUse, entries_or_missing, file_or_missing,
+    self, KeyCheck, ReceiptPlan, ReceiptUse, Staged, entries_or_missing, file_or_missing,
 };
-use super::super::try_compile::plan::process_environment_fingerprint;
+use super::super::try_compile::plan::{SESSION_VARIABLES, process_environment_fingerprint};
 
 /// Largest number of stamps for the references of one repository.
 const MAX_REFERENCE_STAMPS: usize = 512;
@@ -351,12 +356,16 @@ enum Location {
     Exact,
     /// A Python query that cannot name its working directory. The key binds the
     /// digest of the importable entries of the working directory (`None` if it
-    /// cannot be listed), and the directory if the snippet names an importable
-    /// entry that is not a file (`named`) or if the listing failed.
+    /// cannot be listed).
+    ///
+    /// If `relocated`, no entry there can change an import: the snippet names no
+    /// importable directory, and no module file is there. The key then leaves out
+    /// the directory, and the certifying run starts in a new empty directory
+    /// with a path of another length. Otherwise the key binds the directory.
     Imports {
         cwd: PathBuf,
         imports: Option<Digest>,
-        named: bool,
+        relocated: bool,
     },
     /// A `git` query: the working directory, and `PWD` when it names that directory.
     Repository { pwd: Option<BString> },
@@ -370,17 +379,19 @@ impl Location {
                     return Self::Exact;
                 };
                 let imports = python_imports(host, &request.cwd);
-                let named = imports.as_ref().is_some_and(|(_, entries)| {
-                    entries.iter().any(|entry| {
-                        entry.kind != FileKind::File
+                // A package directory without `__init__.py` needs a name in the
+                // snippet. Every other importable entry can change an import.
+                let relocated = imports.as_ref().is_some_and(|(_, entries)| {
+                    entries.iter().all(|entry| {
+                        python_identifier_dir(entry)
                             && std::str::from_utf8(&entry.name)
-                                .is_ok_and(|name| names.contains(name))
+                                .is_ok_and(|name| !names.contains(name))
                     })
                 });
                 Self::Imports {
                     cwd: request.cwd.clone(),
                     imports: imports.map(|(digest, _)| digest),
-                    named,
+                    relocated,
                 }
             }
             Family::Git => {
@@ -465,6 +476,23 @@ pub(super) fn run(
     let digest = receipts::content_digest(cx, &program.canonical)?;
     let location = Location::of(host, &family, request, &command.args);
     let key = key(host, &family, &program, digest, request, &location);
+    // The key of an `Imports` query leaves out the shell session variables, and
+    // a relocated key leaves out the working directory. The certifying run gets
+    // other values for them, so output that depends on them is declined.
+    let mut staged = None;
+    if let Location::Imports { relocated, .. } = &location {
+        if *relocated {
+            let runtime = cx.session_data::<Arc<ProbeRuntime>>()?;
+            staged = Some(Staged {
+                dir: probe_cwd(host, runtime.store_config(), request),
+                program: None,
+                bytes: Vec::new(),
+            });
+        }
+        let pwd = staged.as_ref().map(|staged| staged.dir.as_path());
+        session_sentinels(&mut certifying.env, pwd);
+    }
+    let probe = staged.as_ref().map(|staged| staged.dir.clone());
     let mut live = || host.run(request, &mut |_, _| {});
     let request = request.clone();
     receipts::run(
@@ -473,15 +501,64 @@ pub(super) fn run(
         &certifying,
         Box::new(move |live_host, memo| {
             let mut plan = match family {
-                Family::Python => python_plan(live_host, memo, &program, &request, &location),
+                Family::Python => python_plan(
+                    live_host,
+                    memo,
+                    &program,
+                    &request,
+                    &location,
+                    probe.as_deref(),
+                ),
                 Family::Git => git_plan(live_host, memo, &program, &request),
             }?;
             plan.key_check = location.key_check();
             Some(plan)
         }),
-        None,
+        staged,
         &mut live,
     )
+}
+
+/// Return a new path for the empty working directory of a relocated certifying
+/// run. Its length differs from the length of each spelling of the working
+/// directory of `request`, so even output that only measures the directory
+/// differs.
+fn probe_cwd(host: &dyn Host, config: &rcmake_store::StoreConfig, request: &RunRequest) -> PathBuf {
+    let mut dir = receipts::stage_dir(host, config, "cwd-");
+    let lengths = [
+        Some(request.cwd.as_os_str().len()),
+        host.canonicalize(&request.cwd)
+            .ok()
+            .map(|cwd| cwd.as_os_str().len()),
+    ];
+    while lengths.contains(&Some(dir.as_os_str().len())) {
+        dir.as_mut_os_string().push("-x");
+    }
+    dir
+}
+
+/// Give each shell session variable ([`SESSION_VARIABLES`]) of the certifying
+/// environment `env` another value than the live run: `PWD` names `pwd` if
+/// given, and each other variable gets a suffix, or a value if it is absent.
+fn session_sentinels(env: &mut Vec<(BString, BString)>, pwd: Option<&Path>) {
+    for name in SESSION_VARIABLES {
+        let current = env.iter().position(|(key, _)| key == *name);
+        let value: BString = match (*name, pwd) {
+            (b"PWD", Some(dir)) => path::from_native(dir),
+            _ => {
+                let mut value = current
+                    .and_then(|index| env.get(index))
+                    .map(|(_, value)| value.to_vec())
+                    .unwrap_or_default();
+                value.extend_from_slice(b"-rcmake-probe");
+                value.into()
+            }
+        };
+        match current.and_then(|index| env.get_mut(index)) {
+            Some(entry) => entry.1 = value,
+            None => env.push(((*name).into(), value)),
+        }
+    }
 }
 
 fn key(
@@ -513,11 +590,13 @@ fn key(
             key.field(8, cwd.as_slice());
             key.field(9, receipts::environment_digest(&request.env).as_bytes());
         }
-        Location::Imports { imports, named, .. } => {
+        Location::Imports {
+            imports, relocated, ..
+        } => {
             if let Some(digest) = imports {
                 key.field(12, digest.as_bytes());
             }
-            if *named || imports.is_none() {
+            if !relocated {
                 key.field(8, cwd.as_slice());
             }
             key.field(13, process_environment_fingerprint(&request.env).as_bytes());
@@ -910,6 +989,7 @@ fn python_plan(
     program: &Program,
     request: &RunRequest,
     location: &Location,
+    probe_cwd: Option<&Path>,
 ) -> Option<ReceiptPlan> {
     // A working directory that cannot be listed has no stamp and no key digest,
     // so a new module in it would not miss.
@@ -978,11 +1058,12 @@ fn python_plan(
     // new module there changes imports. The key binds its importable entries,
     // or the stamps bind its listing.
     let cwd = host.canonicalize(&request.cwd).ok()?;
-    profile.allow_list(&cwd).ok()?;
-    // The key of an `Imports` query does not bind the working directory, so a
-    // receipt can replace a run in another directory. The snippet can still
-    // print the directory without a location name, for example through
-    // `site.makepath('.')`. Such output must not replay in another directory.
+    // A relocated certifying run starts in a new empty directory instead.
+    profile.allow_list(probe_cwd.unwrap_or(&cwd)).ok()?;
+    // The key of a relocated `Imports` query does not bind the working
+    // directory, so a receipt can replace a run in another directory. The
+    // snippet can still print the directory without a location name, for
+    // example through `site.makepath('.')`. Such output must not replay.
     let mut forbidden = Vec::new();
     match location {
         Location::Exact => stamps.push(entries_or_missing(host, &cwd)?),
@@ -1359,7 +1440,15 @@ fn python_importable(entry: &rcmake_host::DirEntry) -> bool {
     {
         return true;
     }
+    python_identifier_dir(entry)
+}
+
+/// Return `true` for a directory entry that is not a file and has the name of a
+/// Python identifier: a package, or a link to one.
+fn python_identifier_dir(entry: &rcmake_host::DirEntry) -> bool {
+    let name = entry.name.as_slice();
     entry.kind != FileKind::File
+        && name != b"__pycache__"
         && name
             .first()
             .is_some_and(|first| first.is_ascii_alphabetic() || *first == b'_')

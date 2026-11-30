@@ -177,12 +177,13 @@ pub(super) fn compile_pdb_path(
 /// This is `cmGeneratorTarget::GetCompilePDBPath`. The file name comes from
 /// `COMPILE_PDB_NAME_<CONFIG>` or `COMPILE_PDB_NAME`, with `prefix` and
 /// `.pdb` added. A target that shares its precompiled header
-/// (`PRECOMPILE_HEADERS_REUSE_FROM`) uses the name of the target that makes
-/// the header. The directory is `cmGeneratorTarget::ComputePDBOutputDir` for
-/// `COMPILE_PDB`. Without a directory, a target that has well-defined output
-/// files uses its linker PDB directory. CMake writes no file name when the
-/// path is only a directory. `output_dir` is the absolute output directory of
-/// the target, for the `PDB` default.
+/// (`PRECOMPILE_HEADERS_REUSE_FROM`) uses the name and the output prefix of the
+/// target that makes the header ([`pch_reuse_target`]). The directory is
+/// `cmGeneratorTarget::ComputePDBOutputDir` for `COMPILE_PDB`. Without a
+/// directory, a target that has well-defined output files uses its linker PDB
+/// directory. CMake writes no file name when the path is only a directory.
+/// `output_dir` is the absolute output directory of the target, for the `PDB`
+/// default.
 pub(crate) fn ide_compile_pdb(
     model: &ProjectModel,
     target: &Target,
@@ -206,10 +207,7 @@ pub(crate) fn ide_compile_pdb(
         ..Default::default()
     };
     let upper = config.0.to_ascii_uppercase();
-    let reuse = target
-        .props
-        .get(b"PRECOMPILE_HEADERS_REUSE_FROM")
-        .and_then(|name| model.find_target(target.dir, name))
+    let reuse = pch_reuse_target(model, target, 0)
         .filter(|&owner| owner != id)
         .and_then(|owner| model.target(owner).map(|target| (owner, target)));
     let pch_reused = |owner_id: TargetId, owner: &Target| {
@@ -236,29 +234,32 @@ pub(crate) fn ide_compile_pdb(
             break;
         }
     }
-    let owner_prefix = if reuse.is_some() {
-        b"".as_slice()
-    } else {
-        prefix
+    // The name takes the output prefix of the target that makes the header.
+    let owner_prefix = match reuse {
+        Some((owner_id, _)) => usage.ide_artifacts(owner_id, config)?.1.prefix,
+        None => prefix.into(),
     };
     let shares_pch = reuse.is_some() || pch_reused(owner_id, owner);
     let name = name
         .or_else(|| shares_pch.then(|| owner.name.clone()))
-        .map(|name| BString::from([owner_prefix, name.as_slice(), b".pdb"].concat()));
+        .map(|name| BString::from([owner_prefix.as_slice(), name.as_slice(), b".pdb"].concat()));
+    // `ComputePDBOutputDir`: a target that shares a precompiled header always
+    // needs a compiler PDB directory. Without a property value, it is the
+    // support directory, with the configuration subdirectory of the generator.
     let shares_pch = reuse.is_some() || pch_reused(id, target);
-    let mut dir = pdb_output_dir(model, target, id, config, usage, b"COMPILE_PDB")?;
-    if dir.is_none() && shares_pch {
-        dir = Some(join(
+    let support = shares_pch.then(|| {
+        join(
             &model.dir(DirId::ROOT).binary_dir,
             &cmf_support_dir(model, target),
-        ));
-    }
+        )
+    });
+    let mut dir = pdb_output_dir(model, target, id, config, usage, b"COMPILE_PDB", support)?;
     let Some(name) = name else {
         return Ok(None);
     };
     if dir.is_none() && target.kind != TargetKind::ObjectLibrary {
         dir = Some(
-            pdb_output_dir(model, target, id, config, usage, b"PDB")?
+            pdb_output_dir(model, target, id, config, usage, b"PDB", None)?
                 .unwrap_or_else(|| output_dir.into()),
         );
     }
@@ -268,10 +269,35 @@ pub(crate) fn ide_compile_pdb(
     }))
 }
 
+/// Return the target that makes the precompiled header that `target` uses
+/// through `PRECOMPILE_HEADERS_REUSE_FROM`, or `None`.
+///
+/// This is `cmGeneratorTarget::GetPchReuseTarget`: the chain of reuses is
+/// followed to its end, and a provider with `DISABLE_PRECOMPILE_HEADERS`
+/// gives no reuse. `depth` limits a cycle, which CMake reports as an error.
+fn pch_reuse_target(model: &ProjectModel, target: &Target, depth: usize) -> Option<TargetId> {
+    const MAX_REUSE_DEPTH: usize = 64;
+    if depth > MAX_REUSE_DEPTH {
+        return None;
+    }
+    let name = target.props.get(b"PRECOMPILE_HEADERS_REUSE_FROM")?;
+    let provider_id = model.find_target(target.dir, name)?;
+    let provider = model.target(provider_id)?;
+    if provider
+        .props
+        .get(b"DISABLE_PRECOMPILE_HEADERS")
+        .is_some_and(|value| truth::is_on(value))
+    {
+        return None;
+    }
+    Some(pch_reuse_target(model, provider, depth.saturating_add(1)).unwrap_or(provider_id))
+}
+
 /// `cmGeneratorTarget::ComputePDBOutputDir` for the `<kind>_OUTPUT_DIRECTORY`
-/// properties, without the fallback directories. A Visual Studio generator
-/// adds the configuration subdirectory, except for a `_<CONFIG>` property and
-/// for a value that a generator expression changes.
+/// properties. A Visual Studio generator adds the configuration subdirectory,
+/// except for a `_<CONFIG>` property and for a value that a generator
+/// expression changes. If the properties give no directory, the result is the
+/// absolute directory `fallback` with the same configuration rule, or `None`.
 fn pdb_output_dir(
     model: &ProjectModel,
     target: &Target,
@@ -279,6 +305,7 @@ fn pdb_output_dir(
     config: &ConfigId,
     usage: &mut UsageResolver<'_>,
     kind: &[u8],
+    fallback: Option<BString>,
 ) -> Result<Option<BString>, ResolveError> {
     let ctx = rcmake_genex::EvalContext {
         config: config.clone(),
@@ -296,11 +323,13 @@ fn pdb_output_dir(
         let same = out == *value;
         (out, same)
     } else {
-        return Ok(None);
+        (BString::default(), true)
     };
-    if out.is_empty() {
-        return Ok(None);
-    }
+    let out = match (out.is_empty(), fallback) {
+        (false, _) => out,
+        (true, Some(fallback)) => fallback,
+        (true, None) => return Ok(None),
+    };
     let mut dir = crate::sources::absolute_path(&model.dir(target.dir).binary_dir, &out);
     if append_config && multi_config(model) && !config.0.is_empty() {
         dir = join(&dir, &config.0);

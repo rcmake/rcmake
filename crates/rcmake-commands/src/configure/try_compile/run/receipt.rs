@@ -14,11 +14,10 @@
 //! it. An output that differs because of the other path or directory gets a
 //! declined receipt.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use rcmake_eval::Cx;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use rcmake_host::sandbox::SeatbeltProfile;
 use rcmake_host::{HostResult, Output, ReadRange, RunOutput, RunRequest, path};
@@ -29,9 +28,6 @@ use super::super::cache::receipts::{self, ReceiptPlan, ReceiptUse, Staged};
 
 /// Largest executable that a certification copies. A larger one gets no receipt.
 const MAX_STAGED_BYTES: u64 = 16 * 1024 * 1024;
-
-/// The number of the next private copy of this process.
-static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
 
 /// Run the `try_run` executable through the receipt store.
 ///
@@ -98,16 +94,7 @@ pub(in crate::configure) fn run_with_use(
         .and_then(Path::file_name)
         .map(|name| name.as_encoded_bytes().to_vec())
         .filter(|name| name.starts_with(b"TryCompile-"));
-    let time = host.now();
-    let config = runtime.store_config();
-    let writable = config.mode == rcmake_store::StoreMode::ReadWrite;
-    let stage = stage_parent(host, &config.root, writable).join(format!(
-        "receipt-{}-{}-{}-{}",
-        host.system().pid,
-        time.secs,
-        time.nanos,
-        NEXT_STAGE.fetch_add(1, Ordering::Relaxed)
-    ));
+    let stage = receipts::stage_dir(host, runtime.store_config(), "");
     let copy = stage.join(executable.file_name()?);
     let forbidden: Vec<Vec<u8>> = probe_dir
         .iter()
@@ -149,28 +136,11 @@ pub(in crate::configure) fn run_with_use(
         }),
         Some(Staged {
             dir: stage,
-            program: copy,
+            program: Some(copy),
             bytes,
         }),
         live,
     )
-}
-
-/// Return the directory that holds the private copies of the store at `root`:
-/// the canonical path of `<root>/tmp`. If `writable`, make the directory first.
-/// A store that is not writable never certifies, so it makes no copy.
-///
-/// The Seatbelt profile of the certifying run allows the execution of one exact
-/// path. On macOS, `/tmp` is a link to `/private/tmp`, and the kernel checks the
-/// resolved path. Thus a copy under a path with a link would always get a
-/// declined receipt. If the directory cannot be made or resolved, the result
-/// is `<root>/tmp`, and the certification of the copy fails without a receipt.
-fn stage_parent(host: &dyn rcmake_host::Host, root: &Path, writable: bool) -> PathBuf {
-    let parent = root.join("tmp");
-    if writable && host.create_dir_all(&parent).is_err() {
-        return parent;
-    }
-    host.canonicalize(&parent).unwrap_or(parent)
 }
 
 #[cfg(all(test, unix))]
@@ -190,10 +160,13 @@ mod stage_tests {
         host.symlink(&base.join("real"), &link)?;
 
         // A read-only store makes no directory.
-        assert_eq!(super::stage_parent(&host, &link, false), link.join("tmp"));
+        assert_eq!(
+            super::receipts::stage_parent(&host, &link, false),
+            link.join("tmp")
+        );
         assert!(host.read_dir(&base.join("real"))?.is_empty());
 
-        let parent = super::stage_parent(&host, &link, true);
+        let parent = super::receipts::stage_parent(&host, &link, true);
         assert_eq!(parent, base.join("real/tmp"));
         assert!(!parent.starts_with(&link));
         let _ = host.remove_dir_all(&base);

@@ -22,6 +22,18 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 /// a sandboxed run, or `None` for a live run.
 type Behavior = dyn Fn(&PureHost, &str, &[BString], Option<&str>) -> RunOutput + Send + Sync;
 
+/// What a simulated program prints, from its working directory and environment.
+/// The last argument is `true` for a sandboxed run.
+type RequestBehavior = dyn Fn(&rcmake_host::RunRequest, bool) -> RunOutput + Send + Sync;
+
+/// A [`Behavior`] that also sees the request.
+type FullBehavior = dyn Fn(&PureHost, &str, &[BString], Option<&str>, &rcmake_host::RunRequest) -> RunOutput
+    + Send
+    + Sync;
+
+/// The working directories of the sandboxed runs.
+type SandboxDirs = Arc<std::sync::Mutex<Vec<std::path::PathBuf>>>;
+
 struct Fixture {
     host: Arc<PureHost>,
     interp: Interp,
@@ -51,7 +63,23 @@ impl Fixture {
         Self::with(behavior, true, "Darwin")
     }
 
+    fn seeing_requests(behavior: Arc<RequestBehavior>) -> HostResult<Self> {
+        Self::build(
+            Arc::new(move |_, _, _, sandbox, request| behavior(request, sandbox.is_some())),
+            true,
+            "Darwin",
+        )
+    }
+
     fn with(behavior: Arc<Behavior>, native_cache: bool, sysname: &str) -> HostResult<Self> {
+        Self::build(
+            Arc::new(move |host, program, args, sandbox, _| behavior(host, program, args, sandbox)),
+            native_cache,
+            sysname,
+        )
+    }
+
+    fn build(behavior: Arc<FullBehavior>, native_cache: bool, sysname: &str) -> HostResult<Self> {
         let host = Arc::new(PureHost::default());
         host.set_system(SystemInfo {
             sysname: sysname.into(),
@@ -93,14 +121,14 @@ impl Fixture {
                 assert_eq!(separator, "--");
                 let profile = std::str::from_utf8(profile).unwrap_or_default();
                 let program = std::str::from_utf8(program).unwrap_or_default();
-                return Ok(behavior(host, program, args, Some(profile)));
+                return Ok(behavior(host, program, args, Some(profile), request));
             }
             live_count.fetch_add(1, Ordering::Relaxed);
             if request.stderr == rcmake_host::Output::Inherit {
                 inherited_count.fetch_add(1, Ordering::Relaxed);
             }
             let program = std::str::from_utf8(&command.program).unwrap_or_default();
-            Ok(behavior(host, program, &command.args, None))
+            Ok(behavior(host, program, &command.args, None, request))
         })?;
         let mut interp = Interp::new(
             InterpConfig::new(
@@ -502,7 +530,8 @@ fn python_import_plans_forbid_the_working_directory_and_need_its_listing() -> Te
             ..
         }
     ));
-    let plan = super::python_plan(host, &memo, &program, &request, &location).ok_or("no plan")?;
+    let plan =
+        super::python_plan(host, &memo, &program, &request, &location, None).ok_or("no plan")?;
     // Both spellings of the working directory decline a receipt.
     assert!(plan.forbidden.contains(&b"/work/link".to_vec()));
     assert!(plan.forbidden.contains(&b"/work/real".to_vec()));
@@ -511,9 +540,9 @@ fn python_import_plans_forbid_the_working_directory_and_need_its_listing() -> Te
     let unlisted = super::Location::Imports {
         cwd: "/work/link".into(),
         imports: None,
-        named: false,
+        relocated: false,
     };
-    assert!(super::python_plan(host, &memo, &program, &request, &unlisted).is_none());
+    assert!(super::python_plan(host, &memo, &program, &request, &unlisted, None).is_none());
     assert!(super::python_imports(host, Path::new("/work/absent")).is_none());
     Ok(())
 }
@@ -678,6 +707,181 @@ fn a_cold_miss_returns_the_live_result_and_certifies_in_the_background() -> Test
             1,
             "a stopped certifier stored a receipt"
         );
+    }
+    Ok(())
+}
+
+/// A fixture whose Python prints `print` of the request, and that records the
+/// working directories of the sandboxed runs.
+fn python_seeing(
+    print: impl Fn(&rcmake_host::RunRequest) -> Vec<u8> + Send + Sync + 'static,
+) -> Result<(Fixture, SandboxDirs), Box<dyn std::error::Error>> {
+    let sandbox_dirs = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&sandbox_dirs);
+    let fixture = Fixture::seeing_requests(Arc::new(move |request, sandboxed| {
+        if sandboxed {
+            seen.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(request.cwd.clone());
+        }
+        ok(&print(request))
+    }))?;
+    fixture.program(PY)?;
+    fixture
+        .host
+        .seed_file(Path::new("/opt/py/3.12.1/lib/python3.12/os.py"), b"")?;
+    fixture.host.env_set(b"PWD", Some(b"/home/user"));
+    fixture.host.env_set(b"SHLVL", Some(b"2"));
+    for dir in ["/work/b1", "/work/build-two"] {
+        fixture.host.create_dir_all(Path::new(dir))?;
+    }
+    Ok((fixture, sandbox_dirs))
+}
+
+#[test]
+fn output_that_measures_the_working_directory_never_replays_in_another_directory() -> TestResult {
+    let length = |request: &rcmake_host::RunRequest| {
+        format!("{}\n", request.cwd.as_os_str().len()).into_bytes()
+    };
+    // A snippet that names `getcwd` binds the directory in the key.
+    let (mut fixture, _) = python_seeing(length)?;
+    let named = "import os; print(len(os.getcwd()))";
+    assert_eq!(fixture.run(&python_in("/work/b1", named))?.0, "8\n");
+    assert_eq!(
+        fixture.run(&python_in("/work/build-two", named))?,
+        ("15\n".into(), 1, 1)
+    );
+    // A snippet that reads the directory in a way the rules cannot see, such
+    // as `site.makepath('.')`. The certifying run starts in an empty directory
+    // with a path of another length, so the receipt is declined.
+    let (mut fixture, sandbox_dirs) = python_seeing(length)?;
+    let hidden = "import sys; print(sys.version)";
+    assert_eq!(
+        fixture.run(&python_in("/work/b1", hidden))?,
+        ("8\n".into(), 1, 1)
+    );
+    assert_eq!(
+        fixture.run(&python_in("/work/build-two", hidden))?,
+        ("15\n".into(), 1, 0)
+    );
+    assert_eq!(
+        fixture.run(&python_in("/work/b1", hidden))?,
+        ("8\n".into(), 1, 0)
+    );
+    let dirs = sandbox_dirs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let [dir] = dirs.as_slice() else {
+        return Err(format!("sandboxed runs: {dirs:?}").into());
+    };
+    assert!(dir.starts_with("/store/tmp"), "{dir:?}");
+    assert!(
+        dir.file_name()
+            .is_some_and(|name| name.as_encoded_bytes().starts_with(b"receipt-cwd-"))
+    );
+    assert_ne!(dir.as_os_str().len(), "/work/b1".len());
+    // The certifier removed the directory.
+    assert!(
+        fixture
+            .host
+            .read_dir(Path::new("/store/tmp"))
+            .unwrap_or_default()
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn output_that_reads_a_shell_session_variable_never_replays() -> TestResult {
+    for name in ["PWD", "SHLVL", "OLDPWD", "_"] {
+        let variable = BString::from(name);
+        let (mut fixture, _) = python_seeing(move |request| {
+            request
+                .env
+                .iter()
+                .find(|(key, _)| *key == variable)
+                .map(|(_, value)| value.to_vec())
+                .unwrap_or_default()
+        })?;
+        // The snippet reads the variable in a way the rules cannot see.
+        let hidden = python_in("/work/b1", "import sys; print(sys.version)");
+        assert_eq!(fixture.run(&hidden)?.1, 1, "{name}");
+        let (_, live, sandboxed) = fixture.run(&hidden)?;
+        assert_eq!((live, sandboxed), (1, 0), "{name}");
+    }
+    // A snippet that names `environ` binds the exact environment in the key.
+    let (mut fixture, _) = python_seeing(|request| {
+        request
+            .env
+            .iter()
+            .find(|(key, _)| key == "PWD")
+            .map(|(_, value)| value.to_vec())
+            .unwrap_or_default()
+    })?;
+    let named = python_in("/work/b1", "import os; print(os.environ.get('PWD', ''))");
+    assert_eq!(fixture.run(&named)?, ("/home/user".into(), 1, 1));
+    assert_eq!(fixture.run(&named)?, ("/home/user".into(), 0, 0));
+    fixture.host.env_set(b"PWD", Some(b"/elsewhere"));
+    assert_eq!(fixture.run(&named)?, ("/elsewhere".into(), 1, 1));
+    Ok(())
+}
+
+#[test]
+fn a_query_that_reads_no_location_replays_in_other_empty_build_directories() -> TestResult {
+    let (mut fixture, sandbox_dirs) = python_seeing(|_| b"(3, 12)\n".to_vec())?;
+    let version = "import sys; print(sys.version_info[:2])";
+    assert_eq!(
+        fixture.run(&python_in("/work/b1", version))?,
+        ("(3, 12)\n".into(), 1, 1)
+    );
+    // Another build directory, with a path of another length and other shell
+    // session variables, replays with no process.
+    fixture.host.env_set(b"PWD", Some(b"/work/build-two"));
+    fixture.host.env_set(b"SHLVL", Some(b"5"));
+    assert_eq!(
+        fixture.run(&python_in("/work/build-two", version))?,
+        ("(3, 12)\n".into(), 0, 0)
+    );
+    let dirs = sandbox_dirs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert!(
+        dirs.iter().all(|dir| dir.starts_with("/store/tmp")),
+        "{dirs:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn oversized_live_output_is_never_queued_for_certification() -> TestResult {
+    let big = rcmake_eval::journal::MAX_PROCESS_RECEIPT_BYTES + 1;
+    let mut fixture = Fixture::new(Arc::new(move |_, program, _, _| {
+        if program.ends_with("python3.12") {
+            ok(&vec![b'x'; big])
+        } else {
+            killed()
+        }
+    }))?;
+    fixture.program(PY)?;
+    fixture
+        .host
+        .seed_file(Path::new("/opt/py/3.12.1/lib/python3.12/os.py"), b"")?;
+    let runtime = fixture
+        .interp
+        .cx()
+        .session_data::<Arc<ProbeRuntime>>()
+        .cloned()
+        .ok_or("no probe runtime")?;
+    // In the foreground and in the background, the output above the limit
+    // starts no sandboxed run and stores no receipt.
+    for foreground in [true, false] {
+        runtime.certifier().set_foreground(foreground);
+        let (out, live, _) = fixture.run(PYTHON)?;
+        assert_eq!((out.len(), live), (big, 1));
+        runtime.certifier().join();
+        assert_eq!(fixture.sandboxed.load(Ordering::Relaxed), 0);
     }
     Ok(())
 }

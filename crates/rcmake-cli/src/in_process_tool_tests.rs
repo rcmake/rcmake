@@ -235,18 +235,88 @@ fn other_requests_go_to_the_inner_host() {
     let mut req = base;
     req.pipeline[0].program = "/opt/link/cmake".into();
     assert_eq!(code(&run(&host, &req)), 0);
+}
+
+#[test]
+fn a_repointed_link_goes_to_the_inner_host_at_once() {
+    let (pure, host) = host();
+    pure.seed_file(Path::new("/opt/other/cmake"), b"other binary")
+        .unwrap();
+    pure.create_dir_all(Path::new("/opt/link")).unwrap();
+    let link = Path::new("/opt/link/cmake");
+    pure.symlink(Path::new("/usr/local/bin/cmake"), link)
+        .unwrap();
+    let req = request(
+        "/opt/link/cmake",
+        &["-E", "compare_files", "a.txt", "same.txt"],
+    );
+    assert_eq!(code(&run(&host, &req)), 0);
+    // The link now names another `cmake`, which must start as a child.
+    pure.remove_file(link).unwrap();
+    pure.symlink(Path::new("/opt/other/cmake"), link).unwrap();
+    assert_eq!(code(&run(&host, &req)), SPAWNED);
+    // Back to this executable: in the process again.
+    pure.remove_file(link).unwrap();
+    pure.symlink(Path::new("/usr/local/bin/cmake"), link)
+        .unwrap();
+    assert_eq!(code(&run(&host, &req)), 0);
+}
+
+#[test]
+fn bounded_runs_go_to_the_inner_host() {
+    let (_, host) = host();
+    let req = request("/usr/local/bin/cmake", &["-E", "echo", "0123456789"]);
+    assert_eq!(code(&run(&host, &req)), 0);
+    let spawned = Ok(vec![ProcessResult::Exited(SPAWNED)]);
     assert_eq!(
-        host.run_bounded(&req, 1 << 20).map(|output| output.results),
-        Ok(vec![ProcessResult::Exited(0)])
+        host.run_bounded(&req, 4).map(|output| output.results),
+        spawned
+    );
+    assert_eq!(
+        host.run_bounded_streaming(&req, 4, &mut |_, _| {})
+            .map(|output| output.results),
+        spawned
     );
 }
 
 #[test]
-fn bounded_runs_apply_the_output_limit() {
+fn exit_codes_match_the_status_of_a_child() {
     let (_, host) = host();
-    let req = request("/usr/local/bin/cmake", &["-E", "echo", "0123456789"]);
-    assert!(host.run_bounded(&req, 4).is_err());
-    assert_eq!(host.run_bounded(&req, 64).unwrap().stdout, b"0123456789\n");
+    let mut args = vec!["-E", "md5sum"];
+    let names: Vec<String> = (0..256)
+        .map(|index| format!("missing{index}.txt"))
+        .collect();
+    args.extend(names.iter().map(String::as_str));
+    let output = run(&host, &request("/usr/local/bin/cmake", &args));
+    // The command returns 256, one for each missing file. A Unix status keeps
+    // only the low 8 bits.
+    assert_eq!(code(&output), if cfg!(windows) { 256 } else { 0 });
+}
+
+#[test]
+fn file_arguments_and_working_directories_that_can_differ_in_a_child_go_to_the_inner_host() {
+    let (_, host) = host();
+    let cmake = "/usr/local/bin/cmake";
+    let mut relative = request(cmake, &["-E", "compare_files", "a.txt", "same.txt"]);
+    relative.cwd = "work".into();
+    // The inner host gets the request, and the pure host refuses a relative
+    // working directory.
+    assert!(host.run(&relative, &mut |_, _| {}).is_err());
+    // On Windows, a path with a drive and no root, or a root and no drive,
+    // depends on the current directories of the process.
+    for arg in ["C:a.txt", "\\work\\a.txt"] {
+        let expected = if cfg!(windows) { SPAWNED } else { 1 };
+        for args in [
+            &["-E", "compare_files", arg, "same.txt"][..],
+            &["-E", "sha256sum", arg][..],
+        ] {
+            assert_eq!(
+                code(&run(&host, &request(cmake, args))),
+                expected,
+                "{args:?}"
+            );
+        }
+    }
 }
 
 #[test]

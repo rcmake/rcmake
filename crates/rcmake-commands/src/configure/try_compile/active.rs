@@ -377,7 +377,7 @@ impl ProbeRuntime {
     }
 
     /// Return the configured local cache store settings.
-    pub(super) fn store_config(&self) -> &StoreConfig {
+    pub(in crate::configure) fn store_config(&self) -> &StoreConfig {
         &self.store
     }
 
