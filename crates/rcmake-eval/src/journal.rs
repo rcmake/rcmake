@@ -33,7 +33,7 @@ pub use frame::{EncodeError, EncodeJson, JsonSink, ObjectWriter};
 #[cfg(feature = "replay")]
 pub use inputs::{ReplaySetupInputs, resolve_setup_file};
 #[cfg(feature = "replay")]
-pub use receipts::ReplayReceipts;
+pub use receipts::{MAX_PROCESS_RECEIPT_BYTES, ProcessReceipt, ReplayReceipts};
 
 #[cfg(feature = "replay")]
 pub use region::{

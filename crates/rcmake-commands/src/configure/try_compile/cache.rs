@@ -25,6 +25,7 @@ use super::plan::{
 use super::template::{PathBindings, Templated, round_trip_verify};
 
 mod compare_artifact;
+pub(in crate::configure) mod receipts;
 
 const MAX_ARTIFACT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ENTRY_BYTES: usize = 16 * 1024 * 1024;

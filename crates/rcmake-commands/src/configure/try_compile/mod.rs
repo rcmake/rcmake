@@ -274,7 +274,7 @@ fn probe(cx: &mut Cx<'_>, args: &[ExpandedArg], run: bool) -> CmdResult {
     if let Some(denial) = process_denial(cx.host()) {
         set_build_result(cx, build_var, &options, false, &denial);
         if let Some(var) = run_var {
-            run_executable(cx, &options, None, var, &denial);
+            run_executable(cx, &options, None, var, &denial, None);
         }
         if let Some(var) = options.one(b"COPY_FILE_ERROR") {
             cx.set_var(var, BString::default());
@@ -431,6 +431,7 @@ fn build_probe(
             );
         }
     };
+    inherit_ignored_diagnostics(cx.diag_state(), &mut seed.diag);
     let imports = match (probe_languages.as_deref(), target) {
         (Some(languages), Some(target)) => {
             imports::discover(cx, options, &seed, languages, target, run_var.is_some())?
@@ -633,6 +634,7 @@ fn apply_probe(
                 artifact.as_deref(),
                 var,
                 &output,
+                Some(&dirs.binary),
             ))
         }
     } else {
@@ -717,12 +719,49 @@ fn probe_cache(child: &mut Cx<'_>) -> BString {
     data
 }
 
+/// Ignore in the test project each diagnostic category that the caller ignores.
+///
+/// CMake applies this after the `CMAKE_FLAGS` warning options, so a caller
+/// with `-Wno-deprecated` sees no deprecation warning from a test project,
+/// such as one that a toolchain file gives.
+fn inherit_ignored_diagnostics(
+    parent: &rcmake_diag::DiagState,
+    child: &mut rcmake_diag::DiagState,
+) {
+    for category in DiagCategory::ALL {
+        if parent.get(category) == rcmake_diag::DiagAction::Ignore {
+            child.set(category, rcmake_diag::DiagAction::Ignore, false);
+        }
+    }
+}
+
+/// Return the file that `COPY_FILE` copies for the built `artifact`.
+///
+/// Emscripten writes a `.js` loader beside a `.wasm` file with the same stem,
+/// which holds the compiled code. CMake copies the `.wasm` file, because the
+/// clients of `COPY_FILE` read the `INFO:` strings in the compiled code.
+fn copy_source(host: &dyn Host, artifact: &Path) -> PathBuf {
+    let bytes = path::from_native(artifact);
+    if let Some(stem) = bytes.strip_suffix(b".js") {
+        let mut wasm = stem.to_vec();
+        wasm.extend_from_slice(b".wasm");
+        let wasm = path::to_native(&wasm);
+        if host.metadata(&wasm, rcmake_host::Follow::Yes).is_ok() {
+            return wasm;
+        }
+    }
+    artifact.to_path_buf()
+}
+
 fn copy_artifact(
     host: &dyn Host,
     artifact: Option<&Path>,
     destination: &Path,
 ) -> Result<(), HostError> {
-    let file = artifact.ok_or_else(|| HostError::unsupported("The build produced no artifact."))?;
+    let artifact =
+        artifact.ok_or_else(|| HostError::unsupported("The build produced no artifact."))?;
+    let file = copy_source(host, artifact);
+    let file = file.as_path();
     if let Some(parent) = destination.parent() {
         host.create_dir_all(parent)?;
     }
@@ -773,6 +812,117 @@ fn set_result(cx: &mut Cx<'_>, name: &[u8], value: BString, no_cache: bool) {
 fn split_byte(bytes: &[u8], byte: u8) -> Option<(&[u8], &[u8])> {
     let mut parts = bytes.splitn(2, |&value| value == byte);
     Some((parts.next()?, parts.next()?))
+}
+
+#[cfg(all(test, unix))]
+mod copy_and_diagnostic_tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use rcmake_diag::{DiagAction, DiagCategory, DiagState};
+    use rcmake_host::{Host, ProcessResult, PureHost, ReadRange, RunOutput, Stream};
+
+    use super::{copy_artifact, inherit_ignored_diagnostics};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn copy_file_takes_the_wasm_module_beside_an_emscripten_loader() -> TestResult {
+        let host = PureHost::default();
+        let dir = Path::new("/work/build/CMakeFiles/CMakeScratch/TryCompile-abc123");
+        host.seed_file(&dir.join("cmTC_foo.js"), b"loader")?;
+        host.seed_file(&dir.join("cmTC_foo.wasm"), b"\0asmINFO:size[4]")?;
+        let destination = Path::new("/work/build/out/copy.bin");
+        copy_artifact(&host, Some(&dir.join("cmTC_foo.js")), destination)?;
+        assert_eq!(
+            host.read(destination, ReadRange::All { limit: 64 })?,
+            b"\0asmINFO:size[4]"
+        );
+        // Without a sibling module, the loader itself is copied.
+        host.seed_file(&dir.join("cmTC_bar.js"), b"only loader")?;
+        copy_artifact(&host, Some(&dir.join("cmTC_bar.js")), destination)?;
+        assert_eq!(
+            host.read(destination, ReadRange::All { limit: 64 })?,
+            b"only loader"
+        );
+        // Only the exact `.js` suffix selects the module, as in CMake.
+        host.seed_file(&dir.join("cmTC_baz.JS"), b"upper")?;
+        host.seed_file(&dir.join("cmTC_baz.wasm"), b"module")?;
+        copy_artifact(&host, Some(&dir.join("cmTC_baz.JS")), destination)?;
+        assert_eq!(
+            host.read(destination, ReadRange::All { limit: 64 })?,
+            b"upper"
+        );
+        host.seed_file(&dir.join("cmTC_exe"), b"native")?;
+        copy_artifact(&host, Some(&dir.join("cmTC_exe")), destination)?;
+        assert_eq!(
+            host.read(destination, ReadRange::All { limit: 64 })?,
+            b"native"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_test_project_ignores_each_category_that_the_caller_ignores() {
+        let mut parent = DiagState::default();
+        parent.set(DiagCategory::Deprecated, DiagAction::Ignore, false);
+        // A `CMAKE_FLAGS` option that enables a category the caller ignores
+        // loses to the caller.
+        let mut child = DiagState::default();
+        child.set(DiagCategory::Deprecated, DiagAction::SendError, false);
+        child.set(DiagCategory::Policy, DiagAction::SendError, false);
+        inherit_ignored_diagnostics(&parent, &mut child);
+        assert_eq!(child.get(DiagCategory::Deprecated), DiagAction::Ignore);
+        assert_eq!(child.get(DiagCategory::Policy), DiagAction::SendError);
+        assert_eq!(child.get(DiagCategory::Author), DiagAction::Warn);
+        // A caller with the default state changes nothing.
+        let mut unchanged = DiagState::default();
+        inherit_ignored_diagnostics(&DiagState::default(), &mut unchanged);
+        assert_eq!(unchanged, DiagState::default());
+    }
+
+    fn deprecation_warnings(ignore: bool) -> Result<usize, Box<dyn std::error::Error>> {
+        let host = Arc::new(PureHost::default());
+        let root = PathBuf::from("/work");
+        host.seed_file(
+            &root.join("sub/CMakeLists.txt"),
+            b"cmake_minimum_required(VERSION 3.5)\nproject(Old NONE)\n",
+        )?;
+        let ignore = if ignore {
+            "cmake_diagnostic(SET CMD_DEPRECATED IGNORE)\n"
+        } else {
+            ""
+        };
+        host.seed_file(
+            &root.join("CMakeLists.txt"),
+            format!(
+                "cmake_minimum_required(VERSION 4.5)\n\
+                 project(Parent NONE)\n\
+                 {ignore}\
+                 try_compile(OLD_OK PROJECT Old SOURCE_DIR /work/sub BINARY_DIR /work/build/old \
+                 NO_CACHE NO_LOG)\n"
+            )
+            .as_bytes(),
+        )?;
+        host.set_command_handler(|_, _, _| {
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                ..RunOutput::default()
+            })
+        })?;
+        let mut interp = super::tests::interpreter(host.clone(), &root)?;
+        let outcome = interp.run_configure(&root, &root.join("build"), &[]);
+        let stderr = host.stream_bytes(Stream::Stderr).to_string();
+        assert_eq!(outcome.exit_code, 0, "{stderr}");
+        Ok(stderr.matches("Compatibility with CMake < 3.10").count())
+    }
+
+    #[test]
+    fn a_caller_that_ignores_deprecation_hides_it_in_the_test_project() -> TestResult {
+        assert_eq!(deprecation_warnings(false)?, 1);
+        assert_eq!(deprecation_warnings(true)?, 0);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

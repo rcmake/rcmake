@@ -15,6 +15,8 @@ use rcmake_resolve::{
 mod apple;
 pub(super) mod cross;
 mod file_generate;
+#[cfg(all(feature = "native", any(unix, windows)))]
+mod receipt;
 
 use super::args::Options;
 use super::child::ProbeProfile;
@@ -848,12 +850,18 @@ pub(super) struct RunResult {
     pub(super) stderr: Vec<u8>,
 }
 
+/// Run the `try_run` executable and set the result variables.
+///
+/// `probe_dir` is the binary directory of the test project. A receipt key
+/// names the executable relative to it, because a scratch directory has a new
+/// random name in each configure run.
 pub(super) fn run_executable(
     cx: &mut Cx<'_>,
     options: &Options<'_>,
     artifact: Option<&Path>,
     variable: &[u8],
     build_output: &[u8],
+    probe_dir: Option<&Path>,
 ) -> RunResult {
     let default_cwd = cx.host().initial_cwd();
     let working_dir = options
@@ -875,29 +883,38 @@ pub(super) fn run_executable(
             if let Some(dir) = &working_dir {
                 cx.host().create_dir_all(dir).ok()?;
             }
-            cx.host()
-                .run(
-                    &RunRequest {
-                        pipeline: vec![CommandSpec {
-                            program: program.clone(),
-                            args: args.to_vec(),
-                        }],
-                        cwd: working_dir.unwrap_or(default_cwd),
-                        env: cx.host().env_all(),
-                        stdin: Input::Null,
-                        stdout: Output::Capture,
-                        stderr: if combined {
-                            Output::SharedWithStdout
-                        } else {
-                            Output::Capture
-                        },
-                        timeout: Some(TIMEOUT),
-                        tee: false,
-                        default_error_mode: false,
-                    },
-                    &mut |_, _| {},
-                )
-                .ok()
+            let request = RunRequest {
+                pipeline: vec![CommandSpec {
+                    program: program.clone(),
+                    args: args.to_vec(),
+                }],
+                cwd: working_dir.unwrap_or(default_cwd),
+                env: cx.host().env_all(),
+                stdin: Input::Null,
+                stdout: Output::Capture,
+                stderr: if combined {
+                    Output::SharedWithStdout
+                } else {
+                    Output::Capture
+                },
+                timeout: Some(TIMEOUT),
+                tee: false,
+                default_error_mode: false,
+            };
+            let host = cx.host();
+            let live = || host.run(&request, &mut |_, _| {});
+            // An emulator runs the executable, so its own inputs are unknown.
+            #[cfg(all(feature = "native", any(unix, windows)))]
+            if !cross {
+                let mut live = live;
+                if let Some(output) = receipt::run(cx, &request, artifact, probe_dir, &mut live) {
+                    return output.ok();
+                }
+                return live().ok();
+            }
+            #[cfg(not(all(feature = "native", any(unix, windows))))]
+            let _ = probe_dir;
+            live().ok()
         })
     } else {
         None

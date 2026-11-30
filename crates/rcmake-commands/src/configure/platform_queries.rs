@@ -19,6 +19,7 @@ use super::try_compile::plan::{
     environment_fingerprint, process_environment, process_environment_fingerprint,
 };
 
+mod adapters;
 mod prefetch;
 mod receipts;
 
@@ -636,6 +637,17 @@ pub(crate) fn run(cx: &Cx<'_>, request: &RunRequest) -> Option<HostResult<RunOut
             }
         },
     ))
+}
+
+/// Run a read-only `execute_process` query through the native receipt store.
+///
+/// The tool, Python, and Git receipt families are in [`adapters`]. A certified
+/// receipt replaces the process. A miss runs the query live and also once under
+/// a Seatbelt sandbox to certify a receipt for later runs. Return `None` if no
+/// family admits the query or receipts are not active, so the caller runs the
+/// query in its usual way.
+pub(crate) fn receipted(cx: &Cx<'_>, request: &RunRequest) -> Option<HostResult<RunOutput>> {
+    adapters::run(cx, request).map(|(output, _)| output)
 }
 
 /// Admit `xcrun` only with a standard SDK and developer directory.
