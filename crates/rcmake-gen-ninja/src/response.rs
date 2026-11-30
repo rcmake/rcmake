@@ -16,7 +16,8 @@ pub(super) struct Settings<'a> {
     pub(super) model: Option<&'a ProjectModel>,
     pub(super) result: Option<&'a GenerationResult>,
     pub(super) force: bool,
-    dirs: HashMap<&'a [u8], DirId>,
+    /// The directory of each object and link output of the configuration.
+    pub(crate) dirs: HashMap<&'a [u8], DirId>,
 }
 
 pub(super) struct Response {

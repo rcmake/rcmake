@@ -533,7 +533,11 @@ impl Run {
     }
 
     fn invoke(&self) -> i32 {
-        let argv: Vec<_> = ["ctest", "-S", "/work/test.cmake", "-V"]
+        self.invoke_with("-V")
+    }
+
+    fn invoke_with(&self, verbosity: &str) -> i32 {
+        let argv: Vec<_> = ["ctest", "-S", "/work/test.cmake", verbosity]
             .into_iter()
             .map(BString::from)
             .collect();
@@ -744,5 +748,91 @@ fn ctest_memcheck_quiet_prints_only_the_summary() -> TestResult {
         "{stdout}"
     );
     assert!(!stdout.contains("Memory check project"), "{stdout}");
+    Ok(())
+}
+
+#[test]
+fn ctest_memcheck_prints_the_memory_check_command_before_the_test_command() -> TestResult {
+    let run = Run::new(
+        "set(CTEST_MEMORYCHECK_COMMAND /tools/valgrind)\n\
+         ctest_memcheck()",
+        "add_test(RunCMakeAgain /work/run --version)\n",
+    )?;
+    let code = run.invoke_with("-VV");
+    let stdout = run.stream(Stream::Stdout);
+    assert_eq!(code, 0, "{}{stdout}", run.stream(Stream::Stderr));
+    let options = "\"-q\" \"--tool=memcheck\" \"--leak-check=yes\" \
+                   \"--show-reachable=yes\" \"--num-callers=50\"";
+    for (index, name) in [(1, "RunCMake"), (2, "RunCMakeAgain")] {
+        let log = format!("\"--log-file=/work/Testing/Temporary/MemoryChecker.{index}.log\"");
+        let expected = format!(
+            "    Start {index}: {name}\n\
+             Memory check command: /tools/valgrind {log} {options}\n\
+             \n\
+             {index}: MemCheck command: /tools/valgrind {log} {options} "
+        );
+        assert!(stdout.contains(&expected), "{expected}\n---\n{stdout}");
+    }
+    Ok(())
+}
+
+#[test]
+fn ctest_memcheck_prints_the_sanitizer_environment_unquoted_on_the_first_line() -> TestResult {
+    let run = Run::new(
+        "set(CTEST_MEMORYCHECK_TYPE AddressSanitizer)\n\
+         ctest_memcheck()",
+        "",
+    )?;
+    let code = run.invoke_with("-VV");
+    let stdout = run.stream(Stream::Stdout);
+    assert_eq!(code, 0, "{}{stdout}", run.stream(Stream::Stderr));
+    let environment = "ASAN_OPTIONS=log_path='/work/Testing/Temporary/MemoryChecker.1.log'";
+    let first = format!(" \"-E\" \"env\" {environment}\n\n1: MemCheck command: ");
+    let second = format!("\"-E\" \"env\" \"{environment}\" \"/work/run\" \"--version\"\n");
+    let (_, rest) = stdout
+        .split_once("Memory check command: ")
+        .ok_or("no memory check command")?;
+    let (_, rest) = rest
+        .split_once(&first)
+        .ok_or(format!("{first}\n---\n{stdout}"))?;
+    let (_, rest) = rest.split_once(' ').ok_or("no program")?;
+    assert!(rest.starts_with(&second), "{second}\n---\n{stdout}");
+    Ok(())
+}
+
+#[test]
+fn quiet_ctest_memcheck_omits_the_memory_check_command() -> TestResult {
+    let run = Run::new(
+        "set(CTEST_MEMORYCHECK_COMMAND /tools/valgrind)\n\
+         ctest_memcheck(QUIET)",
+        "",
+    )?;
+    let code = run.invoke_with("-VV");
+    let stdout = run.stream(Stream::Stdout);
+    assert_eq!(code, 0, "{}{stdout}", run.stream(Stream::Stderr));
+    assert!(!stdout.contains("Memory check command:"), "{stdout}");
+    Ok(())
+}
+
+#[test]
+fn ctest_memcheck_returns_minus_one_on_a_dependency_cycle() -> TestResult {
+    let run = Run::new(
+        "set(CTEST_MEMORYCHECK_COMMAND /tools/valgrind)\n\
+         set(defects unset)\n\
+         ctest_memcheck(RETURN_VALUE result DEFECT_COUNT defects)\n\
+         message(\"result=${result} defects=${defects}\")",
+        "add_test(Other /work/run)\n\
+         set_tests_properties(RunCMake PROPERTIES DEPENDS Other)\n\
+         set_tests_properties(Other PROPERTIES DEPENDS RunCMake)\n",
+    )?;
+    let code = run.invoke();
+    let stderr = run.stream(Stream::Stderr);
+    assert_eq!(code, 255, "{stderr}");
+    assert!(
+        stderr.starts_with("Error: a cycle exists in the test dependency graph for the test "),
+        "{stderr}"
+    );
+    // `ctest_memcheck()` sets `DEFECT_COUNT` to 0 when the handler fails.
+    assert!(stderr.ends_with("result=-1 defects=0\n"), "{stderr}");
     Ok(())
 }

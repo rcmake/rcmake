@@ -379,6 +379,79 @@ mod tests {
 
     use super::*;
 
+    /// CMake reads only the first line of a response file. Ninja must write
+    /// the scan results with `rspfile_content = $in` (one line), as CMake
+    /// does. With `$in_newline`, only the first `.ddi` file reaches the
+    /// collator, and Ninja then reports that the other objects are "not
+    /// mentioned in its dyndep file".
+    #[test]
+    fn collates_every_ddi_of_a_one_line_response_and_ignores_later_lines()
+    -> Result<(), rcmake_host::HostError> {
+        let cwd = PathBuf::from(if cfg!(windows) { "C:/out" } else { "/out" });
+        let host = PureHost::new(cwd.clone(), cwd.join("cmake"));
+        let root = from_native(&cwd).to_string().replace('\\', "/");
+        let dir = "CMakeFiles/@cmake_cxx_std.dir/C_/Program_Files_(x86)/modules";
+        let tdi = format!(
+            r#"{{
+            "dir-cur-bld":"{root}","dir-cur-src":"{root}",
+            "dir-top-bld":"{root}","dir-top-src":"{root}","module-dir":"bmi",
+            "cxx-modules":{{
+              "{dir}/std.ixx.obj":{{"type":"CXX_MODULES","visibility":"PUBLIC"}},
+              "{dir}/std.compat.ixx.obj":{{"type":"CXX_MODULES","visibility":"PUBLIC"}}
+            }}
+        }}"#
+        );
+        host.seed_file(&cwd.join("tdi.json"), tdi.as_bytes())?;
+        host.seed_file(
+            &cwd.join(format!("{dir}/std.ixx.obj.ddi")),
+            format!(
+                r#"{{"version":1,"rules":[{{"primary-output":"{dir}/std.ixx.obj","provides":[{{"logical-name":"std"}}]}}]}}"#
+            )
+            .as_bytes(),
+        )?;
+        host.seed_file(
+            &cwd.join(format!("{dir}/std.compat.ixx.obj.ddi")),
+            format!(
+                r#"{{"version":1,"rules":[{{"primary-output":"{dir}/std.compat.ixx.obj","provides":[{{"logical-name":"std.compat"}}],"requires":[{{"logical-name":"std"}}]}}]}}"#
+            )
+            .as_bytes(),
+        )?;
+        let cx = ToolCtx::for_test(&host, &cwd);
+        let args =
+            ["--tdi=tdi.json", "--lang=CXX", "--dd=out.dd", "@out.dd.rsp"].map(BString::from);
+        let dyndep = |host: &PureHost| host.read(&cwd.join("out.dd"), read_all());
+
+        // `$in`: both scan results are on the first line.
+        host.seed_file(
+            &cwd.join("out.dd.rsp"),
+            format!("{dir}/std.ixx.obj.ddi {dir}/std.compat.ixx.obj.ddi").as_bytes(),
+        )?;
+        assert_eq!(run(&args, &cx), 0, "{}", host.stream_bytes(Stream::Stderr));
+        let both = BString::from(dyndep(&host)?).to_string();
+        assert!(
+            both.contains(&format!("build {dir}/std.ixx.obj ")),
+            "{both}"
+        );
+        assert!(
+            both.contains(&format!("build {dir}/std.compat.ixx.obj ")),
+            "{both}"
+        );
+
+        // `$in_newline`: CMake ignores every line after the first one.
+        host.seed_file(
+            &cwd.join("out.dd.rsp"),
+            format!("{dir}/std.ixx.obj.ddi\n{dir}/std.compat.ixx.obj.ddi\n").as_bytes(),
+        )?;
+        assert_eq!(run(&args, &cx), 0, "{}", host.stream_bytes(Stream::Stderr));
+        let first = BString::from(dyndep(&host)?).to_string();
+        assert!(
+            first.contains(&format!("build {dir}/std.ixx.obj ")),
+            "{first}"
+        );
+        assert!(!first.contains("std.compat.ixx.obj"), "{first}");
+        Ok(())
+    }
+
     #[test]
     fn writes_dyndep_from_response_and_preserves_module_map_time()
     -> Result<(), rcmake_host::HostError> {

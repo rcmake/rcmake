@@ -44,14 +44,14 @@ rule CXX_DYNDEP
   command = ${CMAKE_COMMAND} -E cmake_ninja_dyndep --tdi=$in_tdi --lang=CXX $MODMAP_FLAG --dd=$out @$out.rsp$MODULE_EXPORT_COMMANDS
   description = Generating C++ dyndep file $out
   rspfile = $out.rsp
-  rspfile_content = $in_newline
+  rspfile_content = $in
   restat = 1
 
 rule CXX_DYNDEP_WINDOWS
   command = $COMMAND
   description = Generating C++ dyndep file $out
   rspfile = $out.rsp
-  rspfile_content = $in_newline
+  rspfile_content = $in
   restat = 1
 
 rule CXX_COMPILE_SCANNED

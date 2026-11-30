@@ -31,6 +31,7 @@ mod xcframework;
 
 pub mod graphviz;
 pub mod ide;
+pub mod incremental;
 pub mod lower;
 pub mod progress;
 pub mod usage;

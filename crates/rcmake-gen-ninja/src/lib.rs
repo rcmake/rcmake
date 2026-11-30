@@ -8,6 +8,7 @@ mod commands;
 mod compile_db;
 mod cuda;
 mod fortran;
+mod fragment_cache;
 mod graph;
 mod install;
 
@@ -26,6 +27,7 @@ use regenerate::{
 mod syntax;
 
 pub use build::build_commands;
+pub use fragment_cache::{IncrementalInput, IncrementalOptions, IncrementalReport};
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -136,6 +138,37 @@ pub fn generate_single_config_with_model(
     generate_single(result, host, build_dir, Some(model), Commands::new(host))
 }
 
+/// Write a single-configuration Ninja manifest like
+/// [`generate_single_config_with_model`], and reuse the cached text of each
+/// build step whose inputs did not change since the last generation.
+///
+/// The cache is `CMakeFiles/rcmake/target-cache.v1.bin`. Each step key in
+/// `options` covers the step payload. The generator adds a key of all other
+/// render inputs. The bytes of `build.ninja` are the bytes of a full
+/// generation. With [`IncrementalOptions::verify`], the generator renders all
+/// steps a second time and compares the bytes.
+///
+/// # Errors
+///
+/// Returns an error if input resolution fails, the host cannot write a file,
+/// or the verification finds a different byte.
+pub fn generate_single_config_incremental(
+    result: &GenerationResult,
+    host: &dyn Host,
+    build_dir: &Path,
+    model: &ProjectModel,
+    options: IncrementalOptions<'_>,
+) -> Result<IncrementalReport, GenError> {
+    generate_single_with(
+        result,
+        host,
+        build_dir,
+        Some(model),
+        Commands::new(host),
+        Some(options),
+    )
+}
+
 fn output_prefix(model: Option<&ProjectModel>, commands: &Commands) -> BString {
     model
         .and_then(|model| model.definition(DirId::ROOT, b"CMAKE_NINJA_OUTPUT_PATH_PREFIX"))
@@ -170,6 +203,21 @@ fn generate_single(
     model: Option<&ProjectModel>,
     commands: Commands,
 ) -> Result<(), GenError> {
+    generate_single_with(result, host, build_dir, model, commands, None).map(drop)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "The single-configuration generator runs its passes in one order."
+)]
+fn generate_single_with(
+    result: &GenerationResult,
+    host: &dyn Host,
+    build_dir: &Path,
+    model: Option<&ProjectModel>,
+    commands: Commands,
+    incremental: Option<IncrementalOptions<'_>>,
+) -> Result<IncrementalReport, GenError> {
     let prefix = output_prefix(model, &commands);
     let empty = BuildGraph::default();
     let input = result.graphs.first().unwrap_or(&empty);
@@ -228,41 +276,84 @@ fn generate_single(
         .metadata(&build_dir.join("CMakeCache.txt"), Follow::Yes)
         .is_ok();
     let regenerate = configure_command(result, build_dir, &programs.cmake, &commands, true);
+    let custom_inputs = graph.single_custom_inputs();
+    let mut report = IncrementalReport::default();
+    let session = match incremental.map(|options| options.input) {
+        Some(IncrementalInput::Enabled(keys)) => match fragment_cache::Session::prepare(
+            &graph,
+            input,
+            result,
+            model,
+            host,
+            build_dir,
+            (&programs.cmake, &module_flag, exports.is_empty()),
+            &custom_inputs,
+            keys,
+        ) {
+            Ok(session) => Some((session, keys)),
+            Err(reason) => {
+                report.fallback = Some(reason);
+                fragment_cache::remove_cache(host, build_dir);
+                None
+            }
+        },
+        Some(IncrementalInput::Disabled(reason)) => {
+            report.fallback = Some(reason);
+            fragment_cache::remove_cache(host, build_dir);
+            None
+        }
+        None => None,
+    };
+    let mut step_cache = session
+        .as_ref()
+        .map(|(session, keys)| session.step_cache(keys));
+    let render_body = |ninja: &mut Ninja,
+                       cache: Option<&mut fragment_cache::StepCache<'_>>|
+     -> Result<Vec<BString>, GenError> {
+        ninja.include(&graph.node(RULES_PATH.as_bytes()));
+        graph.emit_cached(
+            ninja,
+            &programs.cmake,
+            &module_flag,
+            &exports,
+            &custom_inputs,
+            cache,
+        )?;
+        ninja.spill();
+        graph.emit_entry_aliases(ninja);
+        graph.emit_assumed_sources(ninja, model);
+        prep.emit(ninja, &graph);
+        ninja.spill();
+        // The rerun edge offset stays valid because nothing spills after this point.
+        let regen_pos = ninja.0.len();
+        let rerun_inputs = emit_regeneration(
+            ninja,
+            &graph,
+            host,
+            &manifests,
+            result,
+            &regenerate,
+            verify_globs.then_some(programs.cmake.as_slice()),
+            has_cache,
+        );
+        emit_start_instrument_edges(ninja, &graph, regen_pos, result, model, host, build_dir);
+        emit_utilities(
+            ninja,
+            &graph,
+            b"build.ninja",
+            &programs,
+            &regenerate,
+            install::Scope::Single,
+        );
+        if graph.prefix.is_empty() {
+            ninja.0.extend_from_slice(b"default all\n");
+        }
+        Ok(rerun_inputs)
+    };
     let manifest = build_dir.join("build.ninja");
     let rerun_inputs =
         stream::write_manifest(host, &manifest, graph.manifest_capacity(), |ninja| {
-            ninja.include(&graph.node(RULES_PATH.as_bytes()));
-            graph.emit(ninja, &programs.cmake, &module_flag, &exports)?;
-            ninja.spill();
-            graph.emit_entry_aliases(ninja);
-            graph.emit_assumed_sources(ninja, model);
-            prep.emit(ninja, &graph);
-            ninja.spill();
-            // The rerun edge offset stays valid because nothing spills after this point.
-            let regen_pos = ninja.0.len();
-            let rerun_inputs = emit_regeneration(
-                ninja,
-                &graph,
-                host,
-                &manifests,
-                result,
-                &regenerate,
-                verify_globs.then_some(programs.cmake.as_slice()),
-                has_cache,
-            );
-            emit_start_instrument_edges(ninja, &graph, regen_pos, result, model, host, build_dir);
-            emit_utilities(
-                ninja,
-                &graph,
-                b"build.ninja",
-                &programs,
-                &regenerate,
-                install::Scope::Single,
-            );
-            if graph.prefix.is_empty() {
-                ninja.0.extend_from_slice(b"default all\n");
-            }
-
+            let rerun_inputs = render_body(ninja, step_cache.as_mut())?;
             if !graph.clean_files.is_empty() {
                 clean::write_clean_additional_script(host, build_dir, &[&graph])?;
             }
@@ -281,6 +372,25 @@ fn generate_single(
             )?;
             Ok(rerun_inputs)
         })?;
+    if let (Some((session, keys)), Some(cache)) = (&session, &step_cache) {
+        report = session.report(input, keys, cache);
+        if incremental.is_some_and(|options| options.verify) {
+            let written = host
+                .read_regular(&manifest, fragment_cache::MAX_CACHE_BYTES)
+                .map_err(|error| generation_error(&manifest, error.to_string()))?;
+            let mut full = Ninja::from_bytes(Vec::with_capacity(written.len()));
+            render_body(&mut full, None)?;
+            if let Err(error) = fragment_cache::compare(&written, &full.0) {
+                // Keep a correct manifest and drop the cache that gave the wrong text.
+                write_always(host, &manifest, &full.0)?;
+                fragment_cache::remove_cache(host, build_dir);
+                return Err(error);
+            }
+            report.verified = true;
+        }
+        report.cache_written = session.write(host, build_dir, cache);
+    }
+    drop(step_cache);
     let written = [graph.node(b"build.ninja")];
     let output_prefix = graph.prefix;
     // Free the generator graph before the time refresh and the Ninja run.
@@ -295,7 +405,7 @@ fn generate_single(
         &rerun_inputs,
     );
     restat::restat_manifests(host, build_dir, output_prefix, &programs, &manifests);
-    Ok(())
+    Ok(report)
 }
 
 /// Give each manifest output a modification time that is not older than the time of
@@ -867,7 +977,7 @@ fn user_instrumentation_query_dir(host: &dyn Host) -> Option<PathBuf> {
     Some(abs.join("instrumentation/v1/query"))
 }
 
-fn has_instrumentation(
+pub(crate) fn has_instrumentation(
     result: &GenerationResult,
     model: Option<&ProjectModel>,
     host: &dyn Host,

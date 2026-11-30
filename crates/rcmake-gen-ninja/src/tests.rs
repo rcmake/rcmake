@@ -892,9 +892,7 @@ fn module_pipeline_writes_edges_and_target_metadata() -> Result<(), Box<dyn std:
     let rules = read(&host, "CMakeFiles/rules.ninja");
     assert!(rules.contains("rule CXX_SCAN\n"));
     assert!(rules.contains("rule CXX_DYNDEP\n"));
-    assert!(
-        rules.contains("  rspfile = $out.rsp\n  rspfile_content = $in_newline\n  restat = 1\n")
-    );
+    assert!(rules.contains("  rspfile = $out.rsp\n  rspfile_content = $in\n  restat = 1\n"));
     for config in ["Debug", "Release"] {
         let manifest = read(&host, &format!("CMakeFiles/impl-{config}.ninja"));
         assert!(manifest.contains(&format!("build consumer/{config}/CXX.dd | consumer/{config}/CXXModules.json consumer/{config}/unit.o.modmap: CXX_DYNDEP consumer/{config}/unit.o.ddi | consumer/{config}/CXXDependInfo.json producer/{config}/CXXModules.json")));

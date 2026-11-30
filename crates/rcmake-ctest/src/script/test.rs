@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rcmake_base::BString;
 use rcmake_eval::{CmdError, CmdResult, Cx};
@@ -156,26 +157,30 @@ fn run_handler(
     let run = match run_tests_with_dashboard(Arc::clone(&host), &invocation, true, Some(dashboard))
     {
         Ok(run) => run,
-        Err(failure @ (CtestError::DependencyCycle(_) | CtestError::TestList(_))) => {
-            host.write_out(Stream::Stderr, format!("{failure}\n").as_bytes());
-            cx.set_fatal();
-            return Err(CmdError::Reported);
-        }
-        Err(CtestError::Memcheck { message, error }) => {
+        Err(failure) => {
+            let (message, capture_error) = match failure {
+                // CTest logs these as errors and the test handler returns -1.
+                // The script continues, and the error marks the script as
+                // failed unless `CAPTURE_CMAKE_ERROR` captures it.
+                failure @ (CtestError::DependencyCycle(_) | CtestError::TestList(_)) => {
+                    (failure.to_string(), true)
+                }
+                CtestError::Memcheck { message, error } => (message, error),
+                CtestError::Resource(message) => (message, false),
+                failure => return Err(error(failure.to_string())),
+            };
             host.write_out(Stream::Stderr, format!("{message}\n").as_bytes());
+            // The handler returned before it ran a test, so the memory check
+            // found no defects. `ctest_memcheck()` sets `DEFECT_COUNT` after
+            // each handler return.
+            if memcheck && let Some(variable) = args.value(b"DEFECT_COUNT") {
+                cx.set_var(variable, "0".to_string().into());
+            }
             return Ok(HandlerResult {
                 code: -1,
-                capture_error: error,
+                capture_error,
             });
         }
-        Err(CtestError::Resource(message)) => {
-            host.write_out(Stream::Stderr, format!("{message}\n").as_bytes());
-            return Ok(HandlerResult {
-                code: -1,
-                capture_error: false,
-            });
-        }
-        Err(failure) => return Err(error(failure.to_string())),
     };
     if run.no_tests && !invocation.options.ignore_no_tests && !args.flag(b"RETURN_VALUE") {
         cx.set_fatal();
@@ -203,10 +208,12 @@ fn test_invocation(
     build: &Path,
 ) -> Result<Invocation, CmdError> {
     let config = settings.config.filter(|value| !value.is_empty());
-    let timeout = settings
-        .timeout
-        .map(|timeout| timeout.as_secs_f64())
-        .or_else(|| cli::number_prefix(&cx.var_or_empty(b"CTEST_TEST_TIMEOUT")));
+    let global_timeout = settings.timeout.filter(|timeout| !timeout.is_zero());
+    let ctest_timeout = script_test_timeout(
+        cx.var(b"CTEST_TEST_TIMEOUT")
+            .as_ref()
+            .map(|value| value.as_slice()),
+    );
     let parallel = args
         .value(b"PARALLEL_LEVEL")
         .map(|value| value.as_slice())
@@ -374,8 +381,31 @@ fn test_invocation(
             );
             error(message)
         })?;
-    invocation.resolve_options(host, timeout).map_err(error)?;
+    invocation.resolve_options(host, None).map_err(error)?;
+    // A test `TIMEOUT` property and a positive global `--timeout` have
+    // precedence over the dashboard script timeout. `ctest_test()` does not
+    // apply the `execution.timeout` of a `PRESET`: only `ctest --preset` does.
+    // A zero or negative `--timeout` gives the dashboard script timeout.
+    invocation.options.timeout = global_timeout.or(Some(ctest_timeout));
     Ok(invocation)
+}
+
+/// The default test timeout of `ctest_test()` and `ctest_memcheck()` when the
+/// script does not set `CTEST_TEST_TIMEOUT`: 10 minutes.
+const SCRIPT_DEFAULT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// Returns the per-test timeout of a dashboard script test step.
+///
+/// CTest reads `CTEST_TEST_TIMEOUT` with `atof`, so a defined value that is
+/// not a number gives zero, which means no timeout. In `ctest -S` mode CTest
+/// does not read `TimeOut` from `DartConfiguration.tcl`, so an undefined
+/// variable gives the default of 10 minutes.
+fn script_test_timeout(variable: Option<&[u8]>) -> Duration {
+    variable.map_or(SCRIPT_DEFAULT_TIMEOUT, |value| {
+        cli::number_prefix(value)
+            .and_then(|seconds| Duration::try_from_secs_f64(seconds.max(0.0)).ok())
+            .unwrap_or(Duration::ZERO)
+    })
 }
 
 fn parse_output_limit(cx: &Cx<'_>, name: &[u8]) -> Option<i32> {

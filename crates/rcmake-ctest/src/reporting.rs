@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -28,6 +28,9 @@ pub(crate) struct Report<'a> {
     records: RefCell<BTreeMap<usize, TestRecord>>,
     /// `true` when the run is a memory check, which names tests `MemCheck`.
     memcheck: bool,
+    /// The memory checker arguments on the verbose `Memory check command:`
+    /// line, or `None` when CTest does not print the line.
+    memcheck_arguments: Cell<Option<crate::memcheck::Announcement>>,
 }
 
 impl<'a> Report<'a> {
@@ -80,6 +83,7 @@ impl<'a> Report<'a> {
             name_width,
             number_width,
             memcheck: crate::memcheck::requested(invocation),
+            memcheck_arguments: Cell::new(None),
             label_summary: invocation.output.label_summary.unwrap_or(true),
             subproject_summary: invocation.output.subproject_summary.unwrap_or(true),
             capture,
@@ -89,6 +93,15 @@ impl<'a> Report<'a> {
             log_file,
             records: RefCell::new(BTreeMap::new()),
         })
+    }
+
+    /// Sets the memory checker arguments that the verbose
+    /// `Memory check command:` line shows before each test command.
+    pub(crate) fn set_memcheck_arguments(
+        &self,
+        announcement: Option<crate::memcheck::Announcement>,
+    ) {
+        self.memcheck_arguments.set(announcement);
     }
 
     fn write(&self, message: std::fmt::Arguments<'_>) {
@@ -311,8 +324,24 @@ impl<'a> Report<'a> {
             && let Some(command) = request.pipeline.first()
         {
             if self.memcheck {
+                // CTest prints the checker and its options without the test
+                // index, and then the full command line. The first line does
+                // not quote a sanitizer environment argument.
+                if let Some(announcement) = self.memcheck_arguments.get() {
+                    self.write(format_args!("Memory check command: {}", command.program));
+                    let mut args = command.args.iter();
+                    for arg in args.by_ref().take(announcement.quoted) {
+                        self.write(format_args!(" \"{arg}\""));
+                    }
+                    if announcement.environment
+                        && let Some(environment) = args.next()
+                    {
+                        self.write(format_args!(" {environment}"));
+                    }
+                    self.write(format_args!("\n"));
+                }
                 self.write(format_args!(
-                    "\n{}: Memory check command: {}",
+                    "\n{}: MemCheck command: {}",
                     test.number, command.program
                 ));
             } else {
@@ -343,7 +372,8 @@ impl<'a> Report<'a> {
                 self.write(format_args!(
                     "{}: Test timeout computed to be: {}\n",
                     test.number,
-                    timeout.as_secs_f64()
+                    // CTest prints the whole seconds as an unsigned integer.
+                    timeout.as_secs()
                 ));
             }
         }

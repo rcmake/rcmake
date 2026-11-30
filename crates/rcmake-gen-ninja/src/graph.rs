@@ -15,6 +15,7 @@ use rcmake_resolve::{
 };
 
 use crate::commands::Commands;
+use crate::fragment_cache::StepCache;
 use crate::syntax::{Edge, Ninja};
 use crate::{generation_error, modules};
 
@@ -1416,6 +1417,7 @@ impl<'a> Graph<'a> {
         );
     }
 
+    #[cfg(test)]
     pub(crate) fn emit(
         &self,
         ninja: &mut Ninja,
@@ -1448,8 +1450,62 @@ impl<'a> Graph<'a> {
         )
     }
 
+    /// The custom command inputs that the steps of a single-configuration graph inherit.
+    pub(crate) fn single_custom_inputs(&self) -> BTreeMap<usize, Vec<BString>> {
+        let owners = CustomOwners::new(std::iter::once(self));
+        self.inherited_custom_inputs(self, &owners, false)
+    }
+
+    /// [`Graph::emit`] with the inherited inputs of [`Graph::single_custom_inputs`]
+    /// and a fragment cache that reuses or records the text of each step.
+    pub(crate) fn emit_cached(
+        &self,
+        ninja: &mut Ninja,
+        cmake: &[u8],
+        modmap_flag: &[u8],
+        exports: &[ModuleExportJob],
+        custom_inputs: &BTreeMap<usize, Vec<BString>>,
+        cache: Option<&mut StepCache<'_>>,
+    ) -> Result<(), GenError> {
+        self.emit_into_cached(
+            ninja,
+            cmake,
+            modmap_flag,
+            exports,
+            None,
+            custom_inputs,
+            None,
+            cache,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn emit_into_with_workers(
+        &self,
+        ninja: &mut Ninja,
+        cmake: &[u8],
+        modmap_flag: &[u8],
+        exports: &[ModuleExportJob],
+        emitted: Option<&mut HashSet<BString>>,
+        custom_inputs: &BTreeMap<usize, Vec<BString>>,
+        workers_override: Option<usize>,
+    ) -> Result<(), GenError> {
+        self.emit_into_cached(
+            ninja,
+            cmake,
+            modmap_flag,
+            exports,
+            emitted,
+            custom_inputs,
+            workers_override,
+            None,
+        )
+    }
+
+    /// [`Graph::emit_into_with_workers`] with a fragment cache that reuses or
+    /// records the text of each step.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_into_cached(
         &self,
         ninja: &mut Ninja,
         cmake: &[u8],
@@ -1458,6 +1514,7 @@ impl<'a> Graph<'a> {
         mut emitted: Option<&mut HashSet<BString>>,
         custom_inputs: &BTreeMap<usize, Vec<BString>>,
         workers_override: Option<usize>,
+        mut cache: Option<&mut StepCache<'_>>,
     ) -> Result<(), GenError> {
         let mut planned_steps = Vec::with_capacity(self.input.steps.len());
         for (index, (step, nodes)) in self.input.steps.iter().zip(&self.steps).enumerate() {
@@ -1533,27 +1590,41 @@ impl<'a> Graph<'a> {
             // Render one batch at a time, so that only one batch of text is in memory.
             // The worker buffers go back to `buffers` for the next batch.
             let buffers = BufferPool::default();
+            let mut parts = cache.as_deref_mut().map(StepCache::parts);
+            let reuse = parts.as_ref().map(|(reuse, _)| *reuse);
             for batch in planned_steps.chunks(RENDER_BATCH_PER_WORKER.saturating_mul(step_workers))
             {
                 let rendered = map_render_chunks(batch, step_workers, |chunk| {
                     let mut local =
                         Ninja::from_bytes(buffers.take(chunk.len().saturating_mul(256)));
+                    let mut spans = Vec::new();
                     for &(index, step, ref nodes) in chunk {
-                        self.emit_step(
-                            &mut local,
-                            index,
-                            step,
-                            nodes.as_ref(),
-                            cmake,
-                            modmap_flag,
-                            exports,
-                            custom_inputs.get(&index),
-                        )?;
+                        let start = local.0.len();
+                        let reused = reuse.and_then(|reuse| reuse.get(index));
+                        match reused {
+                            Some(bytes) => local.0.extend_from_slice(bytes),
+                            None => self.emit_step(
+                                &mut local,
+                                index,
+                                step,
+                                nodes.as_ref(),
+                                cmake,
+                                modmap_flag,
+                                exports,
+                                custom_inputs.get(&index),
+                            )?,
+                        }
+                        spans.push((index, start..local.0.len(), reused.is_some()));
                     }
-                    Ok::<Ninja, GenError>(local)
+                    Ok::<_, GenError>((local, spans))
                 });
                 for slot in rendered {
-                    let local = slot?;
+                    let (local, spans) = slot?;
+                    if let Some((_, recorder)) = parts.as_mut() {
+                        for (index, span, reused) in spans {
+                            recorder.record(index, local.0.get(span).unwrap_or_default(), reused);
+                        }
+                    }
                     ninja.0.extend_from_slice(&local.0);
                     buffers.give(local.0);
                 }
@@ -1561,15 +1632,12 @@ impl<'a> Graph<'a> {
             }
         } else {
             for &(index, step, ref nodes) in &planned_steps {
-                self.emit_step(
+                self.emit_cached_step(
                     ninja,
-                    index,
-                    step,
-                    nodes.as_ref(),
-                    cmake,
-                    modmap_flag,
-                    exports,
+                    (index, step, nodes.as_ref()),
+                    (cmake, modmap_flag, exports),
                     custom_inputs.get(&index),
+                    cache.as_deref_mut(),
                 )?;
                 ninja.spill();
             }
@@ -1578,15 +1646,12 @@ impl<'a> Graph<'a> {
         {
             let _ = step_workers;
             for &(index, step, ref nodes) in &planned_steps {
-                self.emit_step(
+                self.emit_cached_step(
                     ninja,
-                    index,
-                    step,
-                    nodes.as_ref(),
-                    cmake,
-                    modmap_flag,
-                    exports,
+                    (index, step, nodes.as_ref()),
+                    (cmake, modmap_flag, exports),
                     custom_inputs.get(&index),
+                    cache.as_deref_mut(),
                 )?;
             }
         }
@@ -1740,6 +1805,40 @@ impl<'a> Graph<'a> {
             {
                 ninja.phony(&alias, inputs);
             }
+        }
+        Ok(())
+    }
+
+    /// Render one step, or copy its text from `cache`, and record the text in `cache`.
+    fn emit_cached_step(
+        &self,
+        ninja: &mut Ninja,
+        (index, step, nodes): (usize, &BuildStep, &StepNodes<'_>),
+        (cmake, modmap_flag, exports): (&[u8], &[u8], &[ModuleExportJob]),
+        custom_inputs: Option<&Vec<BString>>,
+        cache: Option<&mut StepCache<'_>>,
+    ) -> Result<(), GenError> {
+        let start = ninja.0.len();
+        let reused = cache.as_deref().and_then(|cache| cache.reuse().get(index));
+        match reused {
+            Some(bytes) => ninja.0.extend_from_slice(bytes),
+            None => self.emit_step(
+                ninja,
+                index,
+                step,
+                nodes,
+                cmake,
+                modmap_flag,
+                exports,
+                custom_inputs,
+            )?,
+        }
+        if let Some(cache) = cache {
+            cache.record(
+                index,
+                ninja.0.get(start..).unwrap_or_default(),
+                reused.is_some(),
+            );
         }
         Ok(())
     }
@@ -2355,4 +2454,190 @@ fn is_versioned_framework_binary_symlink(file: &BString, linker_file: &BString) 
         .ends_with(b".framework")
         && rcmake_base::path_lex::Lexical::new(linker_lex.parent())
             .equal(rcmake_base::path_lex::Lexical::new(framework_root))
+}
+
+impl Graph<'_> {
+    /// Add every field that a step render reads to `sink`, except the fields
+    /// that other keys cover.
+    ///
+    /// The pattern names every field, so a new field stops the build until this
+    /// fingerprint covers it. The skipped fields are covered as follows:
+    /// - `input`: the resolve keys cover the steps and all other graph facts.
+    /// - `commands`: the fragment cache adds the host facts that make it.
+    /// - `custom_scripts` and `link_commands`: each entry is made from the
+    ///   payload of the step with that output and from fields in this
+    ///   fingerprint, so the step key covers it.
+    /// - `compile_prerequisites`: only the assumed-source edges read it, and
+    ///   the generator always renders them again.
+    pub(crate) fn render_fingerprint(&self, sink: &mut rcmake_resolve::incremental::DigestSink) {
+        let Self {
+            input: _,
+            build_dir,
+            config,
+            prefix,
+            commands: _,
+            build_root,
+            clean_files,
+            command_settings,
+            custom_scripts: _,
+            link_commands: _,
+            names,
+            fortran_info,
+            scan_responses,
+            compile_languages,
+            launcher_slots,
+            compile_inputs,
+            aliases,
+            extra_aliases,
+            artifact_targets,
+            producers,
+            assumed_sources,
+            generated_inputs,
+            pools,
+            steps,
+            order_only_alias_bytes,
+            compile_prerequisites: _,
+            target_meta,
+            artifact_to_target,
+            imported_shared_artifacts,
+            step_owner,
+            step_command_dir,
+            exe_symlinks,
+            root_all_inputs,
+        } = self;
+        sink.bytes(&path::from_native(build_dir));
+        sink.debug(config);
+        sink.bytes(prefix);
+        sink.bytes(build_root);
+        sink.debug(clean_files);
+        sink.flag(command_settings.force);
+        sink.flag(command_settings.model.is_some());
+        sink.flag(command_settings.result.is_some());
+        sorted_pairs(sink, command_settings.dirs.iter().map(|(k, v)| (*k, v)));
+        sorted_pairs(sink, names.iter().map(|(k, v)| (k.as_slice(), v)));
+        sorted_pairs(sink, fortran_info.iter().map(|(k, v)| (*k, v)));
+        sorted_pairs(sink, scan_responses.iter().map(|(k, v)| (*k, v)));
+        sorted_pairs(
+            sink,
+            compile_languages
+                .iter()
+                .map(|(k, v)| (*k, BString::from(*v))),
+        );
+        sink.debug(launcher_slots);
+        sink.debug(compile_inputs);
+        sink.debug(aliases);
+        sink.debug(extra_aliases);
+        let mut targets: Vec<_> = artifact_targets.iter().collect();
+        targets.sort_unstable();
+        sink.debug(&targets);
+        sorted_pairs(sink, producers.iter().map(|(k, v)| (k.as_slice(), v)));
+        let mut assumed: Vec<_> = assumed_sources.iter().collect();
+        assumed.sort_unstable();
+        sink.debug(&assumed);
+        sorted_pairs(
+            sink,
+            generated_inputs.iter().map(|(k, v)| (k.as_slice(), v)),
+        );
+        sorted_pairs(sink, pools.iter().map(|(k, v)| (k.as_slice(), v)));
+        sink.u64(steps.len() as u64);
+        for nodes in steps {
+            let StepNodes {
+                outputs,
+                byproducts,
+                order_only,
+                link,
+            } = nodes;
+            sink.debug(outputs);
+            sink.debug(byproducts);
+            sink.flag(*link);
+            sink.u64(order_only.len() as u64);
+            for entry in order_only {
+                match entry {
+                    OrderOnly::Targets(targets) => {
+                        sink.bytes(b"targets");
+                        sink.debug(targets);
+                    }
+                    OrderOnly::TargetClosure(targets) => {
+                        sink.bytes(b"closure");
+                        sink.debug(targets);
+                    }
+                    OrderOnly::StepOutputs(step) => {
+                        sink.bytes(b"step-outputs");
+                        sink.u64(*step as u64);
+                    }
+                    OrderOnly::ObjectOrder(target) => {
+                        sink.bytes(b"object-order");
+                        sink.u64(*target as u64);
+                    }
+                }
+            }
+        }
+        sink.u64(*order_only_alias_bytes as u64);
+        sink.u64(target_meta.len() as u64);
+        for meta in target_meta {
+            let TargetMeta {
+                kind,
+                dir,
+                dir_rel,
+                artifact_outputs,
+                order_depends_target,
+                order_depends_private,
+                order_depends_inputs,
+                order_depends_private_inputs,
+                is_non_framework_shared,
+                link_depends_no_shared,
+                linker_path,
+            } = meta;
+            sink.debug(kind);
+            sink.debug(dir);
+            sink.bytes(dir_rel);
+            sink.debug(artifact_outputs);
+            sink.debug(order_depends_target);
+            sink.debug(order_depends_private);
+            sink.debug(order_depends_inputs);
+            sink.debug(order_depends_private_inputs);
+            sink.flag(*is_non_framework_shared);
+            sink.flag(*link_depends_no_shared);
+            sink.debug(linker_path);
+        }
+        sorted_pairs(
+            sink,
+            artifact_to_target.iter().map(|(k, v)| (k.as_slice(), v)),
+        );
+        let mut imported: Vec<_> = imported_shared_artifacts.iter().collect();
+        imported.sort_unstable();
+        sink.debug(&imported);
+        let mut owners: Vec<_> = step_owner.iter().collect();
+        owners.sort_unstable();
+        sink.debug(&owners);
+        let mut dirs: Vec<_> = step_command_dir.iter().collect();
+        dirs.sort_unstable();
+        sink.debug(&dirs);
+        for (index, symlink) in exe_symlinks {
+            let ExecutableSymlink {
+                split_at,
+                real_output,
+                symlink_output,
+            } = symlink;
+            sink.u64(*index as u64);
+            sink.u64(*split_at as u64);
+            sink.bytes(real_output);
+            sink.bytes(symlink_output);
+        }
+        sink.debug(root_all_inputs);
+    }
+}
+
+/// Add the entries of an unordered map to `sink` in key order.
+fn sorted_pairs<V: std::fmt::Debug>(
+    sink: &mut rcmake_resolve::incremental::DigestSink,
+    entries: impl Iterator<Item = (impl AsRef<[u8]>, V)>,
+) {
+    let mut entries: Vec<_> = entries.collect();
+    entries.sort_by(|a, b| a.0.as_ref().cmp(b.0.as_ref()));
+    sink.u64(entries.len() as u64);
+    for (key, value) in entries {
+        sink.bytes(key.as_ref());
+        sink.debug(&value);
+    }
 }

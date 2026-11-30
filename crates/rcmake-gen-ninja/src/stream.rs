@@ -242,7 +242,7 @@ static TEMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 /// a file system. A drop removes the file, also during a panic, unless
 /// [`TempFile::rename_to`] moved it.
 #[cfg(not(target_arch = "wasm32"))]
-struct TempFile<'h> {
+pub(crate) struct TempFile<'h> {
     host: &'h dyn Host,
     path: std::path::PathBuf,
     armed: bool,
@@ -254,7 +254,11 @@ impl<'h> TempFile<'h> {
     ///
     /// The file must not exist, so a link or a file of a different writer is never
     /// written. When a name is in use, the next sequence number is tried.
-    fn create(host: &'h dyn Host, target: &Path, bytes: &[u8]) -> rcmake_host::HostResult<Self> {
+    pub(crate) fn create(
+        host: &'h dyn Host,
+        target: &Path,
+        bytes: &[u8],
+    ) -> rcmake_host::HostResult<Self> {
         use std::sync::atomic::Ordering;
 
         let name = target.file_name().unwrap_or_default();
@@ -286,13 +290,13 @@ impl<'h> TempFile<'h> {
     }
 
     /// Append `bytes` to the file. A link at the path is not followed.
-    fn append(&self, bytes: &[u8]) -> rcmake_host::HostResult<()> {
+    pub(crate) fn append(&self, bytes: &[u8]) -> rcmake_host::HostResult<()> {
         self.host
             .write(&self.path, bytes, rcmake_host::WriteMode::AppendRegular)
     }
 
     /// Replace `target` with the file.
-    fn rename_to(mut self, target: &Path) -> rcmake_host::HostResult<()> {
+    pub(crate) fn rename_to(mut self, target: &Path) -> rcmake_host::HostResult<()> {
         self.host.rename(&self.path, target)?;
         self.armed = false;
         Ok(())

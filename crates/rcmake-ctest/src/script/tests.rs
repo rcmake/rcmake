@@ -762,3 +762,178 @@ fn builtin_configure_children_keep_compatibility_mode() -> Result<(), Box<dyn Er
     }
     Ok(())
 }
+
+/// Runs `script` as a `ctest -S -VV` dashboard script over a build tree with
+/// the tests in `tests`, and returns the exit code, stdout, and stderr.
+fn run_test_script(tests: &str, script: &str) -> Result<(i32, String, String), Box<dyn Error>> {
+    run_test_script_with(tests, script, &[], &[])
+}
+
+/// Runs [`run_test_script`] with the extra `ctest` arguments in `args` and the
+/// extra files in `files` (pairs of path and content).
+fn run_test_script_with(
+    tests: &str,
+    script: &str,
+    args: &[&str],
+    files: &[(&str, &str)],
+) -> Result<(i32, String, String), Box<dyn Error>> {
+    let host = Arc::new(PureHost::default());
+    host.seed_file(Path::new("/work/CTestTestfile.cmake"), tests.as_bytes())?;
+    for (path, content) in files {
+        host.seed_file(Path::new(path), content.as_bytes())?;
+    }
+    host.seed_file(
+        Path::new("/work/test.cmake"),
+        format!(
+            "set(CTEST_SOURCE_DIRECTORY /work)\n\
+             set(CTEST_BINARY_DIRECTORY /work)\n\
+             ctest_start(Experimental QUIET)\n\
+             {script}\n"
+        )
+        .as_bytes(),
+    )?;
+    host.set_command_handler(|_, _, _| {
+        Ok(rcmake_host::RunOutput {
+            results: vec![rcmake_host::ProcessResult::Exited(0)],
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        })
+    })?;
+    let mut argv = vec!["-S", "/work/test.cmake", "-VV"];
+    argv.extend_from_slice(args);
+    let code = invoke(host.clone(), &argv);
+    Ok((
+        code,
+        host.stream_bytes(rcmake_host::Stream::Stdout).to_string(),
+        host.stream_bytes(rcmake_host::Stream::Stderr).to_string(),
+    ))
+}
+
+#[test]
+fn ctest_test_uses_the_script_timeout_and_its_default() -> Result<(), Box<dyn Error>> {
+    // CTest does not read `TimeOut` from DartConfiguration.tcl in `-S` mode.
+    let tests = "add_test(a runner)\n\
+                 add_test(b runner)\n\
+                 set_tests_properties(b PROPERTIES TIMEOUT 5)\n";
+    let (code, stdout, stderr) = run_test_script(tests, "ctest_test()")?;
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("1: Test timeout computed to be: 600\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("2: Test timeout computed to be: 5\n"),
+        "{stdout}"
+    );
+
+    let (code, stdout, stderr) =
+        run_test_script(tests, "set(CTEST_TEST_TIMEOUT 42.9)\nctest_test()")?;
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("1: Test timeout computed to be: 42\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("2: Test timeout computed to be: 5\n"),
+        "{stdout}"
+    );
+    Ok(())
+}
+
+#[test]
+fn ctest_test_preset_timeout_does_not_override_the_script_timeout() -> Result<(), Box<dyn Error>> {
+    // Only `ctest --preset` applies `execution.timeout`. `ctest_test(PRESET)`
+    // keeps `CTEST_TEST_TIMEOUT`, or the default of 600 seconds.
+    let presets = r#"{
+        "version": 6,
+        "configurePresets": [{"name": "setup", "generator": "Ninja", "binaryDir": "/work"}],
+        "testPresets": [{"name": "check", "configurePreset": "setup", "execution": {"timeout": 7}}]
+    }"#;
+    let files = [("/work/CMakePresets.json", presets)];
+    let tests = "add_test(a runner)\n";
+    let (code, stdout, stderr) = run_test_script_with(
+        tests,
+        "set(CTEST_TEST_TIMEOUT 42)\nctest_test(PRESET check)",
+        &[],
+        &files,
+    )?;
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("1: Test timeout computed to be: 42\n"),
+        "{stdout}"
+    );
+    let (code, stdout, stderr) =
+        run_test_script_with(tests, "ctest_test(PRESET check)", &[], &files)?;
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("1: Test timeout computed to be: 600\n"),
+        "{stdout}"
+    );
+    Ok(())
+}
+
+#[test]
+fn ctest_test_global_timeout_zero_uses_the_script_timeout() -> Result<(), Box<dyn Error>> {
+    let tests = "add_test(a runner)\n";
+    for timeout in ["0", "-3"] {
+        let args = ["--timeout", timeout];
+        let (code, stdout, stderr) = run_test_script_with(
+            tests,
+            "set(CTEST_TEST_TIMEOUT 42)\nctest_test()",
+            &args,
+            &[],
+        )?;
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert!(
+            stdout.contains("1: Test timeout computed to be: 42\n"),
+            "--timeout {timeout}: {stdout}"
+        );
+        let (code, stdout, stderr) = run_test_script_with(tests, "ctest_test()", &args, &[])?;
+        assert_eq!(code, 0, "{stdout}{stderr}");
+        assert!(
+            stdout.contains("1: Test timeout computed to be: 600\n"),
+            "--timeout {timeout}: {stdout}"
+        );
+    }
+    // A positive `--timeout` has precedence over `CTEST_TEST_TIMEOUT`.
+    let (code, stdout, stderr) = run_test_script_with(
+        tests,
+        "set(CTEST_TEST_TIMEOUT 42)\nctest_test()",
+        &["--timeout", "9"],
+        &[],
+    )?;
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("1: Test timeout computed to be: 9\n"),
+        "{stdout}"
+    );
+    Ok(())
+}
+
+#[test]
+fn ctest_test_returns_minus_one_on_a_dependency_cycle() -> Result<(), Box<dyn Error>> {
+    let tests = "add_test(a runner)\n\
+                 add_test(b runner)\n\
+                 set_tests_properties(a PROPERTIES DEPENDS b)\n\
+                 set_tests_properties(b PROPERTIES DEPENDS a)\n";
+    let cycle = "Error: a cycle exists in the test dependency graph for the test \"a\".\n\
+                 Please fix the cycle and run ctest again.\n";
+
+    // The script continues after the error, and the error fails the script.
+    let (code, stdout, stderr) = run_test_script(
+        tests,
+        "ctest_test(RETURN_VALUE result)\nmessage(\"result=${result}\")",
+    )?;
+    assert_eq!(code, 255, "{stdout}{stderr}");
+    assert_eq!(stderr, format!("{cycle}result=-1\n"));
+
+    // `CAPTURE_CMAKE_ERROR` captures the error, so the script passes.
+    let (code, stdout, stderr) = run_test_script(
+        tests,
+        "ctest_test(RETURN_VALUE result CAPTURE_CMAKE_ERROR captured)\n\
+         message(\"result=${result} captured=${captured}\")",
+    )?;
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(stderr, format!("{cycle}result=-1 captured=-1\n"));
+    Ok(())
+}

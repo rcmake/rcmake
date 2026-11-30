@@ -348,12 +348,9 @@ fn generate(
         },
     )?;
     let generated = match kind {
-        GeneratorKind::Ninja => rcmake_gen_ninja::generate_single_config_with_model(
-            &result,
-            host,
-            bin,
-            interp.cx().project(),
-        ),
+        GeneratorKind::Ninja => {
+            generate_ninja_single(&result, host, bin, interp.cx().project(), persona)
+        }
         GeneratorKind::NinjaMultiConfig => {
             match rcmake_gen_ninja::generate_multi_config_with_compile_db(
                 &result,
@@ -435,6 +432,100 @@ fn generate(
         Err(GenError::Unimplemented(_)) => Ok(Outcome::Unsupported),
         Err(err) => Err(err.to_string().into()),
     }
+}
+
+/// Return `true` if the host environment sets `name` to `1`.
+fn env_flag(host: &dyn Host, name: &[u8]) -> bool {
+    host.env_get(name).is_some_and(|value| value == "1")
+}
+
+/// Microseconds from `start` to `end` on the host clock (zero for a clock that goes back).
+fn elapsed_micros(start: rcmake_host::FileTime, end: rcmake_host::FileTime) -> u64 {
+    let nanos = |time: rcmake_host::FileTime| {
+        i128::from(time.secs) * 1_000_000_000 + i128::from(time.nanos)
+    };
+    u64::try_from((nanos(end) - nanos(start)) / 1_000).unwrap_or(0)
+}
+
+/// Generate a single-configuration Ninja build, with the per-target fragment
+/// cache of wave F3 when the user opts in.
+///
+/// The cache is off by default. `RCMAKE_INCREMENTAL_NINJA=1` turns it on for
+/// the native persona. `RCMAKE_VERIFY_INCREMENTAL_GEN=1` also turns it on, and
+/// renders all steps a second time and fails on a different byte.
+/// `RCMAKE_NO_INCREMENTAL=1` and `RCMAKE_ORACLE_MODE=1` turn it off.
+/// `RCMAKE_MEASURE_REPLAY=1` writes `CMakeFiles/rcmake/f3-result.v1.json`.
+/// Without the opt-in and the measurement, the generator does not compute
+/// keys and does not read or write the cache.
+fn generate_ninja_single(
+    result: &GenerationResult,
+    host: &dyn Host,
+    bin: &Path,
+    model: &ProjectModel,
+    persona: crate::persona::Persona,
+) -> Result<(), GenError> {
+    let measure = env_flag(host, b"RCMAKE_MEASURE_REPLAY");
+    let verify = env_flag(host, b"RCMAKE_VERIFY_INCREMENTAL_GEN");
+    let opt_in = env_flag(host, b"RCMAKE_INCREMENTAL_NINJA") || verify;
+    if !opt_in && !measure {
+        return rcmake_gen_ninja::generate_single_config_with_model(result, host, bin, model);
+    }
+    let start = host.now();
+    let keys = if !opt_in {
+        Err("not-enabled")
+    } else if persona != crate::persona::Persona::Native {
+        Err("persona")
+    } else if env_flag(host, b"RCMAKE_NO_INCREMENTAL") {
+        Err("disabled")
+    } else if env_flag(host, b"RCMAKE_ORACLE_MODE") {
+        Err("oracle-mode")
+    } else {
+        rcmake_resolve::incremental::compute_keys(model, result)
+            .map_err(rcmake_resolve::incremental::Fallback::as_str)
+    };
+    let keyed = host.now();
+    let input = match &keys {
+        Ok(keys) => rcmake_gen_ninja::IncrementalInput::Enabled(keys),
+        Err(reason) => rcmake_gen_ninja::IncrementalInput::Disabled(reason),
+    };
+    let report = rcmake_gen_ninja::generate_single_config_incremental(
+        result,
+        host,
+        bin,
+        model,
+        rcmake_gen_ninja::IncrementalOptions { input, verify },
+    )?;
+    if measure {
+        let done = host.now();
+        let fallback = report
+            .fallback
+            .map_or_else(|| "null".to_owned(), |reason| format!("\"{reason}\""));
+        let json = format!(
+            "{{\"version\":1,\"f3_targets_total\":{},\"f3_targets_reused\":{},\
+             \"f3_targets_rebuilt\":{},\"f3_steps_total\":{},\"f3_steps_reused\":{},\
+             \"f3_fallback_reason\":{fallback},\"f3_verified\":{},\"f3_cache_written\":{},\
+             \"f3_key_us\":{},\"f3_generate_us\":{}}}\n",
+            report.targets_total,
+            report.targets_reused,
+            report.targets_rebuilt,
+            report.steps_total,
+            report.steps_reused,
+            report.verified,
+            report.cache_written,
+            elapsed_micros(start, keyed),
+            elapsed_micros(keyed, done),
+        );
+        let dir = bin.join("CMakeFiles").join("rcmake");
+        // The measurement is only a report, so a write error does not fail the generation.
+        if host.create_dir_all(&dir).is_ok() {
+            let _ = host.write(
+                &dir.join("f3-result.v1.json"),
+                json.as_bytes(),
+                rcmake_host::WriteMode::TruncateRegular,
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Store `<project>_REQUIRES_VS_PACKAGE_RESTORE` for the projects that need a

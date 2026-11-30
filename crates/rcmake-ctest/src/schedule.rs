@@ -658,6 +658,11 @@ pub(crate) fn run(
     let coverage_tool = config.coverage_tool;
     let interactive_debugging = config.interactive_debugging;
     let options = &invocation.options;
+    report.set_memcheck_arguments(
+        memcheck
+            .as_deref()
+            .and_then(crate::memcheck::Session::announcement),
+    );
     let mut pool = Resources::new(
         host,
         dir,

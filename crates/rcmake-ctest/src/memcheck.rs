@@ -160,6 +160,20 @@ pub(crate) struct Custom {
     pub(crate) ignore: Vec<BString>,
 }
 
+/// The checker arguments on the verbose `Memory check command:` line.
+///
+/// CTest quotes each checker option on this line. A sanitizer puts its
+/// options in one environment argument, such as `ASAN_OPTIONS=...`, and CTest
+/// writes that argument without quotes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Announcement {
+    /// The number of quoted checker arguments before the test command.
+    pub(crate) quoted: usize,
+    /// `true` when one unquoted environment argument follows the quoted
+    /// arguments.
+    pub(crate) environment: bool,
+}
+
 /// The memory checker command and its options.
 #[derive(Clone, Debug)]
 pub(crate) struct Checker {
@@ -440,6 +454,21 @@ impl Checker {
         }
     }
 
+    /// Returns the checker arguments that [`Checker::wrap`] puts before the
+    /// test command, in the form of the `Memory check command:` line.
+    fn announcement(&self) -> Announcement {
+        match self.environment {
+            Some(_) => Announcement {
+                quoted: self.dynamic.len(),
+                environment: true,
+            },
+            None => Announcement {
+                quoted: self.dynamic.len() + self.options.len(),
+                environment: false,
+            },
+        }
+    }
+
     /// Returns the output file of test `index`, without the process ID suffix.
     fn output_file(&self, index: usize) -> BString {
         replace_index(&self.output, &index.to_string())
@@ -620,6 +649,13 @@ impl Session {
         if let Some(command) = request.pipeline.first_mut() {
             *command = self.checker.wrap(host, command, index);
         }
+    }
+
+    /// Returns the checker arguments that CTest prints on the
+    /// `Memory check command:` line before each test, or `None` when the
+    /// memory check step is quiet.
+    pub(crate) fn announcement(&self) -> Option<Announcement> {
+        (!self.quiet).then(|| self.checker.announcement())
     }
 
     /// Appends the checker output of a finished test to its output and records the test.
