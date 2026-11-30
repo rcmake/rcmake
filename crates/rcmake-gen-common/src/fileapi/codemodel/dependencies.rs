@@ -157,8 +157,10 @@ pub(super) fn write(
             items.iter().filter_map(|item| {
                 // CMake reports a linked external object in `Objects`, not in
                 // `Libraries` (`cmGeneratorTarget::ComputeLinkImplementationLibraries`).
+                // The full path check is `cmSystemTools::FileIsFullPath`, so a
+                // leading `/` is a full path also on Windows.
                 if item.targets().next().is_none()
-                    && Lexical::new(&item.text.value).absolute()
+                    && rcmake_resolve::file_is_full_path(&item.text.value)
                     && external_objects
                         .get_or_insert_with(|| known_external_objects(api, raw, targets))
                         .contains(&item.text.value)

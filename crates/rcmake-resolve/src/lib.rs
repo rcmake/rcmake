@@ -57,7 +57,8 @@ pub use usage::includes::finalize_current_dir_interfaces;
 /// A leading `/` is a full path on all hosts (a network or root path on Windows).
 /// A Windows host also accepts a drive letter (`C:`) and a leading `\\`.
 /// A POSIX host also accepts a leading `~`. The host decides, not the model.
-pub(crate) fn file_is_full_path(path: &[u8]) -> bool {
+#[must_use]
+pub fn file_is_full_path(path: &[u8]) -> bool {
     if cfg!(windows) {
         path.len() >= 2
             && (path.get(1) == Some(&b':') || matches!(path.first(), Some(b'\\' | b'/')))

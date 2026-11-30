@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,17 +12,38 @@ use super::InProcessToolEHost;
 /// The exit code of the fallback command handler.
 const SPAWNED: i32 = 77;
 
+/// Prefix a POSIX-style test path with a drive letter on Windows so it is
+/// native-absolute there.
+fn abs(path: &str) -> String {
+    if cfg!(windows) {
+        format!("C:{path}")
+    } else {
+        path.to_owned()
+    }
+}
+
+fn cmake_exe() -> String {
+    if cfg!(windows) {
+        "C:/usr/local/bin/cmake.exe".to_owned()
+    } else {
+        "/usr/local/bin/cmake".to_owned()
+    }
+}
+
 fn host() -> (Arc<PureHost>, InProcessToolEHost) {
-    let pure = Arc::new(PureHost::default());
-    pure.seed_file(Path::new("/usr/local/bin/cmake"), b"binary")
+    let cmake = cmake_exe();
+    let pure = Arc::new(PureHost::new(
+        PathBuf::from(abs("/work")),
+        PathBuf::from(&cmake),
+    ));
+    pure.seed_file(Path::new(&cmake), b"binary").unwrap();
+    pure.seed_file(Path::new(&abs("/work/a.txt")), b"one\ntwo\n")
         .unwrap();
-    pure.seed_file(Path::new("/work/a.txt"), b"one\ntwo\n")
+    pure.seed_file(Path::new(&abs("/work/same.txt")), b"one\ntwo\n")
         .unwrap();
-    pure.seed_file(Path::new("/work/same.txt"), b"one\ntwo\n")
+    pure.seed_file(Path::new(&abs("/work/crlf.txt")), b"one\r\ntwo\r\n")
         .unwrap();
-    pure.seed_file(Path::new("/work/crlf.txt"), b"one\r\ntwo\r\n")
-        .unwrap();
-    pure.seed_file(Path::new("/work/sub/b.txt"), b"other\n")
+    pure.seed_file(Path::new(&abs("/work/sub/b.txt")), b"other\n")
         .unwrap();
     pure.set_command_handler(|_, _, _| {
         Ok(RunOutput {
@@ -41,8 +62,8 @@ fn request(program: &str, args: &[&str]) -> RunRequest {
             program: program.into(),
             args: args.iter().copied().map(BString::from).collect(),
         }],
-        cwd: "/work".into(),
-        env: vec![("PATH".into(), "/usr/bin".into())],
+        cwd: abs("/work").into(),
+        env: vec![("PATH".into(), abs("/usr/bin").into())],
         stdin: Input::Inherit,
         stdout: Output::Capture,
         stderr: Output::Capture,
@@ -66,14 +87,13 @@ fn code(output: &RunOutput) -> i32 {
 #[test]
 fn compare_files_runs_in_process() {
     let (_, host) = host();
-    let cmake = "/usr/local/bin/cmake";
+    let cmake = cmake_exe();
+    let a = abs("/work/a.txt");
+    let same = abs("/work/same.txt");
     for (args, expected) in [
         (&["-E", "compare_files", "a.txt", "same.txt"][..], 0),
         (&["-E", "compare_files", "a.txt", "sub/b.txt"][..], 1),
-        (
-            &["-E", "compare_files", "/work/a.txt", "/work/same.txt"][..],
-            0,
-        ),
+        (&["-E", "compare_files", a.as_str(), same.as_str()][..], 0),
         (&["-E", "compare_files", "a.txt", "missing.txt"][..], 1),
         (&["-E", "compare_files", "a.txt", "crlf.txt"][..], 1),
         (
@@ -81,7 +101,7 @@ fn compare_files_runs_in_process() {
             0,
         ),
     ] {
-        let output = run(&host, &request(cmake, args));
+        let output = run(&host, &request(&cmake, args));
         assert_eq!(code(&output), expected, "{args:?}");
         assert!(
             output.stdout.is_empty() && output.stderr.is_empty(),
@@ -93,32 +113,30 @@ fn compare_files_runs_in_process() {
 #[test]
 fn relative_paths_use_the_request_directory() {
     let (_, host) = host();
-    let mut req = request(
-        "/usr/local/bin/cmake",
-        &["-E", "compare_files", "b.txt", "b.txt"],
-    );
-    req.cwd = "/work/sub".into();
+    let cmake = cmake_exe();
+    let mut req = request(&cmake, &["-E", "compare_files", "b.txt", "b.txt"]);
+    req.cwd = abs("/work/sub").into();
     assert_eq!(code(&run(&host, &req)), 0);
-    req.cwd = "/work".into();
+    req.cwd = abs("/work").into();
     assert_eq!(code(&run(&host, &req)), 1);
 }
 
 #[test]
 fn echo_true_false_and_checksums_run_in_process() {
     let (pure, host) = host();
-    let cmake = "/usr/local/bin/cmake";
-    assert_eq!(code(&run(&host, &request(cmake, &["-E", "true", "x"]))), 0);
-    assert_eq!(code(&run(&host, &request(cmake, &["-E", "false"]))), 1);
-    let echo = run(&host, &request(cmake, &["-E", "echo", "a", "b"]));
+    let cmake = cmake_exe();
+    assert_eq!(code(&run(&host, &request(&cmake, &["-E", "true", "x"]))), 0);
+    assert_eq!(code(&run(&host, &request(&cmake, &["-E", "false"]))), 1);
+    let echo = run(&host, &request(&cmake, &["-E", "echo", "a", "b"]));
     assert_eq!(
         (code(&echo), echo.stdout.as_slice()),
         (0, b"a b\n".as_slice())
     );
-    let append = run(&host, &request(cmake, &["-E", "echo_append", "a"]));
+    let append = run(&host, &request(&cmake, &["-E", "echo_append", "a"]));
     assert_eq!(append.stdout, b"a");
     let sum = run(
         &host,
-        &request(cmake, &["-E", "sha256sum", "a.txt", "nope.txt"]),
+        &request(&cmake, &["-E", "sha256sum", "a.txt", "nope.txt"]),
     );
     assert_eq!(code(&sum), 1);
     assert!(
@@ -129,7 +147,7 @@ fn echo_true_false_and_checksums_run_in_process() {
     assert!(!sum.stderr.is_empty());
 
     // Inherited output goes to the inner host, and null output goes nowhere.
-    let mut req = request(cmake, &["-E", "echo", "inherited"]);
+    let mut req = request(&cmake, &["-E", "echo", "inherited"]);
     req.stdout = Output::Inherit;
     assert!(run(&host, &req).stdout.is_empty());
     assert_eq!(pure.stream_bytes(Stream::Stdout), "inherited\n");
@@ -141,10 +159,8 @@ fn echo_true_false_and_checksums_run_in_process() {
 #[test]
 fn shared_stderr_and_tee_keep_the_child_order() {
     let (_, host) = host();
-    let mut req = request(
-        "/usr/local/bin/cmake",
-        &["-E", "md5sum", "nope.txt", "a.txt"],
-    );
+    let cmake = cmake_exe();
+    let mut req = request(&cmake, &["-E", "md5sum", "nope.txt", "a.txt"]);
     req.stderr = Output::SharedWithStdout;
     req.tee = true;
     let mut chunks = Vec::new();
@@ -175,8 +191,8 @@ impl ConcatBytes for Vec<(Stream, Vec<u8>)> {
 #[test]
 fn other_requests_go_to_the_inner_host() {
     let (pure, host) = host();
-    let cmake = "/usr/local/bin/cmake";
-    let base = request(cmake, &["-E", "compare_files", "a.txt", "same.txt"]);
+    let cmake = cmake_exe();
+    let base = request(&cmake, &["-E", "compare_files", "a.txt", "same.txt"]);
     let mut cases = Vec::new();
     for args in [
         &["-E", "copy", "a.txt", "c.txt"][..],
@@ -187,9 +203,13 @@ fn other_requests_go_to_the_inner_host() {
         &["-E", "sha256sum", "-"][..],
         &["--version"][..],
     ] {
-        cases.push(request(cmake, args));
+        cases.push(request(&cmake, args));
     }
-    for program in ["/usr/bin/cmake", "/usr/local/bin/ctest", "cmake"] {
+    for program in [
+        abs("/usr/bin/cmake"),
+        abs("/usr/local/bin/ctest"),
+        "cmake".to_owned(),
+    ] {
         let mut req = base.clone();
         req.pipeline[0].program = program.into();
         cases.push(req);
@@ -205,7 +225,7 @@ fn other_requests_go_to_the_inner_host() {
     cases.push(req);
     let mut req = base.clone();
     req.stdout = Output::File {
-        path: "/work/out.txt".into(),
+        path: abs("/work/out.txt").into(),
         append: false,
     };
     cases.push(req);
@@ -213,10 +233,11 @@ fn other_requests_go_to_the_inner_host() {
     req.stdout = Output::Stream;
     cases.push(req);
     let mut req = base.clone();
-    req.env.push(("RCMAKE_EXEC_LOG".into(), "/work/log".into()));
+    req.env
+        .push(("RCMAKE_EXEC_LOG".into(), abs("/work/log").into()));
     cases.push(req);
     let mut req = base.clone();
-    req.cwd = "/work/missing".into();
+    req.cwd = abs("/work/missing").into();
     cases.push(req);
     for req in &cases {
         assert_eq!(
@@ -226,46 +247,44 @@ fn other_requests_go_to_the_inner_host() {
         );
     }
     // A program that is a link to this executable runs in the process.
-    pure.create_dir_all(Path::new("/opt/link")).unwrap();
-    pure.symlink(
-        Path::new("/usr/local/bin/cmake"),
-        Path::new("/opt/link/cmake"),
-    )
-    .unwrap();
+    let link_dir = abs("/opt/link");
+    let link_path = abs("/opt/link/cmake");
+    pure.create_dir_all(Path::new(&link_dir)).unwrap();
+    pure.symlink(Path::new(&cmake), Path::new(&link_path))
+        .unwrap();
     let mut req = base;
-    req.pipeline[0].program = "/opt/link/cmake".into();
+    req.pipeline[0].program = link_path.into();
     assert_eq!(code(&run(&host, &req)), 0);
 }
 
 #[test]
 fn a_repointed_link_goes_to_the_inner_host_at_once() {
     let (pure, host) = host();
-    pure.seed_file(Path::new("/opt/other/cmake"), b"other binary")
-        .unwrap();
-    pure.create_dir_all(Path::new("/opt/link")).unwrap();
-    let link = Path::new("/opt/link/cmake");
-    pure.symlink(Path::new("/usr/local/bin/cmake"), link)
-        .unwrap();
-    let req = request(
-        "/opt/link/cmake",
-        &["-E", "compare_files", "a.txt", "same.txt"],
-    );
+    let cmake = cmake_exe();
+    let other = abs("/opt/other/cmake");
+    let link_dir = abs("/opt/link");
+    let link_str = abs("/opt/link/cmake");
+    pure.seed_file(Path::new(&other), b"other binary").unwrap();
+    pure.create_dir_all(Path::new(&link_dir)).unwrap();
+    let link = Path::new(&link_str);
+    pure.symlink(Path::new(&cmake), link).unwrap();
+    let req = request(&link_str, &["-E", "compare_files", "a.txt", "same.txt"]);
     assert_eq!(code(&run(&host, &req)), 0);
     // The link now names another `cmake`, which must start as a child.
     pure.remove_file(link).unwrap();
-    pure.symlink(Path::new("/opt/other/cmake"), link).unwrap();
+    pure.symlink(Path::new(&other), link).unwrap();
     assert_eq!(code(&run(&host, &req)), SPAWNED);
     // Back to this executable: in the process again.
     pure.remove_file(link).unwrap();
-    pure.symlink(Path::new("/usr/local/bin/cmake"), link)
-        .unwrap();
+    pure.symlink(Path::new(&cmake), link).unwrap();
     assert_eq!(code(&run(&host, &req)), 0);
 }
 
 #[test]
 fn bounded_runs_go_to_the_inner_host() {
     let (_, host) = host();
-    let req = request("/usr/local/bin/cmake", &["-E", "echo", "0123456789"]);
+    let cmake = cmake_exe();
+    let req = request(&cmake, &["-E", "echo", "0123456789"]);
     assert_eq!(code(&run(&host, &req)), 0);
     let spawned = Ok(vec![ProcessResult::Exited(SPAWNED)]);
     assert_eq!(
@@ -282,12 +301,13 @@ fn bounded_runs_go_to_the_inner_host() {
 #[test]
 fn exit_codes_match_the_status_of_a_child() {
     let (_, host) = host();
+    let cmake = cmake_exe();
     let mut args = vec!["-E", "md5sum"];
     let names: Vec<String> = (0..256)
         .map(|index| format!("missing{index}.txt"))
         .collect();
     args.extend(names.iter().map(String::as_str));
-    let output = run(&host, &request("/usr/local/bin/cmake", &args));
+    let output = run(&host, &request(&cmake, &args));
     // The command returns 256, one for each missing file. A Unix status keeps
     // only the low 8 bits.
     assert_eq!(code(&output), if cfg!(windows) { 256 } else { 0 });
@@ -296,8 +316,8 @@ fn exit_codes_match_the_status_of_a_child() {
 #[test]
 fn file_arguments_and_working_directories_that_can_differ_in_a_child_go_to_the_inner_host() {
     let (_, host) = host();
-    let cmake = "/usr/local/bin/cmake";
-    let mut relative = request(cmake, &["-E", "compare_files", "a.txt", "same.txt"]);
+    let cmake = cmake_exe();
+    let mut relative = request(&cmake, &["-E", "compare_files", "a.txt", "same.txt"]);
     relative.cwd = "work".into();
     // The inner host gets the request, and the pure host refuses a relative
     // working directory.
@@ -311,7 +331,7 @@ fn file_arguments_and_working_directories_that_can_differ_in_a_child_go_to_the_i
             &["-E", "sha256sum", arg][..],
         ] {
             assert_eq!(
-                code(&run(&host, &request(cmake, args))),
+                code(&run(&host, &request(&cmake, args))),
                 expected,
                 "{args:?}"
             );
@@ -322,8 +342,9 @@ fn file_arguments_and_working_directories_that_can_differ_in_a_child_go_to_the_i
 #[test]
 fn execute_process_compare_files_in_a_script() {
     let (pure, _) = host();
+    let script = abs("/work/check.cmake");
     pure.seed_file(
-        Path::new("/work/check.cmake"),
+        Path::new(&script),
         br#"
 file(WRITE "${CMAKE_CURRENT_LIST_DIR}/gen.txt" "one\ntwo\n")
 execute_process(COMMAND ${CMAKE_COMMAND} -E compare_files a.txt gen.txt
@@ -337,7 +358,7 @@ endif()
     )
     .unwrap();
     let host: Arc<dyn Host> = Arc::new(InProcessToolEHost::new(pure.clone()));
-    let argv: Vec<BString> = ["cmake", "-P", "/work/check.cmake"]
+    let argv: Vec<BString> = ["cmake", "-P", script.as_str()]
         .into_iter()
         .map(BString::from)
         .collect();

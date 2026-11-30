@@ -332,6 +332,17 @@ impl Run {
     }
 }
 
+/// The root of the fixture tree. It has a drive letter on Windows, because a path
+/// without a drive is not absolute there.
+const ROOT: &str = if cfg!(windows) { "C:/work" } else { "/work" };
+
+/// Replace each `/work` in `text` with [`ROOT`]. The tests write `/work` in
+/// listfiles and in expected paths. [`PureHost`] keeps `/work` and `C:/work` as
+/// two different trees.
+fn on_root(text: &str) -> String {
+    text.replace("/work", ROOT)
+}
+
 struct Fixture {
     host: Arc<PureHost>,
     root: PathBuf,
@@ -341,7 +352,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(lists: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let root = PathBuf::from(if cfg!(windows) { "C:/work" } else { "/work" });
+        let root = PathBuf::from(ROOT);
         let host = Arc::new(PureHost::new(root.clone(), root.join("rcmake")));
         host.seed_file(&root.join("rcmake"), b"executable identity")?;
         let fixture = Self {
@@ -353,9 +364,10 @@ impl Fixture {
         Ok(fixture)
     }
 
+    /// Write a fixture file. `/work` in `text` becomes [`ROOT`].
     fn file(&self, name: &str, text: &str) -> TestResult {
         self.host
-            .seed_file(&self.root.join(name), text.as_bytes())?;
+            .seed_file(&self.root.join(name), on_root(text).as_bytes())?;
         Ok(())
     }
 
@@ -1660,10 +1672,11 @@ fn configure_file_replay_keeps_an_unchanged_output() -> TestResult {
         Some(b"#define G 1\n".as_slice())
     );
     let effects = file_effects(&cold)?;
+    let header = on_root("/work/build/gen/out.h");
     assert!(effects.iter().any(|effect| matches!(
         effect,
         UnitEffect::WriteFile { path, kind: WriteKind::IfDifferent, bytes, .. }
-            if path.as_slice() == b"/work/build/gen/out.h" && bytes.as_slice() == b"#define G 1\n"
+            if path.as_slice() == header.as_bytes() && bytes.as_slice() == b"#define G 1\n"
     )));
     assert!(
         !effects.iter().any(
@@ -1689,7 +1702,7 @@ fn configure_file_replay_keeps_an_unchanged_output() -> TestResult {
         "an unchanged output keeps its time"
     );
     let mut warm = warm;
-    let template = b"/work/src/in.h.in".as_slice();
+    let template = on_root("/work/src/in.h.in");
     assert!(
         warm.interp
             .cx()
@@ -1697,7 +1710,7 @@ fn configure_file_replay_keeps_an_unchanged_output() -> TestResult {
             .dir(DirId::ROOT)
             .listfiles
             .iter()
-            .any(|file| file.as_slice() == template),
+            .any(|file| file.as_slice() == template.as_bytes()),
         "the replay adds the template to the directory listfiles"
     );
     // A deleted output comes back.
@@ -1832,7 +1845,7 @@ fn make_directory_replays_idempotently() -> TestResult {
     assert_eq!(
         file_effects(&cold)?,
         [UnitEffect::MakeDir {
-            path: b"/work/build/made/deep".to_vec()
+            path: on_root("/work/build/made/deep").into_bytes()
         }]
     );
     let deep = fixture.root.join("build/made/deep");
@@ -2212,8 +2225,8 @@ fn rewritten_path_replays_after_an_aliased_write() -> TestResult {
     assert_eq!(
         order,
         [
-            b"/work/build/link.txtB".to_vec(),
-            b"/work/build/real.txtC".to_vec()
+            on_root("/work/build/link.txtB").into_bytes(),
+            on_root("/work/build/real.txtC").into_bytes()
         ]
     );
     fixture.file("build/real.txt", "X")?;

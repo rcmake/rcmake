@@ -60,7 +60,10 @@ pub(crate) fn link_by_name(
         ResolvedLinkKind::Raw => {
             let file = item.text.value.as_slice();
             let path = Lexical::new(file);
-            if !path.absolute()
+            // `cmComputeLinkInformation::AddItem` calls `AddFullItem` for an
+            // item that `cmSystemTools::FileIsFullPath` accepts. A leading `/`
+            // is a full path on every host, also on Windows.
+            if !crate::usage::paths::usage_path_is_full(model, paths, dir, file)
                 || file.starts_with(b"-")
                 || file.starts_with(b"LINKER:")
                 || file.starts_with(b"SHELL:")

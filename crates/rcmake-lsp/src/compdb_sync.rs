@@ -30,19 +30,22 @@ const MAX_TEMPORARY_ATTEMPTS: u32 = 16;
 static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 /// Return whether a URI names `CMakeLists.txt` or a `*.cmake` file.
+///
+/// The check reads only the last URI path segment, so it gives the same result
+/// on every host. For example, `file:///w/CMakeLists.txt` is a listfile URI
+/// also on Windows.
 #[must_use]
 pub fn is_listfile_uri(uri: &str) -> bool {
-    let Some(path) = crate::uri::path(uri) else {
+    let Some(name) = crate::uri::file_name(uri) else {
         return false;
     };
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    name == "CMakeLists.txt"
-        || (name.len() > ".cmake".len()
-            && name
-                .get(name.len() - ".cmake".len()..)
-                .is_some_and(|tail| tail.eq_ignore_ascii_case(".cmake")))
+    name == b"CMakeLists.txt"
+        || name
+            .len()
+            .checked_sub(b".cmake".len())
+            .filter(|&start| start > 0)
+            .and_then(|start| name.get(start..))
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(b".cmake"))
 }
 
 /// Debounce state for save-triggered synchronization.
@@ -292,6 +295,10 @@ mod tests {
         assert!(!is_listfile_uri("file:///w/.cmake"));
         assert!(is_listfile_uri("file:///w/My%20Deps.cmake"));
         assert!(!is_listfile_uri("untitled:CMakeLists.txt"));
+        assert!(is_listfile_uri("file:///C:/w/CMakeLists.txt"));
+        assert!(is_listfile_uri("file:///c%3A/w/cmake/Deps.cmake"));
+        assert!(!is_listfile_uri("file:///w/CMakeLists.txt?x"));
+        assert!(!is_listfile_uri("file:///w/sub%2FCMakeLists.txt"));
     }
 
     #[test]

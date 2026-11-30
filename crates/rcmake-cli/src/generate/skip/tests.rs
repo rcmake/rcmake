@@ -1031,6 +1031,35 @@ fn a_query_that_changes_during_the_generation_names_its_program() -> TestResult 
 /// The programs and working directories of the processes that `host` started.
 type Runs = Arc<std::sync::Mutex<Vec<(BString, std::path::PathBuf)>>>;
 
+/// The trust-test source and build roots. On Windows, native absolute paths
+/// carry a drive letter, and `TrustedQueries` rejects drive-relative paths.
+const TRUST_SRC: &str = if cfg!(windows) { "C:/work" } else { "/work" };
+const TRUST_BIN: &str = if cfg!(windows) {
+    "C:/work/out"
+} else {
+    "/work/out"
+};
+const TRUST_SOURCE_FILE: &str = if cfg!(windows) {
+    "C:/work/CMakeLists.txt"
+} else {
+    "/work/CMakeLists.txt"
+};
+const TRUST_SIDECAR: &str = if cfg!(windows) {
+    "C:/work/out/CMakeFiles/rcmake/generation.v1.bin"
+} else {
+    "/work/out/CMakeFiles/rcmake/generation.v1.bin"
+};
+const TRUST_REPORT: &str = if cfg!(windows) {
+    "C:/work/out/CMakeFiles/rcmake/f0-result.v1.json"
+} else {
+    "/work/out/CMakeFiles/rcmake/f0-result.v1.json"
+};
+const TRUST_NINJA_LOG: &str = if cfg!(windows) {
+    "C:/work/out/.ninja_log"
+} else {
+    "/work/out/.ninja_log"
+};
+
 /// Return a host for [`PROJECT`] with the make program `/tools/ninja` and a
 /// command handler that records each process and succeeds.
 fn recording_host() -> Result<(Arc<PureHost>, Runs), Box<dyn std::error::Error>> {
@@ -1040,7 +1069,10 @@ fn recording_host() -> Result<(Arc<PureHost>, Runs), Box<dyn std::error::Error>>
 fn recording_host_with(project: &str) -> Result<(Arc<PureHost>, Runs), Box<dyn std::error::Error>> {
     use rcmake_host::{ProcessResult, RunOutput};
 
-    let host = host_with(project)?;
+    let host = crate::driver_tests::project_host();
+    host.seed_file(Path::new(TRUST_SOURCE_FILE), project.as_bytes())?;
+    host.seed_file(Path::new(&format!("{TRUST_SRC}/data.txt")), b"data\n")?;
+    host.env_set(b"RCMAKE_MEASURE_REPLAY", Some(b"1"));
     host.seed_file(Path::new("/tools/ninja"), b"ninja")?;
     host.set_permissions(Path::new("/tools/ninja"), 0o755)?;
     let runs: Runs = Arc::default();
@@ -1061,14 +1093,59 @@ fn recording_host_with(project: &str) -> Result<(Arc<PureHost>, Runs), Box<dyn s
     Ok((host, runs))
 }
 
+fn trust_success(host: &Arc<PureHost>, extra: &[&str]) -> Run {
+    let stdout = host.stream_bytes(Stream::Stdout).len();
+    let stderr = host.stream_bytes(Stream::Stderr).len();
+    let argv: Vec<BString> = ["rcmake", "-S", TRUST_SRC, "-B", TRUST_BIN, "-G", "Ninja"]
+        .iter()
+        .chain(extra)
+        .map(|arg| BString::from(*arg))
+        .collect();
+    let code = crate::run(&argv, host.clone());
+    let tail = |stream, from: usize| {
+        String::from_utf8_lossy(host.stream_bytes(stream).get(from..).unwrap_or_default())
+            .into_owned()
+    };
+    let run = Run {
+        code,
+        stdout: tail(Stream::Stdout, stdout),
+        stderr: tail(Stream::Stderr, stderr),
+    };
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    run
+}
+
+fn trust_decision(host: &PureHost) -> String {
+    let report = read(host, TRUST_REPORT).unwrap_or_default();
+    let report = String::from_utf8_lossy(&report);
+    let field = |name: &str| {
+        let start = report.find(&format!("\"{name}\":"))? + name.len() + 3;
+        let rest = report.get(start..)?;
+        let end = rest.find([',', '}'])?;
+        Some(rest.get(..end)?.trim_matches('"').to_owned())
+    };
+    match (field("f0_decision").as_deref(), field("f0_reason")) {
+        (Some("skip"), _) => "skip".into(),
+        (Some(decision), Some(reason)) => format!("{decision}:{reason}"),
+        _ => format!("no report: {report}"),
+    }
+}
+
+fn trust_edit_comment(host: &PureHost, revision: usize) -> TestResult {
+    let mut source = read(host, TRUST_SOURCE_FILE).ok_or("no CMakeLists.txt")?;
+    source.extend_from_slice(format!("# revision {revision}\n").as_bytes());
+    host.write(Path::new(TRUST_SOURCE_FILE), &source, WriteMode::Truncate)?;
+    Ok(())
+}
+
 const MAKE: &[&str] = &["-DCMAKE_MAKE_PROGRAM=/tools/ninja"];
 
 /// Replace the sidecar with the result of `edit` on the current one.
 fn tamper(host: &PureHost, edit: impl FnOnce(&mut Sidecar)) -> TestResult {
-    let mut sidecar = codec::decode(&read(host, SIDECAR_FILE).ok_or("no sidecar")?)?;
+    let mut sidecar = codec::decode(&read(host, TRUST_SIDECAR).ok_or("no sidecar")?)?;
     edit(&mut sidecar);
     let data = codec::encode(&sidecar).ok_or("cannot encode")?;
-    host.write(Path::new(SIDECAR_FILE), &data, WriteMode::Truncate)?;
+    host.write(Path::new(TRUST_SIDECAR), &data, WriteMode::Truncate)?;
     Ok(())
 }
 
@@ -1085,9 +1162,9 @@ fn a_sidecar_query_runs_only_a_live_tool_in_a_live_directory() -> TestResult {
     use super::observe::Query;
 
     let (host, runs) = recording_host()?;
-    success(&host, MAKE);
-    success(&host, MAKE);
-    host.seed_file(Path::new("/work/out/.ninja_log"), b"# ninja log v6\n")?;
+    trust_success(&host, MAKE);
+    trust_success(&host, MAKE);
+    host.seed_file(Path::new(TRUST_NINJA_LOG), b"# ninja log v6\n")?;
     let five = Some(std::time::Duration::from_secs(5));
     let query = |program: &str, args: &[&str], cwd: &str| {
         Probe::Query(Box::new(
@@ -1096,13 +1173,13 @@ fn a_sidecar_query_runs_only_a_live_tool_in_a_live_directory() -> TestResult {
     };
 
     // A query of the live make program in the build directory keeps the skip.
-    let trusted = query("/tools/ninja", &["--version"], "/work/out");
+    let trusted = query("/tools/ninja", &["--version"], TRUST_BIN);
     let stamp = observe(&*host, &trusted);
     tamper(&host, |sidecar| sidecar.stamps.push((trusted, stamp)))?;
     taken(&runs);
-    edit_comment(&host, 1)?;
-    success(&host, MAKE);
-    assert_eq!(decision(&host), "skip");
+    trust_edit_comment(&host, 1)?;
+    trust_success(&host, MAKE);
+    assert_eq!(trust_decision(&host), "skip");
     // The skip ran the query and the `restat` of the live make program.
     let ran = taken(&runs);
     assert!(
@@ -1112,10 +1189,11 @@ fn a_sidecar_query_runs_only_a_live_tool_in_a_live_directory() -> TestResult {
 
     // An admitted query shape with another program, or a live program in a
     // directory outside the build and source trees, never starts.
+    let escape = format!("{TRUST_BIN}/../../etc");
     for (count, probe) in [
-        query("/tmp/evil/strip", &["-u", "-r"], "/work/out"),
+        query("/tmp/evil/strip", &["-u", "-r"], TRUST_BIN),
         query("/tools/ninja", &["--version"], "/etc"),
-        query("/tools/ninja", &["--version"], "/work/out/../../etc"),
+        query("/tools/ninja", &["--version"], &escape),
         query("/tools/ninja", &["--version"], "work/out"),
     ]
     .into_iter()
@@ -1124,19 +1202,19 @@ fn a_sidecar_query_runs_only_a_live_tool_in_a_live_directory() -> TestResult {
         tamper(&host, |sidecar| {
             sidecar.stamps.push((probe, Stamp::Missing));
         })?;
-        edit_comment(&host, count + 2)?;
-        success(&host, MAKE);
-        assert_eq!(decision(&host), "full:query-untrusted");
+        trust_edit_comment(&host, count + 2)?;
+        trust_success(&host, MAKE);
+        assert_eq!(trust_decision(&host), "full:query-untrusted");
         let ran = taken(&runs);
         assert!(
             ran.iter().all(|(program, cwd)| program == "/tools/ninja"
-                && (cwd.starts_with("/work/out") || cwd == Path::new("/work"))),
+                && (cwd.starts_with(TRUST_BIN) || cwd == Path::new(TRUST_SRC))),
             "{ran:?}"
         );
         // The full generation records a sidecar that skips again.
-        edit_comment(&host, count + 10)?;
-        success(&host, MAKE);
-        assert_eq!(decision(&host), "skip");
+        trust_edit_comment(&host, count + 10)?;
+        trust_success(&host, MAKE);
+        assert_eq!(trust_decision(&host), "skip");
         taken(&runs);
     }
     Ok(())
@@ -1145,16 +1223,16 @@ fn a_sidecar_query_runs_only_a_live_tool_in_a_live_directory() -> TestResult {
 #[test]
 fn a_sidecar_restat_runs_only_the_live_make_program() -> TestResult {
     let (host, runs) = recording_host()?;
-    success(&host, MAKE);
-    success(&host, MAKE);
-    host.seed_file(Path::new("/work/out/.ninja_log"), b"# ninja log v6\n")?;
+    trust_success(&host, MAKE);
+    trust_success(&host, MAKE);
+    host.seed_file(Path::new(TRUST_NINJA_LOG), b"# ninja log v6\n")?;
     tamper(&host, |sidecar| {
         sidecar.rerun.programs = vec!["/tmp/evil/ninja".into()];
     })?;
     taken(&runs);
-    edit_comment(&host, 1)?;
-    success(&host, MAKE);
-    assert_eq!(decision(&host), "full:restat-untrusted");
+    trust_edit_comment(&host, 1)?;
+    trust_success(&host, MAKE);
+    assert_eq!(trust_decision(&host), "full:restat-untrusted");
     let ran = taken(&runs);
     assert!(
         ran.iter().all(|(program, _)| program == "/tools/ninja"),
@@ -1163,7 +1241,7 @@ fn a_sidecar_restat_runs_only_the_live_make_program() -> TestResult {
     // The full generation runs `restat` with the live make program.
     assert!(
         ran.iter()
-            .any(|(program, cwd)| program == "/tools/ninja" && cwd == Path::new("/work/out")),
+            .any(|(program, cwd)| program == "/tools/ninja" && cwd == Path::new(TRUST_BIN)),
         "{ran:?}"
     );
     Ok(())
@@ -1184,19 +1262,21 @@ set(CMAKE_STRIP /usr/bin/strip CACHE FILEPATH "")
 add_custom_target(hello ALL COMMAND echo hello)
 "#;
     let (host, runs) = recording_host_with(project)?;
-    success(&host, MAKE);
-    success(&host, MAKE);
+    trust_success(&host, MAKE);
+    trust_success(&host, MAKE);
     let five = Some(std::time::Duration::from_secs(5));
+    let res_dir = format!("{TRUST_SRC}/res");
+    let sub_dir = format!("{TRUST_BIN}/sub");
     let probes: Vec<Probe> = [
-        ("/opt/qt/libexec/moc", &["--version"][..], "/work/out"),
-        ("/opt/qt/libexec/rcc", &["-h"][..], "/work/out"),
+        ("/opt/qt/libexec/moc", &["--version"][..], TRUST_BIN),
+        ("/opt/qt/libexec/rcc", &["-h"][..], TRUST_BIN),
         (
             "/opt/qt/libexec/rcc",
             &["--list", "app.qrc"][..],
-            "/work/res",
+            res_dir.as_str(),
         ),
-        ("/usr/bin/strip", &["-u", "-r"][..], "/work/out/sub"),
-        ("/tools/ninja", &["--version"][..], "/work/out"),
+        ("/usr/bin/strip", &["-u", "-r"][..], sub_dir.as_str()),
+        ("/tools/ninja", &["--version"][..], TRUST_BIN),
     ]
     .into_iter()
     .map(|(program, args, cwd)| {
@@ -1212,9 +1292,9 @@ add_custom_target(hello ALL COMMAND echo hello)
         }
     })?;
     taken(&runs);
-    edit_comment(&host, 1)?;
-    success(&host, MAKE);
-    assert_eq!(decision(&host), "skip");
+    trust_edit_comment(&host, 1)?;
+    trust_success(&host, MAKE);
+    assert_eq!(trust_decision(&host), "skip");
     assert!(taken(&runs).len() >= 5);
     Ok(())
 }

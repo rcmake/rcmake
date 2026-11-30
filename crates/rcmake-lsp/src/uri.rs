@@ -94,6 +94,22 @@ fn decode_unc(file: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Return the decoded last path segment of a `file:` URI.
+///
+/// The result does not depend on the host. For example, `file:///w/a.cmake`
+/// and `file:///C:/w/a.cmake` both give `a.cmake` on every host. A segment
+/// that decodes to a path separator gives `None`.
+#[cfg(all(feature = "eval", feature = "stdio"))]
+pub(crate) fn file_name(uri: &str) -> Option<Vec<u8>> {
+    let file = uri.strip_prefix("file://")?;
+    if file.contains(['?', '#']) {
+        return None;
+    }
+    let (_, segment) = file.rsplit_once('/')?;
+    let name = decode(segment)?;
+    (!name.is_empty() && !name.iter().any(|byte| matches!(byte, b'/' | b'\\'))).then_some(name)
+}
+
 fn decode(text: &str) -> Option<Vec<u8>> {
     let mut bytes = text.bytes();
     let mut decoded = Vec::with_capacity(text.len());
