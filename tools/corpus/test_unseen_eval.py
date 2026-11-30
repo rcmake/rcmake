@@ -373,6 +373,41 @@ class UnseenEvalEvaluateTest(unittest.TestCase):
                 self.assertEqual(commands["install"][-2:], ["--config", "Release"])
                 self.assertEqual(commands["ctest"][commands["ctest"].index("-C") + 1], "Release")
 
+    def test_dev_l1_failure_samples_changed_keys_paths_lines_and_stderr(self) -> None:
+        plan = {"cache": "wrong", "target": "other", "stderr": "CMake Warning: extra\n"}
+        result, _, _ = self._evaluate({}, plan)
+        self.assertEqual(result["l1_differences"], ["cache", "codemodel", "ninja", "stderr"])
+        self.assertEqual(result["l1_diff_sample"], {
+            "cache": {"only_oracle": [], "only_rcmake": [],
+                      "changed": [{"key": "VALUE:STRING", "oracle": "same", "rcmake": "wrong"}]},
+            "codemodel": [{"path": "$.configurations[0].directory",
+                           "oracle": '"app"', "rcmake": '"other"'}],
+            "ninja": {"only_oracle": ["<build>/app command: cc app"],
+                      "only_rcmake": ["<build>/other command: cc other"]},
+            "stderr": {"oracle": "", "rcmake": "CMake Warning: extra"},
+        })
+
+    def test_dev_l3_install_failure_samples_installed_paths(self) -> None:
+        result, _, _ = self._evaluate({}, {"files": ["bin/other"]}, "--level", "L3")
+        self.assertEqual(result["l3_diff_sample"],
+                         {"only_oracle": ["bin/app"], "only_rcmake": ["bin/other"], "changed": []})
+        # A failed install command has no tree to compare.
+        result, _, _ = self._evaluate({}, {"install_exit": 1}, "--level", "L3")
+        self.assertEqual(result["l3_differences"], ["install"])
+        self.assertNotIn("l3_diff_sample", result)
+
+    def test_holdout_records_have_samples_only_with_holdout_details(self) -> None:
+        self.project["split"] = "holdout"
+        for plan, level, key in (({"cache": "wrong"}, "L1", "l1_diff_sample"),
+                                 ({"files": ["bin/other"]}, "L3", "l3_diff_sample")):
+            with self.subTest(key=key):
+                sealed, _, _ = self._evaluate({}, plan, "--level", level)
+                self.assertEqual(sealed["levels"][level], "fail", sealed)
+                self.assertNotIn("l1_diff_sample", sealed)
+                self.assertNotIn("l3_diff_sample", sealed)
+                shown, _, _ = self._evaluate({}, plan, "--level", level, "--show-holdout-details")
+                self.assertIn(key, shown)
+
     def test_clone_failures_separate_timeouts_from_source_errors(self) -> None:
         for error, expected in (("Command timed out after 240 seconds.", "clone-timeout"),
                                 (None, "source")):
@@ -497,6 +532,56 @@ class UnseenEvalOptionsAndReportTest(unittest.TestCase):
             self.assertEqual(cache["PROJECT_demo_GUID_CMAKE:INTERNAL"], "<xcode-project-guid>")
             self.assertEqual(cache["app_GUID_CMAKE:INTERNAL"], "FEDCBA9876543210FEDCBA98")
             self.assertEqual(cache["PROJECT_bad_GUID_CMAKE:INTERNAL"], "not-a-guid")
+
+
+class UnseenEvalDiffSampleTest(unittest.TestCase):
+    """Check the sample limits. These tests also run on Windows."""
+
+    def test_cache_sample_keeps_the_first_twelve_keys_in_order(self) -> None:
+        oracle = {f"K{index:02}": "a" for index in range(20)}
+        rcmake = {**oracle, "K00": "b", "NEW": "n"}
+        del rcmake["K01"]
+        rcmake.update({f"K{index:02}": "b" for index in range(2, 20)})
+        sample = unseen_eval.l1_diff_sample(["cache"], {"cache": oracle}, {"cache": rcmake})["cache"]
+        self.assertEqual(sample["only_oracle"], ["K01"])
+        self.assertEqual(sample["only_rcmake"], [])
+        self.assertEqual([entry["key"] for entry in sample["changed"]],
+                         ["K00", *(f"K{index:02}" for index in range(2, 12))])
+
+    def test_codemodel_sample_reports_absent_paths_and_stops_at_twelve(self) -> None:
+        sample = unseen_eval.json_sample({"a": [1], "b": {"c": None}}, {"a": [1, 2], "b": {}})
+        self.assertEqual(sample, [{"path": "$.a[1]", "oracle": None, "rcmake": "2"},
+                                  {"path": "$.b.c", "oracle": "null", "rcmake": None}])
+        self.assertEqual(len(unseen_eval.json_sample(list(range(30)), [-1] * 30)), 12)
+
+    def test_previews_show_a_difference_that_follows_a_long_common_prefix(self) -> None:
+        before, after = unseen_eval.previews("p" * 500 + "oracle", "p" * 500 + "rcmake")
+        self.assertIn("oracle", before)
+        self.assertIn("rcmake", after)
+        self.assertLessEqual(max(len(before), len(after)), 160)
+        self.assertEqual(unseen_eval.previews("a" * 200, "b" * 200), ("a" * 160, "b" * 160))
+
+    def test_ninja_sample_is_bounded_and_names_the_differing_field(self) -> None:
+        def rows(flag):
+            return [{"outputs": [f"<build>/{index:02}.o"], "implicit_outputs": [],
+                     "command": "cc " + "-I/long " * 40 + flag, "inputs": ["a.c"]}
+                    for index in range(20)]
+
+        sample = unseen_eval.ninja_sample(rows("-O1"), rows("-O2"))
+        for side, flag in (("only_oracle", "-O1"), ("only_rcmake", "-O2")):
+            self.assertEqual(len(sample[side]), 8)
+            for index, line in enumerate(sample[side]):
+                self.assertTrue(line.startswith(f"<build>/{index:02}.o command: "), line)
+                self.assertTrue(line.endswith(flag), line)
+                self.assertLessEqual(len(line), 160)
+
+    def test_install_sample_reports_changed_entry_attributes(self) -> None:
+        sample = unseen_eval.install_sample(
+            [{"path": "bin/app", "type": "file", "executable": True}],
+            [{"path": "bin/app", "type": "file", "executable": False}])
+        self.assertEqual(sample["changed"], [{
+            "path": "bin/app", "oracle": '{"executable": true, "type": "file"}',
+            "rcmake": '{"executable": false, "type": "file"}'}])
 
 
 L3_MANIFEST = CORPUS_DIR.parents[1] / "conformance/corpus/l3_generators.toml"

@@ -45,6 +45,12 @@ DIAGNOSTIC_CATEGORIES = {
     "find-module": r"could not find|find_package",
     "policy": r"\bCMP\d{4}\b",
 }
+# Limits for the difference samples in project records.
+SAMPLE_ENTRIES = 12
+SAMPLE_NINJA_EDGES = 8
+SAMPLE_CHARS = 160
+SAMPLE_STDERR_CHARS = 300
+_MISSING = object()
 
 
 def cache_entries(build):
@@ -306,8 +312,123 @@ def dry_commands(result, normalize):
             for command in DRY_RUN_PREFIX.split(result["stdout"])[1:]}
 
 
+def previews(oracle, rcmake, limit=SAMPLE_CHARS):
+    """Cut two texts to one window that shows their first difference. None stays None.
+
+    The window starts at the first character if the difference is well inside the limit.
+    Otherwise the window starts shortly before the difference, after a "…" mark.
+    """
+    start = 0
+    if oracle is not None and rcmake is not None and max(len(oracle), len(rcmake)) > limit:
+        common = len(os.path.commonprefix((oracle, rcmake)))
+        context = limit // 4
+        if common >= limit - context:
+            start = common - context
+
+    def cut(text):
+        if text is None:
+            return None
+        return ("…" + text[start:] if start else text)[:limit]
+
+    return cut(oracle), cut(rcmake)
+
+
+def mapping_sample(oracle, rcmake, label):
+    """Sample the first differing keys of two maps that have text values."""
+    sample = {"only_oracle": [], "only_rcmake": [], "changed": []}
+    differing = sorted(key for key in oracle.keys() | rcmake.keys() if oracle.get(key) != rcmake.get(key))
+    for key in differing[:SAMPLE_ENTRIES]:
+        name = key[:SAMPLE_CHARS]
+        if key not in rcmake:
+            sample["only_oracle"].append(name)
+        elif key not in oracle:
+            sample["only_rcmake"].append(name)
+        else:
+            before, after = previews(oracle[key], rcmake[key])
+            sample["changed"].append({label: name, "oracle": before, "rcmake": after})
+    return sample
+
+
+def json_sample(oracle, rcmake):
+    """Sample the first differing JSON paths. A null preview means that the path is absent."""
+    found = []
+
+    def text(value):
+        return None if value is _MISSING else json.dumps(value, sort_keys=True)
+
+    def walk(before, after, path):
+        if len(found) >= SAMPLE_ENTRIES or before == after:
+            return
+        if isinstance(before, dict) and isinstance(after, dict):
+            for key in sorted(before.keys() | after.keys()):
+                walk(before.get(key, _MISSING), after.get(key, _MISSING), f"{path}.{key}")
+        elif isinstance(before, list) and isinstance(after, list):
+            for index in range(max(len(before), len(after))):
+                walk(before[index] if index < len(before) else _MISSING,
+                     after[index] if index < len(after) else _MISSING, f"{path}[{index}]")
+        else:
+            left, right = previews(text(before), text(after))
+            found.append({"path": path[:SAMPLE_CHARS], "oracle": left, "rcmake": right})
+
+    walk(oracle, rcmake, "$")
+    return found
+
+
+def ninja_sample(oracle, rcmake):
+    """Sample the differing fields of canonical Ninja edges, matched by their outputs."""
+    before, after = [{" ".join(row["outputs"] + row["implicit_outputs"]): row for row in rows}
+                     for rows in (oracle, rcmake)]
+    differing = []
+    for name in sorted(before.keys() | after.keys()):
+        rows = before.get(name), after.get(name)
+        if rows[0] == rows[1]:
+            continue
+        # An edge that only one lane has is identified by its command.
+        fields = (["command"] if None in rows
+                  else [field for field in sorted(rows[0]) if rows[0][field] != rows[1].get(field)])
+        differing.extend((name, field, rows) for field in fields)
+
+    sample = {"only_oracle": [], "only_rcmake": []}
+    for name, field, rows in differing[:SAMPLE_NINJA_EDGES]:
+        label = f"{name[:70]} {field}: "
+        values = [None if row is None else
+                  row[field] if isinstance(row[field], str) else json.dumps(row[field])
+                  for row in rows]
+        for side, value in zip(sample, previews(*values, SAMPLE_CHARS - len(label))):
+            if value is not None:
+                sample[side].append(label + value)
+    return sample
+
+
+def l1_diff_sample(differences, oracle, candidate):
+    """Show a bounded part of each L1 artifact that differs."""
+    sample = {}
+    if "cache" in differences:
+        sample["cache"] = mapping_sample(oracle.get("cache", {}), candidate.get("cache", {}), "key")
+    if "codemodel" in differences:
+        sample["codemodel"] = json_sample(oracle.get("codemodel", _MISSING),
+                                          candidate.get("codemodel", _MISSING))
+    if "ninja" in differences:
+        sample["ninja"] = ninja_sample(oracle.get("ninja", []), candidate.get("ninja", []))
+    if "stderr" in differences:
+        before, after = previews(oracle["stderr"], candidate["stderr"], SAMPLE_STDERR_CHARS)
+        sample["stderr"] = {"oracle": before, "rcmake": after}
+    return sample
+
+
+def install_sample(oracle, rcmake):
+    """Show a bounded set of the installed paths that differ."""
+    before, after = [{entry["path"]: json.dumps({key: value for key, value in entry.items() if key != "path"},
+                                                sort_keys=True)
+                      for entry in entries}
+                     for entries in (oracle, rcmake)]
+    return mapping_sample(before, after, "path")
+
+
 def evaluate(project, root, args, envs, tool_paths):
-    result = {"name": project["name"], "split": project["split"], "levels": {},
+    # Samples contain project content. A sealed holdout record must not have them.
+    details = project["split"] == "dev" or args.show_holdout_details
+    result ={"name": project["name"], "split": project["split"], "levels": {},
               "commands": {"clone": [], "oracle": {}, "rcmake": {}}}
     levels, log = result["levels"], result["commands"]
     seed = root / "checkout"
@@ -358,6 +479,8 @@ def evaluate(project, root, args, envs, tool_paths):
                                     oracle_env, tool_paths[0], clone_env, log)):
             levels["L1"] = result["failure_category"] = "oracle-unstable"
             return result
+        if details and differences:
+            result["l1_diff_sample"] = l1_diff_sample(differences, oracle, candidate)
         category = "generator" if {"codemodel", "ninja"} & set(differences) else "configure"
         result["failure_category"] = classify(
             log["rcmake"]["L1"], category,
@@ -403,6 +526,9 @@ def evaluate(project, root, args, envs, tool_paths):
         levels["L3"] = "fail"
         result["l3_differences"] = [step]
         result["failure_category"] = category
+        # A failed install step has no tree to compare.
+        if details and step == "install" and not (failure and failure[0] == step):
+            result["l3_diff_sample"] = install_sample(reference.get(step, []), observed.get(step, []))
         return result
     levels["L3"] = "pass"
     return result
