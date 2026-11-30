@@ -258,14 +258,14 @@ fn render_payload(
             install_command(out, action, file_type);
             if let Some(rename) = rename {
                 out.extend_from_slice(b" RENAME ");
-                quote(out, rename);
+                raw_quote(out, rename);
             }
             if !permissions.is_empty() {
                 out.extend_from_slice(b" PERMISSIONS");
                 arguments(out, permissions);
             }
             out.extend_from_slice(b" FILES");
-            arguments(out, files);
+            raw_arguments(out, files);
             out.extend_from_slice(b")\n");
         }
         InstallActionKind::Directory { dirs, options } => {
@@ -274,7 +274,7 @@ fn render_payload(
             if dirs.is_empty() {
                 out.extend_from_slice(b" \"\"");
             } else {
-                arguments(out, dirs);
+                raw_arguments(out, dirs);
             }
             directory_options(out, options);
             out.extend_from_slice(b")\n");
@@ -313,7 +313,7 @@ fn render_payload(
                 .ok_or(GenError::MissingExport(*plan))?;
             install_command(out, action, b"FILE");
             out.extend_from_slice(b" FILES ");
-            quote(out, file);
+            raw_quote(out, file);
             out.extend_from_slice(b")\n");
         }
     }
@@ -325,7 +325,7 @@ fn install_command(out: &mut BString, action: &InstallAction, file_type: &[u8]) 
     if !rcmake_host::path::to_native(&action.destination).is_absolute() {
         out.extend_from_slice(b"${CMAKE_INSTALL_PREFIX}/");
     }
-    quoted_content(out, &action.destination);
+    out.extend_from_slice(&action.destination);
     out.extend_from_slice(b"\" TYPE ");
     quote(out, file_type);
     if action.optional {
@@ -355,6 +355,37 @@ fn arguments(out: &mut BString, values: &[BString]) {
     }
 }
 
+/// Append `value` in double quotes with no escapes.
+///
+/// `cmInstallGenerator::AddInstallRule` writes `DESTINATION`, `RENAME`, and
+/// each `FILES` value this way, so `${CMAKE_INSTALL_CONFIG_NAME}` (from
+/// `\${CMAKE_INSTALL_CONFIG_NAME}` in the project) expands at install time.
+fn raw_quote(out: &mut BString, value: &[u8]) {
+    out.push(b'"');
+    out.extend_from_slice(value);
+    out.push(b'"');
+}
+
+fn raw_arguments(out: &mut BString, values: &[BString]) {
+    for value in values {
+        out.push(b' ');
+        raw_quote(out, value);
+    }
+}
+
+/// Append a `REGEX` value as `cmInstallCommand` does: double each backslash
+/// and keep all other bytes.
+fn regex_quote(out: &mut BString, value: &[u8]) {
+    out.push(b'"');
+    for &byte in value {
+        if byte == b'\\' {
+            out.push(b'\\');
+        }
+        out.push(byte);
+    }
+    out.push(b'"');
+}
+
 fn directory_options(out: &mut BString, options: &[BString]) {
     let mut options = options.iter();
     while let Some(option) = options.next() {
@@ -366,7 +397,7 @@ fn directory_options(out: &mut BString, options: &[BString]) {
             out.extend_from_slice(b"REGEX");
             if let Some(pattern) = options.next() {
                 out.push(b' ');
-                quote(out, &directory_pattern(pattern));
+                regex_quote(out, &directory_pattern(pattern));
             }
         } else {
             quote(out, option);
@@ -374,7 +405,7 @@ fn directory_options(out: &mut BString, options: &[BString]) {
                 && let Some(pattern) = options.next()
             {
                 out.push(b' ');
-                quote(out, pattern);
+                regex_quote(out, pattern);
             }
         }
     }

@@ -32,11 +32,7 @@ pub(super) fn parse(
             }));
         }
         b"-C" => {
-            let path = if let Some(tail) = arg.inline {
-                tail.strip_prefix(b"=").unwrap_or(tail).trim_ascii_start()
-            } else {
-                arg.value().ok_or("-C must be followed by a file name.")?
-            };
+            let path = arg.value().ok_or("-C must be followed by a file name.")?;
             if path.is_empty() {
                 return Err("No file name specified for -C".into());
             }

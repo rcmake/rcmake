@@ -25,13 +25,14 @@ pub(super) fn parse(
             if let Some(value) = mode.filter(|value| value.starts_with(b"-")) {
                 return Err(unknown_option(value, opts.persona));
             }
-            if mode == Some(b"") {
+            if arg.value_error || mode == Some(b"") {
                 crate::emit_cli_error(host, "Invalid value used with --list-presets");
                 return Err(String::new());
             }
             opts.list_presets = Some(Listing::parse(mode)?);
         }
-        b"--fresh" => opts.fresh = true,
+        // CMake matches a flag without a value only by the whole argument.
+        b"--fresh" if arg.inline.is_none() => opts.fresh = true,
         _ => return Ok(false),
     }
     Ok(true)

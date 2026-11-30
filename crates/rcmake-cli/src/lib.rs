@@ -18,6 +18,7 @@ mod fmt_cmd;
 mod generate;
 mod graph_cmd;
 mod help;
+mod in_process_tool;
 mod install;
 mod instrumentation;
 mod lint_cmd;
@@ -46,6 +47,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+pub use in_process_tool::InProcessToolEHost;
 use instrumentation::{
     CommandExit, InstrumentationStep, instrument_lifecycle, sample_instrumentation,
 };

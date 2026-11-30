@@ -1,7 +1,7 @@
 use rcmake_base::{BString, path_lex::Lexical};
 use rcmake_resolve::InstallAction;
 
-use super::{arguments, quote, quoted_content};
+use super::{arguments, quote};
 
 pub(super) fn render(
     out: &mut BString,
@@ -16,11 +16,11 @@ pub(super) fn render(
     if !destination.starts_with(b"/") && !Lexical::windows(destination).absolute() {
         path.extend_from_slice(b"${CMAKE_INSTALL_PREFIX}/");
     }
-    quoted_content(&mut path, destination);
+    path.extend_from_slice(destination);
     if !destination.is_empty() && !destination.ends_with(b"/") {
         path.push(b'/');
     }
-    quoted_content(&mut path, name);
+    path.extend_from_slice(name);
     path.push(b'"');
     for part in [
         b"if(EXISTS ".as_slice(),

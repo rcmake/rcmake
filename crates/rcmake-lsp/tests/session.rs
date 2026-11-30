@@ -1267,6 +1267,7 @@ fn l0_open_latency_on_two_thousand_lines() {
     );
 }
 
+#[cfg(not(windows))]
 fn rooted<'a>(host: &'a PureHost, root_uri: &str) -> Server<'a> {
     let mut server = Server::new(host);
     let _ = server.handle(RpcMessage::request(

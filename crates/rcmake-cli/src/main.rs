@@ -250,8 +250,9 @@ fn main() -> ExitCode {
         .map(|a| rcmake_host::path::from_native(Path::new(&a)))
         .collect();
 
-    let host = match NativeHost::new() {
-        Ok(h) => Arc::new(h),
+    let host: Arc<dyn Host> = match NativeHost::new() {
+        // Read-only `cmake -E` commands of this executable run in the process.
+        Ok(h) => Arc::new(rcmake_cli::InProcessToolEHost::new(Arc::new(h))),
         Err(err) => {
             let prefix = if is_native {
                 "rcmake: internal error"

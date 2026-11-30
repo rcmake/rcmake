@@ -236,31 +236,43 @@ struct Argument<'a, 'rest> {
     original: &'a [u8],
     flag: &'a [u8],
     inline: Option<&'a [u8]>,
+    /// The inline value is a bare `=`, which CMake rejects.
+    value_error: bool,
     rest: &'rest mut Arguments<'a>,
 }
 
 impl<'a, 'rest> Argument<'a, 'rest> {
     fn new(original: &'a [u8], rest: &'rest mut Arguments<'a>) -> Self {
-        let (flag, inline) = if let Some(path) = original.strip_prefix(b"--install-prefix ") {
-            (
-                b"--install-prefix".as_slice(),
-                Some(path.trim_ascii_start()),
-            )
-        } else if original.starts_with(b"--") {
-            split_flag(original, b'=')
+        // A long flag ends at the first `=` or space, as in
+        // `cmCommandLineArgument::matches`. A short flag has two bytes.
+        let split = if original.starts_with(b"--") {
+            original
+                .iter()
+                .position(|&byte| matches!(byte, b'=' | b' '))
+                .unwrap_or(original.len())
         } else {
-            let (flag, tail) = original.split_at(original.len().min(2));
-            (flag, (!tail.is_empty()).then_some(tail))
+            original.len().min(2)
+        };
+        let (flag, tail) = original.split_at(split);
+        let (inline, value_error) = if tail.is_empty() {
+            (None, false)
+        } else {
+            extract_single_value(tail)
+                .map_or((Some(b"".as_slice()), true), |value| (Some(value), false))
         };
         Self {
             original,
             flag,
             inline,
+            value_error,
             rest,
         }
     }
 
     fn value(&mut self) -> Option<&'a [u8]> {
+        if self.value_error {
+            return None;
+        }
         self.inline.or_else(|| take_value(self.rest))
     }
 
@@ -546,6 +558,22 @@ pub(crate) fn cli_usage_error_only(host: &dyn Host, persona: Persona) -> String 
     String::new()
 }
 
+/// Return the value that follows a flag name in the same argument.
+///
+/// This is `cmCommandLineArgument::extract_single_value`: remove one optional
+/// `=`, then one optional space. So `" x64"`, `"=x64"`, and `"= x64"` all give
+/// `"x64"`, and `"  x64"` gives `" x64"`. Return `None` for an empty tail or a
+/// bare `=`, which CMake reports as a missing value.
+fn extract_single_value(tail: &[u8]) -> Option<&[u8]> {
+    let value = match tail.strip_prefix(b"=") {
+        Some(b"") => return None,
+        Some(value) => value,
+        None if tail.is_empty() => return None,
+        None => tail,
+    };
+    Some(value.strip_prefix(b" ").unwrap_or(value))
+}
+
 pub(crate) fn split_flag(arg: &[u8], separator: u8) -> (&[u8], Option<&[u8]>) {
     if let Some(i) = arg.iter().position(|&b| b == separator) {
         (arg.get(..i).unwrap_or(arg), arg.get(i + 1..))
@@ -803,8 +831,8 @@ mod tests {
     use rcmake_host::{Host, PureHost, Stream};
 
     use super::{
-        ConfigPlatform, Options, ParseResult, Persona, parse, resolve_config_dir,
-        unknown_mode_option, unknown_option,
+        CacheEdit, ConfigPlatform, DirectoryArg, Options, ParseResult, Persona, parse,
+        resolve_config_dir, unknown_mode_option, unknown_option,
     };
 
     fn parse_with(persona: Persona, args: &[&str]) -> (PureHost, Result<Options, i32>) {
@@ -826,6 +854,106 @@ mod tests {
 
     fn stderr(host: &PureHost) -> String {
         String::from_utf8_lossy(&host.stream_bytes(Stream::Stderr)).into_owned()
+    }
+
+    #[test]
+    fn inline_values_follow_extract_single_value() {
+        // `cmCommandLineArgument::extract_single_value` removes one optional
+        // `=`, then one optional space.
+        for (argument, platform) in [
+            ("-A x64", "x64"),
+            ("-A=x64", "x64"),
+            ("-A= x64", "x64"),
+            ("-Ax64", "x64"),
+            ("-A  x64", " x64"),
+        ] {
+            let opts = run_options(parse_with(Persona::Compat, &[argument, "-S", "s"]).1);
+            assert_eq!(
+                opts.architecture.as_deref().map(|v| v.as_slice()),
+                Some(platform.as_bytes()),
+                "{argument}"
+            );
+        }
+        for (argument, toolset) in [("-T host=x64", "host=x64"), ("-T v143", "v143")] {
+            let opts = run_options(parse_with(Persona::Compat, &[argument, "-S", "s"]).1);
+            assert_eq!(
+                opts.toolset.as_deref().map(|v| v.as_slice()),
+                Some(toolset.as_bytes()),
+                "{argument}"
+            );
+        }
+        let opts = run_options(
+            parse_with(
+                Persona::Compat,
+                &["-G Ninja", "-B build", "-S src", "-D X=1", "-C cache.cmake"],
+            )
+            .1,
+        );
+        assert_eq!(
+            opts.generator.as_deref().map(|v| v.as_slice()),
+            Some(b"Ninja".as_slice())
+        );
+        let names: Vec<_> = opts
+            .directories
+            .iter()
+            .map(|dir| match dir {
+                DirectoryArg::Source(path) | DirectoryArg::Binary(path) => path.clone(),
+                DirectoryArg::Positional(path, _) => path.clone(),
+            })
+            .collect();
+        assert!(names[0].ends_with("build") && !names[0].to_string_lossy().contains(' '));
+        assert!(names[1].ends_with("src") && !names[1].to_string_lossy().contains(' '));
+        assert!(matches!(
+            &opts.cache_edits[..],
+            [CacheEdit::Define(def), CacheEdit::Preload(path)]
+                if def.name == "X" && def.value == "1" && path.as_os_str() == "cache.cmake"
+        ));
+    }
+
+    #[test]
+    fn long_flags_take_a_value_after_a_space() {
+        let opts = run_options(
+            parse_with(
+                Persona::Compat,
+                &["--toolchain tc.cmake", "--install-prefix=/opt/x", "-S", "s"],
+            )
+            .1,
+        );
+        let values: Vec<_> = opts
+            .cache_edits
+            .iter()
+            .filter_map(|edit| match edit {
+                CacheEdit::Define(def) => Some((def.name.clone(), def.value.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            values,
+            [
+                ("CMAKE_TOOLCHAIN_FILE".into(), "tc.cmake".into()),
+                ("CMAKE_INSTALL_PREFIX".into(), "/opt/x".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn bare_equals_and_inline_values_on_plain_flags_are_errors() {
+        let (host, result) = parse_with(Persona::Compat, &["-A=", "x64", "-S", "s"]);
+        assert!(result.is_err());
+        assert!(
+            stderr(&host).contains("No platform specified for -A"),
+            "{}",
+            stderr(&host)
+        );
+        for argument in ["--fresh=x", "--fresh x"] {
+            let (host, result) = parse_with(Persona::Compat, &[argument, "-S", "s"]);
+            assert!(result.is_err(), "{argument}");
+            assert!(
+                stderr(&host).contains(&format!("Unknown argument {argument}")),
+                "{}",
+                stderr(&host)
+            );
+        }
     }
 
     #[test]

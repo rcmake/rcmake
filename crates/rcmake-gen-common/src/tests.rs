@@ -137,6 +137,68 @@ fn files(
 }
 
 #[test]
+fn install_script_writes_paths_raw_like_add_install_rule() {
+    // googletest installs `${CMAKE_INSTALL_CONFIG_NAME}` PDB paths that come
+    // from `\${CMAKE_INSTALL_CONFIG_NAME}` inside a generator expression.
+    let mut pdb = action(
+        "lib/${CMAKE_INSTALL_CONFIG_NAME}".into(),
+        files(
+            vec![
+                "C:/b/googlemock/${CMAKE_INSTALL_CONFIG_NAME}/gmockd.pdb".into(),
+                "/src/dir with spaces/q\\x.txt".into(),
+            ],
+            None,
+            Vec::new(),
+        ),
+    );
+    pdb.optional = true;
+    let renamed = action(
+        "/abs dest".into(),
+        files(
+            vec!["/src/one.txt".into()],
+            Some("r${X}.txt".into()),
+            Vec::new(),
+        ),
+    );
+    let directory = action(
+        "share${Z}".into(),
+        InstallActionKind::Directory {
+            dirs: vec!["/src/d${Y}".into()],
+            options: vec!["REGEX".into(), "a\\.h$".into()],
+        },
+    );
+    let manifest = InstallManifest {
+        directories: Default::default(),
+        target_installers: Vec::new(),
+        actions: vec![pdb, renamed, directory],
+    };
+    let content = install_script::render(&manifest, b"/work").unwrap();
+    let content = std::str::from_utf8(&content).unwrap();
+    for snippet in [
+        r#"file(INSTALL DESTINATION "${CMAKE_INSTALL_PREFIX}/lib/${CMAKE_INSTALL_CONFIG_NAME}" TYPE "FILE" OPTIONAL FILES "C:/b/googlemock/${CMAKE_INSTALL_CONFIG_NAME}/gmockd.pdb" "/src/dir with spaces/q\x.txt")"#,
+        r#"RENAME "r${X}.txt" FILES "/src/one.txt")"#,
+        r#"file(INSTALL DESTINATION "${CMAKE_INSTALL_PREFIX}/share${Z}" TYPE "DIRECTORY" FILES "/src/d${Y}" "REGEX" "a\\.h$")"#,
+    ] {
+        assert!(
+            content.contains(snippet),
+            "missing {snippet} in:\n{content}"
+        );
+    }
+    let absolute = if cfg!(windows) {
+        None
+    } else {
+        Some(r#"DESTINATION "/abs dest" TYPE"#)
+    };
+    if let Some(snippet) = absolute {
+        assert!(
+            content.contains(snippet),
+            "missing {snippet} in:\n{content}"
+        );
+    }
+    assert!(!content.contains("\\${"), "escaped variable in:\n{content}");
+}
+
+#[test]
 fn install_script_covers_each_action_and_manifest_scope() {
     let absolute = if cfg!(windows) {
         "C:/absolute"
@@ -214,9 +276,9 @@ two]])"#
         r#"set(CMAKE_CROSSCOMPILING "TRUE")"#,
         r#"if(CMAKE_INSTALL_COMPONENT STREQUAL "Data" OR NOT CMAKE_INSTALL_COMPONENT)"#,
         r#"if(CMAKE_INSTALL_CONFIG_NAME MATCHES "^([Dd][Ee][Bb][Uu][Gg]|[Rr][Ee][Ll]\\.[Ww][Ii][Tt][Hh]\\+[Ii][Nn][Ff][Oo])$")"#,
-        r#"file(INSTALL DESTINATION "${CMAKE_INSTALL_PREFIX}/share/data" TYPE "FILE" OPTIONAL RENAME "renamed.txt" PERMISSIONS "OWNER_READ" FILES "/src/a \${literal}.txt")"#,
+        r#"file(INSTALL DESTINATION "${CMAKE_INSTALL_PREFIX}/share/data" TYPE "FILE" OPTIONAL RENAME "renamed.txt" PERMISSIONS "OWNER_READ" FILES "/src/a ${literal}.txt")"#,
         &format!(
-            r#"file(INSTALL DESTINATION "{absolute}" TYPE "DIRECTORY" FILES "/src/assets/" "FILES_MATCHING" REGEX "/[^/]*\\.txt\$" "EXCLUDE")"#
+            r#"file(INSTALL DESTINATION "{absolute}" TYPE "DIRECTORY" FILES "/src/assets/" "FILES_MATCHING" REGEX "/[^/]*\\.txt$" "EXCLUDE")"#
         ),
         r#"include("/src/setup.cmake")"#,
         "message(STATUS [[one\ntwo]])",
