@@ -326,6 +326,11 @@ fn managed_only(raw: &Target, config: &rcmake_genex::ConfigId) -> bool {
 
 impl FileApi<'_, '_> {
     /// The `ALL_BUILD` and `ZERO_CHECK` targets of each IDE project, in project order.
+    ///
+    /// Xcode makes both targets in each project. Visual Studio makes
+    /// `ALL_BUILD` in each project (`cmGlobalVisualStudioGenerator::AddExtraIDETargets`)
+    /// but only one `ZERO_CHECK`, in the top directory
+    /// (`cmGlobalVisualStudio8Generator::AddCheckTarget`).
     pub(super) fn utility_slots(&self) -> Vec<UtilitySlot> {
         let Some(kind) = self.generator().filter(|kind| kind.is_ide()) else {
             return Vec::new();
@@ -336,8 +341,12 @@ impl FileApi<'_, '_> {
             out.extend(
                 utilities
                     .iter()
-                    .filter(|utility| {
-                        matches!(utility.kind, UtilityKind::AllBuild | UtilityKind::ZeroCheck)
+                    .filter(|utility| match utility.kind {
+                        UtilityKind::AllBuild => true,
+                        UtilityKind::ZeroCheck => {
+                            kind == GeneratorKind::Xcode || root.dir == DirId::ROOT
+                        }
+                        _ => false,
                     })
                     .map(|utility| UtilitySlot {
                         name: utility.name.clone(),
@@ -349,21 +358,31 @@ impl FileApi<'_, '_> {
         out
     }
 
-    /// The `ZERO_CHECK` target that the Xcode generator adds as a dependency of
-    /// every other target (`cmGlobalXCodeGenerator::AddExtraTargets`).
+    /// The ID of the `ZERO_CHECK` target that an IDE generator adds as a
+    /// dependency of every other target in directory `dir`.
     ///
-    /// A target finds the `ZERO_CHECK` of its own directory first. Otherwise it
-    /// finds the one that CMake indexes last. CMake indexes the projects in
-    /// ascending name order and each index overwrites the previous one
+    /// Visual Studio has one `ZERO_CHECK`, in the top directory
+    /// (`cmGlobalVisualStudio8Generator::AddExtraIDETargets`).
+    ///
+    /// With Xcode (`cmGlobalXCodeGenerator::AddExtraTargets`), a target finds the
+    /// `ZERO_CHECK` of its own directory first. Otherwise it finds the one that
+    /// CMake indexes last. CMake indexes the projects in ascending name order and
+    /// each index overwrites the previous one
     /// (`cmGlobalGenerator::IndexGeneratorTarget`), so the result is in the project
     /// with the largest name.
-    pub(super) fn xcode_zero_check(&self, utilities: &[UtilitySlot], dir: DirId) -> Option<String> {
-        if self.generator() != Some(GeneratorKind::Xcode) {
-            return None;
-        }
-        let checks = utilities
+    pub(super) fn zero_check_id(&self, utilities: &[UtilitySlot], dir: DirId) -> Option<String> {
+        let mut checks = utilities
             .iter()
             .filter(|utility| utility.kind == UtilityKind::ZeroCheck);
+        let id = |check: &UtilitySlot| {
+            let build = relative(&self.model.dir(check.root).binary_dir, self.build);
+            target_id(&check.name, &build)
+        };
+        match self.generator() {
+            Some(GeneratorKind::VisualStudio(_)) => return checks.next().map(id),
+            Some(GeneratorKind::Xcode) => {}
+            _ => return None,
+        }
         let name_of = |root: DirId| {
             self.model
                 .definition(root, b"PROJECT_NAME")
@@ -377,8 +396,7 @@ impl FileApi<'_, '_> {
             .or_else(|| {
                 checks.max_by_key(|utility| (name_of(utility.root), utility.root.index()))
             })?;
-        let build = relative(&self.model.dir(check.root).binary_dir, self.build);
-        Some(target_id(&check.name, &build))
+        Some(id(check))
     }
 
     /// Write the replies of the utility slots. Return each build target index
@@ -413,6 +431,9 @@ impl FileApi<'_, '_> {
                 ),
                 ("isGeneratorProvided", Bool(true)),
             ]);
+            if let Some(folder) = self.predefined_targets_folder() {
+                body.insert("folder".into(), object([("name", Value::string(folder))]));
+            }
             let listfile = to_native(&dir.source_dir).join("CMakeLists.txt");
             let trace = Backtrace::default().push(Frame {
                 file: from_native_cmake(&listfile).as_slice().into(),
@@ -449,10 +470,9 @@ impl FileApi<'_, '_> {
                     .map(|target| object([("id", Value::string(target.id.as_str()))]))
                     .collect();
                 optional_array(&mut body, "orderDependencies", dependencies.iter().cloned());
-                let zero_check = utilities
-                    .iter()
-                    .find(|other| other.kind == UtilityKind::ZeroCheck && other.root == root)
-                    .map(|zero| object([("id", Value::string(target_id(&zero.name, &build)))]));
+                let zero_check = self
+                    .zero_check_id(utilities, root)
+                    .map(|id| object([("id", Value::string(id))]));
                 optional_array(
                     &mut body,
                     "dependencies",
@@ -476,33 +496,59 @@ impl FileApi<'_, '_> {
         Ok(out)
     }
 
-    /// The sources of an Xcode utility target: the output of its custom command
+    /// The `FOLDER` that Visual Studio gives to its `ALL_BUILD` and
+    /// `ZERO_CHECK` targets when `cmGlobalGenerator::UseFolderProperty` is
+    /// true (`cmGlobalVisualStudioGenerator::AddExtraIDETargets`). Xcode sets
+    /// no folder.
+    fn predefined_targets_folder(&self) -> Option<BString> {
+        (matches!(self.generator(), Some(GeneratorKind::VisualStudio(_)))
+            && crate::ide::use_folders(self.model))
+        .then(|| crate::ide::predefined_targets_folder(self.model))
+    }
+
+    /// The sources of an IDE utility target.
+    ///
+    /// An Xcode utility target has the output of its custom command
     /// (`<binary dir>/CMakeFiles/<name>`) and the `.rule` file of that command.
     /// `ALL_BUILD` also has the `CMAKE_XCODE_XCCONFIG` files of every
     /// configuration.
     ///
-    /// The utility targets of other generators get no sources here. For example,
-    /// `ALL_BUILD` of Visual Studio has no sources, and its `ZERO_CHECK` uses
-    /// `generate.stamp`.
+    /// The Visual Studio `ZERO_CHECK` has only the `.rule` file of its
+    /// `generate.stamp` command. `cmGlobalVisualStudio10Generator::GenerateRuleFile`
+    /// puts it in `<top binary dir>/CMakeFiles/<MD5 of the output directory>`.
+    /// The Visual Studio `ALL_BUILD` has an empty `sources` array and no
+    /// `sourceGroups`: CMake always writes `sources`
+    /// (`cmFileAPICodemodel.cxx`, `Target::Dump`), but writes `sourceGroups`
+    /// only when it is not empty.
     fn utility_sources(
         &self,
         body: &mut Members,
         utility: &UtilitySlot,
         trace: Option<usize>,
     ) -> Result<(), GenError> {
-        if self.generator() != Some(GeneratorKind::Xcode) {
-            return Ok(());
-        }
         let dir = self.model.dir(utility.root);
-        let mut output = Lexical::new(&dir.binary_dir).append(b"CMakeFiles");
-        output = Lexical::new(&output).append(&utility.name);
-        let mut rule = output.clone();
-        rule.extend_from_slice(b".rule");
-        let mut files = vec![
-            (output, true, BString::default()),
-            (rule, true, BString::from("CMake Rules")),
-        ];
-        if utility.kind == UtilityKind::AllBuild {
+        let files = match self.generator() {
+            Some(GeneratorKind::Xcode) => {
+                let mut output = Lexical::new(&dir.binary_dir).append(b"CMakeFiles");
+                output = Lexical::new(&output).append(&utility.name);
+                let mut rule = output.clone();
+                rule.extend_from_slice(b".rule");
+                vec![
+                    (output, true, BString::default()),
+                    (rule, true, BString::from("CMake Rules")),
+                ]
+            }
+            Some(GeneratorKind::VisualStudio(_)) if utility.kind == UtilityKind::ZeroCheck => {
+                let stamp_dir = Lexical::new(&dir.binary_dir).append(b"CMakeFiles");
+                let digest = HashAlgo::Md5.hex_digest(&stamp_dir);
+                let rule_dir = Lexical::new(&stamp_dir).append(digest.as_bytes());
+                let rule = Lexical::new(&rule_dir).append(b"generate.stamp.rule");
+                vec![(rule, true, BString::from("CMake Rules"))]
+            }
+            _ => Vec::new(),
+        };
+        let mut files = files;
+        if utility.kind == UtilityKind::AllBuild && self.generator() == Some(GeneratorKind::Xcode) {
             for path in self.xcconfig_files(utility.root)? {
                 if files.iter().all(|(existing, _, _)| *existing != path) {
                     files.push((path, false, BString::default()));
@@ -534,15 +580,17 @@ impl FileApi<'_, '_> {
             sources.push(Object(entry));
         }
         body.insert("sources".into(), array(sources));
-        body.insert(
-            "sourceGroups".into(),
-            array(groups.into_iter().map(|(name, indexes)| {
-                object([
-                    ("name", Value::string(name)),
-                    ("sourceIndexes", array(indexes.into_iter().map(number))),
-                ])
-            })),
-        );
+        if !groups.is_empty() {
+            body.insert(
+                "sourceGroups".into(),
+                array(groups.into_iter().map(|(name, indexes)| {
+                    object([
+                        ("name", Value::string(name)),
+                        ("sourceIndexes", array(indexes.into_iter().map(number))),
+                    ])
+                })),
+            );
+        }
         Ok(())
     }
 
@@ -1080,7 +1128,7 @@ impl FileApi<'_, '_> {
             optional_array(&mut body, "launchers", launchers);
         }
         if let Some(raw) = raw {
-            let zero_check = self.xcode_zero_check(&config_indices.utilities, raw.dir);
+            let zero_check = self.zero_check_id(&config_indices.utilities, raw.dir);
             super::dependencies::write(
                 self, reference, targets, raw, zero_check, usage, &mut graph, &mut body,
             )?;

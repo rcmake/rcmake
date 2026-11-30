@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use rcmake_diag::{Backtrace, Frame, FrameKind, PolicyMap};
+use rcmake_diag::{Backtrace, Frame, FrameKind, PolicyId, PolicyMap, PolicyStatus};
 use rcmake_host::{PureHost, ReadRange};
 use rcmake_json::ReadOptions;
 use rcmake_model::{
@@ -733,6 +733,199 @@ fn visual_studio_reports_configuration_artifacts_and_utility_targets() -> TestRe
     Ok(())
 }
 
+/// Visual Studio makes `ALL_BUILD` in each project but only one `ZERO_CHECK`,
+/// in the top directory. Each target and each `ALL_BUILD` depends on it. With
+/// `USE_FOLDERS`, both utility targets are in `PREDEFINED_TARGETS_FOLDER`.
+#[test]
+fn visual_studio_has_one_top_zero_check_and_predefined_folders() -> TestResult {
+    let host = PureHost::default();
+    let build = Path::new("/build");
+    let (mut model, mut result) = fixture(Path::new("/src"), build)?;
+    model.generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
+    model.global.props.set("USE_FOLDERS".into(), "ON".into());
+    model
+        .global
+        .props
+        .set("PREDEFINED_TARGETS_FOLDER".into(), "Predefined".into());
+    let child = model.add_directory(
+        DirId::ROOT,
+        "/src/sub".into(),
+        "/build/sub".into(),
+        Backtrace::default(),
+    )?;
+    let vars = &mut model.dir_mut(child).vars;
+    vars.insert("PROJECT_SOURCE_DIR".into(), "/src/sub".into());
+    vars.insert("PROJECT_NAME".into(), "Child".into());
+    for (key, value) in [
+        ("Child_SOURCE_DIR", b"/src/sub".as_slice()),
+        ("Child_BINARY_DIR", b"/build/sub"),
+    ] {
+        cache_entry(&mut model, key, value, CacheType::Static, "");
+    }
+    result.configs = vec![rcmake_genex::ConfigId("Debug".into())];
+    for target in &mut result.targets {
+        target.config.0 = "Debug".into();
+    }
+
+    write(&host, &build.join(API_DIR).join("query/codemodel-v2"), b"")?;
+    write_replies(&model, &result, &host, build)?;
+    let reply = build.join(API_DIR).join("reply");
+    let (_, index) = index(&host, &reply)?;
+    let codemodel = follow(&host, &reply, get(get(&index, "reply"), "codemodel-v2"))?;
+    let config = entry(get(&codemodel, "configurations"), "name", "Debug");
+    let targets = items(get(config, "targets"));
+    let named = |name: &str| {
+        targets
+            .iter()
+            .filter(|target| get(target, "name") == &Value::string(name))
+            .collect::<Vec<_>>()
+    };
+    let checks = named("ZERO_CHECK");
+    assert_eq!(checks.len(), 1, "{targets:?}");
+    let zero_id = get(checks.first().ok_or("missing ZERO_CHECK")?, "id");
+    assert_eq!(zero_id, &Value::string("ZERO_CHECK::@6890427a1f51a3e7e1df"));
+    let builds = named("ALL_BUILD");
+    assert_eq!(builds.len(), 2, "{targets:?}");
+    for reference in builds.into_iter().chain(checks) {
+        let utility = follow(&host, &reply, reference)?;
+        assert_eq!(
+            get(get(&utility, "folder"), "name"),
+            &Value::string("Predefined")
+        );
+        if get(&utility, "name") == &Value::string("ALL_BUILD") {
+            assert!(
+                items(get(&utility, "dependencies"))
+                    .iter()
+                    .any(|target| get(target, "id") == zero_id),
+                "{utility:?}"
+            );
+        }
+    }
+    let child_project = entry(get(config, "projects"), "name", "Child");
+    for index in items(get(child_project, "targetIndexes")) {
+        let target = at(targets, uint(index)?)?;
+        assert_ne!(get(target, "name"), &Value::string("ZERO_CHECK"));
+    }
+    Ok(())
+}
+
+/// Write the Visual Studio replies of the fixture after `setup`, and return
+/// the codemodel target objects of the Debug configuration by name.
+fn visual_studio_targets(
+    setup: impl FnOnce(&mut ProjectModel),
+) -> Result<Vec<(Value, Value)>, Box<dyn std::error::Error>> {
+    let host = PureHost::default();
+    let build = Path::new("/build");
+    let (mut model, mut result) = fixture(Path::new("/src"), build)?;
+    model.generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
+    setup(&mut model);
+    result.configs = vec![rcmake_genex::ConfigId("Debug".into())];
+    for target in &mut result.targets {
+        target.config.0 = "Debug".into();
+    }
+    write(&host, &build.join(API_DIR).join("query/codemodel-v2"), b"")?;
+    write_replies(&model, &result, &host, build)?;
+    let reply = build.join(API_DIR).join("reply");
+    let (_, index) = index(&host, &reply)?;
+    let codemodel = follow(&host, &reply, get(get(&index, "reply"), "codemodel-v2"))?;
+    let config = entry(get(&codemodel, "configurations"), "name", "Debug");
+    items(get(config, "targets"))
+        .iter()
+        .map(|reference| {
+            let target = follow(&host, &reply, reference)?;
+            Ok((get(reference, "name").clone(), target))
+        })
+        .collect()
+}
+
+/// Set policy CMP0143 of the top directory to `NEW`, as
+/// `cmake_minimum_required(VERSION 4.0)` does.
+fn cmp0143_new(model: &mut ProjectModel) {
+    let mut policies = PolicyMap::default();
+    let _ = policies.set(PolicyId::new(143), PolicyStatus::New);
+    model.dir_mut(DirId::ROOT).final_policies = Some(policies);
+}
+
+/// The `FOLDER` and the `ZERO_CHECK` dependencies of the Visual Studio
+/// utility targets follow `cmGlobalGenerator::UseFolderProperty` and
+/// `CMAKE_SUPPRESS_REGENERATION`:
+///
+/// - Without `USE_FOLDERS`, CMP0143 `NEW` puts them in `CMakePredefinedTargets`.
+/// - `USE_FOLDERS` `OFF` gives them no folder, also when CMP0143 is `NEW`.
+/// - `CMAKE_SUPPRESS_REGENERATION` `ON` removes `ZERO_CHECK` and each
+///   dependency on it.
+#[test]
+fn visual_studio_utility_folders_follow_cmp0143_use_folders_and_regeneration() -> TestResult {
+    let folder = |target: &Value| {
+        fields(target)
+            .get(b"folder".as_slice())
+            .map(|folder| get(folder, "name").clone())
+    };
+    let depends_on_zero_check = |target: &Value| {
+        fields(target)
+            .get(b"dependencies".as_slice())
+            .is_some_and(|dependencies| {
+                items(dependencies)
+                    .iter()
+                    .any(|dependency| string(get(dependency, "id")).starts_with(b"ZERO_CHECK::"))
+            })
+    };
+    let predefined = Some(Value::string("CMakePredefinedTargets"));
+
+    let targets = visual_studio_targets(cmp0143_new)?;
+    for (name, target) in &targets {
+        if matches!(string(name), b"ALL_BUILD" | b"ZERO_CHECK") {
+            assert_eq!(folder(target), predefined, "{target:?}");
+        }
+    }
+    assert!(
+        targets
+            .iter()
+            .any(|(name, _)| name == &Value::string("ZERO_CHECK")),
+        "{targets:?}"
+    );
+    assert!(
+        targets
+            .iter()
+            .filter(|(name, _)| name != &Value::string("ZERO_CHECK"))
+            .all(|(_, target)| depends_on_zero_check(target)),
+        "{targets:?}"
+    );
+
+    let targets = visual_studio_targets(|model| {
+        cmp0143_new(model);
+        model.global.props.set("USE_FOLDERS".into(), "OFF".into());
+    })?;
+    for (_, target) in &targets {
+        assert_eq!(folder(target), None, "{target:?}");
+    }
+
+    let targets = visual_studio_targets(|model| {
+        cmp0143_new(model);
+        model
+            .dir_mut(DirId::ROOT)
+            .vars
+            .insert("CMAKE_SUPPRESS_REGENERATION".into(), "ON".into());
+    })?;
+    assert!(
+        targets
+            .iter()
+            .all(|(name, _)| name != &Value::string("ZERO_CHECK")),
+        "{targets:?}"
+    );
+    let all_build = targets
+        .iter()
+        .find(|(name, _)| name == &Value::string("ALL_BUILD"))
+        .map(|(_, target)| target)
+        .ok_or("missing ALL_BUILD")?;
+    assert_eq!(folder(all_build), predefined, "{all_build:?}");
+    assert!(items(get(all_build, "sources")).is_empty(), "{all_build:?}");
+    for (_, target) in &targets {
+        assert!(!depends_on_zero_check(target), "{target:?}");
+    }
+    Ok(())
+}
+
 fn check_ide_replies(kind: GeneratorKind, suffix: &str, platform: bool) -> TestResult {
     let host = PureHost::default();
     let build = Path::new("/build");
@@ -821,13 +1014,38 @@ fn check_ide_replies(kind: GeneratorKind, suffix: &str, platform: bool) -> TestR
         let zero_ref = entry(targets, "name", "ZERO_CHECK");
         let zero = follow(&host, &reply, zero_ref)?;
         assert_eq!(get(&zero, "isGeneratorProvided"), &Bool(true));
-        // Only the Xcode utility targets list their rule outputs as sources.
-        // `ALL_BUILD` of Visual Studio has no sources.
-        for utility in [&all, &zero] {
+        // `ALL_BUILD` of Visual Studio has an empty `sources` array and no
+        // `sourceGroups`. Its `ZERO_CHECK` has the `.rule` file of
+        // `generate.stamp`, as in CMake's
+        // `Tests/RunCMake/FileAPI/codemodel-v2-check.py`.
+        if kind == GeneratorKind::Xcode {
+            assert!(!items(get(&all, "sources")).is_empty(), "{all:?}");
+        } else {
+            assert!(items(get(&all, "sources")).is_empty(), "{all:?}");
+            assert!(
+                !fields(&all).contains_key(b"sourceGroups".as_slice()),
+                "{all:?}"
+            );
+        }
+        if kind == GeneratorKind::Xcode {
+            assert!(fields(&zero).contains_key(b"sources".as_slice()));
+        } else {
+            let source = at(items(get(&zero, "sources")), 0)?;
+            let rule_dir = HashAlgo::Md5.hex_digest(b"/build/CMakeFiles");
             assert_eq!(
-                fields(utility).get(b"sources".as_slice()).is_some(),
-                kind == GeneratorKind::Xcode,
-                "{utility:?}"
+                get(source, "path"),
+                &Value::string(format!("/build/CMakeFiles/{rule_dir}/generate.stamp.rule"))
+            );
+            assert_eq!(get(source, "isGenerated"), &Bool(true));
+            let group = at(items(get(&zero, "sourceGroups")), 0)?;
+            assert_eq!(get(group, "name"), &Value::string("CMake Rules"));
+            // Every other target depends on `ZERO_CHECK`.
+            let app = follow(&host, &reply, app)?;
+            assert!(
+                items(get(&app, "dependencies"))
+                    .iter()
+                    .any(|target| get(target, "id") == get(zero_ref, "id")),
+                "{app:?}"
             );
         }
         for dependency in [app, zero_ref] {

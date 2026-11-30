@@ -855,6 +855,236 @@ fn debug_settings<'a>(pbx: &'a str, name: &str) -> &'a str {
         .map_or("", |(settings, _)| settings)
 }
 
+/// Return the value of `key` in a block of build settings.
+fn setting<'a>(settings: &'a str, key: &str) -> &'a str {
+    let prefix = format!("{key} = ");
+    settings
+        .lines()
+        .find_map(|line| line.trim_start().strip_prefix(prefix.as_str()))
+        .unwrap_or_default()
+}
+
+/// CMake 4.5.1 writes these values for the same project (`cmake -G Xcode`):
+/// the linker variables and `LINK_FLAGS` come first, then `LINK_OPTIONS`,
+/// then the creation flags without `-dynamiclib` and `-bundle`.
+#[test]
+fn link_settings_include_linker_variables_properties_and_creation_flags() {
+    let host = PureHost::default();
+    let (source_root, build_root) = source_property_roots();
+    let source = Path::new(source_root);
+    let out = Path::new(build_root);
+    host.seed_file(&source.join("a.c"), b"")
+        .expect("seed source");
+    let mut model = model(source, out);
+    for (name, value) in [
+        (
+            "CMAKE_C_LINK_FLAGS",
+            "-Wl,-search_paths_first -Wl,-headerpad_max_install_names",
+        ),
+        (
+            "CMAKE_SHARED_LIBRARY_CREATE_C_FLAGS",
+            "-dynamiclib -Wl,-headerpad_max_install_names",
+        ),
+        (
+            "CMAKE_SHARED_MODULE_CREATE_C_FLAGS",
+            "-bundle -Wl,-headerpad_max_install_names",
+        ),
+        ("CMAKE_SHARED_LINKER_FLAGS", "-Wl,-dead_strip"),
+        ("CMAKE_MODULE_LINKER_FLAGS", "-Wl,-x"),
+        ("CMAKE_EXE_LINKER_FLAGS_DEBUG", "-Wl,-S"),
+        ("CMAKE_STATIC_LINKER_FLAGS", "-no_warning_for_no_symbols"),
+    ] {
+        define(&mut model, name, value);
+    }
+    add(&mut model, "sh", TargetKind::SharedLibrary, Some("a.c"));
+    add(&mut model, "mod", TargetKind::ModuleLibrary, Some("a.c"));
+    let st = add(&mut model, "st", TargetKind::StaticLibrary, Some("a.c"));
+    prop(&mut model, st, "STATIC_LIBRARY_FLAGS_DEBUG", "-D");
+    let fw = add(&mut model, "fw", TargetKind::SharedLibrary, Some("a.c"));
+    prop(&mut model, fw, "FRAMEWORK", "TRUE");
+    let ex = add(&mut model, "ex", TargetKind::Executable, Some("a.c"));
+    prop(&mut model, ex, "LINK_FLAGS", "-Wl,-w");
+    prop(&mut model, ex, "LINK_FLAGS_DEBUG", "-Wl,-pie");
+    model.target_mut(ex).expect("ex").usage.push(
+        rcmake_model::UsageField::LinkOptions,
+        BT::new("-Wl,-v".into(), Default::default()),
+    );
+    let result = resolved(&model, &host);
+    generate(&result, &model, &host, out).expect("generate");
+    let pbx = read(&host, &out.join("Demo.xcodeproj/project.pbxproj"));
+
+    let ex = debug_settings(&pbx, "ex");
+    assert!(
+        setting(ex, "OTHER_LDFLAGS").starts_with(
+            "(\"-Wl,-S -Wl,-w -Wl,-pie '-Wl,-v' \
+             -Wl,-search_paths_first -Wl,-headerpad_max_install_names"
+        ),
+        "{ex}"
+    );
+    let sh = debug_settings(&pbx, "sh");
+    assert!(
+        setting(sh, "OTHER_LDFLAGS")
+            .starts_with("(\"-Wl,-dead_strip -Wl,-headerpad_max_install_names"),
+        "{sh}"
+    );
+    let module = debug_settings(&pbx, "mod");
+    assert!(
+        setting(module, "OTHER_LDFLAGS").starts_with("(\"-Wl,-x -Wl,-headerpad_max_install_names"),
+        "{module}"
+    );
+    // A framework gets no creation flags.
+    let fw = debug_settings(&pbx, "fw");
+    assert!(
+        setting(fw, "OTHER_LDFLAGS").starts_with("(\"-Wl,-dead_strip\""),
+        "{fw}"
+    );
+    let st = debug_settings(&pbx, "st");
+    assert!(
+        setting(st, "OTHER_LIBTOOLFLAGS").starts_with("(\"-no_warning_for_no_symbols -D\""),
+        "{st}"
+    );
+    let release = pbx
+        .split("buildSettings = {")
+        .find(|block| {
+            block.contains("PRODUCT_NAME = ex;")
+                && block
+                    .split_once("};")
+                    .is_some_and(|(_, rest)| rest.trim_start().starts_with("name = Release;"))
+        })
+        .unwrap_or_default();
+    assert!(
+        setting(release, "OTHER_LDFLAGS").starts_with(
+            "(\"-Wl,-w '-Wl,-v' -Wl,-search_paths_first -Wl,-headerpad_max_install_names"
+        ),
+        "{release}"
+    );
+}
+
+/// CMake 4.5.1 writes these values for the same project (`cmake -G Xcode`)
+/// when CMP0181 and CMP0210 are NEW. CMake parses the link flag variables,
+/// expands `LINKER:`, and escapes each argument. It adds the `LINKER_TYPE` and
+/// `LINK_WARNING_AS_ERROR` flags before `LINK_FLAGS`, and the object library
+/// files after the creation flags. An object library gets the
+/// `STATIC_LIBRARY_OPTIONS`, but not its `LINK_OPTIONS`.
+#[test]
+fn link_settings_parse_linker_variables_when_cmp0181_and_cmp0210_are_new() {
+    use rcmake_diag::{PolicyId, PolicyStatus};
+
+    let host = PureHost::default();
+    let (source_root, build_root) = source_property_roots();
+    let source = Path::new(source_root);
+    let out = Path::new(build_root);
+    host.seed_file(&source.join("a.c"), b"")
+        .expect("seed source");
+    let mut model = model(source, out);
+    for (name, value) in [
+        ("CMAKE_C_LINKER_WRAPPER_FLAG", "-Xlinker; "),
+        ("CMAKE_C_LINK_MODE", "DRIVER"),
+        ("CMAKE_C_COMPILE_OPTIONS_WARNING_AS_ERROR", "-Werror"),
+        (
+            "CMAKE_C_LINK_OPTIONS_WARNING_AS_ERROR",
+            "LINKER:-fatal_warnings",
+        ),
+        (
+            "CMAKE_C_USING_LINKER_APPLE_CLASSIC",
+            "-fuse-ld=ld;LINKER:-ld_classic",
+        ),
+        ("CMAKE_C_LINK_FLAGS", "LINKER:-dead_strip -Wl,-x"),
+        (
+            "CMAKE_EXECUTABLE_CREATE_C_FLAGS",
+            "-Wl,-search_paths_first -Wl,-headerpad_max_install_names",
+        ),
+        (
+            "CMAKE_SHARED_LIBRARY_CREATE_C_FLAGS",
+            "-dynamiclib -Wl,-headerpad_max_install_names",
+        ),
+        (
+            "CMAKE_SHARED_MODULE_CREATE_C_FLAGS",
+            "-bundle -Wl,-headerpad_max_install_names",
+        ),
+        ("CMAKE_SHARED_LINKER_FLAGS", "LINKER:-S,-w -Wl,a,b"),
+        ("CMAKE_EXE_LINKER_FLAGS", "LINKER:-v"),
+        ("CMAKE_STATIC_LINKER_FLAGS", "-no_warning_for_no_symbols"),
+    ] {
+        define(&mut model, name, value);
+    }
+    let obj = add(&mut model, "obj", TargetKind::ObjectLibrary, Some("a.c"));
+    let st = add(&mut model, "st", TargetKind::StaticLibrary, Some("a.c"));
+    for id in [obj, st] {
+        prop(
+            &mut model,
+            id,
+            "STATIC_LIBRARY_OPTIONS",
+            "-a1;SHELL:-b1 -c1",
+        );
+    }
+    model.target_mut(obj).expect("obj").usage.push(
+        rcmake_model::UsageField::LinkOptions,
+        BT::new("-lo".into(), Default::default()),
+    );
+    let sh = add(&mut model, "sh", TargetKind::SharedLibrary, Some("a.c"));
+    prop(&mut model, sh, "LINK_WARNING_AS_ERROR", "ON");
+    prop(&mut model, sh, "LINK_FLAGS", "-Wl,-lf");
+    model.target_mut(sh).expect("sh").usage.push(
+        rcmake_model::UsageField::LinkOptions,
+        BT::new("-Wl,-opt".into(), Default::default()),
+    );
+    model.target_mut(sh).expect("sh").usage.link_libraries = Some(vec![rcmake_model::LinkItem {
+        opens_lookup_scope: false,
+        closes_lookup_scope: false,
+        scope: None,
+        text: BT::new("obj".into(), Default::default()),
+        lookup_dir: DirId::ROOT,
+    }]);
+    let module = add(&mut model, "mod", TargetKind::ModuleLibrary, Some("a.c"));
+    let ex = add(&mut model, "ex", TargetKind::Executable, Some("a.c"));
+    prop(&mut model, ex, "LINKER_TYPE", "APPLE_CLASSIC");
+    let mut policies = rcmake_diag::PolicyMap::default();
+    let _ = policies.set(PolicyId::new(181), PolicyStatus::New);
+    let _ = policies.set(PolicyId::new(210), PolicyStatus::New);
+    for id in [obj, st, sh, module, ex] {
+        model.target_mut(id).expect("target").policies.policies = policies;
+    }
+    let result = resolved(&model, &host);
+    generate(&result, &model, &host, out).expect("generate");
+    let pbx = read(&host, &out.join("Demo.xcodeproj/project.pbxproj"));
+
+    let ex = debug_settings(&pbx, "ex");
+    assert!(
+        setting(ex, "OTHER_LDFLAGS").starts_with(
+            "(\"-Xlinker -v -Xlinker -dead_strip '-Wl,-x' -fuse-ld=ld -Xlinker -ld_classic \
+             '-Wl,-search_paths_first' '-Wl,-headerpad_max_install_names'\""
+        ),
+        "{ex}"
+    );
+    let sh = debug_settings(&pbx, "sh");
+    let flags = setting(sh, "OTHER_LDFLAGS");
+    let creation = "(\"-Xlinker -S -Xlinker -w '-Wl,a,b' -Xlinker -dead_strip '-Wl,-x' \
+                    -Werror -Xlinker -fatal_warnings -Wl,-lf '-Wl,-opt' \
+                    '-Wl,-headerpad_max_install_names' ";
+    assert!(flags.starts_with(creation), "{sh}");
+    // The object library file comes after the creation flags.
+    let objects = flags.strip_prefix(creation).unwrap_or_default();
+    assert!(
+        objects.contains("/obj.build/") && objects.contains("/a.o"),
+        "{sh}"
+    );
+    let module = debug_settings(&pbx, "mod");
+    assert!(
+        setting(module, "OTHER_LDFLAGS")
+            .starts_with("(\"-Xlinker -dead_strip '-Wl,-x' '-Wl,-headerpad_max_install_names'\""),
+        "{module}"
+    );
+    for name in ["st", "obj"] {
+        let settings = debug_settings(&pbx, name);
+        assert_eq!(
+            setting(settings, "OTHER_LIBTOOLFLAGS"),
+            "(\"-no_warning_for_no_symbols -a1 -b1 -c1\");",
+            "{settings}"
+        );
+    }
+}
+
 #[test]
 fn built_only_link_phase_searches_product_dirs_and_skips_libtool_flags() {
     let host = PureHost::default();

@@ -1937,6 +1937,193 @@ fn linked_libraries(step: &LinkStep, windows: bool) -> Vec<BString> {
     libraries
 }
 
+/// Parse `flags` as a Unix command line and replace each `LINKER:` argument
+/// with the linker wrapper arguments of `language`.
+///
+/// This is `cmLocalGenerator::AppendLinkFlagsWithParsing` without its last
+/// step: the caller escapes each argument for its build tool. For example,
+/// with the Apple Clang wrapper flag `-Xlinker`, `LINKER:-S,-w -Wl,a,b` gives
+/// `-Xlinker`, `-S`, `-Xlinker`, `-w`, and `-Wl,a,b`.
+///
+/// # Errors
+///
+/// Returns an error when a `LINKER:` argument contains `SHELL:`.
+pub fn parse_link_flags(
+    model: &ProjectModel,
+    target: &Target,
+    language: &[u8],
+    flags: &[u8],
+) -> Result<Vec<BString>, ResolveError> {
+    expand_linker_wrapper(
+        model,
+        target,
+        language,
+        rcmake_base::cmdline::split_unix(flags),
+    )
+}
+
+/// Replace each `LINKER:` item of `items` with the linker wrapper arguments of
+/// `language` (`cmGeneratorTarget::ResolveLinkerWrapper`).
+fn expand_linker_wrapper(
+    model: &ProjectModel,
+    target: &Target,
+    language: &[u8],
+    items: Vec<BString>,
+) -> Result<Vec<BString>, ResolveError> {
+    let wrapper = crate::usage::link_options::Wrapper::new(model, target, language, b"LINKER");
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        out.extend(wrapper.expand(&item)?);
+    }
+    Ok(out)
+}
+
+/// The kind of link step that `cmLocalGenerator::AppendLinkerTypeFlags` and
+/// `AppendWarningAsErrorLinkerFlags` accept, or `None` for other targets.
+fn linker_flag_kind(kind: TargetKind) -> Option<LinkKind> {
+    match kind {
+        TargetKind::Executable => Some(LinkKind::Executable),
+        TargetKind::SharedLibrary => Some(LinkKind::SharedLibrary),
+        TargetKind::ModuleLibrary => Some(LinkKind::ModuleLibrary),
+        _ => None,
+    }
+}
+
+/// The flags of `cmLocalGenerator::AppendLinkerTypeFlags`: the value of
+/// `CMAKE_<LANG>_USING_LINKER_<TYPE>` for the `LINKER_TYPE` of `target`,
+/// with each `LINKER:` item expanded.
+///
+/// CMake appends these flags without escape. The result is empty for a
+/// target that does not link, and when `CMAKE_<LANG>_LINK_MODE` is not
+/// `DRIVER`. For example, `LINKER_TYPE` `APPLE_CLASSIC` with Apple Clang
+/// gives `-fuse-ld=ld`, `-Xlinker`, and `-ld_classic`.
+///
+/// # Errors
+///
+/// Returns an error when the `LINKER_TYPE` generator expression fails, or
+/// when no `CMAKE_<LANG>_USING_LINKER_<TYPE>` variable exists for a type
+/// other than `DEFAULT`.
+pub fn linker_type_flags(
+    model: &ProjectModel,
+    target: &Target,
+    config: &ConfigId,
+    language: &[u8],
+) -> Result<Vec<BString>, ResolveError> {
+    let Some(kind) = linker_flag_kind(target.kind) else {
+        return Ok(Vec::new());
+    };
+    let mode = [b"CMAKE_", language, b"_LINK_MODE"].concat();
+    if definition(model, target.dir, &mode).is_some_and(|mode| mode != "DRIVER") {
+        return Ok(Vec::new());
+    }
+    // Only a `LINKER_TYPE` value needs generator expression evaluation, so
+    // make the resolver only for it. Without the property, the type is `DEFAULT`.
+    let flags = if target.props.get(b"LINKER_TYPE").is_some() {
+        let mut usage = UsageResolver::new(model);
+        linker_type::select(model, target, config, language, kind, &mut usage)?.flags
+    } else {
+        let key = [b"CMAKE_", language, b"_USING_LINKER_DEFAULT"].concat();
+        definition(model, target.dir, &key)
+            .map_or_else(Vec::new, |value| list::split(value, list::Empty::Drop))
+    };
+    expand_linker_wrapper(model, target, language, flags)
+}
+
+/// The flags of `cmLocalGenerator::AppendWarningAsErrorLinkerFlags` for the
+/// `LINK_WARNING_AS_ERROR` property of `target`, before escape.
+///
+/// The `DRIVER` mode adds `CMAKE_<LANG>_COMPILE_OPTIONS_WARNING_AS_ERROR`
+/// when `CMAKE_<LANG>_LINK_MODE` is `DRIVER`. The `LINKER` mode adds
+/// `CMAKE_<LANG>_LINK_OPTIONS_WARNING_AS_ERROR` with each `LINKER:` item
+/// expanded. For example, `ON` with Apple Clang gives `-Werror`, `-Xlinker`,
+/// and `-fatal_warnings`.
+///
+/// # Errors
+///
+/// Returns an error when `LINK_WARNING_AS_ERROR` has a value other than a
+/// boolean, `DRIVER`, or `LINKER`.
+pub fn link_warning_as_error_flags(
+    model: &ProjectModel,
+    target: &Target,
+    language: &[u8],
+) -> Result<Vec<BString>, ResolveError> {
+    let modes = crate::usage::link_options::warning_as_error_options(model, target)
+        .map_err(ResolveError::Message)?;
+    let mut flags = Vec::new();
+    for mode in modes {
+        let driver = mode == "DRIVER";
+        if driver {
+            let key = [b"CMAKE_", language, b"_LINK_MODE"].concat();
+            if definition(model, target.dir, &key).is_none_or(|mode| mode != "DRIVER") {
+                continue;
+            }
+        }
+        let class: &[u8] = if driver { b"_COMPILE" } else { b"_LINK" };
+        let key = [b"CMAKE_", language, class, b"_OPTIONS_WARNING_AS_ERROR"].concat();
+        let options = definition(model, target.dir, &key)
+            .map_or_else(Vec::new, |value| list::split(value, list::Empty::Drop));
+        if driver {
+            flags.extend(options);
+        } else {
+            flags.extend(expand_linker_wrapper(model, target, language, options)?);
+        }
+    }
+    Ok(flags)
+}
+
+/// The `STATIC_LIBRARY_OPTIONS` of `target` for `config`, before escape
+/// (`cmGeneratorTarget::GetStaticLibraryLinkOptions`).
+///
+/// CMake evaluates the property, drops repeated items, splits each `SHELL:`
+/// item as a Unix command line, and expands each `ARCHIVER:` item. A static
+/// library and an object library both use these options.
+///
+/// # Errors
+///
+/// Returns an error when the generator expression evaluation fails, or when
+/// an `ARCHIVER:` item contains `SHELL:`.
+pub fn static_library_options(
+    model: &ProjectModel,
+    target: &Target,
+    config: &ConfigId,
+    language: &[u8],
+) -> Result<Vec<BString>, ResolveError> {
+    const PROPERTY: &[u8] = b"STATIC_LIBRARY_OPTIONS";
+    let Some(value) = target.props.get(PROPERTY) else {
+        return Ok(Vec::new());
+    };
+    let Some(id) = model.find_target(target.dir, &target.name) else {
+        return Ok(Vec::new());
+    };
+    let mut usage = UsageResolver::new(model);
+    let value = usage.eval_ide_property(
+        id,
+        PROPERTY,
+        value,
+        &EvalContext {
+            config: config.clone(),
+            head: Some(crate::usage::handle(id)),
+            link_language: Some(language.into()),
+            ..EvalContext::default()
+        },
+    )?;
+    let wrapper = crate::usage::link_options::Wrapper::new(model, target, language, b"ARCHIVER");
+    let mut seen = HashSet::new();
+    let mut options = Vec::new();
+    for item in list::split(&value, list::Empty::Drop) {
+        if !seen.insert(item.clone()) {
+            continue;
+        }
+        let args = item
+            .strip_prefix(b"SHELL:")
+            .map_or_else(|| vec![item.clone()], rcmake_base::cmdline::split_unix);
+        for arg in args {
+            options.extend(wrapper.expand(&arg)?);
+        }
+    }
+    Ok(options)
+}
+
 #[cfg(test)]
 mod tests {
     use rcmake_model::{DirId, ProjectModel, Target, TargetKind, TargetOrigin};

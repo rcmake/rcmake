@@ -20,8 +20,6 @@ use rcmake_resolve::{
     usage::UsageResolver,
 };
 
-use rcmake_diag::{PolicyId, PolicyStatus};
-
 use crate::{Settings, absolute, diag, folder, guid, join, project_type, relative, string};
 
 type ResolvedProjects<'a> = BTreeMap<TargetId, BTreeMap<String, &'a ResolvedTarget>>;
@@ -304,7 +302,7 @@ pub(super) fn plan<'a>(
     for config in &settings.configs {
         validate_name(config)?;
     }
-    let use_folders = use_folders(model);
+    let use_folders = rcmake_gen_common::ide::use_folders(model);
     let mut resolved = ResolvedProjects::new();
     for target in &result.targets {
         resolved
@@ -689,14 +687,9 @@ fn add_utility_projects(
         }
         utilities.insert(name.clone(), index);
         let folder = if use_folders {
-            model
-                .global
-                .props
-                .get(b"PREDEFINED_TARGETS_FOLDER")
-                .map_or_else(
-                    || "CMakePredefinedTargets".into(),
-                    |value| folder(&string(value)),
-                )
+            folder(&string(&rcmake_gen_common::ide::predefined_targets_folder(
+                model,
+            )))
         } else {
             String::new()
         };
@@ -1337,21 +1330,6 @@ fn default_build<'m>(
         .map_err(|error| GenError::Invalid(error.to_string().into()))?
         .0;
     Ok(truth::is_on(&evaluated))
-}
-
-/// Tell if the solutions group projects in folders, as CMake does.
-///
-/// A `USE_FOLDERS` global property decides when it is set. Otherwise policy
-/// `CMP0143` of the top-level directory decides: `NEW` uses folders.
-fn use_folders(model: &ProjectModel) -> bool {
-    if let Some(value) = model.global.props.get(b"USE_FOLDERS") {
-        return truth::is_on(value);
-    }
-    model
-        .dir(DirId::ROOT)
-        .final_policies
-        .as_ref()
-        .is_some_and(|policies| policies.get(PolicyId::new(143)) == PolicyStatus::New)
 }
 
 /// Tell if solution configuration `config` deploys the project of `target`.

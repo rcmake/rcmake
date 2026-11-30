@@ -62,10 +62,13 @@ pub use install::{
     lower_install_manifest, unnamed_runtime_dependency_groups,
 };
 pub use launcher::instrumentation_launcher;
-pub use link::codemodel_link_flags;
 pub(crate) use link::{
     SharedDependencyMode, ide_rpaths, install_name_dir, install_name_prefix,
     links_shared_dependency, shared_dependency_mode, warn_install_name_policy,
+};
+pub use link::{
+    codemodel_link_flags, link_warning_as_error_flags, linker_type_flags, parse_link_flags,
+    static_library_options,
 };
 pub(crate) use modules::scan_responses;
 pub use modules::{bmi_script_path, lower_modules};

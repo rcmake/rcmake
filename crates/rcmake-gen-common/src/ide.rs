@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use indexmap::IndexSet;
 use rcmake_base::{BString, path_lex::Lexical, truth};
+use rcmake_diag::{PolicyId, PolicyStatus};
 use rcmake_host::{FileKind, Follow, Host, path::to_native};
 use rcmake_model::{DirId, GeneratorKind, ProjectModel, TargetId, TargetKind};
 use rcmake_resolve::{ConfigureMetadata, GenerationResult, ResolvedTarget, ide::IdeSourceKind};
@@ -422,6 +423,36 @@ pub fn with_clean_first(
     }
     out.push(command(req.targets));
     out
+}
+
+/// Tell if the IDE generator puts targets in folders
+/// (`cmGlobalGenerator::UseFolderProperty`).
+///
+/// The global property `USE_FOLDERS` decides when it is set. Otherwise policy
+/// CMP0143 of the top directory decides: `NEW` uses folders.
+#[must_use]
+pub fn use_folders(model: &ProjectModel) -> bool {
+    if let Some(value) = model.global.props.get(b"USE_FOLDERS") {
+        return truth::is_on(value);
+    }
+    model
+        .dir(DirId::ROOT)
+        .final_policies
+        .as_ref()
+        .is_some_and(|policies| policies.get(PolicyId::new(143)) == PolicyStatus::New)
+}
+
+/// The folder of the predefined targets, such as `ALL_BUILD` and
+/// `ZERO_CHECK` (`cmGlobalGenerator::GetPredefinedTargetsFolder`): the
+/// global property `PREDEFINED_TARGETS_FOLDER`, or `CMakePredefinedTargets`.
+#[must_use]
+pub fn predefined_targets_folder(model: &ProjectModel) -> BString {
+    model
+        .global
+        .props
+        .get(b"PREDEFINED_TARGETS_FOLDER")
+        .cloned()
+        .unwrap_or_else(|| "CMakePredefinedTargets".into())
 }
 
 #[cfg(test)]

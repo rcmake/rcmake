@@ -222,13 +222,7 @@ pub(crate) fn project(
 ) -> Result<Attrs, GenError> {
     let mut settings = project_defaults(model, root, bin, config);
     let attributes = rcmake_resolve::ide::xcode_project_attributes(model, root, config.as_bytes())
-        .map_err(|error| {
-            let message = match error {
-                rcmake_resolve::ResolveError::Genex(error) => error.without_location().to_string(),
-                error => error.to_string(),
-            };
-            GenError::Invalid(message.into())
-        })?;
+        .map_err(resolve_error)?;
     settings.extend(
         attributes
             .into_iter()
@@ -422,7 +416,7 @@ impl TargetSettings<'_> {
                     .map(|format| format.as_slice()),
             );
         }
-        self.add_link_settings(&mut settings, product, ide);
+        self.add_link_settings(&mut settings, product, ide)?;
         if let Some(ide) = ide {
             for (key, value) in &ide.attributes {
                 attribute(&mut settings, key, value, "XCODE_ATTRIBUTE_", self.config);
@@ -526,7 +520,199 @@ impl TargetSettings<'_> {
         }
     }
 
-    fn add_link_settings(&self, settings: &mut Attrs, product: &Product, ide: Option<&IdeFacts>) {
+    /// The value of the directory variable `key`, or `None` when it is not set.
+    fn variable(&self, key: &str) -> Option<String> {
+        self.model
+            .definition(self.raw.dir, key.as_bytes())
+            .map(|value| text(value))
+    }
+
+    /// The values of the directory variables `<key>` and `<key>_<CONFIG>`,
+    /// joined like `cmLocalGenerator::AddConfigVariableFlags`.
+    fn config_variable(&self, key: &str) -> String {
+        let upper = self.config.to_ascii_uppercase();
+        join_flags(
+            [key.to_owned(), format!("{key}_{upper}")]
+                .iter()
+                .filter_map(|key| self.variable(key)),
+        )
+    }
+
+    fn policy_new(&self, policy: u16) -> bool {
+        self.raw.policies.policies.get(PolicyId::new(policy)) == PolicyStatus::New
+    }
+
+    /// The arguments of `flags` with each `LINKER:` item expanded, each one
+    /// escaped for Xcode (`cmLocalGenerator::AppendLinkFlagsWithParsing`).
+    fn parsed_link_flags(&self, flags: &str, language: &[u8]) -> Result<String, GenError> {
+        let args = rcmake_resolve::lower::parse_link_flags(
+            self.model,
+            self.raw,
+            language,
+            flags.as_bytes(),
+        )
+        .map_err(resolve_error)?;
+        Ok(join_flags(args.iter().map(|arg| xcode_flag(&text(arg)))))
+    }
+
+    /// The value of a link flag variable as `cmLocalGenerator::AppendFlags`
+    /// adds it for a link step: as written when CMP0181 is not NEW, and
+    /// parsed with `LINKER:` expansion when CMP0181 is NEW.
+    fn link_variable_flags(&self, flags: String, language: &[u8]) -> Result<String, GenError> {
+        if self.policy_new(181) {
+            self.parsed_link_flags(&flags, language)
+        } else {
+            Ok(flags)
+        }
+    }
+
+    /// The link flags that come before `LINK_OPTIONS` for an executable, a
+    /// shared library, or a module, in the order of
+    /// `cmGlobalXCodeGenerator::CreateBuildSettings`:
+    ///
+    /// 1. `CMAKE_<TYPE>_LINKER_FLAGS[_<CONFIG>]` (`AddTargetTypeLinkerFlags`,
+    ///    with CMP0181).
+    /// 2. `CMAKE_<LANG>_LINK_FLAGS[_<CONFIG>]` when CMP0210 is NEW
+    ///    (`AddPerLanguageLinkFlags`).
+    /// 3. The flags of the `LINKER_TYPE` property (`AppendLinkerTypeFlags`).
+    /// 4. The flags of the `LINK_WARNING_AS_ERROR` property
+    ///    (`AppendWarningAsErrorLinkerFlags`).
+    /// 5. `LINK_FLAGS[_<CONFIG>]` (`AddTargetPropertyLinkFlags`).
+    fn linker_variable_flags(&self, language: &[u8]) -> Result<Vec<String>, GenError> {
+        let variable = match self.raw.kind {
+            TargetKind::Executable => "CMAKE_EXE_LINKER_FLAGS",
+            TargetKind::SharedLibrary => "CMAKE_SHARED_LINKER_FLAGS",
+            TargetKind::ModuleLibrary => "CMAKE_MODULE_LINKER_FLAGS",
+            _ => return Ok(Vec::new()),
+        };
+        let upper = self.config.to_ascii_uppercase();
+        let mut flags = Vec::new();
+        let type_flags = self.config_variable(variable);
+        if !type_flags.is_empty() {
+            flags.push(self.link_variable_flags(type_flags, language)?);
+        }
+        if self.policy_new(210) {
+            let key = format!("CMAKE_{}_LINK_FLAGS", text(language));
+            for key in [key.clone(), format!("{key}_{upper}")] {
+                if let Some(value) = self.variable(&key) {
+                    flags.push(self.parsed_link_flags(&value, language)?);
+                }
+            }
+        }
+        let config = rcmake_genex::ConfigId(BString::from(self.config));
+        flags.extend(
+            rcmake_resolve::lower::linker_type_flags(self.model, self.raw, &config, language)
+                .map_err(resolve_error)?
+                .iter()
+                .map(|flag| text(flag)),
+        );
+        flags.extend(
+            rcmake_resolve::lower::link_warning_as_error_flags(self.model, self.raw, language)
+                .map_err(resolve_error)?
+                .iter()
+                .map(|flag| xcode_flag(&text(flag))),
+        );
+        flags.extend(
+            ["LINK_FLAGS".to_owned(), format!("LINK_FLAGS_{upper}")]
+                .iter()
+                .filter_map(|key| self.raw.props.get(key.as_bytes()))
+                .map(|value| text(value)),
+        );
+        flags.retain(|flag| !flag.trim().is_empty());
+        Ok(flags)
+    }
+
+    /// The target creation flags of `cmLocalGenerator::AppendTargetCreationLinkFlags`,
+    /// without the flags that Xcode adds itself.
+    ///
+    /// When CMP0181 is NEW, CMake parses and escapes the flags first, and then
+    /// removes `-dynamiclib` or `-bundle`. For example,
+    /// `CMAKE_SHARED_LIBRARY_CREATE_C_FLAGS` is
+    /// `-dynamiclib -Wl,-headerpad_max_install_names` on Darwin. Xcode passes
+    /// `-dynamiclib`, so the result is `-Wl,-headerpad_max_install_names`, or
+    /// `'-Wl,-headerpad_max_install_names'` when CMP0181 is NEW.
+    fn creation_flags(
+        &self,
+        product: &Product,
+        language: &[u8],
+    ) -> Result<Option<String>, GenError> {
+        let name = text(language);
+        let shared = || self.variable(&format!("CMAKE_SHARED_LIBRARY_CREATE_{name}_FLAGS"));
+        let (flags, remove) = match self.raw.kind {
+            TargetKind::Executable => {
+                let key = if self.policy_new(210) {
+                    format!("CMAKE_EXECUTABLE_CREATE_{name}_FLAGS")
+                } else {
+                    format!("CMAKE_{name}_LINK_FLAGS")
+                };
+                (self.variable(&key), None)
+            }
+            // A framework gets its type from the Xcode product type.
+            TargetKind::SharedLibrary if matches!(product.bundle, BundleKind::Framework { .. }) => {
+                return Ok(None);
+            }
+            TargetKind::SharedLibrary => (shared(), Some("-dynamiclib")),
+            TargetKind::ModuleLibrary => {
+                let flags = self
+                    .variable(&format!("CMAKE_SHARED_MODULE_CREATE_{name}_FLAGS"))
+                    .or_else(shared);
+                let extension = self
+                    .raw
+                    .props
+                    .get(b"XCODE_PRODUCT_TYPE")
+                    .is_some_and(|kind| kind == b"com.apple.product-type.app-extension");
+                (flags, (!extension).then_some("-bundle"))
+            }
+            _ => return Ok(None),
+        };
+        let Some(flags) = flags else {
+            return Ok(None);
+        };
+        let mut flags = self.link_variable_flags(flags, language)?;
+        if let Some(remove) = remove {
+            flags = flags.replace(remove, "");
+        }
+        let flags = flags.trim();
+        Ok((!flags.is_empty()).then(|| flags.to_owned()))
+    }
+
+    /// The `OTHER_LIBTOOLFLAGS` value of `cmLocalGenerator::GetStaticLibraryFlags`
+    /// for a static library or an object library, as one string:
+    /// `CMAKE_STATIC_LINKER_FLAGS[_<CONFIG>]` (not for Swift),
+    /// `STATIC_LIBRARY_FLAGS[_<CONFIG>]`, and the escaped
+    /// `STATIC_LIBRARY_OPTIONS`. CMake does not apply CMP0181 here, and it does
+    /// not use the `LINK_OPTIONS` of these targets.
+    fn static_library_flags(&self, language: &[u8]) -> Result<String, GenError> {
+        let upper = self.config.to_ascii_uppercase();
+        let mut flags = Vec::new();
+        if language != b"Swift" {
+            flags.push(self.config_variable("CMAKE_STATIC_LINKER_FLAGS"));
+        }
+        flags.push(join_flags(
+            [
+                "STATIC_LIBRARY_FLAGS".to_owned(),
+                format!("STATIC_LIBRARY_FLAGS_{upper}"),
+            ]
+            .iter()
+            .filter_map(|key| self.raw.props.get(key.as_bytes()))
+            .map(|value| text(value)),
+        ));
+        let config = rcmake_genex::ConfigId(BString::from(self.config));
+        flags.extend(
+            rcmake_resolve::lower::static_library_options(self.model, self.raw, &config, language)
+                .map_err(resolve_error)?
+                .iter()
+                .map(|option| xcode_flag(&text(option))),
+        );
+        Ok(join_flags(flags))
+    }
+
+    fn add_link_settings(
+        &self,
+        settings: &mut Attrs,
+        product: &Product,
+        ide: Option<&IdeFacts>,
+    ) -> Result<(), GenError> {
         let Self {
             model,
             indices,
@@ -536,7 +722,28 @@ impl TargetSettings<'_> {
             target,
             ..
         } = *self;
+        let language = target
+            .and_then(|target| target.link.as_ref())
+            .map_or(b"".as_slice(), |link| link.language.as_slice());
+        let archive = matches!(
+            raw.kind,
+            TargetKind::StaticLibrary | TargetKind::ObjectLibrary
+        );
+        // `cmGlobalXCodeGenerator::CreateBuildSettings` puts the variable and
+        // property flags first, then `LINK_OPTIONS`, then the creation flags.
+        // `AddDependAndLinkInformation` then adds the object library files,
+        // and then the libraries.
         let mut ldflags = Vec::new();
+        if !archive {
+            ldflags = self.linker_variable_flags(language)?;
+            ldflags.extend(
+                ide.into_iter()
+                    .flat_map(|ide| &ide.link_options)
+                    .map(|option| flag_text(&option.value)),
+            );
+            ldflags.extend(self.creation_flags(product, language)?);
+        }
+        let objects_at = ldflags.len();
         let mut libraries = UniqueList::default();
         if let Some(ide) = ide {
             let use_config_directory =
@@ -547,13 +754,6 @@ impl TargetSettings<'_> {
                     libraries.push_raw(format!("{}/{CONFIG_DIR}", directory.trim_end_matches('/')));
                 }
                 libraries.push_raw(directory);
-            }
-            if raw.kind != TargetKind::StaticLibrary {
-                ldflags.extend(
-                    ide.link_options
-                        .iter()
-                        .map(|option| flag_text(&option.value)),
-                );
             }
             let rendered = self.rendered_link_flags(ide);
             let use_legacy = rendered.is_none();
@@ -645,30 +845,21 @@ impl TargetSettings<'_> {
             .filter(|source| source.kind == rcmake_resolve::ide::IdeSourceKind::Object)
             .map(|source| object_input(&text(&source.path), self.config));
         let objects = source_objects.chain(self.link_objects());
-        if matches!(
-            raw.kind,
-            TargetKind::StaticLibrary | TargetKind::ObjectLibrary
-        ) {
-            let mut flags = ide
-                .filter(|_| raw.kind == TargetKind::StaticLibrary)
+        if archive {
+            // CMake sets the flags as one string, and then appends the object
+            // library files as more list items.
+            let flags = [self.static_library_flags(language)?]
                 .into_iter()
-                .flat_map(|ide| &ide.link_options)
-                .map(|option| flag_text(&option.value))
                 .chain(objects.map(|path| xcode_escape_path(&path)))
                 .map(Value::from)
-                .collect::<Vec<_>>();
-            if flags.is_empty() {
-                flags.push("".into());
-            }
+                .collect();
             settings.insert("OTHER_LIBTOOLFLAGS".into(), Value::List(flags));
         } else {
-            ldflags.splice(0..0, objects.map(|path| xcode_flag(&path)));
-        }
-        // Xcode passes OTHER_LDFLAGS to libtool, which cannot read link libraries.
-        if !matches!(
-            raw.kind,
-            TargetKind::StaticLibrary | TargetKind::ObjectLibrary
-        ) {
+            ldflags.splice(
+                objects_at..objects_at,
+                objects.map(|path| xcode_flag(&path)),
+            );
+            // Xcode passes OTHER_LDFLAGS to libtool, which cannot read link libraries.
             settings.insert("OTHER_LDFLAGS".into(), flags_with_inherited(&ldflags));
         }
         if raw.kind != TargetKind::StaticLibrary {
@@ -698,6 +889,7 @@ impl TargetSettings<'_> {
                 );
             }
         }
+        Ok(())
     }
 }
 
@@ -785,6 +977,32 @@ fn inherited_values(values: Vec<String>) -> Value {
             .chain([INHERITED.into()])
             .map(Value::QuotedText),
     )
+}
+
+/// Join flag strings like `cmLocalGenerator::AppendFlags`: skip each empty or
+/// whitespace-only string, and separate the others with one space.
+fn join_flags(flags: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    let mut out = String::new();
+    for flag in flags {
+        let flag = flag.as_ref();
+        if flag.trim().is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(flag);
+    }
+    out
+}
+
+/// Convert a resolve error into a generator error without the genex location.
+fn resolve_error(error: rcmake_resolve::ResolveError) -> GenError {
+    let message = match error {
+        rcmake_resolve::ResolveError::Genex(error) => error.without_location().to_string(),
+        error => error.to_string(),
+    };
+    GenError::Invalid(message.into())
 }
 
 fn flags_with_inherited(flags: &[String]) -> Value {

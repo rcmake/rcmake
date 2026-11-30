@@ -131,8 +131,8 @@ pub(super) fn write(
     // directory by directory, and targets in definition order in each one.
     if emit_dependencies {
         dependencies.sort_by_cached_key(|id, _| creation_order(model, *id));
-        // The Xcode generator makes every target except `ZERO_CHECK` depend on
-        // `ZERO_CHECK`, without a backtrace.
+        // The Xcode and Visual Studio generators make every target except
+        // `ZERO_CHECK` depend on `ZERO_CHECK`, without a backtrace.
         let zero_check = zero_check.map(|id| Object(members([("id", Value::string(id))])));
         optional_array(
             body,
