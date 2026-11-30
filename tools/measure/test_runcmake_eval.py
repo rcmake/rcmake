@@ -1024,6 +1024,43 @@ class ExtendedProfilesAndRequirementsTests(unittest.TestCase):
         self.assertEqual(run_mock.call_count, 2)
         self.assertIn("-G", run_mock.call_args_list[0].args[0])
 
+    def test_internal_fixture_registration_places_temporary_cmake_shim_for_ctest_listing(self):
+        fixture_dir = self.work / "shim-tutorial"
+        fixture_dir.mkdir()
+        cmake_name = "cmake.exe" if os.name == "nt" else "cmake"
+        shim_path = fixture_dir / "bin" / cmake_name
+        seen_during_listing = []
+
+        def fake_run(cmd, *_args, **_kwargs):
+            if "--show-only=json-v1" in cmd:
+                seen_during_listing.append(shim_path.exists())
+                if not shim_path.exists():
+                    return json.dumps({"tests": [{"name": "RunCMake.Tutorial", "properties": []}]})
+                return json.dumps({"tests": [{
+                    "name": "RunCMake.Tutorial",
+                    "command": [
+                        str(shim_path),
+                        f"-DTutorial_SOURCE_DIR={self.source.as_posix()}/Help/guide/tutorial",
+                        "-P",
+                        str(self.source / "Tests" / "RunCMake" / "Tutorial" / "RunCMakeTest.cmake"),
+                    ],
+                    "properties": [{"name": "WORKING_DIRECTORY", "value": str(fixture_dir)}],
+                }]})
+            return ""
+
+        inventory = {"configured_generators": []}
+        with (
+            patch.object(runcmake_eval, "registration_generators", return_value=["Ninja"]),
+            patch.object(runcmake_eval, "checked_run", side_effect=fake_run),
+        ):
+            regs = runcmake_eval.read_registrations(
+                ["Tutorial"], self.driver, self.source, self.work, {}, 10, [], False, inventory,
+                fixture_build_dir=fixture_dir,
+            )
+        self.assertEqual(seen_during_listing, [True])
+        self.assertFalse(shim_path.exists())
+        self.assertEqual(list(regs.keys()), ["Tutorial"])
+
 
 if __name__ == "__main__":
     unittest.main()

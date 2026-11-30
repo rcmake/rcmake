@@ -1498,6 +1498,8 @@ jobs:
       RUNCMAKE_PROFILE: ${{ matrix.profile }}
       RUNCMAKE_SHARD: ${{ matrix.shard }}/${{ matrix.total_shards }}
       RUNCMAKE_REPORT: runcmake-${{ matrix.profile }}-shard-${{ matrix.shard }}.json
+      # Internal fixture suites build upstream CMakeLib. Hosted runners have 3 or 4 cores.
+      RCMAKE_EVAL_FIXTURE_BUILD_JOBS: "4"
     steps:
       - name: Configure extended fixture build path
         shell: bash
@@ -1505,11 +1507,15 @@ jobs:
       - *checkout
       - *python
       - *runcmake_binary
+      # An exact cache hit is never saved again. Key the tree on the script that builds it, so that a
+      # changed script saves a new tree. restore-keys gives the new key the old tree to start from.
       - name: Cache upstream internal RunCMake fixtures
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/runcmake-fixtures
-          key: runcmake-fixtures-${{ runner.os }}-${{ matrix.profile }}-s${{ matrix.shard }}-${{ env.ORACLE_VERSION }}-v1
+          key: runcmake-fixtures-${{ runner.os }}-${{ matrix.profile }}-s${{ matrix.shard }}-${{ env.ORACLE_VERSION }}-v2-${{ hashFiles('tools/measure/runcmake_eval.py') }}
+          restore-keys: |
+            runcmake-fixtures-${{ runner.os }}-${{ matrix.profile }}-s${{ matrix.shard }}-${{ env.ORACLE_VERSION }}-v2-
       - name: Install Linux extended toolchains
         if: matrix.platform == 'linux'
         run: |
@@ -1521,14 +1527,38 @@ jobs:
             libgtk2.0-dev qt6-base-dev qt6-base-dev-tools nvidia-cuda-toolkit
           python3 -m pip install 'jsonschema>=4.23,<5'
           sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
           ndk_pin="$(find "$sdk_root/ndk" -maxdepth 1 -mindepth 1 -type d \( -name '27.*' -o -name '28.*' \) 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [[ -z "$ndk_pin" && -x "$sdk_root/cmdline-tools/latest/bin/sdkmanager" ]]; then
-            yes | "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" "ndk;27.2.12479018" >/dev/null || true
+          if [[ -z "$ndk_pin" && -x "$sdkmanager" ]]; then
+            yes | "$sdkmanager" --sdk_root="$sdk_root" "ndk;27.2.12479018" >/dev/null || true
             ndk_pin="$sdk_root/ndk/27.2.12479018"
+          fi
+          # CPack APK packages with the newest build tools. The CPack_APK check reads the APK with the
+          # first build-tools/*/aapt2 that file(GLOB) finds, which is the oldest one. Older aapt2 prints
+          # "sdkVersion:" where the check expects "minSdkVersion:". aapt2 36.1.0 prints "minSdkVersion:".
+          # Give the tests an SDK view that holds only build-tools 36.1.0, so both steps use one aapt2.
+          build_tools=36.1.0
+          if [[ ! -x "$sdk_root/build-tools/$build_tools/aapt2" ]]; then
+            yes | "$sdkmanager" --sdk_root="$sdk_root" "build-tools;$build_tools" >/dev/null || true
+          fi
+          if [[ -x "$sdk_root/build-tools/$build_tools/aapt2" ]]; then
+            sdk_view="$RUNNER_TEMP/android-sdk"
+            mkdir -p "$sdk_view/build-tools"
+            for entry in "$sdk_root"/*; do
+              name="${entry##*/}"
+              if [[ "$name" != build-tools ]]; then
+                ln -sfn "$entry" "$sdk_view/$name"
+              fi
+            done
+            ln -sfn "$sdk_root/build-tools/$build_tools" "$sdk_view/build-tools/$build_tools"
+            echo "ANDROID_SDK_ROOT=$sdk_view" >> "$GITHUB_ENV"
+            echo "ANDROID_HOME=$sdk_view" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Android build-tools $build_tools is missing from $sdk_root. CPack_APK will fail."
+            echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
           fi
           if [[ -n "$ndk_pin" && -d "$ndk_pin" ]]; then
             echo "ANDROID_NDK_HOME=$ndk_pin" >> "$GITHUB_ENV"
-            echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
           fi
       - name: Set up Emscripten SDK (Linux)
         if: matrix.platform == 'linux'
@@ -1608,13 +1638,29 @@ jobs:
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
           }
-          if (-not $env:OPENSSL_ROOT_DIR) {
-            foreach ($candidate in @('C:\Program Files\OpenSSL-Win64', 'C:\Program Files\OpenSSL')) {
-              if (Test-Path -LiteralPath $candidate) {
-                "OPENSSL_ROOT_DIR=$candidate" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-                break
-              }
-            }
+          $openssl = $env:OPENSSL_ROOT_DIR
+          if (-not $openssl) {
+            $openssl = @('C:\Program Files\OpenSSL-Win64', 'C:\Program Files\OpenSSL') |
+              Where-Object { Test-Path -LiteralPath (Join-Path $_ 'include\openssl\opensslv.h') } |
+              Select-Object -First 1
+          }
+          # The FindOpenSSL tests enable no language, so MSVC is not set. FindOpenSSL then looks for
+          # import libraries only in <root>\lib. The OpenSSL 3 installer keeps them in lib\VC\x64\MD.
+          # Make the flat prefix that an OpenSSL "nmake install" makes: include\ and lib\lib*.lib.
+          $vc = if ($openssl) { Join-Path $openssl 'lib\VC\x64\MD' }
+          if (-not $openssl) {
+            Write-Output '::warning::OpenSSL is missing. FindOpenSSL will fail.'
+          } elseif (Test-Path -LiteralPath (Join-Path $openssl 'lib\libcrypto.lib')) {
+            "OPENSSL_ROOT_DIR=$openssl" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } elseif (Test-Path -LiteralPath (Join-Path $vc 'libcrypto.lib')) {
+            $flat = Join-Path $env:RUNNER_TEMP 'openssl'
+            New-Item -ItemType Directory -Force -Path (Join-Path $flat 'lib') | Out-Null
+            Copy-Item -Recurse -Force -LiteralPath (Join-Path $openssl 'include') -Destination $flat
+            Copy-Item -Force -Path (Join-Path $vc 'lib*.lib') -Destination (Join-Path $flat 'lib')
+            Get-ChildItem -LiteralPath (Join-Path $flat 'lib') | Select-Object -ExpandProperty FullName
+            "OPENSSL_ROOT_DIR=$flat" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } else {
+            Write-Output "::warning::OpenSSL at $openssl has no libcrypto.lib in lib or lib\VC\x64\MD."
           }
           if ($env:Qt6_DIR) {
             "CMAKE_PREFIX_PATH=$env:Qt6_DIR" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
@@ -1655,6 +1701,18 @@ jobs:
           options=()
           if [[ "$RUNNER_OS" == Linux ]]; then
             options+=(--test-var CMake_TEST_JSON_SCHEMA=ON)
+            # CTestCoverage/ClangCoverage stops unless the C compiler is Clang. Upstream runs it in a
+            # Clang CI job. Its profiles must match llvm-profdata, so the LLVM versions must agree.
+            if python tools/measure/runcmake_eval.py --profile "$RUNCMAKE_PROFILE" \
+                 --shard "$RUNCMAKE_SHARD" --list | grep -x CTestCoverage >/dev/null; then
+              clang_major="$(clang -dumpversion)"
+              clang_major="${clang_major%%.*}"
+              if ! llvm-profdata --version | grep "LLVM version $clang_major\." >/dev/null; then
+                echo "::error::clang $clang_major and llvm-profdata come from different LLVM versions."
+                exit 1
+              fi
+              export CC=clang
+            fi
           fi
           python tools/measure/runcmake_eval.py --profile "$RUNCMAKE_PROFILE" --jobs 2 \
             --shard "$RUNCMAKE_SHARD" --defer-pass-rate \
@@ -2019,7 +2077,9 @@ jobs:
           ninja --version
       - &l3_stage
         name: Stage the Rcmake install layout
+        timeout-minutes: 5
         run: |
+          # This step also runs on macOS and Windows, which have no GNU timeout. The step timeout limits it.
           # Use the layout of an installed copy: real binaries and a copied data directory.
           mkdir -p target/stage/share
           if [[ "$RUNNER_OS" == Windows ]]; then
@@ -2035,7 +2095,7 @@ jobs:
           rm -rf target/stage/share/cmake-4.5
           cp -R modules/cmake-4.5 target/stage/share/cmake-4.5
           for tool in cmake ctest cpack; do
-            timeout 30s "target/stage/bin/$tool" --version
+            "target/stage/bin/$tool" --version
           done
       - &l3_oracle
         name: Fetch the CMake 4.5.1 oracle
@@ -2047,7 +2107,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then
             oracle="$(cygpath -am "$oracle")"
           fi
-          timeout 30s "$oracle" --version
+          "$oracle" --version
           printf 'L3_ORACLE=%s\n' "$oracle" >> "$GITHUB_ENV"
       - &l3_run
         name: Compare build, CTest, and install results with CMake 4.5.1

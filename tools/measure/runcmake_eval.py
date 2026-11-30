@@ -835,10 +835,33 @@ def read_internal_registrations(
 
     if generator not in inventory["configured_generators"]:
         inventory["configured_generators"].append(generator)
-    listing = checked_run([
-        companion(driver, "ctest"), "--test-dir", fixture_build, "-C", "Debug", "--show-only=json-v1",
-        "-R", r"^RunCMake\.",
-    ], work, env, timeout)
+    # Upstream internal RunCMake tests invoke <fixture_build>/bin[/Debug]/cmake.
+    # CTest --show-only omits the `command` field when that binary is missing,
+    # even though _collect_ctest_registrations replaces command[0] with the lane
+    # driver at run time. Place a temporary executable shim for listing only so
+    # we never need to compile upstream CMakeLib just to discover test arguments.
+    cmake_name = "cmake.exe" if os.name == "nt" else "cmake"
+    bin_dir = fixture_build / "bin"
+    placeholder_paths = [bin_dir / cmake_name]
+    if visual_studio or generator in ("Xcode", "Ninja Multi-Config"):
+        placeholder_paths.append(bin_dir / "Debug" / cmake_name)
+    created_placeholders = []
+    try:
+        for placeholder in placeholder_paths:
+            if not placeholder.exists():
+                placeholder.parent.mkdir(parents=True, exist_ok=True)
+                if Path(driver).is_file():
+                    shutil.copy2(driver, placeholder)
+                else:
+                    placeholder.touch()
+                created_placeholders.append(placeholder)
+        listing = checked_run([
+            companion(driver, "ctest"), "--test-dir", fixture_build, "-C", "Debug", "--show-only=json-v1",
+            "-R", r"^RunCMake\.",
+        ], work, env, timeout)
+    finally:
+        for placeholder in created_placeholders:
+            placeholder.unlink(missing_ok=True)
     collected, fixtures = _collect_ctest_registrations(
         listing, set(suites), source, fixture_build, generator, visual_studio, timeout, use_upstream_timeout,
     )

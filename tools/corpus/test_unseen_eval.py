@@ -578,6 +578,21 @@ class L3GeneratorsWorkflowTest(unittest.TestCase):
                 self.assertIsNotNone(needs)
                 self.assertLessEqual({need.strip() for need in needs[1].split(",")}, jobs)
 
+    def test_macos_and_windows_steps_do_not_call_gnu_timeout(self) -> None:
+        # macOS has no GNU timeout. On Windows, timeout can resolve to the System32 pause command.
+        anchors = {
+            match[1]: match[2]
+            for match in re.finditer(r"^      - &(\w+)\n((?:(?:        .*)?\n)*)", self.text, re.MULTILINE)
+        }
+        gnu_timeout = re.compile(r"^\s*(?:[^#\n]*[\s;&|(])?timeout\s+(?:--?\S+\s+)*[\d\"$]", re.MULTILINE)
+        for job in ("l3-xcode", "l3-vs"):
+            body = _workflow_job(self.text, job)
+            steps = [body, *(anchors[name] for name in re.findall(r"^      - \*(\w+)$", body, re.MULTILINE))]
+            with self.subTest(job=job):
+                self.assertIn("      - *l3_stage\n", body)
+                for step in steps:
+                    self.assertIsNone(gnu_timeout.search(step), step)
+
     @unittest.skipIf(shutil.which("bash") is None, "The workflow step needs Bash.")
     def test_run_step_options_parse_for_each_generator(self) -> None:
         self.assertIn("--manifest conformance/corpus/l3_generators.toml --split dev", self.text)
