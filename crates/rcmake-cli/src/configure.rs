@@ -873,7 +873,8 @@ impl<'a> ConfigureSession<'a> {
         preloads: Preloads,
         selection: &rcmake_commands::ConfigureSelection,
     ) -> Result<Configured, Exit> {
-        let host = self.host.as_ref();
+        let phase_host = self.phase_host(interp);
+        let host = phase_host.as_ref();
         // The system module loads the toolchain when project() starts platform setup.
         cache_setup::apply_environment_defaults(host, interp.cx().cache(), has_cache);
         rcmake_instrument::query::clear_generated_queries(host, &self.bin)
@@ -992,10 +993,11 @@ impl<'a> ConfigureSession<'a> {
         configured: Configured,
         results: &mut Vec<Value>,
     ) -> Result<(), Exit> {
-        let host = self.host.as_ref();
+        let phase_host = self.phase_host(interp);
+        let host = phase_host.as_ref();
         let Configured { queries, sample } = configured;
         if let Some(graph) = &self.opts.graphviz {
-            write_graphviz(Arc::clone(&self.host), graph, interp)?;
+            write_graphviz(Arc::clone(&phase_host), graph, interp)?;
         }
         let show_status = self.show_status();
         if self.opts.debug_output && show_status {
@@ -1099,6 +1101,22 @@ impl<'a> ConfigureSession<'a> {
         }
         self.list_cache(interp);
         Ok(())
+    }
+
+    /// Return the host of the evaluator if it adds no audit layer, else the
+    /// session host.
+    ///
+    /// The evaluator host can cache queries. The configure and generate steps
+    /// must then write through it, so that it never gives an old answer for a
+    /// file that they write, such as `CMakeCache.txt`. A strict hermetic host
+    /// audits the evaluation only, so these steps keep the session host there.
+    fn phase_host(&self, interp: &mut Interp) -> Arc<dyn Host> {
+        let cx = interp.cx();
+        if cx.services().speed.hermetic == rcmake_eval::HermeticMode::Off {
+            cx.host_arc()
+        } else {
+            Arc::clone(&self.host)
+        }
     }
 
     fn show_status(&self) -> bool {

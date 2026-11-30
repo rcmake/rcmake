@@ -12,6 +12,9 @@
 //! aliases (`/tmp` and `/private/tmp`), case aliases, bind mounts, and hard
 //! links all compare equal when they reach the same object. Names compare
 //! without ASCII case, and a name with other bytes matches every name.
+//!
+//! A confined process or a recursive removal can change a whole subtree. Every
+//! resolution that reads a name in the subtree root depends on that effect.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -27,14 +30,15 @@ const MAX_DIRS: usize = 4096;
 const MAX_DEPTH: u8 = 40;
 
 /// The device and inode of a filesystem object.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Identity {
     dev: u64,
     ino: u64,
 }
 
 impl Identity {
-    fn of(metadata: &Metadata) -> Option<Self> {
+    /// Return the identity of an object, or `None` if the host gives no inode.
+    pub(super) fn of(metadata: &Metadata) -> Option<Self> {
         (metadata.ino != 0).then_some(Self {
             dev: metadata.dev,
             ino: metadata.ino,
@@ -44,7 +48,7 @@ impl Identity {
 
 /// One name lookup in one directory.
 #[derive(Clone, Debug)]
-struct Lookup {
+pub(super) struct Lookup {
     dir: Identity,
     name: Box<[u8]>,
 }
@@ -61,24 +65,38 @@ impl Lookup {
 
 /// The resolution of one directory.
 struct DirInfo {
-    /// Every lookup that the resolution makes.
+    /// The lookups of the last step, one for each followed link.
     lookups: Vec<Lookup>,
-    /// Every link that the resolution follows.
+    /// The links that the last step follows.
     links: Vec<Identity>,
+    /// The resolutions of the directories that hold those names. Directories
+    /// share them, so that a deep tree keeps each step one time.
+    parents: Vec<Arc<DirInfo>>,
     /// The directory.
     id: Identity,
 }
 
 impl DirInfo {
     fn depends_on(&self, affected: &Affected) -> bool {
-        self.lookups.iter().any(|lookup| {
-            affected.changed.contains(&lookup.dir)
-                || affected.names.iter().any(|name| name.overlaps(lookup))
-        }) || self
-            .links
+        self.lookups
             .iter()
-            .chain([&self.id])
-            .any(|identity| affected.changed.contains(identity))
+            .any(|lookup| affected.changes_lookup(lookup))
+            || self
+                .links
+                .iter()
+                .chain([&self.id])
+                .any(|identity| affected.changes_object(*identity))
+            || self.parents.iter().any(|dir| dir.depends_on(affected))
+    }
+
+    /// Add every directory and link that the resolution goes through.
+    fn add_identities(&self, into: &mut Vec<Identity>) {
+        into.extend(self.lookups.iter().map(|lookup| lookup.dir));
+        into.extend(&self.links);
+        into.push(self.id);
+        for dir in &self.parents {
+            dir.add_identities(into);
+        }
     }
 }
 
@@ -96,20 +114,48 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    /// Estimate the heap that the scope uses on its own. Directory resolutions
+    /// are shared, so each counts as one pointer.
+    pub(super) fn heap_bytes(&self) -> usize {
+        let lookups = self.lookups.iter().fold(0_usize, |bytes, lookup| {
+            bytes
+                .saturating_add(size_of::<Lookup>())
+                .saturating_add(lookup.name.len().next_multiple_of(16))
+        });
+        lookups
+            .saturating_add(self.dirs.len().saturating_mul(size_of::<Arc<DirInfo>>()))
+            .saturating_add(self.links.len().saturating_mul(size_of::<Identity>()))
+    }
+
     /// Return `true` if a change in `affected` can change this resolution.
     fn depends_on(&self, affected: &Affected) -> bool {
+        self.path_depends_on(affected)
+            || self
+                .object
+                .is_some_and(|(identity, _)| affected.listings.contains(&identity))
+    }
+
+    /// Return `true` if a change can change where the path leads, or the object
+    /// itself. A change to the names in the final directory does not count.
+    pub(super) fn path_depends_on(&self, affected: &Affected) -> bool {
         self.dirs.iter().any(|dir| dir.depends_on(affected))
-            || self.lookups.iter().any(|lookup| {
-                affected.changed.contains(&lookup.dir)
-                    || affected.names.iter().any(|name| name.overlaps(lookup))
-            })
+            || self
+                .lookups
+                .iter()
+                .any(|lookup| affected.changes_lookup(lookup))
             || self
                 .links
                 .iter()
-                .any(|identity| affected.changed.contains(identity))
-            || self.object.is_some_and(|(identity, _)| {
-                affected.changed.contains(&identity) || affected.listings.contains(&identity)
-            })
+                .copied()
+                .chain(self.object.map(|(identity, _)| identity))
+                .any(|identity| affected.changes_object(identity))
+    }
+
+    /// Return the final object if the change can change the names in it.
+    pub(super) fn changed_listing(&self, affected: &Affected) -> Option<Identity> {
+        self.object
+            .map(|(identity, _)| identity)
+            .filter(|identity| affected.listings.contains(identity))
     }
 
     /// Return the effects of a change to the named object.
@@ -125,19 +171,16 @@ impl Scope {
                 .collect(),
             // Every directory above the changed names, under every spelling:
             // the holding directories, their full resolutions, and the links.
-            within: self
-                .dirs
-                .iter()
-                .flat_map(|dir| {
-                    dir.lookups
-                        .iter()
-                        .map(|lookup| lookup.dir)
-                        .chain(dir.links.iter().copied())
-                        .chain([dir.id])
-                })
-                .chain(self.lookups.iter().map(|lookup| lookup.dir))
-                .chain(self.object.map(|(identity, _)| identity))
-                .collect(),
+            within: {
+                let mut within = Vec::new();
+                for dir in &self.dirs {
+                    dir.add_identities(&mut within);
+                }
+                within.extend(self.lookups.iter().map(|lookup| lookup.dir));
+                within.extend(self.object.map(|(identity, _)| identity));
+                within
+            },
+            trees: Vec::new(),
         }
     }
 }
@@ -153,6 +196,8 @@ pub(super) struct Affected {
     changed: Vec<Identity>,
     /// Every directory that holds a changed name, at any depth.
     within: Vec<Identity>,
+    /// Directories whose subtrees the change can change at any depth.
+    trees: Vec<Identity>,
 }
 
 impl Affected {
@@ -163,8 +208,41 @@ impl Affected {
             all.listings.extend(part.listings);
             all.changed.extend(part.changed);
             all.within.extend(part.within);
+            all.trees.extend(part.trees);
             all
         })
+    }
+
+    /// Return `true` if the change can change the result of `lookup`.
+    fn changes_lookup(&self, lookup: &Lookup) -> bool {
+        self.changed.contains(&lookup.dir)
+            || self.trees.contains(&lookup.dir)
+            || self.names.iter().any(|name| name.overlaps(lookup))
+    }
+
+    /// Return `true` if the change can change the object in place.
+    fn changes_object(&self, identity: Identity) -> bool {
+        self.changed.contains(&identity) || self.trees.contains(&identity)
+    }
+
+    /// Return `true` if the change can change the entry `name` of the directory `dir`.
+    pub(super) fn changes_name(&self, dir: Identity, name: &[u8]) -> bool {
+        let lookup = Lookup {
+            dir,
+            name: name.into(),
+        };
+        self.names.iter().any(|changed| changed.overlaps(&lookup))
+    }
+
+    /// Return the objects that the change can change, and the directories whose
+    /// entries it can change.
+    pub(super) fn objects(&self) -> impl Iterator<Item = Identity> + '_ {
+        self.changed.iter().chain(&self.listings).copied()
+    }
+
+    /// Return `true` if the change can change a whole subtree.
+    pub(super) fn has_trees(&self) -> bool {
+        !self.trees.is_empty()
     }
 }
 
@@ -222,14 +300,28 @@ impl Dirs {
         self.chains.clear();
     }
 
-    /// Add the resolutions of `other` that this table does not have.
-    pub(super) fn merge(&mut self, other: Self) {
-        for (path, dir) in other.chains {
-            if self.chains.len() >= MAX_DIRS {
-                break;
+    /// Return the effects of any change below `root`, including its removal.
+    ///
+    /// Trailing separators and `.` components do not change the subtree, so the
+    /// root loses them first. For example, `/var/folders/x/T/` gives the effects
+    /// of `/var/folders/x/T`. Return `None` if the effects are not certain.
+    pub(super) fn affected_tree<H: Host + ?Sized>(
+        &mut self,
+        base: &H,
+        root: &Path,
+    ) -> Option<Affected> {
+        let root: PathBuf = root.components().collect();
+        let root = root.as_path();
+        let mut affected = self.affected(base, root)?;
+        match base.metadata(root, Follow::Yes) {
+            Ok(metadata) if metadata.kind == FileKind::Dir => {
+                affected.trees.push(Identity::of(&metadata)?);
             }
-            self.chains.entry(path).or_insert(dir);
+            Ok(metadata) => affected.changed.push(Identity::of(&metadata)?),
+            Err(error) if error.kind == ErrorKind::NotFound => {}
+            Err(_) => return None,
         }
+        Some(affected)
     }
 
     /// Remove the resolutions that a change in `affected` can change.
@@ -241,10 +333,18 @@ impl Dirs {
     ///
     /// Return `None` if the effects are not certain.
     pub(super) fn affected<H: Host + ?Sized>(&mut self, base: &H, path: &Path) -> Option<Affected> {
+        self.locate(base, path).map(|scope| scope.affected())
+    }
+
+    /// Resolve `path`, or its highest missing ancestor if its directory is missing.
+    pub(super) fn locate<H: Host + ?Sized>(&mut self, base: &H, path: &Path) -> Option<Scope> {
+        if !plain(base, path) {
+            return None;
+        }
         let mut current = path;
         loop {
             if let Some(scope) = self.resolve(base, current, 0) {
-                return Some(scope.affected());
+                return Some(scope);
             }
             // A change can create missing parent directories. Then the highest
             // missing ancestor is the first new name.
@@ -314,14 +414,12 @@ impl Dirs {
         let (id, FileKind::Dir) = scope.object? else {
             return None;
         };
-        let mut lookups = scope.lookups;
-        let mut links = scope.links;
-        for dir in &scope.dirs {
-            lookups.extend(dir.lookups.iter().cloned());
-            links.extend(&dir.links);
-            links.push(dir.id);
-        }
-        let dir = Arc::new(DirInfo { lookups, links, id });
+        let dir = Arc::new(DirInfo {
+            lookups: scope.lookups,
+            links: scope.links,
+            parents: scope.dirs,
+            id,
+        });
         self.chains
             .insert(path.as_os_str().to_owned(), Arc::clone(&dir));
         Some(dir)
@@ -340,7 +438,7 @@ pub(super) fn is_absolute<H: Host + ?Sized>(base: &H, path: &Path) -> bool {
 /// Return `true` for an absolute path in normal form.
 ///
 /// A dot component, a repeated separator, or a trailing separator gives `false`.
-fn plain<H: Host + ?Sized>(base: &H, path: &Path) -> bool {
+pub(super) fn plain<H: Host + ?Sized>(base: &H, path: &Path) -> bool {
     is_absolute(base, path)
         && path.as_os_str().len() <= 4096
         && path.components().all(|component| {

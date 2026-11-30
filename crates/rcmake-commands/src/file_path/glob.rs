@@ -648,7 +648,7 @@ mod tests {
     use std::sync::Arc;
 
     use rcmake_eval::{CmdError, Interp, InterpConfig};
-    use rcmake_host::{Host, PureHost, Stream};
+    use rcmake_host::{Host, MemoHost, PureHost, Stream};
 
     use super::*;
     use crate::test_support::TestResult;
@@ -723,6 +723,58 @@ mod tests {
         }
         .run(&mut cx, &mut state)?;
         Ok(state.output)
+    }
+
+    /// Count the queries that one glob makes below a memo host.
+    fn glob_queries(
+        host: &Arc<PureHost>,
+        recursive: bool,
+        args: &[&str],
+    ) -> core::result::Result<(u64, usize), Box<dyn std::error::Error>> {
+        let cwd = format!("{DRIVE}/work");
+        let memo = Arc::new(MemoHost::from_shared(Arc::clone(host)));
+        let mut interp = Interp::new(
+            InterpConfig::new(
+                memo.clone(),
+                RunMode::Script,
+                "/cmake",
+                "/cmake/bin/cmake",
+                cwd,
+            ),
+            super::super::register,
+        );
+        let mut cx = interp.cx();
+        let args: Vec<&[u8]> = args.iter().map(|arg| arg.as_bytes()).collect();
+        let before = memo.stats().misses;
+        run(&mut cx, recursive, &args).map_err(|error| format!("{error:?}"))?;
+        let queries = memo.stats().misses - before;
+        let matches = cx
+            .var(b"out")
+            .map_or(0, |value| value.split(|&byte| byte == b';').count());
+        Ok((queries, matches))
+    }
+
+    #[test]
+    fn a_glob_queries_the_kind_of_links_only() -> TestResult {
+        let cwd = format!("{DRIVE}/work");
+        let host = Arc::new(PureHost::new(cwd.clone().into(), "/cmake/bin/cmake".into()));
+        for file in ["tree/a", "tree/one/b", "tree/one/two/c", "other/d"] {
+            host.seed_file(Path::new(&format!("{cwd}/{file}")), b"")?;
+        }
+        let everything = format!("{cwd}/tree/*");
+        let recursive = ["out", "LIST_DIRECTORIES", "true", &everything];
+        // One listing for each of the three directories. The entry kinds come
+        // from the listings.
+        assert_eq!(glob_queries(&host, true, &recursive)?, (3, 5));
+        assert_eq!(glob_queries(&host, false, &["out", &everything])?, (1, 2));
+
+        host.symlink(
+            Path::new("../other"),
+            Path::new(&format!("{cwd}/tree/link")),
+        )?;
+        // The link needs one more query, to learn that it names a directory.
+        assert_eq!(glob_queries(&host, false, &["out", &everything])?, (2, 3));
+        Ok(())
     }
 
     #[test]

@@ -14,6 +14,8 @@ macro_rules! forward_host {
     };
     (@ $base:ident, fs) => {
         $crate::forward_host!(@method $base, metadata(p: &::std::path::Path, follow: $crate::Follow) -> $crate::HostResult<$crate::Metadata>);
+        $crate::forward_host!(@method $base, entry_kind(p: &::std::path::Path, follow: $crate::Follow) -> $crate::HostResult<$crate::FileKind>);
+        $crate::forward_host!(@method $base, release_cache());
         $crate::forward_host!(@method $base, metadata_fresh(p: &::std::path::Path, follow: $crate::Follow) -> $crate::HostResult<$crate::Metadata>);
         $crate::forward_host!(@ $base, read);
         $crate::forward_host!(@ $base, read_with_origin);

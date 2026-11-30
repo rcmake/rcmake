@@ -2,149 +2,56 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(all(test, unix))]
+mod cache_tests;
 mod scope;
+mod store;
 
 use core::time::Duration;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::{
     CopyOptions, DirEntry, FileKind, FileLockGuard, FileTime, Follow, GracefulTimeout, Host,
-    HostError, HostResult, Metadata, RunOutput, RunRequest, Stream, WriteMode,
+    HostError, HostResult, Metadata, RunOutput, RunRequest, Stream, WriteMode, WriteScope,
 };
-use scope::{Affected, Dirs, ScopeState};
+use scope::{Affected, Dirs, Identity, ScopeState};
+use store::{Canonical, Listing, Peek, Stamp, Stat, Store, Value};
 
 /// Counts of cache operations since the adapter was created.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemoStats {
     /// Queries answered from the cache.
     pub hits: u64,
-    /// Queries that called the base host, including queries during a process.
+    /// Queries that called the base host, including queries during a process, and
+    /// listings that the adapter read on its own account.
     pub misses: u64,
     /// Filesystem mutation, lock, and process calls that invalidated cached queries.
     pub invalidations: u64,
 }
 
-const MAX_CACHE_ENTRIES: usize = 8_192;
-const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
-
-/// The device and inode of a cached regular file for O(1) in-place write invalidation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct FileId {
-    dev: u64,
-    ino: u64,
-}
-
-impl FileId {
-    fn regular_file(metadata: &Metadata) -> Option<Self> {
-        (metadata.kind == FileKind::File && metadata.ino != 0).then_some(Self {
-            dev: metadata.dev,
-            ino: metadata.ino,
-        })
-    }
-}
-
-/// A value stored in one slot of [`Queries`].
-trait CachedValue: Clone {
-    fn retained_bytes(&self) -> usize;
-
-    fn file_id(&self) -> Option<FileId> {
-        None
-    }
-}
-
-impl CachedValue for Metadata {
-    fn retained_bytes(&self) -> usize {
-        0
-    }
-
-    fn file_id(&self) -> Option<FileId> {
-        FileId::regular_file(self)
-    }
-}
-
-impl CachedValue for Vec<DirEntry> {
-    fn retained_bytes(&self) -> usize {
-        listing_bytes(self)
-    }
-}
-
-impl CachedValue for PathBuf {
-    fn retained_bytes(&self) -> usize {
-        path_bytes(self)
-    }
-}
-
-#[derive(Default)]
-struct Queries {
-    follow: Option<HostResult<Metadata>>,
-    no_follow: Option<HostResult<Metadata>>,
-    entries: Option<HostResult<Vec<DirEntry>>>,
-    canonical: Option<HostResult<PathBuf>>,
-    /// The number of filled slots, which the cache entry count includes.
-    count: usize,
-    /// The bytes that the slots charge to the cache byte count.
-    bytes: usize,
-    /// The objects that the queries of this path depend on.
-    scope: ScopeState,
-}
-
-impl Queries {
-    /// Return the distinct regular-file identities held by metadata slots.
-    fn file_ids(&self) -> [Option<FileId>; 2] {
-        let extract = |slot: &Option<HostResult<Metadata>>| {
-            slot.as_ref()
-                .and_then(|result| result.as_ref().ok())
-                .and_then(FileId::regular_file)
-        };
-        let follow = extract(&self.follow);
-        let no_follow = extract(&self.no_follow).filter(|id| Some(*id) != follow);
-        [follow, no_follow]
-    }
-}
-
+/// The largest listing that the adapter reads on its own account.
 const MAX_DIRECTORY_NAMES: usize = 4096;
-const MAX_DIRECTORY_BYTES: usize = 1024 * 1024;
+/// The not-found misses in one directory after which the adapter lists it.
 const LIST_AFTER_MISSES: u8 = 8;
+/// The distinct canonical queries in one directory after which the adapter lists it.
+const LIST_AFTER_CANONICAL: u8 = 2;
+/// The largest number of directories that have a miss count.
+const MAX_COUNTED_DIRECTORIES: usize = 4096;
+/// The largest number of path components that a canonical query composes.
+const MAX_COMPOSED_DEPTH: u8 = 64;
+/// The marker for a directory that is too large to list.
+const NEVER_LIST: u8 = u8::MAX;
 
-struct DirFacts {
-    folded: HashSet<Box<[u8]>>,
-    max_name_len: usize,
-    missing: HostError,
-    /// The bytes that these facts charge to the directory byte count.
-    bytes: usize,
-    /// The objects that the listing of this directory depends on.
-    scope: ScopeState,
-}
-
-impl DirFacts {
-    fn absent(&self, name: &[u8]) -> bool {
-        name.len() <= self.max_name_len
-            && if name.iter().any(u8::is_ascii_uppercase) {
-                !self.folded.contains(name.to_ascii_lowercase().as_slice())
-            } else {
-                !self.folded.contains(name)
-            }
-    }
-
-    fn missing(&self, path: &Path) -> HostError {
-        HostError {
-            path: Some(path.to_owned()),
-            ..self.missing.clone()
-        }
-    }
-}
-
-/// A directory listing that a miss claimed under the write guard.
-struct ListingClaim {
-    parent: PathBuf,
-    /// A cached successful listing of the parent, copied under the guard.
-    cached: Option<Vec<DirEntry>>,
-    missing: HostError,
+/// Return the identity of a regular file, which an in-place write keeps.
+fn regular_file(metadata: &Metadata) -> Option<Identity> {
+    (metadata.kind == FileKind::File)
+        .then(|| Identity::of(metadata))
+        .flatten()
 }
 
 /// Return `true` for a filesystem that can expose names that are absent from a listing.
@@ -168,33 +75,33 @@ fn negative_leaf(path: &Path) -> Option<(&Path, &[u8])> {
 
 #[derive(Default)]
 struct Cache {
-    // Keep exact spelling. A trailing separator can change the result.
-    paths: BTreeMap<OsString, Queries>,
-    /// Regular-file identities mapped to exact keys in `paths` whose metadata slots reference them.
-    file_paths: HashMap<FileId, BTreeSet<OsString>>,
-    entries: usize,
-    bytes: usize,
+    store: Store,
+    /// The number of changes that no scope bounds. Results from an earlier
+    /// epoch need a new check.
+    epoch: u64,
     generation: u64,
     active_changes: usize,
+    /// The active changes that are confined processes.
+    active_confined: usize,
     tracked: BTreeMap<PathBuf, Tracked>,
-    directory_facts: BTreeMap<OsString, DirFacts>,
-    directory_misses: BTreeMap<OsString, u8>,
-    directory_bytes: usize,
+    /// Not-found misses by directory.
+    misses: HashMap<OsString, u8>,
+    /// Canonical misses by directory.
+    canonical_misses: HashMap<OsString, u8>,
     /// Directory identity chains for path-scoped invalidation.
     dirs: Dirs,
     /// The number of changes that started, which identifies each change.
     started: u64,
+    /// The number of changes with unknown effects that started. A change that
+    /// sees this number increase must not put its state back.
+    cleared: u64,
 }
 
 /// Cached state that a change takes out of the cache while it runs without the lock.
 #[derive(Default)]
 struct Taken {
-    paths: BTreeMap<OsString, Queries>,
-    entries: usize,
-    bytes: usize,
+    store: Store,
     tracked: BTreeMap<PathBuf, Tracked>,
-    directory_facts: BTreeMap<OsString, DirFacts>,
-    directory_bytes: usize,
     dirs: Dirs,
 }
 
@@ -208,23 +115,20 @@ struct Tracked {
 /// The possible effect of one host operation.
 #[derive(Clone, Copy)]
 enum Effect<'a> {
-    /// The operation can change any path.
+    /// An unknown handle changed any path. Every query leaves the cache.
+    Unknown,
+    /// A process or a lock holder can change any path.
     Global,
     /// The operation changes only these names and the objects that they name.
     /// Queries that depend on none of these objects stay in the cache.
     Names(&'a [&'a Path]),
-    /// A process can write below these paths. All queries leave the cache,
-    /// and only overlapping tracked paths get a new generation.
-    Process(&'a [&'a Path]),
+    /// The operation removes this directory and everything below it.
+    Tree(&'a Path),
+    /// A process can write only these paths and everything below them.
+    Confined(&'a [&'a Path]),
 }
 
-fn index_file_path(file_paths: &mut HashMap<FileId, BTreeSet<OsString>>, id: FileId, key: &OsStr) {
-    let entries = file_paths.entry(id).or_default();
-    if !entries.contains(key) {
-        entries.insert(key.to_owned());
-    }
-}
-
+/// Add every record of `source` to `target`, and give shared paths a new scope.
 fn merge_tracked(target: &mut BTreeMap<PathBuf, Tracked>, source: BTreeMap<PathBuf, Tracked>) {
     if target.is_empty() {
         *target = source;
@@ -244,166 +148,78 @@ fn merge_tracked(target: &mut BTreeMap<PathBuf, Tracked>, source: BTreeMap<PathB
     }
 }
 
+fn advance_all(tracked: &mut BTreeMap<PathBuf, Tracked>, generation: u64) {
+    for entry in tracked.values_mut() {
+        entry.revision = generation;
+        entry.scope = ScopeState::Pending;
+    }
+}
+
+/// Count one more miss in `dir`, and return the count.
+fn count_miss(counts: &mut HashMap<OsString, u8>, dir: &OsStr) -> u8 {
+    if counts.len() >= MAX_COUNTED_DIRECTORIES && !counts.contains_key(dir) {
+        counts.clear();
+    }
+    let count = counts.entry(dir.to_owned()).or_default();
+    *count = count.saturating_add(1);
+    *count
+}
+
 impl Cache {
     /// Move the cached state out of the cache. Clear the listing miss counters.
     fn take(&mut self) -> Taken {
-        self.directory_misses.clear();
-        self.file_paths.clear();
+        // A directory that changes often must not be listed again after each change.
+        self.misses.clear();
+        self.canonical_misses.clear();
         Taken {
-            paths: std::mem::take(&mut self.paths),
-            entries: std::mem::take(&mut self.entries),
-            bytes: std::mem::take(&mut self.bytes),
+            store: std::mem::take(&mut self.store),
             tracked: std::mem::take(&mut self.tracked),
-            directory_facts: std::mem::take(&mut self.directory_facts),
-            directory_bytes: std::mem::take(&mut self.directory_bytes),
             dirs: std::mem::take(&mut self.dirs),
         }
     }
 
-    /// Merge state back into the cache. Other changes can have merged state too.
-    fn restore(&mut self, taken: Taken) {
-        let Self {
-            paths,
-            file_paths,
-            entries,
-            bytes,
-            tracked,
-            directory_facts,
-            directory_bytes,
-            dirs,
-            ..
-        } = self;
-        for (path, queries) in taken.paths {
-            if let std::collections::btree_map::Entry::Vacant(slot) = paths.entry(path) {
-                *entries += queries.count;
-                *bytes += queries.bytes;
-                for id in queries.file_ids().into_iter().flatten() {
-                    index_file_path(file_paths, id, slot.key().as_os_str());
-                }
-                slot.insert(queries);
-            }
-        }
-        for (path, facts) in taken.directory_facts {
-            if let std::collections::btree_map::Entry::Vacant(slot) = directory_facts.entry(path) {
-                *directory_bytes += facts.bytes;
-                slot.insert(facts);
-            }
-        }
-        merge_tracked(tracked, taken.tracked);
-        dirs.merge(taken.dirs);
-    }
-
-    /// Remove every query, directory fact, and secondary index entry.
-    fn clear_queries(&mut self) {
-        self.paths.clear();
-        self.file_paths.clear();
-        self.directory_facts.clear();
-        self.directory_misses.clear();
+    /// End the current epoch, so that every cached result needs a new check.
+    fn new_epoch(&mut self) {
+        self.epoch += 1;
         self.dirs.clear();
-        self.entries = 0;
-        self.bytes = 0;
-        self.directory_bytes = 0;
     }
 
-    /// Clear every cached query and advance every tracked path to `generation`.
-    fn invalidate_all(&mut self, generation: u64) {
-        self.clear_queries();
-        for entry in self.tracked.values_mut() {
-            entry.revision = generation;
-            entry.scope = ScopeState::Pending;
-        }
+    /// Return `true` while no change can be in progress below a cached result.
+    fn quiet(&self) -> bool {
+        self.active_changes == 0
     }
 
-    /// Evict every cached path entry whose metadata references regular file `id`.
-    fn evict_file_id(&mut self, id: FileId) {
-        let Some(keys) = self.file_paths.remove(&id) else {
-            return;
-        };
-        for key in keys {
-            if let Some(queries) = self.paths.remove(&key) {
-                self.entries -= queries.count;
-                self.bytes -= queries.bytes;
-                for other_id in queries.file_ids().into_iter().flatten() {
-                    if other_id != id
-                        && let Some(entries) = self.file_paths.get_mut(&other_id)
-                    {
-                        entries.remove(&key);
-                        if entries.is_empty() {
-                            self.file_paths.remove(&other_id);
-                        }
-                    }
-                }
-            }
-        }
+    /// Return `true` if no change is active and the cache holds nothing that a
+    /// change must remove.
+    fn idle(&self) -> bool {
+        self.quiet() && self.store.is_empty() && self.tracked.is_empty()
     }
 }
 
-impl Taken {
-    /// Remove every query and directory fact.
-    fn clear_queries(&mut self) {
-        self.paths.clear();
-        self.directory_facts.clear();
-        self.dirs.clear();
-        self.entries = 0;
-        self.bytes = 0;
-        self.directory_bytes = 0;
-    }
-
-    /// Remove only the queries that can depend on an affected object.
-    fn retain_unaffected<H: Host + ?Sized>(&mut self, base: &H, affected: &Affected) {
-        let Self {
-            paths,
-            entries,
-            bytes,
-            directory_facts,
-            directory_bytes,
-            dirs,
-            ..
-        } = self;
-        paths.retain(|path, queries| {
-            let keep = queries
-                .scope
-                .survives(dirs, base, Path::new(path), affected, false);
-            if !keep {
-                *entries -= queries.count;
-                *bytes -= queries.bytes;
-            }
-            keep
-        });
-        directory_facts.retain(|path, facts| {
-            let keep = facts
-                .scope
-                .survives(dirs, base, Path::new(path), affected, false);
-            if !keep {
-                *directory_bytes -= facts.bytes;
-            }
-            keep
-        });
-        // Remove the chains last, because the scopes above can read them.
-        dirs.retain_unaffected(affected);
-    }
-}
-
-fn path_bytes(path: &Path) -> usize {
-    path.as_os_str().as_encoded_bytes().len()
-}
-
-fn listing_bytes(entries: &[DirEntry]) -> usize {
-    entries.iter().fold(0_usize, |bytes, entry| {
-        bytes
-            .saturating_add(size_of::<DirEntry>())
-            .saturating_add(entry.name.len())
-    })
+/// The state of the cache before one base query.
+#[derive(Clone, Copy)]
+struct Token {
+    generation: u64,
+    /// A time before the query.
+    born: FileTime,
 }
 
 /// Caches metadata, directory listings, and canonical paths for one configure.
 ///
 /// The cache stores successes and not-found results within fixed entry and byte
-/// limits. A filesystem change through this adapter removes the queries that
-/// depend on a changed object. The device and inode of each object identify it,
-/// so aliases of one object compare equal. Recursive removal, file locks,
-/// process calls, and objects without an identity clear all queries.
-/// Queries bypass the cache while these calls are active.
+/// limits, and evicts the values that no query read lately. A directory listing
+/// also answers queries for names that it does not hold, and gives canonical
+/// paths for the names that it holds.
+///
+/// A filesystem change through this adapter removes the queries that depend on a
+/// changed object. The device and inode of each object identify it, so aliases
+/// of one object compare equal. A recursive removal or a confined process also
+/// removes the queries below its paths, and keeps the others.
+///
+/// Another process or a file lock can change any path. After one, cached
+/// metadata goes to the base again. A listing or a not-found result answers
+/// again only if its directory did not change. Queries bypass the cache while
+/// a change is active.
 ///
 /// Use a new adapter when the base can change through another handle.
 /// Cached metadata reflects the access time at the time of the base query.
@@ -414,6 +230,9 @@ pub struct MemoHost<H: Host + ?Sized> {
     misses: AtomicU64,
     invalidations: AtomicU64,
     sdk_epoch: AtomicU64,
+    /// Set after the base returns the usual not-found error, so that a listing
+    /// can give the same error for an absent name.
+    usual_not_found: AtomicBool,
     measure: bool,
 }
 
@@ -439,6 +258,7 @@ impl<H: Host + ?Sized> MemoHost<H> {
             misses: AtomicU64::new(0),
             invalidations: AtomicU64::new(0),
             sdk_epoch: AtomicU64::new(0),
+            usual_not_found: AtomicBool::new(false),
             measure,
         }
     }
@@ -464,7 +284,9 @@ impl<H: Host + ?Sized> MemoHost<H> {
     /// Changes to intersecting paths and calls that can change any path invalidate
     /// the generation. The bounded table returns no generation when full.
     pub fn stable_generation_for(&self, path: &Path) -> Option<u64> {
-        if !scope::is_absolute(self.base.as_ref(), path) || path_bytes(path) > 4096 {
+        if !scope::is_absolute(self.base.as_ref(), path)
+            || path.as_os_str().as_encoded_bytes().len() > 4096
+        {
             return None;
         }
         let mut cache = self.write_cache();
@@ -516,7 +338,7 @@ impl<H: Host + ?Sized> MemoHost<H> {
     /// Invalidate queries after changes made through another host handle.
     pub fn clear(&self) {
         self.sdk_epoch.fetch_add(1, Ordering::AcqRel);
-        drop(self.begin_change(Effect::Global));
+        drop(self.begin_change(Effect::Unknown));
     }
 
     fn read_cache(&self) -> RwLockReadGuard<'_, Cache> {
@@ -531,238 +353,354 @@ impl<H: Host + ?Sized> MemoHost<H> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Count a native not-found miss under the write guard. On the eighth miss in a
-    /// directory, claim the listing and copy a cached listing result.
-    ///
-    /// The caller runs the claim after it drops the guard.
-    fn claim_directory_listing(
-        &self,
-        cache: &mut Cache,
-        parent: &Path,
-        path: &Path,
-        error: &HostError,
-    ) -> Option<ListingClaim> {
-        if error.kind != ErrorKind::NotFound
-            || cache.directory_facts.contains_key(parent.as_os_str())
-            || cache.directory_bytes >= MAX_DIRECTORY_BYTES
-        {
-            return None;
+    /// Answer a query from the cache, after the directory checks that it needs.
+    fn answer<T>(&self, peek: impl Fn(&Cache) -> Peek<T>) -> Option<T> {
+        // One check can make one directory current. A not-found answer from a
+        // listing can need a second one.
+        for _ in 0..3 {
+            let dir = {
+                let cache = self.read_cache();
+                // A change can be in progress on another thread. Use no cached
+                // answer until it completes.
+                if !cache.quiet() {
+                    return None;
+                }
+                match peek(&cache) {
+                    Peek::Hit(value) => return Some(value),
+                    Peek::Miss => return None,
+                    Peek::Stale(dir) => dir,
+                }
+            };
+            self.revalidate(&dir);
         }
-        let expected = crate::error::SyntheticError::NotFound.at(Some(path));
-        if *error != expected {
-            return None;
+        None
+    }
+
+    /// Compare a directory with the state that it had before the epoch ended.
+    fn revalidate(&self, dir: &Arc<OsStr>) {
+        let generation = self.read_cache().generation;
+        let current = self
+            .base
+            .metadata_fresh(Path::new(dir), Follow::Yes)
+            .ok()
+            .as_ref()
+            .and_then(Stamp::of);
+        let mut cache = self.write_cache();
+        if cache.generation == generation && cache.quiet() {
+            let epoch = cache.epoch;
+            cache.store.revalidate(dir, current, epoch);
         }
-        if cache.directory_misses.len() >= MAX_CACHE_ENTRIES {
-            return None;
-        }
-        let count = cache
-            .directory_misses
-            .entry(parent.as_os_str().to_owned())
-            .or_default();
-        *count = count.saturating_add(1);
-        if *count != LIST_AFTER_MISSES {
-            return None;
-        }
-        let cached = match cache
-            .paths
-            .get(parent.as_os_str())
-            .and_then(|q| q.entries.as_ref())
-        {
-            Some(Ok(entries)) => Some(entries.clone()),
-            Some(Err(_)) => return None,
-            None => None,
+    }
+
+    /// Return the state to check a base query against, if its result can stay.
+    fn begin_query(&self) -> Option<Token> {
+        let generation = {
+            let cache = self.read_cache();
+            cache.quiet().then_some(cache.generation)?
         };
-        Some(ListingClaim {
-            parent: parent.to_owned(),
-            cached,
-            missing: expected,
+        Some(Token {
+            generation,
+            born: self.base.now(),
         })
     }
 
-    /// Build the directory facts of a claim without a lock, then publish them only if no
-    /// change happened since `generation` and the facts still fit.
-    fn publish_directory_facts(&self, generation: u64, claim: ListingClaim) {
-        let Some((facts, bytes)) = self.directory_facts(&claim.parent, claim.cached, claim.missing)
-        else {
+    /// Store results if no change happened since the query started.
+    fn publish(&self, token: Option<Token>, store: impl FnOnce(&mut Store, FileTime, u64)) {
+        let Some(token) = token else {
             return;
         };
         let mut cache = self.write_cache();
-        if cache.generation == generation
-            && cache.active_changes == 0
-            && !cache.directory_facts.contains_key(claim.parent.as_os_str())
-            && bytes <= MAX_DIRECTORY_BYTES.saturating_sub(cache.directory_bytes)
-        {
-            cache.directory_bytes += bytes;
-            cache
-                .directory_facts
-                .insert(claim.parent.into_os_string(), DirFacts { bytes, ..facts });
+        if cache.generation == token.generation && cache.quiet() {
+            let epoch = cache.epoch;
+            store(&mut cache.store, token.born, epoch);
         }
     }
 
-    fn directory_facts(
+    fn publish_stat(
         &self,
-        parent: &Path,
-        cached: Option<Vec<DirEntry>>,
-        mut missing: HostError,
-    ) -> Option<(DirFacts, usize)> {
-        if unlisted_filesystem(parent) {
-            return None;
-        }
-        let resolved = self.base.canonicalize(parent).ok()?;
-        if unlisted_filesystem(&resolved) {
-            return None;
-        }
-        let entries = if let Some(cached) = cached {
-            cached
-        } else {
-            self.misses.fetch_add(1, Ordering::Relaxed);
-            self.base.read_dir(parent).ok()?
+        token: Option<Token>,
+        path: &Path,
+        follow: Follow,
+        result: &HostResult<Metadata>,
+        linked: bool,
+    ) {
+        let Some(stat) = Stat::new(path, result) else {
+            return;
         };
-        let entries = &entries;
-        if entries.len() > MAX_DIRECTORY_NAMES || entries.iter().any(|entry| !entry.name.is_ascii())
-        {
-            return None;
+        if matches!(stat, Stat::Missing) {
+            self.usual_not_found.store(true, Ordering::Relaxed);
         }
-        let bytes = listing_bytes(entries)
-            .saturating_add(path_bytes(parent))
-            .saturating_add(size_of::<DirFacts>());
-        // Use an observed length or the minimum filename length that POSIX supports.
-        let max_name_len = entries
-            .iter()
-            .map(|entry| entry.name.len())
-            .max()
-            .unwrap_or(14)
-            .max(14);
-        let folded = entries
-            .iter()
-            .map(|entry| entry.name.to_ascii_lowercase().into_boxed_slice())
-            .collect();
-        missing.path = None;
-        Some((
-            DirFacts {
-                folded,
-                max_name_len,
-                missing,
-                bytes: 0,
-                scope: ScopeState::Pending,
-            },
-            bytes,
-        ))
+        let value = match follow {
+            Follow::Yes => Value::Follow(stat),
+            Follow::No => Value::NoFollow(stat),
+        };
+        self.publish(token, |store, born, epoch| {
+            store.insert(path, value, linked, born, epoch);
+        });
     }
 
-    fn lookup<T: CachedValue>(
+    fn publish_listing(
         &self,
-        p: &Path,
-        get: impl Fn(&Queries) -> &Option<HostResult<T>>,
-        slot: impl FnOnce(&mut Queries) -> &mut Option<HostResult<T>>,
-        query: impl FnOnce() -> HostResult<T>,
-        listing_negatives: bool,
-    ) -> HostResult<T> {
-        let negative = listing_negatives.then(|| negative_leaf(p)).flatten();
-        let generation = {
-            let cache = self.read_cache();
-            // A change can be in progress on another thread. Use no cached
-            // answer until it completes.
-            if cache.active_changes == 0 {
-                if let Some((parent, name)) = negative
-                    && let Some(facts) = cache.directory_facts.get(parent.as_os_str())
-                    && facts.absent(name)
+        token: Option<Token>,
+        dir: &Path,
+        result: &HostResult<Vec<DirEntry>>,
+    ) {
+        if let Some(listing) = Listing::new(result) {
+            self.publish(token, |store, born, epoch| {
+                store.insert_listing(dir.as_os_str(), listing, born, epoch);
+            });
+        }
+    }
+
+    /// Answer a query for a name that the listing of its directory does not hold.
+    fn absent(&self, path: &Path) -> Option<HostError> {
+        if !self.usual_not_found.load(Ordering::Relaxed) {
+            return None;
+        }
+        let (parent, name) = negative_leaf(path)?;
+        let ask = || {
+            self.answer(
+                |cache| match cache.store.peek_listing(parent.as_os_str(), cache.epoch) {
+                    Peek::Hit(listing) if listing.searchable() && listing.lacks(name) => {
+                        Peek::Hit(listing.complete())
+                    }
+                    Peek::Hit(_) | Peek::Miss => Peek::Miss,
+                    Peek::Stale(dir) => Peek::Stale(dir),
+                },
+            )
+        };
+        let complete = match ask()? {
+            Some(complete) => complete,
+            None => {
+                let complete = self.lists_every_name(parent);
+                let cache = self.read_cache();
+                if let Peek::Hit(listing) =
+                    cache.store.peek_listing(parent.as_os_str(), cache.epoch)
                 {
-                    self.hits.fetch_add(1, Ordering::Relaxed);
-                    return Err(facts.missing(p));
+                    listing.set_complete(complete);
                 }
-                if let Some(entry) = cache.paths.get(p.as_os_str()).and_then(|q| get(q).as_ref()) {
-                    self.hits.fetch_add(1, Ordering::Relaxed);
-                    return entry.clone();
-                }
+                complete
             }
-            (cache.active_changes == 0 && cache.entries < MAX_CACHE_ENTRIES)
-                .then_some(cache.generation)
         };
-        self.misses.fetch_add(1, Ordering::Relaxed);
-        let result = query();
-        let Some(generation) = generation else {
-            return result;
+        complete.then(|| crate::error::SyntheticError::NotFound.at(Some(path)))
+    }
+
+    /// Return `false` if the directory can hold names that its listing omits.
+    fn lists_every_name(&self, dir: &Path) -> bool {
+        !unlisted_filesystem(dir)
+            && self
+                .canonical(dir, 0)
+                .is_ok_and(|real| !unlisted_filesystem(&real))
+    }
+
+    /// Count a not-found miss. On the eighth miss in a directory, list it, so
+    /// that later misses there need no query.
+    fn count_not_found(&self, path: &Path, error: &HostError) {
+        if *error != crate::error::SyntheticError::NotFound.at(Some(path)) {
+            return;
+        }
+        let Some((parent, _)) = negative_leaf(path) else {
+            return;
         };
-        let value_bytes = match &result {
-            Ok(value) => value.retained_bytes(),
-            Err(err) if err.kind == ErrorKind::NotFound => err
-                .os_message
-                .len()
-                .saturating_add(err.path.as_deref().map_or(0, path_bytes)),
-            Err(_) => return result,
-        };
-        let file_id = result.as_ref().ok().and_then(CachedValue::file_id);
-        // Charge each query for its full path and a map slot.
-        let bytes = value_bytes
-            .saturating_add(path_bytes(p))
-            .saturating_add(size_of::<(OsString, Queries)>());
-        let mut guard = self.write_cache();
-        let cache = &mut *guard;
-        let mut claim = None;
-        if cache.generation == generation
-            && cache.active_changes == 0
-            && cache.entries < MAX_CACHE_ENTRIES
-            && bytes <= MAX_CACHE_BYTES - cache.bytes
         {
-            if let (Some((parent, _)), Err(error)) = (negative, &result) {
-                claim = self.claim_directory_listing(cache, parent, p, error);
-            }
-            let queries = cache.paths.entry(p.as_os_str().to_owned()).or_default();
-            let filled = slot(queries);
-            if filled.is_none() {
-                *filled = Some(result.clone());
-                queries.count += 1;
-                queries.bytes += bytes;
-                cache.entries += 1;
-                cache.bytes += bytes;
-                if let Some(id) = file_id {
-                    index_file_path(&mut cache.file_paths, id, p.as_os_str());
-                }
+            let mut cache = self.write_cache();
+            if !cache.quiet()
+                || count_miss(&mut cache.misses, parent.as_os_str()) != LIST_AFTER_MISSES
+            {
+                return;
             }
         }
         // List the directory without the guard, so that other readers can proceed.
-        drop(guard);
-        if let Some(claim) = claim {
-            self.publish_directory_facts(generation, claim);
-        }
-        result
+        self.fetch_listing(parent);
     }
 
-    fn begin_change_for(&self, paths: &[&Path]) -> ActiveChange<'_, H> {
-        self.begin_change(Effect::Names(paths))
+    /// Return `true` if a listing of `dir` is cached after this call. Read at
+    /// most a bounded number of names.
+    fn fetch_listing(&self, dir: &Path) -> bool {
+        let cached = || {
+            self.answer(
+                |cache| match cache.store.peek_listing(dir.as_os_str(), cache.epoch) {
+                    Peek::Hit(listing) => Peek::Hit(listing.result().is_ok()),
+                    Peek::Miss => Peek::Miss,
+                    Peek::Stale(dir) => Peek::Stale(dir),
+                },
+            )
+        };
+        if let Some(listed) = cached() {
+            return listed;
+        }
+        if unlisted_filesystem(dir) {
+            return false;
+        }
+        let token = self.begin_query();
+        if token.is_none() {
+            return false;
+        }
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        match self.base.read_dir_bounded(dir, MAX_DIRECTORY_NAMES) {
+            Ok((entries, false)) => {
+                self.publish_listing(token, dir, &Ok(entries));
+                true
+            }
+            Ok((_, true)) => {
+                self.write_cache()
+                    .canonical_misses
+                    .insert(dir.as_os_str().to_owned(), NEVER_LIST);
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Return the canonical path, from the cache if possible.
+    fn canonical(&self, path: &Path, depth: u8) -> HostResult<PathBuf> {
+        if let Some(result) = self.answer(|cache| cache.store.peek_canonical(path, cache.epoch)) {
+            return result;
+        }
+        self.resolve_canonical(path, depth).0
+    }
+
+    /// Resolve a path that has no cached canonical path. Also return `true` if
+    /// the cache gave the answer without a base query for the path.
+    fn resolve_canonical(&self, path: &Path, depth: u8) -> (HostResult<PathBuf>, bool) {
+        let token = self.begin_query();
+        if let Some(real) = self.compose_canonical(path, depth) {
+            let result = Ok(real);
+            if let Some(value) = Canonical::new(path, &result) {
+                self.publish(token, |store, born, epoch| {
+                    store.insert(path, Value::Canonical(value), false, born, epoch);
+                });
+            }
+            return (result, true);
+        }
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        let result = self.base.canonicalize(path);
+        if let Some(value) = Canonical::new(path, &result) {
+            // An answer in the same spelling proves that no component is a link.
+            let same = matches!(value, Canonical::Same);
+            self.publish(token, |store, born, epoch| {
+                store.insert(path, Value::Canonical(value), !same, born, epoch);
+                if !same || !cfg!(unix) {
+                    return;
+                }
+                // Then every ancestor is canonical too.
+                for ancestor in path.ancestors().skip(1) {
+                    if ancestor.parent().is_none()
+                        || matches!(store.peek_canonical(ancestor, epoch), Peek::Hit(_))
+                    {
+                        break;
+                    }
+                    store.insert(
+                        ancestor,
+                        Value::Canonical(Canonical::Same),
+                        false,
+                        born,
+                        epoch,
+                    );
+                }
+            });
+        }
+        (result, false)
+    }
+
+    /// Return the kind that the listing of the parent of `path` gives for the
+    /// exact name, `Some(None)` if the listing does not hold the exact name, or
+    /// `None` if no listing that permits a search is cached.
+    fn listed_kind(&self, path: &Path) -> Option<Option<FileKind>> {
+        if !cfg!(unix) || !scope::plain(self.base.as_ref(), path) {
+            return None;
+        }
+        let parent = path.parent()?;
+        let name = path.file_name()?.as_encoded_bytes();
+        if unlisted_filesystem(parent) {
+            return None;
+        }
+        self.answer(
+            |cache| match cache.store.peek_listing(parent.as_os_str(), cache.epoch) {
+                Peek::Hit(listing) if listing.searchable() => Peek::Hit(listing.kind_of(name)),
+                Peek::Hit(_) | Peek::Miss => Peek::Miss,
+                Peek::Stale(dir) => Peek::Stale(dir),
+            },
+        )
+    }
+
+    /// Build a canonical path from the canonical directory and the exact name in
+    /// its listing, which needs no query for a name that is not a link.
+    fn compose_canonical(&self, path: &Path, depth: u8) -> Option<PathBuf> {
+        if !cfg!(unix) || depth >= MAX_COMPOSED_DEPTH || !scope::plain(self.base.as_ref(), path) {
+            return None;
+        }
+        let parent = path.parent()?;
+        let name = path.file_name()?;
+        let listed = self
+            .answer(
+                |cache| match cache.store.peek_listing(parent.as_os_str(), cache.epoch) {
+                    Peek::Hit(_) => Peek::Hit(()),
+                    Peek::Miss => Peek::Miss,
+                    Peek::Stale(dir) => Peek::Stale(dir),
+                },
+            )
+            .is_some();
+        if !listed {
+            // One query for a directory costs less than its listing.
+            let count = {
+                let mut cache = self.write_cache();
+                match cache.canonical_misses.get(parent.as_os_str()) {
+                    Some(&NEVER_LIST) => NEVER_LIST,
+                    _ => count_miss(&mut cache.canonical_misses, parent.as_os_str()),
+                }
+            };
+            if count < LIST_AFTER_CANONICAL || count == NEVER_LIST || !self.fetch_listing(parent) {
+                return None;
+            }
+        }
+        let kind =
+            self.answer(
+                |cache| match cache.store.peek_listing(parent.as_os_str(), cache.epoch) {
+                    Peek::Hit(listing) => listing
+                        .kind_of(name.as_encoded_bytes())
+                        .filter(|_| listing.searchable())
+                        .map_or(Peek::Miss, Peek::Hit),
+                    Peek::Miss => Peek::Miss,
+                    Peek::Stale(dir) => Peek::Stale(dir),
+                },
+            )?;
+        if !matches!(kind, FileKind::File | FileKind::Dir) {
+            return None;
+        }
+        let real = self.canonical(parent, depth + 1).ok()?;
+        (!unlisted_filesystem(&real)).then(|| real.join(name))
     }
 
     /// Begin an in-place content change to an existing regular file with identity `id`.
     ///
     /// Evicts only cached metadata entries referencing `id` (including hard links,
-    /// symlink targets, and aliased parent directories) in O(1) without scanning `paths`
-    /// or `directory_facts`. Advances all tracked generations so tracked roots that
-    /// contain uncached hard links or symlinked subdirectories to `id` never observe
-    /// stale generations. Leaves `clear_on_drop = true` until the caller verifies after
-    /// the write that `path` (`Follow::No`) still resolves to the same regular-file identity.
-    fn begin_in_place_file_change(&self, id: FileId) -> ActiveChange<'_, H> {
+    /// symlink targets, and aliased parent directories) without a scan of other
+    /// records. Advances all tracked generations so tracked roots that contain
+    /// uncached hard links or symlinked subdirectories to `id` never observe stale
+    /// generations. Leaves `ends_epoch = true` until the caller verifies after the
+    /// write that `path` (`Follow::No`) still resolves to the same regular-file
+    /// identity.
+    fn begin_in_place_file_change(&self, id: Identity) -> ActiveChange<'_, H> {
         let overlap = {
             let mut cache = self.write_cache();
             cache.generation = cache.generation.wrapping_add(1);
             cache.started = cache.started.wrapping_add(1);
-            let overlap = cache.active_changes != 0;
+            let overlap = cache.active_changes != cache.active_confined;
             cache.active_changes += 1;
             let generation = cache.generation;
             if overlap {
-                cache.invalidate_all(generation);
+                cache.new_epoch();
             } else {
-                cache.evict_file_id(id);
-                for entry in cache.tracked.values_mut() {
-                    entry.revision = generation;
-                    entry.scope = ScopeState::Pending;
-                }
+                cache.store.evict_object(id);
             }
+            advance_all(&mut cache.tracked, generation);
             overlap
         };
         ActiveChange {
             host: self,
-            clear_on_drop: !overlap,
+            ends_epoch: !overlap,
+            confined: false,
         }
     }
 
@@ -772,79 +710,130 @@ impl<H: Host + ?Sized> MemoHost<H> {
         mode: WriteMode,
         op: impl FnOnce() -> HostResult<()>,
     ) -> HostResult<()> {
-        if mode == WriteMode::CreateNew {
+        // Without cached state, the check for an in-place write costs more than
+        // the epoch that it keeps.
+        if mode == WriteMode::CreateNew || self.read_cache().idle() {
             let _change = self.begin_change_for(&[p]);
             return op();
         }
-        // Only direct regular files (`Follow::No`) may take the O(1) in-place path:
+        // Only direct regular files (`Follow::No`) may take the in-place path:
         // replacing a symlink with its own target preserves `Follow::Yes` identity
         // while changing `Follow::No` and removing the target name from `read_dir`.
         let Some(before_id) = self
             .base
             .metadata_fresh(p, Follow::No)
             .ok()
-            .and_then(|meta| FileId::regular_file(&meta))
+            .and_then(|meta| regular_file(&meta))
         else {
             let _change = self.begin_change_for(&[p]);
             return op();
         };
         let mut change = self.begin_in_place_file_change(before_id);
         let result = op();
-        if change.clear_on_drop {
+        if change.ends_epoch {
             let same_file = self
                 .base
                 .metadata_fresh(p, Follow::No)
                 .ok()
-                .and_then(|meta| FileId::regular_file(&meta))
+                .and_then(|meta| regular_file(&meta))
                 == Some(before_id);
             if same_file {
-                change.clear_on_drop = false;
+                change.ends_epoch = false;
             }
         }
         result
     }
 
+    fn begin_change_for(&self, paths: &[&Path]) -> ActiveChange<'_, H> {
+        self.begin_change(Effect::Names(paths))
+    }
+
+    /// Return the change for a process that can write only inside `scope`.
+    fn begin_process<'a>(&'a self, scope: WriteScope<'_>) -> ActiveChange<'a, H> {
+        if scope.0.is_empty() {
+            self.begin_change(Effect::Global)
+        } else {
+            self.begin_change(Effect::Confined(scope.0))
+        }
+    }
+
     /// Start a change. Queries bypass the cache until the change ends.
     ///
     /// The change takes the cached state out of the cache, so that it can query
-    /// the base without the lock. It merges the unaffected state back only if no
-    /// other change started meanwhile. Overlapping changes invalidate everything.
+    /// the base without the lock. It removes what it can affect. If it cannot
+    /// bound its effects, or another change that is not a confined process is
+    /// active, it ends the epoch.
     fn begin_change(&self, effect: Effect<'_>) -> ActiveChange<'_, H> {
-        let (ticket, generation, overlap, mut taken) = {
+        let confined = matches!(effect, Effect::Confined(_));
+        let (ticket, cleared, generation, epoch, overlap, mut taken) = {
             let mut cache = self.write_cache();
             cache.generation = cache.generation.wrapping_add(1);
             cache.started = cache.started.wrapping_add(1);
-            let overlap = cache.active_changes != 0;
+            if matches!(effect, Effect::Unknown) {
+                cache.cleared = cache.cleared.wrapping_add(1);
+            }
+            // Confined processes write only below paths whose queries are gone.
+            let overlap = if confined {
+                cache.active_changes != cache.active_confined
+            } else {
+                cache.active_changes != 0
+            };
             cache.active_changes += 1;
-            (cache.started, cache.generation, overlap, cache.take())
-        };
-        let paths: &[&Path] = match effect {
-            Effect::Global => &[],
-            Effect::Names(paths) | Effect::Process(paths) => paths,
+            cache.active_confined += usize::from(confined);
+            (
+                cache.started,
+                cache.cleared,
+                cache.generation,
+                cache.epoch,
+                overlap,
+                cache.take(),
+            )
         };
         let base = self.base.as_ref();
+        let Taken {
+            store,
+            tracked,
+            dirs,
+        } = &mut taken;
+        let tree;
+        let paths: &[&Path] = match effect {
+            Effect::Unknown | Effect::Global => &[],
+            Effect::Names(paths) | Effect::Confined(paths) => paths,
+            Effect::Tree(path) => {
+                tree = [path];
+                &tree
+            }
+        };
         // Find the affected objects before the change. Unknown identities
-        // give `None`, which removes every query.
+        // give `None`, which ends the epoch. Without cached state, nothing needs
+        // the effects, and the new epoch costs nothing.
         let affected = match effect {
             _ if overlap || paths.is_empty() => None,
-            Effect::Global => None,
-            Effect::Process(_) if taken.tracked.is_empty() => None,
-            Effect::Names(_) | Effect::Process(_) => paths
+            _ if store.is_empty() && tracked.is_empty() => None,
+            Effect::Unknown | Effect::Global => None,
+            Effect::Names(_) => paths
                 .iter()
-                .map(|path| taken.dirs.affected(base, path))
+                .map(|path| dirs.affected(base, path))
+                .collect::<Option<Vec<_>>>()
+                .map(Affected::merge),
+            Effect::Tree(_) | Effect::Confined(_) => paths
+                .iter()
+                .map(|path| dirs.affected_tree(base, path))
                 .collect::<Option<Vec<_>>>()
                 .map(Affected::merge),
         };
-        if !taken.tracked.is_empty() {
-            let canonical: Option<Vec<_>> = if affected.is_some() {
+        // A declared write scope does not prove where links and hard links
+        // lead, so a confined process gives every tracked path a new generation.
+        let tracked_effect = affected.as_ref().filter(|_| !confined);
+        if !tracked.is_empty() {
+            let canonical: Option<Vec<_>> = if tracked_effect.is_some() {
                 paths.iter().map(|path| self.change_path(path)).collect()
             } else {
                 None
             };
-            let Taken { tracked, dirs, .. } = &mut taken;
             for (root, entry) in tracked.iter_mut() {
                 let overlaps = |path: &Path| path.starts_with(root) || root.starts_with(path);
-                let changed = affected.as_ref().is_none_or(|affected| {
+                let changed = tracked_effect.is_none_or(|affected| {
                     paths.iter().any(|path| overlaps(path))
                         || canonical
                             .as_ref()
@@ -858,25 +847,37 @@ impl<H: Host + ?Sized> MemoHost<H> {
             }
         }
         match (effect, &affected) {
-            (Effect::Names(_), Some(affected)) => taken.retain_unaffected(base, affected),
-            _ => taken.clear_queries(),
+            // Keep no query after changes that this adapter did not see.
+            (Effect::Unknown, _) => {}
+            (_, Some(affected)) => {
+                store.retain_unaffected(base, dirs, affected, epoch);
+                dirs.retain_unaffected(affected);
+            }
+            (_, None) => store.stamp(base),
         }
         let mut cache = self.write_cache();
-        if cache.started != ticket {
-            // Another change started while this one held the state. Keep no
-            // query, and give every tracked path a new generation.
-            taken.clear_queries();
-            let generation = cache.generation;
-            for entry in taken.tracked.values_mut() {
-                entry.revision = generation;
-                entry.scope = ScopeState::Pending;
-            }
+        let raced = cache.started != ticket;
+        // A change with unknown effects started while this change held the
+        // state. It could not remove anything from the state, so drop all of it.
+        let cleared = cache.cleared != cleared;
+        if !matches!(effect, Effect::Unknown) && !cleared {
+            cache.store = taken.store;
         }
-        cache.restore(taken);
+        cache.dirs = taken.dirs;
+        // Another change can have started while this one held the state.
+        if raced {
+            let generation = cache.generation;
+            advance_all(&mut taken.tracked, generation);
+        }
+        merge_tracked(&mut cache.tracked, taken.tracked);
+        if raced || affected.is_none() {
+            cache.new_epoch();
+        }
         drop(cache);
         ActiveChange {
             host: self,
-            clear_on_drop: false,
+            ends_epoch: false,
+            confined,
         }
     }
 
@@ -911,17 +912,21 @@ impl<H: Host + ?Sized> Drop for MemoHost<H> {
 
 struct ActiveChange<'a, H: Host + ?Sized> {
     host: &'a MemoHost<H>,
-    clear_on_drop: bool,
+    /// The change did something that its start did not account for.
+    ends_epoch: bool,
+    confined: bool,
 }
 
 impl<H: Host + ?Sized> Drop for ActiveChange<'_, H> {
     fn drop(&mut self) {
         let mut cache = self.host.write_cache();
         let next_generation = cache.generation.wrapping_add(1);
-        if self.clear_on_drop {
-            cache.invalidate_all(next_generation);
+        if self.ends_epoch {
+            cache.new_epoch();
+            advance_all(&mut cache.tracked, next_generation);
         }
         cache.active_changes -= 1;
+        cache.active_confined -= usize::from(self.confined);
         cache.generation = next_generation;
         self.host.invalidations.fetch_add(1, Ordering::Relaxed);
     }
@@ -929,19 +934,62 @@ impl<H: Host + ?Sized> Drop for ActiveChange<'_, H> {
 
 impl<H: Host + ?Sized> Host for MemoHost<H> {
     fn metadata(&self, p: &Path, follow: Follow) -> HostResult<Metadata> {
-        self.lookup(
+        if let Some(result) = self.answer(|cache| cache.store.peek_stat(p, follow, cache.epoch)) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return result;
+        }
+        if let Some(error) = self.absent(p) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Err(error);
+        }
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        let token = self.begin_query();
+        // On Unix, `lstat` answers both modes for a path that is not a link.
+        let first = if cfg!(unix) { Follow::No } else { follow };
+        let result = self.base.metadata(p, first);
+        self.publish_stat(
+            token,
             p,
-            |queries| match follow {
-                Follow::Yes => &queries.follow,
-                Follow::No => &queries.no_follow,
-            },
-            |queries| match follow {
-                Follow::Yes => &mut queries.follow,
-                Follow::No => &mut queries.no_follow,
-            },
-            || self.base.metadata(p, follow),
-            true,
-        )
+            first,
+            &result,
+            !cfg!(unix) && first == Follow::Yes,
+        );
+        let result = match result {
+            Ok(link) if first != follow && link.kind == FileKind::Symlink => {
+                let target = self.base.metadata(p, follow);
+                self.publish_stat(token, p, follow, &target, true);
+                target
+            }
+            result => result,
+        };
+        if let Err(error) = &result {
+            self.count_not_found(p, error);
+        }
+        result
+    }
+
+    fn entry_kind(&self, p: &Path, follow: Follow) -> HostResult<FileKind> {
+        if let Some(result) = self.answer(|cache| cache.store.peek_stat(p, follow, cache.epoch)) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return result.map(|meta| meta.kind);
+        }
+        match self.listed_kind(p) {
+            // `stat` must follow the link to find the kind of its target.
+            Some(Some(FileKind::Symlink)) if follow == Follow::Yes => {}
+            // Without a link, `stat` and `lstat` give the same kind.
+            Some(Some(kind)) => {
+                self.hits.fetch_add(1, Ordering::Relaxed);
+                return Ok(kind);
+            }
+            Some(None) => {
+                if let Some(error) = self.absent(p) {
+                    self.hits.fetch_add(1, Ordering::Relaxed);
+                    return Err(error);
+                }
+            }
+            None => {}
+        }
+        self.metadata(p, follow).map(|meta| meta.kind)
     }
 
     fn write(&self, p: &Path, data: &[u8], mode: WriteMode) -> HostResult<()> {
@@ -953,13 +1001,23 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
     }
 
     fn read_dir(&self, p: &Path) -> HostResult<Vec<DirEntry>> {
-        self.lookup(
-            p,
-            |queries| &queries.entries,
-            |queries| &mut queries.entries,
-            || self.base.read_dir(p),
-            false,
-        )
+        let cached =
+            self.answer(
+                |cache| match cache.store.peek_listing(p.as_os_str(), cache.epoch) {
+                    Peek::Hit(listing) => Peek::Hit(listing.result()),
+                    Peek::Miss => Peek::Miss,
+                    Peek::Stale(dir) => Peek::Stale(dir),
+                },
+            );
+        if let Some(result) = cached {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return result;
+        }
+        self.misses.fetch_add(1, Ordering::Relaxed);
+        let token = self.begin_query();
+        let result = self.base.read_dir(p);
+        self.publish_listing(token, p, &result);
+        result
     }
 
     fn read_dir_bounded(&self, p: &Path, limit: usize) -> HostResult<(Vec<DirEntry>, bool)> {
@@ -1026,6 +1084,10 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
         self.base.canonicalize_fresh(p)
     }
 
+    fn release_cache(&self) {
+        self.clear();
+    }
+
     fn path_on_disk(&self, p: &Path) -> PathBuf {
         self.base.path_on_disk(p)
     }
@@ -1047,7 +1109,7 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
 
     fn remove_dir_all(&self, p: &Path) -> HostResult<()> {
         // Removal of a subtree changes the link counts of hard links outside it.
-        let _change = self.begin_change(Effect::Process(&[p]));
+        let _change = self.begin_change(Effect::Tree(p));
         self.base.remove_dir_all(p)
     }
 
@@ -1089,13 +1151,22 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
     }
 
     fn canonicalize(&self, p: &Path) -> HostResult<PathBuf> {
-        self.lookup(
-            p,
-            |queries| &queries.canonical,
-            |queries| &mut queries.canonical,
-            || self.base.canonicalize(p),
-            true,
-        )
+        if let Some(result) = self.answer(|cache| cache.store.peek_canonical(p, cache.epoch)) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return result;
+        }
+        if let Some(error) = self.absent(p) {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+            return Err(error);
+        }
+        let (result, composed) = self.resolve_canonical(p, 0);
+        if composed {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Err(error) = &result {
+            self.count_not_found(p, error);
+        }
+        result
     }
 
     fn set_permissions(&self, p: &Path, mode: u32) -> HostResult<()> {
@@ -1138,8 +1209,7 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
         scope: crate::WriteScope<'_>,
         on_output: &mut dyn FnMut(Stream, &[u8]),
     ) -> HostResult<RunOutput> {
-        // A declared scope does not prove where links and hard links lead.
-        let _change = self.begin_change(Effect::Global);
+        let _change = self.begin_process(scope);
         self.base.run_confined(req, scope, on_output)
     }
 
@@ -1149,7 +1219,7 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
         limit: usize,
         scope: crate::WriteScope<'_>,
     ) -> HostResult<RunOutput> {
-        let _change = self.begin_change(Effect::Global);
+        let _change = self.begin_process(scope);
         self.base.run_bounded_confined(req, limit, scope)
     }
 
@@ -1189,6 +1259,28 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
         self.base.run_bounded(req, limit)
     }
 
+    fn run_bounded_streaming(
+        &self,
+        req: &RunRequest,
+        limit: usize,
+        on_output: &mut dyn FnMut(Stream, &[u8]),
+    ) -> HostResult<RunOutput> {
+        let _change = self.begin_change(Effect::Global);
+        self.base.run_bounded_streaming(req, limit, on_output)
+    }
+
+    fn run_bounded_confined_streaming(
+        &self,
+        req: &RunRequest,
+        limit: usize,
+        scope: WriteScope<'_>,
+        on_output: &mut dyn FnMut(Stream, &[u8]),
+    ) -> HostResult<RunOutput> {
+        let _change = self.begin_process(scope);
+        self.base
+            .run_bounded_confined_streaming(req, limit, scope, on_output)
+    }
+
     crate::forward_host!(
         base,
         env,
@@ -1207,6 +1299,7 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
 
 #[cfg(test)]
 mod tests {
+    use super::store::{MAX_CACHE_BYTES, MAX_CACHE_ENTRIES};
     use super::*;
     use crate::{CommandSpec, Input, Output, PureHost, ReadRange, TimeoutSignal};
     use rcmake_base::BString;
@@ -1222,6 +1315,10 @@ mod tests {
         metadata_error: Mutex<Option<ErrorKind>>,
         observer: Mutex<Option<Observer>>,
         listing_gate: Mutex<Option<Arc<Gate>>>,
+        /// Pause the first metadata query of this path.
+        metadata_gate: Mutex<Option<(PathBuf, Arc<Gate>)>>,
+        /// The streaming process methods that the adapter called.
+        streamed: Mutex<Vec<&'static str>>,
         atomic_replace_writes: bool,
         zero_ino: bool,
         reject_create_dir_all: bool,
@@ -1282,7 +1379,46 @@ mod tests {
             self.base.run(req, on_output)
         }
 
+        fn run_bounded_streaming(
+            &self,
+            req: &RunRequest,
+            limit: usize,
+            on_output: &mut dyn FnMut(Stream, &[u8]),
+        ) -> HostResult<RunOutput> {
+            self.streamed
+                .lock()
+                .map_err(|_| fixture_error())?
+                .push("streaming");
+            let output = self.base.run(req, on_output)?;
+            crate::check_limit(output, limit)
+        }
+
+        fn run_bounded_confined_streaming(
+            &self,
+            req: &RunRequest,
+            limit: usize,
+            _scope: WriteScope<'_>,
+            on_output: &mut dyn FnMut(Stream, &[u8]),
+        ) -> HostResult<RunOutput> {
+            self.streamed
+                .lock()
+                .map_err(|_| fixture_error())?
+                .push("confined streaming");
+            let output = self.base.run(req, on_output)?;
+            crate::check_limit(output, limit)
+        }
+
         fn metadata(&self, p: &Path, follow: Follow) -> HostResult<Metadata> {
+            let gate = {
+                let mut held = self.metadata_gate.lock().map_err(|_| fixture_error())?;
+                match held.as_ref() {
+                    Some((path, _)) if path == p => held.take().map(|(_, gate)| gate),
+                    _ => None,
+                }
+            };
+            if let Some(gate) = gate {
+                gate.pass();
+            }
             if let Some(kind) = self
                 .metadata_error
                 .lock()
@@ -1503,13 +1639,14 @@ mod tests {
     #[test]
     fn transient_errors_do_not_enter_the_cache() -> HostResult<()> {
         let base = Arc::new(ProbeHost::default());
-        let p = Path::new("/work/file");
-        base.base.seed_file(p, b"data")?;
+        base.base.seed_file(Path::new("/work/first"), b"data")?;
+        base.base.seed_file(Path::new("/work/second"), b"data")?;
         let host = MemoHost::from_shared(Arc::clone(&base));
-        for (kind, follow) in [
-            (ErrorKind::Interrupted, Follow::Yes),
-            (ErrorKind::PermissionDenied, Follow::No),
+        for (name, kind, follow) in [
+            ("/work/first", ErrorKind::Interrupted, Follow::Yes),
+            ("/work/second", ErrorKind::PermissionDenied, Follow::No),
         ] {
+            let p = Path::new(name);
             *base.metadata_error.lock().map_err(|_| fixture_error())? = Some(kind);
             assert!(matches!(host.metadata(p, follow), Err(err) if err.kind == kind));
             assert_eq!(host.metadata(p, follow)?.len, 4);
@@ -1524,14 +1661,15 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(host.read_dir(Path::new("/large"))?.len(), 1);
         }
-        assert_eq!(host.read_cache().entries, 0);
+        assert_eq!(host.read_cache().store.entries(), 0);
         assert_eq!(host.stats().misses, 2);
         for id in 0..=MAX_CACHE_ENTRIES {
             let p = Path::new("/work").join(format!("é{id}"));
             assert!(host.metadata(&p, Follow::No).is_err());
         }
-        assert_eq!(host.read_cache().entries, MAX_CACHE_ENTRIES);
-        assert!(host.read_cache().bytes <= MAX_CACHE_BYTES);
+        let (entries, bytes) = recount(&host);
+        assert!(entries > 0 && entries <= MAX_CACHE_ENTRIES);
+        assert!(bytes <= MAX_CACHE_BYTES);
         Ok(())
     }
 
@@ -1546,12 +1684,12 @@ mod tests {
             let host = weak.upgrade().ok_or_else(fixture_error)?;
             assert!(host.cache.try_read().is_ok());
             assert_eq!(host.metadata(p, Follow::No)?.len, 3);
-            assert_eq!(host.read_cache().entries, 0);
+            assert_eq!(host.read_cache().store.entries(), 0);
             Ok(())
         }));
         host.write(p, b"new", WriteMode::CreateNew)?;
         assert_eq!(host.metadata(p, Follow::No)?.len, 3);
-        assert_eq!(host.read_cache().entries, 1);
+        assert_eq!(host.read_cache().store.entries(), 1);
         Ok(())
     }
 
@@ -1827,6 +1965,94 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_clear_during_a_change_drops_the_state_that_the_change_holds() -> HostResult<()> {
+        let base = Arc::new(ProbeHost::default());
+        base.base.seed_file(Path::new("/work/a"), b"a")?;
+        let memo = Arc::new(MemoHost::from_shared(Arc::clone(&base)));
+        memo.metadata(Path::new("/work/a"), Follow::No)?;
+        assert_eq!(memo.read_cache().store.entries(), 1);
+        let gate = Arc::new(Gate::default());
+        *base.metadata_gate.lock().map_err(|_| fixture_error())? =
+            Some((PathBuf::from("/work/b"), Arc::clone(&gate)));
+        // The change holds the cached state while it resolves its path.
+        let writer = {
+            let memo = Arc::clone(&memo);
+            std::thread::spawn(move || memo.write(Path::new("/work/b"), b"b", WriteMode::CreateNew))
+        };
+        gate.wait_until_entered();
+        // Another handle changes a cached path, and the caller reports it.
+        base.base
+            .write(Path::new("/work/a"), b"changed", WriteMode::Truncate)?;
+        memo.clear();
+        gate.release();
+        writer.join().map_err(|_| fixture_error())??;
+        assert_eq!(memo.read_cache().store.entries(), 0);
+        assert_eq!(memo.metadata(Path::new("/work/a"), Follow::No)?.len, 7);
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_processes_invalidate_and_keep_the_output_limit_of_the_base() -> HostResult<()> {
+        let base = Arc::new(ProbeHost::default());
+        let inside = Path::new("/work/out/file");
+        let outside = Path::new("/work/src/file");
+        base.base.seed_file(inside, b"")?;
+        base.base.seed_file(outside, b"")?;
+        base.base.set_command_handler(move |base, _, output| {
+            base.write(inside, b"x", WriteMode::Append)?;
+            output(Stream::Stdout, b"streamed");
+            Ok(RunOutput {
+                results: vec![crate::ProcessResult::Exited(0)],
+                stdout: b"captured".to_vec(),
+                ..RunOutput::default()
+            })
+        })?;
+        let memo = MemoHost::from_shared(Arc::clone(&base));
+        let request = RunRequest {
+            pipeline: vec![CommandSpec {
+                program: "mock".into(),
+                args: Vec::new(),
+            }],
+            cwd: PathBuf::from("/work"),
+            env: Vec::new(),
+            stdin: Input::Null,
+            stdout: Output::Capture,
+            stderr: Output::Capture,
+            timeout: None,
+            tee: true,
+            default_error_mode: false,
+        };
+        assert_eq!(memo.metadata(inside, Follow::No)?.len, 0);
+        let mut chunks = Vec::new();
+        let output =
+            memo.run_bounded_streaming(&request, 64, &mut |_, bytes| chunks.push(bytes.to_vec()))?;
+        assert_eq!(output.stdout, b"captured");
+        assert_eq!(chunks, [b"streamed".to_vec()]);
+        assert_eq!(memo.metadata(inside, Follow::No)?.len, 1);
+        // The base enforces the limit.
+        assert!(
+            memo.run_bounded_streaming(&request, 4, &mut |_, _| {})
+                .is_err()
+        );
+        assert_eq!(memo.metadata(inside, Follow::No)?.len, 2);
+
+        // A confined process ends only the answers below its scope.
+        memo.metadata(outside, Follow::No)?;
+        let scope = [Path::new("/work/out")];
+        let before = memo.stats();
+        memo.run_bounded_confined_streaming(&request, 64, WriteScope(&scope), &mut |_, _| {})?;
+        assert_eq!(memo.metadata(outside, Follow::No)?.len, 0);
+        assert_eq!(memo.stats().hits, before.hits + 1);
+        assert_eq!(memo.metadata(inside, Follow::No)?.len, 3);
+        assert_eq!(
+            *base.streamed.lock().map_err(|_| fixture_error())?,
+            ["streaming", "streaming", "confined streaming"]
+        );
+        Ok(())
+    }
+
     /// Compare every cached answer for `paths` with a fresh base query.
     #[cfg(unix)]
     fn assert_matches_base<H: Host>(memo: &MemoHost<H>, base: &H, paths: &[PathBuf]) {
@@ -1875,20 +2101,22 @@ mod tests {
     }
 
     /// Return the cache charges recounted from the retained records.
-    fn recount<H: Host + ?Sized>(memo: &MemoHost<H>) -> (usize, usize, usize) {
+    fn recount<H: Host + ?Sized>(memo: &MemoHost<H>) -> (usize, usize) {
         let cache = memo.read_cache();
-        let entries = cache.paths.values().map(|queries| queries.count).sum();
-        let bytes = cache.paths.values().map(|queries| queries.bytes).sum();
-        let directory = cache
-            .directory_facts
-            .values()
-            .map(|facts| facts.bytes)
-            .sum();
-        assert_eq!(
-            (cache.entries, cache.bytes, cache.directory_bytes),
-            (entries, bytes, directory)
-        );
-        (entries, bytes, directory)
+        let charges = cache.store.recount();
+        assert_eq!(charges.1, cache.store.bytes());
+        charges
+    }
+
+    /// Return `true` if the cache would answer a metadata query for `path`.
+    fn serves_stat<H: Host + ?Sized>(memo: &MemoHost<H>, path: &Path) -> bool {
+        let cache = memo.read_cache();
+        [Follow::Yes, Follow::No].into_iter().any(|follow| {
+            matches!(
+                cache.store.peek_stat(path, follow, cache.epoch),
+                Peek::Hit(_)
+            )
+        })
     }
 
     #[cfg(unix)]
@@ -2046,11 +2274,7 @@ mod tests {
                     .is_err()
             );
         }
-        assert!(
-            memo.read_cache()
-                .directory_facts
-                .contains_key(real.as_os_str())
-        );
+        assert!(memo.read_cache().store.holds_listing(&real));
         let created = real.join("created");
         assert!(memo.metadata(&created, Follow::No).is_err());
         memo.write(&alias.join("created"), b"c", WriteMode::CreateNew)?;
@@ -2086,9 +2310,10 @@ mod tests {
             assert_eq!(memo.metadata(&file, Follow::No)?.len, 1);
             recount(&memo);
         }
-        // A process call still clears every answer.
+        // A process call still ends every metadata answer.
         drop(memo.begin_change(Effect::Global));
-        assert_eq!(recount(&memo), (0, 0, 0));
+        assert!(!serves_stat(&memo, &tool));
+        recount(&memo);
         Ok(())
     }
 
@@ -2145,10 +2370,10 @@ mod tests {
         memo.metadata(kept, Follow::Yes)?;
         let first = memo.begin_change_for(&[Path::new("/scratch/one")]);
         // The first change retains the unrelated answer.
-        assert_eq!(recount(&memo).0, 1);
+        assert!(serves_stat(&memo, kept));
         let second = memo.begin_change_for(&[Path::new("/scratch/two")]);
-        // A change during another change removes every answer.
-        assert_eq!(recount(&memo), (0, 0, 0));
+        // A change during another change ends every metadata answer.
+        assert!(!serves_stat(&memo, kept));
         drop(first);
         drop(second);
         Ok(())
@@ -2196,12 +2421,9 @@ mod tests {
         assert_eq!(memo.stats().invalidations, 0);
         assert_eq!(recount(&memo), charges_before);
         assert_eq!(memo.stable_generation_for(Path::new("/work")), gen_before);
-        assert!(
-            memo.read_cache()
-                .paths
-                .values()
-                .all(|queries| matches!(queries.scope, ScopeState::Pending))
-        );
+        for path in [dir, file] {
+            assert!(memo.read_cache().store.holds_unresolved(path));
+        }
 
         let hits_before = memo.stats().hits;
         assert_eq!(memo.metadata(dir, Follow::Yes)?.kind, FileKind::Dir);
@@ -2281,8 +2503,7 @@ mod tests {
         {
             let cache = memo.read_cache();
             for p in &unrelated_files {
-                let queries = cache.paths.get(p.as_os_str()).ok_or_else(fixture_error)?;
-                assert!(matches!(queries.scope, ScopeState::Pending));
+                assert!(cache.store.holds_unresolved(p));
             }
         }
         let hits_before = memo.stats().hits;
@@ -2367,8 +2588,10 @@ mod tests {
         assert!(other_gen.is_some());
 
         memo.write(target, b"replaced-contents", WriteMode::Truncate)?;
-        // Inode changed, so the fallback cleared all cached queries and advanced tracked roots.
-        assert_eq!(recount(&memo), (0, 0, 0));
+        // Inode changed, so the fallback ended all cached answers and advanced tracked roots.
+        for path in [target, hard, unrelated] {
+            assert!(!serves_stat(&memo, path));
+        }
         assert_ne!(memo.stable_generation_for(Path::new("/other")), other_gen);
         let new_meta = memo.metadata(target, Follow::No)?;
         assert_ne!(new_meta.ino, old_meta.ino);
@@ -2442,11 +2665,7 @@ mod tests {
         {
             let cache = memo.read_cache();
             for file in &glob_files {
-                let queries = cache
-                    .paths
-                    .get(file.as_os_str())
-                    .ok_or_else(fixture_error)?;
-                assert!(matches!(queries.scope, ScopeState::Pending));
+                assert!(cache.store.holds_unresolved(file));
             }
         }
         recount(&memo);
@@ -2509,11 +2728,7 @@ mod tests {
         {
             let cache = memo.read_cache();
             for path in &unrelated {
-                let queries = cache
-                    .paths
-                    .get(path.as_os_str())
-                    .ok_or_else(fixture_error)?;
-                assert!(matches!(queries.scope, ScopeState::Pending));
+                assert!(cache.store.holds_unresolved(path));
             }
         }
         let hits_before = memo.stats().hits;

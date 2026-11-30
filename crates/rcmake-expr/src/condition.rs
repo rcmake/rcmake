@@ -359,12 +359,18 @@ fn file_predicate(op: &[u8], operand: &[u8], env: &dyn CondEnv) -> bool {
     if operand.is_empty() {
         return false;
     }
-    let follow = if op == b"IS_SYMLINK" {
-        Follow::No
-    } else {
-        Follow::Yes
+    // These two tests need only the kind, which a caching host can give without a `stat`.
+    let kind_follow = match op {
+        b"IS_DIRECTORY" => Some(Follow::Yes),
+        b"IS_SYMLINK" => Some(Follow::No),
+        _ => None,
     };
-    let Ok(metadata) = with_resolved_path(operand, env, |path| env.host().metadata(path, follow))
+    if let Some(follow) = kind_follow {
+        return with_resolved_path(operand, env, |path| env.host().entry_kind(path, follow))
+            .is_ok_and(|kind| file_predicate_for(op, kind, 0, cfg!(windows)));
+    }
+    let Ok(metadata) =
+        with_resolved_path(operand, env, |path| env.host().metadata(path, Follow::Yes))
     else {
         return false;
     };

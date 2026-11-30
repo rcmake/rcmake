@@ -88,7 +88,22 @@ pub enum ReadRange {
 }
 
 /// Absolute paths that a process can write, as certified by its caller.
+///
 /// An empty scope requests full invalidation.
+///
+/// # Contract
+///
+/// The caller certifies that the process changes only objects that are inside
+/// the declared subtrees. A cache uses this scope to keep every query outside
+/// the subtrees, so a wrong certificate gives stale answers. The caller must
+/// make sure that:
+///
+/// - the process does not write through a symbolic link that leads out of a
+///   subtree;
+/// - no regular file in a subtree has a hard link outside the subtree;
+/// - every temporary or output path of the process is inside a subtree.
+///
+/// If the caller cannot prove all three conditions, it must give an empty scope.
 #[derive(Clone, Copy)]
 pub struct WriteScope<'a>(pub &'a [&'a Path]);
 
@@ -390,6 +405,23 @@ pub struct JobServerPipe {
 pub trait Host: Send + Sync {
     /// Query filesystem metadata (following or not following symlinks).
     fn metadata(&self, p: &Path, follow: Follow) -> HostResult<Metadata>;
+
+    /// Return the kind of the object at `p`, as [`Host::metadata`] gives it.
+    ///
+    /// The result is the same as `self.metadata(p, follow).map(|m| m.kind)`, which
+    /// the default uses. A caching host can override it to answer from a directory
+    /// listing without a `stat` call. A wrapper host must forward it only when it
+    /// also forwards [`Host::metadata`].
+    fn entry_kind(&self, p: &Path, follow: Follow) -> HostResult<FileKind> {
+        self.metadata(p, follow).map(|meta| meta.kind)
+    }
+
+    /// Drop cached query results to release their memory.
+    ///
+    /// Later queries read the filesystem again. Call it when the remaining work
+    /// mostly writes files, for example before a generator writes its build files.
+    /// The default does nothing. Wrapper hosts using `forward_host!(..., fs)` forward it.
+    fn release_cache(&self) {}
 
     /// Read metadata like [`Host::metadata`], but never from a cache.
     ///

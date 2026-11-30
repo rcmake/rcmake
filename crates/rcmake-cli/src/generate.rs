@@ -271,6 +271,9 @@ fn generate(
         }
     }
     let deferred = checks::report(interp.cx().project(), &result, kind, resolve_host);
+    // The generators mostly write files. Cached queries would only add to their
+    // peak memory and to the cost of each write.
+    host.release_cache();
     if !queries.is_empty() && !kind.is_ide() {
         instrument::wrap_custom_commands(&mut result, interp.cx().project(), host, bin);
     }
