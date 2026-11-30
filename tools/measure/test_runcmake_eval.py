@@ -325,6 +325,99 @@ class CaseResultTests(unittest.TestCase):
         self.assertEqual([skip["name"] for skip in result["skips"]], ["SkippedCase"])
 
 
+class CaseNameNormalizationTests(unittest.TestCase):
+    def test_sandbox_paths_in_case_names_match_across_lanes(self):
+        from pathlib import PurePosixPath, PureWindowsPath
+
+        def lane(root, text):
+            name = f'QtAutoMocDeps-build-"{text}/reg-g0/app_autogen/deps" was generated'
+            return {("QtAutoMocDeps", 1): {"passed": True, "detail": ""},
+                    (name, 1): {"passed": True, "detail": ""}}
+
+        oracle_root = PurePosixPath("/tmp/runcmake-eval-a/oracle/Autogen_2-x1")
+        rcmake_root = PurePosixPath("/tmp/runcmake-eval-a/rcmake/Autogen_2-y2")
+        windows_root = PureWindowsPath(r"D:\t\rc-a\r\w-z3")
+        reference = runcmake_eval.normalize_case_names(lane(oracle_root, oracle_root), oracle_root)
+        candidate = runcmake_eval.normalize_case_names(lane(rcmake_root, rcmake_root), rcmake_root)
+        windows = runcmake_eval.normalize_case_names(
+            lane(windows_root, windows_root.as_posix()), windows_root,
+        )
+        expected = 'QtAutoMocDeps-build-"<sandbox>/reg-g0/app_autogen/deps" was generated'
+        self.assertIn((expected, 1), reference)
+        self.assertEqual(set(reference), set(candidate))
+        self.assertEqual(set(reference), set(windows))
+        statuses = [case["status"] for case in runcmake_eval.compare(reference, candidate)]
+        self.assertEqual(statuses, ["passed", "passed"])
+
+    def test_names_that_collide_after_normalization_keep_distinct_occurrences(self):
+        from pathlib import PurePosixPath
+
+        root = PurePosixPath("/tmp/w")
+        cases = {("a /tmp/w b", 1): {"passed": True, "detail": ""},
+                 ("a <sandbox> b", 1): {"passed": False, "detail": ""}}
+        normalized = runcmake_eval.normalize_case_names(cases, root)
+        self.assertEqual(list(normalized), [("a <sandbox> b", 1), ("a <sandbox> b", 2)])
+
+    def test_private_tmp_and_tmp_aliases_both_match_the_root(self):
+        from pathlib import PurePosixPath
+
+        root = PurePosixPath("/tmp/runcmake-eval-a/oracle")
+        cases = {("A /private/tmp/runcmake-eval-a/oracle/build", 1): {"passed": True},
+                 ("B /tmp/runcmake-eval-a/oracle/build", 1): {"passed": True}}
+        private_root = PurePosixPath("/private/var/folders/x")
+        var_cases = {("C /var/folders/x/build", 1): {"passed": True}}
+        self.assertEqual(
+            list(runcmake_eval.normalize_case_names(cases, root)),
+            [("A <sandbox>/build", 1), ("B <sandbox>/build", 1)],
+        )
+        self.assertEqual(
+            list(runcmake_eval.normalize_case_names(var_cases, private_root)),
+            [("C <sandbox>/build", 1)],
+        )
+
+    def test_resolved_real_root_matches(self):
+        from pathlib import Path
+
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        real = Path(temporary.name).resolve() / "real"
+        real.mkdir()
+        link = Path(temporary.name) / "link"
+        link.symlink_to(real, target_is_directory=True)
+        cases = {(f"A {real}/build", 1): {"passed": True}}
+        self.assertEqual(
+            list(runcmake_eval.normalize_case_names(cases, link)),
+            [("A <sandbox>/build", 1)],
+        )
+
+    def test_windows_root_matches_without_letter_case_and_with_both_separators(self):
+        from pathlib import PureWindowsPath
+
+        root = PureWindowsPath(r"D:\t\rc-a\r\w-z3")
+        cases = {(r'A "d:\T\RC-A/r\w-z3\build" x', 1): {"passed": True},
+                 ("B D:/t/rc-a/r/w-z3/build", 1): {"passed": True},
+                 (r"C d:/t/rc-a/r/w-z30\build", 1): {"passed": True}}
+        self.assertEqual(
+            list(runcmake_eval.normalize_case_names(cases, root)),
+            [('A "<sandbox>\\build" x', 1), ("B <sandbox>/build", 1),
+             (r"C d:/t/rc-a/r/w-z30\build", 1)],
+        )
+
+    def test_root_does_not_match_a_sibling_with_the_same_prefix(self):
+        from pathlib import PurePosixPath
+
+        root = PurePosixPath("/tmp/w")
+        cases = {("a /tmp/w2/foo", 1): {"passed": True},
+                 ("b /tmp/w/foo", 1): {"passed": True},
+                 ('c "/tmp/w"', 1): {"passed": True},
+                 ("d /tmp/w", 1): {"passed": True}}
+        self.assertEqual(
+            list(runcmake_eval.normalize_case_names(cases, root)),
+            [("a /tmp/w2/foo", 1), ("b <sandbox>/foo", 1),
+             ('c "<sandbox>"', 1), ("d <sandbox>", 1)],
+        )
+
+
 class VisualStudioRegistrationTests(unittest.TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()

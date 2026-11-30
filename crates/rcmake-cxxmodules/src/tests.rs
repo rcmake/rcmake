@@ -275,3 +275,104 @@ fn bmi_install_script_contains_only_public_modules_of_the_target() -> Result<(),
     assert_eq!(actual, Some(expected.as_bytes()));
     Ok(())
 }
+
+#[test]
+fn msvc_primary_outputs_match_the_ninja_edge_below_the_top_build_directory()
+-> Result<(), ModulesError> {
+    // The synthetic `@cmake_cxx_std` target compiles the MSVC `std` sources
+    // from `C:/Program Files (x86)/...`. CMake writes the object below the
+    // build tree with `C_` and `_` in place of `:` and spaces.
+    let object = "CMakeFiles/@cmake_cxx_std.dir/C_/Program_Files_(x86)/Microsoft_Visual_Studio/2022/BuildTools/VC/Tools/MSVC/14.44.35207/modules/std.compat.ixx.obj";
+    let top = "D:/t/rc-a/r/w-b/reg-g0/Tests/RunCMake/Autogen_Qt6_7/CxxModulesNoMacro-build";
+    let tdi = tdi::read_tdi(
+        format!(
+            r#"{{"module-dir": "{top}/CMakeFiles/@cmake_cxx_std.dir", "dir-top-bld": "{top}",
+                "cxx-modules": {{"{object}": {{"source": "C:/VS/modules/std.compat.ixx",
+                    "name": "std", "relative-directory": "", "visibility": "PUBLIC",
+                    "type": "CXX_MODULES", "bmi-only": false}}}}}}"#
+        )
+        .as_bytes(),
+    )?;
+    let reported = [
+        object.to_owned(),
+        object.replace('/', "\\"),
+        format!("{top}/{object}"),
+        format!("{top}/{object}").replace('/', "\\"),
+        format!("{}/{object}", top.to_ascii_lowercase()).replace('/', "\\"),
+    ];
+    for primary in reported {
+        let json = format!(
+            r#"{{"version":1,"rules":[{{"primary-output":{},"provides":[{{"logical-name":"std.compat"}}]}}]}}"#,
+            serde_like_string(&primary)
+        );
+        let ddi = p1689::parse_ddi(json.as_bytes(), b"std.compat.ixx.obj.ddi")?;
+        let output = collate(&CollationInput {
+            tdi: tdi.clone(),
+            ddis: vec![ddi],
+            ..CollationInput::default()
+        })?;
+        let dyndep = String::from_utf8_lossy(&output.dyndep).into_owned();
+        assert!(
+            dyndep.contains(&format!("build {object} | ")),
+            "{primary}\n{dyndep}"
+        );
+        assert!(
+            output.diagnostics.is_empty(),
+            "{primary}: {:?}",
+            output.diagnostics
+        );
+    }
+    Ok(())
+}
+
+fn serde_like_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\"))
+}
+
+#[test]
+fn ninja_path_writes_objects_relative_to_the_top_build_directory() {
+    use crate::dyndep::ninja_path;
+    let cases: &[(&str, &str, &str)] = &[
+        // POSIX paths compare with letter case.
+        ("/build/foo.o", "/build", "foo.o"),
+        ("/BUILD/foo.o", "/build", "/BUILD/foo.o"),
+        // Trailing and repeated `/` do not change the result.
+        ("/build/foo.o", "/build///", "foo.o"),
+        ("/build//sub/foo.o", "/build", "sub/foo.o"),
+        ("/foo.o", "/", "foo.o"),
+        // A sibling directory with the same prefix is not below `top`.
+        ("/build2/foo.o", "/build", "/build2/foo.o"),
+        ("/build", "/build", "/build"),
+        // Windows drive paths compare without letter case and with `/`.
+        ("d:\\BUILD\\foo.obj", "D:/build", "foo.obj"),
+        ("D:/build//foo.obj", "D:/build/", "foo.obj"),
+        ("D:/build2/foo.obj", "D:/build", "D:/build2/foo.obj"),
+        ("D:\\build2\\foo.obj", "D:\\build", "D:/build2/foo.obj"),
+        ("C:/foo.obj", "C:/", "foo.obj"),
+        // UNC paths are Windows paths.
+        (
+            "\\\\server\\share\\build\\foo.obj",
+            "//server/share/build",
+            "foo.obj",
+        ),
+        (
+            "//SERVER/share/build/foo.obj",
+            "\\\\server\\share\\build\\",
+            "foo.obj",
+        ),
+        (
+            "//server/share/build2/foo.obj",
+            "//server/share/build",
+            "//server/share/build2/foo.obj",
+        ),
+        // Without a top build directory, keep the path.
+        ("D:\\build\\foo.obj", "", "D:\\build\\foo.obj"),
+    ];
+    for &(path, top, expected) in cases {
+        assert_eq!(
+            ninja_path(path.as_bytes(), top.as_bytes()),
+            expected.as_bytes(),
+            "{path} below {top}"
+        );
+    }
+}

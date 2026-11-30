@@ -4,6 +4,7 @@ use md5::{Digest, Md5};
 use rcmake_base::{hash::HashAlgo, path_lex::Lexical, truth};
 use rcmake_diag::{PolicyId, PolicyStatus};
 use rcmake_model::{CommandId, CustomCommand};
+use rcmake_resolve::ide::IdeCustomStep;
 
 use super::Context;
 use crate::{absolute, join, string};
@@ -98,6 +99,16 @@ impl Context<'_> {
 }
 
 impl Context<'_> {
+    /// Attach the custom command of an IDE step in configuration `config`.
+    ///
+    /// The step is found from its absolute first output. Return `None` when
+    /// no model command makes that output.
+    pub(crate) fn attach_step(&self, config: &str, step: &IdeCustomStep) -> Option<Attachment> {
+        let output = absolute(&self.settings.bin, &string(step.outputs.first()?));
+        let (id, command) = self.rule_command(config, &output)?;
+        Some(self.attach(id, command))
+    }
+
     /// The absolute path of a `MAIN_DEPENDENCY`, relative to the source
     /// directory of the command.
     fn main_path(&self, command: &CustomCommand, main: &[u8]) -> String {

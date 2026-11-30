@@ -30,7 +30,7 @@ import importlib.util
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import platform
 import re
 import shutil
@@ -1116,6 +1116,59 @@ DEBUGGER_DISABLED_CASES = (
 )
 
 
+# A sandbox root ends at the end of the text, at a separator, or at a
+# character that cannot continue a path in a case name. This keeps the root
+# `/tmp/w` from matching the start of `/tmp/w2/foo`.
+SANDBOX_BOUNDARY = r"""(?=$|[/\\"' \t,;:)\]}])"""
+POSIX_ALIASES = (("/private/tmp", "/tmp"), ("/private/var", "/var"))
+
+
+def sandbox_pattern(root):
+    """Return a regular expression that finds the sandbox ``root`` in text.
+
+    On POSIX, the pattern also finds the resolved root and the macOS
+    ``/private/tmp`` and ``/private/var`` aliases. A Windows root matches
+    without letter case and with ``/`` or ``\\`` separators.
+    """
+    windows = isinstance(root, PureWindowsPath) or bool(getattr(root, "drive", ""))
+    roots = {str(root), root.as_posix()}
+    if isinstance(root, Path):
+        try:
+            roots.add(str(root.resolve()))
+        except (OSError, RuntimeError):
+            pass
+    if windows:
+        texts = {text.replace("\\", "/").rstrip("/") for text in roots}
+        alternatives = [
+            r"[/\\]".join(re.escape(part) for part in text.split("/"))
+            for text in sorted(texts, key=len, reverse=True) if text
+        ]
+        return re.compile(f"(?:{'|'.join(alternatives)}){SANDBOX_BOUNDARY}", re.IGNORECASE)
+    for text in list(roots):
+        for alias, target in POSIX_ALIASES:
+            for old, new in ((alias, target), (target, alias)):
+                if text == old or text.startswith(old + "/"):
+                    roots.add(new + text[len(old):])
+    texts = {text.rstrip("/") or text for text in roots}
+    alternatives = [re.escape(text) for text in sorted(texts, key=len, reverse=True)]
+    return re.compile(f"(?:{'|'.join(alternatives)}){SANDBOX_BOUNDARY}")
+
+
+def normalize_case_names(cases, root):
+    """Replace the lane sandbox root in case names with ``<sandbox>``.
+
+    Some upstream checks print case names that hold absolute build paths.
+    Each lane runs under a different root, so raw names never match.
+    """
+    pattern = sandbox_pattern(root)
+    normalized, occurrences = {}, Counter()
+    for (name, _), case in cases.items():
+        name = pattern.sub("<sandbox>", name)
+        occurrences[name] += 1
+        normalized[name, occurrences[name]] = case
+    return normalized
+
+
 def debugger_branches(suite, reference, candidate):
     """Find registrations that ran the two expected debugger branches."""
     statuses, branches = {}, []
@@ -1332,16 +1385,18 @@ def evaluate(
         def run_lane(suite, lane, target):
             if suite in legacy:
                 def run_at(root, suite_env):
-                    return run_suite(
+                    cases, metadata = run_suite(
                         driver, target, root / "source" / relative_source / suite,
                         root / "build" / relative_source / suite, wrapper, settings, suite_env, timeout,
                     )
+                    return normalize_case_names(cases, root), metadata
             elif suite in registered:
                 def run_at(root, suite_env):
-                    return run_registered_suite(
+                    cases, metadata = run_registered_suite(
                         registered[suite], driver, target, source.parents[1], root,
                         tools[lane], wrapper, suite_env,
                     )
+                    return normalize_case_names(cases, root), metadata
             else:
                 return {}, {
                     "complete": False, "timed_out": False, "driver_errors": [

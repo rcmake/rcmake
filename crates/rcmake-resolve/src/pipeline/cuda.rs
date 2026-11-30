@@ -1,7 +1,7 @@
 use indexmap::IndexSet;
-use rcmake_diag::{MessageKind, RenderOptions};
+use rcmake_diag::{Diagnostic, MessageKind, RenderOptions};
 use rcmake_host::Stream;
-use rcmake_model::ProjectModel;
+use rcmake_model::{DirId, ProjectModel};
 
 use crate::{
     ResolveError, ResolvedTarget,
@@ -62,15 +62,7 @@ pub(super) fn validate<'a>(
                     &facts.config,
                     cuda::in_try_compile(model),
                 );
-                for diagnostic in diagnostics {
-                    if matches!(diagnostic.kind, MessageKind::Error) {
-                        return Err(paths.target_error(model, target, diagnostic.body));
-                    }
-                    paths.host.write_out(
-                        Stream::Stderr,
-                        &rcmake_diag::render(&diagnostic, &RenderOptions::default()),
-                    );
-                }
+                report(model, paths, diagnostics)?;
             }
         }
         if uses_hip && checked_hip_targets.insert(facts.id) {
@@ -81,16 +73,37 @@ pub(super) fn validate<'a>(
                 &facts.config,
                 cuda::in_try_compile(model),
             );
-            for diagnostic in diagnostics {
-                if matches!(diagnostic.kind, MessageKind::Error) {
-                    return Err(paths.target_error(model, target, diagnostic.body));
-                }
-                paths.host.write_out(
-                    Stream::Stderr,
-                    &rcmake_diag::render(&diagnostic, &RenderOptions::default()),
-                );
-            }
+            report(model, paths, diagnostics)?;
         }
+    }
+    Ok(())
+}
+
+/// Write architecture diagnostics with paths relative to the top source directory.
+///
+/// The first error stops generation.
+fn report(
+    model: &ProjectModel,
+    paths: &SourcePaths<'_>,
+    diagnostics: Vec<Diagnostic>,
+) -> Result<(), ResolveError> {
+    for diagnostic in diagnostics {
+        if matches!(diagnostic.kind, MessageKind::Error) {
+            paths.emit(
+                model,
+                MessageKind::Error,
+                diagnostic.location,
+                diagnostic.body.clone(),
+            );
+            return Err(ResolveError::Reported(diagnostic.body));
+        }
+        let options = RenderOptions {
+            relative_base: Some(model.dir(DirId::ROOT).source_dir.clone()),
+            ..RenderOptions::default()
+        };
+        paths
+            .host
+            .write_out(Stream::Stderr, &rcmake_diag::render(&diagnostic, &options));
     }
     Ok(())
 }

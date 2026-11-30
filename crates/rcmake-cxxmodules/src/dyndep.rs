@@ -42,18 +42,75 @@ pub fn write_dyndep(ddis: &[P1689File], module_dir: &[u8]) -> Result<BString, Mo
     Ok(output.dyndep)
 }
 
+/// Write `path` relative to the top build directory when it is below it.
+///
+/// This is the rule of CMake's `ConvertToNinjaPath`. A compiler can report
+/// a Windows path with `\` separators and a different letter case. MSVC
+/// does this for `primary-output`. For a Windows path, compare with `/`
+/// separators and without letter case, as `cmSystemTools::IsSubDirectory`
+/// does on Windows. Ninja then finds the same node as the compile edge.
 pub(crate) fn ninja_path(path: &[u8], top: &[u8]) -> BString {
     if top.is_empty() {
         return path.into();
     }
-    let top = top.strip_suffix(b"/").unwrap_or(top);
-    if let Some(relative) = path
-        .strip_prefix(top)
-        .and_then(|rest| rest.strip_prefix(b"/"))
-    {
+    let windows = windows_path(path) || windows_path(top);
+    let (path, top): (BString, BString) = if windows {
+        (forward_slashes(path), forward_slashes(top))
+    } else {
+        (path.into(), top.into())
+    };
+    let top = trim_trailing_slashes(&top);
+    let (Some(prefix), Some(rest)) = (path.get(..top.len()), path.get(top.len()..)) else {
+        return path;
+    };
+    let same = if windows {
+        prefix.eq_ignore_ascii_case(top)
+    } else {
+        prefix == top
+    };
+    // The root `/` already ends with a separator. Every other `top` must be
+    // followed by one, so that `/build` does not match `/build2/foo.o`.
+    let boundary = top.ends_with(b"/") || rest.starts_with(b"/");
+    let relative = trim_leading_slashes(rest);
+    if same && boundary && !relative.is_empty() {
         return relative.into();
     }
-    path.into()
+    path
+}
+
+/// Return `true` for a path that uses Windows syntax.
+///
+/// This is a path with a drive (`C:`), a UNC path (`\\server\share` or
+/// `//server/share`), or a path with a `\` separator.
+fn windows_path(path: &[u8]) -> bool {
+    matches!(path, [letter, b':', ..] if letter.is_ascii_alphabetic())
+        || path.starts_with(b"//")
+        || path.contains(&b'\\')
+}
+
+/// Remove all trailing `/` from `path`, but keep a root `/`.
+fn trim_trailing_slashes(mut path: &[u8]) -> &[u8] {
+    while path.len() > 1
+        && let Some(rest) = path.strip_suffix(b"/")
+    {
+        path = rest;
+    }
+    path
+}
+
+/// Remove all leading `/` from `path`.
+fn trim_leading_slashes(mut path: &[u8]) -> &[u8] {
+    while let Some(rest) = path.strip_prefix(b"/") {
+        path = rest;
+    }
+    path
+}
+
+fn forward_slashes(path: &[u8]) -> BString {
+    path.iter()
+        .map(|&byte| if byte == b'\\' { b'/' } else { byte })
+        .collect::<Vec<_>>()
+        .into()
 }
 
 pub(crate) fn rule_path(path: &[u8], directory: Option<&BString>) -> BString {

@@ -512,7 +512,7 @@ fn write_always(host: &dyn Host, path: &str, data: &[u8]) -> Result<(), GenError
 /// (`WriteCustomRule`): only when the file does not exist, and with the very
 /// old time 2001-01-01, so that the file never makes MSBuild run a rule
 /// again. As in CMake, a failure to set the time is not an error.
-fn write_rule_file(host: &dyn Host, path: &str) -> Result<(), GenError> {
+pub(crate) fn write_rule_file(host: &dyn Host, path: &str) -> Result<(), GenError> {
     const OLD: rcmake_host::FileTime = rcmake_host::FileTime {
         secs: 978_307_200,
         nanos: 0,

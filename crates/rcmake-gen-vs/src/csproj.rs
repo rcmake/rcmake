@@ -85,6 +85,9 @@ pub(crate) fn render(ctx: &Context<'_>, host: &dyn Host) -> Result<String, GenEr
         })?;
     let project = Csharp::new(ctx, target, host);
     let output_type = project.output_type()?;
+    for custom in project.customs.iter().filter(|custom| custom.synthetic) {
+        crate::write_rule_file(host, &custom.path)?;
+    }
     if dotnet_sdk(target).is_some() {
         Ok(project.sdk_style(&output_type))
     } else {
@@ -112,8 +115,11 @@ struct Source<'a> {
 
 /// One custom command and the configurations that run it.
 struct Custom<'a> {
-    /// The file that the command makes, or its first input.
+    /// The file that holds the command: its `MAIN_DEPENDENCY`, a `.rule`
+    /// file, or else the file that it makes.
     path: String,
+    /// The generator writes the file at `path` (a `.rule` file).
+    synthetic: bool,
     steps: Vec<(usize, &'a IdeCustomStep)>,
 }
 
@@ -175,7 +181,15 @@ impl<'a> Csharp<'a> {
                     slot.push(Rule::from(step));
                     continue;
                 }
-                let path = custom_source(project, step, customs.len());
+                // As in CMake, attach the command to its `MAIN_DEPENDENCY`, or
+                // else to a `.rule` file. Its outputs stay ordinary sources, so
+                // a generated `.cs` file is compiled.
+                let attachment = ctx.attach_step(name, step);
+                let synthetic = attachment.as_ref().is_some_and(|item| item.synthetic);
+                let path = attachment.map_or_else(
+                    || custom_source(project, step, customs.len()),
+                    |item| item.path,
+                );
                 match customs.iter().position(|custom| custom.path == path) {
                     Some(position) => {
                         if let Some(custom) = customs.get_mut(position) {
@@ -184,6 +198,7 @@ impl<'a> Csharp<'a> {
                     }
                     None => customs.push(Custom {
                         path,
+                        synthetic,
                         steps: vec![(index, step)],
                     }),
                 }
@@ -673,7 +688,7 @@ impl<'a> Csharp<'a> {
         for source in self
             .sources
             .iter()
-            .filter(|source| !self.is_custom_output(&source.path))
+            .filter(|source| !self.is_custom_item(&source.path))
         {
             let csharp = matches!(
                 &source.source.kind,
@@ -714,7 +729,7 @@ impl<'a> Csharp<'a> {
         xml.end();
     }
 
-    fn is_custom_output(&self, path: &str) -> bool {
+    fn is_custom_item(&self, path: &str) -> bool {
         self.customs.iter().any(|custom| custom.path == path)
     }
 

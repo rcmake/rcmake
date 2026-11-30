@@ -317,6 +317,44 @@ mod tests {
     }
 
     #[test]
+    fn automoc_include_directories_accept_cmake_full_paths()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // `cmSystemTools::FileIsFullPath` accepts a leading `/` on every host,
+        // so a Windows build also accepts `/pass`.
+        for (value, accepted) in [("/pass", true), ("$<1:/pass>", true), ("relative", false)] {
+            let host = PureHost::default();
+            let plan = fixture_with(&host, GeneratorKind::Ninja, "8", None, |model, id, _| {
+                model
+                    .target_mut(id)
+                    .ok_or("Missing target")?
+                    .props
+                    .set("AUTOMOC_INCLUDE_DIRECTORIES".into(), value.into());
+                Ok(())
+            })?;
+            let written = plan.write_info(&host, &[]);
+            if !accepted {
+                let Err(error) = written else {
+                    return Err(format!("Expected '{value}' to fail.").into());
+                };
+                assert!(
+                    error
+                        .to_string()
+                        .contains("AUTOMOC_INCLUDE_DIRECTORIES: path 'relative' is not absolute.")
+                );
+                continue;
+            }
+            written?;
+            let info = read_info(&host, b"AutogenInfo.json")?;
+            assert_eq!(
+                info.get(b"MOC_INCLUDES".as_slice()),
+                Some(&Value::Array(vec![Value::string("/pass")])),
+                "{value}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn autorcc_no_zstd_uses_target_qt_feature() -> Result<(), Box<dyn std::error::Error>> {
         for (feature, explicit, expected) in [
             (None, false, 0),

@@ -86,6 +86,56 @@ fn rcc_checks_imported_paths_and_preserves_explicit_overrides()
 }
 
 #[test]
+fn moc_target_fallback_needs_a_requested_major_version() -> Result<(), Box<dyn std::error::Error>> {
+    let host = PureHost::new("/".into(), "/cmake".into());
+    host.set_command_handler(|_, request, _| {
+        let [command] = request.pipeline.as_slice() else {
+            return Err(HostError::unsupported("Expected one moc command."));
+        };
+        if command.program != b"/qt/moc" || command.args != ["--version"] {
+            return Err(HostError::unsupported("Expected moc --version."));
+        }
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            stdout: b"moc 6.8.1".to_vec(),
+            stderr: Vec::new(),
+        })
+    })?;
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/src".into(), "/build".into());
+    let make_target = |name: &str, origin| {
+        Target::new(
+            name.into(),
+            TargetKind::Executable,
+            origin,
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        )
+    };
+    let mut moc = make_target(
+        "Qt6::moc",
+        TargetOrigin::Imported(ImportedVisibility::Global),
+    );
+    moc.props.set("IMPORTED_LOCATION".into(), "/qt/moc".into());
+    model.add_target(moc)?;
+    let mut app = make_target("app", TargetOrigin::Normal);
+    app.props.set("AUTOMOC".into(), "ON".into());
+    let id = model.add_target(app.clone())?;
+    let mut usage = crate::usage::UsageResolver::new(&model);
+
+    // `find_package(Qt6)` ran in a nested function, so no version variable
+    // reached the directory scope. CMake then looks for `Qt0::moc`.
+    let version = qt_version(&model, &host, id, &app, &[], &mut usage)?;
+    assert_eq!(version, QtVersion::default());
+
+    app.props.set("QT_MAJOR_VERSION".into(), "6".into());
+    let version = qt_version(&model, &host, id, &app, &[], &mut usage)?;
+    assert_eq!(version, QtVersion(6, 8));
+    Ok(())
+}
+
+#[test]
 fn resource_parser_preserves_order_and_duplicates() -> Result<(), &'static str> {
     assert_eq!(
         parse_resource_entries(b"<RCC><qresource><file alias=\"a\">one.txt</file><file>one.txt</file><file> two.txt </file></qresource></RCC>")?,

@@ -8,8 +8,8 @@ use crate::dyndep::{HEADER, edge, ninja_path, rule_path};
 use crate::json::invalid;
 use crate::modmap::write_modmap;
 use crate::{
-    CxxModulesJson, LookupMethod, ModmapFormat, ModuleBmi, ModuleReference, ModuleVisibility,
-    ModulesError, P1689File, P1689Rule, TargetDependInfo,
+    CxxModulesJson, LookupMethod, ModmapFormat, ModuleBmi, ModuleReference, ModuleSourceInfo,
+    ModuleVisibility, ModulesError, P1689File, P1689Rule, TargetDependInfo,
 };
 
 pub use crate::modules_json::{read_modules_json, write_modules_json};
@@ -228,6 +228,20 @@ fn bmi_install_script(install: &crate::BmiInstallInfo, modules: &CxxModulesJson)
 
 type Providers<'a> = BTreeMap<&'a BString, &'a P1689Rule>;
 
+/// Find the `cxx-modules` entry of the object `primary`.
+///
+/// CMake keys `cxx-modules` with the Ninja path of the object. A compiler can
+/// report `primary-output` as an absolute path or with `\` separators, so
+/// look up the Ninja path first and the reported path second.
+fn module_source<'a>(input: &'a CollationInput, primary: &BString) -> Option<&'a ModuleSourceInfo> {
+    let key = ninja_path(primary, &input.tdi.dir_top_bld);
+    input
+        .tdi
+        .cxx_modules
+        .get(&key)
+        .or_else(|| input.tdi.cxx_modules.get(primary))
+}
+
 fn collect_providers<'a>(
     input: &CollationInput,
     scans: &[Scan<'a>],
@@ -236,7 +250,7 @@ fn collect_providers<'a>(
     let mut local = BTreeMap::new();
     let top = &input.tdi.dir_top_bld;
     for scan in scans {
-        let source = input.tdi.cxx_modules.get(&scan.primary);
+        let source = module_source(input, &scan.primary);
         for provide in &scan.rule.provides {
             let name = &provide.logical_name;
             if local.insert(name, scan.rule).is_some() {
@@ -306,7 +320,7 @@ fn check_local_visibility(
     diagnostics: &mut Vec<BString>,
 ) {
     for scan in scans {
-        let Some(source) = input.tdi.cxx_modules.get(&scan.primary) else {
+        let Some(source) = module_source(input, &scan.primary) else {
             continue;
         };
         if scan.rule.provides.is_empty() || source.visibility == ModuleVisibility::Private {

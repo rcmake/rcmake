@@ -1376,3 +1376,111 @@ fn csharp_static_libraries_get_a_deprecation_diagnostic_in_target_order() {
     assert!(exists(&host, &bin.join("foo.csproj")));
     assert!(exists(&host, &bin.join("Project.sln")));
 }
+
+#[test]
+fn csharp_custom_command_outputs_are_compiled() {
+    // As in CMake, a command is attached to its `MAIN_DEPENDENCY`, or else to
+    // a `.rule` file. The generated `.cs` file stays a `<Compile>` item, so
+    // the C# compiler finds the `Main` method in it (`CSharpCustomCommand`).
+    for main in [true, false] {
+        let (source, bin) = work_dirs();
+        let host = PureHost::new(bin.clone(), bin.join("cmake"));
+        let mut model = model_for(VsVersion::Vs17, &source, &bin);
+        let src = string(&from_native_cmake(&source));
+        let out = string(&from_native_cmake(&bin));
+        let (dummy, input, generated) = (
+            format!("{src}/dummy.cs"),
+            format!("{out}/test.cs.in"),
+            format!("{out}/test.cs"),
+        );
+        let app = model
+            .add_target(target("app", TargetKind::Executable, ""))
+            .expect("C# executable");
+        let mut command = CustomCommand::new(
+            DirId::ROOT,
+            CustomCommandKind::Output,
+            Default::default(),
+            Default::default(),
+        );
+        command.outputs.push(bt(&generated));
+        command.main_dependency = main.then(|| input.as_str().into());
+        let words = [
+            "cmake",
+            "-E",
+            "copy_if_different",
+            input.as_str(),
+            generated.as_str(),
+        ];
+        command
+            .command_lines
+            .push(words.iter().map(|word| (*word).into()).collect());
+        let id = model.add_command(command).expect("custom command");
+        let mut result = GenerationResult::default();
+        target_facts(
+            &mut result,
+            app,
+            "app",
+            TargetKind::Executable,
+            &bin,
+            |config| IdeFacts {
+                sources: vec![
+                    ide_source(&dummy, Some("CSharp")),
+                    ide_source(&input, None),
+                    IdeSource {
+                        generated: true,
+                        ..ide_source(&generated, Some("CSharp"))
+                    },
+                ],
+                compile: vec![csharp_compile(config)],
+                custom: vec![step(IdeCustomPhase::Rule, &words, &[&generated], &[&input])],
+                ..Default::default()
+            },
+        );
+        for config in result.configs.clone() {
+            let mut graph = BuildGraph {
+                config,
+                ..BuildGraph::default()
+            };
+            graph.steps.push(BuildStep::Custom(CustomStep {
+                outputs: vec![generated.as_str().into()],
+                ..CustomStep::default()
+            }));
+            graph.custom_output_owners.insert(
+                0,
+                rcmake_resolve::CustomOutputOwners {
+                    command: id,
+                    targets: Default::default(),
+                    explicit_only: false,
+                    shared_output: false,
+                },
+            );
+            result.graphs.push(graph);
+        }
+        generate(VsVersion::Vs17, &result, &model, &host, &bin).expect("generate");
+        let project = contents(&host, &bin, "app.csproj");
+        let item = windows(&generated);
+        assert!(
+            project.contains(&format!("<Compile Include=\"{item}\"")),
+            "{project}"
+        );
+        assert!(
+            !project.contains(&format!("<None Include=\"{item}\"")),
+            "{project}"
+        );
+        if main {
+            let input = windows(&input);
+            assert!(
+                project.contains(&format!("<None Include=\"{input}\"")),
+                "{project}"
+            );
+        } else {
+            assert!(project.contains("\\test.cs.rule\""), "{project}");
+        }
+        let rule = element(
+            &project,
+            "<Target Condition=\"'$(Configuration)' == 'Debug'\" Name=\"CustomCommand_Debug_",
+            "</Target>",
+        );
+        assert!(rule.contains(&format!("Outputs=\"{item}\"")), "{rule}");
+    }
+}

@@ -1,9 +1,7 @@
 //! CUDA architecture selection and compiler flags.
 
 use rcmake_base::{BString, list, truth, version};
-use rcmake_diag::{
-    DiagCategory, Diagnostic, Effect, Location, MessageKind, PolicyId, PolicyStatus,
-};
+use rcmake_diag::{DiagCategory, Diagnostic, Effect, MessageKind, PolicyId, PolicyStatus};
 use rcmake_genex::ConfigId;
 use rcmake_model::{ProjectModel, Target};
 
@@ -211,7 +209,7 @@ pub(crate) fn architecture_flags_for(
 ) -> (Vec<BString>, Vec<Diagnostic>) {
     let spec = match target_architectures_for(target, lang) {
         Ok(spec) => spec,
-        Err(body) => return (Vec::new(), vec![fatal(target, None, body)]),
+        Err(body) => return (Vec::new(), vec![fatal(model, target, None, body)]),
     };
     let arch_prop = [lang, b"_ARCHITECTURES"].concat();
     if spec == ArchSpec::Empty {
@@ -222,7 +220,7 @@ pub(crate) fn architecture_flags_for(
         if lang == b"CUDA" {
             return (
                 Vec::new(),
-                empty_diagnostic(target, in_try_compile)
+                empty_diagnostic(model, target, in_try_compile)
                     .into_iter()
                     .collect(),
             );
@@ -230,6 +228,7 @@ pub(crate) fn architecture_flags_for(
         return (
             Vec::new(),
             vec![fatal(
+                model,
                 target,
                 None,
                 format!(
@@ -268,7 +267,7 @@ pub(crate) fn architecture_flags_for(
 
     let architectures = match expand_architectures_for(model, target, &spec, lang) {
         Ok(architectures) => architectures,
-        Err(body) => return (Vec::new(), vec![fatal(target, None, body)]),
+        Err(body) => return (Vec::new(), vec![fatal(model, target, None, body)]),
     };
     let mut flags = Vec::new();
     let mut diagnostics = Vec::new();
@@ -293,11 +292,11 @@ pub(crate) fn architecture_flags_for(
             clang_flags(
                 &mut flags,
                 &mut diagnostics,
+                model,
                 target,
                 arch,
                 modern,
-                separable,
-                in_try_compile,
+                separable && !in_try_compile,
             );
         }
     }
@@ -358,11 +357,12 @@ fn nvidia_flag(arch: &CudaArch, phase: ArchPhase, ipo: bool) -> BString {
 fn clang_flags(
     flags: &mut Vec<BString>,
     diagnostics: &mut Vec<Diagnostic>,
+    model: &ProjectModel,
     target: &Target,
     arch: &CudaArch,
     modern: bool,
-    separable: bool,
-    in_try_compile: bool,
+    // `CUDA_SEPARABLE_COMPILATION` is on outside a `try_compile` project.
+    separable_build: bool,
 ) {
     let name = &arch.name;
     let option = if modern {
@@ -373,6 +373,7 @@ fn clang_flags(
     flags.push(format!("{option}=sm_{name}").into());
     if !arch.real {
         diagnostics.push(diagnostic(
+            model,
             target,
             MessageKind::Warning,
             Effect::None,
@@ -381,9 +382,9 @@ fn clang_flags(
         ));
     }
     if modern && arch.virtual_ {
-        if separable && !in_try_compile {
+        if separable_build {
             diagnostics.push(diagnostic(
-                target, MessageKind::Warning, Effect::None, None,
+                model, target, MessageKind::Warning, Effect::None, None,
                 "Clang 20+ CUDA offloading model doesn't support virtual archs when CUDA_SEPARABLE_COMPILATION is enabled.".into(),
             ));
         } else {
@@ -394,7 +395,11 @@ fn clang_flags(
     }
 }
 
-fn empty_diagnostic(target: &Target, in_try_compile: bool) -> Option<Diagnostic> {
+fn empty_diagnostic(
+    model: &ProjectModel,
+    target: &Target,
+    in_try_compile: bool,
+) -> Option<Diagnostic> {
     let policy = PolicyId::new(104);
     let body = || {
         format!(
@@ -409,21 +414,38 @@ fn empty_diagnostic(target: &Target, in_try_compile: bool) -> Option<Diagnostic>
         PolicyStatus::Warn => {
             let body: BString = body();
             let mut warning = diagnostic(
-                target, MessageKind::AuthorWarning, Effect::None, Some(policy),
+                model, target, MessageKind::AuthorWarning, Effect::None, Some(policy),
                 format!("Policy CMP0104 is not set: CMAKE_CUDA_ARCHITECTURES now detected for NVCC, empty CUDA_ARCHITECTURES not allowed.  Run \"cmake --help-policy CMP0104\" for policy details.  Use the cmake_policy command to set the policy and suppress this warning.\n{body}").into(),
             );
             warning.category = Some(DiagCategory::Policy);
             Some(warning)
         }
-        PolicyStatus::New => Some(fatal(target, Some(policy), body())),
+        PolicyStatus::New => Some(fatal(model, target, Some(policy), body())),
     }
 }
 
-fn fatal(target: &Target, policy: Option<PolicyId>, body: BString) -> Diagnostic {
-    diagnostic(target, MessageKind::Error, Effect::Fatal, policy, body)
+fn fatal(
+    model: &ProjectModel,
+    target: &Target,
+    policy: Option<PolicyId>,
+    body: BString,
+) -> Diagnostic {
+    diagnostic(
+        model,
+        target,
+        MessageKind::Error,
+        Effect::Fatal,
+        policy,
+        body,
+    )
 }
 
+/// Build a generate-time diagnostic.
+///
+/// CMake reports these from the target's directory with no call stack
+/// (`CMake Warning in CMakeLists.txt:`), because no command is active.
 fn diagnostic(
+    model: &ProjectModel,
     target: &Target,
     kind: MessageKind,
     effect: Effect,
@@ -436,7 +458,7 @@ fn diagnostic(
         effect,
         category: None,
         policy,
-        location: Location::Backtrace(target.backtrace.clone()),
+        location: crate::cxx_modules::generation_location(model, target),
         body,
     }
 }
@@ -621,6 +643,45 @@ mod tests {
             .1
             .is_empty()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn cmp0104_warning_reports_the_directory_without_a_call_stack()
+    -> Result<(), rcmake_diag::PolicyError> {
+        let (mut model, mut target) = fixture("NVIDIA", "12.6", "");
+        model.dir_mut(DirId::ROOT).source_dir = "/src".into();
+        target.backtrace = Backtrace::default().push(rcmake_diag::Frame {
+            file: b"/src/CMP0104-Common.cmake".as_slice().into(),
+            line: 6,
+            name: Some(b"add_library".as_slice().into()),
+            kind: rcmake_diag::FrameKind::Command,
+        });
+        target
+            .policies
+            .policies
+            .set(PolicyId::new(104), PolicyStatus::Warn)?;
+        let (_, diagnostics) = architecture_flags(
+            &model,
+            &target,
+            ArchPhase::Compile,
+            &ConfigId::default(),
+            false,
+        );
+        let options = rcmake_diag::RenderOptions {
+            relative_base: Some("/src".into()),
+            ..rcmake_diag::RenderOptions::default()
+        };
+        let text = diagnostics
+            .first()
+            .map(|diag| rcmake_diag::render(diag, &options).to_string())
+            .unwrap_or_default();
+        assert!(
+            text.starts_with("CMake Warning (policy) in CMakeLists.txt:\n"),
+            "{text}"
+        );
+        assert!(!text.contains("Call Stack"), "{text}");
+        assert!(!text.contains("add_library"), "{text}");
         Ok(())
     }
 

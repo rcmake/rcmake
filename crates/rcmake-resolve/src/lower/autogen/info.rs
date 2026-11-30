@@ -422,7 +422,10 @@ fn moc_includes(
             &mut IndexSet::new(),
         )?;
         let includes = list::split(&value, list::Empty::Drop);
-        if let Some(path) = includes.iter().find(|path| !Lexical::new(path).absolute()) {
+        if let Some(path) = includes
+            .iter()
+            .find(|path| !path.starts_with(b"$<") && !crate::file_is_full_path(path))
+        {
             return Err(ResolveError::Message(
                 format!("AUTOMOC_INCLUDE_DIRECTORIES: path '{path}' is not absolute.").into(),
             ));

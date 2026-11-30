@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use rcmake_base::{BString, list, truth};
-use rcmake_diag::{Diagnostic, Effect, Location, MessageKind};
+use rcmake_diag::{Diagnostic, Effect, MessageKind};
 use rcmake_genex::ConfigId;
 use rcmake_model::{ProjectModel, Target};
 
@@ -44,7 +44,7 @@ pub(crate) fn architecture_flags(
                 effect: Effect::Fatal,
                 category: None,
                 policy: None,
-                location: Location::Backtrace(target.backtrace.clone()),
+                location: crate::cxx_modules::generation_location(model, target),
                 body: format!("HIP_ARCHITECTURES is empty for target \"{}\".", target.name).into(),
             }],
         );

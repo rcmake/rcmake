@@ -173,21 +173,16 @@ pub(super) fn qt_version(
             &mut deps,
         )?;
     }
-    if program.is_empty() {
-        for candidate in [6, 5, 4]
-            .into_iter()
-            .filter(|candidate| major.is_none_or(|major| major == *candidate))
-        {
-            let name = format!("Qt{candidate}::moc");
-            if let Some(tool) = model
-                .find_target(target.dir, name.as_bytes())
-                .and_then(|id| model.target(id))
-                && let Some(file) = compute_artifacts(model, tool, &ConfigId::default()).file
-            {
-                program = file;
-                break;
-            }
-        }
+    // CMake looks only for `Qt<N>::moc` with the requested major version.
+    // Without a requested version, it finds no moc target.
+    if program.is_empty()
+        && let Some(major) = major
+        && let Some(tool) = model
+            .find_target(target.dir, format!("Qt{major}::moc").as_bytes())
+            .and_then(|id| model.target(id))
+        && let Some(file) = compute_artifacts(model, tool, &ConfigId::default()).file
+    {
+        program = file;
     }
     if program.is_empty() {
         return Ok(QtVersion::default());
