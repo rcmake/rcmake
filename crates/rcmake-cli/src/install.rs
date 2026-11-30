@@ -77,16 +77,30 @@ fn parse(args: &[BString], host: &dyn Host) -> Result<Options, ParseError> {
             flag = b"-j";
             inline = Some(jobs.trim_ascii());
         }
-        let mut value = || {
-            inline
-                .or_else(|| take_value(&mut args))
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| ParseError::Usage(invalid_value(flag)))
+        // `cmCommandLineArgument`: an attached empty value (`--config=`) is an error,
+        // while a separate empty argument (`--config ""`) is valid and clears the option.
+        let mut value = |allow_empty: bool| match inline {
+            Some(value) if !value.is_empty() => Ok(value),
+            Some(_) => Err(ParseError::Usage(invalid_value(flag))),
+            None => take_value(&mut args)
+                .filter(|value| allow_empty || !value.is_empty())
+                .ok_or_else(|| ParseError::Usage(invalid_value(flag))),
         };
         let var: (&[u8], BString) = match flag {
-            b"--config" => (b"CMAKE_INSTALL_CONFIG_NAME", value()?.into()),
+            b"--config" => {
+                let raw = value(true)?;
+                if raw.is_empty() {
+                    opts.vars.remove(b"CMAKE_INSTALL_CONFIG_NAME".as_slice());
+                    continue;
+                }
+                (b"CMAKE_INSTALL_CONFIG_NAME", raw.into())
+            }
             b"--prefix" => {
-                let raw = value()?;
+                let raw = value(true)?;
+                if raw.is_empty() {
+                    opts.vars.remove(b"CMAKE_INSTALL_PREFIX".as_slice());
+                    continue;
+                }
                 let prefix = if raw.starts_with(b"/") {
                     rcmake_base::path_lex::Lexical::new(raw).normalize()
                 } else {
@@ -95,15 +109,23 @@ fn parse(args: &[BString], host: &dyn Host) -> Result<Options, ParseError> {
                 (b"CMAKE_INSTALL_PREFIX", prefix)
             }
             b"--strip" if inline.is_none() => (b"CMAKE_INSTALL_DO_STRIP", "1".into()),
-            b"--default-directory-permissions" => (
-                b"CMAKE_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS",
-                permissions(value()?).ok_or(ParseError::Permissions)?,
-            ),
+            b"--default-directory-permissions" => {
+                let raw = value(true)?;
+                if raw.is_empty() {
+                    opts.vars
+                        .remove(b"CMAKE_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS".as_slice());
+                    continue;
+                }
+                (
+                    b"CMAKE_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS",
+                    permissions(raw).ok_or(ParseError::Permissions)?,
+                )
+            }
             b"--component" => {
                 // An attached value is one argument. Separate values join
                 // with `;` into one CMake list, as in `cmCommandLineArgument`.
                 let attached = inline.is_some();
-                let mut components = BString::from(value()?);
+                let mut components = BString::from(value(false)?);
                 while !attached && let Some(next) = take_value(&mut args) {
                     components.push(b';');
                     components.extend_from_slice(next);
@@ -383,5 +405,55 @@ mod tests {
             opts.vars.get(b"CMAKE_INSTALL_PREFIX".as_slice()),
             Some(&BString::from("/var/test"))
         );
+    }
+
+    #[test]
+    fn install_accepts_separate_empty_option_values_and_rejects_attached_empty() {
+        let host = PureHost::default();
+        // Separate empty `--config ""` (as expanded from `$<CONFIG>` in single-config builds)
+        // clears the option instead of failing or passing an empty override.
+        let args: Vec<BString> = [
+            "build",
+            "--config",
+            "Release",
+            "--config",
+            "",
+            "--prefix",
+            "/tmp/out",
+            "--prefix",
+            "",
+            "--default-directory-permissions",
+            "u=rwx",
+            "--default-directory-permissions",
+            "",
+        ]
+        .into_iter()
+        .map(BString::from)
+        .collect();
+        let opts = match parse(&args, &host) {
+            Ok(opts) => opts,
+            Err(ParseError::Usage(message)) => panic!("usage error: {message}"),
+            Err(ParseError::Permissions) => panic!("permissions error"),
+        };
+        assert!(
+            !opts
+                .vars
+                .contains_key(b"CMAKE_INSTALL_CONFIG_NAME".as_slice())
+        );
+        assert!(!opts.vars.contains_key(b"CMAKE_INSTALL_PREFIX".as_slice()));
+        assert!(
+            !opts
+                .vars
+                .contains_key(b"CMAKE_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS".as_slice())
+        );
+
+        // Attached empty `--config=`, `--prefix=`, `--default-directory-permissions=` remain errors.
+        for bad in ["--config=", "--prefix=", "--default-directory-permissions="] {
+            let args: Vec<BString> = ["build", bad].into_iter().map(BString::from).collect();
+            assert!(
+                matches!(parse(&args, &host), Err(ParseError::Usage(_))),
+                "expected usage error for {bad}"
+            );
+        }
     }
 }

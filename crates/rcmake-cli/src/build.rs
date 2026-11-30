@@ -203,7 +203,16 @@ fn parse(host: &dyn Host, args: &[BString]) -> Result<Options, String> {
                         .map_err(|err| format!("CMake Error: {err}"))?,
                 );
             }
-            b"--config" => opts.config = Some(required(None)?.into()),
+            b"--config" => {
+                // `cmCommandLineArgument`: reject attached `--config=`, accept separate
+                // `--config ""` as unset (`None`) so single-config `$<CONFIG>` passes.
+                let value = match inline {
+                    Some(value) if !value.is_empty() => value,
+                    Some(_) => return Err(invalid_value(flag)),
+                    None => take_value(&mut args).ok_or_else(|| invalid_value(flag))?,
+                };
+                opts.config = (!value.is_empty()).then(|| value.into());
+            }
             b"--target" | b"-t" => {
                 // An attached value is one argument. Separate values join
                 // with `;` into one CMake list, as in `cmCommandLineArgument`.
@@ -575,5 +584,43 @@ fn run_native(host: &dyn Host, request: &RunRequest) -> CommandExit {
             _ => error(host, "build command did not complete"),
         },
         Err(err) => error(host, &err.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rcmake_base::BString;
+    use rcmake_host::PureHost;
+
+    use super::parse;
+
+    #[test]
+    fn build_config_accepts_separate_empty_value_and_rejects_attached_empty() {
+        let host = PureHost::default();
+        let args: Vec<BString> = ["build", "--config", "Release", "--config", ""]
+            .into_iter()
+            .map(BString::from)
+            .collect();
+        let opts = match parse(&host, &args) {
+            Ok(opts) => opts,
+            Err(message) => panic!("unexpected parse error: {message}"),
+        };
+        assert_eq!(opts.config, None);
+
+        let args: Vec<BString> = ["build", "--config="]
+            .into_iter()
+            .map(BString::from)
+            .collect();
+        assert!(parse(&host, &args).is_err());
+
+        let args: Vec<BString> = ["build", "--config", "Debug"]
+            .into_iter()
+            .map(BString::from)
+            .collect();
+        let opts = match parse(&host, &args) {
+            Ok(opts) => opts,
+            Err(message) => panic!("unexpected parse error: {message}"),
+        };
+        assert_eq!(opts.config, Some(BString::from("Debug")));
     }
 }

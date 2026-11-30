@@ -539,6 +539,10 @@ fn build_probe(
         seed,
         imports,
         variables,
+        #[cfg_attr(
+            not(all(feature = "native", any(unix, windows))),
+            allow(unused_variables)
+        )]
         probe_languages,
     }) = probe_inputs(cx, signature, options, dirs, build_var, run_var)?
     else {

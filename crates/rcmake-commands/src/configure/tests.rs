@@ -1902,3 +1902,64 @@ fn windows_sdk_selection_takes_an_explicit_10_0_version_for_a_windows_8_1_target
     assert_eq!(selected, Some("8.1".into()));
     Ok(())
 }
+
+#[test]
+fn determine_system_populates_windows_host_system_version_for_sdk_selection() -> TestResult {
+    use rcmake_model::{GeneratorKind, VsVersion};
+
+    let host = new_host();
+    host.set_system(rcmake_host::SystemInfo {
+        sysname: "Windows".into(),
+        release: "10.0".into(),
+        version: "22631".into(),
+        machine: "AMD64".into(),
+        hostname: "winhost".into(),
+        cpu_count: 4,
+        total_memory: 0,
+        pid: 1,
+    })?;
+    seed_modules(&host, &[])?;
+    host.seed_file(
+        &Path::new(ROOT).join("CMakeDetermineSystem.cmake"),
+        b"if(NOT DEFINED CMAKE_SYSTEM_VERSION)\n\
+          set(CMAKE_SYSTEM_VERSION \"${CMAKE_HOST_SYSTEM_VERSION}\")\n\
+          endif()\n\
+          file(WRITE ${CMAKE_PLATFORM_INFO_DIR}/CMakeSystem.cmake \
+          \"set(CMAKE_SYSTEM Windows-${CMAKE_SYSTEM_VERSION})\\n\
+          set(CMAKE_SYSTEM_NAME Windows)\\n\
+          set(CMAKE_SYSTEM_VERSION \\\"${CMAKE_SYSTEM_VERSION}\\\")\\n\
+          set(CMAKE_SYSTEM_LOADED 1)\\n\")\n",
+    )?;
+    host.env_set(b"CMAKE_WINDOWS_KITS_10_DIR", Some(b"/kits/10"));
+    host.seed_file(Path::new("/kits/10/Include/10.0.26100.0/um/windows.h"), b"")?;
+    host.seed_file(
+        Path::new("/work/src/CMakeLists.txt"),
+        b"cmake_minimum_required(VERSION 3.27)\nproject(win_sdk_ver NONE)\n",
+    )?;
+
+    let mut interp = interp(&host, vec![define("CMAKE_MAKE_PROGRAM", "/vs/MSBuild.exe")]);
+    interp.cx().project().generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
+    let outcome = interp.run_configure(Path::new("/work/src"), Path::new("/work/build"), &[]);
+    let stdout = String::from_utf8_lossy(&host.stream_bytes(Stream::Stdout)).into_owned();
+    let stderr = String::from_utf8_lossy(&host.stream_bytes(Stream::Stderr)).into_owned();
+    assert_eq!(outcome.exit_code, 0, "{stderr}");
+    assert_eq!(
+        var(&mut interp, "CMAKE_HOST_SYSTEM_VERSION"),
+        Some("10.0.22631".into())
+    );
+    assert_eq!(
+        var(&mut interp, "CMAKE_SYSTEM_VERSION"),
+        Some("10.0.22631".into())
+    );
+    assert_eq!(
+        var(&mut interp, "CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION"),
+        Some("10.0.26100.0".into())
+    );
+    assert!(
+        stdout.contains(
+            "-- Selecting Windows SDK version 10.0.26100.0 to target Windows 10.0.22631.\n"
+        ),
+        "{stdout}"
+    );
+    Ok(())
+}

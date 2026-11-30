@@ -797,6 +797,8 @@ fn write_common(
     let options = common::install_script::InstallScriptOptions {
         prefix: install_prefix,
         configuration,
+        shared_libraries_without_execute: interp.cx().var_is_on(b"CMAKE_INSTALL_SO_NO_EXE"),
+        cross_compiling: interp.cx().var_is_on(b"CMAKE_CROSSCOMPILING"),
         export_files: &export_files,
         ..Default::default()
     };

@@ -479,6 +479,12 @@ impl Bootstrap {
         }
         if !cx.var_defined(b"CMAKE_SYSTEM") {
             cx.note_replay_determination();
+            // `cmGlobalGenerator::EnableLanguage`: Windows populates
+            // `CMAKE_HOST_SYSTEM_VERSION` (`Major.Minor.Build`) before running
+            // `CMakeDetermineSystem.cmake`.
+            if let Some(version) = windows_host_system_version(&cx.host().system()) {
+                cx.set_var(b"CMAKE_HOST_SYSTEM_VERSION", version);
+            }
             if let Some(module) = modules_file(cx, b"CMakeDetermineSystem.cmake") {
                 read_list_file(cx, &module)?;
             }
@@ -1712,6 +1718,25 @@ fn parse_linker_identity(
         return Some(("WILD", Some("GNU"), Some(version)));
     }
     None
+}
+
+/// Format the Windows host OS version (`Major.Minor.Build`) matching
+/// `cmGlobalGenerator::EnableLanguage`'s `CMAKE_HOST_SYSTEM_VERSION` definition.
+fn windows_host_system_version(system: &rcmake_host::SystemInfo) -> Option<BString> {
+    if !system.sysname.eq_ignore_ascii_case(b"Windows") {
+        return None;
+    }
+    let release = system.release.as_slice();
+    if release.is_empty() {
+        return None;
+    }
+    let version = system.version.as_slice();
+    let dots = release.iter().filter(|&&b| b == b'.').count();
+    if dots < 2 && !version.is_empty() && version.iter().all(u8::is_ascii_digit) {
+        Some(cat(&[release, b".", version]))
+    } else {
+        Some(system.release.clone())
+    }
 }
 
 #[cfg(test)]
