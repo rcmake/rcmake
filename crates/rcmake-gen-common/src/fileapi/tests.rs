@@ -1539,6 +1539,204 @@ fn xcode_target_outside_a_project_directory_uses_the_last_indexed_zero_check() -
 }
 
 #[test]
+fn xcode_subproject_reply_matches_cmake_flag_escape_includes_and_all_build() -> TestResult {
+    let host = PureHost::default();
+    let build = Path::new("/build");
+    let (mut model, mut result) = fixture(Path::new("/src"), build)?;
+    model.generator = Some(GeneratorKind::Xcode);
+    let sdk = "/SDKs/MacOSX.sdk/usr/include";
+
+    let project = |model: &mut ProjectModel, dir: DirId, name: &str, source: &str| {
+        let vars = &mut model.dir_mut(dir).vars;
+        vars.insert("PROJECT_NAME".into(), name.into());
+        vars.insert("PROJECT_SOURCE_DIR".into(), source.into());
+    };
+    project(&mut model, DirId::ROOT, "Probe", "/src");
+    let sub = model.add_directory(
+        DirId::ROOT,
+        "/src/sub".into(),
+        "/build/sub".into(),
+        Default::default(),
+    )?;
+    project(&mut model, sub, "Sub", "/src/sub");
+    model
+        .dir_mut(sub)
+        .vars
+        .insert("CMAKE_C_IMPLICIT_INCLUDE_DIRECTORIES".into(), sdk.into());
+    let app = model
+        .find_target(DirId::ROOT, b"app")
+        .ok_or("missing app")?;
+    model.target_mut(app).ok_or("missing app")?.dir = sub;
+    let target = result
+        .targets
+        .iter_mut()
+        .find(|target| target.id == app)
+        .ok_or("missing resolved app")?;
+    target.metadata.source_dir = "/src/sub".into();
+    target.metadata.binary_dir = "/build/sub".into();
+    let group = target
+        .compile_groups
+        .first_mut()
+        .ok_or("missing app group")?;
+    group.flags = vec![tagged(
+        Path::new("/src"),
+        9,
+        "target_compile_options",
+        b"-Wno-c++98-compat",
+    )];
+    group.includes.push(InterfaceInclude {
+        path: tagged(
+            Path::new("/src"),
+            7,
+            "target_include_directories",
+            sdk.as_bytes(),
+        ),
+        system: false,
+    });
+
+    write(&host, &build.join(API_DIR).join("query/codemodel-v2"), b"")?;
+    write_replies(&model, &result, &host, build)?;
+    let reply = build.join(API_DIR).join("reply");
+    let (_, index) = index(&host, &reply)?;
+    let codemodel = follow(&host, &reply, get(get(&index, "reply"), "codemodel-v2"))?;
+    let config = at(items(get(&codemodel, "configurations")), 0)?;
+    let targets = items(get(config, "targets"));
+    let id_of = |name: &str, directory: usize| -> TestResult<BString> {
+        let found = targets
+            .iter()
+            .find(|target| {
+                string(get(target, "name")) == name.as_bytes()
+                    && uint(get(target, "directoryIndex")).ok() == Some(directory)
+            })
+            .ok_or("missing target")?;
+        Ok(string(get(found, "id")).into())
+    };
+    let dependencies = |directory: usize| -> TestResult<Vec<BString>> {
+        let all_build = targets
+            .iter()
+            .find(|target| {
+                string(get(target, "name")) == b"ALL_BUILD"
+                    && uint(get(target, "directoryIndex")).ok() == Some(directory)
+            })
+            .ok_or("missing ALL_BUILD")?;
+        let all_build = follow(&host, &reply, all_build)?;
+        Ok(items(get(&all_build, "dependencies"))
+            .iter()
+            .map(|dependency| string(get(dependency, "id")).into())
+            .collect())
+    };
+    let (lib, app_id) = (
+        id_of("lib", DirId::ROOT.index())?,
+        id_of("app", sub.index())?,
+    );
+    // The Sub project also holds `lib`, but its `ALL_BUILD` builds only `app`.
+    let sub_all = dependencies(sub.index())?;
+    assert!(sub_all.contains(&app_id), "{sub_all:?}");
+    assert!(!sub_all.contains(&lib), "{sub_all:?}");
+    let root_all = dependencies(DirId::ROOT.index())?;
+    assert!(
+        root_all.contains(&app_id) && root_all.contains(&lib),
+        "{root_all:?}"
+    );
+
+    let app_reply = follow(&host, &reply, entry(get(config, "targets"), "name", "app"))?;
+    let group = at(items(get(&app_reply, "compileGroups")), 0)?;
+    let fragments: Vec<&[u8]> = items(get(group, "compileCommandFragments"))
+        .iter()
+        .map(|fragment| string(get(fragment, "fragment")))
+        .collect();
+    assert!(
+        fragments.contains(&b"'-Wno-c++98-compat'".as_slice()),
+        "{fragments:?}"
+    );
+    let includes: Vec<&[u8]> = items(get(group, "includes"))
+        .iter()
+        .map(|include| string(get(include, "path")))
+        .collect();
+    assert!(!includes.contains(&sdk.as_bytes()), "{includes:?}");
+    assert!(!includes.is_empty(), "{includes:?}");
+    Ok(())
+}
+
+#[test]
+fn xcode_target_objects_use_the_build_system_object_directory_once() -> TestResult {
+    let host = PureHost::default();
+    let build = Path::new("/build");
+    let (mut model, mut result) = fixture(Path::new("/src"), build)?;
+    model.generator = Some(GeneratorKind::Xcode);
+    model
+        .dir_mut(DirId::ROOT)
+        .vars
+        .insert("CMAKE_OSX_ARCHITECTURES".into(), "arm64".into());
+    let debug = rcmake_genex::ConfigId("Debug".into());
+    result.configs = vec![debug.clone()];
+    let mut objs_raw = Target::new(
+        "objs".into(),
+        TargetKind::ObjectLibrary,
+        TargetOrigin::Normal,
+        DirId::ROOT,
+        Backtrace::default(),
+        PolicyMap::default(),
+    );
+    objs_raw
+        .sources
+        .push(BT::new("/src/o.c".into(), Backtrace::default()));
+    let objs = model.add_target(objs_raw)?;
+    let app = model
+        .find_target(DirId::ROOT, b"app")
+        .ok_or("missing app")?;
+    model
+        .target_mut(app)
+        .ok_or("missing app")?
+        .sources
+        .push(BT::new(
+            "$<TARGET_OBJECTS:objs>".into(),
+            Backtrace::default(),
+        ));
+    let mut library = result
+        .targets
+        .iter()
+        .find(|target| target.id != app)
+        .cloned()
+        .ok_or("missing lib")?;
+    library.id = objs;
+    library.metadata.name = "objs".into();
+    library.metadata.kind = TargetKind::ObjectLibrary;
+    library.artifacts = ArtifactSet::default();
+    library.link = None;
+    library.dependencies.clear();
+    library.compile_units = vec![CompileUnit {
+        source: BT::new("/src/o.c".into(), Backtrace::default()),
+        object: "build/objs.build/Debug/Objects-normal/arm64/o.o".into(),
+        group: 0,
+        scan: false,
+    }];
+    result.targets.push(library);
+    for target in &mut result.targets {
+        target.config = debug.clone();
+        if target.id == app {
+            target.dependencies.push(objs);
+        }
+    }
+
+    write(&host, &build.join(API_DIR).join("query/codemodel-v2"), b"")?;
+    write_replies(&model, &result, &host, build)?;
+    let reply = build.join(API_DIR).join("reply");
+    let (_, index) = index(&host, &reply)?;
+    let codemodel = follow(&host, &reply, get(get(&index, "reply"), "codemodel-v2"))?;
+    let config = at(items(get(&codemodel, "configurations")), 0)?;
+    let app_reply = follow(&host, &reply, entry(get(config, "targets"), "name", "app"))?;
+    let objects: Vec<&[u8]> = items(get(&app_reply, "sources"))
+        .iter()
+        .map(|source| string(get(source, "path")))
+        .filter(|path| path.ends_with(b".o"))
+        .collect();
+    let expected = b"/build/build/objs.build/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)/$(OBJECT_FILE_DIR_normal:base)/arm64/o.o";
+    assert_eq!(objects, [expected.as_slice()], "{objects:?}");
+    Ok(())
+}
+
+#[test]
 fn xcode_force_linker_source_reads_the_languages_of_used_object_libraries() -> TestResult {
     use rcmake_resolve::ide::{IdeFacts, IdeSource, IdeSourceKind};
 

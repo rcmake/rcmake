@@ -1,8 +1,9 @@
-use rcmake_base::{BString, list, shell::quote, truth};
+use rcmake_base::{BString, list, truth};
 use rcmake_diag::{PolicyId, PolicyStatus};
 use rcmake_genex::ConfigId;
 use rcmake_model::{ProjectModel, Target, TargetKind};
 
+use super::shell::FlagEscape;
 use super::{definition, target_property};
 use crate::ResolveError;
 
@@ -10,6 +11,7 @@ pub(super) struct Flags<'a> {
     model: &'a ProjectModel,
     target: &'a Target,
     language: &'a [u8],
+    escape: FlagEscape,
 }
 
 const PIC: &[u8] = b"POSITION_INDEPENDENT_CODE";
@@ -20,7 +22,13 @@ impl<'a> Flags<'a> {
             model,
             target,
             language,
+            escape: FlagEscape::Shell,
         }
+    }
+
+    /// Escape each toolchain option with `escape` in place of the shell escape.
+    pub(super) fn with_escape(self, escape: FlagEscape) -> Self {
+        Self { escape, ..self }
     }
 
     pub(super) fn option(&self, suffix: &[u8]) -> Option<&'a BString> {
@@ -176,7 +184,7 @@ impl<'a> Flags<'a> {
             flags.extend(
                 list::split(value, list::Empty::Drop)
                     .iter()
-                    .map(|arg| quote(arg)),
+                    .map(|arg| self.escape.apply(arg)),
             );
         }
     }

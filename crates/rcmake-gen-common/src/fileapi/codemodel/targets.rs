@@ -426,9 +426,18 @@ impl FileApi<'_, '_> {
             self.utility_sources(&mut body, utility, trace_index)?;
             body.insert("backtraceGraph".into(), graph.into_json());
             if utility.kind == UtilityKind::AllBuild {
+                // `AddExtraTargets` (Xcode) and `AddExtraIDETargets` (Visual
+                // Studio) add the targets of the project directories only. A
+                // target of another directory that the project also holds, such
+                // as a linked library of the parent project, is not one of them.
                 let mut dependencies: Vec<&TargetRef<'_>> =
                     targets_for_root_indexed(self.model, &project_indices.first_config_deps, root)
                         .into_iter()
+                        .filter(|&id| {
+                            self.model.target(id).is_some_and(|target| {
+                                self.model.ancestors(target.dir).any(|dir| dir == root)
+                            })
+                        })
                         .filter_map(|id| references.identities.get(&id))
                         .filter(|target| {
                             !target.abstract_target && !target.target.metadata.exclude_from_all

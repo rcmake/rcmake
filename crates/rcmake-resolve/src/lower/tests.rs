@@ -3380,6 +3380,68 @@ fn xcode_omits_apple_architecture_flags_only_from_codemodel_compile_fragments() 
 }
 
 #[test]
+fn xcode_codemodel_fragments_escape_toolchain_options_as_append_flag() -> TestResult {
+    let mut model = fixture("Darwin");
+    var(&mut model, "ENABLED_LANGUAGES", "C");
+    var(&mut model, "CMAKE_C_STANDARD_DEFAULT", "17");
+    var(&mut model, "CMAKE_C11_STANDARD_COMPILE_OPTION", "-std=c11");
+    var(
+        &mut model,
+        "CMAKE_C11_EXTENSION_COMPILE_OPTION",
+        "-std=gnu11",
+    );
+    var(&mut model, "CMAKE_C_FLAGS", "-DRAW=a.b");
+    var(&mut model, "CMAKE_COLOR_DIAGNOSTICS", "ON");
+    var(
+        &mut model,
+        "CMAKE_C_COMPILE_OPTIONS_COLOR_DIAGNOSTICS",
+        "-fdiagnostics-color=always",
+    );
+    let mut target = raw_target("lib", TargetKind::SharedLibrary);
+    target.props.set("C_STANDARD".into(), "11".into());
+    model.add_target(target.clone())?;
+    let config = ConfigId::default();
+    let group = CompileGroup {
+        language: "C".into(),
+        ..CompileGroup::default()
+    };
+    for (generator, expected) in [
+        (
+            rcmake_model::GeneratorKind::Ninja,
+            "-DRAW=a.b -std=gnu11 -fPIC -fdiagnostics-color=always",
+        ),
+        // `cmLocalXCodeGenerator::AppendFlagEscape` quotes the standard and
+        // the toolchain options, but the language flags stay as written.
+        (
+            rcmake_model::GeneratorKind::Xcode,
+            "-DRAW=a.b '-std=gnu11' -fPIC '-fdiagnostics-color=always'",
+        ),
+    ] {
+        model.generator = Some(generator);
+        let mut usage = crate::usage::UsageResolver::new(&model);
+        let (codemodel, _) =
+            super::codemodel_compile_info(&model, &target, &config, &group, &mut usage)?;
+        assert_eq!(codemodel, expected, "{generator:?}");
+        // A compile command that rcmake runs keeps the shell escape.
+        let (build, _, _) = super::compile::compile_arguments(
+            &model,
+            &target,
+            &config,
+            &group,
+            None,
+            b"/project/lib.c",
+            None,
+        )?;
+        let build = BString::from(build.join(&b' '));
+        assert!(
+            build.windows(11).any(|w| w == b" -std=gnu11"),
+            "{generator:?}: {build}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn final_rule_expansion_names_unknown_placeholders_but_keeps_generator_expressions() {
     let expanded = expand_rule_final(b"x $<CONFIG> dep-info=<DEP_FILE> -o <TARGET>", |key| {
         (key == b"TARGET").then(|| BString::from("app"))

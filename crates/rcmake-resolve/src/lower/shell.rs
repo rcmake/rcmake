@@ -46,6 +46,63 @@ pub fn cmake_posix_quote(argument: &[u8]) -> BString {
     result
 }
 
+/// Escape one flag as the Xcode generator does (`cmGlobalXCodeGenerator::AppendFlag`).
+///
+/// `cmLocalXCodeGenerator::AppendFlagEscape` uses this escape in place of the
+/// shell escape. A flag that contains one of ``"`~!@#$%^&*()+={}[]|:;"'<>,.? "``
+/// goes in single quotes. A single quote becomes `'\''` and a backslash becomes
+/// `\\`. For example, `-std=gnu++17` becomes `'-std=gnu++17'`. An empty flag
+/// gives an empty result.
+#[must_use]
+pub fn xcode_flag_escape(flag: &[u8]) -> BString {
+    const QUOTE: &[u8] = b"`~!@#$%^&*()+={}[]|:;\"'<>,.? ";
+    let quoted = flag.iter().any(|byte| QUOTE.contains(byte));
+    let mut result = BString::default();
+    if quoted {
+        result.push(b'\'');
+    }
+    for &byte in flag {
+        match byte {
+            b'\'' => result.extend_from_slice(b"'\\''"),
+            b'\\' => result.extend_from_slice(b"\\\\"),
+            _ => result.push(byte),
+        }
+    }
+    if quoted {
+        result.push(b'\'');
+    }
+    result
+}
+
+/// The escape that `cmLocalGenerator::AppendFlagEscape` applies to one flag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum FlagEscape {
+    /// The shell escape of the Makefile and Ninja generators.
+    #[default]
+    Shell,
+    /// The escape of `cmLocalXCodeGenerator` ([`xcode_flag_escape`]).
+    Xcode,
+}
+
+impl FlagEscape {
+    /// Return the escape of the File API compile and link fragments of `model`.
+    pub(crate) fn codemodel(model: &ProjectModel) -> Self {
+        if model.generator == Some(GeneratorKind::Xcode) {
+            Self::Xcode
+        } else {
+            Self::Shell
+        }
+    }
+
+    /// Escape one flag.
+    pub(crate) fn apply(self, flag: &[u8]) -> BString {
+        match self {
+            Self::Shell => quote(flag),
+            Self::Xcode => xcode_flag_escape(flag),
+        }
+    }
+}
+
 /// Return whether CMake passes a custom command argument to the shell as an operator.
 #[must_use]
 pub fn custom_shell_operator(argument: &[u8]) -> bool {
@@ -673,6 +730,42 @@ impl RuleExpander<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xcode_flag_escape_quotes_as_append_flag() {
+        for (flag, escaped) in [
+            ("-g", "-g"),
+            ("-fPIC", "-fPIC"),
+            ("-std=gnu++17", "'-std=gnu++17'"),
+            ("-Wno-c++98-compat", "'-Wno-c++98-compat'"),
+            ("-ffile-prefix-map=/src/=", "'-ffile-prefix-map=/src/='"),
+            ("-DNAME=\"Darwin\"", "'-DNAME=\"Darwin\"'"),
+            ("-DX=it's", "'-DX=it'\\''s'"),
+            ("a\\b", "a\\\\b"),
+            ("two words", "'two words'"),
+            ("", ""),
+        ] {
+            assert_eq!(xcode_flag_escape(flag.as_bytes()), escaped, "{flag}");
+        }
+    }
+
+    #[test]
+    fn codemodel_flag_escape_follows_the_generator() {
+        let mut model = ProjectModel::default();
+        for (generator, escaped) in [
+            (None, "-std=c11"),
+            (Some(GeneratorKind::Ninja), "-std=c11"),
+            (Some(GeneratorKind::Xcode), "'-std=c11'"),
+        ] {
+            model.generator = generator;
+            assert_eq!(
+                FlagEscape::codemodel(&model).apply(b"-std=c11"),
+                escaped,
+                "{generator:?}"
+            );
+        }
+        assert_eq!(FlagEscape::Shell.apply(b"a b"), "'a b'");
+    }
 
     #[test]
     fn expands_cuda_whole_and_target_compile_modes() -> Result<(), rcmake_model::ModelError> {

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use indexmap::IndexMap;
 use rcmake_base::{BString, Limits, list, path_lex::Lexical, truth::is_on};
 use rcmake_diag::{Backtrace, Frame, FrameKind};
-use rcmake_genex::EvalContext;
+use rcmake_genex::{ConfigId, EvalContext};
 use rcmake_model::{BT, GeneratorKind, PropertyMap, Target, TargetId, TargetKind, UsageField};
 use rcmake_resolve::{
     BuildStep, CompileGroup, InterfaceInclude, ResolvedTarget,
@@ -171,6 +171,8 @@ impl FileApi<'_, '_> {
                             object_languages.insert(language.clone());
                         }
                         if seen.insert(path.clone()) {
+                            let path = self.object_library_source(path, &target.config);
+                            seen.insert(path.clone());
                             sources.push(Source {
                                 path,
                                 trace: backtrace.clone(),
@@ -831,20 +833,7 @@ impl FileApi<'_, '_> {
                 define.value = BString::from(name);
             }
         }
-        // `cmLocalGenerator::GetIncludeDirectories` drops the implicit directories.
-        let key = [
-            b"CMAKE_",
-            language.as_slice(),
-            b"_IMPLICIT_INCLUDE_DIRECTORIES",
-        ]
-        .concat();
-        let implicit: BTreeSet<_> = self
-            .model
-            .definition(raw.dir, &key)
-            .into_iter()
-            .flat_map(|value| list::split(value, list::Empty::Drop))
-            .map(|path| include_identity(&path))
-            .collect();
+        let implicit = implicit_include_identities(self.model, raw.dir, &language);
         let mut includes = usage.collect_includes(target.id, &context).ok()?;
         includes.retain(|include| !implicit.contains(&include_identity(&include.path.value)));
         let group = CompileGroup {
@@ -1214,6 +1203,38 @@ fn can_compile_sources(raw: &Target) -> bool {
         )
 }
 
+/// Return the identities of the include directories that
+/// `cmLocalGenerator::GetIncludeDirectoriesImplicit` drops from the target
+/// include directories of `language` in `dir`.
+///
+/// These are the `CMAKE_<LANG>_IMPLICIT_INCLUDE_DIRECTORIES`, except for
+/// Fortran. For C, CXX, and CUDA, `/usr/include` is also dropped when an
+/// implicit directory ends with `/usr/include` but none is `/usr/include`. On
+/// macOS, the SDK holds `/usr/include` in this way.
+fn implicit_include_identities(
+    model: &rcmake_model::ProjectModel,
+    dir: rcmake_model::DirId,
+    language: &[u8],
+) -> BTreeSet<BString> {
+    if language == b"Fortran" {
+        return BTreeSet::new();
+    }
+    let key = [b"CMAKE_", language, b"_IMPLICIT_INCLUDE_DIRECTORIES"].concat();
+    let mut implicit: BTreeSet<BString> = model
+        .definition(dir, &key)
+        .into_iter()
+        .flat_map(|value| list::split(value, list::Empty::Drop))
+        .map(|path| include_identity(&path))
+        .collect();
+    if matches!(language, b"C" | b"CXX" | b"CUDA")
+        && !implicit.contains(b"/usr/include".as_slice())
+        && implicit.iter().any(|path| path.ends_with(b"/usr/include"))
+    {
+        implicit.insert(BString::from("/usr/include"));
+    }
+    implicit
+}
+
 /// Return the comparison identity of an include directory.
 fn include_identity(path: &[u8]) -> BString {
     let normalized = Lexical::new(path).normalize();
@@ -1238,7 +1259,56 @@ fn explicit_source_group(props: &PropertyMap) -> Option<&BString> {
     Some(group)
 }
 
+/// The object directory placeholder of the Xcode build system
+/// (`cmGlobalXCodeGenerator::ComputeTargetObjectDirectory`).
+const XCODE_OBJECT_DIR: &[u8] =
+    b"$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)/$(OBJECT_FILE_DIR_normal:base)/";
+
+/// Return the path of a `$<TARGET_OBJECTS>` object as the Xcode build system
+/// names it.
+///
+/// `TARGET_OBJECTS` evaluates the sources of a target for the build system.
+/// A generator without cross-configuration support then uses
+/// `cmGeneratorTarget::ObjectDirectory` with its placeholders, not the
+/// directory of one configuration. For example, with `config` `Debug`,
+/// `<bin>/build/lib.build/Debug/Objects-normal/arm64/a.o` becomes
+/// `<bin>/build/lib.build/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)/$(OBJECT_FILE_DIR_normal:base)/arm64/a.o`.
+/// `build` is `<bin>/build`. A path with another layout stays the same.
+fn xcode_object_source(path: BString, build: &[u8], config: &[u8]) -> BString {
+    let configured = path
+        .strip_prefix(build)
+        .and_then(|rest| rest.strip_prefix(b"/"))
+        .and_then(|rest| {
+            let slash = rest.iter().position(|&byte| byte == b'/')?;
+            let (target_dir, rest) = rest.split_at(slash);
+            let rest = rest
+                .strip_prefix(b"/")?
+                .strip_prefix(config)?
+                .strip_prefix(b"/Objects-normal/")?;
+            target_dir
+                .ends_with(b".build")
+                .then_some((target_dir, rest))
+        });
+    let Some((target_dir, rest)) = configured else {
+        return path;
+    };
+    [build, b"/", target_dir, b"/", XCODE_OBJECT_DIR, rest]
+        .concat()
+        .into()
+}
+
 impl FileApi<'_, '_> {
+    /// Return the File API path of an object that `$<TARGET_OBJECTS>` of a
+    /// target in `config` names (see [`xcode_object_source`]).
+    fn object_library_source(&self, path: BString, config: &ConfigId) -> BString {
+        if self.model.generator != Some(GeneratorKind::Xcode) {
+            return path;
+        }
+        let build =
+            Lexical::new(&self.model.dir(rcmake_model::DirId::ROOT).binary_dir).append(b"build");
+        xcode_object_source(path, &build, config.0.as_slice())
+    }
+
     /// Add the objects of the object library `dependency` as sources, in the
     /// order of `cmGeneratorTarget::GetObjectSources`: the objects of the
     /// precompiled header sources first, then the objects of the other sources.
@@ -1260,8 +1330,11 @@ impl FileApi<'_, '_> {
             .into_iter()
             .chain(dependency.compile_units.iter().map(|unit| &unit.object));
         for object in objects {
-            let path = Lexical::new(self.build).append(object);
-            if seen.insert(path.clone()) {
+            let configured = Lexical::new(self.build).append(object);
+            let path = self.object_library_source(configured.clone(), &dependency.config);
+            // Later source passes name the object by its configured path.
+            if seen.insert(configured) {
+                seen.insert(path.clone());
                 sources.push(Source {
                     path,
                     trace: trace.clone(),
@@ -1464,6 +1537,22 @@ impl CompileData {
         let error =
             |error: rcmake_resolve::ResolveError| GenError::Invalid(error.to_string().into());
         let mut group = group.clone();
+        if let Some(raw) = raw {
+            // An IDE generator keeps the implicit include directories in the
+            // compile groups, but the File API lists the target include
+            // directories of `cmLocalGenerator::GetIncludeDirectories`, which
+            // drops them. The source include directories stay.
+            let implicit = implicit_include_identities(api.model, raw.dir, &group.language);
+            if !implicit.is_empty() {
+                let source_includes = group.source_include_count.min(group.includes.len());
+                let mut index = 0;
+                group.includes.retain(|include| {
+                    index += 1;
+                    index <= source_includes
+                        || !implicit.contains(&include_identity(&include.path.value))
+                });
+            }
+        }
         let mut flags = Vec::new();
         let mut standard = None;
         if let Some(raw) = raw {
@@ -1541,9 +1630,19 @@ impl CompileData {
                 }
             }
         }
+        // `cmLocalGenerator::AppendCompileOptions` escapes each option with
+        // `AppendFlagEscape`, which `cmLocalXCodeGenerator` replaces with the
+        // Xcode flag escape.
+        let xcode = api.model.generator == Some(GeneratorKind::Xcode);
         let escape_flag = |flag: &BString| {
             flag.strip_prefix(b"SHELL:").map_or_else(
-                || rcmake_resolve::lower::cmake_posix_quote(flag),
+                || {
+                    if xcode {
+                        rcmake_resolve::lower::xcode_flag_escape(flag)
+                    } else {
+                        rcmake_resolve::lower::cmake_posix_quote(flag)
+                    }
+                },
                 BString::from,
             )
         };
@@ -1761,10 +1860,75 @@ impl CompileData {
 
 #[cfg(test)]
 mod tests {
-    use super::{SourceGroupMatcher, trace_order_for_graphs, trace_roots};
+    use super::{
+        SourceGroupMatcher, implicit_include_identities, trace_order_for_graphs, trace_roots,
+        xcode_object_source,
+    };
     use rcmake_base::BString;
     use rcmake_genex::ConfigId;
     use rcmake_resolve::{BuildGraph, BuildStep, CustomStep};
+
+    #[test]
+    fn xcode_object_sources_use_the_build_system_object_directory() {
+        let build = b"/b/build".as_slice();
+        let object =
+            |path: &str, config: &str| xcode_object_source(path.into(), build, config.as_bytes());
+        assert_eq!(
+            object("/b/build/lib.build/Debug/Objects-normal/arm64/a.o", "Debug"),
+            "/b/build/lib.build/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)/$(OBJECT_FILE_DIR_normal:base)/arm64/a.o"
+        );
+        // Another configuration, another layout, or another tree stays the same.
+        for (path, config) in [
+            (
+                "/b/build/lib.build/Release/Objects-normal/arm64/a.o",
+                "Debug",
+            ),
+            ("/b/build/lib.build/Debug/Objects/arm64/a.o", "Debug"),
+            ("/b/build/lib/Debug/Objects-normal/arm64/a.o", "Debug"),
+            ("/b/CMakeFiles/lib.dir/a.o", "Debug"),
+            ("/c/build/lib.build/Debug/Objects-normal/arm64/a.o", "Debug"),
+        ] {
+            assert_eq!(object(path, config), path, "{path}");
+        }
+    }
+
+    #[test]
+    fn implicit_include_identities_follow_get_include_directories_implicit() {
+        use rcmake_model::{DirId, ProjectModel};
+
+        let sdk = "/SDKs/MacOSX.sdk/usr/include";
+        let mut model = ProjectModel::default();
+        for language in ["C", "CXX", "OBJC", "Fortran"] {
+            model.dir_mut(DirId::ROOT).vars.insert(
+                format!("CMAKE_{language}_IMPLICIT_INCLUDE_DIRECTORIES").into(),
+                format!("{sdk}/;/clang/include").into(),
+            );
+        }
+        let identities = |language: &str| -> Vec<BString> {
+            implicit_include_identities(&model, DirId::ROOT, language.as_bytes())
+                .into_iter()
+                .collect()
+        };
+        // The SDK holds `/usr/include`, so C and C++ also drop `/usr/include`.
+        assert_eq!(
+            identities("C"),
+            [
+                BString::from("/SDKs/MacOSX.sdk/usr/include"),
+                "/clang/include".into(),
+                "/usr/include".into()
+            ]
+        );
+        assert_eq!(identities("CXX"), identities("C"));
+        assert_eq!(
+            identities("OBJC"),
+            [
+                BString::from("/SDKs/MacOSX.sdk/usr/include"),
+                "/clang/include".into()
+            ]
+        );
+        assert!(identities("Fortran").is_empty());
+        assert!(identities("Swift").is_empty());
+    }
 
     #[test]
     fn source_group_matcher_handles_cmake_bracket_class_and_bounds_work() {

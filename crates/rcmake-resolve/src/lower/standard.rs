@@ -1,13 +1,13 @@
 //! Language standards and compile feature requirements.
 
-use rcmake_base::{BString, list, shell::quote, truth};
+use rcmake_base::{BString, list, truth};
 use rcmake_diag::{
     Backtrace, Diagnostic, Effect, Location, MessageKind, PolicyId, PolicyStatus, RenderOptions,
     render,
 };
 use rcmake_model::{BT, DirId, ProjectModel, Target};
 
-use super::shell::join_words;
+use super::shell::{FlagEscape, join_words};
 use super::{definition, target_property};
 use crate::ResolveError;
 
@@ -262,12 +262,35 @@ pub(crate) fn checked_standard_flag(
     language: &[u8],
     required: Option<&[u8]>,
 ) -> Result<Option<BString>, ResolveError> {
+    escaped_standard_flag(model, target, language, required, FlagEscape::Shell)
+}
+
+/// Select the standard flag and escape each of its options with `escape`, as
+/// `cmLocalGenerator::AddCompilerRequirementFlag` does with `AppendFlagEscape`.
+pub(super) fn escaped_standard_flag(
+    model: &ProjectModel,
+    target: &Target,
+    language: &[u8],
+    required: Option<&[u8]>,
+    escape: FlagEscape,
+) -> Result<Option<BString>, ResolveError> {
+    let options = standard_option_list(model, target, language, required)?;
+    Ok(options.map(|options| standard_options(&options, escape)))
+}
+
+/// Return the unescaped option list of the selected standard flag.
+fn standard_option_list(
+    model: &ProjectModel,
+    target: &Target,
+    language: &[u8],
+    required: Option<&[u8]>,
+) -> Result<Option<BString>, ResolveError> {
     let new_policy = target.policies.policies.get(PolicyId::new(128)) == PolicyStatus::New;
     if matches!(language, b"CUDA" | b"HIP") {
         return device_standard_flag(model, target, language, required, new_policy);
     }
     if let Some(flag) = explicit_standard_flag(model, target, language, new_policy)? {
-        return Ok((!flag.is_empty()).then(|| standard_options(flag)));
+        return Ok((!flag.is_empty()).then(|| flag.clone()));
     }
     Ok(other_standard_flag(
         model, target, language, required, new_policy,
@@ -452,7 +475,7 @@ fn other_standard_flag(
         )
     });
     if let Some(flag) = flag {
-        return (!flag.is_empty()).then(|| standard_options(flag));
+        return (!flag.is_empty()).then(|| flag.clone());
     }
     let dialect: &[u8] = match (language, extensions) {
         (b"CXX" | b"OBJCXX", true) => b"gnu++",
@@ -577,7 +600,7 @@ fn device_standard_flag(
         } else {
             None
         };
-        return Ok(flag.map(|flag| standard_options(flag)));
+        return Ok(flag.cloned());
     };
     let req_prop = [language, b"_STANDARD_REQUIRED"].concat();
     if target
@@ -594,7 +617,7 @@ fn device_standard_flag(
                 target.name, BString::from(standard), BString::from(compiler)
             ).into())
         })?;
-        return Ok(Some(standard_options(flag)));
+        return Ok(Some(flag.clone()));
     }
     let (Some(requested), Some(default_rank)) = (rank(language, standard), default_rank) else {
         return Err(ResolveError::Message(
@@ -615,14 +638,14 @@ fn device_standard_flag(
             .rev()
             .find_map(|level| lang_option(level))
     };
-    Ok(flag.map(|flag| standard_options(flag)))
+    Ok(flag.cloned())
 }
 
-fn standard_options(flag: &[u8]) -> BString {
+fn standard_options(flag: &[u8], escape: FlagEscape) -> BString {
     join_words(
         list::split(flag, list::Empty::Drop)
             .into_iter()
-            .map(|flag| quote(&flag)),
+            .map(|flag| escape.apply(&flag)),
     )
 }
 

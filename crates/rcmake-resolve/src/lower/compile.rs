@@ -15,10 +15,11 @@ use super::artifacts::{compile_pdb, is_darwin};
 use super::launcher;
 use super::pch::PchFlags;
 use super::policy_flags::Flags;
+use super::shell::FlagEscape;
 use super::shell::{
     cmd_rule_value, join_words, raw_flags, rule_invocations, rule_invocations_with_flags,
 };
-use super::standard::{LanguageStandard, checked_standard_flag, codemodel_standard};
+use super::standard::{LanguageStandard, codemodel_standard, escaped_standard_flag};
 use super::{definition, expand_rule, join, object_path, without_trailing_slashes};
 use crate::{
     ArtifactSet, BuildStep, CompileGroup, CompileUnit, ResolveError, usage::UsageResolver,
@@ -222,9 +223,16 @@ fn compile_flag_parts(
         language_flags(model, target, config, language)
     };
     let language_count = leading.len();
-    let standard = checked_standard_flag(model, target, language, required_standard)?;
+    // `cmLocalXCodeGenerator::AppendFlagEscape` escapes the toolchain options
+    // of the File API fragments with the Xcode flag escape.
+    let escape = if for_codemodel {
+        FlagEscape::codemodel(model)
+    } else {
+        FlagEscape::Shell
+    };
+    let standard = escaped_standard_flag(model, target, language, required_standard, escape)?;
     leading.extend(standard);
-    let policy = Flags::new(model, target, language);
+    let policy = Flags::new(model, target, language).with_escape(escape);
     let ipo = if language == b"CUDA" {
         super::cuda::arch::ipo_enabled(model, target, config, language)
     } else {
