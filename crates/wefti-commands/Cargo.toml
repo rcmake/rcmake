@@ -1,0 +1,40 @@
+[package]
+name = "wefti-commands"
+description = "Built-in CMake 4.5.1 command families organized into disjoint submodules."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["native", "archive"]
+native = ["dep:wefti-store", "dep:wefti-fetch", "wefti-fetch/native", "wefti-eval/replay"]
+archive = ["dep:wefti-archive"]
+
+[dependencies]
+indexmap.workspace = true
+jiff.workspace = true
+wefti-archive = { workspace = true, optional = true }
+wefti-base.workspace = true
+wefti-build.workspace = true
+wefti-cps.workspace = true
+wefti-diag.workspace = true
+wefti-eval.workspace = true
+wefti-expr.workspace = true
+wefti-genex.workspace = true
+wefti-host.workspace = true
+wefti-instrument.workspace = true
+wefti-json.workspace = true
+wefti-model.workspace = true
+wefti-regex.workspace = true
+wefti-resolve.workspace = true
+wefti-syntax.workspace = true
+
+[target.'cfg(any(unix, windows))'.dependencies]
+wefti-store = { workspace = true, optional = true }
+wefti-fetch = { workspace = true, optional = true }
+
+[lints]
+workspace = true

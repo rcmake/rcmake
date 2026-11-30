@@ -1,37 +1,37 @@
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
 
-# Shell completions for rcmake
+# Shell completions for wefti
 
-These completion scripts cover `rcmake` configure options, `--build`, `--install`, `--workflow`, and `-E` subcommands. They also cover native rcmake extensions, including `explain`, `--diagnostics`, `--profile`, `--hermetic`, `--fetch-lock`, and `--no-probe-cache`.
+These completion scripts cover `wefti` configure options, `--build`, `--install`, `--workflow`, and `-E` subcommands. They also cover native wefti extensions, including `explain`, `--diagnostics`, `--profile`, `--hermetic`, `--fetch-lock`, and `--no-probe-cache`.
 
 ## Bash
 
-Install the completion script for your user account, or source `completions/rcmake.bash` directly from `~/.bashrc`.
+Install the completion script for your user account, or source `completions/wefti.bash` directly from `~/.bashrc`.
 
 ```sh
-mkdir -p ~/.local/share/bash-completion/completions && cp completions/rcmake.bash ~/.local/share/bash-completion/completions/rcmake
+mkdir -p ~/.local/share/bash-completion/completions && cp completions/wefti.bash ~/.local/share/bash-completion/completions/wefti
 ```
 
 ## Zsh
 
-Copy `_rcmake` into a directory on `$fpath`, then reload completions with `compinit`.
+Copy `_wefti` into a directory on `$fpath`, then reload completions with `compinit`.
 
 ```sh
-mkdir -p ~/.zsh/completions && cp completions/_rcmake ~/.zsh/completions/_rcmake && echo 'fpath=(~/.zsh/completions $fpath); autoload -Uz compinit && compinit' >> ~/.zshrc
+mkdir -p ~/.zsh/completions && cp completions/_wefti ~/.zsh/completions/_wefti && echo 'fpath=(~/.zsh/completions $fpath); autoload -Uz compinit && compinit' >> ~/.zshrc
 ```
 
 ## Fish
 
-Copy `rcmake.fish` into your Fish completions directory.
+Copy `wefti.fish` into your Fish completions directory.
 
 ```fish
-mkdir -p ~/.config/fish/completions && cp completions/rcmake.fish ~/.config/fish/completions/rcmake.fish
+mkdir -p ~/.config/fish/completions && cp completions/wefti.fish ~/.config/fish/completions/wefti.fish
 ```
 
 ## PowerShell
 
-Dot-source `rcmake.ps1` from your PowerShell `$PROFILE`.
+Dot-source `wefti.ps1` from your PowerShell `$PROFILE`.
 
 ```powershell
-New-Item -ItemType Directory -Force -Path (Split-Path $PROFILE) | Out-Null; Add-Content -Path $PROFILE -Value ". `"$((Resolve-Path completions/rcmake.ps1).Path)`""
+New-Item -ItemType Directory -Force -Path (Split-Path $PROFILE) | Out-Null; Add-Content -Path $PROFILE -Value ". `"$((Resolve-Path completions/wefti.ps1).Path)`""
 ```

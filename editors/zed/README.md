@@ -1,16 +1,16 @@
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
-# Rcmake (CMake) for Zed
+# Wefti (CMake) for Zed
 
-This extension adds CMake support from [rcmake](https://github.com/rcmake/rcmake) to the [Zed](https://zed.dev/) editor.
+This extension adds CMake support from [wefti](https://github.com/wefti/wefti) to the [Zed](https://zed.dev/) editor.
 
 - Syntax highlighting, bracket matching, indentation, and outline for `CMakeLists.txt`, `*.cmake`, and `*.cmake.in` files.
-- Hover, completion, go to definition, diagnostics, quick fixes, and formatting from the `rcmake-lsp` language server.
+- Hover, completion, go to definition, diagnostics, quick fixes, and formatting from the `wefti-lsp` language server.
 
 ## Install
 
 Install it as a development extension. Zed needs a Rust toolchain from [rustup](https://rustup.rs/) to build it.
 
-1. Clone the rcmake repository.
+1. Clone the wefti repository.
 2. In Zed, run `zed: install dev extension` from the command palette.
 3. Select the `editors/zed` directory.
 
@@ -20,10 +20,10 @@ Disable other CMake extensions, such as `neocmake`, to prevent duplicate results
 
 The extension needs no configuration. It looks for the server in this order:
 
-1. `lsp.rcmake-lsp.binary.path` in your Zed settings.
-2. `rcmake-lsp` on `PATH`.
-3. `rcmake` on `PATH`, started as `rcmake lsp --stdio`.
-4. A download of the latest [GitHub release](https://github.com/rcmake/rcmake/releases) into the extension work directory.
+1. `lsp.wefti-lsp.binary.path` in your Zed settings.
+2. `wefti-lsp` on `PATH`.
+3. `wefti` on `PATH`, started as `wefti lsp --stdio`.
+4. A download of the latest [GitHub release](https://github.com/wefti/wefti/releases) into the extension work directory.
 
 The download supports macOS, Linux, and Windows on x86-64 and ARM64, when the release has an archive for your platform. The extension keeps the bundled CMake modules next to the server.
 
@@ -34,8 +34,8 @@ All keys are optional.
 ```json
 {
   "lsp": {
-    "rcmake-lsp": {
-      "binary": { "path": "/absolute/path/to/rcmake-lsp" },
+    "wefti-lsp": {
+      "binary": { "path": "/absolute/path/to/wefti-lsp" },
       "initialization_options": { "configurePreset": "dev" },
       "settings": { "configurePreset": "dev" }
     }

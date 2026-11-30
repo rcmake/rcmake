@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Compare configure performance of staged Rcmake and CMake 4.5.1.
+"""Compare configure performance of staged Wefti and CMake 4.5.1.
 
-Source env/env.sh, then run this script with --rcmake and --oracle.
+Source env/env.sh, then run this script with --wefti and --oracle.
 Use --projects synthetic zlib to include a local conformance/corpus/zlib
 checkout. Each run uses a private source copy and build directory.
 Use --scenario all to run all configure scenarios.
@@ -52,7 +52,7 @@ except ImportError:
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "conformance/corpus"
 ORACLE_VERSION = "4.5.1"
-TOOLS = ("rcmake", "oracle")
+TOOLS = ("wefti", "oracle")
 PHASES = ("cold configure", "warm probe-cache configure",
           "no-op reconfigure", "single-file touch reconfigure")
 COLD, WARM_PROBE, NO_OP, ROOT_TOUCH = PHASES
@@ -69,7 +69,7 @@ REGISTRY_FLAGS = (
     "-DCMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY=FALSE",
     "-DCMAKE_EXPORT_NO_PACKAGE_REGISTRY=ON",
 )
-LEAF_MARKER = "RCMAKE_M6_BENCH_LEAF_EDIT"
+LEAF_MARKER = "WEFTI_M6_BENCH_LEAF_EDIT"
 LEAF_EDITS = {
     # Set a variable that nothing reads. The targets do not change.
     "inert": f"\nset({LEAF_MARKER} 1)\n",
@@ -126,9 +126,9 @@ class Sample:
 
 def benchmark_env(inherited):
     """Remove inherited caches and disable ccache in each child process."""
-    ignored = ("CMAKE_", "CTEST_", "CPACK_", "RCMAKE_", "GIT_", "CCACHE_", "SCCACHE_")
+    ignored = ("CMAKE_", "CTEST_", "CPACK_", "WEFTI_", "GIT_", "CCACHE_", "SCCACHE_")
     env = {key: value for key, value in inherited.items()
-           if (not key.startswith(ignored) or key == "RCMAKE_VENDORED_DATA_ROOT")
+           if (not key.startswith(ignored) or key == "WEFTI_VENDORED_DATA_ROOT")
            and key not in {"MAKEFLAGS", "PWD"}}
     env.update(LC_ALL="C", COPYFILE_DISABLE="1", CCACHE_DISABLE="1")
     if "PATH" in env:
@@ -275,8 +275,8 @@ def select_projects(names, scratch, directories, probes):
 
 
 def with_store(env, store):
-    """Use only the trial's local store for Rcmake."""
-    return {**env, "RCMAKE_CACHE_DIR": str(store), "RCMAKE_PROBE_CACHE_DIR": str(store)}
+    """Use only the trial's local store for Wefti."""
+    return {**env, "WEFTI_CACHE_DIR": str(store), "WEFTI_PROBE_CACHE_DIR": str(store)}
 
 
 def configure_sample(binary, source, build, configure_args, work, generator, env, timeout,
@@ -354,7 +354,7 @@ def select_common_leaf(binaries, project, work, generator, env, timeout):
         if sample.error:
             raise ValueError(f"Cannot discover leaves for {tool}. {sample.error}")
         leaves[tool] = shared_leaves(source, build)
-    common = sorted(leaves["rcmake"].keys() & leaves["oracle"].keys())
+    common = sorted(leaves["wefti"].keys() & leaves["oracle"].keys())
     if not common:
         raise ValueError("The codemodels have no common non-root leaf.")
     leaf = next((path for path in common if all(lane[path].targets for lane in leaves.values())),
@@ -428,15 +428,15 @@ def configure_runs(binary, project, work, generator, env, timeout, *, synthetic,
     unavailable = unavailable or {}
     log = None
     if WARM_PROBE in cases and WARM_PROBE not in unavailable:
-        env = observe_compilers(work, {**env, "RCMAKE_PROBE_JOBS": "1"}, intervals=False)
-        log = Path(env["RCMAKE_M6_PROBE_LOG"])
+        env = observe_compilers(work, {**env, "WEFTI_PROBE_JOBS": "1"}, intervals=False)
+        log = Path(env["WEFTI_M6_PROBE_LOG"])
     trace = work / "leaf-trace.jsonl"
     trace_args = []
     if leaf_pair:
         leaf, control = leaf_pair
         query_codemodel(cold)
         if replay_evidence:
-            env["RCMAKE_MEASURE_REPLAY"] = "1"
+            env["WEFTI_MEASURE_REPLAY"] = "1"
         elif not timed:
             trace_args = ["--trace-format=json-v1", f"--trace-redirect={trace}",
                           f"--trace-source={source / leaf}", f"--trace-source={source / control}"]
@@ -575,7 +575,7 @@ def fetch_fixture(root, env, timeout):
     (git / "CMakeLists.txt").write_text("add_library(git_dep INTERFACE)\n")
     for args in (["init", "--quiet", "--template=", "--object-format=sha1"],
                  ["add", "CMakeLists.txt"],
-                 ["-c", "user.name=Rcmake benchmark", "-c", "user.email=benchmark@example.invalid",
+                 ["-c", "user.name=Wefti benchmark", "-c", "user.email=benchmark@example.invalid",
                   "commit", "--quiet", "--no-gpg-sign", "-m", "Add fixture"],
                  ["rev-parse", "HEAD"]):
         result = run_command(["git", *args], git, timeout, env)
@@ -603,7 +603,7 @@ def fetch_runs(binary, fixture, work, generator, env, timeout, *, offline, timed
     """Run a fresh fetch followed by an offline reuse or another fresh fetch."""
     source, origins = fixture
     store = work / "store"
-    env = with_store({**trial_env(env, work), "RCMAKE_FETCH_PREFETCH": "1"}, store)
+    env = with_store({**trial_env(env, work), "WEFTI_FETCH_PREFETCH": "1"}, store)
     args = (binary, source)
     cold = configure_sample(*args, work / "cold", [], work, generator, env, timeout, timed=timed)
     if cold.error:
@@ -617,7 +617,7 @@ def fetch_runs(binary, fixture, work, generator, env, timeout, *, offline, timed
                 hidden = origin.with_suffix(origin.suffix + ".hidden")
                 origin.rename(hidden)
                 restore.callback(hidden.rename, origin)
-            env = {**env, "RCMAKE_FETCH_OFFLINE": "1"}
+            env = {**env, "WEFTI_FETCH_OFFLINE": "1"}
         warm = configure_sample(*args, work / "warm", [], work, generator, env, timeout, timed=timed)
     warm.fetch_origins_hidden = offline and not warm.error
     return {COLD_FETCH: cold, WARM_FETCH: warm}
@@ -630,14 +630,14 @@ def preflight(binaries, project, cases, work, generator, env, timeout, *, synthe
     unavailable = {}
     leaf_pair = None
     if WARM_FETCH in cases:
-        sample = fetch_runs(binaries["rcmake"], project, work, generator, env, timeout,
+        sample = fetch_runs(binaries["wefti"], project, work, generator, env, timeout,
                             offline=True, timed=False)[WARM_FETCH]
         if not sample.fetch_origins_hidden:
             unavailable[WARM_FETCH] = sample.unavailable or sample.error or "Offline fetch was not verified."
     if WARM_PROBE in cases:
         lane = work / "probe"
         lane.mkdir()
-        sample = configure_runs(binaries["rcmake"], project, lane, generator, env, timeout,
+        sample = configure_runs(binaries["wefti"], project, lane, generator, env, timeout,
                                 synthetic=synthetic, cases=(COLD, WARM_PROBE),
                                 timed=False, cxx_headers=cxx_headers)[WARM_PROBE]
         if sample.error or not sample.probe_hits:
@@ -651,12 +651,12 @@ def preflight(binaries, project, cases, work, generator, env, timeout, *, synthe
                 sample = configure_runs(binary, project, lane, generator, env, timeout,
                                         synthetic=synthetic, cases=(COLD, INCREMENTAL_LEAF),
                                         leaf_pair=leaf_pair, timed=False,
-                                        replay_evidence=tool == "rcmake",
+                                        replay_evidence=tool == "wefti",
                                         leaf_edit=leaf_edit)[INCREMENTAL_LEAF]
                 if sample.error or not sample.edited_leaf_executed:
                     raise ValueError(sample.error or f"{tool} did not execute the leaf edit.")
-                if tool == "rcmake" and not sample.replayed_regions:
-                    raise ValueError("Rcmake did not replay the unchanged region in the untimed configure.")
+                if tool == "wefti" and not sample.replayed_regions:
+                    raise ValueError("Wefti did not replay the unchanged region in the untimed configure.")
                 if tool == "oracle" and not sample.control_executed:
                     raise ValueError("CMake did not execute the unchanged control.")
         except (OSError, ValueError, KeyError, TypeError, StopIteration) as error:
@@ -752,19 +752,19 @@ def result_row(project, case, by_tool, cold):
     row = {"project": project, "case": case, **{
         tool: summarize(by_tool[tool][case]) for tool in TOOLS
     }}
-    rcmake, oracle = (row[tool] for tool in TOOLS)
+    wefti, oracle = (row[tool] for tool in TOOLS)
     def ratio(baseline):
         if baseline and not any(item["failures"] or item["unavailable"]
-                                for item in (baseline, rcmake)):
-            return baseline["median_ms"] / rcmake["median_ms"]
+                                for item in (baseline, wefti)):
+            return baseline["median_ms"] / wefti["median_ms"]
         return None
 
     row["speedup"] = ratio(oracle)
-    baseline = summarize(by_tool["rcmake"][cold]) if cold else None
+    baseline = summarize(by_tool["wefti"][cold]) if cold else None
     row["cold_speedup"] = ratio(baseline)
     if case == WARM_FETCH:
         row["oracle_case"] = "Fresh fetch with visible origins"
-        row["rcmake_case"] = "Offline fetch from cache"
+        row["wefti_case"] = "Offline fetch from cache"
         row["cache_speedup"] = row["cold_speedup"]
     return row
 
@@ -775,7 +775,7 @@ def scenario_gate(row):
         return {"passed": passed, "status": "pass" if passed else "fail", "detail": detail}
 
     case = row["case"]
-    samples = row["rcmake"]["samples"]
+    samples = row["wefti"]["samples"]
     for tool in TOOLS:
         reason = next((sample["unavailable"] for sample in row[tool]["samples"]
                        if sample.get("unavailable")), None)
@@ -800,7 +800,7 @@ def scenario_gate(row):
             return status(False, "A run did not replay the unchanged region.")
         if not all(sample.get("control_executed") for sample in oracle):
             return status(False, "CMake did not execute the unchanged control.")
-        return status(row["rcmake"]["p95_ms"] < 100, "Target Rcmake p95 below 100 ms.")
+        return status(row["wefti"]["p95_ms"] < 100, "Target Wefti p95 below 100 ms.")
     return status(all(sample.get("fetch_origins_hidden") for sample in samples),
                   "Require an offline configure from the archive and Git caches with both origins hidden.")
 
@@ -814,7 +814,7 @@ def markdown(report):
         "# Configure benchmark", "",
         f"Runs per tool {meta['runs']} on {meta['system']} {meta['machine']}. "
         f"Generator {meta['generator']}. Timeout {meta['timeout_seconds']:g} s per command.",
-        f"Rcmake profile {meta['rcmake_profile']}. Load average {meta['load_average'][0]:.2f} "
+        f"Wefti profile {meta['wefti_profile']}. Load average {meta['load_average'][0]:.2f} "
         f"over one minute on {meta['cpus']} logical CPUs.",
         f"Hardware: {describe_hardware(meta.get('hardware', {}))}.",
         f"Leaf edit: {meta.get('leaf_edit', 'inert')}.",
@@ -822,7 +822,7 @@ def markdown(report):
         "Time columns show median and p95 in ms. "
         "With fewer than 20 runs, p95 is the slowest run. "
         "RSS is the largest peak resident set size among successful runs, in MiB. "
-        "Speedups divide the reference median by the Rcmake median.",
+        "Speedups divide the reference median by the Wefti median.",
         "",
         "Cold configure starts with an empty build directory and probe cache. "
         "Warm probe and FetchContent runs use a fresh build directory and the same store. "
@@ -834,11 +834,11 @@ def markdown(report):
         "The environment sets CCACHE_DISABLE=1 and removes SCCACHE_* and CMAKE_*_COMPILER_LAUNCHER. "
         "Configure disables package registries.",
         "The warm fetch CMake timing is a fresh fetch with visible origins. "
-        "The within-Rcmake ratio is the cache speedup.",
+        "The within-Wefti ratio is the cache speedup.",
         f"Default tool paths. {toolchain_paths or 'None found.'}",
         f"Toolchain environment overrides. {toolchain_env or 'None.'}",
         "",
-        "| Project | Case | Rcmake median / p95 | CMake 4.5.1 median / p95 | Rcmake RSS | CMake RSS | vs CMake | vs Rcmake cold | Gate |",
+        "| Project | Case | Wefti median / p95 | CMake 4.5.1 median / p95 | Wefti RSS | CMake RSS | vs CMake | vs Wefti cold | Gate |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     details = []
@@ -874,8 +874,8 @@ def markdown(report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rcmake", type=Path, default=ROOT / "target/stage/bin/rcmake")
-    parser.add_argument("--oracle", type=Path, default=os.environ.get("RCMAKE_ORACLE_CMAKE"))
+    parser.add_argument("--wefti", type=Path, default=ROOT / "target/stage/bin/wefti")
+    parser.add_argument("--oracle", type=Path, default=os.environ.get("WEFTI_ORACLE_CMAKE"))
     parser.add_argument("--projects", nargs="+", default=["synthetic"],
                         help="Project names under conformance/corpus, synthetic, or cxx-headers. "
                              "Warm fetch uses its own fixture.")
@@ -907,9 +907,9 @@ def main():
     selected = set(SCENARIOS if "all" in requested else requested)
     scenarios = [phase for name, phase in SCENARIOS.items() if name in selected]
     phases = (COLD, *(phase for phase in scenarios if phase != WARM_FETCH)) if selected else PHASES
-    binaries = {"rcmake": args.rcmake.absolute(), "oracle": args.oracle.absolute()}
-    if binaries["rcmake"].name != "rcmake":
-        parser.error("Use an executable named rcmake for the Native benchmark.")
+    binaries = {"wefti": args.wefti.absolute(), "oracle": args.oracle.absolute()}
+    if binaries["wefti"].name != "wefti":
+        parser.error("Use an executable named wefti for the Native benchmark.")
     ctests = {tool: path.with_name("ctest") for tool, path in binaries.items()}
     for path in (*binaries.values(), *(ctests.values() if not selected else ())):
         if not path.is_file() or not os.access(path, os.X_OK):
@@ -922,17 +922,17 @@ def main():
     probes = 24 if not args.quick and WARM_PROBE in phases else 1
     fetch_env = {**env, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     rows = []
-    with tempfile.TemporaryDirectory(prefix="rcmake-bench-configure-", dir="/tmp") as temp:
+    with tempfile.TemporaryDirectory(prefix="wefti-bench-configure-", dir="/tmp") as temp:
         scratch = Path(temp).resolve()
         sample, version = measure([binaries["oracle"], "--version"], scratch, env, timeout)
         if sample.error:
             raise ValueError(f"Cannot read the oracle version. {sample.error}")
         if f"cmake version {ORACLE_VERSION}" not in version.splitlines():
             raise ValueError(f"The oracle must report CMake version {ORACLE_VERSION}.")
-        sample, version = measure([binaries["rcmake"], "--version"], scratch, env, timeout)
+        sample, version = measure([binaries["wefti"], "--version"], scratch, env, timeout)
         if sample.error:
-            raise ValueError(f"Cannot read the Rcmake version. {sample.error}")
-        rcmake_version = version.splitlines()[:2]
+            raise ValueError(f"Cannot read the Wefti version. {sample.error}")
+        wefti_version = version.splitlines()[:2]
         projects = select_projects(args.projects, scratch, directories, probes) if len(phases) > 1 else {}
         inputs = utility_inputs(scratch, args.quick) if not selected else None
         workloads = [(name, project, phases, {}) for name, project in projects.items()]
@@ -974,7 +974,7 @@ def main():
                             samples = {case: Sample(unavailable=unavailable[case]) for case in cases}
                         else:
                             samples = fetch_runs(binaries[tool], project, work, generator, fetch_env,
-                                                 timeout, offline=tool == "rcmake")
+                                                 timeout, offline=tool == "wefti")
                     else:
                         samples = configure_runs(binaries[tool], project, work, generator, env,
                                                  timeout, synthetic=name == "synthetic", cases=cases,
@@ -986,7 +986,7 @@ def main():
                             evidence = configure_runs(
                                 binaries[tool], project, verify, generator, env, timeout,
                                 synthetic=name == "synthetic", cases=(COLD, INCREMENTAL_LEAF),
-                                leaf_pair=leaf_pair, timed=False, replay_evidence=tool == "rcmake",
+                                leaf_pair=leaf_pair, timed=False, replay_evidence=tool == "wefti",
                                 leaf_edit=args.leaf_edit,
                             )[INCREMENTAL_LEAF]
                             leaf_sample = samples[INCREMENTAL_LEAF]
@@ -1021,8 +1021,8 @@ def main():
             "scenarios": [name for name in SCENARIOS if name in selected],
             "ctest_jobs": 4 if inputs else None, "ctest_tests": inputs[-1] if inputs else None,
             "oracle_version": ORACLE_VERSION,
-            "rcmake_version": rcmake_version,
-            "rcmake_profile": next((part for part in reversed(binaries["rcmake"].resolve().parts)
+            "wefti_version": wefti_version,
+            "wefti_profile": next((part for part in reversed(binaries["wefti"].resolve().parts)
                                     if part in {"release", "debug"}), "unknown"),
             "binaries": {tool: str(path) for tool, path in binaries.items()},
             "toolchain_env": {key: env[key] for key in (
@@ -1035,7 +1035,7 @@ def main():
                 "CCACHE_DISABLE": env["CCACHE_DISABLE"],
                 "SCCACHE_*": "unset", "CMAKE_*_COMPILER_LAUNCHER": "unset",
                 "HOME": "private per trial", "XDG_CACHE_HOME": "private per trial",
-                "RCMAKE_CACHE_DIR": "private per trial", "RCMAKE_PROBE_CACHE_DIR": "private per trial",
+                "WEFTI_CACHE_DIR": "private per trial", "WEFTI_PROBE_CACHE_DIR": "private per trial",
                 "package_registry_flags": REGISTRY_FLAGS,
             },
             "projects": {name: {"source": name if name in ("synthetic", CXX_HEADERS) else str(source),

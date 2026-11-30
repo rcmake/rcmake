@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Acceptance verifier for the rcmake CLI UX polish criteria."""
+"""Acceptance verifier for the wefti CLI UX polish criteria."""
 
 from __future__ import annotations
 
@@ -91,17 +91,17 @@ def _select_generator() -> str:
     return "Unix Makefiles"
 
 
-def _clean_env(rcmake: Path, cache_dir: Path) -> dict[str, str]:
+def _clean_env(wefti: Path, cache_dir: Path) -> dict[str, str]:
     env = {
         key: value
         for key, value in os.environ.items()
-        if not key.startswith("RCMAKE_") or key == "RCMAKE_VENDORED_DATA_ROOT"
+        if not key.startswith("WEFTI_") or key == "WEFTI_VENDORED_DATA_ROOT"
     }
-    if "RCMAKE_VENDORED_DATA_ROOT" in env:
-        env["RCMAKE_VENDORED_DATA_ROOT"] = str(Path(env["RCMAKE_VENDORED_DATA_ROOT"]).resolve())
+    if "WEFTI_VENDORED_DATA_ROOT" in env:
+        env["WEFTI_VENDORED_DATA_ROOT"] = str(Path(env["WEFTI_VENDORED_DATA_ROOT"]).resolve())
     elif os.name == "nt":
-        env["RCMAKE_VENDORED_DATA_ROOT"] = str(rcmake.parent.parent / "share" / "cmake-4.5")
-    env["RCMAKE_CACHE_DIR"] = str(cache_dir)
+        env["WEFTI_VENDORED_DATA_ROOT"] = str(wefti.parent.parent / "share" / "cmake-4.5")
+    env["WEFTI_CACHE_DIR"] = str(cache_dir)
     env["NO_COLOR"] = "1"
     return env
 
@@ -230,7 +230,7 @@ def eval_hermetic(
     strict_clean: CommandCapture,
     warn_violations: CommandCapture,
     *,
-    env_var_name: str = "RCMAKE_UX_POLISH_UNDECLARED_ENV",
+    env_var_name: str = "WEFTI_UX_POLISH_UNDECLARED_ENV",
     forbidden_file_hint: str = "/etc/hosts",
 ) -> CheckResult:
     result = CheckResult(id="1-hermetic", name="Hermetic strict/warn usability")
@@ -272,14 +272,14 @@ def eval_hermetic(
     )
 
     bundled_spam = bool(
-        re.search(r"RCMAKE_HERMETIC_READ[^\n]*(?:share/cmake-[0-9.]+/Modules|/bin/(?:r?cmake))", warn_text)
+        re.search(r"WEFTI_HERMETIC_READ[^\n]*(?:share/cmake-[0-9.]+/Modules|/bin/(?:r?cmake))", warn_text)
     )
     omitted_match = re.search(r"Additional hermetic violations omitted:\s*([0-9]+)", warn_text)
     heavy_omission = omitted_match is not None and int(omitted_match.group(1)) > 20
     no_spam = warn_ok_rc and not bundled_spam and not heavy_omission
     spam_reasons: list[str] = []
     if bundled_spam:
-        spam_reasons.append("reported bundled Modules/binary as RCMAKE_HERMETIC_READ")
+        spam_reasons.append("reported bundled Modules/binary as WEFTI_HERMETIC_READ")
     if heavy_omission and omitted_match is not None:
         spam_reasons.append(f"omitted {omitted_match.group(1)} warnings")
     if not warn_ok_rc:
@@ -324,14 +324,14 @@ def eval_ctest_help(capture: CommandCapture) -> CheckResult:
 
 
 def eval_lsp_cli(help_cap: CommandCapture, version_cap: CommandCapture, *, max_seconds: float = 2.0) -> CheckResult:
-    result = CheckResult(id="3-lsp-cli", name="rcmake-lsp --help and --version")
+    result = CheckResult(id="3-lsp-cli", name="wefti-lsp --help and --version")
     help_text = strip_ansi(help_cap.stdout).strip()
     help_ok = (
         not help_cap.timed_out
         and help_cap.returncode == 0
         and help_cap.elapsed_seconds < max_seconds
         and bool(help_text)
-        and bool(re.search(r"usage|options|rcmake-lsp", help_text, re.IGNORECASE))
+        and bool(re.search(r"usage|options|wefti-lsp", help_text, re.IGNORECASE))
     )
     help_detail = (
         f"exited 0 in {help_cap.elapsed_seconds:.2f}s with help text"
@@ -349,7 +349,7 @@ def eval_lsp_cli(help_cap: CommandCapture, version_cap: CommandCapture, *, max_s
         and version_cap.returncode == 0
         and version_cap.elapsed_seconds < max_seconds
         and bool(ver_text)
-        and bool(re.search(r"rcmake-lsp|[0-9]+\.[0-9]+", ver_text, re.IGNORECASE))
+        and bool(re.search(r"wefti-lsp|[0-9]+\.[0-9]+", ver_text, re.IGNORECASE))
     )
     ver_detail = (
         f"exited 0 in {version_cap.elapsed_seconds:.2f}s with version text"
@@ -372,7 +372,7 @@ def eval_explain(
     *,
     cache_line: int = 3,
 ) -> CheckResult:
-    result = CheckResult(id="4-explain", name="rcmake explain signal-to-noise and accuracy")
+    result = CheckResult(id="4-explain", name="wefti explain signal-to-noise and accuracy")
 
     target_combined = strip_ansi(target_cap.combined)
     target_out = strip_ansi(target_cap.stdout)
@@ -818,47 +818,47 @@ def eval_branding(
     missing_source_cap: CommandCapture,
     empty_source_cap: CommandCapture,
 ) -> CheckResult:
-    result = CheckResult(id="8-branding", name="Consistent lowercase rcmake branding and zero CMake GUI text")
+    result = CheckResult(id="8-branding", name="Consistent lowercase wefti branding and zero CMake GUI text")
 
     help_text = strip_ansi(help_cap.stdout)
     usage_errors: list[str] = []
     if help_cap.returncode != 0:
-        usage_errors.append(f"rcmake --help rc={help_cap.returncode}")
-    if "Rcmake" in help_text:
-        usage_errors.append("found capitalized 'Rcmake' in rcmake --help")
-    if "rcmake [options]" not in help_text:
-        usage_errors.append("rcmake --help usage line does not show 'rcmake [options]'")
+        usage_errors.append(f"wefti --help rc={help_cap.returncode}")
+    if "Wefti" in help_text:
+        usage_errors.append("found capitalized 'Wefti' in wefti --help")
+    if "wefti [options]" not in help_text:
+        usage_errors.append("wefti --help usage line does not show 'wefti [options]'")
     result.subchecks.append(
         SubCheck(
             "8a-usage-branding",
             not usage_errors,
-            "rcmake --help uses lowercase rcmake branding" if not usage_errors else "; ".join(usage_errors),
+            "wefti --help uses lowercase wefti branding" if not usage_errors else "; ".join(usage_errors),
         )
     )
 
     prof_err = strip_ansi(profile_cap.stderr)
     prof_errors: list[str] = []
-    if "Rcmake" in prof_err:
-        prof_errors.append("found capitalized 'Rcmake' in --profile terminal output")
-    if flamegraph_html is not None and re.search(r"<(?:title|h1)>[^<]*Rcmake", flamegraph_html):
-        prof_errors.append("found capitalized 'Rcmake' in flamegraph.html title/heading")
+    if "Wefti" in prof_err:
+        prof_errors.append("found capitalized 'Wefti' in --profile terminal output")
+    if flamegraph_html is not None and re.search(r"<(?:title|h1)>[^<]*Wefti", flamegraph_html):
+        prof_errors.append("found capitalized 'Wefti' in flamegraph.html title/heading")
     result.subchecks.append(
         SubCheck(
             "8b-profile-branding",
             not prof_errors,
-            "profile terminal and HTML use lowercase rcmake" if not prof_errors else "; ".join(prof_errors),
+            "profile terminal and HTML use lowercase wefti" if not prof_errors else "; ".join(prof_errors),
         )
     )
 
     explain_text = strip_ansi(explain_help_cap.combined) + "\n" + strip_ansi(explain_run_cap.combined)
-    explain_ok = "Rcmake" not in explain_text
+    explain_ok = "Wefti" not in explain_text
     result.subchecks.append(
         SubCheck(
             "8c-explain-branding",
             explain_ok,
-            "explain output uses lowercase rcmake"
+            "explain output uses lowercase wefti"
             if explain_ok
-            else "found capitalized 'Rcmake' in rcmake explain output",
+            else "found capitalized 'Wefti' in wefti explain output",
         )
     )
 
@@ -873,7 +873,7 @@ def eval_branding(
         SubCheck(
             "8d-no-cmake-gui-in-native-errors",
             not gui_errors,
-            "native rcmake error messages omit 'CMake GUI'" if not gui_errors else "; ".join(gui_errors),
+            "native wefti error messages omit 'CMake GUI'" if not gui_errors else "; ".join(gui_errors),
         )
     )
     return result
@@ -883,16 +883,16 @@ def eval_branding(
 # Live runners executing real binaries in a TemporaryDirectory
 # ---------------------------------------------------------------------------
 
-def _make_alias(rcmake: Path, alias_dir: Path, name: str) -> Path:
-    alias = alias_dir / f"{name}{rcmake.suffix}"
+def _make_alias(wefti: Path, alias_dir: Path, name: str) -> Path:
+    alias = alias_dir / f"{name}{wefti.suffix}"
     if alias.exists() or alias.is_symlink():
         return alias
     try:
-        alias.symlink_to(rcmake.resolve())
+        alias.symlink_to(wefti.resolve())
     except OSError:
         if os.name != "nt":
             raise
-        shutil.copy2(rcmake, alias)
+        shutil.copy2(wefti, alias)
     return alias
 
 
@@ -909,13 +909,13 @@ def _read_flamegraph(prof_dir: Path) -> tuple[bool, str | None]:
     return False, None
 
 
-def run_all_checks(rcmake: Path, lsp: Path | None) -> dict[str, Any]:
+def run_all_checks(wefti: Path, lsp: Path | None) -> dict[str, Any]:
     generator = _select_generator()
     checks: list[CheckResult] = []
 
-    with tempfile.TemporaryDirectory(prefix="rcmake-ux-polish-") as tmp_str:
+    with tempfile.TemporaryDirectory(prefix="wefti-ux-polish-") as tmp_str:
         root = Path(tmp_str).resolve()
-        env = _clean_env(rcmake, root / "cache")
+        env = _clean_env(wefti, root / "cache")
 
         # --- Check 1: Hermetic mode ---
         herm_clean_src = root / "herm_clean"
@@ -937,13 +937,13 @@ def run_all_checks(rcmake: Path, lsp: Path | None) -> dict[str, Any]:
         strict_env = dict(env)
         if generator == "Ninja":
             ninja_bin = shutil.which("ninja", path=env.get("PATH"))
-            oracle_dir = os.environ.get("RCMAKE_ORACLE_DIR")
+            oracle_dir = os.environ.get("WEFTI_ORACLE_DIR")
             if ninja_bin and oracle_dir:
                 ninja_resolved = Path(ninja_bin).resolve()
                 if ninja_resolved.is_relative_to(Path(oracle_dir).resolve()):
-                    strict_env["RCMAKE_HERMETIC_ALLOW_PROGRAMS"] = str(ninja_resolved)
+                    strict_env["WEFTI_HERMETIC_ALLOW_PROGRAMS"] = str(ninja_resolved)
         strict_cap = _run_cmd(
-            [rcmake, "-S", herm_clean_src, "-B", root / "herm_clean_build", "-G", generator, "--hermetic=strict"],
+            [wefti, "-S", herm_clean_src, "-B", root / "herm_clean_build", "-G", generator, "--hermetic=strict"],
             cwd=root,
             env=strict_env,
         )
@@ -959,14 +959,14 @@ def run_all_checks(rcmake: Path, lsp: Path | None) -> dict[str, Any]:
         (herm_warn_src / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 4.5)\n"
             "project(HermeticWarn LANGUAGES C CXX)\n"
-            'set(_secret "$ENV{RCMAKE_UX_POLISH_UNDECLARED_ENV}")\n'
+            'set(_secret "$ENV{WEFTI_UX_POLISH_UNDECLARED_ENV}")\n'
             f'file(READ "{forbidden_file}" _hosts LIMIT 16)\n'
             "add_executable(hello main.cpp)\n",
             encoding="utf-8",
         )
-        warn_env = env | {"RCMAKE_UX_POLISH_UNDECLARED_ENV": "sentinel_value"}
+        warn_env = env | {"WEFTI_UX_POLISH_UNDECLARED_ENV": "sentinel_value"}
         warn_cap = _run_cmd(
-            [rcmake, "-S", herm_warn_src, "-B", root / "herm_warn_build", "-G", generator, "--hermetic=warn"],
+            [wefti, "-S", herm_warn_src, "-B", root / "herm_warn_build", "-G", generator, "--hermetic=warn"],
             cwd=root,
             env=warn_env,
         )
@@ -979,7 +979,7 @@ def run_all_checks(rcmake: Path, lsp: Path | None) -> dict[str, Any]:
             shutil.copy2(tool, explicit_tool)
             explicit_cap = _run_cmd(
                 [
-                    rcmake, "-S", herm_clean_src, "-B", root / "herm_explicit_build",
+                    wefti, "-S", herm_clean_src, "-B", root / "herm_explicit_build",
                     "-G", generator, "--hermetic=strict",
                     f"-DCMAKE_MAKE_PROGRAM:FILEPATH={explicit_tool}",
                 ],
@@ -989,7 +989,7 @@ def run_all_checks(rcmake: Path, lsp: Path | None) -> dict[str, Any]:
             explicit_ok = (
                 not explicit_cap.timed_out
                 and explicit_cap.returncode == 0
-                and "RCMAKE_HERMETIC_" not in explicit_cap.combined
+                and "WEFTI_HERMETIC_" not in explicit_cap.combined
             )
             detail = (
                 "Strict configure used the explicit build tool."
@@ -1002,21 +1002,21 @@ def run_all_checks(rcmake: Path, lsp: Path | None) -> dict[str, Any]:
         # --- Check 2: ctest --help ---
         alias_dir = root / "aliases"
         alias_dir.mkdir()
-        ctest_bin = _make_alias(rcmake, alias_dir, "ctest")
+        ctest_bin = _make_alias(wefti, alias_dir, "ctest")
         ctest_help_cap = _run_cmd([ctest_bin, "--help"], cwd=root, env=env)
         checks.append(eval_ctest_help(ctest_help_cap))
 
-        # --- Check 3: rcmake-lsp --help and --version ---
+        # --- Check 3: wefti-lsp --help and --version ---
         if lsp is not None and lsp.is_file():
             lsp_help_cap = _run_with_open_stdin([lsp, "--help"], cwd=root, env=env, timeout=2.0)
             lsp_ver_cap = _run_with_open_stdin([lsp, "--version"], cwd=root, env=env, timeout=2.0)
             checks.append(eval_lsp_cli(lsp_help_cap, lsp_ver_cap))
         else:
-            missing_msg = f"rcmake-lsp binary not found (path={lsp})"
+            missing_msg = f"wefti-lsp binary not found (path={lsp})"
             checks.append(
                 CheckResult(
                     id="3-lsp-cli",
-                    name="rcmake-lsp --help and --version",
+                    name="wefti-lsp --help and --version",
                     subchecks=[
                         SubCheck("3a-lsp-help", False, missing_msg),
                         SubCheck("3b-lsp-version", False, missing_msg),
@@ -1024,7 +1024,7 @@ def run_all_checks(rcmake: Path, lsp: Path | None) -> dict[str, Any]:
                 )
             )
 
-        # --- Check 4: rcmake explain ---
+        # --- Check 4: wefti explain ---
         exp_src = root / "explain_proj"
         exp_src.mkdir()
         (exp_src / "helper.cpp").write_text("int helper_fn() { return HELPER_DEF; }\n", encoding="utf-8")
@@ -1042,24 +1042,24 @@ def run_all_checks(rcmake: Path, lsp: Path | None) -> dict[str, Any]:
         )
         exp_build = root / "explain_build"
         _run_cmd(
-            [rcmake, "-S", exp_src, "-B", exp_build, "-G", generator, "-DCMAKE_BUILD_TYPE=Release"],
+            [wefti, "-S", exp_src, "-B", exp_build, "-G", generator, "-DCMAKE_BUILD_TYPE=Release"],
             cwd=root,
             env=env,
         )
-        exp_target_cap = _run_cmd([rcmake, "explain", "app", "-B", exp_build, "--color=never"], cwd=root, env=env)
+        exp_target_cap = _run_cmd([wefti, "explain", "app", "-B", exp_build, "--color=never"], cwd=root, env=env)
         exp_filter_cap = _run_cmd(
-            [rcmake, "explain", "app", "-B", exp_build, "--filter", "-O2", "--color=never"],
+            [wefti, "explain", "app", "-B", exp_build, "--filter", "-O2", "--color=never"],
             cwd=root,
             env=env,
         )
-        exp_typo_cap = _run_cmd([rcmake, "explain", "apq", "-B", exp_build, "--color=never"], cwd=root, env=env)
+        exp_typo_cap = _run_cmd([wefti, "explain", "apq", "-B", exp_build, "--color=never"], cwd=root, env=env)
         exp_cli_var_cap = _run_cmd(
-            [rcmake, "explain", "CMAKE_BUILD_TYPE", "-B", exp_build, "--var", "--color=never"],
+            [wefti, "explain", "CMAKE_BUILD_TYPE", "-B", exp_build, "--var", "--color=never"],
             cwd=root,
             env=env,
         )
         exp_cache_var_cap = _run_cmd(
-            [rcmake, "explain", "MY_CACHE_OPT", "-B", exp_build, "--var", "--color=never"],
+            [wefti, "explain", "MY_CACHE_OPT", "-B", exp_build, "--var", "--color=never"],
             cwd=root,
             env=env,
         )
@@ -1082,7 +1082,7 @@ def run_all_checks(rcmake: Path, lsp: Path | None) -> dict[str, Any]:
             for rel, content in (extra_files or {}).items():
                 (src / rel).write_text(content, encoding="utf-8")
             return _run_cmd(
-                [rcmake, "-S", src, "-B", root / f"diag_{name}_b", "-G", generator, "--diagnostics=rich"],
+                [wefti, "-S", src, "-B", root / f"diag_{name}_b", "-G", generator, "--diagnostics=rich"],
                 cwd=root,
                 env=env,
             )
@@ -1146,12 +1146,12 @@ def run_all_checks(rcmake: Path, lsp: Path | None) -> dict[str, Any]:
             encoding="utf-8",
         )
         fetch_update_cap = _run_cmd(
-            [rcmake, "-S", fetch_src, "-B", root / "fetch_b_update", "-G", generator, "--fetch-lock=update"],
+            [wefti, "-S", fetch_src, "-B", root / "fetch_b_update", "-G", generator, "--fetch-lock=update"],
             cwd=root,
             env=env,
         )
         fetch_frozen_cap = _run_cmd(
-            [rcmake, "-S", fetch_src, "-B", root / "fetch_b_frozen", "-G", generator, "--fetch-lock=frozen"],
+            [wefti, "-S", fetch_src, "-B", root / "fetch_b_frozen", "-G", generator, "--fetch-lock=frozen"],
             cwd=root,
             env=env,
         )
@@ -1160,7 +1160,7 @@ def run_all_checks(rcmake: Path, lsp: Path | None) -> dict[str, Any]:
         # --- Check 7: --profile=<dir> ---
         prof_dir = root / "prof_out"
         prof_cap = _run_cmd(
-            [rcmake, "-S", exp_src, "-B", root / "prof_build", "-G", generator, f"--profile={prof_dir}"],
+            [wefti, "-S", exp_src, "-B", root / "prof_build", "-G", generator, f"--profile={prof_dir}"],
             cwd=root,
             env=env,
         )
@@ -1173,13 +1173,13 @@ def run_all_checks(rcmake: Path, lsp: Path | None) -> dict[str, Any]:
             )
         )
 
-        # --- Check 8: Lowercase rcmake branding & zero CMake GUI text ---
-        help_cap = _run_cmd([rcmake, "--help"], cwd=root, env=env)
-        explain_help_cap = _run_cmd([rcmake, "explain", "--help"], cwd=root, env=env)
+        # --- Check 8: Lowercase wefti branding & zero CMake GUI text ---
+        help_cap = _run_cmd([wefti, "--help"], cwd=root, env=env)
+        explain_help_cap = _run_cmd([wefti, "explain", "--help"], cwd=root, env=env)
         empty_src = root / "empty_src"
         empty_src.mkdir()
-        missing_src_cap = _run_cmd([rcmake, "-S", root / "does_not_exist", "-B", root / "b_missing"], cwd=root, env=env)
-        empty_src_cap = _run_cmd([rcmake, "-S", empty_src, "-B", root / "b_empty"], cwd=root, env=env)
+        missing_src_cap = _run_cmd([wefti, "-S", root / "does_not_exist", "-B", root / "b_missing"], cwd=root, env=env)
+        empty_src_cap = _run_cmd([wefti, "-S", empty_src, "-B", root / "b_empty"], cwd=root, env=env)
         checks.append(
             eval_branding(
                 help_cap,
@@ -1196,8 +1196,8 @@ def run_all_checks(rcmake: Path, lsp: Path | None) -> dict[str, Any]:
     total_subchecks = sum(len(item.subchecks) for item in checks)
     passed_subchecks = sum(1 for item in checks for sub in item.subchecks if sub.passed)
     return {
-        "schema": "rcmake-ux-polish-v1",
-        "rcmake": str(rcmake),
+        "schema": "wefti-ux-polish-v1",
+        "wefti": str(wefti),
         "lsp": str(lsp) if lsp is not None else None,
         "generator": generator,
         "total_checks": len(checks),
@@ -1211,13 +1211,13 @@ def run_all_checks(rcmake: Path, lsp: Path | None) -> dict[str, Any]:
     }
 
 
-def _discover_default_lsp(rcmake: Path) -> Path | None:
+def _discover_default_lsp(wefti: Path) -> Path | None:
     suffix = ".exe" if os.name == "nt" else ""
-    name = f"rcmake-lsp{suffix}"
+    name = f"wefti-lsp{suffix}"
     for candidate in (
-        rcmake.parent / name,
-        rcmake.parent.parent / name,
-        rcmake.parent.parent.parent / name,
+        wefti.parent / name,
+        wefti.parent.parent / name,
+        wefti.parent.parent.parent / name,
     ):
         if candidate.is_file():
             return candidate
@@ -1226,19 +1226,19 @@ def _discover_default_lsp(rcmake: Path) -> Path | None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rcmake", type=Path, required=True, help="Path to the native rcmake executable.")
-    parser.add_argument("--lsp", type=Path, default=None, help="Path to the rcmake-lsp executable.")
+    parser.add_argument("--wefti", type=Path, required=True, help="Path to the native wefti executable.")
+    parser.add_argument("--lsp", type=Path, default=None, help="Path to the wefti-lsp executable.")
     parser.add_argument("--out-json", type=Path, default=None, help="Optional path to write the JSON report.")
     args = parser.parse_args(argv)
 
-    rcmake = args.rcmake.absolute()
-    if rcmake.name != ("rcmake.exe" if os.name == "nt" else "rcmake"):
-        parser.error("--rcmake must name the native rcmake executable.")
-    if not rcmake.is_file():
-        parser.error(f"--rcmake executable not found: {rcmake}")
+    wefti = args.wefti.absolute()
+    if wefti.name != ("wefti.exe" if os.name == "nt" else "wefti"):
+        parser.error("--wefti must name the native wefti executable.")
+    if not wefti.is_file():
+        parser.error(f"--wefti executable not found: {wefti}")
 
-    lsp = args.lsp.absolute() if args.lsp is not None else _discover_default_lsp(rcmake)
-    report = run_all_checks(rcmake, lsp)
+    lsp = args.lsp.absolute() if args.lsp is not None else _discover_default_lsp(wefti)
+    report = run_all_checks(wefti, lsp)
 
     if args.out_json is not None:
         args.out_json.parent.mkdir(parents=True, exist_ok=True)

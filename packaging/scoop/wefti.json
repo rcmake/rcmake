@@ -1,0 +1,36 @@
+{
+  "version": "0.2.2",
+  "description": "Native Rust drop-in replacement for CMake 4.5.1",
+  "homepage": "https://wefti.github.io/wefti/",
+  "license": "MIT OR Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/wefti/wefti/releases/download/v0.2.2/wefti-0.2.2-x86_64-pc-windows-msvc.zip",
+      "hash": "f8393ed2293904ea5032e12cc3b5e81391fe53caf95e07c17a796cdcb58ecc45",
+      "extract_dir": "wefti-0.2.2-x86_64-pc-windows-msvc"
+    }
+  },
+  "bin": [
+    "bin/wefti.exe",
+    "bin/wefti-lsp.exe",
+    "bin/wefti-verify.exe"
+  ],
+  "notes": [
+    "wefti, wefti-lsp, and wefti-verify are shimmed on PATH so Scoop's cmake package stays intact.",
+    "To use drop-in cmake, ctest, cpack, and ccmake replacements, prepend \"$dir\\bin\" to PATH."
+  ],
+  "checkver": {
+    "github": "https://github.com/wefti/wefti"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/wefti/wefti/releases/download/v$version/wefti-$version-x86_64-pc-windows-msvc.zip",
+        "extract_dir": "wefti-$version-x86_64-pc-windows-msvc"
+      }
+    },
+    "hash": {
+      "url": "$baseurl/SHA256SUMS.txt"
+    }
+  }
+}

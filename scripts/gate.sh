@@ -26,11 +26,11 @@ echo "==> [5/6] Workspace unit & integration tests"
 cargo test --workspace -- --test-threads="${RUST_TEST_THREADS:-3}"
 
 echo "==> [6/6] Stage & Layer 1 Oracle Differential Suites"
-if [[ -x "${RCMAKE_ORACLE_CMAKE:-}" ]]; then
+if [[ -x "${WEFTI_ORACLE_CMAKE:-}" ]]; then
   ./scripts/stage.sh
-  cargo run --quiet --bin rcmake-harness -- --suite all
+  cargo run --quiet --bin wefti-harness -- --suite all
 else
-  echo "WARNING: RCMAKE_ORACLE_CMAKE not found at '${RCMAKE_ORACLE_CMAKE:-}'; skipping oracle smoke." >&2
+  echo "WARNING: WEFTI_ORACLE_CMAKE not found at '${WEFTI_ORACLE_CMAKE:-}'; skipping oracle smoke." >&2
   exit 1
 fi
 

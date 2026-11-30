@@ -122,13 +122,13 @@ def align(left: dict, right: dict) -> tuple[list, tuple[dict, dict]]:
 
     pairs = []
     references = ({}, {})
-    for key, (oracle, rcmake) in sorted(groups.items()):
-        if len(oracle) != 1 or len(rcmake) != 1:
-            first, second = ({file.relative: file for file, _ in side} for side in (oracle, rcmake))
+    for key, (oracle, wefti) in sorted(groups.items()):
+        if len(oracle) != 1 or len(wefti) != 1:
+            first, second = ({file.relative: file for file, _ in side} for side in (oracle, wefti))
             for relative in sorted(first.keys() | second.keys()):
                 pairs.append((first.get(relative), second.get(relative), None))
             continue
-        (before, rule), (after, _) = oracle[0], rcmake[0]
+        (before, rule), (after, _) = oracle[0], wefti[0]
         if before.relative == after.relative:
             rule = None
         if rule == "file_api.reply_hash":
@@ -603,21 +603,21 @@ def _counter_diff(left: list[str], right: list[str]) -> tuple[list[str], list[st
 
 def diff_compile_commands(
     oracle_entries: list[dict[str, Any]],
-    rcmake_entries: list[dict[str, Any]],
+    wefti_entries: list[dict[str, Any]],
     *,
     oracle_root: Path | None = None,
-    rcmake_root: Path | None = None,
+    wefti_root: Path | None = None,
     oracle_tools: dict[str, set[str]] | None = None,
-    rcmake_tools: dict[str, set[str]] | None = None,
+    wefti_tools: dict[str, set[str]] | None = None,
     oracle_cmake_root: str | None = None,
-    rcmake_cmake_root: str | None = None,
+    wefti_cmake_root: str | None = None,
 ) -> dict[str, Any]:
-    """Compare normalized compile_commands.json entries between oracle and rcmake."""
+    """Compare normalized compile_commands.json entries between oracle and wefti."""
     left = normalize_compile_commands(
         oracle_entries, root=oracle_root, tools=oracle_tools, cmake_root=oracle_cmake_root,
     )
     right = normalize_compile_commands(
-        rcmake_entries, root=rcmake_root, tools=rcmake_tools, cmake_root=rcmake_cmake_root,
+        wefti_entries, root=wefti_root, tools=wefti_tools, cmake_root=wefti_cmake_root,
     )
 
     left_by_key: dict[tuple[str, str | None], list[dict[str, Any]]] = {}
@@ -636,27 +636,27 @@ def diff_compile_commands(
         right_group = right_by_key.get(key, [])
         paired = min(len(left_group), len(right_group))
         for idx in range(paired):
-            oracle_item, rcmake_item = left_group[idx], right_group[idx]
+            oracle_item, wefti_item = left_group[idx], right_group[idx]
             diff: dict[str, Any] = {"file": oracle_item["file"], "output": oracle_item["output"]}
-            if oracle_item["directory"] != rcmake_item["directory"]:
+            if oracle_item["directory"] != wefti_item["directory"]:
                 diff["directory_mismatch"] = {
                     "oracle": oracle_item["directory"],
-                    "rcmake": rcmake_item["directory"],
+                    "wefti": wefti_item["directory"],
                 }
-            if oracle_item["compiler"] != rcmake_item["compiler"]:
+            if oracle_item["compiler"] != wefti_item["compiler"]:
                 diff["compiler_mismatch"] = {
                     "oracle": oracle_item["compiler"],
-                    "rcmake": rcmake_item["compiler"],
+                    "wefti": wefti_item["compiler"],
                 }
-            missing_flags, extra_flags = _counter_diff(oracle_item["flags"], rcmake_item["flags"])
+            missing_flags, extra_flags = _counter_diff(oracle_item["flags"], wefti_item["flags"])
             if missing_flags:
                 diff["missing_flags"] = missing_flags
             if extra_flags:
                 diff["extra_flags"] = extra_flags
-            if not missing_flags and not extra_flags and oracle_item["flags"] != rcmake_item["flags"]:
+            if not missing_flags and not extra_flags and oracle_item["flags"] != wefti_item["flags"]:
                 diff["flag_order_diff"] = {
                     "oracle": oracle_item["flags"],
-                    "rcmake": rcmake_item["flags"],
+                    "wefti": wefti_item["flags"],
                 }
             if len(diff) > 2:
                 entry_diffs.append(diff)
@@ -673,7 +673,7 @@ def diff_compile_commands(
     return {
         "status": "pass" if equal else "fail",
         "oracle_count": len(left),
-        "rcmake_count": len(right),
+        "wefti_count": len(right),
         "missing_entries": missing_entries,
         "extra_entries": extra_entries,
         "entry_diffs": entry_diffs,
@@ -1100,21 +1100,21 @@ def normalize_codemodel(
     return normalize_codemodel_data(codemodel, targets, root=root, cmake_root=cmake_root)
 
 
-def _diff_target(oracle_target: dict[str, Any], rcmake_target: dict[str, Any]) -> dict[str, Any]:
+def _diff_target(oracle_target: dict[str, Any], wefti_target: dict[str, Any]) -> dict[str, Any]:
     diff: dict[str, Any] = {}
     for field in ("type", "paths", "artifacts", "dependencies"):
-        if oracle_target.get(field) != rcmake_target.get(field):
-            diff[field] = {"oracle": oracle_target.get(field), "rcmake": rcmake_target.get(field)}
+        if oracle_target.get(field) != wefti_target.get(field):
+            diff[field] = {"oracle": oracle_target.get(field), "wefti": wefti_target.get(field)}
 
     left_sources = oracle_target.get("sources", [])
-    right_sources = rcmake_target.get("sources", [])
+    right_sources = wefti_target.get("sources", [])
     if left_sources != right_sources:
         left_by_path = {s["path"]: s for s in left_sources}
         right_by_path = {s["path"]: s for s in right_sources}
         missing_sources = sorted(left_by_path.keys() - right_by_path.keys())
         extra_sources = sorted(right_by_path.keys() - left_by_path.keys())
         changed_sources = [
-            {"path": p, "oracle": left_by_path[p], "rcmake": right_by_path[p]}
+            {"path": p, "oracle": left_by_path[p], "wefti": right_by_path[p]}
             for p in sorted(left_by_path.keys() & right_by_path.keys())
             if left_by_path[p] != right_by_path[p]
         ]
@@ -1125,7 +1125,7 @@ def _diff_target(oracle_target: dict[str, Any], rcmake_target: dict[str, Any]) -
         }
 
     left_groups = oracle_target.get("compile_groups", [])
-    right_groups = rcmake_target.get("compile_groups", [])
+    right_groups = wefti_target.get("compile_groups", [])
     if left_groups != right_groups:
         group_diffs = []
         paired = min(len(left_groups), len(right_groups))
@@ -1135,29 +1135,29 @@ def _diff_target(oracle_target: dict[str, Any], rcmake_target: dict[str, Any]) -
                 continue
             item: dict[str, Any] = {"index": idx, "language": lg.get("language")}
             if lg.get("language") != rg.get("language"):
-                item["language_mismatch"] = {"oracle": lg.get("language"), "rcmake": rg.get("language")}
+                item["language_mismatch"] = {"oracle": lg.get("language"), "wefti": rg.get("language")}
             if lg.get("language_standard") != rg.get("language_standard"):
                 item["language_standard_mismatch"] = {
                     "oracle": lg.get("language_standard"),
-                    "rcmake": rg.get("language_standard"),
+                    "wefti": rg.get("language_standard"),
                 }
             missing_defs, extra_defs = _counter_diff(lg.get("defines", []), rg.get("defines", []))
             if missing_defs or extra_defs:
                 item["defines"] = {"missing": missing_defs, "extra": extra_defs}
             if lg.get("includes") != rg.get("includes"):
-                item["includes"] = {"oracle": lg.get("includes"), "rcmake": rg.get("includes")}
+                item["includes"] = {"oracle": lg.get("includes"), "wefti": rg.get("includes")}
             missing_flags, extra_flags = _counter_diff(lg.get("flags", []), rg.get("flags", []))
             if missing_flags or extra_flags or lg.get("flags") != rg.get("flags"):
                 item["flags"] = {
                     "missing": missing_flags,
                     "extra": extra_flags,
                     "oracle": lg.get("flags"),
-                    "rcmake": rg.get("flags"),
+                    "wefti": rg.get("flags"),
                 }
             if lg.get("frameworks") != rg.get("frameworks"):
-                item["frameworks"] = {"oracle": lg.get("frameworks"), "rcmake": rg.get("frameworks")}
+                item["frameworks"] = {"oracle": lg.get("frameworks"), "wefti": rg.get("frameworks")}
             if lg.get("sysroot") != rg.get("sysroot"):
-                item["sysroot"] = {"oracle": lg.get("sysroot"), "rcmake": rg.get("sysroot")}
+                item["sysroot"] = {"oracle": lg.get("sysroot"), "wefti": rg.get("sysroot")}
             if lg.get("sources") != rg.get("sources"):
                 item["sources"] = {
                     "missing": sorted(set(lg.get("sources", [])) - set(rg.get("sources", []))),
@@ -1166,18 +1166,18 @@ def _diff_target(oracle_target: dict[str, Any], rcmake_target: dict[str, Any]) -
             group_diffs.append(item)
         diff["compile_groups"] = {
             "oracle_count": len(left_groups),
-            "rcmake_count": len(right_groups),
+            "wefti_count": len(right_groups),
             "diffs": group_diffs,
         }
     return diff
 
 
-def diff_codemodel(oracle_model: dict[str, Any], rcmake_model: dict[str, Any]) -> dict[str, Any]:
+def diff_codemodel(oracle_model: dict[str, Any], wefti_model: dict[str, Any]) -> dict[str, Any]:
     """Compare two normalized File API codemodel-v2 trees."""
-    version_match = oracle_model.get("version") == rcmake_model.get("version")
-    paths_match = oracle_model.get("paths") == rcmake_model.get("paths")
+    version_match = oracle_model.get("version") == wefti_model.get("version")
+    paths_match = oracle_model.get("paths") == wefti_model.get("paths")
     left_cfgs = oracle_model.get("configurations", {})
-    right_cfgs = rcmake_model.get("configurations", {})
+    right_cfgs = wefti_model.get("configurations", {})
     missing_configs = sorted(left_cfgs.keys() - right_cfgs.keys())
     extra_configs = sorted(right_cfgs.keys() - left_cfgs.keys())
     config_diffs: dict[str, dict[str, Any]] = {}
@@ -1194,7 +1194,7 @@ def diff_codemodel(oracle_model: dict[str, Any], rcmake_model: dict[str, Any]) -
                 target_diffs[target_name] = tdiff
         projects_mismatch = None
         if lc.get("projects") != rc.get("projects"):
-            projects_mismatch = {"oracle": lc.get("projects"), "rcmake": rc.get("projects")}
+            projects_mismatch = {"oracle": lc.get("projects"), "wefti": rc.get("projects")}
         if missing_targets or extra_targets or target_diffs or projects_mismatch:
             config_diffs[cfg_name] = {
                 "missing_targets": missing_targets,
@@ -1213,7 +1213,7 @@ def diff_codemodel(oracle_model: dict[str, Any], rcmake_model: dict[str, Any]) -
     return {
         "status": "pass" if equal else "fail",
         "oracle_version": oracle_model.get("version"),
-        "rcmake_version": rcmake_model.get("version"),
+        "wefti_version": wefti_model.get("version"),
         "version_match": version_match,
         "paths_match": paths_match,
         "configurations": sorted(left_cfgs.keys() | right_cfgs.keys()),
@@ -1249,21 +1249,21 @@ def normalize_cache_v2(
 
 def diff_cache_v2(
     oracle_cache: dict[str, dict[str, str]],
-    rcmake_cache: dict[str, dict[str, str]],
+    wefti_cache: dict[str, dict[str, str]],
 ) -> dict[str, Any]:
     """Compare normalized File API cache-v2 maps."""
-    missing = sorted(oracle_cache.keys() - rcmake_cache.keys())
-    extra = sorted(rcmake_cache.keys() - oracle_cache.keys())
+    missing = sorted(oracle_cache.keys() - wefti_cache.keys())
+    extra = sorted(wefti_cache.keys() - oracle_cache.keys())
     mismatches = [
-        {"name": name, "oracle": oracle_cache[name], "rcmake": rcmake_cache[name]}
-        for name in sorted(oracle_cache.keys() & rcmake_cache.keys())
-        if oracle_cache[name] != rcmake_cache[name]
+        {"name": name, "oracle": oracle_cache[name], "wefti": wefti_cache[name]}
+        for name in sorted(oracle_cache.keys() & wefti_cache.keys())
+        if oracle_cache[name] != wefti_cache[name]
     ]
     equal = not (missing or extra or mismatches)
     return {
         "status": "pass" if equal else "fail",
         "oracle_count": len(oracle_cache),
-        "rcmake_count": len(rcmake_cache),
+        "wefti_count": len(wefti_cache),
         "missing_entries": missing,
         "extra_entries": extra,
         "mismatches": mismatches,
@@ -1305,20 +1305,20 @@ def normalize_toolchains_v1(
 
 def diff_toolchains_v1(
     oracle_tc: dict[str, dict[str, Any]],
-    rcmake_tc: dict[str, dict[str, Any]],
+    wefti_tc: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     """Compare normalized File API toolchains-v1 entries."""
-    missing = sorted(oracle_tc.keys() - rcmake_tc.keys())
-    extra = sorted(rcmake_tc.keys() - oracle_tc.keys())
+    missing = sorted(oracle_tc.keys() - wefti_tc.keys())
+    extra = sorted(wefti_tc.keys() - oracle_tc.keys())
     mismatches = [
-        {"language": lang, "oracle": oracle_tc[lang], "rcmake": rcmake_tc[lang]}
-        for lang in sorted(oracle_tc.keys() & rcmake_tc.keys())
-        if oracle_tc[lang] != rcmake_tc[lang]
+        {"language": lang, "oracle": oracle_tc[lang], "wefti": wefti_tc[lang]}
+        for lang in sorted(oracle_tc.keys() & wefti_tc.keys())
+        if oracle_tc[lang] != wefti_tc[lang]
     ]
     equal = not (missing or extra or mismatches)
     return {
         "status": "pass" if equal else "fail",
-        "languages": sorted(oracle_tc.keys() | rcmake_tc.keys()),
+        "languages": sorted(oracle_tc.keys() | wefti_tc.keys()),
         "missing_languages": missing,
         "extra_languages": extra,
         "mismatches": mismatches,
@@ -1353,13 +1353,13 @@ def normalize_cmake_files_v1(
     }
 
 
-def diff_cmake_files_v1(oracle_cf: dict[str, Any], rcmake_cf: dict[str, Any]) -> dict[str, Any]:
+def diff_cmake_files_v1(oracle_cf: dict[str, Any], wefti_cf: dict[str, Any]) -> dict[str, Any]:
     """Compare normalized File API cmakeFiles-v1 inputs."""
-    paths_match = oracle_cf.get("paths") == rcmake_cf.get("paths")
+    paths_match = oracle_cf.get("paths") == wefti_cf.get("paths")
     left_proj = set(oracle_cf.get("project_inputs", []))
-    right_proj = set(rcmake_cf.get("project_inputs", []))
+    right_proj = set(wefti_cf.get("project_inputs", []))
     left_cmake = set(oracle_cf.get("cmake_inputs", []))
-    right_cmake = set(rcmake_cf.get("cmake_inputs", []))
+    right_cmake = set(wefti_cf.get("cmake_inputs", []))
     missing_proj = sorted(left_proj - right_proj)
     extra_proj = sorted(right_proj - left_proj)
     missing_cmake = sorted(left_cmake - right_cmake)
@@ -1368,7 +1368,7 @@ def diff_cmake_files_v1(oracle_cf: dict[str, Any], rcmake_cf: dict[str, Any]) ->
     return {
         "status": "pass" if equal else "fail",
         "paths_match": paths_match,
-        "project_input_count": {"oracle": len(left_proj), "rcmake": len(right_proj)},
+        "project_input_count": {"oracle": len(left_proj), "wefti": len(right_proj)},
         "missing_project_inputs": missing_proj,
         "extra_project_inputs": extra_proj,
         "missing_cmake_inputs": missing_cmake,
@@ -1391,91 +1391,91 @@ def _reply_objects(index_payload: dict[str, Any] | None) -> dict[str, str]:
 
 def compare_file_api_reply(
     oracle_reply: Path,
-    rcmake_reply: Path,
+    wefti_reply: Path,
     *,
     oracle_root: Path | None = None,
-    rcmake_root: Path | None = None,
+    wefti_root: Path | None = None,
     oracle_tools: dict[str, set[str]] | None = None,
-    rcmake_tools: dict[str, set[str]] | None = None,
+    wefti_tools: dict[str, set[str]] | None = None,
     required_queries: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Compare all File API reply objects in one build directory."""
     oracle_index = load_file_api_index(oracle_reply)
-    rcmake_index = load_file_api_index(rcmake_reply)
+    wefti_index = load_file_api_index(wefti_reply)
     oracle_objs = _reply_objects(oracle_index)
-    rcmake_objs = _reply_objects(rcmake_index)
+    wefti_objs = _reply_objects(wefti_index)
     oracle_cmake_root = _extract_cmake_root(oracle_index)
-    rcmake_cmake_root = _extract_cmake_root(rcmake_index)
+    wefti_cmake_root = _extract_cmake_root(wefti_index)
 
     missing_oracle = sorted(set(required_queries) - set(oracle_objs))
-    missing_rcmake = sorted((set(required_queries) | set(oracle_objs)) - set(rcmake_objs))
-    extra_rcmake = sorted(set(rcmake_objs) - set(oracle_objs))
+    missing_wefti = sorted((set(required_queries) | set(oracle_objs)) - set(wefti_objs))
+    extra_wefti = sorted(set(wefti_objs) - set(oracle_objs))
 
     results: dict[str, Any] = {}
     models: dict[str, dict[str, Any]] = {}
     caches: dict[str, dict[str, dict[str, str]]] = {}
 
-    if "codemodel-v2" in oracle_objs and "codemodel-v2" in rcmake_objs:
+    if "codemodel-v2" in oracle_objs and "codemodel-v2" in wefti_objs:
         oracle_cm = normalize_codemodel(
             oracle_reply, oracle_objs["codemodel-v2"], root=oracle_root, cmake_root=oracle_cmake_root,
         )
-        rcmake_cm = normalize_codemodel(
-            rcmake_reply, rcmake_objs["codemodel-v2"], root=rcmake_root, cmake_root=rcmake_cmake_root,
+        wefti_cm = normalize_codemodel(
+            wefti_reply, wefti_objs["codemodel-v2"], root=wefti_root, cmake_root=wefti_cmake_root,
         )
         models["oracle"] = oracle_cm
-        models["rcmake"] = rcmake_cm
-        results["codemodel-v2"] = diff_codemodel(oracle_cm, rcmake_cm)
+        models["wefti"] = wefti_cm
+        results["codemodel-v2"] = diff_codemodel(oracle_cm, wefti_cm)
 
-    if "cache-v2" in oracle_objs and "cache-v2" in rcmake_objs:
+    if "cache-v2" in oracle_objs and "cache-v2" in wefti_objs:
         oracle_ca = normalize_cache_v2(
             json.loads((oracle_reply / oracle_objs["cache-v2"]).read_text(encoding="utf-8")),
             root=oracle_root, tools=oracle_tools, cmake_root=oracle_cmake_root,
         )
-        rcmake_ca = normalize_cache_v2(
-            json.loads((rcmake_reply / rcmake_objs["cache-v2"]).read_text(encoding="utf-8")),
-            root=rcmake_root, tools=rcmake_tools, cmake_root=rcmake_cmake_root,
+        wefti_ca = normalize_cache_v2(
+            json.loads((wefti_reply / wefti_objs["cache-v2"]).read_text(encoding="utf-8")),
+            root=wefti_root, tools=wefti_tools, cmake_root=wefti_cmake_root,
         )
         caches["oracle"] = oracle_ca
-        caches["rcmake"] = rcmake_ca
-        results["cache-v2"] = diff_cache_v2(oracle_ca, rcmake_ca)
+        caches["wefti"] = wefti_ca
+        results["cache-v2"] = diff_cache_v2(oracle_ca, wefti_ca)
 
-    if "toolchains-v1" in oracle_objs and "toolchains-v1" in rcmake_objs:
+    if "toolchains-v1" in oracle_objs and "toolchains-v1" in wefti_objs:
         oracle_tc = normalize_toolchains_v1(
             json.loads((oracle_reply / oracle_objs["toolchains-v1"]).read_text(encoding="utf-8")),
             root=oracle_root, cmake_root=oracle_cmake_root,
         )
-        rcmake_tc = normalize_toolchains_v1(
-            json.loads((rcmake_reply / rcmake_objs["toolchains-v1"]).read_text(encoding="utf-8")),
-            root=rcmake_root, cmake_root=rcmake_cmake_root,
+        wefti_tc = normalize_toolchains_v1(
+            json.loads((wefti_reply / wefti_objs["toolchains-v1"]).read_text(encoding="utf-8")),
+            root=wefti_root, cmake_root=wefti_cmake_root,
         )
-        results["toolchains-v1"] = diff_toolchains_v1(oracle_tc, rcmake_tc)
+        results["toolchains-v1"] = diff_toolchains_v1(oracle_tc, wefti_tc)
 
-    if "cmakeFiles-v1" in oracle_objs and "cmakeFiles-v1" in rcmake_objs:
+    if "cmakeFiles-v1" in oracle_objs and "cmakeFiles-v1" in wefti_objs:
         oracle_cf = normalize_cmake_files_v1(
             json.loads((oracle_reply / oracle_objs["cmakeFiles-v1"]).read_text(encoding="utf-8")),
             root=oracle_root, cmake_root=oracle_cmake_root,
         )
-        rcmake_cf = normalize_cmake_files_v1(
-            json.loads((rcmake_reply / rcmake_objs["cmakeFiles-v1"]).read_text(encoding="utf-8")),
-            root=rcmake_root, cmake_root=rcmake_cmake_root,
+        wefti_cf = normalize_cmake_files_v1(
+            json.loads((wefti_reply / wefti_objs["cmakeFiles-v1"]).read_text(encoding="utf-8")),
+            root=wefti_root, cmake_root=wefti_cmake_root,
         )
-        results["cmakeFiles-v1"] = diff_cmake_files_v1(oracle_cf, rcmake_cf)
+        results["cmakeFiles-v1"] = diff_cmake_files_v1(oracle_cf, wefti_cf)
 
     queries_ok = (
         oracle_index is not None
-        and rcmake_index is not None
+        and wefti_index is not None
         and not missing_oracle
-        and not missing_rcmake
-        and not extra_rcmake
+        and not missing_wefti
+        and not extra_wefti
         and all(row["status"] == "pass" for row in results.values())
     )
     return {
         "status": "pass" if queries_ok else "fail",
         "oracle_queries": sorted(oracle_objs),
-        "rcmake_queries": sorted(rcmake_objs),
+        "wefti_queries": sorted(wefti_objs),
         "missing_oracle_queries": missing_oracle,
-        "missing_rcmake_queries": missing_rcmake,
-        "extra_rcmake_queries": extra_rcmake,
+        "missing_wefti_queries": missing_wefti,
+        "extra_wefti_queries": extra_wefti,
         "queries": results,
         "_models": models,
         "_caches": caches,
@@ -1538,7 +1538,7 @@ def _configuration_name(
     file_api: dict[str, Any] | None,
 ) -> str | None:
     if file_api:
-        for side in ("oracle", "rcmake"):
+        for side in ("oracle", "wefti"):
             model = file_api.get("_models", {}).get(side)
             if model and len(model.get("configurations", {})) == 1:
                 only = next(iter(model["configurations"]))
@@ -1560,7 +1560,7 @@ def _compare_config_switch(
     release_sigs: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     deltas: dict[str, dict[str, Any]] = {}
-    for engine in ("oracle", "rcmake"):
+    for engine in ("oracle", "wefti"):
         dbg = debug_sigs.get(engine, {})
         rel = release_sigs.get(engine, {})
         dbg_defs, rel_defs = set(dbg.get("defines", [])), set(rel.get("defines", []))
@@ -1575,26 +1575,26 @@ def _compare_config_switch(
             "compile_group_flags_removed_in_release": sorted(dbg_cg - rel_cg),
             "changed": bool(dbg_defs != rel_defs or dbg_cc != rel_cc or dbg_cg != rel_cg),
         }
-    deltas_match = deltas["oracle"] == deltas["rcmake"]
-    both_changed = deltas["oracle"]["changed"] and deltas["rcmake"]["changed"]
+    deltas_match = deltas["oracle"] == deltas["wefti"]
+    both_changed = deltas["oracle"]["changed"] and deltas["wefti"]["changed"]
     return {
         "from": "Debug",
         "to": "Release",
         "status": "pass" if (deltas_match and both_changed) else "fail",
         "deltas_match": deltas_match,
         "oracle_changed": deltas["oracle"]["changed"],
-        "rcmake_changed": deltas["rcmake"]["changed"],
+        "wefti_changed": deltas["wefti"]["changed"],
         "oracle": deltas["oracle"],
-        "rcmake": deltas["rcmake"],
+        "wefti": deltas["wefti"],
     }
 
 
 def compare_ide_build_trees(
     oracle_tree: Path,
-    rcmake_tree: Path,
+    wefti_tree: Path,
     *,
     oracle_tools: dict[str, set[str]] | None = None,
-    rcmake_tools: dict[str, set[str]] | None = None,
+    wefti_tools: dict[str, set[str]] | None = None,
     required_queries: tuple[str, ...] = (),
     oracle_root: Path | None = None,
     conan_homes: tuple[str | None, str | None] = (None, None),
@@ -1602,8 +1602,8 @@ def compare_ide_build_trees(
     """Compare IDE data. Use oracle_root for paths recorded before a tree move."""
     oracle_root = oracle_root if oracle_root is not None else oracle_tree
     oracle_dirs = _discover_ide_build_dirs(oracle_tree)
-    rcmake_dirs = _discover_ide_build_dirs(rcmake_tree)
-    all_dirs = sorted(oracle_dirs | rcmake_dirs)
+    wefti_dirs = _discover_ide_build_dirs(wefti_tree)
+    all_dirs = sorted(oracle_dirs | wefti_dirs)
     build_reports: dict[str, dict[str, Any]] = {}
     config_signatures: dict[str, dict[str, dict[str, Any]]] = {}
     configurations: dict[str, str] = {}
@@ -1611,54 +1611,54 @@ def compare_ide_build_trees(
     for rel_dir in all_dirs:
         key = _posix_str(rel_dir)
         oracle_build = oracle_tree / rel_dir
-        rcmake_build = rcmake_tree / rel_dir
+        wefti_build = wefti_tree / rel_dir
         entry: dict[str, Any] = {}
 
         oracle_reply = oracle_build / ".cmake/api/v1/reply"
-        rcmake_reply = rcmake_build / ".cmake/api/v1/reply"
+        wefti_reply = wefti_build / ".cmake/api/v1/reply"
         oracle_cmake_root = None
-        rcmake_cmake_root = None
+        wefti_cmake_root = None
         file_api_raw: dict[str, Any] | None = None
 
-        if oracle_reply.is_dir() or rcmake_reply.is_dir():
+        if oracle_reply.is_dir() or wefti_reply.is_dir():
             file_api_raw = compare_file_api_reply(
-                oracle_reply, rcmake_reply,
-                oracle_root=oracle_root, rcmake_root=rcmake_tree,
-                oracle_tools=oracle_tools, rcmake_tools=rcmake_tools,
+                oracle_reply, wefti_reply,
+                oracle_root=oracle_root, wefti_root=wefti_tree,
+                oracle_tools=oracle_tools, wefti_tools=wefti_tools,
                 required_queries=required_queries,
             )
             oracle_cmake_root = _extract_cmake_root(load_file_api_index(oracle_reply))
-            rcmake_cmake_root = _extract_cmake_root(load_file_api_index(rcmake_reply))
+            wefti_cmake_root = _extract_cmake_root(load_file_api_index(wefti_reply))
             entry["file_api"] = {k: v for k, v in file_api_raw.items() if not k.startswith("_")}
 
         oracle_cc_path = oracle_build / "compile_commands.json"
-        rcmake_cc_path = rcmake_build / "compile_commands.json"
+        wefti_cc_path = wefti_build / "compile_commands.json"
         norm_cc: dict[str, list[dict[str, Any]]] = {}
-        if oracle_cc_path.is_file() or rcmake_cc_path.is_file():
-            if not oracle_cc_path.is_file() or not rcmake_cc_path.is_file():
+        if oracle_cc_path.is_file() or wefti_cc_path.is_file():
+            if not oracle_cc_path.is_file() or not wefti_cc_path.is_file():
                 entry["compile_commands"] = {
                     "status": "fail",
                     "oracle_present": oracle_cc_path.is_file(),
-                    "rcmake_present": rcmake_cc_path.is_file(),
+                    "wefti_present": wefti_cc_path.is_file(),
                     "error": "compile_commands.json missing on one engine.",
                 }
             else:
                 try:
-                    oracle_cc, rcmake_cc = (
+                    oracle_cc, wefti_cc = (
                         _compile_conan_paths(json.loads(path.read_text(encoding="utf-8")), home)
-                        for path, home in zip((oracle_cc_path, rcmake_cc_path), conan_homes)
+                        for path, home in zip((oracle_cc_path, wefti_cc_path), conan_homes)
                     )
                     norm_cc["oracle"] = normalize_compile_commands(
                         oracle_cc, root=oracle_root, tools=oracle_tools, cmake_root=oracle_cmake_root,
                     )
-                    norm_cc["rcmake"] = normalize_compile_commands(
-                        rcmake_cc, root=rcmake_tree, tools=rcmake_tools, cmake_root=rcmake_cmake_root,
+                    norm_cc["wefti"] = normalize_compile_commands(
+                        wefti_cc, root=wefti_tree, tools=wefti_tools, cmake_root=wefti_cmake_root,
                     )
                     entry["compile_commands"] = diff_compile_commands(
-                        oracle_cc, rcmake_cc,
-                        oracle_root=oracle_root, rcmake_root=rcmake_tree,
-                        oracle_tools=oracle_tools, rcmake_tools=rcmake_tools,
-                        oracle_cmake_root=oracle_cmake_root, rcmake_cmake_root=rcmake_cmake_root,
+                        oracle_cc, wefti_cc,
+                        oracle_root=oracle_root, wefti_root=wefti_tree,
+                        oracle_tools=oracle_tools, wefti_tools=wefti_tools,
+                        oracle_cmake_root=oracle_cmake_root, wefti_cmake_root=wefti_cmake_root,
                     )
                 except (OSError, ValueError) as exc:
                     entry["compile_commands"] = {"status": "fail", "error": str(exc)}
@@ -1672,7 +1672,7 @@ def compare_ide_build_trees(
                     file_api_raw.get("_models", {}).get(engine) if file_api_raw else None,
                     norm_cc.get(engine),
                 )
-                for engine in ("oracle", "rcmake")
+                for engine in ("oracle", "wefti")
             }
 
         sub_statuses = [
@@ -1819,12 +1819,12 @@ def _normalize_editor_edges(rows, normalizer, cache, has_editor):
             row["command"] = "<edit-cache>"
 
 
-def compare(oracle: Path, rcmake: Path, diff_dir: Path, *,
+def compare(oracle: Path, wefti: Path, diff_dir: Path, *,
             configured_outputs: tuple[str, ...] = (), tools: tuple[dict, dict] = ({}, {}),
             oracle_root: Path | None = None,
             conan_homes: tuple[str | None, str | None] = (None, None)) -> dict:
     """Return file class counts and write a unified diff for every difference."""
-    trees = (oracle, rcmake)
+    trees = (oracle, wefti)
     if any(Path(pattern).is_absolute() or ".." in Path(pattern).parts for pattern in configured_outputs):
         raise ValueError("A configure_file output glob must stay within the project.")
     configured = {
@@ -1834,7 +1834,7 @@ def compare(oracle: Path, rcmake: Path, diff_dir: Path, *,
     inventories = tuple(inventory(tree, configured) for tree in trees)
     cmake_roots = tuple(_reply_cmake_roots(tree, inv) for tree, inv in zip(trees, inventories))
     pairs, references = align(*inventories)
-    project_roots = (oracle_root or oracle, rcmake)
+    project_roots = (oracle_root or oracle, wefti)
 
     @lru_cache(maxsize=None)
     def ninja_diff(before: Path, after: Path) -> tuple[list[str], list[str], bool]:
@@ -1890,7 +1890,7 @@ def compare(oracle: Path, rcmake: Path, diff_dir: Path, *,
             )
         row = {
             "oracle": str(left.relative) if left else None,
-            "rcmake": str(right.relative) if right else None,
+            "wefti": str(right.relative) if right else None,
             "class": file.file_class, "status": status, "rules": rules,
         }
         if status == "different":
@@ -1900,7 +1900,7 @@ def compare(oracle: Path, rcmake: Path, diff_dir: Path, *,
             details = "".join(unified_diff(
                 first, second,
                 fromfile=f"oracle/{left.relative}" if left else "/dev/null",
-                tofile=f"rcmake/{right.relative}" if right else "/dev/null",
+                tofile=f"wefti/{right.relative}" if right else "/dev/null",
             ))
             if graph_error:
                 row["error"] = graph_error
@@ -1910,7 +1910,7 @@ def compare(oracle: Path, rcmake: Path, diff_dir: Path, *,
         classes.setdefault(file.file_class, dict.fromkeys(BUCKETS, 0))[status] += 1
         files.append(row)
     result: dict[str, Any] = {"classes": classes, "files": files, "rules": RULES}
-    ide = compare_ide_build_trees(oracle, rcmake, oracle_tools=tools[0], rcmake_tools=tools[1],
+    ide = compare_ide_build_trees(oracle, wefti, oracle_tools=tools[0], wefti_tools=tools[1],
                                   oracle_root=oracle_root, conan_homes=conan_homes)
     if ide["build_dirs"]:
         result["ide"] = ide

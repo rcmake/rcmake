@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Thin client that runs `rcmake-lsp` over standard input and output.
+// Thin client that runs `wefti-lsp` over standard input and output.
 
 import { posix, win32 } from 'node:path';
 import * as vscode from 'vscode';
@@ -79,7 +79,7 @@ export class LspController {
     this.set({ kind: 'starting' });
     this.output.appendLine(`Starting ${[resolution.command, ...resolution.args].join(' ')}`);
 
-    // `rcmake lsp` reads an `lsp` directory in the working directory as a source tree.
+    // `wefti lsp` reads an `lsp` directory in the working directory as a source tree.
     // The directory of the binary has no such directory.
     const paths = process.platform === 'win32' ? win32 : posix;
     const serverOptions: ServerOptions = {
@@ -96,7 +96,7 @@ export class LspController {
         handleDiagnostics: (uri, diagnostics, next) => next(uri, uri.path.endsWith('.cmake.in') ? [] : diagnostics),
       },
     };
-    const client = new LanguageClient('rcmake', 'Rcmake', serverOptions, clientOptions);
+    const client = new LanguageClient('wefti', 'Wefti', serverOptions, clientOptions);
     await client.start();
     this.client = client;
     this.set({ kind: 'running' });

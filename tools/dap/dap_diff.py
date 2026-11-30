@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Compare the `--debugger` DAP transcripts of CMake 4.5.1 and rcmake.
+"""Compare the `--debugger` DAP transcripts of CMake 4.5.1 and wefti.
 
 The tool runs one fixed client script for each scenario against the oracle
-(`$RCMAKE_ORACLE_CMAKE`) and against rcmake. It normalizes message sequence numbers,
+(`$WEFTI_ORACLE_CMAKE`) and against wefti. It normalizes message sequence numbers,
 frame ids, variable references, and paths, and then compares the two transcripts.
 
 Scenarios use generated `-P` scripts and projects in a temporary directory, plus the
 upstream `Tests/CMakeLib/DebuggerSample` project, which runs in place (it is not
 copied). The client uses Python standard library `socket.AF_UNIX` with a 30 s limit.
 
-Usage: dap_diff.py [--rcmake PATH] [--oracle PATH] [--only NAME ...] [--show]
+Usage: dap_diff.py [--wefti PATH] [--oracle PATH] [--only NAME ...] [--show]
 Exit status: 0 if every scenario matches, 1 otherwise.
 """
 
@@ -368,15 +368,15 @@ def scenarios(work: pathlib.Path) -> dict[str, dict]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--rcmake", default=str(ROOT / "target/debug/rcmake"))
-    parser.add_argument("--oracle", default=os.environ.get("RCMAKE_ORACLE_CMAKE", ""))
+    parser.add_argument("--wefti", default=str(ROOT / "target/debug/wefti"))
+    parser.add_argument("--oracle", default=os.environ.get("WEFTI_ORACLE_CMAKE", ""))
     parser.add_argument("--only", nargs="*", default=[])
     parser.add_argument("--show", action="store_true", help="print each oracle transcript")
     args = parser.parse_args()
     if not args.oracle or not os.path.exists(args.oracle):
-        print("dap_diff: set RCMAKE_ORACLE_CMAKE or pass --oracle", file=sys.stderr)
+        print("dap_diff: set WEFTI_ORACLE_CMAKE or pass --oracle", file=sys.stderr)
         return 2
-    args.rcmake = str(pathlib.Path(args.rcmake).resolve())
+    args.wefti = str(pathlib.Path(args.wefti).resolve())
     args.oracle = str(pathlib.Path(args.oracle).resolve())
     failures = 0
     base = pathlib.Path(tempfile.mkdtemp(prefix="dapdiff-"))
@@ -385,7 +385,7 @@ def main() -> int:
             if args.only and name not in args.only:
                 continue
             logs = {}
-            for label, exe in (("oracle", args.oracle), ("rcmake", args.rcmake)):
+            for label, exe in (("oracle", args.oracle), ("wefti", args.wefti)):
                 work = base / label
                 if work.exists():
                     shutil.rmtree(work)
@@ -399,13 +399,13 @@ def main() -> int:
             if args.show:
                 print(f"--- {name} (oracle)")
                 print("\n".join(logs["oracle"]))
-            if logs["oracle"] == logs["rcmake"]:
+            if logs["oracle"] == logs["wefti"]:
                 print(f"PASS {name} ({len(logs['oracle'])} messages)")
                 continue
             failures += 1
             print(f"FAIL {name}")
             sys.stdout.writelines(line + "\n" for line in difflib.unified_diff(
-                logs["oracle"], logs["rcmake"], "oracle", "rcmake", lineterm="", n=2))
+                logs["oracle"], logs["wefti"], "oracle", "wefti", lineterm="", n=2))
     finally:
         shutil.rmtree(base, ignore_errors=True)
     print(f"dap_diff: {failures} failing scenario(s)")

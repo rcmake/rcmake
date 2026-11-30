@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://rcmake.github.io/rcmake/data/dashboard.schema.json",
-  "title": "rcmake Nightly Compatibility Dashboard Snapshot",
-  "description": "Schema for site/data/latest.json driving the rcmake landing proof strip and 7-track compatibility dashboard.",
+  "$id": "https://wefti.github.io/wefti/data/dashboard.schema.json",
+  "title": "wefti Nightly Compatibility Dashboard Snapshot",
+  "description": "Schema for site/data/latest.json driving the wefti landing proof strip and 7-track compatibility dashboard.",
   "type": "object",
   "required": [
     "schemaVersion",
     "generatedAt",
     "commit",
-    "rcmakeVersion",
+    "weftiVersion",
     "targetCmakeVersion",
     "tracks"
   ],
@@ -33,7 +33,7 @@
       "pattern": "^[0-9a-f]{64}$",
       "description": "Optional SHA-256 hex digest of the frozen release binary measured across all receipts."
     },
-    "rcmakeVersion": { "type": "string" },
+    "weftiVersion": { "type": "string" },
     "targetCmakeVersion": { "type": "string" },
     "statusNote": { "type": "string" },
     "knownParityGaps": {
@@ -448,7 +448,7 @@
         "coldConfigureSpeedup": { "type": ["number", "null"], "minimum": 0 },
         "warmProbeSpeedup": { "type": ["number", "null"], "minimum": 0 },
         "incrementalLeafP95Ms": { "type": ["number", "null"], "minimum": 0 },
-        "rcmakeMedianMs": { "type": ["number", "null"], "minimum": 0 },
+        "weftiMedianMs": { "type": ["number", "null"], "minimum": 0 },
         "oracleMedianMs": { "type": ["number", "null"], "minimum": 0 },
         "peakRssMiB": { "type": ["number", "null"], "minimum": 0 },
         "binarySha256": { "$ref": "#/$defs/sha256" },
@@ -460,11 +460,11 @@
       "type": "object",
       "properties": {
         "cmakeMedianMs": { "type": ["number", "null"], "minimum": 0 },
-        "rcmakeMedianMs": { "type": ["number", "null"], "minimum": 0 },
-        "rcmakeP95Ms": { "type": ["number", "null"], "minimum": 0 },
+        "weftiMedianMs": { "type": ["number", "null"], "minimum": 0 },
+        "weftiP95Ms": { "type": ["number", "null"], "minimum": 0 },
         "speedup": { "type": ["number", "null"], "minimum": 0 },
         "cmakePeakRssMiB": { "type": ["number", "null"], "minimum": 0 },
-        "rcmakePeakRssMiB": { "type": ["number", "null"], "minimum": 0 },
+        "weftiPeakRssMiB": { "type": ["number", "null"], "minimum": 0 },
         "probeCacheHits": { "type": ["integer", "null"], "minimum": 0 },
         "probeCacheMisses": { "type": ["integer", "null"], "minimum": 0 },
         "leafFile": { "type": ["string", "null"] }
@@ -489,7 +489,7 @@
             "dryRunStepCountMatch": { "type": ["boolean", "null"] },
             "target": { "type": ["string", "null"] },
             "cmakeBuildMs": { "type": ["number", "null"], "minimum": 0 },
-            "rcmakeBuildMs": { "type": ["number", "null"], "minimum": 0 },
+            "weftiBuildMs": { "type": ["number", "null"], "minimum": 0 },
             "buildSpeedup": { "type": ["number", "null"], "minimum": 0 }
           }
         }
@@ -513,7 +513,7 @@
             "warmProbeSpeedupGeomean": { "type": ["number", "null"], "minimum": 0 },
             "incrementalLeafSpeedupGeomean": { "type": ["number", "null"], "minimum": 0 },
             "incrementalLeafMaxP95Ms": { "type": ["number", "null"], "minimum": 0 },
-            "rcmakeMaxPeakRssMiB": { "type": ["number", "null"], "minimum": 0 },
+            "weftiMaxPeakRssMiB": { "type": ["number", "null"], "minimum": 0 },
             "cmakeMaxPeakRssMiB": { "type": ["number", "null"], "minimum": 0 }
           }
         },

@@ -1,0 +1,26 @@
+[package]
+name = "wefti-instrument"
+description = "CMake Instrumentation API v1 (data v1.2): queries, snippets, index files, hooks, and trace output for Wefti (ADR-013)."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wefti-base.workspace = true
+wefti-host.workspace = true
+wefti-json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["process", "signal"] }
+rustix.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wefti-winproc.workspace = true
+tokio = { version = "~1.48.0", default-features = false, features = ["rt", "signal"] }
+
+[lints]
+workspace = true

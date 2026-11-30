@@ -1,0 +1,17 @@
+[package]
+name = "wefti-syntax"
+description = "Zero-unsafe byte-preserving lexer and parser for CMake 4.5.1 listfiles."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wefti-base.workspace = true
+wefti-diag.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

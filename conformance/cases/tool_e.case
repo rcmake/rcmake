@@ -100,9 +100,9 @@ Hash me too.
 -- a space.txt --
 Hash me.
 === CASE e-env-set-and-unset ===
-# args: -E env --unset=RCMAKE_CASE_REMOVE "RCMAKE_CASE_KEEP=two words" /bin/sh -c 'printf "keep=[%s] removed=[%s]\n" "$RCMAKE_CASE_KEEP" "$RCMAKE_CASE_REMOVE"'
-# env: RCMAKE_CASE_REMOVE=stale
-# env: RCMAKE_CASE_KEEP=old
+# args: -E env --unset=WEFTI_CASE_REMOVE "WEFTI_CASE_KEEP=two words" /bin/sh -c 'printf "keep=[%s] removed=[%s]\n" "$WEFTI_CASE_KEEP" "$WEFTI_CASE_REMOVE"'
+# env: WEFTI_CASE_REMOVE=stale
+# env: WEFTI_CASE_KEEP=old
 === CASE e-chdir ===
 # args: -E chdir "sub dir" /bin/cat marker
 -- sub dir/marker --

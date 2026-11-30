@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Generate exact CMake 4.5.1 policy table (CMP0000..CMP0226) from the pinned oracle.
 
-Reads `$RCMAKE_ORACLE_CMAKE --help-policy-list` and `--help-policy <CMP>` and writes
-`crates/rcmake-diag/src/generated_policies.rs`.
+Reads `$WEFTI_ORACLE_CMAKE --help-policy-list` and `--help-policy <CMP>` and writes
+`crates/wefti-diag/src/generated_policies.rs`.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-OUT = ROOT / "crates" / "rcmake-diag" / "src" / "generated_policies.rs"
+OUT = ROOT / "crates" / "wefti-diag" / "src" / "generated_policies.rs"
 
 VER_RE = re.compile(r"\.\.\s+versionadded::\s*(\d+)\.(\d+)(?:\.(\d+))?")
 CMAKE_VER_RE = re.compile(r"introduced in CMake version\s+(\d+)\.(\d+)(?:\.(\d+))?", re.IGNORECASE)
@@ -30,9 +30,9 @@ RUNTIME_SUMMARY_OVERRIDES: dict[int, str] = {
 
 
 def main() -> int:
-    cmake = os.environ.get("RCMAKE_ORACLE_CMAKE")
+    cmake = os.environ.get("WEFTI_ORACLE_CMAKE")
     if not cmake or not pathlib.Path(cmake).is_file():
-        print("ERROR: RCMAKE_ORACLE_CMAKE must point to the pinned cmake 4.5.1 binary", file=sys.stderr)
+        print("ERROR: WEFTI_ORACLE_CMAKE must point to the pinned cmake 4.5.1 binary", file=sys.stderr)
         return 1
 
     plist = subprocess.check_output([cmake, "--help-policy-list"], text=True).splitlines()

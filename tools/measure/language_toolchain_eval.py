@@ -3,7 +3,7 @@
 """Differential evaluation suite for CUDA, HIP, and Swift toolchains.
 
 Runs every fixture under conformance/cases/languages/{cuda,hip,swift}/ through
-both the CMake 4.5.1 oracle ($RCMAKE_ORACLE_CMAKE) and Rcmake (--rcmake),
+both the CMake 4.5.1 oracle ($WEFTI_ORACLE_CMAKE) and Wefti (--wefti),
 verifying:
   - Upfront version checks on both oracle and engine binaries
   - Configure exit status and exact diagnostic phrases (including negative cases)
@@ -223,29 +223,29 @@ def read_jsonl(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def compare_fileapi(case: str, oracle_sum: dict, rcmake_sum: dict) -> None:
-    if oracle_sum["toolchains"] != rcmake_sum["toolchains"]:
+def compare_fileapi(case: str, oracle_sum: dict, wefti_sum: dict) -> None:
+    if oracle_sum["toolchains"] != wefti_sum["toolchains"]:
         raise RuntimeError(
             f"[{case}] File API toolchains mismatch:\n"
             f"  oracle: {json.dumps(oracle_sum['toolchains'], sort_keys=True, indent=2)}\n"
-            f"  rcmake: {json.dumps(rcmake_sum['toolchains'], sort_keys=True, indent=2)}"
+            f"  wefti: {json.dumps(wefti_sum['toolchains'], sort_keys=True, indent=2)}"
         )
-    if oracle_sum["targets"] != rcmake_sum["targets"]:
+    if oracle_sum["targets"] != wefti_sum["targets"]:
         raise RuntimeError(
             f"[{case}] File API codemodel targets mismatch:\n"
             f"  oracle: {json.dumps(oracle_sum['targets'], sort_keys=True, indent=2)}\n"
-            f"  rcmake: {json.dumps(rcmake_sum['targets'], sort_keys=True, indent=2)}"
+            f"  wefti: {json.dumps(wefti_sum['targets'], sort_keys=True, indent=2)}"
         )
 
 
-def compare_output_maps(case: str, oracle_maps: dict, rcmake_maps: dict) -> None:
+def compare_output_maps(case: str, oracle_maps: dict, wefti_maps: dict) -> None:
     if not oracle_maps:
         raise RuntimeError(f"[{case}] Oracle produced no Swift output-file-map.json files")
-    if oracle_maps != rcmake_maps:
+    if oracle_maps != wefti_maps:
         raise RuntimeError(
             f"[{case}] Swift output-file-map.json mismatch:\n"
             f"  oracle: {json.dumps(oracle_maps, sort_keys=True, indent=2)}\n"
-            f"  rcmake: {json.dumps(rcmake_maps, sort_keys=True, indent=2)}"
+            f"  wefti: {json.dumps(wefti_maps, sort_keys=True, indent=2)}"
         )
 
 
@@ -373,7 +373,7 @@ def run_cuda_nvcc_case(
         if noop_rows:
             raise RuntimeError(f"[{label}/{name}] No-op rebuild invoked nvcc: {noop_rows}")
 
-    compare_fileapi(label, summaries["oracle"], summaries["rcmake"])
+    compare_fileapi(label, summaries["oracle"], summaries["wefti"])
 
 
 def run_cuda_clang_case(
@@ -478,7 +478,7 @@ def run_cuda_clang_case(
         if read_jsonl(log):
             raise RuntimeError(f"[{label}/{name}] No-op rebuild re-ran Clang CUDA tools")
 
-    compare_fileapi(label, summaries["oracle"], summaries["rcmake"])
+    compare_fileapi(label, summaries["oracle"], summaries["wefti"])
 
 
 def run_hip_amd_case(
@@ -537,7 +537,7 @@ def run_hip_amd_case(
         if read_jsonl(log):
             raise RuntimeError(f"[{label}/{name}] No-op rebuild invoked HIP compiler")
 
-    compare_fileapi(label, summaries["oracle"], summaries["rcmake"])
+    compare_fileapi(label, summaries["oracle"], summaries["wefti"])
 
 
 def run_hip_genex_case(
@@ -614,7 +614,7 @@ def run_hip_genex_case(
             if read_jsonl(log):
                 raise RuntimeError(f"[{label}/{name}/{cfg}] No-op rebuild invoked HIP compiler")
 
-        compare_fileapi(f"{label}/{cfg}", summaries["oracle"], summaries["rcmake"])
+        compare_fileapi(f"{label}/{cfg}", summaries["oracle"], summaries["wefti"])
 
 
 def run_hip_spirv_case(work: Path, engines: list[tuple[str, Path]], rocm_spirv: Path) -> None:
@@ -657,7 +657,7 @@ def run_hip_spirv_case(work: Path, engines: list[tuple[str, Path]], rocm_spirv: 
             raise RuntimeError(f"[{label}/{name}] Unexpected SPIR-V offload archs: {compiles}")
         run_cmd([str(bld / "spirv_app")], env=env)
 
-    compare_fileapi(label, summaries["oracle"], summaries["rcmake"])
+    compare_fileapi(label, summaries["oracle"], summaries["wefti"])
 
 
 def run_hip_nvidia_case(
@@ -708,7 +708,7 @@ def run_hip_nvidia_case(
             raise RuntimeError(f"[{label}/{name}] Unexpected NVIDIA HIP arch flags: {compiles}")
         run_cmd([str(bld / "nv_hip_app")], env=env)
 
-    compare_fileapi(label, summaries["oracle"], summaries["rcmake"])
+    compare_fileapi(label, summaries["oracle"], summaries["wefti"])
 
 
 def run_swift_split_case(
@@ -809,8 +809,8 @@ def run_swift_split_case(
         if res2.returncode != 65:
             raise RuntimeError(f"[{label}/{name}] Post-edit app expected exit 65, got {res2.returncode}")
 
-    compare_fileapi(label, summaries["oracle"], summaries["rcmake"])
-    compare_output_maps(label, output_maps["oracle"], output_maps["rcmake"])
+    compare_fileapi(label, summaries["oracle"], summaries["wefti"])
+    compare_output_maps(label, output_maps["oracle"], output_maps["wefti"])
 
 
 def run_swift_genex_custom_mod_case(
@@ -890,8 +890,8 @@ def run_swift_genex_custom_mod_case(
         if res2.returncode != 55:
             raise RuntimeError(f"[{label}/{name}] Post-edit app expected exit 55, got {res2.returncode}")
 
-    compare_fileapi(label, summaries["oracle"], summaries["rcmake"])
-    compare_output_maps(label, output_maps["oracle"], output_maps["rcmake"])
+    compare_fileapi(label, summaries["oracle"], summaries["wefti"])
+    compare_output_maps(label, output_maps["oracle"], output_maps["wefti"])
 
 
 def run_swift_legacy_case(work: Path, engines: list[tuple[str, Path]], swift_root: Path) -> None:
@@ -920,7 +920,7 @@ def run_swift_legacy_case(work: Path, engines: list[tuple[str, Path]], swift_roo
             raise RuntimeError(f"[{label}/{name}] Expected legacy-compile-link phase: {rows}")
         run_cmd([str(bld / "old_app")], env=env)
 
-    compare_fileapi(label, summaries["oracle"], summaries["rcmake"])
+    compare_fileapi(label, summaries["oracle"], summaries["wefti"])
 
 
 def run_negative_case(
@@ -966,12 +966,12 @@ def run_negative_case(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rcmake", type=Path, required=True, help="Path to rcmake binary")
+    parser.add_argument("--wefti", type=Path, required=True, help="Path to wefti binary")
     parser.add_argument(
         "--oracle",
         type=Path,
-        default=Path(os.environ.get("RCMAKE_ORACLE_CMAKE", "")),
-        help="Path to CMake 4.5.1 oracle binary (defaults to $RCMAKE_ORACLE_CMAKE)",
+        default=Path(os.environ.get("WEFTI_ORACLE_CMAKE", "")),
+        help="Path to CMake 4.5.1 oracle binary (defaults to $WEFTI_ORACLE_CMAKE)",
     )
     parser.add_argument(
         "--filter",
@@ -980,21 +980,21 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    rcmake = args.rcmake.resolve()
+    wefti = args.wefti.resolve()
     oracle = args.oracle.resolve() if str(args.oracle) else Path()
-    if not rcmake.is_file():
-        raise SystemExit(f"Rcmake binary not found: {rcmake}")
+    if not wefti.is_file():
+        raise SystemExit(f"Wefti binary not found: {wefti}")
     if not oracle.is_file():
         raise SystemExit("CMake 4.5.1 oracle not found; source env/env.sh or pass --oracle.")
 
     # Verify both binaries execute and report versions upfront before mock installation.
     oracle_ver = run_cmd([str(oracle), "--version"]).stdout.splitlines()[0].strip()
-    rcmake_ver = run_cmd([str(rcmake), "--version"]).stdout.splitlines()[0].strip()
-    if not oracle_ver or not rcmake_ver:
-        raise SystemExit("Empty --version output from oracle or rcmake.")
-    print(f"Oracle: {oracle_ver} | Engine: {rcmake_ver}", flush=True)
+    wefti_ver = run_cmd([str(wefti), "--version"]).stdout.splitlines()[0].strip()
+    if not oracle_ver or not wefti_ver:
+        raise SystemExit("Empty --version output from oracle or wefti.")
+    print(f"Oracle: {oracle_ver} | Engine: {wefti_ver}", flush=True)
 
-    engines = [("oracle", oracle), ("rcmake", rcmake)]
+    engines = [("oracle", oracle), ("wefti", wefti)]
     real_cxx = shutil.which("clang++") or shutil.which("g++") or ""
     real_cc = shutil.which("clang") or shutil.which("cc") or shutil.which("gcc") or ""
     if real_cxx:
@@ -1002,7 +1002,7 @@ def main() -> int:
         os.environ["MOCK_HIP_CXX"] = real_cxx
     if real_cc:
         os.environ["MOCK_SWIFTC_CC"] = real_cc
-    with tempfile.TemporaryDirectory(prefix="rcmake-lang-eval-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="wefti-lang-eval-") as tmp:
         work = Path(tmp).resolve()
         cuda_root = work / "mock-cuda"
         rocm_amd = work / "mock-rocm-amd"

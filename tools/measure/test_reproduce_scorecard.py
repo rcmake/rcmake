@@ -86,18 +86,18 @@ def dry_run_receipts(output: str) -> dict[str, Path]:
 
 class ReproduceScorecardTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = TemporaryDirectory(prefix="rcmake-scorecard-test-")
+        self.temp = TemporaryDirectory(prefix="wefti-scorecard-test-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         self.receipts = self.root / "receipts"
-        self.binary = self.root / "stage" / "bin" / "rcmake"
+        self.binary = self.root / "stage" / "bin" / "wefti"
         self.binary.parent.mkdir(parents=True)
-        self.binary.write_bytes(b"fake rcmake release binary\n")
+        self.binary.write_bytes(b"fake wefti release binary\n")
         self.binary.chmod(0o755)
 
     def dry_run_all(self) -> subprocess.CompletedProcess[str]:
         result = run_script(
-            "--dry-run", "--lane", "all", "--rcmake", str(self.binary),
+            "--dry-run", "--lane", "all", "--wefti", str(self.binary),
             "--receipts-dir", str(self.receipts), "--commit", COMMIT,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -127,7 +127,7 @@ class ReproduceScorecardTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for lane in (*LANES, "assemble"):
             self.assertIn(lane, result.stdout)
-        for flag in ("--rcmake", "--lsp", "--receipts-dir", "--commit", "--lane", "--runs", "--dry-run"):
+        for flag in ("--wefti", "--lsp", "--receipts-dir", "--commit", "--lane", "--runs", "--dry-run"):
             self.assertIn(flag, result.stdout)
 
     def test_dry_run_all_prints_every_lane_command_and_runs_nothing(self) -> None:
@@ -147,7 +147,7 @@ class ReproduceScorecardTest(unittest.TestCase):
 
     def test_runs_option_applies_to_every_benchmark(self) -> None:
         result = run_script("--dry-run", "--lane", "bench-configure", "--lane", "bench-giants", "--runs", "7",
-                            "--rcmake", str(self.binary), "--receipts-dir", str(self.receipts), "--commit", COMMIT)
+                            "--wefti", str(self.binary), "--receipts-dir", str(self.receipts), "--commit", COMMIT)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.count("--runs 7"), 2)
         self.assertNotIn("== bench-eval", result.stdout)
@@ -175,7 +175,7 @@ class ReproduceScorecardTest(unittest.TestCase):
         self.assertEqual(run_script("--bogus").returncode, 2)
 
     def test_binary_size_receipt_is_accepted_by_assembler_status(self) -> None:
-        result = run_script("--lane", "binary-size", "--rcmake", str(self.binary),
+        result = run_script("--lane", "binary-size", "--wefti", str(self.binary),
                             "--receipts-dir", str(self.receipts), "--commit", COMMIT)
         self.assertEqual(result.returncode, 0, result.stderr)
 
@@ -201,27 +201,27 @@ class ReproduceScorecardTest(unittest.TestCase):
         self.assertIn("1 / 19 required lanes ready", status.stdout)
 
     def test_lane_receipt_gets_full_commit_and_binary_digest(self) -> None:
-        env = self.fake_python_env({"passed": True, "replay_verified": True, "steps": [], "rcmake_sha": COMMIT[:7]})
-        result = run_script("--lane", "mutation", "--rcmake", str(self.binary),
+        env = self.fake_python_env({"passed": True, "replay_verified": True, "steps": [], "wefti_sha": COMMIT[:7]})
+        result = run_script("--lane", "mutation", "--wefti", str(self.binary),
                             "--receipts-dir", str(self.receipts), "--commit", COMMIT, env=env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
         receipt = json.loads((self.receipts / "mutation-replay.json").read_text(encoding="utf-8"))
-        self.assertEqual(receipt["rcmake_sha"], COMMIT)
+        self.assertEqual(receipt["wefti_sha"], COMMIT)
         self.assertEqual(receipt["release_commit"], COMMIT)
         self.assertEqual(receipt["binary_sha256"], sha256(self.binary.read_bytes()).hexdigest())
         self.assertRegex(self.status().stdout, r"\| `mutation_replay` \| `track4-soundness` \| `present` \|")
 
     def test_lane_fails_on_foreign_commit_or_tool_failure(self) -> None:
         foreign = self.fake_python_env({"passed": True, "steps": [], "release_commit": "f" * 40})
-        result = run_script("--lane", "mutation", "--rcmake", str(self.binary),
+        result = run_script("--lane", "mutation", "--wefti", str(self.binary),
                             "--receipts-dir", str(self.receipts), "--commit", COMMIT, env=foreign)
         self.assertEqual(result.returncode, 1)
         self.assertIn("expected " + COMMIT, result.stderr)
         self.assertIn("failed or are incomplete: mutation", result.stdout)
 
         failing = self.fake_python_env({"passed": False, "steps": []}, exit_code=1)
-        result = run_script("--lane", "mutation", "--rcmake", str(self.binary),
+        result = run_script("--lane", "mutation", "--wefti", str(self.binary),
                             "--receipts-dir", str(self.receipts), "--commit", COMMIT, env=failing)
         self.assertEqual(result.returncode, 1)
         receipt = json.loads((self.receipts / "mutation-replay.json").read_text(encoding="utf-8"))

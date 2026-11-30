@@ -1,0 +1,31 @@
+[package]
+name = "wefti-harness"
+description = "Isolated black-box differential oracle harness comparing staged Wefti against pinned CMake 4.5.1."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "wefti-harness"
+path = "src/main.rs"
+
+[[bin]]
+name = "wefti-verify"
+path = "src/verify_main.rs"
+
+[dependencies]
+wefti-base.workspace = true
+wefti-buildinfo.workspace = true
+wefti-host.workspace = true
+wefti-json.workspace = true
+wefti-presets.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

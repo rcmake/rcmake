@@ -1,13 +1,13 @@
 {
-  "name": "rcmake",
-  "displayName": "Rcmake (CMake)",
-  "description": "CMake language support, language server, formatter, and debugger from rcmake.",
-  "publisher": "rcmake",
+  "name": "wefti",
+  "displayName": "Wefti (CMake)",
+  "description": "CMake language support, language server, formatter, and debugger from wefti.",
+  "publisher": "wefti",
   "version": "0.3.0",
   "license": "MIT OR Apache-2.0",
-  "repository": "https://github.com/rcmake/rcmake",
-  "homepage": "https://rcmake.github.io/rcmake/",
-  "bugs": "https://github.com/rcmake/rcmake/issues",
+  "repository": "https://github.com/wefti/wefti",
+  "homepage": "https://wefti.github.io/wefti/",
+  "bugs": "https://github.com/wefti/wefti/issues",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -20,7 +20,7 @@
   "keywords": [
     "cmake",
     "CMakeLists",
-    "rcmake",
+    "wefti",
     "lsp",
     "dap"
   ],
@@ -29,15 +29,15 @@
     "onLanguage:cmake",
     "workspaceContains:**/CMakeLists.txt",
     "onDebugInitialConfigurations",
-    "onDebugResolve:rcmake"
+    "onDebugResolve:wefti"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
       "description": "In an untrusted workspace, the extension ignores binary paths from workspace settings, does not run configure, and turns off compile_commands.json sync.",
       "restrictedConfigurations": [
-        "rcmake.lspPath",
-        "rcmake.executablePath"
+        "wefti.lspPath",
+        "wefti.executablePath"
       ]
     },
     "virtualWorkspaces": false
@@ -69,43 +69,43 @@
     ],
     "configurationDefaults": {
       "[cmake]": {
-        "editor.defaultFormatter": "rcmake.rcmake"
+        "editor.defaultFormatter": "wefti.wefti"
       }
     },
     "configuration": {
-      "title": "Rcmake",
+      "title": "Wefti",
       "properties": {
-        "rcmake.lspPath": {
+        "wefti.lspPath": {
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "markdownDescription": "Path to `rcmake-lsp`. Leave empty to find it automatically."
+          "markdownDescription": "Path to `wefti-lsp`. Leave empty to find it automatically."
         },
-        "rcmake.executablePath": {
+        "wefti.executablePath": {
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "markdownDescription": "Path to `rcmake`. The debugger and `compile_commands.json` sync use it. Leave empty to find it automatically."
+          "markdownDescription": "Path to `wefti`. The debugger and `compile_commands.json` sync use it. Leave empty to find it automatically."
         },
-        "rcmake.buildDirectory": {
+        "wefti.buildDirectory": {
           "type": "string",
           "default": "",
           "scope": "resource",
           "markdownDescription": "Build directory. `${workspaceFolder}` is supported."
         },
-        "rcmake.configurePreset": {
+        "wefti.configurePreset": {
           "type": "string",
           "default": "",
           "scope": "resource",
           "markdownDescription": "Configure preset from `CMakePresets.json` or `CMakeUserPresets.json`."
         },
-        "rcmake.dimInactiveBranches": {
+        "wefti.dimInactiveBranches": {
           "type": "boolean",
           "default": true,
           "scope": "resource",
           "markdownDescription": "Dim `if()` branches that the active configuration does not run. The language server must support this setting."
         },
-        "rcmake.syncCompileCommandsOnSave": {
+        "wefti.syncCompileCommandsOnSave": {
           "type": "boolean",
           "default": true,
           "scope": "resource",
@@ -115,19 +115,19 @@
     },
     "commands": [
       {
-        "command": "rcmake.restartLsp",
+        "command": "wefti.restartLsp",
         "title": "Restart Language Server",
-        "category": "Rcmake"
+        "category": "Wefti"
       },
       {
-        "command": "rcmake.selectPreset",
+        "command": "wefti.selectPreset",
         "title": "Select Configure Preset",
-        "category": "Rcmake"
+        "category": "Wefti"
       },
       {
-        "command": "rcmake.syncCompileCommands",
+        "command": "wefti.syncCompileCommands",
         "title": "Sync compile_commands.json",
-        "category": "Rcmake"
+        "category": "Wefti"
       }
     ],
     "breakpoints": [
@@ -137,8 +137,8 @@
     ],
     "debuggers": [
       {
-        "type": "rcmake",
-        "label": "Rcmake (CMake)",
+        "type": "wefti",
+        "label": "Wefti (CMake)",
         "languages": [
           "cmake"
         ],
@@ -201,7 +201,7 @@
         },
         "initialConfigurations": [
           {
-            "type": "rcmake",
+            "type": "wefti",
             "request": "launch",
             "name": "Debug CMake configure",
             "mode": "configure",
@@ -210,10 +210,10 @@
         ],
         "configurationSnippets": [
           {
-            "label": "Rcmake: Debug configure",
+            "label": "Wefti: Debug configure",
             "description": "Debug a project configure run.",
             "body": {
-              "type": "rcmake",
+              "type": "wefti",
               "request": "launch",
               "name": "Debug CMake configure",
               "mode": "configure",
@@ -222,10 +222,10 @@
             }
           },
           {
-            "label": "Rcmake: Debug script",
+            "label": "Wefti: Debug script",
             "description": "Debug the active script (-P).",
             "body": {
-              "type": "rcmake",
+              "type": "wefti",
               "request": "launch",
               "name": "Debug CMake script",
               "mode": "script",

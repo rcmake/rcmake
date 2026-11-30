@@ -36,9 +36,9 @@ RUST_RAW_STRING = re.compile(r'[bc]?r(#*)"')
 RUST_CHAR = re.compile(r"""'(?:[^'\\\n]|\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,8}\}|.))'""")
 # ADR-056: the only file that can allow `unsafe_code`. It can contain `unsafe`
 # blocks, and each `unsafe` needs a `// SAFETY:` comment directly above it.
-AUDITED_UNSAFE_FILES = {pathlib.Path("crates/rcmake-winproc/src/ffi.rs")}
-ORACLE_ENV_RE = re.compile(r"RCMAKE_ORACLE_CMAKE|RCMAKE_ORACLE_CTEST|RCMAKE_ORACLE_CPACK")
-CORE_CRATE_ALLOW_ORACLE = {"rcmake-harness"}
+AUDITED_UNSAFE_FILES = {pathlib.Path("crates/wefti-winproc/src/ffi.rs")}
+ORACLE_ENV_RE = re.compile(r"WEFTI_ORACLE_CMAKE|WEFTI_ORACLE_CTEST|WEFTI_ORACLE_CPACK")
+CORE_CRATE_ALLOW_ORACLE = {"wefti-harness"}
 
 ALLOWED_LICENCES = {
     "MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD",
@@ -313,7 +313,7 @@ def audit_dependencies(errors: list[str]) -> tuple[list[dict], int, int]:
     packages = {package["id"]: package for package in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
 
-    shipped_names = {"rcmake-cli", "rcmake-harness", "rcmake-shim"}
+    shipped_names = {"wefti-cli", "wefti-harness", "wefti-shim"}
     shipped_roots = {packages[key]["name"]: key for key in members
                      if packages[key]["name"] in shipped_names}
     if missing := shipped_names - shipped_roots.keys():
@@ -358,9 +358,9 @@ def generate_notices(packages: list[dict]) -> str:
     rows = [
         "### Resolved crates for shipped binaries",
         "",
-        "The binary crates are `rcmake-cli`, `rcmake-harness` (`rcmake-verify`), and `rcmake-shim`.",
+        "The binary crates are `wefti-cli`, `wefti-harness` (`wefti-verify`), and `wefti-shim`.",
         "Cargo resolves this list for all targets. It includes normal and build dependencies.",
-        "Where a licence offers a choice, Rcmake uses an option on the scanner's allowlist.",
+        "Where a licence offers a choice, Wefti uses an option on the scanner's allowlist.",
         "The table links to the licence and notice files included in each crate.",
         "",
         "| Crate | Version | SPDX licence | Repository | Authors | Licence and notice files |",

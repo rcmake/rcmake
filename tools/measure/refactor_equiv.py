@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Compare generated build trees and File API replies from two Rcmake binaries."""
+"""Compare generated build trees and File API replies from two Wefti binaries."""
 
 from __future__ import annotations
 
@@ -49,11 +49,11 @@ def capture(binary: Path, source: Path, build: Path, generator: str,
 
     suffix = ".exe" if os.name == "nt" else ""
     paths = determinism.ninja_paths(Normalizer(build, replacements={
-        binary.with_name(f"cmake{suffix}"): "<RCMAKE>",
+        binary.with_name(f"cmake{suffix}"): "<WEFTI>",
         binary.with_name(f"ctest{suffix}"): "<CTEST>",
         binary.with_name(f"cpack{suffix}"): "<CPACK>",
         binary.parent.parent / "share/cmake-4.5": "<CMAKE_DATA>",
-        binary: "<RCMAKE>",
+        binary: "<WEFTI>",
     }))
     reply_prefix = (API / "reply").as_posix() + "/"
     generated = {
@@ -69,8 +69,8 @@ def capture(binary: Path, source: Path, build: Path, generator: str,
 def main(argv: list[str] | None = None) -> int:
     """Compare the synthetic fixture and each requested project."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline", type=Path, required=True, help="Baseline Rcmake binary.")
-    parser.add_argument("--candidate", type=Path, required=True, help="Candidate Rcmake binary.")
+    parser.add_argument("--baseline", type=Path, required=True, help="Baseline Wefti binary.")
+    parser.add_argument("--candidate", type=Path, required=True, help="Candidate Wefti binary.")
     parser.add_argument("--source", action="append", type=Path, default=[],
                         help="Project directory to copy and check. Repeat for more projects.")
     parser.add_argument("--define", action="append", default=[], metavar="KEY=VAL",
@@ -88,10 +88,10 @@ def main(argv: list[str] | None = None) -> int:
         if not key or not separator:
             parser.error(f"Expected KEY=VAL for --define. Got {definition!r}.")
 
-    env = {**os.environ, "RCMAKE_NO_INCREMENTAL": "1", "RCMAKE_NO_PROBE_CACHE": "1"}
+    env = {**os.environ, "WEFTI_NO_INCREMENTAL": "1", "WEFTI_NO_PROBE_CACHE": "1"}
     try:
         baseline, candidate = map(executable, (args.baseline, args.candidate))
-        with tempfile.TemporaryDirectory(prefix="rcmake-refactor-equiv-") as directory:
+        with tempfile.TemporaryDirectory(prefix="wefti-refactor-equiv-") as directory:
             root = Path(directory).resolve()
             generators = args.generator or available_generators(baseline, root, env)
             if not generators:

@@ -22,7 +22,7 @@ except ImportError:
 
 DARWIN = sys.platform == "darwin"
 ROOT = Path(__file__).resolve().parents[3]
-TOOLSET_DIRS = ("oracle", "rcmake")  # Equal length keeps path budgets equal.
+TOOLSET_DIRS = {"oracle": "oracle", "wefti": "wefti_"}  # Equal length keeps path budgets equal.
 DEFAULT_TIMEOUT = 600.0
 SCRUBBED_ENV = re.compile(
     r"^(CMAKE_[A-Z_]+|CTEST_[A-Z_]+|CPACK_[A-Z_]+|MAKEFLAGS|MFLAGS|MAKELEVEL|"
@@ -65,9 +65,9 @@ class Toolset:
 
     @classmethod
     def from_stage(cls, stage: Path) -> "Toolset":
-        """Use the bin/ programs of a staged Rcmake tree."""
+        """Use the bin/ programs of a staged Wefti tree."""
         bindir = Path(stage).absolute() / "bin"
-        return cls("rcmake", bindir / "cmake", bindir / "ctest", bindir / "cpack")
+        return cls("wefti", bindir / "cmake", bindir / "ctest", bindir / "cpack")
 
     def missing(self) -> list[str]:
         """Return the programs that do not exist or are not executable."""
@@ -151,7 +151,7 @@ class Sandbox:
         base_path = Path(base)
         base_path.mkdir(parents=True, exist_ok=True)
         # Use the real path. On macOS /tmp is a symbolic link to /private/tmp.
-        self.path = Path(os.path.realpath(tempfile.mkdtemp(prefix="rcmake-indep-", dir=base_path)))
+        self.path = Path(os.path.realpath(tempfile.mkdtemp(prefix="wefti-indep-", dir=base_path)))
         self.keep = keep
         self._removed = False
         atexit.register(self.cleanup)

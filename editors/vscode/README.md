@@ -1,25 +1,25 @@
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
-# Rcmake (CMake) for Visual Studio Code
+# Wefti (CMake) for Visual Studio Code
 
-This extension adds CMake support from [rcmake](https://github.com/rcmake/rcmake) to Visual Studio Code, Cursor, and Windsurf.
+This extension adds CMake support from [wefti](https://github.com/wefti/wefti) to Visual Studio Code, Cursor, and Windsurf.
 
 - Syntax highlighting for `CMakeLists.txt`, `*.cmake`, and `*.cmake.in` files.
-- Hover, completion, go to definition, symbols, diagnostics, quick fixes, and formatting from the `rcmake-lsp` language server.
-- Breakpoints and stepping for configure runs and `-P` scripts with the `rcmake` debugger.
+- Hover, completion, go to definition, symbols, diagnostics, quick fixes, and formatting from the `wefti-lsp` language server.
+- Breakpoints and stepping for configure runs and `-P` scripts with the `wefti` debugger.
 - A configure preset picker and a command that refreshes `compile_commands.json`.
 
 ## Install
 
-1. Install rcmake. On Linux or macOS, run this command.
+1. Install wefti. On Linux or macOS, run this command.
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash
    ```
 
    On Windows PowerShell, run this command.
 
    ```powershell
-   irm https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.ps1 | iex
+   irm https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.ps1 | iex
    ```
 
 2. Build the extension package from the `editors/vscode` directory of the repository.
@@ -32,15 +32,15 @@ This extension adds CMake support from [rcmake](https://github.com/rcmake/rcmake
 3. Install the package. In Cursor or Windsurf, replace `code` with the command of your editor.
 
    ```sh
-   code --install-extension rcmake-0.3.0.vsix
+   code --install-extension wefti-0.3.0.vsix
    ```
 
-The extension needs no configuration. It looks for `rcmake-lsp` and `rcmake` in this order:
+The extension needs no configuration. It looks for `wefti-lsp` and `wefti` in this order:
 
-1. The `rcmake.lspPath` and `rcmake.executablePath` settings.
+1. The `wefti.lspPath` and `wefti.executablePath` settings.
 2. The directory of the program that the other setting names.
 3. The directories on `PATH`.
-4. `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. On Windows, `%LOCALAPPDATA%\rcmake\bin`.
+4. `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. On Windows, `%LOCALAPPDATA%\wefti\bin`.
 
 Disable other CMake language extensions for the same workspace to prevent duplicate results.
 
@@ -52,7 +52,7 @@ The extension is the default CMake formatter. To format on save, add this to you
 "[cmake]": { "editor.formatOnSave": true }
 ```
 
-The [`.rcmake.toml`](https://github.com/rcmake/rcmake/blob/main/docs/TOOLING.md) file of the project controls the format.
+The [`.wefti.toml`](https://github.com/wefti/wefti/blob/main/docs/TOOLING.md) file of the project controls the format.
 
 ## Debug
 
@@ -63,7 +63,7 @@ Set a breakpoint in a CMake file and press `F5`. To save a configuration, add an
   "version": "0.2.0",
   "configurations": [
     {
-      "type": "rcmake",
+      "type": "wefti",
       "request": "launch",
       "name": "Debug configure",
       "mode": "configure",
@@ -71,7 +71,7 @@ Set a breakpoint in a CMake file and press `F5`. To save a configuration, add an
       "configureArgs": ["-DCMAKE_BUILD_TYPE=Debug"]
     },
     {
-      "type": "rcmake",
+      "type": "wefti",
       "request": "launch",
       "name": "Debug this script",
       "mode": "script",
@@ -92,18 +92,18 @@ Set a breakpoint in a CMake file and press `F5`. To save a configuration, add an
 | `env` | Environment variables to add. |
 | `dapLog` | File that receives the debugger protocol log. |
 
-When an entry has no `preset` and no `buildDirectory`, the extension uses the `rcmake.configurePreset` and `rcmake.buildDirectory` settings. The program output appears in the `Rcmake Debug` output channel.
+When an entry has no `preset` and no `buildDirectory`, the extension uses the `wefti.configurePreset` and `wefti.buildDirectory` settings. The program output appears in the `Wefti Debug` output channel.
 
 ## Settings
 
 | Setting | Default | Use |
 | --- | --- | --- |
-| `rcmake.lspPath` | empty | Path to `rcmake-lsp`. |
-| `rcmake.executablePath` | empty | Path to `rcmake`. |
-| `rcmake.buildDirectory` | empty | Build directory. |
-| `rcmake.configurePreset` | empty | Active configure preset. |
-| `rcmake.dimInactiveBranches` | `true` | Dim `if()` branches that do not run. |
-| `rcmake.syncCompileCommandsOnSave` | `true` | Refresh `compile_commands.json` on save. |
+| `wefti.lspPath` | empty | Path to `wefti-lsp`. |
+| `wefti.executablePath` | empty | Path to `wefti`. |
+| `wefti.buildDirectory` | empty | Build directory. |
+| `wefti.configurePreset` | empty | Active configure preset. |
+| `wefti.dimInactiveBranches` | `true` | Dim `if()` branches that do not run. |
+| `wefti.syncCompileCommandsOnSave` | `true` | Refresh `compile_commands.json` on save. |
 
 The extension sends the last four settings to the language server. A server that does not support a setting ignores it.
 
@@ -111,9 +111,9 @@ The extension sends the last four settings to the language server. A server that
 
 | Command | Action |
 | --- | --- |
-| `Rcmake: Restart Language Server` | Stops the language server and starts it again. |
-| `Rcmake: Select Configure Preset` | Lists the presets of `CMakePresets.json` and `CMakeUserPresets.json`. |
-| `Rcmake: Sync compile_commands.json` | Runs `rcmake` configure with `CMAKE_EXPORT_COMPILE_COMMANDS=ON`. |
+| `Wefti: Restart Language Server` | Stops the language server and starts it again. |
+| `Wefti: Select Configure Preset` | Lists the presets of `CMakePresets.json` and `CMakeUserPresets.json`. |
+| `Wefti: Sync compile_commands.json` | Runs `wefti` configure with `CMAKE_EXPORT_COMPILE_COMMANDS=ON`. |
 
 The sync command and the debugger run the code of your project. They are not available in an untrusted workspace.
 

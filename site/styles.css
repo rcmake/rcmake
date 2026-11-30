@@ -1,4 +1,4 @@
-/* rcmake site styles. Calm, soft surfaces, zero external assets. MIT OR Apache-2.0. */
+/* wefti site styles. Calm, soft surfaces, zero external assets. MIT OR Apache-2.0. */
 
 :root {
   --bg: #0e0f12;
@@ -347,7 +347,7 @@ button { font-family: inherit; }
 .race-lanes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 4px 12px 12px; }
 .race-lane { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 20px 22px; border-radius: var(--r-lg); background: var(--s2); }
 .race-lane-head { font: 600 14px/20px var(--sans); color: var(--ink-2); }
-.race-lane.is-rcmake .race-lane-head { color: var(--ink); }
+.race-lane.is-wefti .race-lane-head { color: var(--ink); }
 .race-lane-cmd { font: 500 13px/20px var(--mono); color: var(--ink); overflow-x: auto; white-space: pre; scrollbar-width: none; }
 .race-lines { margin: 0; padding: 0; list-style: none; min-height: 110px; overflow-x: auto; scrollbar-width: none; font: 400 12.5px/22px var(--mono); color: var(--ink-3); }
 .race-lines li { white-space: pre; }
@@ -375,7 +375,7 @@ button { font-family: inherit; }
   height: 100%; width: 100%; border-radius: 999px; transform-origin: left center; transform: scaleX(var(--v, 0));
   transition: transform var(--bar-dur, 1100ms) var(--ease-out); transition-delay: var(--bar-delay, 0ms);
 }
-.bar-fill.is-rcmake { background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 70%, transparent), var(--accent)); }
+.bar-fill.is-wefti { background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 70%, transparent), var(--accent)); }
 .bar-fill.is-cmake { background: var(--ink-3); opacity: 0.45; }
 .bar-fill.is-pass { background: var(--pass); }
 .bar-fill.is-partial { background: var(--partial); }
@@ -424,7 +424,7 @@ button { font-family: inherit; }
 .speed-lanes { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .speed-lane { display: grid; grid-template-columns: 96px minmax(0, 1fr) 120px; gap: 16px; align-items: center; }
 .speed-bin { font: 500 13px/18px var(--sans); color: var(--ink-3); white-space: nowrap; }
-.speed-bin.is-rcmake { color: var(--ink); }
+.speed-bin.is-wefti { color: var(--ink); }
 .speed-val { font: 500 13.5px/20px var(--sans); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .speed-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 8px; }
 .stat-card { display: flex; flex-direction: column; gap: 4px; padding: 22px 24px; border-radius: var(--r-lg); background: var(--s2); }
@@ -452,8 +452,8 @@ button { font-family: inherit; }
 .cmp-cell-diff { display: inline-flex; align-items: center; gap: 7px; font: 500 13px/18px var(--sans); }
 .cmp-cell-diff .i { width: 16px; height: 16px; }
 .js [data-filter="highlights"] tbody tr:not([data-hl]),
-.js [data-filter="rcmake-only"] tbody tr:not([data-group="rcmake-only"]),
-.js [data-filter="not-in-rcmake"] tbody tr:not([data-group="not-in-rcmake"]) { display: none; }
+.js [data-filter="wefti-only"] tbody tr:not([data-group="wefti-only"]),
+.js [data-filter="not-in-wefti"] tbody tr:not([data-group="not-in-wefti"]) { display: none; }
 .cmp-table tbody tr.row-in { animation: rowIn 520ms var(--ease-out) backwards; animation-delay: calc(var(--row-i, 0) * 28ms); }
 @keyframes rowIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 .cmp-group-note td { color: var(--ink-2); }
@@ -935,7 +935,7 @@ body.is-resizing { user-select: none; -webkit-user-select: none; cursor: col-res
   .cmp-table tbody tr:first-child td:first-child { border-top: 0; }
   .cmp-table tbody td:last-child { padding-bottom: 16px; }
   .cmp-table tbody td.cmp-cell::before { display: block; margin-bottom: 2px; font: 500 12px/16px var(--sans); color: var(--ink-3); }
-  .cmp-table tbody td:nth-child(2)::before { content: "rcmake"; }
+  .cmp-table tbody td:nth-child(2)::before { content: "wefti"; }
   .cmp-table tbody td:nth-child(3)::before { content: "CMake 4.5.1"; }
   .cmp-table tbody tr:hover td { background: transparent; }
   .band-head-row .seg { width: 100%; }

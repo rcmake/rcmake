@@ -339,7 +339,7 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
     def test_traps_mode_skips_pending_by_default_and_runs_env_and_define_mutations(self):
-        rcmake = _fake_executable(self.root / "bin/rcmake")
+        wefti = _fake_executable(self.root / "bin/wefti")
         manifest = self.root / "traps.toml"
         manifest.write_text(
             'schema_version = 1\n'
@@ -351,7 +351,7 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
             'expect_replayed = ["control/CMakeLists.txt"]\n'
             'expect_stdout_contains = ["-- VAL=after:2"]\n'
             '[trap.initial_env]\n'
-            'RCMAKE_TRAP = "before"\n'
+            'WEFTI_TRAP = "before"\n'
             '[trap.initial_defines]\n'
             'NUM = "1"\n'
             '[trap.files]\n'
@@ -359,7 +359,7 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
             '"control/CMakeLists.txt" = "add_library(control STATIC control.c)\\n"\n'
             '"leaf/CMakeLists.txt" = "add_library(leaf STATIC leaf.c)\\n"\n'
             '[trap.mutate.env]\n'
-            'RCMAKE_TRAP = "after"\n'
+            'WEFTI_TRAP = "after"\n'
             '[trap.mutate.defines]\n'
             'NUM = "2"\n'
             '[trap.expect_build_contains]\n'
@@ -388,9 +388,9 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
             build = Path(cmd[cmd.index("-B") + 1])
             lane = build.parent.name
             extra_defines = [str(arg) for arg in cmd if str(arg).startswith("-DNUM=")]
-            observed_invocations.append((lane, env.get("RCMAKE_TRAP"), extra_defines))
+            observed_invocations.append((lane, env.get("WEFTI_TRAP"), extra_defines))
             num = extra_defines[0].split("=", 1)[1] if extra_defines else "0"
-            trap_val = env.get("RCMAKE_TRAP", "unset")
+            trap_val = env.get("WEFTI_TRAP", "unset")
             already_configured = (build / "CMakeCache.txt").is_file()
             _write_fake_configure_outputs(
                 source,
@@ -398,9 +398,9 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
                 build_ninja=f"# VAL={trap_val}:{num}\n",
                 cache_text=f"NUM:STRING={num}\n",
             )
-            if env.get("RCMAKE_NO_INCREMENTAL") != "1":
+            if env.get("WEFTI_NO_INCREMENTAL") != "1":
                 _write_valid_replay_record(source, build)
-            replayed = ["control/CMakeLists.txt"] if (already_configured and env.get("RCMAKE_NO_INCREMENTAL") != "1") else []
+            replayed = ["control/CMakeLists.txt"] if (already_configured and env.get("WEFTI_NO_INCREMENTAL") != "1") else []
             executed = ["leaf/CMakeLists.txt"] if replayed else ["leaf/CMakeLists.txt", "control/CMakeLists.txt"]
             _write_replay_result(source, build, executed=executed, replayed=replayed)
             return {
@@ -415,7 +415,7 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
         with mock.patch.object(me, "run_command", side_effect=fake_run_command):
             code, _, stderr = self.run_cli([
                 "--traps", str(manifest),
-                "--rcmake", str(rcmake),
+                "--wefti", str(wefti),
                 "--out-json", str(out_json),
                 "--out-md", str(out_md),
             ])
@@ -444,7 +444,7 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
             code, _, _ = self.run_cli([
                 "--traps", str(manifest),
                 "--trap", "T02",
-                "--rcmake", str(rcmake),
+                "--wefti", str(wefti),
                 "--out-json", str(pending_json),
                 "--out-md", str(pending_md),
             ])
@@ -456,7 +456,7 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
         self.assertTrue(Path(pending_payload["traps"][0]["repro_diff"]).is_file())
 
     def test_traps_mode_catches_three_lane_divergence_and_writes_repro_diff(self):
-        rcmake = _fake_executable(self.root / "bin/rcmake")
+        wefti = _fake_executable(self.root / "bin/wefti")
         manifest = self.root / "diverge.toml"
         manifest.write_text(
             'schema_version = 1\n'
@@ -483,7 +483,7 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
             already = (build / "CMakeCache.txt").is_file()
             text = (source / "leaf/CMakeLists.txt").read_text(encoding="utf-8")
             # Simulate a soundness bug: incremental lane emits stale "before" after mutation.
-            is_inc = env.get("RCMAKE_NO_INCREMENTAL") != "1"
+            is_inc = env.get("WEFTI_NO_INCREMENTAL") != "1"
             rendered = "before" if (is_inc and already) else ("after" if "after" in text else "before")
             _write_fake_configure_outputs(source, build, build_ninja=f"# X={rendered}\n")
             if is_inc:
@@ -501,7 +501,7 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
         with mock.patch.object(me, "run_command", side_effect=fake_divergent_run):
             code, _, _ = self.run_cli([
                 "--traps", str(manifest),
-                "--rcmake", str(rcmake),
+                "--wefti", str(wefti),
                 "--out-json", str(out_json),
                 "--out-md", str(out_md),
             ])
@@ -515,7 +515,7 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
         self.assertIn("-# X=before", repro.read_text(encoding="utf-8"))
 
     def test_traps_mode_handles_expected_nonzero_exit_code(self):
-        rcmake = _fake_executable(self.root / "bin/rcmake")
+        wefti = _fake_executable(self.root / "bin/wefti")
         manifest = self.root / "nonzero.toml"
         manifest.write_text(
             'schema_version = 1\n'
@@ -548,7 +548,7 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
         with mock.patch.object(me, "run_command", side_effect=fake_error_run):
             code, _, stderr = self.run_cli([
                 "--traps", str(manifest),
-                "--rcmake", str(rcmake),
+                "--wefti", str(wefti),
                 "--out-json", str(out_json),
                 "--out-md", str(out_md),
             ])
@@ -558,11 +558,11 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
         self.assertEqual(payload["traps"][0]["exit_status"], [1, 1, 1])
 
     def test_cli_rejects_trap_flags_without_traps_and_preserves_fixture_mode(self):
-        rcmake = _fake_executable(self.root / "bin/rcmake")
+        wefti = _fake_executable(self.root / "bin/wefti")
         code, _, stderr = self.run_cli([
             "--fixture",
             "--trap", "T01",
-            "--rcmake", str(rcmake),
+            "--wefti", str(wefti),
             "--out-json", str(self.root / "a.json"),
             "--out-md", str(self.root / "a.md"),
         ])
@@ -582,7 +582,7 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
             code, _, stderr = self.run_cli([
                 "--fixture",
                 "--edits", "7",
-                "--rcmake", str(rcmake),
+                "--wefti", str(wefti),
                 "--out-json", str(out_json),
                 "--out-md", str(out_md),
             ])
@@ -617,8 +617,8 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
 
         # Use fixed ASCII logical paths so the string-format fixture stays valid UTF-8 on every
         # platform, even when the host temp directory contains non-ASCII Windows UTF-16LE bytes.
-        fixed_source = _FixedPath("/rcmake-test/src", source)
-        fixed_build = _FixedPath("/rcmake-test/build", build)
+        fixed_source = _FixedPath("/wefti-test/src", source)
+        fixed_build = _FixedPath("/wefti-test/build", build)
         raw_paths = [
             str(p).encode("utf-16-le", errors="surrogatepass") if os.name == "nt" else os.fsencode(p)
             for p in (fixed_source, fixed_build)

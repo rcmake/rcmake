@@ -98,9 +98,9 @@ LARGE_PROJECT_STATES = {
     "skip": "pending",
 }
 REPORT_SHA_KEYS = (
-    "release_commit", "commit", "git_sha", "release_sha", "releaseSha", "rcmake_sha", "rcmake_commit",
+    "release_commit", "commit", "git_sha", "release_sha", "releaseSha", "wefti_sha", "wefti_commit",
 )
-REPORT_DIGEST_KEYS = ("binary_sha256", "binarySha256", "rcmake_sha256", "rcmakeBinarySha256")
+REPORT_DIGEST_KEYS = ("binary_sha256", "binarySha256", "wefti_sha256", "weftiBinarySha256")
 JSON_TYPES = {
     "object": (dict,), "array": (list,), "string": (str,), "integer": (int,),
     "number": (int, float), "boolean": (bool,), "null": (type(None),),
@@ -392,7 +392,7 @@ def suite_metrics(name, row):
     passed, total = count(row["passed"]), count(row["total"])
     drivers_ok = all(
         driver.get("complete") is True and not driver.get("driver_errors")
-        for key in ("oracle_driver", "rcmake_driver")
+        for key in ("oracle_driver", "wefti_driver")
         if (driver := row.get(key)) is not None
     )
     rate(passed, total)
@@ -430,7 +430,7 @@ def merge_runcmake(tracks, reports):
             for row in report["suites"].values()
             if all(
                 driver.get("complete") is True and not driver.get("driver_errors")
-                for key in ("oracle_driver", "rcmake_driver")
+                for key in ("oracle_driver", "wefti_driver")
                 if (driver := row.get(key)) is not None
             )
         )
@@ -517,7 +517,7 @@ def merge_independent(section, report):
     results = Counter(row["status"] for row in scenarios)
     checks = [
         check for row in scenarios if row["status"] != "skip"
-        for check in row["runs"]["rcmake"]["checks"]
+        for check in row["runs"]["wefti"]["checks"]
     ]
     status = "fail" if results["fail"] else "partial" if results["skip"] or not checks else "pass"
     gate(section, "blackbox", "Black-Box Scenario Suite", sum(flag(row["ok"]) for row in checks),
@@ -612,11 +612,11 @@ def merge_benchmarks(metrics, paths, identity=(None, None, False)):
         projects = ", ".join(sorted({str(row["project"]) for row in selected}))
         record("warmProbeSpeedup", speedup, status,
                f"Geometric mean across {projects}. Both tools configure a new build tree. "
-               "rcmake uses its shared probe cache. CMake 4.5.1 has no cache across build trees.")
+               "wefti uses its shared probe cache. CMake 4.5.1 has no cache across build trees.")
 
     incremental = [row for row in rows if row.get("case") == "incremental-leaf"]
     if incremental:
-        samples = [row["rcmake"]["p95_ms"] for row in incremental]
+        samples = [row["wefti"]["p95_ms"] for row in incremental]
         value = None if None in samples else max(samples)
         record("incrementalLeafP95Ms", value, benchmark_status(incremental, value),
                "Highest project p95 in the report.")
@@ -627,11 +627,11 @@ def merge_benchmarks(metrics, paths, identity=(None, None, False)):
                 raise ValueError("The cold 500-target row must come from a bench_eval.py run "
                                  f"that records '{COLD_ISOLATION_NOTE}'.")
             speedup = row["speedup"]
-            rss = row["rcmake"]["peak_rss_mib"]
+            rss = row["wefti"]["peak_rss_mib"]
             record("coldConfigureSpeedup", speedup, "pass" if speedup is not None else "fail",
                    "Median cold configure of a synthetic C project with 500 static libraries. "
                    "New build tree and empty probe cache for each run.")
-            record("peakRssMiB", rss, "pass" if rss is not None and row["rcmake"]["ok"] else "fail",
+            record("peakRssMiB", rss, "pass" if rss is not None and row["wefti"]["ok"] else "fail",
                    "Highest resident memory use during the synthetic 500-library cold configure.")
 
 
@@ -676,7 +676,7 @@ def merge_giants_bench(section, path, identity=(None, None, False)):
     warm_ratios = []
     inc_ratios = []
     inc_p95s = []
-    rcmake_rss = []
+    wefti_rss = []
     cmake_rss = []
 
     for item in raw_projects:
@@ -702,28 +702,28 @@ def merge_giants_bench(section, path, identity=(None, None, False)):
         inc = item["incremental_leaf"]
         cold_out = {
             "cmakeMedianMs": optional_number(cold["cmake"].get("median_ms")),
-            "rcmakeMedianMs": optional_number(cold["rcmake"].get("median_ms")),
+            "weftiMedianMs": optional_number(cold["wefti"].get("median_ms")),
             "speedup": optional_number(cold.get("speedup"), positive=True),
             "cmakePeakRssMiB": optional_number(cold["cmake"].get("peak_rss_mib")),
-            "rcmakePeakRssMiB": optional_number(cold["rcmake"].get("peak_rss_mib")),
+            "weftiPeakRssMiB": optional_number(cold["wefti"].get("peak_rss_mib")),
         }
         probe = warm.get("probe_cache") or {}
         warm_out = {
             "cmakeMedianMs": optional_number(warm["cmake"].get("median_ms")),
-            "rcmakeMedianMs": optional_number(warm["rcmake"].get("median_ms")),
+            "weftiMedianMs": optional_number(warm["wefti"].get("median_ms")),
             "speedup": optional_number(warm.get("speedup"), positive=True),
             "cmakePeakRssMiB": optional_number(warm["cmake"].get("peak_rss_mib")),
-            "rcmakePeakRssMiB": optional_number(warm["rcmake"].get("peak_rss_mib")),
+            "weftiPeakRssMiB": optional_number(warm["wefti"].get("peak_rss_mib")),
             "probeCacheHits": count(probe["hits"]) if probe.get("hits") is not None else None,
             "probeCacheMisses": count(probe["misses"]) if probe.get("misses") is not None else None,
         }
         inc_out = {
             "cmakeMedianMs": optional_number(inc["cmake"].get("median_ms")),
-            "rcmakeMedianMs": optional_number(inc["rcmake"].get("median_ms")),
-            "rcmakeP95Ms": optional_number(inc["rcmake"].get("p95_ms")),
+            "weftiMedianMs": optional_number(inc["wefti"].get("median_ms")),
+            "weftiP95Ms": optional_number(inc["wefti"].get("p95_ms")),
             "speedup": optional_number(inc.get("speedup"), positive=True),
             "cmakePeakRssMiB": optional_number(inc["cmake"].get("peak_rss_mib")),
-            "rcmakePeakRssMiB": optional_number(inc["rcmake"].get("peak_rss_mib")),
+            "weftiPeakRssMiB": optional_number(inc["wefti"].get("peak_rss_mib")),
             "leafFile": inc.get("leaf_file"),
         }
         entry.update(cold=cold_out, warmProbe=warm_out, incrementalLeaf=inc_out)
@@ -737,7 +737,7 @@ def merge_giants_bench(section, path, identity=(None, None, False)):
                 "dryRunStepCountMatch": bool(dry.get("step_count_match")) if dry else None,
                 "target": comp.get("target") if comp else None,
                 "cmakeBuildMs": optional_number((comp.get("cmake") or {}).get("wall_ms")) if comp else None,
-                "rcmakeBuildMs": optional_number((comp.get("rcmake") or {}).get("wall_ms")) if comp else None,
+                "weftiBuildMs": optional_number((comp.get("wefti") or {}).get("wall_ms")) if comp else None,
                 "buildSpeedup": optional_number(comp.get("build_speedup"), positive=True) if comp else None,
             }
 
@@ -748,11 +748,11 @@ def merge_giants_bench(section, path, identity=(None, None, False)):
         ):
             if value is not None:
                 bucket.append(value)
-        if inc_out["rcmakeP95Ms"] is not None:
-            inc_p95s.append(inc_out["rcmakeP95Ms"])
+        if inc_out["weftiP95Ms"] is not None:
+            inc_p95s.append(inc_out["weftiP95Ms"])
         for phase_out in (cold_out, warm_out, inc_out):
-            if phase_out["rcmakePeakRssMiB"] is not None:
-                rcmake_rss.append(phase_out["rcmakePeakRssMiB"])
+            if phase_out["weftiPeakRssMiB"] is not None:
+                wefti_rss.append(phase_out["weftiPeakRssMiB"])
             if phase_out["cmakePeakRssMiB"] is not None:
                 cmake_rss.append(phase_out["cmakePeakRssMiB"])
         projects_out.append(entry)
@@ -773,7 +773,7 @@ def merge_giants_bench(section, path, identity=(None, None, False)):
             "warmProbeSpeedupGeomean": geomean(warm_ratios),
             "incrementalLeafSpeedupGeomean": geomean(inc_ratios),
             "incrementalLeafMaxP95Ms": max(inc_p95s) if inc_p95s else None,
-            "rcmakeMaxPeakRssMiB": max(rcmake_rss) if rcmake_rss else None,
+            "weftiMaxPeakRssMiB": max(wefti_rss) if wefti_rss else None,
             "cmakeMaxPeakRssMiB": max(cmake_rss) if cmake_rss else None,
         },
         "projects": projects_out,
@@ -1297,7 +1297,7 @@ def main(argv=None):
         action="store_true",
         help="Explicitly allow carrying untouched base tracks across commit changes.",
     )
-    parser.add_argument("--version", help="Version of the verified Rcmake binary.")
+    parser.add_argument("--version", help="Version of the verified Wefti binary.")
     parser.add_argument("--known-parity-gaps", nargs="*", help="Known parity gaps. Pass no values for zero gaps.")
     for name in (
         "runcmake-macos", "runcmake-linux", "runcmake-windows", "independent", "probe-cache",
@@ -1318,7 +1318,7 @@ def main(argv=None):
         identity = resolve_release_identity(snapshot, args)
         snapshot["generatedAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         if args.version is not None:
-            snapshot["rcmakeVersion"] = args.version
+            snapshot["weftiVersion"] = args.version
         if args.known_parity_gaps is not None:
             snapshot["knownParityGaps"] = args.known_parity_gaps
         tracks = snapshot["tracks"]

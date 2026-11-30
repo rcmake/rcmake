@@ -20,7 +20,7 @@ const MAX_PRESET_FILES = 64;
 /**
  * Collect the visible configure presets of `CMakePresets.json`, `CMakeUserPresets.json`,
  * and their `include` files. `readFile` returns `undefined` for a missing file.
- * This function does not evaluate preset conditions. `rcmake` does that at configure time.
+ * This function does not evaluate preset conditions. `wefti` does that at configure time.
  */
 export function readConfigurePresets(sourceDirectory: string, readFile: (path: string) => string | undefined): PresetList {
   const presets = new Map<string, ConfigurePreset>();
@@ -54,7 +54,7 @@ export function readConfigurePresets(sourceDirectory: string, readFile: (path: s
         continue;
       }
       const path = entry.replaceAll('${sourceDir}', () => sourceDirectory);
-      // Other macros need `rcmake` to expand them.
+      // Other macros need `wefti` to expand them.
       if (!path.includes('$')) {
         queue.push(isAbsolute(path) ? path : join(dirname(file), path));
       }

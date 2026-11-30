@@ -17,8 +17,8 @@ class RefactorEquivTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
-        self.baseline = self.root / "baseline/bin/rcmake"
-        self.candidate = self.root / "candidate/bin/rcmake"
+        self.baseline = self.root / "baseline/bin/wefti"
+        self.candidate = self.root / "candidate/bin/wefti"
         self.args = ["--baseline", str(self.baseline), "--candidate", str(self.candidate)]
         self.calls = []
         self.difference = None
@@ -33,7 +33,7 @@ class RefactorEquivTests(unittest.TestCase):
         self.assertFalse((source / "configure-output").exists())
         (source / "configure-output").touch()
         self.assertEqual(cwd, build.parent)
-        self.assertEqual(env["RCMAKE_NO_INCREMENTAL"], "1")
+        self.assertEqual(env["WEFTI_NO_INCREMENTAL"], "1")
         self.calls.append((binary, source, build, generator, flags))
         suffix = ".exe" if equiv.os.name == "nt" else ""
         cmake = binary.with_name(f"cmake{suffix}")

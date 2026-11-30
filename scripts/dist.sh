@@ -21,13 +21,13 @@ package = Path(package).resolve(strict=True)
 windows = target.endswith("-windows-msvc")
 suffix = ".exe" if windows else ""
 bin_dir = package / "bin"
-tool_names = ("rcmake", "cmake", "ctest", "cpack", "ccmake")
+tool_names = ("wefti", "cmake", "ctest", "cpack", "ccmake")
 tools = [bin_dir / (tool + suffix) for tool in tool_names]
-lsp = bin_dir / ("rcmake-lsp" + suffix)
-verify_bin = bin_dir / ("rcmake-verify" + suffix)
+lsp = bin_dir / ("wefti-lsp" + suffix)
+verify_bin = bin_dir / ("wefti-verify" + suffix)
 executables = [*tools, lsp, verify_bin]
 if set(bin_dir.iterdir()) != set(executables) or not all(tool.is_file() for tool in executables):
-    sys.exit("Expected all five CLI entry points, rcmake-lsp, and rcmake-verify in the extracted package.")
+    sys.exit("Expected all five CLI entry points, wefti-lsp, and wefti-verify in the extracted package.")
 
 for notice in (
     "LICENSE-MIT",
@@ -43,12 +43,12 @@ for notice in (
 
 if not windows:
     for extra in (
-        "share/man/man1/rcmake.1",
+        "share/man/man1/wefti.1",
         "share/man/man1/ccmake.1",
-        "share/bash-completion/completions/rcmake",
-        "share/zsh/site-functions/_rcmake",
-        "share/fish/vendor_completions.d/rcmake.fish",
-        "share/rcmake/completions/rcmake.ps1",
+        "share/bash-completion/completions/wefti",
+        "share/zsh/site-functions/_wefti",
+        "share/fish/vendor_completions.d/wefti.fish",
+        "share/wefti/completions/wefti.ps1",
     ):
         extra_path = package / extra
         if extra_path.is_symlink() or not extra_path.is_file():
@@ -103,21 +103,21 @@ if target != f"{machine}-{native_suffix}":
     sys.exit(0)
 
 env = os.environ.copy()
-for variable in ("RCMAKE_VENDORED_DATA_ROOT", "DESTDIR", "CMAKE_INSTALL_MODE"):
+for variable in ("WEFTI_VENDORED_DATA_ROOT", "DESTDIR", "CMAKE_INSTALL_MODE"):
     env.pop(variable, None)
 cmake = bin_dir / ("cmake" + suffix)
 cpack = bin_dir / ("cpack" + suffix)
 expected_versions = ("cmake", "cmake", "ctest", "cpack", "ccmake")
-rcmake_pkg_version = None
+wefti_pkg_version = None
 for tool, expected in zip(tools, expected_versions):
     version = subprocess.check_output([tool, "--version"], env=env, text=True, timeout=15)
-    if not version.startswith(f"{expected} version ") or "rcmake" not in version.lower():
+    if not version.startswith(f"{expected} version ") or "wefti" not in version.lower():
         sys.exit(f"Unexpected version output from {tool.name}. Found {version}")
-    if tool.name == "rcmake" + suffix:
+    if tool.name == "wefti" + suffix:
         for line in version.splitlines():
             stripped = line.strip()
-            if stripped.lower().startswith("rcmake "):
-                rcmake_pkg_version = stripped.split(None, 1)[1].strip()
+            if stripped.lower().startswith("wefti "):
+                wefti_pkg_version = stripped.split(None, 1)[1].strip()
                 break
     print(version, end="", flush=True)
 subprocess.run([cmake, "--help-command", "install"], env=env, check=True, timeout=15,
@@ -147,30 +147,30 @@ while output:
     output = body[size:]
 if not replies.get(1, {}).get("result", {}).get("capabilities") or (
         "result" not in replies.get(2, {}) or replies[2]["result"] is not None):
-    sys.exit("The packaged rcmake-lsp failed the initialize or shutdown request.")
-print("Verified rcmake-lsp initialize and shutdown.")
+    sys.exit("The packaged wefti-lsp failed the initialize or shutdown request.")
+print("Verified wefti-lsp initialize and shutdown.")
 
-if not rcmake_pkg_version:
-    sys.exit("rcmake --version did not report a package version token.")
+if not wefti_pkg_version:
+    sys.exit("wefti --version did not report a package version token.")
 for companion in (lsp, verify_bin):
     version = subprocess.check_output([companion, "--version"], env=env, text=True, timeout=15)
     header = version.partition("\n")[0].split()
     if len(header) < 2 or header[0] != companion.stem:
         sys.exit(f"Unexpected version output from {companion.name}. Found {version}")
-    if header[1] != rcmake_pkg_version:
+    if header[1] != wefti_pkg_version:
         sys.exit(
-            f"Mismatched companion version. Expected {rcmake_pkg_version} for "
+            f"Mismatched companion version. Expected {wefti_pkg_version} for "
             f"{companion.stem}. Found {header[1]}."
         )
     print(version, end="", flush=True)
-rcmake_bin = bin_dir / ("rcmake" + suffix)
-subprocess.run([rcmake_bin, "verify", "--help"], env=env, check=True, timeout=15,
+wefti_bin = bin_dir / ("wefti" + suffix)
+subprocess.run([wefti_bin, "verify", "--help"], env=env, check=True, timeout=15,
                stdout=subprocess.DEVNULL)
 
-with TemporaryDirectory(prefix="rcmake-release-smoke-") as temporary:
+with TemporaryDirectory(prefix="wefti-release-smoke-") as temporary:
     source = Path(temporary)
     build = source / "build"
-    (source / "payload.txt").write_bytes(b"Rcmake release smoke\n")
+    (source / "payload.txt").write_bytes(b"Wefti release smoke\n")
     (source / "CMakeLists.txt").write_text('''cmake_minimum_required(VERSION 4.5)
 project(ReleaseSmoke VERSION 1.0 LANGUAGES NONE)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/cmake-root.txt" "${CMAKE_ROOT}")
@@ -179,11 +179,11 @@ set(CPACK_PACKAGE_FILE_NAME release-smoke)
 set(CPACK_GENERATOR ZIP)
 include(CPack)
 ''', encoding="utf-8")
-    # Exercise public `rcmake verify` companion discovery and typed stdin/stdout JSON protocol,
-    # ensuring both rcmake and cmake (symlink or launcher shim) reject recursive --oracle.
-    for recursive_oracle in (rcmake_bin, cmake):
+    # Exercise public `wefti verify` companion discovery and typed stdin/stdout JSON protocol,
+    # ensuring both wefti and cmake (symlink or launcher shim) reject recursive --oracle.
+    for recursive_oracle in (wefti_bin, cmake):
         verify_smoke = subprocess.run(
-            [rcmake_bin, "verify", "--json", "--oracle", recursive_oracle, "--", "-S", source],
+            [wefti_bin, "verify", "--json", "--oracle", recursive_oracle, "--", "-S", source],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -192,14 +192,14 @@ include(CPack)
         )
         if verify_smoke.returncode != 2:
             sys.exit(
-                f"Expected rcmake verify recursive-oracle smoke ({recursive_oracle.name}) to exit 2, got {verify_smoke.returncode}.\n"
+                f"Expected wefti verify recursive-oracle smoke ({recursive_oracle.name}) to exit 2, got {verify_smoke.returncode}.\n"
                 f"stdout={verify_smoke.stdout}\nstderr={verify_smoke.stderr}"
             )
         try:
             verify_report = json.loads(verify_smoke.stdout)
         except json.JSONDecodeError as exc:
             sys.exit(
-                f"rcmake verify smoke ({recursive_oracle.name}) did not return JSON from companion discovery ({exc}).\n"
+                f"wefti verify smoke ({recursive_oracle.name}) did not return JSON from companion discovery ({exc}).\n"
                 f"stdout={verify_smoke.stdout}\nstderr={verify_smoke.stderr}"
             )
         if (
@@ -208,8 +208,8 @@ include(CPack)
             or verify_report.get("exit_code") != 2
             or not verify_report.get("error")
         ):
-            sys.exit(f"Unexpected rcmake verify smoke report ({recursive_oracle.name}): {verify_report}")
-    print("Verified rcmake verify companion discovery and typed protocol.", flush=True)
+            sys.exit(f"Unexpected wefti verify smoke report ({recursive_oracle.name}): {verify_report}")
+    print("Verified wefti verify companion discovery and typed protocol.", flush=True)
 
     probe_script = source / "probe_command.cmake"
     probe_script.write_text('''file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/cmake-command.txt" "${CMAKE_COMMAND}")
@@ -231,7 +231,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/recursive-version.txt" "${_out}")
     if cmake_command.parent.resolve() != bin_dir.resolve():
         sys.exit(f"Expected CMAKE_COMMAND inside {bin_dir}. Found {cmake_command}.")
     recursive_version = (source / "recursive-version.txt").read_text(encoding="utf-8")
-    if not recursive_version.startswith("cmake version ") or "rcmake" not in recursive_version.lower():
+    if not recursive_version.startswith("cmake version ") or "wefti" not in recursive_version.lower():
         sys.exit(f"Unexpected recursive CMAKE_COMMAND --version output: {recursive_version!r}")
     print("Verified cmake -P CMAKE_COMMAND and recursive invocation.", flush=True)
     subprocess.run([cmake, "-S", source, "-B", build, "-G", "Ninja"],
@@ -244,7 +244,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/recursive-version.txt" "${_out}")
     with ZipFile(build / "release-smoke.zip") as archive:
         members = [name for name in archive.namelist()
                    if name == "share/payload.txt" or name.endswith("/share/payload.txt")]
-        if len(members) != 1 or archive.read(members[0]) != b"Rcmake release smoke\n":
+        if len(members) != 1 or archive.read(members[0]) != b"Wefti release smoke\n":
             sys.exit("The CPack archive does not contain the expected payload.")
 PYVERIFY
 }
@@ -331,8 +331,8 @@ target_dir_logical="$target_dir"
 target_dir="$(cd "$target_dir" && pwd -P)"
 remap=(
   "--remap-path-prefix=$HOME=/rust-home"
-  "--remap-path-prefix=$root=/rcmake"
-  "--remap-path-prefix=$root_logical=/rcmake"
+  "--remap-path-prefix=$root=/wefti"
+  "--remap-path-prefix=$root_logical=/wefti"
   "--remap-path-prefix=$target_dir=/target"
   "--remap-path-prefix=$target_dir_logical=/target"
   "--remap-path-prefix=$cargo_dir=/cargo"
@@ -359,10 +359,10 @@ done
 export CARGO_ENCODED_RUSTFLAGS="$flags"
 unset RUSTFLAGS
 
-cargo build --locked --release -p rcmake-cli --bin rcmake -p rcmake-harness --bin rcmake-verify --target "$target" --target-dir "$target_dir"
+cargo build --locked --release -p wefti-cli --bin wefti -p wefti-harness --bin wefti-verify --target "$target" --target-dir "$target_dir"
 
-name="rcmake-$version-$target"
-work="$(mktemp -d "$out_dir/.rcmake-dist.XXXXXXXX")"
+name="wefti-$version-$target"
+work="$(mktemp -d "$out_dir/.wefti-dist.XXXXXXXX")"
 trap 'rm -rf "$work"' EXIT
 python3 - "$root" "$work" "$name" "$target_dir/$target/release" <<'PY'
 import gzip
@@ -377,19 +377,19 @@ root, work, binaries = map(Path, (root, work, binaries))
 package = work / name
 bin_dir = package / "bin"
 bin_dir.mkdir(parents=True)
-shutil.copyfile(binaries / "rcmake", bin_dir / "rcmake")
-shutil.copyfile(binaries / "rcmake-verify", bin_dir / "rcmake-verify")
-for tool in ("cmake", "ctest", "cpack", "ccmake", "rcmake-lsp"):
-    (bin_dir / tool).symlink_to("rcmake")
+shutil.copyfile(binaries / "wefti", bin_dir / "wefti")
+shutil.copyfile(binaries / "wefti-verify", bin_dir / "wefti-verify")
+for tool in ("cmake", "ctest", "cpack", "ccmake", "wefti-lsp"):
+    (bin_dir / tool).symlink_to("wefti")
 ignore = shutil.ignore_patterns("._*", ".DS_Store")
 shutil.copytree(root / "modules/cmake-4.5", package / "share/cmake-4.5", ignore=ignore)
 for source_rel, target_rel in (
-    ("docs/man/rcmake.1", "share/man/man1/rcmake.1"),
+    ("docs/man/wefti.1", "share/man/man1/wefti.1"),
     ("docs/man/ccmake.1", "share/man/man1/ccmake.1"),
-    ("completions/rcmake.bash", "share/bash-completion/completions/rcmake"),
-    ("completions/_rcmake", "share/zsh/site-functions/_rcmake"),
-    ("completions/rcmake.fish", "share/fish/vendor_completions.d/rcmake.fish"),
-    ("completions/rcmake.ps1", "share/rcmake/completions/rcmake.ps1"),
+    ("completions/wefti.bash", "share/bash-completion/completions/wefti"),
+    ("completions/_wefti", "share/zsh/site-functions/_wefti"),
+    ("completions/wefti.fish", "share/fish/vendor_completions.d/wefti.fish"),
+    ("completions/wefti.ps1", "share/wefti/completions/wefti.ps1"),
 ):
     destination = package / target_rel
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -403,7 +403,7 @@ def normalize(member):
     member.uname = member.gname = ""
     if member.issym():
         member.mode = 0o777
-    elif member.isdir() or member.name in (f"{name}/bin/rcmake", f"{name}/bin/rcmake-verify") or (member.mode & 0o111):
+    elif member.isdir() or member.name in (f"{name}/bin/wefti", f"{name}/bin/wefti-verify") or (member.mode & 0o111):
         member.mode = 0o755
     else:
         member.mode = 0o644
@@ -426,7 +426,7 @@ verify_extracted "$work/extracted/$name" "$target" "home=$HOME" \
 mv -f "$work/$name.tar.gz" "$work/$name.tar.gz.sha256" "$out_dir/"
 if [[ -n "$receipt_path" ]]; then
   python3 - "$receipt_path" "$out_dir/$name.tar.gz" "$out_dir/$name.tar.gz.sha256" \
-    "$work/extracted/$name/bin/rcmake" "$commit" "$version" "$target" <<'PYRECEIPT'
+    "$work/extracted/$name/bin/wefti" "$commit" "$version" "$target" <<'PYRECEIPT'
 import hashlib
 import json
 import os

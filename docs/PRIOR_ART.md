@@ -1,6 +1,6 @@
 # Prior art and dependency licence log
 
-The crate versions and licence expressions below come from the locked Cargo graph for `rcmake` 0.3.0.
+The crate versions and licence expressions below come from the locked Cargo graph for `wefti` 0.3.0.
 
 ## Contents
 
@@ -17,17 +17,17 @@ The crate versions and licence expressions below come from the locked Cargo grap
 | Asset | Upstream version | Licence | Location | Purpose |
 | --- | --- | --- | --- | --- |
 | CMake standard modules and templates | CMake 4.5.1 | `BSD-3-Clause` | `modules/cmake-4.5/Modules/`, `modules/cmake-4.5/Templates/` | Supply standard CMake modules and templates with original copyright notices intact |
-| Rendered command-line help and reference manuals | CMake 4.5.1 | `BSD-3-Clause` | `crates/rcmake-cli/help/usage.txt`, `modules/cmake-4.5/Help/reference.zst` | Supply bundled CMake help for the installed tool |
-| Policy warning summaries | CMake 4.5.1 | `BSD-3-Clause` | `crates/rcmake-diag/src/policy_warnings.rs` | Supply runtime warning text for `cmake_policy(GET_WARNING)` |
-| Policy registry | CMake 4.5.1 | `BSD-3-Clause` | `crates/rcmake-diag/src/generated_policies.rs` | Supply policy metadata and titles from CMake help output |
-| Language server catalog | CMake 4.5.1 | `BSD-3-Clause` | `crates/rcmake-lsp/src/generated_catalog.rs` | Supply summaries and signatures from CMake help and module docs for editor queries |
-| Target property initializer table | CMake 4.5.1 | `BSD-3-Clause` | `crates/rcmake-commands/src/targets/generated_init.rs` | Supply target property and initializer variable pairs from CMake help |
+| Rendered command-line help and reference manuals | CMake 4.5.1 | `BSD-3-Clause` | `crates/wefti-cli/help/usage.txt`, `modules/cmake-4.5/Help/reference.zst` | Supply bundled CMake help for the installed tool |
+| Policy warning summaries | CMake 4.5.1 | `BSD-3-Clause` | `crates/wefti-diag/src/policy_warnings.rs` | Supply runtime warning text for `cmake_policy(GET_WARNING)` |
+| Policy registry | CMake 4.5.1 | `BSD-3-Clause` | `crates/wefti-diag/src/generated_policies.rs` | Supply policy metadata and titles from CMake help output |
+| Language server catalog | CMake 4.5.1 | `BSD-3-Clause` | `crates/wefti-lsp/src/generated_catalog.rs` | Supply summaries and signatures from CMake help and module docs for editor queries |
+| Target property initializer table | CMake 4.5.1 | `BSD-3-Clause` | `crates/wefti-commands/src/targets/generated_init.rs` | Supply target property and initializer variable pairs from CMake help |
 
 The [third-party notices](../THIRD_PARTY_NOTICES.md#1-cmake-451-modules-templates-help-and-derived-tables-bsd-3-clause) list the CMake licence and contributor files.
 
 ## Direct third-party dependencies
 
-Each licence expression records the upstream terms. When an expression offers a choice, `rcmake` selects an option on the licence scanner allowlist. Full licence texts live in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+Each licence expression records the upstream terms. When an expression offers a choice, `wefti` selects an option on the licence scanner allowlist. Full licence texts live in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
 
 | Crate | Locked version | SPDX licence | Purpose |
 | --- | --- | --- | --- |
@@ -48,9 +48,9 @@ Each licence expression records the upstream terms. When an expression offers a 
 | `sha1` | `0.10.7` | `MIT OR Apache-2.0` | Compute SHA-1 hashes for CMake commands |
 | `sha2` | `0.10.9` | `MIT OR Apache-2.0` | Compute SHA-2 hashes, input digests, and stable Xcode identifiers |
 | `sha3` | `0.10.9` | `MIT OR Apache-2.0` | Compute SHA-3 hashes for CMake commands |
-| `similar` | `2.7.0` | `Apache-2.0` | Render unified diffs in `rcmake fmt --diff`, `rcmake-harness`, and `rcmake-verify` |
+| `similar` | `2.7.0` | `Apache-2.0` | Render unified diffs in `wefti fmt --diff`, `wefti-harness`, and `wefti-verify` |
 | `tar` | `0.4.46` | `MIT OR Apache-2.0` | Read and write tar archives with extended-attribute default features disabled |
-| `tempfile` | `3.27.0` | `MIT OR Apache-2.0` | Create isolated temporary directories for `rcmake-harness` and `rcmake-verify` |
+| `tempfile` | `3.27.0` | `MIT OR Apache-2.0` | Create isolated temporary directories for `wefti-harness` and `wefti-verify` |
 | `thiserror` | `2.0.21` | `MIT OR Apache-2.0` | Derive structured error implementations |
 | `zip` | `2.6.1` | `MIT` | Read and write ZIP archives with the `flate2` Deflate backend |
 | `zstd` | `0.14.4` | `BSD-3-Clause` | Read and write Zstandard streams via bundled Zstandard |
@@ -72,54 +72,54 @@ The lockfile includes `bumpalo` 3.20.4 (`MIT OR Apache-2.0`) through `wasm-bindg
 
 ## Internal workspace crates
 
-All 41 workspace crates use `MIT OR Apache-2.0`. All crates except `rcmake-winproc` enforce `#![forbid(unsafe_code)]`. `rcmake-winproc` denies `unsafe_code` and allows it only in its audited `src/ffi.rs` (ADR-056). The 36 shared library crates appear in `[workspace.dependencies]` of root `Cargo.toml`, alongside five leaf crates (`rcmake-cli`, `rcmake-shim`, `rcmake-harness`, `rcmake-fuzz`, and `rcmake-wasm`).
+All 41 workspace crates use `MIT OR Apache-2.0`. All crates except `wefti-winproc` enforce `#![forbid(unsafe_code)]`. `wefti-winproc` denies `unsafe_code` and allows it only in its audited `src/ffi.rs` (ADR-056). The 36 shared library crates appear in `[workspace.dependencies]` of root `Cargo.toml`, alongside five leaf crates (`wefti-cli`, `wefti-shim`, `wefti-harness`, `wefti-fuzz`, and `wefti-wasm`).
 
 | Crate | Purpose |
 | --- | --- |
-| `rcmake-api` | In-process configure, workspace index, provenance, and `explain` queries |
-| `rcmake-archive` | Create, list, extract, and validate archives and portable cache tarballs |
-| `rcmake-base` | Shared byte strings, lists, versions, hashes, lexical paths, and limits |
-| `rcmake-build` | In-process build-graph execution for probes and build fallback |
-| `rcmake-buildinfo` | Bounded File API, cache, compile-database, and find-trace readers and comparator |
-| `rcmake-ccmake` | Clean-room terminal cache editor (`ccmake`) for Unix and Windows |
-| `rcmake-commands` | Built-in CMake commands, `project()`, `try_compile()`, probe cache, and replay |
-| `rcmake-cpack` | Archives, Linux `DEB`, `RPM`, and `AppImage`, macOS `Bundle`, `DragNDrop`, and `productbuild`, plus `WIX`, `NSIS`, `NSIS64`, `IFW`, and `NuGet` |
-| `rcmake-cps` | Common Package Specification 0.15.0 reader, validator, and writer |
-| `rcmake-ctest` | Test discovery, parallel scheduling, jobserver access, and reporting |
-| `rcmake-cxxmodules` | C++20 named module dependency scanning, `dyndep`, and module maps |
-| `rcmake-dap` | CMake 4.5.1 `--debugger` Debug Adapter Protocol server on Unix sockets and Windows named pipes |
-| `rcmake-diag` | Diagnostics, backtraces, SARIF 2.1.0, and policy registry |
-| `rcmake-eval` | Script interpreter, scopes, control flow, replay checkpoints, and debug hooks |
-| `rcmake-expr` | Variable expansion, escape decoding, and `if()` condition evaluation |
-| `rcmake-fetch` | FetchContent archive cache, Git mirrors, and lockfiles |
-| `rcmake-fortran` | Pure-Rust Fortran source scanning and `.mod` dependency collation with no disk access |
-| `rcmake-gen-common` | Shared File API, multi-config `compile_commands.json`, install, CTest, and export outputs |
-| `rcmake-gen-make` | `Unix Makefiles` and `NMake Makefiles` generators |
-| `rcmake-gen-ninja` | `Ninja` and `Ninja Multi-Config` generators |
-| `rcmake-gen-vs` | `Visual Studio 17 2022` and `18 2026` generators |
-| `rcmake-gen-xcode` | `Xcode` project and scheme generator |
-| `rcmake-genex` | Generator expression parser and evaluator |
-| `rcmake-host` | `Host` trait with `NativeHost` and `PureHost` backends |
-| `rcmake-instrument` | Instrumentation API v1 queries, snippets, hooks, and traces |
-| `rcmake-json` | JsonCpp-compatible JSON parser and writers |
-| `rcmake-language-tools` | `.rcmake.toml` loader, lossless formatter (`fmt`), and 8-rule static linter (`lint`) |
-| `rcmake-lsp` | Language Server Protocol server for CMake listfiles |
-| `rcmake-model` | Arena-based project state, targets, properties, and cache |
-| `rcmake-presets` | CMake Presets schema v13 loader and resolver |
-| `rcmake-regex` | KWSys regular expression engine and glob converter |
-| `rcmake-resolve` | Target resolution, transitive usage graphs, CUDA, HIP, Swift, RPATH, and `BuildGraph` lowering |
-| `rcmake-shim` | Windows launcher shim that forwards `cmake`, `ctest`, `cpack`, `ccmake`, and `rcmake-lsp` to `rcmake.exe` |
-| `rcmake-store` | Content-addressed probe store, input stamps, GC, and portable exchange |
-| `rcmake-syntax` | Raw-byte listfile parser and lossless concrete token stream |
-| `rcmake-tool-e` | Built-in `cmake -E` utilities and Fortran and Qt tool drivers |
-| `rcmake-winproc` | Audited Windows process FFI for direct-build instrumentation (ADR-056) |
+| `wefti-api` | In-process configure, workspace index, provenance, and `explain` queries |
+| `wefti-archive` | Create, list, extract, and validate archives and portable cache tarballs |
+| `wefti-base` | Shared byte strings, lists, versions, hashes, lexical paths, and limits |
+| `wefti-build` | In-process build-graph execution for probes and build fallback |
+| `wefti-buildinfo` | Bounded File API, cache, compile-database, and find-trace readers and comparator |
+| `wefti-ccmake` | Clean-room terminal cache editor (`ccmake`) for Unix and Windows |
+| `wefti-commands` | Built-in CMake commands, `project()`, `try_compile()`, probe cache, and replay |
+| `wefti-cpack` | Archives, Linux `DEB`, `RPM`, and `AppImage`, macOS `Bundle`, `DragNDrop`, and `productbuild`, plus `WIX`, `NSIS`, `NSIS64`, `IFW`, and `NuGet` |
+| `wefti-cps` | Common Package Specification 0.15.0 reader, validator, and writer |
+| `wefti-ctest` | Test discovery, parallel scheduling, jobserver access, and reporting |
+| `wefti-cxxmodules` | C++20 named module dependency scanning, `dyndep`, and module maps |
+| `wefti-dap` | CMake 4.5.1 `--debugger` Debug Adapter Protocol server on Unix sockets and Windows named pipes |
+| `wefti-diag` | Diagnostics, backtraces, SARIF 2.1.0, and policy registry |
+| `wefti-eval` | Script interpreter, scopes, control flow, replay checkpoints, and debug hooks |
+| `wefti-expr` | Variable expansion, escape decoding, and `if()` condition evaluation |
+| `wefti-fetch` | FetchContent archive cache, Git mirrors, and lockfiles |
+| `wefti-fortran` | Pure-Rust Fortran source scanning and `.mod` dependency collation with no disk access |
+| `wefti-gen-common` | Shared File API, multi-config `compile_commands.json`, install, CTest, and export outputs |
+| `wefti-gen-make` | `Unix Makefiles` and `NMake Makefiles` generators |
+| `wefti-gen-ninja` | `Ninja` and `Ninja Multi-Config` generators |
+| `wefti-gen-vs` | `Visual Studio 17 2022` and `18 2026` generators |
+| `wefti-gen-xcode` | `Xcode` project and scheme generator |
+| `wefti-genex` | Generator expression parser and evaluator |
+| `wefti-host` | `Host` trait with `NativeHost` and `PureHost` backends |
+| `wefti-instrument` | Instrumentation API v1 queries, snippets, hooks, and traces |
+| `wefti-json` | JsonCpp-compatible JSON parser and writers |
+| `wefti-language-tools` | `.wefti.toml` loader, lossless formatter (`fmt`), and 8-rule static linter (`lint`) |
+| `wefti-lsp` | Language Server Protocol server for CMake listfiles |
+| `wefti-model` | Arena-based project state, targets, properties, and cache |
+| `wefti-presets` | CMake Presets schema v13 loader and resolver |
+| `wefti-regex` | KWSys regular expression engine and glob converter |
+| `wefti-resolve` | Target resolution, transitive usage graphs, CUDA, HIP, Swift, RPATH, and `BuildGraph` lowering |
+| `wefti-shim` | Windows launcher shim that forwards `cmake`, `ctest`, `cpack`, `ccmake`, and `wefti-lsp` to `wefti.exe` |
+| `wefti-store` | Content-addressed probe store, input stamps, GC, and portable exchange |
+| `wefti-syntax` | Raw-byte listfile parser and lossless concrete token stream |
+| `wefti-tool-e` | Built-in `cmake -E` utilities and Fortran and Qt tool drivers |
+| `wefti-winproc` | Audited Windows process FFI for direct-build instrumentation (ADR-056) |
 
 ## Windows host and 7-Zip support
 
 | Dependency | Locked version | Licence | Use |
 | --- | --- | --- | --- |
-| `windows` | `0.62.2` | `MIT OR Apache-2.0` | Win32 declarations for the `rcmake-host` process creation flags and the audited `rcmake-winproc` process FFI (ADR-056) |
-| `winapi-util` | `0.1.11` | `Unlicense OR MIT` | Read file identity and computer name in `rcmake-host`. Set console mode and read console size in `rcmake-ccmake`. |
+| `windows` | `0.62.2` | `MIT OR Apache-2.0` | Win32 declarations for the `wefti-host` process creation flags and the audited `wefti-winproc` process FFI (ADR-056) |
+| `winapi-util` | `0.1.11` | `Unlicense OR MIT` | Read file identity and computer name in `wefti-host`. Set console mode and read console size in `wefti-ccmake`. |
 | `winreg` | `0.56.0` | `MIT` | Read Windows release and build numbers from the registry |
 | `process-wrap` | `10.0.2` | `Apache-2.0 OR MIT` | Attach suspended child processes to Windows job objects for clean timeout termination |
 | `sevenz-rust2` | `0.25.0` | `Apache-2.0` | Read 7-Zip headers and encode or decode standard compression methods |
@@ -142,7 +142,7 @@ The standalone editor extensions in `editors/vscode/` and `editors/zed/` are not
 | `esbuild` | `0.28.2` | `MIT` | `editors/vscode/package.json` | Bundle `editors/vscode/src/extension.ts` into `dist/extension.js` (dev-only) |
 | `typescript` | `5.9.3` | `Apache-2.0` | `editors/vscode/package.json` | Static type checking for `editors/vscode` (dev-only) |
 | `@types/node`, `@types/vscode` | `20.19.43`, `1.85.0` | `MIT` | `editors/vscode/package.json` | TypeScript declarations for Node and the VS Code Extension API (dev-only) |
-| `zed_extension_api` | `0.7.0` | `Apache-2.0` | `editors/zed/Cargo.toml` | Zed WebAssembly extension host API for `rcmake-lsp` discovery and release download |
+| `zed_extension_api` | `0.7.0` | `Apache-2.0` | `editors/zed/Cargo.toml` | Zed WebAssembly extension host API for `wefti-lsp` discovery and release download |
 | `tree-sitter-cmake` | `v0.7.6` (`a3ec2b2144daf7132e7ee824d8cab9610523d10f`) | `MIT` | `editors/zed/extension.toml` | CMake Tree-sitter grammar fetched by Zed for highlighting, brackets, indents, and outline |
 
 ## Nix flake inputs

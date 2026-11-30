@@ -540,571 +540,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
-name = "rcmake-api"
-version = "0.3.0"
-dependencies = [
- "indexmap",
- "jiff",
- "rcmake-base",
- "rcmake-commands",
- "rcmake-diag",
- "rcmake-eval",
- "rcmake-genex",
- "rcmake-host",
- "rcmake-json",
- "rcmake-model",
- "rcmake-resolve",
- "rcmake-syntax",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-archive"
-version = "0.3.0"
-dependencies = [
- "bzip2",
- "crc32fast",
- "flate2",
- "jiff",
- "liblzma",
- "ppmd-turbo",
- "rcmake-base",
- "rcmake-host",
- "sevenz-rust2",
- "tar",
- "thiserror",
- "zip",
- "zstd",
-]
-
-[[package]]
-name = "rcmake-base"
-version = "0.3.0"
-dependencies = [
- "bstr",
- "encoding_rs",
- "md-5",
- "memchr",
- "sha1",
- "sha2",
- "sha3",
-]
-
-[[package]]
-name = "rcmake-build"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-cxxmodules",
- "rcmake-diag",
- "rcmake-gen-common",
- "rcmake-host",
- "rcmake-resolve",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-buildinfo"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-host",
- "rcmake-json",
-]
-
-[[package]]
-name = "rcmake-ccmake"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-model",
- "rustix",
- "winapi-util",
-]
-
-[[package]]
-name = "rcmake-cli"
-version = "0.3.0"
-dependencies = [
- "jiff",
- "rcmake-api",
- "rcmake-archive",
- "rcmake-base",
- "rcmake-buildinfo",
- "rcmake-ccmake",
- "rcmake-commands",
- "rcmake-cpack",
- "rcmake-ctest",
- "rcmake-dap",
- "rcmake-diag",
- "rcmake-eval",
- "rcmake-gen-common",
- "rcmake-gen-make",
- "rcmake-gen-ninja",
- "rcmake-gen-vs",
- "rcmake-gen-xcode",
- "rcmake-genex",
- "rcmake-host",
- "rcmake-instrument",
- "rcmake-json",
- "rcmake-language-tools",
- "rcmake-lsp",
- "rcmake-model",
- "rcmake-presets",
- "rcmake-resolve",
- "rcmake-store",
- "rcmake-syntax",
- "rcmake-tool-e",
- "zstd",
-]
-
-[[package]]
-name = "rcmake-commands"
-version = "0.3.0"
-dependencies = [
- "indexmap",
- "jiff",
- "rcmake-archive",
- "rcmake-base",
- "rcmake-build",
- "rcmake-cps",
- "rcmake-diag",
- "rcmake-eval",
- "rcmake-expr",
- "rcmake-fetch",
- "rcmake-genex",
- "rcmake-host",
- "rcmake-instrument",
- "rcmake-json",
- "rcmake-model",
- "rcmake-regex",
- "rcmake-resolve",
- "rcmake-store",
- "rcmake-syntax",
-]
-
-[[package]]
-name = "rcmake-cpack"
-version = "0.3.0"
-dependencies = [
- "rcmake-archive",
- "rcmake-base",
- "rcmake-commands",
- "rcmake-diag",
- "rcmake-eval",
- "rcmake-host",
- "rcmake-json",
- "rcmake-presets",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-cps"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-diag",
- "rcmake-json",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-ctest"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-commands",
- "rcmake-diag",
- "rcmake-eval",
- "rcmake-expr",
- "rcmake-host",
- "rcmake-instrument",
- "rcmake-json",
- "rcmake-model",
- "rcmake-presets",
- "rcmake-regex",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-cxxmodules"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-json",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-dap"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-diag",
- "rcmake-eval",
- "rcmake-host",
- "rcmake-json",
- "rcmake-model",
- "tokio",
-]
-
-[[package]]
-name = "rcmake-diag"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-json",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-eval"
-version = "0.3.0"
-dependencies = [
- "indexmap",
- "rcmake-base",
- "rcmake-diag",
- "rcmake-expr",
- "rcmake-host",
- "rcmake-json",
- "rcmake-model",
- "rcmake-regex",
- "rcmake-syntax",
- "sha2",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-expr"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-diag",
- "rcmake-host",
- "rcmake-regex",
- "rcmake-syntax",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-fetch"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-host",
- "rcmake-json",
- "rcmake-store",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-fortran"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
-]
-
-[[package]]
-name = "rcmake-fuzz"
-version = "0.3.0"
-dependencies = [
- "rcmake-archive",
- "rcmake-base",
- "rcmake-cps",
- "rcmake-diag",
- "rcmake-expr",
- "rcmake-fortran",
- "rcmake-genex",
- "rcmake-host",
- "rcmake-json",
- "rcmake-presets",
- "rcmake-regex",
- "rcmake-store",
- "rcmake-syntax",
-]
-
-[[package]]
-name = "rcmake-gen-common"
-version = "0.3.0"
-dependencies = [
- "indexmap",
- "jiff",
- "rcmake-base",
- "rcmake-cps",
- "rcmake-diag",
- "rcmake-genex",
- "rcmake-host",
- "rcmake-json",
- "rcmake-model",
- "rcmake-regex",
- "rcmake-resolve",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-gen-make"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-diag",
- "rcmake-gen-common",
- "rcmake-genex",
- "rcmake-host",
- "rcmake-model",
- "rcmake-resolve",
-]
-
-[[package]]
-name = "rcmake-gen-ninja"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-cxxmodules",
- "rcmake-diag",
- "rcmake-fortran",
- "rcmake-gen-common",
- "rcmake-genex",
- "rcmake-host",
- "rcmake-model",
- "rcmake-resolve",
-]
-
-[[package]]
-name = "rcmake-gen-vs"
-version = "0.3.0"
-dependencies = [
- "md-5",
- "rcmake-base",
- "rcmake-diag",
- "rcmake-gen-common",
- "rcmake-genex",
- "rcmake-host",
- "rcmake-model",
- "rcmake-regex",
- "rcmake-resolve",
-]
-
-[[package]]
-name = "rcmake-gen-xcode"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-diag",
- "rcmake-gen-common",
- "rcmake-genex",
- "rcmake-host",
- "rcmake-model",
- "rcmake-resolve",
- "sha2",
-]
-
-[[package]]
-name = "rcmake-genex"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-diag",
- "rcmake-regex",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-harness"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-buildinfo",
- "rcmake-host",
- "rcmake-json",
- "rcmake-presets",
- "serde",
- "serde_json",
- "similar",
- "tempfile",
-]
-
-[[package]]
-name = "rcmake-host"
-version = "0.3.0"
-dependencies = [
- "calcifer-macos-acl",
- "jiff",
- "process-wrap",
- "rcmake-base",
- "rcmake-winproc",
- "rustix",
- "tempfile",
- "thiserror",
- "winapi-util",
- "windows",
- "winreg",
-]
-
-[[package]]
-name = "rcmake-instrument"
-version = "0.3.0"
-dependencies = [
- "nix",
- "rcmake-base",
- "rcmake-host",
- "rcmake-json",
- "rcmake-winproc",
- "rustix",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "rcmake-json"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-language-tools"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-diag",
- "rcmake-expr",
- "rcmake-host",
- "rcmake-json",
- "rcmake-syntax",
- "similar",
-]
-
-[[package]]
-name = "rcmake-lsp"
-version = "0.3.0"
-dependencies = [
- "rcmake-api",
- "rcmake-base",
- "rcmake-diag",
- "rcmake-eval",
- "rcmake-gen-common",
- "rcmake-genex",
- "rcmake-host",
- "rcmake-json",
- "rcmake-language-tools",
- "rcmake-model",
- "rcmake-presets",
- "rcmake-resolve",
- "rcmake-syntax",
-]
-
-[[package]]
-name = "rcmake-model"
-version = "0.3.0"
-dependencies = [
- "indexmap",
- "rcmake-base",
- "rcmake-diag",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-presets"
-version = "0.3.0"
-dependencies = [
- "indexmap",
- "rcmake-base",
- "rcmake-diag",
- "rcmake-host",
- "rcmake-json",
- "rcmake-regex",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-regex"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-resolve"
-version = "0.3.0"
-dependencies = [
- "indexmap",
- "rcmake-base",
- "rcmake-cxxmodules",
- "rcmake-diag",
- "rcmake-fortran",
- "rcmake-genex",
- "rcmake-host",
- "rcmake-json",
- "rcmake-model",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-shim"
-version = "0.3.0"
-
-[[package]]
-name = "rcmake-store"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-host",
- "rcmake-json",
- "sha2",
- "tempfile",
- "zstd",
-]
-
-[[package]]
-name = "rcmake-syntax"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "rcmake-diag",
- "thiserror",
-]
-
-[[package]]
-name = "rcmake-tool-e"
-version = "0.3.0"
-dependencies = [
- "jiff",
- "rcmake-archive",
- "rcmake-base",
- "rcmake-cxxmodules",
- "rcmake-diag",
- "rcmake-fortran",
- "rcmake-host",
- "rcmake-json",
-]
-
-[[package]]
-name = "rcmake-wasm"
-version = "0.3.0"
-dependencies = [
- "rcmake-api",
- "rcmake-base",
- "rcmake-diag",
- "rcmake-gen-common",
- "rcmake-gen-ninja",
- "rcmake-host",
- "rcmake-json",
- "rcmake-model",
- "rcmake-presets",
- "rcmake-resolve",
-]
-
-[[package]]
-name = "rcmake-winproc"
-version = "0.3.0"
-dependencies = [
- "rcmake-base",
- "windows",
-]
-
-[[package]]
 name = "rustix"
 version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1424,6 +859,571 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wefti-api"
+version = "0.3.0"
+dependencies = [
+ "indexmap",
+ "jiff",
+ "thiserror",
+ "wefti-base",
+ "wefti-commands",
+ "wefti-diag",
+ "wefti-eval",
+ "wefti-genex",
+ "wefti-host",
+ "wefti-json",
+ "wefti-model",
+ "wefti-resolve",
+ "wefti-syntax",
+]
+
+[[package]]
+name = "wefti-archive"
+version = "0.3.0"
+dependencies = [
+ "bzip2",
+ "crc32fast",
+ "flate2",
+ "jiff",
+ "liblzma",
+ "ppmd-turbo",
+ "sevenz-rust2",
+ "tar",
+ "thiserror",
+ "wefti-base",
+ "wefti-host",
+ "zip",
+ "zstd",
+]
+
+[[package]]
+name = "wefti-base"
+version = "0.3.0"
+dependencies = [
+ "bstr",
+ "encoding_rs",
+ "md-5",
+ "memchr",
+ "sha1",
+ "sha2",
+ "sha3",
+]
+
+[[package]]
+name = "wefti-build"
+version = "0.3.0"
+dependencies = [
+ "thiserror",
+ "wefti-base",
+ "wefti-cxxmodules",
+ "wefti-diag",
+ "wefti-gen-common",
+ "wefti-host",
+ "wefti-resolve",
+]
+
+[[package]]
+name = "wefti-buildinfo"
+version = "0.3.0"
+dependencies = [
+ "wefti-base",
+ "wefti-host",
+ "wefti-json",
+]
+
+[[package]]
+name = "wefti-ccmake"
+version = "0.3.0"
+dependencies = [
+ "rustix",
+ "wefti-base",
+ "wefti-model",
+ "winapi-util",
+]
+
+[[package]]
+name = "wefti-cli"
+version = "0.3.0"
+dependencies = [
+ "jiff",
+ "wefti-api",
+ "wefti-archive",
+ "wefti-base",
+ "wefti-buildinfo",
+ "wefti-ccmake",
+ "wefti-commands",
+ "wefti-cpack",
+ "wefti-ctest",
+ "wefti-dap",
+ "wefti-diag",
+ "wefti-eval",
+ "wefti-gen-common",
+ "wefti-gen-make",
+ "wefti-gen-ninja",
+ "wefti-gen-vs",
+ "wefti-gen-xcode",
+ "wefti-genex",
+ "wefti-host",
+ "wefti-instrument",
+ "wefti-json",
+ "wefti-language-tools",
+ "wefti-lsp",
+ "wefti-model",
+ "wefti-presets",
+ "wefti-resolve",
+ "wefti-store",
+ "wefti-syntax",
+ "wefti-tool-e",
+ "zstd",
+]
+
+[[package]]
+name = "wefti-commands"
+version = "0.3.0"
+dependencies = [
+ "indexmap",
+ "jiff",
+ "wefti-archive",
+ "wefti-base",
+ "wefti-build",
+ "wefti-cps",
+ "wefti-diag",
+ "wefti-eval",
+ "wefti-expr",
+ "wefti-fetch",
+ "wefti-genex",
+ "wefti-host",
+ "wefti-instrument",
+ "wefti-json",
+ "wefti-model",
+ "wefti-regex",
+ "wefti-resolve",
+ "wefti-store",
+ "wefti-syntax",
+]
+
+[[package]]
+name = "wefti-cpack"
+version = "0.3.0"
+dependencies = [
+ "thiserror",
+ "wefti-archive",
+ "wefti-base",
+ "wefti-commands",
+ "wefti-diag",
+ "wefti-eval",
+ "wefti-host",
+ "wefti-json",
+ "wefti-presets",
+]
+
+[[package]]
+name = "wefti-cps"
+version = "0.3.0"
+dependencies = [
+ "thiserror",
+ "wefti-base",
+ "wefti-diag",
+ "wefti-json",
+]
+
+[[package]]
+name = "wefti-ctest"
+version = "0.3.0"
+dependencies = [
+ "thiserror",
+ "wefti-base",
+ "wefti-commands",
+ "wefti-diag",
+ "wefti-eval",
+ "wefti-expr",
+ "wefti-host",
+ "wefti-instrument",
+ "wefti-json",
+ "wefti-model",
+ "wefti-presets",
+ "wefti-regex",
+]
+
+[[package]]
+name = "wefti-cxxmodules"
+version = "0.3.0"
+dependencies = [
+ "thiserror",
+ "wefti-base",
+ "wefti-json",
+]
+
+[[package]]
+name = "wefti-dap"
+version = "0.3.0"
+dependencies = [
+ "tokio",
+ "wefti-base",
+ "wefti-diag",
+ "wefti-eval",
+ "wefti-host",
+ "wefti-json",
+ "wefti-model",
+]
+
+[[package]]
+name = "wefti-diag"
+version = "0.3.0"
+dependencies = [
+ "thiserror",
+ "wefti-base",
+ "wefti-json",
+]
+
+[[package]]
+name = "wefti-eval"
+version = "0.3.0"
+dependencies = [
+ "indexmap",
+ "sha2",
+ "thiserror",
+ "wefti-base",
+ "wefti-diag",
+ "wefti-expr",
+ "wefti-host",
+ "wefti-json",
+ "wefti-model",
+ "wefti-regex",
+ "wefti-syntax",
+]
+
+[[package]]
+name = "wefti-expr"
+version = "0.3.0"
+dependencies = [
+ "thiserror",
+ "wefti-base",
+ "wefti-diag",
+ "wefti-host",
+ "wefti-regex",
+ "wefti-syntax",
+]
+
+[[package]]
+name = "wefti-fetch"
+version = "0.3.0"
+dependencies = [
+ "thiserror",
+ "wefti-base",
+ "wefti-host",
+ "wefti-json",
+ "wefti-store",
+]
+
+[[package]]
+name = "wefti-fortran"
+version = "0.3.0"
+dependencies = [
+ "wefti-base",
+]
+
+[[package]]
+name = "wefti-fuzz"
+version = "0.3.0"
+dependencies = [
+ "wefti-archive",
+ "wefti-base",
+ "wefti-cps",
+ "wefti-diag",
+ "wefti-expr",
+ "wefti-fortran",
+ "wefti-genex",
+ "wefti-host",
+ "wefti-json",
+ "wefti-presets",
+ "wefti-regex",
+ "wefti-store",
+ "wefti-syntax",
+]
+
+[[package]]
+name = "wefti-gen-common"
+version = "0.3.0"
+dependencies = [
+ "indexmap",
+ "jiff",
+ "thiserror",
+ "wefti-base",
+ "wefti-cps",
+ "wefti-diag",
+ "wefti-genex",
+ "wefti-host",
+ "wefti-json",
+ "wefti-model",
+ "wefti-regex",
+ "wefti-resolve",
+]
+
+[[package]]
+name = "wefti-gen-make"
+version = "0.3.0"
+dependencies = [
+ "wefti-base",
+ "wefti-diag",
+ "wefti-gen-common",
+ "wefti-genex",
+ "wefti-host",
+ "wefti-model",
+ "wefti-resolve",
+]
+
+[[package]]
+name = "wefti-gen-ninja"
+version = "0.3.0"
+dependencies = [
+ "wefti-base",
+ "wefti-cxxmodules",
+ "wefti-diag",
+ "wefti-fortran",
+ "wefti-gen-common",
+ "wefti-genex",
+ "wefti-host",
+ "wefti-model",
+ "wefti-resolve",
+]
+
+[[package]]
+name = "wefti-gen-vs"
+version = "0.3.0"
+dependencies = [
+ "md-5",
+ "wefti-base",
+ "wefti-diag",
+ "wefti-gen-common",
+ "wefti-genex",
+ "wefti-host",
+ "wefti-model",
+ "wefti-regex",
+ "wefti-resolve",
+]
+
+[[package]]
+name = "wefti-gen-xcode"
+version = "0.3.0"
+dependencies = [
+ "sha2",
+ "wefti-base",
+ "wefti-diag",
+ "wefti-gen-common",
+ "wefti-genex",
+ "wefti-host",
+ "wefti-model",
+ "wefti-resolve",
+]
+
+[[package]]
+name = "wefti-genex"
+version = "0.3.0"
+dependencies = [
+ "thiserror",
+ "wefti-base",
+ "wefti-diag",
+ "wefti-regex",
+]
+
+[[package]]
+name = "wefti-harness"
+version = "0.3.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "similar",
+ "tempfile",
+ "wefti-base",
+ "wefti-buildinfo",
+ "wefti-host",
+ "wefti-json",
+ "wefti-presets",
+]
+
+[[package]]
+name = "wefti-host"
+version = "0.3.0"
+dependencies = [
+ "calcifer-macos-acl",
+ "jiff",
+ "process-wrap",
+ "rustix",
+ "tempfile",
+ "thiserror",
+ "wefti-base",
+ "wefti-winproc",
+ "winapi-util",
+ "windows",
+ "winreg",
+]
+
+[[package]]
+name = "wefti-instrument"
+version = "0.3.0"
+dependencies = [
+ "nix",
+ "rustix",
+ "thiserror",
+ "tokio",
+ "wefti-base",
+ "wefti-host",
+ "wefti-json",
+ "wefti-winproc",
+]
+
+[[package]]
+name = "wefti-json"
+version = "0.3.0"
+dependencies = [
+ "thiserror",
+ "wefti-base",
+]
+
+[[package]]
+name = "wefti-language-tools"
+version = "0.3.0"
+dependencies = [
+ "similar",
+ "wefti-base",
+ "wefti-diag",
+ "wefti-expr",
+ "wefti-host",
+ "wefti-json",
+ "wefti-syntax",
+]
+
+[[package]]
+name = "wefti-lsp"
+version = "0.3.0"
+dependencies = [
+ "wefti-api",
+ "wefti-base",
+ "wefti-diag",
+ "wefti-eval",
+ "wefti-gen-common",
+ "wefti-genex",
+ "wefti-host",
+ "wefti-json",
+ "wefti-language-tools",
+ "wefti-model",
+ "wefti-presets",
+ "wefti-resolve",
+ "wefti-syntax",
+]
+
+[[package]]
+name = "wefti-model"
+version = "0.3.0"
+dependencies = [
+ "indexmap",
+ "thiserror",
+ "wefti-base",
+ "wefti-diag",
+]
+
+[[package]]
+name = "wefti-presets"
+version = "0.3.0"
+dependencies = [
+ "indexmap",
+ "thiserror",
+ "wefti-base",
+ "wefti-diag",
+ "wefti-host",
+ "wefti-json",
+ "wefti-regex",
+]
+
+[[package]]
+name = "wefti-regex"
+version = "0.3.0"
+dependencies = [
+ "thiserror",
+ "wefti-base",
+]
+
+[[package]]
+name = "wefti-resolve"
+version = "0.3.0"
+dependencies = [
+ "indexmap",
+ "thiserror",
+ "wefti-base",
+ "wefti-cxxmodules",
+ "wefti-diag",
+ "wefti-fortran",
+ "wefti-genex",
+ "wefti-host",
+ "wefti-json",
+ "wefti-model",
+]
+
+[[package]]
+name = "wefti-shim"
+version = "0.3.0"
+
+[[package]]
+name = "wefti-store"
+version = "0.3.0"
+dependencies = [
+ "sha2",
+ "tempfile",
+ "wefti-base",
+ "wefti-host",
+ "wefti-json",
+ "zstd",
+]
+
+[[package]]
+name = "wefti-syntax"
+version = "0.3.0"
+dependencies = [
+ "thiserror",
+ "wefti-base",
+ "wefti-diag",
+]
+
+[[package]]
+name = "wefti-tool-e"
+version = "0.3.0"
+dependencies = [
+ "jiff",
+ "wefti-archive",
+ "wefti-base",
+ "wefti-cxxmodules",
+ "wefti-diag",
+ "wefti-fortran",
+ "wefti-host",
+ "wefti-json",
+]
+
+[[package]]
+name = "wefti-wasm"
+version = "0.3.0"
+dependencies = [
+ "wefti-api",
+ "wefti-base",
+ "wefti-diag",
+ "wefti-gen-common",
+ "wefti-gen-ninja",
+ "wefti-host",
+ "wefti-json",
+ "wefti-model",
+ "wefti-presets",
+ "wefti-resolve",
+]
+
+[[package]]
+name = "wefti-winproc"
+version = "0.3.0"
+dependencies = [
+ "wefti-base",
+ "windows",
 ]
 
 [[package]]

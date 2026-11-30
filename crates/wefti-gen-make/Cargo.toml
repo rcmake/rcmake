@@ -1,0 +1,21 @@
+[package]
+name = "wefti-gen-make"
+description = "Unix Makefiles build file generator for Wefti."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wefti-base.workspace = true
+wefti-diag.workspace = true
+wefti-gen-common.workspace = true
+wefti-genex.workspace = true
+wefti-host.workspace = true
+wefti-model.workspace = true
+wefti-resolve.workspace = true
+
+[lints]
+workspace = true

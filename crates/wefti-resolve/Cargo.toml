@@ -1,0 +1,24 @@
+[package]
+name = "wefti-resolve"
+description = "Per-configuration target resolution, transitive usage requirements, and build graph lowering for Wefti (ADR-009)."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wefti-fortran.workspace = true
+indexmap.workspace = true
+wefti-base.workspace = true
+wefti-cxxmodules.workspace = true
+wefti-json.workspace = true
+wefti-diag.workspace = true
+wefti-genex.workspace = true
+wefti-host.workspace = true
+wefti-model.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

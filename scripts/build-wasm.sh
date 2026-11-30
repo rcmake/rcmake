@@ -14,7 +14,7 @@ root="$(pwd -P)"
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
 remap_flags=(
-    "--remap-path-prefix=$root=/rcmake"
+    "--remap-path-prefix=$root=/wefti"
     "--remap-path-prefix=$cargo_home=/cargo"
     "--remap-path-prefix=$rustup_home=/rustup"
 )
@@ -23,12 +23,12 @@ if [[ -n "${HOME:-}" ]]; then
 fi
 export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }${remap_flags[*]}"
 
-cargo build --locked -p rcmake-wasm --target wasm32-wasip1 --profile wasm-release --no-default-features
+cargo build --locked -p wefti-wasm --target wasm32-wasip1 --profile wasm-release --no-default-features
 target_dir="${CARGO_TARGET_DIR:-target}"
-binary="$target_dir/wasm32-wasip1/wasm-release/rcmake-wasm.wasm"
-artifact=site/wasm/rcmake_wasm.wasm
+binary="$target_dir/wasm32-wasip1/wasm-release/wefti-wasm.wasm"
+artifact=site/wasm/wefti_wasm.wasm
 if command -v wasm-opt >/dev/null 2>&1; then
-    optimized="$target_dir/wasm32-wasip1/wasm-release/rcmake-wasm.opt.wasm"
+    optimized="$target_dir/wasm32-wasip1/wasm-release/wefti-wasm.opt.wasm"
     wasm-opt -Oz --strip-debug \
         --enable-bulk-memory --enable-bulk-memory-opt \
         --enable-nontrapping-float-to-int --enable-sign-ext \
@@ -44,4 +44,4 @@ if (( raw_bytes > 7 * 1024 * 1024 / 2 )); then
 fi
 
 install -m 0644 "$binary" "$artifact"
-node --experimental-default-type=module crates/rcmake-wasm/tests/wasm.mjs "$@"
+node --experimental-default-type=module crates/wefti-wasm/tests/wasm.mjs "$@"

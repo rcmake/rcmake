@@ -57,7 +57,7 @@
 }
 === CASE presets-conditions-and-environment-macros ===
 # args: --list-presets=configure
-# env: RCMAKE_PRESET_MODE=debug
+# env: WEFTI_PRESET_MODE=debug
 -- CMakePresets.json --
 {
   "version": 13,
@@ -67,14 +67,14 @@
       "condition": {
         "type": "allOf",
         "conditions": [
-          {"type": "equals", "lhs": "${presetName}", "rhs": "$penv{RCMAKE_PRESET_MODE}"},
+          {"type": "equals", "lhs": "${presetName}", "rhs": "$penv{WEFTI_PRESET_MODE}"},
           {"type": "matches", "string": "${sourceDir}", "regex": "/[^/]+$"}
         ]
       }
     },
     {
       "name": "release",
-      "condition": {"type": "inList", "string": "$penv{RCMAKE_PRESET_MODE}", "list": ["release", "fast"]}
+      "condition": {"type": "inList", "string": "$penv{WEFTI_PRESET_MODE}", "list": ["release", "fast"]}
     },
     {"name": "disabled", "condition": false}
   ]

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Live PTY differential oracle harness for `ccmake`.
 
-Drives CMake 4.5.1's `ccmake` and Rcmake's `ccmake` symlink inside real POSIX
+Drives CMake 4.5.1's `ccmake` and Wefti's `ccmake` symlink inside real POSIX
 pseudo-terminals, comparing normalized `CMakeCache.txt` outputs, VT100-parsed
 status-line text, configure-vs-generate phase separation, child
 `execute_process()` stdio capture & non-interactive stdin isolation, and
@@ -251,7 +251,7 @@ def normalize_cache_for_diff(
         text = text.replace(orig, repl)
     # Upstream CMake 4.5.1 CLI `cmake` writes empty `CMAKE_SYSTEM_ENVIRONMENT_ID:INTERNAL=`
     # in `cmake::Run()`, whereas `cmCursesMainForm::Configure()` skips `cmake::Run()`.
-    # Rcmake runs the unified configure session for both `cmake` and `ccmake`.
+    # Wefti runs the unified configure session for both `cmake` and `ccmake`.
     return [
         line
         for line in text.splitlines()
@@ -259,18 +259,18 @@ def normalize_cache_for_diff(
     ]
 
 
-def make_rcmake_bin_dir(rcmake_bin: Path, tmp_root: Path) -> dict[str, Path]:
-    bin_dir = tmp_root / "rcmake-bin"
+def make_wefti_bin_dir(wefti_bin: Path, tmp_root: Path) -> dict[str, Path]:
+    bin_dir = tmp_root / "wefti-bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    target = bin_dir / "rcmake"
+    target = bin_dir / "wefti"
     try:
-        os.link(rcmake_bin.resolve(), target)
+        os.link(wefti_bin.resolve(), target)
     except OSError:
-        shutil.copy2(rcmake_bin.resolve(), target)
-    paths = {"rcmake": target}
+        shutil.copy2(wefti_bin.resolve(), target)
+    paths = {"wefti": target}
     for name in ("cmake", "ctest", "cpack", "ccmake"):
         link = bin_dir / name
-        link.symlink_to("rcmake")
+        link.symlink_to("wefti")
         paths[name] = link
     return paths
 
@@ -278,13 +278,13 @@ def make_rcmake_bin_dir(rcmake_bin: Path, tmp_root: Path) -> dict[str, Path]:
 def base_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env = os.environ.copy()
     env["TERM"] = "xterm-256color"
-    env.pop("RCMAKE_EXEC_LOG", None)
+    env.pop("WEFTI_EXEC_LOG", None)
     if extra:
         env.update(extra)
     return env
 
 
-def run_case_parity(oracle_ccmake: Path, rcmake_tools: dict[str, Path], tmp_root: Path) -> None:
+def run_case_parity(oracle_ccmake: Path, wefti_tools: dict[str, Path], tmp_root: Path) -> None:
     print("[case 1] Oracle differential parity (c -> edit -> c -> g + phase check + termios)...")
     cmakelists = """\
 cmake_minimum_required(VERSION 4.5)
@@ -316,22 +316,22 @@ file(WRITE "${COUNTER_FILE}" "${_cnt}")
             },
         ),
         (
-            "rcmake",
-            rcmake_tools["ccmake"],
+            "wefti",
+            wefti_tools["ccmake"],
             {
                 "cmake": {
-                    str(rcmake_tools["cmake"]),
-                    str(rcmake_tools["cmake"].resolve()),
-                    str(rcmake_tools["rcmake"]),
-                    str(rcmake_tools["rcmake"].resolve()),
+                    str(wefti_tools["cmake"]),
+                    str(wefti_tools["cmake"].resolve()),
+                    str(wefti_tools["wefti"]),
+                    str(wefti_tools["wefti"].resolve()),
                 },
                 "ctest": {
-                    str(rcmake_tools["ctest"]),
-                    str(rcmake_tools["ctest"].resolve()),
+                    str(wefti_tools["ctest"]),
+                    str(wefti_tools["ctest"].resolve()),
                 },
                 "cpack": {
-                    str(rcmake_tools["cpack"]),
-                    str(rcmake_tools["cpack"].resolve()),
+                    str(wefti_tools["cpack"]),
+                    str(wefti_tools["cpack"].resolve()),
                 },
             },
         ),
@@ -344,8 +344,8 @@ file(WRITE "${COUNTER_FILE}" "${_cnt}")
         (src / "CMakeLists.txt").write_text(cmakelists, encoding="utf-8")
 
         env = base_env(
-            {"RCMAKE_VENDORED_DATA_ROOT": str(REPO_ROOT / "modules" / "cmake-4.5")}
-            if label == "rcmake"
+            {"WEFTI_VENDORED_DATA_ROOT": str(REPO_ROOT / "modules" / "cmake-4.5")}
+            if label == "wefti"
             else None
         )
         sess = PtySession(
@@ -402,12 +402,12 @@ file(WRITE "${COUNTER_FILE}" "${_cnt}")
                 f"{label}: `g` re-executed configure (count {count_before_g} -> {count_after_g})"
             )
 
-        if label == "rcmake":
+        if label == "wefti":
             raw_cache = (bld / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
-            expected_edit = f"CMAKE_EDIT_COMMAND:INTERNAL={rcmake_tools['ccmake'].parent.resolve() / 'ccmake'}"
+            expected_edit = f"CMAKE_EDIT_COMMAND:INTERNAL={wefti_tools['ccmake'].parent.resolve() / 'ccmake'}"
             if expected_edit not in raw_cache:
                 raise AssertionError(
-                    f"rcmake: expected {expected_edit!r} in CMakeCache.txt"
+                    f"wefti: expected {expected_edit!r} in CMakeCache.txt"
                 )
 
         norm_cache = normalize_cache_for_diff(
@@ -416,26 +416,26 @@ file(WRITE "${COUNTER_FILE}" "${_cnt}")
         results[label] = (norm_cache, bottom_four, count_after_g)
 
     oracle_cache, oracle_status, _ = results["oracle"]
-    rcmake_cache, rcmake_status, _ = results["rcmake"]
+    wefti_cache, wefti_status, _ = results["wefti"]
 
-    if oracle_cache != rcmake_cache:
+    if oracle_cache != wefti_cache:
         diff = "\n".join(
             difflib.unified_diff(
-                oracle_cache, rcmake_cache, fromfile="oracle CMakeCache.txt", tofile="rcmake CMakeCache.txt"
+                oracle_cache, wefti_cache, fromfile="oracle CMakeCache.txt", tofile="wefti CMakeCache.txt"
             )
         )
         raise AssertionError(f"Normalized CMakeCache.txt differs from oracle:\n{diff}")
 
     # Compare the 4 bottom status/key rows.
-    for row_idx, (o_row, r_row) in enumerate(zip(oracle_status, rcmake_status)):
+    for row_idx, (o_row, r_row) in enumerate(zip(oracle_status, wefti_status)):
         if o_row != r_row:
             raise AssertionError(
-                f"Status row {row_idx} differs from oracle:\n  oracle: {o_row!r}\n  rcmake: {r_row!r}"
+                f"Status row {row_idx} differs from oracle:\n  oracle: {o_row!r}\n  wefti: {r_row!r}"
             )
     print("  PASS: CMakeCache.txt, bottom 4 status rows, phase separation, and termios match oracle!")
 
 
-def run_case_child_stdio_isolation(rcmake_tools: dict[str, Path], tmp_root: Path) -> None:
+def run_case_child_stdio_isolation(wefti_tools: dict[str, Path], tmp_root: Path) -> None:
     print("[case 2] Child execute_process() inherited stdio capture & non-interactive stdin...")
     case_dir = tmp_root / "case2-child-stdio"
     src = case_dir / "src"
@@ -453,9 +453,9 @@ execute_process(
 """,
         encoding="utf-8",
     )
-    env = base_env({"RCMAKE_VENDORED_DATA_ROOT": str(REPO_ROOT / "modules" / "cmake-4.5")})
+    env = base_env({"WEFTI_VENDORED_DATA_ROOT": str(REPO_ROOT / "modules" / "cmake-4.5")})
     sess = PtySession(
-        [str(rcmake_tools["ccmake"]), "-S", str(src), "-B", str(bld), "-G", "Ninja"],
+        [str(wefti_tools["ccmake"]), "-S", str(src), "-B", str(bld), "-G", "Ninja"],
         cwd=case_dir,
         env=env,
     )
@@ -487,15 +487,15 @@ execute_process(
     print("  PASS: child stdout & stderr captured in TUI log, stdin isolated, termios restored!")
 
 
-def run_case_terminal_restoration(rcmake_tools: dict[str, Path], tmp_root: Path) -> None:
+def run_case_terminal_restoration(wefti_tools: dict[str, Path], tmp_root: Path) -> None:
     print("[case 3] Terminal restoration on small-window, configure error, and Ctrl-C...")
-    env = base_env({"RCMAKE_VENDORED_DATA_ROOT": str(REPO_ROOT / "modules" / "cmake-4.5")})
+    env = base_env({"WEFTI_VENDORED_DATA_ROOT": str(REPO_ROOT / "modules" / "cmake-4.5")})
 
     # 3a: Small window (60 x 20)
     case_dir = tmp_root / "case3-small"
     case_dir.mkdir(parents=True)
     sess = PtySession(
-        [str(rcmake_tools["ccmake"]), str(case_dir)],
+        [str(wefti_tools["ccmake"]), str(case_dir)],
         cwd=case_dir,
         env=env,
         cols=60,
@@ -518,7 +518,7 @@ def run_case_terminal_restoration(rcmake_tools: dict[str, Path], tmp_root: Path)
         encoding="utf-8",
     )
     sess_err = PtySession(
-        [str(rcmake_tools["ccmake"]), "-S", str(src), "-B", str(bld), "-G", "Ninja"],
+        [str(wefti_tools["ccmake"]), "-S", str(src), "-B", str(bld), "-G", "Ninja"],
         cwd=err_dir,
         env=env,
     )
@@ -544,7 +544,7 @@ def run_case_terminal_restoration(rcmake_tools: dict[str, Path], tmp_root: Path)
 
     # 3c: Ctrl-C exits 0 and restores termios
     sess_cc = PtySession(
-        [str(rcmake_tools["ccmake"]), "-S", str(src), "-B", str(bld), "-G", "Ninja"],
+        [str(wefti_tools["ccmake"]), "-S", str(src), "-B", str(bld), "-G", "Ninja"],
         cwd=err_dir,
         env=env,
     )
@@ -561,13 +561,13 @@ def run_case_terminal_restoration(rcmake_tools: dict[str, Path], tmp_root: Path)
     print("  PASS: small-window, configure error, and Ctrl-C all exit cleanly and restore termios!")
 
 
-def run_case_non_tty_and_cli(rcmake_tools: dict[str, Path], tmp_root: Path) -> None:
+def run_case_non_tty_and_cli(wefti_tools: dict[str, Path], tmp_root: Path) -> None:
     print("[case 4] Non-TTY failure and pipe-safe --version/--help/no-args...")
-    env = base_env({"RCMAKE_VENDORED_DATA_ROOT": str(REPO_ROOT / "modules" / "cmake-4.5")})
-    ccmake = str(rcmake_tools["ccmake"])
+    env = base_env({"WEFTI_VENDORED_DATA_ROOT": str(REPO_ROOT / "modules" / "cmake-4.5")})
+    ccmake = str(wefti_tools["ccmake"])
 
     ver = subprocess.run([ccmake, "--version"], env=env, capture_output=True, text=True, timeout=10)
-    if ver.returncode != 0 or not ver.stdout.startswith("ccmake version 4.5.1\nrcmake "):
+    if ver.returncode != 0 or not ver.stdout.startswith("ccmake version 4.5.1\nwefti "):
         raise AssertionError(f"unexpected --version: rc={ver.returncode} out={ver.stdout!r}")
 
     no_arg = subprocess.run([ccmake], env=env, capture_output=True, text=True, timeout=10)
@@ -592,28 +592,28 @@ def run_case_non_tty_and_cli(rcmake_tools: dict[str, Path], tmp_root: Path) -> N
 def main() -> int:
     parser = argparse.ArgumentParser(description="Live PTY differential harness for ccmake.")
     parser.add_argument(
-        "--rcmake",
+        "--wefti",
         type=Path,
-        default=REPO_ROOT / "target" / "debug" / "rcmake",
-        help="Path to built rcmake binary.",
+        default=REPO_ROOT / "target" / "debug" / "wefti",
+        help="Path to built wefti binary.",
     )
     parser.add_argument(
         "--oracle-ccmake",
         type=Path,
         default=None,
-        help="Path to upstream CMake 4.5.1 ccmake binary (defaults to sibling of $RCMAKE_ORACLE_CMAKE).",
+        help="Path to upstream CMake 4.5.1 ccmake binary (defaults to sibling of $WEFTI_ORACLE_CMAKE).",
     )
     args = parser.parse_args()
 
-    rcmake_bin = args.rcmake.resolve()
-    if not rcmake_bin.is_file():
-        sys.exit(f"rcmake binary not found: {rcmake_bin}")
+    wefti_bin = args.wefti.resolve()
+    if not wefti_bin.is_file():
+        sys.exit(f"wefti binary not found: {wefti_bin}")
 
     oracle_ccmake = args.oracle_ccmake
     if oracle_ccmake is None:
-        oracle_cmake = os.environ.get("RCMAKE_ORACLE_CMAKE")
+        oracle_cmake = os.environ.get("WEFTI_ORACLE_CMAKE")
         if not oracle_cmake:
-            sys.exit("Set RCMAKE_ORACLE_CMAKE (source env/env.sh) or pass --oracle-ccmake.")
+            sys.exit("Set WEFTI_ORACLE_CMAKE (source env/env.sh) or pass --oracle-ccmake.")
         oracle_ccmake = Path(oracle_cmake).parent / "ccmake"
     oracle_ccmake = oracle_ccmake.resolve()
     if not oracle_ccmake.is_file():
@@ -622,13 +622,13 @@ def main() -> int:
     if shutil.which("ninja") is None:
         sys.exit("ninja must be on PATH (source env/env.sh).")
 
-    with tempfile.TemporaryDirectory(prefix="rcmake-ccmake-pty-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="wefti-ccmake-pty-") as tmp:
         tmp_root = Path(tmp).resolve()
-        rcmake_tools = make_rcmake_bin_dir(rcmake_bin, tmp_root)
-        run_case_parity(oracle_ccmake, rcmake_tools, tmp_root)
-        run_case_child_stdio_isolation(rcmake_tools, tmp_root)
-        run_case_terminal_restoration(rcmake_tools, tmp_root)
-        run_case_non_tty_and_cli(rcmake_tools, tmp_root)
+        wefti_tools = make_wefti_bin_dir(wefti_bin, tmp_root)
+        run_case_parity(oracle_ccmake, wefti_tools, tmp_root)
+        run_case_child_stdio_isolation(wefti_tools, tmp_root)
+        run_case_terminal_restoration(wefti_tools, tmp_root)
+        run_case_non_tty_and_cli(wefti_tools, tmp_root)
 
     print("ALL PTY DIFFERENTIAL CASES PASSED.")
     return 0

@@ -9,8 +9,8 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import licence_scan
 
-AUDITED = Path("crates/rcmake-winproc/src/ffi.rs")
-OTHER = Path("crates/rcmake-host/src/lib.rs")
+AUDITED = Path("crates/wefti-winproc/src/ffi.rs")
+OTHER = Path("crates/wefti-host/src/lib.rs")
 
 
 def errors_for(rel: Path, content: str) -> list[str]:

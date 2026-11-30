@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Build the pinned C/C++ corpus and compare CMake and Rcmake results."""
+"""Build the pinned C/C++ corpus and compare CMake and Wefti results."""
 
 from __future__ import annotations
 
@@ -441,27 +441,27 @@ def row_key(row: dict | str) -> str:
     return json.dumps(row, sort_keys=True)
 
 
-def compare(oracle: dict, rcmake: dict) -> dict:
+def compare(oracle: dict, wefti: dict) -> dict:
     """Report stage mismatches and rows unique to each engine."""
     differences = {}
-    for stage in dict.fromkeys((*oracle["stages"], *rcmake["stages"])):
+    for stage in dict.fromkeys((*oracle["stages"], *wefti["stages"])):
         fields = ("returncode", "error", "skipped")
         left = {key: oracle["stages"].get(stage, {}).get(key) for key in fields}
-        right = {key: rcmake["stages"].get(stage, {}).get(key) for key in fields}
+        right = {key: wefti["stages"].get(stage, {}).get(key) for key in fields}
         if left != right:
-            differences[stage] = {"oracle": left, "rcmake": right}
+            differences[stage] = {"oracle": left, "wefti": right}
     for artifact in ("install_tree", "install_manifest", "compile_commands", "package_tree"):
-        left, right = oracle.get(artifact), rcmake.get(artifact)
+        left, right = oracle.get(artifact), wefti.get(artifact)
         if left == right:
             continue
         if left is None or right is None:
-            differences[artifact] = {"oracle_present": left is not None, "rcmake_present": right is not None}
+            differences[artifact] = {"oracle_present": left is not None, "wefti_present": right is not None}
         else:
             a = Counter(map(row_key, left))
             b = Counter(map(row_key, right))
             differences[artifact] = {
                 "oracle_only": [json.loads(row) for row in sorted((a - b).elements())],
-                "rcmake_only": [json.loads(row) for row in sorted((b - a).elements())],
+                "wefti_only": [json.loads(row) for row in sorted((b - a).elements())],
             }
     return differences
 
@@ -554,7 +554,7 @@ def main() -> int:
         "--cpack-generators", metavar="TGZ,ZIP",
         help="Compare these package formats. Each selected project must provide CPackConfig.cmake.",
     )
-    parser.add_argument("--rcmake-bin", "--rcmake", type=Path, default=ROOT / "target/stage/bin/rcmake")
+    parser.add_argument("--wefti-bin", "--wefti", type=Path, default=ROOT / "target/stage/bin/wefti")
     parser.add_argument("--json", type=Path, metavar="PATH", help="Write the complete results as JSON.")
     parser.add_argument("--timeout", type=int, default=600, help="Timeout in seconds for each command.")
     args = parser.parse_args()
@@ -581,17 +581,17 @@ def main() -> int:
         }[args.generator]
         if shutil.which(generator_tool) is None:
             raise ValueError(f"{generator_tool} is required for {args.generator}.")
-        if "RCMAKE_ORACLE_CMAKE" not in os.environ:
-            raise ValueError("Set RCMAKE_ORACLE_CMAKE to the pinned binary. See env/env.sh.")
-        cmake = executable(os.environ["RCMAKE_ORACLE_CMAKE"])
-        ctest = executable(os.environ.get("RCMAKE_ORACLE_CTEST", cmake.with_name("ctest")))
-        rcmake = None if args.oracle_only else executable(args.rcmake_bin)
+        if "WEFTI_ORACLE_CMAKE" not in os.environ:
+            raise ValueError("Set WEFTI_ORACLE_CMAKE to the pinned binary. See env/env.sh.")
+        cmake = executable(os.environ["WEFTI_ORACLE_CMAKE"])
+        ctest = executable(os.environ.get("WEFTI_ORACLE_CTEST", cmake.with_name("ctest")))
+        wefti = None if args.oracle_only else executable(args.wefti_bin)
         oracle_tools = [("cmake", cmake), ("ctest", ctest)]
         cpack = None
         if args.cpack_generators or any(project.get("cpack_generators") for project in projects):
-            cpack = executable(os.environ.get("RCMAKE_ORACLE_CPACK", cmake.with_name("cpack")))
+            cpack = executable(os.environ.get("WEFTI_ORACLE_CPACK", cmake.with_name("cpack")))
             oracle_tools.append(("cpack", cpack))
-        with tempfile.TemporaryDirectory(prefix="rcmake-corpus-", dir="/tmp") as scratch:
+        with tempfile.TemporaryDirectory(prefix="wefti-corpus-", dir="/tmp") as scratch:
             work = Path(scratch).resolve()
             for tool_name, tool in oracle_tools:
                 version = run_process([str(tool), "--version"], work, args.timeout, os.environ.copy())
@@ -614,12 +614,12 @@ def main() -> int:
                     )
                     result["oracle"] = oracle
                     result["passed"] = finished(oracle)
-                    if rcmake is not None:
+                    if wefti is not None:
                         candidate = evaluate_project(
-                            ("rcmake", rcmake, None, None), project, prerequisites, all_projects,
-                            project_work / "rcmake", args,
+                            ("wefti", wefti, None, None), project, prerequisites, all_projects,
+                            project_work / "wefti", args,
                         )
-                        result["rcmake"] = candidate
+                        result["wefti"] = candidate
                         result["differences"] = compare(oracle, candidate)
                         result["passed"] &= finished(candidate) and not result["differences"]
                         for mismatch in result["differences"]:

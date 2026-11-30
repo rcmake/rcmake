@@ -1,0 +1,46 @@
+[package]
+name = "wefti-lsp"
+description = "Language server for CMake listfiles."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+stdio = []
+eval = [
+    "dep:wefti-api",
+    "dep:wefti-gen-common",
+    "dep:wefti-genex",
+    "dep:wefti-model",
+    "dep:wefti-presets",
+    "dep:wefti-resolve",
+]
+
+[[bin]]
+name = "wefti-lsp"
+required-features = ["stdio"]
+
+[dependencies]
+wefti-api = { workspace = true, optional = true, default-features = false }
+wefti-base.workspace = true
+wefti-diag.workspace = true
+wefti-gen-common = { workspace = true, optional = true }
+wefti-genex = { workspace = true, optional = true }
+wefti-host.workspace = true
+wefti-json.workspace = true
+wefti-language-tools.workspace = true
+wefti-model = { workspace = true, optional = true }
+wefti-presets = { workspace = true, optional = true }
+wefti-resolve = { workspace = true, optional = true }
+wefti-syntax.workspace = true
+
+[dev-dependencies]
+wefti-eval.workspace = true
+wefti-model.workspace = true
+
+[lints]
+workspace = true

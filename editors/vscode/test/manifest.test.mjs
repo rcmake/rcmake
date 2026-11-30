@@ -30,12 +30,12 @@ const grammar = json('syntaxes/cmake.tmLanguage.json');
 
 describe('package.json', () => {
   test('identity and engine', () => {
-    assert.equal(manifest.name, 'rcmake');
-    assert.equal(manifest.displayName, 'Rcmake (CMake)');
-    assert.equal(manifest.publisher, 'rcmake');
+    assert.equal(manifest.name, 'wefti');
+    assert.equal(manifest.displayName, 'Wefti (CMake)');
+    assert.equal(manifest.publisher, 'wefti');
     assert.equal(manifest.version, '0.3.0');
     assert.equal(manifest.license, 'MIT OR Apache-2.0');
-    assert.equal(manifest.repository, 'https://github.com/rcmake/rcmake');
+    assert.equal(manifest.repository, 'https://github.com/wefti/wefti');
     assert.equal(manifest.engines.vscode, '^1.85.0');
     assert.equal(manifest.main, './dist/extension.js');
     assert.equal(manifest.dependencies, undefined, 'the bundle has no runtime dependencies');
@@ -49,7 +49,7 @@ describe('package.json', () => {
       'onLanguage:cmake',
       'workspaceContains:**/CMakeLists.txt',
       'onDebugInitialConfigurations',
-      'onDebugResolve:rcmake',
+      'onDebugResolve:wefti',
     ]);
   });
 
@@ -72,12 +72,12 @@ describe('package.json', () => {
   test('settings, with the same keys and defaults that the code reads', () => {
     const properties = manifest.contributes.configuration.properties;
     const expected = {
-      'rcmake.lspPath': ['string', ''],
-      'rcmake.executablePath': ['string', ''],
-      'rcmake.buildDirectory': ['string', ''],
-      'rcmake.configurePreset': ['string', ''],
-      'rcmake.dimInactiveBranches': ['boolean', true],
-      'rcmake.syncCompileCommandsOnSave': ['boolean', true],
+      'wefti.lspPath': ['string', ''],
+      'wefti.executablePath': ['string', ''],
+      'wefti.buildDirectory': ['string', ''],
+      'wefti.configurePreset': ['string', ''],
+      'wefti.dimInactiveBranches': ['boolean', true],
+      'wefti.syncCompileCommandsOnSave': ['boolean', true],
     };
     assert.deepEqual(Object.keys(properties), Object.keys(expected));
     for (const [key, [type, fallback]] of Object.entries(expected)) {
@@ -86,14 +86,14 @@ describe('package.json', () => {
     }
     // An untrusted workspace must not choose which program runs.
     assert.deepEqual(manifest.capabilities.untrustedWorkspaces.restrictedConfigurations, [
-      'rcmake.lspPath',
-      'rcmake.executablePath',
+      'wefti.lspPath',
+      'wefti.executablePath',
     ]);
   });
 
   test('each contributed command is registered', () => {
     const ids = manifest.contributes.commands.map((command) => command.command);
-    assert.deepEqual(ids, ['rcmake.restartLsp', 'rcmake.selectPreset', 'rcmake.syncCompileCommands']);
+    assert.deepEqual(ids, ['wefti.restartLsp', 'wefti.selectPreset', 'wefti.syncCompileCommands']);
     const source = readFileSync(join(root, 'src/extension.ts'), 'utf8');
     for (const id of ids) {
       assert.ok(source.includes(`registerCommand('${id}'`), id);
@@ -103,8 +103,8 @@ describe('package.json', () => {
   test('debugger and breakpoints', () => {
     assert.deepEqual(manifest.contributes.breakpoints, [{ language: 'cmake' }]);
     const [debug] = manifest.contributes.debuggers;
-    assert.equal(debug.type, 'rcmake');
-    assert.equal(debug.label, 'Rcmake (CMake)');
+    assert.equal(debug.type, 'wefti');
+    assert.equal(debug.label, 'Wefti (CMake)');
     const properties = debug.configurationAttributes.launch.properties;
     assert.deepEqual(Object.keys(properties), [
       'mode',
@@ -295,57 +295,57 @@ describe('binary discovery', () => {
   const env = { PATH: '/a/bin:/b/bin' };
 
   test('precedence: setting, sibling, PATH, install directories', () => {
-    const all = ['/set/rcmake-lsp', '/exe/rcmake', '/exe/rcmake-lsp', '/b/bin/rcmake-lsp', '/u/me/.local/bin/rcmake-lsp'];
+    const all = ['/set/wefti-lsp', '/exe/wefti', '/exe/wefti-lsp', '/b/bin/wefti-lsp', '/u/me/.local/bin/wefti-lsp'];
     const host = machine(all, { env });
-    assert.deepEqual(pick(resolveLsp({ lspPath: '/set/rcmake-lsp', executablePath: '/exe/rcmake' }, host)), ['/set/rcmake-lsp', '--stdio']);
-    assert.deepEqual(pick(resolveLsp({ lspPath: '', executablePath: '/exe/rcmake' }, host)), ['/exe/rcmake-lsp', '--stdio']);
-    assert.deepEqual(pick(resolveLsp(none, host)), ['/b/bin/rcmake-lsp', '--stdio']);
-    assert.deepEqual(pick(resolveLsp(none, machine(['/u/me/.local/bin/rcmake-lsp'], { env }))), ['/u/me/.local/bin/rcmake-lsp', '--stdio']);
-    assert.deepEqual(pick(resolveLsp(none, machine(['/opt/homebrew/bin/rcmake-lsp'], { env }))), ['/opt/homebrew/bin/rcmake-lsp', '--stdio']);
+    assert.deepEqual(pick(resolveLsp({ lspPath: '/set/wefti-lsp', executablePath: '/exe/wefti' }, host)), ['/set/wefti-lsp', '--stdio']);
+    assert.deepEqual(pick(resolveLsp({ lspPath: '', executablePath: '/exe/wefti' }, host)), ['/exe/wefti-lsp', '--stdio']);
+    assert.deepEqual(pick(resolveLsp(none, host)), ['/b/bin/wefti-lsp', '--stdio']);
+    assert.deepEqual(pick(resolveLsp(none, machine(['/u/me/.local/bin/wefti-lsp'], { env }))), ['/u/me/.local/bin/wefti-lsp', '--stdio']);
+    assert.deepEqual(pick(resolveLsp(none, machine(['/opt/homebrew/bin/wefti-lsp'], { env }))), ['/opt/homebrew/bin/wefti-lsp', '--stdio']);
   });
 
-  test('`rcmake lsp --stdio` is the fallback', () => {
-    assert.deepEqual(pick(resolveLsp(none, machine(['/a/bin/rcmake'], { env }))), ['/a/bin/rcmake', 'lsp', '--stdio']);
-    assert.deepEqual(pick(resolveLsp({ ...none, lspPath: '/x/rcmake' }, machine(['/x/rcmake']))), ['/x/rcmake', 'lsp', '--stdio']);
-    assert.deepEqual(pick(resolveLsp({ ...none, executablePath: '/x/rcmake' }, machine(['/x/rcmake']))), ['/x/rcmake', 'lsp', '--stdio']);
-    // PATH wins over an install directory, also when PATH has only `rcmake`.
-    const host = machine(['/a/bin/rcmake', '/u/me/.local/bin/rcmake-lsp'], { env });
-    assert.deepEqual(pick(resolveLsp(none, host)), ['/a/bin/rcmake', 'lsp', '--stdio']);
+  test('`wefti lsp --stdio` is the fallback', () => {
+    assert.deepEqual(pick(resolveLsp(none, machine(['/a/bin/wefti'], { env }))), ['/a/bin/wefti', 'lsp', '--stdio']);
+    assert.deepEqual(pick(resolveLsp({ ...none, lspPath: '/x/wefti' }, machine(['/x/wefti']))), ['/x/wefti', 'lsp', '--stdio']);
+    assert.deepEqual(pick(resolveLsp({ ...none, executablePath: '/x/wefti' }, machine(['/x/wefti']))), ['/x/wefti', 'lsp', '--stdio']);
+    // PATH wins over an install directory, also when PATH has only `wefti`.
+    const host = machine(['/a/bin/wefti', '/u/me/.local/bin/wefti-lsp'], { env });
+    assert.deepEqual(pick(resolveLsp(none, host)), ['/a/bin/wefti', 'lsp', '--stdio']);
   });
 
-  test('`rcmake-lsp` wins over `rcmake`, also when `rcmake` is first on PATH', () => {
-    const host = machine(['/a/bin/rcmake', '/b/bin/rcmake-lsp'], { env });
-    assert.deepEqual(pick(resolveLsp(none, host)), ['/b/bin/rcmake-lsp', '--stdio']);
+  test('`wefti-lsp` wins over `wefti`, also when `wefti` is first on PATH', () => {
+    const host = machine(['/a/bin/wefti', '/b/bin/wefti-lsp'], { env });
+    assert.deepEqual(pick(resolveLsp(none, host)), ['/b/bin/wefti-lsp', '--stdio']);
   });
 
   test('a wrong explicit path is reported, not replaced', () => {
-    const host = machine(['/a/bin/rcmake-lsp', '/a/bin/rcmake', '/c/cmake'], { env });
-    assert.match(resolveLsp({ ...none, lspPath: '/gone' }, host).reason, /rcmake\.lspPath/);
-    assert.match(resolveCli({ ...none, executablePath: '/gone' }, host).reason, /rcmake\.executablePath/);
+    const host = machine(['/a/bin/wefti-lsp', '/a/bin/wefti', '/c/cmake'], { env });
+    assert.match(resolveLsp({ ...none, lspPath: '/gone' }, host).reason, /wefti\.lspPath/);
+    assert.match(resolveCli({ ...none, executablePath: '/gone' }, host).reason, /wefti\.executablePath/);
     // A `cmake` alias has no `lsp` subcommand.
     assert.equal(resolveLsp({ ...none, executablePath: '/c/cmake' }, host).found, false);
   });
 
   test('relative PATH entries never run workspace programs', () => {
-    assert.equal(resolveLsp(none, machine(['rcmake-lsp', 'bin/rcmake-lsp'], { env: { PATH: '.:bin' } })).found, false);
+    assert.equal(resolveLsp(none, machine(['wefti-lsp', 'bin/wefti-lsp'], { env: { PATH: '.:bin' } })).found, false);
   });
 
   test('Windows names, `Path`, and %LOCALAPPDATA%', () => {
-    const installed = 'C:\\data\\rcmake\\bin\\rcmake-lsp.exe';
+    const installed = 'C:\\data\\wefti\\bin\\wefti-lsp.exe';
     const options = { platform: 'win32', env: { Path: '"C:\\tools"', LOCALAPPDATA: 'C:\\data' } };
     assert.deepEqual(pick(resolveLsp(none, machine([installed], options))), [installed, '--stdio']);
-    assert.deepEqual(pick(resolveCli(none, machine(['C:\\tools\\rcmake.exe'], options))), ['C:\\tools\\rcmake.exe']);
-    const upper = 'C:\\x\\RCMAKE.EXE';
+    assert.deepEqual(pick(resolveCli(none, machine(['C:\\tools\\wefti.exe'], options))), ['C:\\tools\\wefti.exe']);
+    const upper = 'C:\\x\\WEFTI.EXE';
     assert.deepEqual(pick(resolveLsp({ ...none, lspPath: upper }, machine([upper], options))), [upper, 'lsp', '--stdio']);
   });
 
-  test('the debugger finds `rcmake` next to a set language server', () => {
-    const host = machine(['/s/rcmake', '/a/bin/rcmake'], { env });
-    assert.deepEqual(pick(resolveCli({ ...none, lspPath: '/s/rcmake-lsp' }, host)), ['/s/rcmake']);
+  test('the debugger finds `wefti` next to a set language server', () => {
+    const host = machine(['/s/wefti', '/a/bin/wefti'], { env });
+    assert.deepEqual(pick(resolveCli({ ...none, lspPath: '/s/wefti-lsp' }, host)), ['/s/wefti']);
   });
 
   test('path settings expand `~` and `${workspaceFolder}`', () => {
-    assert.equal(expandPathSetting('~/bin/rcmake', undefined, '/u/me'), '/u/me/bin/rcmake');
+    assert.equal(expandPathSetting('~/bin/wefti', undefined, '/u/me'), '/u/me/bin/wefti');
     assert.equal(expandPathSetting('${workspaceFolder}/out', '/w', '/u/me'), '/w/out');
     assert.equal(expandPathSetting('~other/x', '/w', '/u/me'), '~other/x');
   });
@@ -355,7 +355,7 @@ describe('debugger pipe and command line', () => {
   const pipe = (tmpDir, platform = 'darwin') => createDebuggerPipePath({ platform, tmpDir, pid: 4_194_304, token: 'a1b2c3d4' });
 
   test('Unix socket paths stay under 100 UTF-8 bytes', () => {
-    assert.equal(pipe('/tmp'), '/tmp/rcmake-dap-4194304-a1b2c3d4.sock');
+    assert.equal(pipe('/tmp'), '/tmp/wefti-dap-4194304-a1b2c3d4.sock');
     for (const tmpDir of ['/var/folders/' + 'x'.repeat(80), '/tmp/' + 'é'.repeat(33), '/' + 'y'.repeat(200)]) {
       const path = pipe(tmpDir);
       assert.equal(path, '/tmp/rc-a1b2c3d4.sock');
@@ -366,14 +366,14 @@ describe('debugger pipe and command line', () => {
   });
 
   test('the limit is exact', () => {
-    const fixed = '/rcmake-dap-4194304-a1b2c3d4.sock'.length;
+    const fixed = '/wefti-dap-4194304-a1b2c3d4.sock'.length;
     const directory = (total) => '/' + 'x'.repeat(total - fixed - 1);
     assert.equal(Buffer.byteLength(pipe(directory(99))), 99);
     assert.equal(pipe(directory(100)), '/tmp/rc-a1b2c3d4.sock');
   });
 
   test('Windows named pipe', () => {
-    assert.equal(pipe('C:\\Temp', 'win32'), '\\\\.\\pipe\\rcmake-dap-4194304-a1b2c3d4');
+    assert.equal(pipe('C:\\Temp', 'win32'), '\\\\.\\pipe\\wefti-dap-4194304-a1b2c3d4');
   });
 
   const defaults = { sourceDirectory: '/w' };

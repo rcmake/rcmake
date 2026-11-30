@@ -83,7 +83,7 @@ jobs:
             $instance = & $vswhere @search
           }
           if (-not $instance) { throw 'Visual Studio 2022 Build Tools are missing.' }
-          "RCMAKE_VS2022_INSTALLATION=$instance" |
+          "WEFTI_VS2022_INSTALLATION=$instance" |
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Join-Path $instance 'MSBuild\Current\Bin\amd64' |
             Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
@@ -100,7 +100,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:VisualStudioVersion -notlike '17.*' -or
-              $env:VSINSTALLDIR.TrimEnd('\') -ne $env:RCMAKE_VS2022_INSTALLATION.TrimEnd('\')) {
+              $env:VSINSTALLDIR.TrimEnd('\') -ne $env:WEFTI_VS2022_INSTALLATION.TrimEnd('\')) {
             throw "Expected Visual Studio 2022. Found $env:VisualStudioVersion at $env:VSINSTALLDIR."
           }
           if (-not (Get-Command ninja.exe -ErrorAction SilentlyContinue)) {
@@ -141,7 +141,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           source env/env.sh
-          cargo clippy --locked -p rcmake-cli --features vs-cross,xcode-cross --all-targets -- -D warnings
+          cargo clippy --locked -p wefti-cli --features vs-cross,xcode-cross --all-targets -- -D warnings
       - name: Build Rust documentation
         if: runner.os == 'Linux'
         run: |
@@ -157,18 +157,18 @@ jobs:
           source env/env.sh
           cargo test --locked --workspace --no-fail-fast
 
-      - name: Stage Rcmake
+      - name: Stage Wefti
         run: |
           if [[ "$RUNNER_OS" != Windows ]]; then
             scripts/stage.sh
           else
             source env/env.sh
-            cargo build --locked --bin rcmake --bin rcmake-shim --target-dir target
+            cargo build --locked --bin wefti --bin wefti-shim --target-dir target
             mkdir -p target/stage/bin target/stage/share
-            cp target/debug/rcmake.exe target/stage/bin/rcmake.exe
-            cp target/debug/rcmake-shim.exe target/stage/bin/rcmake-shim.exe
-            for tool in cmake ctest cpack ccmake rcmake-lsp; do
-              cp target/debug/rcmake-shim.exe "target/stage/bin/$tool.exe"
+            cp target/debug/wefti.exe target/stage/bin/wefti.exe
+            cp target/debug/wefti-shim.exe target/stage/bin/wefti-shim.exe
+            for tool in cmake ctest cpack ccmake wefti-lsp; do
+              cp target/debug/wefti-shim.exe "target/stage/bin/$tool.exe"
             done
             cp -R modules/cmake-4.5 target/stage/share/
           fi
@@ -213,12 +213,12 @@ jobs:
           eval "$oracle_env"
           reports="$RUNNER_TEMP/measurement"
           mkdir -p "$reports"
-          python3 tools/measure/mutation_eval.py --smoke --rcmake target/stage/bin/rcmake \
+          python3 tools/measure/mutation_eval.py --smoke --wefti target/stage/bin/wefti \
             --edits 8 --timeout 30 --out-json "$reports/mutation.json" --out-md "$reports/mutation.md"
-          python3 tools/measure/probe_cache_eval.py --smoke --rcmake target/stage/bin/rcmake \
+          python3 tools/measure/probe_cache_eval.py --smoke --wefti target/stage/bin/wefti \
             --timeout 30 --out-json "$reports/probe.json" --out-md "$reports/probe.md"
           PYTHONPATH=tools/measure python3 -m unittest -v tools/measure/test_path_swap_eval.py
-          python3 tools/measure/path_swap_eval.py --smoke --rcmake-bin target/stage/bin/rcmake \
+          python3 tools/measure/path_swap_eval.py --smoke --wefti-bin target/stage/bin/wefti \
             --timeout 30 --out "$reports/path-swap.json"
       # Require the full replay and probe-cache gates when the configure path enables both.
       - name: Run full measurement gates
@@ -230,28 +230,28 @@ jobs:
           eval "$oracle_env"
           reports="$RUNNER_TEMP/measurement"
           failed=0
-          python3 tools/measure/mutation_eval.py --fixture --rcmake target/stage/bin/rcmake \
+          python3 tools/measure/mutation_eval.py --fixture --wefti target/stage/bin/wefti \
             --out-json "$reports/mutation-gate.json" --out-md "$reports/mutation-gate.md" || failed=1
-          python3 tools/measure/probe_cache_eval.py --rcmake target/stage/bin/rcmake \
+          python3 tools/measure/probe_cache_eval.py --wefti target/stage/bin/wefti \
             --out-json "$reports/probe-gate.json" --out-md "$reports/probe-gate.md" || failed=1
-          python3 tools/measure/path_swap_eval.py --rcmake-bin target/stage/bin/rcmake \
+          python3 tools/measure/path_swap_eval.py --wefti-bin target/stage/bin/wefti \
             --out "$reports/path-swap-gate.json" || failed=1
           exit "$failed"
       - uses: actions/upload-artifact@v6
         if: always() && runner.os == 'Linux'
         with:
-          name: rcmake-measurement
+          name: wefti-measurement
           path: ${{ runner.temp }}/measurement
           if-no-files-found: ignore
           retention-days: 3
       - uses: actions/upload-artifact@v6
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
         with:
-          name: rcmake-ci-${{ matrix.os }}
+          name: wefti-ci-${{ matrix.os }}
           path: |
-            target/stage/bin/rcmake
-            target/stage/bin/rcmake.exe
-            target/stage/bin/rcmake-shim.exe
+            target/stage/bin/wefti
+            target/stage/bin/wefti.exe
+            target/stage/bin/wefti-shim.exe
           if-no-files-found: error
           retention-days: 3
 
@@ -271,7 +271,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v7
         with:
-          name: rcmake-ci-${{ matrix.os }}
+          name: wefti-ci-${{ matrix.os }}
           path: target/stage/bin
       - uses: actions/setup-python@v6
         with:
@@ -305,17 +305,17 @@ jobs:
 
           stage = Path("target/stage/bin").resolve()
           suffix = ".exe" if os.name == "nt" else ""
-          rcmake = stage / f"rcmake{suffix}"
-          rcmake.chmod(0o755)
-          shim = stage / "rcmake-shim.exe"
-          alias_src = shim if (os.name == "nt" and shim.is_file()) else rcmake
+          wefti = stage / f"wefti{suffix}"
+          wefti.chmod(0o755)
+          shim = stage / "wefti-shim.exe"
+          alias_src = shim if (os.name == "nt" and shim.is_file()) else wefti
           cmake, ctest = (stage / f"{tool}{suffix}" for tool in ("cmake", "ctest"))
           for tool in (cmake, ctest):
               shutil.copyfile(alias_src, tool)
               tool.chmod(0o755)
 
           pins = {pin["name"]: pin for pin in tomllib.loads(MANIFEST.read_text())["project"]}
-          with TemporaryDirectory(prefix="rcmake-ci-corpus-") as temporary:
+          with TemporaryDirectory(prefix="wefti-ci-corpus-") as temporary:
               for name in ("zlib", "cJSON"):
                   print(f"Test {name}.", flush=True)
                   work = Path(temporary) / name
@@ -348,7 +348,7 @@ jobs:
           oracle_env="$(scripts/fetch-oracle.sh --print-env)"
           eval "$oracle_env"
           if [[ "$RUNNER_OS" == Windows ]]; then
-            export RCMAKE_ORACLE_CMAKE="$(cygpath -am "$RCMAKE_ORACLE_CMAKE")"
+            export WEFTI_ORACLE_CMAKE="$(cygpath -am "$WEFTI_ORACLE_CMAKE")"
           fi
           python - <<'PY'
           import os
@@ -358,8 +358,8 @@ jobs:
           from tempfile import TemporaryDirectory
 
           windows = os.name == "nt"
-          oracle = Path(os.environ["RCMAKE_ORACLE_CMAKE"])
-          rcmake = Path("target/stage/bin/rcmake.exe" if windows else "target/stage/bin/rcmake").resolve()
+          oracle = Path(os.environ["WEFTI_ORACLE_CMAKE"])
+          wefti = Path("target/stage/bin/wefti.exe" if windows else "target/stage/bin/wefti").resolve()
 
           def run(*command):
               subprocess.run(command, check=True, timeout=300)
@@ -382,8 +382,8 @@ jobs:
               )
 
               def configure(generator, *args):
-                  left, right = (work / generator / engine for engine in ("oracle", "rcmake"))
-                  for cmake, build in ((oracle, left), (rcmake, right)):
+                  left, right = (work / generator / engine for engine in ("oracle", "wefti"))
+                  for cmake, build in ((oracle, left), (wefti, right)):
                       run(cmake, "-S", source, "-B", build, "-G", generator, *args)
                   return left, right
 

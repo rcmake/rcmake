@@ -53,20 +53,20 @@
             rustc = toolchain;
           };
 
-          rcmake = rustPlatform.buildRustPackage {
-            pname = "rcmake";
+          wefti = rustPlatform.buildRustPackage {
+            pname = "wefti";
             inherit version;
             src = self;
             cargoLock.lockFile = ./Cargo.lock;
             cargoBuildFlags = [
               "-p"
-              "rcmake-cli"
+              "wefti-cli"
               "--bin"
-              "rcmake"
+              "wefti"
               "-p"
-              "rcmake-harness"
+              "wefti-harness"
               "--bin"
-              "rcmake-verify"
+              "wefti-verify"
             ];
             # The tests need the CMake oracle and host compilers.
             doCheck = false;
@@ -74,63 +74,63 @@
             # The executables are in libexec, next to the compatibility links.
             # CMAKE_COMMAND then names `cmake` when a user starts a `cmake` link.
             postInstall = ''
-              libexec=$out/libexec/rcmake
-              mkdir -p $libexec/bin $libexec/share $out/share/doc/rcmake/third_party
+              libexec=$out/libexec/wefti
+              mkdir -p $libexec/bin $libexec/share $out/share/doc/wefti/third_party
 
-              mv $out/bin/rcmake $out/bin/rcmake-verify $libexec/bin/
-              for tool in cmake ctest cpack ccmake rcmake-lsp; do
-                ln -s rcmake $libexec/bin/$tool
+              mv $out/bin/wefti $out/bin/wefti-verify $libexec/bin/
+              for tool in cmake ctest cpack ccmake wefti-lsp; do
+                ln -s wefti $libexec/bin/$tool
               done
-              ln -s ../libexec/rcmake/bin/rcmake $out/bin/rcmake
-              ln -s ../libexec/rcmake/bin/rcmake-verify $out/bin/rcmake-verify
-              ln -s rcmake $out/bin/rcmake-lsp
+              ln -s ../libexec/wefti/bin/wefti $out/bin/wefti
+              ln -s ../libexec/wefti/bin/wefti-verify $out/bin/wefti-verify
+              ln -s wefti $out/bin/wefti-lsp
 
-              # Keep bundled modules under libexec so rcmake never collides with nixpkgs#cmake in a Nix profile.
+              # Keep bundled modules under libexec so wefti never collides with nixpkgs#cmake in a Nix profile.
               cp -R modules/cmake-4.5 $libexec/share/cmake-4.5
 
-              install -Dm644 docs/man/rcmake.1 $out/share/man/man1/rcmake.1
-              # ccmake.1 conflicts with the CMake package, so only rcmake-dropin links it.
+              install -Dm644 docs/man/wefti.1 $out/share/man/man1/wefti.1
+              # ccmake.1 conflicts with the CMake package, so only wefti-dropin links it.
               install -Dm644 docs/man/ccmake.1 $libexec/share/man/man1/ccmake.1
-              install -Dm644 completions/rcmake.bash $out/share/bash-completion/completions/rcmake
-              install -Dm644 completions/_rcmake $out/share/zsh/site-functions/_rcmake
-              install -Dm644 completions/rcmake.fish $out/share/fish/vendor_completions.d/rcmake.fish
-              install -Dm644 completions/rcmake.ps1 $out/share/rcmake/completions/rcmake.ps1
+              install -Dm644 completions/wefti.bash $out/share/bash-completion/completions/wefti
+              install -Dm644 completions/_wefti $out/share/zsh/site-functions/_wefti
+              install -Dm644 completions/wefti.fish $out/share/fish/vendor_completions.d/wefti.fish
+              install -Dm644 completions/wefti.ps1 $out/share/wefti/completions/wefti.ps1
 
-              install -Dm644 -t $out/share/doc/rcmake LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md
-              cp -R third_party/licences $out/share/doc/rcmake/third_party/licences
+              install -Dm644 -t $out/share/doc/wefti LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md
+              cp -R third_party/licences $out/share/doc/wefti/third_party/licences
             '';
 
             meta = {
               description = "Native Rust drop-in replacement for CMake 4.5.1";
-              homepage = "https://github.com/rcmake/rcmake";
+              homepage = "https://github.com/wefti/wefti";
               # The Rust engine is MIT OR Apache-2.0. The bundled modules are BSD-3-Clause.
               license = with lib.licenses; [
                 mit
                 asl20
                 bsd3
               ];
-              mainProgram = "rcmake";
+              mainProgram = "wefti";
               platforms = systems;
             };
           };
 
-          rcmake-dropin = pkgs.symlinkJoin {
-            name = "rcmake-dropin-${version}";
-            paths = [ rcmake ];
+          wefti-dropin = pkgs.symlinkJoin {
+            name = "wefti-dropin-${version}";
+            paths = [ wefti ];
             postBuild = ''
               for tool in cmake ctest cpack ccmake; do
-                ln -s ${rcmake}/libexec/rcmake/bin/$tool $out/bin/$tool
+                ln -s ${wefti}/libexec/wefti/bin/$tool $out/bin/$tool
               done
-              ln -s ${rcmake}/libexec/rcmake/share/man/man1/ccmake.1 $out/share/man/man1/ccmake.1
+              ln -s ${wefti}/libexec/wefti/share/man/man1/ccmake.1 $out/share/man/man1/ccmake.1
             '';
-            meta = rcmake.meta // {
+            meta = wefti.meta // {
               mainProgram = "cmake";
             };
           };
         in
         {
-          inherit rcmake rcmake-dropin;
-          default = rcmake;
+          inherit wefti wefti-dropin;
+          default = wefti;
         }
       );
 
@@ -150,24 +150,24 @@
       checks = forAllSystems (
         { system, pkgs, ... }:
         let
-          inherit (self.packages.${system}) rcmake rcmake-dropin;
+          inherit (self.packages.${system}) wefti wefti-dropin;
         in
         {
-          smoke = pkgs.runCommand "rcmake-smoke" { nativeBuildInputs = [ pkgs.gnumake ]; } ''
+          smoke = pkgs.runCommand "wefti-smoke" { nativeBuildInputs = [ pkgs.gnumake ]; } ''
             export HOME=$TMPDIR
-            ${rcmake}/bin/rcmake --version > version.txt
+            ${wefti}/bin/wefti --version > version.txt
             grep -F 'cmake version 4.5.1' version.txt
-            grep -F 'rcmake ${version}' version.txt
-            ${rcmake}/bin/rcmake-verify --version | grep -F 'rcmake-verify ${version}'
-            ${rcmake}/bin/rcmake-lsp --version | grep -F 'rcmake-lsp ${version}'
+            grep -F 'wefti ${version}' version.txt
+            ${wefti}/bin/wefti-verify --version | grep -F 'wefti-verify ${version}'
+            ${wefti}/bin/wefti-lsp --version | grep -F 'wefti-lsp ${version}'
 
             cat > CMakeLists.txt <<'EOF'
             cmake_minimum_required(VERSION 4.5)
             project(NixSmoke LANGUAGES NONE)
             file(WRITE "''${CMAKE_CURRENT_BINARY_DIR}/command.txt" "''${CMAKE_COMMAND}")
             EOF
-            ${rcmake-dropin}/bin/cmake -S . -B build -G 'Unix Makefiles'
-            grep -x '.*/libexec/rcmake/bin/cmake' build/command.txt
+            ${wefti-dropin}/bin/cmake -S . -B build -G 'Unix Makefiles'
+            grep -x '.*/libexec/wefti/bin/cmake' build/command.txt
             touch $out
           '';
         }

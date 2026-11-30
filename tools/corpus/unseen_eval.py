@@ -312,15 +312,15 @@ def dry_commands(result, normalize):
             for command in DRY_RUN_PREFIX.split(result["stdout"])[1:]}
 
 
-def previews(oracle, rcmake, limit=SAMPLE_CHARS):
+def previews(oracle, wefti, limit=SAMPLE_CHARS):
     """Cut two texts to one window that shows their first difference. None stays None.
 
     The window starts at the first character if the difference is well inside the limit.
     Otherwise the window starts shortly before the difference, after a "…" mark.
     """
     start = 0
-    if oracle is not None and rcmake is not None and max(len(oracle), len(rcmake)) > limit:
-        common = len(os.path.commonprefix((oracle, rcmake)))
+    if oracle is not None and wefti is not None and max(len(oracle), len(wefti)) > limit:
+        common = len(os.path.commonprefix((oracle, wefti)))
         context = limit // 4
         if common >= limit - context:
             start = common - context
@@ -330,26 +330,26 @@ def previews(oracle, rcmake, limit=SAMPLE_CHARS):
             return None
         return ("…" + text[start:] if start else text)[:limit]
 
-    return cut(oracle), cut(rcmake)
+    return cut(oracle), cut(wefti)
 
 
-def mapping_sample(oracle, rcmake, label):
+def mapping_sample(oracle, wefti, label):
     """Sample the first differing keys of two maps that have text values."""
-    sample = {"only_oracle": [], "only_rcmake": [], "changed": []}
-    differing = sorted(key for key in oracle.keys() | rcmake.keys() if oracle.get(key) != rcmake.get(key))
+    sample = {"only_oracle": [], "only_wefti": [], "changed": []}
+    differing = sorted(key for key in oracle.keys() | wefti.keys() if oracle.get(key) != wefti.get(key))
     for key in differing[:SAMPLE_ENTRIES]:
         name = key[:SAMPLE_CHARS]
-        if key not in rcmake:
+        if key not in wefti:
             sample["only_oracle"].append(name)
         elif key not in oracle:
-            sample["only_rcmake"].append(name)
+            sample["only_wefti"].append(name)
         else:
-            before, after = previews(oracle[key], rcmake[key])
-            sample["changed"].append({label: name, "oracle": before, "rcmake": after})
+            before, after = previews(oracle[key], wefti[key])
+            sample["changed"].append({label: name, "oracle": before, "wefti": after})
     return sample
 
 
-def json_sample(oracle, rcmake):
+def json_sample(oracle, wefti):
     """Sample the first differing JSON paths. A null preview means that the path is absent."""
     found = []
 
@@ -368,16 +368,16 @@ def json_sample(oracle, rcmake):
                      after[index] if index < len(after) else _MISSING, f"{path}[{index}]")
         else:
             left, right = previews(text(before), text(after))
-            found.append({"path": path[:SAMPLE_CHARS], "oracle": left, "rcmake": right})
+            found.append({"path": path[:SAMPLE_CHARS], "oracle": left, "wefti": right})
 
-    walk(oracle, rcmake, "$")
+    walk(oracle, wefti, "$")
     return found
 
 
-def ninja_sample(oracle, rcmake):
+def ninja_sample(oracle, wefti):
     """Sample the differing fields of canonical Ninja edges, matched by their outputs."""
     before, after = [{" ".join(row["outputs"] + row["implicit_outputs"]): row for row in rows}
-                     for rows in (oracle, rcmake)]
+                     for rows in (oracle, wefti)]
     differing = []
     for name in sorted(before.keys() | after.keys()):
         rows = before.get(name), after.get(name)
@@ -388,7 +388,7 @@ def ninja_sample(oracle, rcmake):
                   else [field for field in sorted(rows[0]) if rows[0][field] != rows[1].get(field)])
         differing.extend((name, field, rows) for field in fields)
 
-    sample = {"only_oracle": [], "only_rcmake": []}
+    sample = {"only_oracle": [], "only_wefti": []}
     for name, field, rows in differing[:SAMPLE_NINJA_EDGES]:
         label = f"{name[:70]} {field}: "
         values = [None if row is None else
@@ -412,16 +412,16 @@ def l1_diff_sample(differences, oracle, candidate):
         sample["ninja"] = ninja_sample(oracle.get("ninja", []), candidate.get("ninja", []))
     if "stderr" in differences:
         before, after = previews(oracle["stderr"], candidate["stderr"], SAMPLE_STDERR_CHARS)
-        sample["stderr"] = {"oracle": before, "rcmake": after}
+        sample["stderr"] = {"oracle": before, "wefti": after}
     return sample
 
 
-def install_sample(oracle, rcmake):
+def install_sample(oracle, wefti):
     """Show a bounded set of the installed paths that differ."""
     before, after = [{entry["path"]: json.dumps({key: value for key, value in entry.items() if key != "path"},
                                                 sort_keys=True)
                       for entry in entries}
-                     for entries in (oracle, rcmake)]
+                     for entries in (oracle, wefti)]
     return mapping_sample(before, after, "path")
 
 
@@ -429,7 +429,7 @@ def evaluate(project, root, args, envs, tool_paths):
     # Samples contain project content. A sealed holdout record must not have them.
     details = project["split"] == "dev" or args.show_holdout_details
     result ={"name": project["name"], "split": project["split"], "levels": {},
-              "commands": {"clone": [], "oracle": {}, "rcmake": {}}}
+              "commands": {"clone": [], "oracle": {}, "wefti": {}}}
     levels, log = result["levels"], result["commands"]
     seed = root / "checkout"
     clone_env = {**clean_environment(), "GIT_TERMINAL_PROMPT": "0",
@@ -443,8 +443,8 @@ def evaluate(project, root, args, envs, tool_paths):
 
     run = root / "run"
     run.mkdir()
-    oracle_dir, rcmake_dir = root / "oracle-run", root / "rcmake-run"
-    oracle_env, rcmake_env = [{**env, "HOME": str(run / "home"),
+    oracle_dir, wefti_dir = root / "oracle-run", root / "wefti-run"
+    oracle_env, wefti_env = [{**env, "HOME": str(run / "home"),
                               "XDG_CACHE_HOME": str(run / "home/.cache")}
                              for env in envs]
     shutil.copytree(seed, run / "src", symlinks=True)
@@ -463,19 +463,19 @@ def evaluate(project, root, args, envs, tool_paths):
     run.mkdir()
     seed.rename(run / "src")
     candidate, candidate_errors, candidate_norm = configure_lane(
-        run, args, rcmake_env, tool_paths[1], log["rcmake"]
+        run, args, wefti_env, tool_paths[1], log["wefti"]
     )
     result["configure_usable"] = candidate is not None and not candidate_errors
     if candidate is None:
         levels["L1"] = "fail"
-        result["failure_category"] = classify(log["rcmake"]["L1"], "configure")
+        result["failure_category"] = classify(log["wefti"]["L1"], "configure")
         return result
     differences = sorted(key for key, value in oracle.items() if candidate.get(key) != value)
     if candidate_errors or differences:
         levels["L1"] = "fail"
         result["l1_differences"] = differences
         if (not candidate_errors and REPEAT_ARTIFACTS & set(differences)
-                and oracle_unstable(run, rcmake_dir, project["commit"], differences, oracle, candidate, args,
+                and oracle_unstable(run, wefti_dir, project["commit"], differences, oracle, candidate, args,
                                     oracle_env, tool_paths[0], clone_env, log)):
             levels["L1"] = result["failure_category"] = "oracle-unstable"
             return result
@@ -483,7 +483,7 @@ def evaluate(project, root, args, envs, tool_paths):
             result["l1_diff_sample"] = l1_diff_sample(differences, oracle, candidate)
         category = "generator" if {"codemodel", "ninja"} & set(differences) else "configure"
         result["failure_category"] = classify(
-            log["rcmake"]["L1"], category,
+            log["wefti"]["L1"], category,
             diagnostics=candidate.get("stderr") != oracle["stderr"],
         )
         return result
@@ -491,7 +491,7 @@ def evaluate(project, root, args, envs, tool_paths):
     if args.level == "L1":
         return result
 
-    run.rename(rcmake_dir)
+    run.rename(wefti_dir)
     if args.generator == "Ninja":
         command = ["ninja", "-C", "build", "-n", "-v"]
         with at_run_path(oracle_dir, run):
@@ -499,8 +499,8 @@ def evaluate(project, root, args, envs, tool_paths):
         if not succeeded(reference):
             levels["L2"] = result["failure_category"] = "oracle-red"
             return result
-        with at_run_path(rcmake_dir, run):
-            dry_run = log["rcmake"]["L2"] = run_lane_command(command, run, args.timeout, rcmake_env)
+        with at_run_path(wefti_dir, run):
+            dry_run = log["wefti"]["L2"] = run_lane_command(command, run, args.timeout, wefti_env)
         if (not succeeded(dry_run)
                 or dry_commands(reference, oracle_norm) != dry_commands(dry_run, candidate_norm)):
             levels["L2"] = "fail"
@@ -515,7 +515,7 @@ def evaluate(project, root, args, envs, tool_paths):
     if failure:
         levels["L3"] = result["failure_category"] = "oracle-red"
         return result
-    observed, failure = run_l3(rcmake_dir, run, args, rcmake_env, log["rcmake"], candidate_norm)
+    observed, failure = run_l3(wefti_dir, run, args, wefti_env, log["wefti"], candidate_norm)
     for step, _ in l3_commands(args, run):
         if failure and failure[0] == step:
             category = classify(failure[1], step, diagnostics=False)
@@ -552,7 +552,7 @@ def setup_paths(root, args):
                            and not any(shutil.which(tool, path=entry) for tool in ("cargo", "rustc")))
     support = support_path(root, path)
     envs = []
-    for lane, tools in zip(("oracle", "rcmake"), tool_paths):
+    for lane, tools in zip(("oracle", "wefti"), tool_paths):
         if os.name == "nt":
             # Links need extra rights on Windows. Use the installation directory.
             bin_dir = tools["cmake"].parent
@@ -679,14 +679,14 @@ def main():
         projects = select_projects(args)
         if not projects:
             raise ValueError("The selection contains no projects.")
-        with tempfile.TemporaryDirectory(prefix="rcmake-unseen-tools-", dir=SCRATCH) as directory:
+        with tempfile.TemporaryDirectory(prefix="wefti-unseen-tools-", dir=SCRATCH) as directory:
             envs, tool_paths = setup_paths(Path(directory).resolve(), args)
             for project in projects:
                 split = project["split"]
                 details = split == "dev" or args.show_holdout_details
                 if details:
                     print(f'Evaluate {project["name"]}.', flush=True)
-                with tempfile.TemporaryDirectory(prefix="rcmake-unseen-project-", dir=SCRATCH) as work:
+                with tempfile.TemporaryDirectory(prefix="wefti-unseen-project-", dir=SCRATCH) as work:
                     try:
                         result = evaluate(project, Path(work).resolve(), args, envs, tool_paths)
                     except (OSError, KeyError, TypeError, ValueError) as error:

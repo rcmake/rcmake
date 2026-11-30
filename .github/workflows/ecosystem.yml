@@ -121,12 +121,12 @@ jobs:
       - &build_release_posix
         name: Build and stage release binary (POSIX)
         run: |
-          RCMAKE_STAGE_PROFILE=release scripts/stage.sh
-          target/stage/bin/rcmake --version
+          WEFTI_STAGE_PROFILE=release scripts/stage.sh
+          target/stage/bin/wefti --version
       - uses: actions/upload-artifact@v6
         with:
-          name: rcmake-release-ubuntu-24.04
-          path: target/stage/bin/rcmake
+          name: wefti-release-ubuntu-24.04
+          path: target/stage/bin/wefti
           if-no-files-found: error
           retention-days: 3
 
@@ -148,8 +148,8 @@ jobs:
       - *build_release_posix
       - uses: actions/upload-artifact@v6
         with:
-          name: rcmake-release-macos-15
-          path: target/stage/bin/rcmake
+          name: wefti-release-macos-15
+          path: target/stage/bin/wefti
           if-no-files-found: error
           retention-days: 3
 
@@ -175,22 +175,22 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --locked --release -p rcmake-cli --bin rcmake -p rcmake-shim --bin rcmake-shim --target-dir target
+          cargo build --locked --release -p wefti-cli --bin wefti -p wefti-shim --bin wefti-shim --target-dir target
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Path target/stage/bin -Force | Out-Null
-          Copy-Item target/release/rcmake.exe target/stage/bin/rcmake.exe
-          Copy-Item target/release/rcmake-shim.exe target/stage/bin/rcmake-shim.exe
-          foreach ($tool in 'cmake', 'ctest', 'cpack', 'ccmake', 'rcmake-lsp') {
-            Copy-Item target/release/rcmake-shim.exe "target/stage/bin/$tool.exe"
+          Copy-Item target/release/wefti.exe target/stage/bin/wefti.exe
+          Copy-Item target/release/wefti-shim.exe target/stage/bin/wefti-shim.exe
+          foreach ($tool in 'cmake', 'ctest', 'cpack', 'ccmake', 'wefti-lsp') {
+            Copy-Item target/release/wefti-shim.exe "target/stage/bin/$tool.exe"
           }
-          & target/stage/bin/rcmake.exe --version
+          & target/stage/bin/wefti.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v6
         with:
-          name: rcmake-release-windows-2025
+          name: wefti-release-windows-2025
           path: |
-            target/stage/bin/rcmake.exe
-            target/stage/bin/rcmake-shim.exe
+            target/stage/bin/wefti.exe
+            target/stage/bin/wefti-shim.exe
           if-no-files-found: error
           retention-days: 3
 
@@ -222,19 +222,19 @@ jobs:
       - &binary
         uses: actions/download-artifact@v7
         with:
-          name: rcmake-release-ubuntu-24.04
+          name: wefti-release-ubuntu-24.04
           path: target/stage/bin
       - &stage
-        name: Stage the Rcmake tools and data
+        name: Stage the Wefti tools and data
         run: |
-          timeout 10s chmod +x target/stage/bin/rcmake
-          for tool in cmake ctest cpack ccmake rcmake-lsp; do
-            timeout 10s ln -sfn rcmake "target/stage/bin/$tool"
+          timeout 10s chmod +x target/stage/bin/wefti
+          for tool in cmake ctest cpack ccmake wefti-lsp; do
+            timeout 10s ln -sfn wefti "target/stage/bin/$tool"
           done
           timeout 10s mkdir -p target/stage/share
           timeout 10s ln -sfn "$GITHUB_WORKSPACE/modules/cmake-4.5" target/stage/share/cmake-4.5
           timeout 10s target/stage/bin/cmake --version
-          printf 'ECOSYSTEM_RCMAKE=%s\n' "$GITHUB_WORKSPACE/target/stage/bin/cmake" >> "$GITHUB_ENV"
+          printf 'ECOSYSTEM_WEFTI=%s\n' "$GITHUB_WORKSPACE/target/stage/bin/cmake" >> "$GITHUB_ENV"
       - &oracle
         name: Fetch the CMake 4.5.1 oracle binary
         run: |
@@ -303,7 +303,7 @@ jobs:
           shard = {
               "shard_index": index, "shard_count": count, "expected_ports": len(ports),
               "worst_case_seconds": worst_case, "budget_seconds": budget,
-              "install_passed": {"oracle": 0, "rcmake": 0},
+              "install_passed": {"oracle": 0, "wefti": 0},
           }
 
           def save_shard():
@@ -321,7 +321,7 @@ jobs:
                                f"Set vcpkg_shard_count to at least {minimum_shards}.")
 
           engines = {}
-          for name, variable in (("oracle", "ECOSYSTEM_ORACLE"), ("rcmake", "ECOSYSTEM_RCMAKE")):
+          for name, variable in (("oracle", "ECOSYSTEM_ORACLE"), ("wefti", "ECOSYSTEM_WEFTI")):
               expected = Path(os.environ[variable]).resolve(strict=True)
               env = os.environ.copy()
               env["PATH"] = str(Path(env[variable]).parent) + os.pathsep + env["PATH"]
@@ -329,8 +329,8 @@ jobs:
               if not tool or Path(tool).resolve(strict=True) != expected:
                   raise SystemExit(f"PATH selected an unexpected CMake executable for {name}: {tool}")
               version = subprocess.check_output([tool, "--version"], env=env, timeout=10).splitlines()
-              if version[:1] != [b"cmake version 4.5.1"] or (name == "rcmake") != any(
-                      b"rcmake" in line.lower() for line in version):
+              if version[:1] != [b"cmake version 4.5.1"] or (name == "wefti") != any(
+                      b"wefti" in line.lower() for line in version):
                   raise SystemExit(f"Incorrect CMake executable for {name}.")
               engines[name] = (expected, env)
 
@@ -432,7 +432,7 @@ jobs:
                   work = Path(temporary.name)
                   try:
                       left = configure(port, "oracle", work / "oracle", *engines["oracle"])
-                      right = configure(port, "rcmake", work / "rcmake", *engines["rcmake"])
+                      right = configure(port, "wefti", work / "wefti", *engines["wefti"])
                   finally:
                       stop_port_processes(work)
                       temporary.cleanup()
@@ -443,8 +443,8 @@ jobs:
                   scored += bool(left["configure_profiles"])
                   summary[status] += 1
                   shard["install_passed"]["oracle"] += left["install_exit"] == 0
-                  shard["install_passed"]["rcmake"] += right["install_exit"] == 0
-                  print(json.dumps({"port": port, "status": status, "oracle": left, "rcmake": right}),
+                  shard["install_passed"]["wefti"] += right["install_exit"] == 0
+                  print(json.dumps({"port": port, "status": status, "oracle": left, "wefti": right}),
                         file=rows)
                   shard["configure_results"] = dict(summary)
                   save_shard()
@@ -560,7 +560,7 @@ jobs:
           run("conan", "install", ".", "--no-remote", "--build=missing", *profiles,
               "-c", "tools.cmake.cmaketoolchain:generator=Ninja", cwd=app)
           results = {}
-          for name, variable in (("oracle", "ECOSYSTEM_ORACLE"), ("rcmake", "ECOSYSTEM_RCMAKE")):
+          for name, variable in (("oracle", "ECOSYSTEM_ORACLE"), ("wefti", "ECOSYSTEM_WEFTI")):
               cmake = env[variable]
               try:
                   print(run(cmake, "--preset", "conan-release", cwd=app), flush=True)
@@ -577,13 +577,13 @@ jobs:
                       build.mkdir()
                       generators.rename(build / "generators")
           print(results, flush=True)
-          raise SystemExit(results != {"oracle": "42\n", "rcmake": "42\n"})
+          raise SystemExit(results != {"oracle": "42\n", "wefti": "42\n"})
           PY
       - name: Write the Conan ecosystem receipt
         run: |
           source env/env.sh
           timeout 1500s python3 tools/corpus/ecosystem_eval.py \
-            --stage target/stage/bin/rcmake --oracle "$ECOSYSTEM_ORACLE" \
+            --stage target/stage/bin/wefti --oracle "$ECOSYSTEM_ORACLE" \
             --scenario conan-consumer,conan-source-build \
             --out-json "$RUNNER_TEMP/conan-report/conan.json" \
             --out-md "$RUNNER_TEMP/conan-report/conan.md"
@@ -702,7 +702,7 @@ jobs:
           report.mkdir()
           full = os.environ.get("LARGE_PROJECTS_FULL") == "true"
           result = {
-              "project": pin["name"], "commit": pin["commit"], "rcmake_sha": os.environ["GITHUB_SHA"],
+              "project": pin["name"], "commit": pin["commit"], "wefti_sha": os.environ["GITHUB_SHA"],
               "l1_status": "incomplete", "l2_status": "incomplete",
               "l3_status": "incomplete" if full else "not_requested",
               "l4_status": "incomplete" if full else "not_requested",
@@ -714,7 +714,7 @@ jobs:
 
           save_result()
           oracle = Path(os.environ["ECOSYSTEM_ORACLE"])
-          rcmake = Path(os.environ["ECOSYSTEM_RCMAKE"])
+          wefti = Path(os.environ["ECOSYSTEM_WEFTI"])
           memory = pin["runner"]["memory_gib"] * 1024**3
           resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
 
@@ -816,7 +816,7 @@ jobs:
               query = build / ".cmake/api/v1/query"
               query.mkdir(parents=True)
               (query / "codemodel-v2").touch()
-              # The tool labels come before <cmake>. The Rcmake tools are symbolic
+              # The tool labels come before <cmake>. The Wefti tools are symbolic
               # links to one program, so the resolved path must keep <cmake>.
               normalize = Normalizer(build, source, {
                   **{cmake.with_name(tool): f"<{tool}>" for tool in ("ctest", "cpack", "ccmake")},
@@ -908,9 +908,9 @@ jobs:
 
           def compare(results, summary):
               for key, left in results["oracle"].items():
-                  if key not in results["rcmake"]:
+                  if key not in results["wefti"]:
                       continue
-                  right = results["rcmake"][key]
+                  right = results["wefti"][key]
                   level = "L2" if key == "commands" else "L1"
                   status = "equal" if left == right else "different"
                   if level == "L1":
@@ -923,17 +923,17 @@ jobs:
                   with (report / f"{key}.diff").open("w") as output:
                       for line in itertools.islice(differences(left, right), DIFF_LINES):
                           print(line, file=output)
-                  # The diff can stop before the Rcmake side. The counts and samples show both sides.
+                  # The diff can stop before the Wefti side. The counts and samples show both sides.
                   first, second = Counter(map(row_key, left)), Counter(map(row_key, right))
-                  oracle_only, rcmake_only = first - second, second - first
+                  oracle_only, wefti_only = first - second, second - first
                   (report / f"{key}.summary.json").write_text(json.dumps({
-                      "oracle_rows": sum(first.values()), "rcmake_rows": sum(second.values()),
-                      "oracle_only": sum(oracle_only.values()), "rcmake_only": sum(rcmake_only.values()),
+                      "oracle_rows": sum(first.values()), "wefti_rows": sum(second.values()),
+                      "oracle_only": sum(oracle_only.values()), "wefti_only": sum(wefti_only.values()),
                       "oracle_only_sample": list(itertools.islice(oracle_only.elements(), 50)),
-                      "rcmake_only_sample": list(itertools.islice(rcmake_only.elements(), 50)),
+                      "wefti_only_sample": list(itertools.islice(wefti_only.elements(), 50)),
                   }, indent=2) + "\n")
                   print(f"- {level} {key}: different ({sum(oracle_only.values())} oracle-only, "
-                        f"{sum(rcmake_only.values())} Rcmake-only rows)", file=summary)
+                        f"{sum(wefti_only.values())} Wefti-only rows)", file=summary)
           try:
               if pin.get("use_qt"):
                   prefix.append(Path(os.environ["RUNNER_TEMP"]) / "qt/6.8.3/gcc_64")
@@ -953,7 +953,7 @@ jobs:
                   os.environ["OPENCV_TEST_DATA_PATH"] = str(work / "opencv-extra/testdata")
               results = {"oracle": run_lane("oracle", oracle)}
               reset_source()
-              results["rcmake"] = run_lane("rcmake", rcmake)
+              results["wefti"] = run_lane("wefti", wefti)
 
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
                   compare(results, summary)
@@ -1003,7 +1003,7 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     env:
-      CI_BINARY: rcmake-release-ubuntu-24.04
+      CI_BINARY: wefti-release-ubuntu-24.04
       CI_BINARY_RUN_ID: ${{ github.run_id }}
       RUNCMAKE_PROFILE: linux
       RUNCMAKE_SHARD: ${{ matrix.shard }}/3
@@ -1032,22 +1032,22 @@ jobs:
           chmod +x "$RUNNER_TEMP/appimagetool"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - &runcmake_stage
-        name: Stage the Rcmake tools and data
+        name: Stage the Wefti tools and data
         run: |
           mkdir -p target/stage/share
           if [[ "$RUNNER_OS" == Windows ]]; then
-            alias_src=target/stage/bin/rcmake.exe
-            if [[ -f target/stage/bin/rcmake-shim.exe ]]; then
-              alias_src=target/stage/bin/rcmake-shim.exe
+            alias_src=target/stage/bin/wefti.exe
+            if [[ -f target/stage/bin/wefti-shim.exe ]]; then
+              alias_src=target/stage/bin/wefti-shim.exe
             fi
-            for tool in cmake ctest cpack ccmake rcmake-lsp; do
+            for tool in cmake ctest cpack ccmake wefti-lsp; do
               cp "$alias_src" "target/stage/bin/$tool.exe"
             done
             cp -R modules/cmake-4.5 target/stage/share/
           else
-            chmod +x target/stage/bin/rcmake
+            chmod +x target/stage/bin/wefti
             for tool in cmake ctest cpack ccmake; do
-              ln -f target/stage/bin/rcmake "target/stage/bin/$tool"
+              ln -f target/stage/bin/wefti "target/stage/bin/$tool"
             done
             ln -sfn "$GITHUB_WORKSPACE/modules/cmake-4.5" target/stage/share/cmake-4.5
           fi
@@ -1059,8 +1059,8 @@ jobs:
           oracle_env="$(scripts/fetch-oracle.sh --print-env)"
           eval "$oracle_env"
           if [[ "$RUNNER_OS" == Windows ]]; then
-            for variable in RCMAKE_ORACLE_CMAKE RCMAKE_ORACLE_CTEST RCMAKE_ORACLE_CPACK \
-                            RCMAKE_ORACLE_SRC RCMAKE_ORACLE_RUNCMAKE_DIR RCMAKE_VENDORED_DATA_ROOT; do
+            for variable in WEFTI_ORACLE_CMAKE WEFTI_ORACLE_CTEST WEFTI_ORACLE_CPACK \
+                            WEFTI_ORACLE_SRC WEFTI_ORACLE_RUNCMAKE_DIR WEFTI_VENDORED_DATA_ROOT; do
               export "$variable=$(cygpath -am "${!variable}")"
             done
             msvc_bin="$(cygpath -u "${VCToolsInstallDir%\\}/bin/Hostx64/x64")"
@@ -1077,9 +1077,9 @@ jobs:
               fi
             done
             if [[ -n "$eval_temp" ]]; then
-              export RCMAKE_EVAL_TEMP_DIR="$eval_temp"
+              export WEFTI_EVAL_TEMP_DIR="$eval_temp"
             elif fallback_dir="$(mktemp -d 2>/dev/null)"; then
-              export RCMAKE_EVAL_TEMP_DIR="$(cygpath -am "$fallback_dir")"
+              export WEFTI_EVAL_TEMP_DIR="$(cygpath -am "$fallback_dir")"
             fi
           fi
           options=()
@@ -1137,7 +1137,7 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     env:
-      CI_BINARY: rcmake-release-macos-15
+      CI_BINARY: wefti-release-macos-15
       CI_BINARY_RUN_ID: ${{ github.run_id }}
       RUNCMAKE_PROFILE: all-macos
       RUNCMAKE_SHARD: ${{ matrix.shard }}/3
@@ -1204,7 +1204,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     env:
-      CI_BINARY: rcmake-release-windows-2025
+      CI_BINARY: wefti-release-windows-2025
       CI_BINARY_RUN_ID: ${{ github.run_id }}
       RUNCMAKE_PROFILE: windows
       RUNCMAKE_SHARD: ${{ matrix.shard }}/6
@@ -1485,13 +1485,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, platform: linux, profile: extended-linux, shard: 1, total_shards: 3, binary: rcmake-release-ubuntu-24.04 }
-          - { os: ubuntu-24.04, platform: linux, profile: extended-linux, shard: 2, total_shards: 3, binary: rcmake-release-ubuntu-24.04 }
-          - { os: ubuntu-24.04, platform: linux, profile: extended-linux, shard: 3, total_shards: 3, binary: rcmake-release-ubuntu-24.04 }
-          - { os: macos-15, platform: macos, profile: extended-macos, shard: 1, total_shards: 2, binary: rcmake-release-macos-15 }
-          - { os: macos-15, platform: macos, profile: extended-macos, shard: 2, total_shards: 2, binary: rcmake-release-macos-15 }
-          - { os: windows-2025, platform: windows, profile: extended-windows, shard: 1, total_shards: 2, binary: rcmake-release-windows-2025 }
-          - { os: windows-2025, platform: windows, profile: extended-windows, shard: 2, total_shards: 2, binary: rcmake-release-windows-2025 }
+          - { os: ubuntu-24.04, platform: linux, profile: extended-linux, shard: 1, total_shards: 3, binary: wefti-release-ubuntu-24.04 }
+          - { os: ubuntu-24.04, platform: linux, profile: extended-linux, shard: 2, total_shards: 3, binary: wefti-release-ubuntu-24.04 }
+          - { os: ubuntu-24.04, platform: linux, profile: extended-linux, shard: 3, total_shards: 3, binary: wefti-release-ubuntu-24.04 }
+          - { os: macos-15, platform: macos, profile: extended-macos, shard: 1, total_shards: 2, binary: wefti-release-macos-15 }
+          - { os: macos-15, platform: macos, profile: extended-macos, shard: 2, total_shards: 2, binary: wefti-release-macos-15 }
+          - { os: windows-2025, platform: windows, profile: extended-windows, shard: 1, total_shards: 2, binary: wefti-release-windows-2025 }
+          - { os: windows-2025, platform: windows, profile: extended-windows, shard: 2, total_shards: 2, binary: wefti-release-windows-2025 }
     env:
       CI_BINARY: ${{ matrix.binary }}
       CI_BINARY_RUN_ID: ${{ github.run_id }}
@@ -1499,11 +1499,11 @@ jobs:
       RUNCMAKE_SHARD: ${{ matrix.shard }}/${{ matrix.total_shards }}
       RUNCMAKE_REPORT: runcmake-${{ matrix.profile }}-shard-${{ matrix.shard }}.json
       # Internal fixture suites build upstream CMakeLib. Hosted runners have 3 or 4 cores.
-      RCMAKE_EVAL_FIXTURE_BUILD_JOBS: "4"
+      WEFTI_EVAL_FIXTURE_BUILD_JOBS: "4"
     steps:
       - name: Configure extended fixture build path
         shell: bash
-        run: echo "RCMAKE_EVAL_FIXTURE_BUILD_DIR=${RUNNER_TEMP}/runcmake-fixtures" >> "$GITHUB_ENV"
+        run: echo "WEFTI_EVAL_FIXTURE_BUILD_DIR=${RUNNER_TEMP}/runcmake-fixtures" >> "$GITHUB_ENV"
       - *checkout
       - *python
       - *runcmake_binary
@@ -1672,10 +1672,10 @@ jobs:
           source env/env.sh
           oracle_env="$(scripts/fetch-oracle.sh --print-env)"
           eval "$oracle_env"
-          fixture_dir="$RCMAKE_EVAL_FIXTURE_BUILD_DIR"
+          fixture_dir="$WEFTI_EVAL_FIXTURE_BUILD_DIR"
           if [[ "$RUNNER_OS" == Windows ]]; then
-            for variable in RCMAKE_ORACLE_CMAKE RCMAKE_ORACLE_CTEST RCMAKE_ORACLE_CPACK \
-                            RCMAKE_ORACLE_SRC RCMAKE_ORACLE_RUNCMAKE_DIR RCMAKE_VENDORED_DATA_ROOT; do
+            for variable in WEFTI_ORACLE_CMAKE WEFTI_ORACLE_CTEST WEFTI_ORACLE_CPACK \
+                            WEFTI_ORACLE_SRC WEFTI_ORACLE_RUNCMAKE_DIR WEFTI_VENDORED_DATA_ROOT; do
               export "$variable=$(cygpath -am "${!variable}")"
             done
             fixture_dir="$(cygpath -am "$fixture_dir")"
@@ -1693,9 +1693,9 @@ jobs:
               fi
             done
             if [[ -n "$eval_temp" ]]; then
-              export RCMAKE_EVAL_TEMP_DIR="$eval_temp"
+              export WEFTI_EVAL_TEMP_DIR="$eval_temp"
             elif fallback_dir="$(mktemp -d 2>/dev/null)"; then
-              export RCMAKE_EVAL_TEMP_DIR="$(cygpath -am "$fallback_dir")"
+              export WEFTI_EVAL_TEMP_DIR="$(cygpath -am "$fallback_dir")"
             fi
           fi
           options=()
@@ -1783,24 +1783,24 @@ jobs:
           source env/env.sh
           mkdir -p conformance-report
           verify_status=0
-          python3 conformance/cases/cli-ux/verify.py --rcmake target/stage/bin/rcmake \
-            --lsp target/stage/bin/rcmake-lsp --oracle "$ECOSYSTEM_ORACLE" 2>&1 \
+          python3 conformance/cases/cli-ux/verify.py --wefti target/stage/bin/wefti \
+            --lsp target/stage/bin/wefti-lsp --oracle "$ECOSYSTEM_ORACLE" 2>&1 \
             | tee conformance-report/cli-ux.log || verify_status=$?
           polish_status=0
-          python3 conformance/cases/cli-ux/verify_polish.py --rcmake target/stage/bin/rcmake \
-            --lsp target/stage/bin/rcmake-lsp --out-json conformance-report/cli-ux-polish.json || polish_status=$?
+          python3 conformance/cases/cli-ux/verify_polish.py --wefti target/stage/bin/wefti \
+            --lsp target/stage/bin/wefti-lsp --out-json conformance-report/cli-ux-polish.json || polish_status=$?
           python3 tools/measure/cli_ux_receipt.py --out conformance-report/cli-ux.json \
             --verify-exit "$verify_status" --verify-log conformance-report/cli-ux.log \
             --polish-report conformance-report/cli-ux-polish.json \
-            --commit "$GITHUB_SHA" --binary target/stage/bin/rcmake
+            --commit "$GITHUB_SHA" --binary target/stage/bin/wefti
           exit $(( verify_status || polish_status ))
       - name: Run differential tests with the CMake oracle
         if: success() || failure()
         run: |
           source env/env.sh
           mkdir -p conformance-report
-          RCMAKE_ORACLE_CMAKE="$ECOSYSTEM_ORACLE" python3 tools/measure/oracle_prop_test.py \
-            --rcmake-bin target/stage/bin/rcmake --rcmake-sha "$GITHUB_SHA" \
+          WEFTI_ORACLE_CMAKE="$ECOSYSTEM_ORACLE" python3 tools/measure/oracle_prop_test.py \
+            --wefti-bin target/stage/bin/wefti --wefti-sha "$GITHUB_SHA" \
             --out conformance-report/oracle-prop-test.json
       - uses: actions/upload-artifact@v6
         if: always()
@@ -1827,12 +1827,12 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
           timeout --kill-after=10s 120s sudo apt-get update
           timeout --kill-after=10s 300s sudo apt-get install -y --no-install-recommends gcc g++ gfortran ninja-build make binutils
-          timeout --kill-after=10s 15m scripts/fetch-oracle.sh --print-env > "$RUNNER_TEMP/rcmake-linux-oracle.env"
+          timeout --kill-after=10s 15m scripts/fetch-oracle.sh --print-env > "$RUNNER_TEMP/wefti-linux-oracle.env"
       - name: Check ELF dependencies, Fortran modules, and RunCMake suites
         timeout-minutes: 47
         run: |
           source env/env.sh
-          source "$RUNNER_TEMP/rcmake-linux-oracle.env"
+          source "$RUNNER_TEMP/wefti-linux-oracle.env"
           scripts/linux-vm-test.sh --extended-only target/stage/bin "$RUNNER_TEMP/runcmake-linux.json"
       - uses: actions/upload-artifact@v6
         if: always()
@@ -1953,8 +1953,8 @@ jobs:
           #endif
           }
           #ifdef MOCK_CUDA_DEVICE_LINK
-          extern "C" int rcmake_mock_device_link();
-          int main() { kernel(); return value() != 42 || rcmake_mock_device_link() != 42; }
+          extern "C" int wefti_mock_device_link();
+          int main() { kernel(); return value() != 42 || wefti_mock_device_link() != 42; }
           #else
           int main() { return 0; }
           #endif
@@ -2014,7 +2014,7 @@ jobs:
               (source / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 4.5)\n" + project)
               for filename, content in files.items():
                   (source / filename).write_text(content)
-              for engine, variable in (("oracle", "ECOSYSTEM_ORACLE"), ("rcmake", "ECOSYSTEM_RCMAKE")):
+              for engine, variable in (("oracle", "ECOSYSTEM_ORACLE"), ("wefti", "ECOSYSTEM_WEFTI")):
                   label = f"{fixture} / {engine}"
                   print(f"::group::{label}", flush=True)
                   cmake = Path(os.environ[variable])
@@ -2061,7 +2061,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
-      CI_BINARY: rcmake-release-ubuntu-24.04
+      CI_BINARY: wefti-release-ubuntu-24.04
       L3_GENERATOR: Ninja
       L3_REPORT: l3-ninja
       L3_TIMEOUT: "300"
@@ -2076,7 +2076,7 @@ jobs:
           timeout 300s sudo apt-get install -y ninja-build pkg-config libwayland-dev libxkbcommon-dev wayland-protocols xorg-dev
           ninja --version
       - &l3_stage
-        name: Stage the Rcmake install layout
+        name: Stage the Wefti install layout
         timeout-minutes: 5
         run: |
           # This step also runs on macOS and Windows, which have no GNU timeout. The step timeout limits it.
@@ -2084,12 +2084,12 @@ jobs:
           mkdir -p target/stage/share
           if [[ "$RUNNER_OS" == Windows ]]; then
             for tool in cmake ctest cpack ccmake; do
-              cp target/stage/bin/rcmake-shim.exe "target/stage/bin/$tool.exe"
+              cp target/stage/bin/wefti-shim.exe "target/stage/bin/$tool.exe"
             done
           else
-            chmod +x target/stage/bin/rcmake
+            chmod +x target/stage/bin/wefti
             for tool in cmake ctest cpack ccmake; do
-              ln -sfn rcmake "target/stage/bin/$tool"
+              ln -sfn wefti "target/stage/bin/$tool"
             done
           fi
           rm -rf target/stage/share/cmake-4.5
@@ -2103,7 +2103,7 @@ jobs:
         run: |
           source env/env.sh
           eval "$(scripts/fetch-oracle.sh --print-env)"
-          oracle="$RCMAKE_ORACLE_CMAKE"
+          oracle="$WEFTI_ORACLE_CMAKE"
           if [[ "$RUNNER_OS" == Windows ]]; then
             oracle="$(cygpath -am "$oracle")"
           fi
@@ -2112,7 +2112,7 @@ jobs:
       - &l3_run
         name: Compare build, CTest, and install results with CMake 4.5.1
         run: |
-          # Do not source env/env.sh here. RCMAKE_VENDORED_DATA_ROOT would bypass the staged data directory.
+          # Do not source env/env.sh here. WEFTI_VENDORED_DATA_ROOT would bypass the staged data directory.
           options=(--generator "$L3_GENERATOR")
           case "$L3_GENERATOR" in
             Ninja) ;;
@@ -2175,7 +2175,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 180
     env:
-      CI_BINARY: rcmake-release-macos-15
+      CI_BINARY: wefti-release-macos-15
       L3_GENERATOR: Xcode
       L3_REPORT: l3-xcode
       L3_TIMEOUT: "600"
@@ -2204,7 +2204,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 180
     env:
-      CI_BINARY: rcmake-release-windows-2025
+      CI_BINARY: wefti-release-windows-2025
       L3_GENERATOR: Visual Studio 17 2022
       L3_REPORT: l3-vs
       L3_TIMEOUT: "600"

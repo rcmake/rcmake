@@ -34,7 +34,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 ROOT = TOOLS_DIR.parents[1]
 DEFAULT_OUT_JSON = ROOT / "site" / "data" / "latest.json"
 DEFAULT_SCHEMA = ROOT / "site" / "data" / "dashboard.schema.json"
-DEFAULT_WASM_BUNDLE = ROOT / "site" / "wasm" / "rcmake_wasm.wasm"
+DEFAULT_WASM_BUNDLE = ROOT / "site" / "wasm" / "wefti_wasm.wasm"
 DEFAULT_README = ROOT / "README.md"
 DEFAULT_WRITEUP = ROOT / "docs" / "BUILD_WRITEUP.md"
 DIST_SIZE_ALIASES = ("binary-size.json", "binary_size.json")
@@ -1059,7 +1059,7 @@ def run_assemble(args: argparse.Namespace, scan: DirectoryScan) -> int:
 
     effective_binary = scan.requested_binary or scan.inferred_binary
 
-    with TemporaryDirectory(prefix="rcmake-assemble-") as temp_root:
+    with TemporaryDirectory(prefix="wefti-assemble-") as temp_root:
         stage_dir = Path(temp_root)
         candidate_json = stage_dir / "latest.json"
 

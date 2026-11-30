@@ -27,8 +27,8 @@ class CliUxReceiptTests(unittest.TestCase):
         self.out = self.report / "cli-ux.json"
         self.log = self.report / "cli-ux.log"
         self.polish = self.report / "cli-ux-polish.json"
-        self.binary = Path(temp.name) / "rcmake"
-        self.binary.write_bytes(b"fake rcmake\n")
+        self.binary = Path(temp.name) / "wefti"
+        self.binary.write_bytes(b"fake wefti\n")
 
     def write_polish(self, *passed: bool) -> None:
         checks = [{"id": f"check-{index}", "passed": value} for index, value in enumerate(passed)]
@@ -58,7 +58,7 @@ class CliUxReceiptTests(unittest.TestCase):
         self.assertEqual((payload["status"], payload["passed"], payload["total"], payload["failures"]),
                          ("pass", 3, 3, 0))
         self.assertEqual(payload["release_commit"], COMMIT)
-        self.assertEqual(payload["binary_sha256"], hashlib.sha256(b"fake rcmake\n").hexdigest())
+        self.assertEqual(payload["binary_sha256"], hashlib.sha256(b"fake wefti\n").hexdigest())
         self.assertEqual(payload["checks"][0], {"check": "verify.py", "status": "pass", "log": "cli-ux.log"})
         self.assertEqual(payload["polish_report"], "cli-ux-polish.json")
         self.assertEqual(self.check(payload), [])

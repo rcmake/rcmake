@@ -16,8 +16,8 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 SITE_DIR = ROOT / "site"
-SITE_ORIGIN = "https://rcmake.github.io/rcmake/"
-REPO_URL = "https://github.com/rcmake/rcmake"
+SITE_ORIGIN = "https://wefti.github.io/wefti/"
+REPO_URL = "https://github.com/wefti/wefti"
 
 ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
 SITEMAP_NS = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
@@ -47,14 +47,14 @@ REQUIRED_CRAWLERS = (
 )
 
 EXPECTED_PAGES = {
-    "index.html": "rcmake, a faster drop-in CMake 4.5.1 replacement in safe Rust",
-    "dashboard.html": "rcmake compatibility report for CMake 4.5.1 parity and benchmarks",
-    "playground.html": "rcmake WebAssembly playground for CMake 4.5.1 and Ninja",
-    "cmake-replacement.html": "rcmake, a drop-in CMake replacement written in Rust",
-    "faster-cmake.html": "Faster CMake configure times with rcmake in safe Rust",
-    "cmake-vs-rcmake.html": "rcmake vs CMake, Meson, Bazel, and Ninja",
-    "benchmarks.html": "rcmake vs CMake 4.5.1 configure and tool benchmarks",
-    "install.html": "Install rcmake on macOS, Linux, Windows, and CI",
+    "index.html": "wefti, a faster drop-in CMake 4.5.1 replacement in safe Rust",
+    "dashboard.html": "wefti compatibility report for CMake 4.5.1 parity and benchmarks",
+    "playground.html": "wefti WebAssembly playground for CMake 4.5.1 and Ninja",
+    "cmake-replacement.html": "wefti, a drop-in CMake replacement written in Rust",
+    "faster-cmake.html": "Faster CMake configure times with wefti in safe Rust",
+    "cmake-vs-wefti.html": "wefti vs CMake, Meson, Bazel, and Ninja",
+    "benchmarks.html": "wefti vs CMake 4.5.1 configure and tool benchmarks",
+    "install.html": "Install wefti on macOS, Linux, Windows, and CI",
 }
 
 EXPECTED_GRAPHS = {
@@ -63,7 +63,7 @@ EXPECTED_GRAPHS = {
     "playground.html": {"WebApplication", "BreadcrumbList"},
     "cmake-replacement.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
     "faster-cmake.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
-    "cmake-vs-rcmake.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
+    "cmake-vs-wefti.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
     "benchmarks.html": {"TechArticle", "Dataset", "BreadcrumbList"},
     "install.html": {"HowTo", "BreadcrumbList", "FAQPage"},
 }
@@ -72,7 +72,7 @@ FAQ_COUNTS = {
     "index.html": 10,
     "cmake-replacement.html": 4,
     "faster-cmake.html": 4,
-    "cmake-vs-rcmake.html": 4,
+    "cmake-vs-wefti.html": 4,
     "install.html": 3,
 }
 
@@ -372,8 +372,8 @@ class SiteSeoTests(unittest.TestCase):
 
         feed = ET.parse(SITE_DIR / "feed.xml").getroot()
         self.assertEqual(feed.tag, f"{{{ATOM_NS['atom']}}}feed")
-        self.assertEqual(feed.findtext("atom:title", namespaces=ATOM_NS), "rcmake releases")
-        self.assertEqual(feed.findtext("atom:author/atom:name", namespaces=ATOM_NS), "rcmake")
+        self.assertEqual(feed.findtext("atom:title", namespaces=ATOM_NS), "wefti releases")
+        self.assertEqual(feed.findtext("atom:author/atom:name", namespaces=ATOM_NS), "wefti")
         self.assertEqual(feed.findtext("atom:id", namespaces=ATOM_NS), f"{SITE_ORIGIN}feed.xml")
         scorecard = json.loads((SITE_DIR / "data/latest.json").read_text(encoding="utf-8"))
         updated_text = feed.findtext("atom:updated", namespaces=ATOM_NS)
@@ -389,14 +389,14 @@ class SiteSeoTests(unittest.TestCase):
         self.assertTrue(entries)
         release_prefix = f"{REPO_URL}/releases/tag/"
         releases = [entry.findtext("atom:id", namespaces=ATOM_NS) for entry in entries]
-        self.assertEqual(releases[0], f"{release_prefix}v{scorecard['rcmakeVersion']}")
+        self.assertEqual(releases[0], f"{release_prefix}v{scorecard['weftiVersion']}")
         self.assertEqual(len(releases), len(set(releases)))
         for entry, release in zip(entries, releases):
             with self.subTest(release=release):
                 self.assertTrue(release.startswith(release_prefix))
                 version = release.removeprefix(release_prefix)
                 self.assertRegex(version, r"^v\d+\.\d+\.\d+$")
-                self.assertEqual(entry.findtext("atom:title", namespaces=ATOM_NS), f"rcmake {version}")
+                self.assertEqual(entry.findtext("atom:title", namespaces=ATOM_NS), f"wefti {version}")
                 self.assertEqual(entry.find("atom:link[@rel='alternate']", ATOM_NS).get("href"), release)
                 timestamp = entry.findtext("atom:updated", namespaces=ATOM_NS)
                 self.assertRegex(timestamp, utc_timestamp)
@@ -412,8 +412,8 @@ class SiteSeoTests(unittest.TestCase):
         llms = llms_path.read_text(encoding="utf-8")
         full = full_path.read_text(encoding="utf-8")
 
-        self.assertTrue(llms.startswith("# rcmake\n\n> "), "llms.txt must start with H1 and blockquote summary")
-        self.assertTrue(full.startswith("# rcmake "), "llms-full.txt must start with an H1 heading")
+        self.assertTrue(llms.startswith("# wefti\n\n> "), "llms.txt must start with H1 and blockquote summary")
+        self.assertTrue(full.startswith("# wefti "), "llms-full.txt must start with an H1 heading")
         self.assertGreater(len(full), len(llms) * 2, "llms-full.txt should be more detailed than llms.txt")
 
         forbidden_markers = (
@@ -446,11 +446,11 @@ class SiteSeoTests(unittest.TestCase):
                 "--profile",
                 "--hermetic",
                 "--fetch-lock",
-                "rcmake-lsp",
+                "wefti-lsp",
                 "WebAssembly",
                 "MIT OR Apache-2.0",
                 "BSD-3-Clause",
-                "https://rcmake.github.io/rcmake/",
+                "https://wefti.github.io/wefti/",
                 REPO_URL,
             ):
                 self.assertIn(required_fact, content, f"Missing required fact {required_fact!r} in {name}")
@@ -464,8 +464,8 @@ class SiteSeoTests(unittest.TestCase):
         manifest_path = SITE_DIR / "manifest.webmanifest"
         self.assertTrue(manifest_path.is_file(), "Missing site/manifest.webmanifest")
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        self.assertEqual(data.get("name"), "rcmake")
-        self.assertEqual(data.get("short_name"), "rcmake")
+        self.assertEqual(data.get("name"), "wefti")
+        self.assertEqual(data.get("short_name"), "wefti")
         icons = data.get("icons", [])
         self.assertTrue(icons, "manifest.webmanifest must list at least one icon")
         for icon in icons:
@@ -513,7 +513,7 @@ class SiteSeoTests(unittest.TestCase):
             ):
                 self.assertTrue(page.meta_by_prop.get(prop), f"Missing {prop} in {filename}")
 
-            self.assertEqual(page.meta_by_prop["og:site_name"], "rcmake")
+            self.assertEqual(page.meta_by_prop["og:site_name"], "wefti")
             self.assertEqual(page.meta_by_prop["og:url"], canonical)
             self.assertEqual(page.meta_by_prop["og:title"], title)
             self.assertEqual(page.meta_by_prop["og:description"], desc)
@@ -625,12 +625,12 @@ class SiteSeoTests(unittest.TestCase):
         by_type = {node["@type"]: node for node in payload["@graph"]}
 
         self.assertIn("WebSite", by_type)
-        self.assertEqual(by_type["WebSite"].get("name"), "rcmake")
+        self.assertEqual(by_type["WebSite"].get("name"), "wefti")
         self.assertEqual(by_type["WebSite"].get("url"), SITE_ORIGIN)
 
         self.assertIn("SoftwareApplication", by_type)
         app = by_type["SoftwareApplication"]
-        self.assertEqual(app.get("name"), "rcmake")
+        self.assertEqual(app.get("name"), "wefti")
         self.assertEqual(app.get("applicationCategory"), "DeveloperApplication")
         self.assertEqual(app.get("operatingSystem"), "macOS, Linux, Windows, WebAssembly")
         with (ROOT / "Cargo.toml").open("rb") as manifest:
@@ -680,10 +680,10 @@ class SiteSeoTests(unittest.TestCase):
 
     def test_all_benchmark_rows_match_frozen_data(self) -> None:
         scorecard = json.loads((SITE_DIR / "data/latest.json").read_text(encoding="utf-8"))
-        version = scorecard["rcmakeVersion"]
+        version = scorecard["weftiVersion"]
         path = f"data/benchmarks-{version}.json"
         extra = json.loads((SITE_DIR / path).read_text(encoding="utf-8"))
-        for field in ("commit", "binarySha256", "rcmakeVersion", "targetCmakeVersion"):
+        for field in ("commit", "binarySha256", "weftiVersion", "targetCmakeVersion"):
             self.assertEqual(extra[field], scorecard[field])
 
         giants = scorecard["tracks"]["benchmarksAndGates"]["giantsBenchmark"]["projects"]
@@ -716,8 +716,8 @@ class SiteSeoTests(unittest.TestCase):
             for row in rows:
                 seen_speedups.append(row["speedup"])
                 expected.append([
-                    row["name"], f"{row['rcmakeMedianMs']:.2f}", f"{row['cmakeMedianMs']:.2f}",
-                    f"{row['speedup']:.2f}x", f"{row['rcmakePeakRssMiB']:.2f}", f"{row['cmakePeakRssMiB']:.2f}",
+                    row["name"], f"{row['weftiMedianMs']:.2f}", f"{row['cmakeMedianMs']:.2f}",
+                    f"{row['speedup']:.2f}x", f"{row['weftiPeakRssMiB']:.2f}", f"{row['cmakePeakRssMiB']:.2f}",
                 ])
             self.assertEqual(parser.rows, expected, table)
         self.assertGreater(min(seen_speedups), 1)

@@ -1,10 +1,10 @@
-/* rcmake Browser WebAssembly Adapter & Playground Examples.
+/* wefti Browser WebAssembly Adapter & Playground Examples.
  *
- * Contract for the standalone WASI bundle at `./wasm/rcmake_wasm.js`:
- *   - `./wasm/rcmake_wasm.js` loads the standalone `wasm32-wasip1` command module
- *     `./wasm/rcmake_wasm.wasm` with a minimal in-browser WASI shim (stdin, stdout,
+ * Contract for the standalone WASI bundle at `./wasm/wefti_wasm.js`:
+ *   - `./wasm/wefti_wasm.js` loads the standalone `wasm32-wasip1` command module
+ *     `./wasm/wefti_wasm.wasm` with a minimal in-browser WASI shim (stdin, stdout,
  *     stderr, clocks, and random bytes; no host filesystem access).
- *   - Default export `init(wasmUrl?)` compiles `./wasm/rcmake_wasm.wasm`.
+ *   - Default export `init(wasmUrl?)` compiles `./wasm/wefti_wasm.wasm`.
  *   - Named export `configure_json(requestJson: string): Promise<string>` sends a JSON request
  *     with `"op": "configure"` on WASI stdin to the PureHost configure engine:
  *       { files: Record<string, string>, generator: string, buildType: string, preset?: string, defines?: Record<string, string> }
@@ -12,10 +12,10 @@
  *       { ok: boolean, durationMs?: number, diagnostics: Array<Diagnostic>, targets: Array<Target>, files: Record<string, string>, explainSymbols?: Array<string> }
  *   - Named export `explain_json(requestJson: string): Promise<string>` sends `"op": "explain"` on stdin:
  *       { files: Record<string, string>, symbol: string, generator: string, buildType: string, config?: string }
- *     and returns an `rcmake-explain-v1` JSON object matching `crates/rcmake-api/src/explain_json.rs`.
+ *     and returns an `wefti-explain-v1` JSON object matching `crates/wefti-api/src/explain_json.rs`.
  *
  * There is no precomputed fallback. If the WebAssembly runtime cannot load,
- * `RcmakeWasmAdapter` surfaces the load error directly.
+ * `WeftiWasmAdapter` surfaces the load error directly.
  *
  * Licensed under MIT OR Apache-2.0.
  */
@@ -222,11 +222,11 @@ target_compile_definitions(scope_check PRIVATE
   }
 };
 
-export class RcmakeWasmAdapter {
+export class WeftiWasmAdapter {
   constructor() {
     this.mode = "unloaded";
     this.module = null;
-    this.bundleUrl = "./wasm/rcmake_wasm.js";
+    this.bundleUrl = "./wasm/wefti_wasm.js";
     this.engineCommit = WASM_ENGINE_COMMIT;
     this.loadReason = "WebAssembly runtime has not been loaded yet.";
     this._lastContext = null;
@@ -236,10 +236,10 @@ export class RcmakeWasmAdapter {
    * Dynamically import and initialize the standalone WASI bundle.
    * Reports an error instead of falling back to precomputed output.
    *
-   * @param {string} [url="./wasm/rcmake_wasm.js"]
+   * @param {string} [url="./wasm/wefti_wasm.js"]
    * @returns {Promise<{mode: "wasm"|"error", url: string, engineCommit?: string, reason?: string}>}
    */
-  async load(url = "./wasm/rcmake_wasm.js") {
+  async load(url = "./wasm/wefti_wasm.js") {
     this.bundleUrl = url;
     try {
       const mod = await import(url);
@@ -255,7 +255,7 @@ export class RcmakeWasmAdapter {
         this.engineCommit = mod.ENGINE_COMMIT.trim();
         this.loadReason = `Loaded WebAssembly PureHost runtime (engine ${this.engineCommit}).`;
       } else {
-        this.loadReason = "Loaded WebAssembly PureHost runtime (rcmake_wasm.wasm).";
+        this.loadReason = "Loaded WebAssembly PureHost runtime (wefti_wasm.wasm).";
       }
       return { mode: "wasm", url, engineCommit: this.engineCommit };
     } catch (err) {
@@ -335,7 +335,7 @@ export class RcmakeWasmAdapter {
   }
 
   /**
-   * Query `rcmake explain` provenance for a target or variable symbol.
+   * Query `wefti explain` provenance for a target or variable symbol.
    *
    * @param {string} symbol
    * @param {{ config?: string }} [options]
@@ -344,7 +344,7 @@ export class RcmakeWasmAdapter {
     const trimmed = String(symbol || "").trim();
     if (!trimmed) {
       return {
-        schema: "rcmake-explain-v1",
+        schema: "wefti-explain-v1",
         kind: "not_found",
         name: "",
         details: { suggestions: [] }
@@ -356,7 +356,7 @@ export class RcmakeWasmAdapter {
     }
     if (!this._lastContext) {
       return {
-        schema: "rcmake-explain-v1",
+        schema: "wefti-explain-v1",
         kind: "not_found",
         name: trimmed,
         details: { suggestions: [] }

@@ -4,7 +4,7 @@ requires = ["scikit-build-core>=0.11"]
 build-backend = "scikit_build_core.build"
 
 [project]
-name = "rcmake-scikit-probe"
+name = "wefti-scikit-probe"
 version = "1.0.0"
 license = "MIT OR Apache-2.0"
 

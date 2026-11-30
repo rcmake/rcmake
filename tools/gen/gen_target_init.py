@@ -46,9 +46,9 @@ def property_docs(override: Path | None) -> Path:
     if override is not None:
         return override
     candidates = []
-    if run_cmake := os.environ.get("RCMAKE_ORACLE_RUNCMAKE_DIR"):
+    if run_cmake := os.environ.get("WEFTI_ORACLE_RUNCMAKE_DIR"):
         candidates.append(Path(run_cmake).expanduser().resolve().parents[1])
-    if source := os.environ.get("RCMAKE_ORACLE_SRC"):
+    if source := os.environ.get("WEFTI_ORACLE_SRC"):
         candidates.append(Path(source).expanduser())
     candidates.append(ROOT / "env/oracle/cmake-4.5.1")
     for source in candidates:
@@ -56,7 +56,7 @@ def property_docs(override: Path | None) -> Path:
         if directory.is_dir():
             return directory
     raise ValueError(
-        "CMake 4.5.1 Help files are unavailable. Set RCMAKE_ORACLE_RUNCMAKE_DIR or use --help-dir."
+        "CMake 4.5.1 Help files are unavailable. Set WEFTI_ORACLE_RUNCMAKE_DIR or use --help-dir."
     )
 
 

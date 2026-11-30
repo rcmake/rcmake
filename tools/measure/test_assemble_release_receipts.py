@@ -29,7 +29,7 @@ SCHEMA_PATH = ROOT / "site" / "data" / "dashboard.schema.json"
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 STALE = "fedcba9876543210fedcba9876543210fedcba98"
-BINARY_BYTES = b"mock frozen rcmake release binary"
+BINARY_BYTES = b"mock frozen wefti release binary"
 DIGEST = sha256(BINARY_BYTES).hexdigest()
 STALE_DIGEST = "b" * 64
 
@@ -56,17 +56,17 @@ def make_runcmake_payload(total_suites: int, commit: str = COMMIT, binary: str =
 
 
 def make_giants_payload(commit: str = COMMIT, binary: str = DIGEST) -> dict:
-    def phase(cmake_ms: float, rcmake_ms: float) -> dict:
+    def phase(cmake_ms: float, wefti_ms: float) -> dict:
         return {
             "cmake": {"succeeded": 3, "failed": 0, "median_ms": cmake_ms, "peak_rss_mib": 160.0},
-            "rcmake": {"succeeded": 3, "failed": 0, "median_ms": rcmake_ms, "peak_rss_mib": 118.0},
-            "speedup": round(cmake_ms / rcmake_ms, 2),
+            "wefti": {"succeeded": 3, "failed": 0, "median_ms": wefti_ms, "peak_rss_mib": 118.0},
+            "speedup": round(cmake_ms / wefti_ms, 2),
         }
 
     warm = phase(1000.0, 200.0)
     warm["probe_cache"] = {"hits": 8, "misses": 0}
     leaf = phase(100.0, 40.0)
-    leaf["rcmake"]["p95_ms"] = 42.0
+    leaf["wefti"]["p95_ms"] = 42.0
     leaf["leaf_file"] = "src/CMakeLists.txt"
 
     return {
@@ -107,7 +107,7 @@ def make_synthetic_results() -> tuple[list[dict], list[dict]]:
             "name": "configure 500 targets (cold)",
             "notes": "new build tree, empty probe cache, includes compiler checks",
             "speedup": 2.15,
-            "rcmake": {"ok": True, "failures": 0, "peak_rss_mib": 74.5},
+            "wefti": {"ok": True, "failures": 0, "peak_rss_mib": 74.5},
             "oracle": {"ok": True, "failures": 0},
         }
     ]
@@ -117,14 +117,14 @@ def make_synthetic_results() -> tuple[list[dict], list[dict]]:
             "case": "warm probe-cache configure",
             "speedup": 5.4,
             "gate": {"status": "pass", "passed": True},
-            "rcmake": {"ok": True, "failures": 0},
+            "wefti": {"ok": True, "failures": 0},
         },
         {
             "project": "synthetic",
             "case": "incremental-leaf",
             "speedup": 2.2,
             "gate": {"status": "pass", "passed": True},
-            "rcmake": {"ok": True, "p95_ms": 38.2, "failures": 0},
+            "wefti": {"ok": True, "p95_ms": 38.2, "failures": 0},
         },
     ]
     return cold_rows, configure_rows
@@ -147,7 +147,7 @@ class AssembleReleaseReceiptsTests(unittest.TestCase):
         shutil.copyfile(ROOT / "README.md", self.readme)
         shutil.copyfile(ROOT / "docs" / "BUILD_WRITEUP.md", self.writeup)
 
-        self.wasm_bundle = self.work / "wasm" / "rcmake_wasm.wasm"
+        self.wasm_bundle = self.work / "wasm" / "wefti_wasm.wasm"
         self.wasm_bundle.parent.mkdir(parents=True, exist_ok=True)
         self.wasm_bundle.write_bytes(b"\x00asm\x01\x00\x00\x00\x01\x04\x01\x60\x00\x00")
         self.wasm_bundle.with_suffix(".js").write_text("export function configure() {}\n", encoding="utf-8")
@@ -166,9 +166,9 @@ class AssembleReleaseReceiptsTests(unittest.TestCase):
         )
 
     def populate_tarball(self, target_dir: Path) -> tuple[str, str, str]:
-        archive = target_dir / "rcmake-0.1.0-aarch64-apple-darwin.tar.gz"
+        archive = target_dir / "wefti-0.1.0-aarch64-apple-darwin.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:
-            info = tarfile.TarInfo(name="rcmake-0.1.0-aarch64-apple-darwin/bin/rcmake")
+            info = tarfile.TarInfo(name="wefti-0.1.0-aarch64-apple-darwin/bin/wefti")
             info.size = len(BINARY_BYTES)
             info.mode = 0o755
             tar.addfile(info, io.BytesIO(BINARY_BYTES))
@@ -192,7 +192,7 @@ class AssembleReleaseReceiptsTests(unittest.TestCase):
                     {
                         "name": f"scenario-{i}",
                         "status": "pass",
-                        "runs": {"rcmake": {"checks": [{"ok": True}] * (34 if i < 19 else 33)}},
+                        "runs": {"wefti": {"checks": [{"ok": True}] * (34 if i < 19 else 33)}},
                     }
                     for i in range(20)
                 ],
@@ -338,7 +338,7 @@ class AssembleReleaseReceiptsTests(unittest.TestCase):
                     {
                         "name": f"scenario-{i}",
                         "status": "pass",
-                        "runs": {"rcmake": {"checks": [{"ok": True}] * 34}},
+                        "runs": {"wefti": {"checks": [{"ok": True}] * 34}},
                     }
                     for i in range(20)
                 ],

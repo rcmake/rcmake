@@ -1,0 +1,23 @@
+[package]
+name = "wefti-cpack"
+description = "Native CPack engine (archive and macOS package generators) for Wefti (ADR-010)."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wefti-archive.workspace = true
+wefti-base.workspace = true
+wefti-commands = { workspace = true, features = ["archive"] }
+wefti-diag.workspace = true
+wefti-eval.workspace = true
+wefti-host.workspace = true
+wefti-json.workspace = true
+wefti-presets.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

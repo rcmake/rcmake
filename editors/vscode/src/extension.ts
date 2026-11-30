@@ -5,30 +5,30 @@ import { readFileSync, statSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { hostEnvironment, resolveCli } from './binary.ts';
-import { RcmakeDebugAdapterDescriptorFactory, RcmakeDebugConfigurationProvider } from './debugAdapter.ts';
+import { WeftiDebugAdapterDescriptorFactory, WeftiDebugConfigurationProvider } from './debugAdapter.ts';
 import { LspController, type LspState } from './lspClient.ts';
 import { configureArguments } from './pipe.ts';
 import { readConfigurePresets } from './presets.ts';
 import { binarySettings, primaryFolder, serverSettings } from './settings.ts';
 
-const INSTALL_GUIDE = 'https://github.com/rcmake/rcmake#quick-start';
+const INSTALL_GUIDE = 'https://github.com/wefti/wefti#quick-start';
 const MAX_PRESET_BYTES = 4 * 1024 * 1024;
 
 let controller: LspController | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
-  const output = vscode.window.createOutputChannel('Rcmake');
-  const debugOutput = vscode.window.createOutputChannel('Rcmake Debug');
+  const output = vscode.window.createOutputChannel('Wefti');
+  const debugOutput = vscode.window.createOutputChannel('Wefti Debug');
   const lsp = new LspController(output);
   controller = lsp;
 
-  const status = vscode.window.createStatusBarItem('rcmake.status', vscode.StatusBarAlignment.Left, 0);
-  status.name = 'Rcmake';
+  const status = vscode.window.createStatusBarItem('wefti.status', vscode.StatusBarAlignment.Left, 0);
+  status.name = 'Wefti';
   const refreshStatus = () => renderStatus(status, lsp.state);
   refreshStatus();
   status.show();
 
-  const debugFactory = new RcmakeDebugAdapterDescriptorFactory(debugOutput);
+  const debugFactory = new WeftiDebugAdapterDescriptorFactory(debugOutput);
 
   context.subscriptions.push(
     output,
@@ -42,16 +42,16 @@ export function activate(context: vscode.ExtensionContext): void {
         void reportMissingBinary(state.reason);
       }
     }),
-    vscode.commands.registerCommand('rcmake.restartLsp', () => lsp.restart()),
-    vscode.commands.registerCommand('rcmake.selectPreset', selectPreset),
-    vscode.commands.registerCommand('rcmake.syncCompileCommands', () => syncCompileCommands(output)),
-    vscode.debug.registerDebugConfigurationProvider('rcmake', new RcmakeDebugConfigurationProvider()),
-    vscode.debug.registerDebugAdapterDescriptorFactory('rcmake', debugFactory),
+    vscode.commands.registerCommand('wefti.restartLsp', () => lsp.restart()),
+    vscode.commands.registerCommand('wefti.selectPreset', selectPreset),
+    vscode.commands.registerCommand('wefti.syncCompileCommands', () => syncCompileCommands(output)),
+    vscode.debug.registerDebugConfigurationProvider('wefti', new WeftiDebugConfigurationProvider()),
+    vscode.debug.registerDebugAdapterDescriptorFactory('wefti', debugFactory),
     vscode.debug.onDidTerminateDebugSession((session) => debugFactory.release(session.id)),
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('rcmake.lspPath') || event.affectsConfiguration('rcmake.executablePath')) {
+      if (event.affectsConfiguration('wefti.lspPath') || event.affectsConfiguration('wefti.executablePath')) {
         void lsp.restart();
-      } else if (event.affectsConfiguration('rcmake')) {
+      } else if (event.affectsConfiguration('wefti')) {
         void lsp.pushSettings();
         refreshStatus();
       }
@@ -69,12 +69,12 @@ export function deactivate(): Thenable<void> | undefined {
 
 function renderStatus(item: vscode.StatusBarItem, state: LspState): void {
   const preset = serverSettings().configurePreset;
-  const label = preset ? `rcmake: ${preset}` : 'rcmake';
+  const label = preset ? `wefti: ${preset}` : 'wefti';
   const failed = state.kind === 'missing' || state.kind === 'failed';
   const icon = failed ? '$(error)' : state.kind === 'running' ? '$(check)' : state.kind === 'starting' ? '$(loading~spin)' : '$(circle-slash)';
   item.text = `${icon} ${label}`;
   item.tooltip = failed ? `${state.reason} Select to restart.` : `Language server ${state.kind}. Select a configure preset.`;
-  item.command = failed || state.kind === 'stopped' ? 'rcmake.restartLsp' : 'rcmake.selectPreset';
+  item.command = failed || state.kind === 'stopped' ? 'wefti.restartLsp' : 'wefti.selectPreset';
   item.backgroundColor = failed ? new vscode.ThemeColor('statusBarItem.errorBackground') : undefined;
 }
 
@@ -84,15 +84,15 @@ async function reportMissingBinary(reason: string): Promise<void> {
   const retry = 'Retry';
   const command =
     process.platform === 'win32'
-      ? 'irm https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.ps1 | iex'
-      : 'curl -fsSL https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.sh | bash';
-  const choice = await vscode.window.showErrorMessage(`${reason} To install rcmake, run: ${command}`, install, configure, retry);
+      ? 'irm https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.ps1 | iex'
+      : 'curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash';
+  const choice = await vscode.window.showErrorMessage(`${reason} To install wefti, run: ${command}`, install, configure, retry);
   if (choice === install) {
     await vscode.env.openExternal(vscode.Uri.parse(INSTALL_GUIDE));
   } else if (choice === configure) {
-    await vscode.commands.executeCommand('workbench.action.openSettings', 'rcmake.lspPath');
+    await vscode.commands.executeCommand('workbench.action.openSettings', 'wefti.lspPath');
   } else if (choice === retry) {
-    await vscode.commands.executeCommand('rcmake.restartLsp');
+    await vscode.commands.executeCommand('wefti.restartLsp');
   }
 }
 
@@ -150,7 +150,7 @@ async function selectPreset(): Promise<void> {
       ? vscode.ConfigurationTarget.WorkspaceFolder
       : vscode.ConfigurationTarget.Workspace;
     await vscode.workspace
-      .getConfiguration('rcmake', folder.uri)
+      .getConfiguration('wefti', folder.uri)
       .update('configurePreset', picked.preset || undefined, target);
   }
 }
@@ -184,7 +184,7 @@ async function syncCompileCommands(output: vscode.OutputChannel): Promise<void> 
   output.appendLine(`> ${[cli.command, ...args].join(' ')}`);
 
   const code = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: 'Rcmake: configure', cancellable: true },
+    { location: vscode.ProgressLocation.Notification, title: 'Wefti: configure', cancellable: true },
     (_progress, token) =>
       new Promise<number | null>((resolve) => {
         const child = spawn(cli.command, args, { cwd: folder.uri.fsPath, stdio: ['ignore', 'pipe', 'pipe'] });

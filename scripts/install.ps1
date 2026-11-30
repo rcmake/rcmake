@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [string]$Version = 'latest',
-    [string]$Prefix = $(if ($env:LOCALAPPDATA) { "$env:LOCALAPPDATA\rcmake" } else { '' }),
+    [string]$Prefix = $(if ($env:LOCALAPPDATA) { "$env:LOCALAPPDATA\wefti" } else { '' }),
     [string]$Archive = '',
     [switch]$AliasCmake,
     [switch]$Force,
@@ -18,24 +18,24 @@ function Show-Usage {
 Usage: install.ps1 [-Version <version>] [-Prefix <dir>] [-Archive <path>] [-AliasCmake] [-Force]
        install.ps1 -Uninstall [-Prefix <dir>]
 
-Install rcmake.exe, rcmake-lsp.exe, and rcmake-verify.exe into <Prefix>\bin, the bundled CMake 4.5.1
+Install wefti.exe, wefti-lsp.exe, and wefti-verify.exe into <Prefix>\bin, the bundled CMake 4.5.1
 data into <Prefix>\share\cmake-4.5, licences and third-party notices into
-<Prefix>\share\doc\rcmake, and the PowerShell completion script into
-<Prefix>\share\rcmake\completions\rcmake.ps1 when present in the archive.
-The default Prefix is %LOCALAPPDATA%\rcmake.
+<Prefix>\share\doc\wefti, and the PowerShell completion script into
+<Prefix>\share\wefti\completions\wefti.ps1 when present in the archive.
+The default Prefix is %LOCALAPPDATA%\wefti.
 
 Options:
   -Version <ver>     Release version such as v0.2.2 or 0.2.2 (default: latest).
-  -Prefix <dir>      Installation root (default: %LOCALAPPDATA%\rcmake).
+  -Prefix <dir>      Installation root (default: %LOCALAPPDATA%\wefti).
   -Archive <path>    Install a local .zip archive. The script checks
                      <path>.sha256 if that file exists.
   -AliasCmake        Also create cmake.exe, ctest.exe, cpack.exe, and ccmake.exe
-                     aliases from rcmake.exe (hardlink, falling back to copy).
+                     aliases from wefti.exe (hardlink, falling back to copy).
   -Force             Allow replacement of unmarked share\cmake-4.5 data.
                      With -AliasCmake, also replace existing aliases.
-  -Uninstall         Remove rcmake.exe, rcmake-lsp.exe, rcmake-verify.exe, rcmake-owned aliases,
-                     managed share\cmake-4.5 data, share\doc\rcmake, and
-                     share\rcmake\completions\rcmake.ps1 from Prefix.
+  -Uninstall         Remove wefti.exe, wefti-lsp.exe, wefti-verify.exe, wefti-owned aliases,
+                     managed share\cmake-4.5 data, share\doc\wefti, and
+                     share\wefti\completions\wefti.ps1 from Prefix.
   -Help              Show this help.
 
 Requirements: Windows PowerShell 5.1 or PowerShell 7+.
@@ -78,11 +78,11 @@ function Get-FileSha256OrNull {
     }
 }
 
-function Test-RcmakeAlias {
+function Test-WeftiAlias {
     param(
         [Parameter(Mandatory)][string]$AliasPath,
-        [Parameter(Mandatory)][string]$RcmakePath,
-        [AllowNull()][string]$RcmakeHash,
+        [Parameter(Mandatory)][string]$WeftiPath,
+        [AllowNull()][string]$WeftiHash,
         [AllowNull()][string]$ShimHash = $null
     )
     $item = Get-ItemOrNull -Path $AliasPath
@@ -95,13 +95,13 @@ function Test-RcmakeAlias {
     }
     if ($isReparse -and $null -ne $item.PSObject.Properties['Target']) {
         $targets = @($item.Target)
-        $rcmakeFull = [IO.Path]::GetFullPath($RcmakePath)
+        $weftiFull = [IO.Path]::GetFullPath($WeftiPath)
         foreach ($target in $targets) {
             if ($null -eq $target) {
                 continue
             }
             $targetText = $target.ToString()
-            if ($targetText -ieq 'rcmake.exe' -or $targetText -ieq '.\rcmake.exe') {
+            if ($targetText -ieq 'wefti.exe' -or $targetText -ieq '.\wefti.exe') {
                 return $true
             }
             try {
@@ -110,7 +110,7 @@ function Test-RcmakeAlias {
                 } else {
                     [IO.Path]::GetFullPath([IO.Path]::Combine((Split-Path -Parent $AliasPath), $targetText))
                 }
-                if ($resolvedTarget -ieq $rcmakeFull) {
+                if ($resolvedTarget -ieq $weftiFull) {
                     return $true
                 }
             } catch {
@@ -118,14 +118,14 @@ function Test-RcmakeAlias {
             }
         }
     }
-    if ($item.PSIsContainer -or ([string]::IsNullOrEmpty($RcmakeHash) -and [string]::IsNullOrEmpty($ShimHash))) {
+    if ($item.PSIsContainer -or ([string]::IsNullOrEmpty($WeftiHash) -and [string]::IsNullOrEmpty($ShimHash))) {
         return $false
     }
     $aliasHash = Get-FileSha256OrNull -Path $AliasPath
     if ([string]::IsNullOrEmpty($aliasHash)) {
         return $false
     }
-    if (-not [string]::IsNullOrEmpty($RcmakeHash) -and ($aliasHash -ceq $RcmakeHash)) {
+    if (-not [string]::IsNullOrEmpty($WeftiHash) -and ($aliasHash -ceq $WeftiHash)) {
         return $true
     }
     return (-not [string]::IsNullOrEmpty($ShimHash)) -and ($aliasHash -ceq $ShimHash)
@@ -233,7 +233,7 @@ function Assert-ArchiveChecksum {
     $expected = @($entries | Where-Object { $_.Name -ceq $archiveName } | ForEach-Object { $_.Hash })
     $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $ArchivePath).Hash.ToLowerInvariant()
     if (@($expected).Count -ne 1 -or $expected[0] -cne $actual) {
-        if ($archiveName -cmatch '^rcmake-(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.+-]+)?)-(?:x86_64|aarch64)-pc-windows-msvc\.zip$') {
+        if ($archiveName -cmatch '^wefti-(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.+-]+)?)-(?:x86_64|aarch64)-pc-windows-msvc\.zip$') {
             Stop-Install "SHA-256 mismatch for release v$($Matches[1]), archive $archiveName."
         }
         Stop-Install "SHA-256 mismatch for archive $archiveName."
@@ -241,7 +241,7 @@ function Assert-ArchiveChecksum {
     Write-Host "Verified the SHA-256 checksum of $archiveName."
 }
 
-function Expand-RcmakeArchive {
+function Expand-WeftiArchive {
     param(
         [Parameter(Mandatory)][string]$ArchivePath,
         [Parameter(Mandatory)][string]$StageDir
@@ -293,9 +293,9 @@ function Expand-RcmakeArchive {
 
             $relParts = @($parts[1..($parts.Length - 1)])
             $relPosix = $relParts -join '/'
-            $isBinary = ($relPosix -ceq 'bin/rcmake.exe') -or ($relPosix -ceq 'bin/rcmake-lsp.exe') -or ($relPosix -ceq 'bin/rcmake-verify.exe') -or ($relPosix -ceq 'bin/cmake.exe') -or ($relPosix -ceq 'bin/ctest.exe') -or ($relPosix -ceq 'bin/cpack.exe') -or ($relPosix -ceq 'bin/ccmake.exe')
+            $isBinary = ($relPosix -ceq 'bin/wefti.exe') -or ($relPosix -ceq 'bin/wefti-lsp.exe') -or ($relPosix -ceq 'bin/wefti-verify.exe') -or ($relPosix -ceq 'bin/cmake.exe') -or ($relPosix -ceq 'bin/ctest.exe') -or ($relPosix -ceq 'bin/cpack.exe') -or ($relPosix -ceq 'bin/ccmake.exe')
             $isData = ($relPosix -ceq 'share/cmake-4.5') -or $relPosix.StartsWith('share/cmake-4.5/', [StringComparison]::Ordinal)
-            $isCompletion = ($relPosix -ceq 'share/rcmake/completions/rcmake.ps1')
+            $isCompletion = ($relPosix -ceq 'share/wefti/completions/wefti.ps1')
             $isDocFile = ($relPosix -ceq 'LICENSE-APACHE') -or ($relPosix -ceq 'LICENSE-MIT') -or ($relPosix -ceq 'THIRD_PARTY_NOTICES.md')
             $isLicenceDir = ($relPosix -ceq 'third_party/licences') -or $relPosix.StartsWith('third_party/licences/', [StringComparison]::Ordinal)
             if (-not ($isBinary -or $isData -or $isCompletion -or $isDocFile -or $isLicenceDir)) {
@@ -305,7 +305,7 @@ function Expand-RcmakeArchive {
                 Stop-Install "Invalid archive entry '$rawName'."
             }
 
-            $destParts = if ($isDocFile -or $isLicenceDir) { @('share', 'doc', 'rcmake') + $relParts } else { $relParts }
+            $destParts = if ($isDocFile -or $isLicenceDir) { @('share', 'doc', 'wefti') + $relParts } else { $relParts }
             $relNative = $destParts -join [IO.Path]::DirectorySeparatorChar
             $destPath = [IO.Path]::GetFullPath((Join-Path $StageDir $relNative))
             if (-not $destPath.StartsWith($fullStage, [StringComparison]::OrdinalIgnoreCase)) {
@@ -464,14 +464,14 @@ if ([string]::IsNullOrWhiteSpace($Prefix)) {
 $prefixFull = Resolve-FullPath -Path $Prefix
 $binDir = Join-Path $prefixFull 'bin'
 $dataDir = Join-Path (Join-Path $prefixFull 'share') 'cmake-4.5'
-$dataMarkerName = '.rcmake-managed'
-$docDir = Join-Path (Join-Path (Join-Path $prefixFull 'share') 'doc') 'rcmake'
-$docManifestPath = Join-Path $docDir '.rcmake-manifest'
-$completionDir = Join-Path (Join-Path (Join-Path $prefixFull 'share') 'rcmake') 'completions'
-$completionPath = Join-Path $completionDir 'rcmake.ps1'
-$rcmakePath = Join-Path $binDir 'rcmake.exe'
-$lspPath = Join-Path $binDir 'rcmake-lsp.exe'
-$verifyPath = Join-Path $binDir 'rcmake-verify.exe'
+$dataMarkerName = '.wefti-managed'
+$docDir = Join-Path (Join-Path (Join-Path $prefixFull 'share') 'doc') 'wefti'
+$docManifestPath = Join-Path $docDir '.wefti-manifest'
+$completionDir = Join-Path (Join-Path (Join-Path $prefixFull 'share') 'wefti') 'completions'
+$completionPath = Join-Path $completionDir 'wefti.ps1'
+$weftiPath = Join-Path $binDir 'wefti.exe'
+$lspPath = Join-Path $binDir 'wefti-lsp.exe'
+$verifyPath = Join-Path $binDir 'wefti-verify.exe'
 $tools = @('cmake.exe', 'ctest.exe', 'cpack.exe', 'ccmake.exe')
 
 function Get-MarkerSha256 {
@@ -513,7 +513,7 @@ if ($Uninstall) {
     }
 
     # Pre-flight validate all directory ancestors and manifest targets before removing any file.
-    Assert-DirectoryAncestors -TargetPath $rcmakePath -PrefixRoot $prefixFull -RejectReparseUnder $prefixFull
+    Assert-DirectoryAncestors -TargetPath $weftiPath -PrefixRoot $prefixFull -RejectReparseUnder $prefixFull
     Assert-DirectoryAncestors -TargetPath $lspPath -PrefixRoot $prefixFull -RejectReparseUnder $prefixFull
     Assert-DirectoryAncestors -TargetPath $dataDir -PrefixRoot $prefixFull -RejectReparseUnder $prefixFull
     Assert-DirectoryAncestors -TargetPath $docDir -PrefixRoot $prefixFull -RejectReparseUnder $prefixFull
@@ -542,17 +542,17 @@ if ($Uninstall) {
     }
 
     $removed = @()
-    $rcmakeHash = Get-FileSha256OrNull -Path $rcmakePath
+    $weftiHash = Get-FileSha256OrNull -Path $weftiPath
     $shimHash = Get-MarkerSha256 -MarkerPath (Join-Path $dataDir $dataMarkerName) -Key 'shim_sha256'
     foreach ($tool in $tools) {
         $aliasPath = Join-Path $binDir $tool
-        if (Test-RcmakeAlias -AliasPath $aliasPath -RcmakePath $rcmakePath -RcmakeHash $rcmakeHash -ShimHash $shimHash) {
+        if (Test-WeftiAlias -AliasPath $aliasPath -WeftiPath $weftiPath -WeftiHash $weftiHash -ShimHash $shimHash) {
             Remove-Item -LiteralPath $aliasPath -Force
             $removed += $aliasPath
         }
     }
 
-    foreach ($binaryPath in @($rcmakePath, $lspPath, $verifyPath)) {
+    foreach ($binaryPath in @($weftiPath, $lspPath, $verifyPath)) {
         $item = Get-ItemOrNull -Path $binaryPath
         if ($null -ne $item -and -not $item.PSIsContainer) {
             Remove-Item -LiteralPath $binaryPath -Force
@@ -563,7 +563,7 @@ if ($Uninstall) {
     if (Test-Path -LiteralPath $dataDir -PathType Container) {
         $cmakePath = Join-Path $binDir 'cmake.exe'
         if (-not (Test-ManagedData -Path $dataDir)) {
-            Write-Host "Kept $dataDir because it has no rcmake ownership marker."
+            Write-Host "Kept $dataDir because it has no wefti ownership marker."
         } elseif ($null -ne (Get-ItemOrNull -Path $cmakePath)) {
             Write-Host "Kept $dataDir because $cmakePath is another CMake installation."
         } else {
@@ -634,7 +634,7 @@ if ($Uninstall) {
     }
 
     if (@($removed).Count -eq 0) {
-        Write-Host "Found no rcmake installation in $prefixFull."
+        Write-Host "Found no wefti installation in $prefixFull."
     } else {
         Write-Host 'Removed:'
         foreach ($item in $removed) {
@@ -642,10 +642,10 @@ if ($Uninstall) {
         }
     }
 
-    $cacheDir = if ($env:RCMAKE_CACHE_DIR) {
-        $env:RCMAKE_CACHE_DIR
+    $cacheDir = if ($env:WEFTI_CACHE_DIR) {
+        $env:WEFTI_CACHE_DIR
     } elseif ($env:LOCALAPPDATA) {
-        Join-Path (Join-Path $env:LOCALAPPDATA 'rcmake') 'cache'
+        Join-Path (Join-Path $env:LOCALAPPDATA 'wefti') 'cache'
     } else {
         ''
     }
@@ -660,13 +660,13 @@ if ($Archive -and $PSBoundParameters.ContainsKey('Version')) {
 }
 
 # Pre-check all alias collisions before downloading or writing anything.
-# A partial alias set would run a mix of rcmake and another CMake.
-$existingRcmakeHash = Get-FileSha256OrNull -Path $rcmakePath
+# A partial alias set would run a mix of wefti and another CMake.
+$existingWeftiHash = Get-FileSha256OrNull -Path $weftiPath
 $existingShimHash = Get-MarkerSha256 -MarkerPath (Join-Path $dataDir $dataMarkerName) -Key 'shim_sha256'
 $existingOwnedAliases = @()
 foreach ($tool in $tools) {
     $aliasPath = Join-Path $binDir $tool
-    if (Test-RcmakeAlias -AliasPath $aliasPath -RcmakePath $rcmakePath -RcmakeHash $existingRcmakeHash -ShimHash $existingShimHash) {
+    if (Test-WeftiAlias -AliasPath $aliasPath -WeftiPath $weftiPath -WeftiHash $existingWeftiHash -ShimHash $existingShimHash) {
         $existingOwnedAliases += $tool
     }
 }
@@ -690,7 +690,7 @@ if ($AliasCmake) {
     }
     if (@($blocked).Count -gt 0 -and -not $Force) {
         $lines = @(
-            'These files exist and are not owned by rcmake:'
+            'These files exist and are not owned by wefti:'
         ) + @($blocked | ForEach-Object { "  $_" }) + @(
             'Run again with -Force to replace them, or omit -AliasCmake.'
             'The installer changed nothing.'
@@ -699,7 +699,7 @@ if ($AliasCmake) {
     }
 }
 
-$releases = 'https://github.com/rcmake/rcmake/releases'
+$releases = 'https://github.com/wefti/wefti/releases'
 $versionPattern = '^[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.+-]+)?$'
 
 if (-not $Archive -and $Version -ne 'latest') {
@@ -709,7 +709,7 @@ if (-not $Archive -and $Version -ne 'latest') {
     }
 }
 
-$downloadWork = Join-Path ([IO.Path]::GetTempPath()) ("rcmake-download-" + [Guid]::NewGuid().ToString('N'))
+$downloadWork = Join-Path ([IO.Path]::GetTempPath()) ("wefti-download-" + [Guid]::NewGuid().ToString('N'))
 $stageWork = $null
 try {
     $archivePath = ''
@@ -738,7 +738,7 @@ try {
                 Stop-Install "Could not download $checksumUrl ($($_.Exception.Message)). If no release is published yet, clone the repository and build from source with scripts/stage.sh (or scripts/install.sh --from-source on Linux or macOS)."
             }
             $target = Select-ReleaseTarget -Target (Get-WindowsReleaseTarget) -ChecksumPath $checksumPath
-            $archiveRegex = "^rcmake-[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.+-]+)?-$([regex]::Escape($target))\.zip$"
+            $archiveRegex = "^wefti-[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.+-]+)?-$([regex]::Escape($target))\.zip$"
             $entries = Read-ChecksumEntries -ChecksumPath $checksumPath
             $matched = @($entries | Where-Object { $_.Name -cmatch $archiveRegex })
             if (@($matched).Count -ne 1) {
@@ -758,7 +758,7 @@ try {
                 Stop-Install "Could not download $sumsUrl ($($_.Exception.Message)). If no release is published yet, clone the repository and build from source with scripts/stage.sh (or scripts/install.sh --from-source on Linux or macOS)."
             }
             $target = Select-ReleaseTarget -Target (Get-WindowsReleaseTarget) -ChecksumPath $checksumPath
-            $archiveName = "rcmake-$cleanVersion-$target.zip"
+            $archiveName = "wefti-$cleanVersion-$target.zip"
             $archiveUrl = "$releases/download/$tag/$archiveName"
         }
 
@@ -776,18 +776,18 @@ try {
     }
 
     New-Item -ItemType Directory -Path $prefixFull -Force | Out-Null
-    $stageWork = Join-Path $prefixFull ('.rcmake-install-' + [Guid]::NewGuid().ToString('N'))
+    $stageWork = Join-Path $prefixFull ('.wefti-install-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $stageWork -Force | Out-Null
 
-    Expand-RcmakeArchive -ArchivePath $archivePath -StageDir $stageWork
+    Expand-WeftiArchive -ArchivePath $archivePath -StageDir $stageWork
 
-    $stagedBin = Join-Path (Join-Path $stageWork 'bin') 'rcmake.exe'
+    $stagedBin = Join-Path (Join-Path $stageWork 'bin') 'wefti.exe'
     if (-not (Test-Path -LiteralPath $stagedBin -PathType Leaf)) {
-        Stop-Install 'Missing bin/rcmake.exe in the archive.'
+        Stop-Install 'Missing bin/wefti.exe in the archive.'
     }
-    $stagedLsp = Join-Path (Join-Path $stageWork 'bin') 'rcmake-lsp.exe'
+    $stagedLsp = Join-Path (Join-Path $stageWork 'bin') 'wefti-lsp.exe'
     $hasLsp = Test-Path -LiteralPath $stagedLsp -PathType Leaf
-    $stagedVerify = Join-Path (Join-Path $stageWork 'bin') 'rcmake-verify.exe'
+    $stagedVerify = Join-Path (Join-Path $stageWork 'bin') 'wefti-verify.exe'
     $hasVerify = Test-Path -LiteralPath $stagedVerify -PathType Leaf
     $stagedShims = @{}
     $stagedShimSha256 = $null
@@ -800,9 +800,9 @@ try {
             }
         }
     }
-    $stagedCompletion = Join-Path (Join-Path (Join-Path (Join-Path $stageWork 'share') 'rcmake') 'completions') 'rcmake.ps1'
+    $stagedCompletion = Join-Path (Join-Path (Join-Path (Join-Path $stageWork 'share') 'wefti') 'completions') 'wefti.ps1'
     $hasCompletion = Test-Path -LiteralPath $stagedCompletion -PathType Leaf
-    $stagedDoc = Join-Path (Join-Path (Join-Path $stageWork 'share') 'doc') 'rcmake'
+    $stagedDoc = Join-Path (Join-Path (Join-Path $stageWork 'share') 'doc') 'wefti'
     $stagedDocFiles = @()
     if (Test-Path -LiteralPath $stagedDoc -PathType Container) {
         $stagedDocPrefix = [IO.Path]::GetFullPath($stagedDoc).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
@@ -824,7 +824,7 @@ try {
         }
     }
 
-    $markerContent = "Managed by rcmake.`n"
+    $markerContent = "Managed by wefti.`n"
     if ($hasVerify) {
         $stagedVerifySha256 = (Get-FileHash -LiteralPath $stagedVerify -Algorithm SHA256).Hash.ToLowerInvariant()
         $markerContent += "verify_sha256=$stagedVerifySha256`n"
@@ -835,37 +835,37 @@ try {
     [IO.File]::WriteAllText((Join-Path $stagedData $dataMarkerName), $markerContent)
     $stagedVersionOutput = & $stagedBin --version
     if ($LASTEXITCODE -ne 0) {
-        Stop-Install "Staged rcmake.exe failed --version check (exit code $LASTEXITCODE)."
+        Stop-Install "Staged wefti.exe failed --version check (exit code $LASTEXITCODE)."
     }
-    $stagedRcmakeVer = Get-VersionToken -Lines $stagedVersionOutput -PrefixName 'rcmake'
+    $stagedWeftiVer = Get-VersionToken -Lines $stagedVersionOutput -PrefixName 'wefti'
     if ($hasVerify) {
-        if ([string]::IsNullOrEmpty($stagedRcmakeVer)) {
-            Stop-Install 'Staged rcmake.exe --version did not report a version.'
+        if ([string]::IsNullOrEmpty($stagedWeftiVer)) {
+            Stop-Install 'Staged wefti.exe --version did not report a version.'
         }
         $stagedVerifyOutput = & $stagedVerify --version
         if ($LASTEXITCODE -ne 0) {
-            Stop-Install "Staged rcmake-verify.exe failed --version check (exit code $LASTEXITCODE)."
+            Stop-Install "Staged wefti-verify.exe failed --version check (exit code $LASTEXITCODE)."
         }
-        $stagedVerifyVer = Get-VersionToken -Lines $stagedVerifyOutput -PrefixName 'rcmake-verify'
+        $stagedVerifyVer = Get-VersionToken -Lines $stagedVerifyOutput -PrefixName 'wefti-verify'
         if ([string]::IsNullOrEmpty($stagedVerifyVer)) {
-            Stop-Install 'Staged rcmake-verify.exe --version did not report a version.'
+            Stop-Install 'Staged wefti-verify.exe --version did not report a version.'
         }
-        if ($stagedVerifyVer -cne $stagedRcmakeVer) {
-            Stop-Install "Staged rcmake-verify.exe version ($stagedVerifyVer) does not match rcmake.exe version ($stagedRcmakeVer)."
+        if ($stagedVerifyVer -cne $stagedWeftiVer) {
+            Stop-Install "Staged wefti-verify.exe version ($stagedVerifyVer) does not match wefti.exe version ($stagedWeftiVer)."
         }
     }
 
     # Validate all destination paths and parent directories before modifying any installed file.
-    Assert-DirectoryAncestors -TargetPath $rcmakePath -PrefixRoot $prefixFull
+    Assert-DirectoryAncestors -TargetPath $weftiPath -PrefixRoot $prefixFull
     Assert-DirectoryAncestors -TargetPath $dataDir -PrefixRoot $prefixFull
     if (-not $Force -and $null -ne (Get-ItemOrNull -Path $dataDir) -and -not (Test-ManagedData -Path $dataDir)) {
-        Stop-Install "$dataDir has no rcmake ownership marker. Another CMake installation may own it. Use -Prefix <separate-dir> or -Force to replace the data."
+        Stop-Install "$dataDir has no wefti ownership marker. Another CMake installation may own it. Use -Prefix <separate-dir> or -Force to replace the data."
     }
     if ($hasCompletion) {
         Assert-DirectoryAncestors -TargetPath $completionPath -PrefixRoot $prefixFull
     }
     foreach ($checkTarget in @(
-        @{ Path = $rcmakePath; Present = $true },
+        @{ Path = $weftiPath; Present = $true },
         @{ Path = $lspPath; Present = $hasLsp },
         @{ Path = $verifyPath; Present = $hasVerify },
         @{ Path = $completionPath; Present = $hasCompletion }
@@ -930,7 +930,7 @@ try {
         }
     }
 
-    $hadPriorRcmake = ($null -ne (Get-ItemOrNull -Path $rcmakePath)) -or (Test-ManagedData -Path $dataDir)
+    $hadPriorWefti = ($null -ne (Get-ItemOrNull -Path $weftiPath)) -or (Test-ManagedData -Path $dataDir)
     $priorVerifySha256 = $null
     $priorMarkerPath = Join-Path $dataDir $dataMarkerName
     $priorMarkerItem = Get-ItemOrNull -Path $priorMarkerPath
@@ -952,9 +952,9 @@ try {
         & $backupDestination $dataDir
         Move-Item -LiteralPath $stagedData -Destination $dataDir
 
-        & $backupDestination $rcmakePath
-        Move-Item -LiteralPath $stagedBin -Destination $rcmakePath -Force
-        $installed += $rcmakePath
+        & $backupDestination $weftiPath
+        Move-Item -LiteralPath $stagedBin -Destination $weftiPath -Force
+        $installed += $weftiPath
 
         if ($hasLsp) {
             & $backupDestination $lspPath
@@ -966,7 +966,7 @@ try {
             & $backupDestination $verifyPath
             Move-Item -LiteralPath $stagedVerify -Destination $verifyPath -Force
             $installed += $verifyPath
-        } elseif ($hadPriorRcmake -and -not [string]::IsNullOrEmpty($priorVerifySha256)) {
+        } elseif ($hadPriorWefti -and -not [string]::IsNullOrEmpty($priorVerifySha256)) {
             $oldVerifyItem = Get-ItemOrNull -Path $verifyPath
             if ($null -ne $oldVerifyItem -and -not $oldVerifyItem.PSIsContainer -and -not ($oldVerifyItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                 $oldVerifySha256 = (Get-FileHash -LiteralPath $verifyPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -983,10 +983,10 @@ try {
             & $backupDestination $aliasPath
             if ($stagedShims.ContainsKey($tool)) {
                 Move-Item -LiteralPath $stagedShims[$tool] -Destination $aliasPath -Force
-                $installed += "$aliasPath -> rcmake.exe (shim)"
+                $installed += "$aliasPath -> wefti.exe (shim)"
             } else {
-                $mode = Install-AliasExecutable -SourcePath $rcmakePath -AliasPath $aliasPath
-                $installed += "$aliasPath -> rcmake.exe ($mode)"
+                $mode = Install-AliasExecutable -SourcePath $weftiPath -AliasPath $aliasPath
+                $installed += "$aliasPath -> wefti.exe ($mode)"
             }
         }
         $installed += $dataDir
@@ -1043,25 +1043,25 @@ try {
             $installed += $completionPath
         }
 
-        $versionOutput = & $rcmakePath --version
+        $versionOutput = & $weftiPath --version
         if ($LASTEXITCODE -ne 0) {
-            Stop-Install "Installed rcmake.exe failed --version check (exit code $LASTEXITCODE)."
+            Stop-Install "Installed wefti.exe failed --version check (exit code $LASTEXITCODE)."
         }
-        $installedRcmakeVer = Get-VersionToken -Lines $versionOutput -PrefixName 'rcmake'
+        $installedWeftiVer = Get-VersionToken -Lines $versionOutput -PrefixName 'wefti'
         if ($hasVerify) {
-            if ([string]::IsNullOrEmpty($installedRcmakeVer)) {
-                Stop-Install 'Installed rcmake.exe --version did not report a version.'
+            if ([string]::IsNullOrEmpty($installedWeftiVer)) {
+                Stop-Install 'Installed wefti.exe --version did not report a version.'
             }
             $verifyOutput = & $verifyPath --version
             if ($LASTEXITCODE -ne 0) {
-                Stop-Install "Installed rcmake-verify.exe failed --version check (exit code $LASTEXITCODE)."
+                Stop-Install "Installed wefti-verify.exe failed --version check (exit code $LASTEXITCODE)."
             }
-            $installedVerifyVer = Get-VersionToken -Lines $verifyOutput -PrefixName 'rcmake-verify'
+            $installedVerifyVer = Get-VersionToken -Lines $verifyOutput -PrefixName 'wefti-verify'
             if ([string]::IsNullOrEmpty($installedVerifyVer)) {
-                Stop-Install 'Installed rcmake-verify.exe --version did not report a version.'
+                Stop-Install 'Installed wefti-verify.exe --version did not report a version.'
             }
-            if ($installedVerifyVer -cne $installedRcmakeVer) {
-                Stop-Install "Installed rcmake-verify.exe version ($installedVerifyVer) does not match rcmake.exe version ($installedRcmakeVer)."
+            if ($installedVerifyVer -cne $installedWeftiVer) {
+                Stop-Install "Installed wefti-verify.exe version ($installedVerifyVer) does not match wefti.exe version ($installedWeftiVer)."
             }
         }
     } catch {
@@ -1091,9 +1091,9 @@ try {
         }
         throw
     }
-    $displayName = 'rcmake'
+    $displayName = 'wefti'
     foreach ($line in @($versionOutput | ForEach-Object { $_.ToString() })) {
-        if ($line.ToLowerInvariant().StartsWith('rcmake ')) {
+        if ($line.ToLowerInvariant().StartsWith('wefti ')) {
             $displayName = $line.ToLowerInvariant()
             break
         }
@@ -1103,7 +1103,7 @@ try {
         Write-Host "  $item"
     }
     if ($removedStaleVerify) {
-        Write-Host "Removed previous $verifyPath because this archive omits rcmake-verify.exe."
+        Write-Host "Removed previous $verifyPath because this archive omits wefti-verify.exe."
     }
 } finally {
     if ($stageWork -and (Test-Path -LiteralPath $stageWork)) {
@@ -1137,10 +1137,10 @@ if (-not $onPath) {
         $firstDir = Normalize-PathEntry -Entry (Split-Path -Parent $firstCmake.Source)
         if ($firstDir -ine $binNormalized) {
             Write-Host ''
-            Write-Host "$($firstCmake.Source) comes before $(Join-Path $binDir 'cmake.exe') on PATH. Put $binDir first to use rcmake as cmake:"
+            Write-Host "$($firstCmake.Source) comes before $(Join-Path $binDir 'cmake.exe') on PATH. Put $binDir first to use wefti as cmake:"
             Write-Host "  $addPathCommand"
         }
     }
 }
 
-Write-Host 'Run rcmake --version to check the installation.'
+Write-Host 'Run wefti --version to check the installation.'

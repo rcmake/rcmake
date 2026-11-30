@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Unit tests for verify_polish.py, shell completions, and the rcmake man page."""
+"""Unit tests for verify_polish.py, shell completions, and the wefti man page."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 VERIFY_POLISH_PATH = ROOT / "conformance" / "cases" / "cli-ux" / "verify_polish.py"
 COMPLETIONS_DIR = ROOT / "completions"
-MAN_PAGE = ROOT / "docs" / "man" / "rcmake.1"
+MAN_PAGE = ROOT / "docs" / "man" / "wefti.1"
 
 
 def _load_verify_polish():
@@ -73,13 +73,13 @@ class VerifyPolishUnitTests(unittest.TestCase):
         bad_strict = vp.CommandCapture(
             returncode=1,
             stdout="",
-            stderr="/proj/CMakeLists.txt:0: RCMAKE_HERMETIC_READ: Read outside allowed roots (/bin/cmake)\n",
+            stderr="/proj/CMakeLists.txt:0: WEFTI_HERMETIC_READ: Read outside allowed roots (/bin/cmake)\n",
         )
         bad_warn = vp.CommandCapture(
             returncode=0,
             stdout="",
             stderr=(
-                "CMakeLists.txt:0: RCMAKE_HERMETIC_READ: /stage/share/cmake-4.5/Modules/CMake.cmake\n"
+                "CMakeLists.txt:0: WEFTI_HERMETIC_READ: /stage/share/cmake-4.5/Modules/CMake.cmake\n"
                 "Additional hermetic violations omitted: 2005.\n"
             ),
         )
@@ -92,8 +92,8 @@ class VerifyPolishUnitTests(unittest.TestCase):
             returncode=0,
             stdout="-- Configuring done\n",
             stderr=(
-                "CMakeLists.txt:3: RCMAKE_HERMETIC_ENV: Undeclared env RCMAKE_UX_POLISH_UNDECLARED_ENV\n"
-                "CMakeLists.txt:4: RCMAKE_HERMETIC_READ: Read outside allowed roots (/etc/hosts)\n"
+                "CMakeLists.txt:3: WEFTI_HERMETIC_ENV: Undeclared env WEFTI_UX_POLISH_UNDECLARED_ENV\n"
+                "CMakeLists.txt:4: WEFTI_HERMETIC_READ: Read outside allowed roots (/etc/hosts)\n"
             ),
         )
         passed = vp.eval_hermetic(good_strict, good_warn)
@@ -121,13 +121,13 @@ class VerifyPolishUnitTests(unittest.TestCase):
 
         good_help = vp.CommandCapture(
             returncode=0,
-            stdout="Usage: rcmake-lsp [options]\n",
+            stdout="Usage: wefti-lsp [options]\n",
             stderr="",
             elapsed_seconds=0.05,
         )
         good_ver = vp.CommandCapture(
             returncode=0,
-            stdout="rcmake-lsp 0.1.0\n",
+            stdout="wefti-lsp 0.1.0\n",
             stderr="",
             elapsed_seconds=0.04,
         )
@@ -144,7 +144,7 @@ class VerifyPolishUnitTests(unittest.TestCase):
                 "          At CMakeLists.txt:8 (target_link_libraries)\n"
                 "          Called from CMakeLists.txt\n"
             ),
-            stderr="Partial configure. Rcmake denied 5 subprocess requests.\n",
+            stderr="Partial configure. Wefti denied 5 subprocess requests.\n",
         )
         bad_filter = vp.CommandCapture(returncode=0, stdout='No match for "-O2" in app.\n', stderr="")
         bad_typo = vp.CommandCapture(returncode=1, stdout="No match for apq.\n", stderr="")
@@ -292,7 +292,7 @@ class VerifyPolishUnitTests(unittest.TestCase):
             returncode=0,
             stdout="",
             stderr=(
-                "Rcmake profile: 120 ms\n"
+                "Wefti profile: 120 ms\n"
                 f"          {em}           {em}          {em}        {em}  parse\n"
                 f"          {em}           {em}          {em}        {em}  probes\n"
             ),
@@ -300,7 +300,7 @@ class VerifyPolishUnitTests(unittest.TestCase):
         bad_html = (
             "<style>:root[data-theme=\"dark\"] { --bar: #aecfe8; --dim: #d3dce6; }"
             ".phase rect {} .listfile rect {} .macro rect {} .function rect {}</style>"
-            "<header><h1>Rcmake profile</h1></header>"
+            "<header><h1>Wefti profile</h1></header>"
             "<script>const capacity = Math.floor((width - 10) / 8);"
             f"text.textContent = chars.slice(0, head).join('') + '{el}' + suffix.join('');</script>"
         )
@@ -313,11 +313,11 @@ class VerifyPolishUnitTests(unittest.TestCase):
         good_cap = vp.CommandCapture(
             returncode=0,
             stdout="",
-            stderr="rcmake profile: 120 ms invocation wall time\neval  110 ms  10 ms  1\n",
+            stderr="wefti profile: 120 ms invocation wall time\neval  110 ms  10 ms  1\n",
         )
         good_html = (
             "<style>:root[data-theme=\"dark\"] { --bar: #aecfe8; --dim: #24303d; }</style>"
-            "<header><h1>rcmake profile</h1><span id=\"wall-time\">120 ms</span></header>"
+            "<header><h1>wefti profile</h1><span id=\"wall-time\">120 ms</span></header>"
             "<div class=\"legend\"><span>phase</span><span>listfile</span><span>builtin</span></div>"
             "<script>const capacity = Math.floor((width - 10) / 6.5);"
             f"if (node.kind === 'listfile') text.textContent = chars.slice(0, head).join('') + '{el}' + suffix.join('');</script>"
@@ -326,11 +326,11 @@ class VerifyPolishUnitTests(unittest.TestCase):
         self.assertTrue(passed.passed, passed.failures)
 
     def test_branding_eval(self) -> None:
-        bad_help = vp.CommandCapture(returncode=0, stdout="Usage\n  cmake [options]\nRcmake extensions\n", stderr="")
-        bad_prof = vp.CommandCapture(returncode=0, stdout="", stderr="Rcmake profile: 10 ms\n")
-        bad_html = "<title>Rcmake profile</title><h1>Rcmake profile</h1>"
-        bad_exp_help = vp.CommandCapture(returncode=0, stdout="rcmake explain\n", stderr="")
-        bad_exp_run = vp.CommandCapture(returncode=0, stdout="", stderr="Rcmake denied 2 subprocess requests.\n")
+        bad_help = vp.CommandCapture(returncode=0, stdout="Usage\n  cmake [options]\nWefti extensions\n", stderr="")
+        bad_prof = vp.CommandCapture(returncode=0, stdout="", stderr="Wefti profile: 10 ms\n")
+        bad_html = "<title>Wefti profile</title><h1>Wefti profile</h1>"
+        bad_exp_help = vp.CommandCapture(returncode=0, stdout="wefti explain\n", stderr="")
+        bad_exp_run = vp.CommandCapture(returncode=0, stdout="", stderr="Wefti denied 2 subprocess requests.\n")
         bad_missing = vp.CommandCapture(
             returncode=1,
             stdout="",
@@ -340,14 +340,14 @@ class VerifyPolishUnitTests(unittest.TestCase):
         self.assertFalse(failed.passed)
         self.assertEqual(len(failed.failures), 4)
 
-        good_help = vp.CommandCapture(returncode=0, stdout="Usage\n  rcmake [options]\nrcmake extensions\n", stderr="")
-        good_prof = vp.CommandCapture(returncode=0, stdout="", stderr="rcmake profile: 10 ms\n")
-        good_html = "<title>rcmake profile</title><h1>rcmake profile</h1>"
+        good_help = vp.CommandCapture(returncode=0, stdout="Usage\n  wefti [options]\nwefti extensions\n", stderr="")
+        good_prof = vp.CommandCapture(returncode=0, stdout="", stderr="wefti profile: 10 ms\n")
+        good_html = "<title>wefti profile</title><h1>wefti profile</h1>"
         good_exp_run = vp.CommandCapture(returncode=0, stdout="app\n", stderr="")
         good_missing = vp.CommandCapture(
             returncode=1,
             stdout="",
-            stderr="The source directory does not exist. Run 'rcmake --help' for usage.\n",
+            stderr="The source directory does not exist. Run 'wefti --help' for usage.\n",
         )
         passed = vp.eval_branding(good_help, good_prof, good_html, bad_exp_help, good_exp_run, good_missing, good_missing)
         self.assertTrue(passed.passed, passed.failures)
@@ -363,7 +363,7 @@ class CompletionsAndManPageTests(unittest.TestCase):
         self.assertNotIn(vp.EM_DASH, text)
 
     def test_bash_completion_syntax_and_flags(self) -> None:
-        bash_file = COMPLETIONS_DIR / "rcmake.bash"
+        bash_file = COMPLETIONS_DIR / "wefti.bash"
         self.assertTrue(bash_file.is_file())
         text = bash_file.read_text(encoding="utf-8")
         self.assertIn("SPDX-License-Identifier: MIT OR Apache-2.0", text)
@@ -393,10 +393,10 @@ class CompletionsAndManPageTests(unittest.TestCase):
             # Functional completion check for both unsplit and COMP_WORDBREAKS-split '=' forms.
             probe = (
                 f'source "{bash_file.as_posix()}"\n'
-                'COMP_WORDS=(rcmake --diagnostics=); COMP_CWORD=1; _rcmake_completions; echo "A:${COMPREPLY[*]}"\n'
-                'COMP_WORDS=(rcmake --diagnostics = ""); COMP_CWORD=3; _rcmake_completions; echo "B:${COMPREPLY[*]}"\n'
-                'COMP_WORDS=(rcmake --fetch-lock = f); COMP_CWORD=3; _rcmake_completions; echo "C:${COMPREPLY[*]}"\n'
-                'COMP_WORDS=(rcmake explain app --color = ""); COMP_CWORD=5; _rcmake_completions; echo "D:${COMPREPLY[*]}"\n'
+                'COMP_WORDS=(wefti --diagnostics=); COMP_CWORD=1; _wefti_completions; echo "A:${COMPREPLY[*]}"\n'
+                'COMP_WORDS=(wefti --diagnostics = ""); COMP_CWORD=3; _wefti_completions; echo "B:${COMPREPLY[*]}"\n'
+                'COMP_WORDS=(wefti --fetch-lock = f); COMP_CWORD=3; _wefti_completions; echo "C:${COMPREPLY[*]}"\n'
+                'COMP_WORDS=(wefti explain app --color = ""); COMP_CWORD=5; _wefti_completions; echo "D:${COMPREPLY[*]}"\n'
             )
             func_res = subprocess.run([bash, "-c", probe], capture_output=True, text=True, check=False)
             self.assertEqual(func_res.returncode, 0, func_res.stderr)
@@ -406,10 +406,10 @@ class CompletionsAndManPageTests(unittest.TestCase):
             self.assertIn("D:auto always never", func_res.stdout)
 
     def test_zsh_completion_syntax_and_flags(self) -> None:
-        zsh_file = COMPLETIONS_DIR / "_rcmake"
+        zsh_file = COMPLETIONS_DIR / "_wefti"
         self.assertTrue(zsh_file.is_file())
         text = zsh_file.read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("#compdef rcmake\n"))
+        self.assertTrue(text.startswith("#compdef wefti\n"))
         self.assertIn("SPDX-License-Identifier: MIT OR Apache-2.0", text)
         self.assertNotIn(vp.EM_DASH, text)
         for token in (
@@ -421,7 +421,7 @@ class CompletionsAndManPageTests(unittest.TestCase):
             "(warn strict)",
             "--no-probe-cache",
             "--profile=-",
-            "_rcmake_explain",
+            "_wefti_explain",
         ):
             self.assertIn(token, text)
         for bogus in ("--diagnostics=plain", "--diagnostics=auto", "--cache-dir"):
@@ -433,8 +433,8 @@ class CompletionsAndManPageTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stderr)
 
     def test_fish_and_powershell_completions(self) -> None:
-        fish_file = COMPLETIONS_DIR / "rcmake.fish"
-        ps1_file = COMPLETIONS_DIR / "rcmake.ps1"
+        fish_file = COMPLETIONS_DIR / "wefti.fish"
+        ps1_file = COMPLETIONS_DIR / "wefti.ps1"
         readme_file = COMPLETIONS_DIR / "README.md"
         for path in (fish_file, ps1_file, readme_file):
             self.assertTrue(path.is_file(), f"Missing {path}")
@@ -449,10 +449,10 @@ class CompletionsAndManPageTests(unittest.TestCase):
         self.assertIn("-l fetch-lock", fish_text)
         self.assertIn("-l hermetic", fish_text)
         self.assertIn("-l no-probe-cache", fish_text)
-        self.assertIn("__rcmake_in_mode explain", fish_text)
+        self.assertIn("__wefti_in_mode explain", fish_text)
 
         ps1_text = ps1_file.read_text(encoding="utf-8")
-        self.assertIn("Register-ArgumentCompleter -Native -CommandName rcmake", ps1_text)
+        self.assertIn("Register-ArgumentCompleter -Native -CommandName wefti", ps1_text)
         _check_powershell_delimiters(ps1_text)
 
     def test_man_page_lint_and_sections(self) -> None:
@@ -472,15 +472,15 @@ class CompletionsAndManPageTests(unittest.TestCase):
         ):
             self.assertIn(section, text)
         for topic in (
-            "rcmake explain",
+            "wefti explain",
             "diagnostics=cmake",
             "hermetic",
             "fetch-lock=off",
             "no-probe-cache",
-            "RCMAKE_CACHE_DIR",
+            "WEFTI_CACHE_DIR",
             "ctest",
             "cpack",
-            "rcmake-lsp",
+            "wefti-lsp",
         ):
             self.assertIn(topic, text)
         for bogus in ("--diagnostics=plain", "--diagnostics=auto", "--cache-dir", "\\-\\-cache-dir"):

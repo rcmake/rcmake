@@ -1,0 +1,21 @@
+[package]
+name = "wefti-presets"
+description = "CMake Presets schema v13 loader, inheritance resolver, condition evaluator, and macro expander."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+indexmap.workspace = true
+wefti-base.workspace = true
+wefti-diag.workspace = true
+wefti-host.workspace = true
+wefti-json.workspace = true
+wefti-regex.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

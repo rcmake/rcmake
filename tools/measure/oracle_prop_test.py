@@ -31,7 +31,7 @@ except ImportError:
     from _proc import run_process as _run_process
 
 ORACLE_VERSION = "4.5.1"
-DEFAULT_WORK_DIR = Path("/tmp/rcmake-proptest-work")
+DEFAULT_WORK_DIR = Path("/tmp/wefti-proptest-work")
 DEFAULT_REPORT_NAME = "differential-fuzz.json"
 SCRIPT = "case.cmake"
 CONFIGURE = "CMakeLists.txt"
@@ -125,28 +125,28 @@ def resolve_output_paths(out: Path | None, out_dir: Path | None) -> tuple[Path, 
 
 
 def resolve_identity(
-    rcmake_bin: Path,
-    rcmake_sha: str | None = None,
+    wefti_bin: Path,
+    wefti_sha: str | None = None,
     expected_binary_sha256: str | None = None,
 ) -> dict[str, str]:
     """Compute binary_sha256 and optional commit identity metadata for the report."""
-    actual_digest = sha256_file(rcmake_bin)
+    actual_digest = sha256_file(wefti_bin)
     if expected_binary_sha256 is not None:
         expected = validate_sha256(expected_binary_sha256, "--binary-sha256")
         if actual_digest != expected:
             raise ValueError(
-                f"{rcmake_bin} SHA-256 {actual_digest} does not match --binary-sha256 {expected}."
+                f"{wefti_bin} SHA-256 {actual_digest} does not match --binary-sha256 {expected}."
             )
     metadata: dict[str, str] = {"binary_sha256": actual_digest}
     sha: str | None = None
-    if rcmake_sha is not None:
-        sha = validate_sha(rcmake_sha, "--rcmake-sha")
+    if wefti_sha is not None:
+        sha = validate_sha(wefti_sha, "--wefti-sha")
     else:
         env_sha = os.environ.get("GITHUB_SHA", "").strip()
         if env_sha and SHA_HEX.fullmatch(env_sha):
             sha = env_sha.lower()
     if sha is not None:
-        metadata["rcmake_sha"] = sha
+        metadata["wefti_sha"] = sha
         metadata["release_commit"] = sha
         metadata["commit"] = sha
     return metadata
@@ -172,8 +172,8 @@ def clean_environment() -> dict[str, str]:
     env = dict(os.environ, LC_ALL="C", NO_COLOR="1", CLICOLOR_FORCE="0",
                CMAKE_COLOR_DIAGNOSTICS="OFF")
     for key in tuple(env):
-        if key.startswith("RCMAKE_ORACLE_") or key in {
-            "RCMAKE_DIAGNOSTICS", "RCMAKE_EXEC_LOG", "RCMAKE_PROFILE", "RCMAKE_ORACLE_MODE",
+        if key.startswith("WEFTI_ORACLE_") or key in {
+            "WEFTI_DIAGNOSTICS", "WEFTI_EXEC_LOG", "WEFTI_PROFILE", "WEFTI_ORACLE_MODE",
         }:
             del env[key]
     return env
@@ -529,8 +529,8 @@ def normalize(value: str, directory: Path, binary: Path) -> str:
     tools: set[str] = set()
     for path in tool_paths:
         tools.add(str(path))
-        if path.stem.lower() in {"cmake", "rcmake"}:
-            for name in ("cmake", "rcmake"):
+        if path.stem.lower() in {"cmake", "wefti"}:
+            for name in ("cmake", "wefti"):
                 sibling = path.with_name(f"{name}{path.suffix}")
                 tools.add(str(sibling))
                 if sibling.exists():
@@ -608,16 +608,16 @@ def succeeded(outcome: dict) -> bool:
             and not outcome["error"] and not dry["error"])
 
 
-def differences(oracle: dict, rcmake: dict) -> tuple[str, ...]:
+def differences(oracle: dict, wefti: dict) -> tuple[str, ...]:
     """List the fields that differ between engines."""
-    return tuple(key for key in sorted(oracle.keys() | rcmake.keys())
-                 if oracle.get(key) != rcmake.get(key))
+    return tuple(key for key in sorted(oracle.keys() | wefti.keys())
+                 if oracle.get(key) != wefti.get(key))
 
 
-def minimize(case: Case, compare, oracle: dict, rcmake: dict) -> tuple[Case, dict, dict]:
+def minimize(case: Case, compare, oracle: dict, wefti: dict) -> tuple[Case, dict, dict]:
     """Remove command groups while the oracle succeeds and the difference persists."""
-    wanted = differences(oracle, rcmake)
-    rcmake_exit = (rcmake["returncode"], rcmake["error"])
+    wanted = differences(oracle, wefti)
+    wefti_exit = (wefti["returncode"], wefti["error"])
     width = 2
     while case.units:
         chunk = (len(case.units) + width - 1) // width
@@ -626,30 +626,30 @@ def minimize(case: Case, compare, oracle: dict, rcmake: dict) -> tuple[Case, dic
             candidate = replace(case, units=units)
             left, right = compare(candidate)
             if (succeeded(left) and differences(left, right) == wanted
-                    and (right["returncode"], right["error"]) == rcmake_exit):
-                case, oracle, rcmake = candidate, left, right
+                    and (right["returncode"], right["error"]) == wefti_exit):
+                case, oracle, wefti = candidate, left, right
                 width = max(2, width - 1)
                 break
         else:
             if width >= len(case.units):
                 break
             width = min(width * 2, len(case.units))
-    return case, oracle, rcmake
+    return case, oracle, wefti
 
 
-def save_repro(root: Path, case: Case, oracle: dict, rcmake: dict) -> Path:
+def save_repro(root: Path, case: Case, oracle: dict, wefti: dict) -> Path:
     """Save a reduced program under a content-based directory name."""
     digest = hashlib.sha256(case.program.encode()).hexdigest()[:16]
     directory = root / f"{case.family}-{digest}"
     directory.mkdir(parents=True, exist_ok=True)
     write_case(case, directory)
-    write_json(directory / "outcomes.json", {"oracle": oracle, "rcmake": rcmake})
+    write_json(directory / "outcomes.json", {"oracle": oracle, "wefti": wefti})
     return directory
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rcmake-bin", required=True, type=Path, help="Path to staged Rcmake.")
+    parser.add_argument("--wefti-bin", required=True, type=Path, help="Path to staged Wefti.")
     parser.add_argument("--cases", type=int, default=1000, help="Number of cases to run.")
     parser.add_argument("--seed", type=int, default=42, help="Seed for program generation.")
     parser.add_argument(
@@ -661,12 +661,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Directory for the JSON report (differential-fuzz.json) and reproducers.",
     )
     parser.add_argument(
-        "--rcmake-sha", "--release-commit", "--commit", dest="rcmake_sha", default=None,
-        help="Optional Git commit SHA for the verified Rcmake binary.",
+        "--wefti-sha", "--release-commit", "--commit", dest="wefti_sha", default=None,
+        help="Optional Git commit SHA for the verified Wefti binary.",
     )
     parser.add_argument(
         "--binary-sha256", default=None,
-        help="Optional expected 64-character SHA-256 hex digest for --rcmake-bin.",
+        help="Optional expected 64-character SHA-256 hex digest for --wefti-bin.",
     )
     parser.add_argument(
         "--configure-interval", type=int, default=CONFIGURE_INTERVAL,
@@ -682,12 +682,12 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         out_path, repro_root = resolve_output_paths(args.out, args.out_dir)
-        rcmake_bin = executable(args.rcmake_bin)
-        identity = resolve_identity(rcmake_bin, args.rcmake_sha, args.binary_sha256)
-        oracle_bin = executable(os.environ["RCMAKE_ORACLE_CMAKE"])
+        wefti_bin = executable(args.wefti_bin)
+        identity = resolve_identity(wefti_bin, args.wefti_sha, args.binary_sha256)
+        oracle_bin = executable(os.environ["WEFTI_ORACLE_CMAKE"])
         ninja = executable(shutil.which("ninja") or "ninja")
         env = clean_environment()
-        env["RCMAKE_ORACLE_MODE"] = "1"
+        env["WEFTI_ORACLE_MODE"] = "1"
         args.work_dir.mkdir(parents=True, exist_ok=True)
         counts = Counter({"pass": 0, "fail": 0, "oracle_error": 0})
         records = []
@@ -702,7 +702,7 @@ def main(argv: list[str] | None = None) -> int:
             def cached_compare(configure, units):
                 case = Case("", units, configure)
                 return tuple(evaluate(case, binary, ninja, work / "case", args.timeout, env)
-                             for binary in (oracle_bin, rcmake_bin))
+                             for binary in (oracle_bin, wefti_bin))
 
             def compare(case):
                 return cached_compare(case.configure, case.units)
@@ -710,8 +710,8 @@ def main(argv: list[str] | None = None) -> int:
             for index, case_seed, case in generate_cases(
                 args.seed, args.cases, configure_interval=args.configure_interval,
             ):
-                oracle, rcmake = compare(case)
-                fields = differences(oracle, rcmake)
+                oracle, wefti = compare(case)
+                fields = differences(oracle, wefti)
                 row = {"index": index, "case_seed": case_seed, "family": case.family,
                        "mode": "configure" if case.configure else "script"}
                 status = "pass"
@@ -719,14 +719,14 @@ def main(argv: list[str] | None = None) -> int:
                     status = "oracle_error"
                 elif fields:
                     status = "fail"
-                    reduced, left, right = minimize(case, compare, oracle, rcmake)
+                    reduced, left, right = minimize(case, compare, oracle, wefti)
                     if reduced != case:
-                        row["original"] = str(save_repro(repro_root / "original", case, oracle, rcmake))
-                    case, oracle, rcmake = reduced, left, right
+                        row["original"] = str(save_repro(repro_root / "original", case, oracle, wefti))
+                    case, oracle, wefti = reduced, left, right
                 row["status"] = status
                 if status != "pass":
                     row["differences"] = list(fields)
-                    row["repro"] = str(save_repro(repro_root, case, oracle, rcmake))
+                    row["repro"] = str(save_repro(repro_root, case, oracle, wefti))
                 counts[status] += 1
                 records.append(row)
                 if index % 100 == 0 or index == args.cases:
@@ -735,7 +735,7 @@ def main(argv: list[str] | None = None) -> int:
             **identity,
             "oracle_version": ORACLE_VERSION,
             "seed": args.seed, "total": args.cases, "oracle_bin": str(oracle_bin),
-            "rcmake_bin": str(rcmake_bin), "ninja_bin": str(ninja), "counts": dict(counts),
+            "wefti_bin": str(wefti_bin), "ninja_bin": str(ninja), "counts": dict(counts),
             "cases": records,
         }
         write_json(out_path, report)

@@ -1,6 +1,6 @@
 extern "C" int hip_kernel_val();
-extern "C" int rcmake_mock_hip_runtime();
+extern "C" int wefti_mock_hip_runtime();
 
 int main() {
-  return (hip_kernel_val() == 92 && rcmake_mock_hip_runtime() == 77) ? 0 : 1;
+  return (hip_kernel_val() == 92 && wefti_mock_hip_runtime() == 77) ? 0 : 1;
 }

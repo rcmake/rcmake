@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Compare the staged Rcmake binary with CMake 4.5.1 using upstream RunCMake.
+"""Compare the staged Wefti binary with CMake 4.5.1 using upstream RunCMake.
 
 Source env/env.sh before use. The upstream driver runs all assertions on each
 binary in a separate temporary copy of the source tree. Use --json to keep
@@ -11,7 +11,7 @@ profiles use the test commands that upstream CMake registers with CTest. The
 original groups and the core portion of the wide profile keep their legacy
 settings on POSIX hosts.
 
-The score includes cases that pass with CMake 4.5.1 and the Rcmake debugger
+The score includes cases that pass with CMake 4.5.1 and the Wefti debugger
 cases that run on the verified capability branch. A missing case fails the
 comparison. Use --min-pass-rate to allow ordinary case failures within a
 required pass rate. Exit status 1 means the comparison failed the case gate.
@@ -404,7 +404,7 @@ HELPERS = {
 }
 TEST_ENVIRONMENT = (
     "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES",
-    "SDKROOT", "DEVELOPER_DIR", "RCMAKE_VENDORED_DATA_ROOT", "APPIMAGE_EXTRACT_AND_RUN",
+    "SDKROOT", "DEVELOPER_DIR", "WEFTI_VENDORED_DATA_ROOT", "APPIMAGE_EXTRACT_AND_RUN",
 )
 EXTENDED_ENVIRONMENT = (
     "JAVA_HOME", "RUSTUP_HOME", "CARGO_HOME", "CC", "CXX", "FC",
@@ -544,7 +544,7 @@ def _cache_matches(fixture_build, source, generator, expected_stamp):
     """Return True when an existing fixture build tree matches source, generator, and options."""
     cache_path = fixture_build / "CMakeCache.txt"
     ctest_file = fixture_build / "CTestTestfile.cmake"
-    stamp_path = fixture_build / ".rcmake-fixture-stamp"
+    stamp_path = fixture_build / ".wefti-fixture-stamp"
     if not (cache_path.is_file() and ctest_file.is_file() and stamp_path.is_file()):
         return False
     if stamp_path.read_text(encoding="utf-8", errors="replace").strip() != expected_stamp:
@@ -623,7 +623,7 @@ def checked_run(command, cwd, env, timeout):
 
 def companion(driver, name):
     """Find a tool that belongs to the oracle installation."""
-    return Path(os.environ.get(f"RCMAKE_ORACLE_{name.upper()}",
+    return Path(os.environ.get(f"WEFTI_ORACLE_{name.upper()}",
                                driver.with_name(name + EXE_SUFFIX)))
 
 
@@ -817,7 +817,7 @@ def read_internal_registrations(
         options.append(f"-DCMAKE_GENERATOR_INSTANCE={instance}")
 
     cache_path = fixture_build / "CMakeCache.txt"
-    stamp_path = fixture_build / ".rcmake-fixture-stamp"
+    stamp_path = fixture_build / ".wefti-fixture-stamp"
     expected_stamp = _fixture_cache_stamp(driver, source, generator, options, test_vars)
     if not _cache_matches(fixture_build, source, generator, expected_stamp):
         if cache_path.exists():
@@ -871,7 +871,7 @@ def read_internal_registrations(
         if requirement is not None:
             fixtures.update(requirement.fixture_targets)
     if fixtures:
-        build_jobs = os.environ.get("RCMAKE_EVAL_FIXTURE_BUILD_JOBS", "2").strip() or "2"
+        build_jobs = os.environ.get("WEFTI_EVAL_FIXTURE_BUILD_JOBS", "2").strip() or "2"
         checked_run([
             driver, "--build", fixture_build, "--config", "Debug", "--parallel", build_jobs,
             "--target", *sorted(fixtures),
@@ -1044,8 +1044,8 @@ def run_suite(driver, target, source, build, wrapper, settings, env, timeout):
     }
     if source.name in EXTENDED_SUITES:
         if target == driver:
-            ctest = os.environ.get("RCMAKE_ORACLE_CTEST", driver.with_name("ctest"))
-            cpack = os.environ.get("RCMAKE_ORACLE_CPACK", driver.with_name("cpack"))
+            ctest = os.environ.get("WEFTI_ORACLE_CTEST", driver.with_name("ctest"))
+            cpack = os.environ.get("WEFTI_ORACLE_CPACK", driver.with_name("cpack"))
         else:
             ctest, cpack = build / "ctest", build / "cpack"
             ctest.symlink_to(target)
@@ -1212,7 +1212,7 @@ def debugger_branches(suite, reference, candidate):
         statuses.update(dict.fromkeys(enabled, "capability_excluded"))
         statuses.update({key: "passed" if candidate[key]["passed"] else "failed" for key in disabled})
         branches.append({"capability": "debugger", "registration": registration or None,
-                         "oracle": True, "rcmake": False})
+                         "oracle": True, "wefti": False})
     return statuses, branches
 
 
@@ -1236,7 +1236,7 @@ def compare(reference, candidate, *, branch_statuses=None):
             status = "passed" if actual["passed"] else "failed"
         results.append({
             "name": name, "occurrence": occurrence, "status": status,
-            "oracle": expected, "rcmake": actual,
+            "oracle": expected, "wefti": actual,
         })
     return results
 
@@ -1277,7 +1277,7 @@ def strict_case_issue(suite, row):
         if key in recorded:
             return "capability_branches"
         recorded[key] = case.get("status")
-        for lane, outcomes in (("oracle", reference), ("rcmake", candidate)):
+        for lane, outcomes in (("oracle", reference), ("wefti", candidate)):
             outcome = case.get(lane)
             if outcome is not None:
                 if not isinstance(outcome, dict) or type(outcome.get("passed")) is not bool:
@@ -1346,7 +1346,7 @@ def evaluate(
     inventory = report["suite_inventory"]
     # Use the physical path. CMake and some checks canonicalize /tmp on macOS.
     # On Windows, keep sandbox prefixes short to stay below MAX_PATH / CMAKE_OBJECT_PATH_MAX.
-    temp_base = os.environ.get("RCMAKE_EVAL_TEMP_DIR") or (None if os.name == "nt" else "/tmp")
+    temp_base = os.environ.get("WEFTI_EVAL_TEMP_DIR") or (None if os.name == "nt" else "/tmp")
     if temp_base is not None:
         Path(temp_base).mkdir(parents=True, exist_ok=True)
     temp_prefix = "rc-" if os.name == "nt" else "runcmake-eval-"
@@ -1387,7 +1387,7 @@ def evaluate(
         if {"CommandLine", "execute_process"}.intersection(suites, legacy):
             settings.update(prepare_helpers(source, work / "helpers", env, timeout))
         relative_source = source.relative_to(source.parents[1])
-        lanes = (("oracle", driver), ("rcmake", candidate))
+        lanes = (("oracle", driver), ("wefti", candidate))
         tools = {}
 
         def lane_root(lane):
@@ -1442,13 +1442,13 @@ def evaluate(
             return [run_lane(suite, lane, target) for lane, target in lanes]
 
         def record(suite, by_lane):
-            (reference, oracle_driver), (actual, rcmake_driver) = by_lane
+            (reference, oracle_driver), (actual, wefti_driver) = by_lane
             branch_statuses, branches = debugger_branches(suite, reference, actual)
             cases = compare(reference, actual, branch_statuses=branch_statuses)
             counts = case_counts(cases)
             results[suite] = {
                 **counts, "cases": cases,
-                "oracle_driver": oracle_driver, "rcmake_driver": rcmake_driver,
+                "oracle_driver": oracle_driver, "wefti_driver": wefti_driver,
             }
             if branches:
                 results[suite]["capability_branches"] = branches
@@ -1456,7 +1456,7 @@ def evaluate(
                 f"{suite:<32} {counts['passed']:>6} {counts['failed']:>6} {counts['total']:>6}"
                 f" {counts['reference_failed']:>9}", flush=True,
             )
-            for lane, metadata in (("oracle", oracle_driver), ("Rcmake", rcmake_driver)):
+            for lane, metadata in (("oracle", oracle_driver), ("Wefti", wefti_driver)):
                 if metadata["timed_out"]:
                     print(f"  {lane} exceeded the suite timeout.", flush=True)
                 elif not metadata["complete"] or metadata["driver_errors"]:
@@ -1466,10 +1466,10 @@ def evaluate(
             # Keep failure messages readable after the temporary directories are removed.
             suite_result = results[suite]
             for case in suite_result["cases"]:
-                for lane in ("oracle", "rcmake"):
+                for lane in ("oracle", "wefti"):
                     if case[lane] is not None:
                         case[lane]["detail"] = case[lane]["detail"].replace(str(work), "<sandbox>")
-            for lane in ("oracle_driver", "rcmake_driver"):
+            for lane in ("oracle_driver", "wefti_driver"):
                 for metadata in (suite_result[lane], *suite_result[lane].get("variants", {}).values()):
                     metadata["driver_errors"] = [
                         line.replace(str(work), "<sandbox>") for line in metadata["driver_errors"]
@@ -1549,35 +1549,35 @@ def _provenance_from_env():
 
 
 def case_status_issue(suite_name, case):
-    """Verify a recorded case status matches its recorded oracle and rcmake outcomes."""
+    """Verify a recorded case status matches its recorded oracle and wefti outcomes."""
     if not isinstance(case, dict):
         return "invalid case entry"
     status = case.get("status")
     if not isinstance(status, str):
         return "missing case status"
-    if "oracle" not in case and "rcmake" not in case:
+    if "oracle" not in case and "wefti" not in case:
         return None
     oracle = case.get("oracle")
-    rcmake = case.get("rcmake")
+    wefti = case.get("wefti")
     if status == "capability_excluded":
         if not (suite_name == "CommandLine" and isinstance(oracle, dict)
-                and oracle.get("passed") is True and rcmake is None):
+                and oracle.get("passed") is True and wefti is None):
             return f"invalid capability_excluded outcome on {case.get('name')!r}"
         return None
     if oracle is None:
-        if suite_name == "CommandLine" and isinstance(rcmake, dict):
-            expected = "passed" if rcmake.get("passed") is True else "failed"
+        if suite_name == "CommandLine" and isinstance(wefti, dict):
+            expected = "passed" if wefti.get("passed") is True else "failed"
             return None if status == expected else f"status {status!r} != {expected!r} on {case.get('name')!r}"
         return None if status == "no_reference" else f"status {status!r} != 'no_reference' on {case.get('name')!r}"
     if not isinstance(oracle, dict):
         return f"invalid oracle outcome on {case.get('name')!r}"
     if oracle.get("passed") is not True:
         return None if status == "reference_failed" else f"status {status!r} != 'reference_failed' on {case.get('name')!r}"
-    if rcmake is None:
+    if wefti is None:
         return None if status == "missing" else f"status {status!r} != 'missing' on {case.get('name')!r}"
-    if not isinstance(rcmake, dict):
-        return f"invalid rcmake outcome on {case.get('name')!r}"
-    expected = "passed" if rcmake.get("passed") is True else "failed"
+    if not isinstance(wefti, dict):
+        return f"invalid wefti outcome on {case.get('name')!r}"
+    expected = "passed" if wefti.get("passed") is True else "failed"
     return None if status == expected else f"status {status!r} != {expected!r} on {case.get('name')!r}"
 
 
@@ -1624,7 +1624,7 @@ def merge_shard_reports(reports, *, expected_shards=None, require_provenance=Fal
 
     first = parsed[0][1]
     profile = first.get("profile")
-    rcmake_sha = first.get("rcmake_sha")
+    wefti_sha = first.get("wefti_sha")
     tested_digest = first.get("tested_binary_sha256")
     tested_engine_digest = first.get("tested_engine_sha256")
     oracle_version = first.get("oracle_version")
@@ -1663,9 +1663,9 @@ def merge_shard_reports(reports, *, expected_shards=None, require_provenance=Fal
     for index, report in parsed:
         if report.get("profile") != profile:
             raise ValueError(f"Shard {index}/{shard_count} profile {report.get('profile')!r} != {profile!r}.")
-        if report.get("rcmake_sha") != rcmake_sha:
+        if report.get("wefti_sha") != wefti_sha:
             raise ValueError(
-                f"Shard {index}/{shard_count} rcmake_sha {report.get('rcmake_sha')!r} != {rcmake_sha!r}."
+                f"Shard {index}/{shard_count} wefti_sha {report.get('wefti_sha')!r} != {wefti_sha!r}."
             )
         if report.get("tested_binary_sha256") != tested_digest:
             raise ValueError(
@@ -1724,7 +1724,7 @@ def merge_shard_reports(reports, *, expected_shards=None, require_provenance=Fal
             row = suites[suite_name]
             if not isinstance(row, dict) or not isinstance(row.get("cases"), list):
                 raise ValueError(f"Shard {index}/{shard_count} suite {suite_name!r} is missing cases list.")
-            for lane in ("oracle_driver", "rcmake_driver"):
+            for lane in ("oracle_driver", "wefti_driver"):
                 driver_meta = row.get(lane)
                 if (not isinstance(driver_meta, dict) or driver_meta.get("complete") is not True
                         or driver_meta.get("timed_out") is True or bool(driver_meta.get("driver_errors"))):
@@ -1773,7 +1773,7 @@ def merge_shard_reports(reports, *, expected_shards=None, require_provenance=Fal
     merged_skips = [
         {"suite": name, "engine": lane, **skip}
         for name, suite in ordered_suites.items()
-        for lane in ("oracle", "rcmake")
+        for lane in ("oracle", "wefti")
         for skip in suite[f"{lane}_driver"].get("skips", [])
     ]
     merged_inventory = {
@@ -1791,12 +1791,12 @@ def merge_shard_reports(reports, *, expected_shards=None, require_provenance=Fal
         "profile": profile,
         "timeout_seconds": first.get("timeout_seconds"),
         "min_pass_rate": first.get("min_pass_rate"),
-        "rcmake_sha": rcmake_sha,
+        "wefti_sha": wefti_sha,
         "oracle_version": oracle_version or "4.5.1",
         "generator": first.get("generator"),
         "source": first.get("source"),
         "oracle": first.get("oracle"),
-        "rcmake": first.get("rcmake"),
+        "wefti": first.get("wefti"),
         "suite_inventory": merged_inventory,
         "suites": ordered_suites,
         "totals": totals,
@@ -1860,8 +1860,8 @@ def main():
     )
     binary = parser.add_mutually_exclusive_group()
     binary.add_argument(
-        "--rcmake-bin", "--bin", type=Path, metavar="PATH",
-        help="Use this Rcmake executable. The default is $RCMAKE_ROOT/target/stage/bin/cmake.",
+        "--wefti-bin", "--bin", type=Path, metavar="PATH",
+        help="Use this Wefti executable. The default is $WEFTI_ROOT/target/stage/bin/cmake.",
     )
     binary.add_argument("--stage", type=Path, nargs="?", const=False, metavar="DIRECTORY",
                         help="Use the cmake executable in this stage directory.")
@@ -1927,21 +1927,21 @@ def main():
                  "excluded_external": {}, "registration_generators": [],
                  "configured_generators": [], "suite_generators": {}}
     report = {"profile": args.profile, "timeout_seconds": timeout, "min_pass_rate": args.min_pass_rate,
-              "rcmake_sha": os.environ.get("GITHUB_SHA"), "oracle_version": "4.5.1",
+              "wefti_sha": os.environ.get("GITHUB_SHA"), "oracle_version": "4.5.1",
               "suite_inventory": inventory, "suites": {}}
     provenance = _provenance_from_env()
     if provenance:
         report["provenance"] = provenance
     try:
-        source_value = os.environ.get("RCMAKE_ORACLE_RUNCMAKE_DIR")
-        if source_value is None and "RCMAKE_ORACLE_SRC" in os.environ:
-            source_value = Path(os.environ["RCMAKE_ORACLE_SRC"]) / "Tests" / "RunCMake"
+        source_value = os.environ.get("WEFTI_ORACLE_RUNCMAKE_DIR")
+        if source_value is None and "WEFTI_ORACLE_SRC" in os.environ:
+            source_value = Path(os.environ["WEFTI_ORACLE_SRC"]) / "Tests" / "RunCMake"
         if source_value is None:
-            raise ValueError("Set RCMAKE_ORACLE_SRC or source env/env.sh.")
+            raise ValueError("Set WEFTI_ORACLE_SRC or source env/env.sh.")
         source = Path(source_value).resolve()
         report["source"] = str(source)
         if source.parts[-2:] != ("Tests", "RunCMake") or not (source / "RunCMake.cmake").is_file():
-            raise ValueError("RCMAKE_ORACLE_RUNCMAKE_DIR must select Tests/RunCMake in the CMake source tree.")
+            raise ValueError("WEFTI_ORACLE_RUNCMAKE_DIR must select Tests/RunCMake in the CMake source tree.")
         group = profile_suites(source, args.profile) if args.profile else SUITE_GROUPS[args.suite_group]
         full_suites = list(dict.fromkeys(
             suite for name in (args.suite or ["all"])
@@ -1972,32 +1972,32 @@ def main():
         if host and platform.system() != host:
             raise ValueError(f"The {args.profile} profile requires a {host} host. Use --list-suites to list its suites.")
 
-        driver = Path(os.environ["RCMAKE_ORACLE_CMAKE"]).absolute()
+        driver = Path(os.environ["WEFTI_ORACLE_CMAKE"]).absolute()
         report["oracle"] = str(driver)
-        candidate = args.rcmake_bin
+        candidate = args.wefti_bin
         if candidate is None:
             stage = args.stage
             if not stage:
-                stage = Path(os.environ["RCMAKE_ROOT"]) / "target" / "stage" / "bin"
+                stage = Path(os.environ["WEFTI_ROOT"]) / "target" / "stage" / "bin"
             elif (stage / "bin").is_dir():
                 stage /= "bin"
             candidate = stage / ("cmake" + EXE_SUFFIX)
         candidate = candidate.absolute()  # Keep the cmake symlink for multi-call dispatch.
-        report["rcmake"] = str(candidate)
+        report["wefti"] = str(candidate)
         version = subprocess.check_output([driver, "--version"], timeout=timeout, text=True).splitlines()
         if version[:1] != ["cmake version 4.5.1"]:
-            raise ValueError("RCMAKE_ORACLE_CMAKE must select CMake 4.5.1.")
+            raise ValueError("WEFTI_ORACLE_CMAKE must select CMake 4.5.1.")
         if not candidate.is_file() or not os.access(candidate, os.X_OK):
-            raise ValueError(f"Rcmake binary is missing or cannot run: {candidate}")
+            raise ValueError(f"Wefti binary is missing or cannot run: {candidate}")
         report["tested_binary_sha256"] = sha256_file(candidate)
-        engine_sibling = candidate.with_name("rcmake" + EXE_SUFFIX)
+        engine_sibling = candidate.with_name("wefti" + EXE_SUFFIX)
         if engine_sibling.is_file() and engine_sibling != candidate:
             engine_digest = sha256_file(engine_sibling)
             if engine_digest != report["tested_binary_sha256"]:
                 report["tested_engine_sha256"] = engine_digest
         fixture_build_dir = args.fixture_build_dir
-        if fixture_build_dir is None and os.environ.get("RCMAKE_EVAL_FIXTURE_BUILD_DIR"):
-            fixture_build_dir = Path(os.environ["RCMAKE_EVAL_FIXTURE_BUILD_DIR"])
+        if fixture_build_dir is None and os.environ.get("WEFTI_EVAL_FIXTURE_BUILD_DIR"):
+            fixture_build_dir = Path(os.environ["WEFTI_EVAL_FIXTURE_BUILD_DIR"])
         evaluate(suites, driver, candidate, source, timeout, args.profile, args.test_var,
                  args.timeout is None, report, jobs=args.jobs, registration_suites=full_suites,
                  fixture_build_dir=fixture_build_dir)
@@ -2019,13 +2019,13 @@ def main():
             name for name in inventory["included"]
             if name not in results or any(
                 not results[name][f"{lane}_driver"]["complete"] or results[name][f"{lane}_driver"]["driver_errors"]
-                for lane in ("oracle", "rcmake")
+                for lane in ("oracle", "wefti")
             )
         ]
         report.update(totals=totals, pass_rate_percent=rate, incomplete_suites=incomplete)
         report["skips"] = [
             {"suite": name, "engine": lane, **skip}
-            for name, suite in results.items() for lane in ("oracle", "rcmake")
+            for name, suite in results.items() for lane in ("oracle", "wefti")
             for skip in suite[f"{lane}_driver"].get("skips", [])
         ]
         if args.json and (not args.list or "error" in report):

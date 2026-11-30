@@ -1,0 +1,27 @@
+[package]
+name = "wefti-dap"
+description = "CMake 4.5.1 Debug Adapter Protocol (--debugger) server for wefti."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wefti-base.workspace = true
+wefti-diag.workspace = true
+wefti-eval.workspace = true
+wefti-host.workspace = true
+wefti-json.workspace = true
+wefti-model.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tokio = { version = "~1.48.0", default-features = false, features = ["net", "rt", "sync", "time"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# The transcript tests check that an attached debugger turns off incremental replay.
+wefti-eval = { workspace = true, features = ["replay"] }

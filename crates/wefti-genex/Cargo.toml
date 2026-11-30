@@ -1,0 +1,18 @@
+[package]
+name = "wefti-genex"
+description = "Generator expression parser, evaluator, and preprocess helpers for Wefti (ADR-006)."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wefti-base.workspace = true
+wefti-diag.workspace = true
+wefti-regex.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -31,18 +31,18 @@ jobs:
       - uses: actions/configure-pages@v5
       - name: Validate site assets
         run: |
-          for f in site/*.js site/wasm/rcmake_wasm.js; do
+          for f in site/*.js site/wasm/wefti_wasm.js; do
             node --check --input-type=module < "$f"
           done
-          test -s site/wasm/rcmake_wasm.wasm
+          test -s site/wasm/wefti_wasm.wasm
           python3 - <<'PY'
           import json
           from pathlib import Path
           import sys
 
-          wasm = Path("site/wasm/rcmake_wasm.wasm").read_bytes()
+          wasm = Path("site/wasm/wefti_wasm.wasm").read_bytes()
           if wasm[:8] != b"\x00asm\x01\x00\x00\x00":
-              sys.exit("site/wasm/rcmake_wasm.wasm is missing the WebAssembly v1 header.")
+              sys.exit("site/wasm/wefti_wasm.wasm is missing the WebAssembly v1 header.")
 
           latest = json.loads(Path("site/data/latest.json").read_text(encoding="utf-8"))
           schema = json.loads(Path("site/data/dashboard.schema.json").read_text(encoding="utf-8"))

@@ -90,14 +90,14 @@ remove = ["cmake/second.cmake"]
 id = "T03"
 name = "func-env"
 stage = "HB.1"
-description = "helper() reads $ENV{RCMAKE_TRAP}; changing the environment variable must re-run helper."
+description = "helper() reads $ENV{WEFTI_TRAP}; changing the environment variable must re-run helper."
 skip_reason = "Pending call-level replay and executed_calls/replayed_calls receipts (HB.1)."
 expect_executed = ["leaf/CMakeLists.txt"]
 expect_replayed = ["control/CMakeLists.txt"]
 expect_executed_calls = ["helper"]
 
 [trap.initial_env]
-RCMAKE_TRAP = "before"
+WEFTI_TRAP = "before"
 
 [trap.files]
 "CMakeLists.txt" = """\
@@ -109,7 +109,7 @@ add_subdirectory(leaf)
 """
 "cmake/helpers.cmake" = """\
 function(helper tgt)
-  target_compile_definitions(${tgt} PRIVATE "ENV_SEEN=$ENV{RCMAKE_TRAP}")
+  target_compile_definitions(${tgt} PRIVATE "ENV_SEEN=$ENV{WEFTI_TRAP}")
 endfunction()
 """
 "control/CMakeLists.txt" = "add_library(control STATIC control.c)\n"
@@ -121,7 +121,7 @@ helper(leaf)
 "leaf/leaf.c" = "int leaf_fn(void) { return 1; }\n"
 
 [trap.mutate.env]
-RCMAKE_TRAP = "after"
+WEFTI_TRAP = "after"
 
 [trap.expect_build_contains]
 "build.ninja" = ["ENV_SEEN=after"]

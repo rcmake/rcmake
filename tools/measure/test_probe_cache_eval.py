@@ -31,7 +31,7 @@ def _fake_executable(path: Path, body: str = "#!/bin/sh\nexit 0\n") -> Path:
 
 
 def _make_args(root: Path, **overrides) -> types.SimpleNamespace:
-    rcmake = _fake_executable(root / "bin/rcmake", "#!/bin/sh\necho 'cmake version 4.5.1'\necho 'rcmake 0.1.0'\n")
+    wefti = _fake_executable(root / "bin/wefti", "#!/bin/sh\necho 'cmake version 4.5.1'\necho 'wefti 0.1.0'\n")
     oracle = _fake_executable(root / "bin/cmake", "#!/bin/sh\necho 'cmake version 4.5.1'\n")
     compiler = _fake_executable(root / "bin/cc")
     cxx = _fake_executable(root / "bin/c++")
@@ -40,7 +40,7 @@ def _make_args(root: Path, **overrides) -> types.SimpleNamespace:
         '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "1.13.2"; exit 0; fi\necho "REAL:$*"\n',
     )
     defaults = {
-        "rcmake": rcmake,
+        "wefti": wefti,
         "oracle": oracle,
         "compiler": str(compiler),
         "cxx": str(cxx),
@@ -204,12 +204,12 @@ class CliAndReportFormattingTests(unittest.TestCase):
     def test_main_rejects_missing_args_same_output_paths_and_unknown_case(self):
         code, _, stderr = self.run_cli([])
         self.assertEqual(code, 2)
-        self.assertIn("--rcmake", stderr)
+        self.assertIn("--wefti", stderr)
 
         args = _make_args(self.root)
         same = self.root / "report.out"
         code, _, stderr = self.run_cli([
-            "--rcmake", str(args.rcmake),
+            "--wefti", str(args.wefti),
             "--oracle", str(args.oracle),
             "--cc", args.compiler,
             "--out-json", str(same),
@@ -219,7 +219,7 @@ class CliAndReportFormattingTests(unittest.TestCase):
         self.assertIn("different paths", stderr)
 
         code, _, stderr = self.run_cli([
-            "--rcmake", str(args.rcmake),
+            "--wefti", str(args.wefti),
             "--oracle", str(args.oracle),
             "--cc", args.compiler,
             "--case", "does-not-exist",
@@ -239,7 +239,7 @@ class CliAndReportFormattingTests(unittest.TestCase):
                 mock.patch.object(pce.shutil, "which", return_value=None),
             ):
                 code, _, stderr = self.run_cli([
-                    "--rcmake", "unavailable", "--oracle", "", "--cc", "",
+                    "--wefti", "unavailable", "--oracle", "", "--cc", "",
                     "--case", "memo-tmp-alias-write",
                     "--out-json", str(out_json), "--out-md", str(out_md),
                 ])
@@ -263,7 +263,7 @@ class CliAndReportFormattingTests(unittest.TestCase):
         def fake_version(cmd, *_a, **_kw):
             if str(cmd[0]) == str(args.oracle):
                 return {"returncode": 0, "error": None, "stdout": "cmake version 4.5.1\n", "stderr": ""}
-            return {"returncode": 0, "error": None, "stdout": "cmake version 4.5.1\nrcmake 0.1.0\n", "stderr": ""}
+            return {"returncode": 0, "error": None, "stdout": "cmake version 4.5.1\nwefti 0.1.0\n", "stderr": ""}
 
         prereq_spec = pce.CaseSpec(
             "same-inode-header-rewrite", "G3", "extended", "forced prereq skip", raise_prereq,
@@ -273,7 +273,7 @@ class CliAndReportFormattingTests(unittest.TestCase):
             mock.patch.object(pce, "run_command", side_effect=fake_version),
         ):
             code, _, stderr = self.run_cli([
-                "--rcmake", str(args.rcmake),
+                "--wefti", str(args.wefti),
                 "--oracle", str(args.oracle),
                 "--cc", args.compiler,
                 "--case", "same-inode-header-rewrite",
@@ -301,7 +301,7 @@ class CliAndReportFormattingTests(unittest.TestCase):
 
         with mock.patch.object(pce, "evaluate", side_effect=pass_with_platform_skip):
             code, _, stderr = self.run_cli([
-                "--rcmake", str(args.rcmake),
+                "--wefti", str(args.wefti),
                 "--oracle", str(args.oracle),
                 "--cc", args.compiler,
                 "--case", "cache-control,memo-tmp-alias-write",
@@ -356,7 +356,7 @@ class CliAndReportFormattingTests(unittest.TestCase):
 
         with mock.patch.object(pce, "evaluate", side_effect=fake_eval):
             code, _, stderr = self.run_cli([
-                "--rcmake", str(args.rcmake),
+                "--wefti", str(args.wefti),
                 "--oracle", str(args.oracle),
                 "--cc", args.compiler,
                 "--out-json", str(out_json),
@@ -393,7 +393,7 @@ class CliAndReportFormattingTests(unittest.TestCase):
 
         with mock.patch.object(pce, "evaluate", side_effect=fake_fail):
             code, _, _ = self.run_cli([
-                "--rcmake", str(args.rcmake),
+                "--wefti", str(args.wefti),
                 "--oracle", str(args.oracle),
                 "--cc", args.compiler,
                 "--case", "ninja-present",
@@ -413,7 +413,7 @@ class CliAndReportFormattingTests(unittest.TestCase):
         def fake_version(cmd, *_a, **_kw):
             if Path(cmd[0]) == args.oracle:
                 return {"returncode": 0, "stdout": "cmake version 4.5.1\n", "stderr": "", "error": None}
-            return {"returncode": 0, "stdout": "cmake version 4.5.1\nRcmake 0.1.0\n", "stderr": "", "error": None}
+            return {"returncode": 0, "stdout": "cmake version 4.5.1\nWefti 0.1.0\n", "stderr": "", "error": None}
 
         broken_control = pce.CaseSpec(
             "cache-control", "G3/G4", "baseline", "broken",
@@ -656,7 +656,7 @@ class ExtendedTrapBehaviorTests(unittest.TestCase):
             (published, 1, False, False, "Expected no published try_run entries"),
             ({}, 0, False, False, "Wrong compiler call count in the warm lane"),
             ({}, 1, True, False, "stale GITHUB_RUN_ID"),
-            ({}, 1, False, True, "stale RCMAKE_TRAP"),
+            ({}, 1, False, True, "stale WEFTI_TRAP"),
         ):
             case_root = self.root / f"re-{len(entries)}-{warm_calls}-{stale_inert}-{stale_trap}"
             args = _make_args(case_root)
@@ -665,7 +665,7 @@ class ExtendedTrapBehaviorTests(unittest.TestCase):
             def fake_raw(_args, case, name, env, *, oracle=False, **_kw):
                 build = case.root / name
                 build.mkdir(parents=True, exist_ok=True)
-                trap = env["RCMAKE_TRAP"]
+                trap = env["WEFTI_TRAP"]
                 run_id = env["GITHUB_RUN_ID"]
                 if stale_inert and name == "changed-inert" and not oracle:
                     run_id = "101"
@@ -740,7 +740,7 @@ class ExtendedTrapBehaviorTests(unittest.TestCase):
             row = {}
 
             def fake_raw(_args, case, name, env, *, oracle=False, **_kw):
-                seen_jobs[name] = env["RCMAKE_PROBE_JOBS"]
+                seen_jobs[name] = env["WEFTI_PROBE_JOBS"]
                 build = case.root / name
                 build.mkdir(parents=True, exist_ok=True)
                 effects = b"stage-1:1:1:1\nstage-2:1\n"
@@ -785,7 +785,7 @@ class ExtendedTrapBehaviorTests(unittest.TestCase):
             row = {}
 
             def fake_raw(_args, case, name, env, *, oracle=False, **_kw):
-                seen_jobs[name] = env["RCMAKE_PROBE_JOBS"]
+                seen_jobs[name] = env["WEFTI_PROBE_JOBS"]
                 build = case.root / name
                 build.mkdir(parents=True, exist_ok=True)
                 bad = leak_branch and name == "jobs8" and not oracle
@@ -820,7 +820,7 @@ def _write_prelude_stats(
     refusals: dict[str, int] | None = None,
     rerecords: int = 0,
 ) -> None:
-    target = build / "CMakeFiles/rcmake/prelude-stats.v1.json"
+    target = build / "CMakeFiles/wefti/prelude-stats.v1.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
         json.dumps({
@@ -896,8 +896,8 @@ class PreludeAndPlatformQueryTrapTests(unittest.TestCase):
                 if error_pattern is None:
                     pce.pq_journal(args, case_root, row)
                     self.assertEqual(row["check_count"], 3)
-                    self.assertNotIn("RCMAKE_NO_PLATFORM_QUERIES", seen_envs["with-l1"])
-                    self.assertEqual(seen_envs["without-l1"]["RCMAKE_NO_PLATFORM_QUERIES"], "1")
+                    self.assertNotIn("WEFTI_NO_PLATFORM_QUERIES", seen_envs["with-l1"])
+                    self.assertEqual(seen_envs["without-l1"]["WEFTI_NO_PLATFORM_QUERIES"], "1")
                 else:
                     with self.assertRaisesRegex(ValueError, error_pattern):
                         pce.pq_journal(args, case_root, row)
@@ -910,7 +910,7 @@ class PreludeAndPlatformQueryTrapTests(unittest.TestCase):
             row = {}
 
             def fake_raw(_args, case, name, env, *, oracle=False, no_cache=False, fresh=False, **_kw):
-                seen_modes[name] = (no_cache, fresh, env.get("RCMAKE_NO_PRELUDE_REUSE"))
+                seen_modes[name] = (no_cache, fresh, env.get("WEFTI_NO_PRELUDE_REUSE"))
                 build = case.root / name
                 build.mkdir(parents=True, exist_ok=True)
                 after = "0" if (stale_after and name == "cached" and not oracle) else "1"
@@ -1144,7 +1144,7 @@ class PreludeAndPlatformQueryTrapTests(unittest.TestCase):
                 if oracle:
                     v2 = "0"
                 else:
-                    c_info = Path(env["RCMAKE_VENDORED_DATA_ROOT"]) / "Modules/CMakeCInformation.cmake"
+                    c_info = Path(env["WEFTI_VENDORED_DATA_ROOT"]) / "Modules/CMakeCInformation.cmake"
                     v2 = "1" if "STORE_MODULE_V2" in c_info.read_text(encoding="utf-8") else "0"
                 if defect == "stale-run2" and name == "b-run2-cached":
                     v2 = "0"

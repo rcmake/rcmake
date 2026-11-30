@@ -22,12 +22,12 @@ DIST_SH = ROOT / "scripts" / "dist.sh"
 INSTALL_SH = ROOT / "scripts" / "install.sh"
 INSTALL_PS1 = ROOT / "scripts" / "install.ps1"
 EXTRA_SHARE_FILES = (
-    "share/man/man1/rcmake.1",
+    "share/man/man1/wefti.1",
     "share/man/man1/ccmake.1",
-    "share/bash-completion/completions/rcmake",
-    "share/zsh/site-functions/_rcmake",
-    "share/fish/vendor_completions.d/rcmake.fish",
-    "share/rcmake/completions/rcmake.ps1",
+    "share/bash-completion/completions/wefti",
+    "share/zsh/site-functions/_wefti",
+    "share/fish/vendor_completions.d/wefti.fish",
+    "share/wefti/completions/wefti.ps1",
 )
 DOC_FILES = (
     "LICENSE-APACHE",
@@ -52,10 +52,10 @@ def _make_fake_archive(
     version: str = "0.1.0",
     archive_name: str | None = None,
     lsp_mode: str = "standalone",
-    lsp_link_target: str = "rcmake",
+    lsp_link_target: str = "wefti",
     verify_mode: str = "absent",
     verify_version: str | None = None,
-    rcmake_is_symlink: bool = False,
+    wefti_is_symlink: bool = False,
     sidecar: str = "valid",
     extra_marker: str = "v1",
     include_completions_and_man: bool = False,
@@ -63,31 +63,31 @@ def _make_fake_archive(
     extra_doc_files: dict[str, str] | None = None,
     include_module_helpers: bool = False,
     fail_installed_version: bool = False,
-    omit_rcmake_version_token: bool = False,
+    omit_wefti_version_token: bool = False,
     symlink_extra_path: str | None = None,
 ) -> Path:
     """Create a synthetic release .tar.gz archive and optional .sha256 sidecar."""
-    top = f"rcmake-{version}-test"
+    top = f"wefti-{version}-test"
     archive_path = dest_dir / (archive_name or f"{top}.tar.gz")
 
     fail_check = (
-        '  case "$0" in *.rcmake-install-*) ;; *) echo "post-install boom" >&2; exit 1 ;; esac\n'
+        '  case "$0" in *.wefti-install-*) ;; *) echo "post-install boom" >&2; exit 1 ;; esac\n'
         if fail_installed_version
         else ""
     )
     version_banner = (
         '  printf "cmake version 4.5.1\\n"\n'
-        if omit_rcmake_version_token
-        else f'  printf "cmake version 4.5.1\\nrcmake {version}\\n"\n'
+        if omit_wefti_version_token
+        else f'  printf "cmake version 4.5.1\\nwefti {version}\\n"\n'
     )
-    rcmake_script = (
+    wefti_script = (
         "#!/bin/sh\n"
         'if [ "$1" = "--version" ]; then\n'
         f"{fail_check}"
         f"{version_banner}"
         "  exit 0\n"
         "fi\n"
-        f'printf "rcmake-fake {version} {extra_marker}\\n"\n'
+        f'printf "wefti-fake {version} {extra_marker}\\n"\n'
     )
     lsp_script = f'#!/bin/sh\nprintf "standalone-lsp {version} {extra_marker}\\n"\n'
     v_ver = verify_version if verify_version is not None else version
@@ -96,14 +96,14 @@ def _make_fake_archive(
     elif verify_mode == "broken-installed":
         verify_script = (
             "#!/bin/sh\n"
-            'case "$0" in *.rcmake-install-*) printf "rcmake-verify %s\\n" '
+            'case "$0" in *.wefti-install-*) printf "wefti-verify %s\\n" '
             f'"{v_ver}"; exit 0 ;; *) echo "broken installed verify" >&2; exit 1 ;; esac\n'
         )
     else:
         verify_script = (
             "#!/bin/sh\n"
             'if [ "$1" = "--version" ]; then\n'
-            f'  printf "rcmake-verify {v_ver}\\n"\n'
+            f'  printf "wefti-verify {v_ver}\\n"\n'
             "  exit 0\n"
             "fi\n"
             f'printf "verify-fake {v_ver} {extra_marker}\\n"\n'
@@ -123,27 +123,27 @@ def _make_fake_archive(
         tar.addfile(info)
 
     with tarfile.open(archive_path, "w:gz") as tar:
-        if rcmake_is_symlink:
-            add_symlink(tar, "bin/rcmake", "other")
+        if wefti_is_symlink:
+            add_symlink(tar, "bin/wefti", "other")
         else:
-            add_bytes(tar, "bin/rcmake", rcmake_script.encode("utf-8"), 0o755)
+            add_bytes(tar, "bin/wefti", wefti_script.encode("utf-8"), 0o755)
 
         if lsp_mode == "standalone":
-            add_bytes(tar, "bin/rcmake-lsp", lsp_script.encode("utf-8"), 0o755)
+            add_bytes(tar, "bin/wefti-lsp", lsp_script.encode("utf-8"), 0o755)
         elif lsp_mode == "symlink":
-            add_symlink(tar, "bin/rcmake-lsp", lsp_link_target)
+            add_symlink(tar, "bin/wefti-lsp", lsp_link_target)
         elif lsp_mode != "absent":
             raise ValueError(f"Unsupported lsp_mode: {lsp_mode}")
 
         if verify_mode in ("matching", "broken-staged", "broken-installed"):
-            add_bytes(tar, "bin/rcmake-verify", verify_script.encode("utf-8"), 0o755)
+            add_bytes(tar, "bin/wefti-verify", verify_script.encode("utf-8"), 0o755)
         elif verify_mode != "absent":
             raise ValueError(f"Unsupported verify_mode: {verify_mode}")
 
         # Release archives also include cmake/ctest/cpack symlinks; install.sh must
         # only install them when --alias-cmake is passed.
         for tool in ("cmake", "ctest", "cpack"):
-            add_symlink(tar, f"bin/{tool}", "rcmake")
+            add_symlink(tar, f"bin/{tool}", "wefti")
 
         add_bytes(
             tar,
@@ -311,7 +311,7 @@ class InstallShTests(unittest.TestCase):
         env = {
             "HOME": str(self.fake_home),
             "PREFIX": str(self.prefix),
-            "RCMAKE_CACHE_DIR": str(self.root / "cache-unused"),
+            "WEFTI_CACHE_DIR": str(self.root / "cache-unused"),
             "TMPDIR": str(self.tmp_dir),
             "PATH": os.pathsep.join(base_path),
             "LC_ALL": "C",
@@ -350,7 +350,7 @@ class InstallShTests(unittest.TestCase):
         served.mkdir()
         sums = []
         for version in versions:
-            name = f"rcmake-{version}-{host}.tar.gz"
+            name = f"wefti-{version}-{host}.tar.gz"
             archive = _make_fake_archive(served, version=version, archive_name=name, sidecar="missing")
             sums.append(f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {name}")
         (served / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="ascii")
@@ -377,17 +377,17 @@ class InstallShTests(unittest.TestCase):
 
     def test_version_downloads_the_tagged_release(self) -> None:
         fake_bin, log = self.fake_release(["0.1.0", "0.2.0"])
-        releases = "https://github.com/rcmake/rcmake/releases"
+        releases = "https://github.com/wefti/wefti/releases"
         for requested in ("v0.1.0", "0.1.0"):
             with self.subTest(version=requested):
                 log.unlink(missing_ok=True)
                 res = self.run_install("--version", requested, path_entries=[str(fake_bin)])
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertIn("Download the checksums of release v0.1.0.", res.stdout)
-                self.assertIn("Installed rcmake 0.1.0", res.stdout)
+                self.assertIn("Installed wefti 0.1.0", res.stdout)
                 urls = log.read_text(encoding="utf-8").splitlines()
                 self.assertEqual(urls[0], f"{releases}/download/v0.1.0/SHA256SUMS.txt")
-                self.assertRegex(urls[1], rf"^{re.escape(releases)}/download/v0\.1\.0/rcmake-0\.1\.0-[^/]+\.tar\.gz$")
+                self.assertRegex(urls[1], rf"^{re.escape(releases)}/download/v0\.1\.0/wefti-0\.1\.0-[^/]+\.tar\.gz$")
 
         log.unlink()
         res = self.run_install("--version", "0.3.0", path_entries=[str(fake_bin)])
@@ -399,8 +399,8 @@ class InstallShTests(unittest.TestCase):
         res = self.run_install(path_entries=[str(fake_bin)])
         self.assertEqual(res.returncode, 0, res.stderr)
         urls = log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(urls[0], "https://github.com/rcmake/rcmake/releases/latest/download/SHA256SUMS.txt")
-        self.assertIn("/latest/download/rcmake-0.2.0-", urls[1])
+        self.assertEqual(urls[0], "https://github.com/wefti/wefti/releases/latest/download/SHA256SUMS.txt")
+        self.assertIn("/latest/download/wefti-0.2.0-", urls[1])
 
     def test_release_download_selects_the_archive_for_each_host(self) -> None:
         fake_bin = self.root / "fake-bin"
@@ -417,7 +417,7 @@ class InstallShTests(unittest.TestCase):
             with self.subTest(host=(sysname, machine)):
                 # The fake curl serves only the checksums, so the archive download fails.
                 sums = "".join(
-                    f"{'0' * 64}  rcmake-0.3.0-{triple}.tar.gz\n"
+                    f"{'0' * 64}  wefti-0.3.0-{triple}.tar.gz\n"
                     for triple in (
                         "aarch64-apple-darwin",
                         "x86_64-apple-darwin",
@@ -444,8 +444,8 @@ class InstallShTests(unittest.TestCase):
                 self.assertNotEqual(res.returncode, 0)
                 self.assertEqual(
                     log.read_text(encoding="utf-8").splitlines()[-1],
-                    "https://github.com/rcmake/rcmake/releases/latest/download/"
-                    f"rcmake-0.3.0-{target}.tar.gz",
+                    "https://github.com/wefti/wefti/releases/latest/download/"
+                    f"wefti-0.3.0-{target}.tar.gz",
                     res.stderr,
                 )
 
@@ -474,15 +474,15 @@ class InstallShTests(unittest.TestCase):
         res = self.run_install("--archive", str(v1))
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("Verified the SHA-256 checksum", res.stdout)
-        self.assertIn("Installed rcmake 0.1.0 into", res.stdout)
+        self.assertIn("Installed wefti 0.1.0 into", res.stdout)
 
-        rcmake_bin = self.prefix / "bin" / "rcmake"
-        lsp_bin = self.prefix / "bin" / "rcmake-lsp"
+        wefti_bin = self.prefix / "bin" / "wefti"
+        lsp_bin = self.prefix / "bin" / "wefti-lsp"
         data_file = self.prefix / "share" / "cmake-4.5" / "Modules" / "CMake.cmake"
 
-        self.assertTrue(rcmake_bin.is_file() and not rcmake_bin.is_symlink())
+        self.assertTrue(wefti_bin.is_file() and not wefti_bin.is_symlink())
         self.assertTrue(lsp_bin.is_file() and not lsp_bin.is_symlink())
-        self.assertTrue(stat.S_IMODE(rcmake_bin.stat().st_mode) & 0o111)
+        self.assertTrue(stat.S_IMODE(wefti_bin.stat().st_mode) & 0o111)
         self.assertTrue(stat.S_IMODE(lsp_bin.stat().st_mode) & 0o111)
         self.assertIn("standalone-lsp 0.1.0 v1", lsp_bin.read_text(encoding="utf-8"))
         self.assertIn("0.1.0 v1", data_file.read_text(encoding="utf-8"))
@@ -493,7 +493,7 @@ class InstallShTests(unittest.TestCase):
         v2 = _make_fake_archive(self.archives, version="0.2.0", lsp_mode="standalone", extra_marker="v2")
         res = self.run_install("--archive", str(v2))
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("Installed rcmake 0.2.0 into", res.stdout)
+        self.assertIn("Installed wefti 0.2.0 into", res.stdout)
         self.assertTrue(lsp_bin.is_file() and not lsp_bin.is_symlink())
         self.assertIn("standalone-lsp 0.2.0 v2", lsp_bin.read_text(encoding="utf-8"))
         self.assertIn("0.2.0 v2", data_file.read_text(encoding="utf-8"))
@@ -503,48 +503,48 @@ class InstallShTests(unittest.TestCase):
             self.archives,
             version="0.3.0",
             lsp_mode="symlink",
-            lsp_link_target="rcmake",
+            lsp_link_target="wefti",
             extra_marker="v3",
         )
         res = self.run_install("--archive", str(v3_sym))
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue(lsp_bin.is_symlink())
-        self.assertEqual(os.readlink(lsp_bin), "rcmake")
-        self.assertIn(f"{lsp_bin} -> rcmake", res.stdout)
+        self.assertEqual(os.readlink(lsp_bin), "wefti")
+        self.assertIn(f"{lsp_bin} -> wefti", res.stdout)
 
         res = self.run_install("--archive", str(v2))
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue(lsp_bin.is_file() and not lsp_bin.is_symlink())
         self.assertIn("standalone-lsp 0.2.0 v2", lsp_bin.read_text(encoding="utf-8"))
 
-        # Uninstall removes rcmake, standalone rcmake-lsp, and share/cmake-4.5.
+        # Uninstall removes wefti, standalone wefti-lsp, and share/cmake-4.5.
         res = self.run_install("--uninstall")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertFalse(os.path.lexists(rcmake_bin))
+        self.assertFalse(os.path.lexists(wefti_bin))
         self.assertFalse(os.path.lexists(lsp_bin))
         self.assertFalse(os.path.lexists(self.prefix / "share" / "cmake-4.5"))
 
     def test_symlink_lsp_install_and_uninstall(self) -> None:
-        for link_target in ("rcmake", "./rcmake"):
+        for link_target in ("wefti", "./wefti"):
             with self.subTest(link_target=link_target):
                 archive = _make_fake_archive(
                     self.archives,
                     version="0.1.0",
-                    archive_name=f"rcmake-sym-{link_target.replace('/', '_')}.tar.gz",
+                    archive_name=f"wefti-sym-{link_target.replace('/', '_')}.tar.gz",
                     lsp_mode="symlink",
                     lsp_link_target=link_target,
                 )
                 res = self.run_install("--archive", str(archive))
                 self.assertEqual(res.returncode, 0, res.stderr)
 
-                rcmake_bin = self.prefix / "bin" / "rcmake"
-                lsp_bin = self.prefix / "bin" / "rcmake-lsp"
-                self.assertTrue(rcmake_bin.is_file() and not rcmake_bin.is_symlink())
+                wefti_bin = self.prefix / "bin" / "wefti"
+                lsp_bin = self.prefix / "bin" / "wefti-lsp"
+                self.assertTrue(wefti_bin.is_file() and not wefti_bin.is_symlink())
                 self.assertTrue(lsp_bin.is_symlink())
-                self.assertEqual(os.readlink(lsp_bin), "rcmake")
-                self.assertIn(f"{lsp_bin} -> rcmake", res.stdout)
+                self.assertEqual(os.readlink(lsp_bin), "wefti")
+                self.assertIn(f"{lsp_bin} -> wefti", res.stdout)
 
-                # Invoking the symlink resolves to rcmake.
+                # Invoking the symlink resolves to wefti.
                 probe = subprocess.run(
                     [str(lsp_bin), "--version"],
                     stdout=subprocess.PIPE,
@@ -553,19 +553,19 @@ class InstallShTests(unittest.TestCase):
                     timeout=15,
                 )
                 self.assertEqual(probe.returncode, 0, probe.stderr)
-                self.assertIn("rcmake 0.1.0", probe.stdout)
+                self.assertIn("wefti 0.1.0", probe.stdout)
 
-                # Uninstall removes both rcmake and the symlink rcmake-lsp cleanly.
+                # Uninstall removes both wefti and the symlink wefti-lsp cleanly.
                 res = self.run_install("--uninstall")
                 self.assertEqual(res.returncode, 0, res.stderr)
-                self.assertIn(str(rcmake_bin), res.stdout)
+                self.assertIn(str(wefti_bin), res.stdout)
                 self.assertIn(str(lsp_bin), res.stdout)
-                self.assertFalse(os.path.lexists(rcmake_bin))
+                self.assertFalse(os.path.lexists(wefti_bin))
                 self.assertFalse(os.path.lexists(lsp_bin))
                 self.assertFalse(os.path.lexists(self.prefix / "share" / "cmake-4.5"))
 
-    def test_symlink_lsp_rejects_unsafe_targets_and_symlink_rcmake(self) -> None:
-        bad_targets = ("../bin/rcmake", "/bin/sh", "../../etc/passwd", "sub/rcmake", "rcmake/", "other", "")
+    def test_symlink_lsp_rejects_unsafe_targets_and_symlink_wefti(self) -> None:
+        bad_targets = ("../bin/wefti", "/bin/sh", "../../etc/passwd", "sub/wefti", "wefti/", "other", "")
         for idx, target in enumerate(bad_targets):
             with self.subTest(target=target):
                 archive = _make_fake_archive(
@@ -577,17 +577,17 @@ class InstallShTests(unittest.TestCase):
                 res = self.run_install("--archive", str(archive))
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn("Invalid symlink target", res.stderr)
-                self.assertFalse(os.path.lexists(self.prefix / "bin" / "rcmake-lsp"))
+                self.assertFalse(os.path.lexists(self.prefix / "bin" / "wefti-lsp"))
 
-        sym_rcmake = _make_fake_archive(
+        sym_wefti = _make_fake_archive(
             self.archives,
-            archive_name="sym-rcmake.tar.gz",
-            rcmake_is_symlink=True,
+            archive_name="sym-wefti.tar.gz",
+            wefti_is_symlink=True,
         )
-        res = self.run_install("--archive", str(sym_rcmake))
+        res = self.run_install("--archive", str(sym_wefti))
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("Invalid archive entry", res.stderr)
-        self.assertFalse(os.path.lexists(self.prefix / "bin" / "rcmake"))
+        self.assertFalse(os.path.lexists(self.prefix / "bin" / "wefti"))
 
     def test_bad_sha256_rejected_and_missing_sidecar_warns(self) -> None:
         bad_archive = _make_fake_archive(self.archives, archive_name="bad.tar.gz", sidecar="bad")
@@ -601,7 +601,7 @@ class InstallShTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("Warning:", res.stderr)
         self.assertIn("cannot verify the SHA-256 checksum", res.stderr)
-        self.assertTrue((self.prefix / "bin" / "rcmake").is_file())
+        self.assertTrue((self.prefix / "bin" / "wefti").is_file())
 
     def test_alias_cmake_collision_precheck_and_force_overwrite(self) -> None:
         bin_dir = self.prefix / "bin"
@@ -622,26 +622,26 @@ class InstallShTests(unittest.TestCase):
         self.assertIn("The installer changed nothing.", res.stderr)
         self.assertEqual(foreign_cmake.read_text(encoding="utf-8"), "#!/bin/sh\necho foreign-cmake\n")
         self.assertEqual(foreign_cpack.read_text(encoding="utf-8"), "#!/bin/sh\necho foreign-cpack\n")
-        self.assertFalse(os.path.lexists(bin_dir / "rcmake"))
+        self.assertFalse(os.path.lexists(bin_dir / "wefti"))
         self.assertFalse(os.path.lexists(bin_dir / "ctest"))
         self.assertFalse(os.path.lexists(self.prefix / "share" / "cmake-4.5"))
 
-        # With --force, all three aliases become symlinks to rcmake.
+        # With --force, all three aliases become symlinks to wefti.
         res = self.run_install("--archive", str(archive), "--alias-cmake", "--force")
         self.assertEqual(res.returncode, 0, res.stderr)
         for tool in ("cmake", "ctest", "cpack"):
             alias = bin_dir / tool
             self.assertTrue(alias.is_symlink())
-            self.assertEqual(os.readlink(alias), "rcmake")
+            self.assertEqual(os.readlink(alias), "wefti")
 
-        # Re-running --alias-cmake without --force succeeds once rcmake owns the links.
+        # Re-running --alias-cmake without --force succeeds once wefti owns the links.
         res = self.run_install("--archive", str(archive), "--alias-cmake")
         self.assertEqual(res.returncode, 0, res.stderr)
 
-        # Uninstall cleans up all rcmake aliases as well.
+        # Uninstall cleans up all wefti aliases as well.
         res = self.run_install("--uninstall")
         self.assertEqual(res.returncode, 0, res.stderr)
-        for name in ("rcmake", "rcmake-lsp", "cmake", "ctest", "cpack"):
+        for name in ("wefti", "wefti-lsp", "cmake", "ctest", "cpack"):
             self.assertFalse(os.path.lexists(bin_dir / name))
         self.assertFalse(os.path.lexists(self.prefix / "share" / "cmake-4.5"))
 
@@ -656,7 +656,7 @@ class InstallShTests(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn(str(data), refused.stderr)
         self.assertIn("--prefix <separate-dir> or --force", refused.stderr)
-        self.assertFalse((self.prefix / "bin" / "rcmake").exists())
+        self.assertFalse((self.prefix / "bin" / "wefti").exists())
 
         uninstall = self.run_install("--uninstall")
         self.assertEqual(uninstall.returncode, 0, uninstall.stderr)
@@ -664,7 +664,7 @@ class InstallShTests(unittest.TestCase):
 
         forced = self.run_install("--archive", str(archive), "--force")
         self.assertEqual(forced.returncode, 0, forced.stderr)
-        self.assertTrue((data / ".rcmake-managed").is_file())
+        self.assertTrue((data / ".wefti-managed").is_file())
         self.assertFalse(sentinel.exists())
 
         uninstall = self.run_install("--uninstall")
@@ -681,8 +681,8 @@ class InstallShTests(unittest.TestCase):
 
         res = self.run_install("--uninstall")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertFalse(os.path.lexists(self.prefix / "bin" / "rcmake"))
-        self.assertFalse(os.path.lexists(self.prefix / "bin" / "rcmake-lsp"))
+        self.assertFalse(os.path.lexists(self.prefix / "bin" / "wefti"))
+        self.assertFalse(os.path.lexists(self.prefix / "bin" / "wefti-lsp"))
         self.assertTrue(foreign_cmake.is_file())
         self.assertEqual(foreign_cmake.read_text(encoding="utf-8"), "#!/bin/sh\necho kitware-cmake\n")
         self.assertTrue((self.prefix / "share" / "cmake-4.5" / "Modules" / "CMake.cmake").is_file())
@@ -704,7 +704,7 @@ class InstallShTests(unittest.TestCase):
         v1 = _make_fake_archive(
             self.archives,
             version="0.1.0",
-            archive_name="rcmake-with-extras-v1.tar.gz",
+            archive_name="wefti-with-extras-v1.tar.gz",
             lsp_mode="symlink",
             extra_marker="v1",
             include_completions_and_man=True,
@@ -722,7 +722,7 @@ class InstallShTests(unittest.TestCase):
         v2 = _make_fake_archive(
             self.archives,
             version="0.2.0",
-            archive_name="rcmake-with-extras-v2.tar.gz",
+            archive_name="wefti-with-extras-v2.tar.gz",
             lsp_mode="symlink",
             extra_marker="v2",
             include_completions_and_man=True,
@@ -733,14 +733,14 @@ class InstallShTests(unittest.TestCase):
             installed = self.prefix / relpath
             self.assertIn(f"{relpath} 0.2.0 v2", installed.read_text(encoding="utf-8"))
 
-        # Uninstall removes only rcmake-owned files and preserves unrelated neighbors.
+        # Uninstall removes only wefti-owned files and preserves unrelated neighbors.
         res = self.run_install("--uninstall")
         self.assertEqual(res.returncode, 0, res.stderr)
         for relpath in EXTRA_SHARE_FILES:
             installed = self.prefix / relpath
             self.assertFalse(os.path.lexists(installed), relpath)
             self.assertIn(str(installed), res.stdout)
-        self.assertFalse(os.path.lexists(self.prefix / "share" / "rcmake"))
+        self.assertFalse(os.path.lexists(self.prefix / "share" / "wefti"))
         for relpath, text in neighbors.items():
             neighbor = self.prefix / relpath
             self.assertTrue(neighbor.is_file(), relpath)
@@ -750,20 +750,20 @@ class InstallShTests(unittest.TestCase):
         legacy = _make_fake_archive(
             self.archives,
             version="0.1.0",
-            archive_name="rcmake-legacy-no-extras.tar.gz",
+            archive_name="wefti-legacy-no-extras.tar.gz",
             lsp_mode="symlink",
             include_completions_and_man=False,
         )
         res = self.run_install("--archive", str(legacy))
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertTrue((self.prefix / "bin" / "rcmake").is_file())
+        self.assertTrue((self.prefix / "bin" / "wefti").is_file())
         for relpath in EXTRA_SHARE_FILES:
             self.assertFalse(os.path.lexists(self.prefix / relpath), relpath)
 
         res = self.run_install("--uninstall")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertFalse(os.path.lexists(self.prefix / "bin" / "rcmake"))
-        self.assertFalse(os.path.lexists(self.prefix / "bin" / "rcmake-lsp"))
+        self.assertFalse(os.path.lexists(self.prefix / "bin" / "wefti"))
+        self.assertFalse(os.path.lexists(self.prefix / "bin" / "wefti-lsp"))
         self.assertFalse(os.path.lexists(self.prefix / "share" / "cmake-4.5"))
 
     def test_completions_and_man_reject_symlinks_and_uninstall_with_foreign_cmake(self) -> None:
@@ -771,12 +771,12 @@ class InstallShTests(unittest.TestCase):
             self.archives,
             archive_name="bad-extra-symlink.tar.gz",
             lsp_mode="symlink",
-            symlink_extra_path="share/man/man1/rcmake.1",
+            symlink_extra_path="share/man/man1/wefti.1",
         )
         res = self.run_install("--archive", str(bad))
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("Invalid archive entry", res.stderr)
-        self.assertFalse(os.path.lexists(self.prefix / "share" / "man" / "man1" / "rcmake.1"))
+        self.assertFalse(os.path.lexists(self.prefix / "share" / "man" / "man1" / "wefti.1"))
 
         archive = _make_fake_archive(
             self.archives,
@@ -789,22 +789,22 @@ class InstallShTests(unittest.TestCase):
 
         foreign_cmake = self.prefix / "bin" / "cmake"
         foreign_cmake.write_text("#!/bin/sh\necho kitware-cmake\n", encoding="utf-8")
-        custom_rcmake_note = self.prefix / "share" / "rcmake" / "custom.txt"
-        custom_rcmake_note.write_text("keep me\n", encoding="utf-8")
+        custom_wefti_note = self.prefix / "share" / "wefti" / "custom.txt"
+        custom_wefti_note.write_text("keep me\n", encoding="utf-8")
 
         res = self.run_install("--uninstall")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue((self.prefix / "share" / "cmake-4.5" / "Modules" / "CMake.cmake").is_file())
         for relpath in EXTRA_SHARE_FILES:
             self.assertFalse(os.path.lexists(self.prefix / relpath), relpath)
-        self.assertTrue(custom_rcmake_note.is_file())
-        self.assertEqual(custom_rcmake_note.read_text(encoding="utf-8"), "keep me\n")
+        self.assertTrue(custom_wefti_note.is_file())
+        self.assertEqual(custom_wefti_note.read_text(encoding="utf-8"), "keep me\n")
 
     def test_install_preserves_module_exec_bits_and_installs_uninstalls_licences(self) -> None:
         v1 = _make_fake_archive(
             self.archives,
             version="0.1.0",
-            archive_name="rcmake-licences-v1.tar.gz",
+            archive_name="wefti-licences-v1.tar.gz",
             lsp_mode="symlink",
             extra_marker="v1",
             include_licences=True,
@@ -821,8 +821,8 @@ class InstallShTests(unittest.TestCase):
             self.assertTrue(helper.is_file(), relpath)
             self.assertEqual(stat.S_IMODE(helper.stat().st_mode), 0o755, relpath)
 
-        # Licences and third_party/licences are installed under share/doc/rcmake/.
-        doc_root = self.prefix / "share" / "doc" / "rcmake"
+        # Licences and third_party/licences are installed under share/doc/wefti/.
+        doc_root = self.prefix / "share" / "doc" / "wefti"
         self.assertIn(str(doc_root), res.stdout)
         for relpath in DOC_FILES:
             installed = doc_root / relpath
@@ -834,7 +834,7 @@ class InstallShTests(unittest.TestCase):
         v2 = _make_fake_archive(
             self.archives,
             version="0.2.0",
-            archive_name="rcmake-licences-v2.tar.gz",
+            archive_name="wefti-licences-v2.tar.gz",
             lsp_mode="symlink",
             extra_marker="v2",
             include_licences=True,
@@ -856,7 +856,7 @@ class InstallShTests(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("Invalid archive entry", res.stderr)
 
-        # Uninstall removes share/doc/rcmake and prunes empty share/doc.
+        # Uninstall removes share/doc/wefti and prunes empty share/doc.
         res = self.run_install("--uninstall")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn(str(doc_root), res.stdout)
@@ -864,7 +864,7 @@ class InstallShTests(unittest.TestCase):
         self.assertFalse(os.path.lexists(self.prefix / "share" / "doc"))
 
     def test_doc_install_upgrade_and_uninstall_preserve_user_keep_files(self) -> None:
-        doc_root = self.prefix / "share" / "doc" / "rcmake"
+        doc_root = self.prefix / "share" / "doc" / "wefti"
         user_keep = doc_root / "KEEP.txt"
         nested_keep = doc_root / "third_party" / "licences" / "USER-NOTE.txt"
         nested_keep.parent.mkdir(parents=True, exist_ok=True)
@@ -874,7 +874,7 @@ class InstallShTests(unittest.TestCase):
         v1 = _make_fake_archive(
             self.archives,
             version="0.1.0",
-            archive_name="rcmake-keep-v1.tar.gz",
+            archive_name="wefti-keep-v1.tar.gz",
             lsp_mode="symlink",
             extra_marker="v1",
             include_licences=True,
@@ -890,7 +890,7 @@ class InstallShTests(unittest.TestCase):
         v2 = _make_fake_archive(
             self.archives,
             version="0.2.0",
-            archive_name="rcmake-keep-v2.tar.gz",
+            archive_name="wefti-keep-v2.tar.gz",
             lsp_mode="symlink",
             extra_marker="v2",
             include_licences=True,
@@ -903,12 +903,12 @@ class InstallShTests(unittest.TestCase):
         for relpath in DOC_FILES:
             self.assertIn("0.2.0 v2", (doc_root / relpath).read_text(encoding="utf-8"))
 
-        # Uninstall removes only rcmake-owned doc files and manifest; user files survive.
+        # Uninstall removes only wefti-owned doc files and manifest; user files survive.
         res = self.run_install("--uninstall")
         self.assertEqual(res.returncode, 0, res.stderr)
         for relpath in DOC_FILES:
             self.assertFalse(os.path.lexists(doc_root / relpath), relpath)
-        self.assertFalse(os.path.lexists(doc_root / ".rcmake-manifest"))
+        self.assertFalse(os.path.lexists(doc_root / ".wefti-manifest"))
         self.assertEqual(user_keep.read_text(encoding="utf-8"), "user file at doc root\n")
         self.assertEqual(nested_keep.read_text(encoding="utf-8"), "user file inside licences\n")
 
@@ -916,7 +916,7 @@ class InstallShTests(unittest.TestCase):
         v1 = _make_fake_archive(
             self.archives,
             version="0.1.0",
-            archive_name="rcmake-rollback-v1.tar.gz",
+            archive_name="wefti-rollback-v1.tar.gz",
             lsp_mode="standalone",
             extra_marker="v1",
             include_licences=False,
@@ -930,7 +930,7 @@ class InstallShTests(unittest.TestCase):
         v2 = _make_fake_archive(
             self.archives,
             version="0.2.0",
-            archive_name="rcmake-rollback-v2.tar.gz",
+            archive_name="wefti-rollback-v2.tar.gz",
             lsp_mode="standalone",
             extra_marker="v2",
             include_licences=True,
@@ -942,33 +942,33 @@ class InstallShTests(unittest.TestCase):
 
         # Binary, LSP, and CMake data must still be v0.1.0.
         probe = subprocess.run(
-            [str(self.prefix / "bin" / "rcmake"), "--version"],
+            [str(self.prefix / "bin" / "wefti"), "--version"],
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(probe.returncode, 0, probe.stderr)
-        self.assertIn("rcmake 0.1.0", probe.stdout)
+        self.assertIn("wefti 0.1.0", probe.stdout)
         self.assertIn("0.1.0 v1", (self.prefix / "share" / "cmake-4.5" / "Modules" / "CMake.cmake").read_text())
-        self.assertIn("standalone-lsp 0.1.0 v1", (self.prefix / "bin" / "rcmake-lsp").read_text())
+        self.assertIn("standalone-lsp 0.1.0 v1", (self.prefix / "bin" / "wefti-lsp").read_text())
 
         # Remove blocker, install clean v1 with licences + KEEP.txt, then fail post-install --version on v2.
         doc_parent_file.unlink()
         v1_docs = _make_fake_archive(
             self.archives,
             version="0.1.0",
-            archive_name="rcmake-rollback-v1-docs.tar.gz",
+            archive_name="wefti-rollback-v1-docs.tar.gz",
             lsp_mode="standalone",
             extra_marker="v1",
             include_licences=True,
         )
         res = self.run_install("--archive", str(v1_docs))
         self.assertEqual(res.returncode, 0, res.stderr)
-        keep_file = self.prefix / "share" / "doc" / "rcmake" / "KEEP.txt"
+        keep_file = self.prefix / "share" / "doc" / "wefti" / "KEEP.txt"
         keep_file.write_text("keep during rollback\n", encoding="utf-8")
 
         v2_broken = _make_fake_archive(
             self.archives,
             version="0.2.0",
-            archive_name="rcmake-rollback-v2-broken.tar.gz",
+            archive_name="wefti-rollback-v2-broken.tar.gz",
             lsp_mode="standalone",
             extra_marker="v2",
             include_licences=True,
@@ -979,35 +979,35 @@ class InstallShTests(unittest.TestCase):
 
         # Full rollback restores v0.1.0 binary, LSP, data, and licences without losing KEEP.txt.
         probe = subprocess.run(
-            [str(self.prefix / "bin" / "rcmake"), "--version"],
+            [str(self.prefix / "bin" / "wefti"), "--version"],
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(probe.returncode, 0, probe.stderr)
-        self.assertIn("rcmake 0.1.0", probe.stdout)
+        self.assertIn("wefti 0.1.0", probe.stdout)
         self.assertIn("0.1.0 v1", (self.prefix / "share" / "cmake-4.5" / "Modules" / "CMake.cmake").read_text())
-        self.assertIn("0.1.0 v1", (self.prefix / "share" / "doc" / "rcmake" / "LICENSE-MIT").read_text())
+        self.assertIn("0.1.0 v1", (self.prefix / "share" / "doc" / "wefti" / "LICENSE-MIT").read_text())
         self.assertEqual(keep_file.read_text(encoding="utf-8"), "keep during rollback\n")
 
     def test_verify_companion_version_check_rollback_and_older_archive_cleanup(self) -> None:
         v1 = _make_fake_archive(
             self.archives,
             version="0.1.0",
-            archive_name="rcmake-verify-v1.tar.gz",
+            archive_name="wefti-verify-v1.tar.gz",
             lsp_mode="symlink",
             verify_mode="matching",
             extra_marker="v1",
         )
         res = self.run_install("--archive", str(v1))
         self.assertEqual(res.returncode, 0, res.stderr)
-        verify_bin = self.prefix / "bin" / "rcmake-verify"
+        verify_bin = self.prefix / "bin" / "wefti-verify"
         self.assertTrue(verify_bin.is_file() and not verify_bin.is_symlink())
-        self.assertIn("rcmake-verify 0.1.0", verify_bin.read_text(encoding="utf-8"))
+        self.assertIn("wefti-verify 0.1.0", verify_bin.read_text(encoding="utf-8"))
 
         # Mismatched companion version in staged archive fails before touching v1.
         v2_mismatch = _make_fake_archive(
             self.archives,
             version="0.2.0",
-            archive_name="rcmake-verify-v2-mismatch.tar.gz",
+            archive_name="wefti-verify-v2-mismatch.tar.gz",
             lsp_mode="symlink",
             verify_mode="matching",
             verify_version="0.1.9",
@@ -1015,38 +1015,38 @@ class InstallShTests(unittest.TestCase):
         )
         res = self.run_install("--archive", str(v2_mismatch))
         self.assertNotEqual(res.returncode, 0)
-        self.assertIn("does not match rcmake version", res.stderr)
-        self.assertIn("rcmake-verify 0.1.0", verify_bin.read_text(encoding="utf-8"))
+        self.assertIn("does not match wefti version", res.stderr)
+        self.assertIn("wefti-verify 0.1.0", verify_bin.read_text(encoding="utf-8"))
 
         # Broken companion after install triggers full rollback to v1.
         v2_broken = _make_fake_archive(
             self.archives,
             version="0.2.0",
-            archive_name="rcmake-verify-v2-broken.tar.gz",
+            archive_name="wefti-verify-v2-broken.tar.gz",
             lsp_mode="symlink",
             verify_mode="broken-installed",
             extra_marker="v2",
         )
         res = self.run_install("--archive", str(v2_broken))
         self.assertNotEqual(res.returncode, 0)
-        self.assertIn("rcmake-verify 0.1.0", verify_bin.read_text(encoding="utf-8"))
+        self.assertIn("wefti-verify 0.1.0", verify_bin.read_text(encoding="utf-8"))
         probe = subprocess.run(
-            [str(self.prefix / "bin" / "rcmake"), "--version"],
+            [str(self.prefix / "bin" / "wefti"), "--version"],
             capture_output=True, text=True, timeout=15,
         )
         self.assertEqual(probe.returncode, 0, probe.stderr)
-        self.assertIn("rcmake 0.1.0", probe.stdout)
+        self.assertIn("wefti 0.1.0", probe.stdout)
 
-        # Installing an older archive that omits rcmake-verify removes the stale owned companion
+        # Installing an older archive that omits wefti-verify removes the stale owned companion
         # when its SHA-256 digest matches the marker recorded during install.
-        marker = self.prefix / "share" / "cmake-4.5" / ".rcmake-managed"
+        marker = self.prefix / "share" / "cmake-4.5" / ".wefti-managed"
         expected_sha = hashlib.sha256(verify_bin.read_bytes()).hexdigest()
         self.assertIn(f"verify_sha256={expected_sha}", marker.read_text(encoding="utf-8"))
 
         v0_old = _make_fake_archive(
             self.archives,
             version="0.0.9",
-            archive_name="rcmake-verify-v0-old.tar.gz",
+            archive_name="wefti-verify-v0-old.tar.gz",
             lsp_mode="symlink",
             verify_mode="absent",
             extra_marker="v0",
@@ -1054,10 +1054,10 @@ class InstallShTests(unittest.TestCase):
         res = self.run_install("--archive", str(v0_old))
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertFalse(os.path.lexists(verify_bin))
-        self.assertIn("omits rcmake-verify", res.stdout)
+        self.assertIn("omits wefti-verify", res.stdout)
 
-        # Reinstall v1, then replace bin/rcmake-verify with a user-owned custom binary:
-        # downgrading to v0 must NOT delete an unowned/modified rcmake-verify.
+        # Reinstall v1, then replace bin/wefti-verify with a user-owned custom binary:
+        # downgrading to v0 must NOT delete an unowned/modified wefti-verify.
         res = self.run_install("--archive", str(v1))
         self.assertEqual(res.returncode, 0, res.stderr)
         custom_verify = "#!/bin/sh\necho user-custom-verify\n"
@@ -1067,21 +1067,21 @@ class InstallShTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertTrue(verify_bin.is_file())
         self.assertEqual(verify_bin.read_text(encoding="utf-8"), custom_verify)
-        self.assertNotIn("omits rcmake-verify", res.stdout)
+        self.assertNotIn("omits wefti-verify", res.stdout)
 
-        # Missing main rcmake version token must fail companion version validation.
+        # Missing main wefti version token must fail companion version validation.
         v2_empty_main_ver = _make_fake_archive(
             self.archives,
             version="0.2.0",
-            archive_name="rcmake-verify-v2-no-main-ver.tar.gz",
+            archive_name="wefti-verify-v2-no-main-ver.tar.gz",
             lsp_mode="symlink",
             verify_mode="matching",
-            omit_rcmake_version_token=True,
+            omit_wefti_version_token=True,
             extra_marker="v2",
         )
         res = self.run_install("--archive", str(v2_empty_main_ver))
         self.assertNotEqual(res.returncode, 0)
-        self.assertIn("Staged rcmake --version did not report a version", res.stderr)
+        self.assertIn("Staged wefti --version did not report a version", res.stderr)
 
 
 class DistShTests(unittest.TestCase):
@@ -1094,14 +1094,14 @@ class DistShTests(unittest.TestCase):
         pkg = self.root / "pkg"
         bin_dir = pkg / "bin"
         bin_dir.mkdir(parents=True)
-        rcmake = bin_dir / "rcmake"
-        rcmake.write_bytes(b"#!/bin/sh\necho rcmake\n")
-        rcmake.chmod(0o755)
-        verify = bin_dir / "rcmake-verify"
-        verify.write_bytes(b"#!/bin/sh\necho rcmake-verify 0.1.0\n")
+        wefti = bin_dir / "wefti"
+        wefti.write_bytes(b"#!/bin/sh\necho wefti\n")
+        wefti.chmod(0o755)
+        verify = bin_dir / "wefti-verify"
+        verify.write_bytes(b"#!/bin/sh\necho wefti-verify 0.1.0\n")
         verify.chmod(0o755)
-        for alias in ("cmake", "ctest", "cpack", "ccmake", "rcmake-lsp"):
-            (bin_dir / alias).symlink_to("rcmake")
+        for alias in ("cmake", "ctest", "cpack", "ccmake", "wefti-lsp"):
+            (bin_dir / alias).symlink_to("wefti")
         for relpath in EXTRA_SHARE_FILES:
             dest = pkg / relpath
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1167,7 +1167,7 @@ class DistShTests(unittest.TestCase):
         bin_dir = package / "bin"
         for executable in bin_dir.iterdir():
             executable.unlink()
-        for tool in ("rcmake", "cmake", "ctest", "cpack", "ccmake", "rcmake-lsp", "rcmake-verify"):
+        for tool in ("wefti", "cmake", "ctest", "cpack", "ccmake", "wefti-lsp", "wefti-verify"):
             (bin_dir / f"{tool}.exe").write_bytes(b"MZ")
         command = [
             "/bin/bash", str(DIST_SH), "--verify-extracted", str(package),
@@ -1210,11 +1210,11 @@ class DistShTests(unittest.TestCase):
         for d in (fake_root, fake_bin, work, out_dir):
             d.mkdir(parents=True)
 
-        fake_exe = fake_bin / "rcmake"
-        fake_exe.write_bytes(b"#!/bin/sh\necho fake-rcmake-binary\n")
+        fake_exe = fake_bin / "wefti"
+        fake_exe.write_bytes(b"#!/bin/sh\necho fake-wefti-binary\n")
         fake_exe.chmod(0o755)
-        fake_verify = fake_bin / "rcmake-verify"
-        fake_verify.write_bytes(b"#!/bin/sh\necho rcmake-verify 0.1.0\n")
+        fake_verify = fake_bin / "wefti-verify"
+        fake_verify.write_bytes(b"#!/bin/sh\necho wefti-verify 0.1.0\n")
         fake_verify.chmod(0o755)
         (fake_root / "modules/cmake-4.5/Modules").mkdir(parents=True)
         (fake_root / "modules/cmake-4.5/Modules/CMake.cmake").write_text("# regular\n", encoding="utf-8")
@@ -1225,12 +1225,12 @@ class DistShTests(unittest.TestCase):
             src.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             src.chmod(0o755)
         for source_rel in (
-            "docs/man/rcmake.1",
+            "docs/man/wefti.1",
             "docs/man/ccmake.1",
-            "completions/rcmake.bash",
-            "completions/_rcmake",
-            "completions/rcmake.fish",
-            "completions/rcmake.ps1",
+            "completions/wefti.bash",
+            "completions/_wefti",
+            "completions/wefti.fish",
+            "completions/wefti.ps1",
             "LICENSE-MIT",
             "LICENSE-APACHE",
             "THIRD_PARTY_NOTICES.md",
@@ -1240,7 +1240,7 @@ class DistShTests(unittest.TestCase):
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(f"stub {source_rel}\n", encoding="utf-8")
 
-        pkg_name = "rcmake-0.1.0-x86_64-unknown-linux-gnu"
+        pkg_name = "wefti-0.1.0-x86_64-unknown-linux-gnu"
         tar_res = subprocess.run(
             [sys.executable, "-", str(fake_root), str(work), pkg_name, str(fake_bin)],
             input=tar_match.group(1),
@@ -1255,7 +1255,7 @@ class DistShTests(unittest.TestCase):
         self.assertTrue(archive.is_file() and sidecar.is_file())
         with tarfile.open(archive, "r:gz") as tar:
             modes = {member.name: member.mode for member in tar.getmembers()}
-        self.assertEqual(modes[f"{pkg_name}/bin/rcmake"], 0o755)
+        self.assertEqual(modes[f"{pkg_name}/bin/wefti"], 0o755)
         self.assertEqual(modes[f"{pkg_name}/share/cmake-4.5/Modules/CMake.cmake"], 0o644)
         for relpath in MODULE_EXEC_HELPERS:
             self.assertEqual(modes[f"{pkg_name}/{relpath}"], 0o755, relpath)
@@ -1275,7 +1275,7 @@ class DistShTests(unittest.TestCase):
             [
                 sys.executable, "-",
                 str(receipt_path), str(final_archive), str(final_sidecar),
-                str(extracted / pkg_name / "bin/rcmake"), commit, "0.1.0", "x86_64-unknown-linux-gnu",
+                str(extracted / pkg_name / "bin/wefti"), commit, "0.1.0", "x86_64-unknown-linux-gnu",
             ],
             input=receipt_match.group(1),
             capture_output=True,
@@ -1330,11 +1330,11 @@ class InstallPs1Tests(unittest.TestCase):
         ):
             self.assertIn(required_param, param_block)
         self.assertIn("'latest'", param_block)
-        self.assertIn("$env:LOCALAPPDATA\\rcmake", param_block)
+        self.assertIn("$env:LOCALAPPDATA\\wefti", param_block)
 
         # Required download, verification, extraction, PATH, and uninstall behaviors.
         for needle in (
-            "https://github.com/rcmake/rcmake/releases",
+            "https://github.com/wefti/wefti/releases",
             "x86_64-pc-windows-msvc",
             "aarch64-pc-windows-msvc",
             "RuntimeInformation]::OSArchitecture",
@@ -1344,23 +1344,23 @@ class InstallPs1Tests(unittest.TestCase):
             "System.IO.Compression.FileSystem",
             "[IO.Compression.ZipFile]::OpenRead",
             "$part -eq '..'",
-            "bin/rcmake.exe",
-            "bin/rcmake-lsp.exe",
-            "bin/rcmake-verify.exe",
+            "bin/wefti.exe",
+            "bin/wefti-lsp.exe",
+            "bin/wefti-verify.exe",
             "Get-VersionToken",
             "verify_sha256=",
-            "Staged rcmake.exe --version did not report a version.",
-            "Installed rcmake.exe --version did not report a version.",
-            "does not match rcmake.exe version",
-            "omits rcmake-verify.exe",
+            "Staged wefti.exe --version did not report a version.",
+            "Installed wefti.exe --version did not report a version.",
+            "does not match wefti.exe version",
+            "omits wefti-verify.exe",
             "share/cmake-4.5",
-            "share/rcmake/completions/rcmake.ps1",
+            "share/wefti/completions/wefti.ps1",
             "LICENSE-APACHE",
             "LICENSE-MIT",
             "THIRD_PARTY_NOTICES.md",
             "third_party/licences",
-            "'share', 'doc', 'rcmake'",
-            ".rcmake-manifest",
+            "'share', 'doc', 'wefti'",
+            ".wefti-manifest",
             "Read-DocManifestEntries",
             "Assert-DirectoryAncestors",
             "scripts/stage.sh",
@@ -1377,14 +1377,14 @@ class InstallPs1Tests(unittest.TestCase):
         # Pre-check for alias collisions must occur before downloading or extracting.
         precheck_pos = content.index("Pre-check all alias collisions")
         download_pos = content.index("Invoke-Download -Uri")
-        expand_pos = content.index("Expand-RcmakeArchive -ArchivePath")
+        expand_pos = content.index("Expand-WeftiArchive -ArchivePath")
         self.assertLess(precheck_pos, download_pos)
         self.assertLess(precheck_pos, expand_pos)
 
         # Stay compatible with Windows PowerShell 5.1 (.NET Framework).
         self.assertNotIn("GetRelativePath(", content)
         self.assertNotRegex(content, r"\[IO\.Path\]::GetFullPath\([^,)]+,")
-        # Never recursively wipe share\doc\rcmake during uninstall (preserve user files).
+        # Never recursively wipe share\doc\wefti during uninstall (preserve user files).
         self.assertNotIn("Remove-Item -LiteralPath $docDir -Recurse", content)
 
     def test_pwsh_download_selects_the_archive_for_the_host_if_available(self) -> None:
@@ -1419,7 +1419,7 @@ class InstallPs1Tests(unittest.TestCase):
                 ("0.2.2", ("x86_64",), "x86_64"),
             ):
                 (served / "SHA256SUMS.txt").write_text(
-                    "".join(f"{'0' * 64}  rcmake-{version}-{arch}-pc-windows-msvc.zip\n" for arch in published),
+                    "".join(f"{'0' * 64}  wefti-{version}-{arch}-pc-windows-msvc.zip\n" for arch in published),
                     encoding="ascii",
                 )
                 for arguments in ((), ("-Version", version)):
@@ -1434,7 +1434,7 @@ class InstallPs1Tests(unittest.TestCase):
                             timeout=60,
                         )
                         self.assertNotEqual(result.returncode, 0)
-                        self.assertIn(f"Download rcmake-{version}-{expected}-pc-windows-msvc.zip.", result.stdout,
+                        self.assertIn(f"Download wefti-{version}-{expected}-pc-windows-msvc.zip.", result.stdout,
                                       result.stderr)
 
     def test_pwsh_syntax_if_available(self) -> None:

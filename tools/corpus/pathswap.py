@@ -38,14 +38,14 @@ class Stage:
 
 
 def stage_dir(path: Path) -> Path:
-    """Find the staged Rcmake executable."""
+    """Find the staged Wefti executable."""
     if path.is_dir():
-        path = path / "bin" / "rcmake"
+        path = path / "bin" / "wefti"
     return executable(path).resolve()
 
 
 def prepare_paths(root: Path, binary: Path) -> tuple[Path, dict[str, str]]:
-    """Create the Rcmake tool links and filter the inherited PATH."""
+    """Create the Wefti tool links and filter the inherited PATH."""
     shim = root / "shim" / "bin"
     shim.mkdir(parents=True)
     for name in TOOLS:
@@ -96,11 +96,11 @@ def evaluate(bin_dir: Path, source: Path, project: Path, stages: list[Stage],
              env: dict[str, str], timeout: int, log: Path | None) -> dict:
     """Run the stages and record evidence from the selected tools."""
     env = dict(env, PATH=os.pathsep.join(filter(None, (str(bin_dir), env["PATH"]))))
-    if "RCMAKE_ORACLE_CMAKE" in env:
-        raise ValueError("Remove RCMAKE_ORACLE_CMAKE from the command environment.")
+    if "WEFTI_ORACLE_CMAKE" in env:
+        raise ValueError("Remove WEFTI_ORACLE_CMAKE from the command environment.")
     if log is not None:
         log.write_bytes(b"")
-        env["RCMAKE_EXEC_LOG"] = str(log)
+        env["WEFTI_EXEC_LOG"] = str(log)
     shutil.copytree(source, project, symlinks=True, ignore=shutil.ignore_patterns(".git", "._*"))
     result = {"stages": [], "oracle_env_unset": True}
     if log is not None:
@@ -117,7 +117,7 @@ def evaluate(bin_dir: Path, source: Path, project: Path, stages: list[Stage],
         if blocked:
             row["status"] = "skipped_prior_failure"
             continue
-        print(f"[{'rcmake' if log else 'oracle'}] {stage.name}", flush=True)
+        print(f"[{'wefti' if log else 'oracle'}] {stage.name}", flush=True)
         offset = log.stat().st_size if log is not None and log.exists() else 0
         try:
             row.update(run_command(stage.argv(), project, timeout, env))
@@ -170,23 +170,23 @@ def compare_runs(source: Path, stages: list[Stage], binary: Path, oracle: Path,
                  artifacts: Path, timeout: int, *,
                  configured_outputs: tuple[str, ...] = (),
                  oracle_env: dict[str, str] | None = None,
-                 rcmake_env: dict[str, str] | None = None) -> dict:
+                 wefti_env: dict[str, str] | None = None) -> dict:
     """Run both tools at the same absolute project path and compare their outputs."""
     for name in TOOLS:
         executable(oracle.parent / name)
     artifacts.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="rcmake-pathswap-") as directory:
+    with tempfile.TemporaryDirectory(prefix="wefti-pathswap-") as directory:
         work = Path(directory).resolve()
         shim, env = prepare_paths(work, binary)
         project = work / "project"
         oracle_env = env | (oracle_env or {})
-        rcmake_env = env | (rcmake_env or {})
+        wefti_env = env | (wefti_env or {})
         before = evaluate(oracle.parent, source, project, stages, oracle_env, timeout, None)
         snapshot = work / "oracle-project"
         project.rename(snapshot)
-        after = evaluate(shim, source, project, stages, rcmake_env, timeout,
-                         artifacts / "rcmake-exec.jsonl")
-        conan_homes = (oracle_env.get("CONAN_HOME"), rcmake_env.get("CONAN_HOME"))
+        after = evaluate(shim, source, project, stages, wefti_env, timeout,
+                         artifacts / "wefti-exec.jsonl")
+        conan_homes = (oracle_env.get("CONAN_HOME"), wefti_env.get("CONAN_HOME"))
         tools = (tool_paths(oracle.parent), tool_paths(shim, binary))
         files = compare(snapshot, project, artifacts / "diffs",
                         configured_outputs=configured_outputs,
@@ -201,20 +201,20 @@ def compare_runs(source: Path, stages: list[Stage], binary: Path, oracle: Path,
                 )
                 dry_runs[stage.name] = {
                     "oracle_only": sorted((left - right).elements()),
-                    "rcmake_only": sorted((right - left).elements()),
+                    "wefti_only": sorted((right - left).elements()),
                 }
     oracles_ok = "path_error" not in before and all(
         stage["status"] == "pass" for stage in before["stages"]
     )
-    rcmake_ok = "path_error" not in after and all(
+    wefti_ok = "path_error" not in after and all(
         stage["status"] == "pass" for stage in after["stages"]
     )
     different = (any(counts["different"] for counts in files["classes"].values())
                  or any(any(row.values()) for row in dry_runs.values()))
     return {
-        "source": str(source), "oracle_executable": str(oracle), "rcmake_executable": str(binary),
-        "status": "oracle_error" if not oracles_ok else "pass" if rcmake_ok and not different else "fail",
-        "oracle": before, "rcmake": after, "files": files, "ninja_dry_runs": dry_runs,
+        "source": str(source), "oracle_executable": str(oracle), "wefti_executable": str(binary),
+        "status": "oracle_error" if not oracles_ok else "pass" if wefti_ok and not different else "fail",
+        "oracle": before, "wefti": after, "files": files, "ninja_dry_runs": dry_runs,
     }
 
 
@@ -247,8 +247,8 @@ def artifact_dir(output: Path) -> Path:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", type=Path, required=True, help="Stage directory or Rcmake executable.")
-    parser.add_argument("--oracle", default=os.environ.get("RCMAKE_ORACLE_CMAKE"),
+    parser.add_argument("--stage", type=Path, required=True, help="Stage directory or Wefti executable.")
+    parser.add_argument("--oracle", default=os.environ.get("WEFTI_ORACLE_CMAKE"),
                         help="Path to the CMake 4.5.1 executable.")
     parser.add_argument("--source", required=True, type=Path, help="Project directory to copy.")
     parser.add_argument("--commands", required=True, type=Path, help="JSON array of named stages.")

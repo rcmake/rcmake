@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Debugger pipe paths, `rcmake` command lines, and the ready handshake.
+// Debugger pipe paths, `wefti` command lines, and the ready handshake.
 // This module has no `vscode` import, so Node can test it.
 
 import { Buffer } from 'node:buffer';
@@ -8,7 +8,7 @@ import { posix, resolve as resolvePath, win32 } from 'node:path';
 /** A Unix socket path must be shorter than this. macOS limits `sun_path` to 104 bytes. */
 export const MAX_UNIX_SOCKET_PATH_BYTES = 100;
 
-/** Line that `rcmake` prints when its debugger pipe accepts a client. */
+/** Line that `wefti` prints when its debugger pipe accepts a client. */
 export const DEBUGGER_READY_LINE = 'Waiting for debugger client to connect...';
 
 export interface PipeRequest {
@@ -21,9 +21,9 @@ export interface PipeRequest {
 
 export function createDebuggerPipePath({ platform, tmpDir, pid, token }: PipeRequest): string {
   if (platform === 'win32') {
-    return `\\\\.\\pipe\\rcmake-dap-${pid}-${token}`;
+    return `\\\\.\\pipe\\wefti-dap-${pid}-${token}`;
   }
-  const preferred = posix.join(tmpDir, `rcmake-dap-${pid}-${token}.sock`);
+  const preferred = posix.join(tmpDir, `wefti-dap-${pid}-${token}.sock`);
   return Buffer.byteLength(preferred, 'utf8') < MAX_UNIX_SOCKET_PATH_BYTES ? preferred : `/tmp/rc-${token}.sock`;
 }
 
@@ -124,9 +124,9 @@ export function parseLaunch(raw: Readonly<Record<string, unknown>>, defaults: La
   return { ok: true, launch: { ...base, mode, preset: source.preset, buildDirectory: source.buildDirectory } };
 }
 
-/** The `rcmake` command line of one debug run. Run it in `cwd`. */
+/** The `wefti` command line of one debug run. Run it in `cwd`. */
 export function debuggerInvocation(launch: DebugLaunch, pipePath: string): { args: string[]; cwd: string } {
-  // The debugger flags go first. In script mode, `rcmake` starts the debugger while it reads them.
+  // The debugger flags go first. In script mode, `wefti` starts the debugger while it reads them.
   const args = ['--debugger', '--debugger-pipe', pipePath];
   if (launch.dapLog) {
     args.push('--debugger-dap-log', launch.dapLog);
@@ -157,7 +157,7 @@ export function waitForDebuggerReady(child: DebuggeeProcess, timeoutMs: number):
   return new Promise((resolve, reject) => {
     const { stdout } = child;
     if (stdout === null) {
-      reject(new Error('The rcmake process has no standard output.'));
+      reject(new Error('The wefti process has no standard output.'));
       return;
     }
     let tail = '';
@@ -181,11 +181,11 @@ export function waitForDebuggerReady(child: DebuggeeProcess, timeoutMs: number):
         tail = text.slice(-DEBUGGER_READY_LINE.length);
       }
     };
-    const onError = (error: Error) => settle(new Error(`rcmake did not start: ${error.message}`));
+    const onError = (error: Error) => settle(new Error(`wefti did not start: ${error.message}`));
     const onClose = (code: number | null) =>
-      settle(new Error(`rcmake stopped before the debugger was ready (exit code ${code ?? 'none'}).`));
+      settle(new Error(`wefti stopped before the debugger was ready (exit code ${code ?? 'none'}).`));
     const timer = setTimeout(
-      () => settle(new Error(`rcmake did not open the debugger pipe in ${timeoutMs / 1000} seconds.`)),
+      () => settle(new Error(`wefti did not open the debugger pipe in ${timeoutMs / 1000} seconds.`)),
       timeoutMs,
     );
     stdout.on('data', onData);

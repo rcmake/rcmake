@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Compare upstream CMake with the Rcmake 4.5.1 baseline.
+"""Compare upstream CMake with the Wefti 4.5.1 baseline.
 
 The default mode checks stable release tags and the upstream default branch.
 Use --offline-dir with an extracted CMake source tree to skip all network calls.
@@ -26,7 +26,7 @@ import runcmake_eval
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE = (4, 5, 1)
 VENDORED = ROOT / "modules/cmake-4.5/Modules"
-POLICY_TABLE = ROOT / "crates/rcmake-diag/src/generated_policies.rs"
+POLICY_TABLE = ROOT / "crates/wefti-diag/src/generated_policies.rs"
 SUITE_MANIFEST = ROOT / "conformance/runcmake/manifest.toml"
 UPSTREAM = "https://github.com/Kitware/CMake.git"
 TREE_API = "https://api.github.com/repos/Kitware/CMake/git/trees"
@@ -140,7 +140,7 @@ def remote_tree(ref, timeout):
     """Get and validate the complete GitHub tree for a commit."""
     headers = {
         "Accept": "application/vnd.github+json",
-        "User-Agent": "Rcmake-upstream-tracker",
+        "User-Agent": "Wefti-upstream-tracker",
     }
     if token := os.environ.get("GH_TOKEN"):
         headers["Authorization"] = f"Bearer {token}"
@@ -158,14 +158,14 @@ def remote_tree(ref, timeout):
 
 def offline_baseline(source):
     """Find the pinned source tree for offline suite comparison."""
-    candidates = [source, Path(os.environ.get("RCMAKE_ORACLE_SRC", source)),
+    candidates = [source, Path(os.environ.get("WEFTI_ORACLE_SRC", source)),
                   source.with_name(f"cmake-{version_text(BASELINE)}")]
     for candidate in candidates:
         if (candidate / "Source/CMakeVersion.cmake").is_file():
             version, _, stable = local_version(candidate)
             if version == BASELINE and stable:
                 return candidate
-    raise ValueError("Set RCMAKE_ORACLE_SRC to the pinned CMake 4.5.1 source for offline comparison.")
+    raise ValueError("Set WEFTI_ORACLE_SRC to the pinned CMake 4.5.1 source for offline comparison.")
 
 
 def upstream_snapshot(offline, timeout):
@@ -254,7 +254,7 @@ def markdown(report):
         f"| Policies | {baseline['policy_count']} | {upstream['policy_count']} |",
         f"| RunCMake suites | {baseline['runcmake_suite_count']} | {upstream['runcmake_suite_count']} |",
         "",
-        f"Rcmake tracks {baseline['tracked_runcmake_suite_count']} explicit RunCMake suites "
+        f"Wefti tracks {baseline['tracked_runcmake_suite_count']} explicit RunCMake suites "
         f"using {baseline['runcmake_suites']}.",
     ]
     if report["has_delta"]:
@@ -281,7 +281,7 @@ def main():
     offline = args.offline_dir
     if (offline and not offline.exists()
             and offline.resolve() == ROOT / f"env/oracle/cmake-{version_text(BASELINE)}"
-            and (shared_source := os.environ.get("RCMAKE_ORACLE_SRC"))):
+            and (shared_source := os.environ.get("WEFTI_ORACLE_SRC"))):
         offline = Path(shared_source)
     try:
         report = compare(offline, args.timeout)

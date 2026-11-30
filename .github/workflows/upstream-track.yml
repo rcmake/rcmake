@@ -47,7 +47,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          marker='<!-- rcmake-upstream-cmake-tracker -->'
+          marker='<!-- wefti-upstream-cmake-tracker -->'
           endpoint="repos/$GITHUB_REPOSITORY/issues"
           issue=$(gh api --paginate --slurp \
             "$endpoint?state=all&creator=github-actions%5Bbot%5D&per_page=100" |

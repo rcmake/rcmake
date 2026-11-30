@@ -1,0 +1,53 @@
+
+wefti extensions
+  wefti explain <name> [-B <build-dir>] [--target|--var]
+                [--flag|--define|--include|--dep <val>]
+                [--config <cfg>] [--filter <val>] [--json]
+                [--verbose] [--color=auto|always|never]
+  wefti explain --find <pkg> | why-not <pkg> [-B <build-dir>] [--json]
+  wefti explain --eval '<genex>' [-B <build-dir>] [--target <t>] [--config <cfg>]
+                [--eval-property <prop>] [--json]
+  wefti explain --targets [-B <build-dir>] [-S <source-dir>] [--config <cfg>]
+                [--all] [--json]
+  wefti preset show <name> [--kind configure|build|test|package|workflow]
+                [-S <source-dir>] [--json] [--show-secrets]
+  wefti diff-config <dir-or-snapshot-A> <dir-or-snapshot-B> [--config <cfg>]
+                [--only <sections>] [--cache key|all|none] [--json]
+                [--portable|--raw-paths]
+  wefti diff-config --save <file> <build-dir> [--prepare] [--cache key|all|none]
+  wefti diff-config --prepare <build-dir>...
+  wefti fmt [--check] [--diff] [--stdin [--stdin-filepath <path>]] [paths...]
+  wefti lint [--sarif] [--deny-warnings] [--list-rules] [paths...]
+  wefti unused [-B <build-dir>] [-S <source-dir>] [--only packages|links|vars]
+               [--include-optional] [--json] [--sarif] [--deny]
+               [--color=auto|always|never]
+  wefti graph [-B <build-dir>] [-S <source-dir>] [--target <name>] [--reverse]
+              [--format tree|dot|mermaid|json] [--config <cfg>]
+              [--no-external] [--highlight-public-bloat] [--check-headers]
+              [--cycles-only] [--depth <N>] [-o <file>]
+              [--color=auto|always|never]
+  wefti verify [--json] [--timeout <secs>] [--oracle <path>] -- <configure args>
+  wefti doctor [-B <build-dir>]
+                               Show tool paths, probe cache, and build drift.
+  wefti cache [status|dir|clear|export <file>|import <file> [--sha256 <hex>]]
+                               Inspect, clear, export, or import probe cache.
+  wefti ccmake [options]       Start the interactive cache editor TUI.
+  wefti ctest [options]        Run the bundled ctest driver.
+  wefti cpack [options]        Run the bundled cpack driver.
+  wefti lsp [options]          Start the CMake language server over stdio.
+  --diagnostics=cmake|rich     Select the diagnostic format.
+  --profile[=<dir>]            Write flamegraph.html, trace.json, and
+                               stacks.folded in <dir>, and keep each run in
+                               <dir>/run-*. Default: wefti-profile in build.
+  --no-probe-cache             Disable the probe cache for this configure.
+  --export-compile-commands    Export compile_commands.json (and per-config
+                               databases for multi-config generators).
+  --fetch-lock=off|auto|update|frozen
+                               Select the fetch lock mode.
+  --hermetic[=warn|strict]     Check for undeclared inputs. The default mode
+                               for this option is warn.
+
+Environment
+  WEFTI_NO_HINTS=1             Suppress hints after failed find_package() calls.
+  WEFTI_ORACLE_MODE=1          Run in strict CMake compatibility mode
+                               (disables wefti subcommands and extensions).

@@ -224,11 +224,11 @@ class UnseenEvalEvaluateTest(unittest.TestCase):
                         "commit": commit}
         self.runs = 0
 
-    def _evaluate(self, oracle: dict, rcmake: dict, *options: str):
+    def _evaluate(self, oracle: dict, wefti: dict, *options: str):
         self.runs += 1
         root = self.root / f"run-{self.runs}"
         envs, tool_paths, plans = [], [], []
-        for lane, plan in (("oracle", oracle), ("rcmake", rcmake)):
+        for lane, plan in (("oracle", oracle), ("wefti", wefti)):
             bin_dir = root / "tools" / lane
             bin_dir.mkdir(parents=True)
             for tool in ("cmake", "ctest", "cpack", "ninja"):
@@ -254,14 +254,14 @@ class UnseenEvalEvaluateTest(unittest.TestCase):
         return [call["step"] for call in calls]
 
     def test_l3_passes_when_only_times_and_contents_differ(self) -> None:
-        result, oracle, rcmake = self._evaluate({}, {}, "--level", "L3")
+        result, oracle, wefti = self._evaluate({}, {}, "--level", "L3")
         self.assertEqual(result["levels"], {"L1": "pass", "L2": "pass", "L3": "pass"}, result)
         self.assertTrue(result["configure_usable"])
         self.assertNotIn("failure_category", result)
         expected = ["configure", "dry_run", "build", "ctest", "install"]
         self.assertEqual(self._steps(oracle), expected)
-        self.assertEqual(self._steps(rcmake), expected)
-        commands = {call["step"]: call["args"] for call in rcmake}
+        self.assertEqual(self._steps(wefti), expected)
+        commands = {call["step"]: call["args"] for call in wefti}
         self.assertEqual(commands["build"], ["--build", "build", "--parallel", "2"])
         self.assertIn("--no-tests=ignore", commands["ctest"])
         self.assertTrue(commands["ctest"][commands["ctest"].index("--output-junit") + 1]
@@ -288,21 +288,21 @@ class UnseenEvalEvaluateTest(unittest.TestCase):
 
     def test_l3_skips_install_when_neither_lane_has_an_install_script(self) -> None:
         plan = {"no_install_script": True}
-        result, _, rcmake = self._evaluate(plan, plan, "--level", "L3")
+        result, _, wefti = self._evaluate(plan, plan, "--level", "L3")
         self.assertEqual(result["levels"]["L3"], "pass", result)
-        self.assertNotIn("install", self._steps(rcmake))
+        self.assertNotIn("install", self._steps(wefti))
 
-    def test_l3_oracle_failure_is_oracle_red_and_skips_rcmake(self) -> None:
+    def test_l3_oracle_failure_is_oracle_red_and_skips_wefti(self) -> None:
         for step in ("build", "ctest", "install"):
             with self.subTest(step=step):
-                result, _, rcmake = self._evaluate({f"{step}_exit": 1}, {}, "--level", "L3")
+                result, _, wefti = self._evaluate({f"{step}_exit": 1}, {}, "--level", "L3")
                 self.assertEqual(result["levels"]["L3"], "oracle-red", result)
                 self.assertEqual(result["failure_category"], "oracle-red")
-                self.assertNotIn("build", self._steps(rcmake))
+                self.assertNotIn("build", self._steps(wefti))
 
     def test_nondeterministic_oracle_is_unstable_and_repeats_on_clean_source(self) -> None:
         plan = {"random_target": True}
-        # The two lanes have separate counters. Give rcmake a different target name.
+        # The two lanes have separate counters. Give wefti a different target name.
         result, oracle, _ = self._evaluate(plan, {**plan, "target": "other"})
         self.assertEqual(result["levels"], {"L1": "oracle-unstable"}, result)
         self.assertEqual(result["failure_category"], "oracle-unstable")
@@ -312,21 +312,21 @@ class UnseenEvalEvaluateTest(unittest.TestCase):
         self.assertEqual(oracle[0]["args"], oracle[1]["args"])
 
     def test_stable_difference_stays_a_failure(self) -> None:
-        for oracle_plan, rcmake_plan in (
+        for oracle_plan, wefti_plan in (
             ({}, {"target": "other"}),
             # The oracle is unstable, but the cache difference is stable.
             ({"random_target": True}, {"target": "other", "cache": "wrong"}),
         ):
-            with self.subTest(rcmake=rcmake_plan):
-                result, oracle, _ = self._evaluate(oracle_plan, rcmake_plan)
+            with self.subTest(wefti=wefti_plan):
+                result, oracle, _ = self._evaluate(oracle_plan, wefti_plan)
                 self.assertEqual(result["levels"], {"L1": "fail"}, result)
                 self.assertEqual(result["failure_category"], "generator")
                 self.assertEqual(self._steps(oracle), ["configure", "configure"])
 
     def test_oracle_runs_once_unless_comparable_artifacts_differ(self) -> None:
-        for rcmake_plan in ({}, {"stderr": "other"}, {"configure_exit": 1}, {"no_cache": True}):
-            with self.subTest(rcmake=rcmake_plan):
-                _, oracle, _ = self._evaluate({}, rcmake_plan)
+        for wefti_plan in ({}, {"stderr": "other"}, {"configure_exit": 1}, {"no_cache": True}):
+            with self.subTest(wefti=wefti_plan):
+                _, oracle, _ = self._evaluate({}, wefti_plan)
                 self.assertEqual(self._steps(oracle), ["configure"])
 
     def test_matching_stderr_is_classified_by_artifact(self) -> None:
@@ -350,10 +350,10 @@ class UnseenEvalEvaluateTest(unittest.TestCase):
         self.assertFalse(result["configure_usable"])
 
     def test_oracle_configure_failure_has_no_usability_field(self) -> None:
-        result, _, rcmake = self._evaluate({"configure_exit": 1}, {})
+        result, _, wefti = self._evaluate({"configure_exit": 1}, {})
         self.assertEqual(result["levels"], {"L1": "oracle-red"})
         self.assertNotIn("configure_usable", result)
-        self.assertEqual(rcmake, [])
+        self.assertEqual(wefti, [])
 
     def test_multi_config_generators_pass_configuration_and_skip_ninja_steps(self) -> None:
         for generator, extra, platform in (
@@ -362,11 +362,11 @@ class UnseenEvalEvaluateTest(unittest.TestCase):
             ("Visual Studio 18 2026", [], []),
         ):
             with self.subTest(generator=generator):
-                result, _, rcmake = self._evaluate(
+                result, _, wefti = self._evaluate(
                     {}, {}, "--level", "L3", "--generator", generator, "--config", "Release", *extra
                 )
                 self.assertEqual(result["levels"], {"L1": "pass", "L3": "pass"}, result)
-                commands = {call["step"]: call["args"] for call in rcmake}
+                commands = {call["step"]: call["args"] for call in wefti}
                 self.assertNotIn("dry_run", commands)
                 self.assertEqual(commands["configure"][4:], ["-G", generator, *platform])
                 self.assertEqual(commands["build"][-2:], ["--config", "Release"])
@@ -378,19 +378,19 @@ class UnseenEvalEvaluateTest(unittest.TestCase):
         result, _, _ = self._evaluate({}, plan)
         self.assertEqual(result["l1_differences"], ["cache", "codemodel", "ninja", "stderr"])
         self.assertEqual(result["l1_diff_sample"], {
-            "cache": {"only_oracle": [], "only_rcmake": [],
-                      "changed": [{"key": "VALUE:STRING", "oracle": "same", "rcmake": "wrong"}]},
+            "cache": {"only_oracle": [], "only_wefti": [],
+                      "changed": [{"key": "VALUE:STRING", "oracle": "same", "wefti": "wrong"}]},
             "codemodel": [{"path": "$.configurations[0].directory",
-                           "oracle": '"app"', "rcmake": '"other"'}],
+                           "oracle": '"app"', "wefti": '"other"'}],
             "ninja": {"only_oracle": ["<build>/app command: cc app"],
-                      "only_rcmake": ["<build>/other command: cc other"]},
-            "stderr": {"oracle": "", "rcmake": "CMake Warning: extra"},
+                      "only_wefti": ["<build>/other command: cc other"]},
+            "stderr": {"oracle": "", "wefti": "CMake Warning: extra"},
         })
 
     def test_dev_l3_install_failure_samples_installed_paths(self) -> None:
         result, _, _ = self._evaluate({}, {"files": ["bin/other"]}, "--level", "L3")
         self.assertEqual(result["l3_diff_sample"],
-                         {"only_oracle": ["bin/app"], "only_rcmake": ["bin/other"], "changed": []})
+                         {"only_oracle": ["bin/app"], "only_wefti": ["bin/other"], "changed": []})
         # A failed install command has no tree to compare.
         result, _, _ = self._evaluate({}, {"install_exit": 1}, "--level", "L3")
         self.assertEqual(result["l3_differences"], ["install"])
@@ -539,25 +539,25 @@ class UnseenEvalDiffSampleTest(unittest.TestCase):
 
     def test_cache_sample_keeps_the_first_twelve_keys_in_order(self) -> None:
         oracle = {f"K{index:02}": "a" for index in range(20)}
-        rcmake = {**oracle, "K00": "b", "NEW": "n"}
-        del rcmake["K01"]
-        rcmake.update({f"K{index:02}": "b" for index in range(2, 20)})
-        sample = unseen_eval.l1_diff_sample(["cache"], {"cache": oracle}, {"cache": rcmake})["cache"]
+        wefti = {**oracle, "K00": "b", "NEW": "n"}
+        del wefti["K01"]
+        wefti.update({f"K{index:02}": "b" for index in range(2, 20)})
+        sample = unseen_eval.l1_diff_sample(["cache"], {"cache": oracle}, {"cache": wefti})["cache"]
         self.assertEqual(sample["only_oracle"], ["K01"])
-        self.assertEqual(sample["only_rcmake"], [])
+        self.assertEqual(sample["only_wefti"], [])
         self.assertEqual([entry["key"] for entry in sample["changed"]],
                          ["K00", *(f"K{index:02}" for index in range(2, 12))])
 
     def test_codemodel_sample_reports_absent_paths_and_stops_at_twelve(self) -> None:
         sample = unseen_eval.json_sample({"a": [1], "b": {"c": None}}, {"a": [1, 2], "b": {}})
-        self.assertEqual(sample, [{"path": "$.a[1]", "oracle": None, "rcmake": "2"},
-                                  {"path": "$.b.c", "oracle": "null", "rcmake": None}])
+        self.assertEqual(sample, [{"path": "$.a[1]", "oracle": None, "wefti": "2"},
+                                  {"path": "$.b.c", "oracle": "null", "wefti": None}])
         self.assertEqual(len(unseen_eval.json_sample(list(range(30)), [-1] * 30)), 12)
 
     def test_previews_show_a_difference_that_follows_a_long_common_prefix(self) -> None:
-        before, after = unseen_eval.previews("p" * 500 + "oracle", "p" * 500 + "rcmake")
+        before, after = unseen_eval.previews("p" * 500 + "oracle", "p" * 500 + "wefti")
         self.assertIn("oracle", before)
-        self.assertIn("rcmake", after)
+        self.assertIn("wefti", after)
         self.assertLessEqual(max(len(before), len(after)), 160)
         self.assertEqual(unseen_eval.previews("a" * 200, "b" * 200), ("a" * 160, "b" * 160))
 
@@ -568,7 +568,7 @@ class UnseenEvalDiffSampleTest(unittest.TestCase):
                     for index in range(20)]
 
         sample = unseen_eval.ninja_sample(rows("-O1"), rows("-O2"))
-        for side, flag in (("only_oracle", "-O1"), ("only_rcmake", "-O2")):
+        for side, flag in (("only_oracle", "-O1"), ("only_wefti", "-O2")):
             self.assertEqual(len(sample[side]), 8)
             for index, line in enumerate(sample[side]):
                 self.assertTrue(line.startswith(f"<build>/{index:02}.o command: "), line)
@@ -581,7 +581,7 @@ class UnseenEvalDiffSampleTest(unittest.TestCase):
             [{"path": "bin/app", "type": "file", "executable": False}])
         self.assertEqual(sample["changed"], [{
             "path": "bin/app", "oracle": '{"executable": true, "type": "file"}',
-            "rcmake": '{"executable": false, "type": "file"}'}])
+            "wefti": '{"executable": false, "type": "file"}'}])
 
 
 L3_MANIFEST = CORPUS_DIR.parents[1] / "conformance/corpus/l3_generators.toml"

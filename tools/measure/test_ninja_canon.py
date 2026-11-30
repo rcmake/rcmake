@@ -21,26 +21,26 @@ class NinjaCanonTests(unittest.TestCase):
     def test_alias_replacements_do_not_dereference_symlinks(self):
         bin_dir = self.root / "stage" / "bin"
         bin_dir.mkdir(parents=True)
-        rcmake = bin_dir / "rcmake"
-        rcmake.write_text("#!/bin/sh\n")
+        wefti = bin_dir / "wefti"
+        wefti.write_text("#!/bin/sh\n")
         ccmake = bin_dir / "ccmake"
-        ccmake.symlink_to("rcmake")
+        ccmake.symlink_to("wefti")
         build = self.root / "build"
         build.mkdir()
         normalizer = ninja_canon.Normalizer(
             build,
-            replacements={rcmake: "<cmake>"},
+            replacements={wefti: "<cmake>"},
             alias_replacements={ccmake: "<ccmake>"},
         )
         self.assertEqual(normalizer.text(f"{ccmake} -Ssrc -B{build}"), "<ccmake> -Ssrc -B<build>")
-        self.assertEqual(normalizer.text(f"{rcmake} -E touch out"), "<cmake> -E touch out")
+        self.assertEqual(normalizer.text(f"{wefti} -E touch out"), "<cmake> -E touch out")
 
     def test_depfile_hash_verification_and_cross_lane_comparison(self):
         source = self.root / "source"
         source.mkdir()
         rows_by_lane = {}
         dry_by_lane = {}
-        for lane in ("oracle", "rcmake"):
+        for lane in ("oracle", "wefti"):
             build = self.root / lane / "build"
             build.mkdir(parents=True)
             original = f"{build.as_posix()}/src/sub/foo.d"
@@ -68,10 +68,10 @@ class NinjaCanonTests(unittest.TestCase):
             )
             rows_by_lane[lane] = ninja_canon.canonicalize_strict(normalizer)
             dry_by_lane[lane] = ninja_canon.normalized_commands(f"[1/1] {cmd}\n", normalizer)
-        self.assertEqual(rows_by_lane["oracle"], rows_by_lane["rcmake"])
-        self.assertEqual(dry_by_lane["oracle"], dry_by_lane["rcmake"])
+        self.assertEqual(rows_by_lane["oracle"], rows_by_lane["wefti"])
+        self.assertEqual(dry_by_lane["oracle"], dry_by_lane["wefti"])
         expected_stable = hashlib.sha256(b"<build>/src/sub/foo.d").hexdigest()
-        self.assertEqual(rows_by_lane["rcmake"][0]["depfile"], f"<build>/CMakeFiles/d/{expected_stable}.d")
+        self.assertEqual(rows_by_lane["wefti"][0]["depfile"], f"<build>/CMakeFiles/d/{expected_stable}.d")
 
     def test_wrong_depfile_hash_is_not_masked(self):
         source = self.root / "source"

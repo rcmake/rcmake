@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT OR Apache-2.0
 set -eux
-test -z "${RCMAKE_ORACLE_CMAKE+x}"
+test -z "${WEFTI_ORACLE_CMAKE+x}"
 for tool in cmake ctest cpack; do
     test "$(command -v "$tool")" = "${PATH%%:*}/$tool"
 done

@@ -718,16 +718,16 @@ E_ARCHIVES = (
 E_MEMBERS = ["d", "d/a.txt", "d/link", "d/sp ace.txt", "d/sub", "d/sub/b.txt"]
 HASH_ALGOS = ("md5", "sha1", "sha224", "sha256", "sha384", "sha512")
 
-# The generators that Rcmake implements. Rcmake has no Watcom WMake, no
+# The generators that Wefti implements. Wefti has no Watcom WMake, no
 # FASTBuild, and no legacy extra generators (CodeBlocks, Kate, ...).
-RCMAKE_GENERATORS = ("Ninja", "Ninja Multi-Config", "Unix Makefiles", "NMake Makefiles", "Xcode")
+WEFTI_GENERATORS = ("Ninja", "Ninja Multi-Config", "Unix Makefiles", "NMake Makefiles", "Xcode")
 
 
 def supported_capabilities(data: Any) -> Any:
-    """Return "cmake -E capabilities" output without the parts Rcmake omits by design.
+    """Return "cmake -E capabilities" output without the parts Wefti omits by design.
 
-    Rcmake omits legacy extra generators ("extraGenerators") and unimplemented
-    generators (Watcom WMake, FASTBuild, etc.). Only the generators that Rcmake
+    Wefti omits legacy extra generators ("extraGenerators") and unimplemented
+    generators (Watcom WMake, FASTBuild, etc.). Only the generators that Wefti
     implements stay, sorted by name. Visual Studio generators stay too. All
     other members (including "debugger") stay as they are.
     """
@@ -737,7 +737,7 @@ def supported_capabilities(data: Any) -> Any:
     if isinstance(data.get("generators"), list):
         gens = [{key: value for key, value in gen.items() if key != "extraGenerators"}
                 for gen in data["generators"] if isinstance(gen, Mapping)
-                and (gen.get("name") in RCMAKE_GENERATORS or str(gen.get("name", "")).startswith("Visual Studio"))]
+                and (gen.get("name") in WEFTI_GENERATORS or str(gen.get("name", "")).startswith("Visual Studio"))]
         out["generators"] = sorted(gens, key=lambda gen: str(gen.get("name", "")))
     return out
 
@@ -746,7 +746,7 @@ def without_tar_owner(line: str) -> str:
     """Return a "tar tvf" line with collapsed spaces and no owner or group names.
 
     Columns 3 and 4 are the owner and the group. CMake stores the owner of
-    the file on disk, so the value depends on the host. Rcmake stores uid 0
+    the file on disk, so the value depends on the host. Wefti stores uid 0
     and gid 0 for reproducible archives. The mode, link count, size, date,
     path, and link target stay.
     """

@@ -1,0 +1,25 @@
+[package]
+name = "wefti-fetch"
+description = "Content-addressed FetchContent storage and lockfiles."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+native = ["dep:wefti-json", "dep:wefti-store"]
+
+[dependencies]
+wefti-base.workspace = true
+wefti-host.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(any(unix, windows))'.dependencies]
+wefti-json = { workspace = true, optional = true }
+wefti-store = { workspace = true, optional = true }
+
+[lints]
+workspace = true

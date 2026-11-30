@@ -5,5 +5,5 @@
 #endif
 
 extern "C" int hip_genex_val() {
-  return 10 + rcmake_mock_hip_runtime();
+  return 10 + wefti_mock_hip_runtime();
 }

@@ -1,6 +1,6 @@
 # Contributors
 
-The people and AI coding agents below build and maintain rcmake.
+The people and AI coding agents below build and maintain wefti.
 
 - **Dev D.**, [@dvgyl](https://github.com/dvgyl), creator and maintainer.
 - **Gemini**, [@gemini-code-assist](https://github.com/gemini-code-assist), Google AI coding agent.

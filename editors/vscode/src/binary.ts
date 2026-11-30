@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Find `rcmake-lsp` and `rcmake`. This module has no `vscode` import, so Node can test it.
+// Find `wefti-lsp` and `wefti`. This module has no `vscode` import, so Node can test it.
 
 import { statSync, accessSync, constants } from 'node:fs';
 import { homedir } from 'node:os';
@@ -25,8 +25,8 @@ export type Resolution =
   | { readonly found: true; readonly command: string; readonly args: readonly string[]; readonly source: BinarySource }
   | { readonly found: false; readonly reason: string };
 
-const LSP = 'rcmake-lsp';
-const CLI = 'rcmake';
+const LSP = 'wefti-lsp';
+const CLI = 'wefti';
 
 export function hostEnvironment(): BinaryEnvironment {
   return {
@@ -52,7 +52,7 @@ export function hostEnvironment(): BinaryEnvironment {
 /** Command and arguments that start the language server. */
 export function resolveLsp(settings: BinarySettings, host: BinaryEnvironment): Resolution {
   if (settings.lspPath !== '') {
-    return fromSetting('rcmake.lspPath', settings.lspPath, lspArgs(settings.lspPath, host), host);
+    return fromSetting('wefti.lspPath', settings.lspPath, lspArgs(settings.lspPath, host), host);
   }
   if (settings.executablePath !== '') {
     const sibling = siblingOf(settings.executablePath, LSP, host);
@@ -62,18 +62,18 @@ export function resolveLsp(settings: BinarySettings, host: BinaryEnvironment): R
     if (stem(settings.executablePath, host) !== CLI) {
       return {
         found: false,
-        reason: `rcmake.executablePath has no ${LSP} next to it: ${settings.executablePath}`,
+        reason: `wefti.executablePath has no ${LSP} next to it: ${settings.executablePath}`,
       };
     }
-    return fromSetting('rcmake.executablePath', settings.executablePath, ['lsp', '--stdio'], host);
+    return fromSetting('wefti.executablePath', settings.executablePath, ['lsp', '--stdio'], host);
   }
   return search([LSP, CLI], host, (name) => (name === LSP ? ['--stdio'] : ['lsp', '--stdio']));
 }
 
-/** Command that runs `rcmake` itself, for the debugger and for configure runs. */
+/** Command that runs `wefti` itself, for the debugger and for configure runs. */
 export function resolveCli(settings: BinarySettings, host: BinaryEnvironment): Resolution {
   if (settings.executablePath !== '') {
-    return fromSetting('rcmake.executablePath', settings.executablePath, [], host);
+    return fromSetting('wefti.executablePath', settings.executablePath, [], host);
   }
   if (settings.lspPath !== '') {
     const sibling = siblingOf(settings.lspPath, CLI, host);
@@ -146,7 +146,7 @@ function installDirectories(host: BinaryEnvironment): string[] {
   const paths = pathsFor(host);
   if (host.platform === 'win32') {
     const local = envValue('LOCALAPPDATA', host);
-    return local ? [paths.join(local, 'rcmake', 'bin')] : [];
+    return local ? [paths.join(local, 'wefti', 'bin')] : [];
   }
   // Editors that start from the desktop often have a short PATH.
   return [paths.join(host.homeDir, '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];

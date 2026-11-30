@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Compare the latency and peak memory of Rcmake and the pinned CMake 4.5.1 oracle.
+"""Compare the latency and peak memory of Wefti and the pinned CMake 4.5.1 oracle.
 
 The harness runs each benchmark with both tools and reports, for each tool:
 
 * the median and the 95th-percentile (p95) wall-clock time in milliseconds,
 * the highest peak resident set size (RSS, the physical memory in use) in MiB.
 
-The speedup is the oracle median divided by the Rcmake median. A value above 1.0
-means that Rcmake is faster.
+The speedup is the oracle median divided by the Wefti median. A value above 1.0
+means that Wefti is faster.
 
 Benchmark categories:
 
@@ -24,7 +24,7 @@ Benchmark categories:
   zlib, fmt, and nlohmann/json releases from ``conformance/corpus/manifest.toml``.
 
 Each tool has a private probe store under the scratch directory. The harness
-removes inherited ``RCMAKE_*`` settings (except ``RCMAKE_VENDORED_DATA_ROOT``),
+removes inherited ``WEFTI_*`` settings (except ``WEFTI_VENDORED_DATA_ROOT``),
 so the user's own probe cache and settings do not change the results. A cold
 configure empties the store before each run.
 
@@ -63,7 +63,7 @@ ORACLE_RELATIVE = "env/oracle/cmake-4.5.1-macos-universal/CMake.app/Contents/bin
 CORPUS_PROJECTS = ("zlib", "fmt", "nlohmann/json")
 MIB = 1024 * 1024
 GIB = 1024 * MIB
-KEPT_RCMAKE_VARIABLES = frozenset({"RCMAKE_VENDORED_DATA_ROOT"})
+KEPT_WEFTI_VARIABLES = frozenset({"WEFTI_VENDORED_DATA_ROOT"})
 PROBE_HITS_RES = (
     re.compile(r"probe[\s_-]*cache[^0-9\n]*(\d+)\s*hits?", re.IGNORECASE),
     re.compile(r"\bprobe_hits\s*[:=]\s*(\d+)\b", re.IGNORECASE),
@@ -148,15 +148,15 @@ def describe_hardware(info: dict) -> str:
 
 
 def isolated_env(inherited: dict[str, str]) -> dict[str, str]:
-    """Remove CMake and Rcmake settings that the user's shell can supply.
+    """Remove CMake and Wefti settings that the user's shell can supply.
 
-    `RCMAKE_VENDORED_DATA_ROOT` stays, because a staged binary can need it to find
-    its bundled modules. Other `RCMAKE_*` settings, such as a probe cache directory,
+    `WEFTI_VENDORED_DATA_ROOT` stays, because a staged binary can need it to find
+    its bundled modules. Other `WEFTI_*` settings, such as a probe cache directory,
     would make the two tools see different conditions.
     """
     env = {key: value for key, value in inherited.items()
            if not key.startswith(("CMAKE_", "CTEST_", "CPACK_"))
-           and (not key.startswith("RCMAKE_") or key in KEPT_RCMAKE_VARIABLES)
+           and (not key.startswith("WEFTI_") or key in KEPT_WEFTI_VARIABLES)
            and key not in {"MAKEFLAGS", "PWD"}}
     env["COPYFILE_DISABLE"] = "1"
     return env
@@ -164,9 +164,9 @@ def isolated_env(inherited: dict[str, str]) -> dict[str, str]:
 
 def tool_env(base: dict[str, str], scratch: Path, probe_jobs: int | None = None) -> dict[str, str]:
     """Give one tool a private probe store below its scratch directory."""
-    env = {**base, "RCMAKE_CACHE_DIR": str(scratch / "store")}
+    env = {**base, "WEFTI_CACHE_DIR": str(scratch / "store")}
     if probe_jobs is not None:
-        env["RCMAKE_PROBE_JOBS"] = str(probe_jobs)
+        env["WEFTI_PROBE_JOBS"] = str(probe_jobs)
     return env
 
 
@@ -196,20 +196,20 @@ def checkout_roots() -> list[Path]:
     return roots
 
 
-def find_rcmake(explicit: str | None) -> Path:
-    """Find the staged Rcmake binary."""
+def find_wefti(explicit: str | None) -> Path:
+    """Find the staged Wefti binary."""
     if explicit:
         return Path(explicit).resolve()
     for root in checkout_roots():
-        candidate = root / "target/stage/bin/rcmake"
+        candidate = root / "target/stage/bin/wefti"
         if candidate.is_file():
             return candidate
-    raise SystemExit("Cannot find target/stage/bin/rcmake. Run scripts/stage.sh or use --rcmake.")
+    raise SystemExit("Cannot find target/stage/bin/wefti. Run scripts/stage.sh or use --wefti.")
 
 
 def find_oracle(explicit: str | None) -> Path:
     """Find the pinned CMake 4.5.1 binary."""
-    candidates = [explicit, os.environ.get("RCMAKE_ORACLE_CMAKE")]
+    candidates = [explicit, os.environ.get("WEFTI_ORACLE_CMAKE")]
     candidates += [str(root / ORACLE_RELATIVE) for root in checkout_roots()]
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
@@ -229,7 +229,7 @@ def tool_version(binary: Path) -> str:
 
 
 def build_profile(binary: Path, declared: str) -> str:
-    """Return the Cargo profile of the Rcmake binary (`debug`, `release`, or `unknown`)."""
+    """Return the Cargo profile of the Wefti binary (`debug`, `release`, or `unknown`)."""
     if declared != "auto":
         return declared
     parts = binary.resolve().parts
@@ -240,7 +240,7 @@ def build_profile(binary: Path, declared: str) -> str:
     target = binary.resolve().parent.parent.parent
     size = binary.stat().st_size
     for profile in ("release", "debug"):
-        built = target / profile / "rcmake"
+        built = target / profile / "wefti"
         if built.is_file() and built.stat().st_size == size:
             return profile
     return "unknown"
@@ -771,47 +771,47 @@ def fmt_rss(summary: dict) -> str:
     return "-" if value is None else f"{value:.1f}"
 
 
-def speedup(oracle: dict, rcmake: dict) -> float | None:
-    if oracle["ok"] and rcmake["ok"] and rcmake["median_ms"]:
-        return oracle["median_ms"] / rcmake["median_ms"]
+def speedup(oracle: dict, wefti: dict) -> float | None:
+    if oracle["ok"] and wefti["ok"] and wefti["median_ms"]:
+        return oracle["median_ms"] / wefti["median_ms"]
     return None
 
 
 def markdown_table(rows: list[dict], meta: dict) -> str:
     """Render the result rows and the per-category geometric means as Markdown."""
     lines = [
-        f"## Rcmake vs CMake {ORACLE_VERSION} benchmark",
+        f"## Wefti vs CMake {ORACLE_VERSION} benchmark",
         "",
-        f"- Rcmake: `{meta['rcmake']['version']}`, profile **{meta['rcmake']['profile']}**",
+        f"- Wefti: `{meta['wefti']['version']}`, profile **{meta['wefti']['profile']}**",
         f"- Oracle: `{meta['oracle']['version']}`",
         f"- Host: {meta['host']['system']} {meta['host']['machine']}, "
         f"{meta['host']['cpus']} CPUs; generator {meta['generator']}; "
         f"{meta['runs']} runs + {meta['warmup']} warm-up; RSS via {meta['rss_method']}",
         f"- Hardware: {describe_hardware(meta['host'])}",
-        f"- Rcmake probe jobs: {meta['probe_jobs'] or 'default (smaller of 4 and the CPU count)'}; "
+        f"- Wefti probe jobs: {meta['probe_jobs'] or 'default (smaller of 4 and the CPU count)'}; "
         "cold runs start with an empty probe store",
-        "- Times are median (p95) in ms. With fewer than 20 runs, p95 is the slowest run. Speedup = cmake median / rcmake median "
-        "(above 1.0 means Rcmake is faster).",
+        "- Times are median (p95) in ms. With fewer than 20 runs, p95 is the slowest run. Speedup = cmake median / wefti median "
+        "(above 1.0 means Wefti is faster).",
         "",
-        "| Benchmark | cmake 4.5.1 ms | rcmake ms | Speedup | cmake RSS MiB | rcmake RSS MiB |",
+        "| Benchmark | cmake 4.5.1 ms | wefti ms | Speedup | cmake RSS MiB | wefti RSS MiB |",
         "|---|---:|---:|---:|---:|---:|",
     ]
     for row in rows:
         ratio = row["speedup"]
         lines.append(
-            f"| {row['name']} | {fmt_ms(row['oracle'])} | {fmt_ms(row['rcmake'])} | "
+            f"| {row['name']} | {fmt_ms(row['oracle'])} | {fmt_ms(row['wefti'])} | "
             f"{'-' if ratio is None else f'{ratio:.2f}x'} | {fmt_rss(row['oracle'])} | "
-            f"{fmt_rss(row['rcmake'])} |"
+            f"{fmt_rss(row['wefti'])} |"
         )
     lines += ["", "| Category | Benchmarks | Geometric mean speedup |", "|---|---:|---:|"]
     for category, value in meta["geomean_speedup"].items():
         count = sum(1 for row in rows if row["category"] == category and row["speedup"])
         lines.append(f"| {category} | {count} | {'-' if value is None else f'{value:.2f}x'} |")
-    failures = [row for row in rows if not (row["oracle"]["ok"] and row["rcmake"]["ok"])]
+    failures = [row for row in rows if not (row["oracle"]["ok"] and row["wefti"]["ok"])]
     if failures:
         lines += ["", "### Failures", ""]
         for row in failures:
-            for tool in ("oracle", "rcmake"):
+            for tool in ("oracle", "wefti"):
                 if row[tool]["error"]:
                     detail = row[tool]["error"].replace("\n", " ")[:300]
                     lines.append(f"- {row['name']} ({tool}): {detail}")
@@ -824,10 +824,10 @@ def geomean(values: list[float]) -> float | None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--rcmake", help="Rcmake binary (default: target/stage/bin/rcmake)")
-    parser.add_argument("--oracle", help="CMake 4.5.1 binary (default: $RCMAKE_ORACLE_CMAKE)")
+    parser.add_argument("--wefti", help="Wefti binary (default: target/stage/bin/wefti)")
+    parser.add_argument("--oracle", help="CMake 4.5.1 binary (default: $WEFTI_ORACLE_CMAKE)")
     parser.add_argument("--profile", default="auto",
-                        help="Cargo profile of the Rcmake binary (default: detect)")
+                        help="Cargo profile of the Wefti binary (default: detect)")
     parser.add_argument("--runs", type=int, default=5, help="timed runs per benchmark")
     parser.add_argument("--warmup", type=int, default=1, help="untimed runs per benchmark")
     parser.add_argument("--timeout", type=float, default=900, help="seconds per run")
@@ -840,7 +840,7 @@ def main() -> int:
     parser.add_argument("--include-corpus", action="store_true",
                         help="also configure the pinned zlib, fmt, and nlohmann/json releases")
     parser.add_argument("--probe-jobs", type=int,
-                        help="set RCMAKE_PROBE_JOBS for Rcmake (1 runs probes in series)")
+                        help="set WEFTI_PROBE_JOBS for Wefti (1 runs probes in series)")
     parser.add_argument("--rss-method", default="auto", choices=["auto", "time", "wait4"],
                         help="peak RSS source: /usr/bin/time or wait4 resource usage")
     parser.add_argument("--json", type=Path, help="write the results as JSON to this file")
@@ -852,7 +852,7 @@ def main() -> int:
     if args.probe_jobs is not None and args.probe_jobs < 1:
         parser.error("--probe-jobs must be at least 1")
 
-    rcmake = find_rcmake(args.rcmake)
+    wefti = find_wefti(args.wefti)
     oracle = find_oracle(args.oracle)
     generator = find_generator(args.generator)
     method = rss_method(args.rss_method)
@@ -865,7 +865,7 @@ def main() -> int:
     env = isolated_env(dict(os.environ))
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
-    scratch = Path(tempfile.mkdtemp(prefix="rcmake-bench-", dir="/tmp"))
+    scratch = Path(tempfile.mkdtemp(prefix="wefti-bench-", dir="/tmp"))
     shared = scratch / "shared"
     shared.mkdir()
     started = datetime.datetime.now(datetime.timezone.utc)
@@ -884,9 +884,9 @@ def main() -> int:
             benches = [bench for bench in benches if pattern.search(bench.name)]
 
         contexts = {}
-        for name, binary in (("oracle", oracle), ("rcmake", rcmake)):
+        for name, binary in (("oracle", oracle), ("wefti", wefti)):
             (scratch / name).mkdir()
-            jobs = args.probe_jobs if name == "rcmake" else None
+            jobs = args.probe_jobs if name == "wefti" else None
             contexts[name] = Context(name, binary, scratch / name, generator,
                                      tool_env(env, scratch / name, jobs))
 
@@ -894,20 +894,20 @@ def main() -> int:
         for bench in benches:
             row = {"name": bench.name, "category": bench.category, "notes": bench.notes}
             # Alternate the tool order to spread any cache or thermal effects.
-            order = ("oracle", "rcmake") if len(rows) % 2 == 0 else ("rcmake", "oracle")
+            order = ("oracle", "wefti") if len(rows) % 2 == 0 else ("wefti", "oracle")
             for tool in order:
                 result = run_bench(bench, contexts[tool], args.runs, args.warmup,
                                    args.timeout, method)
                 row[tool] = result.summary()
-            row["speedup"] = speedup(row["oracle"], row["rcmake"])
+            row["speedup"] = speedup(row["oracle"], row["wefti"])
             rows.append(row)
             ratio = row["speedup"]
             print(f"{bench.name:<38} cmake {fmt_ms(row['oracle']):>20}  "
-                  f"rcmake {fmt_ms(row['rcmake']):>20}  "
+                  f"wefti {fmt_ms(row['wefti']):>20}  "
                   f"{'-' if ratio is None else f'{ratio:.2f}x':>7}", flush=True)
 
         meta = {
-            "schema": "rcmake-bench-v1",
+            "schema": "wefti-bench-v1",
             "started": started.isoformat(timespec="seconds"),
             "finished": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "runs": args.runs,
@@ -919,8 +919,8 @@ def main() -> int:
                      **host_hardware()},
             "probe_jobs": args.probe_jobs,
             "probe_store": "private per tool; emptied before each cold run",
-            "rcmake": {"path": str(rcmake), "version": tool_version(rcmake),
-                       "profile": build_profile(rcmake, args.profile)},
+            "wefti": {"path": str(wefti), "version": tool_version(wefti),
+                       "profile": build_profile(wefti, args.profile)},
             "oracle": {"path": str(oracle), "version": tool_version(oracle)},
             "geomean_speedup": {},
         }
@@ -938,7 +938,7 @@ def main() -> int:
             args.json.write_text(json.dumps({"meta": meta, "results": rows}, indent=2) + "\n",
                                  encoding="utf-8")
             print(f"Wrote {args.json}")
-        failed = any(not (row["oracle"]["ok"] and row["rcmake"]["ok"]) for row in rows)
+        failed = any(not (row["oracle"]["ok"] and row["wefti"]["ok"]) for row in rows)
         return 1 if failed else 0
     finally:
         if args.keep:

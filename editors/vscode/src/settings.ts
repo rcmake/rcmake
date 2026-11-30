@@ -21,7 +21,7 @@ export function primaryFolder(): vscode.WorkspaceFolder | undefined {
 }
 
 function configuration(folder: vscode.WorkspaceFolder | undefined): vscode.WorkspaceConfiguration {
-  return vscode.workspace.getConfiguration('rcmake', folder?.uri);
+  return vscode.workspace.getConfiguration('wefti', folder?.uri);
 }
 
 function pathSetting(key: string, folder: vscode.WorkspaceFolder | undefined): string {

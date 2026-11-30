@@ -1,5 +1,5 @@
 name: Bug or CMake 4.5.1 difference
-description: rcmake crashed, failed, or gave a different result from CMake 4.5.1.
+description: wefti crashed, failed, or gave a different result from CMake 4.5.1.
 labels: ["bug"]
 body:
   - type: markdown
@@ -18,8 +18,8 @@ body:
   - type: textarea
     id: version
     attributes:
-      label: rcmake version
-      description: Paste the output of `rcmake --version`, or include the commit SHA of your build.
+      label: wefti version
+      description: Paste the output of `wefti --version`, or include the commit SHA of your build.
       render: text
     validations:
       required: true
@@ -43,8 +43,8 @@ body:
       description: The executable name selects the mode.
       options:
         - As cmake, ctest, or cpack in compatibility mode
-        - As rcmake in native mode
-        - Through rcmake-lsp in an editor
+        - As wefti in native mode
+        - Through wefti-lsp in an editor
         - In the browser playground
     validations:
       required: true
@@ -77,10 +77,10 @@ body:
       description: Paste the output and exit code from running the same command with official CMake 4.5.1. Leave this empty for a crash that does not depend on CMake behavior.
       render: text
   - type: textarea
-    id: rcmake-output
+    id: wefti-output
     attributes:
-      label: rcmake output
-      description: Paste the output and exit code from rcmake.
+      label: wefti output
+      description: Paste the output and exit code from wefti.
       render: text
     validations:
       required: true

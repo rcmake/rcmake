@@ -16,7 +16,7 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parents[2]
 BUNDLED = ROOT / "modules/cmake-4.5"
-OUTPUT = ROOT / "crates/rcmake-lsp/src/generated_catalog.rs"
+OUTPUT = ROOT / "crates/wefti-lsp/src/generated_catalog.rs"
 CATEGORIES = {
     "command": "COMMANDS",
     "variable": "VARIABLES",
@@ -54,7 +54,7 @@ READONLY_VARS = {
 def help_source():
     if (BUNDLED / "Help/command/add_executable.rst").is_file():
         return BUNDLED / "Help"
-    if source := os.environ.get("RCMAKE_ORACLE_SRC"):
+    if source := os.environ.get("WEFTI_ORACLE_SRC"):
         if (Path(source) / "Help").is_dir():
             return Path(source) / "Help"
     git_dir = subprocess.check_output(

@@ -1,4 +1,4 @@
-/* rcmake home page controller. MIT OR Apache-2.0. */
+/* wefti home page controller. MIT OR Apache-2.0. */
 
 import { copyWithFeedback, escapeHtml, formatNumber, initRovingGroup, isPreFreezeGate, loadLatestData, normalizeStatus, statusHtml } from "./app.js";
 import { formatSpeed, isMeasured, normalizeGiants, osStripsHtml, speedupBars, statRow, statTile } from "./charts.js";
@@ -8,7 +8,7 @@ import { initPipeline } from "./pipeline.js";
 const RACE_MODES = {
   warm: {
     cmakeCmd: '<span class="term-prompt">$ </span>cmake -S . -B build-2 -G Ninja',
-    rcmakeCmd: '<span class="term-prompt">$ </span>rcmake -S . -B build-2 -G Ninja',
+    weftiCmd: '<span class="term-prompt">$ </span>wefti -S . -B build-2 -G Ninja',
     lines: [
       "-- The CXX compiler identification is AppleClang",
       "-- Detecting CXX compiler ABI info - done",
@@ -16,13 +16,13 @@ const RACE_MODES = {
       "-- Generating done",
       "-- Build files have been written to: <project>/build-2"
     ],
-    caption: "Synthetic configure on a fresh build tree. rcmake uses a warm probe cache.",
+    caption: "Synthetic configure on a fresh build tree. wefti uses a warm probe cache.",
     key: "warmProbeSpeedup",
     kind: "ratio"
   },
   leaf: {
     cmakeCmd: '<span class="term-out"># edit src/net/CMakeLists.txt</span>\n<span class="term-prompt">$ </span>cmake -S . -B build',
-    rcmakeCmd: '<span class="term-out"># edit src/net/CMakeLists.txt</span>\n<span class="term-prompt">$ </span>rcmake -S . -B build',
+    weftiCmd: '<span class="term-out"># edit src/net/CMakeLists.txt</span>\n<span class="term-prompt">$ </span>wefti -S . -B build',
     lines: [
       "-- Configuring done",
       "-- Generating done",
@@ -34,7 +34,7 @@ const RACE_MODES = {
   },
   cold: {
     cmakeCmd: '<span class="term-prompt">$ </span>rm -rf build &amp;&amp; cmake -S . -B build -G Ninja',
-    rcmakeCmd: '<span class="term-prompt">$ </span>rm -rf build &amp;&amp; rcmake -S . -B build -G Ninja',
+    weftiCmd: '<span class="term-prompt">$ </span>rm -rf build &amp;&amp; wefti -S . -B build -G Ninja',
     lines: [
       "-- The C compiler identification is AppleClang",
       "-- Detecting C compiler ABI info - done",
@@ -79,9 +79,9 @@ function initTerminal(doc) {
 function initRace(doc, motion) {
   const $ = (id) => doc.getElementById(id);
   const [widget, modeTabs, cmCmdEl, rcCmdEl, cmLines, rcLines, cmBar, rcBar, caption, replayBtn] = [
-    $("race-widget"), $("race-modes"), $("race-cmd-cmake"), $("race-cmd-rcmake"),
-    $("race-lines-cmake"), $("race-lines-rcmake"),
-    $("race-bar-cmake"), $("race-bar-rcmake"), $("race-caption"), $("race-replay")
+    $("race-widget"), $("race-modes"), $("race-cmd-cmake"), $("race-cmd-wefti"),
+    $("race-lines-cmake"), $("race-lines-wefti"),
+    $("race-bar-cmake"), $("race-bar-wefti"), $("race-caption"), $("race-replay")
   ];
   if (!widget) return { setData() {} };
   let mode = "warm";
@@ -94,7 +94,7 @@ function initRace(doc, motion) {
     const lastIdx = lines.length - 1;
     const mk = (w) => lines.map((l, i) => `<li style="--line-idx:${i}">${escapeHtml(l)}${w && i === lastIdx ? '<span class="race-cursor" aria-hidden="true"></span>' : ""}</li>`).join("");
     cmLines.innerHTML = mk(win === "cmake");
-    rcLines.innerHTML = mk(win === "rcmake");
+    rcLines.innerHTML = mk(win === "wefti");
   };
 
   const render = () => {
@@ -104,12 +104,12 @@ function initRace(doc, motion) {
     const val = m?.value;
     const st = normalizeStatus(m?.status === "pending" ? "pass" : m?.status);
     if (cmCmdEl) cmCmdEl.innerHTML = cfg.cmakeCmd;
-    if (rcCmdEl) rcCmdEl.innerHTML = cfg.rcmakeCmd;
+    if (rcCmdEl) rcCmdEl.innerHTML = cfg.weftiCmd;
     if (!isMeasured(val) || val <= 0) {
       drawLines(null);
       cmBar.dataset.status = rcBar.dataset.status = "pending";
       cmBar.innerHTML = '<div class="bar-track is-pending" data-loop></div><div class="race-bar-meta"><span class="dim">cmake 4.5.1</span><span class="dim"><span data-value></span>pending</span></div>';
-      rcBar.innerHTML = '<div class="bar-track is-pending" data-loop></div><div class="race-bar-meta"><span class="muted">rcmake</span><span class="dim"><span data-value></span>pending</span></div>';
+      rcBar.innerHTML = '<div class="bar-track is-pending" data-loop></div><div class="race-bar-meta"><span class="muted">wefti</span><span class="dim"><span data-value></span>pending</span></div>';
       caption.textContent = cfg.caption;
       motion.scan(widget);
       return;
@@ -121,16 +121,16 @@ function initRace(doc, motion) {
         const isFaster = leafSpeedup >= 1;
         const cmScale = isFaster ? "1" : String(Number(Math.min(1, Math.max(0.02, leafSpeedup)).toFixed(4)));
         const rcScale = isFaster ? String(Number(Math.min(1, Math.max(0.02, 1 / leafSpeedup)).toFixed(4))) : "1";
-        const rcCls = isFaster ? "is-rcmake" : st === "fail" ? "is-fail" : "is-partial";
+        const rcCls = isFaster ? "is-wefti" : st === "fail" ? "is-fail" : "is-partial";
         const spdTxt = leafSpeedup > 1 ? `${formatSpeed(leafSpeedup)}\u00d7 faster across 5 C++ giants` : leafSpeedup < 1 ? `${(1 / leafSpeedup).toFixed(2)}\u00d7 slower across 5 C++ giants` : "1.00\u00d7 across 5 C++ giants";
-        drawLines(isFaster ? "rcmake" : "cmake");
+        drawLines(isFaster ? "wefti" : "cmake");
         cmBar.innerHTML = `<div class="bar-track"><div class="bar-fill is-cmake" style="--v:${cmScale};--bar-dur:800ms" data-scale="${cmScale}"></div></div><div class="race-bar-meta"><span class="dim">cmake 4.5.1</span><span class="dim" data-value>full reconfigure</span></div>`;
-        rcBar.innerHTML = `<div class="bar-track"><div class="bar-fill ${rcCls}" style="--v:${rcScale};--bar-dur:${Math.max(160, Math.round(800 / Math.max(0.2, leafSpeedup)))}ms" data-scale="${rcScale}" data-test="race-fill-rcmake"></div></div><div class="race-bar-meta"><span class="muted">rcmake</span><span data-value>${escapeHtml(spdTxt)}</span></div>`;
+        rcBar.innerHTML = `<div class="bar-track"><div class="bar-fill ${rcCls}" style="--v:${rcScale};--bar-dur:${Math.max(160, Math.round(800 / Math.max(0.2, leafSpeedup)))}ms" data-scale="${rcScale}" data-test="race-fill-wefti"></div></div><div class="race-bar-meta"><span class="muted">wefti</span><span data-value>${escapeHtml(spdTxt)}</span></div>`;
         caption.textContent = `Geometric mean leaf-edit reconfigure speedup across five real C++ projects. Synthetic 64-directory p95 is ${formatNumber(val)} ms.`;
       } else {
-        drawLines("rcmake");
+        drawLines("wefti");
         cmBar.innerHTML = '<div class="race-bar-meta"><span class="dim">cmake 4.5.1</span><span class="dim">full reconfigure</span></div>';
-        rcBar.innerHTML = `<div class="race-bar-meta"><span class="muted">rcmake</span><span data-value>${escapeHtml(formatNumber(val))} ms p95</span></div>`;
+        rcBar.innerHTML = `<div class="race-bar-meta"><span class="muted">wefti</span><span data-value>${escapeHtml(formatNumber(val))} ms p95</span></div>`;
         caption.textContent = m?.baseline || "p95 reconfigure time after editing one leaf CMakeLists.txt file.";
       }
       return;
@@ -138,13 +138,13 @@ function initRace(doc, motion) {
     const isFaster = val >= 1;
     const cmScale = isFaster ? "1" : String(Number(Math.min(1, Math.max(0.02, val)).toFixed(4)));
     const rcScale = isFaster ? String(Number(Math.min(1, Math.max(0.02, 1 / val)).toFixed(4))) : "1";
-    const rcCls = isFaster ? "is-rcmake" : st === "fail" ? "is-fail" : "is-partial";
+    const rcCls = isFaster ? "is-wefti" : st === "fail" ? "is-fail" : "is-partial";
     const rcLabel = val > 1 ? `${formatSpeed(val)}\u00d7 faster` : val < 1 ? `${(1 / val).toFixed(2)}\u00d7 slower` : "1.00\u00d7";
     const cmDur = isFaster ? 800 : Math.max(160, Math.round(800 * val));
     const rcDur = isFaster ? Math.max(160, Math.round(800 / val)) : 800;
-    drawLines(isFaster ? "rcmake" : "cmake");
+    drawLines(isFaster ? "wefti" : "cmake");
     cmBar.innerHTML = `<div class="bar-track"><div class="bar-fill is-cmake" style="--v:${cmScale};--bar-dur:${cmDur}ms" data-scale="${cmScale}"></div></div><div class="race-bar-meta"><span class="dim">cmake 4.5.1</span><span class="dim" data-value>1.00\u00d7</span></div>`;
-    rcBar.innerHTML = `<div class="bar-track"><div class="bar-fill ${rcCls}" style="--v:${rcScale};--bar-dur:${rcDur}ms" data-scale="${rcScale}" data-test="race-fill-rcmake"></div></div><div class="race-bar-meta"><span class="muted">rcmake</span><span data-value>${escapeHtml(rcLabel)}</span></div>`;
+    rcBar.innerHTML = `<div class="bar-track"><div class="bar-fill ${rcCls}" style="--v:${rcScale};--bar-dur:${rcDur}ms" data-scale="${rcScale}" data-test="race-fill-wefti"></div></div><div class="race-bar-meta"><span class="muted">wefti</span><span data-value>${escapeHtml(rcLabel)}</span></div>`;
     caption.textContent = cfg.caption || m?.baseline || "";
   };
 
@@ -204,7 +204,7 @@ function renderGiantsTable(giants) {
     return v < 1 ? `${(1 / v).toFixed(2)}\u00d7 slower` : `${formatSpeed(v)}\u00d7`;
   };
   const fmtRss = (p) => {
-    const rc = [p?.cold?.rcmakePeakRssMiB, p?.warmProbe?.rcmakePeakRssMiB, p?.incrementalLeaf?.rcmakePeakRssMiB].filter(isMeasured);
+    const rc = [p?.cold?.weftiPeakRssMiB, p?.warmProbe?.weftiPeakRssMiB, p?.incrementalLeaf?.weftiPeakRssMiB].filter(isMeasured);
     const cm = [p?.cold?.cmakePeakRssMiB, p?.warmProbe?.cmakePeakRssMiB, p?.incrementalLeaf?.cmakePeakRssMiB].filter(isMeasured);
     if (rc.length && cm.length) return `${formatNumber(Math.max(...rc))} / ${formatNumber(Math.max(...cm))} MiB`;
     if (rc.length) return `${formatNumber(Math.max(...rc))} MiB`;
@@ -212,7 +212,7 @@ function renderGiantsTable(giants) {
   };
   const rows = giants.projects.map((p) => {
     const st = normalizeStatus(p?.status);
-    const leafP95 = isMeasured(p?.incrementalLeaf?.rcmakeP95Ms) ? ` (${formatNumber(p.incrementalLeaf.rcmakeP95Ms)} ms)` : "";
+    const leafP95 = isMeasured(p?.incrementalLeaf?.weftiP95Ms) ? ` (${formatNumber(p.incrementalLeaf.weftiP95Ms)} ms)` : "";
     const leafRatio = formatSpeed(p?.incrementalLeaf?.speedup) ? fmtRatio(p.incrementalLeaf.speedup) : "";
     const leaf = leafRatio ? `${leafRatio}${leafP95}` : (leafP95 ? leafP95.slice(2, -1) : "-");
     return `<tr data-status="${st}"><td>${escapeHtml(p?.name || "")}</td><td class="mono nowrap">${escapeHtml(fmtRatio(p?.cold?.speedup))}</td><td class="mono nowrap">${escapeHtml(fmtRatio(p?.warmProbe?.speedup))}</td><td class="mono nowrap">${escapeHtml(leaf)}</td><td class="mono nowrap">${escapeHtml(fmtRss(p))}</td><td>${statusHtml(st)}</td></tr>`;

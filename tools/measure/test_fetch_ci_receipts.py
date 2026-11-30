@@ -56,14 +56,14 @@ def ecosystem_artifacts(commit: str = COMMIT) -> dict[str, dict[str, str]]:
     windows = make_runcmake_payload(366)
     windows.pop("release_commit")
     windows.pop("binary_sha256")
-    windows.update(profile="windows", rcmake_sha=commit)
+    windows.update(profile="windows", wefti_sha=commit)
     artifacts: dict[str, dict[str, str]] = {"runcmake-windows": {"runcmake-windows.json": dumps(windows)}}
     # linux-extended uploads a partial report as "runcmake-linux". Only "runcmake-linux-full" is the full lane.
-    artifacts["runcmake-linux"] = {"runcmake-linux.json": dumps({"rcmake_sha": commit, "suites": {}})}
+    artifacts["runcmake-linux"] = {"runcmake-linux.json": dumps({"wefti_sha": commit, "suites": {}})}
     for name in BOSS_PROJECTS:
         artifacts[f"large-projects-{name}"] = {
             "result.json": dumps({
-                "project": name, "commit": UPSTREAM_PIN, "rcmake_sha": commit,
+                "project": name, "commit": UPSTREAM_PIN, "wefti_sha": commit,
                 "l1_status": "pass", "l2_status": "pass", "l3_status": "not_requested",
                 "l4_status": "not_requested", "l1": {"cache.json": "equal"}, "l2": "equal",
                 "status": "pass", "checks": {},
@@ -74,7 +74,7 @@ def ecosystem_artifacts(commit: str = COMMIT) -> dict[str, dict[str, str]]:
         artifacts[f"vcpkg-shard-{index}"] = {
             "shard.json": dumps({
                 "shard_index": index, "shard_count": 64, "expected_ports": 3, "worst_case_seconds": 780,
-                "budget_seconds": 3000, "install_passed": {"oracle": 3, "rcmake": 3},
+                "budget_seconds": 3000, "install_passed": {"oracle": 3, "wefti": 3},
                 "configure_results": {"pass": 3}, "duration_seconds": 12.5,
             }),
             "results.jsonl": "".join(json.dumps({"port": f"p{index}-{n}", "status": "pass"}) + "\n" for n in range(3)),
@@ -97,7 +97,7 @@ def ecosystem_artifacts(commit: str = COMMIT) -> dict[str, dict[str, str]]:
 def conformance_artifact(commit: str = COMMIT) -> dict[str, str]:
     """Return the conformance artifact: oracle_prop_test.py and cli_ux_receipt.py reports plus logs."""
     oracle = {
-        "binary_sha256": DIGEST, "rcmake_sha": commit, "release_commit": commit, "commit": commit,
+        "binary_sha256": DIGEST, "wefti_sha": commit, "release_commit": commit, "commit": commit,
         "oracle_version": "4.5.1", "seed": 42, "total": 1000,
         "counts": {"pass": 1000, "fail": 0, "oracle_error": 0}, "cases": [],
     }
@@ -234,7 +234,7 @@ class FetchCiReceiptsTests(unittest.TestCase):
     def test_artifact_receipt_with_other_commit_writes_nothing(self) -> None:
         artifacts = ecosystem_artifacts()
         payload = json.loads(artifacts["runcmake-windows"]["runcmake-windows.json"])
-        payload["rcmake_sha"] = STALE
+        payload["wefti_sha"] = STALE
         artifacts["runcmake-windows"]["runcmake-windows.json"] = dumps(payload)
         code, _, err = self.fetch(FakeGh(artifacts=artifacts))
         self.assertEqual(code, 2)
@@ -556,7 +556,7 @@ class EcosystemWorkflowParityTests(unittest.TestCase):
         oracle = re.search(r"tools/measure/oracle_prop_test\.py(?:[^\n]*\\\n)*[^\n]*", job)
         self.assertIsNotNone(oracle)
         self.assertIn(f"--out {report}/oracle-prop-test.json", oracle.group(0))
-        self.assertIn('--rcmake-sha "$GITHUB_SHA"', oracle.group(0))
+        self.assertIn('--wefti-sha "$GITHUB_SHA"', oracle.group(0))
 
         receipt = re.search(r"tools/measure/cli_ux_receipt\.py(?:[^\n]*\\\n)*[^\n]*", job)
         self.assertIsNotNone(receipt)
@@ -564,9 +564,9 @@ class EcosystemWorkflowParityTests(unittest.TestCase):
         self.assertIn(f"--out {report}/cli-ux.json", command)
         self.assertIn(f"--verify-log {report}/cli-ux.log", command)
         self.assertIn('--commit "$GITHUB_SHA"', command)
-        self.assertIn("--binary target/stage/bin/rcmake", command)
+        self.assertIn("--binary target/stage/bin/wefti", command)
         polish = re.search(r"--polish-report (\S+)", command).group(1)
-        self.assertIn(f"verify_polish.py --rcmake target/stage/bin/rcmake", job)
+        self.assertIn(f"verify_polish.py --wefti target/stage/bin/wefti", job)
         self.assertIn(f"--out-json {polish}", job)
         self.assertIn(f"| tee {report}/cli-ux.log || verify_status=$?", job)
         self.assertIn("exit $(( verify_status || polish_status ))", job)
@@ -614,26 +614,26 @@ class EcosystemWorkflowParityTests(unittest.TestCase):
         linux_build = self.jobs["build-release-linux"]
         macos_build = self.jobs["build-release-macos"]
         windows_build = self.jobs["build-release-windows"]
-        self.assertIn("RCMAKE_STAGE_PROFILE=release scripts/stage.sh", linux_build)
+        self.assertIn("WEFTI_STAGE_PROFILE=release scripts/stage.sh", linux_build)
         self.assertIn("*build_release_posix", macos_build)
         self.assertIn(
-            "cargo build --locked --release -p rcmake-cli --bin rcmake -p rcmake-shim --bin rcmake-shim",
+            "cargo build --locked --release -p wefti-cli --bin wefti -p wefti-shim --bin wefti-shim",
             windows_build,
         )
-        self.assertIn("rcmake-lsp", windows_build)
-        self.assertEqual(self.uploads["rcmake-release-ubuntu-24.04"][0], "build-release-linux")
-        self.assertEqual(self.uploads["rcmake-release-macos-15"][0], "build-release-macos")
-        self.assertEqual(self.uploads["rcmake-release-windows-2025"][0], "build-release-windows")
+        self.assertIn("wefti-lsp", windows_build)
+        self.assertEqual(self.uploads["wefti-release-ubuntu-24.04"][0], "build-release-linux")
+        self.assertEqual(self.uploads["wefti-release-macos-15"][0], "build-release-macos")
+        self.assertEqual(self.uploads["wefti-release-windows-2025"][0], "build-release-windows")
         workflow_text = ECOSYSTEM_YML.read_text(encoding="utf-8")
-        self.assertNotIn("rcmake-ci-", workflow_text)
-        self.assertIn("name: rcmake-release-ubuntu-24.04", workflow_text)
+        self.assertNotIn("wefti-ci-", workflow_text)
+        self.assertIn("name: wefti-release-ubuntu-24.04", workflow_text)
         self.assertIn("needs: build-release-linux", self.jobs["runcmake-linux-shards"])
         self.assertIn("needs: build-release-macos", self.jobs["runcmake-macos-shards"])
         self.assertIn("needs: build-release-windows", self.jobs["runcmake-windows-shards"])
-        self.assertIn("for tool in cmake ctest cpack ccmake rcmake-lsp; do", self.jobs["runcmake-linux-shards"])
-        self.assertIn("CI_BINARY: rcmake-release-ubuntu-24.04", self.jobs["runcmake-linux-shards"])
-        self.assertIn("CI_BINARY: rcmake-release-macos-15", self.jobs["runcmake-macos-shards"])
-        self.assertIn("CI_BINARY: rcmake-release-windows-2025", self.jobs["runcmake-windows-shards"])
+        self.assertIn("for tool in cmake ctest cpack ccmake wefti-lsp; do", self.jobs["runcmake-linux-shards"])
+        self.assertIn("CI_BINARY: wefti-release-ubuntu-24.04", self.jobs["runcmake-linux-shards"])
+        self.assertIn("CI_BINARY: wefti-release-macos-15", self.jobs["runcmake-macos-shards"])
+        self.assertIn("CI_BINARY: wefti-release-windows-2025", self.jobs["runcmake-windows-shards"])
 
 
 if __name__ == "__main__":

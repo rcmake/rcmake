@@ -1,4 +1,4 @@
-/* rcmake shared site helpers. Plain ES module, importable in Node. MIT OR Apache-2.0. */
+/* wefti shared site helpers. Plain ES module, importable in Node. MIT OR Apache-2.0. */
 
 const STATUSES = ["pass", "partial", "fail", "pending"];
 const ICON_BY_STATUS = { pass: "i-check", partial: "i-differs", fail: "i-cross", pending: "i-unmeasured" };
@@ -102,7 +102,7 @@ export function initThemeToggle(doc = document) {
   btn?.addEventListener("click", () => {
     const flip = () => {
       root.dataset.theme = root.dataset.theme === "light" ? "dark" : "light";
-      try { localStorage.setItem("rcmake-theme", root.dataset.theme); } catch (_) {}
+      try { localStorage.setItem("wefti-theme", root.dataset.theme); } catch (_) {}
       sync();
     };
     if (typeof doc.startViewTransition === "function" && !reducedMotion()) doc.startViewTransition(flip);
@@ -421,7 +421,7 @@ export function overviewRowsHtml(rows) {
 
 export function snapshotMeta(data) {
   const parts = [];
-  if (data?.rcmakeVersion) parts.push(`rcmake ${String(data.rcmakeVersion)}`);
+  if (data?.weftiVersion) parts.push(`wefti ${String(data.weftiVersion)}`);
   parts.push(data?.commit ? `commit ${String(data.commit).slice(0, 12)}` : "commit pending");
   parts.push(`CMake ${data?.targetCmakeVersion || "4.5.1"}`);
   const size = formatMiB(data?.receipt?.binarySizeBytes);

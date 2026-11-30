@@ -1,0 +1,18 @@
+[package]
+name = "wefti-shim"
+description = "Tiny launcher shim forwarding cmake, ctest, cpack, and wefti-lsp invocations to sibling wefti."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "wefti-shim"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true

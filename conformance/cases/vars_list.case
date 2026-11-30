@@ -65,13 +65,13 @@ if(NOT DEFINED CACHE{shadow})
 endif()
 === CASE set-and-unset-env ===
 # args: -P script.cmake
-# env: RCMAKE_CASE_VALUE=initial
+# env: WEFTI_CASE_VALUE=initial
 -- script.cmake --
-message(STATUS "initial=$ENV{RCMAKE_CASE_VALUE}")
-set(ENV{RCMAKE_CASE_VALUE} "two words")
-message(STATUS "updated=$ENV{RCMAKE_CASE_VALUE}")
-unset(ENV{RCMAKE_CASE_VALUE})
-if(NOT DEFINED ENV{RCMAKE_CASE_VALUE})
+message(STATUS "initial=$ENV{WEFTI_CASE_VALUE}")
+set(ENV{WEFTI_CASE_VALUE} "two words")
+message(STATUS "updated=$ENV{WEFTI_CASE_VALUE}")
+unset(ENV{WEFTI_CASE_VALUE})
+if(NOT DEFINED ENV{WEFTI_CASE_VALUE})
   message(STATUS "environment binding removed")
 endif()
 === CASE separate-arguments-unix-quoting ===

@@ -13,7 +13,7 @@ completeness and pass thresholds across all required tracks:
   3. Real-world giant and synthetic configure/replay benchmarks.
   4. Probe cache (16/16), mutation replay (20/20), 14M adversarial fuzzing, and
      seeded differential fuzzing (oracle_prop_test.py).
-  5. WASI 6/6 checks and site/wasm/rcmake_wasm.wasm bundle presence.
+  5. WASI 6/6 checks and site/wasm/wefti_wasm.wasm bundle presence.
   6. CLI UX checks, silent PATH swap, and dist.sh tarball SHA-256 verification.
 """
 
@@ -47,7 +47,7 @@ validate_schema = builder.validate
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DASHBOARD = ROOT / "site" / "data" / "latest.json"
 DEFAULT_SCHEMA = ROOT / "site" / "data" / "dashboard.schema.json"
-DEFAULT_WASM_BUNDLE = ROOT / "site" / "wasm" / "rcmake_wasm.wasm"
+DEFAULT_WASM_BUNDLE = ROOT / "site" / "wasm" / "wefti_wasm.wasm"
 
 HEX_COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -606,10 +606,10 @@ def check_runcmake(record: ReceiptRecord, findings: list[Finding]) -> None:
                     if not isinstance(c, dict) or not isinstance(c.get("status"), str):
                         bad_status = True
                         break
-                    if "oracle" in c or "rcmake" in c:
+                    if "oracle" in c or "wefti" in c:
                         st = c["status"]
                         o = c.get("oracle")
-                        r = c.get("rcmake")
+                        r = c.get("wefti")
                         if st == "capability_excluded":
                             if not (suite_name == "CommandLine" and isinstance(o, dict)
                                     and o.get("passed") is True and r is None):
@@ -650,7 +650,7 @@ def check_runcmake(record: ReceiptRecord, findings: list[Finding]) -> None:
                     issues.append(f"{suite_name}: case_counts_mismatch")
             cases_passed += passed
             cases_total += total
-            for lane in ("oracle_driver", "rcmake_driver"):
+            for lane in ("oracle_driver", "wefti_driver"):
                 driver = row.get(lane)
                 if driver is not None and (
                     not isinstance(driver, dict)
@@ -742,7 +742,7 @@ def check_independent(record: ReceiptRecord, findings: list[Finding]) -> None:
             if not isinstance(row, dict):
                 continue
             runs = row.get("runs", {})
-            checks = runs.get("rcmake", {}).get("checks", []) if isinstance(runs, dict) else []
+            checks = runs.get("wefti", {}).get("checks", []) if isinstance(runs, dict) else []
             failed_checks += sum(1 for c in checks if not (isinstance(c, dict) and c.get("ok") is True))
     else:
         total = payload.get("scenarios_total", payload.get("scenariosTotal"))
@@ -1092,7 +1092,7 @@ def _check_bench_row_health(row: dict[str, Any]) -> bool:
     gate = row.get("gate")
     if isinstance(gate, dict) and (gate.get("passed") is False or gate.get("status") in {"fail", "unavailable"}):
         return False
-    for tool in ("rcmake", "oracle"):
+    for tool in ("wefti", "oracle"):
         side = row.get(tool)
         if isinstance(side, dict):
             if side.get("ok") is False:
@@ -1111,7 +1111,7 @@ def _giants_project_passes(row: dict[str, Any]) -> bool:
         phase = row.get(key)
         if not isinstance(phase, dict):
             return False
-        for tool in ("cmake", "rcmake"):
+        for tool in ("cmake", "wefti"):
             sample = phase.get(tool)
             if not isinstance(sample, dict) or sample.get("failed") != 0:
                 return False
@@ -1122,7 +1122,7 @@ def _giants_project_passes(row: dict[str, Any]) -> bool:
         speedup = phase.get("speedup")
         if not is_number(speedup) or speedup <= 0:
             return False
-    p95 = row["incremental_leaf"]["rcmake"].get("p95_ms")
+    p95 = row["incremental_leaf"]["wefti"].get("p95_ms")
     if not is_number(p95) or p95 <= 0:
         return False
     build = row.get("build_verify")
@@ -1174,8 +1174,8 @@ def check_benchmarks_giants(record: ReceiptRecord, findings: list[Finding]) -> N
                 row.get("warm_probe_speedup"),
                 row.get("cold_configure_speedup"),
                 row.get("incremental_leaf_p95_ms"),
-                row.get("rcmake", {}).get("p95_ms") if isinstance(row.get("rcmake"), dict) else None,
-                row.get("rcmake", {}).get("median_ms") if isinstance(row.get("rcmake"), dict) else None,
+                row.get("wefti", {}).get("p95_ms") if isinstance(row.get("wefti"), dict) else None,
+                row.get("wefti", {}).get("median_ms") if isinstance(row.get("wefti"), dict) else None,
             )
         )
         if not _check_bench_row_health(row) or not has_metric:
@@ -1212,8 +1212,8 @@ def check_benchmarks_synthetic(record: ReceiptRecord, findings: list[Finding]) -
             if not _check_bench_row_health(row):
                 failing.append(label)
             if row.get("name") == "configure 500 targets (cold)" or row.get("case") == "cold-500":
-                rcmake = row.get("rcmake") if isinstance(row.get("rcmake"), dict) else {}
-                rss = rcmake.get("peak_rss_mib", row.get("peak_rss_mib"))
+                wefti = row.get("wefti") if isinstance(row.get("wefti"), dict) else {}
+                rss = wefti.get("peak_rss_mib", row.get("peak_rss_mib"))
                 isolated = COLD_ISOLATION_NOTE in str(row.get("notes") or "")
                 if (isolated and is_number(row.get("speedup")) and row["speedup"] > 0
                         and is_number(rss) and rss > 0):
@@ -1222,8 +1222,8 @@ def check_benchmarks_synthetic(record: ReceiptRecord, findings: list[Finding]) -
                 if is_number(row.get("speedup")) and row["speedup"] > 0:
                     warm_ok = True
             if row.get("case") == "incremental-leaf":
-                rcmake = row.get("rcmake") if isinstance(row.get("rcmake"), dict) else {}
-                p95 = rcmake.get("p95_ms", row.get("p95_ms"))
+                wefti = row.get("wefti") if isinstance(row.get("wefti"), dict) else {}
+                p95 = wefti.get("p95_ms", row.get("p95_ms"))
                 if is_number(p95) and p95 > 0:
                     leaf_ok = True
         if failing:
@@ -1560,7 +1560,7 @@ def check_path_swap(record: ReceiptRecord, findings: list[Finding]) -> None:
 ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar.xz", ".zip")
 
 
-def _is_packaged_rcmake_member(name: str) -> bool:
+def _is_packaged_wefti_member(name: str) -> bool:
     raw = name.replace("\\", "/")
     if not raw or raw.startswith("/") or "\x00" in raw:
         return False
@@ -1569,14 +1569,14 @@ def _is_packaged_rcmake_member(name: str) -> bool:
         return False
     clean = tuple(part for part in parts if part not in ("", "."))
     if len(clean) == 2:
-        return clean[0] == "bin" and clean[1] in ("rcmake", "rcmake.exe")
+        return clean[0] == "bin" and clean[1] in ("wefti", "wefti.exe")
     if len(clean) == 3:
-        return clean[1] == "bin" and clean[2] in ("rcmake", "rcmake.exe")
+        return clean[1] == "bin" and clean[2] in ("wefti", "wefti.exe")
     return False
 
 
 def hash_packaged_executable(archive_path: Path) -> tuple[str, str]:
-    """Streamingly hash bin/rcmake(.exe) inside a release archive without extracting it."""
+    """Streamingly hash bin/wefti(.exe) inside a release archive without extracting it."""
     name_lower = archive_path.name.lower()
     if name_lower.endswith((".tar.gz", ".tgz")):
         tar_mode = "r:gz"
@@ -1591,7 +1591,7 @@ def hash_packaged_executable(archive_path: Path) -> tuple[str, str]:
     if tar_mode is not None:
         with tarfile.open(archive_path, tar_mode) as tar:
             for member in tar:
-                if not _is_packaged_rcmake_member(member.name):
+                if not _is_packaged_wefti_member(member.name):
                     continue
                 if not member.isfile():
                     raise ValueError(f"Packaged executable {member.name!r} is not a regular file.")
@@ -1610,7 +1610,7 @@ def hash_packaged_executable(archive_path: Path) -> tuple[str, str]:
     else:
         with zipfile.ZipFile(archive_path, "r") as zf:
             for info in zf.infolist():
-                if not _is_packaged_rcmake_member(info.filename):
+                if not _is_packaged_wefti_member(info.filename):
                     continue
                 if info.is_dir():
                     raise ValueError(f"Packaged executable {info.filename!r} is a directory.")
@@ -1628,7 +1628,7 @@ def hash_packaged_executable(archive_path: Path) -> tuple[str, str]:
                 matches.append((info.filename, digest.hexdigest()))
 
     if not matches:
-        raise ValueError(f"Archive {archive_path.name} does not contain bin/rcmake or bin/rcmake.exe.")
+        raise ValueError(f"Archive {archive_path.name} does not contain bin/wefti or bin/wefti.exe.")
     if len(matches) > 1:
         names = ", ".join(item[0] for item in matches)
         raise ValueError(f"Archive {archive_path.name} contains multiple packaged executables: {names}.")
@@ -1711,9 +1711,9 @@ def check_dist(record: ReceiptRecord, findings: list[Finding]) -> None:
                     track=record.track,
                     receipt=record.key,
                     kind="invalid",
-                    expected="valid release archive containing bin/rcmake or bin/rcmake.exe",
+                    expected="valid release archive containing bin/wefti or bin/wefti.exe",
                     actual=str(error),
-                    detail="Referenced release archive could not be verified as a valid archive with bin/rcmake.",
+                    detail="Referenced release archive could not be verified as a valid archive with bin/wefti.",
                 ))
             else:
                 if expected_binary is not None and packaged_sha != expected_binary:
@@ -2372,7 +2372,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--wasm-bundle",
         type=Path,
         default=None,
-        help="Path to site/wasm/rcmake_wasm.wasm.",
+        help="Path to site/wasm/wefti_wasm.wasm.",
     )
     parser.add_argument(
         "--schema",

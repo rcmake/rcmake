@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "generatedAt": "2026-11-29T16:06:20Z",
   "commit": "0e9111c5887f644078ad565814cd061505ef4ce0",
-  "rcmakeVersion": "0.2.2",
+  "weftiVersion": "0.2.2",
   "targetCmakeVersion": "4.5.1",
   "statusNote": "CI reports 6 of 6 completed runs as successful. Open runs total 0.",
   "tracks": {
@@ -1092,7 +1092,7 @@
           "unit": "x",
           "baseline": "vs CMake 4.5.1 new build tree (CMake has no cross-tree probe cache)",
           "status": "pass",
-          "note": "Geometric mean across synthetic. Both tools configure a new build tree. rcmake uses its shared probe cache. CMake 4.5.1 has no cache across build trees."
+          "note": "Geometric mean across synthetic. Both tools configure a new build tree. wefti uses its shared probe cache. CMake 4.5.1 has no cache across build trees."
         },
         "incrementalLeafP95Ms": {
           "label": "Leaf edit reconfigure (p95)",
@@ -1216,7 +1216,7 @@
           "warmProbeSpeedupGeomean": 1.72,
           "incrementalLeafSpeedupGeomean": 1.5,
           "incrementalLeafMaxP95Ms": 7745.46,
-          "rcmakeMaxPeakRssMiB": 377.3,
+          "weftiMaxPeakRssMiB": 377.3,
           "cmakeMaxPeakRssMiB": 376.91
         },
         "projects": [
@@ -1227,27 +1227,27 @@
             "status": "pass",
             "cold": {
               "cmakeMedianMs": 1828.51,
-              "rcmakeMedianMs": 1526.78,
+              "weftiMedianMs": 1526.78,
               "speedup": 1.2,
               "cmakePeakRssMiB": 71.14,
-              "rcmakePeakRssMiB": 98.67
+              "weftiPeakRssMiB": 98.67
             },
             "warmProbe": {
               "cmakeMedianMs": 1802.78,
-              "rcmakeMedianMs": 1186.69,
+              "weftiMedianMs": 1186.69,
               "speedup": 1.52,
               "cmakePeakRssMiB": 71.11,
-              "rcmakePeakRssMiB": 91.72,
+              "weftiPeakRssMiB": 91.72,
               "probeCacheHits": null,
               "probeCacheMisses": 0
             },
             "incrementalLeaf": {
               "cmakeMedianMs": 904.82,
-              "rcmakeMedianMs": 605.21,
-              "rcmakeP95Ms": 622.63,
+              "weftiMedianMs": 605.21,
+              "weftiP95Ms": 622.63,
               "speedup": 1.5,
               "cmakePeakRssMiB": 67.31,
-              "rcmakePeakRssMiB": 85.81,
+              "weftiPeakRssMiB": 85.81,
               "leafFile": "extension/core_functions/aggregate/algebraic/CMakeLists.txt"
             }
           },
@@ -1258,27 +1258,27 @@
             "status": "pass",
             "cold": {
               "cmakeMedianMs": 25936.95,
-              "rcmakeMedianMs": 17748.85,
+              "weftiMedianMs": 17748.85,
               "speedup": 1.46,
               "cmakePeakRssMiB": 179.45,
-              "rcmakePeakRssMiB": 179.56
+              "weftiPeakRssMiB": 179.56
             },
             "warmProbe": {
               "cmakeMedianMs": 26030.75,
-              "rcmakeMedianMs": 17717.3,
+              "weftiMedianMs": 17717.3,
               "speedup": 1.47,
               "cmakePeakRssMiB": 179.52,
-              "rcmakePeakRssMiB": 179.53,
+              "weftiPeakRssMiB": 179.53,
               "probeCacheHits": null,
               "probeCacheMisses": 0
             },
             "incrementalLeaf": {
               "cmakeMedianMs": 3125.56,
-              "rcmakeMedianMs": 1511.07,
-              "rcmakeP95Ms": 2426.12,
+              "weftiMedianMs": 1511.07,
+              "weftiP95Ms": 2426.12,
               "speedup": 2.07,
               "cmakePeakRssMiB": 179.36,
-              "rcmakePeakRssMiB": 179.36,
+              "weftiPeakRssMiB": 179.36,
               "leafFile": "3rdparty/libjpeg-turbo/simd/CMakeLists.txt"
             }
           },
@@ -1289,27 +1289,27 @@
             "status": "pass",
             "cold": {
               "cmakeMedianMs": 1526.05,
-              "rcmakeMedianMs": 1247.15,
+              "weftiMedianMs": 1247.15,
               "speedup": 1.22,
               "cmakePeakRssMiB": 43.73,
-              "rcmakePeakRssMiB": 61.69
+              "weftiPeakRssMiB": 61.69
             },
             "warmProbe": {
               "cmakeMedianMs": 1529.35,
-              "rcmakeMedianMs": 736.29,
+              "weftiMedianMs": 736.29,
               "speedup": 2.08,
               "cmakePeakRssMiB": 43.73,
-              "rcmakePeakRssMiB": 59.88,
+              "weftiPeakRssMiB": 59.88,
               "probeCacheHits": null,
               "probeCacheMisses": 0
             },
             "incrementalLeaf": {
               "cmakeMedianMs": 310.11,
-              "rcmakeMedianMs": 240.35,
-              "rcmakeP95Ms": 241.49,
+              "weftiMedianMs": 240.35,
+              "weftiP95Ms": 241.49,
               "speedup": 1.29,
               "cmakePeakRssMiB": 24.55,
-              "rcmakePeakRssMiB": 40.38,
+              "weftiPeakRssMiB": 40.38,
               "leafFile": "third_party/utf8_range/CMakeLists.txt"
             }
           },
@@ -1320,27 +1320,27 @@
             "status": "pass",
             "cold": {
               "cmakeMedianMs": 23268.84,
-              "rcmakeMedianMs": 19254.19,
+              "weftiMedianMs": 19254.19,
               "speedup": 1.21,
               "cmakePeakRssMiB": 244.05,
-              "rcmakePeakRssMiB": 289.3
+              "weftiPeakRssMiB": 289.3
             },
             "warmProbe": {
               "cmakeMedianMs": 23315.3,
-              "rcmakeMedianMs": 13351.79,
+              "weftiMedianMs": 13351.79,
               "speedup": 1.75,
               "cmakePeakRssMiB": 254.95,
-              "rcmakePeakRssMiB": 260.52,
+              "weftiPeakRssMiB": 260.52,
               "probeCacheHits": null,
               "probeCacheMisses": 0
             },
             "incrementalLeaf": {
               "cmakeMedianMs": 11146.68,
-              "rcmakeMedianMs": 7723.51,
-              "rcmakeP95Ms": 7745.46,
+              "weftiMedianMs": 7723.51,
+              "weftiP95Ms": 7745.46,
               "speedup": 1.44,
               "cmakePeakRssMiB": 245.5,
-              "rcmakePeakRssMiB": 266.64,
+              "weftiPeakRssMiB": 266.64,
               "leafFile": "cmake/QtBuildInternals/QtStandaloneTestTemplateProject/CMakeLists.txt"
             }
           },
@@ -1351,27 +1351,27 @@
             "status": "pass",
             "cold": {
               "cmakeMedianMs": 22529.81,
-              "rcmakeMedianMs": 18779.52,
+              "weftiMedianMs": 18779.52,
               "speedup": 1.2,
               "cmakePeakRssMiB": 376.41,
-              "rcmakePeakRssMiB": 377.3
+              "weftiPeakRssMiB": 377.3
             },
             "warmProbe": {
               "cmakeMedianMs": 21924.93,
-              "rcmakeMedianMs": 12004.81,
+              "weftiMedianMs": 12004.81,
               "speedup": 1.83,
               "cmakePeakRssMiB": 376.91,
-              "rcmakePeakRssMiB": 329.25,
+              "weftiPeakRssMiB": 329.25,
               "probeCacheHits": null,
               "probeCacheMisses": 0
             },
             "incrementalLeaf": {
               "cmakeMedianMs": 5869.92,
-              "rcmakeMedianMs": 4466.56,
-              "rcmakeP95Ms": 4864.13,
+              "weftiMedianMs": 4466.56,
+              "weftiP95Ms": 4864.13,
               "speedup": 1.31,
               "cmakePeakRssMiB": 366.98,
-              "rcmakePeakRssMiB": 356.39,
+              "weftiPeakRssMiB": 356.39,
               "leafFile": "benchmarks/CMakeLists.txt"
             }
           }
@@ -1400,7 +1400,7 @@
   "releaseSha": "0e9111c5887f644078ad565814cd061505ef4ce0",
   "binarySha256": "5960468516d8e5a881adc59a860ec82230697ae484a3133c967bb7381c522861",
   "knownParityGaps": [
-    "RunCMake matched CMake 4.5.1 in 362 of 362 Linux suites (9,373 of 9,373 cases), 371 of 371 macOS suites (9,706 of 9,706 cases), and 366 of 366 Windows suites (8,874 of 8,874 cases across six shards). Linux also passed all 496 extended conformance cases. The `FindPkgConfig` suite runs only on POSIX systems. All 10 large C++ projects passed strict L1 configure parity and L2 Ninja dry-run parity. The 64 vcpkg shards covered 2,621 ports. Rcmake matched all 1,520 port results with an observed CMake configure (100.00 percent, zero mismatches). Of the other ports, 433 installed with CMake without an observed CMake configure, and 668 failed with CMake before configure. Rcmake completed 1,827 installs. CMake completed 1,812. On the sealed unseen holdout, 44 of the 80 repositories that configured with CMake passed strict L1 parity (55.00 percent, up from 39.24 percent in v0.2.1). The other 36 eligible repositories still had parity differences. Rcmake was faster in all 40 benchmark cases. Across five large projects, the geometric mean speedups were 1.25x for cold configure, 1.72x for warm configure with a shared probe cache, and 1.50x after a leaf edit. Peak resident memory was 377.3 MiB for Rcmake and 376.9 MiB for CMake."
+    "RunCMake matched CMake 4.5.1 in 362 of 362 Linux suites (9,373 of 9,373 cases), 371 of 371 macOS suites (9,706 of 9,706 cases), and 366 of 366 Windows suites (8,874 of 8,874 cases across six shards). Linux also passed all 496 extended conformance cases. The `FindPkgConfig` suite runs only on POSIX systems. All 10 large C++ projects passed strict L1 configure parity and L2 Ninja dry-run parity. The 64 vcpkg shards covered 2,621 ports. Wefti matched all 1,520 port results with an observed CMake configure (100.00 percent, zero mismatches). Of the other ports, 433 installed with CMake without an observed CMake configure, and 668 failed with CMake before configure. Wefti completed 1,827 installs. CMake completed 1,812. On the sealed unseen holdout, 44 of the 80 repositories that configured with CMake passed strict L1 parity (55.00 percent, up from 39.24 percent in v0.2.1). The other 36 eligible repositories still had parity differences. Wefti was faster in all 40 benchmark cases. Across five large projects, the geometric mean speedups were 1.25x for cold configure, 1.72x for warm configure with a shared probe cache, and 1.50x after a leaf edit. Peak resident memory was 377.3 MiB for Wefti and 376.9 MiB for CMake."
   ],
   "receipt": {
     "commit": "0e9111c5887f644078ad565814cd061505ef4ce0",

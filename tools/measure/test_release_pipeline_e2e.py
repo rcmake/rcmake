@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = ROOT / "site/data/dashboard.schema.json"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 STALE = "fedcba9876543210fedcba9876543210fedcba98"
-BINARY = b"mock frozen rcmake binary"
+BINARY = b"mock frozen wefti binary"
 DIGEST = sha256(BINARY).hexdigest()
 
 
@@ -37,19 +37,19 @@ def write_json(path, payload):
 
 
 def measure_giant(spec, **_kwargs):
-    def phase(cmake_ms, rcmake_ms):
+    def phase(cmake_ms, wefti_ms):
         cmake = bench_giants.CommandMeasurement(cmake_ms, 160 * bench_giants.MIB, 0)
-        rcmake = bench_giants.CommandMeasurement(rcmake_ms, 118 * bench_giants.MIB, 0)
+        wefti = bench_giants.CommandMeasurement(wefti_ms, 118 * bench_giants.MIB, 0)
         return {
             "cmake": bench_giants.summarize_measurements([cmake]),
-            "rcmake": bench_giants.summarize_measurements([rcmake]),
-            "speedup": cmake_ms / rcmake_ms,
+            "wefti": bench_giants.summarize_measurements([wefti]),
+            "speedup": cmake_ms / wefti_ms,
         }
 
     warm = phase(1000, 200)
     warm["probe_cache"] = {"hits": 8, "misses": 0}
     leaf = phase(100, 40)
-    leaf["rcmake"]["p95_ms"] = 42
+    leaf["wefti"]["p95_ms"] = 42
     leaf["leaf_file"] = "src/CMakeLists.txt"
     return {
         "name": spec.name, "repository": spec.repository, "version": spec.version,
@@ -103,7 +103,7 @@ class ReleasePipelineTests(unittest.TestCase):
             "mode": "differential",
             "scenarios": [
                 {"name": f"scenario-{i}", "status": "pass",
-                 "runs": {"rcmake": {"checks": [{"ok": True}] * (34 if i < 19 else 33)}}}
+                 "runs": {"wefti": {"checks": [{"ok": True}] * (34 if i < 19 else 33)}}}
                 for i in range(20)
             ],
         }, "--independent")
@@ -169,9 +169,9 @@ class ReleasePipelineTests(unittest.TestCase):
             ],
         }, "--ci-status-json")
 
-        archive = self.receipts / "rcmake-0.1.0-aarch64-apple-darwin.tar.gz"
+        archive = self.receipts / "wefti-0.1.0-aarch64-apple-darwin.tar.gz"
         with tarfile.open(archive, "w:gz") as tar:
-            info = tarfile.TarInfo(name="rcmake-0.1.0-aarch64-apple-darwin/bin/rcmake")
+            info = tarfile.TarInfo(name="wefti-0.1.0-aarch64-apple-darwin/bin/wefti")
             info.size = len(BINARY)
             info.mode = 0o755
             tar.addfile(info, io.BytesIO(BINARY))
@@ -182,7 +182,7 @@ class ReleasePipelineTests(unittest.TestCase):
             "tarball": archive.name, "tarball_path": archive.name, "tarball_sha256": checksum,
             "sha256_path": checksum_file.name, "binary_size_bytes": 15_728_640,
         }, "--dist")
-        wasm = self.work / "rcmake_wasm.wasm"
+        wasm = self.work / "wefti_wasm.wasm"
         wasm.write_bytes(b"\x00asm\x01\x00\x00\x00\x01\x04\x01\x60\x00\x00")
         wasm.with_suffix(".js").write_text("export function configure() {}\n", encoding="utf-8")
         self.manifest = write_json(self.receipts / "manifest.json", {
@@ -196,18 +196,18 @@ class ReleasePipelineTests(unittest.TestCase):
         self.entries["benchmarks_giants"] = {"path": giants.name}
         self.build_args.extend(("--giants-benchmark", giants))
         self.builder_members["benchmarks_giants"] = giants
-        rcmake = self.work / "rcmake"
-        rcmake.write_bytes(BINARY)
+        wefti = self.work / "wefti"
+        wefti.write_bytes(BINARY)
         with (
-            patch.object(bench_giants, "find_rcmake", return_value=rcmake),
+            patch.object(bench_giants, "find_wefti", return_value=wefti),
             patch.object(bench_giants, "find_oracle", return_value=self.work / "cmake"),
-            patch.object(bench_giants, "read_tool_version", side_effect=["cmake version 4.5.1", "rcmake 0.1.0"]),
+            patch.object(bench_giants, "read_tool_version", side_effect=["cmake version 4.5.1", "wefti 0.1.0"]),
             patch.object(bench_giants, "benchmark_project", side_effect=measure_giant),
             redirect_stdout(io.StringIO()),
             redirect_stderr(io.StringIO()),
         ):
             code = bench_giants.main([
-                "--quick", "--json", str(giants), "--rcmake-sha", COMMIT, "--binary-sha256", DIGEST,
+                "--quick", "--json", str(giants), "--wefti-sha", COMMIT, "--binary-sha256", DIGEST,
             ])
         self.assertEqual(code, 0)
         self.assertEqual(read_json(giants)["binary_sha256"], DIGEST)
@@ -216,13 +216,13 @@ class ReleasePipelineTests(unittest.TestCase):
         cold = self.write_receipt(synthetic / "bench-eval.json", {"results": [{
             "name": "configure 500 targets (cold)", "speedup": 2.15,
             "notes": "new build tree, empty probe cache, includes compiler checks",
-            "rcmake": {"ok": True, "peak_rss_mib": 74.5}, "oracle": {"ok": True},
+            "wefti": {"ok": True, "peak_rss_mib": 74.5}, "oracle": {"ok": True},
         }]})
         configure = self.write_receipt(synthetic / "bench-configure.json", {"results": [
             {"project": "synthetic", "case": "warm probe-cache configure", "speedup": 5.4,
-             "gate": {"status": "pass", "passed": True}, "rcmake": {"failures": 0}},
+             "gate": {"status": "pass", "passed": True}, "wefti": {"failures": 0}},
             {"project": "synthetic", "case": "incremental-leaf", "speedup": 2.2,
-             "gate": {"status": "pass", "passed": True}, "rcmake": {"p95_ms": 38.2, "failures": 0}},
+             "gate": {"status": "pass", "passed": True}, "wefti": {"p95_ms": 38.2, "failures": 0}},
         ]})
         self.build_args.extend(("--bench", cold, "--bench", configure))
         self.builder_members.update(bench_eval=cold, bench_configure=configure)
@@ -267,7 +267,7 @@ class ReleasePipelineTests(unittest.TestCase):
         giants = tracks["benchmarksAndGates"]["giantsBenchmark"]
         self.assertEqual(giants["summary"]["projectsPassed"], 2)
         self.assertEqual(giants["summary"]["warmProbeSpeedupGeomean"], 5)
-        self.assertEqual(giants["projects"][0]["incrementalLeaf"]["rcmakeP95Ms"], 42)
+        self.assertEqual(giants["projects"][0]["incrementalLeaf"]["weftiP95Ms"], 42)
         self.assertEqual(tracks["benchmarksAndGates"]["differentialFuzz"]["casesPassed"], 1000)
         self.assertEqual([tracks["bossFight"][f"l{i}Passed"] for i in range(1, 5)], [10] * 4)
         self.assertEqual(tracks["unseenHoldout"]["reposTotal"], 240)

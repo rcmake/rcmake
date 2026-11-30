@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Check configure output across probe worker counts and CLI modes.
 
-Source env/env.sh before use. Use --rcmake for the Ninja determinism gate.
+Source env/env.sh before use. Use --wefti for the Ninja determinism gate.
 Its default fixture has two C/C++ targets and emits a warning. Pass project
-directories to check other inputs. Use --rcmake-bin for the generator suite.
+directories to check other inputs. Use --wefti-bin for the generator suite.
 """
 
 from __future__ import annotations
@@ -249,7 +249,7 @@ def check_trace(path: Path) -> None:
     for event in events:
         if not isinstance(event, dict) or not isinstance(event.get("name"), str):
             raise ValueError(f"Invalid trace event in {path}.")
-        if event.get("name") == "Rcmake profile samples omitted":
+        if event.get("name") == "Wefti profile samples omitted":
             raise ValueError(f"The trace omitted samples in {path}.")
         if event.get("ph") != "X":
             continue
@@ -274,7 +274,7 @@ def check_trace(path: Path) -> None:
 
 def check_profile(build: Path) -> None:
     """Check the trace, folded stack rows, and HTML flamegraph data."""
-    directory = build / "rcmake-profile"
+    directory = build / "wefti-profile"
     current = (directory / "current").read_text(encoding="utf-8")
     if not re.fullmatch(r"run-[0-9-]+\n", current):
         raise ValueError(f"Invalid profile pointer in {directory}.")
@@ -308,8 +308,8 @@ def configure(args, binary: Path, source: Path, build: Path, env: dict[str, str]
     query.mkdir(parents=True)
     for name in QUERIES:
         (query / name).touch()
-    store = str(build / "rcmake-store")
-    env = {**env, "RCMAKE_CACHE_DIR": store, "RCMAKE_PROBE_CACHE_DIR": store}
+    store = str(build / "wefti-store")
+    env = {**env, "WEFTI_CACHE_DIR": store, "WEFTI_PROBE_CACHE_DIR": store}
     command = [binary, *args.cmake_arg, "-S", source, "-B", build, "-G", "Ninja",
                "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"]
     if flag:
@@ -339,7 +339,7 @@ case "$PWD" in
                 case "$arg" in
                     *.c|*.cc|*.cpp|*.cxx|*.C)
                         if [ -f "$arg" ]; then
-                            printf '%s\\0' "${arg##*/}" >> "$RCMAKE_M6_PROBE_LOG"
+                            printf '%s\\0' "${arg##*/}" >> "$WEFTI_M6_PROBE_LOG"
                         fi
                         ;;
                 esac
@@ -355,7 +355,7 @@ def observe_compilers(root: Path, env: dict[str, str], *, intervals: bool = Fals
     if intervals:
         raise ValueError("Use the native compiler interval recorder.")
     prefix = "#!/bin/sh\n" + PROBE_INPUT_OBSERVER
-    observed = {**env, "RCMAKE_M6_PROBE_LOG": str(root / "probe-inputs.bin")}
+    observed = {**env, "WEFTI_M6_PROBE_LOG": str(root / "probe-inputs.bin")}
     for key, default in (("CC", "cc"), ("CXX", "c++")):
         command = shlex.split(env.get(key) or default)
         if not command or not (compiler := shutil.which(command[0], path=env.get("PATH"))):
@@ -372,7 +372,7 @@ def observe_compilers(root: Path, env: dict[str, str], *, intervals: bool = Fals
 
 def probe_compiles(build: Path) -> list[tuple[str, int, int, int]]:
     """Read the verified compiler intervals from this build."""
-    path = build / "CMakeFiles/rcmake-probe-intervals.txt"
+    path = build / "CMakeFiles/wefti-probe-intervals.txt"
     if not path.is_file():
         return []
     records = []
@@ -399,18 +399,18 @@ def check_project(args, source: Path, work: Path, compat: Path, native: Path,
                   reference: Path | None, enabled_flags: list[str], env: dict[str, str]) -> bool:
     """Compare stable output and report whether parallel workers ran."""
     work.mkdir()
-    env = {**env, "RCMAKE_MEASURE_PROBE_INTERVALS": "1"}
+    env = {**env, "WEFTI_MEASURE_PROBE_INTERVALS": "1"}
     paths = {
         compat: "<cmake-command>",
         compat.parent.resolve() / compat.name: "<cmake-command>",
         native: "<cmake-command>",
     }
     build = work / "compat-jobs-1"
-    streams = configure(args, compat, source, build, {**env, "RCMAKE_PROBE_JOBS": "1"})
+    streams = configure(args, compat, source, build, {**env, "WEFTI_PROBE_JOBS": "1"})
     baseline = snapshot(build, paths)
     baseline_streams = configure_streams(streams, build, paths)
     if probe_compiles(build):
-        raise ValueError("Parallel probe workers ran with RCMAKE_PROBE_JOBS=1.")
+        raise ValueError("Parallel probe workers ran with WEFTI_PROBE_JOBS=1.")
     if reference:
         build = work / "stderr-reference"
         # Upstream CMake honors CLICOLOR_FORCE=1 even when CMAKE_COLOR_DIAGNOSTICS=OFF.
@@ -419,10 +419,10 @@ def check_project(args, source: Path, work: Path, compat: Path, native: Path,
         reference_stderr = configure_streams(streams, build, {reference: "<cmake-command>"})["stderr"]
         compare({"stderr": reference_stderr}, {"stderr": baseline_streams["stderr"]}, "Compat jobs 1")
 
-    env = {**env, "RCMAKE_PROBE_JOBS": "4"}
+    env = {**env, "WEFTI_PROBE_JOBS": "4"}
     for label, binary, overrides in (
         ("compat-jobs-4", compat, {}),
-        ("oracle-mode", native, {"RCMAKE_ORACLE_MODE": "1", "RCMAKE_DIAGNOSTICS": "rich"}),
+        ("oracle-mode", native, {"WEFTI_ORACLE_MODE": "1", "WEFTI_DIAGNOSTICS": "rich"}),
     ):
         build = work / label
         streams = configure(args, binary, source, build, {**env, **overrides})
@@ -436,7 +436,7 @@ def check_project(args, source: Path, work: Path, compat: Path, native: Path,
     for jobs in ("1", "4"):
         label = f"native-jobs-{jobs}"
         build = work / label
-        native_env = {**env, "RCMAKE_PROBE_JOBS": jobs, "RCMAKE_NO_PROBE_CACHE": "1"}
+        native_env = {**env, "WEFTI_PROBE_JOBS": jobs, "WEFTI_NO_PROBE_CACHE": "1"}
         streams = configure_streams(configure(args, native, source, build, native_env),
                                     build, paths, compat=False)
         artifacts = {**snapshot(build, paths), "stdout": streams["stdout"]}
@@ -446,7 +446,7 @@ def check_project(args, source: Path, work: Path, compat: Path, native: Path,
         if jobs == "1":
             native_baseline = {**artifacts, "stderr": streams["stderr"]}
             if records:
-                raise ValueError("Parallel probe workers ran with RCMAKE_PROBE_JOBS=1.")
+                raise ValueError("Parallel probe workers ran with WEFTI_PROBE_JOBS=1.")
         else:
             compare(native_baseline, {**artifacts, "stderr": streams["stderr"]}, label)
 
@@ -484,7 +484,7 @@ import time
 
 compiler = sys.argv[1:]
 scratch = Path.cwd()
-root = Path(os.environ["RCMAKE_TEST_OPAQUE_LOG"])
+root = Path(os.environ["WEFTI_TEST_OPAQUE_LOG"])
 sentinel = root.with_suffix(".sentinel")
 names = {Path(arg).name for arg in compiler}
 probe = next((name for name in ("first.c", "second.c", "third.c") if name in names), None)
@@ -536,8 +536,8 @@ endif()
     for jobs in ("1", "4"):
         log = root / f"jobs-{jobs}.log"
         build = root / f"build-{jobs}"
-        trial_env = {**env, "CC": str(wrapper), "RCMAKE_NO_PROBE_CACHE": "1",
-                     "RCMAKE_PROBE_JOBS": jobs, "RCMAKE_TEST_OPAQUE_LOG": str(log)}
+        trial_env = {**env, "CC": str(wrapper), "WEFTI_NO_PROBE_CACHE": "1",
+                     "WEFTI_PROBE_JOBS": jobs, "WEFTI_TEST_OPAQUE_LOG": str(log)}
         streams = configure_streams(configure(args, native, source, build, trial_env),
                                     build, {native: "<cmake-command>"}, compat=False)
         records = [line.split() for line in log.read_text().splitlines()]
@@ -582,9 +582,9 @@ endforeach()
 """, encoding="utf-8")
     build = root / "build"
     command = [native, "-S", source, "-B", build, "-G", "Ninja"]
-    measure = {**env, "RCMAKE_MEASURE_REPLAY": "1", "RCMAKE_CACHE_DIR": str(root / "store")}
+    measure = {**env, "WEFTI_MEASURE_REPLAY": "1", "WEFTI_CACHE_DIR": str(root / "store")}
     run(command, root, measure, args.timeout)
-    journal = build / "CMakeFiles/rcmake/configure.v1.bin"
+    journal = build / "CMakeFiles/wefti/configure.v1.bin"
     journal.unlink()
     run(command, root, measure, args.timeout)
     ctest = build / "child/CTestTestfile.cmake"
@@ -598,7 +598,7 @@ endforeach()
         raise ValueError("The child directory did not replay.")
     if ctest.read_bytes() != cold:
         raise ValueError("CTest registration changed after replay.")
-    run(command, root, {**measure, "RCMAKE_NO_INCREMENTAL": "1"}, args.timeout)
+    run(command, root, {**measure, "WEFTI_NO_INCREMENTAL": "1"}, args.timeout)
     if ctest.read_bytes() != cold:
         raise ValueError("CTest registration changed with replay disabled.")
     print("PASS replay order. The child replayed with the same targets and tests.")
@@ -696,9 +696,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("projects", type=Path, nargs="*", help="Directories with a CMakeLists.txt.")
     binaries = parser.add_mutually_exclusive_group()
-    binaries.add_argument("--rcmake", type=Path, help="Staged executable for the determinism gate.")
-    binaries.add_argument("--rcmake-bin", type=Path, help="Staged executable for the generator suite.")
-    parser.add_argument("--baseline", "--oracle", default=os.environ.get("RCMAKE_ORACLE_CMAKE"),
+    binaries.add_argument("--wefti", type=Path, help="Staged executable for the determinism gate.")
+    binaries.add_argument("--wefti-bin", type=Path, help="Staged executable for the generator suite.")
+    parser.add_argument("--baseline", "--oracle", default=os.environ.get("WEFTI_ORACLE_CMAKE"),
                         help="Reference CMake executable for exact Compat stderr comparison.")
     parser.add_argument("--cmake-arg", action="append", default=[],
                         help="Add a configure argument. Use --cmake-arg=-DNAME=VALUE.")
@@ -711,18 +711,18 @@ def main() -> int:
     args = parser.parse_args()
     if args.timeout < 1:
         parser.error("Use a positive timeout.")
-    if not args.rcmake and (args.projects or args.cmake_arg or args.require_native or args.require_workers):
-        parser.error("Use --rcmake to select the determinism gate.")
-    if not args.rcmake:
-        binary = args.rcmake_bin or Path(os.environ.get("RCMAKE_BIN", ROOT / "target/stage/bin/rcmake"))
+    if not args.wefti and (args.projects or args.cmake_arg or args.require_native or args.require_workers):
+        parser.error("Use --wefti to select the determinism gate.")
+    if not args.wefti:
+        binary = args.wefti_bin or Path(os.environ.get("WEFTI_BIN", ROOT / "target/stage/bin/wefti"))
         if args.dry_run:
             print(f"Executable {binary}. Compare two clean builds per available generator.")
             return 0
-        with tempfile.TemporaryDirectory(prefix="rcmake-determinism-", dir="/tmp") as directory:
+        with tempfile.TemporaryDirectory(prefix="wefti-determinism-", dir="/tmp") as directory:
             return check_generators(args, executable(binary), Path(directory).resolve(),
                                     dict(os.environ, SOURCE_DATE_EPOCH="946684800", TZ="UTC"))
     if args.dry_run:
-        print(f"Executable {args.rcmake}. Projects {', '.join(map(str, args.projects)) or 'built-in C/C++ fixture'}.")
+        print(f"Executable {args.wefti}. Projects {', '.join(map(str, args.projects)) or 'built-in C/C++ fixture'}.")
         print("Compare Compat and Native jobs 1 and 4, oracle mode, and the available Native flags.")
         print("Check Ninja, the CMake cache, compile commands, File API replies, both streams, and profiles.")
         if args.baseline:
@@ -730,17 +730,17 @@ def main() -> int:
         return 0
 
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("RCMAKE_", "CMAKE_")) or key == "RCMAKE_VENDORED_DATA_ROOT"}
+           if not key.startswith(("WEFTI_", "CMAKE_")) or key == "WEFTI_VENDORED_DATA_ROOT"}
     env.update(LC_ALL="C", CLICOLOR_FORCE="1", CMAKE_COLOR_DIAGNOSTICS="OFF", COPYFILE_DISABLE="1",
                SOURCE_DATE_EPOCH="946684800", TZ="UTC")
-    binary = executable(args.rcmake)
+    binary = executable(args.wefti)
     reference = executable(args.baseline) if args.baseline else None
-    with tempfile.TemporaryDirectory(prefix="rcmake-determinism-", dir="/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="wefti-determinism-", dir="/tmp") as directory:
         root = Path(directory).resolve()
         aliases = root / "bin"
         aliases.mkdir()
         compat = persona_path(binary, "cmake", aliases)
-        native = persona_path(binary, "rcmake", aliases)
+        native = persona_path(binary, "wefti", aliases)
         help_text, _ = run([native, "--help"], root, env, args.timeout)
         enabled = []
         for flag in NATIVE_FLAGS:

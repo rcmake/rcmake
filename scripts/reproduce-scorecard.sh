@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT OR Apache-2.0
 #
-# Run the scorecard measurement lanes against one staged rcmake binary.
+# Run the scorecard measurement lanes against one staged wefti binary.
 # Each lane writes one receipt with the file name that
 # tools/measure/assemble_release_receipts.py expects in --receipts-dir.
 # Every receipt records the release commit and the binary SHA-256.
@@ -17,13 +17,13 @@ usage() {
   cat <<EOF
 Usage: scripts/reproduce-scorecard.sh [options]
 
-Run scorecard lanes against one staged rcmake binary. Write each receipt with
+Run scorecard lanes against one staged wefti binary. Write each receipt with
 the standardized file name that tools/measure/assemble_release_receipts.py reads.
 
 Options:
-  --rcmake <path>        rcmake binary (default: target/stage/bin/rcmake)
-  --lsp <path>           rcmake-lsp binary (default: rcmake-lsp next to --rcmake)
-  --receipts-dir <dir>   receipt output directory (default: /tmp/rcmake-scorecard-receipts)
+  --wefti <path>        wefti binary (default: target/stage/bin/wefti)
+  --lsp <path>           wefti-lsp binary (default: wefti-lsp next to --wefti)
+  --receipts-dir <dir>   receipt output directory (default: /tmp/wefti-scorecard-receipts)
   --commit <sha>         release commit to record (default: git rev-parse HEAD)
   --lane <name>          lane to run; repeat for more lanes, or use "all" (default: all)
   --runs <n>             benchmark runs (default: 5 for synthetic, 3 for giants)
@@ -76,9 +76,9 @@ absolute_path() {
   esac
 }
 
-RCMAKE="$ROOT/target/stage/bin/rcmake"
+WEFTI="$ROOT/target/stage/bin/wefti"
 LSP=""
-RECEIPTS_DIR="/tmp/rcmake-scorecard-receipts"
+RECEIPTS_DIR="/tmp/wefti-scorecard-receipts"
 COMMIT=""
 LANES=""
 RUNS=""
@@ -86,10 +86,10 @@ DRY_RUN=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --rcmake|--lsp|--receipts-dir|--commit|--lane|--runs)
+    --wefti|--lsp|--receipts-dir|--commit|--lane|--runs)
       [ $# -ge 2 ] || die "$1 needs a value."
       case "$1" in
-        --rcmake) RCMAKE="$2" ;;
+        --wefti) WEFTI="$2" ;;
         --lsp) LSP="$2" ;;
         --receipts-dir) RECEIPTS_DIR="$2" ;;
         --commit) COMMIT="$2" ;;
@@ -124,11 +124,11 @@ else
   GIANTS_RUNS=3
 fi
 
-RCMAKE="$(absolute_path "$RCMAKE")"
-LSP="$(absolute_path "${LSP:-$(dirname "$RCMAKE")/rcmake-lsp}")"
+WEFTI="$(absolute_path "$WEFTI")"
+LSP="$(absolute_path "${LSP:-$(dirname "$WEFTI")/wefti-lsp}")"
 RECEIPTS_DIR="$(absolute_path "$RECEIPTS_DIR")"
 RAW_DIR="$RECEIPTS_DIR/raw"
-BIN_DIR="$(dirname "$RCMAKE")"
+BIN_DIR="$(dirname "$WEFTI")"
 STAGE_DIR="$(dirname "$BIN_DIR")"
 
 if [ -z "$COMMIT" ]; then
@@ -152,9 +152,9 @@ case "$(uname -s)" in
   *) RUNCMAKE_PROFILE=""; RUNCMAKE_OS="" ;;
 esac
 
-ORACLE="${RCMAKE_ORACLE_CMAKE:-}"
+ORACLE="${WEFTI_ORACLE_CMAKE:-}"
 if [ "$DRY_RUN" -eq 0 ]; then
-  [ -x "$RCMAKE" ] || die "rcmake binary not found or not executable: $RCMAKE. Run scripts/stage.sh or pass --rcmake."
+  [ -x "$WEFTI" ] || die "wefti binary not found or not executable: $WEFTI. Run scripts/stage.sh or pass --wefti."
   for lane in $SELECTED; do
     if contains "$ORACLE_LANES" "$lane" && [ ! -x "$ORACLE" ]; then
       die "lane $lane needs the CMake 4.5.1 oracle. Run scripts/fetch-oracle.sh, then source env/env.sh."
@@ -165,7 +165,7 @@ if [ "$DRY_RUN" -eq 0 ]; then
   fi
   mkdir -p "$RAW_DIR"
 else
-  ORACLE="${ORACLE:-\$RCMAKE_ORACLE_CMAKE}"
+  ORACLE="${ORACLE:-\$WEFTI_ORACLE_CMAKE}"
 fi
 
 # One Python program does the JSON work: hashing, identity stamps, and lane summaries.
@@ -267,12 +267,12 @@ else:
 PY
 }
 
-if [ -f "$RCMAKE" ]; then
-  BINARY_SHA256="$(helper sha256 "$RCMAKE")"
+if [ -f "$WEFTI" ]; then
+  BINARY_SHA256="$(helper sha256 "$WEFTI")"
 elif [ "$DRY_RUN" -eq 1 ]; then
-  BINARY_SHA256="<sha256-of-rcmake>"
+  BINARY_SHA256="<sha256-of-wefti>"
 else
-  die "rcmake binary not found: $RCMAKE"
+  die "wefti binary not found: $WEFTI"
 fi
 
 LANE=""
@@ -317,13 +317,13 @@ lane_binary_size() {
   receipt binary-size.json
   note "write binary path, byte size, SHA-256, and commit"
   [ "$DRY_RUN" -eq 1 ] && return 0
-  helper binary-size "$RECEIPT" "$RCMAKE" "$COMMIT"
+  helper binary-size "$RECEIPT" "$WEFTI" "$COMMIT"
 }
 
 lane_bench_eval() {
   local status=0
   receipt bench-eval.json
-  run "$PYTHON" tools/measure/bench_eval.py --rcmake "$RCMAKE" --runs "$SYNTHETIC_RUNS" --include-corpus \
+  run "$PYTHON" tools/measure/bench_eval.py --wefti "$WEFTI" --runs "$SYNTHETIC_RUNS" --include-corpus \
     --json "$RECEIPT" --markdown "$RAW_DIR/bench-eval.md" || status=$?
   finish "$status"
 }
@@ -331,7 +331,7 @@ lane_bench_eval() {
 lane_bench_configure() {
   local status=0
   receipt bench-configure.json
-  run "$PYTHON" tools/measure/bench_configure.py --rcmake "$RCMAKE" --oracle "$ORACLE" --runs "$SYNTHETIC_RUNS" \
+  run "$PYTHON" tools/measure/bench_configure.py --wefti "$WEFTI" --oracle "$ORACLE" --runs "$SYNTHETIC_RUNS" \
     --scenario all --json "$RECEIPT" --markdown "$RAW_DIR/bench-configure.md" || status=$?
   finish "$status"
 }
@@ -339,8 +339,8 @@ lane_bench_configure() {
 lane_bench_giants() {
   local status=0
   receipt bench-giants.json
-  run "$PYTHON" tools/measure/bench_giants.py --rcmake "$RCMAKE" --oracle "$ORACLE" --runs "$GIANTS_RUNS" \
-    --rcmake-sha "$COMMIT" --binary-sha256 "$BINARY_SHA256" \
+  run "$PYTHON" tools/measure/bench_giants.py --wefti "$WEFTI" --oracle "$ORACLE" --runs "$GIANTS_RUNS" \
+    --wefti-sha "$COMMIT" --binary-sha256 "$BINARY_SHA256" \
     --json "$RECEIPT" --markdown "$RAW_DIR/bench-giants.md" || status=$?
   finish "$status"
 }
@@ -348,7 +348,7 @@ lane_bench_giants() {
 lane_probe_cache() {
   local status=0
   receipt probe-cache.json
-  run "$PYTHON" tools/measure/probe_cache_eval.py --rcmake "$RCMAKE" --oracle "$ORACLE" \
+  run "$PYTHON" tools/measure/probe_cache_eval.py --wefti "$WEFTI" --oracle "$ORACLE" \
     --out-json "$RECEIPT" --out-md "$RAW_DIR/probe-cache.md" || status=$?
   finish "$status"
 }
@@ -356,7 +356,7 @@ lane_probe_cache() {
 lane_mutation() {
   local status=0
   receipt mutation-replay.json
-  run "$PYTHON" tools/measure/mutation_eval.py --fixture --rcmake "$RCMAKE" \
+  run "$PYTHON" tools/measure/mutation_eval.py --fixture --wefti "$WEFTI" \
     --out-json "$RECEIPT" --out-md "$RAW_DIR/mutation-replay.md" || status=$?
   finish "$status"
 }
@@ -364,7 +364,7 @@ lane_mutation() {
 lane_determinism() {
   local status=0
   receipt determinism.json
-  run "$PYTHON" tools/measure/determinism.py --rcmake "$RCMAKE" --baseline "$ORACLE" || status=$?
+  run "$PYTHON" tools/measure/determinism.py --wefti "$WEFTI" --baseline "$ORACLE" || status=$?
   note "write status and exit code from determinism.py to determinism.json"
   [ "$DRY_RUN" -eq 1 ] && return 0
   helper determinism "$RECEIPT" "$status" "$RAW_DIR/determinism.log" || return 1
@@ -381,7 +381,7 @@ lane_wasm() {
 lane_diff_fuzz() {
   local status=0
   receipt differential-fuzz.json
-  run "$PYTHON" tools/measure/oracle_prop_test.py --rcmake-bin "$RCMAKE" --rcmake-sha "$COMMIT" \
+  run "$PYTHON" tools/measure/oracle_prop_test.py --wefti-bin "$WEFTI" --wefti-sha "$COMMIT" \
     --binary-sha256 "$BINARY_SHA256" --out "$RECEIPT" || status=$?
   finish "$status"
 }
@@ -396,8 +396,8 @@ lane_blackbox() {
 lane_cli_ux() {
   local verify_status=0 polish_status=0
   receipt cli-ux.json
-  run "$PYTHON" conformance/cases/cli-ux/verify.py --rcmake "$RCMAKE" --lsp "$LSP" --oracle "$ORACLE" || verify_status=$?
-  run "$PYTHON" conformance/cases/cli-ux/verify_polish.py --rcmake "$RCMAKE" --lsp "$LSP" \
+  run "$PYTHON" conformance/cases/cli-ux/verify.py --wefti "$WEFTI" --lsp "$LSP" --oracle "$ORACLE" || verify_status=$?
+  run "$PYTHON" conformance/cases/cli-ux/verify_polish.py --wefti "$WEFTI" --lsp "$LSP" \
     --out-json "$RAW_DIR/cli-ux-polish.json" || polish_status=$?
   note "merge verify.py and verify_polish.py results into cli-ux.json"
   [ "$DRY_RUN" -eq 1 ] && return 0
@@ -412,14 +412,14 @@ lane_cli_ux() {
 lane_path_swap() {
   local status=0
   receipt path-swap.json
-  run "$PYTHON" tools/measure/path_swap_eval.py --rcmake-bin "$RCMAKE" --out "$RECEIPT" || status=$?
+  run "$PYTHON" tools/measure/path_swap_eval.py --wefti-bin "$WEFTI" --out "$RECEIPT" || status=$?
   finish "$status"
 }
 
 lane_ecosystem() {
   local status=0
   receipt conan.json
-  run "$PYTHON" tools/corpus/ecosystem_eval.py --stage "$RCMAKE" --oracle "$ORACLE" \
+  run "$PYTHON" tools/corpus/ecosystem_eval.py --stage "$WEFTI" --oracle "$ORACLE" \
     --out-json "$RECEIPT" --out-md "$RAW_DIR/conan.md" || status=$?
   finish "$status"
 }
@@ -436,7 +436,7 @@ lane_assemble() {
   run "$PYTHON" tools/measure/assemble_release_receipts.py --receipts-dir "$RECEIPTS_DIR" --commit "$COMMIT" --status
 }
 
-printf 'rcmake:       %s\n' "$RCMAKE"
+printf 'wefti:        %s\n' "$WEFTI"
 printf 'commit:       %s\n' "$COMMIT"
 printf 'binary:       %s\n' "$BINARY_SHA256"
 printf 'receipts dir: %s\n' "$RECEIPTS_DIR"

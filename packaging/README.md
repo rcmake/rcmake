@@ -2,7 +2,7 @@
 
 # Packaging
 
-This directory holds the generated package manager manifests for **rcmake**. [`scripts/generate-manifests.py`](../scripts/generate-manifests.py) makes them from a release version and `SHA256SUMS.txt` (ADR-052). The Nix flake is [`flake.nix`](../flake.nix).
+This directory holds the generated package manager manifests for **wefti**. [`scripts/generate-manifests.py`](../scripts/generate-manifests.py) makes them from a release version and `SHA256SUMS.txt` (ADR-052). The Nix flake is [`flake.nix`](../flake.nix).
 
 ## Release targets
 
@@ -25,33 +25,33 @@ The release workflow builds the Intel macOS archive on an Apple Silicon runner. 
 
 Homebrew, Scoop, WinGet, and Nix add only these commands to `PATH` by default:
 
-- `rcmake`
-- `rcmake-lsp`
-- `rcmake-verify`
+- `wefti`
+- `wefti-lsp`
+- `wefti-verify`
 
 The compatibility commands `cmake`, `ctest`, `cpack`, and `ccmake` stay in a private directory of the package. Thus the package does not conflict with an installed CMake. To replace CMake, add that private directory to the start of `PATH`.
 
-Each package keeps the executables and the bundled CMake 4.5.1 data together. rcmake finds the data relative to its executable.
+Each package keeps the executables and the bundled CMake 4.5.1 data together. wefti finds the data relative to its executable.
 
 | Manager | Generated files | Targets |
 | --- | --- | --- |
-| Homebrew | `homebrew/rcmake.rb` | macOS and Linux |
-| Scoop | `scoop/rcmake.json` | Windows x64 and ARM64 |
-| WinGet | `winget/Rcmake.Rcmake.yaml`, `winget/Rcmake.Rcmake.installer.yaml`, `winget/Rcmake.Rcmake.locale.en-US.yaml` | Windows x64 and ARM64 |
+| Homebrew | `homebrew/wefti.rb` | macOS and Linux |
+| Scoop | `scoop/wefti.json` | Windows x64 and ARM64 |
+| WinGet | `winget/Wefti.Wefti.yaml`, `winget/Wefti.Wefti.installer.yaml`, `winget/Wefti.Wefti.locale.en-US.yaml` | Windows x64 and ARM64 |
 
 ## Install
 
 ### Homebrew
 
 ```sh
-brew install rcmake/tap/rcmake
+brew install wefti/tap/wefti
 ```
 
 ### Scoop
 
 ```powershell
-scoop bucket add rcmake https://github.com/rcmake/scoop-bucket
-scoop install rcmake/rcmake
+scoop bucket add wefti https://github.com/wefti/scoop-bucket
+scoop install wefti/wefti
 ```
 
 ### WinGet
@@ -59,34 +59,34 @@ scoop install rcmake/rcmake
 Use this command after `microsoft/winget-pkgs` accepts the package:
 
 ```powershell
-winget install Rcmake.Rcmake
+winget install Wefti.Wefti
 ```
 
 ### Nix
 
-The flake supports `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, and `aarch64-darwin`. It builds rcmake from source.
+The flake supports `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, and `aarch64-darwin`. It builds wefti from source.
 
 ```sh
-nix profile install github:rcmake/rcmake                  # rcmake commands only
-nix profile install github:rcmake/rcmake#rcmake-dropin    # also cmake, ctest, cpack, ccmake
-nix develop github:rcmake/rcmake                          # development shell
+nix profile install github:wefti/wefti                  # wefti commands only
+nix profile install github:wefti/wefti#wefti-dropin     # also cmake, ctest, cpack, ccmake
+nix develop github:wefti/wefti                          # development shell
 ```
 
-The default package keeps the compatibility commands in `libexec/rcmake/bin`.
+The default package keeps the compatibility commands in `libexec/wefti/bin`.
 
 Nixpkgs 26.11 removed `x86_64-darwin`. For that system only, the flake reads the `nixpkgs-26.05-darwin` branch.
 
 ### cargo-binstall
 
-rcmake is not on crates.io, so give the repository URL:
+wefti is not on crates.io, so give the repository URL:
 
 ```sh
-cargo binstall --git https://github.com/rcmake/rcmake rcmake-cli
+cargo binstall --git https://github.com/wefti/wefti wefti-cli
 ```
 
-**Limit:** `cargo-binstall` installs only the `rcmake` executable. It does not install the bundled CMake data, so `rcmake` cannot configure a project. Use one of the other methods for a complete installation. As an alternative, extract a release archive and set `RCMAKE_VENDORED_DATA_ROOT` to its `share/cmake-4.5` directory.
+**Limit:** `cargo-binstall` installs only the `wefti` executable. It does not install the bundled CMake data, so `wefti` cannot configure a project. Use one of the other methods for a complete installation. As an alternative, extract a release archive and set `WEFTI_VENDORED_DATA_ROOT` to its `share/cmake-4.5` directory.
 
-The settings are in `[package.metadata.binstall]` in [`crates/rcmake-cli/Cargo.toml`](../crates/rcmake-cli/Cargo.toml).
+The settings are in `[package.metadata.binstall]` in [`crates/wefti-cli/Cargo.toml`](../crates/wefti-cli/Cargo.toml).
 
 ## Generate and check the manifests
 
@@ -109,8 +109,8 @@ The generator applies these rules:
 Check the syntax of the generated files:
 
 ```sh
-ruby -c packaging/homebrew/rcmake.rb
-python3 -m json.tool packaging/scoop/rcmake.json >/dev/null
+ruby -c packaging/homebrew/wefti.rb
+python3 -m json.tool packaging/scoop/wefti.json >/dev/null
 ruby -ryaml -e 'ARGV.each { |f| YAML.safe_load_file(f) }' packaging/winget/*.yaml
 ```
 
@@ -120,14 +120,14 @@ For a version tag, the `publish-manifests` job of [`release.yml`](../.github/wor
 
 | Secret | Result | Token permissions |
 | --- | --- | --- |
-| `TAP_DEPLOY_TOKEN` | Pushes `Formula/rcmake.rb` to `rcmake/homebrew-tap` and `bucket/rcmake.json` to `rcmake/scoop-bucket`. | Contents read and write on both repositories |
+| `TAP_DEPLOY_TOKEN` | Pushes `Formula/wefti.rb` to `wefti/homebrew-tap` and `bucket/wefti.json` to `wefti/scoop-bucket`. | Contents read and write on both repositories |
 | `WINGET_TOKEN` | Opens or updates a pull request on `microsoft/winget-pkgs` from a fork of the token owner. | Classic token with the `public_repo` scope |
 
 Create the two repositories before the first release:
 
 ```sh
-gh repo create rcmake/homebrew-tap --public --add-readme --description "Homebrew tap for rcmake"
-gh repo create rcmake/scoop-bucket --public --add-readme --description "Scoop bucket for rcmake"
+gh repo create wefti/homebrew-tap --public --add-readme --description "Homebrew tap for wefti"
+gh repo create wefti/scoop-bucket --public --add-readme --description "Scoop bucket for wefti"
 ```
 
 The owner of `WINGET_TOKEN` must accept the Microsoft Contributor License Agreement on the first pull request.
@@ -135,16 +135,16 @@ The owner of `WINGET_TOKEN` must accept the Microsoft Contributor License Agreem
 ### Publish manually
 
 1. Download the `manifests` artifact of the release workflow.
-2. Copy `homebrew/rcmake.rb` to `Formula/rcmake.rb` in `rcmake/homebrew-tap`.
-3. Copy `scoop/rcmake.json` to `bucket/rcmake.json` in `rcmake/scoop-bucket`.
-4. Copy the three WinGet files to `manifests/r/Rcmake/Rcmake/<version>/` in a fork of `microsoft/winget-pkgs`.
+2. Copy `homebrew/wefti.rb` to `Formula/wefti.rb` in `wefti/homebrew-tap`.
+3. Copy `scoop/wefti.json` to `bucket/wefti.json` in `wefti/scoop-bucket`.
+4. Copy the three WinGet files to `manifests/w/Wefti/Wefti/<version>/` in a fork of `microsoft/winget-pkgs`.
 5. On Windows, run `winget validate --manifest <directory>`.
 6. Open a pull request on `microsoft/winget-pkgs`.
 
 Check the Homebrew formula on macOS or Linux:
 
 ```sh
-brew audit --strict --formula Formula/rcmake.rb
-brew install --build-from-source ./Formula/rcmake.rb
-brew test rcmake
+brew audit --strict --formula Formula/wefti.rb
+brew install --build-from-source ./Formula/wefti.rb
+brew test wefti
 ```

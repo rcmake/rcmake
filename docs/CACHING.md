@@ -1,6 +1,6 @@
 # Caching, replay, and drift detection
 
-In native mode, `rcmake` accelerates repeated configures and catches stale build trees using three connected mechanisms. Compatibility tools (`cmake`, `ccmake`, `ctest`, `cpack`) and `RCMAKE_ORACLE_MODE=1` disable all three and match CMake 4.5.1 directly.
+In native mode, `wefti` accelerates repeated configures and catches stale build trees using three connected mechanisms. Compatibility tools (`cmake`, `ccmake`, `ctest`, `cpack`) and `WEFTI_ORACLE_MODE=1` disable all three and match CMake 4.5.1 directly.
 
 ## Contents
 
@@ -15,15 +15,15 @@ In native mode, `rcmake` accelerates repeated configures and catches stale build
 
 A native configure stores verified compiler check results (`try_compile`, `check_include_file`, `check_symbol_exists`, and related probes) in a content-addressed probe cache. Each entry records its inputs, including absolute paths and SHA-256 content digests of the compiler binary, headers, and configuration files. A later configure reuses an entry only when every recorded input still matches locally.
 
-Use `rcmake cache status`, `rcmake cache dir`, and `rcmake cache clear` to inspect or clean the cache. Use `rcmake cache export` and `rcmake cache import` to transfer verified probe entries between machines or CI runners. Override the probe root separately with `RCMAKE_PROBE_CACHE_DIR` or jointly with `RCMAKE_CACHE_DIR`.
+Use `wefti cache status`, `wefti cache dir`, and `wefti cache clear` to inspect or clean the cache. Use `wefti cache export` and `wefti cache import` to transfer verified probe entries between machines or CI runners. Override the probe root separately with `WEFTI_PROBE_CACHE_DIR` or jointly with `WEFTI_CACHE_DIR`.
 
 ### Export
 
 ```sh
-rcmake cache export probes.tar.gz
+wefti cache export probes.tar.gz
 ```
 
-Place `--` before any filename starting with `-`, such as `rcmake cache export -- -probes.tar.gz`. The command performs seven steps.
+Place `--` before any filename starting with `-`, such as `wefti cache export -- -probes.tar.gz`. The command performs seven steps.
 
 1. Reads only probe entries and their referenced blobs, skipping locks, temporary files, FetchContent data, and credentials.
 2. Exports an entry only when its frame, probe record, recorded inputs, and blobs are currently valid, counting stale, invalid, incomplete, or oversized entries as skipped.
@@ -33,12 +33,12 @@ Place `--` before any filename starting with `-`, such as `rcmake cache export -
 6. Writes to a unique temporary file in the destination directory and renames it atomically, refusing destinations inside the cache directory.
 7. Prints the SHA-256 digest of the finished archive.
 
-Because the archive stores compiler paths, compiler flags, and captured compiler output, treat it like build logs from the same machine. Remote HTTPS uploads keep a separate opt-in rule requiring `RCMAKE_CACHE_REMOTE_EXPORT_CAPTURED_OUTPUT=1`.
+Because the archive stores compiler paths, compiler flags, and captured compiler output, treat it like build logs from the same machine. Remote HTTPS uploads keep a separate opt-in rule requiring `WEFTI_CACHE_REMOTE_EXPORT_CAPTURED_OUTPUT=1`.
 
 ### Import
 
 ```sh
-rcmake cache import probes.tar.gz --sha256 <64-hex-digest>
+wefti cache import probes.tar.gz --sha256 <64-hex-digest>
 ```
 
 Import reads one private copy of the archive, calculates its SHA-256 digest, and validates the complete file before writing anything to disk.
@@ -55,7 +55,7 @@ The `--sha256` flag controls trust isolation.
 - **With `--sha256`.** The 64-hex-digit digest must match the archive and come from a trusted producer such as a protected CI job. Import acquires the cache collection lock, writes blobs before their referencing entries, and publishes entries into the live probe cache without overwriting valid local entries.
 - **Without `--sha256`.** An archive digest alone proves completeness, not origin. Import stages entries outside the live probe cache as untrusted candidates. Candidates never trigger cache hits and can only repair a missing or corrupted blob belonging to an existing matching local entry. On a cold runner, configure runs probes live.
 
-An entry counts as unchanged when the local entry matches and all local blobs verify. A missing or damaged blob replaced from the archive counts as recovered. Re-importing the same archive is idempotent. If a write fails mid-import, completed entries stay intact and re-running the import finishes the rest. Garbage collection removes unused candidates after 7 days and evicts candidates first when the cache exceeds `RCMAKE_CACHE_MAX_SIZE`. `rcmake cache clear` removes candidates immediately.
+An entry counts as unchanged when the local entry matches and all local blobs verify. A missing or damaged blob replaced from the archive counts as recovered. Re-importing the same archive is idempotent. If a write fails mid-import, completed entries stay intact and re-running the import finishes the rest. Garbage collection removes unused candidates after 7 days and evicts candidates first when the cache exceeds `WEFTI_CACHE_MAX_SIZE`. `wefti cache clear` removes candidates immediately.
 
 Because recorded inputs include absolute paths and SHA-256 digests, an imported entry hits only when the target machine has the same compiler bytes at the same path. Any compiler upgrade or path change misses safely and runs the check live.
 
@@ -69,7 +69,7 @@ on:
     branches: [main]
 
 env:
-  RCMAKE_PROBE_CACHE_DIR: ${{ github.workspace }}/.rcmake-probes
+  WEFTI_PROBE_CACHE_DIR: ${{ github.workspace }}/.wefti-probes
 
 jobs:
   produce:
@@ -82,11 +82,11 @@ jobs:
         id: key
         run: |
           compiler=$(cc --version | head -n 1 | sha256sum | cut -c1-16)
-          echo "key=rcmake-probes-v1-${{ runner.os }}-${{ runner.arch }}-$compiler-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}" >> "$GITHUB_OUTPUT"
-      - run: rcmake -S . -B build -G Ninja
+          echo "key=wefti-probes-v1-${{ runner.os }}-${{ runner.arch }}-$compiler-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}" >> "$GITHUB_OUTPUT"
+      - run: wefti -S . -B build -G Ninja
       - name: Export probes
         run: |
-          rcmake cache export probes.tar.gz
+          wefti cache export probes.tar.gz
           sha256sum probes.tar.gz | cut -d ' ' -f 1 > probes.sha256
       - uses: actions/upload-artifact@v4
         with:
@@ -114,34 +114,34 @@ jobs:
           key: ${{ needs.produce.outputs.key }}-${{ github.run_id }}
       - name: Import probes
         if: hashFiles('probes.tar.gz') != ''
-        run: rcmake cache import probes.tar.gz --sha256 "$(cat probes.sha256)"
-      - run: rcmake -S . -B build -G Ninja
+        run: wefti cache import probes.tar.gz --sha256 "$(cat probes.sha256)"
+      - run: wefti -S . -B build -G Ninja
 ```
 
 Always read the trusted digest from the producer artifact rather than from the cache itself so a cache writer cannot alter both archive and digest. Pull request jobs restoring a `main` archive should skip `--sha256` or skip import. On a cold run, configure runs probes and populates the export. On a matching runner, imported probes hit directly. After a compiler update, the cache key and compiler digest both miss safely.
 
 ## Incremental configure replay
 
-When you reconfigure an existing native build tree after editing a file, `rcmake` re-executes edited directory regions and replays unchanged subtrees from `CMakeFiles/rcmake/configure.v1.bin`. A region replays only when its entry context (binary identity, policy and diagnostic state, options, generator, toolchain) and every recorded input match, reapplying recorded variable, cache, and property edits in original order.
+When you reconfigure an existing native build tree after editing a file, `wefti` re-executes edited directory regions and replays unchanged subtrees from `CMakeFiles/wefti/configure.v1.bin`. A region replays only when its entry context (binary identity, policy and diagnostic state, options, generator, toolchain) and every recorded input match, reapplying recorded variable, cache, and property edits in original order.
 
-Starting in `0.2.0`, incremental replay also works with toolchain files (including `vcpkg`), configure presets, `-C` initial cache scripts, and `PreLoad.cmake`. Setup hooks always execute live on every configure. When each outermost setup span finishes, `rcmake` hashes observable interpreter state (effective cache entries, variables, environment reads, and scripted command overrides) into a setup checkpoint and compares it with the previous configure. Any checkpoint mismatch disables replay hits for the rest of that configure while preserving earlier valid hits, and leaf replay invalidates regions if `if(COMMAND ...)` sees a scripted override.
+Starting in `0.2.0`, incremental replay also works with toolchain files (including `vcpkg`), configure presets, `-C` initial cache scripts, and `PreLoad.cmake`. Setup hooks always execute live on every configure. When each outermost setup span finishes, `wefti` hashes observable interpreter state (effective cache entries, variables, environment reads, and scripted command overrides) into a setup checkpoint and compares it with the previous configure. Any checkpoint mismatch disables replay hits for the rest of that configure while preserving earlier valid hits, and leaf replay invalidates regions if `if(COMMAND ...)` sees a scripted override.
 
-Set `RCMAKE_REPLAY_SETUP=0` to disable replay when setup hooks are present, or set `RCMAKE_NO_INCREMENTAL=1` to disable replay altogether. See [ENV_VARS.md](ENV_VARS.md#incremental-replay) for every condition that turns replay off.
+Set `WEFTI_REPLAY_SETUP=0` to disable replay when setup hooks are present, or set `WEFTI_NO_INCREMENTAL=1` to disable replay altogether. See [ENV_VARS.md](ENV_VARS.md#incremental-replay) for every condition that turns replay off.
 
 ## Drift checks
 
 `CMakeCache.txt` and `CMakeFiles/<version>/CMake<LANG>Compiler.cmake` store compiler identification results from the first configure. If a compiler binary, toolchain file, launcher, or prefix path changes afterward, a warm reconfigure can silently reuse stale toolchain facts.
 
-Every native configure that completes generation writes a drift receipt at `CMakeFiles/rcmake/toolchain-inputs-v1.json`. That receipt records `CMAKE_TOOLCHAIN_FILE` (cache value, resolved file, and SHA-256 digest), ordered cache and environment `CMAKE_PREFIX_PATH` entries (distinguishing unset from empty), and each enabled language's compiler cache value, resolved binary, SHA-256 digest, launcher, ID, and version.
+Every native configure that completes generation writes a drift receipt at `CMakeFiles/wefti/toolchain-inputs-v1.json`. That receipt records `CMAKE_TOOLCHAIN_FILE` (cache value, resolved file, and SHA-256 digest), ordered cache and environment `CMAKE_PREFIX_PATH` entries (distinguishing unset from empty), and each enabled language's compiler cache value, resolved binary, SHA-256 digest, launcher, ID, and version.
 
-On subsequent native configures, `rcmake` compares current values and file digests against the receipt and prints one warning per changed field with the recovery command. The receipt baseline advances only on fresh configures or when `enable_language()` writes a fresh native identification record, so replacing a compiler in place keeps warning on every warm configure until you reconfigure fresh. Failed configures, `-N`, and incomplete generations leave the receipt unchanged, and `rcmake` restores the previous receipt if cache cleanup removed it before a failed run.
+On subsequent native configures, `wefti` compares current values and file digests against the receipt and prints one warning per changed field with the recovery command. The receipt baseline advances only on fresh configures or when `enable_language()` writes a fresh native identification record, so replacing a compiler in place keeps warning on every warm configure until you reconfigure fresh. Failed configures, `-N`, and incomplete generations leave the receipt unchanged, and `wefti` restores the previous receipt if cache cleanup removed it before a failed run.
 
 Inspect drift at any time without running compilers or project scripts.
 
 ```sh
-rcmake doctor -B build
+wefti doctor -B build
 ```
 
-`rcmake doctor -B <dir>` reads `CMakeCache.txt`, the drift receipt, and the referenced tool files, reporting missing build directories, unavailable or invalid receipts, missing tool files, changed fields, or a clean tree. It exits with code 0 when no drift or missing tool files are found (including a build tree that has no drift receipt yet while its tool files exist), code 1 on missing build directories, invalid receipts, missing tool files, or drift, and code 2 on invalid arguments, and it never modifies the cache.
+`wefti doctor -B <dir>` reads `CMakeCache.txt`, the drift receipt, and the referenced tool files, reporting missing build directories, unavailable or invalid receipts, missing tool files, changed fields, or a clean tree. It exits with code 0 when no drift or missing tool files are found (including a build tree that has no drift receipt yet while its tool files exist), code 1 on missing build directories, invalid receipts, missing tool files, or drift, and code 2 on invalid arguments, and it never modifies the cache.
 
-To recover from drift, run `rcmake --fresh -S "<source>" -B "<build>"` (passing your `-D` flags again) or configure a new build directory.
+To recover from drift, run `wefti --fresh -S "<source>" -B "<build>"` (passing your `-D` flags again) or configure a new build directory.

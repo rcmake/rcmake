@@ -15,21 +15,21 @@ class IsolationTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
 
-    def context(self, name="rcmake", base=None, probe_jobs=None):
+    def context(self, name="wefti", base=None, probe_jobs=None):
         scratch = self.root / name
         scratch.mkdir(exist_ok=True)
         env = be.tool_env(base or {"PATH": "/usr/bin"}, scratch, probe_jobs)
         return be.Context(name, Path(sys.executable), scratch, "Ninja", env)
 
-    def test_env_removes_rcmake_settings_but_keeps_vendored_data_root(self):
+    def test_env_removes_wefti_settings_but_keeps_vendored_data_root(self):
         env = be.isolated_env({
             "PATH": "/usr/bin",
             "HOME": "/srv/user",
-            "RCMAKE_CACHE_DIR": "/srv/user/.cache/rcmake",
-            "RCMAKE_PROBE_CACHE": "readonly",
-            "RCMAKE_PROBE_CACHE_DIR": "/shared",
-            "RCMAKE_PROBE_JOBS": "8",
-            "RCMAKE_VENDORED_DATA_ROOT": "/opt/rcmake/share",
+            "WEFTI_CACHE_DIR": "/srv/user/.cache/wefti",
+            "WEFTI_PROBE_CACHE": "readonly",
+            "WEFTI_PROBE_CACHE_DIR": "/shared",
+            "WEFTI_PROBE_JOBS": "8",
+            "WEFTI_VENDORED_DATA_ROOT": "/opt/wefti/share",
             "CMAKE_GENERATOR": "Xcode",
             "CTEST_OUTPUT_ON_FAILURE": "1",
             "MAKEFLAGS": "-j8",
@@ -37,17 +37,17 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(env, {
             "PATH": "/usr/bin",
             "HOME": "/srv/user",
-            "RCMAKE_VENDORED_DATA_ROOT": "/opt/rcmake/share",
+            "WEFTI_VENDORED_DATA_ROOT": "/opt/wefti/share",
             "COPYFILE_DISABLE": "1",
         })
 
     def test_each_tool_has_a_private_store(self):
-        rcmake = self.context("rcmake", probe_jobs=1)
+        wefti = self.context("wefti", probe_jobs=1)
         oracle = self.context("oracle")
-        self.assertEqual(rcmake.env["RCMAKE_CACHE_DIR"], str(self.root / "rcmake" / "store"))
-        self.assertEqual(oracle.env["RCMAKE_CACHE_DIR"], str(self.root / "oracle" / "store"))
-        self.assertEqual(rcmake.env["RCMAKE_PROBE_JOBS"], "1")
-        self.assertNotIn("RCMAKE_PROBE_JOBS", oracle.env)
+        self.assertEqual(wefti.env["WEFTI_CACHE_DIR"], str(self.root / "wefti" / "store"))
+        self.assertEqual(oracle.env["WEFTI_CACHE_DIR"], str(self.root / "oracle" / "store"))
+        self.assertEqual(wefti.env["WEFTI_PROBE_JOBS"], "1")
+        self.assertNotIn("WEFTI_PROBE_JOBS", oracle.env)
 
     def test_cold_prepare_empties_the_probe_store(self):
         benches = be.project_benches(self.root / "shared", [3])
@@ -57,7 +57,7 @@ class IsolationTests(unittest.TestCase):
         self.assertFalse(warm.empty_probe_cache)
         self.assertEqual(cold.notes, "new build tree, empty probe cache, includes compiler checks")
         cx = self.context()
-        store = Path(cx.env["RCMAKE_CACHE_DIR"])
+        store = Path(cx.env["WEFTI_CACHE_DIR"])
         entry = store / "entries" / "probe-v1" / "ab" / "cd.entry"
         entry.parent.mkdir(parents=True)
         entry.write_text("cached", encoding="utf-8")

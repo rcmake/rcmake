@@ -22,7 +22,7 @@ smoke() (
   local bin="$1" platform="$2" work source generator compiler cxx compiler_id
   local exe="" python=python3
   bin="$(cd "$bin" && pwd -P)"
-  work="$(mktemp -d "${TMPDIR:-/tmp}/rcmake-smoke.XXXXXXXX")"
+  work="$(mktemp -d "${TMPDIR:-/tmp}/wefti-smoke.XXXXXXXX")"
   trap 'rm -rf "$work"' EXIT
   if [[ "$platform" == Windows ]]; then
     bin="$(cygpath -am "$bin")"
@@ -34,7 +34,7 @@ smoke() (
   fi
   source="$work/source"
   mkdir -p "$source"
-  unset DESTDIR CMAKE_INSTALL_MODE RCMAKE_VENDORED_DATA_ROOT
+  unset DESTDIR CMAKE_INSTALL_MODE WEFTI_VENDORED_DATA_ROOT
   if [[ "$platform" == Linux ]]; then
     unset LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT
   fi
@@ -206,16 +206,16 @@ linux_integration() (
   printf 'int leaf(void) { return 42; }\n' > leaf.c
   printf 'extern int leaf(void); int parent(void) { return leaf(); }\n' > parent.c
   printf 'extern int parent(void); int main(void) { return parent() != 42; }\n' > main.c
-  gcc -shared -fPIC leaf.c -Wl,-soname,librcmake_leaf.so -o librcmake_leaf.so
-  gcc -shared -fPIC parent.c -Wl,-soname,librcmake_parent.so -Wl,-rpath,'$ORIGIN' \
-    -L. -lrcmake_leaf -o librcmake_parent.so
-  gcc main.c -Wl,-rpath,'$ORIGIN' -Wl,-rpath-link,. -L. -lrcmake_parent -o probe
+  gcc -shared -fPIC leaf.c -Wl,-soname,libwefti_leaf.so -o libwefti_leaf.so
+  gcc -shared -fPIC parent.c -Wl,-soname,libwefti_parent.so -Wl,-rpath,'$ORIGIN' \
+    -L. -lwefti_leaf -o libwefti_parent.so
+  gcc main.c -Wl,-rpath,'$ORIGIN' -Wl,-rpath-link,. -L. -lwefti_parent -o probe
   ./probe
   cat > dependencies.cmake <<'CMAKE'
 cmake_minimum_required(VERSION 4.5)
 file(GET_RUNTIME_DEPENDENCIES
   EXECUTABLES "${CMAKE_CURRENT_LIST_DIR}/probe"
-  PRE_INCLUDE_REGEXES "^librcmake_(parent|leaf)[.]so$"
+  PRE_INCLUDE_REGEXES "^libwefti_(parent|leaf)[.]so$"
   PRE_EXCLUDE_REGEXES ".*"
   RESOLVED_DEPENDENCIES_VAR resolved
   UNRESOLVED_DEPENDENCIES_VAR unresolved)
@@ -225,9 +225,9 @@ endif()
 file(WRITE "${CMAKE_CURRENT_LIST_DIR}/resolved.txt" "${resolved}")
 CMAKE
   "$bin/cmake" -P dependencies.cmake
-  mv resolved.txt resolved-rcmake.txt
-  timeout 30s "${RCMAKE_ORACLE_CMAKE:?Set RCMAKE_ORACLE_CMAKE to CMake 4.5.1.}" -P dependencies.cmake
-  cmp resolved.txt resolved-rcmake.txt
+  mv resolved.txt resolved-wefti.txt
+  timeout 30s "${WEFTI_ORACLE_CMAKE:?Set WEFTI_ORACLE_CMAKE to CMake 4.5.1.}" -P dependencies.cmake
+  cmp resolved.txt resolved-wefti.txt
   LC_ALL=C python3 - <<'PY'
 from pathlib import Path
 import re
@@ -236,11 +236,11 @@ import sys
 
 def fixture_dependencies(binary):
     dynamic = subprocess.check_output(["readelf", "-d", binary], text=True, timeout=10)
-    return set(re.findall(r"\(NEEDED\).*\[(librcmake_[^\]]+\.so)\]", dynamic))
+    return set(re.findall(r"\(NEEDED\).*\[(libwefti_[^\]]+\.so)\]", dynamic))
 
 direct = fixture_dependencies("probe")
-transitive = fixture_dependencies("librcmake_parent.so")
-if direct != {"librcmake_parent.so"} or transitive != {"librcmake_leaf.so"}:
+transitive = fixture_dependencies("libwefti_parent.so")
+if direct != {"libwefti_parent.so"} or transitive != {"libwefti_leaf.so"}:
     sys.exit(f"Unexpected ELF fixture dependencies. Found {direct} and {transitive}.")
 expected = sorted(Path(name).resolve() for name in direct | transitive)
 resolved = Path("resolved.txt").read_text().split(";")
@@ -297,8 +297,8 @@ linux_runcmake() (
   fi
   trap 'rm -f "$output"' EXIT
   version="$(timeout --kill-after=5s 10s "$bin/cmake" --version)" || exit $?
-  if [[ "$version" != *[Rr]cmake* ]]; then
-    printf 'Expected an Rcmake executable at %s.\n' "$bin/cmake" >&2
+  if [[ "$version" != *[Ww]efti* ]]; then
+    printf 'Expected a Wefti executable at %s.\n' "$bin/cmake" >&2
     exit 1
   fi
   for suite in "${suites[@]}"; do
@@ -333,7 +333,7 @@ for name in expected:
         sys.exit(f"{name} did not report any passing cases.")
     if name == "install":
         variants = {"install-Files", "install-Targets", "install-Exports"}
-        for lane in ("oracle", "rcmake"):
+        for lane in ("oracle", "wefti"):
             if set(suite[f"{lane}_driver"]["variants"]) != variants:
                 sys.exit(f"{lane} did not run all three install variants.")
         for variant in variants:
@@ -432,7 +432,7 @@ if ! vm_tools_ready; then
 fi
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else "Python 3.12 or later is required.")'
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/rcmake-linux.XXXXXXXX")"
+work="$(mktemp -d "${TMPDIR:-/tmp}/wefti-linux.XXXXXXXX")"
 trap 'rm -rf "$work"' EXIT
 if ! command -v cargo >/dev/null 2>&1; then
   curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --max-time 120 https://sh.rustup.rs -o "$work/rustup.sh"
@@ -442,7 +442,7 @@ fi
 
 oracle_env="$(timeout --kill-after=10s 15m scripts/fetch-oracle.sh --print-env)"
 eval "$oracle_env"
-export PATH="$RCMAKE_ORACLE_BIN_DIR:$PATH"
+export PATH="$WEFTI_ORACLE_BIN_DIR:$PATH"
 
 failed=0
 run_gate() {
@@ -455,9 +455,9 @@ run_gate() {
 
 run_gate timeout --kill-after=30s 45m cargo test --locked --workspace
 timeout --kill-after=30s 30m scripts/stage.sh
-timeout --kill-after=30s 30m cargo build --locked --bin rcmake-harness
+timeout --kill-after=30s 30m cargo build --locked --bin wefti-harness
 run_gate timeout --kill-after=30s 15m "$root/scripts/linux-vm-test.sh" --smoke-only "$root/target/stage/bin"
-run_gate timeout --kill-after=30s 15m "$CARGO_TARGET_DIR/debug/rcmake-harness" --suite all
+run_gate timeout --kill-after=30s 15m "$CARGO_TARGET_DIR/debug/wefti-harness" --suite all
 
 run_gate timeout --kill-after=30s 47m "$root/scripts/linux-vm-test.sh" --extended-only "$root/target/stage/bin"
 

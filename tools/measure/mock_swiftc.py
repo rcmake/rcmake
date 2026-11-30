@@ -312,7 +312,7 @@ def compile_swift_source_to_object(
         text = src.read_text(encoding="utf-8")
         # Unique per-source marker symbol so duplicate object outputs fail loudly.
         digest = hashlib.sha256(str(src.resolve()).encode("utf-8")).hexdigest()[:10]
-        marker = f"rcmake_swift_unit_{sanitize_symbol(module_name or 'main')}_{digest}_{idx}"
+        marker = f"wefti_swift_unit_{sanitize_symbol(module_name or 'main')}_{digest}_{idx}"
         lines.append(f"int {marker}(void) {{ return 1; }}")
         for sym, val in EXPORT_RE.findall(text):
             if sym not in exported:

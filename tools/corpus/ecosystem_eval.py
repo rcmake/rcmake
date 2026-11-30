@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Compare the ecosystem fixtures with CMake 4.5.1 and staged Rcmake."""
+"""Compare the ecosystem fixtures with CMake 4.5.1 and staged Wefti."""
 
 from __future__ import annotations
 
@@ -460,12 +460,12 @@ def _evaluate_ide_requirements(
                 failures.append(f"{key}: missing File API reply directory.")
                 continue
             oracle_queries = set(file_api.get("oracle_queries", []))
-            rcmake_queries = set(file_api.get("rcmake_queries", []))
+            wefti_queries = set(file_api.get("wefti_queries", []))
             for query in scenario.required_ide_queries:
                 if query not in oracle_queries:
                     oracle_errors.append(f"{key}: oracle missing File API reply {query}.")
-                elif query not in rcmake_queries:
-                    failures.append(f"{key}: rcmake missing File API reply {query}.")
+                elif query not in wefti_queries:
+                    failures.append(f"{key}: wefti missing File API reply {query}.")
                 else:
                     qresult = file_api.get("queries", {}).get(query)
                     if not isinstance(qresult, dict) or qresult.get("status") != "pass":
@@ -480,7 +480,7 @@ def build_scenario_receipt(scenario: Scenario, row: dict[str, Any]) -> dict[str,
     """Score one scenario execution into a structured per-scenario JSON receipt."""
     raw_status = row.get("status", "harness_error")
     oracle_run = row.get("oracle") if isinstance(row.get("oracle"), dict) else None
-    rcmake_run = row.get("rcmake") if isinstance(row.get("rcmake"), dict) else None
+    wefti_run = row.get("wefti") if isinstance(row.get("wefti"), dict) else None
     files_report = row.get("files") if isinstance(row.get("files"), dict) else None
     dry_runs = row.get("ninja_dry_runs") if isinstance(row.get("ninja_dry_runs"), dict) else {}
     ide_report = files_report.get("ide") if isinstance(files_report, dict) else None
@@ -498,8 +498,8 @@ def build_scenario_receipt(scenario: Scenario, row: dict[str, Any]) -> dict[str,
             "missing_tools": list(row.get("missing_tools", [])),
             "error": row.get("error"),
             "oracle_executable": row.get("oracle_executable"),
-            "rcmake_executable": row.get("rcmake_executable"),
-            "path_check": {"oracle_ok": None, "rcmake_ok": None, "oracle_error": None, "rcmake_error": None},
+            "wefti_executable": row.get("wefti_executable"),
+            "path_check": {"oracle_ok": None, "wefti_ok": None, "oracle_error": None, "wefti_error": None},
             "stages": [],
             "parity": {
                 "all_stages_passed": False,
@@ -518,9 +518,9 @@ def build_scenario_receipt(scenario: Scenario, row: dict[str, Any]) -> dict[str,
         }
 
     oracle_stages = oracle_run.get("stages", []) if oracle_run else []
-    rcmake_stages = rcmake_run.get("stages", []) if rcmake_run else []
+    wefti_stages = wefti_run.get("stages", []) if wefti_run else []
     oracle_by_name = {item["name"]: item for item in oracle_stages if isinstance(item, dict) and "name" in item}
-    rcmake_by_name = {item["name"]: item for item in rcmake_stages if isinstance(item, dict) and "name" in item}
+    wefti_by_name = {item["name"]: item for item in wefti_stages if isinstance(item, dict) and "name" in item}
 
     stage_receipts: list[dict[str, Any]] = []
     preset_stages: dict[str, dict[str, Any]] = {}
@@ -530,21 +530,21 @@ def build_scenario_receipt(scenario: Scenario, row: dict[str, Any]) -> dict[str,
     failures: list[str] = []
 
     oracle_path_error = oracle_run.get("path_error") if oracle_run else None
-    rcmake_path_error = rcmake_run.get("path_error") if rcmake_run else None
+    wefti_path_error = wefti_run.get("path_error") if wefti_run else None
     if oracle_path_error:
         oracle_errors.append(f"Oracle PATH check failed: {oracle_path_error}")
-    if rcmake_path_error:
-        failures.append(f"Rcmake PATH check failed: {rcmake_path_error}")
+    if wefti_path_error:
+        failures.append(f"Wefti PATH check failed: {wefti_path_error}")
 
     for spec in scenario.stages:
         oracle_stage = oracle_by_name.get(spec.name, {})
-        rcmake_stage = rcmake_by_name.get(spec.name, {})
+        wefti_stage = wefti_by_name.get(spec.name, {})
         oracle_status = oracle_stage.get("status", "missing")
-        rcmake_status = rcmake_stage.get("status", "missing")
+        wefti_status = wefti_stage.get("status", "missing")
         oracle_code = oracle_stage.get("returncode")
-        rcmake_code = rcmake_stage.get("returncode")
-        exit_match = oracle_code is not None and rcmake_code is not None and oracle_code == rcmake_code
-        exec_proof = rcmake_stage.get("exec_proof") if isinstance(rcmake_stage.get("exec_proof"), dict) else {}
+        wefti_code = wefti_stage.get("returncode")
+        exit_match = oracle_code is not None and wefti_code is not None and oracle_code == wefti_code
+        exec_proof = wefti_stage.get("exec_proof") if isinstance(wefti_stage.get("exec_proof"), dict) else {}
         exec_status = exec_proof.get("status")
         missing_personas = list(exec_proof.get("missing_personas", []))
         preset = extract_preset(spec.command)
@@ -552,13 +552,13 @@ def build_scenario_receipt(scenario: Scenario, row: dict[str, Any]) -> dict[str,
         if oracle_status != "pass":
             parity = "oracle_failed"
             oracle_errors.append(f"Oracle stage {spec.name} {oracle_status} (exit {oracle_code}).")
-        elif rcmake_status == "pass" and exit_match and exec_status in {None, "pass"}:
+        elif wefti_status == "pass" and exit_match and exec_status in {None, "pass"}:
             parity = "match"
         else:
             parity = "mismatch"
             failures.append(
                 f"Stage {spec.name} diverged: oracle status={oracle_status} exit={oracle_code}, "
-                f"rcmake status={rcmake_status} exit={rcmake_code}."
+                f"wefti status={wefti_status} exit={wefti_code}."
             )
 
         stage_entry = {
@@ -566,9 +566,9 @@ def build_scenario_receipt(scenario: Scenario, row: dict[str, Any]) -> dict[str,
             "preset": preset,
             "expected_personas": list(spec.expect),
             "oracle_status": oracle_status,
-            "rcmake_status": rcmake_status,
+            "wefti_status": wefti_status,
             "oracle_exit_code": oracle_code,
-            "rcmake_exit_code": rcmake_code,
+            "wefti_exit_code": wefti_code,
             "exit_code_match": exit_match,
             "exec_proof_status": exec_status,
             "missing_personas": missing_personas,
@@ -582,9 +582,9 @@ def build_scenario_receipt(scenario: Scenario, row: dict[str, Any]) -> dict[str,
             preset_stages[spec.name] = {
                 "preset": preset,
                 "oracle_status": oracle_status,
-                "rcmake_status": rcmake_status,
+                "wefti_status": wefti_status,
                 "oracle_exit_code": oracle_code,
-                "rcmake_exit_code": rcmake_code,
+                "wefti_exit_code": wefti_code,
                 "exit_code_match": exit_match,
                 "parity": parity,
             }
@@ -594,9 +594,9 @@ def build_scenario_receipt(scenario: Scenario, row: dict[str, Any]) -> dict[str,
                 "name": spec.name,
                 "preset": preset,
                 "oracle_status": oracle_status,
-                "rcmake_status": rcmake_status,
+                "wefti_status": wefti_status,
                 "oracle_exit_code": oracle_code,
-                "rcmake_exit_code": rcmake_code,
+                "wefti_exit_code": wefti_code,
                 "exit_code_match": exit_match,
                 "exec_proof_status": exec_status,
                 "parity": parity,
@@ -609,18 +609,18 @@ def build_scenario_receipt(scenario: Scenario, row: dict[str, Any]) -> dict[str,
     }
     file_parity = file_counts["different"] == 0
     if not file_parity:
-        failures.append(f"{file_counts['different']} generated file(s) differed between oracle and rcmake.")
+        failures.append(f"{file_counts['different']} generated file(s) differed between oracle and wefti.")
 
     dry_run_parity = not any(any(values.values()) for values in dry_runs.values())
     if not dry_run_parity:
-        failures.append("Ninja dry-run commands differed between oracle and rcmake.")
+        failures.append("Ninja dry-run commands differed between oracle and wefti.")
 
     ide_oracle_errors, ide_failures = _evaluate_ide_requirements(scenario, ide_report)
     oracle_errors.extend(ide_oracle_errors)
     failures.extend(ide_failures)
 
     all_stages_passed = bool(stage_receipts) and all(
-        item["oracle_status"] == "pass" and item["rcmake_status"] == "pass"
+        item["oracle_status"] == "pass" and item["wefti_status"] == "pass"
         for item in stage_receipts
     )
     exit_codes_match = bool(stage_receipts) and all(item["exit_code_match"] for item in stage_receipts)
@@ -655,12 +655,12 @@ def build_scenario_receipt(scenario: Scenario, row: dict[str, Any]) -> dict[str,
         "missing_tools": [],
         "error": oracle_errors[0] if oracle_errors else row.get("error"),
         "oracle_executable": row.get("oracle_executable"),
-        "rcmake_executable": row.get("rcmake_executable"),
+        "wefti_executable": row.get("wefti_executable"),
         "path_check": {
             "oracle_ok": oracle_path_error is None,
-            "rcmake_ok": rcmake_path_error is None,
+            "wefti_ok": wefti_path_error is None,
             "oracle_error": oracle_path_error,
-            "rcmake_error": rcmake_path_error,
+            "wefti_error": wefti_path_error,
         },
         "stages": stage_receipts,
         "parity": {
@@ -684,7 +684,7 @@ def build_scenario_receipt(scenario: Scenario, row: dict[str, Any]) -> dict[str,
             "executed": bool(ctest_stages),
             "stages": ctest_stages,
             "all_passed": bool(ctest_stages) and all(
-                item["parity"] == "match" and item["oracle_exit_code"] == 0 and item["rcmake_exit_code"] == 0
+                item["parity"] == "match" and item["oracle_exit_code"] == 0 and item["wefti_exit_code"] == 0
                 for item in ctest_stages
             ),
         },
@@ -749,7 +749,7 @@ def run_scenario(
                 source, scenario.stages, binary, oracle, artifacts, timeout,
                 configured_outputs=scenario.configured_outputs,
                 oracle_env=scenario_environment(name, artifacts / "oracle"),
-                rcmake_env=scenario_environment(name, artifacts / "rcmake"),
+                wefti_env=scenario_environment(name, artifacts / "wefti"),
             )
             raw = {"name": name, **row}
         except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -811,7 +811,7 @@ def markdown(report: dict[str, Any]) -> str:
         notes = list(row.get("missing_tools", []))
         if row.get("error"):
             notes = [row["error"]]
-        for engine in ("oracle", "rcmake"):
+        for engine in ("oracle", "wefti"):
             if proof := row.get(engine):
                 if proof.get("path_error"):
                     notes.append(f"{engine} PATH check failed")
@@ -829,19 +829,19 @@ def markdown(report: dict[str, Any]) -> str:
         if "files" not in row:
             continue
         lines.extend(["", f"## {row['name']}", ""])
-        if cmake := row.get("rcmake", {}).get("tools", {}).get("cmake"):
+        if cmake := row.get("wefti", {}).get("tools", {}).get("cmake"):
             lines.append(f"`which -a cmake` returned `{cmake['which']}`.")
             lines.extend([f"The first version line was `{cmake['version']}`.", ""])
         if receipt := row.get("receipt"):
             if receipt.get("stages"):
                 lines.extend([
-                    "| Stage | Preset | Oracle exit | Rcmake exit | Parity |",
+                    "| Stage | Preset | Oracle exit | Wefti exit | Parity |",
                     "| --- | --- | ---: | ---: | --- |",
                 ])
                 for stage in receipt["stages"]:
                     lines.append(
                         f"| {stage['name']} | {stage.get('preset') or '-'} | "
-                        f"{stage['oracle_exit_code']} | {stage['rcmake_exit_code']} | {stage['parity']} |"
+                        f"{stage['oracle_exit_code']} | {stage['wefti_exit_code']} | {stage['parity']} |"
                     )
                 lines.append("")
         lines.extend([
@@ -876,8 +876,8 @@ def select_scenarios(all_scenarios: list[Scenario], requested: list[str]) -> lis
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse CLI options for ecosystem fixture evaluation."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", type=Path, required=True, help="Stage directory or Rcmake executable.")
-    parser.add_argument("--oracle", default=os.environ.get("RCMAKE_ORACLE_CMAKE"),
+    parser.add_argument("--stage", type=Path, required=True, help="Stage directory or Wefti executable.")
+    parser.add_argument("--oracle", default=os.environ.get("WEFTI_ORACLE_CMAKE"),
                         help="Path to the CMake 4.5.1 executable.")
     parser.add_argument("--out-json", "--json", dest="out_json", type=Path, required=True,
                         help="Path to the JSON report and per-scenario receipts.")

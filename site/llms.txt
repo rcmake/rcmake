@@ -1,8 +1,8 @@
-# rcmake
+# wefti
 
-> Independent drop-in reimplementation of CMake 4.5.1 in safe Rust. One multi-call binary runs as `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, and `rcmake-lsp`, reading existing `CMakeLists.txt` files, presets, and caches and writing compatible build trees.
+> Independent drop-in reimplementation of CMake 4.5.1 in safe Rust. One multi-call binary runs as `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, and `wefti-lsp`, reading existing `CMakeLists.txt` files, presets, and caches and writing compatible build trees.
 
-`rcmake` 0.2.2 contains no copied or translated CMake C++ source code, and the core engine never invokes an upstream `cmake` binary at runtime. The audited Windows process interface in `rcmake-winproc/src/ffi.rs` contains the only project `unsafe` blocks. External Rust crates such as `rustix` and `memchr` use `unsafe` internally, and the native binary statically links `zstd` 1.5.7 and `liblzma` 5.8. Rust and Python code in this repository is dual-licensed under `MIT OR Apache-2.0`, while bundled CMake 4.5.1 `Modules/`, `Templates/`, `Help/`, and derived tables stay under `BSD-3-Clause`. `rcmake` is not affiliated with Kitware, and CMake is a trademark of Kitware, Inc.
+`wefti` 0.2.2 contains no copied or translated CMake C++ source code, and the core engine never invokes an upstream `cmake` binary at runtime. The audited Windows process interface in `wefti-winproc/src/ffi.rs` contains the only project `unsafe` blocks. External Rust crates such as `rustix` and `memchr` use `unsafe` internally, and the native binary statically links `zstd` 1.5.7 and `liblzma` 5.8. Rust and Python code in this repository is dual-licensed under `MIT OR Apache-2.0`, while bundled CMake 4.5.1 `Modules/`, `Templates/`, `Help/`, and derived tables stay under `BSD-3-Clause`. `wefti` is not affiliated with Kitware, and CMake is a trademark of Kitware, Inc.
 
 ## Verified v0.2.2 parity and speed results (commit `0e9111c5887f`)
 
@@ -10,66 +10,66 @@
 - The `FindPkgConfig` suite runs only on POSIX systems. The Windows results exclude it.
 - Strict L1 configure and L2 Ninja dry-run parity passed on 10 / 10 large C++ projects.
 - Across 64 / 64 vcpkg shards, all 1,520 / 1,520 ports with an observed CMake configure matched (100.00%). The run inspected 2,621 ports.
-- rcmake ran faster in 40 / 40 benchmark workloads. Speedups ranged from 1.03x to 13.15x.
+- wefti ran faster in 40 / 40 benchmark workloads. Speedups ranged from 1.03x to 13.15x.
 - The geometric means across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM were 1.25x cold, 1.72x with a warm probe cache, and 1.50x after a leaf edit.
 - On the sealed set of 240 repositories, 44 / 80 eligible repositories passed strict L1 parity (55.00%). An eligible repository configured with CMake.
 - The seeded fuzz tests ran 14,000,000 inputs across 14 formats, with 0 failures.
 
 ## Guides and canonical pages
 
-- [Overview](https://rcmake.github.io/rcmake/)
-- [CMake replacement](https://rcmake.github.io/rcmake/cmake-replacement.html)
-- [Faster CMake](https://rcmake.github.io/rcmake/faster-cmake.html)
-- [Compare](https://rcmake.github.io/rcmake/cmake-vs-rcmake.html)
-- [Benchmarks](https://rcmake.github.io/rcmake/benchmarks.html)
-- [Install](https://rcmake.github.io/rcmake/install.html)
-- [Playground](https://rcmake.github.io/rcmake/playground.html)
-- [Compatibility](https://rcmake.github.io/rcmake/dashboard.html)
-- [Full technical reference](https://rcmake.github.io/rcmake/llms-full.txt)
-- [Release scorecard data](https://rcmake.github.io/rcmake/data/latest.json)
-- [Atom release feed](https://rcmake.github.io/rcmake/feed.xml)
+- [Overview](https://wefti.github.io/wefti/)
+- [CMake replacement](https://wefti.github.io/wefti/cmake-replacement.html)
+- [Faster CMake](https://wefti.github.io/wefti/faster-cmake.html)
+- [Compare](https://wefti.github.io/wefti/cmake-vs-wefti.html)
+- [Benchmarks](https://wefti.github.io/wefti/benchmarks.html)
+- [Install](https://wefti.github.io/wefti/install.html)
+- [Playground](https://wefti.github.io/wefti/playground.html)
+- [Compatibility](https://wefti.github.io/wefti/dashboard.html)
+- [Full technical reference](https://wefti.github.io/wefti/llms-full.txt)
+- [Release scorecard data](https://wefti.github.io/wefti/data/latest.json)
+- [Atom release feed](https://wefti.github.io/wefti/feed.xml)
 
 ## CMake 4.5.1 parity
 
-- **CLI tools in one binary.** Inspects `argv[0]` to run as `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, or `rcmake-lsp` (`rcmake lsp`). Covers configure, generate, `-P` scripts, `-E` utilities, `--build`, `--install`, `--workflow`, `--find-package`, `--sarif-output`, and `--debugger` over Unix sockets or Windows named pipes. `ctest` handles parallel runs, GNU make jobserver access, fixtures, resources, JUnit and dashboard XML, and `-S` scripts. `cpack` handles archives (`TGZ`, `TXZ`, `TZST`, `TBZ2`, `TZ`, `TAR`, `STGZ`, `ZIP`, `7Z`), Linux `DEB` and `RPM`, `External`, macOS `Bundle`, `DragNDrop`, and `productbuild`, Windows `WIX` (v3 and v4), and cross-platform `NSIS`, `NSIS64`, and `IFW`.
-- **Two execution modes.** Running as `cmake`, `ccmake`, `ctest`, or `cpack`, or setting `RCMAKE_ORACLE_MODE=1`, selects strict CMake 4.5.1 compatibility mode. Running as `rcmake` selects native mode and keeps that persona across build-time regenerations.
+- **CLI tools in one binary.** Inspects `argv[0]` to run as `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, or `wefti-lsp` (`wefti lsp`). Covers configure, generate, `-P` scripts, `-E` utilities, `--build`, `--install`, `--workflow`, `--find-package`, `--sarif-output`, and `--debugger` over Unix sockets or Windows named pipes. `ctest` handles parallel runs, GNU make jobserver access, fixtures, resources, JUnit and dashboard XML, and `-S` scripts. `cpack` handles archives (`TGZ`, `TXZ`, `TZST`, `TBZ2`, `TZ`, `TAR`, `STGZ`, `ZIP`, `7Z`), Linux `DEB` and `RPM`, `External`, macOS `Bundle`, `DragNDrop`, and `productbuild`, Windows `WIX` (v3 and v4), and cross-platform `NSIS`, `NSIS64`, and `IFW`.
+- **Two execution modes.** Running as `cmake`, `ccmake`, `ctest`, or `cpack`, or setting `WEFTI_ORACLE_MODE=1`, selects strict CMake 4.5.1 compatibility mode. Running as `wefti` selects native mode and keeps that persona across build-time regenerations.
 - **Generators.** `Ninja` and `Ninja Multi-Config` on macOS, Linux, and Windows, `Unix Makefiles` on macOS and Linux, `NMake Makefiles` on Windows, `Xcode` on macOS, and `Visual Studio 17 2022` and `Visual Studio 18 2026` on Windows.
 - **Languages.** C (C90 to C23), C++ with C++20 and C++23 named modules and Ninja `dyndep`, Objective-C, Objective-C++, Fortran with `.mod` scanning, CUDA (NVCC and Clang, separable compilation, device linking), HIP (AMD ROCm, SPIR-V, NVIDIA), Swift (`CMP0157`, `CMP0195`, `CMP0215`, `CMP0216`), `ASM`, `ASM_MASM`, `ASM_NASM`, Windows `RC`, and Qt `AUTOMOC`, `AUTOUIC`, and `AUTORCC`.
 - **CMake 4.5.1 interfaces.** Policies `CMP0000` to `CMP0226` (`CMP0000` to `CMP0065` always NEW, 161 active policies `CMP0066` to `CMP0226`), Presets schema v13, File API (`codemodel` v2.12, `cache` v2, `toolchains` v1, `cmakeFiles` v1, `configureLog` v1), CPS 0.15.0, SPDX 3.0.1 SBOM, Instrumentation API v1, `cmake_diagnostic()` with SARIF 2.1.0, and `compile_commands.json`.
-- **Platforms.** Prebuilt releases target `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, and `x86_64-pc-windows-msvc`. Intel macOS builds from source. `rcmake-api` compiles to `wasm32-unknown-unknown` and `wasm32-wasip1`.
+- **Platforms.** Prebuilt releases target `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, and `x86_64-pc-windows-msvc`. Intel macOS builds from source. `wefti-api` compiles to `wasm32-unknown-unknown` and `wasm32-wasip1`.
 
-## Native extensions in rcmake mode
+## Native extensions in wefti mode
 
-- **Probe cache and portable CI archives.** Shares verified compiler checks across projects via SHA-256 input verification (`RCMAKE_PROBE_CACHE`), runs up to four literal compile probes concurrently (`RCMAKE_PROBE_JOBS`), supports HTTPS and S3 remote caches, and exchanges deterministic gzip tar archives with `rcmake cache export` and `rcmake cache import --sha256` (`RCMAKE_PROBE_CACHE_DIR`).
+- **Probe cache and portable CI archives.** Shares verified compiler checks across projects via SHA-256 input verification (`WEFTI_PROBE_CACHE`), runs up to four literal compile probes concurrently (`WEFTI_PROBE_JOBS`), supports HTTPS and S3 remote caches, and exchanges deterministic gzip tar archives with `wefti cache export` and `wefti cache import --sha256` (`WEFTI_PROBE_CACHE_DIR`).
 - **Sound incremental configure replay.** Replays unchanged directory subtrees even when toolchain files (`vcpkg`), configure presets, `-C` scripts, or `PreLoad.cmake` are active by running setup spans live and checking setup checkpoints.
-- **Stale cache drift detection.** Native configures and `rcmake doctor -B <dir>` warn when compiler binaries, toolchain files, launchers, or `CMAKE_PREFIX_PATH` drift from `CMakeCache.txt`.
-- **Provenance and inspection (`rcmake explain`).** Traces target flags (`--flag`), definitions (`--define`), includes (`--include`), dependency paths (`--dep`), variable writes (`--var`), `find_package()` rejections (`--find`, `why-not`), and generator expressions (`--eval`, `--eval-property`) in memory as text or JSON.
-- **Native inspection.** Use `rcmake explain --targets` to list project targets and `rcmake preset show <name>` to inspect a resolved preset. Configure can suggest corrections for unused `-D` variables.
-- **Build comparison (`rcmake diff-config`).** Compares any two `rcmake` or official `cmake` build directories or presets across targets, compile, link, toolchain, packages, and cache without running `cmake`. Use `--save` to write a portable snapshot for comparison on another machine.
-- **Lossless formatting and static linting.** `rcmake fmt` (`--check`, `--diff`, `--stdin`) and 8-rule `rcmake lint` (`--sarif`, `--list-rules`, `--deny-warnings`, `# rcmake-lint: disable=<rule>`) share `.rcmake.toml` configuration with `rcmake-lsp`.
-- **Isolated parity verification (`rcmake verify`).** Runs `rcmake` and a user-supplied CMake 4.5.1 binary side by side inside the isolated `rcmake-verify` companion binary.
+- **Stale cache drift detection.** Native configures and `wefti doctor -B <dir>` warn when compiler binaries, toolchain files, launchers, or `CMAKE_PREFIX_PATH` drift from `CMakeCache.txt`.
+- **Provenance and inspection (`wefti explain`).** Traces target flags (`--flag`), definitions (`--define`), includes (`--include`), dependency paths (`--dep`), variable writes (`--var`), `find_package()` rejections (`--find`, `why-not`), and generator expressions (`--eval`, `--eval-property`) in memory as text or JSON.
+- **Native inspection.** Use `wefti explain --targets` to list project targets and `wefti preset show <name>` to inspect a resolved preset. Configure can suggest corrections for unused `-D` variables.
+- **Build comparison (`wefti diff-config`).** Compares any two `wefti` or official `cmake` build directories or presets across targets, compile, link, toolchain, packages, and cache without running `cmake`. Use `--save` to write a portable snapshot for comparison on another machine.
+- **Lossless formatting and static linting.** `wefti fmt` (`--check`, `--diff`, `--stdin`) and 8-rule `wefti lint` (`--sarif`, `--list-rules`, `--deny-warnings`, `# wefti-lint: disable=<rule>`) share `.wefti.toml` configuration with `wefti-lsp`.
+- **Isolated parity verification (`wefti verify`).** Runs `wefti` and a user-supplied CMake 4.5.1 binary side by side inside the isolated `wefti-verify` companion binary.
 - **Multi-config `compile_commands.json`.** `--export-compile-commands` or `CMAKE_EXPORT_COMPILE_COMMANDS=ON` in native mode writes `compile_commands.json` plus `compile_commands_<Config>.json` on `Ninja Multi-Config`, `Xcode`, and `Visual Studio`.
 - **Profiling, hermetic audits, FetchContent lockfiles, and rich diagnostics.** `--profile`, `--hermetic`, `--fetch-lock`, and `--diagnostics=rich`.
-- **Language server and WebAssembly API.** `rcmake-lsp` (`rcmake lsp`) serves hover with evaluated values, formatting, and 8 lint rules over stdio, while `rcmake-api` embeds configure and `explain` in Rust and WebAssembly.
+- **Language server and WebAssembly API.** `wefti-lsp` (`wefti lsp`) serves hover with evaluated values, formatting, and 8 lint rules over stdio, while `wefti-api` embeds configure and `explain` in Rust and WebAssembly.
 
 ## Install
 
-- Linux and macOS release installer (`rcmake`, `rcmake-lsp`, `rcmake-verify`, completions, `rcmake(1)`, `ccmake(1)`), `curl -fsSL https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.sh | bash`.
-- Linux and macOS with `cmake`, `ctest`, `cpack`, and `ccmake` symlinks, `curl -fsSL https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.sh | bash -s -- --alias-cmake`.
-- Windows PowerShell installer, `irm https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.ps1 | iex` (download first to pass `-AliasCmake`).
-- Build from source with Rust 1.99.1 and Python 3, `git clone https://github.com/rcmake/rcmake.git && cd rcmake && scripts/install.sh --from-source`.
+- Linux and macOS release installer (`wefti`, `wefti-lsp`, `wefti-verify`, completions, `wefti(1)`, `ccmake(1)`), `curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash`.
+- Linux and macOS with `cmake`, `ctest`, `cpack`, and `ccmake` symlinks, `curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash -s -- --alias-cmake`.
+- Windows PowerShell installer, `irm https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.ps1 | iex` (download first to pass `-AliasCmake`).
+- Build from source with Rust 1.99.1 and Python 3, `git clone https://github.com/wefti/wefti.git && cd wefti && scripts/install.sh --from-source`.
 
 - The release workflow builds Homebrew, Scoop, and WinGet manifests from the release checksums.
 
 ## Intentional differences and limits
 
 - cmake-gui is not included.
-- CPack installer generators require the host packaging tool (`pkgbuild` and `productbuild`, `makensis`, `wix`, `binarycreator`), and `rcmake verify` requires a user-supplied CMake 4.5.1 binary.
+- CPack installer generators require the host packaging tool (`pkgbuild` and `productbuild`, `makensis`, `wix`, `binarycreator`), and `wefti verify` requires a user-supplied CMake 4.5.1 binary.
 - Legacy extra generators (`CodeBlocks`, `CodeLite`, `Eclipse CDT4`, `Kate`, `Sublime Text 2`), older Makefile variants, `Green Hills MULTI`, `FASTBuild`, and Visual Studio 14 to 16 are omitted.
-- Reproducible `tar` and CPack archives record uid 0 and gid 0, `try_compile` runs in-process, and `--version` prints `<tool> version 4.5.1` on line 1 and `rcmake 0.2.2` on line 2.
+- Reproducible `tar` and CPack archives record uid 0 and gid 0, `try_compile` runs in-process, and `--version` prints `<tool> version 4.5.1` on line 1 and `wefti 0.2.2` on line 2.
 - CUDA, HIP, and Swift target lowering are shipped, while standard CI runners lack GPU hardware and full Swift or HIP toolchains.
 
 ## Project documentation
 
-- [Documentation index](https://github.com/rcmake/rcmake/blob/main/docs/README.md) links to [README](https://github.com/rcmake/rcmake/blob/main/README.md), [TOOLING.md](https://github.com/rcmake/rcmake/blob/main/docs/TOOLING.md), [CACHING.md](https://github.com/rcmake/rcmake/blob/main/docs/CACHING.md), [FAQ.md](https://github.com/rcmake/rcmake/blob/main/docs/FAQ.md), [ENV_VARS.md](https://github.com/rcmake/rcmake/blob/main/docs/ENV_VARS.md), [ARCHITECTURE.md](https://github.com/rcmake/rcmake/blob/main/docs/ARCHITECTURE.md), [ADR.md](https://github.com/rcmake/rcmake/blob/main/docs/ADR.md) (57 ADRs), [BUILD_WRITEUP.md](https://github.com/rcmake/rcmake/blob/main/docs/BUILD_WRITEUP.md), [PRIOR_ART.md](https://github.com/rcmake/rcmake/blob/main/docs/PRIOR_ART.md), [rcmake-lsp README](https://github.com/rcmake/rcmake/blob/main/crates/rcmake-lsp/README.md), and [rcmake-api README](https://github.com/rcmake/rcmake/blob/main/crates/rcmake-api/README.md).
-- [GitHub repository](https://github.com/rcmake/rcmake) hosts source code, prebuilt releases, and parity bug reports.
+- [Documentation index](https://github.com/wefti/wefti/blob/main/docs/README.md) links to [README](https://github.com/wefti/wefti/blob/main/README.md), [TOOLING.md](https://github.com/wefti/wefti/blob/main/docs/TOOLING.md), [CACHING.md](https://github.com/wefti/wefti/blob/main/docs/CACHING.md), [FAQ.md](https://github.com/wefti/wefti/blob/main/docs/FAQ.md), [ENV_VARS.md](https://github.com/wefti/wefti/blob/main/docs/ENV_VARS.md), [ARCHITECTURE.md](https://github.com/wefti/wefti/blob/main/docs/ARCHITECTURE.md), [ADR.md](https://github.com/wefti/wefti/blob/main/docs/ADR.md) (57 ADRs), [BUILD_WRITEUP.md](https://github.com/wefti/wefti/blob/main/docs/BUILD_WRITEUP.md), [PRIOR_ART.md](https://github.com/wefti/wefti/blob/main/docs/PRIOR_ART.md), [wefti-lsp README](https://github.com/wefti/wefti/blob/main/crates/wefti-lsp/README.md), and [wefti-api README](https://github.com/wefti/wefti/blob/main/crates/wefti-api/README.md).
+- [GitHub repository](https://github.com/wefti/wefti) hosts source code, prebuilt releases, and parity bug reports.

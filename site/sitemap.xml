@@ -1,51 +1,51 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://rcmake.github.io/rcmake/</loc>
+    <loc>https://wefti.github.io/wefti/</loc>
     <lastmod>2026-11-29</lastmod>
   </url>
   <url>
-    <loc>https://rcmake.github.io/rcmake/cmake-replacement.html</loc>
+    <loc>https://wefti.github.io/wefti/cmake-replacement.html</loc>
     <lastmod>2026-11-29</lastmod>
   </url>
   <url>
-    <loc>https://rcmake.github.io/rcmake/faster-cmake.html</loc>
+    <loc>https://wefti.github.io/wefti/faster-cmake.html</loc>
     <lastmod>2026-11-29</lastmod>
   </url>
   <url>
-    <loc>https://rcmake.github.io/rcmake/cmake-vs-rcmake.html</loc>
+    <loc>https://wefti.github.io/wefti/cmake-vs-wefti.html</loc>
     <lastmod>2026-11-29</lastmod>
   </url>
   <url>
-    <loc>https://rcmake.github.io/rcmake/benchmarks.html</loc>
+    <loc>https://wefti.github.io/wefti/benchmarks.html</loc>
     <lastmod>2026-11-29</lastmod>
   </url>
   <url>
-    <loc>https://rcmake.github.io/rcmake/install.html</loc>
+    <loc>https://wefti.github.io/wefti/install.html</loc>
     <lastmod>2026-11-29</lastmod>
   </url>
   <url>
-    <loc>https://rcmake.github.io/rcmake/playground.html</loc>
+    <loc>https://wefti.github.io/wefti/playground.html</loc>
     <lastmod>2026-11-29</lastmod>
   </url>
   <url>
-    <loc>https://rcmake.github.io/rcmake/dashboard.html</loc>
+    <loc>https://wefti.github.io/wefti/dashboard.html</loc>
     <lastmod>2026-11-29</lastmod>
   </url>
   <url>
-    <loc>https://rcmake.github.io/rcmake/llms.txt</loc>
+    <loc>https://wefti.github.io/wefti/llms.txt</loc>
     <lastmod>2026-11-29</lastmod>
   </url>
   <url>
-    <loc>https://rcmake.github.io/rcmake/llms-full.txt</loc>
+    <loc>https://wefti.github.io/wefti/llms-full.txt</loc>
     <lastmod>2026-11-29</lastmod>
   </url>
   <url>
-    <loc>https://rcmake.github.io/rcmake/data/latest.json</loc>
+    <loc>https://wefti.github.io/wefti/data/latest.json</loc>
     <lastmod>2026-11-29</lastmod>
   </url>
   <url>
-    <loc>https://rcmake.github.io/rcmake/feed.xml</loc>
+    <loc>https://wefti.github.io/wefti/feed.xml</loc>
     <lastmod>2026-11-29</lastmod>
   </url>
 </urlset>

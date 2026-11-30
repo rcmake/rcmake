@@ -28,7 +28,7 @@ def debugger_outcomes(prefix="", common_count=0):
 
 
 def debugger_receipt(failed_case=None):
-    """Create a scored debugger suite with an optional failed Rcmake case."""
+    """Create a scored debugger suite with an optional failed Wefti case."""
     oracle, candidate = debugger_outcomes(common_count=100)
     if failed_case is not None:
         candidate[failed_case, 1]["passed"] = False
@@ -47,7 +47,7 @@ class DebuggerBranchTests(unittest.TestCase):
         statuses, branches = runcmake_eval.debugger_branches("CommandLine", oracle, candidate)
         cases = runcmake_eval.compare(oracle, candidate, branch_statuses=statuses)
         self.assertEqual(branches, [
-            {"capability": "debugger", "registration": registration, "oracle": True, "rcmake": False}
+            {"capability": "debugger", "registration": registration, "oracle": True, "wefti": False}
             for registration in (None, "CommandLine.ninja", "CommandLine.vs")
         ])
         self.assertEqual(runcmake_eval.case_counts(cases), {
@@ -87,7 +87,7 @@ class DebuggerBranchTests(unittest.TestCase):
             candidate.touch()
             candidate.chmod(0o755)
             report = work / "report.json"
-            argv = ["runcmake_eval.py", "--suite", "CommandLine", "--rcmake-bin", str(candidate),
+            argv = ["runcmake_eval.py", "--suite", "CommandLine", "--wefti-bin", str(candidate),
                     "--json", str(report), "--min-pass-rate", "99"]
             complete = {"complete": True, "timed_out": False, "driver_errors": []}
             failures = [(name, status) for name in runcmake_eval.DEBUGGER_DISABLED_CASES
@@ -105,8 +105,8 @@ class DebuggerBranchTests(unittest.TestCase):
                         work / "g0", (), Path("Tests/RunCMake"), 10,
                     )
                     with (patch.object(sys, "argv", argv),
-                          patch.dict(os.environ, RCMAKE_ORACLE_CMAKE=str(driver),
-                                     RCMAKE_ORACLE_RUNCMAKE_DIR=str(source)),
+                          patch.dict(os.environ, WEFTI_ORACLE_CMAKE=str(driver),
+                                     WEFTI_ORACLE_RUNCMAKE_DIR=str(source)),
                           patch.object(runcmake_eval.subprocess, "check_output", return_value="cmake version 4.5.1\n"),
                           patch.object(runcmake_eval, "prepare_helpers", return_value={}),
                           patch.object(runcmake_eval, "read_registrations", return_value={"CommandLine": [registration]}),
@@ -145,7 +145,7 @@ class ParallelSuiteTests(unittest.TestCase):
                 (source / suite / "RunCMakeTest.cmake").touch()
             (source / "RunCMake.cmake").touch()
             driver = work / "oracle" / "cmake"
-            candidate = work / "rcmake" / "cmake"
+            candidate = work / "wefti" / "cmake"
             candidate.parent.mkdir()
             candidate.touch()
             candidate.chmod(0o755)
@@ -183,12 +183,12 @@ class ParallelSuiteTests(unittest.TestCase):
                 return 0, False, f"-- Probe - PASSED\n{runcmake_eval.COMPLETE}\n"
 
             report = work / "report.json"
-            argv = ["runcmake_eval.py", "--jobs", "3", "--rcmake-bin", str(candidate), "--json", str(report)]
+            argv = ["runcmake_eval.py", "--jobs", "3", "--wefti-bin", str(candidate), "--json", str(report)]
             for suite in suites:
                 argv.extend(["--suite", suite])
             with (patch.object(sys, "argv", argv),
-                  patch.dict(os.environ, RCMAKE_ORACLE_CMAKE=str(driver),
-                             RCMAKE_ORACLE_RUNCMAKE_DIR=str(source)),
+                  patch.dict(os.environ, WEFTI_ORACLE_CMAKE=str(driver),
+                             WEFTI_ORACLE_RUNCMAKE_DIR=str(source)),
                   patch.object(runcmake_eval.subprocess, "check_output", return_value="cmake version 4.5.1\n"),
                   patch.object(runcmake_eval, "read_registrations", return_value=registrations),
                   patch.object(runcmake_eval, "target_tools", return_value={
@@ -335,10 +335,10 @@ class CaseNameNormalizationTests(unittest.TestCase):
                     (name, 1): {"passed": True, "detail": ""}}
 
         oracle_root = PurePosixPath("/tmp/runcmake-eval-a/oracle/Autogen_2-x1")
-        rcmake_root = PurePosixPath("/tmp/runcmake-eval-a/rcmake/Autogen_2-y2")
+        wefti_root = PurePosixPath("/tmp/runcmake-eval-a/wefti/Autogen_2-y2")
         windows_root = PureWindowsPath(r"D:\t\rc-a\r\w-z3")
         reference = runcmake_eval.normalize_case_names(lane(oracle_root, oracle_root), oracle_root)
-        candidate = runcmake_eval.normalize_case_names(lane(rcmake_root, rcmake_root), rcmake_root)
+        candidate = runcmake_eval.normalize_case_names(lane(wefti_root, wefti_root), wefti_root)
         windows = runcmake_eval.normalize_case_names(
             lane(windows_root, windows_root.as_posix()), windows_root,
         )
@@ -495,16 +495,16 @@ class ShardingAndMergeTests(unittest.TestCase):
         for suite in assigned:
             cases = [
                 {"name": f"Pass{i}", "occurrence": 1, "status": "passed",
-                 "oracle": {"passed": True, "detail": ""}, "rcmake": {"passed": True, "detail": ""}}
+                 "oracle": {"passed": True, "detail": ""}, "wefti": {"passed": True, "detail": ""}}
                 for i in range(passed_per_suite)
             ] + [
                 {"name": f"Fail{i}", "occurrence": 1, "status": "failed",
-                 "oracle": {"passed": True, "detail": ""}, "rcmake": {"passed": False, "detail": "diff"}}
+                 "oracle": {"passed": True, "detail": ""}, "wefti": {"passed": False, "detail": "diff"}}
                 for i in range(failed_per_suite)
             ]
             counts = runcmake_eval.case_counts(cases)
             driver = {"complete": True, "timed_out": False, "driver_errors": [], "skips": []}
-            suites[suite] = {**counts, "cases": cases, "oracle_driver": driver, "rcmake_driver": dict(driver)}
+            suites[suite] = {**counts, "cases": cases, "oracle_driver": driver, "wefti_driver": dict(driver)}
         totals = {
             k: sum(row[k] for row in suites.values())
             for k in ("passed", "failed", "total", "missing", "reference_failed", "no_reference", "capability_excluded")
@@ -513,7 +513,7 @@ class ShardingAndMergeTests(unittest.TestCase):
             "profile": profile,
             "timeout_seconds": 180,
             "min_pass_rate": None,
-            "rcmake_sha": commit,
+            "wefti_sha": commit,
             "oracle_version": "4.5.1",
             "tested_binary_sha256": digest,
             "provenance": {"workflow_run_id": run_id, "workflow_run_attempt": attempt, "ci_binary_artifact": "bin"},
@@ -521,7 +521,7 @@ class ShardingAndMergeTests(unittest.TestCase):
             "generator": "Ninja",
             "source": "/tmp/Tests/RunCMake",
             "oracle": "/tmp/cmake",
-            "rcmake": "/tmp/rcmake",
+            "wefti": "/tmp/wefti",
             "suite_inventory": {
                 "included": assigned,
                 "expected_profile_suites": list(expected_suites),
@@ -597,7 +597,7 @@ class ShardingAndMergeTests(unittest.TestCase):
             runcmake_eval.merge_shard_reports(tampered, expected_shards=3)
 
         spoofed = [self._make_shard_report(expected, k, 3, passed_per_suite=10) for k in (1, 2, 3)]
-        spoofed[0]["suites"]["Alpha"]["cases"][0]["rcmake"]["passed"] = False
+        spoofed[0]["suites"]["Alpha"]["cases"][0]["wefti"]["passed"] = False
         with self.assertRaisesRegex(ValueError, "inconsistent case status"):
             runcmake_eval.merge_shard_reports(spoofed, expected_shards=3)
 
@@ -653,7 +653,7 @@ class ShardingAndMergeTests(unittest.TestCase):
                 (source / name / "RunCMakeTest.cmake").touch()
             (source / "RunCMake.cmake").touch()
             driver, candidate = work / "oracle", work / "candidate"
-            candidate.write_bytes(b"fake-rcmake-binary")
+            candidate.write_bytes(b"fake-wefti-binary")
             candidate.chmod(0o755)
             report = work / "shard1.json"
             complete = {"complete": True, "timed_out": False, "driver_errors": [], "skips": []}
@@ -667,11 +667,11 @@ class ShardingAndMergeTests(unittest.TestCase):
             for cand, expected_rc in ((failed_cand, 0), (missing_cand, 1)):
                 argv = [
                     "runcmake_eval.py", "--suite", "Alpha", "--suite", "Beta", "--suite", "Gamma",
-                    "--shard", "1/3", "--defer-pass-rate", "--rcmake-bin", str(candidate), "--json", str(report),
+                    "--shard", "1/3", "--defer-pass-rate", "--wefti-bin", str(candidate), "--json", str(report),
                 ]
                 with (patch.object(sys, "argv", argv),
-                      patch.dict(os.environ, RCMAKE_ORACLE_CMAKE=str(driver),
-                                 RCMAKE_ORACLE_RUNCMAKE_DIR=str(source)),
+                      patch.dict(os.environ, WEFTI_ORACLE_CMAKE=str(driver),
+                                 WEFTI_ORACLE_RUNCMAKE_DIR=str(source)),
                       patch.object(runcmake_eval.subprocess, "check_output", return_value="cmake version 4.5.1\n"),
                       patch.object(runcmake_eval, "read_registrations", return_value={"Alpha": [reg]}),
                       patch.object(runcmake_eval, "target_tools", return_value={"ctest": driver, "cpack": driver}),
@@ -968,7 +968,7 @@ class ExtendedProfilesAndRequirementsTests(unittest.TestCase):
             "-DCMAKE_Fortran_COMPILER=NOTFOUND",
         ]
         stamp = runcmake_eval._fixture_cache_stamp(self.driver, self.source, "Ninja", expected_options, [])
-        (fixture_dir / ".rcmake-fixture-stamp").write_text(f"{stamp}\n", encoding="utf-8")
+        (fixture_dir / ".wefti-fixture-stamp").write_text(f"{stamp}\n", encoding="utf-8")
         listing = json.dumps({"tests": [{
             "name": "RunCMake.Tutorial",
             "command": [
@@ -1000,7 +1000,7 @@ class ExtendedProfilesAndRequirementsTests(unittest.TestCase):
             encoding="utf-8",
         )
         (fixture_dir / "CTestTestfile.cmake").write_text("# stale\n", encoding="utf-8")
-        (fixture_dir / ".rcmake-fixture-stamp").write_text("stale-stamp\n", encoding="utf-8")
+        (fixture_dir / ".wefti-fixture-stamp").write_text("stale-stamp\n", encoding="utf-8")
         listing = json.dumps({"tests": [{
             "name": "RunCMake.Tutorial",
             "command": [

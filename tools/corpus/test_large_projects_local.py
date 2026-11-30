@@ -28,7 +28,7 @@ candidate = tool.is_symlink()
 if "--version" in sys.argv:
     print(tool.name + " version 4.5.1")
     if candidate:
-        print("Rcmake test")
+        print("Wefti test")
     raise SystemExit(0)
 if tool.name == "ctest":
     junit = Path(sys.argv[sys.argv.index("--output-junit") + 1])
@@ -39,7 +39,7 @@ if tool.name == "ctest":
 build = Path(sys.argv[sys.argv.index("-B") + 1])
 build.mkdir(parents=True, exist_ok=True)
 data = tool.parent.parent / "share/cmake-4.5"
-command = tool.with_name("rcmake") if candidate else tool
+command = tool.with_name("wefti") if candidate else tool
 keys = {"CMAKE_ROOT": data, "CMAKE_COMMAND": command, "CMAKE_CTEST_COMMAND": tool.with_name("ctest"),
         "CMAKE_CPACK_COMMAND": tool.with_name("cpack"), "TEST": "value"}
 (build / "CMakeCache.txt").write_text("".join(f"{key}:INTERNAL={value}\\n"
@@ -53,7 +53,7 @@ reply.mkdir(parents=True)
 (reply / "model.json").write_text(json.dumps({"paths": {"build": str(build)}}))
 if candidate:
     record = {"tool": "cmake", "persona": "compat", "argv": sys.argv[1:]}
-    with Path(os.environ["RCMAKE_EXEC_LOG"]).open("a") as log:
+    with Path(os.environ["WEFTI_EXEC_LOG"]).open("a") as log:
         log.write(json.dumps(record) + "\\n")
 print("configure complete")
 print("configure diagnostic", file=sys.stderr)
@@ -66,7 +66,7 @@ import sys
 
 if "-n" in sys.argv:
     print("[1/2] cc -Ione -Itwo")
-    if Path(sys.argv[0]).name == "fail-ninja" and os.environ.get("RCMAKE_EXEC_LOG"):
+    if Path(sys.argv[0]).name == "fail-ninja" and os.environ.get("WEFTI_EXEC_LOG"):
         print("Ninja rejected the graph.", file=sys.stderr)
         raise SystemExit(3)
     print("[2/2] cc -Ione -Itwo")
@@ -85,12 +85,12 @@ class LargeProjectTests(unittest.TestCase):
         return path
 
     def test_cli_and_manifest(self):
-        options = ["--rcmake-stage", "stage", "--oracle", "oracle/bin/cmake", "--run-dir", "run"]
+        options = ["--wefti-stage", "stage", "--oracle", "oracle/bin/cmake", "--run-dir", "run"]
         args = runner.parse_args(["--project", "all", "--mode", "full", "--keep-builds", *options])
         pins = runner.load_projects(args.project)
         self.assertEqual([row["name"] for row in pins],
                          ["duckdb", "opencv", "vtk", "qtbase", "llvm-project"])
-        self.assertEqual(args.rcmake_stage, Path("stage"))
+        self.assertEqual(args.wefti_stage, Path("stage"))
         self.assertEqual(args.oracle, Path("oracle/bin/cmake"))
         self.assertEqual(args.run_dir, Path("run"))
         self.assertEqual(args.mode, "full")
@@ -105,7 +105,7 @@ class LargeProjectTests(unittest.TestCase):
         self.assertIn("-DBUILD_LIST=core,imgproc,imgcodecs", pins[1]["configure_args"])
 
     def test_cli_rejects_unknown_project_and_mode(self):
-        args = ["--project", "duckdb", "--rcmake-stage", "stage", "--oracle", "oracle",
+        args = ["--project", "duckdb", "--wefti-stage", "stage", "--oracle", "oracle",
                 "--run-dir", "run"]
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
@@ -310,10 +310,10 @@ class LargeProjectTests(unittest.TestCase):
                                   self.root / "reports", 120)
         self.assertEqual(result["status"], "fail")
         self.assertEqual(result["ninja_dry_runs"]["dry"],
-                         {"oracle_only": ["cc -Ia -Ib", "cc -Ia -Ib"], "rcmake_only": []})
+                         {"oracle_only": ["cc -Ia -Ib", "cc -Ia -Ib"], "wefti_only": []})
 
     def test_local_comparison_reports_counts(self):
-        for engine, commands in (("oracle", ["cc", "cc", "cc"]), ("rcmake", ["cc"])):
+        for engine, commands in (("oracle", ["cc", "cc", "cc"]), ("wefti", ["cc"])):
             path = self.root / engine
             path.mkdir()
             runner.write_json(path / "commands.json", commands)
@@ -321,13 +321,13 @@ class LargeProjectTests(unittest.TestCase):
         self.assertEqual(l2, "different")
         self.assertTrue(all(value == "incomplete" for value in l1.values()))
         self.assertEqual(json.loads((self.root / "command-count-diff.json").read_text()),
-                         {"oracle_only": {"cc": 2}, "rcmake_only": {}})
+                         {"oracle_only": {"cc": 2}, "wefti_only": {}})
 
     def test_different_l1_fails_even_with_matching_ninja_commands(self):
         run = self.root / "run"
         (run / "reports").mkdir(parents=True)
         pin, = runner.load_projects("duckdb")
-        args = runner.parse_args(["--project", "duckdb", "--rcmake-stage", "stage",
+        args = runner.parse_args(["--project", "duckdb", "--wefti-stage", "stage",
                                   "--oracle", "oracle/bin/cmake", "--run-dir", str(run)])
         tc = runner.Toolchain(self.root, self.root, Path("/usr/bin/cc"), Path("/usr/bin/c++"),
                               Path("ninja"), Path(sys.executable))
@@ -341,14 +341,14 @@ class LargeProjectTests(unittest.TestCase):
         with patch.object(runner, "checkout", return_value=pin["commit"]), \
                 patch.object(runner, "run_command"), patch.object(runner, "run_lane", side_effect=lane), \
                 patch.object(runner.shutil, "disk_usage", return_value=disk):
-            result = runner.run_project(pin, run, {"oracle": None, "rcmake": None}, tc, args)
+            result = runner.run_project(pin, run, {"oracle": None, "wefti": None}, tc, args)
         self.assertEqual(result["l2"], "equal")
         self.assertIn("different", result["l1"].values())
         self.assertEqual(result["status"], "fail")
 
     def fake_engines(self):
         engines = {}
-        for name in ("oracle", "rcmake"):
+        for name in ("oracle", "wefti"):
             install = self.root / name
             modules = install / "share/cmake-4.5/Modules"
             modules.mkdir(parents=True)
@@ -356,10 +356,10 @@ class LargeProjectTests(unittest.TestCase):
             bin_dir = install / "bin"
             bin_dir.mkdir()
             engines[name] = bin_dir
-            if name == "rcmake":
-                self.script(bin_dir / "rcmake", FAKE_CMAKE)
+            if name == "wefti":
+                self.script(bin_dir / "wefti", FAKE_CMAKE)
                 for tool in runner.TOOLS:
-                    (bin_dir / tool).symlink_to("rcmake")
+                    (bin_dir / tool).symlink_to("wefti")
             else:
                 for tool in runner.TOOLS:
                     self.script(bin_dir / tool, FAKE_CMAKE)
@@ -373,7 +373,7 @@ class LargeProjectTests(unittest.TestCase):
         run = self.root / "run"
         (run / "reports").mkdir(parents=True)
         pin, = runner.load_projects("duckdb")
-        args = runner.parse_args(["--project", "duckdb", "--rcmake-stage", str(self.root / "rcmake"),
+        args = runner.parse_args(["--project", "duckdb", "--wefti-stage", str(self.root / "wefti"),
                                 "--oracle", str(engines["oracle"] / "cmake"), "--run-dir", str(run)])
         run_command = runner.run_command
 
@@ -397,11 +397,11 @@ class LargeProjectTests(unittest.TestCase):
         self.assertEqual(result["status"], "fail")
         self.assertEqual(result["l2"], "incomplete")
         self.assertEqual(result["l1"], dict.fromkeys(runner.L1_FILES, "equal"))
-        self.assertEqual(result["lanes"]["rcmake"]["configure"], "pass")
-        self.assertEqual(result["lanes"]["rcmake"]["dry_run"], "fail")
+        self.assertEqual(result["lanes"]["wefti"]["configure"], "pass")
+        self.assertEqual(result["lanes"]["wefti"]["dry_run"], "fail")
         self.assertFalse((run / "duckdb").exists())
         self.assertEqual(json.loads((report / "result.json").read_text()), result)
-        candidate = report / "rcmake"
+        candidate = report / "wefti"
         self.assertIn("configure complete", (candidate / "configure.stdout").read_text())
         self.assertIn("configure diagnostic", (candidate / "configure.stderr").read_text())
         for artifact in ("CMakeCache.txt", "file-api/model.json", "ninja/build.ninja",
@@ -424,7 +424,7 @@ class LargeProjectTests(unittest.TestCase):
         pin, = runner.load_projects("opencv")
         result = {}
         with patch("large_projects_local.MIN_FREE", 0), contextlib.redirect_stdout(io.StringIO()):
-            runner.run_lane("rcmake", engines, pin, lane, log, source, [], tc, "full", source, result)
+            runner.run_lane("wefti", engines, pin, lane, log, source, [], tc, "full", source, result)
 
         def command(label):
             return json.loads((log / f"{label}.json").read_text())["argv"]
@@ -471,7 +471,7 @@ class LargeProjectTests(unittest.TestCase):
     def test_ccmake_alias_normalization_preserves_cmake_label(self):
         engines = self.fake_engines()
         self.script(engines["oracle"] / "ccmake", FAKE_CMAKE)
-        (engines["rcmake"] / "ccmake").symlink_to("rcmake")
+        (engines["wefti"] / "ccmake").symlink_to("wefti")
         for name, bin_dir in engines.items():
             build = self.root / name / "build"
             build.mkdir(parents=True)
@@ -483,15 +483,15 @@ class LargeProjectTests(unittest.TestCase):
                 encoding="utf-8",
             )
             replacements = {bin_dir / tool: f"<{tool}>" for tool in runner.TOOLS}
-            if name == "rcmake":
-                replacements[bin_dir / "rcmake"] = "<cmake>"
+            if name == "wefti":
+                replacements[bin_dir / "wefti"] = "<cmake>"
             normalizer = Normalizer(
                 build, self.root / "src", replacements, {bin_dir / "ccmake": "<ccmake>"}
             )
             self.assertEqual(normalizer.text(f"{bin_dir / 'ccmake'} -S{self.root / 'src'}"),
                              "<ccmake> -S<source>")
-            if name == "rcmake":
-                self.assertEqual(normalizer.text(f"{bin_dir / 'rcmake'} -E echo hi"),
+            if name == "wefti":
+                self.assertEqual(normalizer.text(f"{bin_dir / 'wefti'} -E echo hi"),
                                  "<cmake> -E echo hi")
 
 

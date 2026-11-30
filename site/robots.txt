@@ -52,8 +52,8 @@ Allow: /
 User-agent: YouBot
 Allow: /
 
-Sitemap: https://rcmake.github.io/rcmake/sitemap.xml
+Sitemap: https://wefti.github.io/wefti/sitemap.xml
 
-# https://rcmake.github.io/rcmake/llms.txt
-# https://rcmake.github.io/rcmake/llms-full.txt
-# https://rcmake.github.io/rcmake/feed.xml
+# https://wefti.github.io/wefti/llms.txt
+# https://wefti.github.io/wefti/llms-full.txt
+# https://wefti.github.io/wefti/feed.xml

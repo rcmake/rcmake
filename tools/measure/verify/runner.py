@@ -38,7 +38,7 @@ Independent black-box differential verification suite.
 
 The suite builds small C, C++, Objective-C++, Fortran, CMake, and Presets
 projects in a sandbox under /tmp. It runs each scenario with the CMake 4.5.1
-oracle and with a staged Rcmake tree. A scenario passes when every check
+oracle and with a staged Wefti tree. A scenario passes when every check
 passes for each tool set and the normalized observations are equal.
 
 Use --oracle-only to run the checks with the oracle only. This mode proves
@@ -46,7 +46,7 @@ that the suite itself is correct.
 
 Examples:
   source env/env.sh
-  python3 tools/measure/independent_verify.py --oracle "$RCMAKE_ORACLE_CMAKE" --oracle-only
+  python3 tools/measure/independent_verify.py --oracle "$WEFTI_ORACLE_CMAKE" --oracle-only
   python3 tools/measure/independent_verify.py --stage target/stage --only s05,s10
 """
 
@@ -85,7 +85,7 @@ def run_scenario(sc: Scenario, toolsets: Sequence[Toolset], sandbox: Path, optio
         return record
     try:
         for tools in toolsets:
-            root = sandbox / sc.sid / (tools.label if tools.label in TOOLSET_DIRS else slug(tools.label))
+            root = sandbox / sc.sid / TOOLSET_DIRS.get(tools.label, slug(tools.label))
             try:
                 record["runs"][tools.label] = run_one(sc, tools, root, options)
             finally:
@@ -126,7 +126,7 @@ def print_record(record: Mapping[str, Any], verbose: bool) -> None:
     for diff in record["differences"]:
         print(f"     DIFF {diff['key']}")
         print(f"       oracle: {json.dumps(diff['oracle'])[:1500]}")
-        print(f"       rcmake: {json.dumps(diff['rcmake'])[:1500]}")
+        print(f"       wefti: {json.dumps(diff['wefti'])[:1500]}")
 
 
 def select(ids: str | None) -> list[Scenario]:
@@ -147,10 +147,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         description=CLI_DESCRIPTION,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--oracle", type=Path, default=os.environ.get("RCMAKE_ORACLE_CMAKE"),
-                        help="CMake 4.5.1 cmake program (default: $RCMAKE_ORACLE_CMAKE)")
+    parser.add_argument("--oracle", type=Path, default=os.environ.get("WEFTI_ORACLE_CMAKE"),
+                        help="CMake 4.5.1 cmake program (default: $WEFTI_ORACLE_CMAKE)")
     parser.add_argument("--stage", type=Path, default=ROOT / "target/stage",
-                        help="Staged Rcmake tree with bin/cmake, bin/ctest, bin/cpack")
+                        help="Staged Wefti tree with bin/cmake, bin/ctest, bin/cpack")
     parser.add_argument("--oracle-only", action="store_true", help="Run the checks with the oracle only")
     parser.add_argument("--only", help="Comma-separated scenario ids, for example s01,s05")
     parser.add_argument("--list", action="store_true", help="List the scenarios and exit")
@@ -174,7 +174,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{sc.sid}  {sc.title}")
         return 0
     if not args.oracle:
-        print("Set --oracle or RCMAKE_ORACLE_CMAKE.", file=sys.stderr)
+        print("Set --oracle or WEFTI_ORACLE_CMAKE.", file=sys.stderr)
         return 2
     toolsets = [Toolset.from_cmake("oracle", args.oracle)]
     if not args.oracle_only:

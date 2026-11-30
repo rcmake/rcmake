@@ -31,10 +31,10 @@ gen = _load_generator()
 
 SAMPLE_VERSION = "0.2.2"
 SAMPLE_HASHES = {
-    "rcmake-0.2.2-aarch64-apple-darwin.tar.gz": "1" * 64,
-    "rcmake-0.2.2-x86_64-unknown-linux-gnu.tar.gz": "2" * 64,
-    "rcmake-0.2.2-aarch64-unknown-linux-gnu.tar.gz": "3" * 64,
-    "rcmake-0.2.2-x86_64-pc-windows-msvc.zip": "a" * 63 + "f",
+    "wefti-0.2.2-aarch64-apple-darwin.tar.gz": "1" * 64,
+    "wefti-0.2.2-x86_64-unknown-linux-gnu.tar.gz": "2" * 64,
+    "wefti-0.2.2-aarch64-unknown-linux-gnu.tar.gz": "3" * 64,
+    "wefti-0.2.2-x86_64-pc-windows-msvc.zip": "a" * 63 + "f",
 }
 
 
@@ -50,7 +50,7 @@ SIX_TARGET_TRIPLES = (
 
 def six_target_hashes(version: str) -> dict[str, str]:
     return {
-        f"rcmake-{version}-{triple}.{ext}": digit * 64
+        f"wefti-{version}-{triple}.{ext}": digit * 64
         for digit, (triple, ext) in zip("abcdef", SIX_TARGET_TRIPLES)
     }
 
@@ -79,32 +79,32 @@ class GenerateManifestsTests(unittest.TestCase):
     def test_parse_checksums_accepts_text_binary_and_extra_targets(self) -> None:
         text = (
             "\n"
-            + f"{'A' * 64}  rcmake-0.2.2-aarch64-apple-darwin.tar.gz\n"
-            + f"{'b' * 64} *rcmake-0.2.2-x86_64-unknown-linux-gnu.tar.gz\n"
-            + f"{'c' * 64}\trcmake-0.2.2-aarch64-unknown-linux-gnu.tar.gz\n"
-            + f"{'d' * 64}  rcmake-0.2.2-x86_64-pc-windows-msvc.zip\n"
-            + f"{'e' * 64}  rcmake-0.2.2-aarch64-pc-windows-msvc.zip\n"
+            + f"{'A' * 64}  wefti-0.2.2-aarch64-apple-darwin.tar.gz\n"
+            + f"{'b' * 64} *wefti-0.2.2-x86_64-unknown-linux-gnu.tar.gz\n"
+            + f"{'c' * 64}\twefti-0.2.2-aarch64-unknown-linux-gnu.tar.gz\n"
+            + f"{'d' * 64}  wefti-0.2.2-x86_64-pc-windows-msvc.zip\n"
+            + f"{'e' * 64}  wefti-0.2.2-aarch64-pc-windows-msvc.zip\n"
         )
         parsed = gen.parse_checksums(text)
-        self.assertEqual(parsed["rcmake-0.2.2-aarch64-apple-darwin.tar.gz"], "a" * 64)
-        self.assertEqual(parsed["rcmake-0.2.2-x86_64-unknown-linux-gnu.tar.gz"], "b" * 64)
-        self.assertEqual(parsed["rcmake-0.2.2-aarch64-unknown-linux-gnu.tar.gz"], "c" * 64)
-        self.assertEqual(parsed["rcmake-0.2.2-x86_64-pc-windows-msvc.zip"], "d" * 64)
-        self.assertEqual(parsed["rcmake-0.2.2-aarch64-pc-windows-msvc.zip"], "e" * 64)
+        self.assertEqual(parsed["wefti-0.2.2-aarch64-apple-darwin.tar.gz"], "a" * 64)
+        self.assertEqual(parsed["wefti-0.2.2-x86_64-unknown-linux-gnu.tar.gz"], "b" * 64)
+        self.assertEqual(parsed["wefti-0.2.2-aarch64-unknown-linux-gnu.tar.gz"], "c" * 64)
+        self.assertEqual(parsed["wefti-0.2.2-x86_64-pc-windows-msvc.zip"], "d" * 64)
+        self.assertEqual(parsed["wefti-0.2.2-aarch64-pc-windows-msvc.zip"], "e" * 64)
 
     def test_parse_checksums_rejects_malformed_lines(self) -> None:
         cases = [
             "",
             "   \n\n",
-            "deadbeef  rcmake-0.2.2-aarch64-apple-darwin.tar.gz\n",
-            f"{'g' * 64}  rcmake-0.2.2-aarch64-apple-darwin.tar.gz\n",
+            "deadbeef  wefti-0.2.2-aarch64-apple-darwin.tar.gz\n",
+            f"{'g' * 64}  wefti-0.2.2-aarch64-apple-darwin.tar.gz\n",
             f"{'a' * 64}\n",
             f"{'a' * 64}  ../escape.tar.gz\n",
-            f"{'a' * 64}  sub/rcmake-0.2.2-aarch64-apple-darwin.tar.gz\n",
-            f"{'a' * 64}  rcmake-0.2.2-aarch64-apple-darwin.tar.gz extra\n",
+            f"{'a' * 64}  sub/wefti-0.2.2-aarch64-apple-darwin.tar.gz\n",
+            f"{'a' * 64}  wefti-0.2.2-aarch64-apple-darwin.tar.gz extra\n",
             (
-                f"{'a' * 64}  rcmake-0.2.2-aarch64-apple-darwin.tar.gz\n"
-                f"{'b' * 64}  rcmake-0.2.2-aarch64-apple-darwin.tar.gz\n"
+                f"{'a' * 64}  wefti-0.2.2-aarch64-apple-darwin.tar.gz\n"
+                f"{'b' * 64}  wefti-0.2.2-aarch64-apple-darwin.tar.gz\n"
             ),
         ]
         for bad in cases:
@@ -123,7 +123,7 @@ class GenerateManifestsTests(unittest.TestCase):
 
     def test_missing_target_checksum_fails_cleanly(self) -> None:
         partial = dict(SAMPLE_HASHES)
-        del partial["rcmake-0.2.2-x86_64-pc-windows-msvc.zip"]
+        del partial["wefti-0.2.2-x86_64-pc-windows-msvc.zip"]
         bad_file = self.root / "partial.txt"
         bad_file.write_text(make_checksums_text(partial), encoding="utf-8")
 
@@ -131,7 +131,7 @@ class GenerateManifestsTests(unittest.TestCase):
             "--version", SAMPLE_VERSION, "--checksums", str(bad_file), "--out-dir", str(self.out_dir)
         )
         self.assertNotEqual(code, 0)
-        self.assertIn("rcmake-0.2.2-x86_64-pc-windows-msvc.zip", stderr)
+        self.assertIn("wefti-0.2.2-x86_64-pc-windows-msvc.zip", stderr)
         self.assertFalse(self.out_dir.exists())
 
     def test_missing_checksums_file_fails_cleanly(self) -> None:
@@ -172,7 +172,7 @@ class GenerateManifestsTests(unittest.TestCase):
         self.assertIn("Verified 5 package manifests", stdout)
 
         # Mutating one file must trigger --check failure with a unified diff.
-        scoop_path = self.out_dir / "scoop" / "rcmake.json"
+        scoop_path = self.out_dir / "scoop" / "wefti.json"
         original = scoop_path.read_text(encoding="utf-8")
         scoop_path.write_text(original.replace("0.2.2", "0.2.9"), encoding="utf-8")
 
@@ -187,7 +187,7 @@ class GenerateManifestsTests(unittest.TestCase):
         )
         self.assertNotEqual(code, 0)
         self.assertIn("Manifest drift", stderr)
-        self.assertIn("scoop/rcmake.json", stderr)
+        self.assertIn("scoop/wefti.json", stderr)
 
         # Deleting a file must also fail --check without recreating it.
         scoop_path.unlink()
@@ -234,24 +234,24 @@ class GenerateManifestsTests(unittest.TestCase):
             str(self.out_dir),
         )
         self.assertEqual(code, 0, msg=stderr)
-        formula = self.out_dir / "homebrew" / "rcmake.rb"
+        formula = self.out_dir / "homebrew" / "wefti.rb"
         text = formula.read_text(encoding="utf-8")
 
-        self.assertIn('homepage "https://rcmake.github.io/rcmake/"', text)
+        self.assertIn('homepage "https://wefti.github.io/wefti/"', text)
         self.assertIn('license any_of: ["MIT", "Apache-2.0"]', text)
         self.assertIn('version "0.2.2"', text)
-        self.assertIn("rcmake-0.2.2-aarch64-apple-darwin.tar.gz", text)
-        self.assertIn("rcmake-0.2.2-x86_64-unknown-linux-gnu.tar.gz", text)
-        self.assertIn("rcmake-0.2.2-aarch64-unknown-linux-gnu.tar.gz", text)
+        self.assertIn("wefti-0.2.2-aarch64-apple-darwin.tar.gz", text)
+        self.assertIn("wefti-0.2.2-x86_64-unknown-linux-gnu.tar.gz", text)
+        self.assertIn("wefti-0.2.2-aarch64-unknown-linux-gnu.tar.gz", text)
         self.assertIn(f'sha256 "{"1" * 64}"', text)
         self.assertIn(f'sha256 "{"2" * 64}"', text)
         self.assertIn(f'sha256 "{"3" * 64}"', text)
 
-        # ADR-052 libexec isolation: expose only rcmake, rcmake-lsp, rcmake-verify in bin.
+        # ADR-052 libexec isolation: expose only wefti, wefti-lsp, wefti-verify in bin.
         self.assertIn('libexec.install Dir["*"]', text)
-        self.assertIn('bin.install_symlink libexec/"bin/rcmake"', text)
-        self.assertIn('bin.install_symlink libexec/"bin/rcmake-lsp"', text)
-        self.assertIn('bin.install_symlink libexec/"bin/rcmake-verify"', text)
+        self.assertIn('bin.install_symlink libexec/"bin/wefti"', text)
+        self.assertIn('bin.install_symlink libexec/"bin/wefti-lsp"', text)
+        self.assertIn('bin.install_symlink libexec/"bin/wefti-verify"', text)
         for forbidden in ("cmake", "ctest", "cpack", "ccmake"):
             self.assertNotIn(f'bin.install_symlink libexec/"bin/{forbidden}"', text)
         self.assertNotIn('man1.install_symlink libexec/"share/man/man1/ccmake.1"', text)
@@ -279,27 +279,27 @@ class GenerateManifestsTests(unittest.TestCase):
             str(self.out_dir),
         )
         self.assertEqual(code, 0, msg=stderr)
-        scoop_path = self.out_dir / "scoop" / "rcmake.json"
+        scoop_path = self.out_dir / "scoop" / "wefti.json"
         data = json.loads(scoop_path.read_text(encoding="utf-8"))
 
         self.assertEqual(data["version"], SAMPLE_VERSION)
-        self.assertEqual(data["homepage"], "https://rcmake.github.io/rcmake/")
+        self.assertEqual(data["homepage"], "https://wefti.github.io/wefti/")
         self.assertEqual(data["license"], "MIT OR Apache-2.0")
         arch64 = data["architecture"]["64bit"]
         self.assertEqual(
             arch64["url"],
-            "https://github.com/rcmake/rcmake/releases/download/v0.2.2/rcmake-0.2.2-x86_64-pc-windows-msvc.zip",
+            "https://github.com/wefti/wefti/releases/download/v0.2.2/wefti-0.2.2-x86_64-pc-windows-msvc.zip",
         )
         self.assertEqual(arch64["hash"], "a" * 63 + "f")
-        self.assertEqual(arch64["extract_dir"], "rcmake-0.2.2-x86_64-pc-windows-msvc")
+        self.assertEqual(arch64["extract_dir"], "wefti-0.2.2-x86_64-pc-windows-msvc")
         self.assertEqual(
             data["bin"],
-            ["bin/rcmake.exe", "bin/rcmake-lsp.exe", "bin/rcmake-verify.exe"],
+            ["bin/wefti.exe", "bin/wefti-lsp.exe", "bin/wefti-verify.exe"],
         )
-        self.assertEqual(data["checkver"], {"github": "https://github.com/rcmake/rcmake"})
+        self.assertEqual(data["checkver"], {"github": "https://github.com/wefti/wefti"})
         self.assertEqual(
             data["autoupdate"]["architecture"]["64bit"]["url"],
-            "https://github.com/rcmake/rcmake/releases/download/v$version/rcmake-$version-x86_64-pc-windows-msvc.zip",
+            "https://github.com/wefti/wefti/releases/download/v$version/wefti-$version-x86_64-pc-windows-msvc.zip",
         )
         self.assertEqual(data["autoupdate"]["hash"]["url"], "$baseurl/SHA256SUMS.txt")
         self.assertTrue(any("$dir\\bin" in line for line in data["notes"]))
@@ -315,9 +315,9 @@ class GenerateManifestsTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, msg=stderr)
         winget_dir = self.out_dir / "winget"
-        version_yaml = winget_dir / "Rcmake.Rcmake.yaml"
-        installer_yaml = winget_dir / "Rcmake.Rcmake.installer.yaml"
-        locale_yaml = winget_dir / "Rcmake.Rcmake.locale.en-US.yaml"
+        version_yaml = winget_dir / "Wefti.Wefti.yaml"
+        installer_yaml = winget_dir / "Wefti.Wefti.installer.yaml"
+        locale_yaml = winget_dir / "Wefti.Wefti.locale.en-US.yaml"
         locale_text = locale_yaml.read_text(encoding="utf-8")
         self.assertIn("CMake 4.5.1 in Rust.", locale_text)
         self.assertIn("It ships cmake, ctest, cpack, ccmake,", locale_text)
@@ -337,7 +337,7 @@ class GenerateManifestsTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, msg=result.stderr)
             ver_doc, inst_doc, loc_doc = json.loads(result.stdout)
 
-            self.assertEqual(ver_doc["PackageIdentifier"], "Rcmake.Rcmake")
+            self.assertEqual(ver_doc["PackageIdentifier"], "Wefti.Wefti")
             self.assertEqual(ver_doc["PackageVersion"], SAMPLE_VERSION)
             self.assertEqual(ver_doc["DefaultLocale"], "en-US")
             self.assertEqual(ver_doc["ManifestType"], "version")
@@ -349,16 +349,16 @@ class GenerateManifestsTests(unittest.TestCase):
                 inst_doc["NestedInstallerFiles"],
                 [
                     {
-                        "RelativeFilePath": "rcmake-0.2.2-x86_64-pc-windows-msvc\\bin\\rcmake.exe",
-                        "PortableCommandAlias": "rcmake",
+                        "RelativeFilePath": "wefti-0.2.2-x86_64-pc-windows-msvc\\bin\\wefti.exe",
+                        "PortableCommandAlias": "wefti",
                     },
                     {
-                        "RelativeFilePath": "rcmake-0.2.2-x86_64-pc-windows-msvc\\bin\\rcmake-lsp.exe",
-                        "PortableCommandAlias": "rcmake-lsp",
+                        "RelativeFilePath": "wefti-0.2.2-x86_64-pc-windows-msvc\\bin\\wefti-lsp.exe",
+                        "PortableCommandAlias": "wefti-lsp",
                     },
                     {
-                        "RelativeFilePath": "rcmake-0.2.2-x86_64-pc-windows-msvc\\bin\\rcmake-verify.exe",
-                        "PortableCommandAlias": "rcmake-verify",
+                        "RelativeFilePath": "wefti-0.2.2-x86_64-pc-windows-msvc\\bin\\wefti-verify.exe",
+                        "PortableCommandAlias": "wefti-verify",
                     },
                 ],
             )
@@ -367,7 +367,7 @@ class GenerateManifestsTests(unittest.TestCase):
                 [
                     {
                         "Architecture": "x64",
-                        "InstallerUrl": "https://github.com/rcmake/rcmake/releases/download/v0.2.2/rcmake-0.2.2-x86_64-pc-windows-msvc.zip",
+                        "InstallerUrl": "https://github.com/wefti/wefti/releases/download/v0.2.2/wefti-0.2.2-x86_64-pc-windows-msvc.zip",
                         "InstallerSha256": ("a" * 63 + "f").upper(),
                     }
                 ],
@@ -375,10 +375,10 @@ class GenerateManifestsTests(unittest.TestCase):
 
             self.assertEqual(loc_doc["PackageLocale"], "en-US")
             self.assertEqual(loc_doc["License"], "MIT OR Apache-2.0")
-            self.assertEqual(loc_doc["PackageUrl"], "https://rcmake.github.io/rcmake/")
+            self.assertEqual(loc_doc["PackageUrl"], "https://wefti.github.io/wefti/")
             self.assertEqual(
                 loc_doc["ReleaseNotesUrl"],
-                "https://github.com/rcmake/rcmake/releases/tag/v0.2.2",
+                "https://github.com/wefti/wefti/releases/tag/v0.2.2",
             )
             self.assertEqual(loc_doc["ManifestType"], "defaultLocale")
 
@@ -392,19 +392,19 @@ class GenerateManifestsTests(unittest.TestCase):
     def test_six_target_release_covers_every_architecture(self) -> None:
         code, stderr = self.generate("0.3.0", six_target_hashes("0.3.0"))
         self.assertEqual(code, 0, msg=stderr)
-        releases = "https://github.com/rcmake/rcmake/releases/download/v0.3.0"
+        releases = "https://github.com/wefti/wefti/releases/download/v0.3.0"
 
-        formula = (self.out_dir / "homebrew" / "rcmake.rb").read_text(encoding="utf-8")
+        formula = (self.out_dir / "homebrew" / "wefti.rb").read_text(encoding="utf-8")
         macos = formula.split("  on_macos do\n")[1].split("  on_linux do\n")[0]
         self.assertEqual(
             macos,
             "    on_arm do\n"
-            f'      url "{releases}/rcmake-0.3.0-aarch64-apple-darwin.tar.gz"\n'
+            f'      url "{releases}/wefti-0.3.0-aarch64-apple-darwin.tar.gz"\n'
             f'      sha256 "{"a" * 64}"\n'
             "    end\n"
             "\n"
             "    on_intel do\n"
-            f'      url "{releases}/rcmake-0.3.0-x86_64-apple-darwin.tar.gz"\n'
+            f'      url "{releases}/wefti-0.3.0-x86_64-apple-darwin.tar.gz"\n'
             f'      sha256 "{"b" * 64}"\n'
             "    end\n"
             "  end\n"
@@ -412,7 +412,7 @@ class GenerateManifestsTests(unittest.TestCase):
         )
         self.assertNotIn("depends_on arch:", formula)
 
-        scoop = json.loads((self.out_dir / "scoop" / "rcmake.json").read_text(encoding="utf-8"))
+        scoop = json.loads((self.out_dir / "scoop" / "wefti.json").read_text(encoding="utf-8"))
         for arch, triple, digit in (
             ("64bit", "x86_64-pc-windows-msvc", "e"),
             ("arm64", "aarch64-pc-windows-msvc", "f"),
@@ -421,21 +421,21 @@ class GenerateManifestsTests(unittest.TestCase):
                 self.assertEqual(
                     scoop["architecture"][arch],
                     {
-                        "url": f"{releases}/rcmake-0.3.0-{triple}.zip",
+                        "url": f"{releases}/wefti-0.3.0-{triple}.zip",
                         "hash": digit * 64,
-                        "extract_dir": f"rcmake-0.3.0-{triple}",
+                        "extract_dir": f"wefti-0.3.0-{triple}",
                     },
                 )
                 self.assertEqual(
                     scoop["autoupdate"]["architecture"][arch],
                     {
-                        "url": f"https://github.com/rcmake/rcmake/releases/download/v$version/rcmake-$version-{triple}.zip",
-                        "extract_dir": f"rcmake-$version-{triple}",
+                        "url": f"https://github.com/wefti/wefti/releases/download/v$version/wefti-$version-{triple}.zip",
+                        "extract_dir": f"wefti-$version-{triple}",
                     },
                 )
 
         if shutil.which("ruby"):
-            installer = self.out_dir / "winget" / "Rcmake.Rcmake.installer.yaml"
+            installer = self.out_dir / "winget" / "Wefti.Wefti.installer.yaml"
             result = subprocess.run(
                 ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load_file(ARGV[0]))", str(installer)],
                 check=False,
@@ -451,14 +451,14 @@ class GenerateManifestsTests(unittest.TestCase):
                 [
                     {
                         "Architecture": arch,
-                        "InstallerUrl": f"{releases}/rcmake-0.3.0-{triple}.zip",
+                        "InstallerUrl": f"{releases}/wefti-0.3.0-{triple}.zip",
                         "InstallerSha256": digit.upper() * 64,
                         "NestedInstallerFiles": [
                             {
-                                "RelativeFilePath": f"rcmake-0.3.0-{triple}\\bin\\{tool}.exe",
+                                "RelativeFilePath": f"wefti-0.3.0-{triple}\\bin\\{tool}.exe",
                                 "PortableCommandAlias": tool,
                             }
-                            for tool in ("rcmake", "rcmake-lsp", "rcmake-verify")
+                            for tool in ("wefti", "wefti-lsp", "wefti-verify")
                         ],
                     }
                     for arch, triple, digit in (
@@ -483,13 +483,13 @@ class GenerateManifestsTests(unittest.TestCase):
     def test_release_before_0_3_0_can_add_the_new_archives(self) -> None:
         code, stderr = self.generate("0.2.2", six_target_hashes("0.2.2"))
         self.assertEqual(code, 0, msg=stderr)
-        scoop = json.loads((self.out_dir / "scoop" / "rcmake.json").read_text(encoding="utf-8"))
+        scoop = json.loads((self.out_dir / "scoop" / "wefti.json").read_text(encoding="utf-8"))
         self.assertEqual(sorted(scoop["architecture"]), ["64bit", "arm64"])
-        self.assertIn("on_intel do", (self.out_dir / "homebrew" / "rcmake.rb").read_text(encoding="utf-8"))
+        self.assertIn("on_intel do", (self.out_dir / "homebrew" / "wefti.rb").read_text(encoding="utf-8"))
 
     def test_checked_in_manifests_match_the_generator(self) -> None:
-        formula = (PACKAGING_DIR / "homebrew" / "rcmake.rb").read_text(encoding="utf-8")
-        scoop = json.loads((PACKAGING_DIR / "scoop" / "rcmake.json").read_text(encoding="utf-8"))
+        formula = (PACKAGING_DIR / "homebrew" / "wefti.rb").read_text(encoding="utf-8")
+        scoop = json.loads((PACKAGING_DIR / "scoop" / "wefti.json").read_text(encoding="utf-8"))
         hashes = {
             url.rsplit("/", 1)[1]: digest
             for url, digest in re.findall(r'url "(\S+)"\n\s+sha256 "([0-9a-f]{64})"', formula)
@@ -519,7 +519,7 @@ class GenerateManifestsTests(unittest.TestCase):
 
         install_sh = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
         install_ps1 = (ROOT / "scripts" / "install.ps1").read_text(encoding="utf-8")
-        cargo = (ROOT / "crates" / "rcmake-cli" / "Cargo.toml").read_text(encoding="utf-8")
+        cargo = (ROOT / "crates" / "wefti-cli" / "Cargo.toml").read_text(encoding="utf-8")
         for triple, ext in expected:
             with self.subTest(target=triple):
                 if ext == "zip":
@@ -531,12 +531,12 @@ class GenerateManifestsTests(unittest.TestCase):
                     self.assertIn(f"target={triple} ;;", install_sh)
 
     def test_checked_in_manifests_are_valid(self) -> None:
-        homebrew = PACKAGING_DIR / "homebrew" / "rcmake.rb"
-        scoop = PACKAGING_DIR / "scoop" / "rcmake.json"
+        homebrew = PACKAGING_DIR / "homebrew" / "wefti.rb"
+        scoop = PACKAGING_DIR / "scoop" / "wefti.json"
         winget_files = [
-            PACKAGING_DIR / "winget" / "Rcmake.Rcmake.yaml",
-            PACKAGING_DIR / "winget" / "Rcmake.Rcmake.installer.yaml",
-            PACKAGING_DIR / "winget" / "Rcmake.Rcmake.locale.en-US.yaml",
+            PACKAGING_DIR / "winget" / "Wefti.Wefti.yaml",
+            PACKAGING_DIR / "winget" / "Wefti.Wefti.installer.yaml",
+            PACKAGING_DIR / "winget" / "Wefti.Wefti.locale.en-US.yaml",
         ]
         for path in [homebrew, scoop, *winget_files, PACKAGING_DIR / "README.md"]:
             self.assertTrue(path.is_file(), msg=f"Missing checked-in file: {path}")

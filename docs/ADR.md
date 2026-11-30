@@ -9,16 +9,16 @@ We verified each decision below against the pinned CMake 4.5.1 oracle.
 - [ADR-003 Diagnostics, policy registry CMP0000 to CMP0226, and SARIF 2.1.0](#adr-003-diagnostics-policy-registry-cmp0000-to-cmp0226-and-sarif-210)
 - [ADR-004 Deterministic Host abstraction with NativeHost and PureHost](#adr-004-deterministic-host-abstraction-with-nativehost-and-purehost)
 - [ADR-005 Lexer, parser, clean-room regex VM, evaluator, and oracle harness](#adr-005-lexer-parser-clean-room-regex-vm-evaluator-and-oracle-harness)
-- [ADR-006 Generator expression engine in rcmake-genex](#adr-006-generator-expression-engine-in-rcmake-genex)
+- [ADR-006 Generator expression engine in wefti-genex](#adr-006-generator-expression-engine-in-wefti-genex)
 - [ADR-007 Arena-based ProjectModel, directory scopes, and transitive usage resolution](#adr-007-arena-based-projectmodel-directory-scopes-and-transitive-usage-resolution)
 - [ADR-008 Compiler bootstrap, vendored Modules, and in-process try_compile](#adr-008-compiler-bootstrap-vendored-modules-and-in-process-try_compile)
 - [ADR-009 Three-layer resolution IR, generators, File API v2.12, and minimal ctest](#adr-009-three-layer-resolution-ir-generators-file-api-v212-and-minimal-ctest)
-- [ADR-010 Native cpack engine and archive and macOS packaging in rcmake-cpack](#adr-010-native-cpack-engine-and-archive-and-macos-packaging-in-rcmake-cpack)
-- [ADR-011 Full rcmake-ctest, discover_tests, and cmake --workflow](#adr-011-full-rcmake-ctest-discover_tests-and-cmake---workflow)
+- [ADR-010 Native cpack engine and archive and macOS packaging in wefti-cpack](#adr-010-native-cpack-engine-and-archive-and-macos-packaging-in-wefti-cpack)
+- [ADR-011 Full wefti-ctest, discover_tests, and cmake --workflow](#adr-011-full-wefti-ctest-discover_tests-and-cmake---workflow)
 - [ADR-012 C++20 named modules and Ninja dyndep](#adr-012-c20-named-modules-and-ninja-dyndep)
 - [ADR-013 Common Package Specification, SPDX 3.0.1 SBOM, and Instrumentation API v1](#adr-013-common-package-specification-spdx-301-sbom-and-instrumentation-api-v1)
-- [ADR-014 Native Xcode generator in rcmake-gen-xcode](#adr-014-native-xcode-generator-in-rcmake-gen-xcode)
-- [ADR-015 Native Visual Studio generator in rcmake-gen-vs](#adr-015-native-visual-studio-generator-in-rcmake-gen-vs)
+- [ADR-014 Native Xcode generator in wefti-gen-xcode](#adr-014-native-xcode-generator-in-wefti-gen-xcode)
+- [ADR-015 Native Visual Studio generator in wefti-gen-vs](#adr-015-native-visual-studio-generator-in-wefti-gen-vs)
 - [ADR-016 Benchmarks, safe-Rust fuzzing, and release hardening](#adr-016-benchmarks-safe-rust-fuzzing-and-release-hardening)
 - [ADR-017 Windows host services and 7-Zip archives](#adr-017-windows-host-services-and-7-zip-archives)
 - [ADR-018 Native compiler probe cache](#adr-018-native-compiler-probe-cache)
@@ -46,7 +46,7 @@ We verified each decision below against the pinned CMake 4.5.1 oracle.
 - [ADR-040 Clean-room Rust ccmake terminal interface](#adr-040-clean-room-rust-ccmake-terminal-interface)
 - [ADR-041 CMake 4.5.1 debugger DAP server](#adr-041-cmake-451-debugger-dap-server)
 - [ADR-042 CPack native installer generators and CUDA, HIP, and Swift lowering](#adr-042-cpack-native-installer-generators-and-cuda-hip-and-swift-lowering)
-- [ADR-043 Expanded explain queries and diff-config in rcmake-buildinfo](#adr-043-expanded-explain-queries-and-diff-config-in-rcmake-buildinfo)
+- [ADR-043 Expanded explain queries and diff-config in wefti-buildinfo](#adr-043-expanded-explain-queries-and-diff-config-in-wefti-buildinfo)
 - [ADR-044 Lossless concrete syntax, language tools, and LSP integration](#adr-044-lossless-concrete-syntax-language-tools-and-lsp-integration)
 - [ADR-045 Isolated verify companion and native multi-configuration compile databases](#adr-045-isolated-verify-companion-and-native-multi-configuration-compile-databases)
 - [ADR-046 Stale CMakeCache.txt drift tracking and portable probe-cache exchange](#adr-046-stale-cmakecachetxt-drift-tracking-and-portable-probe-cache-exchange)
@@ -59,7 +59,7 @@ We verified each decision below against the pinned CMake 4.5.1 oracle.
 - [ADR-053 Native NMake Makefiles generator on Windows](#adr-053-native-nmake-makefiles-generator-on-windows)
 - [ADR-054 Persona-gated developer experience commands and typo hints](#adr-054-persona-gated-developer-experience-commands-and-typo-hints)
 - [ADR-055 Windows code page conversion through encoding_rs](#adr-055-windows-code-page-conversion-through-encoding_rs)
-- [ADR-056 Windows process FFI for direct-build instrumentation (`rcmake-winproc`)](#adr-056-windows-process-ffi-for-direct-build-instrumentation-rcmake-winproc)
+- [ADR-056 Windows process FFI for direct-build instrumentation (`wefti-winproc`)](#adr-056-windows-process-ffi-for-direct-build-instrumentation-wefti-winproc)
 - [ADR-057 Access control lists for protected SDK directories](#adr-057-access-control-lists-for-protected-sdk-directories)
 - [ADR-058 First-party VS Code and Zed editor extensions](#adr-058-first-party-vs-code-and-zed-editor-extensions)
 - [ADR-059 Six-target release matrix, Nix flake, cargo-binstall metadata, and automated manifest publishing](#adr-059-six-target-release-matrix-nix-flake-cargo-binstall-metadata-and-automated-manifest-publishing)
@@ -76,18 +76,18 @@ Accepted on 2026-11-23.
 
 1. **Toolchain and edition.** Pin `rust-toolchain.toml` to Rust `1.99.1` with `rustfmt` and `clippy`, set workspace `edition = "2024"`, `rust-version = "1.99"`, and `resolver = "3"`, and commit `Cargo.lock`.
 2. **Workspace crates.** Adopt the crate map from `docs/ARCHITECTURE.md` along with three focused foundation and utility crates.
-   - `rcmake-base` holds byte strings, lists, truthiness, versions, paths, hashes, time, random values, and resource limits.
-   - `rcmake-json` provides a jsoncpp-compatible JSON parser and writers for `string(JSON)`, Presets, File API, `-E capabilities`, and SARIF.
-   - `rcmake-archive` provides the shared `tar`, `zip`, `gzip`, `xz`, and `zstd` archive engine for `file(ARCHIVE_*)`, `cmake -E tar`, and `cpack`.
-   - `rcmake-model` stays a separate crate so `rcmake-eval` contracts remain stable as the project model grows.
+   - `wefti-base` holds byte strings, lists, truthiness, versions, paths, hashes, time, random values, and resource limits.
+   - `wefti-json` provides a jsoncpp-compatible JSON parser and writers for `string(JSON)`, Presets, File API, `-E capabilities`, and SARIF.
+   - `wefti-archive` provides the shared `tar`, `zip`, `gzip`, `xz`, and `zstd` archive engine for `file(ARCHIVE_*)`, `cmake -E tar`, and `cpack`.
+   - `wefti-model` stays a separate crate so `wefti-eval` contracts remain stable as the project model grows.
 3. **Mechanical enforcement through lints and `clippy.toml`.**
    - Set `unsafe_code = "forbid"` in workspace lints and place `#![forbid(unsafe_code)]` in every crate root.
-   - ADR-056 grants the only exception: the audited Windows FFI file `crates/rcmake-winproc/src/ffi.rs`.
+   - ADR-056 grants the only exception: the audited Windows FFI file `crates/wefti-winproc/src/ffi.rs`.
    - Set `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `dbg_macro`, `print_stdout`, `print_stderr`, `exit`, `indexing_slicing`, `string_slice`, `iter_over_hash_type`, `disallowed_methods`, `missing_docs`, `unreachable_pub`, and `broken_intra_doc_links` to `warn` in `Cargo.toml`, and enforce them with `-D warnings` in `scripts/gate.sh`.
-   - Configure `clippy.toml` to ban direct `std::fs::*`, `std::env::*`, `std::process::Command::new`, `std::process::exit`, and `std::time::{SystemTime,Instant}::now` across every crate except the explicitly `#[allow]`-annotated modules in `rcmake-host::native`, `rcmake-cli/src/main.rs`, and `rcmake-harness`.
+   - Configure `clippy.toml` to ban direct `std::fs::*`, `std::env::*`, `std::process::Command::new`, `std::process::exit`, and `std::time::{SystemTime,Instant}::now` across every crate except the explicitly `#[allow]`-annotated modules in `wefti-host::native`, `wefti-cli/src/main.rs`, and `wefti-harness`.
 4. **Permissive dependency allowlist.** Permit only `MIT`, `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `Unicode-3.0`, and `0BSD`.
    - **Adopted crates.** `bstr` with `default-features = false` and `features = ["std", "alloc"]`, `indexmap`, `memchr`, `thiserror`, `jiff`, `rustix`, `md-5`, `sha1`, `sha2`, `sha3`, `flate2`, `tar`, `zip` (deflate only), `zstd` (under its BSD-3 option), and `liblzma` pinned to `>= 5.6.2`. `serde` and `serde_json` support the test harness and tools.
-   - **Probe and journal records.** Reuse the locked `serde` and `serde_json` versions for internal journal and probe records with `preserve_order` disabled, while keeping `rcmake-json` for CMake-compatible JSON.
+   - **Probe and journal records.** Reuse the locked `serde` and `serde_json` versions for internal journal and probe records with `preserve_order` disabled, while keeping `wefti-json` for CMake-compatible JSON.
    - **Rejected crates.** Reject `regex` and `fancy-regex` for having the wrong dialect, `glob` and `globset` for having the wrong semantics, `clap` for failing to match CMake's irregular argument and error grammar, `camino` because it cannot hold non-UTF-8 Unix paths, `dirs` and `directories` because they depend on MPL-2.0 `option-ext`, `xz2` because it is unmaintained, `webpki-roots` because it uses CDLA-Permissive-2.0, and `aws-lc-rs` because it brings OpenSSL and a circular CMake build dependency. ADR-010 later accepted `bzip2` with its pure-Rust backend.
 5. **Build concurrency.** `env/env.sh` sets default limits for `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS` so local builds and tests fit comfortably in memory on a small machine.
 
@@ -100,14 +100,14 @@ Accepted on 2026-11-23.
 ### Decision
 
 1. **Byte strings (`bstr::BString` and `BStr`).** CMake variables, source files, paths, and regex inputs can contain arbitrary non-UTF-8 bytes. For example, `string(ASCII 200 x)` has `string(LENGTH)` equal to 1 in CMake 4.5.1. Engine values therefore use byte strings (`BString`) and never slice Rust `String` values by UTF-8 byte index.
-2. **CMake list splitting (`rcmake-base::list`).**
+2. **CMake list splitting (`wefti-base::list`).**
    - Split unquoted arguments after variable expansion, once per unquoted source argument.
    - Track a signed square-bracket depth counter where `[` increments and `]` decrements, splitting on an unescaped `;` only when the depth equals 0 while keeping brackets in the output bytes.
    - Turn a backslash immediately followed by `;` (`\;`) into a literal `;` by inspecting the immediately following byte rather than counting backslash parity. Keep all other backslashes intact.
    - Expose two independent options for empty elements (`Empty::Keep` versus `Empty::Drop`) and empty whole inputs. In CMake 4.5.1, `list(LENGTH)` and `foreach(IN LISTS)` yield 0 on `""`, whereas `if("" IN_LIST empty_defined)` evaluates to `TRUE`.
    - `list::join` joins elements with `;` and never escapes them.
-3. **Truthiness (`rcmake-base::truth`).** Keep `is_on`, `is_off`, and `if_constant` as distinct functions matching CMake 4.5.1. `NOTFOUND` and `*-NOTFOUND` are case-sensitive, while `ON`, `OFF`, `TRUE`, `FALSE`, `YES`, `NO`, `Y`, `N`, and `IGNORE` are ASCII case-insensitive. Numeric `strtod` parsing applies only to `if_constant` literals, not to variable values after dereference.
-4. **Arbitrary-precision version comparison (`rcmake-base::version`).** CMake 4.5.1 compares arbitrarily many components and arbitrary-length decimal integers in `VERSION_GREATER`, such as `1.2.3.4.5.999999999999999999999999 > 1.2.3.4.5.999999999999999999999998`. `version::compare` compares parsed decimal digit runs without a 4-component or `u64` cap, ignoring leading zeros and treating missing trailing components as 0.
+3. **Truthiness (`wefti-base::truth`).** Keep `is_on`, `is_off`, and `if_constant` as distinct functions matching CMake 4.5.1. `NOTFOUND` and `*-NOTFOUND` are case-sensitive, while `ON`, `OFF`, `TRUE`, `FALSE`, `YES`, `NO`, `Y`, `N`, and `IGNORE` are ASCII case-insensitive. Numeric `strtod` parsing applies only to `if_constant` literals, not to variable values after dereference.
+4. **Arbitrary-precision version comparison (`wefti-base::version`).** CMake 4.5.1 compares arbitrarily many components and arbitrary-length decimal integers in `VERSION_GREATER`, such as `1.2.3.4.5.999999999999999999999999 > 1.2.3.4.5.999999999999999999999998`. `version::compare` compares parsed decimal digit runs without a 4-component or `u64` cap, ignoring leading zeros and treating missing trailing components as 0.
 
 ---
 
@@ -126,7 +126,7 @@ Accepted on 2026-11-23.
    - Paths under `RenderOptions::relative_base` print relative to that base, matching `cmake -P`.
    - Command status errors render `<lowercase-command> <text>` as fatal.
 4. **Generated policy and diagnostic tables.** `tools/gen/gen_policies.py` generates `CMP0000` through `CMP0226` metadata (`id`, `introduced`, and `removed_old` for policies through `CMP0065`) along with the 9 `DiagCategory` entries (`CMD_AUTHOR`, `CMD_DEPRECATED`, `CMD_EXPERIMENTAL`, `CMD_INSTALL_ABSOLUTE_DESTINATION`, `CMD_NON_TARGET_DIRECTIVE`, `CMD_POLICY`, `CMD_STRICT`, `CMD_UNINITIALIZED`, and `CMD_UNUSED_CLI` with their parent hierarchy and defaults) from the pinned CMake 4.5.1 oracle.
-5. **SARIF 2.1.0.** Build SARIF 2.1.0 emission directly into `rcmake-diag::DiagEngine` using `rcmake-json` so `--sarif-output` and `CMAKE_EXPORT_SARIF` read one canonical diagnostic stream.
+5. **SARIF 2.1.0.** Build SARIF 2.1.0 emission directly into `wefti-diag::DiagEngine` using `wefti-json` so `--sarif-output` and `CMAKE_EXPORT_SARIF` read one canonical diagnostic stream.
 
 ---
 
@@ -143,7 +143,7 @@ Accepted on 2026-11-23.
    - `HostError::os_message` stores raw `strerror` text without Rust's `" (os error N)"` suffix so CMake error wording matches byte for byte on both `NativeHost` and `PureHost`.
    - `Host::run` supports command pipelines, shared standard output and standard error pipe interleaving, explicit working directories and environments, and process-group timeouts through `rustix`.
    - `PureHost` provides an in-memory `BTreeMap` file system with real symlink resolution, strictly advancing virtual nanosecond timestamps on writes, scripted subprocess hooks, and an ordered standard I/O event log.
-5. **Shared host conformance suite.** `rcmake_host::conformance::run_all` runs the exact same behavioral suite against both `NativeHost` and `PureHost` in CI.
+5. **Shared host conformance suite.** `wefti_host::conformance::run_all` runs the exact same behavioral suite against both `NativeHost` and `PureHost` in CI.
 
 ---
 
@@ -153,36 +153,36 @@ Accepted on 2026-11-23.
 
 ### Decision
 
-1. **Lexer, parser, and pre-execution nesting validation (`rcmake-syntax`).**
+1. **Lexer, parser, and pre-execution nesting validation (`wefti-syntax`).**
    - Preserve raw source bytes while stripping a leading UTF-8 BOM before column counting, rejecting UTF-16 and UTF-32 BOMs, converting CRLF to LF for files, and keeping lone CR bytes inside quoted and bracket arguments.
-   - Strip odd-backslash `\<LF>` quoted-argument continuations and the first `\n` after a bracket opener inside the lexer, because `${CMAKE_CURRENT_LIST_LINE}` reports the opening line after a quoted continuation in CMake 4.5.1. Leave all other escapes such as `\n` and `\;` raw for `rcmake-expr`.
+   - Strip odd-backslash `\<LF>` quoted-argument continuations and the first `\n` after a bracket opener inside the lexer, because `${CMAKE_CURRENT_LIST_LINE}` reports the opening line after a quoted continuation in CMake 4.5.1. Leave all other escapes such as `\n` and `\;` raw for `wefti-expr`.
    - Emit a flat command sequence (`ListFile`) preserving original command spelling, `ArgKind::{Unquoted, Quoted, Bracket}`, opening and closing lines, and byte spans.
    - Validate control-flow nesting (`if`, `elseif`, `else`, `endif`, `foreach`, `endforeach`, `while`, `endwhile`, `function`, `endfunction`, `macro`, `endmacro`, `block`, and `endblock`) before execution begins. In CMake 4.5.1, commands before an unmatched `endif()` or unclosed `if()` do not execute.
-2. **Clean-room byte regex VM (`rcmake-regex`).**
+2. **Clean-room byte regex VM (`wefti-regex`).**
    - Implement a clean-room Henry Spencer and KWSys-compatible byte regex compiler and bounded backtracking VM without using the Rust `regex` crate.
    - Support up to 31 capturing groups (`0..=31`), failing on the 32nd group with `RegularExpression::compile(): Too many parentheses.` to match CMake 4.5.1. Expose slots `0..=9` through `CMAKE_MATCH_0` through `CMAKE_MATCH_9` alongside `CMAKE_MATCH_COUNT`.
    - Support `bol_at_start` for `CMP0186` OLD versus NEW behavior and zero-length match retries during repeated searches.
-3. **Evaluator stacks and contracts (`rcmake-eval`).**
+3. **Evaluator stacks and contracts (`wefti-eval`).**
    - Keep separate stacks for variable scopes (with raise-then-set `PARENT_SCOPE`), policy scopes, diagnostic scopes, and execution frames.
    - Model control transfers distinctly with `Flow::{Normal, Break, Continue, Return { propagate }}`.
    - Macros perform ordered textual substitution on non-bracket raw body arguments with `CMP0219` call-site backslash preservation, while functions bind `ARGC`, `ARGNC` (added in CMake 4.5), `ARGV0` through `ARGVN`, `ARGV`, and `ARGN`.
 4. **Staged on-disk `CMAKE_ROOT` and version banner.**
-   - Keep CMake modules on disk in `share/cmake-4.5/Modules` and `share/cmake-4.5/Templates` beside `bin/rcmake`, `bin/cmake`, `bin/ctest`, and `bin/cpack`, staged by `scripts/stage.sh` into `target/stage/`.
-   - Print `cmake version 4.5.1\n\nRcmake native Rust drop-in replacement for CMake 4.5.1.\n` for `--version` (later simplified by ADR-047 to print `rcmake <version>` on the second line). This matches the version line byte for byte without falsely claiming Kitware maintenance, and `rcmake-harness` normalizes the attribution line.
-5. **Black-box oracle harness (`rcmake-harness`).**
-   - Link no core engine crates. Run staged `rcmake` and pinned `$RCMAKE_ORACLE_CMAKE` side by side in fresh `/tmp` sandboxes with a controlled environment, normalizing `<TMP>`, `<CMAKE_EXE>`, `<CMAKE_ROOT>`, and the version attribution line.
+   - Keep CMake modules on disk in `share/cmake-4.5/Modules` and `share/cmake-4.5/Templates` beside `bin/wefti`, `bin/cmake`, `bin/ctest`, and `bin/cpack`, staged by `scripts/stage.sh` into `target/stage/`.
+   - Print `cmake version 4.5.1\n\nWefti native Rust drop-in replacement for CMake 4.5.1.\n` for `--version` (later simplified by ADR-047 to print `wefti <version>` on the second line). This matches the version line byte for byte without falsely claiming Kitware maintenance, and `wefti-harness` normalizes the attribution line.
+5. **Black-box oracle harness (`wefti-harness`).**
+   - Link no core engine crates. Run staged `wefti` and pinned `$WEFTI_ORACLE_CMAKE` side by side in fresh `/tmp` sandboxes with a controlled environment, normalizing `<TMP>`, `<CMAKE_EXE>`, `<CMAKE_ROOT>`, and the version attribution line.
    - Store test suites in compact txtar-style `.case` files alongside recorded JSON baselines in `conformance/baselines/`.
 
 ---
 
-## ADR-006 Generator expression engine in rcmake-genex
+## ADR-006 Generator expression engine in wefti-genex
 
 Accepted on 2026-11-23.
 
 ### Decision
 
-1. **Decoupled crate and `GenexHost` trait.** `rcmake-genex` depends only on `rcmake-base`, `rcmake-diag`, and `rcmake-regex`. To handle the mutual recursion between generator expression evaluation (such as `$<TARGET_PROPERTY:...>`) and transitive usage resolution without cyclic crate dependencies, `rcmake-genex` defines a `GenexHost` trait (`find_target`, `raw_property`, `transitive_property`, `artifact`, and `link_closure`) that `rcmake-resolve` implements.
-2. **Shared pure algorithms in `rcmake-base`.** Place the `cmake_path` lexical engine and `list` sort, transform, and filter algorithms in `rcmake-base` so `$<PATH:...>`, `$<LIST:...>`, `cmake_path()`, and `list()` share one verified implementation.
+1. **Decoupled crate and `GenexHost` trait.** `wefti-genex` depends only on `wefti-base`, `wefti-diag`, and `wefti-regex`. To handle the mutual recursion between generator expression evaluation (such as `$<TARGET_PROPERTY:...>`) and transitive usage resolution without cyclic crate dependencies, `wefti-genex` defines a `GenexHost` trait (`find_target`, `raw_property`, `transitive_property`, `artifact`, and `link_closure`) that `wefti-resolve` implements.
+2. **Shared pure algorithms in `wefti-base`.** Place the `cmake_path` lexical engine and `list` sort, transform, and filter algorithms in `wefti-base` so `$<PATH:...>`, `$<LIST:...>`, `cmake_path()`, and `list()` share one verified implementation.
 3. **Parser and evaluation invariants verified against CMake 4.5.1.**
    - `$<` opens an expression, `>` closes the innermost open expression, the first `:` at that nesting level separates the operator from its arguments, and commas split arguments at that nesting level according to each operator's arity rules. For example, `$<UPPER_CASE:a,b:c>` evaluates to `A,B:C`, whereas `$<BOOL:a,b>` produces an error.
    - Unmatched delimiters recover as literal text, while a complete `$<>` produces a generation error.
@@ -190,7 +190,7 @@ Accepted on 2026-11-23.
    - `$<GENEX_EVAL:...>` reparses and evaluates its payload in the same context. `$<TARGET_GENEX_EVAL:t,...>` evaluates pass 1 in consumer `head`, then evaluates pass 2 with the target context switched to `t`.
 4. **Separate cycle detection and memoization.**
    - Cycle detection tracks an active parent-linked chain (`DAGChecker`) keyed on `(target, property)` with CMake's exact exemptions and the `"Self reference on target"` diagnostic.
-   - Memoization lives in `rcmake-resolve`, keyed on `(target, property, config, language, head?, traversal)`. `EvalFlags { head_sensitive, context_sensitive, link_language_sensitive }` controls whether `head` enters the key so diamond graphs remain polynomial.
+   - Memoization lives in `wefti-resolve`, keyed on `(target, property, config, language, head?, traversal)`. `EvalFlags { head_sensitive, context_sensitive, link_language_sensitive }` controls whether `head` enters the key so diamond graphs remain polynomial.
 5. **Preprocess and configure-time helpers.** Provide `find_genex(bytes)`, syntax-only `genex_strip(bytes)`, AST-preserving `strip(ast, Mode::{Build, Install})`, and `rewrite_install_prefix` for `string(GENEX_STRIP)`, `install(EXPORT)`, and `export()`. Reserve `command_config` and `output_config` on `EvalContext` for `Ninja Multi-Config`.
 
 ---
@@ -201,14 +201,14 @@ Accepted on 2026-11-23.
 
 ### Decision
 
-1. **Arena architecture.** Build `rcmake-model::ProjectModel` around typed arenas (`DirId` and `Directory`, `TargetId` and `Target`, `CommandId` and `CustomCommand`, `InstallRule`, `ExportSet`, and `TestEntry`) instead of placeholder maps (`target_names`, `test_names`, and `rule_names`).
+1. **Arena architecture.** Build `wefti-model::ProjectModel` around typed arenas (`DirId` and `Directory`, `TargetId` and `Target`, `CommandId` and `CustomCommand`, `InstallRule`, `ExportSet`, and `TestEntry`) instead of placeholder maps (`target_names`, `test_names`, and `rule_names`).
 2. **Backtrace-tagged usage properties (`BT<BString>`).** Store target usage requirements (`INCLUDE_DIRECTORIES`, `COMPILE_DEFINITIONS`, `COMPILE_OPTIONS`, `COMPILE_FEATURES`, `LINK_OPTIONS`, `LINK_DIRECTORIES`, `LINK_LIBRARIES`, and their `INTERFACE_*` counterparts) and `sources` as `Vec<BT<BString>>` carrying cheap `Backtrace` snapshots instead of joined strings. That preserves origin provenance for File API v2.12 and diagnostics. Store `LinkItem { text: BT<BString>, lookup_dir: DirId }` for `CMP0079` cross-directory link calls.
 3. **Target lookup and policy snapshots.**
    - Store normal targets and `IMPORTED GLOBAL` targets in a global map, while scoping non-global `IMPORTED` targets and their aliases to their creation `Directory` and its descendants through `ProjectModel::find_target(dir, name)`.
    - Snapshot target-creation policy values in `TargetPolicySnapshot` when creating a target, and snapshot `Directory::final_policies` when a directory's `CMakeLists.txt` finishes.
    - Generate the `CMAKE_<PROP>` target-property initializer table with `tools/gen/gen_target_init.py` from BSD-3-Clause CMake 4.5.1 Help `.rst` documentation.
 4. **Scoped properties and the `INHERITED` chain.** Use typed scopes in `PropScope::{Global, Directory(DirId), Target(TargetId), Source { dir, path }, Test { dir, name }, Cache(BString)}`. An `INHERITED` lookup walks from the object to its directory, then parent directories, and then global scope, stopping at the first set value including the empty string.
-5. **Directory execution in `rcmake-eval`.** Replace the single `dir_props`, `source_dir`, `binary_dir`, and `defer` fields on `Interp` with the `ProjectModel` directory arena and `dir_stack: Vec<DirId>`. Implement `Interp::run_subdirectory(...)` directly in `rcmake-eval` so entry copies parent variables (letting `PARENT_SCOPE` update the caller frame without leaking back into child reads), pushes policy, diagnostic, and loop barriers, runs the directory's deferred queue on exit, and records `final_policies`.
+5. **Directory execution in `wefti-eval`.** Replace the single `dir_props`, `source_dir`, `binary_dir`, and `defer` fields on `Interp` with the `ProjectModel` directory arena and `dir_stack: Vec<DirId>`. Implement `Interp::run_subdirectory(...)` directly in `wefti-eval` so entry copies parent variables (letting `PARENT_SCOPE` update the caller frame without leaking back into child reads), pushes policy, diagnostic, and loop barriers, runs the directory's deferred queue on exit, and records `final_policies`.
 6. **Transitive link and usage semantics.** Adding `PRIVATE d` on `STATIC` or `OBJECT` targets appends `$<LINK_ONLY:d>` to `INTERFACE_LINK_LIBRARIES`, whereas `SHARED` and `MODULE` targets do not. Compile traversal skips `$<LINK_ONLY:...>`, and link traversal includes it. Keep compile-usage deduplication (encounter order plus `SYSTEM` classification) separate from link-line ordering (`REORDER_MINIMALLY`, `CMP0156`, `CMP0179`, and static archive multiplicity).
 
 ---
@@ -219,12 +219,12 @@ Accepted on 2026-11-23.
 
 ### Decision
 
-1. **Execute vendored CMake 4.5.1 `Modules/` directly.** Rather than hardcoding compiler flags or platform tables in Rust, `project()` and `enable_language()` run the vendored `modules/cmake-4.5/Modules/` sequence (`CMakeDetermineSystem`, `CMakeUnixFindMake` or `CMakeNinjaFindMake`, `CMakeSystemSpecificInitialize`, `CMakeDetermine<LANG>Compiler`, `CMakeSystemSpecificInformation`, `CMake<LANG>Information`, `CMakeTest<LANG>Compiler`, `CMakeDetermineCompilerABI`, `Check*`, and `GNUInstallDirs`) directly through `rcmake-eval`. This preserves exact variable and cache types as well as warm-reconfigure caching through `CMakeFiles/4.5.1/CMake<LANG>Compiler.cmake`.
+1. **Execute vendored CMake 4.5.1 `Modules/` directly.** Rather than hardcoding compiler flags or platform tables in Rust, `project()` and `enable_language()` run the vendored `modules/cmake-4.5/Modules/` sequence (`CMakeDetermineSystem`, `CMakeUnixFindMake` or `CMakeNinjaFindMake`, `CMakeSystemSpecificInitialize`, `CMakeDetermine<LANG>Compiler`, `CMakeSystemSpecificInformation`, `CMake<LANG>Information`, `CMakeTest<LANG>Compiler`, `CMakeDetermineCompilerABI`, `Check*`, and `GNUInstallDirs`) directly through `wefti-eval`. This preserves exact variable and cache types as well as warm-reconfigure caching through `CMakeFiles/4.5.1/CMake<LANG>Compiler.cmake`.
 2. **Native Rust engine state and `GeneratorKind`.** Provide `GeneratorKind` at configure time (name, `multi_config`, find-make module, and `GENERATOR_IS_MULTI_CONFIG`), native global properties (`ENABLED_LANGUAGES`, `IN_TRY_COMPILE`, `CMAKE_C_KNOWN_FEATURES`, `CMAKE_CXX_KNOWN_FEATURES`, `PACKAGES_FOUND`, and `PACKAGES_NOT_FOUND`), `file(READ_MACHO ...)` for Darwin ABI detection, and `CMakeConfigureLog.yaml`.
 3. **CMake 4.0 and newer macOS defaults.** Keep `CMAKE_C_COMPILER=/usr/bin/cc`, `APPLE=1`, `UNIX=1`, `DARWIN` unset, `CMAKE_SYSTEM_NAME=Darwin`, and an empty `CMAKE_OSX_SYSROOT` by default while compiler state records the resolved SDK path.
-4. **Isolated `try_compile` with the in-process `rcmake-build` executor.**
+4. **Isolated `try_compile` with the in-process `wefti-build` executor.**
    - `try_compile` and `try_run` create a fresh child `Interp` seeded with `TryCompileSeed` (reusing detected compiler state to prevent recursion, capped at depth 2) and wrapped in a capturing `Host` decorator so child output routes cleanly into `OUTPUT_VARIABLE` and `CMakeConfigureLog.yaml`.
-   - Run the resolved `BuildGraph` of `try_compile` with the in-process Rust executor crate `rcmake-build` instead of invoking Ninja or Make. This keeps `try_compile` fast, deterministic, and independent of generator bugs, so compiler bootstrap (`project(x C CXX)`) never depends on any generator.
+   - Run the resolved `BuildGraph` of `try_compile` with the in-process Rust executor crate `wefti-build` instead of invoking Ninja or Make. This keeps `try_compile` fast, deterministic, and independent of generator bugs, so compiler bootstrap (`project(x C CXX)`) never depends on any generator.
 
 ---
 
@@ -237,46 +237,46 @@ Accepted on 2026-11-23.
 1. **Three-layer pipeline with zero cyclic crates.**
    - Configure produces `ProjectModel` for raw configure-time state. Resolution lowers `ProjectModel` to `ResolvedTarget`, which holds per-configuration typed, genex-evaluated target facts with backtraces and acts as the single source of truth for the File API codemodel and `install(EXPORT)`. Lowering then turns `ResolvedTarget` into `BuildGraph`, which holds POSIX-`sh`-escaped command invocations, placeholder-expanded rule templates (`<FLAGS>`, `<DEFINES>`, `<INCLUDES>`, `<OBJECT>`, `<SOURCE>`, `<DEP_FILE>`, `<LINK_FLAGS>`, `<LINK_LIBRARIES>`, `<OBJECTS>`, `<TARGET>`, `<SONAME_FLAG>`, and `<TARGET_INSTALLNAME_DIR>`), link fragments with semantic roles, and `InstallManifest`.
    - Store non-target metadata such as cache entries, ordered listfile inputs for `RERUN_CMAKE` and `cmakeFiles-v1`, toolchains, and configureLog in `ConfigureMetadata`.
-   - Maintain an acyclic crate graph. `rcmake-genex` depends on `rcmake-regex` and `rcmake-base`. `rcmake-model` depends on `rcmake-diag` and `rcmake-base`. `rcmake-eval` depends on `rcmake-model`. `rcmake-resolve` depends on `rcmake-model`, `rcmake-genex`, `rcmake-diag`, and `rcmake-host`. `rcmake-build` depends on `rcmake-resolve` and `rcmake-host`. `rcmake-commands` depends on `rcmake-eval`, `rcmake-model`, `rcmake-genex`, `rcmake-resolve`, and `rcmake-build`. `rcmake-gen-common` depends on `rcmake-resolve`. `rcmake-gen-ninja` and `rcmake-gen-make` depend on `rcmake-resolve` and `rcmake-gen-common`. `rcmake-ctest` depends on `rcmake-eval` and `rcmake-host`. `rcmake-cli` brings them together.
+   - Maintain an acyclic crate graph. `wefti-genex` depends on `wefti-regex` and `wefti-base`. `wefti-model` depends on `wefti-diag` and `wefti-base`. `wefti-eval` depends on `wefti-model`. `wefti-resolve` depends on `wefti-model`, `wefti-genex`, `wefti-diag`, and `wefti-host`. `wefti-build` depends on `wefti-resolve` and `wefti-host`. `wefti-commands` depends on `wefti-eval`, `wefti-model`, `wefti-genex`, `wefti-resolve`, and `wefti-build`. `wefti-gen-common` depends on `wefti-resolve`. `wefti-gen-ninja` and `wefti-gen-make` depend on `wefti-resolve` and `wefti-gen-common`. `wefti-ctest` depends on `wefti-eval` and `wefti-host`. `wefti-cli` brings them together.
 2. **Generator scope.**
-   - The single-configuration layer provides `rcmake-gen-ninja` (`Ninja`), `rcmake-gen-common` (`compile_commands.json`, `cmake_install.cmake`, `CTestTestfile.cmake`, `install(EXPORT)`, `export()`, and `file(GENERATE)`), `cmake --build`, `cmake --install` (including native `file(INSTALL)`, macOS `install_name_tool`, and Linux ELF `file(RPATH_*)`), and minimal `rcmake-ctest` (`CTestTestfile.cmake` execution with `-C`, `-R`, `-E`, `-j`, and `--output-on-failure`) so Tier-1 corpus projects (`zlib`, `fmt`, `nlohmann/json`, `cJSON`, and `doctest`) build, install, and pass tests end to end.
-   - The multi-configuration and File API layer adds `rcmake-gen-make` (`Unix Makefiles` with output sync), `Ninja Multi-Config` (with `COMMAND_CONFIG` and `OUTPUT_CONFIG`), and File API v2.12 (`codemodel` 2.12, `cache` 2.0, `toolchains` 1.1, `cmakeFiles` 1.1, and `configureLog` 1.0), followed by Tier-2 corpus projects (`Catch2`, `libpng`, `sqlite`, and `spdlog`).
+   - The single-configuration layer provides `wefti-gen-ninja` (`Ninja`), `wefti-gen-common` (`compile_commands.json`, `cmake_install.cmake`, `CTestTestfile.cmake`, `install(EXPORT)`, `export()`, and `file(GENERATE)`), `cmake --build`, `cmake --install` (including native `file(INSTALL)`, macOS `install_name_tool`, and Linux ELF `file(RPATH_*)`), and minimal `wefti-ctest` (`CTestTestfile.cmake` execution with `-C`, `-R`, `-E`, `-j`, and `--output-on-failure`) so Tier-1 corpus projects (`zlib`, `fmt`, `nlohmann/json`, `cJSON`, and `doctest`) build, install, and pass tests end to end.
+   - The multi-configuration and File API layer adds `wefti-gen-make` (`Unix Makefiles` with output sync), `Ninja Multi-Config` (with `COMMAND_CONFIG` and `OUTPUT_CONFIG`), and File API v2.12 (`codemodel` 2.12, `cache` 2.0, `toolchains` 1.1, `cmakeFiles` 1.1, and `configureLog` 1.0), followed by Tier-2 corpus projects (`Catch2`, `libpng`, `sqlite`, and `spdlog`).
 3. **Behavioral equivalence over byte-identical build files.** Validate generated build systems against CMake 4.5.1 by comparing normalized `compile_commands.json`, File API JSON replies, installed file trees with `install_manifest.txt`, consumer projects linking against installed exports, and `ctest` results.
 
 ---
 
-## ADR-010 Native cpack engine and archive and macOS packaging in rcmake-cpack
+## ADR-010 Native cpack engine and archive and macOS packaging in wefti-cpack
 
 Accepted on 2026-11-23.
 
 ### Decision
 
-1. **Acyclic crate boundary.** Add `crates/rcmake-cpack` depending on `base`, `diag`, `host`, `json`, `eval`, `commands`, `archive`, and `presets`, with no dependency on `rcmake-cli`. `preinstall` executes `${CMAKE_COMMAND} --build <dir> --target preinstall` through `Host::run_process`, and `rcmake-cli` dispatches the `cpack` persona directly to `rcmake_cpack::main`.
+1. **Acyclic crate boundary.** Add `crates/wefti-cpack` depending on `base`, `diag`, `host`, `json`, `eval`, `commands`, `archive`, and `presets`, with no dependency on `wefti-cli`. `preinstall` executes `${CMAKE_COMMAND} --build <dir> --target preinstall` through `Host::run_process`, and `wefti-cli` dispatches the `cpack` persona directly to `wefti_cpack::main`.
 2. **Configuration and CLI precedence verified against CMake 4.5.1.**
-   - Load `CPackConfig.cmake`, `--config <file>`, or a package preset from `--preset` in a script-mode `Interp` with the full `rcmake_commands::register_all` registry.
+   - Load `CPackConfig.cmake`, `--config <file>`, or a package preset from `--preset` in a script-mode `Interp` with the full `wefti_commands::register_all` registry.
    - Apply `-C` (`CPACK_BUILD_CONFIG`) before executing the config script, apply `-G`, `-P`, `-R`, `-B`, and `--vendor` after the config script, and apply `-D` overrides last.
    - For each generator in `CPACK_GENERATOR`, set the active generator, evaluate `CPACK_PROJECT_CONFIG_FILE` if set, stage `CPACK_INSTALLED_DIRECTORIES` and `CPACK_INSTALL_CMAKE_PROJECTS` quadruples (`build;project;component;subdir`, running `preinstall` unless `CPACK_SKIP_PREINSTALL` is set and running `cmake_install.cmake` in process with `CMAKE_INSTALL_PREFIX` pointing at the staging root), and run `CPACK_INSTALL_SCRIPTS`, `CPACK_PRE_BUILD_SCRIPTS`, `CPACK_POST_BUILD_SCRIPTS`, and `CPACK_PACKAGE_CHECKSUM`.
    - Derive the `COMPONENTS` global property dynamically from `ProjectModel::install_components()` with a default of `Unspecified`, matching CMake 4.5.1 `CPackConfig.cmake` output.
 3. **Generator set and codecs.**
    - Implement the `PackageGenerator` trait with archive generators (`TGZ`, `TXZ`, `TZST`, `TBZ2`, `TZ`, `TAR`, and `ZIP` including `ZIP_DEFLATE` and `ZIP_STORE`), source packaging (`CPACK_SOURCE_IGNORE_FILES`), component modes (`ONE_PER_GROUP`, `ALL_COMPONENTS_IN_ONE`, and `IGNORE`), and macOS `DragNDrop` (`.dmg`) and `Bundle` through `Host::run_process` (`hdiutil`, `SetFile`, and `Rez`, tested on scripted `PureHost` and live macOS runs).
-   - Extend `rcmake-archive` with the ADR-001 codecs `zstd` (`MIT`), `liblzma` (`MIT OR Apache-2.0`), `bzip2` (pure-Rust `libbz2-rs-sys`, `bzip2-1.0.6`), and pure-Rust LZW for `TZ`, which also enables `-E tar` flags `J`, `j`, and `--zstd`. `rcmake` does not implement the other CPack generators (`DEB`, `RPM`, `NSIS`, `WIX`, `IFW`, `NuGet`, `STGZ`, `productbuild`, and others) under this record. Adding them requires a new ADR.
+   - Extend `wefti-archive` with the ADR-001 codecs `zstd` (`MIT`), `liblzma` (`MIT OR Apache-2.0`), `bzip2` (pure-Rust `libbz2-rs-sys`, `bzip2-1.0.6`), and pure-Rust LZW for `TZ`, which also enables `-E tar` flags `J`, `j`, and `--zstd`. `wefti` does not implement the other CPack generators (`DEB`, `RPM`, `NSIS`, `WIX`, `IFW`, `NuGet`, `STGZ`, `productbuild`, and others) under this record. Adding them requires a new ADR.
 
 ---
 
-## ADR-011 Full rcmake-ctest, discover_tests, and cmake --workflow
+## ADR-011 Full wefti-ctest, discover_tests, and cmake --workflow
 
 Accepted on 2026-11-23.
 
 ### Decision
 
 1. **Full-registry CTest interpreter and `TEST_INCLUDE_FILES`.**
-   - Move `ctest` CLI parsing from `rcmake-cli` into `crates/rcmake-ctest/src/cli.rs` and expand `rcmake-ctest` to depend on `commands`, `presets`, `json`, and `instrument`.
-   - Run `CTestTestfile.cmake` and `TEST_INCLUDE_FILES` scripts with the full `rcmake_commands::register_all` registry plus ctest overrides (`add_test`, `set_tests_properties`, `subdirs`, `discover_tests`, and `-S` script commands `ctest_start`, `ctest_configure`, `ctest_build`, and `ctest_test`). This enables `gtest_discover_tests` and `catch_discover_tests` in both `POST_BUILD` and `PRE_TEST` modes.
+   - Move `ctest` CLI parsing from `wefti-cli` into `crates/wefti-ctest/src/cli.rs` and expand `wefti-ctest` to depend on `commands`, `presets`, `json`, and `instrument`.
+   - Run `CTestTestfile.cmake` and `TEST_INCLUDE_FILES` scripts with the full `wefti_commands::register_all` registry plus ctest overrides (`add_test`, `set_tests_properties`, `subdirs`, `discover_tests`, and `-S` script commands `ctest_start`, `ctest_configure`, `ctest_build`, and `ctest_test`). This enables `gtest_discover_tests` and `catch_discover_tests` in both `POST_BUILD` and `PRE_TEST` modes.
 2. **Complete CLI, discovery, reporting, and state files.**
    - Support `-I`, `-U`, `-L`, `-LE`, `-FA`, `-FS`, `-FC`, `--rerun-failed`, `--tests-from-file`, `--exclude-from-file`, `--repeat` (`until-fail`, `until-pass`, `after-timeout`, plus CMP0224 fixture repeat mode), `--schedule-random[-seed]`, `--test-load`, `--stop-time`, `-O`, `--output-junit`, `-T Test` (`Testing/TAG` and `Testing/<tag>/Test.xml`), `--show-only=human|json-v1|json-v1-raw`, `-N`, `--out-of-date`, `--print-labels`, `--preset`, and `--instrument` (the instrumentation launcher).
    - Support CMake 4.4 and 4.5 `discover_tests(BUILD_DEPENDS ...)` in `ProjectModel` (`TestKind::Discover`) and `CTestTestfile.cmake` (`_CMAKE_TEST_BUILD_DEPENDS`, `install_prep/*`, and `test_prep/*`).
-   - Implement `cmake --workflow --preset <name> [--fresh] [--list-presets[=defined]]` in `rcmake-cli/src/workflow.rs`, executing configure, build, test, and package presets in order and returning the first failing exit code.
-   - `ctest_submit` and `ctest --build-and-test` live in [`script/submit.rs`](../crates/rcmake-ctest/src/script/submit.rs) and [`build_and_test.rs`](../crates/rcmake-ctest/src/build_and_test.rs).
+   - Implement `cmake --workflow --preset <name> [--fresh] [--list-presets[=defined]]` in `wefti-cli/src/workflow.rs`, executing configure, build, test, and package presets in order and returning the first failing exit code.
+   - `ctest_submit` and `ctest --build-and-test` live in [`script/submit.rs`](../crates/wefti-ctest/src/script/submit.rs) and [`build_and_test.rs`](../crates/wefti-ctest/src/build_and_test.rs).
 
 ---
 
@@ -286,13 +286,13 @@ Accepted on 2026-11-23.
 
 ### Decision
 
-1. **Leaf module collation crate (`rcmake-cxxmodules`).**
-   - Add `crates/rcmake-cxxmodules` depending only on `base` and `json`. It owns P1689r5 `.ddi` JSON parsing, `CXXDependInfo.json` (TDI) reading and writing, `CXXModules.json` reading and writing, module import collation and cycle diagnostics, Ninja `ninja_dyndep_version = 1.0` `.dd` emission, and compiler module-map writers for LLVM Clang (`@modmap`), GCC (`-fmodule-mapper=`), and MSVC.
-   - Expose `cmake -E cmake_ninja_dyndep --tdi=... --lang=CXX --dd=... [--modmapfmt=...] [<file.ddi> ...]` in `rcmake-tool-e` backed by `rcmake-cxxmodules`, verified byte for byte against official CMake 4.5.1 `cmake -E cmake_ninja_dyndep` on `.ddi` fixtures.
+1. **Leaf module collation crate (`wefti-cxxmodules`).**
+   - Add `crates/wefti-cxxmodules` depending only on `base` and `json`. It owns P1689r5 `.ddi` JSON parsing, `CXXDependInfo.json` (TDI) reading and writing, `CXXModules.json` reading and writing, module import collation and cycle diagnostics, Ninja `ninja_dyndep_version = 1.0` `.dd` emission, and compiler module-map writers for LLVM Clang (`@modmap`), GCC (`-fmodule-mapper=`), and MSVC.
+   - Expose `cmake -E cmake_ninja_dyndep --tdi=... --lang=CXX --dd=... [--modmapfmt=...] [<file.ddi> ...]` in `wefti-tool-e` backed by `wefti-cxxmodules`, verified byte for byte against official CMake 4.5.1 `cmake -E cmake_ninja_dyndep` on `.ddi` fixtures.
 2. **Model, resolver, and Ninja pipeline.**
    - Extend `FileSetKind` to `{ Headers, Sources, CxxModules }`. CMake 4.5.1 has no `CxxModuleHeaders`, and `SYCL` and `SYCL_HEADERS` remain under the experimental gate. Add `FileSet.props`, `PropScope::FileSet(FileSetId)`, and `CMP0211`, and enforce CMake 4.5.1 `CXX_MODULES` visibility and scope rules.
    - Extend `BuildStep` with `BuildStep::Scan` and `BuildStep::Collate`, plus `modmap` and `dyndep` fields on `BuildStep::Compile`. Honor `CXX_SCAN_FOR_MODULES` precedence from file set, to source, to target, to `CMP0155`, along with `CMAKE_CXX_STDLIB_MODULES_JSON` and the generator-provided `@cmake_cxx_std` target for `import std`.
-   - Emit the Ninja-only pipeline (`CXX_SCAN__<t>_`, `CXX_DYNDEP__<t>_`, and `CXX_COMPILER__<t>_scanned_`), while `rcmake-build` executes scan, collate, and compile in process for `try_compile`. C++20 targets without `CXX_MODULES` file sets continue to build cleanly on AppleClang without requiring `clang-scan-deps`.
+   - Emit the Ninja-only pipeline (`CXX_SCAN__<t>_`, `CXX_DYNDEP__<t>_`, and `CXX_COMPILER__<t>_scanned_`), while `wefti-build` executes scan, collate, and compile in process for `try_compile`. C++20 targets without `CXX_MODULES` file sets continue to build cleanly on AppleClang without requiring `clang-scan-deps`.
 
 ---
 
@@ -302,19 +302,19 @@ Accepted on 2026-11-23.
 
 ### Decision
 
-1. **Common Package Specification (`rcmake-cps`).**
-   - Add the leaf crate `crates/rcmake-cps` (`base`, `json`, `diag`) implementing CPS 0.15.0 emission and a validating reader accepting versions from 0.13 up to 0.16, `@prefix@` path resolution, root `<Pkg>.cps`, appendix `<Pkg>-<appendix>.cps`, and install configuration supplements `<Pkg>[-<appendix>]@<lowercase-config>.cps` (`@noconfig` when empty).
-   - Wire `install(PACKAGE_INFO ...)` and `export(PACKAGE_INFO ...)` in `rcmake-commands` and `rcmake-gen-common`, and add CPS discovery plus imported `<Pkg>::<comp>` or default `<Pkg>` target creation inside `find_package()` Config mode.
+1. **Common Package Specification (`wefti-cps`).**
+   - Add the leaf crate `crates/wefti-cps` (`base`, `json`, `diag`) implementing CPS 0.15.0 emission and a validating reader accepting versions from 0.13 up to 0.16, `@prefix@` path resolution, root `<Pkg>.cps`, appendix `<Pkg>-<appendix>.cps`, and install configuration supplements `<Pkg>[-<appendix>]@<lowercase-config>.cps` (`@noconfig` when empty).
+   - Wire `install(PACKAGE_INFO ...)` and `export(PACKAGE_INFO ...)` in `wefti-commands` and `wefti-gen-common`, and add CPS discovery plus imported `<Pkg>::<comp>` or default `<Pkg>` target creation inside `find_package()` Config mode.
 2. **Software Bill of Materials (SPDX 3.0.1 JSON-LD).**
    - Implement `install(SBOM <name> EXPORTS <set>... [DESTINATION <dir>] ...)` and `export(SBOM ...)` along with automatic per-export SBOM generation through `CMAKE_INSTALL_SBOM_FORMATS` (`spdx`, `spdx-3.0+json`, and `spdx-3.0.1+json`). As in CMake 4.5.1, the only output format is SPDX 3.0.1 JSON-LD.
    - Emit `<name>-<config-or-noconfig>.spdx.json` with `@context: "https://spdx.org/rdf/3.0.1/spdx-context.jsonld"`, `CreationInfo`, `SpdxDocument`, `software_Package`, and `hasDeclaredLicense` relationships honoring target `SPDX_LICENSE` over `DEFAULT_LICENSE`.
-3. **Instrumentation API v1 (`rcmake-instrument`).**
-   - Add the leaf crate `crates/rcmake-instrument` (`base`, `json`, `host`) implementing API v1 with data v1.2 query parsing (`<build>/.cmake/instrumentation/v1/query[/generated]/`), snippet, index, and content JSON writers, hook triggers (`postGenerate`, `preBuild`, `postBuild`, `preCMakeBuild`, `postCMakeBuild`, `postCMakeInstall`, `postCMakeWorkflow`, and `postCTest`), callback dispatch through `Host`, Google trace output, and the `ctest --instrument` command launcher.
-   - Register `cmake_instrumentation(...)` in `rcmake-commands`, wire compile and link launcher wrapping in `rcmake-resolve`, invoke lifecycle hooks from `rcmake-cli`, and expose `"instrumentation":{"apiVersion":1,"dataVersion":{"major":1,"minor":2}}` in `cmake -E capabilities`.
+3. **Instrumentation API v1 (`wefti-instrument`).**
+   - Add the leaf crate `crates/wefti-instrument` (`base`, `json`, `host`) implementing API v1 with data v1.2 query parsing (`<build>/.cmake/instrumentation/v1/query[/generated]/`), snippet, index, and content JSON writers, hook triggers (`postGenerate`, `preBuild`, `postBuild`, `preCMakeBuild`, `postCMakeBuild`, `postCMakeInstall`, `postCMakeWorkflow`, and `postCTest`), callback dispatch through `Host`, Google trace output, and the `ctest --instrument` command launcher.
+   - Register `cmake_instrumentation(...)` in `wefti-commands`, wire compile and link launcher wrapping in `wefti-resolve`, invoke lifecycle hooks from `wefti-cli`, and expose `"instrumentation":{"apiVersion":1,"dataVersion":{"major":1,"minor":2}}` in `cmake -E capabilities`.
 
 ---
 
-## ADR-014 Native Xcode generator in rcmake-gen-xcode
+## ADR-014 Native Xcode generator in wefti-gen-xcode
 
 Accepted on 2026-11-24.
 
@@ -324,27 +324,27 @@ Xcode is the only integrated development environment (IDE) generator that a macO
 
 ### Decision
 
-1. **Two IDE crates, not one.** `rcmake` uses separate crates `crates/rcmake-gen-xcode` and `crates/rcmake-gen-vs` rather than one shared IDE crate. Each crate keeps its own external dependency (`sha2` or `md-5`), its own host gate, and its own tests. `rcmake-gen-xcode` depends on `base`, `diag`, `model`, `resolve`, `gen-common`, `host`, and `sha2`.
+1. **Two IDE crates, not one.** `wefti` uses separate crates `crates/wefti-gen-xcode` and `crates/wefti-gen-vs` rather than one shared IDE crate. Each crate keeps its own external dependency (`sha2` or `md-5`), its own host gate, and its own tests. `wefti-gen-xcode` depends on `base`, `diag`, `model`, `resolve`, `gen-common`, `host`, and `sha2`.
 2. **Module layout.** Organize the crate into `plist.rs` (OpenStep writer), `ids.rs` (object IDs), `object.rs` (object graph), `scheme.rs`, `workspace.rs`, `rerun.rs` (`ReRunCMake.make`), `project.rs`, `settings.rs`, `phases.rs`, `build.rs` (`build_commands()`), and `lib.rs` (`generate()`).
 3. **Shared contracts.**
-   - Define `GeneratorKind::{Ninja, NinjaMultiConfig, UnixMakefiles, Xcode, VisualStudio(VsVersion)}` in `rcmake-model`. `Xcode` is multi-config, defaults `CMAKE_CONFIGURATION_TYPES` to `Debug;Release;MinSizeRel;RelWithDebInfo`, sets `CMAKE_CFG_INTDIR` to `$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)`, and accepts `-G Xcode` only on macOS.
-   - Define `GeneratorSpec` and the pure parsers `parse_xcode_toolset`, `parse_vs_toolset`, and `parse_vs_platform` in `rcmake-model`. `GeneratorSpecError` formats directly to the CMake 4.5.1 message text, and the configure commands report it at the first `project()` call.
-   - Add `ResolveOptions`, `resolve_with_options`, and `ResolvedTarget::ide` (`IdeFacts` in `rcmake-resolve/src/ide.rs`). `IdeFacts` stores raw, unescaped values and computes them only when `ResolveOptions::ide` names an IDE flavor, so Ninja and Makefile outputs never depend on `IdeFacts`.
-   - Provide `utility_targets`, `project_roots`, `targets_for_root`, `rerun_inputs`, and the pure `cmake --build` types `BuildRequest` and `BuildCommand` in `rcmake-gen-common/src/ide.rs`. Every generator crate exports `build_commands(&BuildRequest) -> Result<Vec<BuildCommand>, GenError>`, and the CLI runs those commands in order, stopping at the first failure.
+   - Define `GeneratorKind::{Ninja, NinjaMultiConfig, UnixMakefiles, Xcode, VisualStudio(VsVersion)}` in `wefti-model`. `Xcode` is multi-config, defaults `CMAKE_CONFIGURATION_TYPES` to `Debug;Release;MinSizeRel;RelWithDebInfo`, sets `CMAKE_CFG_INTDIR` to `$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)`, and accepts `-G Xcode` only on macOS.
+   - Define `GeneratorSpec` and the pure parsers `parse_xcode_toolset`, `parse_vs_toolset`, and `parse_vs_platform` in `wefti-model`. `GeneratorSpecError` formats directly to the CMake 4.5.1 message text, and the configure commands report it at the first `project()` call.
+   - Add `ResolveOptions`, `resolve_with_options`, and `ResolvedTarget::ide` (`IdeFacts` in `wefti-resolve/src/ide.rs`). `IdeFacts` stores raw, unescaped values and computes them only when `ResolveOptions::ide` names an IDE flavor, so Ninja and Makefile outputs never depend on `IdeFacts`.
+   - Provide `utility_targets`, `project_roots`, `targets_for_root`, `rerun_inputs`, and the pure `cmake --build` types `BuildRequest` and `BuildCommand` in `wefti-gen-common/src/ide.rs`. Every generator crate exports `build_commands(&BuildRequest) -> Result<Vec<BuildCommand>, GenError>`, and the CLI runs those commands in order, stopping at the first failure.
 4. **Deterministic object IDs.** Compute each object ID as the first 24 uppercase hexadecimal digits of the SHA-256 digest of the 4-byte little-endian `PBXType` ordinal concatenated with the semantic key, excluding the build directory from the key. Cached `<target>_GUID_CMAKE` and `PROJECT_<Name>_GUID_CMAKE` entries take priority so a build tree created by the oracle keeps its IDs. Any ID collision returns a `GenError`.
-5. **`try_compile` under Xcode.** Run `try_compile` through the in-process `rcmake-build` executor (ADR-008) rather than generating an Xcode project for each probe.
+5. **`try_compile` under Xcode.** Run `try_compile` through the in-process `wefti-build` executor (ADR-008) rather than generating an Xcode project for each probe.
 6. **Verification.** Verify across five tiers, starting with Tier X0 unit golden strings, Tier X1 structural diffs of canonical forms produced by `tools/measure/pbxproj_canon.py`, Tier X2 live `xcodebuild` build, `ctest`, and install runs, Tier X3 upstream `Tests/RunCMake/XcodeProject*` at 85% or higher, and Tier X4 passing all 9 Tier-1 and Tier-2 corpus projects.
 
 ### Consequences
 
-- `rcmake` Xcode projects are reproducible, so a repeated configure leaves `project.pbxproj` unchanged and Xcode does not reload unnecessarily.
+- `wefti` Xcode projects are reproducible, so a repeated configure leaves `project.pbxproj` unchanged and Xcode does not reload unnecessarily.
 - Oracle comparison uses the canonical-form tool instead of raw byte diffs.
 - One `IdeFacts` contract serves both IDE generators.
 - `cmake -E capabilities` lists `Xcode` only on hosts where the generator is available.
 
 ---
 
-## ADR-015 Native Visual Studio generator in rcmake-gen-vs
+## ADR-015 Native Visual Studio generator in wefti-gen-vs
 
 Accepted on 2026-11-24.
 
@@ -355,9 +355,9 @@ The CMake 4.5.1 oracle cannot create a Visual Studio generator on macOS or Linux
 ### Decision
 
 1. **Scope.** Implement `Visual Studio 17 2022` (`.sln`, toolset `v143`, `ToolsVersion` `17.0`) and `Visual Studio 18 2026` (`.slnx`, toolset `v145`, `ToolsVersion` `18.0`). Use a `VsVersion::{Vs17, Vs18}` enum so older versions can be added later. `Visual Studio 15 2017` and `16 2019` remain unimplemented.
-2. **Crate.** `crates/rcmake-gen-vs` depends on `base`, `diag`, `model`, `resolve`, `gen-common`, `host`, and `md-5`. Its modules are `guid.rs`, `xml.rs`, `sln.rs`, `slnx.rs`, `filters.rs`, `vcxproj.rs`, `rules.rs`, `flags_table.rs`, `build.rs`, and `lib.rs`.
-3. **Host gate.** Both generators are available on Windows. On other hosts, `-G "Visual Studio 17 2022"` prints the oracle error `Could not create named generator <name>` and exits with code 1. The `vs-cross` Cargo feature of `rcmake-model` (forwarded by `rcmake-cli/vs-cross`) enables the generators on every host strictly for structural tests. The default build and the staged release binary never enable `vs-cross`, and no environment variable overrides this gate.
-4. **Deterministic GUIDs.** A cached `<name>_GUID_CMAKE` entry takes priority. Otherwise compute the uppercase RFC 4122 version-3 (MD5) UUID using namespace `ee30c4be-5192-4fb0-b335-722a2dffe760` over `"<CMAKE_BINARY_DIR>|<name>"`. This matches CMake 4.5.1 so `rcmake` reproduces oracle GUIDs exactly.
+2. **Crate.** `crates/wefti-gen-vs` depends on `base`, `diag`, `model`, `resolve`, `gen-common`, `host`, and `md-5`. Its modules are `guid.rs`, `xml.rs`, `sln.rs`, `slnx.rs`, `filters.rs`, `vcxproj.rs`, `rules.rs`, `flags_table.rs`, `build.rs`, and `lib.rs`.
+3. **Host gate.** Both generators are available on Windows. On other hosts, `-G "Visual Studio 17 2022"` prints the oracle error `Could not create named generator <name>` and exits with code 1. The `vs-cross` Cargo feature of `wefti-model` (forwarded by `wefti-cli/vs-cross`) enables the generators on every host strictly for structural tests. The default build and the staged release binary never enable `vs-cross`, and no environment variable overrides this gate.
+4. **Deterministic GUIDs.** A cached `<name>_GUID_CMAKE` entry takes priority. Otherwise compute the uppercase RFC 4122 version-3 (MD5) UUID using namespace `ee30c4be-5192-4fb0-b335-722a2dffe760` over `"<CMAKE_BINARY_DIR>|<name>"`. This matches CMake 4.5.1 so `wefti` reproduces oracle GUIDs exactly.
 5. **Clean-room MSVC flag table (locked).** Author `flags_table.rs` by hand from documented MSVC command-line options. Never read, copy, or generate from Microsoft MSBuild rule files (`CL.xml`, `Link.xml`, `LIB.xml`), and never copy CMake's `cmVS*FlagTable` tables. Any unrecognized flag goes into `<AdditionalOptions>` alongside `%(AdditionalOptions)`, which is valid MSBuild with identical build behavior.
 6. **Verification.** Run the structural tiers on every host, while Windows CI also builds native C and C++ projects with MSVC through Ninja.
    - Tier V0 checks unit golden strings for `guid.rs` UUID-v3 vectors, `sln.rs`, `slnx.rs`, `xml.rs`, `filters.rs`, and `build_commands()`.
@@ -379,20 +379,20 @@ Accepted on 2026-11-24.
 
 ### Decision
 
-1. **Benchmarks.** `tools/measure/bench_eval.py` uses only the Python standard library and runs each benchmark with both the oracle and the staged `rcmake` binary. By default it executes 1 untimed warm-up run and 5 timed runs, reporting median and 95th-percentile (p95) wall time along with peak resident set size (RSS) for each tool. Speedup is the oracle median divided by the `rcmake` median.
-2. **Safe-Rust fuzzing only (locked).** `crates/rcmake-fuzz` is the only fuzzer. It runs on the stable toolchain in safe Rust (`#![forbid(unsafe_code)]`) with no new dependencies. `rcmake` avoids `libfuzzer-sys`, `cargo-fuzz`, and any out-of-workspace `fuzz/` directory so the repository adds no `NCSA`-licensed dependency.
-   - Each fuzz input executes on its own thread with an 8 MiB stack inside `catch_unwind` and a wall-clock budget defaulting to 2 seconds. Any caught panic or timeout fails the run. The SplitMix64 generator `rcmake_fuzz::Rng` lets you replay every failure from its seed.
-   - The binary accepts `rcmake-fuzz <surface> [--seed <s>] [--iterations <n>] [--budget-ms <ms>]` across 14 fuzz targets, namely `syntax`, `expr`, `regex`, `genex`, `json`, `presets`, `cps`, `archive`, `path`, `tolerant`, `binfmt`, `diagnostics`, `fortran`, and `store-frame`.
-   - `rcmake_base::Limits::fuzz()` applies tighter caps only in the fuzzer (16 MiB values and file reads, 1,000,000 regex steps, and 2 seconds per input). Production code always uses `Limits::default()`, which rejects only input that would exhaust memory or time (ADR-036 and ADR-037).
+1. **Benchmarks.** `tools/measure/bench_eval.py` uses only the Python standard library and runs each benchmark with both the oracle and the staged `wefti` binary. By default it executes 1 untimed warm-up run and 5 timed runs, reporting median and 95th-percentile (p95) wall time along with peak resident set size (RSS) for each tool. Speedup is the oracle median divided by the `wefti` median.
+2. **Safe-Rust fuzzing only (locked).** `crates/wefti-fuzz` is the only fuzzer. It runs on the stable toolchain in safe Rust (`#![forbid(unsafe_code)]`) with no new dependencies. `wefti` avoids `libfuzzer-sys`, `cargo-fuzz`, and any out-of-workspace `fuzz/` directory so the repository adds no `NCSA`-licensed dependency.
+   - Each fuzz input executes on its own thread with an 8 MiB stack inside `catch_unwind` and a wall-clock budget defaulting to 2 seconds. Any caught panic or timeout fails the run. The SplitMix64 generator `wefti_fuzz::Rng` lets you replay every failure from its seed.
+   - The binary accepts `wefti-fuzz <surface> [--seed <s>] [--iterations <n>] [--budget-ms <ms>]` across 14 fuzz targets, namely `syntax`, `expr`, `regex`, `genex`, `json`, `presets`, `cps`, `archive`, `path`, `tolerant`, `binfmt`, `diagnostics`, `fortran`, and `store-frame`.
+   - `wefti_base::Limits::fuzz()` applies tighter caps only in the fuzzer (16 MiB values and file reads, 1,000,000 regex steps, and 2 seconds per input). Production code always uses `Limits::default()`, which rejects only input that would exhaust memory or time (ADR-036 and ADR-037).
    - The release gate runs 1,000,000 iterations per fuzz target with zero failures, while `scripts/gate.sh` runs a 10,000-iteration smoke pass. Every crash becomes a regression test in its owning crate before the fix lands.
    - The `adversarial_fuzz.rs` integration suite remains as the in-tree regression net.
 3. **Host operations for file locks, safe publication, and streaming checksums.**
    - `Host::lock_file(path, timeout) -> Box<dyn FileLockGuard>` uses the safe, stable `std::fs::File::lock` and `try_lock` APIs from Rust 1.89 in `NativeHost` with no extra dependency, while `PureHost` uses an in-memory lock table. A lock that stays busy past the timeout returns `ErrorKind::TimedOut`.
    - `Host::rename_noreplace(from, to)` uses `rustix::fs::renameat_with` with `RenameFlags::NOREPLACE` (macOS `renameatx_np(RENAME_EXCL)` and Linux `renameat2`) in `NativeHost`, returning `ErrorKind::Unsupported` if the file system lacks support. `PureHost` checks and renames atomically under its state lock.
    - Both methods provide default implementations returning `ErrorKind::Unsupported` so wrapper hosts keep compiling, and the shared conformance suite tests both hosts.
-   - `rcmake_base::hash::IncrementalHasher` (`HashAlgo::hasher()`, `update`, and `finish_hex`) provides streaming digests for CPack checksums and `cmake -E sha256sum` matching `HashAlgo::hex_digest` over the same bytes.
-4. **Oracle path in Git worktrees.** `env/env.sh` exports `RCMAKE_ORACLE_DIR`. When the local `env/oracle/bin` directory is missing in a Git worktree, it falls back to `env/oracle` in the main checkout, located in the parent directory of `git rev-parse --git-common-dir`.
-5. **Release hardening.** A panic hook in `rcmake-cli/src/main.rs` prints one `rcmake: internal error: ...` line and exits with code 1. The release profile initially kept `panic = "unwind"` (later updated by ADR-034). Two clean `scripts/stage.sh` runs must produce byte-identical binaries. `tools/measure/determinism.py` verifies that each generator writes identical files into two build directories after `<B>` replacement, and `tools/measure/licence_scan.py` must pass.
+   - `wefti_base::hash::IncrementalHasher` (`HashAlgo::hasher()`, `update`, and `finish_hex`) provides streaming digests for CPack checksums and `cmake -E sha256sum` matching `HashAlgo::hex_digest` over the same bytes.
+4. **Oracle path in Git worktrees.** `env/env.sh` exports `WEFTI_ORACLE_DIR`. When the local `env/oracle/bin` directory is missing in a Git worktree, it falls back to `env/oracle` in the main checkout, located in the parent directory of `git rev-parse --git-common-dir`.
+5. **Release hardening.** A panic hook in `wefti-cli/src/main.rs` prints one `wefti: internal error: ...` line and exits with code 1. The release profile initially kept `panic = "unwind"` (later updated by ADR-034). Two clean `scripts/stage.sh` runs must produce byte-identical binaries. `tools/measure/determinism.py` verifies that each generator writes identical files into two build directories after `<B>` replacement, and `tools/measure/licence_scan.py` must pass.
 
 ### Consequences
 
@@ -423,7 +423,7 @@ Record bounded compiler search directory listings to detect added or removed fil
 
 Remote recovery uses HTTPS and requires a local pin, verifying both the remote entry and its inputs before reuse. Uploads require explicit permission both to write and to export captured output, and either offline setting disables remote probe access.
 
-Related source files are [probe lookup and publication](../crates/rcmake-commands/src/configure/try_compile/cache.rs), [store publication](../crates/rcmake-store/src/entry_publish.rs), [input verification](../crates/rcmake-store/src/stamp.rs), and [search listings](../crates/rcmake-store/src/stamp/tree.rs).
+Related source files are [probe lookup and publication](../crates/wefti-commands/src/configure/try_compile/cache.rs), [store publication](../crates/wefti-store/src/entry_publish.rs), [input verification](../crates/wefti-store/src/stamp.rs), and [search listings](../crates/wefti-store/src/stamp/tree.rs).
 
 ---
 
@@ -433,7 +433,7 @@ Accepted.
 
 Scan ahead for eligible compiler probes and run them inside separate scratch directories using a bounded worker pool. Each worker verifies the compiler command and its inputs. When configure reaches the original probe command, it uses the speculative result only if the recipe matches and all recorded evidence validates. Otherwise configure runs the probe in the foreground.
 
-Related source files are [lookahead](../crates/rcmake-commands/src/configure/lookahead.rs), [worker pool](../crates/rcmake-commands/src/configure/probe_pool.rs), and [speculative probe execution](../crates/rcmake-commands/src/configure/try_compile/active/speculate.rs).
+Related source files are [lookahead](../crates/wefti-commands/src/configure/lookahead.rs), [worker pool](../crates/wefti-commands/src/configure/probe_pool.rs), and [speculative probe execution](../crates/wefti-commands/src/configure/try_compile/active/speculate.rs).
 
 ---
 
@@ -443,9 +443,9 @@ Accepted.
 
 Record reusable configure state and observed inputs in a versioned snapshot. Verify the entry context and input trace before replaying an eligible root or subdirectory region, falling back to full evaluation if that check fails. Restore targets and tests in their original creation order, validating names and identifiers before inserting anything into the model.
 
-Publish `CMakeFiles/rcmake/configure.v1.bin` after configure completes, and disable replay whenever configure requires live observation. See the complete replay conditions in the [environment variable reference](ENV_VARS.md#incremental-replay).
+Publish `CMakeFiles/wefti/configure.v1.bin` after configure completes, and disable replay whenever configure requires live observation. See the complete replay conditions in the [environment variable reference](ENV_VARS.md#incremental-replay).
 
-Related source files are [replay engine](../crates/rcmake-eval/src/journal/replay.rs), [model restoration](../crates/rcmake-model/src/project/replay.rs), and [configure session](../crates/rcmake-commands/src/configure/session/native.rs).
+Related source files are [replay engine](../crates/wefti-eval/src/journal/replay.rs), [model restoration](../crates/wefti-model/src/project/replay.rs), and [configure session](../crates/wefti-commands/src/configure/session/native.rs).
 
 ---
 
@@ -457,7 +457,7 @@ Store FetchContent archives in a content-addressed cache alongside Git mirrors, 
 
 In frozen mode, verify retained archive contents against the lock pin before reuse. Each download receipt binds the pin, declaration identity, generated wrapper, and download stamp. For a reused Git checkout, verify both the top-level directory and the pinned HEAD commit. Preserve explicit source overrides and dependency provider results. Offline mode uses only local sources and verified cached sources, treating Windows drive-letter file URLs as local sources.
 
-Related source files are [fetch storage](../crates/rcmake-fetch/src/lib.rs), [configure integration](../crates/rcmake-commands/src/fetch_observe.rs), and [frozen checks](../crates/rcmake-commands/src/fetch_observe/frozen.rs).
+Related source files are [fetch storage](../crates/wefti-fetch/src/lib.rs), [configure integration](../crates/wefti-commands/src/fetch_observe.rs), and [frozen checks](../crates/wefti-commands/src/fetch_observe/frozen.rs).
 
 ---
 
@@ -465,11 +465,11 @@ Related source files are [fetch storage](../crates/rcmake-fetch/src/lib.rs), [co
 
 Accepted.
 
-Select the active tool from the invocation name. Invoking the binary as `rcmake` selects native mode, while CMake tool names and `RCMAKE_ORACLE_MODE=1` select compatibility mode with CMake diagnostic formatting. Native mode supports `--diagnostics`, `--profile`, `--no-probe-cache`, `--fetch-lock`, `--hermetic`, and the `explain` subcommand, and explicit CLI flags take precedence over their environment equivalents.
+Select the active tool from the invocation name. Invoking the binary as `wefti` selects native mode, while CMake tool names and `WEFTI_ORACLE_MODE=1` select compatibility mode with CMake diagnostic formatting. Native mode supports `--diagnostics`, `--profile`, `--no-probe-cache`, `--fetch-lock`, `--hermetic`, and the `explain` subcommand, and explicit CLI flags take precedence over their environment equivalents.
 
 Hermetic mode audits environment reads, file reads, subprocesses, and network access through the host. Warn mode reports violations, and strict mode rejects them. Native profiles emit a trace, folded stacks, and an HTML flamegraph. The invocation log records the tool name and effective persona in separate fields.
 
-Related source files are [persona](../crates/rcmake-cli/src/persona.rs), [native options](../crates/rcmake-cli/src/options/extensions.rs), [profile](../crates/rcmake-cli/src/profile.rs), [invocation log](../crates/rcmake-cli/src/exec_log.rs), and [hermetic policy](../crates/rcmake-eval/src/hermetic.rs).
+Related source files are [persona](../crates/wefti-cli/src/persona.rs), [native options](../crates/wefti-cli/src/options/extensions.rs), [profile](../crates/wefti-cli/src/profile.rs), [invocation log](../crates/wefti-cli/src/exec_log.rs), and [hermetic policy](../crates/wefti-eval/src/hermetic.rs).
 
 ---
 
@@ -477,11 +477,11 @@ Related source files are [persona](../crates/rcmake-cli/src/persona.rs), [native
 
 Accepted.
 
-Run the shared configure engine through `rcmake_api::run_configure`. The caller controls the host, write mode, process policy, and optional cancellation token. The result always includes the model and can also carry a workspace index, overlay changes, and provenance, allowing a denied subprocess to still produce a partial result.
+Run the shared configure engine through `wefti_api::run_configure`. The caller controls the host, write mode, process policy, and optional cancellation token. The result always includes the model and can also carry a workspace index, overlay changes, and provenance, allowing a denied subprocess to still produce a partial result.
 
 For Language Server Protocol queries, evaluate unsaved editor buffers through a read overlay, isolate configure writes in a separate overlay, and deny subprocesses. Answer queries with evaluated facts from the current snapshot, cancel or discard stale evaluations, and fall back to syntax-only results when current evaluated facts are unavailable.
 
-Related source files are [configure API](../crates/rcmake-api/src/config.rs), [configure runner](../crates/rcmake-api/src/runner.rs), and [evaluated language server](../crates/rcmake-lsp/src/eval_provider.rs).
+Related source files are [configure API](../crates/wefti-api/src/config.rs), [configure runner](../crates/wefti-api/src/runner.rs), and [evaluated language server](../crates/wefti-lsp/src/eval_provider.rs).
 
 ---
 
@@ -489,9 +489,9 @@ Related source files are [configure API](../crates/rcmake-api/src/config.rs), [c
 
 Accepted.
 
-Build `rcmake-api` with `--no-default-features` for `wasm32-unknown-unknown` and `wasm32-wasip1`, using `PureHost` to supply files and scripted processes. The WebAssembly target configurations omit native store, archive, and system time zone dependencies. The smoke check compiles the bare target and runs the WebAssembly System Interface (WASI) example in Wasmtime, exercising target discovery, provenance, cancellation, and process policy.
+Build `wefti-api` with `--no-default-features` for `wasm32-unknown-unknown` and `wasm32-wasip1`, using `PureHost` to supply files and scripted processes. The WebAssembly target configurations omit native store, archive, and system time zone dependencies. The smoke check compiles the bare target and runs the WebAssembly System Interface (WASI) example in Wasmtime, exercising target discovery, provenance, cancellation, and process policy.
 
-Related source files are [API features](../crates/rcmake-api/Cargo.toml), [host features](../crates/rcmake-host/Cargo.toml), and [WebAssembly smoke check](../tools/measure/wasm_smoke.py).
+Related source files are [API features](../crates/wefti-api/Cargo.toml), [host features](../crates/wefti-host/Cargo.toml), and [WebAssembly smoke check](../tools/measure/wasm_smoke.py).
 
 ---
 
@@ -503,7 +503,7 @@ Build rules for CUDA, Fortran, and Qt `AUTOGEN` come from evaluated target prope
 
 Plan Qt `AUTOMOC`, `AUTOUIC`, and `AUTORCC` before final source resolution and emit the metadata required by their tool drivers. Resolve staging destinations from cross-toolchain settings, retain explicit file dependencies on the link rule, and generate the Microsoft Visual C++ module definition file before linking when `WINDOWS_EXPORT_ALL_SYMBOLS` requests it.
 
-Related source files are [resolution pipeline](../crates/rcmake-resolve/src/pipeline.rs), [Fortran scanner](../crates/rcmake-fortran/src/lib.rs), and [language fixtures](../conformance/cases/languages/verify.py).
+Related source files are [resolution pipeline](../crates/wefti-resolve/src/pipeline.rs), [Fortran scanner](../crates/wefti-fortran/src/lib.rs), and [language fixtures](../conformance/cases/languages/verify.py).
 
 ---
 
@@ -515,7 +515,7 @@ On Linux and FreeBSD, read Executable and Linkable Format (ELF) dynamic metadata
 
 Compute build and install runtime paths from the evaluated target and configuration, using the staged install destination where applicable. Whenever an installed ELF binary requires a runtime path rewrite, emit guarded `file(RPATH_CHECK)` and `file(RPATH_CHANGE)` calls in the install script while honoring runtime path skip and build-with-install settings.
 
-Related source files are [ELF dependency scanner](../crates/rcmake-commands/src/file_path/runtime_dependencies/elf.rs), [install rule generation](../crates/rcmake-resolve/src/lower/install_rpath.rs), and [ELF runtime path operations](../crates/rcmake-commands/src/file_path/elf_rpath.rs).
+Related source files are [ELF dependency scanner](../crates/wefti-commands/src/file_path/runtime_dependencies/elf.rs), [install rule generation](../crates/wefti-resolve/src/lower/install_rpath.rs), and [ELF runtime path operations](../crates/wefti-commands/src/file_path/elf_rpath.rs).
 
 ---
 
@@ -525,7 +525,7 @@ Accepted.
 
 Name each File API reply file with its prefix followed by the first 20 hexadecimal digits of the SHA-256 digest of its serialized bytes. When a regular file with that name already exists, reuse it and mark it for retention so its timestamp stays intact. Write new replies through temporary files, publish the current index, and then remove obsolete files according to the reply retention rules.
 
-The source file is [File API reply writer](../crates/rcmake-gen-common/src/fileapi.rs).
+The source file is [File API reply writer](../crates/wefti-gen-common/src/fileapi.rs).
 
 ---
 
@@ -535,7 +535,7 @@ Accepted.
 
 Store warning summaries recorded from `cmake_policy(GET_WARNING)` in CMake 4.5.1 for policies `CMP0000` through `CMP0226`, while the policy registry supplies help titles. Both tables carry CMake attribution in the [third-party notices](../THIRD_PARTY_NOTICES.md).
 
-Related source files are [warning summaries](../crates/rcmake-diag/src/policy_warnings.rs) and [policy registry](../crates/rcmake-diag/src/generated_policies.rs).
+Related source files are [warning summaries](../crates/wefti-diag/src/policy_warnings.rs) and [policy registry](../crates/wefti-diag/src/generated_policies.rs).
 
 ---
 
@@ -545,7 +545,7 @@ Accepted.
 
 For the regular expression forms of `install_files()` and `install_programs()`, sort entries in the current source directory by byte order before running matches, and apply the shared regular expression step limit. Sorting makes the generated install rules reproducible across file systems.
 
-The source file is [legacy install commands](../crates/rcmake-commands/src/compat/install.rs).
+The source file is [legacy install commands](../crates/wefti-commands/src/compat/install.rs).
 
 ---
 
@@ -555,9 +555,9 @@ Accepted.
 
 A target can mix languages that share one Xcode flag family, namely C and Objective-C under `OTHER_CFLAGS` or C++ and Objective-C++ under `OTHER_CPLUSPLUSFLAGS`. Because Xcode applies one family setting to every language in that family, sharing a setting sends the wrong flags to some sources whenever those languages need different flags.
 
-Emit target-level settings when all language groups of the target share the same include directories, the same preprocessor definitions, and the same baseline flags within each family. Otherwise emit one `RCMAKE_<LANG>_COMPILE_FLAGS` build setting per language, reference `$(RCMAKE_<LANG>_COMPILE_FLAGS)` in the compiler flags of each source file for that language, and leave the family settings containing only `$(inherited)`. In that per-language mode, omit target-level include directories and definitions from the preferred language so each language carries its own values. If any configuration of a target requires per-language mode, use it across every configuration of that target.
+Emit target-level settings when all language groups of the target share the same include directories, the same preprocessor definitions, and the same baseline flags within each family. Otherwise emit one `WEFTI_<LANG>_COMPILE_FLAGS` build setting per language, reference `$(WEFTI_<LANG>_COMPILE_FLAGS)` in the compiler flags of each source file for that language, and leave the family settings containing only `$(inherited)`. In that per-language mode, omit target-level include directories and definitions from the preferred language so each language carries its own values. If any configuration of a target requires per-language mode, use it across every configuration of that target.
 
-Related source files are [compile settings](../crates/rcmake-gen-xcode/src/settings/compile.rs), [source file flags](../crates/rcmake-gen-xcode/src/project/sources.rs), and [target selection](../crates/rcmake-gen-xcode/src/project/targets.rs).
+Related source files are [compile settings](../crates/wefti-gen-xcode/src/settings/compile.rs), [source file flags](../crates/wefti-gen-xcode/src/project/sources.rs), and [target selection](../crates/wefti-gen-xcode/src/project/targets.rs).
 
 ---
 
@@ -565,11 +565,11 @@ Related source files are [compile settings](../crates/rcmake-gen-xcode/src/setti
 
 Accepted.
 
-Emit an install strip action only for executables, shared libraries, and module libraries, and only when `CMAKE_STRIP` is not false according to `rcmake_base::truth::is_off`. Values such as `""`, `OFF`, `NOTFOUND`, or `strip-NOTFOUND` produce no strip action, so `rcmake` never writes an `execute_process()` call with an empty or missing program.
+Emit an install strip action only for executables, shared libraries, and module libraries, and only when `CMAKE_STRIP` is not false according to `wefti_base::truth::is_off`. Values such as `""`, `OFF`, `NOTFOUND`, or `strip-NOTFOUND` produce no strip action, so `wefti` never writes an `execute_process()` call with an empty or missing program.
 
 The install script invokes the strip command only when `CMAKE_INSTALL_DO_STRIP` is true and the installed file exists and is not a symbolic link. On Darwin, pass `-x` for libraries, and pass `-u -r` for executables only after a bounded probe identifies the configured program as Apple `strip`.
 
-Related source files are [strip action](../crates/rcmake-resolve/src/lower/install/strip.rs) and [install script rendering](../crates/rcmake-gen-common/src/install_script/strip.rs).
+Related source files are [strip action](../crates/wefti-resolve/src/lower/install/strip.rs) and [install script rendering](../crates/wefti-gen-common/src/install_script/strip.rs).
 
 ---
 
@@ -591,16 +591,16 @@ Accepted.
 
 | Crate | Version | Licence | Used by | Decision |
 | --- | --- | --- | --- | --- |
-| `crc32fast` | `1.5.5` | `MIT OR Apache-2.0` | `rcmake-archive` | Calculate CRC-32 checksums for ZIP entries and 7-Zip PPMd data. `flate2`, `zip`, and `sevenz-rust2` already pull in this crate, so it adds no new code to the graph. |
-| `process-wrap` | `10.0.2` | `Apache-2.0 OR MIT` | `rcmake-host`, Windows only | Assign each child process to a job object while suspended and terminate the job at the pipeline deadline. Enable only the `std` and `job-object` features. |
-| `similar` | `2.7.0` | `Apache-2.0` | `rcmake-harness` only | Display line differences when harness output differs from oracle output. Release binaries exclude this crate. |
-| `tempfile` | `3.27.0` | `MIT OR Apache-2.0` | `rcmake-host` (Unix and Windows), `rcmake-harness` | Create anonymous scratch files and unique temporary directories with safe permissions, including isolated sandboxes in the harness. |
-| `winapi-util` | `0.1.11` | `Unlicense OR MIT` | `rcmake-host`, Windows only | Read file identities and the computer name through safe wrappers under the MIT option. |
-| `winreg` | `0.56.0` | `MIT` | `rcmake-host`, Windows only | Read the Windows release and build number from the registry with default features disabled. |
+| `crc32fast` | `1.5.5` | `MIT OR Apache-2.0` | `wefti-archive` | Calculate CRC-32 checksums for ZIP entries and 7-Zip PPMd data. `flate2`, `zip`, and `sevenz-rust2` already pull in this crate, so it adds no new code to the graph. |
+| `process-wrap` | `10.0.2` | `Apache-2.0 OR MIT` | `wefti-host`, Windows only | Assign each child process to a job object while suspended and terminate the job at the pipeline deadline. Enable only the `std` and `job-object` features. |
+| `similar` | `2.7.0` | `Apache-2.0` | `wefti-harness` only | Display line differences when harness output differs from oracle output. Release binaries exclude this crate. |
+| `tempfile` | `3.27.0` | `MIT OR Apache-2.0` | `wefti-host` (Unix and Windows), `wefti-harness` | Create anonymous scratch files and unique temporary directories with safe permissions, including isolated sandboxes in the harness. |
+| `winapi-util` | `0.1.11` | `Unlicense OR MIT` | `wefti-host`, Windows only | Read file identities and the computer name through safe wrappers under the MIT option. |
+| `winreg` | `0.56.0` | `MIT` | `wefti-host`, Windows only | Read the Windows release and build number from the registry with default features disabled. |
 
-The Windows crates stay inside `[target.'cfg(windows)'.dependencies]` and provide safe Win32 wrappers so `unsafe_code = "forbid"` holds across every `rcmake` crate. `THIRD_PARTY_NOTICES.md` attributes all six crates.
+The Windows crates stay inside `[target.'cfg(windows)'.dependencies]` and provide safe Win32 wrappers so `unsafe_code = "forbid"` holds across every `wefti` crate. `THIRD_PARTY_NOTICES.md` attributes all six crates.
 
-Related source files are [host manifest](../crates/rcmake-host/Cargo.toml), [archive manifest](../crates/rcmake-archive/Cargo.toml), [harness manifest](../crates/rcmake-harness/Cargo.toml), and [prior art](PRIOR_ART.md).
+Related source files are [host manifest](../crates/wefti-host/Cargo.toml), [archive manifest](../crates/wefti-archive/Cargo.toml), [harness manifest](../crates/wefti-harness/Cargo.toml), and [prior art](PRIOR_ART.md).
 
 ---
 
@@ -608,20 +608,20 @@ Related source files are [host manifest](../crates/rcmake-host/Cargo.toml), [arc
 
 Accepted. This record applies from the change that sets `panic = "abort"` in `[profile.release]` and adds the abort hooks below.
 
-Building release binaries with `panic = "abort"` removes unwind tables and landing pads, shrinking the release `rcmake` binary by 3.29 MiB (18.8%). No production path depends on unwinding for correct output, because `AGENTS.md` forbids panics on reachable input paths and every `catch_unwind` or `join` error handler guards only against internal bugs.
+Building release binaries with `panic = "abort"` removes unwind tables and landing pads, shrinking the release `wefti` binary by 3.29 MiB (18.8%). No production path depends on unwinding for correct output, because `AGENTS.md` forbids panics on reachable input paths and every `catch_unwind` or `join` error handler guards only against internal bugs.
 
 Set `panic = "abort"` in `[profile.release]`. `[profile.release-dev]` and `[profile.size-probe]` inherit that setting, and `[profile.wasm-release]` already uses it. Keep `panic = "unwind"` in `[profile.dev]` and `[profile.fuzz]`. Cargo always compiles test targets with unwinding, so panic-recovery tests continue to run.
 
-Keep the panic hook in `rcmake` so it writes `rcmake: internal error: <message> (<file>:<line>)` and preserves `RUST_BACKTRACE` behavior. Under `cfg(panic = "abort")`, the hook then writes `CMake Internal Error (please report a bug)` and exits with code 1, matching the unwind path. Install the same hook in `rcmake-lsp` so a panic never terminates with a bare `SIGABRT` (exit code 134) and no diagnostic. Retain the existing `catch_unwind` wrappers so tests and embedders that unwind remain protected.
+Keep the panic hook in `wefti` so it writes `wefti: internal error: <message> (<file>:<line>)` and preserves `RUST_BACKTRACE` behavior. Under `cfg(panic = "abort")`, the hook then writes `CMake Internal Error (please report a bug)` and exits with code 1, matching the unwind path. Install the same hook in `wefti-lsp` so a panic never terminates with a bare `SIGABRT` (exit code 134) and no diagnostic. Retain the existing `catch_unwind` wrappers so tests and embedders that unwind remain protected.
 
 ### Consequences
 
-- An internal bug in a worker thread now terminates the whole process with an internal error instead of recovering quietly in the configure probe pool, platform query prefetch, fetch prefetch pool, install workers, or ctest scheduler. After a worker bug, `ctest` stops without printing a summary or XML report, and an editor restarts `rcmake-lsp` if its evaluation thread panics.
+- An internal bug in a worker thread now terminates the whole process with an internal error instead of recovering quietly in the configure probe pool, platform query prefetch, fetch prefetch pool, install workers, or ctest scheduler. After a worker bug, `ctest` stops without printing a summary or XML report, and an editor restarts `wefti-lsp` if its evaluation thread panics.
 - File locks use OS locks (`std::fs::File::lock` and `try_lock`), which the OS releases on process exit, so an abort never leaves a stale lock blocking the next run.
 - The next run cleans up probe scratch directories. Store staging files, cpack scratch directories, and running child processes can remain after an abort, just as they do after `SIGKILL`.
 - Stack overflows and out-of-memory errors abort under both panic strategies.
 
-Related source files are [workspace profiles](../Cargo.toml), [CLI entry point](../crates/rcmake-cli/src/main.rs), [LSP entry point](../crates/rcmake-lsp/src/main.rs), [probe pool](../crates/rcmake-commands/src/configure/probe_pool.rs), [platform query prefetch](../crates/rcmake-commands/src/configure/platform_queries/prefetch.rs), [fetch pool](../crates/rcmake-fetch/src/pool.rs), [ctest scheduler](../crates/rcmake-ctest/src/schedule.rs), [install workers](../crates/rcmake-cli/src/install/parallel.rs), and [native file locks](../crates/rcmake-host/src/native.rs).
+Related source files are [workspace profiles](../Cargo.toml), [CLI entry point](../crates/wefti-cli/src/main.rs), [LSP entry point](../crates/wefti-lsp/src/main.rs), [probe pool](../crates/wefti-commands/src/configure/probe_pool.rs), [platform query prefetch](../crates/wefti-commands/src/configure/platform_queries/prefetch.rs), [fetch pool](../crates/wefti-fetch/src/pool.rs), [ctest scheduler](../crates/wefti-ctest/src/schedule.rs), [install workers](../crates/wefti-cli/src/install/parallel.rs), and [native file locks](../crates/wefti-host/src/native.rs).
 
 ---
 
@@ -654,17 +654,17 @@ The local store and Git mirror reuse cached data read from the cache root. If an
 - The root must match its own resolved path so operations use the exact path that passed validation.
 - During creation, every component must still resolve to itself before creating the next component below it, blocking newly inserted junctions.
 
-This policy assumes the default profile ACL, which permits access only to the user, administrators, and the system. Because the host cannot inspect ACLs, it cannot detect a profile subtree whose ACL grants write access to other users, so do not point `RCMAKE_CACHE_DIR` at such a subtree. Roots outside the profile, such as a CI workspace on another drive, are refused, so native cache tests on Windows must use a directory inside the profile. The Windows tests run against a simulated host, so native Windows behavior is not directly exercised by the test suite.
+This policy assumes the default profile ACL, which permits access only to the user, administrators, and the system. Because the host cannot inspect ACLs, it cannot detect a profile subtree whose ACL grants write access to other users, so do not point `WEFTI_CACHE_DIR` at such a subtree. Roots outside the profile, such as a CI workspace on another drive, are refused, so native cache tests on Windows must use a directory inside the profile. The Windows tests run against a simulated host, so native Windows behavior is not directly exercised by the test suite.
 
 **WebAssembly.** The WebAssembly build omits the native store and Git mirror, and its virtual host has no other users.
 
-**Remote credentials.** The remote cache client passes its URL, authorization headers, and credentials to `curl` through `curl --config -` on standard input (`rcmake_base::curl::CurlConfig`). Because they never appear on the command line or on disk, the client needs no private directory. Any header value containing a carriage return or line feed is rejected.
+**Remote credentials.** The remote cache client passes its URL, authorization headers, and credentials to `curl` through `curl --config -` on standard input (`wefti_base::curl::CurlConfig`). Because they never appear on the command line or on disk, the client needs no private directory. Any header value containing a carriage return or line feed is rejected.
 
-**Hosts.** `Host::effective_uid`, `Host::create_private_dir`, `Host::metadata_fresh`, and `Host::canonicalize_fresh` provide default implementations so wrapper hosts outside `rcmake-host` keep compiling, while every wrapper host in the workspace forwards them. `MemoHost` reads fresh metadata and canonical paths from its base, and `OverlayHost` captures one consistent snapshot of its base per evaluation. When `effective_uid` returns the default `None`, a POSIX host refuses every private root.
+**Hosts.** `Host::effective_uid`, `Host::create_private_dir`, `Host::metadata_fresh`, and `Host::canonicalize_fresh` provide default implementations so wrapper hosts outside `wefti-host` keep compiling, while every wrapper host in the workspace forwards them. `MemoHost` reads fresh metadata and canonical paths from its base, and `OverlayHost` captures one consistent snapshot of its base per evaluation. When `effective_uid` returns the default `None`, a POSIX host refuses every private root.
 
 Frame footers remain unkeyed SHA-256 digests, because once no other user can write inside or replace the cache root, a key adds no further protection.
 
-Related source files are [private directory checks](../crates/rcmake-store/src/private_dir.rs), [store](../crates/rcmake-store/src/lib.rs), [Git mirror](../crates/rcmake-fetch/src/git.rs), [host trait](../crates/rcmake-host/src/lib.rs), and [memo host](../crates/rcmake-host/src/memo.rs).
+Related source files are [private directory checks](../crates/wefti-store/src/private_dir.rs), [store](../crates/wefti-store/src/lib.rs), [Git mirror](../crates/wefti-fetch/src/git.rs), [host trait](../crates/wefti-host/src/lib.rs), and [memo host](../crates/wefti-host/src/memo.rs).
 
 ---
 
@@ -713,7 +713,7 @@ Nested macros add to the same reservation, and each call releases its share upon
 
 Two limits remain outside these caps. They do not count directory variable snapshots or target and directory properties, and initial cache entries loaded from the command line, startup `CMakeCache.txt`, or evaluator setup use the raw cache API bounded by file-read limits.
 
-Related source files are [limits](../crates/rcmake-base/src/limits.rs), [list budget](../crates/rcmake-base/src/list.rs), [argument expansion](../crates/rcmake-expr/src/expand.rs), [command dispatch](../crates/rcmake-eval/src/interp/dispatch.rs), [foreach](../crates/rcmake-eval/src/flow/foreach.rs), [variable stack](../crates/rcmake-eval/src/scope.rs), [function and macro calls](../crates/rcmake-eval/src/interp/calls.rs), [cache](../crates/rcmake-model/src/lib.rs), and [cache properties](../crates/rcmake-commands/src/policy_misc/properties/set.rs).
+Related source files are [limits](../crates/wefti-base/src/limits.rs), [list budget](../crates/wefti-base/src/list.rs), [argument expansion](../crates/wefti-expr/src/expand.rs), [command dispatch](../crates/wefti-eval/src/interp/dispatch.rs), [foreach](../crates/wefti-eval/src/flow/foreach.rs), [variable stack](../crates/wefti-eval/src/scope.rs), [function and macro calls](../crates/wefti-eval/src/interp/calls.rs), [cache](../crates/wefti-model/src/lib.rs), and [cache properties](../crates/wefti-commands/src/policy_misc/properties/set.rs).
 
 ---
 
@@ -723,7 +723,7 @@ Accepted.
 
 `CMAKE_MAXIMUM_RECURSION_DEPTH` allows up to 20,000 levels, which leaves only 3.3 KB per level on a 64 MiB worker stack. One level of `cmake_language(EVAL CODE)` recursion consumes about 13.8 KB in debug builds and 5.4 KB in release builds. A nested `try_compile` interpreter inherits its caller's depth while pushing its own frames onto the same native stack. Without an explicit stack check, a script raising the depth limit could overflow the native stack and abort the process with a signal.
 
-`rcmake_eval::stack_guard` estimates stack consumption in safe Rust by comparing the integer address of a local variable against the address captured at the start of the active budget. Because Rust does not guarantee exact frame layouts, this measurement is an estimate. `stack_guard::with_budget` installs a lexically scoped budget for a closure, clamping any nested budget to what remains of the outer budget and restoring the outer budget when the closure returns or unwinds. Every interpreter running on the same thread shares that thread's budget.
+`wefti_eval::stack_guard` estimates stack consumption in safe Rust by comparing the integer address of a local variable against the address captured at the start of the active budget. Because Rust does not guarantee exact frame layouts, this measurement is an estimate. `stack_guard::with_budget` installs a lexically scoped budget for a closure, clamping any nested budget to what remains of the outer budget and restoring the outer budget when the closure returns or unwinds. Every interpreter running on the same thread shares that thread's budget.
 
 Two counters cap recursion, and both consult the stack guard.
 
@@ -732,12 +732,12 @@ Two counters cap recursion, and both consult the stack guard.
 
 | Thread | Stack | Budget |
 | --- | --- | --- |
-| `rcmake` worker | 64 MiB | 56 MiB |
+| `wefti` worker | 64 MiB | 56 MiB |
 | Speculative probe worker | 16 MiB | 12 MiB |
 | LSP evaluation | 32 MiB | 24 MiB |
 | API caller thread without a budget | caller's (2 MiB Rust default) | 1 MiB |
 
-In the API case, the caller's thread must have at least 2 MiB of free stack, though a caller with a larger stack can pass a higher budget to `with_budget`. If the `rcmake` worker thread cannot start, `rcmake` prints an internal error and exits with code 1. The main thread never runs the evaluator because its stack size is unknown.
+In the API case, the caller's thread must have at least 2 MiB of free stack, though a caller with a larger stack can pass a higher budget to `with_budget`. If the `wefti` worker thread cannot start, `wefti` prints an internal error and exits with code 1. The main thread never runs the evaluator because its stack size is unknown.
 
 The headroom above each budget reserves space for native recursion between guard checks, covering variable and condition expressions (depth 256), `math` (depth 256), generator expression parsing (depth 256) and evaluation (depth 128), and JSON and syntax parsing. Those reserves are estimates, because only the recursion paths listed in `docs/ARCHITECTURE.md` are directly measured.
 
@@ -745,7 +745,7 @@ On `wasm32` targets a stack address does not measure the call stack, so the buil
 
 `HARD_RECURSION_CEILING` stays at 20,000 because it also bounds per-level heap allocations such as backtrace frames.
 
-Related source files are [stack guard](../crates/rcmake-eval/src/stack_guard.rs), [command dispatch](../crates/rcmake-eval/src/interp/dispatch.rs), [block bodies](../crates/rcmake-eval/src/flow/mod.rs), [CLI entry point](../crates/rcmake-cli/src/main.rs), [probe pool](../crates/rcmake-commands/src/configure/probe_pool.rs), [API runner](../crates/rcmake-api/src/runner.rs), [WebAssembly entry point](../crates/rcmake-wasm/src/project.rs), and [LSP evaluation thread](../crates/rcmake-lsp/src/stdio_eval.rs).
+Related source files are [stack guard](../crates/wefti-eval/src/stack_guard.rs), [command dispatch](../crates/wefti-eval/src/interp/dispatch.rs), [block bodies](../crates/wefti-eval/src/flow/mod.rs), [CLI entry point](../crates/wefti-cli/src/main.rs), [probe pool](../crates/wefti-commands/src/configure/probe_pool.rs), [API runner](../crates/wefti-api/src/runner.rs), [WebAssembly entry point](../crates/wefti-wasm/src/project.rs), and [LSP evaluation thread](../crates/wefti-lsp/src/stdio_eval.rs).
 
 ---
 
@@ -765,9 +765,9 @@ ADR-020 originally disabled configure replay whenever a build used a toolchain f
 
 Replace those broad disables with setup spans and setup checkpoints inside the replay manifest. Setup covers toolchain files, system and compiler determination modules, project include hooks, dependency providers, configure presets, `-C` scripts, and `PreLoad.cmake`. Setup always executes live on every configure. Replay never consumes a recorded listfile while a setup span is open, before the first outer `project()` call succeeds, or after any difference in setup inputs or setup checkpoints.
 
-Each time an outermost setup span closes, `rcmake` computes a setup checkpoint digest over the observable interpreter state, including effective cache entries, variables, environment reads, and scripted command overrides, and compares it against the checkpoint at the same position in the previous successful configure. A difference disables replay hits for the rest of the run while keeping earlier valid hits intact. Leaf replay also restores `record_source_order` deltas and invalidates recorded regions when `if(COMMAND ...)` observes a scripted wrapper such as a `vcpkg` toolchain override. Setting `RCMAKE_REPLAY_SETUP=0` restores the earlier setup gates as an explicit escape hatch.
+Each time an outermost setup span closes, `wefti` computes a setup checkpoint digest over the observable interpreter state, including effective cache entries, variables, environment reads, and scripted command overrides, and compares it against the checkpoint at the same position in the previous successful configure. A difference disables replay hits for the rest of the run while keeping earlier valid hits intact. Leaf replay also restores `record_source_order` deltas and invalidates recorded regions when `if(COMMAND ...)` observes a scripted wrapper such as a `vcpkg` toolchain override. Setting `WEFTI_REPLAY_SETUP=0` restores the earlier setup gates as an explicit escape hatch.
 
-Related source files are [setup replay](../crates/rcmake-eval/src/journal/setup.rs), [setup inputs](../crates/rcmake-eval/src/journal/inputs.rs), [replay activation](../crates/rcmake-eval/src/journal/activate.rs), [speed settings](../crates/rcmake-cli/src/configure/speed.rs), and [preload execution](../crates/rcmake-cli/src/configure/preloads.rs).
+Related source files are [setup replay](../crates/wefti-eval/src/journal/setup.rs), [setup inputs](../crates/wefti-eval/src/journal/inputs.rs), [replay activation](../crates/wefti-eval/src/journal/activate.rs), [speed settings](../crates/wefti-cli/src/configure/speed.rs), and [preload execution](../crates/wefti-cli/src/configure/preloads.rs).
 
 ---
 
@@ -775,13 +775,13 @@ Related source files are [setup replay](../crates/rcmake-eval/src/journal/setup.
 
 Accepted on 2026-11-27.
 
-Add `crates/rcmake-ccmake` to provide an interactive terminal cache editor matching CMake 4.5.1 `ccmake` in pure safe Rust (`#![forbid(unsafe_code)]`) with no `ncurses` dependency. On macOS and Linux, the binary ships as a `ccmake` symlink to `rcmake` and as `rcmake ccmake`, which also populates `CMAKE_EDIT_COMMAND` and enables `edit_cache` build targets.
+Add `crates/wefti-ccmake` to provide an interactive terminal cache editor matching CMake 4.5.1 `ccmake` in pure safe Rust (`#![forbid(unsafe_code)]`) with no `ncurses` dependency. On macOS and Linux, the binary ships as a `ccmake` symlink to `wefti` and as `wefti ccmake`, which also populates `CMAKE_EDIT_COMMAND` and enables `edit_cache` build targets.
 
 The terminal crate isolates all OS terminal input and output behind a `Terminal` trait (`rustix::termios` raw mode with pre-armed restoration on exit or panic) and all CMake state behind a `CacheDriver` trait so the state machine, VT100 and xterm key decoder, and double-buffered cell renderer test deterministically without a live TTY.
 
-In `rcmake-cli`, `ccmake` splits configure and generate into two distinct phases using `configure::configure_only` and `RetainedConfigure::generate`. Pressing `c` saves queued edits to `CMakeCache.txt` and runs configure without writing build files, and pressing `g` generates from the retained configure session once no new cache entries remain. `CaptureHost` routes diagnostics and inherited child process streams into a bounded scrollback buffer (4 MiB and 16,384 lines) and binds inherited child standard input to the null device so child processes cannot corrupt the screen. ADR-049 adds the Windows console backend.
+In `wefti-cli`, `ccmake` splits configure and generate into two distinct phases using `configure::configure_only` and `RetainedConfigure::generate`. Pressing `c` saves queued edits to `CMakeCache.txt` and runs configure without writing build files, and pressing `g` generates from the retained configure session once no new cache entries remain. `CaptureHost` routes diagnostics and inherited child process streams into a bounded scrollback buffer (4 MiB and 16,384 lines) and binds inherited child standard input to the null device so child processes cannot corrupt the screen. ADR-049 adds the Windows console backend.
 
-Related source files are [ccmake library](../crates/rcmake-ccmake/src/lib.rs), [TUI state machine](../crates/rcmake-ccmake/src/app.rs), [native Unix terminal](../crates/rcmake-ccmake/src/terminal/native.rs), and [CLI ccmake driver](../crates/rcmake-cli/src/ccmake.rs).
+Related source files are [ccmake library](../crates/wefti-ccmake/src/lib.rs), [TUI state machine](../crates/wefti-ccmake/src/app.rs), [native Unix terminal](../crates/wefti-ccmake/src/terminal/native.rs), and [CLI ccmake driver](../crates/wefti-cli/src/ccmake.rs).
 
 ---
 
@@ -789,15 +789,15 @@ Related source files are [ccmake library](../crates/rcmake-ccmake/src/lib.rs), [
 
 Accepted on 2026-11-27.
 
-Add `crates/rcmake-dap` (`#![forbid(unsafe_code)]`) and `rcmake_eval::debug::DebugHook` to implement CMake 4.5.1 `--debugger`, `--debugger-pipe`, and `--debugger-dap-log` for configure and `-P` script runs.
+Add `crates/wefti-dap` (`#![forbid(unsafe_code)]`) and `wefti_eval::debug::DebugHook` to implement CMake 4.5.1 `--debugger`, `--debugger-pipe`, and `--debugger-dap-log` for configure and `-P` script runs.
 
 Each top-level invocation owns at most one `DebugServer` session started after `-C` and `PreLoad.cmake` finish in configure mode, or before script execution in `-P` mode. Every top-level interpreter attaches a hook from that session while nested `try_compile` interpreters stay unattached. The evaluator checks an inline optional hook so unattached runs incur negligible overhead, and incremental replay turns off whenever the debugger is active so breakpoints always hit live execution.
 
-Because the connected client is untrusted, `rcmake-dap` uses a dedicated nonblocking outbound writer thread, bounded wire frames (1 KiB header, 16 MiB body), compact-JSON response budgets (8 MiB), bounded breakpoints, and canonical source-key breakpoint calibration. On macOS and Linux, `UnixEndpoint` listens on a Unix domain socket and removes the socket path after accepting the client. ADR-050 supersedes the original Windows deferral and adds named-pipe transport.
+Because the connected client is untrusted, `wefti-dap` uses a dedicated nonblocking outbound writer thread, bounded wire frames (1 KiB header, 16 MiB body), compact-JSON response budgets (8 MiB), bounded breakpoints, and canonical source-key breakpoint calibration. On macOS and Linux, `UnixEndpoint` listens on a Unix domain socket and removes the socket path after accepting the client. ADR-050 supersedes the original Windows deferral and adds named-pipe transport.
 
 Amended on 2026-11-28 by ADR-050. Windows builds now have a named-pipe transport, report `"debugger": true` in `-E capabilities`, and accept the `--debugger*` options.
 
-Related source files are [DAP server](../crates/rcmake-dap/src/lib.rs), [DAP session](../crates/rcmake-dap/src/session.rs), [response budgets](../crates/rcmake-dap/src/budget.rs), [breakpoints](../crates/rcmake-dap/src/breakpoints.rs), [Unix socket transport](../crates/rcmake-dap/src/transport/unix.rs), and [CLI debugger lifecycle](../crates/rcmake-cli/src/debugger.rs).
+Related source files are [DAP server](../crates/wefti-dap/src/lib.rs), [DAP session](../crates/wefti-dap/src/session.rs), [response budgets](../crates/wefti-dap/src/budget.rs), [breakpoints](../crates/wefti-dap/src/breakpoints.rs), [Unix socket transport](../crates/wefti-dap/src/transport/unix.rs), and [CLI debugger lifecycle](../crates/wefti-cli/src/debugger.rs).
 
 ---
 
@@ -805,27 +805,27 @@ Related source files are [DAP server](../crates/rcmake-dap/src/lib.rs), [DAP ses
 
 Accepted on 2026-11-27.
 
-Extend `crates/rcmake-cpack` (updating ADR-010) with native installer generators for macOS `productbuild`, Windows `WIX` (supporting both WiX v3 `candle` with `light` and WiX v4 `wix build`), and cross-platform `NSIS`, `NSIS64`, and Qt Installer Framework (`IFW`). All five share `gen/installer.rs`, which validates component dependency graphs and group hierarchies iteratively (depth cap 256), parses XML under strict node, depth, and byte limits while forbidding DTDs and external entities, verifies post-hook staged payload containment against pre-hook canonical roots, redacts secrets before writing tool logs, and publishes final installers and checksums atomically under per-package locks with rollback on rename failure. External installer tools honor an optional `RCMAKE_CPACK_TOOL_TIMEOUT` override.
+Extend `crates/wefti-cpack` (updating ADR-010) with native installer generators for macOS `productbuild`, Windows `WIX` (supporting both WiX v3 `candle` with `light` and WiX v4 `wix build`), and cross-platform `NSIS`, `NSIS64`, and Qt Installer Framework (`IFW`). All five share `gen/installer.rs`, which validates component dependency graphs and group hierarchies iteratively (depth cap 256), parses XML under strict node, depth, and byte limits while forbidding DTDs and external entities, verifies post-hook staged payload containment against pre-hook canonical roots, redacts secrets before writing tool logs, and publishes final installers and checksums atomically under per-package locks with rollback on rename failure. External installer tools honor an optional `WEFTI_CPACK_TOOL_TIMEOUT` override.
 
-Complete GPU and Apple language lowering in `crates/rcmake-resolve`. CUDA supports NVCC and Clang toolkits, architecture policy validation, separable compilation, and explicit device-link steps. HIP supports AMD ROCm `--offload-arch`, SPIR-V, and NVIDIA platform targeting alongside language runtime libraries. Swift implements `CMP0157` split compilation (`wholemodule`, `singlefile`, and `incremental`), `CMP0195`, `CMP0215`, `CMP0216`, output file maps, target-level module command flags, multi-edge Ninja lowering, and Xcode settings.
+Complete GPU and Apple language lowering in `crates/wefti-resolve`. CUDA supports NVCC and Clang toolkits, architecture policy validation, separable compilation, and explicit device-link steps. HIP supports AMD ROCm `--offload-arch`, SPIR-V, and NVIDIA platform targeting alongside language runtime libraries. Swift implements `CMP0157` split compilation (`wholemodule`, `singlefile`, and `incremental`), `CMP0195`, `CMP0215`, `CMP0216`, output file maps, target-level module command flags, multi-edge Ninja lowering, and Xcode settings.
 
-Related source files are [CPack installer core](../crates/rcmake-cpack/src/gen/installer.rs), [productbuild](../crates/rcmake-cpack/src/gen/productbuild.rs), [NSIS](../crates/rcmake-cpack/src/gen/nsis.rs), [WiX](../crates/rcmake-cpack/src/gen/wix/mod.rs), [IFW](../crates/rcmake-cpack/src/gen/ifw.rs), [CUDA lowering](../crates/rcmake-resolve/src/lower/cuda.rs), [HIP lowering](../crates/rcmake-resolve/src/lower/hip.rs), and [Swift lowering](../crates/rcmake-resolve/src/lower/swift.rs).
+Related source files are [CPack installer core](../crates/wefti-cpack/src/gen/installer.rs), [productbuild](../crates/wefti-cpack/src/gen/productbuild.rs), [NSIS](../crates/wefti-cpack/src/gen/nsis.rs), [WiX](../crates/wefti-cpack/src/gen/wix/mod.rs), [IFW](../crates/wefti-cpack/src/gen/ifw.rs), [CUDA lowering](../crates/wefti-resolve/src/lower/cuda.rs), [HIP lowering](../crates/wefti-resolve/src/lower/hip.rs), and [Swift lowering](../crates/wefti-resolve/src/lower/swift.rs).
 
 ---
 
-## ADR-043 Expanded explain queries and diff-config in rcmake-buildinfo
+## ADR-043 Expanded explain queries and diff-config in wefti-buildinfo
 
 Accepted on 2026-11-27.
 
-Expand native `rcmake explain` with three additional diagnostic modes that evaluate the project in an in-memory overlay without spawning external processes or writing to the build directory.
+Expand native `wefti explain` with three additional diagnostic modes that evaluate the project in an in-memory overlay without spawning external processes or writing to the build directory.
 
 1. **Typed provenance filters.** `--flag`, `--define`, `--include`, and `--dep` isolate specific compile flags, preprocessor definitions, include directories, or link and order-only dependency paths (bounded at 16 paths, depth 32, and 20,000 edges) for a target and optional configuration.
-2. **Package search diagnosis.** `rcmake explain --find <pkg>` and `rcmake explain why-not <pkg>` report why `find_package()` succeeded or rejected candidates, reading `CMakeFiles/rcmake/find-trace.v1.json` saved by native configures when fresh or re-evaluating in memory otherwise, plus bounded near-miss directory probes.
-3. **Generator expression evaluation.** `rcmake explain --eval <expr>` and `rcmake explain <target> --eval-property <prop>` evaluate expressions across configurations with explicit language, link, directory, and cross-config context overrides and optional step traces.
+2. **Package search diagnosis.** `wefti explain --find <pkg>` and `wefti explain why-not <pkg>` report why `find_package()` succeeded or rejected candidates, reading `CMakeFiles/wefti/find-trace.v1.json` saved by native configures when fresh or re-evaluating in memory otherwise, plus bounded near-miss directory probes.
+3. **Generator expression evaluation.** `wefti explain --eval <expr>` and `wefti explain <target> --eval-property <prop>` evaluate expressions across configurations with explicit language, link, directory, and cross-config context overrides and optional step traces.
 
-Add `crates/rcmake-buildinfo` (`#![forbid(unsafe_code)]`) to read File API replies, `CMakeCache.txt`, `compile_commands.json`, and saved native find traces through `Host` with strict byte, depth, and containment limits, never invoking `cmake`. `rcmake diff-config` uses `rcmake-buildinfo` to compare any two build trees created by `cmake` or `rcmake` across six sections (`targets`, `compile`, `link`, `toolchain`, `packages`, and `cache`). Each section tracks evidence completeness so missing File API data returns exit code 2 instead of claiming parity, and `rcmake diff-config --prepare` writes the four stateless File API query files into target build trees.
+Add `crates/wefti-buildinfo` (`#![forbid(unsafe_code)]`) to read File API replies, `CMakeCache.txt`, `compile_commands.json`, and saved native find traces through `Host` with strict byte, depth, and containment limits, never invoking `cmake`. `wefti diff-config` uses `wefti-buildinfo` to compare any two build trees created by `cmake` or `wefti` across six sections (`targets`, `compile`, `link`, `toolchain`, `packages`, and `cache`). Each section tracks evidence completeness so missing File API data returns exit code 2 instead of claiming parity, and `wefti diff-config --prepare` writes the four stateless File API query files into target build trees.
 
-Related source files are [buildinfo crate](../crates/rcmake-buildinfo/src/lib.rs), [diff engine](../crates/rcmake-buildinfo/src/diff.rs), [explain command](../crates/rcmake-cli/src/explain_cmd.rs), [explain find](../crates/rcmake-cli/src/explain_cmd/find.rs), [explain eval](../crates/rcmake-cli/src/explain_cmd/eval.rs), [diff-config command](../crates/rcmake-cli/src/diff_config_cmd.rs), and [saved find traces](../crates/rcmake-cli/src/configure/find_hints.rs).
+Related source files are [buildinfo crate](../crates/wefti-buildinfo/src/lib.rs), [diff engine](../crates/wefti-buildinfo/src/diff.rs), [explain command](../crates/wefti-cli/src/explain_cmd.rs), [explain find](../crates/wefti-cli/src/explain_cmd/find.rs), [explain eval](../crates/wefti-cli/src/explain_cmd/eval.rs), [diff-config command](../crates/wefti-cli/src/diff_config_cmd.rs), and [saved find traces](../crates/wefti-cli/src/configure/find_hints.rs).
 
 ---
 
@@ -833,13 +833,13 @@ Related source files are [buildinfo crate](../crates/rcmake-buildinfo/src/lib.rs
 
 Accepted on 2026-11-27.
 
-Add `rcmake_syntax::concrete` to produce a flat, contiguous byte-covering token stream (`0..src.len()`) paired with strict `ListFile` command associations. It preserves leading UTF-8 BOMs, horizontal space, physical newlines, and line or bracket comments while keeping the runtime evaluator parser unchanged.
+Add `wefti_syntax::concrete` to produce a flat, contiguous byte-covering token stream (`0..src.len()`) paired with strict `ListFile` command associations. It preserves leading UTF-8 BOMs, horizontal space, physical newlines, and line or bracket comments while keeping the runtime evaluator parser unchanged.
 
-Add `crates/rcmake-language-tools` (`#![forbid(unsafe_code)]`) to own `.rcmake.toml` configuration (a bounded TOML subset covering `[fmt]`, `[lint]`, `[lint.severity]`, and `exclude` patterns), bounded file discovery, atomic checked writes that refuse in-place symbolic link overwrites, lossless formatting (`rcmake fmt`), and 8 static lint rules (`rcmake lint`). ADR-060 later extends the set to 12 rules with automatic fixes. Every formatting edit modifies only whitespace and optional command identifier case and must pass independent pre-write verification of AST equivalence, protected token bytes, and comment attachment. `rcmake lint` supports `--sarif`, `--list-rules`, `--deny-warnings`, `.rcmake.toml` overrides, and `# rcmake-lint: disable=<rule>` one-command directives.
+Add `crates/wefti-language-tools` (`#![forbid(unsafe_code)]`) to own `.wefti.toml` configuration (a bounded TOML subset covering `[fmt]`, `[lint]`, `[lint.severity]`, and `exclude` patterns), bounded file discovery, atomic checked writes that refuse in-place symbolic link overwrites, lossless formatting (`wefti fmt`), and 8 static lint rules (`wefti lint`). ADR-060 later extends the set to 12 rules with automatic fixes. Every formatting edit modifies only whitespace and optional command identifier case and must pass independent pre-write verification of AST equivalence, protected token bytes, and comment attachment. `wefti lint` supports `--sarif`, `--list-rules`, `--deny-warnings`, `.wefti.toml` overrides, and `# wefti-lint: disable=<rule>` one-command directives.
 
-Wire both the lossless formatter and static linter directly into `crates/rcmake-lsp` so editors and CLI tools produce identical formatting bytes and lint diagnostics. The language server resolves the nearest `.rcmake.toml` inside the workspace root, falls back to editor `tabSize` and `insertSpaces` only when `indent_width` is unset, watches `.rcmake.toml` and statically included project files, warns on malformed configuration, and accepts `-h`, `--help`, `-V`, `--version`, `--stdio`, and `--clientProcessId=<pid>`.
+Wire both the lossless formatter and static linter directly into `crates/wefti-lsp` so editors and CLI tools produce identical formatting bytes and lint diagnostics. The language server resolves the nearest `.wefti.toml` inside the workspace root, falls back to editor `tabSize` and `insertSpaces` only when `indent_width` is unset, watches `.wefti.toml` and statically included project files, warns on malformed configuration, and accepts `-h`, `--help`, `-V`, `--version`, `--stdio`, and `--clientProcessId=<pid>`.
 
-Related source files are [concrete syntax](../crates/rcmake-syntax/src/concrete.rs), [config parser](../crates/rcmake-language-tools/src/config.rs), [formatter](../crates/rcmake-language-tools/src/fmt/mod.rs), [linter](../crates/rcmake-language-tools/src/lint/mod.rs), [fmt CLI](../crates/rcmake-cli/src/fmt_cmd.rs), [lint CLI](../crates/rcmake-cli/src/lint_cmd.rs), [LSP server](../crates/rcmake-lsp/src/server.rs), and [LSP CLI](../crates/rcmake-lsp/src/cli.rs).
+Related source files are [concrete syntax](../crates/wefti-syntax/src/concrete.rs), [config parser](../crates/wefti-language-tools/src/config.rs), [formatter](../crates/wefti-language-tools/src/fmt/mod.rs), [linter](../crates/wefti-language-tools/src/lint/mod.rs), [fmt CLI](../crates/wefti-cli/src/fmt_cmd.rs), [lint CLI](../crates/wefti-cli/src/lint_cmd.rs), [LSP server](../crates/wefti-lsp/src/server.rs), and [LSP CLI](../crates/wefti-lsp/src/cli.rs).
 
 ---
 
@@ -847,13 +847,13 @@ Related source files are [concrete syntax](../crates/rcmake-syntax/src/concrete.
 
 Accepted on 2026-11-27.
 
-Keep the clean-room runtime firewall intact by placing all upstream oracle execution for `rcmake verify` inside an isolated companion binary, `rcmake-verify`, built from `crates/rcmake-harness`. `rcmake verify` parses and validates configure-only arguments, resolves `--oracle` (falling back to `RCMAKE_ORACLE_CMAKE`), rewrites source-relative paths, rejects non-configure actions and external output redirects, and pipes a typed JSON request to the sibling `rcmake-verify` binary over standard input. `rcmake-cli` never discovers or executes upstream `cmake`.
+Keep the clean-room runtime firewall intact by placing all upstream oracle execution for `wefti verify` inside an isolated companion binary, `wefti-verify`, built from `crates/wefti-harness`. `wefti verify` parses and validates configure-only arguments, resolves `--oracle` (falling back to `WEFTI_ORACLE_CMAKE`), rewrites source-relative paths, rejects non-configure actions and external output redirects, and pipes a typed JSON request to the sibling `wefti-verify` binary over standard input. `wefti-cli` never discovers or executes upstream `cmake`.
 
-`rcmake-verify` rejects recursive `rcmake` oracles, requires CMake 4.5.1 for a parity verdict, stages pristine source copies (skipping VCS metadata and nested build trees) into a private scratch directory with isolated environments, runs both engines under a shared configurable deadline (`--timeout` or `RCMAKE_VERIFY_TIMEOUT`), and compares configure exit status, File API codemodel, `CMakeCache.txt`, `compile_commands.json`, and Ninja dry-run output.
+`wefti-verify` rejects recursive `wefti` oracles, requires CMake 4.5.1 for a parity verdict, stages pristine source copies (skipping VCS metadata and nested build trees) into a private scratch directory with isolated environments, runs both engines under a shared configurable deadline (`--timeout` or `WEFTI_VERIFY_TIMEOUT`), and compares configure exit status, File API codemodel, `CMakeCache.txt`, `compile_commands.json`, and Ninja dry-run output.
 
-In native mode only, add multi-configuration `compile_commands.json` export (`--export-compile-commands` or `CMAKE_EXPORT_COMPILE_COMMANDS`) for `Ninja Multi-Config`, `Xcode`, and `Visual Studio`. `crates/rcmake-gen-common/src/compile_commands_native.rs` publishes per-configuration `compile_commands_<Config>.json` files alongside the default root `compile_commands.json` atomically under a lock and tracks owned file digests in `CMakeFiles/rcmake/compile-commands-v1.json` so externally modified files are never overwritten or retired. Compatibility mode remains untouched.
+In native mode only, add multi-configuration `compile_commands.json` export (`--export-compile-commands` or `CMAKE_EXPORT_COMPILE_COMMANDS`) for `Ninja Multi-Config`, `Xcode`, and `Visual Studio`. `crates/wefti-gen-common/src/compile_commands_native.rs` publishes per-configuration `compile_commands_<Config>.json` files alongside the default root `compile_commands.json` atomically under a lock and tracks owned file digests in `CMakeFiles/wefti/compile-commands-v1.json` so externally modified files are never overwritten or retired. Compatibility mode remains untouched.
 
-Related source files are [verify launcher](../crates/rcmake-cli/src/verify_cmd.rs), [verify companion](../crates/rcmake-harness/src/verify/mod.rs), [native multi-config compile database](../crates/rcmake-gen-common/src/compile_commands_native.rs), and [generator dispatch](../crates/rcmake-cli/src/generate.rs).
+Related source files are [verify launcher](../crates/wefti-cli/src/verify_cmd.rs), [verify companion](../crates/wefti-harness/src/verify/mod.rs), [native multi-config compile database](../crates/wefti-gen-common/src/compile_commands_native.rs), and [generator dispatch](../crates/wefti-cli/src/generate.rs).
 
 ---
 
@@ -861,13 +861,13 @@ Related source files are [verify launcher](../crates/rcmake-cli/src/verify_cmd.r
 
 Accepted on 2026-11-27.
 
-Every native configure that completes generation publishes a drift receipt at `CMakeFiles/rcmake/toolchain-inputs-v1.json` recording `CMAKE_TOOLCHAIN_FILE` (path, resolved file, and SHA-256), cache and environment `CMAKE_PREFIX_PATH` lists, and each enabled language's compiler binary, SHA-256 digest, launcher, ID, and version. Subsequent native configures compare current inputs against the receipt and warn on changed fields. The baseline advances only on fresh configures or when `enable_language()` writes a fresh native identification record during that run, so stale compiler results stay visible until re-identified. `rcmake doctor -B <dir>` evaluates the receipt without running compilers or project code.
+Every native configure that completes generation publishes a drift receipt at `CMakeFiles/wefti/toolchain-inputs-v1.json` recording `CMAKE_TOOLCHAIN_FILE` (path, resolved file, and SHA-256), cache and environment `CMAKE_PREFIX_PATH` lists, and each enabled language's compiler binary, SHA-256 digest, launcher, ID, and version. Subsequent native configures compare current inputs against the receipt and warn on changed fields. The baseline advances only on fresh configures or when `enable_language()` writes a fresh native identification record during that run, so stale compiler results stay visible until re-identified. `wefti doctor -B <dir>` evaluates the receipt without running compilers or project code.
 
-Add `rcmake cache export <file>` and `rcmake cache import <file> [--sha256 <hex>]` for sharing compiler probe caches across machines and CI jobs. Both commands use a strict deterministic gzip tar profile (`manifest.json`, `entries/<hex>`, and `blobs/<hex>`) with pre-allocation archive, tar, member, decoded-entry, and blob budgets. Export validates the finished archive before atomically replacing the destination outside the cache root.
+Add `wefti cache export <file>` and `wefti cache import <file> [--sha256 <hex>]` for sharing compiler probe caches across machines and CI jobs. Both commands use a strict deterministic gzip tar profile (`manifest.json`, `entries/<hex>`, and `blobs/<hex>`) with pre-allocation archive, tar, member, decoded-entry, and blob budgets. Export validates the finished archive before atomically replacing the destination outside the cache root.
 
 Import separates trusted and untrusted archives by `--sha256`. A matching 64-hex-digit digest from a trusted producer publishes verified entries and blobs into the live probe cache without replacing valid local entries. Without `--sha256`, entries are staged outside the live cache as untrusted candidates that never cause cache hits and can only repair missing blobs of matching local entries.
 
-Related source files are [drift tracker](../crates/rcmake-cli/src/drift.rs), [cache and doctor CLI](../crates/rcmake-cli/src/probe_cache.rs), [portable archive format](../crates/rcmake-archive/src/portable.rs), [portable store exchange](../crates/rcmake-store/src/portable.rs), and [caching guide](CACHING.md).
+Related source files are [drift tracker](../crates/wefti-cli/src/drift.rs), [cache and doctor CLI](../crates/wefti-cli/src/probe_cache.rs), [portable archive format](../crates/wefti-archive/src/portable.rs), [portable store exchange](../crates/wefti-store/src/portable.rs), and [caching guide](CACHING.md).
 
 ---
 
@@ -875,11 +875,11 @@ Related source files are [drift tracker](../crates/rcmake-cli/src/drift.rs), [ca
 
 Accepted on 2026-11-27.
 
-Supersede the second `--version` line recorded in ADR-005 so every CLI tool, test, and document agrees on one format. Each CMake-persona entry point (`cmake`, `ccmake`, `ctest`, `cpack`, and `rcmake`) prints `<tool> version 4.5.1\nrcmake <package-version>\n` derived from `rcmake_base::CMAKE_VERSION_STR` and `CARGO_PKG_VERSION` (`rcmake 0.2.0` for `v0.2.0`), while `--version=json-v1` conforms to CMake 4.5.1 schema 1.0. Companion entry points report `rcmake-lsp <package-version> (CMake 4.5.1 language)` and `rcmake-verify <package-version>`.
+Supersede the second `--version` line recorded in ADR-005 so every CLI tool, test, and document agrees on one format. Each CMake-persona entry point (`cmake`, `ccmake`, `ctest`, `cpack`, and `wefti`) prints `<tool> version 4.5.1\nwefti <package-version>\n` derived from `wefti_base::CMAKE_VERSION_STR` and `CARGO_PKG_VERSION` (`wefti 0.2.0` for `v0.2.0`), while `--version=json-v1` conforms to CMake 4.5.1 schema 1.0. Companion entry points report `wefti-lsp <package-version> (CMake 4.5.1 language)` and `wefti-verify <package-version>`.
 
-Preserve the active persona during build-time regeneration (`--regenerate-during-build`). Previously, `new_interp_with_paths` always substituted a sibling `cmake` symlink into `CMAKE_COMMAND`, causing `ninja` or `make` to re-invoke a native `rcmake` build tree under the compatibility persona. That silently disabled incremental replay, native multi-configuration compile database updates, drift receipt advancement, and find trace updates. Keeping `CMAKE_COMMAND` on `rcmake` for `Persona::Native` while keeping compatibility mode and `RCMAKE_ORACLE_MODE=1` on `cmake` preserves native behavior across build-time regenerations without weakening the compatibility firewall.
+Preserve the active persona during build-time regeneration (`--regenerate-during-build`). Previously, `new_interp_with_paths` always substituted a sibling `cmake` symlink into `CMAKE_COMMAND`, causing `ninja` or `make` to re-invoke a native `wefti` build tree under the compatibility persona. That silently disabled incremental replay, native multi-configuration compile database updates, drift receipt advancement, and find trace updates. Keeping `CMAKE_COMMAND` on `wefti` for `Persona::Native` while keeping compatibility mode and `WEFTI_ORACLE_MODE=1` on `cmake` preserves native behavior across build-time regenerations without weakening the compatibility firewall.
 
-Related source files are [CLI driver](../crates/rcmake-cli/src/lib.rs), [persona resolution](../crates/rcmake-cli/src/persona.rs), [help and version output](../crates/rcmake-cli/src/help.rs), [LSP CLI](../crates/rcmake-lsp/src/cli.rs), and [verify companion](../crates/rcmake-harness/src/verify/mod.rs).
+Related source files are [CLI driver](../crates/wefti-cli/src/lib.rs), [persona resolution](../crates/wefti-cli/src/persona.rs), [help and version output](../crates/wefti-cli/src/help.rs), [LSP CLI](../crates/wefti-lsp/src/cli.rs), and [verify companion](../crates/wefti-harness/src/verify/mod.rs).
 
 ---
 
@@ -887,15 +887,15 @@ Related source files are [CLI driver](../crates/rcmake-cli/src/lib.rs), [persona
 
 Accepted on 2026-11-27.
 
-Windows ZIP archives cannot represent symbolic links portably, so copying the full `rcmake.exe` engine five times inflated the v0.2.0 Windows archive past 55 MB. Add `crates/rcmake-shim`, a dependency-free safe Rust (`#![forbid(unsafe_code)]`) launcher binary that validates its own basename against a fixed allowlist (`cmake`, `ctest`, `cpack`, `rcmake-lsp`), verifies that a sibling regular file `rcmake.exe` exists in the same directory, and invokes that engine with the private four-argument prefix `--rcmake-internal-shim-tool=<tool> --rcmake-internal-shim-argv0 <orig_argv0> -- <user_args...>`.
+Windows ZIP archives cannot represent symbolic links portably, so copying the full `wefti.exe` engine five times inflated the v0.2.0 Windows archive past 55 MB. Add `crates/wefti-shim`, a dependency-free safe Rust (`#![forbid(unsafe_code)]`) launcher binary that validates its own basename against a fixed allowlist (`cmake`, `ctest`, `cpack`, `wefti-lsp`), verifies that a sibling regular file `wefti.exe` exists in the same directory, and invokes that engine with the private four-argument prefix `--wefti-internal-shim-tool=<tool> --wefti-internal-shim-argv0 <orig_argv0> -- <user_args...>`.
 
-The engine strips that prefix only when launched through `rcmake` with all five header tokens matching, preserves the caller `argv[0]` for `CMAKE_ARGV0`, selects the sibling `cmake.exe` for `CMAKE_COMMAND` and parallel install workers, and keeps the launcher out of `PATH` searches. Keeping `rcmake-shim` free of `unsafe` code and external dependencies intentionally omits a Win32 job object, so an external caller that kills `cmake.exe` directly via `TerminateProcess` may leave the child `rcmake.exe` process running, while Ctrl+C and `rcmake` process timeouts terminate both processes together.
+The engine strips that prefix only when launched through `wefti` with all five header tokens matching, preserves the caller `argv[0]` for `CMAKE_ARGV0`, selects the sibling `cmake.exe` for `CMAKE_COMMAND` and parallel install workers, and keeps the launcher out of `PATH` searches. Keeping `wefti-shim` free of `unsafe` code and external dependencies intentionally omits a Win32 job object, so an external caller that kills `cmake.exe` directly via `TerminateProcess` may leave the child `wefti.exe` process running, while Ctrl+C and `wefti` process timeouts terminate both processes together.
 
-Compress the static LSP reference catalog at build time in `crates/rcmake-lsp/build.rs` with a small clean-room LZSS encoder and decode it lazily at runtime in `crates/rcmake-lsp/src/catalog.rs` under strict decompressed-size and entry-count bounds, keeping `--no-default-features` and `wasm32-unknown-unknown` builds intact. Keep hot configure and hashing crates (`sha2`, `zstd`, `rcmake-cps`, `rcmake-instrument`, `rcmake-presets`) at `opt-level = 3` while applying `opt-level = "z"` selectively to cold packaging and language-tool crates.
+Compress the static LSP reference catalog at build time in `crates/wefti-lsp/build.rs` with a small clean-room LZSS encoder and decode it lazily at runtime in `crates/wefti-lsp/src/catalog.rs` under strict decompressed-size and entry-count bounds, keeping `--no-default-features` and `wasm32-unknown-unknown` builds intact. Keep hot configure and hashing crates (`sha2`, `zstd`, `wefti-cps`, `wefti-instrument`, `wefti-presets`) at `opt-level = 3` while applying `opt-level = "z"` selectively to cold packaging and language-tool crates.
 
-Related source files are [launcher shim](../crates/rcmake-shim/src/main.rs), [engine entrypoint](../crates/rcmake-cli/src/main.rs), [CLI driver](../crates/rcmake-cli/src/lib.rs), [LSP catalog encoder](../crates/rcmake-lsp/build.rs), [LSP catalog decoder](../crates/rcmake-lsp/src/catalog.rs), and [Windows installer](../scripts/install.ps1).
+Related source files are [launcher shim](../crates/wefti-shim/src/main.rs), [engine entrypoint](../crates/wefti-cli/src/main.rs), [CLI driver](../crates/wefti-cli/src/lib.rs), [LSP catalog encoder](../crates/wefti-lsp/build.rs), [LSP catalog decoder](../crates/wefti-lsp/src/catalog.rs), and [Windows installer](../scripts/install.ps1).
 
-Amended on 2026-11-28 by ADR-049. The launcher allowlist is now `cmake`, `ctest`, `cpack`, `ccmake`, and `rcmake-lsp`. The engine accepts `--rcmake-internal-shim-tool=ccmake` and runs the `ccmake` persona. Windows release archives, the ecosystem staging jobs, and `scripts/install.ps1 -AliasCmake` install `ccmake.exe` as the fifth copy of the shim, after `cmake.exe`, `ctest.exe`, `cpack.exe`, and `rcmake-lsp.exe`. With `rcmake.exe`, a Windows archive now has six executables that start the engine. If an archive has no `ccmake.exe` shim, `scripts/install.ps1 -AliasCmake` makes `ccmake.exe` from `rcmake.exe` (hardlink, with a copy as the fallback), as it does for the other aliases.
+Amended on 2026-11-28 by ADR-049. The launcher allowlist is now `cmake`, `ctest`, `cpack`, `ccmake`, and `wefti-lsp`. The engine accepts `--wefti-internal-shim-tool=ccmake` and runs the `ccmake` persona. Windows release archives, the ecosystem staging jobs, and `scripts/install.ps1 -AliasCmake` install `ccmake.exe` as the fifth copy of the shim, after `cmake.exe`, `ctest.exe`, `cpack.exe`, and `wefti-lsp.exe`. With `wefti.exe`, a Windows archive now has six executables that start the engine. If an archive has no `ccmake.exe` shim, `scripts/install.ps1 -AliasCmake` makes `ccmake.exe` from `wefti.exe` (hardlink, with a copy as the fallback), as it does for the other aliases.
 
 ---
 
@@ -903,9 +903,9 @@ Amended on 2026-11-28 by ADR-049. The launcher allowlist is now `cmake`, `ctest`
 
 Accepted on 2026-11-28.
 
-ADR-040 deferred Windows terminal support for `ccmake`. Add `crates/rcmake-ccmake/src/terminal/windows.rs`, a Windows console backend for the existing `Terminal` trait. The backend uses VT (virtual terminal) sequences, so the renderer, the key decoder, and the state machine are the same on Windows and on Unix. `rcmake_ccmake::terminal::NativeTerminal` names the POSIX backend on Unix and the console backend on Windows, and `rcmake-cli` uses that name on both platforms.
+ADR-040 deferred Windows terminal support for `ccmake`. Add `crates/wefti-ccmake/src/terminal/windows.rs`, a Windows console backend for the existing `Terminal` trait. The backend uses VT (virtual terminal) sequences, so the renderer, the key decoder, and the state machine are the same on Windows and on Unix. `wefti_ccmake::terminal::NativeTerminal` names the POSIX backend on Unix and the console backend on Windows, and `wefti-cli` uses that name on both platforms.
 
-Use the safe `winapi_util::console` wrappers (`mode`, `set_mode`, and `screen_buffer_info`) for all console calls. `rcmake-host` already locks `winapi-util` 0.1.11, so the change adds no new crate and no new `Cargo.lock` package. The crate keeps `#![forbid(unsafe_code)]`.
+Use the safe `winapi_util::console` wrappers (`mode`, `set_mode`, and `screen_buffer_info`) for all console calls. `wefti-host` already locks `winapi-util` 0.1.11, so the change adds no new crate and no new `Cargo.lock` package. The crate keeps `#![forbid(unsafe_code)]`.
 
 The backend changes the console modes as follows:
 
@@ -922,7 +922,7 @@ The Rust standard library removes a trailing Ctrl+Z from console input, so a con
 
 `CMAKE_EDIT_COMMAND` needs no change. Configure already looks for `ccmake.exe` and `cmake-gui.exe` next to `cmake.exe` when the executable has the `.exe` extension, and the Windows packages now ship `ccmake.exe`.
 
-Related source files are [Windows console backend](../crates/rcmake-ccmake/src/terminal/windows.rs), [terminal trait](../crates/rcmake-ccmake/src/terminal.rs), [native Unix terminal](../crates/rcmake-ccmake/src/terminal/native.rs), [CLI ccmake driver](../crates/rcmake-cli/src/ccmake.rs), [configure phases](../crates/rcmake-cli/src/configure.rs), [engine entrypoint](../crates/rcmake-cli/src/main.rs), [launcher shim](../crates/rcmake-shim/src/main.rs), and [Windows installer](../scripts/install.ps1).
+Related source files are [Windows console backend](../crates/wefti-ccmake/src/terminal/windows.rs), [terminal trait](../crates/wefti-ccmake/src/terminal.rs), [native Unix terminal](../crates/wefti-ccmake/src/terminal/native.rs), [CLI ccmake driver](../crates/wefti-cli/src/ccmake.rs), [configure phases](../crates/wefti-cli/src/configure.rs), [engine entrypoint](../crates/wefti-cli/src/main.rs), [launcher shim](../crates/wefti-shim/src/main.rs), and [Windows installer](../scripts/install.ps1).
 
 ---
 
@@ -930,17 +930,17 @@ Related source files are [Windows console backend](../crates/rcmake-ccmake/src/t
 
 Accepted on 2026-11-28.
 
-ADR-041 deferred the Windows transport of `--debugger`. Add `crates/rcmake-dap/src/transport/windows.rs`. On Windows, `--debugger --debugger-pipe \\.\pipe\<name>` now starts the same DAP session as on Unix. `rcmake_dap::TRANSPORT_SUPPORTED` is `cfg!(any(unix, windows))`, so `-E capabilities` reports `"debugger": true` on Windows. VS Code CMake Tools and other DAP clients connect with their usual pipe names.
+ADR-041 deferred the Windows transport of `--debugger`. Add `crates/wefti-dap/src/transport/windows.rs`. On Windows, `--debugger --debugger-pipe \\.\pipe\<name>` now starts the same DAP session as on Unix. `wefti_dap::TRANSPORT_SUPPORTED` is `cfg!(any(unix, windows))`, so `-E capabilities` reports `"debugger": true` on Windows. VS Code CMake Tools and other DAP clients connect with their usual pipe names.
 
-Use the safe `tokio::net::windows::named_pipe` wrapper (`tokio`, `MIT`) for the Win32 calls. `rcmake-dap` keeps `#![forbid(unsafe_code)]`. `tokio` is a Windows-only dependency with the `net`, `rt`, `sync`, and `time` features and no default features. Unix builds do not compile it.
+Use the safe `tokio::net::windows::named_pipe` wrapper (`tokio`, `MIT`) for the Win32 calls. `wefti-dap` keeps `#![forbid(unsafe_code)]`. `tokio` is a Windows-only dependency with the `net`, `rt`, `sync`, and `time` features and no default features. Unix builds do not compile it.
 
 `WindowsEndpoint::bind` makes the pipe with the settings of CMake 4.5.1 `cmDebuggerPipeConnection_WIN32`:
 
-- `first_pipe_instance(true)` (`FILE_FLAG_FIRST_PIPE_INSTANCE`). If a pipe with the name exists, the call fails. Thus `rcmake` never becomes a second instance of a pipe that another process made first (pipe squatting), and the run stops with an error. This setting does not control which pipe the IDE opens.
+- `first_pipe_instance(true)` (`FILE_FLAG_FIRST_PIPE_INSTANCE`). If a pipe with the name exists, the call fails. Thus `wefti` never becomes a second instance of a pipe that another process made first (pipe squatting), and the run stops with an error. This setting does not control which pipe the IDE opens.
 - `max_instances(1)`. A second client cannot connect.
 - `reject_remote_clients(true)` (`PIPE_REJECT_REMOTE_CLIENTS`). Only local clients can connect.
 - `pipe_mode(PipeMode::Byte)` (`PIPE_TYPE_BYTE | PIPE_READMODE_BYTE`), and 16 KiB input and output buffers.
-- The default security descriptor, as in CMake 4.5.1's call to `CreateNamedPipeA` with `NULL` security attributes. The discretionary access control list (DACL) gives the creator owner, administrators, and LocalSystem full control. It gives the Everyone group and the anonymous account read access. In Rcmake, `reject_remote_clients(true)` blocks network clients. A custom DACL needs `create_with_security_attributes_raw`, which is `unsafe`. `SECURITY.md` records this limit. [Named Pipe Security and Access Rights](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
+- The default security descriptor, as in CMake 4.5.1's call to `CreateNamedPipeA` with `NULL` security attributes. The discretionary access control list (DACL) gives the creator owner, administrators, and LocalSystem full control. It gives the Everyone group and the anonymous account read access. In Wefti, `reject_remote_clients(true)` blocks network clients. A custom DACL needs `create_with_security_attributes_raw`, which is `unsafe`. `SECURITY.md` records this limit. [Named Pipe Security and Access Rights](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)
 
 Before the Win32 call, `validate_pipe_name` checks the name. The name must start with `\\.\pipe\` (ASCII case is ignored, and `/` is equal to `\`), must have a name after the prefix, must have no more than 256 UTF-16 code units, and must have no NUL unit. CMake passes the name to `CreateNamedPipeA` without a check, so a NUL byte cuts the name there. A rejected name gives the `ERROR_INVALID_NAME` text. A failed bind gives the CMake text `Internal Error with <name>: <system message>`. The compat persona adds the `\r\n` that `FormatMessage` puts at the end of the system message. The Rust standard library gets the message from `FormatMessageW` and removes the line break. CMake uses `FormatMessageA`. On English Windows systems, such as the CI runners, the bytes are the same as in CMake. On other locales, the message text or its encoding can be different.
 
@@ -951,11 +951,11 @@ The session uses blocking `Read` and `Write` halves on its own threads. One tran
 
 A silent client thus never blocks a write, and a blocked write never blocks a read. `Connection::shutdown` sends a stop signal. The transport thread stops both tasks and closes the pipe. A closed pipe cancels its pending read but not a pending write. Thus, if a write can be incomplete (a timed-out write, or a write that the stop interrupts), the transport first calls `disconnect()`, so that the write fails. The transport does not disconnect in other cases, because `DisconnectNamedPipe` also discards the bytes that the client did not read, for example the `disconnect` response. Then the I/O driver runs for 50 ms, so that the cancelled operations complete and the pipe handle closes before the runtime ends. A blocked session read returns the end of the stream, and a later write returns `BrokenPipe`. Shutdown waits up to 5 seconds for the transport thread.
 
-CMake 4.5.1 has no write limit on Windows. The limit is an `rcmake` hardening, as on Unix.
+CMake 4.5.1 has no write limit on Windows. The limit is an `wefti` hardening, as on Unix.
 
 Tests in `transport/windows.rs` check the name rules on all platforms. On Windows, the tests also check that a second pipe with the same name fails, that a write completes while a read waits, that shutdown ends a waiting read and closes the client, that a write larger than the pipe buffer waits for the client, and a full DAP `initialize`, `configurationDone`, and `disconnect` session through a `tokio` `ClientOptions` client.
 
-Related source files are [Windows pipe transport](../crates/rcmake-dap/src/transport/windows.rs), [transport traits](../crates/rcmake-dap/src/transport.rs), [Unix socket transport](../crates/rcmake-dap/src/transport/unix.rs), [DAP server](../crates/rcmake-dap/src/lib.rs), [CLI debugger lifecycle](../crates/rcmake-cli/src/debugger.rs), and [debugger options](../crates/rcmake-cli/src/options/debug.rs).
+Related source files are [Windows pipe transport](../crates/wefti-dap/src/transport/windows.rs), [transport traits](../crates/wefti-dap/src/transport.rs), [Unix socket transport](../crates/wefti-dap/src/transport/unix.rs), [DAP server](../crates/wefti-dap/src/lib.rs), [CLI debugger lifecycle](../crates/wefti-cli/src/debugger.rs), and [debugger options](../crates/wefti-cli/src/options/debug.rs).
 
 ---
 
@@ -963,7 +963,7 @@ Related source files are [Windows pipe transport](../crates/rcmake-dap/src/trans
 
 Accepted on 2026-11-28.
 
-Extend `crates/rcmake-buildinfo` (building on ADR-043) with a portable single-file JSON snapshot codec (`rcmake-config-snapshot`, major version `1`, minor version `0`) so developers and CI jobs can capture a build tree's configuration with `rcmake diff-config --save` and diff it against another snapshot or live build tree on a different machine without copying the build directory.
+Extend `crates/wefti-buildinfo` (building on ADR-043) with a portable single-file JSON snapshot codec (`wefti-config-snapshot`, major version `1`, minor version `0`) so developers and CI jobs can capture a build tree's configuration with `wefti diff-config --save` and diff it against another snapshot or live build tree on a different machine without copying the build directory.
 
 Before serialization, `prepare_for_save` normalizes paths into `${home}`, `${build}`, and `${source}` placeholders with forward-slash separators, preserves non-UTF-8 `BString` values losslessly, keeps per-section `Evidence` intact subject to the selected `--cache` mode (marking comparable cache evidence unavailable under `--cache none`), and interns deduplicated `CompileSettings` records through `CompileSettingsTable` so large projects stay compact. Output is deterministic UTF-8 JSON with sorted object keys, LF line endings, and no wall-clock timestamps.
 
@@ -971,7 +971,7 @@ By default, `--cache key` excludes cache entries with sensitive names or values.
 
 The decoder limits the file size to 64 MiB (`MAX_SNAPSHOT_BYTES`), the JSON nesting depth to 32 (`MAX_SNAPSHOT_JSON_DEPTH`), and the size of expanded compile settings to 256 MiB (`MAX_EXPANDED_COMPILE_BYTES`). It limits the number of entries in each section and rejects comments and duplicate JSON keys.
 
-Related source files are [portable snapshot codec](../crates/rcmake-buildinfo/src/portable.rs), [diff engine](../crates/rcmake-buildinfo/src/diff.rs), [snapshot model](../crates/rcmake-buildinfo/src/snapshot.rs), [diff renderer](../crates/rcmake-buildinfo/src/render.rs), and [diff-config CLI](../crates/rcmake-cli/src/diff_config_cmd.rs).
+Related source files are [portable snapshot codec](../crates/wefti-buildinfo/src/portable.rs), [diff engine](../crates/wefti-buildinfo/src/diff.rs), [snapshot model](../crates/wefti-buildinfo/src/snapshot.rs), [diff renderer](../crates/wefti-buildinfo/src/render.rs), and [diff-config CLI](../crates/wefti-cli/src/diff_config_cmd.rs).
 
 ---
 
@@ -979,13 +979,13 @@ Related source files are [portable snapshot codec](../crates/rcmake-buildinfo/sr
 
 Accepted on 2026-11-28.
 
-Ship deterministic package manager manifests for Homebrew (`packaging/homebrew/rcmake.rb`), Scoop (`packaging/scoop/rcmake.json`), and WinGet schema `1.9.0` multi-file manifests (`packaging/winget/Rcmake.Rcmake.yaml`, `Rcmake.Rcmake.installer.yaml`, and `Rcmake.Rcmake.locale.en-US.yaml`), generated from a release version and `SHA256SUMS.txt` by `scripts/generate-manifests.py`.
+Ship deterministic package manager manifests for Homebrew (`packaging/homebrew/wefti.rb`), Scoop (`packaging/scoop/wefti.json`), and WinGet schema `1.9.0` multi-file manifests (`packaging/winget/Wefti.Wefti.yaml`, `Wefti.Wefti.installer.yaml`, and `Wefti.Wefti.locale.en-US.yaml`), generated from a release version and `SHA256SUMS.txt` by `scripts/generate-manifests.py`.
 
-Every package installs the full release archive layout (including `bin/` and `share/cmake-4.5/`) so `discover_cmake_root` resolves bundled CMake 4.5.1 modules relative to the installed binary. By default, each package exposes only the non-conflicting `rcmake`, `rcmake-lsp`, and `rcmake-verify` commands on `PATH` (Homebrew via `libexec` + `bin.install_symlink`, Scoop via `bin`, WinGet via `NestedInstallerFiles` portable command aliases), keeping `cmake`, `ctest`, `cpack`, and `ccmake` inside the package's private `bin/` directory so existing upstream CMake installations stay intact.
+Every package installs the full release archive layout (including `bin/` and `share/cmake-4.5/`) so `discover_cmake_root` resolves bundled CMake 4.5.1 modules relative to the installed binary. By default, each package exposes only the non-conflicting `wefti`, `wefti-lsp`, and `wefti-verify` commands on `PATH` (Homebrew via `libexec` + `bin.install_symlink`, Scoop via `bin`, WinGet via `NestedInstallerFiles` portable command aliases), keeping `cmake`, `ctest`, `cpack`, and `ccmake` inside the package's private `bin/` directory so existing upstream CMake installations stay intact.
 
 `scripts/generate-manifests.py` validates semantic versions, archive filenames, and SHA-256 checksum completeness, writes atomically with UTF-8 LF formatting, and provides `--check` for drift detection. `.github/workflows/release.yml` runs `scripts/generate-manifests.py` directly from the verified `SHA256SUMS.txt`, validates Ruby, JSON, and YAML syntax, uploads `dist/manifests` as an artifact, runs a Windows `validate-winget` job (`winget validate --manifest dist/manifests/winget`), and gates the tag-only GitHub Release publication job on `validate-winget`.
 
-Related source files are [manifest generator](../scripts/generate-manifests.py), [packaging guide](../packaging/README.md), [Homebrew formula](../packaging/homebrew/rcmake.rb), [Scoop manifest](../packaging/scoop/rcmake.json), [WinGet version manifest](../packaging/winget/Rcmake.Rcmake.yaml), [WinGet installer manifest](../packaging/winget/Rcmake.Rcmake.installer.yaml), [WinGet locale manifest](../packaging/winget/Rcmake.Rcmake.locale.en-US.yaml), and [release workflow](../.github/workflows/release.yml).
+Related source files are [manifest generator](../scripts/generate-manifests.py), [packaging guide](../packaging/README.md), [Homebrew formula](../packaging/homebrew/wefti.rb), [Scoop manifest](../packaging/scoop/wefti.json), [WinGet version manifest](../packaging/winget/Wefti.Wefti.yaml), [WinGet installer manifest](../packaging/winget/Wefti.Wefti.installer.yaml), [WinGet locale manifest](../packaging/winget/Wefti.Wefti.locale.en-US.yaml), and [release workflow](../.github/workflows/release.yml).
 
 ---
 
@@ -993,7 +993,7 @@ Related source files are [manifest generator](../scripts/generate-manifests.py),
 
 Accepted on 2026-11-28.
 
-Extend `crates/rcmake-gen-make` (`#![forbid(unsafe_code)]`) with `MakeDialect::NMake` alongside `MakeDialect::Unix` so `rcmake` supports the `NMake Makefiles` single-configuration generator on Windows without duplicating the build-graph lowering or makefile planner.
+Extend `crates/wefti-gen-make` (`#![forbid(unsafe_code)]`) with `MakeDialect::NMake` alongside `MakeDialect::Unix` so `wefti` supports the `NMake Makefiles` single-configuration generator on Windows without duplicating the build-graph lowering or makefile planner.
 
 The NMake dialect encodes Microsoft `nmake` and Windows `cmd.exe` rules directly in the shared generator:
 
@@ -1001,7 +1001,7 @@ The NMake dialect encodes Microsoft `nmake` and Windows `cmd.exe` rules directly
 - **Windows shell and `%` escaping:** Recipe arguments use `cmd.exe` double-quoting (`quote_cmd`), `nmake` recipes double `%` to `%%` in recursive invocations, directory creation and cleanup use `$(CMAKE_COMMAND) -E make_directory` / `-E rm -f` / `-E rm -rf` instead of POSIX `mkdir`/`rm`, and step commands execute as separate recipe lines rather than POSIX `&&` chains, while subdirectory wrapper targets use `cd /d <root> && $(MAKE) ...` to invoke root makefiles.
 - **Recursive `$(MAKE)` and build invocation:** Makefiles use `!IFNDEF` / `MAKE_SILENT = /nologo`, omit GNU `.PHONY` / `.NOTPARALLEL` directives, and invoke recursive builds via `$(MAKE) $(MAKE_SILENT) -f <file> -$(MAKEFLAGS) VERBOSE=$(VERBOSE) <target>`. `cmake --build` (`build_commands_nmake`) runs `nmake /nologo -f Makefile [VERBOSE=1]` and ignores `-j` parallel job flags because `nmake` is single-threaded.
 
-Related source files are [Makefile generator](../crates/rcmake-gen-make/src/lib.rs), [Makefile build planner](../crates/rcmake-gen-make/src/build.rs), [Makefile recipes](../crates/rcmake-gen-make/src/recipe.rs), [Makefile progress](../crates/rcmake-gen-make/src/progress.rs), [Makefile subdirectories](../crates/rcmake-gen-make/src/subdirectories.rs), [generator options](../crates/rcmake-cli/src/options/generator.rs), [generator dispatch](../crates/rcmake-cli/src/generate.rs), and [CLI build driver](../crates/rcmake-cli/src/build.rs).
+Related source files are [Makefile generator](../crates/wefti-gen-make/src/lib.rs), [Makefile build planner](../crates/wefti-gen-make/src/build.rs), [Makefile recipes](../crates/wefti-gen-make/src/recipe.rs), [Makefile progress](../crates/wefti-gen-make/src/progress.rs), [Makefile subdirectories](../crates/wefti-gen-make/src/subdirectories.rs), [generator options](../crates/wefti-cli/src/options/generator.rs), [generator dispatch](../crates/wefti-cli/src/generate.rs), and [CLI build driver](../crates/wefti-cli/src/build.rs).
 
 ---
 
@@ -1009,13 +1009,13 @@ Related source files are [Makefile generator](../crates/rcmake-gen-make/src/lib.
 
 Accepted on 2026-11-28.
 
-Add three native-only developer experience features strictly gated behind `Persona::Native` (`rcmake`) so compatibility personas (`cmake`, `ctest`, `cpack`, `ccmake`, and `RCMAKE_ORACLE_MODE=1`) preserve exact CMake 4.5.1 CLI, stdout, stderr, and exit-code parity:
+Add three native-only developer experience features strictly gated behind `Persona::Native` (`wefti`) so compatibility personas (`cmake`, `ctest`, `cpack`, `ccmake`, and `WEFTI_ORACLE_MODE=1`) preserve exact CMake 4.5.1 CLI, stdout, stderr, and exit-code parity:
 
-1. **`rcmake preset show <name>` (`rcmake-preset-show-v1`).** Resolves `CMakePresets.json` / `CMakeUserPresets.json` include chains, `inherits` merges, macro and `$env{}` expansions, and condition evaluations across `configure`, `build`, `test`, `package`, and `workflow` presets without configuring or writing files. Disabled presets are reported explicitly, sensitive env and cache values are redacted by default (opt-in via `--show-secrets`), and `--json` emits machine-readable output.
-2. **`rcmake explain --targets` (`rcmake-explain-targets-v1`).** Lists project targets with their type and relative source directory, reading a fresh File API codemodel reply when up to date or falling back to an in-memory overlay evaluation without spawning subprocesses or mutating the build tree. Supports `--config`, `--all` (including imported, utility, and synthetic targets), and `--json`, with bounded reply and target caps.
+1. **`wefti preset show <name>` (`wefti-preset-show-v1`).** Resolves `CMakePresets.json` / `CMakeUserPresets.json` include chains, `inherits` merges, macro and `$env{}` expansions, and condition evaluations across `configure`, `build`, `test`, `package`, and `workflow` presets without configuring or writing files. Disabled presets are reported explicitly, sensitive env and cache values are redacted by default (opt-in via `--show-secrets`), and `--json` emits machine-readable output.
+2. **`wefti explain --targets` (`wefti-explain-targets-v1`).** Lists project targets with their type and relative source directory, reading a fresh File API codemodel reply when up to date or falling back to an in-memory overlay evaluation without spawning subprocesses or mutating the build tree. Supports `--config`, `--all` (including imported, utility, and synthetic targets), and `--json`, with bounded reply and target caps.
 3. **Native-only unused `-D` typo hints.** When configure emits the `unused-cli` warning or error under `Persona::Native`, `configure/unused_cli.rs` checks unused variable names (capped at 128 bytes) against non-internal cache variables and a curated list of documented CMake variables using bounded Levenshtein distance (1 for length 3, 2 for length 4+), printing `hint: <name> is unused. Did you mean <best>?` only when a single unique closest match exists. Compatibility personas disable hints (`allow_hints = false`) so stderr matches upstream CMake byte-for-byte.
 
-Related source files are [preset show CLI](../crates/rcmake-cli/src/preset_cmd.rs), [explain targets CLI](../crates/rcmake-cli/src/explain_cmd/targets.rs), [explain argument parser](../crates/rcmake-cli/src/explain_cmd/args.rs), [unused CLI hints](../crates/rcmake-cli/src/configure/unused_cli.rs), [persona resolution](../crates/rcmake-cli/src/persona.rs), and [CLI driver](../crates/rcmake-cli/src/lib.rs).
+Related source files are [preset show CLI](../crates/wefti-cli/src/preset_cmd.rs), [explain targets CLI](../crates/wefti-cli/src/explain_cmd/targets.rs), [explain argument parser](../crates/wefti-cli/src/explain_cmd/args.rs), [unused CLI hints](../crates/wefti-cli/src/configure/unused_cli.rs), [persona resolution](../crates/wefti-cli/src/persona.rs), and [CLI driver](../crates/wefti-cli/src/lib.rs).
 
 ---
 
@@ -1023,24 +1023,24 @@ Related source files are [preset show CLI](../crates/rcmake-cli/src/preset_cmd.r
 
 Accepted on 2026-11-28.
 
-Windows console programs print in the console output code page. `cl /showIncludes` is one example. CMake 4.5.1 decodes `execute_process(... ENCODING AUTO)` output from that code page. It also writes `msvc_deps_prefix` in `rules.ninja` with `WriteAltEncoding(Encoding::ConsoleOutput)`, because Ninja compares the prefix with the raw bytes of the compiler output. Before this decision, Rcmake had tables only for code pages 437, 850, 863, and 1252, and it wrote the prefix in UTF-8. The `RunCMake.Ninja` cases `ShowIncludes-437-French`, `ShowIncludes-932-Japanese`, and `ShowIncludes-54936-Chinese` failed on Windows.
+Windows console programs print in the console output code page. `cl /showIncludes` is one example. CMake 4.5.1 decodes `execute_process(... ENCODING AUTO)` output from that code page. It also writes `msvc_deps_prefix` in `rules.ninja` with `WriteAltEncoding(Encoding::ConsoleOutput)`, because Ninja compares the prefix with the raw bytes of the compiler output. Before this decision, Wefti had tables only for code pages 437, 850, 863, and 1252, and it wrote the prefix in UTF-8. The `RunCMake.Ninja` cases `ShowIncludes-437-French`, `ShowIncludes-932-Japanese`, and `ShowIncludes-54936-Chinese` failed on Windows.
 
-Add `encoding_rs` 0.8 with default features off and only `alloc` on. `rcmake_base::codepage` gives `decode` and `encode` for one Windows code page identifier:
+Add `encoding_rs` 0.8 with default features off and only `alloc` on. `wefti_base::codepage` gives `decode` and `encode` for one Windows code page identifier:
 
 - 65001 is UTF-8. `decode` replaces invalid bytes with U+FFFD.
-- 437, 850, and 863 use the IBM OEM tables in `rcmake-base`, because `encoding_rs` has no IBM OEM code pages other than 866. 28591 maps each byte to the code point with the same value.
+- 437, 850, and 863 use the IBM OEM tables in `wefti-base`, because `encoding_rs` has no IBM OEM code pages other than 866. 28591 maps each byte to the code point with the same value.
 - The other supported code pages use WHATWG codecs. For example, 932 uses Shift_JIS (Windows-31J), 936 uses GBK, and 54936 uses GB18030. 1252 uses windows-1252, which gives the same 128 high-byte mappings as the old table.
 - `encode` returns `None` for a character that has no mapping and for an unsupported code page.
 
-`rcmake_host::codepage::console_output_code_page` runs `cmd /d /c chcp` on each call. It does not cache, because `ShowIncludes-cmake.cmake` runs `chcp` before it starts CMake. On a host whose system name is `Windows`, `rcmake-gen-ninja` writes the prefix in that code page when the code page is not 65001 and `encode` succeeds. In other cases it writes UTF-8. The PowerShell decoder in `execute_process` stays only as the last fallback for code pages that `rcmake_base::codepage` does not support, such as 852.
+`wefti_host::codepage::console_output_code_page` runs `cmd /d /c chcp` on each call. It does not cache, because `ShowIncludes-cmake.cmake` runs `chcp` before it starts CMake. On a host whose system name is `Windows`, `wefti-gen-ninja` writes the prefix in that code page when the code page is not 65001 and `encode` succeeds. In other cases it writes UTF-8. The PowerShell decoder in `execute_process` stays only as the last fallback for code pages that `wefti_base::codepage` does not support, such as 852.
 
 Rejected: a larger set of hand-written tables, because each table is unreviewed data. Rejected: PowerShell for each conversion, because it starts a process for each call and returned no output on CI.
 
-Related source files are [code page conversion](../crates/rcmake-base/src/codepage.rs), [code page queries](../crates/rcmake-host/src/codepage.rs), [execute_process](../crates/rcmake-commands/src/process_find/execute.rs), and [Ninja rules](../crates/rcmake-gen-ninja/src/lib.rs).
+Related source files are [code page conversion](../crates/wefti-base/src/codepage.rs), [code page queries](../crates/wefti-host/src/codepage.rs), [execute_process](../crates/wefti-commands/src/process_find/execute.rs), and [Ninja rules](../crates/wefti-gen-ninja/src/lib.rs).
 
 ---
 
-## ADR-056 Windows process FFI for direct-build instrumentation (`rcmake-winproc`)
+## ADR-056 Windows process FFI for direct-build instrumentation (`wefti-winproc`)
 
 Accepted on 2026-11-28. This record is the only exception to the `unsafe_code = "forbid"` rule of ADR-001.
 
@@ -1053,45 +1053,45 @@ A user can run the native build tool directly, for example `ninja`, instead of `
 3. It finds the build tool with `uv_os_getppid()` and starts a detached collector.
 4. The collector polls `uv_kill(ppid, 0)`. When the build tool exits, the collector writes the `build` snippet and runs `postBuild`.
 
-Before this decision, the Windows path of `rcmake-instrument` had three defects:
+Before this decision, the Windows path of `wefti-instrument` had three defects:
 
 - **Parent lookup.** `parent_build_pid` started Windows PowerShell 5.1 with `Get-CimInstance` and a 10 s time limit. The RunCMake harness gives each suite a filtered environment and a new `LOCALAPPDATA`. There the lookup gave no PID, and `start_with` returned with no hooks and no log. Two `RunCMake.InstrumentationMakeProgram` cases failed on Windows: `cmake-command-make-program-verify` and `cmake-command-build-snippet-verify`.
-- **Handle inheritance.** On Windows, `std::process::Command` calls `CreateProcessW` with `bInheritHandles = TRUE`, and std has no handle-list API. The detached collector inherits every inheritable handle of the engine. Ninja → `ctest.exe` (the `rcmake-shim` copy) → `rcmake.exe` gives the engine two copies of the Ninja output pipe. Ninja waits for EOF on the edge, and the collector waits for Ninja to exit. A fix of the parent lookup alone changes the failure into a hang.
+- **Handle inheritance.** On Windows, `std::process::Command` calls `CreateProcessW` with `bInheritHandles = TRUE`, and std has no handle-list API. The detached collector inherits every inheritable handle of the engine. Ninja → `ctest.exe` (the `wefti-shim` copy) → `wefti.exe` gives the engine two copies of the Ninja output pipe. Ninja waits for EOF on the edge, and the collector waits for Ninja to exit. A fix of the parent lookup alone changes the failure into a hang.
 - **Process identity.** `parent_identity` was empty on Windows, so a reused PID could match an old monitor claim. `is_alive` and `wait_for_exit` started `tasklist` and PowerShell.
 
 The safe alternatives fail as follows:
 
 - Rust std cannot set `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, and it cannot read a parent PID or a process creation time.
 - `SetHandleInformation` on the std handles (the libuv method) also needs FFI, and it is not sufficient. The engine does not know the value of the pipe handle that the shim leaked.
-- PowerShell (`[wmisearcher]` for the lookup and `ShellExecuteEx` for the launch) adds 1-3 s of start time to each direct build. `ShellExecuteEx` does Mark-of-the-Web zone checks, which can block `rcmake.exe` or show a prompt. It also cannot redirect stderr, so the collector log is lost.
+- PowerShell (`[wmisearcher]` for the lookup and `ShellExecuteEx` for the launch) adds 1-3 s of start time to each direct build. `ShellExecuteEx` does Mark-of-the-Web zone checks, which can block `wefti.exe` or show a prompt. It also cannot redirect stderr, so the collector log is lost.
 - The locked crates (`process-wrap`, `winapi-util`, `tokio`) have no API for these operations.
 
 ### Decision
 
-1. **Crate.** Add `crates/rcmake-winproc`. Its `Cargo.toml` copies the workspace lints, with two changes: `unsafe_code = "deny"` (a crate cannot override `forbid`) and `clippy::undocumented_unsafe_blocks = "deny"`. Only `src/ffi.rs` has `#![allow(unsafe_code)]`, and only Windows compiles that file.
+1. **Crate.** Add `crates/wefti-winproc`. Its `Cargo.toml` copies the workspace lints, with two changes: `unsafe_code = "deny"` (a crate cannot override `forbid`) and `clippy::undocumented_unsafe_blocks = "deny"`. Only `src/ffi.rs` has `#![allow(unsafe_code)]`, and only Windows compiles that file.
 2. **Rules for `src/ffi.rs`.**
    - Each `unsafe` block has a `SAFETY:` comment directly above it. The file has no `unsafe fn`, `unsafe impl`, `unsafe trait`, or `unsafe extern`.
    - Each handle that a Win32 call returns goes into an `OwnedHandle` immediately. A `Drop` guard deletes the `PROC_THREAD_ATTRIBUTE_LIST`. So no error path leaks a handle.
    - The attribute list borrows the handle array (`HandleListAttribute<'a>`), and the array stays on the stack frame of the launch. So the borrow checker makes sure that the array does not move or drop before `CreateProcessW` returns and the list is deleted.
    - Each Win32 failure becomes an `io::Error` with the Win32 error code. There is no `unwrap`, `expect`, or `panic!`.
 3. **Safe API.**
-   - `process_snapshot` and `build_tool_ancestor` use one `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)` for the full walk. The walk skips `ctest.exe`, `cmake.exe`, `rcmake.exe`, and `cmd.exe`, and has a depth limit and a cycle guard for reused PIDs. A parent cannot start after its child, so when both creation times are known and the parent is newer, the walk stops with no result: a new process reuses the identifier of a parent that exited.
+   - `process_snapshot` and `build_tool_ancestor` use one `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)` for the full walk. The walk skips `ctest.exe`, `cmake.exe`, `wefti.exe`, and `cmd.exe`, and has a depth limit and a cycle guard for reused PIDs. A parent cannot start after its child, so when both creation times are known and the parent is newer, the walk stops with no result: a new process reuses the identifier of a parent that exited.
    - `ProcessHandle` (`open`, `creation_time`, `is_running`, `wait`) uses `SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION` access. The `GetProcessTimes` creation time is the PID-reuse identity, as `/proc/<pid>/stat` `starttime` is on Linux.
    - `spawn_detached_isolated` returns a `SpawnedProcess` (`pid`, `handle`, `terminate`). It keeps the `CreateProcessW` process handle, so Windows cannot give the identifier to a new process while the value exists, and `terminate` (`TerminateProcess`, exit code 1) stops this exact process.
    - `spawn_detached_isolated` passes `EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT` and `STARTF_USESTDHANDLES`. Its handle list has only an inheritable `NUL` handle (stdin and stdout) and an inheritable copy of the stderr log. It does not pass `CREATE_BREAKAWAY_FROM_JOB`, because `process-wrap` jobs do not set `JOB_OBJECT_LIMIT_BREAKAWAY_OK`. libuv omits the flag for the same reason.
-4. **Platform-neutral helpers.** The ancestor walk, the command line (`rcmake_base::shell::windows_argument`, with the program path first and always quoted), and the sorted environment block are in `src/lib.rs`. Their unit tests run on all hosts. `tests/windows_process.rs` runs on Windows CI. It proves that a std child holds a parent pipe open and that an isolated child does not.
-5. **Instrumentation.** `rcmake-instrument` uses `rcmake-winproc` for `parent_build_pid`, `parent_identity`, `is_alive`, `wait_for_exit`, `spawn_detached`, and `terminate_child`. The PowerShell, `tasklist`, and `taskkill` helpers are removed. The start step keeps the `SpawnedProcess` of the collector until it returns, so a startup failure stops the collector through its handle, not through a PID that a new process can reuse. `parent_identity` and `wait_for_exit` treat a process that started after the start step or the collector as a reused identifier. `wait_for_exit` stops after 100 failed `OpenProcess` or wait calls in a row (about 10 s), so a persistent failure does not keep the collector alive for all time. `ProcessOps::parent_build_pid` returns the failure reason. On a real OS host, a failed lookup writes `Build instrumentation: cannot find the parent build tool process: <reason>` to `.build-daemon.log`, skips the hooks, and keeps exit code 0, as CMake does.
-6. **Scanner.** `tools/measure/licence_scan.py` allows `allow(unsafe_code)` and `unsafe` blocks only in the files of `AUDITED_UNSAFE_FILES` (now only `crates/rcmake-winproc/src/ffi.rs`). The scanner first blanks the comments and literals of each Rust file. Then it rejects each `unsafe` token and each `allow`, `expect`, or `warn` of `unsafe_code`, with any spacing, in all other files. In the audited file, each `unsafe` token needs a `// SAFETY:` comment directly above its line, and `unsafe fn`, `unsafe impl`, `unsafe trait`, and `unsafe extern` are rejected. `tools/measure/test_licence_scan.py` tests these rules.
-7. **Dependencies.** `windows` 0.62.2 (`MIT OR Apache-2.0`) was already locked through `rcmake-host`. The new features (`Win32_Foundation`, `Win32_Security`, `Win32_System_Threading`, `Win32_System_Diagnostics_ToolHelp`, `Win32_Storage_FileSystem`, and `Win32_System_SystemInformation`) add no package to `Cargo.lock`.
-8. **Amendment (2026-11-30) — Windows physical core count (`physical_core_count`).** `cmake_host_system_information(QUERY NUMBER_OF_PHYSICAL_CORES)` (used by `FindMPI.cmake` / `ProcessorCount.cmake`) matches upstream `kwsys::SystemInformation::CPUCountWindows` by calling `GetLogicalProcessorInformation` and counting `RelationProcessorCore` entries. Because Rust `std` only exposes logical core count (`available_parallelism`), `crates/rcmake-winproc/src/ffi.rs` also exposes a safe `pub fn physical_core_count() -> Option<u32>` under the same `// SAFETY:` and zero-`unsafe fn` rules (no additional `unsafe` files and no new packages in `Cargo.lock`). `rcmake-host` uses it on `cfg(windows)` to populate `SystemInfo::physical_cpu_count`.
+4. **Platform-neutral helpers.** The ancestor walk, the command line (`wefti_base::shell::windows_argument`, with the program path first and always quoted), and the sorted environment block are in `src/lib.rs`. Their unit tests run on all hosts. `tests/windows_process.rs` runs on Windows CI. It proves that a std child holds a parent pipe open and that an isolated child does not.
+5. **Instrumentation.** `wefti-instrument` uses `wefti-winproc` for `parent_build_pid`, `parent_identity`, `is_alive`, `wait_for_exit`, `spawn_detached`, and `terminate_child`. The PowerShell, `tasklist`, and `taskkill` helpers are removed. The start step keeps the `SpawnedProcess` of the collector until it returns, so a startup failure stops the collector through its handle, not through a PID that a new process can reuse. `parent_identity` and `wait_for_exit` treat a process that started after the start step or the collector as a reused identifier. `wait_for_exit` stops after 100 failed `OpenProcess` or wait calls in a row (about 10 s), so a persistent failure does not keep the collector alive for all time. `ProcessOps::parent_build_pid` returns the failure reason. On a real OS host, a failed lookup writes `Build instrumentation: cannot find the parent build tool process: <reason>` to `.build-daemon.log`, skips the hooks, and keeps exit code 0, as CMake does.
+6. **Scanner.** `tools/measure/licence_scan.py` allows `allow(unsafe_code)` and `unsafe` blocks only in the files of `AUDITED_UNSAFE_FILES` (now only `crates/wefti-winproc/src/ffi.rs`). The scanner first blanks the comments and literals of each Rust file. Then it rejects each `unsafe` token and each `allow`, `expect`, or `warn` of `unsafe_code`, with any spacing, in all other files. In the audited file, each `unsafe` token needs a `// SAFETY:` comment directly above its line, and `unsafe fn`, `unsafe impl`, `unsafe trait`, and `unsafe extern` are rejected. `tools/measure/test_licence_scan.py` tests these rules.
+7. **Dependencies.** `windows` 0.62.2 (`MIT OR Apache-2.0`) was already locked through `wefti-host`. The new features (`Win32_Foundation`, `Win32_Security`, `Win32_System_Threading`, `Win32_System_Diagnostics_ToolHelp`, `Win32_Storage_FileSystem`, and `Win32_System_SystemInformation`) add no package to `Cargo.lock`.
+8. **Amendment (2026-11-30) — Windows physical core count (`physical_core_count`).** `cmake_host_system_information(QUERY NUMBER_OF_PHYSICAL_CORES)` (used by `FindMPI.cmake` / `ProcessorCount.cmake`) matches upstream `kwsys::SystemInformation::CPUCountWindows` by calling `GetLogicalProcessorInformation` and counting `RelationProcessorCore` entries. Because Rust `std` only exposes logical core count (`available_parallelism`), `crates/wefti-winproc/src/ffi.rs` also exposes a safe `pub fn physical_core_count() -> Option<u32>` under the same `// SAFETY:` and zero-`unsafe fn` rules (no additional `unsafe` files and no new packages in `Cargo.lock`). `wefti-host` uses it on `cfg(windows)` to populate `SystemInfo::physical_cpu_count`.
 
 ### Consequences
 
 - The workspace has one audited `unsafe` file. A new exception needs a new ADR and a new entry in `AUDITED_UNSAFE_FILES`.
-- Check the Windows code on any host with `cargo clippy --target x86_64-pc-windows-msvc -p rcmake-winproc --all-targets -- -D warnings`.
+- Check the Windows code on any host with `cargo clippy --target x86_64-pc-windows-msvc -p wefti-winproc --all-targets -- -D warnings`.
 - Open parity gap: when the collector does not start, `start_with` returns an error, so the build tool fails. CMake always returns 0. The unit tests lock the current behavior. A later change can align it.
 
-Related source files are [safe API](../crates/rcmake-winproc/src/lib.rs), [audited FFI](../crates/rcmake-winproc/src/ffi.rs), [Windows tests](../crates/rcmake-winproc/tests/windows_process.rs), [build daemon](../crates/rcmake-instrument/src/build_daemon.rs), and [licence scanner](../tools/measure/licence_scan.py).
+Related source files are [safe API](../crates/wefti-winproc/src/lib.rs), [audited FFI](../crates/wefti-winproc/src/ffi.rs), [Windows tests](../crates/wefti-winproc/tests/windows_process.rs), [build daemon](../crates/wefti-instrument/src/build_daemon.rs), and [licence scanner](../tools/measure/licence_scan.py).
 
 ## ADR-057 Access control lists for protected SDK directories
 
@@ -1099,15 +1099,15 @@ On macOS, `faccessat` with `WRITE_OK` can report that access is denied when an a
 
 Use `calcifer-macos-acl` 0.1.0 (`MIT`) on macOS to read the ACL through an open directory descriptor. This crate has no dependencies. Keep the protected SDK listing only when the permissions check confirms that the directory has no ACL or the file system is read-only. If the check fails, validate the listing with fresh directory stamps. On Linux, use `faccessat` with the effective user ID.
 
-Rcmake calls the safe API and adds no foreign-function declarations. The [licence text](../third_party/licences/calcifer-macos-acl-MIT.txt) comes from the upstream source revision for the Cargo package.
+Wefti calls the safe API and adds no foreign-function declarations. The [licence text](../third_party/licences/calcifer-macos-acl-MIT.txt) comes from the upstream source revision for the Cargo package.
 
 ## ADR-058 First-party VS Code and Zed editor extensions
 
 Accepted on 2026-11-29.
 
-Users of VS Code, Cursor, Windsurf, and Zed previously needed third-party extensions and manual LSP client wiring to use `rcmake-lsp` and `rcmake --debugger`.
+Users of VS Code, Cursor, Windsurf, and Zed previously needed third-party extensions and manual LSP client wiring to use `wefti-lsp` and `wefti --debugger`.
 
-Add standalone first-party extensions under `editors/vscode/` (bundled via `esbuild` with `vscode-languageclient`, TextMate highlighting, zero-config `rcmake-lsp` discovery, preset selection, `compile_commands.json` sync, and native DAP pipe support gated by Workspace Trust) and `editors/zed/` (standalone `wasm32` crate using `zed_extension_api` 0.7.0 and `tree-sitter-cmake` v0.7.6, excluded from the root Cargo workspace via `exclude = ["editors/zed"]`). All direct and transitive extension dependencies use `MIT`, `ISC`, or `Apache-2.0` and are recorded in `docs/PRIOR_ART.md` and `THIRD_PARTY_NOTICES.md`.
+Add standalone first-party extensions under `editors/vscode/` (bundled via `esbuild` with `vscode-languageclient`, TextMate highlighting, zero-config `wefti-lsp` discovery, preset selection, `compile_commands.json` sync, and native DAP pipe support gated by Workspace Trust) and `editors/zed/` (standalone `wasm32` crate using `zed_extension_api` 0.7.0 and `tree-sitter-cmake` v0.7.6, excluded from the root Cargo workspace via `exclude = ["editors/zed"]`). All direct and transitive extension dependencies use `MIT`, `ISC`, or `Apache-2.0` and are recorded in `docs/PRIOR_ART.md` and `THIRD_PARTY_NOTICES.md`.
 
 ## ADR-059 Six-target release matrix, Nix flake, cargo-binstall metadata, and automated manifest publishing
 
@@ -1115,17 +1115,17 @@ Accepted on 2026-11-29.
 
 Extend ADR-052 to six release targets from `0.3.0` onward by adding Intel macOS (`x86_64-apple-darwin`, cross-compiled on `macos-15` with `MACOSX_DEPLOYMENT_TARGET=11.0`) and Windows ARM64 (`aarch64-pc-windows-msvc`, built natively on `windows-11-arm` with `ilammy/msvc-dev-cmd` `arch: arm64`), while keeping `< 0.3.0` four-target manifest generation and `install.ps1` ARM64-to-x64 fallback intact.
 
-Add a root Nix flake (`flake.nix`, `flake.lock`) using pinned `NixOS/nixpkgs` (`nixos-unstable` plus `nixpkgs-26.05-darwin` solely for `x86_64-darwin`) and `oxalica/rust-overlay` (`MIT` inputs, following root `nixpkgs`) to build with `rust-toolchain.toml`. The default `rcmake` package keeps compatibility symlinks, `ccmake.1`, and `share/cmake-4.5` inside `libexec/rcmake/` so it coexists cleanly with `nixpkgs#cmake`; `rcmake-dropin` layers `cmake`, `ctest`, `cpack`, `ccmake`, and `ccmake.1` via `symlinkJoin`.
+Add a root Nix flake (`flake.nix`, `flake.lock`) using pinned `NixOS/nixpkgs` (`nixos-unstable` plus `nixpkgs-26.05-darwin` solely for `x86_64-darwin`) and `oxalica/rust-overlay` (`MIT` inputs, following root `nixpkgs`) to build with `rust-toolchain.toml`. The default `wefti` package keeps compatibility symlinks, `ccmake.1`, and `share/cmake-4.5` inside `libexec/wefti/` so it coexists cleanly with `nixpkgs#cmake`; `wefti-dropin` layers `cmake`, `ctest`, `cpack`, `ccmake`, and `ccmake.1` via `symlinkJoin`.
 
-Add `[package.metadata.binstall]` to `crates/rcmake-cli/Cargo.toml` (documenting its single-binary `RCMAKE_VENDORED_DATA_ROOT` limitation in `packaging/README.md`) and add a tag-only, non-prerelease `publish-manifests` job to `.github/workflows/release.yml` gated on optional `TAP_DEPLOY_TOKEN` and `WINGET_TOKEN` secrets.
+Add `[package.metadata.binstall]` to `crates/wefti-cli/Cargo.toml` (documenting its single-binary `WEFTI_VENDORED_DATA_ROOT` limitation in `packaging/README.md`) and add a tag-only, non-prerelease `publish-manifests` job to `.github/workflows/release.yml` gated on optional `TAP_DEPLOY_TOKEN` and `WINGET_TOKEN` secrets.
 
 ## ADR-060 Lint autofix, 12 lint rules, and evaluated language server features
 
 Accepted on 2026-11-30.
 
-Users had to correct each `rcmake lint` finding by hand, and editors could not see evaluated state such as inactive branches or target usage requirements.
+Users had to correct each `wefti lint` finding by hand, and editors could not see evaluated state such as inactive branches or target usage requirements.
 
-Attach an optional `LintFix` to each `Finding`. A fix is a sorted list of non-overlapping byte edits on the linted buffer with a `FixSafety` class. `Safe` fixes keep the listfile behavior or remove a no-op. `Unsafe` fixes can change configure behavior. `rcmake lint --fix` applies `Safe` fixes in place, `--unsafe-fixes` also applies `Unsafe` fixes, and `--dry-run` and `--diff` report the fixes without writing files. The fixer runs at most `MAX_FIX_PASSES` (4) passes and writes files atomically. `rcmake-lsp` sends the same edits as `quickfix` code actions and marks `Safe` fixes as preferred.
+Attach an optional `LintFix` to each `Finding`. A fix is a sorted list of non-overlapping byte edits on the linted buffer with a `FixSafety` class. `Safe` fixes keep the listfile behavior or remove a no-op. `Unsafe` fixes can change configure behavior. `wefti lint --fix` applies `Safe` fixes in place, `--unsafe-fixes` also applies `Unsafe` fixes, and `--dry-run` and `--diff` report the fixes without writing files. The fixer runs at most `MAX_FIX_PASSES` (4) passes and writes files atomically. `wefti-lsp` sends the same edits as `quickfix` code actions and marks `Safe` fixes as preferred.
 
 Add four rules, for a total of 12:
 
@@ -1134,9 +1134,9 @@ Add four rules, for a total of 12:
 - `redundant-fatal-error` (`note`, `Safe` fix): `FATAL_ERROR` in `cmake_minimum_required()`, which CMake ignores.
 - `redundant-policy-pin` (`note`, `Safe` fix): `cmake_policy(SET CMPnnnn NEW)` for a policy that the active policy version already sets to `NEW`.
 
-Add an `[lsp]` table to `.rcmake.toml` with the keys `build_dir`, `preset`, `dim_inactive_branches`, and `sync_compile_commands`. The client settings `buildDirectory`, `configurePreset`, `dimInactiveBranches`, and `syncCompileCommandsOnSave` have priority over these keys. In evaluated mode, the language server adds target usage provenance to hover, dims inactive `if()` branches with `DiagnosticTag.Unnecessary`, writes `<build>/compile_commands.json` 500 ms after a save when the evaluation is valid and the content changed, and masks `@NAME@` placeholders at command position in `*.cmake.in` templates before it parses them. References, `prepareRename`, and `rename` read listfile syntax across workspace files, so they also work without an evaluated snapshot.
+Add an `[lsp]` table to `.wefti.toml` with the keys `build_dir`, `preset`, `dim_inactive_branches`, and `sync_compile_commands`. The client settings `buildDirectory`, `configurePreset`, `dimInactiveBranches`, and `syncCompileCommandsOnSave` have priority over these keys. In evaluated mode, the language server adds target usage provenance to hover, dims inactive `if()` branches with `DiagnosticTag.Unnecessary`, writes `<build>/compile_commands.json` 500 ms after a save when the evaluation is valid and the content changed, and masks `@NAME@` placeholders at command position in `*.cmake.in` templates before it parses them. References, `prepareRename`, and `rename` read listfile syntax across workspace files, so they also work without an evaluated snapshot.
 
-Related source files are [lint fixer](../crates/rcmake-language-tools/src/lint/fix.rs), [fix edits](../crates/rcmake-language-tools/src/lint/edits.rs), [rule metadata](../crates/rcmake-language-tools/src/rules_meta.rs), [config parser](../crates/rcmake-language-tools/src/config.rs), [lint CLI](../crates/rcmake-cli/src/lint_cmd.rs), [LSP settings](../crates/rcmake-lsp/src/settings.rs), [build context](../crates/rcmake-lsp/src/build_context.rs), [compile database sync](../crates/rcmake-lsp/src/compdb_sync.rs), [references](../crates/rcmake-lsp/src/references.rs), and [templates](../crates/rcmake-lsp/src/template.rs).
+Related source files are [lint fixer](../crates/wefti-language-tools/src/lint/fix.rs), [fix edits](../crates/wefti-language-tools/src/lint/edits.rs), [rule metadata](../crates/wefti-language-tools/src/rules_meta.rs), [config parser](../crates/wefti-language-tools/src/config.rs), [lint CLI](../crates/wefti-cli/src/lint_cmd.rs), [LSP settings](../crates/wefti-lsp/src/settings.rs), [build context](../crates/wefti-lsp/src/build_context.rs), [compile database sync](../crates/wefti-lsp/src/compdb_sync.rs), [references](../crates/wefti-lsp/src/references.rs), and [templates](../crates/wefti-lsp/src/template.rs).
 
 ## ADR-061 In-memory unused and graph analysis commands
 
@@ -1146,7 +1146,23 @@ Users could not find unused dependencies or inspect the target graph without ext
 
 Add two native-only subcommands that configure the project again in memory with overlay writes and denied subprocesses, so they never change the build tree.
 
-- **`rcmake unused`.** Reports the categories `unused_package`, `optional_not_found` (only with `--include-optional`), `duplicate_link`, `empty_interface_link`, and `unused_variable` in the groups `packages`, `links`, and `vars`. The default groups are `packages,links`. A finding needs proof from the recorded evaluation, and any reference in the text of a project listfile, including a branch that did not run, suppresses it. Output is terminal text, JSON (`rcmake-unused-v1`), or SARIF 2.1.0. `--deny` makes findings exit with code 1.
-- **`rcmake graph`.** Renders the target dependency graph as a tree, Graphviz DOT, Mermaid, or JSON (`rcmake-graph-v1`). It finds cycles with Tarjan's algorithm and marks a cycle as illegal unless it is a link cycle of static libraries. `--highlight-public-bloat` marks `PUBLIC` link edges that could be `PRIVATE` (an executable without `ENABLE_EXPORTS`, a library with no consumers and no export set, or a high transitive fanout), and `--check-headers` adds a public-header include heuristic. Reads stop at 50,000 nodes and 500,000 edges.
+- **`wefti unused`.** Reports the categories `unused_package`, `optional_not_found` (only with `--include-optional`), `duplicate_link`, `empty_interface_link`, and `unused_variable` in the groups `packages`, `links`, and `vars`. The default groups are `packages,links`. A finding needs proof from the recorded evaluation, and any reference in the text of a project listfile, including a branch that did not run, suppresses it. Output is terminal text, JSON (`wefti-unused-v1`), or SARIF 2.1.0. `--deny` makes findings exit with code 1.
+- **`wefti graph`.** Renders the target dependency graph as a tree, Graphviz DOT, Mermaid, or JSON (`wefti-graph-v1`). It finds cycles with Tarjan's algorithm and marks a cycle as illegal unless it is a link cycle of static libraries. `--highlight-public-bloat` marks `PUBLIC` link edges that could be `PRIVATE` (an executable without `ENABLE_EXPORTS`, a library with no consumers and no export set, or a high transitive fanout), and `--check-headers` adds a public-header include heuristic. Reads stop at 50,000 nodes and 500,000 edges.
 
-Related source files are [unused analysis](../crates/rcmake-api/src/unused.rs), [graph analysis](../crates/rcmake-api/src/graph.rs), [unused CLI](../crates/rcmake-cli/src/unused_cmd.rs), and [graph CLI](../crates/rcmake-cli/src/graph_cmd.rs).
+Related source files are [unused analysis](../crates/wefti-api/src/unused.rs), [graph analysis](../crates/wefti-api/src/graph.rs), [unused CLI](../crates/wefti-cli/src/unused_cmd.rs), and [graph CLI](../crates/wefti-cli/src/graph_cmd.rs).
+
+---
+
+## ADR-062 Permanent project brand rename to `wefti` (`Wefti`)
+
+Accepted on 2026-11-30.
+
+The original working name `rcmake` carried an obvious trademark and search-ambiguity risk with CMake itself, and clashed with short CLI ergonomics across package managers and editor ecosystems.
+
+Rename the project permanently to **`wefti`** (display name **`Wefti`**, environment variable prefix **`WEFTI_`**, GitHub organization and repository `wefti/wefti`, Pages site `https://wefti.github.io/wefti/`) ahead of `v0.3.0`:
+
+- **Binaries & drop-in aliases:** Ship `wefti`, `wefti-lsp`, and `wefti-verify` as the native tools while keeping 100% intact `cmake`, `ctest`, `cpack`, and `ccmake` drop-in `argv[0]` and Windows shim (`wefti-shim`) dispatch.
+- **Workspace crates & config:** Rename all 41 crates (`crates/wefti-*`), `.wefti.toml`, `WEFTI_*` environment variables, man pages (`wefti.1`), shell completions, WebAssembly bundle (`site/wasm/wefti_wasm.{js,wasm}`), editor extensions (`editors/vscode`, `editors/zed`), Nix flake (`flake.nix`), and Homebrew / Scoop / WinGet manifests (`packaging/`).
+- **Clean-room & ADR-056 continuity:** Keep `tools/measure/licence_scan.py` enforcing the sole audited `unsafe` exception at `crates/wefti-winproc/src/ffi.rs` and disallowing oracle env access outside `wefti-harness`.
+- **Clean cutover from `0.2.x`:** Starting with `v0.3.0`, Wefti intentionally does not keep compatibility shims for the pre-rename names. Existing `0.2.x` users should uninstall the previous prefix (or install into a fresh prefix), rename any config file to `.wefti.toml`, update environment variables to the `WEFTI_*` prefix, and switch editor extensions and package manager manifests (`wefti`, `Wefti.Wefti`) to the new identifiers.
+

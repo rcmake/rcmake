@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Page not found on rcmake</title>
+  <title>Page not found on wefti</title>
   <meta name="robots" content="noindex,follow">
   <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
   <script>
     (function () {
       var p = location.pathname || "/";
-      var base = p === "/rcmake" || p.startsWith("/rcmake/") ? "/rcmake/" : "/";
-      window.__RCMAKE_BASE__ = base;
+      var base = p === "/wefti" || p.startsWith("/wefti/") ? "/wefti/" : "/";
+      window.__WEFTI_BASE__ = base;
       var head = document.head;
       var addLink = function (attrs) {
         var el = document.createElement("link");
@@ -23,16 +23,16 @@
       addLink({ rel: "stylesheet", href: base + "styles.css" });
       document.documentElement.classList.add("js");
       try {
-        var saved = localStorage.getItem("rcmake-theme");
+        var saved = localStorage.getItem("wefti-theme");
         var fallback = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
         document.documentElement.dataset.theme = saved === "light" || saved === "dark" ? saved : fallback;
       } catch (_) {}
     })();
   </script>
   <noscript>
-    <link rel="icon" type="image/svg+xml" href="/rcmake/assets/favicon.svg">
-    <link rel="manifest" href="/rcmake/manifest.webmanifest">
-    <link rel="stylesheet" href="/rcmake/styles.css">
+    <link rel="icon" type="image/svg+xml" href="/wefti/assets/favicon.svg">
+    <link rel="manifest" href="/wefti/manifest.webmanifest">
+    <link rel="stylesheet" href="/wefti/styles.css">
   </noscript>
 </head>
 <body>
@@ -47,22 +47,22 @@
 
   <header class="topbar is-solid">
     <div class="topbar-inner">
-      <a class="brand" href="/rcmake/index.html" data-site-href="index.html" aria-label="rcmake home">
-        <img class="mark-dark" data-site-src="assets/rcmake-mark-dark.svg" alt="" width="22" height="22" hidden>
-        <img class="mark-light" data-site-src="assets/rcmake-mark.svg" alt="" width="22" height="22" hidden>
+      <a class="brand" href="/wefti/index.html" data-site-href="index.html" aria-label="wefti home">
+        <img class="mark-dark" data-site-src="assets/wefti-mark-dark.svg" alt="" width="22" height="22" hidden>
+        <img class="mark-light" data-site-src="assets/wefti-mark.svg" alt="" width="22" height="22" hidden>
         <noscript>
-          <img class="mark-dark" src="/rcmake/assets/rcmake-mark-dark.svg" alt="" width="22" height="22">
-          <img class="mark-light" src="/rcmake/assets/rcmake-mark.svg" alt="" width="22" height="22">
+          <img class="mark-dark" src="/wefti/assets/wefti-mark-dark.svg" alt="" width="22" height="22">
+          <img class="mark-light" src="/wefti/assets/wefti-mark.svg" alt="" width="22" height="22">
         </noscript>
-        <span>rcmake</span>
+        <span>wefti</span>
       </a>
       <nav class="nav" aria-label="Primary">
-        <a class="opt-overview" href="/rcmake/index.html" data-site-href="index.html">Overview</a>
-        <a href="/rcmake/playground.html" data-site-href="playground.html">Playground</a>
-        <a href="/rcmake/dashboard.html" data-site-href="dashboard.html">Compatibility</a>
+        <a class="opt-overview" href="/wefti/index.html" data-site-href="index.html">Overview</a>
+        <a href="/wefti/playground.html" data-site-href="playground.html">Playground</a>
+        <a href="/wefti/dashboard.html" data-site-href="dashboard.html">Compatibility</a>
       </nav>
       <div class="topbar-actions">
-        <a class="icon-btn" href="https://github.com/rcmake/rcmake" aria-label="GitHub"><svg class="i i-fill" aria-hidden="true"><use href="#i-github"/></svg></a>
+        <a class="icon-btn" href="https://github.com/wefti/wefti" aria-label="GitHub"><svg class="i i-fill" aria-hidden="true"><use href="#i-github"/></svg></a>
         <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme" data-test="theme-toggle">
           <span class="theme-knob" aria-hidden="true"></span>
           <svg class="i theme-moon" aria-hidden="true"><use href="#i-moon"/></svg>
@@ -75,17 +75,17 @@
   <main id="main-content" class="container narrow not-found">
     <p class="eyebrow mono">404</p>
     <h1>Page not found</h1>
-    <p class="muted">That page does not exist on the rcmake site. Return to the overview, open the browser playground, or read the compatibility report.</p>
+    <p class="muted">That page does not exist on the wefti site. Return to the overview, open the browser playground, or read the compatibility report.</p>
     <div class="hero-actions">
-      <a class="btn btn-primary" href="/rcmake/index.html" data-site-href="index.html">
+      <a class="btn btn-primary" href="/wefti/index.html" data-site-href="index.html">
         <span>Back to overview</span>
         <svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg>
       </a>
-      <a class="btn btn-soft" href="/rcmake/playground.html" data-site-href="playground.html">
+      <a class="btn btn-soft" href="/wefti/playground.html" data-site-href="playground.html">
         <svg class="i" aria-hidden="true"><use href="#i-play"/></svg>
         <span>Playground</span>
       </a>
-      <a class="btn btn-quiet" href="/rcmake/dashboard.html" data-site-href="dashboard.html">
+      <a class="btn btn-quiet" href="/wefti/dashboard.html" data-site-href="dashboard.html">
         <span>Compatibility report</span>
         <svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg>
       </a>
@@ -94,33 +94,33 @@
 
   <footer class="footer">
     <div class="container footer-inner">
-      <a class="brand brand-sm" href="/rcmake/index.html" data-site-href="index.html">
-        <img class="mark-dark" data-site-src="assets/rcmake-mark-dark.svg" alt="" width="18" height="18" hidden>
-        <img class="mark-light" data-site-src="assets/rcmake-mark.svg" alt="" width="18" height="18" hidden>
+      <a class="brand brand-sm" href="/wefti/index.html" data-site-href="index.html">
+        <img class="mark-dark" data-site-src="assets/wefti-mark-dark.svg" alt="" width="18" height="18" hidden>
+        <img class="mark-light" data-site-src="assets/wefti-mark.svg" alt="" width="18" height="18" hidden>
         <noscript>
-          <img class="mark-dark" src="/rcmake/assets/rcmake-mark-dark.svg" alt="" width="18" height="18">
-          <img class="mark-light" src="/rcmake/assets/rcmake-mark.svg" alt="" width="18" height="18">
+          <img class="mark-dark" src="/wefti/assets/wefti-mark-dark.svg" alt="" width="18" height="18">
+          <img class="mark-light" src="/wefti/assets/wefti-mark.svg" alt="" width="18" height="18">
         </noscript>
-        <span>rcmake</span>
+        <span>wefti</span>
       </a>
       <nav class="footer-nav" aria-label="Footer">
-        <a href="https://github.com/rcmake/rcmake">GitHub</a>
-        <a href="https://github.com/rcmake/rcmake/blob/main/docs/README.md">Docs</a>
-        <a href="/rcmake/dashboard.html" data-site-href="dashboard.html">Compatibility</a>
-        <a href="/rcmake/playground.html" data-site-href="playground.html">Playground</a>
-        <a href="/rcmake/llms.txt" data-site-href="llms.txt">LLMs.txt</a>
+        <a href="https://github.com/wefti/wefti">GitHub</a>
+        <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>
+        <a href="/wefti/dashboard.html" data-site-href="dashboard.html">Compatibility</a>
+        <a href="/wefti/playground.html" data-site-href="playground.html">Playground</a>
+        <a href="/wefti/llms.txt" data-site-href="llms.txt">LLMs.txt</a>
       </nav>
     </div>
     <div class="container footer-legal">
       <span>MIT OR Apache-2.0. Bundles CMake 4.5.1 Modules/, Templates/, and Help/ under BSD-3-Clause.</span>
-      <span>rcmake is an independent project and is not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
+      <span>wefti is an independent project and is not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
     </div>
   </footer>
 
   <script>
     (function () {
       var p = location.pathname || "/";
-      var base = window.__RCMAKE_BASE__ || (p === "/rcmake" || p.startsWith("/rcmake/") ? "/rcmake/" : "/");
+      var base = window.__WEFTI_BASE__ || (p === "/wefti" || p.startsWith("/wefti/") ? "/wefti/" : "/");
       document.querySelectorAll("[data-site-href]").forEach(function (el) {
         el.setAttribute("href", base + el.getAttribute("data-site-href"));
       });

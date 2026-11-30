@@ -15,7 +15,7 @@ class OutputParityTests(unittest.TestCase):
             for stream in ("stdout", "stderr"):
                 with self.subTest(stage=stage, stream=stream), TemporaryDirectory() as directory:
                     root = Path(directory)
-                    installations = {name: root / name / "bin" for name in ("oracle", "rcmake")}
+                    installations = {name: root / name / "bin" for name in ("oracle", "wefti")}
 
                     def evaluate(name, bin_dir, project, source, env, args, *, fixture):
                         stages = {step: {"returncode": 0, "error": None, "stdout": "", "stderr": ""}
@@ -31,13 +31,13 @@ class OutputParityTests(unittest.TestCase):
                     self.assertEqual(report["differences"], [key])
                     diff = report["output_diffs"][key]
                     self.assertIn(f"--- cmake/{key}", diff)
-                    self.assertIn(f"+++ rcmake/{key}", diff)
+                    self.assertIn(f"+++ wefti/{key}", diff)
                     self.assertIn("-Expected output.", diff)
                     self.assertIn("+Changed output.", diff)
 
     def test_lane_paths_timing_and_version_footers_match(self):
-        oracle_root, rcmake_root = Path("/tmp/oracle"), Path("/tmp/rcmake")
-        for stage, oracle, rcmake in (
+        oracle_root, wefti_root = Path("/tmp/oracle"), Path("/tmp/wefti")
+        for stage, oracle, wefti in (
             ("configure", "-- Configuring done (3.2s)\n-- Generating done (0.1s)\n",
              "-- Configuring done (0.4s)\n-- Generating done (0.0s)\n"),
             ("test", "1/1 Test #1: payload ...   Passed    0.20 sec\n"
@@ -46,19 +46,19 @@ class OutputParityTests(unittest.TestCase):
              "100% tests passed out of 1\nTotal Test time (real) =   0.01 sec\n"),
             ("build", f"cmake version {ORACLE_VERSION}\n\n"
              "CMake suite maintained and supported by Kitware (kitware.com/cmake).\n",
-             f"cmake version {ORACLE_VERSION}\nrcmake 0.1.0\n"),
+             f"cmake version {ORACLE_VERSION}\nwefti 0.1.0\n"),
             ("build-legacy", f"cmake version {ORACLE_VERSION}\n\n"
              "CMake suite maintained and supported by Kitware (kitware.com/cmake).\n",
-             f"cmake version {ORACLE_VERSION}\nRcmake 0.1.0\n"),
+             f"cmake version {ORACLE_VERSION}\nWefti 0.1.0\n"),
         ):
             with self.subTest(stage=stage):
                 left = normalize_output(f"{oracle_root}/payload\n{oracle}", {"project": oracle_root}, stage)
-                right = normalize_output(f"{rcmake_root}/payload\n{rcmake}", {"project": rcmake_root}, stage)
+                right = normalize_output(f"{wefti_root}/payload\n{wefti}", {"project": wefti_root}, stage)
                 self.assertEqual(left, right)
                 self.assertIn("<project>/payload", left)
 
     def test_preserve_diagnostics_and_test_summary(self):
-        output = ("Rcmake is missing a file.\n"
+        output = ("Wefti is missing a file.\n"
                   "Warning: waited for 0.20 sec\n"
                   "1/2 Test #1: payload ...   ***Failed    0.20 sec\n"
                   "50% tests passed out of 2\n")

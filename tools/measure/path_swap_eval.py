@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Compare CMake and Rcmake through PATH.
+"""Compare CMake and Wefti through PATH.
 
 Compare command output, child tools, test results, and file contents.
 Use --smoke to run the fixture without a compiler. Use --source to compare a
 project with reproducible outputs after the fixture passes. Set
-RCMAKE_ORACLE_BIN_DIR to the bin directory of CMake 4.5.1.
+WEFTI_ORACLE_BIN_DIR to the bin directory of CMake 4.5.1.
 """
 
 from __future__ import annotations
@@ -39,20 +39,20 @@ from oracle_prop_test import ORACLE_VERSION, executable, write_json
 
 TOOLS = ("cmake", "ctest", "cpack")
 EXE_SUFFIX = ".exe" if os.name == "nt" else ""
-BLOCKED_TOOLS = (*TOOLS, "rcmake", "ccmake", "cmake-gui", "cargo", "rustc")
+BLOCKED_TOOLS = (*TOOLS, "wefti", "ccmake", "cmake-gui", "cargo", "rustc")
 BUILD_TOOLS = ("ninja", "make", "cc", "c++", "gcc", "g++", "clang", "clang++", "gfortran",
                "cl", "msbuild", "xcodebuild")
 TOOL_CACHE_KEYS = dict(zip(TOOLS, ("CMAKE_COMMAND", "CMAKE_CTEST_COMMAND", "CMAKE_CPACK_COMMAND")))
 DATA_DIR = Path("share/cmake-4.5")
-DEFAULT_WORK_DIR = Path(tempfile.gettempdir()) / "rcmake-path-swap"
+DEFAULT_WORK_DIR = Path(tempfile.gettempdir()) / "wefti-path-swap"
 FIXTURE_FILE = "share/path-swap/payload.txt"
 FIXTURE_TEST = "path-swap-payload"
-FIXTURE_PAYLOAD = b"Rcmake PATH fixture"
+FIXTURE_PAYLOAD = b"Wefti PATH fixture"
 OUTPUT_STAGES = ("configure", "build", "test", "package")
 VERSION_FOOTER = re.compile(
     rf"^((?:cmake|ctest|cpack) version {re.escape(ORACLE_VERSION)}\n)"
     r"(?:\nCMake suite maintained and supported by Kitware \(kitware\.com/cmake\)\."
-    r"|[Rr]cmake \d+\.\d+\.\d+(?:[-+][\w.+-]+)?)\n",
+    r"|[Ww]efti \d+\.\d+\.\d+(?:[-+][\w.+-]+)?)\n",
     re.MULTILINE,
 )
 CONFIGURE_TIME = re.compile(r"^(-- (?:Configuring|Generating) done) \(\d+(?:\.\d+)?s\)$", re.MULTILINE)
@@ -128,7 +128,7 @@ def lane_environment(root: Path, paths: list[Path]) -> dict[str, str]:
     return {**env, "PATH": os.pathsep.join(map(str, paths)), "LC_ALL": "C", "NO_COLOR": "1",
             "HOME": str(home), "USERPROFILE": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
             "APPDATA": str(home / "AppData/Roaming"), "LOCALAPPDATA": str(home / "AppData/Local"),
-            "XDG_CACHE_HOME": str(cache), "RCMAKE_CACHE_DIR": str(cache / "rcmake"),
+            "XDG_CACHE_HOME": str(cache), "WEFTI_CACHE_DIR": str(cache / "wefti"),
             "TMPDIR": str(scratch), "TEMP": str(scratch), "TMP": str(scratch),
             "PATHEXT": ".EXE;.COM;.BAT;.CMD", "NoDefaultCurrentDirectoryInExePath": "1"}
 
@@ -156,14 +156,14 @@ def succeeded(result: dict) -> bool:
 
 
 def version_line(name: str, output: str, candidate: bool | None) -> str:
-    """Check the version and, if requested, the Rcmake identity."""
+    """Check the version and, if requested, the Wefti identity."""
     lines = output.splitlines()
     banner = f"{name} version {ORACLE_VERSION}"
     if lines[:1] != [banner]:
         raise ValueError(f"Expected {banner}. Output was {output!r}.")
-    rcmake = any(line.lower().startswith("rcmake ") and line[7:].strip() for line in lines[1:])
-    if candidate is not None and rcmake != candidate:
-        expected = "Rcmake" if candidate else "upstream CMake"
+    wefti = any(line.lower().startswith("wefti ") and line[7:].strip() for line in lines[1:])
+    if candidate is not None and wefti != candidate:
+        expected = "Wefti" if candidate else "upstream CMake"
         raise ValueError(f"Expected {expected} for {name}. Output was {output!r}.")
     return banner
 
@@ -342,7 +342,7 @@ def write_fixture(source: Path, compile_app: bool) -> None:
     source.mkdir()
     (source / "child.cmake").write_text("""\
 cmake_minimum_required(VERSION 4.5)
-set(proof "$ENV{RCMAKE_PATH_SWAP_WITNESS_DIR}")
+set(proof "$ENV{WEFTI_PATH_SWAP_WITNESS_DIR}")
 file(WRITE "${proof}/cmake.txt" "${CMAKE_COMMAND}\\n${CMAKE_ROOT}\\n")
 foreach(tool IN ITEMS ctest cpack)
   find_program(tool_path NAMES "${tool}" PATHS ENV PATH NO_DEFAULT_PATH NO_CACHE REQUIRED)
@@ -352,25 +352,25 @@ foreach(tool IN ITEMS ctest cpack)
   unset(tool_path)
 endforeach()
 if(DEFINED PAYLOAD)
-  file(WRITE "${PAYLOAD}" "Rcmake PATH fixture")
+  file(WRITE "${PAYLOAD}" "Wefti PATH fixture")
 endif()
 if(DEFINED PAYLOAD_TO_TEST)
   file(READ "${PAYLOAD_TO_TEST}" contents)
-  if(NOT contents STREQUAL "Rcmake PATH fixture")
+  if(NOT contents STREQUAL "Wefti PATH fixture")
     message(FATAL_ERROR "The build did not write the expected payload.")
   endif()
 endif()
 if(DEFINED APP)
   execute_process(COMMAND "${APP}" OUTPUT_VARIABLE contents COMMAND_ERROR_IS_FATAL ANY)
   string(STRIP "${contents}" contents)
-  if(NOT contents STREQUAL "Rcmake PATH fixture")
+  if(NOT contents STREQUAL "Wefti PATH fixture")
     message(FATAL_ERROR "The program did not print the expected payload.")
   endif()
 endif()
 """, encoding="utf-8")
     if compile_app:
         (source / "main.c").write_text(
-            '#include <stdio.h>\nint main(void) { puts("Rcmake PATH fixture"); return 0; }\n',
+            '#include <stdio.h>\nint main(void) { puts("Wefti PATH fixture"); return 0; }\n',
             encoding="utf-8",
         )
     language = "C" if compile_app else "NONE"
@@ -442,7 +442,7 @@ def check_fixture(artifacts: dict, generator: str) -> None:
 def evaluate(name: str, bin_dir: Path, root: Path, source: Path, env: dict[str, str],
              args: argparse.Namespace, *, fixture: bool) -> dict:
     """Run a project and collect its tool and output evidence."""
-    candidate = name == "rcmake"
+    candidate = name == "wefti"
     result = {"stages": {}, "children": {}, "artifacts": {},
               "paths": {"home": env["HOME"], "cache": env["XDG_CACHE_HOME"],
                         "search": env["PATH"].split(os.pathsep),
@@ -476,7 +476,7 @@ def evaluate(name: str, bin_dir: Path, root: Path, source: Path, env: dict[str, 
             stage_env = env
             if fixture:
                 witness.mkdir(parents=True)
-                stage_env = dict(env, RCMAKE_PATH_SWAP_WITNESS_DIR=str(witness))
+                stage_env = dict(env, WEFTI_PATH_SWAP_WITNESS_DIR=str(witness))
             outcome = run_command(resolved, root, args.timeout, stage_env)
             if succeeded(outcome):
                 try:
@@ -519,28 +519,28 @@ def normalize_output(output: str, paths: dict, stage: str) -> str:
     return output
 
 
-def compare(oracle: dict, rcmake: dict) -> tuple[list[str], dict[str, str]]:
+def compare(oracle: dict, wefti: dict) -> tuple[list[str], dict[str, str]]:
     """List the fields that differ and show differences in command output."""
     differences = []
-    for stage in oracle["stages"].keys() | rcmake["stages"].keys():
+    for stage in oracle["stages"].keys() | wefti["stages"].keys():
         expected = oracle["stages"].get(stage, {})
-        actual = rcmake["stages"].get(stage, {})
+        actual = wefti["stages"].get(stage, {})
         if any(expected.get(key) != actual.get(key) for key in ("returncode", "error", "skipped")):
             differences.append(stage)
-    left, right = (engine.get("artifacts", {}) for engine in (oracle, rcmake))
+    left, right = (engine.get("artifacts", {}) for engine in (oracle, wefti))
     differences.extend(key for key in left.keys() | right.keys() if left.get(key) != right.get(key))
     differences.extend(key for key in ("identity_error", "artifact_error")
-                       if oracle.get(key) != rcmake.get(key))
+                       if oracle.get(key) != wefti.get(key))
     output_diffs = {}
     for stage in OUTPUT_STAGES:
         for stream in ("stdout", "stderr"):
             left, right = (normalize_output(engine["stages"].get(stage, {}).get(stream, ""),
                                             engine.get("paths", {}), stage)
-                           for engine in (oracle, rcmake))
+                           for engine in (oracle, wefti))
             if left != right:
                 key = f"{stage}.{stream}"
                 output_diffs[key] = "\n".join(unified_diff(
-                    left.split("\n"), right.split("\n"), f"cmake/{key}", f"rcmake/{key}", lineterm="",
+                    left.split("\n"), right.split("\n"), f"cmake/{key}", f"wefti/{key}", lineterm="",
                 ))
     return sorted([*differences, *output_diffs]), output_diffs
 
@@ -556,15 +556,15 @@ def evaluate_project(source: Path, root: Path, installations: dict[str, Path],
                                [bin_dir, *support])
         results[name] = evaluate(name, bin_dir, project, source, env, args, fixture=fixture)
         shutil.rmtree(project)
-    differences, output_diffs = compare(results["oracle"], results["rcmake"])
+    differences, output_diffs = compare(results["oracle"], results["wefti"])
 
     def passed(result):
         return (not result.get("identity_error") and not result.get("artifact_error")
                 and bool(result["stages"]) and all(map(succeeded, result["stages"].values())))
 
     oracle_ok = passed(results["oracle"])
-    rcmake_ok = passed(results["rcmake"])
-    status = "oracle_error" if not oracle_ok else "fail" if differences or not rcmake_ok else "pass"
+    wefti_ok = passed(results["wefti"])
+    status = "oracle_error" if not oracle_ok else "fail" if differences or not wefti_ok else "pass"
     return {"status": status, "differences": differences, "output_diffs": output_diffs, **results}
 
 
@@ -573,8 +573,8 @@ def main() -> int:
     parser.add_argument("--source", "--project", type=Path,
                         help="Also compare a project with tests, install rules and CPack.")
     parser.add_argument("--smoke", action="store_true", help="Run the fixture without a compiler.")
-    parser.add_argument("--rcmake-bin", required=True, type=Path, help="Path to staged Rcmake.")
-    parser.add_argument("--rcmake-data-root", type=Path, help="Path to Rcmake's cmake-4.5 data.")
+    parser.add_argument("--wefti-bin", required=True, type=Path, help="Path to staged Wefti.")
+    parser.add_argument("--wefti-data-root", type=Path, help="Path to Wefti's cmake-4.5 data.")
     parser.add_argument("--out", required=True, type=Path, help="Path to the JSON report.")
     parser.add_argument("--work-dir", type=Path, default=DEFAULT_WORK_DIR, help="Test workspace.")
     parser.add_argument("--tool-dir", type=Path, action="append", default=[],
@@ -590,8 +590,8 @@ def main() -> int:
         parser.error("--timeout must be positive.")
 
     try:
-        binary = executable(args.rcmake_bin)
-        oracle_bin = Path(os.environ["RCMAKE_ORACLE_BIN_DIR"]).resolve()
+        binary = executable(args.wefti_bin)
+        oracle_bin = Path(os.environ["WEFTI_ORACLE_BIN_DIR"]).resolve()
         oracle_tools = {name: executable(oracle_bin / (name + EXE_SUFFIX)) for name in TOOLS}
         work_dir = args.work_dir.resolve()
         source = args.source.resolve() if args.source else None
@@ -604,10 +604,10 @@ def main() -> int:
         work_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="path-swap-", dir=work_dir) as directory:
             root = Path(directory)
-            candidate_data = args.rcmake_data_root or binary.parent.parent / DATA_DIR
+            candidate_data = args.wefti_data_root or binary.parent.parent / DATA_DIR
             installations = {
                 "oracle": stage_tools(root / "oracle", oracle_tools, oracle_bin.parent / DATA_DIR),
-                "rcmake": stage_tools(root / "rcmake", dict.fromkeys(TOOLS, binary), candidate_data),
+                "wefti": stage_tools(root / "wefti", dict.fromkeys(TOOLS, binary), candidate_data),
             }
             support = controlled_path(root, args.tool_dir)
             fixture = root / "fixture"

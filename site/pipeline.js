@@ -1,4 +1,4 @@
-/* rcmake configure pipeline: four stages over Host, one detail card. MIT OR Apache-2.0. */
+/* wefti configure pipeline: four stages over Host, one detail card. MIT OR Apache-2.0. */
 
 import { escapeHtml, initRovingGroup } from "./app.js";
 
@@ -24,7 +24,7 @@ export const PIPELINE_MODEL = {
 export function renderDetail(model, id) {
   const isHost = id === "host";
   const info = isHost ? model.host : model.stages.find((s) => s.id === id) || model.stages[1];
-  const crates = info.crates.map((c) => `<span class="chip">rcmake-${escapeHtml(c)}</span>`).join("");
+  const crates = info.crates.map((c) => `<span class="chip">wefti-${escapeHtml(c)}</span>`).join("");
   const impls = isHost
     ? `<div class="flow-impls">${info.impls.map((h) => `<div class="flow-impl"><span class="flow-impl-name">${escapeHtml(h.label)}</span><span>${escapeHtml(h.sentence)}</span></div>`).join("")}</div>`
     : "";

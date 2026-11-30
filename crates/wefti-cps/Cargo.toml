@@ -1,0 +1,18 @@
+[package]
+name = "wefti-cps"
+description = "Common Package Specification (CPS 0.15.0) data model, writer, and validating reader for Wefti (ADR-013)."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wefti-base.workspace = true
+wefti-diag.workspace = true
+wefti-json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

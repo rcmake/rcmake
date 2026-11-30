@@ -1,4 +1,4 @@
-/* rcmake pure SVG and HTML chart builders. Zero DOM access. MIT OR Apache-2.0. */
+/* wefti pure SVG and HTML chart builders. Zero DOM access. MIT OR Apache-2.0. */
 
 import { escapeHtml, formatNumber, formatPercent, normalizeStatus, statusHtml } from "./app.js";
 
@@ -32,15 +32,15 @@ export function normalizeGiants(benchTrack) {
     note: item?.note || "",
     cold: {
       speedup: item?.coldConfigureSpeedup ?? null,
-      rcmakeMedianMs: item?.rcmakeMedianMs ?? null,
+      weftiMedianMs: item?.weftiMedianMs ?? null,
       cmakeMedianMs: item?.oracleMedianMs ?? null,
-      rcmakePeakRssMiB: item?.peakRssMiB ?? null
+      weftiPeakRssMiB: item?.peakRssMiB ?? null
     },
     warmProbe: {
       speedup: item?.warmProbeSpeedup ?? null
     },
     incrementalLeaf: {
-      rcmakeP95Ms: item?.incrementalLeafP95Ms ?? null
+      weftiP95Ms: item?.incrementalLeafP95Ms ?? null
     }
   }));
   const statuses = projects.map((p) => p.status);
@@ -69,7 +69,7 @@ export function speedupBars({ label, baseline = "", value, unit = "x", status, t
   const measured = isMeasured(value) && value > 0;
   const attrs = testId ? ` data-test="${safeText(testId)}"` : "";
   if (!measured) {
-    return `<figure class="speed-group" aria-label="${lbl}. Pending." data-status="pending"${attrs}>${nameBlock}<div class="speed-lanes"><div class="speed-lane"><span class="speed-bin">cmake 4.5.1</span><div class="bar-track is-pending" data-loop></div><span class="speed-val dim"><span data-value></span>pending</span></div><div class="speed-lane"><span class="speed-bin is-rcmake">rcmake</span><div class="bar-track is-pending" data-loop></div><span class="speed-val dim"><span data-value></span>pending</span></div></div></figure>`;
+    return `<figure class="speed-group" aria-label="${lbl}. Pending." data-status="pending"${attrs}>${nameBlock}<div class="speed-lanes"><div class="speed-lane"><span class="speed-bin">cmake 4.5.1</span><div class="bar-track is-pending" data-loop></div><span class="speed-val dim"><span data-value></span>pending</span></div><div class="speed-lane"><span class="speed-bin is-wefti">wefti</span><div class="bar-track is-pending" data-loop></div><span class="speed-val dim"><span data-value></span>pending</span></div></div></figure>`;
   }
   const st = normalizeStatus(status === "pending" ? "pass" : status);
   const isRatio = unit === "x";
@@ -77,28 +77,28 @@ export function speedupBars({ label, baseline = "", value, unit = "x", status, t
   let cmScale = "1";
   let rcScale = "1";
   let spd = `${formatSpeed(value)}${u}`;
-  let rcCls = "is-rcmake";
-  let ariaText = `${lbl}. CMake 4.5.1 is the 1.00 times baseline, and rcmake is ${formatSpeed(value)}${isRatio ? " times" : ` ${unit}`}.`;
+  let rcCls = "is-wefti";
+  let ariaText = `${lbl}. CMake 4.5.1 is the 1.00 times baseline, and wefti is ${formatSpeed(value)}${isRatio ? " times" : ` ${unit}`}.`;
   if (isRatio) {
     if (value > 1) {
       rcScale = String(Number(Math.min(1, Math.max(0.02, 1 / value)).toFixed(4)));
       spd = `${formatSpeed(value)}\u00d7 faster`;
-      ariaText = `${lbl}. CMake 4.5.1 is the 1.00 times baseline, and rcmake is ${formatSpeed(value)} times faster.`;
+      ariaText = `${lbl}. CMake 4.5.1 is the 1.00 times baseline, and wefti is ${formatSpeed(value)} times faster.`;
     } else if (value < 1) {
       const slower = (1 / value).toFixed(2);
       cmScale = String(Number(Math.min(1, Math.max(0.02, value)).toFixed(4)));
       rcScale = "1";
       spd = `${slower}\u00d7 slower`;
       rcCls = st === "fail" ? "is-fail" : "is-partial";
-      ariaText = `${lbl}. CMake 4.5.1 is the 1.00 times baseline, and rcmake is ${slower} times slower.`;
+      ariaText = `${lbl}. CMake 4.5.1 is the 1.00 times baseline, and wefti is ${slower} times slower.`;
     } else {
       spd = "1.00\u00d7";
-      ariaText = `${lbl}. rcmake matches CMake 4.5.1 at 1.00 times.`;
+      ariaText = `${lbl}. wefti matches CMake 4.5.1 at 1.00 times.`;
     }
   } else {
     rcScale = String(Number(Math.min(1, Math.max(0.02, 1 / value)).toFixed(4)));
   }
-  return `<figure class="speed-group" aria-label="${escapeHtml(ariaText)}" data-status="${st}"${attrs}>${nameBlock}<div class="speed-lanes"><div class="speed-lane"><span class="speed-bin">cmake 4.5.1</span><div class="bar-track"><div class="bar-fill is-cmake" style="--v:${cmScale}" data-scale="${cmScale}"></div></div><span class="speed-val dim" data-value>1.00${u}</span></div><div class="speed-lane"><span class="speed-bin is-rcmake">rcmake</span><div class="bar-track"><div class="bar-fill ${rcCls}" style="--v:${rcScale}" data-scale="${rcScale}" data-test="speed-bar-rcmake"></div></div><span class="speed-val" data-value>${spd}</span></div></div></figure>`;
+  return `<figure class="speed-group" aria-label="${escapeHtml(ariaText)}" data-status="${st}"${attrs}>${nameBlock}<div class="speed-lanes"><div class="speed-lane"><span class="speed-bin">cmake 4.5.1</span><div class="bar-track"><div class="bar-fill is-cmake" style="--v:${cmScale}" data-scale="${cmScale}"></div></div><span class="speed-val dim" data-value>1.00${u}</span></div><div class="speed-lane"><span class="speed-bin is-wefti">wefti</span><div class="bar-track"><div class="bar-fill ${rcCls}" style="--v:${rcScale}" data-scale="${rcScale}" data-test="speed-bar-wefti"></div></div><span class="speed-val" data-value>${spd}</span></div></div></figure>`;
 }
 
 export function statRow({ label, value, unit = "", baseline = "", status, testId } = {}) {
@@ -111,7 +111,7 @@ export function statRow({ label, value, unit = "", baseline = "", status, testId
   const st = normalizeStatus(status === "pending" ? "pass" : status);
   const u = safeText(unit);
   const fmt = `${formatNumber(value)}${u ? ` ${u}` : ""}`;
-  return `<figure class="stat-card" aria-label="${lbl}. rcmake is ${fmt}." data-status="${st}"${attrs}><div class="stat-num" data-value>${fmt}</div><figcaption class="stat-label">${lbl}</figcaption>${base ? `<div class="stat-base">${base}</div>` : ""}</figure>`;
+  return `<figure class="stat-card" aria-label="${lbl}. wefti is ${fmt}." data-status="${st}"${attrs}><div class="stat-num" data-value>${fmt}</div><figcaption class="stat-label">${lbl}</figcaption>${base ? `<div class="stat-base">${base}</div>` : ""}</figure>`;
 }
 
 export function compactNumber(v) {

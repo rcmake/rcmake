@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 [package]
-name = "zed_rcmake"
+name = "zed_wefti"
 version = "0.3.0"
 edition = "2021"
 publish = false
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/rcmake/rcmake"
+repository = "https://github.com/wefti/wefti"
 
 [lib]
 path = "src/lib.rs"
@@ -20,5 +20,5 @@ expect_used = "deny"
 panic = "deny"
 indexing_slicing = "deny"
 
-# Zed builds this crate for WebAssembly. It is not a member of the rcmake workspace.
+# Zed builds this crate for WebAssembly. It is not a member of the wefti workspace.
 [workspace]

@@ -1,0 +1,20 @@
+[package]
+name = "wefti-expr"
+description = "CMake 4.5.1 variable expansion, escape decoding, if()/while() condition evaluator, and configure_file expander."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wefti-base.workspace = true
+wefti-diag.workspace = true
+wefti-host.workspace = true
+wefti-regex.workspace = true
+wefti-syntax.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

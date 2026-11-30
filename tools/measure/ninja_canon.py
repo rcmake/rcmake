@@ -450,7 +450,7 @@ def dry_run(normalize: Normalizer, targets: Iterable[str] = (), timeout: int = 1
 def differences(left: list, right: list) -> Iterator[str]:
     """Return a unified diff with one edge or command per line."""
     return unified_diff(list(map(row_key, left)), list(map(row_key, right)),
-                        fromfile="oracle", tofile="rcmake", lineterm="")
+                        fromfile="oracle", tofile="wefti", lineterm="")
 
 
 def main() -> int:

@@ -1,4 +1,4 @@
-/* rcmake shared motion controller. Reduced-motion aware. MIT OR Apache-2.0. */
+/* wefti shared motion controller. Reduced-motion aware. MIT OR Apache-2.0. */
 
 export function prefersReducedMotion() {
   return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;

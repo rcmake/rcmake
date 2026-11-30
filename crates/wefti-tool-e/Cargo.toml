@@ -1,0 +1,22 @@
+[package]
+name = "wefti-tool-e"
+description = "Cross-platform `cmake -E` built-in command-line utilities for Wefti."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+jiff.workspace = true
+wefti-archive.workspace = true
+wefti-base.workspace = true
+wefti-cxxmodules.workspace = true
+wefti-diag.workspace = true
+wefti-fortran.workspace = true
+wefti-host.workspace = true
+wefti-json.workspace = true
+
+[lints]
+workspace = true

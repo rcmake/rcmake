@@ -1,0 +1,24 @@
+[package]
+name = "wefti-model"
+description = "CMake cache store, property maps, global state, and project model for Wefti."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+indexmap.workspace = true
+wefti-base.workspace = true
+wefti-diag.workspace = true
+thiserror.workspace = true
+
+[features]
+# Make the Visual Studio generators available on every host. Only the structural
+# test build enables this feature (ADR-015). Release binaries never enable it.
+vs-cross = []
+xcode-cross = []
+
+[lints]
+workspace = true

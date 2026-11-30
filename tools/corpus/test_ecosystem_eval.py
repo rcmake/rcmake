@@ -261,7 +261,7 @@ def _build_ide_reply_tree(
 def _passing_compare_row(scenario: ecosystem_eval.Scenario, *, ide: dict | None = None) -> dict:
     """Build a passing compare_runs result matching a scenario's stages."""
     oracle_stages = []
-    rcmake_stages = []
+    wefti_stages = []
     for stage in scenario.stages:
         base = {
             "name": stage.name,
@@ -274,7 +274,7 @@ def _passing_compare_row(scenario: ecosystem_eval.Scenario, *, ide: dict | None 
             "status": "pass",
         }
         oracle_stages.append(dict(base))
-        rcmake_stages.append({
+        wefti_stages.append({
             **base,
             "exec_proof": {"status": "pass", "count": len(stage.expect), "missing_personas": []},
         })
@@ -288,13 +288,13 @@ def _passing_compare_row(scenario: ecosystem_eval.Scenario, *, ide: dict | None 
     return {
         "source": f"/workspace/fixtures/{scenario.fixture}",
         "oracle_executable": "/opt/oracle/bin/cmake",
-        "rcmake_executable": "/opt/stage/bin/rcmake",
+        "wefti_executable": "/opt/stage/bin/wefti",
         "status": "pass",
         "oracle": {"stages": oracle_stages, "oracle_env_unset": True},
-        "rcmake": {"stages": rcmake_stages, "oracle_env_unset": True},
+        "wefti": {"stages": wefti_stages, "oracle_env_unset": True},
         "files": files,
         "ninja_dry_runs": {
-            stage.name: {"oracle_only": [], "rcmake_only": []}
+            stage.name: {"oracle_only": [], "wefti_only": []}
             for stage in scenario.stages
             if stage.ninja_dry_run
         },
@@ -308,22 +308,22 @@ def _passing_ide_report() -> dict:
             "build/debug": {
                 "status": "pass",
                 "configuration": "Debug",
-                "compile_commands": {"status": "pass", "oracle_count": 3, "rcmake_count": 3},
+                "compile_commands": {"status": "pass", "oracle_count": 3, "wefti_count": 3},
                 "file_api": {
                     "status": "pass",
                     "oracle_queries": sorted(normalize.IDE_FILE_API_QUERIES),
-                    "rcmake_queries": sorted(normalize.IDE_FILE_API_QUERIES),
+                    "wefti_queries": sorted(normalize.IDE_FILE_API_QUERIES),
                     "queries": {q: {"status": "pass"} for q in normalize.IDE_FILE_API_QUERIES},
                 },
             },
             "build/release": {
                 "status": "pass",
                 "configuration": "Release",
-                "compile_commands": {"status": "pass", "oracle_count": 3, "rcmake_count": 3},
+                "compile_commands": {"status": "pass", "oracle_count": 3, "wefti_count": 3},
                 "file_api": {
                     "status": "pass",
                     "oracle_queries": sorted(normalize.IDE_FILE_API_QUERIES),
-                    "rcmake_queries": sorted(normalize.IDE_FILE_API_QUERIES),
+                    "wefti_queries": sorted(normalize.IDE_FILE_API_QUERIES),
                     "queries": {q: {"status": "pass"} for q in normalize.IDE_FILE_API_QUERIES},
                 },
             },
@@ -335,7 +335,7 @@ def _passing_ide_report() -> dict:
             "status": "pass",
             "deltas_match": True,
             "oracle_changed": True,
-            "rcmake_changed": True,
+            "wefti_changed": True,
         }],
     }
 
@@ -444,29 +444,29 @@ class EcosystemEvalTests(unittest.TestCase):
                 "output": "lib.o",
             },
         ]
-        rcmake_entries = [
+        wefti_entries = [
             {
-                "directory": "/workspace/rcmake/build/debug",
+                "directory": "/workspace/wefti/build/debug",
                 "arguments": [
-                    "/usr/bin/cc", "-D", "MATH=1", "-I/workspace/rcmake/include",
-                    "-g", "-o", "lib.o", "-c", "/workspace/rcmake/src/lib.c",
+                    "/usr/bin/cc", "-D", "MATH=1", "-I/workspace/wefti/include",
+                    "-g", "-o", "lib.o", "-c", "/workspace/wefti/src/lib.c",
                 ],
-                "file": "/workspace/rcmake/src/lib.c",
+                "file": "/workspace/wefti/src/lib.c",
                 "output": "lib.o",
             },
             {
-                "directory": "/workspace/rcmake/build/debug",
+                "directory": "/workspace/wefti/build/debug",
                 "arguments": [
-                    "/usr/bin/c++", '-DAPP="Debug"', "-I/workspace/rcmake/include",
-                    "-g", "-o", "app.o", "-c", "/workspace/rcmake/src/main.cpp",
+                    "/usr/bin/c++", '-DAPP="Debug"', "-I/workspace/wefti/include",
+                    "-g", "-o", "app.o", "-c", "/workspace/wefti/src/main.cpp",
                 ],
-                "file": "/workspace/rcmake/src/main.cpp",
+                "file": "/workspace/wefti/src/main.cpp",
                 "output": "app.o",
             },
         ]
         diff = normalize.diff_compile_commands(
-            oracle_entries, rcmake_entries,
-            oracle_root=Path("/workspace/oracle"), rcmake_root=Path("/workspace/rcmake"),
+            oracle_entries, wefti_entries,
+            oracle_root=Path("/workspace/oracle"), wefti_root=Path("/workspace/wefti"),
         )
         self.assertEqual(diff["status"], "pass")
         self.assertEqual(diff["entry_diffs"], [])
@@ -480,23 +480,23 @@ class EcosystemEvalTests(unittest.TestCase):
             "file": "/workspace/oracle/src/a.c",
             "output": "a.o",
         }]
-        rcmake_entries = [
+        wefti_entries = [
             {
-                "directory": "/workspace/rcmake/build/release",
-                "command": "/usr/bin/cc -DIDE_TOOLCHAIN_ACTIVE=1 -I/workspace/rcmake/include -g -Wextra -o a.o -c /workspace/rcmake/src/a.c",
-                "file": "/workspace/rcmake/src/a.c",
+                "directory": "/workspace/wefti/build/release",
+                "command": "/usr/bin/cc -DIDE_TOOLCHAIN_ACTIVE=1 -I/workspace/wefti/include -g -Wextra -o a.o -c /workspace/wefti/src/a.c",
+                "file": "/workspace/wefti/src/a.c",
                 "output": "a.o",
             },
             {
-                "directory": "/workspace/rcmake/build/debug",
-                "command": "/usr/bin/cc -o b.o -c /workspace/rcmake/src/b.c",
-                "file": "/workspace/rcmake/src/b.c",
+                "directory": "/workspace/wefti/build/debug",
+                "command": "/usr/bin/cc -o b.o -c /workspace/wefti/src/b.c",
+                "file": "/workspace/wefti/src/b.c",
                 "output": "b.o",
             },
         ]
         diff = normalize.diff_compile_commands(
-            oracle_entries, rcmake_entries,
-            oracle_root=Path("/workspace/oracle"), rcmake_root=Path("/workspace/rcmake"),
+            oracle_entries, wefti_entries,
+            oracle_root=Path("/workspace/oracle"), wefti_root=Path("/workspace/wefti"),
         )
         self.assertEqual(diff["status"], "fail")
         self.assertEqual(len(diff["extra_entries"]), 1)
@@ -506,7 +506,7 @@ class EcosystemEvalTests(unittest.TestCase):
         self.assertEqual(entry_diff["missing_flags"], ["-DIDE_CONFIG_DEBUG=1"])
         self.assertEqual(entry_diff["extra_flags"], ["-Wextra"])
         self.assertEqual(entry_diff["directory_mismatch"], {
-            "oracle": "<project>/build/debug", "rcmake": "<project>/build/release",
+            "oracle": "<project>/build/debug", "wefti": "<project>/build/release",
         })
 
     def test_pathswap_uses_the_original_root_for_ide_paths(self) -> None:
@@ -524,7 +524,7 @@ class EcosystemEvalTests(unittest.TestCase):
         with (patch.object(pathswap, "executable"),
               patch.object(pathswap, "prepare_paths", return_value=(shim, {})),
               patch.object(pathswap, "evaluate", side_effect=evaluate)):
-            result = pathswap.compare_runs(self.root, stages, shim / "rcmake", oracle,
+            result = pathswap.compare_runs(self.root, stages, shim / "wefti", oracle,
                                            self.root / "artifacts", 10)
 
         build = result["files"]["ide"]["build_dirs"]["build/debug"]
@@ -618,7 +618,7 @@ class EcosystemEvalTests(unittest.TestCase):
         with (patch.object(ecosystem_eval, "executable_on_path", return_value="tool"),
               patch.object(ecosystem_eval, "compare_runs", side_effect=compare_runs)):
             return ecosystem_eval.run_scenario(
-                scenario, shim / "rcmake", oracle, self.root / "artifacts", 10, None,
+                scenario, shim / "wefti", oracle, self.root / "artifacts", 10, None,
             )
 
     def test_conan_scenarios_normalize_isolated_package_paths(self):
@@ -631,7 +631,7 @@ class EcosystemEvalTests(unittest.TestCase):
                 ide = row["files"]["ide"]["build_dirs"]["build/Release"]
                 self.assertEqual(ide["compile_commands"]["status"], "pass")
                 self.assertEqual(row["ninja_dry_runs"]["dry-run"], {
-                    "oracle_only": [], "rcmake_only": [],
+                    "oracle_only": [], "wefti_only": [],
                 })
 
     def test_conan_scenarios_report_substantive_differences(self):
@@ -648,7 +648,7 @@ class EcosystemEvalTests(unittest.TestCase):
                 self.assertEqual(row["files"]["classes"][file_class]["different"], 1)
                 if change in {"flag", "library"}:
                     self.assertTrue(row["ninja_dry_runs"]["dry-run"]["oracle_only"])
-                    self.assertTrue(row["ninja_dry_runs"]["dry-run"]["rcmake_only"])
+                    self.assertTrue(row["ninja_dry_runs"]["dry-run"]["wefti_only"])
                 if change == "flag":
                     build = row["files"]["ide"]["build_dirs"]["build/Release"]
                     self.assertEqual(build["compile_commands"]["status"], "fail")
@@ -660,16 +660,16 @@ class EcosystemEvalTests(unittest.TestCase):
         stage_dir.mkdir(parents=True)
         for name in ("cmake", "ctest", "cpack", "ccmake"):
             self._make_executable(oracle_dir / name)
-        rcmake_bin = self._make_executable(stage_dir / "rcmake")
+        wefti_bin = self._make_executable(stage_dir / "wefti")
         for name in ("cmake", "ctest", "cpack", "ccmake"):
-            (stage_dir / name).symlink_to(rcmake_bin)
+            (stage_dir / name).symlink_to(wefti_bin)
 
         oracle_tree = self.root / "both-oracle-proj"
-        rcmake_tree = self.root / "both-rcmake-proj"
+        wefti_tree = self.root / "both-wefti-proj"
         shared_project = self.root / "shared-project"
         for tree, bin_dir, root_dir in (
             (oracle_tree, oracle_dir, self.root / "oracle-both" / "share" / "cmake-4.5"),
-            (rcmake_tree, stage_dir, self.root / "stage-both" / "share" / "cmake-4.5"),
+            (wefti_tree, stage_dir, self.root / "stage-both" / "share" / "cmake-4.5"),
         ):
             build = tree / "build" / "Release"
             (build / "CMakeFiles").mkdir(parents=True)
@@ -695,20 +695,20 @@ class EcosystemEvalTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-        tools = (pathswap.tool_paths(oracle_dir), pathswap.tool_paths(stage_dir, rcmake_bin))
+        tools = (pathswap.tool_paths(oracle_dir), pathswap.tool_paths(stage_dir, wefti_bin))
         self.assertIn(str(stage_dir / "ccmake"), tools[1]["ccmake"])
-        self.assertNotIn(str(rcmake_bin), tools[1]["ccmake"])
-        # Hardlinked ccmake alias must also be discovered without mapping rcmake itself to <ccmake>.
+        self.assertNotIn(str(wefti_bin), tools[1]["ccmake"])
+        # Hardlinked ccmake alias must also be discovered without mapping wefti itself to <ccmake>.
         hard_dir = self.root / "stage-hard" / "bin"
         hard_dir.mkdir(parents=True)
-        hard_rcmake = self._make_executable(hard_dir / "rcmake")
-        (hard_dir / "ccmake").hardlink_to(hard_rcmake)
-        hard_tools = pathswap.tool_paths(hard_dir, hard_rcmake)
+        hard_wefti = self._make_executable(hard_dir / "wefti")
+        (hard_dir / "ccmake").hardlink_to(hard_wefti)
+        hard_tools = pathswap.tool_paths(hard_dir, hard_wefti)
         self.assertIn(str(hard_dir / "ccmake"), hard_tools["ccmake"])
-        self.assertNotIn(str(hard_rcmake), hard_tools["ccmake"])
+        self.assertNotIn(str(hard_wefti), hard_tools["ccmake"])
 
         diff_report = normalize.compare(
-            oracle_tree, rcmake_tree, self.root / "both-diffs", tools=tools, oracle_root=oracle_tree,
+            oracle_tree, wefti_tree, self.root / "both-diffs", tools=tools, oracle_root=oracle_tree,
         )
         for cls in ("CMakeCache.txt", "rules.ninja"):
             self.assertEqual(diff_report["classes"][cls]["different"], 0, diff_report)
@@ -716,7 +716,7 @@ class EcosystemEvalTests(unittest.TestCase):
         self.assertEqual(diff_report["classes"]["build.ninja"]["different"], 0, diff_report)
 
         # Verify a bogus editor path is still caught as a substantive diff.
-        cache_path = rcmake_tree / "build" / "Release" / "CMakeCache.txt"
+        cache_path = wefti_tree / "build" / "Release" / "CMakeCache.txt"
         cache_path.write_text(
             cache_path.read_text(encoding="utf-8").replace(
                 f"CMAKE_EDIT_COMMAND:INTERNAL={stage_dir / 'ccmake'}",
@@ -724,16 +724,16 @@ class EcosystemEvalTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
-        bad_report = normalize.compare(oracle_tree, rcmake_tree, self.root / "both-diffs-bad", tools=tools)
+        bad_report = normalize.compare(oracle_tree, wefti_tree, self.root / "both-diffs-bad", tools=tools)
         self.assertEqual(bad_report["classes"]["CMakeCache.txt"]["different"], 1)
 
     def test_compare_normalizes_file_api_replies_tool_paths_and_config_switch(self) -> None:
         oracle_tree = self.root / "oracle-proj"
-        rcmake_tree = self.root / "rcmake-proj"
+        wefti_tree = self.root / "wefti-proj"
         oracle_bin = "/opt/cmake-4.5.1/bin/cmake"
-        rcmake_bin = "/opt/rcmake-stage/bin/cmake"
+        wefti_bin = "/opt/wefti-stage/bin/cmake"
         oracle_share = "/opt/cmake-4.5.1/share/cmake-4.5"
-        rcmake_share = "/opt/rcmake-stage/share/cmake-4.5"
+        wefti_share = "/opt/wefti-stage/share/cmake-4.5"
 
         for cfg, rel in (("Debug", "build/debug"), ("Release", "build/release")):
             _build_ide_reply_tree(
@@ -741,8 +741,8 @@ class EcosystemEvalTests(unittest.TestCase):
                 cmake_bin=oracle_bin, cmake_root=oracle_share,
             )
             _build_ide_reply_tree(
-                rcmake_tree, rel, config=cfg, hash_suffix="22222222222222222222",
-                cmake_bin=rcmake_bin, cmake_root=rcmake_share, reverse_cc_order=True,
+                wefti_tree, rel, config=cfg, hash_suffix="22222222222222222222",
+                cmake_bin=wefti_bin, cmake_root=wefti_share, reverse_cc_order=True,
             )
 
         tools = (
@@ -752,14 +752,14 @@ class EcosystemEvalTests(unittest.TestCase):
                 "cpack": {str(Path(oracle_bin).with_name("cpack"))},
             },
             {
-                "cmake": {rcmake_bin},
-                "ctest": {str(Path(rcmake_bin).with_name("ctest"))},
-                "cpack": {str(Path(rcmake_bin).with_name("cpack"))},
+                "cmake": {wefti_bin},
+                "ctest": {str(Path(wefti_bin).with_name("ctest"))},
+                "cpack": {str(Path(wefti_bin).with_name("cpack"))},
             },
         )
         ide = normalize.compare_ide_build_trees(
-            oracle_tree, rcmake_tree,
-            oracle_tools=tools[0], rcmake_tools=tools[1],
+            oracle_tree, wefti_tree,
+            oracle_tools=tools[0], wefti_tools=tools[1],
             required_queries=normalize.IDE_FILE_API_QUERIES,
         )
         self.assertEqual(ide["status"], "pass")
@@ -774,21 +774,21 @@ class EcosystemEvalTests(unittest.TestCase):
         self.assertIn("<project>/src/math_ops.c:-g", switch["oracle"]["compile_command_flags_removed_in_release"])
 
         same_oracle = self.root / "same-oracle"
-        same_rcmake = self.root / "same-rcmake"
+        same_wefti = self.root / "same-wefti"
         _build_ide_reply_tree(
             same_oracle, "build/debug", config="Debug", hash_suffix="aaaaaaaaaaaaaaaaaaaa",
             cmake_bin=oracle_bin, cmake_root=oracle_share,
         )
         _build_ide_reply_tree(
-            same_rcmake, "build/debug", config="Debug", hash_suffix="bbbbbbbbbbbbbbbbbbbb",
-            cmake_bin=rcmake_bin, cmake_root=rcmake_share, reverse_cc_order=True,
+            same_wefti, "build/debug", config="Debug", hash_suffix="bbbbbbbbbbbbbbbbbbbb",
+            cmake_bin=wefti_bin, cmake_root=wefti_share, reverse_cc_order=True,
         )
-        for path in same_rcmake.rglob("*.json"):
+        for path in same_wefti.rglob("*.json"):
             path.write_text(
-                path.read_text(encoding="utf-8").replace(str(same_rcmake), str(same_oracle)),
+                path.read_text(encoding="utf-8").replace(str(same_wefti), str(same_oracle)),
                 encoding="utf-8",
             )
-        compared = normalize.compare(same_oracle, same_rcmake, self.root / "diffs", tools=tools)
+        compared = normalize.compare(same_oracle, same_wefti, self.root / "diffs", tools=tools)
         self.assertEqual(compared["classes"]["File API reply"]["different"], 0)
         self.assertEqual(compared["classes"]["compile_commands.json"]["different"], 0)
         used_rules = {rule for item in compared["files"] for rule in item["rules"]}
@@ -798,11 +798,11 @@ class EcosystemEvalTests(unittest.TestCase):
 
     def test_ide_diff_catches_extra_target_wrong_source_missing_flag_and_broken_switch(self) -> None:
         oracle_tree = self.root / "ide-bad-oracle"
-        rcmake_tree = self.root / "ide-bad-rcmake"
+        wefti_tree = self.root / "ide-bad-wefti"
         oracle_bin = "/opt/cmake-4.5.1/bin/cmake"
-        rcmake_bin = "/opt/rcmake-stage/bin/cmake"
+        wefti_bin = "/opt/wefti-stage/bin/cmake"
         oracle_share = "/opt/cmake-4.5.1/share/cmake-4.5"
-        rcmake_share = "/opt/rcmake-stage/share/cmake-4.5"
+        wefti_share = "/opt/wefti-stage/share/cmake-4.5"
 
         _build_ide_reply_tree(
             oracle_tree, "build/debug", config="Debug", hash_suffix="11111111111111111111",
@@ -813,8 +813,8 @@ class EcosystemEvalTests(unittest.TestCase):
             cmake_bin=oracle_bin, cmake_root=oracle_share,
         )
         _build_ide_reply_tree(
-            rcmake_tree, "build/debug", config="Debug", hash_suffix="22222222222222222221",
-            cmake_bin=rcmake_bin, cmake_root=rcmake_share,
+            wefti_tree, "build/debug", config="Debug", hash_suffix="22222222222222222221",
+            cmake_bin=wefti_bin, cmake_root=wefti_share,
             extra_target=True,
             wrong_source_path=True,
             drop_define="IDE_TOOLCHAIN_ACTIVE=1",
@@ -822,13 +822,13 @@ class EcosystemEvalTests(unittest.TestCase):
             codemodel_minor=11,
         )
         _build_ide_reply_tree(
-            rcmake_tree, "build/release", config="Release", hash_suffix="22222222222222222222",
-            cmake_bin=rcmake_bin, cmake_root=rcmake_share,
+            wefti_tree, "build/release", config="Release", hash_suffix="22222222222222222222",
+            cmake_bin=wefti_bin, cmake_root=wefti_share,
             override_cc_config="Debug",
         )
 
         ide = normalize.compare_ide_build_trees(
-            oracle_tree, rcmake_tree,
+            oracle_tree, wefti_tree,
             required_queries=normalize.IDE_FILE_API_QUERIES,
         )
         self.assertEqual(ide["status"], "fail")
@@ -867,7 +867,7 @@ class EcosystemEvalTests(unittest.TestCase):
                 "build/Release": {
                     "status": "pass",
                     "configuration": "Release",
-                    "compile_commands": {"status": "pass", "oracle_count": 1, "rcmake_count": 1},
+                    "compile_commands": {"status": "pass", "oracle_count": 1, "wefti_count": 1},
                 },
             },
             "configurations": {"Release": "build/Release"},
@@ -882,26 +882,26 @@ class EcosystemEvalTests(unittest.TestCase):
         self.assertTrue(receipt["ctest"]["executed"])
         self.assertTrue(receipt["ctest"]["all_passed"])
         self.assertEqual(receipt["ctest"]["stages"][0]["oracle_exit_code"], 0)
-        self.assertEqual(receipt["ctest"]["stages"][0]["rcmake_exit_code"], 0)
+        self.assertEqual(receipt["ctest"]["stages"][0]["wefti_exit_code"], 0)
         self.assertTrue(receipt["parity"]["exit_codes_match"])
         self.assertTrue(receipt["parity"]["exec_proof_passed"])
         self.assertTrue(receipt["parity"]["file_parity"])
 
         ctest_fail_row = _passing_compare_row(consumer, ide=conan_ide)
         ctest_fail_row["status"] = "fail"
-        ctest_fail_row["rcmake"]["stages"][-1]["returncode"] = 8
-        ctest_fail_row["rcmake"]["stages"][-1]["status"] = "failed"
+        ctest_fail_row["wefti"]["stages"][-1]["returncode"] = 8
+        ctest_fail_row["wefti"]["stages"][-1]["status"] = "failed"
         fail_receipt = ecosystem_eval.build_scenario_receipt(consumer, ctest_fail_row)
         self.assertEqual(fail_receipt["status"], "fail", "ctest exit mismatch must fail receipt")
         self.assertFalse(fail_receipt["ctest"]["all_passed"])
         self.assertFalse(fail_receipt["parity"]["exit_codes_match"])
         self.assertEqual(fail_receipt["ctest"]["stages"][0]["oracle_exit_code"], 0)
-        self.assertEqual(fail_receipt["ctest"]["stages"][0]["rcmake_exit_code"], 8)
+        self.assertEqual(fail_receipt["ctest"]["stages"][0]["wefti_exit_code"], 8)
         self.assertFalse(fail_receipt["presets"]["all_matched"])
 
         proof_fail_row = _passing_compare_row(source_build, ide=conan_ide)
-        proof_fail_row["rcmake"]["stages"][1]["status"] = "missing_exec_log"
-        proof_fail_row["rcmake"]["stages"][1]["exec_proof"] = {
+        proof_fail_row["wefti"]["stages"][1]["status"] = "missing_exec_log"
+        proof_fail_row["wefti"]["stages"][1]["exec_proof"] = {
             "status": "missing_exec_log", "count": 0, "missing_personas": ["cmake"],
         }
         proof_receipt = ecosystem_eval.build_scenario_receipt(source_build, proof_fail_row)
@@ -929,7 +929,7 @@ class EcosystemEvalTests(unittest.TestCase):
         self.assertTrue(ok_receipt["ctest"]["all_passed"])
 
         missing_query_ide = _passing_ide_report()
-        missing_query_ide["build_dirs"]["build/debug"]["file_api"]["rcmake_queries"] = [
+        missing_query_ide["build_dirs"]["build/debug"]["file_api"]["wefti_queries"] = [
             "cache-v2", "cmakeFiles-v1", "codemodel-v2",
         ]
         bad_receipt = ecosystem_eval.build_scenario_receipt(
@@ -957,7 +957,7 @@ class EcosystemEvalTests(unittest.TestCase):
         self.assertTrue(any("Release" in msg for msg in cfg_receipt["failures"]))
 
     def test_main_emits_structured_json_receipts_and_standalone_files(self) -> None:
-        stage_bin = self._make_executable(self.root / "stage/bin/rcmake")
+        stage_bin = self._make_executable(self.root / "stage/bin/wefti")
         oracle_bin = self._make_executable(self.root / "oracle/bin/cmake")
         out_json = self.root / "reports/ecosystem.json"
         out_md = self.root / "reports/ecosystem.md"
@@ -978,7 +978,7 @@ class EcosystemEvalTests(unittest.TestCase):
                     "build/Release": {
                         "status": "pass",
                         "configuration": "Release",
-                        "compile_commands": {"status": "pass", "oracle_count": 1, "rcmake_count": 1},
+                        "compile_commands": {"status": "pass", "oracle_count": 1, "wefti_count": 1},
                     },
                 },
                 "configurations": {"Release": "build/Release"},
@@ -1014,7 +1014,7 @@ class EcosystemEvalTests(unittest.TestCase):
         self.assertIn("conan-release", md_text)
 
     def test_main_returns_exit_one_when_a_scenario_fails(self) -> None:
-        stage_bin = self._make_executable(self.root / "stage-fail/bin/rcmake")
+        stage_bin = self._make_executable(self.root / "stage-fail/bin/wefti")
         oracle_bin = self._make_executable(self.root / "oracle-fail/bin/cmake")
         out_json = self.root / "reports-fail/ecosystem.json"
         ide_scenario = next(item for item in ecosystem_eval.scenarios(None, [], None) if item.name == "ide-import")
@@ -1083,10 +1083,10 @@ class EcosystemEvalTests(unittest.TestCase):
             )
 
         oracle = self.root / "ninja-oracle"
-        rcmake_same = self.root / "ninja-rcmake-same"
+        wefti_same = self.root / "ninja-wefti-same"
         write_ninja_tree(oracle)
-        write_ninja_tree(rcmake_same)
-        same_result = normalize.compare(oracle, rcmake_same, self.root / "diffs-same")
+        write_ninja_tree(wefti_same)
+        same_result = normalize.compare(oracle, wefti_same, self.root / "diffs-same")
         build_row = next(row for row in same_result["files"] if row["class"] == "build.ninja")
         self.assertEqual(build_row["status"], "identical_after_normalization")
 
@@ -1100,7 +1100,7 @@ class EcosystemEvalTests(unittest.TestCase):
         ]
         for label, overrides in mutations:
             with self.subTest(mutation=label):
-                mutated = self.root / f"ninja-rcmake-{label}"
+                mutated = self.root / f"ninja-wefti-{label}"
                 write_ninja_tree(mutated, **overrides)
                 result = normalize.compare(oracle, mutated, self.root / f"diffs-{label}")
                 row = next(item for item in result["files"] if item["class"] == "build.ninja")

@@ -98,7 +98,7 @@ jobs:
           $homePaths = @($HOME, $env:USERPROFILE, $env:HOME) | Where-Object { $_ } | Select-Object -Unique
           $remap = @(
             foreach ($path in $homePaths) { @{ Source = $path; Destination = '/rust-home' } }
-            @{ Source = $root; Destination = '/rcmake' }
+            @{ Source = $root; Destination = '/wefti' }
             @{ Source = $targetDir; Destination = '/target' }
             @{ Source = $cargoHome; Destination = '/cargo' }
             @{ Source = $rustupHome; Destination = '/rustup' }
@@ -119,22 +119,22 @@ jobs:
           )
           Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
           $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
-          cargo build --locked --release -p rcmake-cli --bin rcmake -p rcmake-shim --bin rcmake-shim -p rcmake-harness --bin rcmake-verify --target $env:RELEASE_TARGET --target-dir $targetDir
+          cargo build --locked --release -p wefti-cli --bin wefti -p wefti-shim --bin wefti-shim -p wefti-harness --bin wefti-verify --target $env:RELEASE_TARGET --target-dir $targetDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $binaries = "$targetDir/$env:RELEASE_TARGET/release"
-          $name = "rcmake-$env:RELEASE_VERSION-$env:RELEASE_TARGET"
+          $name = "wefti-$env:RELEASE_VERSION-$env:RELEASE_TARGET"
           $work = Join-Path $env:RUNNER_TEMP ([Guid]::NewGuid().ToString())
           $package = Join-Path $work $name
           try {
-            New-Item -ItemType Directory -Path "$package/bin", "$package/share/rcmake/completions", "$package/third_party", 'dist' -Force | Out-Null
-            Copy-Item "$binaries/rcmake.exe" "$package/bin/rcmake.exe"
-            foreach ($tool in 'cmake', 'ctest', 'cpack', 'ccmake', 'rcmake-lsp') {
-              Copy-Item "$binaries/rcmake-shim.exe" "$package/bin/$tool.exe"
+            New-Item -ItemType Directory -Path "$package/bin", "$package/share/wefti/completions", "$package/third_party", 'dist' -Force | Out-Null
+            Copy-Item "$binaries/wefti.exe" "$package/bin/wefti.exe"
+            foreach ($tool in 'cmake', 'ctest', 'cpack', 'ccmake', 'wefti-lsp') {
+              Copy-Item "$binaries/wefti-shim.exe" "$package/bin/$tool.exe"
             }
-            Copy-Item "$binaries/rcmake-verify.exe" "$package/bin/rcmake-verify.exe"
+            Copy-Item "$binaries/wefti-verify.exe" "$package/bin/wefti-verify.exe"
             Copy-Item modules/cmake-4.5 "$package/share/" -Recurse
-            Copy-Item completions/rcmake.ps1 "$package/share/rcmake/completions/rcmake.ps1"
+            Copy-Item completions/wefti.ps1 "$package/share/wefti/completions/wefti.ps1"
             Copy-Item third_party/licences "$package/third_party/" -Recurse
             Copy-Item LICENSE-MIT, LICENSE-APACHE, THIRD_PARTY_NOTICES.md $package
 
@@ -184,10 +184,10 @@ jobs:
 
       - uses: actions/upload-artifact@v6
         with:
-          name: rcmake-${{ matrix.target }}
+          name: wefti-${{ matrix.target }}
           path: |
-            dist/rcmake-${{ steps.version.outputs.value }}-${{ matrix.target }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
-            dist/rcmake-${{ steps.version.outputs.value }}-${{ matrix.target }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}.sha256
+            dist/wefti-${{ steps.version.outputs.value }}-${{ matrix.target }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}
+            dist/wefti-${{ steps.version.outputs.value }}-${{ matrix.target }}.${{ runner.os == 'Windows' && 'zip' || 'tar.gz' }}.sha256
           if-no-files-found: error
 
   prepare-release:
@@ -205,7 +205,7 @@ jobs:
       - *version
       - uses: actions/download-artifact@v7
         with:
-          pattern: rcmake-*
+          pattern: wefti-*
           path: dist
           merge-multiple: true
       - name: Verify package checksums
@@ -215,7 +215,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.version.outputs.value }}
         run: |
           shopt -s dotglob nullglob
-          prefix="rcmake-$RELEASE_VERSION"
+          prefix="wefti-$RELEASE_VERSION"
           archives=(
             "$prefix-aarch64-apple-darwin.tar.gz"
             "$prefix-x86_64-apple-darwin.tar.gz"
@@ -243,10 +243,10 @@ jobs:
             --version "$RELEASE_VERSION" \
             --checksums dist/SHA256SUMS.txt \
             --out-dir dist/manifests
-          ruby -c dist/manifests/homebrew/rcmake.rb
-          python3 -m json.tool dist/manifests/scoop/rcmake.json >/dev/null
+          ruby -c dist/manifests/homebrew/wefti.rb
+          python3 -m json.tool dist/manifests/scoop/wefti.json >/dev/null
           ruby -ryaml -e 'ARGV.each { |f| data = YAML.safe_load_file(f); abort("Expected YAML mapping in #{f}") unless data.is_a?(Hash) }' dist/manifests/winget/*.yaml
-      # Users check a download with: gh attestation verify <file> --repo rcmake/rcmake
+      # Users check a download with: gh attestation verify <file> --repo wefti/wefti
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
@@ -353,13 +353,13 @@ jobs:
             git -C "$clone" \
               -c user.name='github-actions[bot]' \
               -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              commit -m "chore: update rcmake to $RELEASE_TAG"
+              commit -m "chore: update wefti to $RELEASE_TAG"
             git -C "$clone" push origin HEAD
             echo "::notice::Updated $repo to $RELEASE_TAG."
           }
           rc=0
-          publish rcmake/homebrew-tap manifests/homebrew/rcmake.rb Formula/rcmake.rb || rc=1
-          publish rcmake/scoop-bucket manifests/scoop/rcmake.json bucket/rcmake.json || rc=1
+          publish wefti/homebrew-tap manifests/homebrew/wefti.rb Formula/wefti.rb || rc=1
+          publish wefti/scoop-bucket manifests/scoop/wefti.json bucket/wefti.json || rc=1
           exit "$rc"
       - name: Open or update the WinGet pull request
         # A tap or bucket failure must not stop the WinGet submission.
@@ -377,7 +377,7 @@ jobs:
           (( ${#manifest_files[@]} > 0 ))
           upstream=microsoft/winget-pkgs
           version="${RELEASE_TAG#v}"
-          branch="rcmake-$version"
+          branch="wefti-$version"
           owner="$(gh api user --jq .login)"
           fork="$owner/winget-pkgs"
           gh repo fork "$upstream" --clone=false
@@ -396,7 +396,7 @@ jobs:
             [[ "$created" == true ]]
           fi
           for file in "${manifest_files[@]}"; do
-            path="manifests/r/Rcmake/Rcmake/$version/$(basename "$file")"
+            path="manifests/w/Wefti/Wefti/$version/$(basename "$file")"
             content="$(base64 -w 0 "$file")"
             current=""
             sha=()
@@ -406,7 +406,7 @@ jobs:
             fi
             if [[ "$current" != "$content" ]]; then
               gh api -X PUT "repos/$fork/contents/$path" --silent \
-                -f message="Add Rcmake.Rcmake $version ($(basename "$file"))" \
+                -f message="Add Wefti.Wefti $version ($(basename "$file"))" \
                 -f content="$content" -f branch="$branch" ${sha[@]+"${sha[@]}"}
             fi
           done
@@ -417,7 +417,7 @@ jobs:
             echo "::notice::The WinGet pull request for $version is $existing."
           else
             url="$(gh pr create --repo "$upstream" --base master --head "$owner:$branch" \
-              --title "New version: Rcmake.Rcmake version $version" \
+              --title "New version: Wefti.Wefti version $version" \
               --body "Release notes: https://github.com/$GITHUB_REPOSITORY/releases/tag/$RELEASE_TAG")"
             echo "::notice::Opened the WinGet pull request $url."
           fi

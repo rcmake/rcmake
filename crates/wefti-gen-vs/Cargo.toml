@@ -1,0 +1,23 @@
+[package]
+name = "wefti-gen-vs"
+description = "Native Visual Studio 17 2022 and 18 2026 project generator (.sln, .slnx, .vcxproj) for Wefti."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+md-5.workspace = true
+wefti-base.workspace = true
+wefti-diag.workspace = true
+wefti-gen-common.workspace = true
+wefti-genex.workspace = true
+wefti-host.workspace = true
+wefti-model.workspace = true
+wefti-regex.workspace = true
+wefti-resolve.workspace = true
+
+[lints]
+workspace = true

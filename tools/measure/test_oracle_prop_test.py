@@ -179,16 +179,16 @@ class OraclePropTestUnitTests(unittest.TestCase):
         work.mkdir()
         stage_bin = self.root / "stage" / "bin"
         stage_bin.mkdir(parents=True)
-        rcmake_bin = write_executable_script(stage_bin / "rcmake", "")
+        wefti_bin = write_executable_script(stage_bin / "wefti", "")
         cmake_link = stage_bin / "cmake"
-        cmake_link.symlink_to(rcmake_bin)
+        cmake_link.symlink_to(wefti_bin)
 
         raw = (
-            f"{rcmake_bin} -P {work}/case.cmake   \n"
+            f"{wefti_bin} -P {work}/case.cmake   \n"
             f"{cmake_link} -E rm -f {work.resolve()}/libcore.a\n"
             f"{cmake_link.resolve()} -E touch {work}/libcore.a  \n"
         )
-        normalized = opt.normalize(raw, work, rcmake_bin)
+        normalized = opt.normalize(raw, work, wefti_bin)
         self.assertEqual(
             normalized,
             "<cmake> -P <work>/case.cmake\n"
@@ -203,8 +203,8 @@ class OraclePropTestUnitTests(unittest.TestCase):
         def compare_single(case: opt.Case):
             oracle = {"returncode": 0, "error": None, "stdout": "oracle", "stderr": ""}
             bad = "u5" in case.units
-            rcmake = {"returncode": 0, "error": None, "stdout": "diff" if bad else "oracle", "stderr": ""}
-            return oracle, rcmake
+            wefti = {"returncode": 0, "error": None, "stdout": "diff" if bad else "oracle", "stderr": ""}
+            return oracle, wefti
 
         o0, r0 = compare_single(single_case)
         reduced, left, right = opt.minimize(single_case, compare_single, o0, r0)
@@ -217,28 +217,28 @@ class OraclePropTestUnitTests(unittest.TestCase):
         def compare_pair(case: opt.Case):
             oracle = {"returncode": 0, "error": None, "stdout": "same", "stderr": ""}
             has_pair = "s1" in case.units and "s4" in case.units
-            rcmake = {"returncode": 0, "error": None, "stdout": "mismatch" if has_pair else "same", "stderr": ""}
-            return oracle, rcmake
+            wefti = {"returncode": 0, "error": None, "stdout": "mismatch" if has_pair else "same", "stderr": ""}
+            return oracle, wefti
 
         o1, r1 = compare_pair(pair_case)
         reduced_pair, _, _ = opt.minimize(pair_case, compare_pair, o1, r1)
         self.assertEqual(reduced_pair.units, ("s1", "s4"))
 
         # Minimization must never drop a unit required for the oracle to stay green,
-        # nor accept a candidate that changes the difference signature or rcmake exit code.
+        # nor accept a candidate that changes the difference signature or wefti exit code.
         guarded_case = opt.Case("synthetic.guard", ("setup", "noise1", "trigger", "noise2"))
 
         def compare_guarded(case: opt.Case):
             if "setup" not in case.units:
                 oracle = {"returncode": 1, "error": None, "stdout": "", "stderr": "oracle err"}
-                rcmake = {"returncode": 1, "error": None, "stdout": "", "stderr": "rcmake err"}
-                return oracle, rcmake
+                wefti = {"returncode": 1, "error": None, "stdout": "", "stderr": "wefti err"}
+                return oracle, wefti
             oracle = {"returncode": 0, "error": None, "stdout": "ok", "stderr": ""}
             if "trigger" in case.units:
-                rcmake = {"returncode": 0, "error": None, "stdout": "bad", "stderr": ""}
+                wefti = {"returncode": 0, "error": None, "stdout": "bad", "stderr": ""}
             else:
-                rcmake = {"returncode": 0, "error": None, "stdout": "ok", "stderr": ""}
-            return oracle, rcmake
+                wefti = {"returncode": 0, "error": None, "stdout": "ok", "stderr": ""}
+            return oracle, wefti
 
         o2, r2 = compare_guarded(guarded_case)
         reduced_guarded, _, _ = opt.minimize(guarded_case, compare_guarded, o2, r2)
@@ -262,7 +262,7 @@ class OraclePropTestUnitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             opt.resolve_output_paths(None, None)
 
-        fake_bin = write_executable_script(self.root / "bin" / "rcmake", "print('ok')\n")
+        fake_bin = write_executable_script(self.root / "bin" / "wefti", "print('ok')\n")
         digest = opt.sha256_file(fake_bin)
 
         with mock.patch.dict(os.environ, {}, clear=True):
@@ -274,7 +274,7 @@ class OraclePropTestUnitTests(unittest.TestCase):
                 ident_explicit,
                 {
                     "binary_sha256": digest,
-                    "rcmake_sha": TEST_COMMIT,
+                    "wefti_sha": TEST_COMMIT,
                     "release_commit": TEST_COMMIT,
                     "commit": TEST_COMMIT,
                 },
@@ -282,7 +282,7 @@ class OraclePropTestUnitTests(unittest.TestCase):
 
         with mock.patch.dict(os.environ, {"GITHUB_SHA": TEST_COMMIT}, clear=True):
             ident_env = opt.resolve_identity(fake_bin)
-            self.assertEqual(ident_env["rcmake_sha"], TEST_COMMIT)
+            self.assertEqual(ident_env["wefti_sha"], TEST_COMMIT)
             self.assertEqual(ident_env["release_commit"], TEST_COMMIT)
             self.assertEqual(ident_env["commit"], TEST_COMMIT)
 
@@ -299,21 +299,21 @@ class OraclePropTestUnitTests(unittest.TestCase):
             bin_dir / "oracle" / "cmake",
             FAKE_CMAKE_SCRIPT.format(is_oracle=True, fail_math=False, fail_oracle=fail_oracle),
         )
-        rcmake_bin = write_executable_script(
-            bin_dir / "stage" / "rcmake",
+        wefti_bin = write_executable_script(
+            bin_dir / "stage" / "wefti",
             FAKE_CMAKE_SCRIPT.format(is_oracle=False, fail_math=fail_math, fail_oracle=False),
         )
         ninja_dir = bin_dir / "ninja-bin"
         write_executable_script(ninja_dir / "ninja", FAKE_NINJA_SCRIPT)
         env_patch = {
-            "RCMAKE_ORACLE_CMAKE": str(oracle_bin),
+            "WEFTI_ORACLE_CMAKE": str(oracle_bin),
             "PATH": f"{ninja_dir}{os.pathsep}{os.environ.get('PATH', '')}",
         }
-        return oracle_bin, rcmake_bin, env_patch
+        return oracle_bin, wefti_bin, env_patch
 
     def test_emitted_report_integrates_with_dashboard_schema_and_release_receipts(self):
-        _, rcmake_bin, env_patch = self._make_fake_env()
-        binary_digest = opt.sha256_file(rcmake_bin)
+        _, wefti_bin, env_patch = self._make_fake_env()
+        binary_digest = opt.sha256_file(wefti_bin)
         out_dir = self.root / "receipts"
         work_dir = self.root / "work"
 
@@ -321,12 +321,12 @@ class OraclePropTestUnitTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env_patch, clear=False):
             with redirect_stdout(stdout), redirect_stderr(stderr):
                 code = opt.main([
-                    "--rcmake-bin", str(rcmake_bin),
+                    "--wefti-bin", str(wefti_bin),
                     "--cases", "20",
                     "--seed", "7",
                     "--out-dir", str(out_dir),
                     "--work-dir", str(work_dir),
-                    "--rcmake-sha", TEST_COMMIT,
+                    "--wefti-sha", TEST_COMMIT,
                     "--binary-sha256", binary_digest,
                     "--configure-interval", "5",
                 ])
@@ -335,7 +335,7 @@ class OraclePropTestUnitTests(unittest.TestCase):
         report_path = out_dir / "differential-fuzz.json"
         self.assertTrue(report_path.is_file())
         report = json.loads(report_path.read_text(encoding="utf-8"))
-        self.assertEqual(report["rcmake_sha"], TEST_COMMIT)
+        self.assertEqual(report["wefti_sha"], TEST_COMMIT)
         self.assertEqual(report["release_commit"], TEST_COMMIT)
         self.assertEqual(report["commit"], TEST_COMMIT)
         self.assertEqual(report["binary_sha256"], binary_digest)
@@ -383,19 +383,19 @@ class OraclePropTestUnitTests(unittest.TestCase):
 
     def test_mismatch_and_oracle_error_reports_and_json_flag_alias(self):
         # Mismatch on math.expr exits 1, saves minimized repro, and marks dashboard/verifier fail.
-        _, rcmake_bin, env_patch = self._make_fake_env(fail_math=True)
-        binary_digest = opt.sha256_file(rcmake_bin)
+        _, wefti_bin, env_patch = self._make_fake_env(fail_math=True)
+        binary_digest = opt.sha256_file(wefti_bin)
         report_path = self.root / "mismatch-report.json"
 
         with mock.patch.dict(os.environ, env_patch, clear=False):
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 code = opt.main([
-                    "--rcmake-bin", str(rcmake_bin),
+                    "--wefti-bin", str(wefti_bin),
                     "--cases", "50",
                     "--seed", "11",
                     "--json", str(report_path),
                     "--work-dir", str(self.root / "work-mismatch"),
-                    "--rcmake-sha", TEST_COMMIT,
+                    "--wefti-sha", TEST_COMMIT,
                 ])
         self.assertEqual(code, 1)
         report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -434,12 +434,12 @@ class OraclePropTestUnitTests(unittest.TestCase):
         self.assertEqual(findings[0].kind, "failed")
 
         # Oracle error exits 2 and marks dashboard fail with oracleErrors > 0.
-        _, rcmake_ok, oracle_err_env = self._make_fake_env(fail_oracle=True)
+        _, wefti_ok, oracle_err_env = self._make_fake_env(fail_oracle=True)
         oracle_report = self.root / "oracle-err.json"
         with mock.patch.dict(os.environ, oracle_err_env, clear=False):
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 err_code = opt.main([
-                    "--rcmake-bin", str(rcmake_ok),
+                    "--wefti-bin", str(wefti_ok),
                     "--cases", "3",
                     "--seed", "5",
                     "--json", str(oracle_report),
@@ -454,7 +454,7 @@ class OraclePropTestUnitTests(unittest.TestCase):
         with mock.patch.dict(os.environ, env_patch, clear=False):
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 bad_code = opt.main([
-                    "--rcmake-bin", str(rcmake_bin),
+                    "--wefti-bin", str(wefti_bin),
                     "--cases", "2",
                     "--json", str(bad_digest_out),
                     "--binary-sha256", "0" * 64,

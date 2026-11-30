@@ -1,6 +1,6 @@
-# rcmake documentation
+# wefti documentation
 
-Use this index to find guides, flag references, architecture notes, and verification details for `rcmake` 0.3.0.
+Use this index to find guides, flag references, architecture notes, and verification details for `wefti` 0.3.0.
 
 ## Contents
 
@@ -21,32 +21,32 @@ Use this index to find guides, flag references, architecture notes, and verifica
 - [FAQ](FAQ.md). Direct answers on CMake 4.5.1 parity, generators, package managers, caching, native tools, and limits.
   - [Compatibility mode versus native mode](FAQ.md#what-is-the-difference-between-compatibility-mode-and-native-mode)
   - [Generators, languages, and interfaces](FAQ.md#which-generators-languages-and-cmake-451-interfaces-are-supported)
-  - [Intentional differences and limits](FAQ.md#what-is-intentionally-different-or-not-implemented-in-rcmake)
+  - [Intentional differences and limits](FAQ.md#what-is-intentionally-different-or-not-implemented-in-wefti)
 - [Shell completions](../completions/README.md). Setup for Bash, Zsh, Fish, and PowerShell.
-- Manual pages for [rcmake(1)](man/rcmake.1) and [ccmake(1)](man/ccmake.1).
+- Manual pages for [wefti(1)](man/wefti.1) and [ccmake(1)](man/ccmake.1).
 
 ## Native tooling and workflows
 
-- [Native developer tooling](TOOLING.md). Complete guide to opt-in `rcmake` workflow commands.
-  - [`rcmake explain`](TOOLING.md#provenance-and-inspection-with-rcmake-explain) for flags, definitions, includes, dependency paths, `find_package`, and generator expressions
-  - [`rcmake preset show`](TOOLING.md#inspect-presets-and-unused-definitions) for resolved preset values
-  - [`rcmake diff-config`](TOOLING.md#build-tree-comparison-with-rcmake-diff-config) for build directory, preset, and portable snapshot comparison
-  - [`rcmake fmt` and `rcmake lint`](TOOLING.md#lossless-formatting-and-static-linting) for lossless formatting, 8 lint rules, and `.rcmake.toml`
-  - [`rcmake verify`](TOOLING.md#side-by-side-parity-checks-with-rcmake-verify) for isolated parity checks with `rcmake-verify`
+- [Native developer tooling](TOOLING.md). Complete guide to opt-in `wefti` workflow commands.
+  - [`wefti explain`](TOOLING.md#provenance-and-inspection-with-wefti-explain) for flags, definitions, includes, dependency paths, `find_package`, and generator expressions
+  - [`wefti preset show`](TOOLING.md#inspect-presets-and-unused-definitions) for resolved preset values
+  - [`wefti diff-config`](TOOLING.md#build-tree-comparison-with-wefti-diff-config) for build directory, preset, and portable snapshot comparison
+  - [`wefti fmt` and `wefti lint`](TOOLING.md#lossless-formatting-and-static-linting) for lossless formatting, 8 lint rules, and `.wefti.toml`
+  - [`wefti verify`](TOOLING.md#side-by-side-parity-checks-with-wefti-verify) for isolated parity checks with `wefti-verify`
   - [Multi-configuration compile databases](TOOLING.md#multi-configuration-compile-databases)
   - [`ccmake` and `--debugger` DAP server](TOOLING.md#interactive-cache-editor-and-dap-debugger)
   - [Profiling, hermetic audits, and FetchContent lockfiles](TOOLING.md#profiling-hermetic-audits-fetchcontent-lockfiles-and-diagnostics)
-- [Language server setup](../crates/rcmake-lsp/README.md). Editor guides for VS Code, Neovim, Helix, Zed, Emacs, and CLion.
-- [Embedded Rust and WebAssembly API](../crates/rcmake-api/README.md). Embed configure and `explain` inside your own Rust program.
+- [Language server setup](../crates/wefti-lsp/README.md). Editor guides for VS Code, Neovim, Helix, Zed, Emacs, and CLion.
+- [Embedded Rust and WebAssembly API](../crates/wefti-api/README.md). Embed configure and `explain` inside your own Rust program.
 
 ## Compatibility and caching
 
 - [Caching, replay, and drift detection](CACHING.md). Portable probe caches, sound incremental replay, and stale cache tracking.
-  - [Probe cache archives](CACHING.md#probe-cache-archives) for `rcmake cache export` and `rcmake cache import`
+  - [Probe cache archives](CACHING.md#probe-cache-archives) for `wefti cache export` and `wefti cache import`
   - [CI recipe with `actions/cache`](CACHING.md#ci-recipe-with-actionscache)
   - [Incremental configure replay](CACHING.md#incremental-configure-replay) under toolchains, presets, `-C`, and `PreLoad.cmake`
-  - [Drift checks](CACHING.md#drift-checks) for `rcmake doctor -B <dir>` and warm-configure warnings
-- [Environment variables](ENV_VARS.md). Complete `RCMAKE_*` reference and precedence rules.
+  - [Drift checks](CACHING.md#drift-checks) for `wefti doctor -B <dir>` and warm-configure warnings
+- [Environment variables](ENV_VARS.md). Complete `WEFTI_*` reference and precedence rules.
   - [Configure, probe cache, and incremental replay](ENV_VARS.md#configure-probe-cache-and-incremental-replay)
   - [Remote probe cache](ENV_VARS.md#remote-probe-cache)
   - [FetchContent, hermetic checks, and archive extraction](ENV_VARS.md#fetchcontent-hermetic-checks-and-archive-extraction)
@@ -82,7 +82,7 @@ Use this index to find guides, flag references, architecture notes, and verifica
 
 ## Website and references
 
-- [Website overview](https://rcmake.github.io/rcmake/). Product summary, CMake 4.5.1 comparison, and common questions.
-- [Browser playground](https://rcmake.github.io/rcmake/playground.html). Run configure, Ninja generation, diagnostics, and `rcmake explain` in WebAssembly.
-- [Compatibility report](https://rcmake.github.io/rcmake/dashboard.html). Interactive results across `Tests/RunCMake`, large C++ projects, `vcpkg`, holdout, and benchmarks.
-- Machine-readable references at [site/llms.txt](../site/llms.txt), [llms.txt](https://rcmake.github.io/rcmake/llms.txt), and [llms-full.txt](https://rcmake.github.io/rcmake/llms-full.txt).
+- [Website overview](https://wefti.github.io/wefti/). Product summary, CMake 4.5.1 comparison, and common questions.
+- [Browser playground](https://wefti.github.io/wefti/playground.html). Run configure, Ninja generation, diagnostics, and `wefti explain` in WebAssembly.
+- [Compatibility report](https://wefti.github.io/wefti/dashboard.html). Interactive results across `Tests/RunCMake`, large C++ projects, `vcpkg`, holdout, and benchmarks.
+- Machine-readable references at [site/llms.txt](../site/llms.txt), [llms.txt](https://wefti.github.io/wefti/llms.txt), and [llms-full.txt](https://wefti.github.io/wefti/llms-full.txt).

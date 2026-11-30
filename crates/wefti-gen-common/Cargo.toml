@@ -1,0 +1,26 @@
+[package]
+name = "wefti-gen-common"
+description = "Generator-independent outputs for Wefti: compile_commands.json, install scripts, CTest files, configure log, exports, and the File API."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+indexmap.workspace = true
+jiff.workspace = true
+wefti-base.workspace = true
+wefti-cps.workspace = true
+wefti-diag.workspace = true
+wefti-genex.workspace = true
+wefti-host.workspace = true
+wefti-json.workspace = true
+wefti-model.workspace = true
+wefti-regex.workspace = true
+wefti-resolve.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

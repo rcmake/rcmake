@@ -38,10 +38,10 @@ QUERIES = ("codemodel-v2", "cache-v2", "cmakeFiles-v1", "toolchains-v1")
 TARGET_TYPES = {"EXECUTABLE", "STATIC_LIBRARY", "SHARED_LIBRARY", "MODULE_LIBRARY", "OBJECT_LIBRARY"}
 TARGET_NAME = re.compile(r"[A-Za-z0-9_.+-]+")
 DURATION = re.compile(rb"(?m)^(-- (?:Configuring|Generating) done) \([0-9.]+s\)$")
-REPLAY_RECORD = Path("CMakeFiles/rcmake/configure.v1.bin")
-REPLAY_MAGIC = b"RCMAKE-CONFIGURE\0\x01"
+REPLAY_RECORD = Path("CMakeFiles/wefti/configure.v1.bin")
+REPLAY_MAGIC = b"WEFTI-CONFIGURE\0\x01"
 REPLAY_LIMIT = 16 * 1024 * 1024
-REPLAY_RESULT = Path("CMakeFiles/rcmake/replay-result.v1.json")
+REPLAY_RESULT = Path("CMakeFiles/wefti/replay-result.v1.json")
 EDIT_GROUPS = (("comment",), ("directory definition",), ("add source", "remove source"),
                ("set target definition", "toggle definition"), ("target property",))
 CYCLE_SIZE = sum(map(len, EDIT_GROUPS))
@@ -193,7 +193,7 @@ def discover_leaves(source: Path, build: Path) -> list[Leaf]:
 def make_edit(kind: str, leaf: Leaf, source: Path, step: int, rng: random.Random) -> Edit:
     """Prepare a comment, a source change, or a target or directory setting."""
     lists = (source / leaf.lists).read_bytes()
-    marker = f"RCMAKE_M6_{step}"
+    marker = f"WEFTI_M6_{step}"
     files = {}
     effects = ()
     if kind == "comment":
@@ -201,9 +201,9 @@ def make_edit(kind: str, leaf: Leaf, source: Path, step: int, rng: random.Random
     else:
         target, extension = rng.choice(leaf.targets)
         if kind == "add source":
-            name = f"rcmake_m6_mutation_{step}.{extension}"
+            name = f"wefti_m6_mutation_{step}.{extension}"
             relative = leaf.lists.with_name(name)
-            files[relative] = (None, f"int rcmake_m6_mutation_{step}(void) {{ return {step}; }}\n".encode())
+            files[relative] = (None, f"int wefti_m6_mutation_{step}(void) {{ return {step}; }}\n".encode())
             command = f'target_sources({target} PRIVATE "{name}")'
             effects = (Effect(target, "source", relative.as_posix(), True),)
         elif kind == "directory definition":
@@ -237,10 +237,10 @@ def configure(args, source: Path, build: Path, env: dict[str, str], *, fresh=Fal
         (build / args.model_dump).unlink(missing_ok=True)
     if not args.smoke:
         (build / REPLAY_RESULT).unlink(missing_ok=True)
-        env = {**env, "RCMAKE_MEASURE_REPLAY": "1"}
+        env = {**env, "WEFTI_MEASURE_REPLAY": "1"}
     flags = ["--fresh"] if fresh else []
     return run_command(
-        [args.rcmake, *flags, "-S", source, "-B", build, "-G", "Ninja",
+        [args.wefti, *flags, "-S", source, "-B", build, "-G", "Ninja",
          "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", *args.cmake_arg, *extra_cmake_args],
         source, args.timeout, env,
     )
@@ -544,11 +544,11 @@ def evaluate(args, report: dict, root: Path) -> None:
         shutil.copytree(original, source, symlinks=True,
                         ignore=shutil.ignore_patterns(".git", "._*"))
         env = clean_environment()
-        env.pop("RCMAKE_NO_INCREMENTAL", None)
-        env.pop("RCMAKE_PROBE_CACHE_DIR", None)
-        env["RCMAKE_CACHE_DIR"] = str(lane / "cache")
+        env.pop("WEFTI_NO_INCREMENTAL", None)
+        env.pop("WEFTI_PROBE_CACHE_DIR", None)
+        env["WEFTI_CACHE_DIR"] = str(lane / "cache")
         if lane != lanes[0]:
-            env["RCMAKE_NO_INCREMENTAL"] = "1"
+            env["WEFTI_NO_INCREMENTAL"] = "1"
         envs.append(env)
     previous = compare(args, report, sources, builds, envs, 0, None, [])
     rng = random.Random(args.seed)
@@ -662,7 +662,7 @@ class ReplayTrap:
 
 @dataclass(frozen=True)
 class ReplayReceipt:
-    """Parsed contents of CMakeFiles/rcmake/replay-result.v1.json."""
+    """Parsed contents of CMakeFiles/wefti/replay-result.v1.json."""
 
     executed_listfiles: frozenset[str]
     replayed_listfiles: frozenset[str]
@@ -1163,11 +1163,11 @@ def run_trap(args, trap: ReplayTrap, trap_dir: Path) -> dict:
     for index, (lane_dir, source) in enumerate(zip(lane_dirs, sources)):
         write_trap_files(source, trap.files)
         env = clean_environment()
-        env.pop("RCMAKE_NO_INCREMENTAL", None)
-        env.pop("RCMAKE_PROBE_CACHE_DIR", None)
-        env["RCMAKE_CACHE_DIR"] = str(lane_dir / "cache")
+        env.pop("WEFTI_NO_INCREMENTAL", None)
+        env.pop("WEFTI_PROBE_CACHE_DIR", None)
+        env["WEFTI_CACHE_DIR"] = str(lane_dir / "cache")
         if index != 0:
-            env["RCMAKE_NO_INCREMENTAL"] = "1"
+            env["WEFTI_NO_INCREMENTAL"] = "1"
         base_envs.append(env)
 
     row: dict = {
@@ -1358,7 +1358,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Run only the named trap ID(s) or name(s) with --traps. Repeat or comma-separate.")
     parser.add_argument("--include-pending", action="store_true",
                         help="Also execute traps marked with a skip_reason in --traps mode.")
-    parser.add_argument("--rcmake", required=True)
+    parser.add_argument("--wefti", required=True)
     parser.add_argument("--edits", type=int, default=20)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out-json", type=Path, required=True)
@@ -1391,7 +1391,7 @@ def main(argv: list[str] | None = None) -> int:
             "gate": "G7",
             "mode": "traps",
             "traps_file": str(args.traps),
-            "rcmake": args.rcmake,
+            "wefti": args.wefti,
             "fresh_clean": True,
             "model_dump": args.model_dump,
             "cmake_args": args.cmake_arg,
@@ -1402,11 +1402,11 @@ def main(argv: list[str] | None = None) -> int:
             "replay_verified": False,
         }
         try:
-            args.rcmake = executable(args.rcmake)
+            args.wefti = executable(args.wefti)
             args.traps = args.traps.resolve()
             if not args.traps.is_file():
                 raise ValueError(f"Trap manifest not found at {args.traps}.")
-            with tempfile.TemporaryDirectory(prefix="rcmake-replay-traps-") as directory:
+            with tempfile.TemporaryDirectory(prefix="wefti-replay-traps-") as directory:
                 evaluate_traps(args, report, Path(directory).resolve())
         except (OSError, RuntimeError, ValueError, KeyError, tomllib.TOMLDecodeError) as error:
             report["error"] = str(error)
@@ -1421,17 +1421,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.project:
         project_name = str(args.project)
     report = {"gate": "G7", "project": project_name,
-              "rcmake": args.rcmake, "seed": args.seed, "edits": args.edits,
+              "wefti": args.wefti, "seed": args.seed, "edits": args.edits,
               "mode": "smoke" if args.smoke else "gate", "fresh_clean": args.fresh_clean,
               "model_dump": args.model_dump, "cmake_args": args.cmake_arg, "steps": [],
               "effective_edits": 0, "semantic_edits": 0, "replay_verified": False}
     try:
-        args.rcmake = executable(args.rcmake)
+        args.wefti = executable(args.wefti)
         if args.project:
             args.project = args.project.resolve()
             if not (args.project / "CMakeLists.txt").is_file():
                 raise ValueError(f"No CMakeLists.txt at {args.project}.")
-        with tempfile.TemporaryDirectory(prefix="rcmake-m6-mutation-") as directory:
+        with tempfile.TemporaryDirectory(prefix="wefti-m6-mutation-") as directory:
             evaluate(args, report, Path(directory).resolve())
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         report["error"] = str(error)

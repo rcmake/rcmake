@@ -1,15 +1,15 @@
-/* rcmake playground workbench controller. Preserves RcmakeWasmAdapter contract. MIT OR Apache-2.0. */
+/* wefti playground workbench controller. Preserves WeftiWasmAdapter contract. MIT OR Apache-2.0. */
 
 import { copyWithFeedback, escapeHtml, initRovingGroup } from "./app.js";
 import { prefersReducedMotion } from "./motion.js";
-import { PLAYGROUND_EXAMPLES, RcmakeWasmAdapter } from "./wasm-adapter.js";
+import { PLAYGROUND_EXAMPLES, WeftiWasmAdapter } from "./wasm-adapter.js";
 
-const BUNDLE_URL = "./wasm/rcmake_wasm.js";
-const SPLIT_KEY = "rcmake-split";
+const BUNDLE_URL = "./wasm/wefti_wasm.js";
+const SPLIT_KEY = "wefti-split";
 const DEFAULT_LINE_H = 22;
 const ALL_BUILD_TYPES = ["Debug", "Release", "RelWithDebInfo", "MinSizeRel"];
 const MAX_SHARE_HASH_CHARS = 16000;
-const adapter = new RcmakeWasmAdapter();
+const adapter = new WeftiWasmAdapter();
 
 const BOILERPLATE_PREFIXES = [
   "CMAKE_CURRENT_LIST_",
@@ -228,8 +228,8 @@ function updateModeBadge(mode, durationMs = null) {
   else els.modeBadge.textContent = label;
   if (wasm) {
     els.modeBadge.title = adapter.module?.ENGINE_COMMIT
-      ? `rcmake_wasm.wasm, engine ${adapter.module.ENGINE_COMMIT}`
-      : "rcmake_wasm.wasm using PureHost on wasm32-wasip1";
+      ? `wefti_wasm.wasm, engine ${adapter.module.ENGINE_COMMIT}`
+      : "wefti_wasm.wasm using PureHost on wasm32-wasip1";
   }
 }
 

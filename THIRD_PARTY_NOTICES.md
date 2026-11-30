@@ -1,8 +1,8 @@
 # Third-Party Notices
 
-Rcmake's original Rust source uses **MIT OR Apache-2.0**. See `LICENSE-MIT` and `LICENSE-APACHE`. The CMake assets and data below use **BSD-3-Clause**.
+Wefti's original Rust source uses **MIT OR Apache-2.0**. See `LICENSE-MIT` and `LICENSE-APACHE`. The CMake assets and data below use **BSD-3-Clause**.
 
-Rcmake also bundles and attributes the following permissively licensed third-party assets and dependencies:
+Wefti also bundles and attributes the following permissively licensed third-party assets and dependencies:
 
 ## 1. CMake 4.5.1 modules, templates, help, and derived tables (`BSD-3-Clause`)
 
@@ -10,12 +10,12 @@ Rcmake also bundles and attributes the following permissively licensed third-par
 - **Upstream URL:** <https://github.com/Kitware/CMake/releases/tag/v4.5.1>
 - **Licence:** OSI-approved BSD 3-Clause License
 - **Vendored paths:** `modules/cmake-4.5/Modules/`, `modules/cmake-4.5/Templates/`, and `modules/cmake-4.5/Help/reference.zst`
-- **Rendered CLI usage:** `crates/rcmake-cli/help/usage.txt`
-- `crates/rcmake-diag/src/policy_warnings.rs` contains summaries from `cmake_policy(GET_WARNING)` in CMake 4.5.1.
-- `crates/rcmake-diag/src/generated_policies.rs` contains policy metadata and help titles from CMake 4.5.1.
-- `crates/rcmake-lsp/src/generated_catalog.rs` contains summaries and signatures from CMake Help and module documentation.
-- `crates/rcmake-commands/src/targets/generated_init.rs` contains target property and initializer variable pairs from CMake Help.
-- `crates/rcmake-cpack/src/gen/apk.rs` and `crates/rcmake-cpack/src/gen/apk/` reproduce diagnostic wording and module line references from CMake 4.5.1's `CPackAPK.cmake` and `CPackAPKMaven.cmake` for drop-in CLI parity.
+- **Rendered CLI usage:** `crates/wefti-cli/help/usage.txt`
+- `crates/wefti-diag/src/policy_warnings.rs` contains summaries from `cmake_policy(GET_WARNING)` in CMake 4.5.1.
+- `crates/wefti-diag/src/generated_policies.rs` contains policy metadata and help titles from CMake 4.5.1.
+- `crates/wefti-lsp/src/generated_catalog.rs` contains summaries and signatures from CMake Help and module documentation.
+- `crates/wefti-commands/src/targets/generated_init.rs` contains target property and initializer variable pairs from CMake Help.
+- `crates/wefti-cpack/src/gen/apk.rs` and `crates/wefti-cpack/src/gen/apk/` reproduce diagnostic wording and module line references from CMake 4.5.1's `CPackAPK.cmake` and `CPackAPKMaven.cmake` for drop-in CLI parity.
 - **Full licence & contributors:**
   - `third_party/licences/CMake-BSD-3-Clause.txt`
   - `third_party/licences/CMake-CONTRIBUTORS.rst`
@@ -26,45 +26,45 @@ All original Kitware and contributor copyright notices inside `modules/cmake-4.5
 
 `python3 tools/measure/licence_scan.py --generate-notices` regenerates the crate table below from `cargo metadata --locked`. The licence scan fails when a workspace dependency has no licence option on its allowlist: `MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `0BSD`, `ISC`, `Zlib`, `Unicode-3.0`, or `bzip2-1.0.6`.
 
-### Compression codecs of `rcmake-archive` (ADR-010)
+### Compression codecs of `wefti-archive` (ADR-010)
 
-These crates compile third-party codec code into the `rcmake` binary. Their licence texts are in `third_party/licences/`.
+These crates compile third-party codec code into the `wefti` binary. Their licence texts are in `third_party/licences/`.
 
 | Component | Licence | Licence text |
 | --- | --- | --- |
 | Zstandard 1.5.7 C library (Meta Platforms, Inc. and affiliates), through `zstd-sys` | `BSD-3-Clause` (BSD option of the BSD/GPLv2 dual licence) | `third_party/licences/zstd-BSD-3-Clause.txt` |
 | `zstd` and `zstd-safe` Rust bindings (Alexandre Bury) | `BSD-3-Clause` | `third_party/licences/zstd-rs-BSD-3-Clause.txt` |
 | XZ Utils `liblzma` (Lasse Collin and contributors), through `liblzma-sys` | `0BSD` | `third_party/licences/xz-liblzma-0BSD.txt` |
-| `liblzma` and `liblzma-sys` Rust bindings | `MIT OR Apache-2.0` | Same terms as Rcmake (`LICENSE-MIT`, `LICENSE-APACHE`) |
+| `liblzma` and `liblzma-sys` Rust bindings | `MIT OR Apache-2.0` | Same terms as Wefti (`LICENSE-MIT`, `LICENSE-APACHE`) |
 | `libbz2-rs-sys` (Rust port of bzip2/libbzip2 by Julian R Seward; Trifecta Tech Foundation and contributors) | `bzip2-1.0.6` | `third_party/licences/libbz2-rs-sys-bzip2-1.0.6.txt` |
-| `bzip2` Rust bindings | `MIT OR Apache-2.0` | Same terms as Rcmake (`LICENSE-MIT`, `LICENSE-APACHE`) |
+| `bzip2` Rust bindings | `MIT OR Apache-2.0` | Same terms as Wefti (`LICENSE-MIT`, `LICENSE-APACHE`) |
 
 ### Windows debugger and process support (ADR-050 and ADR-056)
 
-On Windows, `rcmake-dap` uses `tokio` (Tokio Contributors, `MIT`) for the `--debugger` named pipe. `rcmake-instrument` uses `tokio` to handle `Ctrl+C` and `Ctrl+Break`. `tokio` uses `mio` (Carl Lerche and contributors, `MIT`) for the I/O completion port and `windows-sys` (Microsoft, `MIT OR Apache-2.0`) for Win32 declarations.
+On Windows, `wefti-dap` uses `tokio` (Tokio Contributors, `MIT`) for the `--debugger` named pipe. `wefti-instrument` uses `tokio` to handle `Ctrl+C` and `Ctrl+Break`. `tokio` uses `mio` (Carl Lerche and contributors, `MIT`) for the I/O completion port and `windows-sys` (Microsoft, `MIT OR Apache-2.0`) for Win32 declarations.
 
-`rcmake-winproc` and `rcmake-host` use `windows` 0.62.2 (Microsoft, `MIT OR Apache-2.0`) for Win32 process APIs. The table below gives the locked versions and licence texts from the Cargo packages.
+`wefti-winproc` and `wefti-host` use `windows` 0.62.2 (Microsoft, `MIT OR Apache-2.0`) for Win32 process APIs. The table below gives the locked versions and licence texts from the Cargo packages.
 
-### macOS access control lists in `rcmake-host` (ADR-057)
+### macOS access control lists in `wefti-host` (ADR-057)
 
 `calcifer-macos-acl` reads directory access control lists through an open descriptor. Its licence is MIT. See the [licence text](third_party/licences/calcifer-macos-acl-MIT.txt) from the upstream release revision.
 
-### Windows code page data of `rcmake-base` (ADR-055)
+### Windows code page data of `wefti-base` (ADR-055)
 
-`rcmake-base` converts Windows console output and the Ninja `msvc_deps_prefix` value between UTF-8 and Windows code pages through `encoding_rs` (Mozilla Foundation, `(Apache-2.0 OR MIT) AND BSD-3-Clause`).
+`wefti-base` converts Windows console output and the Ninja `msvc_deps_prefix` value between UTF-8 and Windows code pages through `encoding_rs` (Mozilla Foundation, `(Apache-2.0 OR MIT) AND BSD-3-Clause`).
 
 | Component | Licence | Licence text |
 | --- | --- | --- |
-| `encoding_rs` code (Mozilla Foundation) | `Apache-2.0 OR MIT` | Same terms as Rcmake (`LICENSE-MIT`, `LICENSE-APACHE`) |
+| `encoding_rs` code (Mozilla Foundation) | `Apache-2.0 OR MIT` | Same terms as Wefti (`LICENSE-MIT`, `LICENSE-APACHE`) |
 | WHATWG Encoding Standard index data in `encoding_rs` (Apple, Google, Mozilla, Microsoft) | `BSD-3-Clause` | `third_party/licences/encoding_rs-WHATWG-BSD-3-Clause.txt` |
 
 <!-- BEGIN GENERATED CARGO NOTICES -->
 
 ### Resolved crates for shipped binaries
 
-The binary crates are `rcmake-cli`, `rcmake-harness` (`rcmake-verify`), and `rcmake-shim`.
+The binary crates are `wefti-cli`, `wefti-harness` (`wefti-verify`), and `wefti-shim`.
 Cargo resolves this list for all targets. It includes normal and build dependencies.
-Where a licence offers a choice, Rcmake uses an option on the scanner's allowlist.
+Where a licence offers a choice, Wefti uses an option on the scanner's allowlist.
 The table links to the licence and notice files included in each crate.
 
 | Crate | Version | SPDX licence | Repository | Authors | Licence and notice files |
@@ -4647,7 +4647,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## 3. Editor extensions (`editors/vscode` and `editors/zed`)
 
-The first-party editor extensions under `editors/vscode/` and `editors/zed/` use `MIT OR Apache-2.0` and are packaged separately from the core `rcmake` binaries. When `editors/vscode` is bundled, `node esbuild.mjs` writes full third-party licence texts for all bundled npm packages into `editors/vscode/dist/THIRD_PARTY_NOTICES.txt`.
+The first-party editor extensions under `editors/vscode/` and `editors/zed/` use `MIT OR Apache-2.0` and are packaged separately from the core `wefti` binaries. When `editors/vscode` is bundled, `node esbuild.mjs` writes full third-party licence texts for all bundled npm packages into `editors/vscode/dist/THIRD_PARTY_NOTICES.txt`.
 
 | Component | Locked version | SPDX licence | Upstream | Scope |
 | --- | --- | --- | --- | --- |

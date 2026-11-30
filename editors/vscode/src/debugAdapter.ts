@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-// Start `rcmake --debugger` and connect VS Code to its pipe. `rcmake` is the debug adapter.
+// Start `wefti --debugger` and connect VS Code to its pipe. `wefti` is the debug adapter.
 
 import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -11,7 +11,7 @@ import { createDebuggerPipePath, debuggerInvocation, parseLaunch, waitForDebugge
 import { binarySettings, primaryFolder, serverSettings } from './settings.ts';
 
 const READY_TIMEOUT_MS = 15_000;
-// After the session ends, `rcmake` gets this time to finish its writes and exit.
+// After the session ends, `wefti` gets this time to finish its writes and exit.
 const EXIT_GRACE_MS = 2_000;
 
 interface Debuggee {
@@ -29,14 +29,14 @@ function parse(config: vscode.DebugConfiguration, folder: vscode.WorkspaceFolder
   });
 }
 
-export class RcmakeDebugConfigurationProvider implements vscode.DebugConfigurationProvider {
+export class WeftiDebugConfigurationProvider implements vscode.DebugConfigurationProvider {
   resolveDebugConfiguration(
     _folder: vscode.WorkspaceFolder | undefined,
     config: vscode.DebugConfiguration,
   ): vscode.DebugConfiguration {
     // F5 without a `launch.json` gives an empty configuration.
     if (!config.type && !config.request && !config.name) {
-      return { type: 'rcmake', request: 'launch', name: 'Debug CMake configure', mode: 'configure' };
+      return { type: 'wefti', request: 'launch', name: 'Debug CMake configure', mode: 'configure' };
     }
     return config;
   }
@@ -53,12 +53,12 @@ export class RcmakeDebugConfigurationProvider implements vscode.DebugConfigurati
     if (parsed.ok) {
       return config;
     }
-    void vscode.window.showErrorMessage(`Rcmake debug configuration: ${parsed.error}`);
+    void vscode.window.showErrorMessage(`Wefti debug configuration: ${parsed.error}`);
     return undefined;
   }
 }
 
-export class RcmakeDebugAdapterDescriptorFactory
+export class WeftiDebugAdapterDescriptorFactory
   implements vscode.DebugAdapterDescriptorFactory, vscode.Disposable
 {
   private readonly sessions = new Map<string, Debuggee>();

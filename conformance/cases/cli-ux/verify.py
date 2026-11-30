@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Check the staged Rcmake and language server entry points."""
+"""Check the staged Wefti and language server entry points."""
 
 import argparse
 import json
@@ -40,7 +40,7 @@ def check_cli(native, oracle, source, root, env):
         return subprocess.run([binary, *args], cwd=root, env=env | changes,
                               capture_output=True, check=check, timeout=30)
 
-    run(native, *options, RCMAKE_EXEC_LOG=str(log))
+    run(native, *options, WEFTI_EXEC_LOG=str(log))
     aliases = {}
     for name in ("cmake", "ctest", "cpack"):
         alias = root / f"{name}{native.suffix}"
@@ -50,21 +50,21 @@ def check_cli(native, oracle, source, root, env):
             if os.name != "nt":
                 raise
             shutil.copy2(native, alias)
-        run(alias, "--version", RCMAKE_EXEC_LOG=str(log))
+        run(alias, "--version", WEFTI_EXEC_LOG=str(log))
         aliases[name] = alias
     records = [json.loads(line) for line in log.read_text().splitlines()]
     assert [(entry["tool"], entry["persona"]) for entry in records] == [
         ("cmake", "native"), *((name, "compat") for name in aliases)
     ], records
-    assert b"rcmake explain" in run(native, "--help").stdout
-    assert b"rcmake extensions" in run(native, "--help").stdout
-    assert b"rcmake extensions" not in run(aliases["cmake"], "--help").stdout
+    assert b"wefti explain" in run(native, "--help").stdout
+    assert b"wefti extensions" in run(native, "--help").stdout
+    assert b"wefti extensions" not in run(aliases["cmake"], "--help").stdout
 
     preload = root / "external-cache.cmake"
     preload.write_text("message(FATAL_ERROR [[Do not evaluate this file]])\n", encoding="utf-8")
     denied = run(native, "-S", source, "-B", root / "strict", "-G", "Ninja",
                  "-C", preload, "--hermetic=strict", check=False)
-    assert denied.returncode == 1 and b"RCMAKE_HERMETIC_READ" in denied.stderr, denied
+    assert denied.returncode == 1 and b"WEFTI_HERMETIC_READ" in denied.stderr, denied
     assert b"Do not evaluate this file" not in denied.stderr, denied
 
     script = root / "args.cmake"
@@ -76,7 +76,7 @@ def check_cli(native, oracle, source, root, env):
     explained_target = run(native, "explain", "Demo::component", "-B", done,
                            "--target", "--json", "--filter", "missing")
     target = json.loads(explained_target.stdout)
-    assert target["schema"] == "rcmake-explain-v1", target
+    assert target["schema"] == "wefti-explain-v1", target
     assert target["name"] == "Demo::component" and target["details"]["target"] == "component", target
     assert target["details"]["alias_definition"]["path"] == (source / "CMakeLists.txt").as_posix(), target
     variable = json.loads(run(native, "explain", "EDITABLE", "-B", done, "--var", "--json").stdout)
@@ -100,7 +100,7 @@ def check_cli(native, oracle, source, root, env):
     assert done.joinpath("marker.txt").read_text(encoding="utf-8") == "configure"
 
     profiles = root / "native-profile"
-    run(native, *options, RCMAKE_PROFILE=str(profiles))
+    run(native, *options, WEFTI_PROFILE=str(profiles))
     current = (profiles / "current").read_text(encoding="utf-8")
     assert re.fullmatch(r"run-[0-9-]+\n", current), current
     profiles /= current.rstrip("\n")
@@ -110,7 +110,7 @@ def check_cli(native, oracle, source, root, env):
     source.joinpath("CMakeLists.txt").write_text(PROJECT + "messgae(WARNING typo)\n", encoding="utf-8")
     rich = run(native, *options, "--diagnostics=rich", check=False, CLICOLOR_FORCE="1")
     assert rich.returncode and b"\x1b[" in rich.stderr and b"Use `message`" in rich.stderr, rich
-    compat = run(native, *options, "--diagnostics=rich", check=False, RCMAKE_ORACLE_MODE="1")
+    compat = run(native, *options, "--diagnostics=rich", check=False, WEFTI_ORACLE_MODE="1")
     assert compat.returncode == 1 and b"Unknown argument --diagnostics=rich" in compat.stderr, compat
     source.joinpath("CMakeLists.txt").write_text(PROJECT, encoding="utf-8")
 
@@ -135,11 +135,11 @@ def check_replay(native, root, env):
     for style in ("cmake", "rich"):
         build = root / f"replay-{style}"
         command = [native, "-S", source, "-B", build, "-G", "Ninja", f"--diagnostics={style}"]
-        measure_env = env | {"RCMAKE_MEASURE_REPLAY": "1"}
+        measure_env = env | {"WEFTI_MEASURE_REPLAY": "1"}
         for _ in range(3):
             result = subprocess.run(command, cwd=root, env=measure_env,
                                     capture_output=True, check=True, timeout=30)
-        report = json.loads(build.joinpath("CMakeFiles/rcmake/replay-result.v1.json").read_bytes())
+        report = json.loads(build.joinpath("CMakeFiles/wefti/replay-result.v1.json").read_bytes())
         assert leaf.as_posix() in report["replayed"], report
         assert b"Live warning" in result.stderr, result
         if style == "rich":
@@ -177,8 +177,8 @@ def check_install_replay(native, root, env):
         'install(TARGETS extra ARCHIVE DESTINATION "${destination}")\n',
         encoding="utf-8",
     )
-    run_env = env | {"RCMAKE_MEASURE_REPLAY": "1"}
-    report_path = build / "CMakeFiles/rcmake/replay-result.v1.json"
+    run_env = env | {"WEFTI_MEASURE_REPLAY": "1"}
+    report_path = build / "CMakeFiles/wefti/replay-result.v1.json"
     def run(*args, **flags):
         return subprocess.run(
             [native, *args], cwd=root, env=run_env | flags, capture_output=True,
@@ -209,7 +209,7 @@ def check_install_replay(native, root, env):
         return {file.relative_to(export_dir): file.read_bytes() for file in export_dir.rglob("*.cmake")}
 
     replay_exports = exports()
-    configure(RCMAKE_NO_INCREMENTAL="1")
+    configure(WEFTI_NO_INCREMENTAL="1")
     assert replayed == (build / script).read_bytes()
     assert ninja == (build / "build.ninja").read_bytes()
     assert replay_exports and replay_exports == exports()
@@ -362,7 +362,7 @@ def check_lsp(binary, source, env):
             assert definition and definition["uri"] == settings.as_uri(), definition
             assert definition["range"]["start"]["line"] == 1, definition
             assert settings.read_text(encoding="utf-8") == SETTINGS
-            assert not source.joinpath(".rcmake-lsp").exists()
+            assert not source.joinpath(".wefti-lsp").exists()
 
             diagnostic_line = len(updated.splitlines())
             change(4, updated + "messgae(STATUS typo)\n")
@@ -435,7 +435,7 @@ def check_lsp_disk(binary, source, env, watch):
                     "changes": [{"uri": settings.as_uri(), "type": 2}],
                 })
             wait_for("newest")
-            assert not source.joinpath(".rcmake-lsp").exists()
+            assert not source.joinpath(".wefti-lsp").exists()
             client.request("shutdown")
             client.send("exit")
             assert process.wait(timeout=10) == 0
@@ -445,35 +445,35 @@ def check_lsp_disk(binary, source, env, watch):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rcmake", type=Path, required=True)
+    parser.add_argument("--wefti", type=Path, required=True)
     parser.add_argument("--lsp", type=Path, required=True)
     parser.add_argument("--oracle", type=Path, required=True)
     args = parser.parse_args()
-    args.rcmake = args.rcmake.absolute()
+    args.wefti = args.wefti.absolute()
     args.lsp = args.lsp.absolute()
     args.oracle = args.oracle.absolute()
-    if args.rcmake.name != ("rcmake.exe" if os.name == "nt" else "rcmake"):
-        parser.error("--rcmake must name the Native executable.")
+    if args.wefti.name != ("wefti.exe" if os.name == "nt" else "wefti"):
+        parser.error("--wefti must name the Native executable.")
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith("RCMAKE_") or key == "RCMAKE_VENDORED_DATA_ROOT"}
-    if "RCMAKE_VENDORED_DATA_ROOT" in env:
-        env["RCMAKE_VENDORED_DATA_ROOT"] = str(Path(env["RCMAKE_VENDORED_DATA_ROOT"]).resolve())
+           if not key.startswith("WEFTI_") or key == "WEFTI_VENDORED_DATA_ROOT"}
+    if "WEFTI_VENDORED_DATA_ROOT" in env:
+        env["WEFTI_VENDORED_DATA_ROOT"] = str(Path(env["WEFTI_VENDORED_DATA_ROOT"]).resolve())
     elif os.name == "nt":
-        env["RCMAKE_VENDORED_DATA_ROOT"] = str(
-            args.rcmake.parent.parent / "share" / "cmake-4.5"
+        env["WEFTI_VENDORED_DATA_ROOT"] = str(
+            args.wefti.parent.parent / "share" / "cmake-4.5"
         )
-    with tempfile.TemporaryDirectory(prefix="rcmake-cli-ux-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="wefti-cli-ux-") as temporary:
         root = Path(temporary).resolve()
         source = root / "src"
         source.mkdir()
-        env["RCMAKE_CACHE_DIR"] = str(root / "cache")
+        env["WEFTI_CACHE_DIR"] = str(root / "cache")
         source.joinpath("CMakeLists.txt").write_text(PROJECT, encoding="utf-8")
         source.joinpath("settings.cmake").write_text(SETTINGS, encoding="utf-8")
-        check_cli(args.rcmake, args.oracle, source, root, env)
+        check_cli(args.wefti, args.oracle, source, root, env)
         print("PASS Native CLI, Explain, profiles, diagnostic modes, and execution logging.")
-        check_replay(args.rcmake, root, env)
-        check_install_replay(args.rcmake, root, env)
-        check_rich_source_reuse(args.rcmake, root, env)
+        check_replay(args.wefti, root, env)
+        check_install_replay(args.wefti, root, env)
+        check_rich_source_reuse(args.wefti, root, env)
         print("PASS Replay in both diagnostic formats, rich warnings, and source reuse.")
         check_lsp(args.lsp, source, env)
         check_lsp_disk(args.lsp, source, env, watch=True)

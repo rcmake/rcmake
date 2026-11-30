@@ -1,0 +1,24 @@
+[package]
+name = "wefti-wasm"
+description = "Wefti configure and explain runtime for the browser playground."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wefti-api.workspace = true
+wefti-base.workspace = true
+wefti-diag.workspace = true
+wefti-gen-common.workspace = true
+wefti-gen-ninja.workspace = true
+wefti-host.workspace = true
+wefti-json.workspace = true
+wefti-model.workspace = true
+wefti-presets.workspace = true
+wefti-resolve.workspace = true
+
+[lints]
+workspace = true

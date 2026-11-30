@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT OR Apache-2.0
-"""Render CMake 4.5.1 help for the standalone Rcmake binary."""
+"""Render CMake 4.5.1 help for the standalone Wefti binary."""
 
 import argparse
 import concurrent.futures
@@ -16,7 +16,7 @@ def main():
     args = parser.parse_args()
     cmake = args.cmake.resolve()
     repo = Path(__file__).resolve().parents[2]
-    usage_out = repo / "crates/rcmake-cli/help/usage.txt"
+    usage_out = repo / "crates/wefti-cli/help/usage.txt"
     reference_out = repo / "modules/cmake-4.5/Help/reference.zst"
     reference_out.parent.mkdir(parents=True, exist_ok=True)
 

@@ -3,7 +3,7 @@
 """Compare results for five large projects on macOS arm64.
 
 Source env/env.sh in Bash before running this script. Use a release stage
-with bin/rcmake, the three CMake tool links, and share/cmake-4.5. Use a fresh
+with bin/wefti, the three CMake tool links, and share/cmake-4.5. Use a fresh
 run directory on the internal volume. Reports stay after build tree cleanup.
 """
 
@@ -91,8 +91,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Read the project, tools, output directory, and run mode."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True, choices=(*PROJECT_SPACE, "all"))
-    parser.add_argument("--rcmake-stage", required=True, type=Path,
-                        help="Rcmake installation root with bin and share directories.")
+    parser.add_argument("--wefti-stage", required=True, type=Path,
+                        help="Wefti installation root with bin and share directories.")
     parser.add_argument("--oracle", required=True, type=Path, help="Path to Oracle cmake.")
     parser.add_argument("--mode", choices=("parity", "full"), default="parity",
                         help="Full also runs the representative build, tests, and manifest checks.")
@@ -208,16 +208,16 @@ def installations(stage: Path, oracle: Path) -> dict[str, Path]:
     oracle_bin = oracle.absolute().parent.resolve()
     if oracle.name != "cmake" or oracle_bin == candidate_bin:
         raise ValueError("Use a separate oracle bin/cmake.")
-    binary = executable(candidate_bin / "rcmake")
+    binary = executable(candidate_bin / "wefti")
     if binary.resolve() != binary:
-        raise ValueError("Copy the release executable to the stage at bin/rcmake.")
-    result = {"oracle": oracle_bin, "rcmake": candidate_bin}
+        raise ValueError("Copy the release executable to the stage at bin/wefti.")
+    result = {"oracle": oracle_bin, "wefti": candidate_bin}
     for engine, directory in result.items():
         if not (directory.parent / DATA_DIR / "Modules/CMakeDetermineSystem.cmake").is_file():
             raise ValueError(f"CMake modules are missing from {directory.parent / DATA_DIR}.")
         for tool in TOOLS:
             path = executable(directory / tool).resolve()
-            if (path == binary.resolve()) != (engine == "rcmake"):
+            if (path == binary.resolve()) != (engine == "wefti"):
                 raise ValueError(f"Incorrect executable for {directory / tool}.")
     return result
 
@@ -241,7 +241,7 @@ def preflight(log: Path, engines: dict[str, Path]) -> Toolchain:
     ninja = executable(env.get("NINJA") or shutil.which("ninja") or "ninja")
     python = executable(sys.executable)
     probe("arm64-ninja", "/usr/bin/lipo", "-verify_arch", "arm64", ninja)
-    candidate, oracle = engines["rcmake"] / "rcmake", engines["oracle"] / "cmake"
+    candidate, oracle = engines["wefti"] / "wefti", engines["oracle"] / "cmake"
     hashes = {}
     for path in (candidate, *(engines["oracle"] / tool for tool in TOOLS), MANIFEST):
         if path != MANIFEST:
@@ -257,7 +257,7 @@ def preflight(log: Path, engines: dict[str, Path]) -> Toolchain:
         probe(label, *argv)
     toolchain = Toolchain(developer, sdk, cc, cxx, ninja, python)
     write_json(log / "host.json", {
-        "sha256": hashes, "oracle": str(oracle), "rcmake": str(candidate),
+        "sha256": hashes, "oracle": str(oracle), "wefti": str(candidate),
         "developer_dir": str(developer), "configure_args": toolchain.cmake_args(),
         "python": str(python), "free_bytes": shutil.disk_usage(log).free,
     })
@@ -393,12 +393,12 @@ def model_data(reply: Path, normalizer: Normalizer) -> dict:
 
 def verify_configure(log: Path, build: Path, bin_dir: Path, peer: Path,
                      exec_log: Path | None = None, offset: int = 0) -> None:
-    """Check cached paths, generated commands, and Rcmake invocation evidence."""
+    """Check cached paths, generated commands, and Wefti invocation evidence."""
     tools = cache_tools(build, bin_dir)
     for tool, key in TOOL_CACHE_KEYS.items():
         path = Path(tools[key])
         if path != bin_dir / tool and not (
-            exec_log is not None and tool == "cmake" and path == bin_dir / "rcmake"
+            exec_log is not None and tool == "cmake" and path == bin_dir / "wefti"
         ):
             raise ValueError(f"{key} points to {path}. Expected {bin_dir / tool}.")
     write_json(log / "cache-tools.json", tools)
@@ -409,7 +409,7 @@ def verify_configure(log: Path, build: Path, bin_dir: Path, peer: Path,
         proof = check_exec_log(exec_log, offset, ("cmake",))
         write_json(log / "exec-proof.json", proof)
         if proof["status"] != "pass":
-            raise ValueError("Rcmake configure invocation proof is missing or invalid.")
+            raise ValueError("Wefti configure invocation proof is missing or invalid.")
 
 
 def save_l1(log: Path, normalizer: Normalizer, tc: Toolchain, env: dict[str, str]) -> None:
@@ -504,8 +504,8 @@ def run_lane(engine: str, engines: dict[str, Path], pin: dict, lane: Path, log: 
              test_data: Path | None, result: dict) -> None:
     """Run one engine and record each completed level before continuing."""
     name = pin["name"]
-    candidate = engine == "rcmake"
-    bin_dir, peer = engines[engine], engines["oracle" if candidate else "rcmake"]
+    candidate = engine == "wefti"
+    bin_dir, peer = engines[engine], engines["oracle" if candidate else "wefti"]
     build, prefix = lane / "build", lane / "install"
     jobs = "2" if name in {"duckdb", "opencv"} else "1"
     env = lane_environment(lane, [bin_dir, *support])
@@ -514,7 +514,7 @@ def run_lane(engine: str, engines: dict[str, Path], pin: dict, lane: Path, log: 
                CMAKE_BUILD_PARALLEL_LEVEL=jobs, CTEST_PARALLEL_LEVEL="1")
     exec_log = log / "exec.jsonl" if candidate else None
     if exec_log is not None:
-        env["RCMAKE_EXEC_LOG"] = str(exec_log)
+        env["WEFTI_EXEC_LOG"] = str(exec_log)
     args = configure_args(name, pin, lane, tc, env, test_data)
     write_json(log / "environment.json", env)
     if name == "qtbase":
@@ -532,7 +532,7 @@ def run_lane(engine: str, engines: dict[str, Path], pin: dict, lane: Path, log: 
     replacements = {bin_dir.parent / DATA_DIR: "<cmake-data>", prefix: "<install>", lane: "<lane>"}
     replacements.update({bin_dir / tool: f"<{tool}>" for tool in TOOLS})
     if candidate:
-        replacements[bin_dir / "rcmake"] = "<cmake>"
+        replacements[bin_dir / "wefti"] = "<cmake>"
     alias_replacements = {}
     editor = bin_dir / "ccmake"
     if editor.is_file() and os.access(editor, os.X_OK):
@@ -588,25 +588,25 @@ def run_lane(engine: str, engines: dict[str, Path], pin: dict, lane: Path, log: 
 
 def compare_lanes(report: Path) -> tuple[dict, str]:
     """Compare available L1 files and count the excess commands in each lane."""
-    oracle, rcmake = report / "oracle", report / "rcmake"
+    oracle, wefti = report / "oracle", report / "wefti"
     errors = set()
-    for log in (oracle, rcmake):
+    for log in (oracle, wefti):
         path = log / "l1-errors.json"
         if path.is_file():
             errors.update(json.loads(path.read_text()))
     l1 = {}
     for artifact in L1_FILES:
-        left, right = oracle / artifact, rcmake / artifact
+        left, right = oracle / artifact, wefti / artifact
         if artifact in errors or not all(path.is_file() for path in (left, right)):
             l1[artifact] = "incomplete"
         else:
             l1[artifact] = "equal" if cmp(left, right, shallow=False) else "different"
-    left, right = oracle / "commands.json", rcmake / "commands.json"
+    left, right = oracle / "commands.json", wefti / "commands.json"
     if not all(path.is_file() for path in (left, right)):
         return l1, "incomplete"
     first, second = (Counter(json.loads(path.read_text())) for path in (left, right))
     write_json(report / "command-count-diff.json", {
-        "oracle_only": dict(first - second), "rcmake_only": dict(second - first),
+        "oracle_only": dict(first - second), "wefti_only": dict(second - first),
     })
     return l1, "equal" if first == second else "different"
 
@@ -679,7 +679,7 @@ def run_project(pin: dict, root: Path, engines: dict[str, Path], tc: Toolchain,
                             300, fetch_env, work)
                 run_command(report, "source-clean", [*git, "clean", "-ffdx"], 300, fetch_env, work)
         result["l1"], result["l2"] = compare_lanes(report)
-        first, second = (result["lanes"][engine] for engine in ("oracle", "rcmake"))
+        first, second = (result["lanes"][engine] for engine in ("oracle", "wefti"))
         if "error" in first:
             result["status"] = "oracle_error"
         elif ("error" in second or result["l2"] != "equal"
@@ -703,7 +703,7 @@ def main(argv: list[str] | None = None) -> int:
     run = args.run_dir.resolve()
     try:
         projects = load_projects(args.project)
-        engines = installations(args.rcmake_stage, args.oracle)
+        engines = installations(args.wefti_stage, args.oracle)
         run.mkdir(parents=True, exist_ok=True)
         for pin in projects:
             for path in (run / pin["name"], run / "reports" / pin["name"]):

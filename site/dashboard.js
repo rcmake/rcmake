@@ -1,4 +1,4 @@
-/* rcmake compatibility report controller. MIT OR Apache-2.0. */
+/* wefti compatibility report controller. MIT OR Apache-2.0. */
 
 import { cleanNote, escapeHtml, formatBytes, formatNumber, formatPercent, formatRatio, initRovingGroup, initSegPills, isPreFreezeGate, loadLatestData, normalizeStatus, overviewRows, revealScan, revealVisible, snapshotMeta, statusHtml } from "./app.js";
 import { formatSpeed, fuzzGaugeCard, horizontalBar, inlineBar, isMeasured, normalizeGiants, ringGaugeCard, segmentRing, shardHeatmap, speedupBars, statRow, statusIcon, waffleRowsHtml } from "./charts.js";
@@ -267,7 +267,7 @@ function formatRatioLabel(speedup) {
 
 function formatGiantsPhaseHtml(phase, extra = null) {
   const sp = formatRatioLabel(phase?.speedup);
-  const ms = isMeasured(phase?.rcmakeMedianMs) ? `${formatNumber(phase.rcmakeMedianMs)} ms` : null;
+  const ms = isMeasured(phase?.weftiMedianMs) ? `${formatNumber(phase.weftiMedianMs)} ms` : null;
   const detail = extra || ms;
   if (sp && detail) return `<span class="giants-primary">${escapeHtml(sp)}</span><span class="giants-sub">${escapeHtml(detail)}</span>`;
   if (sp) return `<span class="giants-primary">${escapeHtml(sp)}</span>`;
@@ -278,8 +278,8 @@ function formatGiantsPhaseHtml(phase, extra = null) {
 function phaseTooltip(phase) {
   if (!phase || typeof phase !== "object") return "";
   const parts = [];
-  if (isMeasured(phase.rcmakeMedianMs) && isMeasured(phase.cmakeMedianMs)) {
-    parts.push(`rcmake ${formatNumber(phase.rcmakeMedianMs)} ms compared with CMake ${formatNumber(phase.cmakeMedianMs)} ms`);
+  if (isMeasured(phase.weftiMedianMs) && isMeasured(phase.cmakeMedianMs)) {
+    parts.push(`wefti ${formatNumber(phase.weftiMedianMs)} ms compared with CMake ${formatNumber(phase.cmakeMedianMs)} ms`);
   }
   if (isMeasured(phase.probeCacheHits)) {
     const misses = isMeasured(phase.probeCacheMisses) ? `, ${formatNumber(phase.probeCacheMisses)} misses` : "";
@@ -289,9 +289,9 @@ function phaseTooltip(phase) {
   return parts.join(" \u00b7 ");
 }
 
-function formatRssPair(rcmakeMiB, cmakeMiB) {
-  if (isMeasured(rcmakeMiB) && isMeasured(cmakeMiB)) return `${formatNumber(rcmakeMiB)} / ${formatNumber(cmakeMiB)} MiB`;
-  if (isMeasured(rcmakeMiB)) return `${formatNumber(rcmakeMiB)} MiB`;
+function formatRssPair(weftiMiB, cmakeMiB) {
+  if (isMeasured(weftiMiB) && isMeasured(cmakeMiB)) return `${formatNumber(weftiMiB)} / ${formatNumber(cmakeMiB)} MiB`;
+  if (isMeasured(weftiMiB)) return `${formatNumber(weftiMiB)} MiB`;
   return "-";
 }
 
@@ -302,8 +302,8 @@ export function renderGiantsBench(giants) {
   const hasBuildVerify = giants.projects.some((p) => p?.buildVerify && typeof p.buildVerify === "object");
   const rows = giants.projects.map((p) => {
     const st = normalizeStatus(p?.status);
-    const leafExtra = isMeasured(p?.incrementalLeaf?.rcmakeP95Ms) ? `${formatNumber(p.incrementalLeaf.rcmakeP95Ms)} ms p95` : null;
-    const rcRss = maxProjectRss(p, "rcmakePeakRssMiB");
+    const leafExtra = isMeasured(p?.incrementalLeaf?.weftiP95Ms) ? `${formatNumber(p.incrementalLeaf.weftiP95Ms)} ms p95` : null;
+    const rcRss = maxProjectRss(p, "weftiPeakRssMiB");
     const cmRss = maxProjectRss(p, "cmakePeakRssMiB");
     const sub = [p?.version || p?.repository || "", cleanNote(p?.note)].filter(Boolean).join(" \u00b7 ");
     const coldTip = phaseTooltip(p?.cold);
@@ -319,7 +319,7 @@ export function renderGiantsBench(giants) {
         bvCell = '<td class="dim">-</td>';
       }
     }
-    return `<tr data-status="${st}"><td class="giants-cell-name"><span>${escapeHtml(p?.name || "")}</span>${sub ? `<span class="proj-repo">${escapeHtml(sub)}</span>` : ""}</td><td class="mono" data-label="Cold"${coldTip ? ` title="${escapeHtml(coldTip)}"` : ""}>${formatGiantsPhaseHtml(p?.cold)}</td><td class="mono" data-label="Warm probe"${warmTip ? ` title="${escapeHtml(warmTip)}"` : ""}>${formatGiantsPhaseHtml(p?.warmProbe)}</td><td class="mono" data-label="Leaf edit"${leafTip ? ` title="${escapeHtml(leafTip)}"` : ""}>${formatGiantsPhaseHtml(p?.incrementalLeaf, leafExtra)}</td><td class="mono nowrap" data-label="Peak RSS" title="Peak RSS for rcmake compared with CMake">${escapeHtml(formatRssPair(rcRss, cmRss))}</td>${bvCell ? bvCell.replace("<td", '<td data-label="Build verify"') : ""}<td data-label="Status">${statusHtml(st)}</td></tr>`;
+    return `<tr data-status="${st}"><td class="giants-cell-name"><span>${escapeHtml(p?.name || "")}</span>${sub ? `<span class="proj-repo">${escapeHtml(sub)}</span>` : ""}</td><td class="mono" data-label="Cold"${coldTip ? ` title="${escapeHtml(coldTip)}"` : ""}>${formatGiantsPhaseHtml(p?.cold)}</td><td class="mono" data-label="Warm probe"${warmTip ? ` title="${escapeHtml(warmTip)}"` : ""}>${formatGiantsPhaseHtml(p?.warmProbe)}</td><td class="mono" data-label="Leaf edit"${leafTip ? ` title="${escapeHtml(leafTip)}"` : ""}>${formatGiantsPhaseHtml(p?.incrementalLeaf, leafExtra)}</td><td class="mono nowrap" data-label="Peak RSS" title="Peak RSS for wefti compared with CMake">${escapeHtml(formatRssPair(rcRss, cmRss))}</td>${bvCell ? bvCell.replace("<td", '<td data-label="Build verify"') : ""}<td data-label="Status">${statusHtml(st)}</td></tr>`;
   }).join("");
   const s = giants.summary;
   let summaryRow = "";
@@ -340,12 +340,12 @@ export function renderGiantsBench(giants) {
           : '<span class="dim">-</span>';
     const scope = isMeasured(s.projectsPassed) && isMeasured(s.projectsTotal) ? `${formatNumber(s.projectsPassed)} / ${formatNumber(s.projectsTotal)} passed` : "";
     const metaSub = scope ? `${scope} \u00b7 geometric mean and max` : "geometric mean and max";
-    summaryRow = `<tr class="cmp-group-note" data-status="${st}" data-test="dash-giants-summary"><td class="giants-cell-name"><span>Summary</span><span class="proj-repo">${escapeHtml(metaSub)}</span></td><td class="mono" data-label="Cold">${fmtG(s.coldSpeedupGeomean)}</td><td class="mono" data-label="Warm probe">${fmtG(s.warmProbeSpeedupGeomean)}</td><td class="mono" data-label="Leaf edit">${incHtml}</td><td class="mono nowrap" data-label="Peak RSS" title="Maximum peak RSS for rcmake compared with CMake">${escapeHtml(formatRssPair(s.rcmakeMaxPeakRssMiB, s.cmakeMaxPeakRssMiB))}</td>${hasBuildVerify ? '<td class="dim" data-label="Build verify">-</td>' : ""}<td data-label="Status">${statusHtml(st)}</td></tr>`;
+    summaryRow = `<tr class="cmp-group-note" data-status="${st}" data-test="dash-giants-summary"><td class="giants-cell-name"><span>Summary</span><span class="proj-repo">${escapeHtml(metaSub)}</span></td><td class="mono" data-label="Cold">${fmtG(s.coldSpeedupGeomean)}</td><td class="mono" data-label="Warm probe">${fmtG(s.warmProbeSpeedupGeomean)}</td><td class="mono" data-label="Leaf edit">${incHtml}</td><td class="mono nowrap" data-label="Peak RSS" title="Maximum peak RSS for wefti compared with CMake">${escapeHtml(formatRssPair(s.weftiMaxPeakRssMiB, s.cmakeMaxPeakRssMiB))}</td>${hasBuildVerify ? '<td class="dim" data-label="Build verify">-</td>' : ""}<td data-label="Status">${statusHtml(st)}</td></tr>`;
   }
   const footParts = [];
   if (isMeasured(giants.runs)) footParts.push(`Median of ${formatNumber(giants.runs)} runs per project.`);
   if (giants.reproducer) footParts.push(`Run ${giants.reproducer} to reproduce these results.`);
-  return `<div class="table-panel" style="margin-top:16px" data-test="dash-giants-bench"><table class="bench-table"><thead><tr><th>Project</th><th>Cold</th><th title="New build tree with shared probe cache">Warm probe</th><th title="Incremental reconfigure after editing one leaf file">Leaf edit</th><th title="Peak RSS for rcmake compared with CMake">Peak RSS</th>${hasBuildVerify ? "<th>Build verify</th>" : ""}<th>Status</th></tr></thead><tbody>${rows}${summaryRow}</tbody></table></div>${sectionNote(footParts.join(" "))}`;
+  return `<div class="table-panel" style="margin-top:16px" data-test="dash-giants-bench"><table class="bench-table"><thead><tr><th>Project</th><th>Cold</th><th title="New build tree with shared probe cache">Warm probe</th><th title="Incremental reconfigure after editing one leaf file">Leaf edit</th><th title="Peak RSS for wefti compared with CMake">Peak RSS</th>${hasBuildVerify ? "<th>Build verify</th>" : ""}<th>Status</th></tr></thead><tbody>${rows}${summaryRow}</tbody></table></div>${sectionNote(footParts.join(" "))}`;
 }
 
 export function renderDifferentialFuzz(diff) {

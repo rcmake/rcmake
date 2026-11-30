@@ -111,14 +111,14 @@ done
 test -f "$source_dir/Tests/RunCMake/RunCMake.cmake"
 
 if "$print_env"; then
-  printf 'export RCMAKE_ORACLE_DIR=%q\n' "$oracle"
-  printf 'export RCMAKE_ORACLE_ROOT=%q\n' "$install_root"
-  printf 'export RCMAKE_ORACLE_BIN_DIR=%q\n' "$bin_dir"
-  printf 'export RCMAKE_ORACLE_CMAKE=%q\n' "$bin_dir/cmake$exe"
-  printf 'export RCMAKE_ORACLE_CTEST=%q\n' "$bin_dir/ctest$exe"
-  printf 'export RCMAKE_ORACLE_CPACK=%q\n' "$bin_dir/cpack$exe"
-  printf 'export RCMAKE_ORACLE_SRC=%q\n' "$source_dir"
-  printf 'export RCMAKE_ORACLE_RUNCMAKE_DIR=%q\n' "$source_dir/Tests/RunCMake"
+  printf 'export WEFTI_ORACLE_DIR=%q\n' "$oracle"
+  printf 'export WEFTI_ORACLE_ROOT=%q\n' "$install_root"
+  printf 'export WEFTI_ORACLE_BIN_DIR=%q\n' "$bin_dir"
+  printf 'export WEFTI_ORACLE_CMAKE=%q\n' "$bin_dir/cmake$exe"
+  printf 'export WEFTI_ORACLE_CTEST=%q\n' "$bin_dir/ctest$exe"
+  printf 'export WEFTI_ORACLE_CPACK=%q\n' "$bin_dir/cpack$exe"
+  printf 'export WEFTI_ORACLE_SRC=%q\n' "$source_dir"
+  printf 'export WEFTI_ORACLE_RUNCMAKE_DIR=%q\n' "$source_dir/Tests/RunCMake"
 else
   printf 'CMake 4.5.1 oracle is in %s.\n' "$oracle"
   printf "Run eval \"\$(scripts/fetch-oracle.sh --print-env)\" after you source env/env.sh.\n"

@@ -85,10 +85,10 @@ class DashboardTests(unittest.TestCase):
         path = self.report("base.json", self.base)
         result = self.build("--base", path, "--commit", "cafe123", "--version", "1.2.3")
         self.assertEqual(result["commit"], "cafe123")
-        self.assertEqual(result["rcmakeVersion"], "1.2.3")
+        self.assertEqual(result["weftiVersion"], "1.2.3")
         self.assertEqual(result["targetCmakeVersion"], self.base["targetCmakeVersion"])
         self.assertEqual(builder.main(["--base", path, "--out", path, "--version", "2.0.0"]), 0)
-        self.assertEqual(builder.read_json(Path(path))["rcmakeVersion"], "2.0.0")
+        self.assertEqual(builder.read_json(Path(path))["weftiVersion"], "2.0.0")
         self.assertEqual(builder.read_json(Path(path))["commit"], "0000000")
 
     def test_runcmake_os_and_cross_platform_rollups(self):
@@ -103,7 +103,7 @@ class DashboardTests(unittest.TestCase):
         }})
         win = self.report("windows.json", {"suites": {
             "CommandLine": suite(1, 1), "CMP0070": suite(
-                1, 1, rcmake_driver={"complete": False, "driver_errors": ["Timed out"]}
+                1, 1, wefti_driver={"complete": False, "driver_errors": ["Timed out"]}
             ),
         }})
         tracks = self.build("--runcmake-macos", macos, "--runcmake-linux", linux,
@@ -187,7 +187,7 @@ class DashboardTests(unittest.TestCase):
                 else:
                     row = {"passed": case_total, "total": case_total}
                 if driver_error and i == 0:
-                    row["rcmake_driver"] = {"complete": False, "driver_errors": ["Timed out"]}
+                    row["wefti_driver"] = {"complete": False, "driver_errors": ["Timed out"]}
                 suites[name] = row
             return {"suites": suites}
 
@@ -247,7 +247,7 @@ class DashboardTests(unittest.TestCase):
     def test_independent_checks_and_differential_status(self):
         path = self.report("independent.json", {
             "mode": "differential", "summary": {"pass": 1, "fail": 1, "skip": 1}, "scenarios": [
-                {"status": status, "runs": {"rcmake": {"checks": [{"ok": True}]}}}
+                {"status": status, "runs": {"wefti": {"checks": [{"ok": True}]}}}
                 for status in ("pass", "fail", "skip")
             ],
         })
@@ -285,14 +285,14 @@ class DashboardTests(unittest.TestCase):
             {"case": "warm probe-cache configure", "project": "b", "speedup": 9,
              "gate": {"status": "pass"}},
             {"case": "warm probe-cache configure", "project": "synthetic", "speedup": 20},
-            {"case": "incremental-leaf", "project": "a", "rcmake": {"p95_ms": 45}},
-            {"case": "incremental-leaf", "project": "b", "rcmake": {"p95_ms": 63}},
+            {"case": "incremental-leaf", "project": "a", "wefti": {"p95_ms": 45}},
+            {"case": "incremental-leaf", "project": "b", "wefti": {"p95_ms": 63}},
         ]})
         legacy = self.report("bench.json", {"results": [
             {"name": "configure 100 targets (cold)", "speedup": 7},
             {"name": "configure 500 targets (cold)", "speedup": 1.5,
              "notes": "new build tree, empty probe cache, includes compiler checks",
-             "rcmake": {"ok": True, "peak_rss_mib": 88.2}},
+             "wefti": {"ok": True, "peak_rss_mib": 88.2}},
         ]})
         section = self.build("--bench", configure, "--bench", legacy)["tracks"]["benchmarksAndGates"]
         self.assertEqual({key: (row["value"], row["status"]) for key, row in section["benchmarks"].items()},
@@ -305,7 +305,7 @@ class DashboardTests(unittest.TestCase):
         stale = self.report("stale.json", {"results": [
             {"name": "configure 500 targets (cold)", "speedup": 9.0,
              "notes": "new build tree, includes compiler checks",
-             "rcmake": {"ok": True, "peak_rss_mib": 88.2}},
+             "wefti": {"ok": True, "peak_rss_mib": 88.2}},
         ]})
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             builder.main(["--out", str(self.output), "--bench", stale])
@@ -448,18 +448,18 @@ class DashboardTests(unittest.TestCase):
                     "status": "pass",
                     "cold": {
                         "cmake": {"median_ms": 4000.0, "peak_rss_mib": 210.5},
-                        "rcmake": {"median_ms": 1000.0, "peak_rss_mib": 92.4},
+                        "wefti": {"median_ms": 1000.0, "peak_rss_mib": 92.4},
                         "speedup": 4.0,
                     },
                     "warm_probe": {
                         "cmake": {"median_ms": 4000.0, "peak_rss_mib": 208.0},
-                        "rcmake": {"median_ms": 500.0, "peak_rss_mib": 84.1},
+                        "wefti": {"median_ms": 500.0, "peak_rss_mib": 84.1},
                         "speedup": 8.0,
                         "probe_cache": {"hits": 44, "misses": 0},
                     },
                     "incremental_leaf": {
                         "cmake": {"median_ms": 900.0, "peak_rss_mib": 195.0},
-                        "rcmake": {"median_ms": 45.0, "p95_ms": 52.0, "peak_rss_mib": 62.0},
+                        "wefti": {"median_ms": 45.0, "p95_ms": 52.0, "peak_rss_mib": 62.0},
                         "speedup": 20.0,
                         "leaf_file": "src/main/CMakeLists.txt",
                     },
@@ -469,7 +469,7 @@ class DashboardTests(unittest.TestCase):
                         "compile": {
                             "target": "src/a.cpp.o",
                             "cmake": {"wall_ms": 150.0},
-                            "rcmake": {"wall_ms": 148.0},
+                            "wefti": {"wall_ms": 148.0},
                             "build_speedup": 1.01,
                         },
                     },
@@ -481,18 +481,18 @@ class DashboardTests(unittest.TestCase):
                     "status": "pass",
                     "cold": {
                         "cmake": {"median_ms": 9000.0, "peak_rss_mib": 320.0},
-                        "rcmake": {"median_ms": 2250.0, "peak_rss_mib": 140.0},
+                        "wefti": {"median_ms": 2250.0, "peak_rss_mib": 140.0},
                         "speedup": 4.0,
                     },
                     "warm_probe": {
                         "cmake": {"median_ms": 9000.0, "peak_rss_mib": 318.0},
-                        "rcmake": {"median_ms": 1125.0, "peak_rss_mib": 135.0},
+                        "wefti": {"median_ms": 1125.0, "peak_rss_mib": 135.0},
                         "speedup": 8.0,
                         "probe_cache": {"hits": 120, "misses": 0},
                     },
                     "incremental_leaf": {
                         "cmake": {"median_ms": 1500.0, "peak_rss_mib": 300.0},
-                        "rcmake": {"median_ms": 75.0, "p95_ms": 88.5, "peak_rss_mib": 90.0},
+                        "wefti": {"median_ms": 75.0, "p95_ms": 88.5, "peak_rss_mib": 90.0},
                         "speedup": 20.0,
                         "leaf_file": "src/corelib/CMakeLists.txt",
                     },
@@ -518,7 +518,7 @@ class DashboardTests(unittest.TestCase):
             "warmProbeSpeedupGeomean": 8.0,
             "incrementalLeafSpeedupGeomean": 20.0,
             "incrementalLeafMaxP95Ms": 88.5,
-            "rcmakeMaxPeakRssMiB": 140.0,
+            "weftiMaxPeakRssMiB": 140.0,
             "cmakeMaxPeakRssMiB": 320.0,
         })
         self.assertEqual(giants["projects"][0]["warmProbe"]["probeCacheHits"], 44)
@@ -537,9 +537,9 @@ class DashboardTests(unittest.TestCase):
             "projects": [{
                 "name": "duckdb",
                 "status": "pass",
-                "cold": {"cmake": {"median_ms": -5.0}, "rcmake": {"median_ms": 10.0}, "speedup": 1.0},
-                "warm_probe": {"cmake": {"median_ms": 10.0}, "rcmake": {"median_ms": 2.0}, "speedup": 5.0},
-                "incremental_leaf": {"cmake": {"median_ms": 5.0}, "rcmake": {"median_ms": 1.0}, "speedup": 5.0},
+                "cold": {"cmake": {"median_ms": -5.0}, "wefti": {"median_ms": 10.0}, "speedup": 1.0},
+                "warm_probe": {"cmake": {"median_ms": 10.0}, "wefti": {"median_ms": 2.0}, "speedup": 5.0},
+                "incremental_leaf": {"cmake": {"median_ms": 5.0}, "wefti": {"median_ms": 1.0}, "speedup": 5.0},
             }],
         })
         with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as exit_code:
@@ -553,7 +553,7 @@ class DashboardTests(unittest.TestCase):
             "seed": 42,
             "total": 4,
             "oracle_bin": "/opt/oracle/bin/cmake",
-            "rcmake_bin": "/opt/stage/bin/cmake",
+            "wefti_bin": "/opt/stage/bin/cmake",
             "ninja_bin": "/usr/bin/ninja",
             "counts": {"pass": 4, "fail": 0, "oracle_error": 0},
             "cases": [
@@ -597,7 +597,7 @@ class DashboardTests(unittest.TestCase):
                 {"index": 3, "case_seed": 23, "family": "genex.list", "mode": "configure", "status": "oracle_error"},
             ],
         })
-        self.report("diff-fuzz/seed-99.repros/case/outcomes.json", {"oracle": {}, "rcmake": {}})
+        self.report("diff-fuzz/seed-99.repros/case/outcomes.json", {"oracle": {}, "wefti": {}})
         dir_result = self.build("--differential-fuzz", str(self.root / "diff-fuzz"))
         diff_dir = dir_result["tracks"]["benchmarksAndGates"]["differentialFuzz"]
         self.assertEqual(diff_dir["status"], "fail")
@@ -712,7 +712,7 @@ class DashboardTests(unittest.TestCase):
             "lanes": {
                 "oracle": {"path": "pass", "configure": "pass", "identity": "pass",
                            "dry_run": "pass", "build": "pass", "test": "pass", "manifest_l4": "pass"},
-                "rcmake": {"path": "pass", "configure": "pass", "identity": "pass",
+                "wefti": {"path": "pass", "configure": "pass", "identity": "pass",
                            "dry_run": "pass", "build": "pass", "test": "pass", "manifest_l4": "pass"},
             },
         })
@@ -725,7 +725,7 @@ class DashboardTests(unittest.TestCase):
             "l2": "equal",
             "lanes": {
                 "oracle": {"build": "not_requested", "test": "not_requested", "manifest_l4": "not_requested"},
-                "rcmake": {"build": "not_requested", "test": "not_requested", "manifest_l4": "not_requested"},
+                "wefti": {"build": "not_requested", "test": "not_requested", "manifest_l4": "not_requested"},
             },
         })
         # Ecosystem CI format with explicit l1/l2/l3/l4 objects.
@@ -783,7 +783,7 @@ class DashboardTests(unittest.TestCase):
                     "l2": "pass",
                     "lanes": {
                         "oracle": {"build": "not_requested", "test": "not_requested", "manifest_l4": "not_requested"},
-                        "rcmake": {"build": "not_requested", "test": "not_requested", "manifest_l4": "not_requested"},
+                        "wefti": {"build": "not_requested", "test": "not_requested", "manifest_l4": "not_requested"},
                     },
                 }
                 for row in self.base["tracks"]["bossFight"]["projects"]

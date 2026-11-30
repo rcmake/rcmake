@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 264 80" width="264" height="80" fill="none" role="img" aria-label="rcmake">
-  <title>rcmake</title>
-  <g transform="translate(8 8) scale(0.5)">
-    <polygon points="64,8 20.70,33 107.30,33" fill="#D92626"/>
-    <polygon points="15.50,42 15.50,92 58.80,117" fill="#15803D"/>
-    <polygon points="112.50,42 112.50,92 69.20,117" fill="#1D4ED8"/>
-  </g>
-  <text x="86" y="55" fill="#171615" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="48" font-weight="600" letter-spacing="-1.6">rcmake</text>
-</svg>

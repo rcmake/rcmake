@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Zed extension that starts the `rcmake-lsp` language server.
+//! Zed extension that starts the `wefti-lsp` language server.
 
 #![forbid(unsafe_code)]
 
@@ -10,14 +10,14 @@ use zed_extension_api::{
     LanguageServerInstallationStatus, Os, Result,
 };
 
-const SERVER_ID: &str = "rcmake-lsp";
-const REPOSITORY: &str = "rcmake/rcmake";
+const SERVER_ID: &str = "wefti-lsp";
+const REPOSITORY: &str = "wefti/wefti";
 /// Prefix of each download directory in the extension work directory.
-const DOWNLOAD_PREFIX: &str = "rcmake-";
+const DOWNLOAD_PREFIX: &str = "wefti-";
 /// File that marks a download directory as complete.
 const COMPLETE_MARKER: &str = ".complete";
-const INSTALL_HINT: &str = "Install rcmake and add rcmake-lsp to PATH, or set \
-    `lsp.rcmake-lsp.binary.path` in the Zed settings.";
+const INSTALL_HINT: &str = "Install wefti and add wefti-lsp to PATH, or set \
+    `lsp.wefti-lsp.binary.path` in the Zed settings.";
 
 /// A program and the arguments that make it a language server.
 #[derive(Debug, PartialEq, Eq)]
@@ -27,11 +27,11 @@ struct Server {
 }
 
 impl Server {
-    /// `rcmake` needs the `lsp` subcommand. `rcmake-lsp` does not.
+    /// `wefti` needs the `lsp` subcommand. `wefti-lsp` does not.
     fn new(path: String) -> Self {
         let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
         let name = name.to_ascii_lowercase();
-        let args: &[&str] = if name.strip_suffix(".exe").unwrap_or(&name) == "rcmake" {
+        let args: &[&str] = if name.strip_suffix(".exe").unwrap_or(&name) == "wefti" {
             &["lsp", "--stdio"]
         } else {
             &["--stdio"]
@@ -52,7 +52,7 @@ fn target_triple(os: Os, architecture: Architecture) -> Result<&'static str> {
         (Os::Linux, Architecture::Aarch64) => Ok("aarch64-unknown-linux-gnu"),
         (Os::Windows, Architecture::X8664) => Ok("x86_64-pc-windows-msvc"),
         (Os::Windows, Architecture::Aarch64) => Ok("aarch64-pc-windows-msvc"),
-        (_, Architecture::X86) => Err(format!("rcmake has no 32-bit release. {INSTALL_HINT}")),
+        (_, Architecture::X86) => Err(format!("wefti has no 32-bit release. {INSTALL_HINT}")),
     }
 }
 
@@ -76,8 +76,8 @@ fn downloaded_server(directory: &str, triple: &str, os: Os) -> Option<Server> {
     let version = directory.strip_prefix(DOWNLOAD_PREFIX)?;
     let bin = format!("{directory}/{}/bin", package_name(version, triple));
     let suffix = if os == Os::Windows { ".exe" } else { "" };
-    // `rcmake-lsp` is a link to `rcmake` in the tar archives.
-    ["rcmake-lsp", "rcmake"]
+    // `wefti-lsp` is a link to `wefti` in the tar archives.
+    ["wefti-lsp", "wefti"]
         .iter()
         .map(|name| format!("{bin}/{name}{suffix}"))
         .find(|path| fs::metadata(path).is_ok_and(|data| data.is_file()))
@@ -119,7 +119,7 @@ fn download(id: &LanguageServerId) -> Result<Server> {
                 .iter()
                 .find_map(|directory| downloaded_server(directory, triple, os))
                 .ok_or_else(|| {
-                    format!("Could not read the rcmake releases: {error}. {INSTALL_HINT}")
+                    format!("Could not read the wefti releases: {error}. {INSTALL_HINT}")
                 });
         }
     };
@@ -155,7 +155,7 @@ fn download(id: &LanguageServerId) -> Result<Server> {
         .map_err(|error| format!("Could not download {wanted}: {error}"))?;
     if os != Os::Windows {
         let package = package_name(version, triple);
-        for bin_name in ["rcmake", "rcmake-lsp"] {
+        for bin_name in ["wefti", "wefti-lsp"] {
             let candidate = format!("{directory}/{package}/bin/{bin_name}");
             if fs::metadata(&candidate).is_ok_and(|data| data.is_file()) {
                 zed::make_file_executable(&candidate)?;
@@ -175,17 +175,17 @@ fn download(id: &LanguageServerId) -> Result<Server> {
     Ok(server)
 }
 
-struct RcmakeExtension {
+struct WeftiExtension {
     /// The downloaded server of this Zed session, so that each restart does not ask GitHub.
     downloaded: Option<String>,
 }
 
-impl RcmakeExtension {
+impl WeftiExtension {
     /// The server from `PATH`, or else from a release download.
     fn discover(&mut self, id: &LanguageServerId, worktree: &zed::Worktree) -> Result<Server> {
         if let Some(path) = worktree
-            .which("rcmake-lsp")
-            .or_else(|| worktree.which("rcmake"))
+            .which("wefti-lsp")
+            .or_else(|| worktree.which("wefti"))
         {
             return Ok(Server::new(path));
         }
@@ -201,7 +201,7 @@ impl RcmakeExtension {
     }
 }
 
-impl zed::Extension for RcmakeExtension {
+impl zed::Extension for WeftiExtension {
     fn new() -> Self {
         Self { downloaded: None }
     }
@@ -257,7 +257,7 @@ impl zed::Extension for RcmakeExtension {
     }
 }
 
-zed::register_extension!(RcmakeExtension);
+zed::register_extension!(WeftiExtension);
 
 #[cfg(test)]
 mod tests {
@@ -265,15 +265,15 @@ mod tests {
     use zed_extension_api::{Architecture, Os};
 
     #[test]
-    fn rcmake_needs_the_lsp_subcommand() {
-        assert_eq!(Server::new("/a/rcmake".into()).args, ["lsp", "--stdio"]);
+    fn wefti_needs_the_lsp_subcommand() {
+        assert_eq!(Server::new("/a/wefti".into()).args, ["lsp", "--stdio"]);
         assert_eq!(
-            Server::new("C:\\a\\RCMAKE.EXE".into()).args,
+            Server::new("C:\\a\\WEFTI.EXE".into()).args,
             ["lsp", "--stdio"]
         );
-        assert_eq!(Server::new("/a/rcmake-lsp".into()).args, ["--stdio"]);
+        assert_eq!(Server::new("/a/wefti-lsp".into()).args, ["--stdio"]);
         assert_eq!(
-            Server::new("C:\\a\\rcmake-lsp.exe".into()).args,
+            Server::new("C:\\a\\wefti-lsp.exe".into()).args,
             ["--stdio"]
         );
     }
@@ -291,12 +291,12 @@ mod tests {
         assert_eq!(
             names,
             [
-                "rcmake-0.3.0-aarch64-apple-darwin.tar.gz",
-                "rcmake-0.3.0-x86_64-apple-darwin.tar.gz",
-                "rcmake-0.3.0-aarch64-unknown-linux-gnu.tar.gz",
-                "rcmake-0.3.0-x86_64-unknown-linux-gnu.tar.gz",
-                "rcmake-0.3.0-aarch64-pc-windows-msvc.zip",
-                "rcmake-0.3.0-x86_64-pc-windows-msvc.zip",
+                "wefti-0.3.0-aarch64-apple-darwin.tar.gz",
+                "wefti-0.3.0-x86_64-apple-darwin.tar.gz",
+                "wefti-0.3.0-aarch64-unknown-linux-gnu.tar.gz",
+                "wefti-0.3.0-x86_64-unknown-linux-gnu.tar.gz",
+                "wefti-0.3.0-aarch64-pc-windows-msvc.zip",
+                "wefti-0.3.0-x86_64-pc-windows-msvc.zip",
             ]
         );
         assert!(target_triple(Os::Linux, Architecture::X86).is_err());
@@ -304,21 +304,21 @@ mod tests {
 
     #[test]
     fn only_a_complete_download_is_used() -> std::io::Result<()> {
-        let directory = "rcmake-0.0.0-test";
-        let bin = format!("{directory}/rcmake-0.0.0-test-aarch64-apple-darwin/bin");
+        let directory = "wefti-0.0.0-test";
+        let bin = format!("{directory}/wefti-0.0.0-test-aarch64-apple-darwin/bin");
         std::fs::create_dir_all(&bin)?;
-        std::fs::write(format!("{bin}/rcmake"), [])?;
+        std::fs::write(format!("{bin}/wefti"), [])?;
         let find = || downloaded_server(directory, "aarch64-apple-darwin", Os::Mac);
         let partial = find();
         std::fs::write(format!("{directory}/.complete"), [])?;
         let without_link = find();
-        std::fs::write(format!("{bin}/rcmake-lsp"), [])?;
+        std::fs::write(format!("{bin}/wefti-lsp"), [])?;
         let with_link = find();
         std::fs::remove_dir_all(directory)?;
 
         assert_eq!(partial, None);
-        assert_eq!(without_link, Some(Server::new(format!("{bin}/rcmake"))));
-        assert_eq!(with_link, Some(Server::new(format!("{bin}/rcmake-lsp"))));
+        assert_eq!(without_link, Some(Server::new(format!("{bin}/wefti"))));
+        assert_eq!(with_link, Some(Server::new(format!("{bin}/wefti-lsp"))));
         Ok(())
     }
 }

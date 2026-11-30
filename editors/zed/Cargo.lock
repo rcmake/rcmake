@@ -772,7 +772,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "zed_rcmake"
+name = "zed_wefti"
 version = "0.3.0"
 dependencies = [
  "zed_extension_api",

@@ -23,7 +23,7 @@ from tools.measure import verify_release_receipts as verifier
 
 COMMIT_OK = "0123456789abcdef0123456789abcdef01234567"
 COMMIT_STALE = "fedcba9876543210fedcba9876543210fedcba98"
-BINARY_BYTES = b"#!/bin/sh\necho rcmake-0.1.0\n"
+BINARY_BYTES = b"#!/bin/sh\necho wefti-0.1.0\n"
 BINARY_OK = hashlib.sha256(BINARY_BYTES).hexdigest()
 BINARY_STALE = "b" * 64
 
@@ -32,10 +32,10 @@ def write_minimal_tarball(
     archive_path: Path,
     binary_bytes: bytes = BINARY_BYTES,
     *,
-    top_dir: str = "rcmake-0.1.0-aarch64-apple-darwin",
-    member_rel: str | None = "bin/rcmake",
+    top_dir: str = "wefti-0.1.0-aarch64-apple-darwin",
+    member_rel: str | None = "bin/wefti",
 ) -> str:
-    """Write a real minimal .tar.gz archive containing bin/rcmake and return its SHA-256."""
+    """Write a real minimal .tar.gz archive containing bin/wefti and return its SHA-256."""
     with tarfile.open(archive_path, "w:gz") as tar:
         if member_rel is not None:
             info = tarfile.TarInfo(name=f"{top_dir}/{member_rel}")
@@ -188,16 +188,16 @@ class VerifyReleaseReceiptsTests(unittest.TestCase):
         self.root = Path(tmp.name)
         self.receipts_dir = self.root / "receipts"
         self.receipts_dir.mkdir()
-        self.wasm_path = self.root / "site" / "wasm" / "rcmake_wasm.wasm"
+        self.wasm_path = self.root / "site" / "wasm" / "wefti_wasm.wasm"
         self.wasm_path.parent.mkdir(parents=True)
         wasm_bytes = verifier.WASM_V1_MAGIC + b"\x01\x04\x01\x60\x00\x00"
         self.wasm_path.write_bytes(wasm_bytes)
         self.wasm_sha256 = hashlib.sha256(wasm_bytes).hexdigest()
         self.wasm_path.with_suffix(".js").write_text("export function configure() {}\n", encoding="utf-8")
 
-        self.tarball_path = self.receipts_dir / "rcmake-0.1.0-aarch64-apple-darwin.tar.gz"
+        self.tarball_path = self.receipts_dir / "wefti-0.1.0-aarch64-apple-darwin.tar.gz"
         self.tarball_sha256 = write_minimal_tarball(self.tarball_path, BINARY_BYTES)
-        self.tarball_sha_file = self.receipts_dir / "rcmake-0.1.0-aarch64-apple-darwin.tar.gz.sha256"
+        self.tarball_sha_file = self.receipts_dir / "wefti-0.1.0-aarch64-apple-darwin.tar.gz.sha256"
         self.tarball_sha_file.write_text(
             f"{self.tarball_sha256}  {self.tarball_path.name}\n",
             encoding="ascii",
@@ -222,7 +222,7 @@ class VerifyReleaseReceiptsTests(unittest.TestCase):
                 **ident,
                 "mode": "differential",
                 "scenarios": [
-                    {"name": f"s{i:02d}", "status": "pass", "runs": {"rcmake": {"checks": [{"ok": True}]}}}
+                    {"name": f"s{i:02d}", "status": "pass", "runs": {"wefti": {"checks": [{"ok": True}]}}}
                     for i in range(1, 21)
                 ],
             },
@@ -270,7 +270,7 @@ class VerifyReleaseReceiptsTests(unittest.TestCase):
                         "case": "warm probe-cache configure",
                         "speedup": 4.9,
                         "gate": {"status": "pass", "passed": True},
-                        "rcmake": {"ok": True, "failures": 0, "p95_ms": 42.0},
+                        "wefti": {"ok": True, "failures": 0, "p95_ms": 42.0},
                         "oracle": {"ok": True, "failures": 0},
                     }
                 ],
@@ -283,7 +283,7 @@ class VerifyReleaseReceiptsTests(unittest.TestCase):
                         "name": "configure 500 targets (cold)",
                         "notes": "new build tree, empty probe cache, includes compiler checks",
                         "speedup": 2.15,
-                        "rcmake": {"ok": True, "failures": 0, "peak_rss_mib": 74.5},
+                        "wefti": {"ok": True, "failures": 0, "peak_rss_mib": 74.5},
                         "oracle": {"ok": True, "failures": 0},
                     },
                     {
@@ -291,13 +291,13 @@ class VerifyReleaseReceiptsTests(unittest.TestCase):
                         "case": "warm probe-cache configure",
                         "speedup": 5.4,
                         "gate": {"status": "pass", "passed": True},
-                        "rcmake": {"ok": True, "failures": 0},
+                        "wefti": {"ok": True, "failures": 0},
                     },
                     {
                         "project": "synthetic",
                         "case": "incremental-leaf",
                         "gate": {"status": "pass", "passed": True},
-                        "rcmake": {"ok": True, "failures": 0, "p95_ms": 38.2},
+                        "wefti": {"ok": True, "failures": 0, "p95_ms": 38.2},
                     },
                 ],
             },
@@ -565,7 +565,7 @@ class VerifyReleaseReceiptsTests(unittest.TestCase):
         payloads["conan"]["scenarios"][1]["status"] = "skipped_missing_tool"
         payloads["vcpkg"]["shards_completed"] = 63
         payloads["benchmarks_giants"]["results"] = [
-            {"project": "synthetic", "speedup": 3.0, "rcmake": {"ok": True}}
+            {"project": "synthetic", "speedup": 3.0, "wefti": {"ok": True}}
         ]
         manifest = self.write_manifest(payloads)
 
@@ -772,10 +772,10 @@ class VerifyReleaseReceiptsTests(unittest.TestCase):
 
     def test_dist_rejects_plain_text_fake_archive_mismatched_basename_and_wrong_binary_digest(self):
         # Plain-text fake archive with matching SHA-256 and sidecar must still be rejected.
-        fake_archive = self.receipts_dir / "rcmake-0.1.0-fake.tar.gz"
+        fake_archive = self.receipts_dir / "wefti-0.1.0-fake.tar.gz"
         fake_archive.write_bytes(b"synthetic-release-tarball-payload")
         fake_sha = hashlib.sha256(fake_archive.read_bytes()).hexdigest()
-        fake_sidecar = self.receipts_dir / "rcmake-0.1.0-fake.tar.gz.sha256"
+        fake_sidecar = self.receipts_dir / "wefti-0.1.0-fake.tar.gz.sha256"
         fake_sidecar.write_text(f"{fake_sha}  {fake_archive.name}\n", encoding="ascii")
 
         payloads = self.build_valid_receipts()
@@ -791,9 +791,9 @@ class VerifyReleaseReceiptsTests(unittest.TestCase):
         self.assertIn("dist (invalid)", stderr)
 
         # Mismatched basename between receipt tarball label and referenced archive path is rejected.
-        other_archive = self.receipts_dir / "rcmake-0.1.0-other-target.tar.gz"
+        other_archive = self.receipts_dir / "wefti-0.1.0-other-target.tar.gz"
         other_sha = write_minimal_tarball(other_archive, BINARY_BYTES)
-        other_sidecar = self.receipts_dir / "rcmake-0.1.0-other-target.tar.gz.sha256"
+        other_sidecar = self.receipts_dir / "wefti-0.1.0-other-target.tar.gz.sha256"
         other_sidecar.write_text(f"{other_sha}  {self.tarball_path.name}\n", encoding="ascii")
         payloads = self.build_valid_receipts()
         payloads["dist"].update(
@@ -808,10 +808,10 @@ class VerifyReleaseReceiptsTests(unittest.TestCase):
         self.assertIn("dist (mismatch)", stderr)
         self.assertIn("basename", stderr)
 
-        # Real tar.gz whose packaged bin/rcmake does not match binary_sha256 is rejected.
-        wrong_bin_archive = self.receipts_dir / "rcmake-0.1.0-wrong-bin.tar.gz"
+        # Real tar.gz whose packaged bin/wefti does not match binary_sha256 is rejected.
+        wrong_bin_archive = self.receipts_dir / "wefti-0.1.0-wrong-bin.tar.gz"
         wrong_bin_sha = write_minimal_tarball(wrong_bin_archive, b"#!/bin/sh\necho tampered\n")
-        wrong_bin_sidecar = self.receipts_dir / "rcmake-0.1.0-wrong-bin.tar.gz.sha256"
+        wrong_bin_sidecar = self.receipts_dir / "wefti-0.1.0-wrong-bin.tar.gz.sha256"
         wrong_bin_sidecar.write_text(f"{wrong_bin_sha}  {wrong_bin_archive.name}\n", encoding="ascii")
         payloads = self.build_valid_receipts()
         payloads["dist"].update(
@@ -826,10 +826,10 @@ class VerifyReleaseReceiptsTests(unittest.TestCase):
         self.assertIn("dist (mismatch)", stderr)
         self.assertIn("Packaged executable", stderr)
 
-        # Real tar.gz missing bin/rcmake is rejected.
-        empty_archive = self.receipts_dir / "rcmake-0.1.0-no-bin.tar.gz"
+        # Real tar.gz missing bin/wefti is rejected.
+        empty_archive = self.receipts_dir / "wefti-0.1.0-no-bin.tar.gz"
         empty_sha = write_minimal_tarball(empty_archive, BINARY_BYTES, member_rel="README.txt")
-        empty_sidecar = self.receipts_dir / "rcmake-0.1.0-no-bin.tar.gz.sha256"
+        empty_sidecar = self.receipts_dir / "wefti-0.1.0-no-bin.tar.gz.sha256"
         empty_sidecar.write_text(f"{empty_sha}  {empty_archive.name}\n", encoding="ascii")
         payloads = self.build_valid_receipts()
         payloads["dist"].update(
@@ -842,12 +842,12 @@ class VerifyReleaseReceiptsTests(unittest.TestCase):
         code, _, stderr = self.run_cli("--manifest", str(manifest))
         self.assertEqual(code, 1)
         self.assertIn("dist (invalid)", stderr)
-        self.assertIn("does not contain bin/rcmake", stderr)
+        self.assertIn("does not contain bin/wefti", stderr)
 
-        # Real .zip release archive containing bin/rcmake.exe passes.
-        zip_archive = self.receipts_dir / "rcmake-0.1.0-x86_64-pc-windows-msvc.zip"
+        # Real .zip release archive containing bin/wefti.exe passes.
+        zip_archive = self.receipts_dir / "wefti-0.1.0-x86_64-pc-windows-msvc.zip"
         with zipfile.ZipFile(zip_archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("rcmake-0.1.0-x86_64-pc-windows-msvc/bin/rcmake.exe", BINARY_BYTES)
+            zf.writestr("wefti-0.1.0-x86_64-pc-windows-msvc/bin/wefti.exe", BINARY_BYTES)
         zip_sha = hashlib.sha256(zip_archive.read_bytes()).hexdigest()
         zip_sidecar = self.receipts_dir / f"{zip_archive.name}.sha256"
         zip_sidecar.write_text(f"{zip_sha}  {zip_archive.name}\n", encoding="ascii")

@@ -6,5 +6,5 @@
 
 extern "C" int hip_extra_val();
 extern "C" int hip_kernel_val() {
-  return 10 + hip_extra_val() + rcmake_mock_hip_runtime();
+  return 10 + hip_extra_val() + wefti_mock_hip_runtime();
 }

@@ -125,7 +125,7 @@ class ParsingAndHelpersTests(unittest.TestCase):
         self.assertEqual(bg.parse_rss_output("Darwin", darwin_err), 134217728)
 
         linux_err = (
-            "\tCommand being timed: \"rcmake\"\n"
+            "\tCommand being timed: \"wefti\"\n"
             "\tMaximum resident set size (kbytes): 65536\n"
         )
         self.assertEqual(bg.parse_rss_output("Linux", linux_err), 65536 * 1024)
@@ -134,7 +134,7 @@ class ParsingAndHelpersTests(unittest.TestCase):
 
     def test_parse_probe_cache_stats_from_output_and_store_fallback(self):
         from_text = bg.parse_probe_cache_stats(
-            "Rcmake probe cache: 64 hits, 2 misses\n",
+            "Wefti probe cache: 64 hits, 2 misses\n",
             entries_before=60,
             entries_after=62,
         )
@@ -151,7 +151,7 @@ class ParsingAndHelpersTests(unittest.TestCase):
 
     def test_parse_profile_summary_reads_phases_and_categories(self):
         stderr = "\n".join([
-            "Rcmake profile: 1.42 s invocation wall time, 18420 commands",
+            "Wefti profile: 1.42 s invocation wall time, 18420 commands",
             "% of total uses 1.38 s of recorded wall time. Self time is summed across calls.",
             "",
             "Phases can overlap",
@@ -178,11 +178,11 @@ class ParsingAndHelpersTests(unittest.TestCase):
         self.assertEqual(parsed["categories"]["check_*"]["inclusive"], "420.0 ms")
         self.assertIsNone(bg.parse_profile_summary("plain stderr without profile"))
 
-    def test_parse_profile_summary_real_rcmake_format_and_subphases(self):
+    def test_parse_profile_summary_real_wefti_format_and_subphases(self):
         stderr = "\n".join([
             "CMake Warning: unrelated earlier diagnostic",
             "Phases mentioned in warning text should be ignored",
-            "rcmake profile: 53.0 ms invocation wall time, 375 commands",
+            "wefti profile: 53.0 ms invocation wall time, 375 commands",
             "Most time: execute_process (7 calls, 3.4 ms, 7.4%).",
             "% of total uses 46.4 ms of recorded wall time.",
             "",
@@ -232,7 +232,7 @@ class ParsingAndHelpersTests(unittest.TestCase):
 
         # Separate sub-phase section with a `Sub-phase` column header is also captured.
         separate_subphases = "\n".join([
-            "rcmake profile: 1.20 s invocation wall time, 900 commands",
+            "wefti profile: 1.20 s invocation wall time, 900 commands",
             "",
             "Phases",
             "  Inclusive        Self % of total    Calls  Phase",
@@ -256,9 +256,9 @@ class ParsingAndHelpersTests(unittest.TestCase):
         self.assertEqual(parsed_sub["phases"]["ninja"]["inclusive_ms"], 90.0)
 
     def test_parse_profile_summary_against_live_release_binary(self):
-        rcmake_bin = bg.ROOT / "target/release/rcmake"
-        if not (rcmake_bin.is_file() and os.access(rcmake_bin, os.X_OK)):
-            self.skipTest("target/release/rcmake is not built in this checkout.")
+        wefti_bin = bg.ROOT / "target/release/wefti"
+        if not (wefti_bin.is_file() and os.access(wefti_bin, os.X_OK)):
+            self.skipTest("target/release/wefti is not built in this checkout.")
         with TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             src = root / "src"
@@ -272,7 +272,7 @@ class ParsingAndHelpersTests(unittest.TestCase):
             env = bg.benchmark_env(dict(os.environ))
             generator = "Ninja" if bg.find_executable("ninja", env) else "Unix Makefiles"
             res = bg.run_configure_once(
-                rcmake_bin,
+                wefti_bin,
                 src,
                 bld,
                 generator,
@@ -282,7 +282,7 @@ class ParsingAndHelpersTests(unittest.TestCase):
                 30.0,
                 extra_flags=(f"--profile={prof}",),
             )
-            self.assertTrue(res.ok, f"rcmake --profile failed: {res.error}\n{res.stderr}")
+            self.assertTrue(res.ok, f"wefti --profile failed: {res.error}\n{res.stderr}")
             parsed = bg.parse_profile_summary(res.stderr)
             self.assertIsNotNone(parsed, f"Failed to parse real --profile output:\n{res.stderr}")
             assert parsed is not None
@@ -300,15 +300,15 @@ class ParsingAndHelpersTests(unittest.TestCase):
         self.assertIsNone(bg.parse_ps_rss_bytes(""))
 
         linux_status = (
-            "Name:\trcmake\n"
+            "Name:\twefti\n"
             "VmPeak:\t  123456 kB\n"
             "VmHWM:\t   45678 kB\n"
             "VmRSS:\t   32000 kB\n"
         )
         self.assertEqual(bg.parse_proc_status_rss_bytes(linux_status), 45678 * bg.KIB)
-        linux_rss_only = "Name:\trcmake\nVmRSS:\t   32000 kB\n"
+        linux_rss_only = "Name:\twefti\nVmRSS:\t   32000 kB\n"
         self.assertEqual(bg.parse_proc_status_rss_bytes(linux_rss_only), 32000 * bg.KIB)
-        self.assertIsNone(bg.parse_proc_status_rss_bytes("Name:\trcmake\nVmHWM:\t0 kB\n"))
+        self.assertIsNone(bg.parse_proc_status_rss_bytes("Name:\twefti\nVmHWM:\t0 kB\n"))
 
     def test_measure_command_isolates_self_rss_and_handles_fast_exit_fallback(self):
         with TemporaryDirectory() as tmp:
@@ -452,21 +452,21 @@ class ParsingAndHelpersTests(unittest.TestCase):
             "[2/3] /usr/bin/clang++ -O2 -o src/CMakeFiles/b.dir/b.cpp.o -c b.cpp",
             "[3/3] /usr/bin/ar qc libdemo.a src/CMakeFiles/a.dir/a.cpp.o",
         ])
-        rcmake_out = "\n".join([
+        wefti_out = "\n".join([
             "[1/3] /usr/bin/clang++ -O2 -o src/CMakeFiles/b.dir/b.cpp.o -c b.cpp",
             "[2/3] /usr/bin/clang++ -O2 -o src/CMakeFiles/a.dir/a.cpp.o -c a.cpp",
             "[3/3] /usr/bin/ar qc libdemo.a src/CMakeFiles/a.dir/a.cpp.o",
         ])
         cmake_plan = bg.parse_ninja_dry_run(cmake_out)
-        rcmake_plan = bg.parse_ninja_dry_run(rcmake_out)
+        wefti_plan = bg.parse_ninja_dry_run(wefti_out)
         self.assertEqual(cmake_plan["step_count"], 3)
         self.assertEqual(cmake_plan["declared_total"], 3)
         self.assertEqual(
-            bg.choose_fast_compile_target(cmake_plan, rcmake_plan),
+            bg.choose_fast_compile_target(cmake_plan, wefti_plan),
             "src/CMakeFiles/a.dir/a.cpp.o",
         )
         self.assertEqual(
-            bg.choose_fast_compile_target(cmake_plan, rcmake_plan, "custom.o"),
+            bg.choose_fast_compile_target(cmake_plan, wefti_plan, "custom.o"),
             "custom.o",
         )
 
@@ -505,7 +505,7 @@ class BenchmarkFlowTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.cmake_bin = _make_fake_binary(self.root / "oracle" / "bin" / "cmake")
-        self.rcmake_bin = _make_fake_binary(self.root / "stage" / "release" / "bin" / "rcmake")
+        self.wefti_bin = _make_fake_binary(self.root / "stage" / "release" / "bin" / "wefti")
         self.cache_dir = self.root / "cache"
         self.probe_dir = self.root / "shared-probes"
         self.source_duckdb = _make_project_tree(self.root / "src-duckdb")
@@ -522,7 +522,7 @@ class BenchmarkFlowTests(unittest.TestCase):
             if "--version" in argv:
                 if exe_name == "cmake":
                     return bg.CommandMeasurement(5.0, 12 * bg.MIB, 0, stdout="cmake version 4.5.1\n")
-                return bg.CommandMeasurement(4.0, 8 * bg.MIB, 0, stdout="rcmake 0.1.0 (CMake 4.5.1)\n")
+                return bg.CommandMeasurement(4.0, 8 * bg.MIB, 0, stdout="wefti 0.1.0 (CMake 4.5.1)\n")
 
             if exe_name == "ninja":
                 if "-n" in argv:
@@ -555,7 +555,7 @@ class BenchmarkFlowTests(unittest.TestCase):
 
             if is_profile:
                 stderr = (
-                    "Rcmake profile: 0.42 s invocation wall time, 3200 commands\n"
+                    "Wefti profile: 0.42 s invocation wall time, 3200 commands\n"
                     "Phases can overlap\n"
                     "  Inclusive        Self % of total    Calls  Phase\n"
                     "   350.0 ms    300.0 ms      83.3%        1  Eval\n"
@@ -570,7 +570,7 @@ class BenchmarkFlowTests(unittest.TestCase):
                     return bg.CommandMeasurement(400.0, 180 * bg.MIB, 0, self_peak_rss_bytes=90 * bg.MIB)
                 return bg.CommandMeasurement(2000.0, 200 * bg.MIB, 0, self_peak_rss_bytes=100 * bg.MIB)
 
-            probe_store = Path(env["RCMAKE_PROBE_CACHE_DIR"])
+            probe_store = Path(env["WEFTI_PROBE_CACHE_DIR"])
             entries_dir = probe_store / "entries" / "probe-v1"
             existing = len(list(entries_dir.rglob("*.entry"))) if entries_dir.is_dir() else 0
             entries_dir.mkdir(parents=True, exist_ok=True)
@@ -587,7 +587,7 @@ class BenchmarkFlowTests(unittest.TestCase):
                 250.0,
                 80 * bg.MIB,
                 0,
-                stderr="Rcmake probe cache: 12 hits, 0 misses\n",
+                stderr="Wefti probe cache: 12 hits, 0 misses\n",
                 self_peak_rss_bytes=40 * bg.MIB,
             )
 
@@ -607,7 +607,7 @@ class BenchmarkFlowTests(unittest.TestCase):
             with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
                 rc = bg.main(
                     [
-                        "--rcmake", str(self.rcmake_bin),
+                        "--wefti", str(self.wefti_bin),
                         "--oracle", str(self.cmake_bin),
                         "--projects", "duckdb,protobuf",
                         "--runs", "3",
@@ -637,39 +637,39 @@ class BenchmarkFlowTests(unittest.TestCase):
         self.assertEqual(report["summary"]["incremental_leaf_speedup_geomean"], 10.0)
         self.assertEqual(report["summary"]["incremental_leaf_max_p95_ms"], 40.0)
         self.assertEqual(report["summary"]["cmake_max_peak_rss_mib"], 200.0)
-        self.assertEqual(report["summary"]["rcmake_max_peak_rss_mib"], 96.0)
+        self.assertEqual(report["summary"]["wefti_max_peak_rss_mib"], 96.0)
         self.assertEqual(report["summary"]["cmake_max_self_peak_rss_mib"], 100.0)
-        self.assertEqual(report["summary"]["rcmake_max_self_peak_rss_mib"], 48.0)
+        self.assertEqual(report["summary"]["wefti_max_self_peak_rss_mib"], 48.0)
 
         duckdb = report["projects"][0]
         self.assertEqual(duckdb["cold"]["speedup"], 2.0)
         self.assertEqual(duckdb["cold"]["self_rss_ratio"], 2.08)
-        self.assertEqual(duckdb["cold"]["rcmake"]["peak_rss_kib"], 96 * 1024.0)
-        self.assertEqual(duckdb["cold"]["rcmake"]["self_peak_rss_kib"], 48 * 1024.0)
-        self.assertEqual(duckdb["cold"]["rcmake"]["self_peak_rss_mib"], 48.0)
+        self.assertEqual(duckdb["cold"]["wefti"]["peak_rss_kib"], 96 * 1024.0)
+        self.assertEqual(duckdb["cold"]["wefti"]["self_peak_rss_kib"], 48 * 1024.0)
+        self.assertEqual(duckdb["cold"]["wefti"]["self_peak_rss_mib"], 48.0)
         self.assertEqual(duckdb["warm_probe"]["speedup"], 8.0)
         self.assertEqual(duckdb["warm_probe"]["probe_cache"]["hits"], 12)
         self.assertEqual(duckdb["warm_probe"]["probe_cache"]["misses"], 0)
         self.assertEqual(duckdb["warm_probe"]["probe_cache"]["cold_entries_written"], 12)
         self.assertEqual(duckdb["incremental_leaf"]["leaf_file"], "src/leaf_a/CMakeLists.txt")
         self.assertEqual(duckdb["incremental_leaf"]["speedup"], 10.0)
-        self.assertEqual(duckdb["incremental_leaf"]["rcmake"]["p95_ms"], 40.0)
+        self.assertEqual(duckdb["incremental_leaf"]["wefti"]["p95_ms"], 40.0)
         self.assertEqual(duckdb["build_verify"]["status"], "pass")
         self.assertTrue(duckdb["build_verify"]["dry_run"]["step_count_match"])
         self.assertEqual(duckdb["build_verify"]["compile"]["target"], "src/leaf_a/a.cpp.o")
         self.assertAlmostEqual(duckdb["build_verify"]["compile"]["build_speedup"], 1.02)
         self.assertEqual(duckdb["profile"]["commands"], 3200)
 
-        # Verify cold rcmake trials never shared the persistent warm probe cache dir.
-        cold_rcmake_stores = {
-            call["env"]["RCMAKE_PROBE_CACHE_DIR"]
+        # Verify cold wefti trials never shared the persistent warm probe cache dir.
+        cold_wefti_stores = {
+            call["env"]["WEFTI_PROBE_CACHE_DIR"]
             for call in calls
-            if Path(call["argv"][0]).name == "rcmake"
+            if Path(call["argv"][0]).name == "wefti"
             and "-B" in call["argv"]
-            and "cold-rcmake-" in call["argv"][call["argv"].index("-B") + 1]
+            and "cold-wefti-" in call["argv"][call["argv"].index("-B") + 1]
         }
-        self.assertEqual(len(cold_rcmake_stores), 6)
-        self.assertNotIn(str(self.probe_dir), cold_rcmake_stores)
+        self.assertEqual(len(cold_wefti_stores), 6)
+        self.assertNotIn(str(self.probe_dir), cold_wefti_stores)
 
         for project, source in (("duckdb", self.source_duckdb), ("protobuf", self.source_proto)):
             trials = [call for call in calls if "-S" in call["argv"] and "-G" in call["argv"]
@@ -682,25 +682,25 @@ class BenchmarkFlowTests(unittest.TestCase):
                 self.assertTrue(all(f"-DCMAKE_PREFIX_PATH={abseil_prefix}" in call["argv"] for call in trials))
 
         # Verify no --profile flag was passed during timed warm or incremental runs.
-        warm_fresh_rcmake_calls = [
+        warm_fresh_wefti_calls = [
             call["argv"]
             for call in calls
-            if Path(call["argv"][0]).name == "rcmake"
+            if Path(call["argv"][0]).name == "wefti"
             and "-G" in call["argv"]
             and "-B" in call["argv"]
-            and "warm-rcmake-" in call["argv"][call["argv"].index("-B") + 1]
+            and "warm-wefti-" in call["argv"][call["argv"].index("-B") + 1]
         ]
-        inc_rcmake_calls = [
+        inc_wefti_calls = [
             call["argv"]
             for call in calls
-            if Path(call["argv"][0]).name == "rcmake"
+            if Path(call["argv"][0]).name == "wefti"
             and "-G" not in call["argv"]
             and "-B" in call["argv"]
-            and "warm-rcmake-" in call["argv"][call["argv"].index("-B") + 1]
+            and "warm-wefti-" in call["argv"][call["argv"].index("-B") + 1]
         ]
-        self.assertEqual(len(warm_fresh_rcmake_calls), 6)
-        self.assertEqual(len(inc_rcmake_calls), 6)
-        for argv in (*warm_fresh_rcmake_calls, *inc_rcmake_calls):
+        self.assertEqual(len(warm_fresh_wefti_calls), 6)
+        self.assertEqual(len(inc_wefti_calls), 6)
+        for argv in (*warm_fresh_wefti_calls, *inc_wefti_calls):
             self.assertFalse(any(arg.startswith("--profile") for arg in argv))
 
         md_text = out_md.read_text(encoding="utf-8")
@@ -709,8 +709,8 @@ class BenchmarkFlowTests(unittest.TestCase):
         self.assertIn("8.00x", md_text)
         self.assertIn("12 hits / 0 misses", md_text)
         self.assertIn("## Generated Ninja build verification", md_text)
-        self.assertIn("Self RSS CMake / Rcmake (MiB)", md_text)
-        self.assertIn("Max self peak RSS: CMake 100.0 MiB, Rcmake 48.0 MiB.", md_text)
+        self.assertIn("Self RSS CMake / Wefti (MiB)", md_text)
+        self.assertIn("Max self peak RSS: CMake 100.0 MiB, Wefti 48.0 MiB.", md_text)
         self.assertEqual(stdout_buf.getvalue(), md_text)
 
     def test_symlink_work_source_and_tmpdir_resolve_to_realpaths(self):
@@ -744,7 +744,7 @@ class BenchmarkFlowTests(unittest.TestCase):
             link_work,
             probe_cache_dir=link_probe,
         )
-        for key in ("HOME", "XDG_CACHE_HOME", "RCMAKE_CACHE_DIR", "RCMAKE_PROBE_CACHE_DIR", "TMPDIR"):
+        for key in ("HOME", "XDG_CACHE_HOME", "WEFTI_CACHE_DIR", "WEFTI_PROBE_CACHE_DIR", "TMPDIR"):
             self.assertNotIn("symlink-area", t_env[key])
             self.assertEqual(t_env[key], str(Path(t_env[key]).resolve()))
 
@@ -753,7 +753,7 @@ class BenchmarkFlowTests(unittest.TestCase):
         result = bg.benchmark_project(
             spec,
             cmake_bin=self.cmake_bin,
-            rcmake_bin=self.rcmake_bin,
+            wefti_bin=self.wefti_bin,
             cache_dir=link_cache,
             shared_probe_cache=link_probe,
             work_root=link_work,
@@ -790,7 +790,7 @@ class BenchmarkFlowTests(unittest.TestCase):
                 self.assertEqual(checked, str(Path(checked).resolve()))
 
         # main() also resolves tempfile.mkdtemp() when TMPDIR points through a symlink (e.g. /tmp).
-        fake_temp = link_tmp / "rcmake-bench-giants-symlinked"
+        fake_temp = link_tmp / "wefti-bench-giants-symlinked"
         fake_temp.mkdir()
         runner_main, main_calls = self._mock_runner()
         with (
@@ -801,7 +801,7 @@ class BenchmarkFlowTests(unittest.TestCase):
         ):
             rc = bg.main(
                 [
-                    "--rcmake", str(self.rcmake_bin),
+                    "--wefti", str(self.wefti_bin),
                     "--oracle", str(self.cmake_bin),
                     "--projects", "duckdb",
                     "--runs", "1",
@@ -824,7 +824,7 @@ class BenchmarkFlowTests(unittest.TestCase):
         result = bg.benchmark_project(
             spec,
             cmake_bin=self.cmake_bin,
-            rcmake_bin=self.rcmake_bin,
+            wefti_bin=self.wefti_bin,
             cache_dir=self.cache_dir,
             shared_probe_cache=self.probe_dir,
             work_root=self.root / "work",
@@ -856,7 +856,7 @@ class BenchmarkFlowTests(unittest.TestCase):
         result = bg.benchmark_project(
             spec,
             cmake_bin=self.cmake_bin,
-            rcmake_bin=self.rcmake_bin,
+            wefti_bin=self.wefti_bin,
             cache_dir=self.cache_dir,
             shared_probe_cache=self.probe_dir,
             work_root=self.root / "work",
@@ -932,7 +932,7 @@ class BenchmarkFlowTests(unittest.TestCase):
             res = bg.benchmark_project(
                 spec,
                 cmake_bin=self.cmake_bin,
-                rcmake_bin=self.rcmake_bin,
+                wefti_bin=self.wefti_bin,
                 cache_dir=self.cache_dir,
                 shared_probe_cache=self.probe_dir,
                 work_root=self.root / f"work-{profile}",
@@ -1002,7 +1002,7 @@ class BenchmarkFlowTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             rc = bg.main(
                 [
-                    "--rcmake", str(self.rcmake_bin),
+                    "--wefti", str(self.wefti_bin),
                     "--oracle", str(self.cmake_bin),
                     "--projects", "duckdb",
                     "--runs", "1",

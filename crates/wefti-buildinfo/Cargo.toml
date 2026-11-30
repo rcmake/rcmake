@@ -1,0 +1,17 @@
+[package]
+name = "wefti-buildinfo"
+description = "Bounded readers and comparators for CMake File API, cache, and compile database artifacts."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wefti-base.workspace = true
+wefti-host.workspace = true
+wefti-json.workspace = true
+
+[lints]
+workspace = true

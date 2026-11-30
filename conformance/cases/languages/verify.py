@@ -150,7 +150,7 @@ def main():
         args.fortran = args.fortran.resolve(strict=True)
     if args.qt:
         args.qt = args.qt.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="rcmake-langs-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="wefti-langs-") as temporary:
         work = Path(temporary).resolve()
         if args.case == "cross":
             cross(work, cmake, args.generator)

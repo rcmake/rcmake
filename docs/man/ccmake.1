@@ -1,7 +1,7 @@
 .\" SPDX-License-Identifier: MIT OR Apache-2.0
-.TH CCMAKE 1 "2026-11-30" "rcmake 0.3.0" "User Commands"
+.TH CCMAKE 1 "2026-11-30" "wefti 0.3.0" "User Commands"
 .SH NAME
-ccmake \- interactive terminal cache editor provided by rcmake
+ccmake \- interactive terminal cache editor provided by wefti
 .SH SYNOPSIS
 .B ccmake
 .RI [ options ]
@@ -18,7 +18,7 @@ ccmake \- interactive terminal cache editor provided by rcmake
 .B \-B
 .I path-to-build
 .br
-.B rcmake ccmake
+.B wefti ccmake
 .RI [ options ]
 .I path-to-source
 |
@@ -28,11 +28,11 @@ ccmake \- interactive terminal cache editor provided by rcmake
 is a clean-room Rust interactive terminal cache editor matching CMake 4.5.1
 .BR ccmake .
 It is built into the multi-call
-.B rcmake
+.B wefti
 binary. Start it through the
 .B ccmake
 alias or as
-.BR "rcmake ccmake" .
+.BR "wefti ccmake" .
 .PP
 The editor runs configure and generate in two separate phases over a retained
 in-process session.
@@ -113,7 +113,7 @@ Accepted and ignored for compatibility with upstream CMake 4.5.1.
 Print usage, version information
 .RB ( "ccmake version 4.5.1"
 and
-.BR "rcmake 0.3.0" ),
+.BR "wefti 0.3.0" ),
 or bundled CMake 4.5.1 reference topics.
 .PP
 Matching upstream CMake 4.5.1,
@@ -216,18 +216,18 @@ Exit the log or help screen and return to the cache list.
 Quit without generating.
 .SH ENVIRONMENT
 .TP
-.B RCMAKE_ORACLE_MODE
+.B WEFTI_ORACLE_MODE
 Set to
 .B 1
 to disable native
-.B rcmake
+.B wefti
 subcommands, including
-.BR "rcmake ccmake" .
+.BR "wefti ccmake" .
 Invoking through the
 .B ccmake
 symlink always runs in compatibility mode.
 .TP
-.B RCMAKE_VENDORED_DATA_ROOT
+.B WEFTI_VENDORED_DATA_ROOT
 Override the directory containing bundled CMake 4.5.1
 .IR Modules/ ,
 .IR Templates/ ,
@@ -269,7 +269,7 @@ Start an out-of-source Ninja configure from a source tree.
 ccmake -S . -B build -G Ninja
 .EE
 .SH SEE ALSO
-.BR rcmake (1),
+.BR wefti (1),
 .BR cmake (1),
 .BR ctest (1),
 .BR cpack (1)

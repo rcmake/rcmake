@@ -2,47 +2,47 @@
 resolver = "3"
 exclude = ["editors/zed"]
 members = [
-    "crates/rcmake-base",
-    "crates/rcmake-json",
-    "crates/rcmake-diag",
-    "crates/rcmake-syntax",
-    "crates/rcmake-host",
-    "crates/rcmake-winproc",
-    "crates/rcmake-regex",
-    "crates/rcmake-expr",
-    "crates/rcmake-model",
-    "crates/rcmake-genex",
-    "crates/rcmake-eval",
-    "crates/rcmake-resolve",
-    "crates/rcmake-build",
-    "crates/rcmake-buildinfo",
-    "crates/rcmake-presets",
-    "crates/rcmake-archive",
-    "crates/rcmake-commands",
-    "crates/rcmake-gen-common",
-    "crates/rcmake-gen-ninja",
-    "crates/rcmake-gen-make",
-    "crates/rcmake-ctest",
-    "crates/rcmake-cps",
-    "crates/rcmake-cxxmodules",
-    "crates/rcmake-fortran",
-    "crates/rcmake-store",
-    "crates/rcmake-fetch",
-    "crates/rcmake-language-tools",
-    "crates/rcmake-lsp",
-    "crates/rcmake-instrument",
-    "crates/rcmake-cpack",
-    "crates/rcmake-ccmake",
-    "crates/rcmake-dap",
-    "crates/rcmake-tool-e",
-    "crates/rcmake-gen-xcode",
-    "crates/rcmake-gen-vs",
-    "crates/rcmake-cli",
-    "crates/rcmake-shim",
-    "crates/rcmake-harness",
-    "crates/rcmake-fuzz",
-    "crates/rcmake-api",
-    "crates/rcmake-wasm",
+    "crates/wefti-base",
+    "crates/wefti-json",
+    "crates/wefti-diag",
+    "crates/wefti-syntax",
+    "crates/wefti-host",
+    "crates/wefti-winproc",
+    "crates/wefti-regex",
+    "crates/wefti-expr",
+    "crates/wefti-model",
+    "crates/wefti-genex",
+    "crates/wefti-eval",
+    "crates/wefti-resolve",
+    "crates/wefti-build",
+    "crates/wefti-buildinfo",
+    "crates/wefti-presets",
+    "crates/wefti-archive",
+    "crates/wefti-commands",
+    "crates/wefti-gen-common",
+    "crates/wefti-gen-ninja",
+    "crates/wefti-gen-make",
+    "crates/wefti-ctest",
+    "crates/wefti-cps",
+    "crates/wefti-cxxmodules",
+    "crates/wefti-fortran",
+    "crates/wefti-store",
+    "crates/wefti-fetch",
+    "crates/wefti-language-tools",
+    "crates/wefti-lsp",
+    "crates/wefti-instrument",
+    "crates/wefti-cpack",
+    "crates/wefti-ccmake",
+    "crates/wefti-dap",
+    "crates/wefti-tool-e",
+    "crates/wefti-gen-xcode",
+    "crates/wefti-gen-vs",
+    "crates/wefti-cli",
+    "crates/wefti-shim",
+    "crates/wefti-harness",
+    "crates/wefti-fuzz",
+    "crates/wefti-api",
+    "crates/wefti-wasm",
 ]
 
 [workspace.package]
@@ -51,8 +51,8 @@ version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/rcmake/rcmake"
-homepage = "https://github.com/rcmake/rcmake"
+repository = "https://github.com/wefti/wefti"
+homepage = "https://github.com/wefti/wefti"
 
 [workspace.dependencies]
 bstr = { version = "1.12", default-features = false, features = ["std", "alloc"] }
@@ -79,42 +79,42 @@ zip = { version = "2", default-features = false, features = ["deflate-flate2", "
 zstd = { version = "0.14", default-features = false }
 
 # Internal workspace crates
-rcmake-base = { path = "crates/rcmake-base" }
-rcmake-json = { path = "crates/rcmake-json" }
-rcmake-diag = { path = "crates/rcmake-diag" }
-rcmake-syntax = { path = "crates/rcmake-syntax" }
-rcmake-host = { path = "crates/rcmake-host" }
-rcmake-winproc = { path = "crates/rcmake-winproc" }
-rcmake-regex = { path = "crates/rcmake-regex" }
-rcmake-expr = { path = "crates/rcmake-expr" }
-rcmake-model = { path = "crates/rcmake-model" }
-rcmake-eval = { path = "crates/rcmake-eval", default-features = false }
-rcmake-presets = { path = "crates/rcmake-presets" }
-rcmake-archive = { path = "crates/rcmake-archive" }
-rcmake-commands = { path = "crates/rcmake-commands", default-features = false }
-rcmake-api = { path = "crates/rcmake-api", default-features = false }
-rcmake-tool-e = { path = "crates/rcmake-tool-e" }
-rcmake-genex = { path = "crates/rcmake-genex" }
-rcmake-resolve = { path = "crates/rcmake-resolve" }
-rcmake-build = { path = "crates/rcmake-build" }
-rcmake-buildinfo = { path = "crates/rcmake-buildinfo" }
-rcmake-gen-common = { path = "crates/rcmake-gen-common" }
-rcmake-gen-ninja = { path = "crates/rcmake-gen-ninja" }
-rcmake-gen-make = { path = "crates/rcmake-gen-make" }
-rcmake-gen-xcode = { path = "crates/rcmake-gen-xcode" }
-rcmake-gen-vs = { path = "crates/rcmake-gen-vs" }
-rcmake-ctest = { path = "crates/rcmake-ctest" }
-rcmake-cps = { path = "crates/rcmake-cps" }
-rcmake-cxxmodules = { path = "crates/rcmake-cxxmodules" }
-rcmake-fortran = { path = "crates/rcmake-fortran" }
-rcmake-store = { path = "crates/rcmake-store" }
-rcmake-fetch = { path = "crates/rcmake-fetch", default-features = false }
-rcmake-language-tools = { path = "crates/rcmake-language-tools" }
-rcmake-lsp = { path = "crates/rcmake-lsp", default-features = false }
-rcmake-instrument = { path = "crates/rcmake-instrument" }
-rcmake-cpack = { path = "crates/rcmake-cpack" }
-rcmake-ccmake = { path = "crates/rcmake-ccmake" }
-rcmake-dap = { path = "crates/rcmake-dap" }
+wefti-base = { path = "crates/wefti-base" }
+wefti-json = { path = "crates/wefti-json" }
+wefti-diag = { path = "crates/wefti-diag" }
+wefti-syntax = { path = "crates/wefti-syntax" }
+wefti-host = { path = "crates/wefti-host" }
+wefti-winproc = { path = "crates/wefti-winproc" }
+wefti-regex = { path = "crates/wefti-regex" }
+wefti-expr = { path = "crates/wefti-expr" }
+wefti-model = { path = "crates/wefti-model" }
+wefti-eval = { path = "crates/wefti-eval", default-features = false }
+wefti-presets = { path = "crates/wefti-presets" }
+wefti-archive = { path = "crates/wefti-archive" }
+wefti-commands = { path = "crates/wefti-commands", default-features = false }
+wefti-api = { path = "crates/wefti-api", default-features = false }
+wefti-tool-e = { path = "crates/wefti-tool-e" }
+wefti-genex = { path = "crates/wefti-genex" }
+wefti-resolve = { path = "crates/wefti-resolve" }
+wefti-build = { path = "crates/wefti-build" }
+wefti-buildinfo = { path = "crates/wefti-buildinfo" }
+wefti-gen-common = { path = "crates/wefti-gen-common" }
+wefti-gen-ninja = { path = "crates/wefti-gen-ninja" }
+wefti-gen-make = { path = "crates/wefti-gen-make" }
+wefti-gen-xcode = { path = "crates/wefti-gen-xcode" }
+wefti-gen-vs = { path = "crates/wefti-gen-vs" }
+wefti-ctest = { path = "crates/wefti-ctest" }
+wefti-cps = { path = "crates/wefti-cps" }
+wefti-cxxmodules = { path = "crates/wefti-cxxmodules" }
+wefti-fortran = { path = "crates/wefti-fortran" }
+wefti-store = { path = "crates/wefti-store" }
+wefti-fetch = { path = "crates/wefti-fetch", default-features = false }
+wefti-language-tools = { path = "crates/wefti-language-tools" }
+wefti-lsp = { path = "crates/wefti-lsp", default-features = false }
+wefti-instrument = { path = "crates/wefti-instrument" }
+wefti-cpack = { path = "crates/wefti-cpack" }
+wefti-ccmake = { path = "crates/wefti-ccmake" }
+wefti-dap = { path = "crates/wefti-dap" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -186,46 +186,46 @@ opt-level = "z"
 [profile.release.package.ppmd-turbo]
 opt-level = "z"
 
-[profile.release.package.rcmake-archive]
+[profile.release.package.wefti-archive]
 opt-level = "z"
 
-[profile.release.package.rcmake-buildinfo]
+[profile.release.package.wefti-buildinfo]
 opt-level = "z"
 
-[profile.release.package.rcmake-cpack]
+[profile.release.package.wefti-cpack]
 opt-level = "z"
 
-[profile.release.package.rcmake-ccmake]
+[profile.release.package.wefti-ccmake]
 opt-level = "z"
 
-[profile.release.package.rcmake-ctest]
+[profile.release.package.wefti-ctest]
 opt-level = "z"
 
-[profile.release.package.rcmake-cxxmodules]
+[profile.release.package.wefti-cxxmodules]
 opt-level = "z"
 
-[profile.release.package.rcmake-dap]
+[profile.release.package.wefti-dap]
 opt-level = "z"
 
-[profile.release.package.rcmake-fortran]
+[profile.release.package.wefti-fortran]
 opt-level = "z"
 
-[profile.release.package.rcmake-gen-vs]
+[profile.release.package.wefti-gen-vs]
 opt-level = "z"
 
-[profile.release.package.rcmake-gen-xcode]
+[profile.release.package.wefti-gen-xcode]
 opt-level = "z"
 
-[profile.release.package.rcmake-language-tools]
+[profile.release.package.wefti-language-tools]
 opt-level = "z"
 
-[profile.release.package.rcmake-lsp]
+[profile.release.package.wefti-lsp]
 opt-level = "z"
 
-[profile.release.package.rcmake-shim]
+[profile.release.package.wefti-shim]
 opt-level = "z"
 
-[profile.release.package.rcmake-tool-e]
+[profile.release.package.wefti-tool-e]
 opt-level = "z"
 
 [profile.release.package.sevenz-rust2]
@@ -275,11 +275,11 @@ strip = true
 [profile.wasm-release.package.jiff]
 opt-level = "z"
 
-[profile.wasm-release.package.rcmake-cps]
+[profile.wasm-release.package.wefti-cps]
 opt-level = "z"
 
-[profile.wasm-release.package.rcmake-instrument]
+[profile.wasm-release.package.wefti-instrument]
 opt-level = "z"
 
-[profile.wasm-release.package.rcmake-presets]
+[profile.wasm-release.package.wefti-presets]
 opt-level = "z"

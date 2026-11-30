@@ -1,0 +1,27 @@
+[package]
+name = "wefti-fuzz"
+description = "Safe-Rust adversarial fuzz harness for the Wefti engine crates (ADR-016). Never linked into wefti."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wefti-fortran.workspace = true
+wefti-store.workspace = true
+wefti-archive.workspace = true
+wefti-base.workspace = true
+wefti-cps.workspace = true
+wefti-diag.workspace = true
+wefti-expr.workspace = true
+wefti-genex.workspace = true
+wefti-host.workspace = true
+wefti-json.workspace = true
+wefti-presets.workspace = true
+wefti-regex.workspace = true
+wefti-syntax.workspace = true
+
+[lints]
+workspace = true

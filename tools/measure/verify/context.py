@@ -232,7 +232,7 @@ def diff_observations(left: Mapping[str, Any], right: Mapping[str, Any]) -> list
     out = []
     for key in sorted(set(left) | set(right)):
         if left.get(key, "<missing>") != right.get(key, "<missing>"):
-            out.append({"key": key, "oracle": left.get(key, "<missing>"), "rcmake": right.get(key, "<missing>")})
+            out.append({"key": key, "oracle": left.get(key, "<missing>"), "wefti": right.get(key, "<missing>")})
     return out
 
 

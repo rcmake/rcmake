@@ -353,7 +353,7 @@ def install(root: Path, version: tuple[str, str, str]) -> None:
         "#ifdef FATBINFILE\n"
         "#include FATBINFILE\n"
         "#endif\n"
-        'extern "C" int rcmake_mock_clang_device_link() { return 42; }\n',
+        'extern "C" int wefti_mock_clang_device_link() { return 42; }\n',
         encoding="utf-8",
     )
     (root / "include/cuda_runtime.h").write_text(RUNTIME_HEADER, encoding="utf-8")
@@ -452,7 +452,7 @@ def device_link(argv: list[str], options: Invocation, compiler: str) -> int:
             raise ValueError(f"Invalid device-link input {path}.")
     options.output = options.output or Path("a_dlink.o")
     command = [compiler, *options.host_flags, "-fPIC", "-x", "c++", "-c", "-", "-o", str(options.output)]
-    source = b'extern "C" int rcmake_mock_device_link() { return 42; }\n'
+    source = b'extern "C" int wefti_mock_device_link() { return 42; }\n'
     exit_code = subprocess.run(command, input=source, timeout=TIMEOUT).returncode
     return record(argv, options, "device-link", exit_code)
 
@@ -504,7 +504,7 @@ def run_nvlink(argv: list[str]) -> int:
     output.write_text(f"cubin {arch}\n" + "\n".join(str(p) for p in inputs) + "\n", encoding="utf-8")
     if register_file is not None:
         register_file.parent.mkdir(parents=True, exist_ok=True)
-        register_file.write_text(f"#define RCMAKE_MOCK_NVLINK_ARCH \"{arch}\"\n", encoding="utf-8")
+        register_file.write_text(f"#define WEFTI_MOCK_NVLINK_ARCH \"{arch}\"\n", encoding="utf-8")
     return _log_raw({
         "phase": "nvlink",
         "argv": argv,
@@ -540,7 +540,7 @@ def run_fatbinary(argv: list[str]) -> int:
         raise ValueError("fatbinary requires at least one -im=profile=...,file=... input.")
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(
-        f'#define RCMAKE_MOCK_FATBIN_PROFILES "{",".join(profiles)}"\n',
+        f'#define WEFTI_MOCK_FATBIN_PROFILES "{",".join(profiles)}"\n',
         encoding="utf-8",
     )
     return _log_raw({
@@ -705,7 +705,7 @@ def run_clang_cuda(argv: list[str]) -> int:
         extra_cleanup = Path(stub_name)
         subprocess.run(
             [compiler, "-fPIC", "-x", "c++", "-c", "-", "-o", str(extra_cleanup)],
-            input=b'extern "C" int rcmake_mock_clang_device_link() { return 42; }\n',
+            input=b'extern "C" int wefti_mock_clang_device_link() { return 42; }\n',
             check=True,
             timeout=TIMEOUT,
         )

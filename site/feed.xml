@@ -1,39 +1,39 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <feed xmlns="http://www.w3.org/2005/Atom">
-  <id>https://rcmake.github.io/rcmake/feed.xml</id>
-  <title>rcmake releases</title>
+  <id>https://wefti.github.io/wefti/feed.xml</id>
+  <title>wefti releases</title>
   <updated>2026-11-29T16:30:00Z</updated>
-  <link rel="self" href="https://rcmake.github.io/rcmake/feed.xml" type="application/atom+xml" />
-  <link rel="alternate" href="https://rcmake.github.io/rcmake/dashboard.html" type="text/html" />
+  <link rel="self" href="https://wefti.github.io/wefti/feed.xml" type="application/atom+xml" />
+  <link rel="alternate" href="https://wefti.github.io/wefti/dashboard.html" type="text/html" />
   <author>
-    <name>rcmake</name>
+    <name>wefti</name>
   </author>
   <entry>
-    <id>https://github.com/rcmake/rcmake/releases/tag/v0.2.2</id>
-    <title>rcmake v0.2.2</title>
+    <id>https://github.com/wefti/wefti/releases/tag/v0.2.2</id>
+    <title>wefti v0.2.2</title>
     <updated>2026-11-29T16:22:06Z</updated>
-    <link rel="alternate" href="https://github.com/rcmake/rcmake/releases/tag/v0.2.2" type="text/html" />
+    <link rel="alternate" href="https://github.com/wefti/wefti/releases/tag/v0.2.2" type="text/html" />
     <summary>Matches all 27,953 scored upstream RunCMake cases on macOS, Linux, and Windows. Adds Windows ccmake and the NMake Makefiles generator.</summary>
   </entry>
   <entry>
-    <id>https://github.com/rcmake/rcmake/releases/tag/v0.2.1</id>
-    <title>rcmake v0.2.1</title>
+    <id>https://github.com/wefti/wefti/releases/tag/v0.2.1</id>
+    <title>wefti v0.2.1</title>
     <updated>2026-11-28T05:39:32Z</updated>
-    <link rel="alternate" href="https://github.com/rcmake/rcmake/releases/tag/v0.2.1" type="text/html" />
+    <link rel="alternate" href="https://github.com/wefti/wefti/releases/tag/v0.2.1" type="text/html" />
     <summary>Improves configure performance on real projects and expands compatibility and packaging checks.</summary>
   </entry>
   <entry>
-    <id>https://github.com/rcmake/rcmake/releases/tag/v0.2.0</id>
-    <title>rcmake v0.2.0</title>
+    <id>https://github.com/wefti/wefti/releases/tag/v0.2.0</id>
+    <title>wefti v0.2.0</title>
     <updated>2026-11-27T15:29:01Z</updated>
-    <link rel="alternate" href="https://github.com/rcmake/rcmake/releases/tag/v0.2.0" type="text/html" />
+    <link rel="alternate" href="https://github.com/wefti/wefti/releases/tag/v0.2.0" type="text/html" />
     <summary>Adds a terminal cache editor on Unix and expands the CMake 4.5.1 compatibility and native tooling coverage.</summary>
   </entry>
   <entry>
-    <id>https://github.com/rcmake/rcmake/releases/tag/v0.1.0</id>
-    <title>rcmake v0.1.0</title>
+    <id>https://github.com/wefti/wefti/releases/tag/v0.1.0</id>
+    <title>wefti v0.1.0</title>
     <updated>2026-11-26T18:59:24Z</updated>
-    <link rel="alternate" href="https://github.com/rcmake/rcmake/releases/tag/v0.1.0" type="text/html" />
-    <summary>Initial tagged release of rcmake.</summary>
+    <link rel="alternate" href="https://github.com/wefti/wefti/releases/tag/v0.1.0" type="text/html" />
+    <summary>Initial tagged release of wefti.</summary>
   </entry>
 </feed>

@@ -1,6 +1,6 @@
-# Building rcmake, an independent CMake 4.5.1 reimplementation in Rust
+# Building wefti, an independent CMake 4.5.1 reimplementation in Rust
 
-`rcmake` is an independent reimplementation of CMake 4.5.1 in safe Rust. It contains no copied or translated CMake C++ source code, and the core engine never calls an upstream `cmake` binary at runtime. One multi-call binary provides `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, and `rcmake-lsp`, while an isolated sibling binary (`rcmake-verify`) runs explicit side-by-side parity checks when you run `rcmake verify`.
+`wefti` is an independent reimplementation of CMake 4.5.1 in safe Rust. It contains no copied or translated CMake C++ source code, and the core engine never calls an upstream `cmake` binary at runtime. One multi-call binary provides `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, and `wefti-lsp`, while an isolated sibling binary (`wefti-verify`) runs explicit side-by-side parity checks when you run `wefti verify`.
 
 ## Contents
 
@@ -19,11 +19,11 @@
 
 CMake has no formal language specification. Its observable behavior is defined by 227 policies (`CMP0000` to `CMP0226`), `if()` auto-dereference rules, `CMakeCache.txt` serialization, Ninja quoting, and the upstream `Tests/RunCMake` suite. In CMake 4.x, `CMP0000` to `CMP0065` always use NEW behavior, while `CMP0066` to `CMP0226` are the 161 active policies projects can still set to OLD. Pinning CMake 4.5.1 gives every edge case a single testable oracle answer.
 
-The implementation covers `cmake` (including `-P`, `-E`, `--build`, `--install`, `--workflow`, `--find-package`, Presets v13, SARIF 2.1.0, and the `--debugger` Debug Adapter Protocol server), `ccmake`, `ctest`, `cpack` (archives, `DEB`, `RPM`, `External`, macOS `Bundle`, `DragNDrop`, `productbuild`, Windows `WIX` v3 and v4, `NSIS`, `NSIS64`, and `IFW`), File API `codemodel` v2.12, CPS 0.15.0, SPDX 3.0.1 SBOM, Instrumentation API v1, C++20 named modules, CUDA, HIP, Swift, Fortran, and Qt AUTOGEN. Under the `rcmake` name, opt-in native tooling adds the persistent probe cache with portable CI archives, sound setup-checkpoint incremental replay, drift checks, `explain`, `diff-config`, `unused`, `graph`, `fmt`, `lint` with automatic fixes, `verify`, multi-config `compile_commands.json`, `--profile`, `--diagnostics=rich`, `--hermetic`, `--fetch-lock`, `rcmake-api` (including WebAssembly), `rcmake-lsp`, and first-party VS Code and Zed extensions.
+The implementation covers `cmake` (including `-P`, `-E`, `--build`, `--install`, `--workflow`, `--find-package`, Presets v13, SARIF 2.1.0, and the `--debugger` Debug Adapter Protocol server), `ccmake`, `ctest`, `cpack` (archives, `DEB`, `RPM`, `External`, macOS `Bundle`, `DragNDrop`, `productbuild`, Windows `WIX` v3 and v4, `NSIS`, `NSIS64`, and `IFW`), File API `codemodel` v2.12, CPS 0.15.0, SPDX 3.0.1 SBOM, Instrumentation API v1, C++20 named modules, CUDA, HIP, Swift, Fortran, and Qt AUTOGEN. Under the `wefti` name, opt-in native tooling adds the persistent probe cache with portable CI archives, sound setup-checkpoint incremental replay, drift checks, `explain`, `diff-config`, `unused`, `graph`, `fmt`, `lint` with automatic fixes, `verify`, multi-config `compile_commands.json`, `--profile`, `--diagnostics=rich`, `--hermetic`, `--fetch-lock`, `wefti-api` (including WebAssembly), `wefti-lsp`, and first-party VS Code and Zed extensions.
 
 ### Why `#![forbid(unsafe_code)]`
 
-A build system parses untrusted `CMakeLists.txt` files, caches, presets, downloaded archives, binary headers, and compiler output. The workspace forbids `unsafe_code` outside the audited Windows process interface (ADR-056). Clippy rejects `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `indexing_slicing`, `string_slice`, `iter_over_hash_type`, and direct `std` filesystem, environment, process, and clock calls in engine crates. Reachable input paths return structured diagnostics bounded by `rcmake_base::Limits`.
+A build system parses untrusted `CMakeLists.txt` files, caches, presets, downloaded archives, binary headers, and compiler output. The workspace forbids `unsafe_code` outside the audited Windows process interface (ADR-056). Clippy rejects `unwrap_used`, `expect_used`, `panic`, `todo`, `unimplemented`, `indexing_slicing`, `string_slice`, `iter_over_hash_type`, and direct `std` filesystem, environment, process, and clock calls in engine crates. Reachable input paths return structured diagnostics bounded by `wefti_base::Limits`.
 
 External crates such as `rustix` and `memchr` use `unsafe` internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8 (documented in [PRIOR_ART.md](PRIOR_ART.md)). Because Rust 2024 marks `std::env::set_var` as `unsafe`, `NativeHost` snapshots the process environment once at startup, tracks `ENV{...}` mutations in an in-memory overlay, and passes the merged map explicitly to child processes.
 
@@ -31,37 +31,37 @@ External crates such as `rustix` and `memchr` use `unsafe` internally, and the n
 
 Rust code in `crates/` and Python tools in `tools/` use `MIT OR Apache-2.0`. Five derived help and policy tables listed in [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md) section 1 stay under `BSD-3-Clause`, alongside verbatim bundled CMake 4.5.1 `Modules/`, `Templates/`, and rendered `Help/` files under `modules/cmake-4.5/` ([CMake-BSD-3-Clause.txt](../third_party/licences/CMake-BSD-3-Clause.txt)). Bundling the standard modules preserves exact helper macros and cache variables that upstream projects include directly.
 
-Three rules enforce the boundary. First, no CMake C++ code is copied or translated into Rust. Second, the `rcmake` engine never runs an upstream `cmake` binary at runtime, and only `rcmake-harness` (including the isolated `rcmake-verify` companion) and `tools/` read `RCMAKE_ORACLE_CMAKE`. Third, [`tools/measure/licence_scan.py`](../tools/measure/licence_scan.py) checks dependency licences, checks the `unsafe` boundary in `crates/`, rejects oracle references outside `rcmake-harness`, and checks Git hygiene on every gate. We do not call the codebase clean-room in the strict legal sense because coding models wrote most of the Rust code and their training data probably includes public CMake sources. Upstream C++ symbol names cited below only label behavior confirmed by live CMake 4.5.1 probes.
+Three rules enforce the boundary. First, no CMake C++ code is copied or translated into Rust. Second, the `wefti` engine never runs an upstream `cmake` binary at runtime, and only `wefti-harness` (including the isolated `wefti-verify` companion) and `tools/` read `WEFTI_ORACLE_CMAKE`. Third, [`tools/measure/licence_scan.py`](../tools/measure/licence_scan.py) checks dependency licences, checks the `unsafe` boundary in `crates/`, rejects oracle references outside `wefti-harness`, and checks Git hygiene on every gate. We do not call the codebase clean-room in the strict legal sense because coding models wrote most of the Rust code and their training data probably includes public CMake sources. Upstream C++ symbol names cited below only label behavior confirmed by live CMake 4.5.1 probes.
 
 ## Architecture across 41 crates and one `Host` trait
 
 The workspace holds 41 acyclic Rust crates and 61 Architecture Decision Records in [`docs/ADR.md`](ADR.md). [ARCHITECTURE.md](ARCHITECTURE.md) maps every crate and dependency. Five design choices carry most of the engine.
 
-1. **Byte strings end to end.** `rcmake-base` stores raw `BString` values, list splitting (`;` with `\;` escapes and bracket awareness), CMake truthiness, lexical paths, and `Limits`. `rcmake-syntax` preserves raw bytes, spans, and a lossless concrete token stream (`0..src.len()`) for `fmt`, `lint`, and `lsp`.
-2. **An independent KWSys regex engine.** `rcmake-regex` implements CMake's regex dialect (no non-greedy quantifiers, distinct anchor rules, `CMAKE_MATCH_<n>` side effects) in pure Rust with a step budget.
-3. **Three resolution layers and an acyclic genex seam.** Configure produces an arena-based `ProjectModel` (`rcmake-model`) with backtraces. `rcmake-resolve` evaluates generator expressions through `rcmake_genex::GenexHost` into `ResolvedTarget` records (read by File API and exports) and lowers them into a `BuildGraph`.
+1. **Byte strings end to end.** `wefti-base` stores raw `BString` values, list splitting (`;` with `\;` escapes and bracket awareness), CMake truthiness, lexical paths, and `Limits`. `wefti-syntax` preserves raw bytes, spans, and a lossless concrete token stream (`0..src.len()`) for `fmt`, `lint`, and `lsp`.
+2. **An independent KWSys regex engine.** `wefti-regex` implements CMake's regex dialect (no non-greedy quantifiers, distinct anchor rules, `CMAKE_MATCH_<n>` side effects) in pure Rust with a step budget.
+3. **Three resolution layers and an acyclic genex seam.** Configure produces an arena-based `ProjectModel` (`wefti-model`) with backtraces. `wefti-resolve` evaluates generator expressions through `wefti_genex::GenexHost` into `ResolvedTarget` records (read by File API and exports) and lowers them into a `BuildGraph`.
 4. **Generators only format output.** Ninja, Ninja Multi-Config, Unix Makefiles, NMake Makefiles, Xcode, and Visual Studio 17 and 18 all render the same `BuildGraph`, so a single resolution fix repairs every generator.
-5. **All OS access behind `rcmake_host::Host`.** `NativeHost` and in-memory `PureHost` pass the same conformance suite (`rcmake_host::conformance::run_all`).
+5. **All OS access behind `wefti_host::Host`.** `NativeHost` and in-memory `PureHost` pass the same conformance suite (`wefti_host::conformance::run_all`).
 
-Wrapping `Host` turned seven features into small layers without modifying the evaluator core, namely deterministic `PureHost` unit tests, `--hermetic` auditing, `JournalHost` probe caching, sound incremental replay, `CaptureHost` output buffering for `ccmake`, `rcmake-lsp` unsaved-buffer overlays, and `rcmake.wasm`. With `--no-default-features`, `rcmake-api` drops native archive and store crates (`zstd`, `liblzma`) and compiles for `wasm32-unknown-unknown` and `wasm32-wasip1`, powering the zero-server [browser playground](https://rcmake.github.io/rcmake/playground.html) with no `unsafe` and no `wasm-bindgen`.
+Wrapping `Host` turned seven features into small layers without modifying the evaluator core, namely deterministic `PureHost` unit tests, `--hermetic` auditing, `JournalHost` probe caching, sound incremental replay, `CaptureHost` output buffering for `ccmake`, `wefti-lsp` unsaved-buffer overlays, and `wefti.wasm`. With `--no-default-features`, `wefti-api` drops native archive and store crates (`zstd`, `liblzma`) and compiles for `wasm32-unknown-unknown` and `wasm32-wasip1`, powering the zero-server [browser playground](https://wefti.github.io/wefti/playground.html) with no `unsafe` and no `wasm-bindgen`.
 
 ## Timeline and multi-agent division of work
 
 One human maintainer set the goals, boundaries, and review gates, coordinating coding agents across eight calendar days.
 
-- **2026-11-23.** Workspace bootstrap, `Host` and `rcmake-syntax` contracts, oracle harness, `rcmake-regex`, `rcmake-expr`, `rcmake-eval`, Presets v13, and `-P` script parity.
-- **2026-11-24.** Full configure and resolution pipeline, Ninja, Unix Makefiles, Xcode, Visual Studio, File API, `ctest`, `cpack`, CPS, SBOM, C++20 modules, Fortran, CUDA, Qt AUTOGEN, probe cache, replay, FetchContent lockfiles, `rcmake-api`, `rcmake-lsp`, and safe-Rust fuzzing.
+- **2026-11-23.** Workspace bootstrap, `Host` and `wefti-syntax` contracts, oracle harness, `wefti-regex`, `wefti-expr`, `wefti-eval`, Presets v13, and `-P` script parity.
+- **2026-11-24.** Full configure and resolution pipeline, Ninja, Unix Makefiles, Xcode, Visual Studio, File API, `ctest`, `cpack`, CPS, SBOM, C++20 modules, Fortran, CUDA, Qt AUTOGEN, probe cache, replay, FetchContent lockfiles, `wefti-api`, `wefti-lsp`, and safe-Rust fuzzing.
 - **2026-11-25.** Large-project corpus parity, 20 independent black-box scenarios, cross-platform CI recovery, diagnostic and File API v2.12 alignment, WebAssembly smoke checks, brand assets, and static site.
-- **2026-11-26 (`v0.1.0`).** `rcmake-json` replacing `serde_json`, probe and evaluation performance work, shell completions, man page, release receipts, and `v0.1.0` documentation.
-- **2026-11-27 (`v0.2.0`).** Sound setup-checkpoint incremental replay (`vcpkg`, presets, `-C`, `PreLoad.cmake`), clean-room Unix `ccmake`, Unix `--debugger` DAP server, CPack `productbuild`, `NSIS`, `NSIS64`, `WIX`, and `IFW` installers, CUDA, HIP, and Swift lowering, expanded `explain`, `diff-config`, lossless `fmt` and 8-rule `lint` wired into `rcmake-lsp`, isolated `rcmake-verify`, multi-config `compile_commands.json`, drift tracking, and portable probe-cache archives.
-- **2026-11-28 (`v0.2.1`).** Parallel probe lookahead, in-memory `try_compile` prelude cache, `MemoHost` and `FindDirCache` reuse across configure, File API `BacktraceGraph` parity, Ninja dependency and alias-collision fixes reaching 10 of 10 large-project L2 parity and 97.32 percent across all 64 `vcpkg` shards, LZSS-compressed LSP catalog trimming 896 KiB from the release binary, and the tiny safe-Rust `rcmake-shim` launcher cutting the Windows ZIP archive size (ADR-048).
+- **2026-11-26 (`v0.1.0`).** `wefti-json` replacing `serde_json`, probe and evaluation performance work, shell completions, man page, release receipts, and `v0.1.0` documentation.
+- **2026-11-27 (`v0.2.0`).** Sound setup-checkpoint incremental replay (`vcpkg`, presets, `-C`, `PreLoad.cmake`), clean-room Unix `ccmake`, Unix `--debugger` DAP server, CPack `productbuild`, `NSIS`, `NSIS64`, `WIX`, and `IFW` installers, CUDA, HIP, and Swift lowering, expanded `explain`, `diff-config`, lossless `fmt` and 8-rule `lint` wired into `wefti-lsp`, isolated `wefti-verify`, multi-config `compile_commands.json`, drift tracking, and portable probe-cache archives.
+- **2026-11-28 (`v0.2.1`).** Parallel probe lookahead, in-memory `try_compile` prelude cache, `MemoHost` and `FindDirCache` reuse across configure, File API `BacktraceGraph` parity, Ninja dependency and alias-collision fixes reaching 10 of 10 large-project L2 parity and 97.32 percent across all 64 `vcpkg` shards, LZSS-compressed LSP catalog trimming 896 KiB from the release binary, and the tiny safe-Rust `wefti-shim` launcher cutting the Windows ZIP archive size (ADR-048).
 
 - **2026-11-29 (`v0.2.2`).** Windows `ccmake`, named-pipe debugger transport, and `NMake Makefiles`. This release adds portable configuration snapshots, package manager manifests, preset and target inspection, and unused `-D` spelling hints. It also improves Windows code page handling and build instrumentation, and checks access control lists on macOS SDK directories. See [ADR-049 through ADR-057](ADR.md#adr-049-native-windows-ccmake-console-backend).
-- **2026-11-29 to 2026-11-30 (toward `v0.3.0`).** First-party VS Code and Zed extensions, a six-target release matrix with Intel macOS and Windows ARM64, a Nix flake, and `cargo-binstall` metadata. `rcmake lint` gains four rules (12 in total) and safe and unsafe automatic fixes. The new `rcmake unused` and `rcmake graph` commands analyze the project in memory. `rcmake-lsp` adds evaluated hover provenance, inactive-branch dimming, workspace references and rename, and `compile_commands.json` sync on save. See [ADR-058 through ADR-061](ADR.md#adr-058-first-party-vs-code-and-zed-editor-extensions).
+- **2026-11-29 to 2026-11-30 (toward `v0.3.0`).** First-party VS Code and Zed extensions, a six-target release matrix with Intel macOS and Windows ARM64, a Nix flake, and `cargo-binstall` metadata. `wefti lint` gains four rules (12 in total) and safe and unsafe automatic fixes. The new `wefti unused` and `wefti graph` commands analyze the project in memory. `wefti-lsp` adds evaluated hover provenance, inactive-branch dimming, workspace references and rename, and `compile_commands.json` sync on save. See [ADR-058 through ADR-061](ADR.md#adr-058-first-party-vs-code-and-zed-editor-extensions).
 
 By 2026-11-28, the repository held over 550 commits across 40 crates, 1,077 Rust files, and 483,697 lines of Rust (check the live count with the command in [One command for each claim](#one-command-for-each-claim)). A human did not read most of this code line by line. Cross-model review, the differential oracle, and the seven test layers below verified it instead.
 
-- **Gemini 4 Neon** coordinated shared contracts (`Cargo.toml`, `rcmake-base`, `rcmake-syntax`, `rcmake-diag`, `rcmake-model`, ADRs), triaged differential failures into disjoint crate slices, audited diffs, and authored docs and site tooling.
+- **Gemini 4 Neon** coordinated shared contracts (`Cargo.toml`, `wefti-base`, `wefti-syntax`, `wefti-diag`, `wefti-model`, ADRs), triaged differential failures into disjoint crate slices, audited diffs, and authored docs and site tooling.
 - **Opus 5.5** handled deep architectural design, tricky semantic subsystems, and high-stakes reviews on resolution, caching, and tooling slices.
 - **GPT 6.2 Sol** executed parallel crate implementations, command and generator parity sweeps, measurement tooling, and routine reviews across disjoint worktrees.
 - **Deep-reasoning consults** reviewed hard soundness invariants including probe-cache invalidation, replay setup checkpoints, and cross-platform RPATH semantics.
@@ -70,12 +70,12 @@ Four engineering habits kept velocity high without regressions. Parallel workers
 
 ## The differential oracle method
 
-Seven verification layers compare `rcmake` against the pinned CMake 4.5.1 oracle.
+Seven verification layers compare `wefti` against the pinned CMake 4.5.1 oracle.
 
 | Layer | Suite | Scope | What it catches |
 | --- | --- | --- | --- |
 | 1 | Unit and integration tests | `cargo test --workspace` on `PureHost` and `NativeHost` | Logic bugs, panics, host-contract drift |
-| 2 | Recorded CLI and script cases | `rcmake-harness` over `conformance/cases/` | Byte-exact `-P`, `-E`, CLI, presets, SARIF, and `configure_file` parity |
+| 2 | Recorded CLI and script cases | `wefti-harness` over `conformance/cases/` | Byte-exact `-P`, `-E`, CLI, presets, SARIF, and `configure_file` parity |
 | 3 | Upstream `Tests/RunCMake` | 371 macOS arm64, 362 Linux, and 366 Windows suites targeted (of 428 upstream suites, the subdirectories with a `RunCMakeTest.cmake` driver) | Diagnostic text, policy transitions, generator corner cases |
 | 4 | Independent black-box suite | 20 scenarios, 679 checks (`independent_verify.py`) | End-to-end build, install, RPATH, `tar`, `ctest`, `cpack`, and File API parity |
 | 5 | Large C++ projects | 10 open-source projects at pinned tags with reduced options (`large_projects.toml`) | Real module scripts, configure diagnostics, cache, File API, and graph edges (L1), plus Ninja dry-run commands (L2) |
@@ -92,7 +92,7 @@ Upstream `Tests/RunCMake` rarely tests end-to-end invariants CMake never broke, 
 
 The 10 pinned large projects in [`conformance/corpus/large_projects.toml`](../conformance/corpus/large_projects.toml) are `duckdb` v1.3.2, `opencv` 4.12.0, `vtk` v9.5.0, `qtbase` v6.8.3, `llvm-project` 20.1.8, `pytorch` v2.7.1, `kcoreaddons` v6.15.0, `boost` 1.88.0, `rclcpp` 28.1.8, and `blender` v4.5.0, configured with documented option subsets so they fit CI runner time and installed dependencies. Separately, a sealed manifest of 240 unseen repositories runs only against the frozen release binary.
 
-Every differential normalizer in `tools/corpus/normalize.py` and `tools/measure/verify/` carries a written rationale audited in commits `f28b50e` and `fb13e49`. Owner and group columns in `tar tvf` are masked because `rcmake` writes uid 0 and gid 0, `OPENCV_TIMESTAMP` masks wall-clock time, File API `backtraces` index arrays normalize as resolved frame chains alongside `index-*.json`, `cmake -E capabilities` normalizes empty `extraGenerators` while keeping `version`, `fileApi`, `instrumentation`, `serverMode`, and `tls` strict, and `Boost.Locale` is excluded on both engines because Boost 1.88 fails `source_group(TREE)` on CMake 4.5.1 as well.
+Every differential normalizer in `tools/corpus/normalize.py` and `tools/measure/verify/` carries a written rationale audited in commits `f28b50e` and `fb13e49`. Owner and group columns in `tar tvf` are masked because `wefti` writes uid 0 and gid 0, `OPENCV_TIMESTAMP` masks wall-clock time, File API `backtraces` index arrays normalize as resolved frame chains alongside `index-*.json`, `cmake -E capabilities` normalizes empty `extraGenerators` while keeping `version`, `fileApi`, `instrumentation`, `serverMode`, and `tls` strict, and `Boost.Locale` is excluded on both engines because Boost 1.88 fails `source_group(TREE)` on CMake 4.5.1 as well.
 
 ## Hard bugs differential testing exposed
 
@@ -102,7 +102,7 @@ Every differential normalizer in `tools/corpus/normalize.py` and `tools/measure/
 
 ### CMake diagnostic paragraph spacing (`ef841e3`, `200ed8c`)
 
-CMake wraps diagnostic paragraphs via `cmDocumentationFormatter`. Earlier emitters inserted manual `\n\n` breaks, which caused `crates/rcmake-diag/src/render.rs` to accumulate prefix-matching cleanup hacks. Switching emitters to emit single-newline paragraph breaks let `format_diagnostic_body` collapse to one `format_paragraphs` call and deleted 25 lines of special cases.
+CMake wraps diagnostic paragraphs via `cmDocumentationFormatter`. Earlier emitters inserted manual `\n\n` breaks, which caused `crates/wefti-diag/src/render.rs` to accumulate prefix-matching cleanup hacks. Switching emitters to emit single-newline paragraph breaks let `format_diagnostic_body` collapse to one `format_paragraphs` call and deleted 25 lines of special cases.
 
 ### Darwin RPATH resolution and cross-platform paths (`cfacf0b`, `186d525`)
 
@@ -152,21 +152,21 @@ Differential runs also surfaced five subtle edge cases. `qtbase` parsed `try_com
 | New build tree with shared probe cache | Synthetic 24-probe project speedup over a CMake new build tree (CMake has no cache across build trees) | <!-- METRIC:bench_warm_probe -->7.16x<!-- /METRIC --> |
 | Leaf edit reconfigure | Synthetic 64-directory project, p95 wall time of 5 runs | <!-- METRIC:bench_incremental_leaf_p95 -->66.9 ms<!-- /METRIC --> |
 | Peak memory (synthetic 500-library cold configure) | Resident set size (MiB) | <!-- METRIC:bench_peak_rss -->142.2 MiB<!-- /METRIC --> |
-| Release binary size | `rcmake` on macOS arm64 | <!-- METRIC:binary_size_macos -->16.77 MiB (17,585,376 bytes)<!-- /METRIC --> |
+| Release binary size | `wefti` on macOS arm64 | <!-- METRIC:binary_size_macos -->16.77 MiB (17,585,376 bytes)<!-- /METRIC --> |
 
-Per-project giant benchmark speedups and peak memory across `duckdb`, `opencv`, `protobuf`, `qtbase`, and `llvm-project` appear on the [compatibility report](https://rcmake.github.io/rcmake/dashboard.html#speed). Benchmark runs record N, generator, flags, CPU, RAM, OS, and power source with warm OS file caches. Cold configure clears inherited `RCMAKE_*` variables and starts with an empty private probe store (`--probe-jobs 1` isolates serial probes), while `--leaf-edit compile-definition` measures a leaf edit that alters target flags.
+Per-project giant benchmark speedups and peak memory across `duckdb`, `opencv`, `protobuf`, `qtbase`, and `llvm-project` appear on the [compatibility report](https://wefti.github.io/wefti/dashboard.html#speed). Benchmark runs record N, generator, flags, CPU, RAM, OS, and power source with warm OS file caches. Cold configure clears inherited `WEFTI_*` variables and starts with an empty private probe store (`--probe-jobs 1` isolates serial probes), while `--leaf-edit compile-definition` measures a leaf edit that alters target flags.
 
-The `0.2.2` verification receipts record these results and parity gaps. <!-- METRIC:known_parity_gaps -->RunCMake matched CMake 4.5.1 in 362 of 362 Linux suites (9,373 of 9,373 cases), 371 of 371 macOS suites (9,706 of 9,706 cases), and 366 of 366 Windows suites (8,874 of 8,874 cases across six shards). Linux also passed all 496 extended conformance cases. The `FindPkgConfig` suite runs only on POSIX systems. All 10 large C++ projects passed strict L1 configure parity and L2 Ninja dry-run parity. The 64 vcpkg shards covered 2,621 ports. Rcmake matched all 1,520 port results with an observed CMake configure (100.00 percent, zero mismatches). Of the other ports, 433 installed with CMake without an observed CMake configure, and 668 failed with CMake before configure. Rcmake completed 1,827 installs. CMake completed 1,812. On the sealed unseen holdout, 44 of the 80 repositories that configured with CMake passed strict L1 parity (55.00 percent, up from 39.24 percent in v0.2.1). The other 36 eligible repositories still had parity differences. Rcmake was faster in all 40 benchmark cases. Across five large projects, the geometric mean speedups were 1.25x for cold configure, 1.72x for warm configure with a shared probe cache, and 1.50x after a leaf edit. Peak resident memory was 377.3 MiB for Rcmake and 376.9 MiB for CMake.<!-- /METRIC -->
+The `0.2.2` verification receipts record these results and parity gaps. <!-- METRIC:known_parity_gaps -->RunCMake matched CMake 4.5.1 in 362 of 362 Linux suites (9,373 of 9,373 cases), 371 of 371 macOS suites (9,706 of 9,706 cases), and 366 of 366 Windows suites (8,874 of 8,874 cases across six shards). Linux also passed all 496 extended conformance cases. The `FindPkgConfig` suite runs only on POSIX systems. All 10 large C++ projects passed strict L1 configure parity and L2 Ninja dry-run parity. The 64 vcpkg shards covered 2,621 ports. Wefti matched all 1,520 port results with an observed CMake configure (100.00 percent, zero mismatches). Of the other ports, 433 installed with CMake without an observed CMake configure, and 668 failed with CMake before configure. Wefti completed 1,827 installs. CMake completed 1,812. On the sealed unseen holdout, 44 of the 80 repositories that configured with CMake passed strict L1 parity (55.00 percent, up from 39.24 percent in v0.2.1). The other 36 eligible repositories still had parity differences. Wefti was faster in all 40 benchmark cases. Across five large projects, the geometric mean speedups were 1.25x for cold configure, 1.72x for warm configure with a shared probe cache, and 1.50x after a leaf edit. Peak resident memory was 377.3 MiB for Wefti and 376.9 MiB for CMake.<!-- /METRIC -->
 
-### What `rcmake` does not support
+### What `wefti` does not support
 
 - **No `cmake-gui`.** Graphical desktop setup is not included.
-- **External installer and verify binaries.** CPack installer generators invoke the host packager (`pkgbuild` and `productbuild`, `makensis`, `wix` or `candle` and `light`, `binarycreator`), and `rcmake verify` requires a user-supplied CMake 4.5.1 binary.
+- **External installer and verify binaries.** CPack installer generators invoke the host packager (`pkgbuild` and `productbuild`, `makensis`, `wix` or `candle` and `light`, `binarycreator`), and `wefti verify` requires a user-supplied CMake 4.5.1 binary.
 - **Legacy and niche generators.** Legacy extra generators (`CodeBlocks`, `CodeLite`, `Eclipse CDT4`, `Kate`, `Sublime Text 2`), older Makefile variants, `Green Hills MULTI`, `FASTBuild`, and Visual Studio 14 to 16 are omitted.
 - **GPU and Swift CI runner hardware.** CUDA, HIP, and Swift lowering and build-graph generation are implemented, while standard CI runners lack GPU hardware and full Swift or HIP toolchains.
 - **Reproducible `tar` ownership.** `cmake -E tar` and CPack archives write uid 0 and gid 0.
-- **`--version` line 2.** Line 1 prints `<tool> version 4.5.1` and line 2 prints `rcmake 0.3.0`.
-- **In-process `try_compile`.** Probes execute via `rcmake-build` instead of Ninja, Make, MSBuild, or xcodebuild, so MSBuild-only and Xcode-only attributes (`CMAKE_GENERATOR_TOOLSET`, `CMAKE_XCODE_ATTRIBUTE_*`) do not affect probes.
+- **`--version` line 2.** Line 1 prints `<tool> version 4.5.1` and line 2 prints `wefti 0.3.0`.
+- **In-process `try_compile`.** Probes execute via `wefti-build` instead of Ninja, Make, MSBuild, or xcodebuild, so MSBuild-only and Xcode-only attributes (`CMAKE_GENERATOR_TOOLSET`, `CMAKE_XCODE_ATTRIBUTE_*`) do not affect probes.
 - **Large-project option subsets and Windows ZIP aliases.** The 10 large projects configure reduced option sets for CI limits, and manual Windows ZIP extraction places `cmake.exe`, `ctest.exe`, `cpack.exe`, and `ccmake.exe` directly in `bin`.
 
 ## One command for each claim
@@ -177,7 +177,7 @@ Prepare the pinned CMake 4.5.1 oracle and a staged release build once from the r
 source env/env.sh
 scripts/fetch-oracle.sh
 eval "$(scripts/fetch-oracle.sh --print-env)"
-RCMAKE_STAGE_PROFILE=release scripts/stage.sh
+WEFTI_STAGE_PROFILE=release scripts/stage.sh
 ```
 
 | Claim | Single command |
@@ -186,26 +186,26 @@ RCMAKE_STAGE_PROFILE=release scripts/stage.sh
 | Rust workspace size (crates, files, lines) | `python3 -c 'import pathlib; f=list(pathlib.Path("crates").rglob("*.rs")); print(len([p for p in pathlib.Path("crates").iterdir() if p.is_dir()]), "crates,", len(f), "files,", sum(len(p.read_text(errors="ignore").splitlines()) for p in f), "lines")'` |
 | 3-OS `Tests/RunCMake` (replace `all-macos` with `linux` or `windows`) | `python3 tools/measure/runcmake_eval.py --profile all-macos --all --json runcmake.json` |
 | Independent 20-scenario black-box suite (679 checks) | `python3 tools/measure/independent_verify.py --stage target/stage --json independent.json` |
-| 10 large C++ projects (5 local macOS projects, full 10 in `ecosystem.yml`) | `python3 tools/corpus/large_projects_local.py --project all --rcmake-stage target/stage --oracle "$RCMAKE_ORACLE_CMAKE" --mode parity --run-dir /tmp/rcmake-large` |
-| Sealed 240-repository unseen holdout (L1) | `python3 tools/corpus/unseen_eval.py --split holdout --stage target/stage --oracle "$RCMAKE_ORACLE_CMAKE" --level L1 --out-json unseen.json --out-md unseen.md` |
-| Conan and ecosystem fixtures (`gh workflow run ecosystem.yml -f lane=vcpkg` for 64-shard `vcpkg`) | `python3 tools/corpus/ecosystem_eval.py --stage target/stage --oracle "$RCMAKE_ORACLE_CMAKE" --out-json ecosystem.json --out-md ecosystem.md` |
-| Silent `PATH` swap (`cmake`, `ctest`, `cpack` on `PATH`) | `python3 tools/measure/path_swap_eval.py --rcmake-bin target/stage/bin/rcmake --out path-swap.json` |
+| 10 large C++ projects (5 local macOS projects, full 10 in `ecosystem.yml`) | `python3 tools/corpus/large_projects_local.py --project all --wefti-stage target/stage --oracle "$WEFTI_ORACLE_CMAKE" --mode parity --run-dir /tmp/wefti-large` |
+| Sealed 240-repository unseen holdout (L1) | `python3 tools/corpus/unseen_eval.py --split holdout --stage target/stage --oracle "$WEFTI_ORACLE_CMAKE" --level L1 --out-json unseen.json --out-md unseen.md` |
+| Conan and ecosystem fixtures (`gh workflow run ecosystem.yml -f lane=vcpkg` for 64-shard `vcpkg`) | `python3 tools/corpus/ecosystem_eval.py --stage target/stage --oracle "$WEFTI_ORACLE_CMAKE" --out-json ecosystem.json --out-md ecosystem.md` |
+| Silent `PATH` swap (`cmake`, `ctest`, `cpack` on `PATH`) | `python3 tools/measure/path_swap_eval.py --wefti-bin target/stage/bin/wefti --out path-swap.json` |
 | Cold configure (empty probe cache), same-tree rerun, and peak RSS | `python3 tools/measure/bench_eval.py --include-corpus --json bench.json --markdown bench.md` |
-| New build tree with shared probe cache and leaf edit | `python3 tools/measure/bench_configure.py --rcmake target/stage/bin/rcmake --oracle "$RCMAKE_ORACLE_CMAKE" --scenario all --json bench-configure.json --markdown bench-configure.md` |
-| Probe-cache invalidation and crash-recovery soundness | `python3 tools/measure/probe_cache_eval.py --rcmake target/stage/bin/rcmake --out-json probe.json --out-md probe.md` |
-| Incremental leaf-edit replay soundness | `python3 tools/measure/mutation_eval.py --fixture --rcmake target/stage/bin/rcmake --out-json mutation.json --out-md mutation.md` |
-| Side-by-side parity check on any project (`rcmake verify`) | `rcmake verify --oracle "$RCMAKE_ORACLE_CMAKE" -- -S . -G Ninja` |
-| Target provenance, profiling, and hermetic audit | `target/stage/bin/rcmake explain app -B build --json` |
-| Build standalone `rcmake-lsp` language server | `cargo build --locked --release -p rcmake-lsp --features eval,stdio` |
-| WebAssembly dependency audit and WASI `PureHost` smoke (`rcmake.wasm`) | `python3 tools/measure/wasm_smoke.py --require-wasi --json wasm-smoke.json` |
-| Seeded generative fuzzing (all 14 targets, 1,000,000 inputs each) | `for s in syntax expr regex genex json presets cps archive path tolerant binfmt diagnostics fortran store-frame; do cargo run --profile fuzz --bin rcmake-fuzz -- "$s" --iterations 1000000; done` |
+| New build tree with shared probe cache and leaf edit | `python3 tools/measure/bench_configure.py --wefti target/stage/bin/wefti --oracle "$WEFTI_ORACLE_CMAKE" --scenario all --json bench-configure.json --markdown bench-configure.md` |
+| Probe-cache invalidation and crash-recovery soundness | `python3 tools/measure/probe_cache_eval.py --wefti target/stage/bin/wefti --out-json probe.json --out-md probe.md` |
+| Incremental leaf-edit replay soundness | `python3 tools/measure/mutation_eval.py --fixture --wefti target/stage/bin/wefti --out-json mutation.json --out-md mutation.md` |
+| Side-by-side parity check on any project (`wefti verify`) | `wefti verify --oracle "$WEFTI_ORACLE_CMAKE" -- -S . -G Ninja` |
+| Target provenance, profiling, and hermetic audit | `target/stage/bin/wefti explain app -B build --json` |
+| Build standalone `wefti-lsp` language server | `cargo build --locked --release -p wefti-lsp --features eval,stdio` |
+| WebAssembly dependency audit and WASI `PureHost` smoke (`wefti.wasm`) | `python3 tools/measure/wasm_smoke.py --require-wasi --json wasm-smoke.json` |
+| Seeded generative fuzzing (all 14 targets, 1,000,000 inputs each) | `for s in syntax expr regex genex json presets cps archive path tolerant binfmt diagnostics fortran store-frame; do cargo run --profile fuzz --bin wefti-fuzz -- "$s" --iterations 1000000; done` |
 | Upstream CMake release and policy drift tracker | `python3 tools/measure/upstream_track.py --out-json upstream.json --out-md upstream.md` |
 
 ## Lessons that held up
 
 - **Pin one oracle and settle every question with a probe.** Fixing CMake 4.5.1 turned specification arguments into five-line scripts with unambiguous answers.
-- **Hide all OS access behind one trait on day one.** Hermetic auditing, probe-cache journaling, sound setup replay, `ccmake` output capture, LSP buffer overlays, deterministic tests, and WebAssembly all grew out of `rcmake_host::Host` without changing the evaluator core.
-- **Keep generators simple.** Resolving flags, link closures, language lowering, and runtime paths once in `rcmake-resolve` meant fixing a bug once for Ninja, Makefiles, Xcode, and Visual Studio together.
+- **Hide all OS access behind one trait on day one.** Hermetic auditing, probe-cache journaling, sound setup replay, `ccmake` output capture, LSP buffer overlays, deterministic tests, and WebAssembly all grew out of `wefti_host::Host` without changing the evaluator core.
+- **Keep generators simple.** Resolving flags, link closures, language lowering, and runtime paths once in `wefti-resolve` meant fixing a bug once for Ninja, Makefiles, Xcode, and Visual Studio together.
 - **Write independent black-box tests alongside upstream suites.** Upstream tests catch regressions CMake expects, while black-box suites catch gaps a new engine misses.
-- **Delete special cases when you find the real rule.** Removing `format_with_added_separators` in `rcmake-diag` and listfile deduplication in `rcmake-eval` shrank the code while raising parity.
+- **Delete special cases when you find the real rule.** Removing `format_with_added_separators` in `wefti-diag` and listfile deduplication in `wefti-eval` shrank the code while raising parity.
 - **Audit normalizers and test scripts as strictly as production code.** A truncated diff or an overly broad normalizer makes a broken build look green.

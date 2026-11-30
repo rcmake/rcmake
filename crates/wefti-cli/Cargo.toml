@@ -1,0 +1,79 @@
+[package]
+name = "wefti-cli"
+description = "Unified multi-call CLI (wefti / cmake / ctest / cpack) for Wefti."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["cmake", "build-system", "ctest", "cpack"]
+categories = ["command-line-utilities", "development-tools::build-utils"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/wefti-{ version }-{ target }.{ archive-format }"
+bin-dir = "wefti-{ version }-{ target }/bin/{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-fmt = "zip"
+
+[[bin]]
+name = "wefti"
+path = "src/main.rs"
+
+[dependencies]
+jiff.workspace = true
+wefti-archive.workspace = true
+wefti-base.workspace = true
+wefti-buildinfo.workspace = true
+wefti-api = { workspace = true, features = ["native", "archive"] }
+wefti-commands = { workspace = true, features = ["native", "archive"] }
+wefti-ccmake.workspace = true
+wefti-cpack.workspace = true
+wefti-ctest.workspace = true
+wefti-dap.workspace = true
+wefti-diag.workspace = true
+wefti-eval.workspace = true
+wefti-gen-common.workspace = true
+wefti-gen-make.workspace = true
+wefti-gen-ninja.workspace = true
+wefti-genex.workspace = true
+wefti-host.workspace = true
+wefti-instrument.workspace = true
+wefti-json.workspace = true
+wefti-language-tools.workspace = true
+wefti-lsp = { workspace = true, features = ["eval", "stdio"] }
+wefti-model.workspace = true
+wefti-presets.workspace = true
+wefti-resolve.workspace = true
+wefti-store.workspace = true
+wefti-syntax.workspace = true
+wefti-tool-e.workspace = true
+zstd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wefti-gen-vs.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+wefti-gen-vs = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wefti-gen-xcode.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+wefti-gen-xcode = { workspace = true, optional = true }
+
+[features]
+# Make the Visual Studio generators available on every host (structural tests only,
+# ADR-015). The release binary never enables this feature.
+vs-cross = ["dep:wefti-gen-vs", "wefti-model/vs-cross"]
+# Compile the Xcode generator for structural tests on other hosts.
+xcode-cross = ["dep:wefti-gen-xcode", "wefti-model/xcode-cross"]
+
+[lints]
+workspace = true

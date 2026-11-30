@@ -9,7 +9,7 @@ Use --install-mock-rocm DIRECTORY [--platform amd|spirv] to install:
   - bin/hipcc                  (wrapper stub for negative hipcc-rejection tests)
   - include/hip/hip_runtime.h & include/hip/spirv_fixups.h
   - runtime_inc/hip_mock_runtime.h
-  - lib/libhip_mock_rt.a       (exports rcmake_mock_hip_runtime() -> 77)
+  - lib/libhip_mock_rt.a       (exports wefti_mock_hip_runtime() -> 77)
   - lib/libCHIP.so             (for spirv platform linking)
   - lib/cmake/hip-lang/hip-lang-config.cmake
         defines imported hip::host (STATIC -> libhip_mock_rt.a) and
@@ -48,11 +48,11 @@ constexpr hipError_t hipSuccess = 0;
 """
 
 HIP_MOCK_RUNTIME_HEADER = """#pragma once
-extern "C" int rcmake_mock_hip_runtime();
+extern "C" int wefti_mock_hip_runtime();
 """
 
 SPIRV_FIXUPS_HEADER = """#pragma once
-#define RCMAKE_MOCK_SPIRV_FIXUPS 1
+#define WEFTI_MOCK_SPIRV_FIXUPS 1
 """
 
 HIP_LANG_CONFIG_CMAKE = """get_filename_component(_HIP_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
@@ -209,7 +209,7 @@ def install(root: Path, hip_platform: str) -> None:
     compiler = host_compiler()
     (root / "mock" / "host_cxx.txt").write_text(compiler + "\n", encoding="utf-8")
     rt_obj = root / "mock" / "hip_rt.o"
-    rt_src = b'extern "C" int rcmake_mock_hip_runtime() { return 77; }\n'
+    rt_src = b'extern "C" int wefti_mock_hip_runtime() { return 77; }\n'
     subprocess.run(
         [compiler, "-fPIC", "-x", "c++", "-c", "-", "-o", str(rt_obj)],
         input=rt_src,
@@ -227,7 +227,7 @@ def install(root: Path, hip_platform: str) -> None:
     chip_cmd = [compiler, "-shared", "-fPIC", "-x", "c++", "-", "-o", str(chip_lib)]
     if sys.platform == "darwin":
         chip_cmd.extend(["-Wl,-install_name," + str(chip_lib)])
-    chip_src = b'extern "C" int rcmake_mock_chipstar_rt() { return 88; }\n'
+    chip_src = b'extern "C" int wefti_mock_chipstar_rt() { return 88; }\n'
     subprocess.run(chip_cmd, input=chip_src, check=True, timeout=TIMEOUT)
 
 

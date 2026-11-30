@@ -3,45 +3,45 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>rcmake WebAssembly playground for CMake 4.5.1 and Ninja</title>
-  <meta name="description" content="Configure CMake 4.5.1 projects, generate Ninja build files, inspect diagnostics, and run rcmake explain locally in your browser with WebAssembly.">
+  <title>wefti WebAssembly playground for CMake 4.5.1 and Ninja</title>
+  <meta name="description" content="Configure CMake 4.5.1 projects, generate Ninja build files, inspect diagnostics, and run wefti explain locally in your browser with WebAssembly.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
-  <link rel="canonical" href="https://rcmake.github.io/rcmake/playground.html">
-  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://rcmake.github.io/rcmake/llms.txt">
-  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://rcmake.github.io/rcmake/llms-full.txt">
-  <link rel="alternate" type="application/atom+xml" title="rcmake releases" href="https://rcmake.github.io/rcmake/feed.xml">
+  <link rel="canonical" href="https://wefti.github.io/wefti/playground.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
-  <meta property="og:site_name" content="rcmake">
+  <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="rcmake WebAssembly playground for CMake 4.5.1 and Ninja">
-  <meta property="og:description" content="Configure CMake 4.5.1 projects, generate Ninja build files, inspect diagnostics, and run rcmake explain locally in your browser with WebAssembly.">
-  <meta property="og:url" content="https://rcmake.github.io/rcmake/playground.html">
-  <meta property="og:image" content="https://rcmake.github.io/rcmake/assets/og-card.png">
+  <meta property="og:title" content="wefti WebAssembly playground for CMake 4.5.1 and Ninja">
+  <meta property="og:description" content="Configure CMake 4.5.1 projects, generate Ninja build files, inspect diagnostics, and run wefti explain locally in your browser with WebAssembly.">
+  <meta property="og:url" content="https://wefti.github.io/wefti/playground.html">
+  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="rcmake is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="rcmake WebAssembly playground for CMake 4.5.1 and Ninja">
-  <meta name="twitter:description" content="Configure CMake 4.5.1 projects, generate Ninja build files, inspect diagnostics, and run rcmake explain locally in your browser with WebAssembly.">
-  <meta name="twitter:image" content="https://rcmake.github.io/rcmake/assets/og-card.png">
-  <meta name="twitter:image:alt" content="rcmake is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta name="twitter:title" content="wefti WebAssembly playground for CMake 4.5.1 and Ninja">
+  <meta name="twitter:description" content="Configure CMake 4.5.1 projects, generate Ninja build files, inspect diagnostics, and run wefti explain locally in your browser with WebAssembly.">
+  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="stylesheet" href="./styles.css">
   <link rel="modulepreload" href="./playground.js">
   <link rel="modulepreload" href="./wasm-adapter.js">
-  <link rel="modulepreload" href="./wasm/rcmake_wasm.js">
+  <link rel="modulepreload" href="./wasm/wefti_wasm.js">
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@graph": [
         {
           "@type": "WebApplication",
-          "@id": "https://rcmake.github.io/rcmake/playground.html#app",
-          "name": "rcmake WebAssembly playground",
-          "url": "https://rcmake.github.io/rcmake/playground.html",
-          "description": "Browser workbench that runs the rcmake 0.2.2 CMake 4.5.1 configure engine, Ninja and Ninja Multi-Config generation, diagnostics, and rcmake explain locally in WebAssembly on PureHost with no server.",
+          "@id": "https://wefti.github.io/wefti/playground.html#app",
+          "name": "wefti WebAssembly playground",
+          "url": "https://wefti.github.io/wefti/playground.html",
+          "description": "Browser workbench that runs the wefti 0.2.2 CMake 4.5.1 configure engine, Ninja and Ninja Multi-Config generation, diagnostics, and wefti explain locally in WebAssembly on PureHost with no server.",
           "applicationCategory": "DeveloperApplication",
           "operatingSystem": "Any browser with WebAssembly support",
           "browserRequirements": "Requires JavaScript and WebAssembly",
@@ -57,24 +57,24 @@
             "priceCurrency": "USD"
           },
           "isPartOf": {
-            "@id": "https://rcmake.github.io/rcmake/#website"
+            "@id": "https://wefti.github.io/wefti/#website"
           }
         },
         {
           "@type": "BreadcrumbList",
-          "@id": "https://rcmake.github.io/rcmake/playground.html#breadcrumb",
+          "@id": "https://wefti.github.io/wefti/playground.html#breadcrumb",
           "itemListElement": [
             {
               "@type": "ListItem",
               "position": 1,
-              "name": "rcmake",
-              "item": "https://rcmake.github.io/rcmake/"
+              "name": "wefti",
+              "item": "https://wefti.github.io/wefti/"
             },
             {
               "@type": "ListItem",
               "position": 2,
               "name": "Playground",
-              "item": "https://rcmake.github.io/rcmake/playground.html"
+              "item": "https://wefti.github.io/wefti/playground.html"
             }
           ]
         }
@@ -84,7 +84,7 @@
   <script>
     document.documentElement.classList.add("js");
     try {
-      const saved = localStorage.getItem("rcmake-theme");
+      const saved = localStorage.getItem("wefti-theme");
       const fallback = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
       document.documentElement.dataset.theme = saved === "light" || saved === "dark" ? saved : fallback;
     } catch (_) {}
@@ -114,10 +114,10 @@
   <div class="scroll-progress" aria-hidden="true"></div>
   <header class="topbar is-solid">
     <div class="topbar-inner">
-      <a class="brand" href="./" aria-label="rcmake home">
-        <img class="mark-dark" src="./assets/rcmake-mark-dark.svg" alt="" width="22" height="22">
-        <img class="mark-light" src="./assets/rcmake-mark.svg" alt="" width="22" height="22">
-        <span>rcmake</span>
+      <a class="brand" href="./" aria-label="wefti home">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="22" height="22">
+        <img class="mark-light" src="./assets/wefti-mark.svg" alt="" width="22" height="22">
+        <span>wefti</span>
       </a>
       <nav class="nav" aria-label="Primary">
         <a class="opt-overview" href="./">Overview</a>
@@ -125,7 +125,7 @@
         <a href="./dashboard.html">Compatibility</a>
       </nav>
       <div class="topbar-actions">
-        <a class="icon-btn" href="https://github.com/rcmake/rcmake" aria-label="GitHub"><svg class="i i-fill" aria-hidden="true"><use href="#i-github"/></svg></a>
+        <a class="icon-btn" href="https://github.com/wefti/wefti" aria-label="GitHub"><svg class="i i-fill" aria-hidden="true"><use href="#i-github"/></svg></a>
         <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme" data-test="theme-toggle">
           <span class="theme-knob" aria-hidden="true"></span>
           <svg class="i theme-moon" aria-hidden="true"><use href="#i-moon"/></svg>
@@ -136,10 +136,10 @@
   </header>
 
   <main id="main-content" class="bench">
-    <h1 class="visually-hidden">rcmake playground</h1>
+    <h1 class="visually-hidden">wefti playground</h1>
     <noscript>
       <div class="noscript-banner noscript-bench">
-        <strong>JavaScript and WebAssembly are required for the live playground.</strong> This page loads <code>rcmake_wasm.wasm</code> on <code>PureHost</code> to run CMake 4.5.1 configure, <code>Ninja</code> and <code>Ninja Multi-Config</code> generation, diagnostics, and <code>rcmake explain</code> locally in your browser with no server. Enable JavaScript to run it, or read the <a href="./">overview</a>, <a href="./llms.txt">llms.txt</a>, or the <a href="https://github.com/rcmake/rcmake">GitHub repository</a>.
+        <strong>JavaScript and WebAssembly are required for the live playground.</strong> This page loads <code>wefti_wasm.wasm</code> on <code>PureHost</code> to run CMake 4.5.1 configure, <code>Ninja</code> and <code>Ninja Multi-Config</code> generation, diagnostics, and <code>wefti explain</code> locally in your browser with no server. Enable JavaScript to run it, or read the <a href="./">overview</a>, <a href="./llms.txt">llms.txt</a>, or the <a href="https://github.com/wefti/wefti">GitHub repository</a>.
       </div>
     </noscript>
     <nav class="jump-nav jump-nav-compact" aria-label="Jump to workbench section">
@@ -230,7 +230,7 @@
         <a href="./">Overview</a>
         <a href="./cmake-replacement.html">CMake replacement</a>
         <a href="./faster-cmake.html">Faster CMake</a>
-        <a href="./cmake-vs-rcmake.html">Compare</a>
+        <a href="./cmake-vs-wefti.html">Compare</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>
@@ -238,8 +238,8 @@
         <a href="./llms.txt">LLMs.txt</a>
         <a href="./llms-full.txt">LLMs full</a>
         <a href="./feed.xml">Atom feed</a>
-        <a href="https://github.com/rcmake/rcmake">GitHub</a>
-        <a href="https://github.com/rcmake/rcmake/blob/main/docs/README.md">Docs</a>
+        <a href="https://github.com/wefti/wefti">GitHub</a>
+        <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>
       </nav>
     </footer>
   </main>

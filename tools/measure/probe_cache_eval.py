@@ -42,25 +42,25 @@ except ImportError:
 
 WORKERS = 8
 TRIGGERS = {
-    "cpath": '#include <rcmake_probe_cpath.h>\n',
-    "cpath-add": '#include <rcmake_probe_cpath_add.h>\n',
-    "has-include": ('#if !__has_include(<rcmake_probe_optional.h>)\n'
-                    'int rcmake_probe_header_required = ;\n#endif\n'),
-    "header-shadow": ('#include <limits.h>\n#ifndef RCMAKE_PROBE_SHADOW\n'
-                      'int rcmake_probe_shadow_required = ;\n#endif\n'),
-    "lang": "#ifndef RCMAKE_PROBE_POSIX\nint rcmake_probe_posix_required = ;\n#endif\n",
-    "compiler": "#ifndef RCMAKE_PROBE_SWAP\nint rcmake_probe_wrapper_change_required = ;\n#endif\n",
-    "header-root": '#include <rcmake_probe_root.h>\n',
-    "header-subdir": '#include <existing/rcmake_probe_subdir.h>\n',
+    "cpath": '#include <wefti_probe_cpath.h>\n',
+    "cpath-add": '#include <wefti_probe_cpath_add.h>\n',
+    "has-include": ('#if !__has_include(<wefti_probe_optional.h>)\n'
+                    'int wefti_probe_header_required = ;\n#endif\n'),
+    "header-shadow": ('#include <limits.h>\n#ifndef WEFTI_PROBE_SHADOW\n'
+                      'int wefti_probe_shadow_required = ;\n#endif\n'),
+    "lang": "#ifndef WEFTI_PROBE_POSIX\nint wefti_probe_posix_required = ;\n#endif\n",
+    "compiler": "#ifndef WEFTI_PROBE_SWAP\nint wefti_probe_wrapper_change_required = ;\n#endif\n",
+    "header-root": '#include <wefti_probe_root.h>\n',
+    "header-subdir": '#include <existing/wefti_probe_subdir.h>\n',
     "library": "int probe_archive(void);\n",
-    "toolchain": "#ifndef RCMAKE_PROBE_TOOLCHAIN\nint rcmake_probe_toolchain_change_required = ;\n#endif\n",
-    "developer-dir": "#ifndef RCMAKE_PROBE_DEVELOPER\nint rcmake_probe_developer_change_required = ;\n#endif\n",
-    "transitive": '#include <rcmake_probe_outer.h>\n',
+    "toolchain": "#ifndef WEFTI_PROBE_TOOLCHAIN\nint wefti_probe_toolchain_change_required = ;\n#endif\n",
+    "developer-dir": "#ifndef WEFTI_PROBE_DEVELOPER\nint wefti_probe_developer_change_required = ;\n#endif\n",
+    "transitive": '#include <wefti_probe_outer.h>\n',
 }
 PROBE_STATUS = b"-- Probe results "
 COMPILER_MARKER = b"Compiler reached the probe"
-PRIVATE_EVIDENCE = (b".rcmake-compile-dependencies", b".rcmake-link-dependencies",
-                    b".rcmake-source-dependencies", b".rcmake-failed-dependencies")
+PRIVATE_EVIDENCE = (b".wefti-compile-dependencies", b".wefti-link-dependencies",
+                    b".wefti-source-dependencies", b".wefti-failed-dependencies")
 SCRATCH_ID = re.compile(rb"\b(?:TryCompile-[A-Za-z0-9]+|cmTC_[A-Za-z0-9]+)\b")
 PANIC = re.compile(rb"(?im)thread [^\n]+ panicked at|(?:^|\n)fatal runtime error:|RUST_BACKTRACE")
 PARITY_KEYS = ("result", "probe stdout", "stdout", "stderr")
@@ -94,7 +94,7 @@ class Fixture:
 
     def wrapper(self, swapped: bool = False) -> None:
         """Log attempted fixture compilations and invoke the system compiler."""
-        swap = '    set -- -DRCMAKE_PROBE_SWAP=1 "$@"\n' if swapped else ""
+        swap = '    set -- -DWEFTI_PROBE_SWAP=1 "$@"\n' if swapped else ""
         script = f"""#!/bin/sh
 compile=no
 source=
@@ -108,10 +108,10 @@ if [ "$compile" = yes ] && [ -n "$source" ]; then
     printf '%s\\t%s\\n' "$PWD" "$source" >> {shlex.quote(str(self.log))}
     printf '%s\\n' '{COMPILER_MARKER.decode()}' >&2
     if [ "${{LANG-}}" = POSIX ]; then
-        set -- -DRCMAKE_PROBE_POSIX=1 "$@"
+        set -- -DWEFTI_PROBE_POSIX=1 "$@"
     fi
     if [ -n "${{DEVELOPER_DIR-}}" ] && [ "$DEVELOPER_DIR" = {shlex.quote(self.alternate_developer_dir)} ]; then
-        set -- -DRCMAKE_PROBE_DEVELOPER=1 "$@"
+        set -- -DWEFTI_PROBE_DEVELOPER=1 "$@"
     fi
 {swap}fi
 exec {shlex.quote(self.compiler)} "$@"
@@ -143,7 +143,7 @@ def fixture(root: Path, compiler: str, prefix: str = "", probes: int = 1,
         "add_subdirectory(leaf)\n", encoding="utf-8",
     )
     link = ('LINK_OPTIONS "-L${CMAKE_CURRENT_SOURCE_DIR}/../../library" '
-            'LINK_LIBRARIES "-lrcmake_probe_archive"') if library else ""
+            'LINK_LIBRARIES "-lwefti_probe_archive"') if library else ""
     result_code = "probe_archive() + ${index} - 1" if library else "${index}"
     # Keep each probe source different so a cold storm performs many writes.
     leaf = f"""\
@@ -174,7 +174,7 @@ message(STATUS "Probe results ${{display}}")
 def backdate(*paths: Path) -> None:
     """Model inputs that existed before the build.
 
-    rcmake publishes a probe only if the files and directories it read
+    wefti publishes a probe only if the files and directories it read
     are older than 2 s.
     """
     old = time.time() - 10
@@ -186,16 +186,16 @@ def environment(case: Fixture, store: Path) -> dict[str, str]:
     """Use a private store and a stable baseline for the changed inputs."""
     env = clean_environment()
     for key in tuple(env):
-        if key.startswith(("RCMAKE_PROBE_", "RCMAKE_CACHE_", "RCMAKE_NO_", "RCMAKE_MEASURE_")) or key in {
-            "RCMAKE_STORE_DIR", "DEVELOPER_DIR", "LANGUAGE", "LC_ALL", "LC_MESSAGES", "CFLAGS",
+        if key.startswith(("WEFTI_PROBE_", "WEFTI_CACHE_", "WEFTI_NO_", "WEFTI_MEASURE_")) or key in {
+            "WEFTI_STORE_DIR", "DEVELOPER_DIR", "LANGUAGE", "LC_ALL", "LC_MESSAGES", "CFLAGS",
             "CPPFLAGS", "LDFLAGS", "CC", "SDKROOT", "C_INCLUDE_PATH", "LIBRARY_PATH",
             "LD_PRELOAD", "DYLD_INSERT_LIBRARIES",
         }:
             del env[key]
-    # StoreConfig reads RCMAKE_CACHE_DIR. The storm uses eight configure processes.
+    # StoreConfig reads WEFTI_CACHE_DIR. The storm uses eight configure processes.
     # Keep each process serial when the probe pool is active.
-    env.update(LANG="C", CPATH=str(case.root / "empty"), RCMAKE_CACHE_DIR=str(store),
-               RCMAKE_PROBE_JOBS="1")
+    env.update(LANG="C", CPATH=str(case.root / "empty"), WEFTI_CACHE_DIR=str(store),
+               WEFTI_PROBE_JOBS="1")
     return env
 
 
@@ -276,7 +276,7 @@ def configure(args, case: Fixture, name: str, env: dict, *, oracle: bool = False
               cwd: Path | None = None, configure_args=()) -> tuple[dict, int]:
     """Configure and count actual compiler calls attributable to the probe."""
     build = case.root / name
-    binary = args.oracle if oracle else args.rcmake
+    binary = args.oracle if oracle else args.wefti
     selected_generator = generator or getattr(args, "generator", "Ninja")
     before = len(case.invocations())
     cmd = command(binary, case, build, no_cache, generator=selected_generator)
@@ -285,12 +285,12 @@ def configure(args, case: Fixture, name: str, env: dict, *, oracle: bool = False
 
 
 PROBE_HEADERS = {
-    "header-root": ("include/rcmake_probe_root.h", "#define RCMAKE_PROBE_HEADER 1\n"),
-    "header-subdir": ("include/existing/rcmake_probe_subdir.h", "#define RCMAKE_PROBE_HEADER 1\n"),
-    "transitive": ("include/existing/rcmake_probe_inner.h", "#define RCMAKE_PROBE_HEADER 1\n"),
-    "cpath-add": ("empty/rcmake_probe_cpath_add.h", "#define RCMAKE_PROBE_HEADER 1\n"),
-    "has-include": ("include/rcmake_probe_optional.h", "#define RCMAKE_PROBE_HEADER 1\n"),
-    "header-shadow": ("include/limits.h", "#define RCMAKE_PROBE_SHADOW 1\n"),
+    "header-root": ("include/wefti_probe_root.h", "#define WEFTI_PROBE_HEADER 1\n"),
+    "header-subdir": ("include/existing/wefti_probe_subdir.h", "#define WEFTI_PROBE_HEADER 1\n"),
+    "transitive": ("include/existing/wefti_probe_inner.h", "#define WEFTI_PROBE_HEADER 1\n"),
+    "cpath-add": ("empty/wefti_probe_cpath_add.h", "#define WEFTI_PROBE_HEADER 1\n"),
+    "has-include": ("include/wefti_probe_optional.h", "#define WEFTI_PROBE_HEADER 1\n"),
+    "header-shadow": ("include/limits.h", "#define WEFTI_PROBE_SHADOW 1\n"),
 }
 
 
@@ -298,7 +298,7 @@ def _build_probe_library(case: Fixture, env: dict, args) -> None:
     source = case.root / "archive.c"
     source.write_text("int probe_archive(void) { return 1; }\n", encoding="utf-8")
     obj = case.root / "archive.o"
-    archive = case.root / "library/librcmake_probe_archive.a"
+    archive = case.root / "library/libwefti_probe_archive.a"
     for cmd in ([case.compiler, "-c", source, "-o", obj], ["ar", "rcs", archive, obj]):
         result = run_command(cmd, case.root, args.timeout, env)
         if result["error"] or result["returncode"]:
@@ -322,7 +322,7 @@ def change_input(name: str, case: Fixture, env: dict, args) -> None:
         return
     if name == "toolchain":
         with (case.root / "toolchain.cmake").open("a", encoding="utf-8") as stream:
-            stream.write('set(PROBE_TOOLCHAIN_DEFINITION "-DRCMAKE_PROBE_TOOLCHAIN=1")\n')
+            stream.write('set(PROBE_TOOLCHAIN_DEFINITION "-DWEFTI_PROBE_TOOLCHAIN=1")\n')
         return
     if name == "developer-dir":
         env["DEVELOPER_DIR"] = args.developer_dirs[1]
@@ -337,11 +337,11 @@ def invalidation(args, root: Path, name: str, row: dict) -> None:
     case = fixture(root, args.compiler, TRIGGERS[name], library=name == "library",
                    alternate_developer_dir=alternate)
     if name == "cpath":
-        (root / "alternate/rcmake_probe_cpath.h").write_text(
-            "#define RCMAKE_PROBE_HEADER 1\n", encoding="utf-8")
+        (root / "alternate/wefti_probe_cpath.h").write_text(
+            "#define WEFTI_PROBE_HEADER 1\n", encoding="utf-8")
     if name == "transitive":
-        outer = root / "include/rcmake_probe_outer.h"
-        outer.write_text("#include <existing/rcmake_probe_inner.h>\n", encoding="utf-8")
+        outer = root / "include/wefti_probe_outer.h"
+        outer.write_text("#include <existing/wefti_probe_inner.h>\n", encoding="utf-8")
         backdate(outer, outer.parent)
     store = root / "store"
     env = environment(case, store)
@@ -601,7 +601,7 @@ def parallel(args, case: Fixture, env: dict) -> list[dict]:
                 stdout = stack.enter_context(tempfile.TemporaryFile())
                 stderr = stack.enter_context(tempfile.TemporaryFile())
                 process = subprocess.Popen(
-                    command(args.rcmake, case, build, generator=getattr(args, "generator", "Ninja")),
+                    command(args.wefti, case, build, generator=getattr(args, "generator", "Ninja")),
                     cwd=case.root, env=env, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
                     start_new_session=True,
                 )
@@ -653,8 +653,8 @@ def publication_hook(case: Fixture, env: dict, target: int) -> Path:
     arm = case.root / "armed"
     checkpoint = case.root / "checkpoint"
     arm.touch()
-    env.update(RCMAKE_MEASURE_ARM=str(arm), RCMAKE_MEASURE_CHECKPOINT=str(checkpoint),
-               RCMAKE_MEASURE_ENTRY=str(target))
+    env.update(WEFTI_MEASURE_ARM=str(arm), WEFTI_MEASURE_CHECKPOINT=str(checkpoint),
+               WEFTI_MEASURE_ENTRY=str(target))
     return checkpoint
 
 
@@ -662,7 +662,7 @@ def interrupt(args, case: Fixture, env: dict, checkpoint: Path) -> int:
     """Kill one configure after its checkpoint and wait for SIGKILL."""
     with tempfile.TemporaryFile() as streams:
         process = subprocess.Popen(
-            command(args.rcmake, case, case.root / "interrupted",
+            command(args.wefti, case, case.root / "interrupted",
                     generator=getattr(args, "generator", "Ninja")),
             cwd=case.root, env=env, stdin=subprocess.DEVNULL, stdout=streams, stderr=streams,
             start_new_session=True,
@@ -700,7 +700,7 @@ def crash_recovery(args, root: Path, row: dict) -> None:
     check_result(oracle, True, probes)
     checkpoint = publication_hook(case, env, intact + 1)
     victim = interrupt(args, case, env, checkpoint)
-    Path(env["RCMAKE_MEASURE_ARM"]).unlink()
+    Path(env["WEFTI_MEASURE_ARM"]).unlink()
     stage = checkpoint.readlink()
     if stage.parent != store / "tmp" or not stage.name.startswith(f"{victim}-"):
         raise ValueError(f"The checkpoint did not identify the victim's staged entry. {stage}")
@@ -794,7 +794,7 @@ def resolve_ninja(args) -> Path:
     found = shutil.which("ninja")
     if found:
         return executable(found)
-    oracle_dir = os.environ.get("RCMAKE_ORACLE_DIR")
+    oracle_dir = os.environ.get("WEFTI_ORACLE_DIR")
     if oracle_dir:
         candidate = Path(oracle_dir) / "bin" / "ninja"
         if candidate.is_file() and os.access(candidate, os.X_OK):
@@ -975,7 +975,7 @@ def configure_raw(args, case: Fixture, name: str, env: dict, *, oracle: bool = F
                   cwd: Path | None = None, fresh: bool = False) -> tuple[dict, int]:
     """Configure a custom fixture and return normalized streams, build path, and call count."""
     build = case.root / name
-    binary = args.oracle if oracle else args.rcmake
+    binary = args.oracle if oracle else args.wefti
     selected_generator = generator or getattr(args, "generator", "Ninja")
     before = len(case.invocations())
     result = run_command(
@@ -1195,7 +1195,7 @@ def env_inert(args, root: Path, row: dict) -> None:
         "PWD": str(cwd_a),
         "OLDPWD": str(root),
         "SHLVL": "1",
-        "TERM_SESSION_ID": "rcmake-session-a",
+        "TERM_SESSION_ID": "wefti-session-a",
         "GITHUB_RUN_ID": "1001",
         "CI_JOB_ID": "job-a",
         "RUNNER_NAME": "runner-a",
@@ -1205,7 +1205,7 @@ def env_inert(args, root: Path, row: dict) -> None:
         "PWD": str(cwd_b),
         "OLDPWD": str(cwd_a),
         "SHLVL": "2",
-        "TERM_SESSION_ID": "rcmake-session-b",
+        "TERM_SESSION_ID": "wefti-session-b",
         "GITHUB_RUN_ID": "2002",
         "CI_JOB_ID": "job-b",
         # The runner name stays in the probe key: configure inputs can read it.
@@ -1268,7 +1268,7 @@ def run_env(args, root: Path, row: dict) -> None:
     """Compile and run try_run fresh in each build directory with changed runtime environment variables.
 
     H0.8 found that relocating a Mach-O binary changes a code-signature observation
-    that uses argv[0], so rcmake publishes no try_run entry and compiles once in every
+    that uses argv[0], so wefti publishes no try_run entry and compiles once in every
     fresh build directory.
     """
     lists = """\
@@ -1276,7 +1276,7 @@ cmake_minimum_required(VERSION 4.5)
 project(ProbeRunEnv C)
 try_run(run_result compile_result
   SOURCE_FROM_CONTENT "probe_1.c"
-    "#include <stdio.h>\\n#include <stdlib.h>\\nint main(void) {\\n  const char *trap = getenv(\\"RCMAKE_TRAP\\");\\n  const char *run_id = getenv(\\"GITHUB_RUN_ID\\");\\n  printf(\\"trap=%s;run=%s\\\\n\\", trap ? trap : \\"\\", run_id ? run_id : \\"\\");\\n  return 0;\\n}\\n"
+    "#include <stdio.h>\\n#include <stdlib.h>\\nint main(void) {\\n  const char *trap = getenv(\\"WEFTI_TRAP\\");\\n  const char *run_id = getenv(\\"GITHUB_RUN_ID\\");\\n  printf(\\"trap=%s;run=%s\\\\n\\", trap ? trap : \\"\\", run_id ? run_id : \\"\\");\\n  return 0;\\n}\\n"
   COMPILE_DEFINITIONS "-I${CMAKE_CURRENT_SOURCE_DIR}/../include"
   COMPILE_OUTPUT_VARIABLE compile_output
   RUN_OUTPUT_VARIABLE run_output
@@ -1294,7 +1294,7 @@ message(STATUS "TryRun compile=${compile_result} exit=${run_result}")
     keys = ("compile", "exit", "run_output", "stdout", "stderr")
 
     def run_lane(name: str, trap_value: str, run_id: str, *, oracle: bool = False) -> tuple[dict, int]:
-        lane_env = {**base_env, "RCMAKE_TRAP": trap_value, "GITHUB_RUN_ID": run_id}
+        lane_env = {**base_env, "WEFTI_TRAP": trap_value, "GITHUB_RUN_ID": run_id}
         data, count = configure_raw(args, case, name, lane_env, oracle=oracle)
         return _read_try_run_outputs(data), count
 
@@ -1331,14 +1331,14 @@ message(STATUS "TryRun compile=${compile_result} exit=${run_result}")
     oracle_changed, calls["oracle_changed"] = run_lane("oracle-changed", "beta", "202", oracle=True)
     require_calls(calls, "oracle_changed", 1)
     if changed_trap["run_output"] != b"trap=beta;run=202\n":
-        raise ValueError(f"try_run returned stale RCMAKE_TRAP output: {changed_trap['run_output']!r}.")
+        raise ValueError(f"try_run returned stale WEFTI_TRAP output: {changed_trap['run_output']!r}.")
     compare(changed_trap, oracle_changed, keys, "Run-env changed CMake parity")
 
 
 def run_file(args, root: Path, row: dict) -> None:
     """Compile and run try_run fresh in each build directory with a modified runtime input file.
 
-    As in run_env, rcmake publishes no relocated try_run entry (H0.8).
+    As in run_env, wefti publishes no relocated try_run entry (H0.8).
     """
     lists = """\
 cmake_minimum_required(VERSION 4.5)
@@ -1426,8 +1426,8 @@ set(RUNAHEAD_CACHE_4 "val-4-${RUNAHEAD_EFFECT_PROBE_4}" CACHE STRING "Runahead c
         "RUNAHEAD_CACHE_1", "RUNAHEAD_CACHE_2", "RUNAHEAD_CACHE_3", "RUNAHEAD_CACHE_4",
     )
     case = _write_custom_fixture(root, args.compiler, lists)
-    env_jobs8 = {**environment(case, root / "store-jobs8"), "RCMAKE_PROBE_JOBS": "8"}
-    env_jobs1 = {**environment(case, root / "store-jobs1"), "RCMAKE_PROBE_JOBS": "1"}
+    env_jobs8 = {**environment(case, root / "store-jobs8"), "WEFTI_PROBE_JOBS": "8"}
+    env_jobs1 = {**environment(case, root / "store-jobs1"), "WEFTI_PROBE_JOBS": "1"}
     calls = row["compiler_calls"] = {}
     compare_keys = ("effects_log", "effect_write", "stdout", "stderr", "cache")
 
@@ -1443,9 +1443,9 @@ set(RUNAHEAD_CACHE_4 "val-4-${RUNAHEAD_EFFECT_PROBE_4}" CACHE STRING "Runahead c
     oracle, calls["oracle"] = run_lane("oracle", env_jobs1, oracle=True)
     require_calls(calls, "oracle", 4)
     if jobs8["effects_log"] != b"stage-1:1:1:1\nstage-2:1\n":
-        raise ValueError(f"Unexpected effects.log under RCMAKE_PROBE_JOBS=8: {jobs8['effects_log']!r}.")
+        raise ValueError(f"Unexpected effects.log under WEFTI_PROBE_JOBS=8: {jobs8['effects_log']!r}.")
     if jobs8["effect_write"] != b"written:1:1:1\n":
-        raise ValueError(f"Unexpected effect-write.txt under RCMAKE_PROBE_JOBS=8: {jobs8['effect_write']!r}.")
+        raise ValueError(f"Unexpected effect-write.txt under WEFTI_PROBE_JOBS=8: {jobs8['effect_write']!r}.")
     compare(jobs8, oracle, compare_keys, "Runahead-effects CMake parity")
     if args.smoke:
         return
@@ -1463,21 +1463,21 @@ project(ProbeRunaheadMispredict C)
 include(CheckCSourceCompiles)
 
 check_c_source_compiles(
-  "int rcmake_missing_symbol_requires_failure = ;\\nint main(void) { return 0; }"
+  "int wefti_missing_symbol_requires_failure = ;\\nint main(void) { return 0; }"
   MISPREDICT_FIRST)
 
 if(MISPREDICT_FIRST)
-  set(CMAKE_REQUIRED_FLAGS "-DRCMAKE_BRANCH_TAKEN=1")
+  set(CMAKE_REQUIRED_FLAGS "-DWEFTI_BRANCH_TAKEN=1")
 else()
-  set(CMAKE_REQUIRED_FLAGS "-DRCMAKE_BRANCH_FALLBACK=1")
+  set(CMAKE_REQUIRED_FLAGS "-DWEFTI_BRANCH_FALLBACK=1")
 endif()
 
 check_c_source_compiles(
-  "#ifndef RCMAKE_BRANCH_FALLBACK\\nint rcmake_fallback_required = ;\\n#endif\\nint main(void) { return 0; }"
+  "#ifndef WEFTI_BRANCH_FALLBACK\\nint wefti_fallback_required = ;\\n#endif\\nint main(void) { return 0; }"
   MISPREDICT_SECOND)
 
 check_c_source_compiles(
-  "#ifdef RCMAKE_BRANCH_TAKEN\\nint rcmake_branch_leaked = ;\\n#endif\\nint main(void) { return 0; }"
+  "#ifdef WEFTI_BRANCH_TAKEN\\nint wefti_branch_leaked = ;\\n#endif\\nint main(void) { return 0; }"
   MISPREDICT_THIRD)
 
 set(summary "")
@@ -1494,8 +1494,8 @@ message(STATUS "Mispredict summary ${MISPREDICT_FIRST}|${MISPREDICT_SECOND}|${MI
     cache_keys = ("MISPREDICT_FIRST", "MISPREDICT_SECOND", "MISPREDICT_THIRD")
     expected_summary = b"MISPREDICT_FIRST=0\nMISPREDICT_SECOND=1\nMISPREDICT_THIRD=1\n"
     case = _write_custom_fixture(root, args.compiler, lists)
-    env_jobs8 = {**environment(case, root / "store-jobs8"), "RCMAKE_PROBE_JOBS": "8"}
-    env_jobs1 = {**environment(case, root / "store-jobs1"), "RCMAKE_PROBE_JOBS": "1"}
+    env_jobs8 = {**environment(case, root / "store-jobs8"), "WEFTI_PROBE_JOBS": "8"}
+    env_jobs1 = {**environment(case, root / "store-jobs1"), "WEFTI_PROBE_JOBS": "1"}
     calls = row["compiler_calls"] = {}
     compare_keys = ("summary", "stdout", "stderr", "cache")
 
@@ -1510,7 +1510,7 @@ message(STATUS "Mispredict summary ${MISPREDICT_FIRST}|${MISPREDICT_SECOND}|${MI
     oracle, calls["oracle"] = run_lane("oracle", env_jobs1, oracle=True)
     require_calls(calls, "oracle", 3)
     if jobs8["summary"] != expected_summary:
-        raise ValueError(f"Unexpected mispredict results under RCMAKE_PROBE_JOBS=8: {jobs8['summary']!r}.")
+        raise ValueError(f"Unexpected mispredict results under WEFTI_PROBE_JOBS=8: {jobs8['summary']!r}.")
     compare(jobs8, oracle, compare_keys, "Runahead-mispredict CMake parity")
     if args.smoke:
         return
@@ -1522,9 +1522,9 @@ message(STATUS "Mispredict summary ${MISPREDICT_FIRST}|${MISPREDICT_SECOND}|${MI
 
 
 PRELUDE_STATS_CANDIDATES = (
-    Path("CMakeFiles/rcmake/prelude-stats.v1.json"),
-    Path("CMakeFiles/rcmake-prelude-stats.json"),
-    Path("CMakeFiles/rcmake/prelude-result.v1.json"),
+    Path("CMakeFiles/wefti/prelude-stats.v1.json"),
+    Path("CMakeFiles/wefti-prelude-stats.json"),
+    Path("CMakeFiles/wefti/prelude-result.v1.json"),
 )
 
 
@@ -1610,9 +1610,9 @@ def _prelude_env(
 ) -> dict[str, str]:
     """Build an isolated store environment with prelude measurement enabled."""
     env = environment(case, store)
-    env["RCMAKE_MEASURE_PRELUDE"] = "1"
+    env["WEFTI_MEASURE_PRELUDE"] = "1"
     if reuse_off:
-        env["RCMAKE_NO_PRELUDE_REUSE"] = "1"
+        env["WEFTI_NO_PRELUDE_REUSE"] = "1"
     if extra:
         env.update(extra)
     return env
@@ -1632,13 +1632,13 @@ def normalize_journal_check(check, source: Path, build: Path, store: Path | None
     return check
 
 
-def resolve_vendored_cmake_root(rcmake: Path) -> Path:
+def resolve_vendored_cmake_root(wefti: Path) -> Path:
     """Locate the vendored CMake data root containing Modules/CMakeDetermineSystem.cmake."""
     candidates: list[Path] = [
-        rcmake.parent.parent / "share/cmake-4.5",
+        wefti.parent.parent / "share/cmake-4.5",
         Path(__file__).resolve().parents[2] / "modules/cmake-4.5",
     ]
-    override = os.environ.get("RCMAKE_VENDORED_DATA_ROOT")
+    override = os.environ.get("WEFTI_VENDORED_DATA_ROOT")
     if override:
         candidates.insert(0, Path(override))
     for candidate in candidates:
@@ -1658,7 +1658,7 @@ def pq_journal(args, root: Path, row: dict) -> None:
     env_no_l1 = _prelude_env(
         case,
         store_no_l1,
-        extra={"RCMAKE_NO_PLATFORM_QUERIES": "1"},
+        extra={"WEFTI_NO_PLATFORM_QUERIES": "1"},
     )
     calls = row["compiler_calls"] = {}
 
@@ -2297,7 +2297,7 @@ def seed_memo_root(path: Path) -> None:
 
 
 def memo_configures(args, root: Path, row: dict, prepare, checks: str, *, probes: int = 0) -> None:
-    """Run the same checks on isolated inputs with Rcmake and CMake."""
+    """Run the same checks on isolated inputs with Wefti and CMake."""
     language = "C" if probes else "NONE"
     calls = row["compiler_calls"] = {}
     outcomes = {}
@@ -2339,7 +2339,7 @@ check_alias(TRUE)
 
 def memo_tmp_alias_write(args, root: Path, row: dict) -> None:
     """Check writes in both directions between the macOS temporary path aliases."""
-    with tempfile.TemporaryDirectory(prefix="rcmake-memo-", dir="/tmp") as directory:
+    with tempfile.TemporaryDirectory(prefix="wefti-memo-", dir="/tmp") as directory:
         public = Path(directory)
         private = Path("/private/tmp") / public.name
         if not private.is_dir() or not public.samefile(private):
@@ -2450,9 +2450,9 @@ def cxx_headers(args, root: Path, row: dict) -> None:
     store = root / "store"
     env = bench.trial_env(bench.benchmark_env(clean_environment()), root)
     env.update(CC=shlex.quote(args.compiler), CXX=shlex.quote(resolve_cxx(args)),
-               RCMAKE_PROBE_JOBS="1")
+               WEFTI_PROBE_JOBS="1")
     env = bench.observe_compilers(root, bench.with_store(env, store))
-    log = Path(env["RCMAKE_M6_PROBE_LOG"])
+    log = Path(env["WEFTI_M6_PROBE_LOG"])
     ninja = resolve_ninja(args)
     calls = row["compiler_calls"] = {}
     outputs = {}
@@ -2465,7 +2465,7 @@ def cxx_headers(args, root: Path, row: dict) -> None:
         flags = [f"-DCMAKE_MAKE_PROGRAM={ninja}"]
         if no_cache:
             flags.append("--no-probe-cache")
-        sample = bench.configure_sample(args.oracle if oracle else args.rcmake, source, build,
+        sample = bench.configure_sample(args.oracle if oracle else args.wefti, source, build,
                                         flags, root, "Ninja", env, args.timeout, timed=False)
         bench.check_cxx_outputs(sample, source, build)
         if sample.error:
@@ -2508,7 +2508,7 @@ def _stage_custom_cmake_root(source_root: Path, dest_root: Path) -> Path:
 
 def prelude_journal_store(args, root: Path, row: dict) -> None:
     """Share a store across two projects, require reuse in run 1, and miss after editing CMAKE_ROOT."""
-    vendored = resolve_vendored_cmake_root(args.rcmake)
+    vendored = resolve_vendored_cmake_root(args.wefti)
     custom_root = _stage_custom_cmake_root(vendored, root / "custom-cmake-root")
     row["custom_cmake_root"] = str(custom_root)
 
@@ -2552,7 +2552,7 @@ message(STATUS "PreludeStoreB HAS_V2=${_v2}")
 
     def run_project(case: Fixture, name: str, store: Path, *, oracle: bool = False,
                     no_cache: bool = False, reuse_off: bool = False) -> tuple[dict, int]:
-        extra = {} if oracle else {"RCMAKE_VENDORED_DATA_ROOT": str(custom_root)}
+        extra = {} if oracle else {"WEFTI_VENDORED_DATA_ROOT": str(custom_root)}
         lane_env = _prelude_env(case, store, reuse_off=reuse_off, extra=extra)
         data, count = configure_raw(args, case, name, lane_env, oracle=oracle, no_cache=no_cache)
         build = data["build"]
@@ -2778,10 +2778,10 @@ EXTENDED_CASES: tuple[CaseSpec, ...] = (
              "Compile and run try_run fresh in each build directory with a modified runtime input file.",
              run_file),
     CaseSpec("runahead-effects", "G4", "extended",
-             "Preserve single in-order file(WRITE), message(STATUS), and set(CACHE) under RCMAKE_PROBE_JOBS=8.",
+             "Preserve single in-order file(WRITE), message(STATUS), and set(CACHE) under WEFTI_PROBE_JOBS=8.",
              runahead_effects),
     CaseSpec("runahead-mispredict", "G4", "extended",
-             "Match oracle cache and output when a failing check alters CMAKE_REQUIRED_FLAGS under RCMAKE_PROBE_JOBS=8.",
+             "Match oracle cache and output when a failing check alters CMAKE_REQUIRED_FLAGS under WEFTI_PROBE_JOBS=8.",
              runahead_mispredict),
 )
 
@@ -2908,9 +2908,9 @@ def evaluate(args, root: Path, report: dict) -> None:
         version = run_command([args.oracle, "--version"], root, args.timeout, clean_environment())
         if version["returncode"] or version["error"] or version["stdout"].splitlines()[:1] != ["cmake version 4.5.1"]:
             raise ValueError(f"Expected the CMake 4.5.1 oracle. {version}")
-        candidate = run_command([args.rcmake, "--version"], root, args.timeout, clean_environment())
-        if candidate["returncode"] or candidate["error"] or "rcmake" not in candidate["stdout"].lower():
-            raise ValueError(f"Expected a staged Rcmake executable. {candidate}")
+        candidate = run_command([args.wefti, "--version"], root, args.timeout, clean_environment())
+        if candidate["returncode"] or candidate["error"] or "wefti" not in candidate["stdout"].lower():
+            raise ValueError(f"Expected a staged Wefti executable. {candidate}")
     control_ready = True
     for spec in selected:
         row = {"case": spec.name, "gate": "Smoke" if args.smoke else spec.gate, "status": "passed"}
@@ -2994,8 +2994,8 @@ def render_markdown(report: dict) -> str:
 def build_parser() -> argparse.ArgumentParser:
     """Build the command-line parser for probe cache evaluation."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rcmake")
-    parser.add_argument("--oracle", default=os.environ.get("RCMAKE_ORACLE_CMAKE"))
+    parser.add_argument("--wefti")
+    parser.add_argument("--oracle", default=os.environ.get("WEFTI_ORACLE_CMAKE"))
     parser.add_argument("--cc", default=shutil.which("cc"))
     parser.add_argument("--cxx", default=None,
                         help="Path to the POSIX C++ compiler for the C++ cases.")
@@ -3030,8 +3030,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.list_cases:
         print(format_case_list())
         return 0
-    if not args.rcmake or not args.out_json or not args.out_md:
-        parser.error("--rcmake, --out-json, and --out-md are required unless --list-cases is used.")
+    if not args.wefti or not args.out_json or not args.out_md:
+        parser.error("--wefti, --out-json, and --out-md are required unless --list-cases is used.")
     if args.out_json.resolve() == args.out_md.resolve():
         parser.error("Use different paths for the JSON and Markdown reports.")
     try:
@@ -3049,17 +3049,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.timeout < 1 or (needs_toolchain and (not args.oracle or not args.cc)):
         parser.error("Set a positive timeout and specify or install the CMake oracle and C compiler.")
     report = {"mode": "smoke" if args.smoke else "gate", "seed": args.seed,
-              "rcmake": args.rcmake, "oracle": args.oracle, "cases": []}
+              "wefti": args.wefti, "oracle": args.oracle, "cases": []}
     if (not args.smoke and not args.case and not args.extended
             and not args.prelude and not args.include_prelude and not args.all_cases):
         report["available_extended_cases"] = [spec.name for spec in EXTENDED_CASES]
         report["available_prelude_cases"] = [spec.name for spec in PRELUDE_CASES]
     try:
         if needs_toolchain:
-            args.rcmake = executable(args.rcmake)
+            args.wefti = executable(args.wefti)
             args.oracle = executable(args.oracle)
             args.compiler = str(executable(args.cc))
-        with tempfile.TemporaryDirectory(prefix="rcmake-probes-") as directory:
+        with tempfile.TemporaryDirectory(prefix="wefti-probes-") as directory:
             evaluate(args, Path(directory).resolve(), report)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         report["error"] = str(error)

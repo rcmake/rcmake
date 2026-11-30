@@ -1,15 +1,15 @@
-# rcmake brand kit
+# wefti brand kit
 
-This directory holds the SVG brand marks, wordmarks, favicon, and Open Graph artwork for rcmake.
+This directory holds the SVG brand marks, wordmarks, favicon, and Open Graph artwork for wefti.
 
 ## Assets
 
 | File | Dimensions or viewBox | Background | Purpose |
 | --- | --- | --- | --- |
-| `rcmake-mark.svg` | `0 0 128 128` | Light backgrounds, `#FFFFFF` to `#F4F4F5` | Primary square emblem |
-| `rcmake-mark-dark.svg` | `0 0 128 128` | Dark backgrounds, `#09090B` to `#18181B` | Dark-mode square emblem |
-| `rcmake-wordmark-light.svg` | `0 0 264 80` | Light backgrounds | Horizontal mark and `rcmake` wordmark |
-| `rcmake-wordmark-dark.svg` | `0 0 264 80` | Dark backgrounds | Horizontal mark and `rcmake` wordmark |
+| `wefti-mark.svg` | `0 0 128 128` | Light backgrounds, `#FFFFFF` to `#F4F4F5` | Primary square emblem |
+| `wefti-mark-dark.svg` | `0 0 128 128` | Dark backgrounds, `#09090B` to `#18181B` | Dark-mode square emblem |
+| `wefti-wordmark-light.svg` | `0 0 216 80` | Light backgrounds | Horizontal mark and `wefti` wordmark |
+| `wefti-wordmark-dark.svg` | `0 0 216 80` | Dark backgrounds | Horizontal mark and `wefti` wordmark |
 | `favicon.svg` | `0 0 128 128` | Light and dark browser tabs | 16 by 16 pixel icon with `prefers-color-scheme` support |
 | `og-card.svg` | `0 0 1200 630` | Social and link previews | Open Graph SVG source |
 | `og-card.png` | `1200 x 630` | Social and link previews | Rasterized Open Graph preview card |
@@ -46,4 +46,4 @@ Keep at least `0.25x` of the mark height as clear padding on all four sides of t
 
 ## License
 
-All files in `assets/brand/` are dual-licensed under `MIT OR Apache-2.0`, the same license as the rcmake Rust engine. See `LICENSE-MIT` and `LICENSE-APACHE` at the repository root.
+All files in `assets/brand/` are dual-licensed under `MIT OR Apache-2.0`, the same license as the wefti Rust engine. See `LICENSE-MIT` and `LICENSE-APACHE` at the repository root.

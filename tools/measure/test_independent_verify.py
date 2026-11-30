@@ -2,7 +2,7 @@
 """Unit tests for independent_verify.py and the verify package.
 
 Most tests do not need CMake. The integration test runs one fast scenario
-with the CMake 4.5.1 oracle when RCMAKE_ORACLE_CMAKE names a program.
+with the CMake 4.5.1 oracle when WEFTI_ORACLE_CMAKE names a program.
 """
 
 from __future__ import annotations
@@ -141,7 +141,7 @@ class DiffTest(unittest.TestCase):
         self.assertEqual(iv.diff_observations({"a": 1}, {"a": 1}), [])
         diffs = iv.diff_observations({"a": 1, "b": 2}, {"a": 3, "c": 4})
         self.assertEqual([d["key"] for d in diffs], ["a", "b", "c"])
-        self.assertEqual(diffs[1]["rcmake"], "<missing>")
+        self.assertEqual(diffs[1]["wefti"], "<missing>")
 
 
 class SandboxTest(TempDirTest):
@@ -152,7 +152,7 @@ class SandboxTest(TempDirTest):
         (inner / "f").write_text("x")
         os.chmod(inner, 0o500)
         self.assertEqual(box.path.parent, self.tmp)
-        self.assertTrue(box.path.name.startswith("rcmake-indep-"))
+        self.assertTrue(box.path.name.startswith("wefti-indep-"))
         box.cleanup()
         self.assertFalse(box.path.exists())
         box.cleanup()
@@ -304,7 +304,7 @@ class RegistryTest(unittest.TestCase):
 class RunnerTest(TempDirTest):
     """Exercise run_scenario with scenario functions that do not run CMake."""
 
-    def run_fake(self, func, labels=("oracle", "rcmake"), requires=None):
+    def run_fake(self, func, labels=("oracle", "wefti"), requires=None):
         sc = iv.Scenario("t01", "fake", func, requires)
         toolsets = [fake_tools(self.tmp, label) for label in labels]
         return iv.run_scenario(sc, toolsets, self.tmp, iv.Options())
@@ -324,7 +324,7 @@ class RunnerTest(TempDirTest):
             ctx.observe("who", ctx.tools.label)
         record = self.run_fake(func)
         self.assertEqual(record["status"], "fail")
-        self.assertEqual(record["differences"], [{"key": "who", "oracle": "oracle", "rcmake": "rcmake"}])
+        self.assertEqual(record["differences"], [{"key": "who", "oracle": "oracle", "wefti": "wefti"}])
 
     def test_failed_check_exception_and_empty_runs_fail(self) -> None:
         def failing(ctx: iv.Ctx) -> None:
@@ -480,9 +480,9 @@ class ExtraHelperTest(TempDirTest):
 
     def test_without_tar_owner(self) -> None:
         oracle = "-rw-------  0 devg   wheel      11  3 Feb 2001 d/sp ace.txt"
-        rcmake = "-rw-------  0 0      0          11  3 Feb 2001 d/sp ace.txt"
+        wefti = "-rw-------  0 0      0          11  3 Feb 2001 d/sp ace.txt"
         self.assertEqual(iv.without_tar_owner(oracle), "-rw------- 0 <OWNER> <GROUP> 11 3 Feb 2001 d/sp ace.txt")
-        self.assertEqual(iv.without_tar_owner(oracle), iv.without_tar_owner(rcmake))
+        self.assertEqual(iv.without_tar_owner(oracle), iv.without_tar_owner(wefti))
         self.assertEqual(iv.without_tar_owner("lrwxr-xr-x 0 devg wheel 0 3 Feb 2001 d/link -> a.txt"),
                          "lrwxr-xr-x 0 <OWNER> <GROUP> 0 3 Feb 2001 d/link -> a.txt")
         for other in ("-rw-r--r-- 0 0 0 11 3 Feb 2001 d/sp ace.txt", "-rw------- 0 0 0 12 3 Feb 2001 d/sp ace.txt",
@@ -510,13 +510,13 @@ class ExtraHelperTest(TempDirTest):
             gen("NMake Makefiles", ["CodeBlocks"]), gen("Xcode", [], True),
             gen("Ninja", ["CodeBlocks"]), gen("Unix Makefiles", ["Kate"]),
             gen("Visual Studio 17 2022", [])]}
-        rcmake = common | {"generators": [
+        wefti = common | {"generators": [
             gen("Unix Makefiles", []), gen("Ninja", []), gen("Ninja Multi-Config", []),
             gen("NMake Makefiles", []), gen("Xcode", [], True),
             gen("Visual Studio 17 2022", [])]}
         filtered_oracle = iv.supported_capabilities(oracle)
-        filtered_rcmake = iv.supported_capabilities(rcmake)
-        self.assertEqual(filtered_oracle, filtered_rcmake)
+        filtered_wefti = iv.supported_capabilities(wefti)
+        self.assertEqual(filtered_oracle, filtered_wefti)
         self.assertTrue(filtered_oracle["debugger"])
         self.assertEqual([g["name"] for g in filtered_oracle["generators"]],
                          ["NMake Makefiles", "Ninja", "Ninja Multi-Config", "Unix Makefiles",
@@ -524,24 +524,24 @@ class ExtraHelperTest(TempDirTest):
         for key, value in (("debugger", False), ("tls", False), ("version", {"string": "4.5.0"}),
                            ("fileApi", {}), ("instrumentation", {}), ("serverMode", True)):
             self.assertNotEqual(
-                iv.supported_capabilities(rcmake | {key: value}),
+                iv.supported_capabilities(wefti | {key: value}),
                 filtered_oracle,
                 f"{key} must stay strict in supported_capabilities",
             )
-        no_xcode = rcmake | {"generators": [g for g in rcmake["generators"] if g["name"] != "Xcode"]}
+        no_xcode = wefti | {"generators": [g for g in wefti["generators"] if g["name"] != "Xcode"]}
         self.assertNotEqual(
             iv.supported_capabilities(no_xcode),
             filtered_oracle,
             "missing supported generator must differ",
         )
-        no_nmake = rcmake | {"generators": [g for g in rcmake["generators"] if g["name"] != "NMake Makefiles"]}
+        no_nmake = wefti | {"generators": [g for g in wefti["generators"] if g["name"] != "NMake Makefiles"]}
         self.assertNotEqual(
             iv.supported_capabilities(no_nmake),
             filtered_oracle,
             "missing NMake Makefiles generator must differ",
         )
-        no_toolset = rcmake | {"generators": [
-            gen("Xcode", []) if g["name"] == "Xcode" else g for g in rcmake["generators"]
+        no_toolset = wefti | {"generators": [
+            gen("Xcode", []) if g["name"] == "Xcode" else g for g in wefti["generators"]
         ]}
         self.assertNotEqual(
             iv.supported_capabilities(no_toolset),
@@ -585,7 +585,7 @@ class ExtraHelperTest(TempDirTest):
                                "nodes": [{"file": 0}, {"command": 0, "file": 0, "line": 12, "parent": 0},
                                          {"command": 1, "file": 0, "line": 14, "parent": 0},
                                          {"command": 2, "file": 0, "line": 15, "parent": 0}]}}
-        rcmake = {"name": "app", "backtrace": 3, "dependencies": [
+        wefti = {"name": "app", "backtrace": 3, "dependencies": [
             {"backtrace": 1, "id": "stamp::@2"}, {"backtrace": 2, "id": "core::@1"}],
             "sources": [{"backtrace": 3, "backtraces": [3], "path": "main.cpp"}],
             "backtraceGraph": {"commands": ["add_dependencies", "target_link_libraries", "add_executable"],
@@ -593,20 +593,20 @@ class ExtraHelperTest(TempDirTest):
                                "nodes": [{"file": 0}, {"command": 0, "file": 0, "line": 15, "parent": 0},
                                          {"command": 1, "file": 0, "line": 14, "parent": 0},
                                          {"command": 2, "file": 0, "line": 12, "parent": 0}]}}
-        left, right = iv.canonical_codemodel({"t": [oracle]}), iv.canonical_codemodel({"t": [rcmake]})
+        left, right = iv.canonical_codemodel({"t": [oracle]}), iv.canonical_codemodel({"t": [wefti]})
         self.assertEqual(left, right, "equivalent targets with different backtrace node orders must match")
         target = left["t"][0]
         self.assertEqual([d["id"] for d in target["dependencies"]], ["core::@1", "stamp::@2"])
         self.assertEqual(target["dependencies"][0]["backtrace"],
                          ["CMakeLists.txt:14 (target_link_libraries)", "CMakeLists.txt"])
         self.assertEqual(target["sources"][0]["backtraces"], [["CMakeLists.txt:12 (add_executable)", "CMakeLists.txt"]])
-        wrong_line = json.loads(json.dumps(rcmake))
+        wrong_line = json.loads(json.dumps(wefti))
         wrong_line["backtraceGraph"]["nodes"][3]["line"] = 13
-        wrong_dep = json.loads(json.dumps(rcmake))
+        wrong_dep = json.loads(json.dumps(wefti))
         wrong_dep["dependencies"][0]["backtrace"] = 2
-        extra_node = json.loads(json.dumps(rcmake))
+        extra_node = json.loads(json.dumps(wefti))
         extra_node["backtraceGraph"]["nodes"].append({"command": 0, "file": 0, "line": 99, "parent": 0})
-        missing_dep = json.loads(json.dumps(rcmake))
+        missing_dep = json.loads(json.dumps(wefti))
         missing_dep["dependencies"].pop()
         for label, bad in (("wrong line", wrong_line), ("wrong dep backtrace", wrong_dep),
                            ("extra node", extra_node), ("missing dep", missing_dep)):
@@ -706,13 +706,13 @@ class ExtraHelperTest(TempDirTest):
 
 
 @unittest.skipUnless(
-    os.environ.get("RCMAKE_ORACLE_CMAKE") and os.access(os.environ.get("RCMAKE_ORACLE_CMAKE", ""), os.X_OK)
+    os.environ.get("WEFTI_ORACLE_CMAKE") and os.access(os.environ.get("WEFTI_ORACLE_CMAKE", ""), os.X_OK)
     and shutil.which("ninja"),
-    "needs RCMAKE_ORACLE_CMAKE and ninja",
+    "needs WEFTI_ORACLE_CMAKE and ninja",
 )
 class OracleIntegrationTest(TempDirTest):
     def test_diamond_scenario_passes_with_the_oracle(self) -> None:
-        tools = iv.Toolset.from_cmake("oracle", Path(os.environ["RCMAKE_ORACLE_CMAKE"]))
+        tools = iv.Toolset.from_cmake("oracle", Path(os.environ["WEFTI_ORACLE_CMAKE"]))
         sc = next(sc for sc in iv.SCENARIOS if sc.sid == "s05")
         record = iv.run_scenario(sc, [tools], self.tmp, iv.Options())
         failed = [c for c in record["runs"]["oracle"]["checks"] if not c["ok"]]

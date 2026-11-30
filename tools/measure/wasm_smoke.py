@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 """Run the WebAssembly acceptance checks.
 
-Source env/env.sh before use. The rcmake-api wasm_smoke example checks three
+Source env/env.sh before use. The wefti-api wasm_smoke example checks three
 generated targets, provenance, cancellation, try_compile, and a partial result
 on a denied process.
 Use --wasi-bin to run a prebuilt copy of that example.
@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BARE = "wasm32-unknown-unknown"
 WASI = "wasm32-wasip1"
 TARGETS = (BARE, WASI)
-FORBIDDEN = {"rcmake-store", "zstd", "rcmake-archive", "liblzma", "tz-system", "tzdb-zoneinfo"}
+FORBIDDEN = {"wefti-store", "zstd", "wefti-archive", "liblzma", "tz-system", "tzdb-zoneinfo"}
 NATIVE_PACKAGES = FORBIDDEN | {"zstd-safe", "zstd-sys", "liblzma-sys"}
 NODE = re.compile(r'^\W*([\w-]+) (?:v\d|feature "([^"]+)")')
 
@@ -35,8 +35,8 @@ NODE = re.compile(r'^\W*([\w-]+) (?:v\d|feature "([^"]+)")')
 def check_tree(output: str) -> str:
     """Check package and feature names in Cargo's normal dependency tree."""
     nodes = [match.groups() for line in output.splitlines() if (match := NODE.match(line))]
-    if ("rcmake-api", None) not in nodes:
-        raise ValueError("Cargo did not report the rcmake-api package.")
+    if ("wefti-api", None) not in nodes:
+        raise ValueError("Cargo did not report the wefti-api package.")
     blocked = {name for name, _ in nodes if name in NATIVE_PACKAGES}
     blocked.update(feature for _, feature in nodes if feature in FORBIDDEN)
     if blocked:
@@ -47,7 +47,7 @@ def check_tree(output: str) -> str:
 def check_smoke(output: str) -> str:
     """Require the success report that the pinned example emits after verification."""
     result = json.loads(output)
-    if not isinstance(result, dict) or result.get("schema") != "rcmake-wasm-smoke-v1":
+    if not isinstance(result, dict) or result.get("schema") != "wefti-wasm-smoke-v1":
         raise ValueError("Expected the wasm_smoke JSON report.")
     if (result.get("ok") is not True or result.get("targets") != ["core", "util", "app"]
             or result.get("provenance") != "-DCORE_API=1"
@@ -86,7 +86,7 @@ def run_gate(report: dict, args, env: dict[str, str], name: str, command: list[s
 
 
 def selection(target: str) -> list[str]:
-    return ["-p", "rcmake-api", "--no-default-features", "--target", target, "--locked"]
+    return ["-p", "wefti-api", "--no-default-features", "--target", target, "--locked"]
 
 
 def check_wasi(args, report: dict, env: dict[str, str], prerequisite: str | None) -> None:
