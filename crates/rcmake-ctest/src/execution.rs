@@ -41,6 +41,8 @@ pub(crate) struct ResultLine {
     pub(crate) skip_reason: Option<SkipReason>,
     pub(crate) regex_reason: Option<String>,
     pub(crate) snippet: Option<Box<std::path::PathBuf>>,
+    /// The reason that the result line shows after `***Failed`.
+    pub(crate) failure_reason: Option<FailureReason>,
 }
 
 impl ResultLine {
@@ -55,6 +57,7 @@ impl ResultLine {
             skip_reason: None,
             regex_reason: None,
             snippet: None,
+            failure_reason: None,
         }
     }
 
@@ -66,10 +69,29 @@ impl ResultLine {
     }
 }
 
+/// A reason that a test fails although its process exited normally.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FailureReason {
+    /// The test wrote a `GENERATED_RESOURCE_SPEC_FILE` that does not parse.
+    InvalidResourceSpec,
+}
+
+impl FailureReason {
+    /// Returns the text that the result line shows after `***Failed`.
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Self::InvalidResourceSpec => "Invalid resource spec file",
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum SkipReason {
     ReturnCode(i32),
     RegularExpression,
+    /// The test can never get its resources. With the `FAIL` action, the
+    /// status is not-run; with the `SKIP` action, the status is skipped.
+    Resources,
 }
 
 pub(crate) type Environment = BTreeMap<BString, BString>;

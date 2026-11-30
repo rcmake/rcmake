@@ -13,7 +13,7 @@
 //! - [`source`]: source packages (`CPackSourceConfig.cmake`) and staged-tree containment.
 //! - [`generators`] (`src/gen/`): generator registry, Linux (`DEB`, `RPM`), External,
 //!   macOS (`DragNDrop`, `Bundle`, `productbuild`), Windows (`NSIS`, `NSIS64`, `WIX`),
-//!   and cross-platform (`IFW`) package generators.
+//!   Android (`APK`), and cross-platform (`IFW`) package generators.
 
 #![forbid(unsafe_code)]
 

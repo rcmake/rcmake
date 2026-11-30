@@ -26,6 +26,8 @@ pub(crate) struct Report<'a> {
     color: bool,
     log_file: Option<PathBuf>,
     records: RefCell<BTreeMap<usize, TestRecord>>,
+    /// `true` when the run is a memory check, which names tests `MemCheck`.
+    memcheck: bool,
 }
 
 impl<'a> Report<'a> {
@@ -77,6 +79,7 @@ impl<'a> Report<'a> {
             total: plan.tests.len(),
             name_width,
             number_width,
+            memcheck: crate::memcheck::requested(invocation),
             label_summary: invocation.output.label_summary.unwrap_or(true),
             subproject_summary: invocation.output.subproject_summary.unwrap_or(true),
             capture,
@@ -184,10 +187,20 @@ impl<'a> Report<'a> {
                 ));
             }
         }
+        let kind = if self.memcheck {
+            "Memory check"
+        } else {
+            "Test"
+        };
         self.write(format_args!(
-            "Test project {}\n",
+            "{kind} project {}\n",
             path::from_native_cmake(path)
         ));
+    }
+
+    /// Returns the width of the test name column.
+    pub(crate) fn name_width(&self) -> usize {
+        self.name_width
     }
 
     pub(crate) fn jobserver_connected(&self) {
@@ -297,10 +310,17 @@ impl<'a> Report<'a> {
             && let Some(request) = request
             && let Some(command) = request.pipeline.first()
         {
-            self.write(format_args!(
-                "\n{}: Test command: {}",
-                test.number, command.program
-            ));
+            if self.memcheck {
+                self.write(format_args!(
+                    "\n{}: Memory check command: {}",
+                    test.number, command.program
+                ));
+            } else {
+                self.write(format_args!(
+                    "\n{}: Test command: {}",
+                    test.number, command.program
+                ));
+            }
             for arg in &command.args {
                 self.write(format_args!(" \"{arg}\""));
             }
@@ -374,10 +394,21 @@ impl<'a> Report<'a> {
         let signal = result.timeout_signal.map_or_else(String::new, |signal| {
             format!(" ({})", crate::timeout::signal_name(signal))
         });
+        let status = match (result.status, result.skip_reason, result.failure_reason) {
+            (Status::Skipped, Some(SkipReason::Resources), _) => {
+                "***Skipped (Resource error)".to_owned()
+            }
+            (Status::Failed, _, Some(reason)) => format!("***Failed  {}", reason.text()),
+            (status, _, _) => status_text(status).to_owned(),
+        };
+        let separator = match (result.status, result.skip_reason, result.failure_reason) {
+            (Status::Skipped, Some(SkipReason::Resources), _) | (Status::Failed, _, Some(_)) => "",
+            _ => " ",
+        };
         self.write(format_args!(
-            "{progress} Test {number:>width$}: {} {dots}{}{signal} {:>6.2} sec\n",
+            "{progress} {} {number:>width$}: {} {dots}{status}{signal}{separator}{:>6.2} sec\n",
+            if self.memcheck { "MemCheck" } else { "Test" },
             test.name,
-            status_text(result.status),
             result.elapsed.as_secs_f64(),
             width = self.number_width + 1,
         ));
@@ -386,6 +417,31 @@ impl<'a> Report<'a> {
             self.emit(Stream::Stdout, &result.output);
             self.end_output_line(&result.output);
             self.emit(Stream::Stdout, b"\n");
+        }
+    }
+
+    /// Records the resource variables that a test gets for `Test.xml`.
+    pub(crate) fn resources(&self, test: &PlannedTest, variables: &[(BString, BString)]) {
+        if self.capture {
+            let mut records = self.records.borrow_mut();
+            records.entry(test.number).or_default().resource_environment = Some(
+                variables
+                    .iter()
+                    .map(|(name, value)| [name.as_slice(), b"=", value.as_slice()].concat().into())
+                    .collect(),
+            );
+        }
+    }
+
+    /// Writes an error message line to standard error.
+    pub(crate) fn error(&self, message: &str) {
+        self.emit(Stream::Stderr, format!("{message}\n").as_bytes());
+    }
+
+    /// Reports the spec file that the generator test wrote, in verbose mode.
+    pub(crate) fn generated_spec(&self, file: &BString) {
+        if self.options.verbose && !self.options.quiet {
+            self.write(format_args!("Using generated resource spec file {file}\n"));
         }
     }
 
@@ -436,6 +492,7 @@ impl<'a> Report<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn summary(
         &self,
         plan: &Plan,
@@ -444,6 +501,7 @@ impl<'a> Report<'a> {
         dir: &Path,
         dashboard: bool,
         subprojects: &BString,
+        show_project: bool,
     ) {
         let mut counted = 0;
         let mut failed = 0;
@@ -485,10 +543,12 @@ impl<'a> Report<'a> {
         if self.label_summary || self.subproject_summary {
             self.label_summary(plan, statuses, subprojects);
         }
-        self.write(format_args!(
-            "\nTotal Test time (real) = {:>6.2} sec\n",
-            elapsed.as_secs_f64()
-        ));
+        if !(self.memcheck && !show_project) {
+            self.write(format_args!(
+                "\nTotal Test time (real) = {:>6.2} sec\n",
+                elapsed.as_secs_f64()
+            ));
+        }
         if skipped {
             self.write(format_args!("\nThe following tests did not run:\n"));
             self.status_list(plan, statuses, |status| {
@@ -676,6 +736,8 @@ pub(crate) struct TestRecord {
     pub(crate) timeout_signal: Option<rcmake_host::TimeoutSignal>,
     pub(crate) skip_reason: Option<SkipReason>,
     pub(crate) snippet: Option<Box<PathBuf>>,
+    /// The `NAME=value` resource variables of the test, when a spec file is in use.
+    pub(crate) resource_environment: Option<Vec<BString>>,
 }
 
 pub(crate) fn labels(test: &PlannedTest) -> BTreeSet<BString> {

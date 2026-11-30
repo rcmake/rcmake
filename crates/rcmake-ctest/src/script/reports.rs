@@ -64,6 +64,7 @@ pub(super) fn ctest_coverage(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult
                 labels: &args.labels(b"LABELS"),
                 append: args.flag(b"APPEND"),
                 log: verbose() && !args.flag(b"QUIET"),
+                verbose: verbose() && !args.flag(b"QUIET"),
             },
         )
         .map_err(error)?;

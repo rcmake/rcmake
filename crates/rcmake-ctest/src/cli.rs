@@ -46,6 +46,9 @@ pub(crate) struct Script {
 #[derive(Debug, Default)]
 pub(crate) struct Invocation {
     pub(crate) options: CtestOptions,
+    /// The memory check commands and ignore list of a `ctest_memcheck()` call.
+    /// When `None`, they come from `CTestCustom.cmake`.
+    pub(crate) memcheck_custom: Option<crate::memcheck::Custom>,
     pub(crate) command: Vec<BString>,
     pub(crate) selection: SelectionOptions,
     pub(crate) execution: TestExecution,
@@ -575,7 +578,7 @@ pub(crate) fn number_prefix(raw: &[u8]) -> Option<f64> {
         .or_else(|| candidate.split_once(['e', 'E'])?.0.parse().ok())
 }
 
-fn parse_stop_time(raw: &[u8]) -> Option<u32> {
+pub(crate) fn parse_stop_time(raw: &[u8]) -> Option<u32> {
     let (hour, rest) = std::str::from_utf8(raw).ok()?.split_once(':')?;
     let (minute, second) = rest.split_once(':').unwrap_or((rest, "0"));
     let (hour, minute, second): (u32, u32, u32) = (

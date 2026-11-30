@@ -129,6 +129,9 @@ fn testcase(xml: &mut String, test: &PlannedTest, status: Status, record: &TestR
 
 pub(crate) fn completion(status: Status, record: &TestRecord) -> String {
     match status {
+        Status::NotRun if matches!(record.skip_reason, Some(SkipReason::Resources)) => {
+            "Insufficient resources".into()
+        }
         Status::Passed => "Completed".into(),
         Status::Failed => "Failed".into(),
         Status::Timeout => "Timeout".into(),
@@ -151,6 +154,7 @@ pub(crate) fn completion(status: Status, record: &TestRecord) -> String {
         Status::Skipped => match record.skip_reason {
             Some(SkipReason::ReturnCode(code)) => format!("SKIP_RETURN_CODE={code}"),
             Some(SkipReason::RegularExpression) => "SKIP_REGULAR_EXPRESSION_MATCHED".into(),
+            Some(SkipReason::Resources) => "SKIP_INSUFFICIENT_RESOURCES".into(),
             None => "Skipped".into(),
         },
     }

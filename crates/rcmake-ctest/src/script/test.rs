@@ -14,34 +14,84 @@ use crate::cli::{self, Invocation};
 use crate::dart::{Dashboard, Tag};
 use crate::{CtestError, CtestOptions, runner::run_tests_with_dashboard};
 
+/// The keywords with a value that `ctest_test()` and `ctest_memcheck()` accept.
+const TEST_KEYS: &[&[u8]] = &[
+    b"INCLUDE",
+    b"EXCLUDE",
+    b"INCLUDE_LABEL",
+    b"EXCLUDE_LABEL",
+    b"EXCLUDE_FIXTURE",
+    b"EXCLUDE_FIXTURE_SETUP",
+    b"EXCLUDE_FIXTURE_CLEANUP",
+    b"INCLUDE_FROM_FILE",
+    b"EXCLUDE_FROM_FILE",
+    b"COVERAGE_TOOL",
+    b"PARALLEL_LEVEL",
+    b"PRESET",
+    b"PRESETS_FILE",
+    b"OUTPUT_JUNIT",
+    b"REPEAT",
+    b"RESOURCE_SPEC_FILE",
+    b"TEST_LOAD",
+    b"START",
+    b"END",
+    b"STRIDE",
+    b"SCHEDULE_RANDOM",
+    b"STOP_TIME",
+];
+
+/// The memory check settings and the script variables that set them.
+const MEMCHECK_VARIABLES: &[(&[u8], &[u8])] = &[
+    (b"MemoryCheckType", b"CTEST_MEMORYCHECK_TYPE"),
+    (
+        b"MemoryCheckSanitizerOptions",
+        b"CTEST_MEMORYCHECK_SANITIZER_OPTIONS",
+    ),
+    (b"MemoryCheckCommand", b"CTEST_MEMORYCHECK_COMMAND"),
+    (
+        b"MemoryCheckCommandOptions",
+        b"CTEST_MEMORYCHECK_COMMAND_OPTIONS",
+    ),
+    (
+        b"MemoryCheckSuppressionFile",
+        b"CTEST_MEMORYCHECK_SUPPRESSIONS_FILE",
+    ),
+];
+
+/// Runs the memory check step: `ctest_memcheck(...)`.
+///
+/// It takes the `ctest_test()` arguments and `DEFECT_COUNT <var>`, which
+/// receives the number of defects that the memory checker found.
+pub(super) fn ctest_memcheck(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
+    let keys: Vec<&[u8]> = TEST_KEYS
+        .iter()
+        .copied()
+        .chain([b"DEFECT_COUNT".as_slice()])
+        .collect();
+    with_capture(
+        cx,
+        args,
+        &keys,
+        &[b"STOP_ON_FAILURE", b"APPEND"],
+        |cx, args| run_handler(cx, args, true),
+    )
+}
+
 pub(super) fn ctest_test(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
     with_capture(
         cx,
         args,
-        &[
-            b"INCLUDE",
-            b"EXCLUDE",
-            b"INCLUDE_LABEL",
-            b"EXCLUDE_LABEL",
-            b"EXCLUDE_FIXTURE",
-            b"EXCLUDE_FIXTURE_SETUP",
-            b"EXCLUDE_FIXTURE_CLEANUP",
-            b"INCLUDE_FROM_FILE",
-            b"EXCLUDE_FROM_FILE",
-            b"COVERAGE_TOOL",
-            b"PARALLEL_LEVEL",
-            b"PRESET",
-            b"PRESETS_FILE",
-            b"OUTPUT_JUNIT",
-            b"REPEAT",
-            b"TEST_LOAD",
-        ],
+        TEST_KEYS,
         &[b"STOP_ON_FAILURE", b"APPEND"],
-        run_test,
+        |cx, args| run_handler(cx, args, false),
     )
 }
 
-fn run_test(cx: &mut Cx<'_>, args: &Arguments<'_>) -> Result<HandlerResult, CmdError> {
+fn run_handler(
+    cx: &mut Cx<'_>,
+    args: &Arguments<'_>,
+    memcheck: bool,
+) -> Result<HandlerResult, CmdError> {
     let previous = prior_start();
     let build = directory(
         cx,
@@ -60,13 +110,39 @@ fn run_test(cx: &mut Cx<'_>, args: &Arguments<'_>) -> Result<HandlerResult, CmdE
             })
         })
         .ok_or_else(|| error("requires a dashboard script session"))?;
-    let invocation = test_invocation(cx, args, host.as_ref(), settings, previous.as_ref(), &build)?;
+    let mut invocation =
+        test_invocation(cx, args, host.as_ref(), settings, previous.as_ref(), &build)?;
+    if memcheck {
+        invocation.actions = vec!["memcheck".into()];
+        let mut read = |name: &[u8]| {
+            let value = cx.var_or_empty(name);
+            crate::discovery::split_commands(cx, &value)
+                .ok_or_else(|| error(format!("cannot split the {} commands", BString::from(name))))
+        };
+        let pre = read(b"CTEST_CUSTOM_PRE_MEMCHECK")?;
+        let post = read(b"CTEST_CUSTOM_POST_MEMCHECK")?;
+        invocation.memcheck_custom = Some(crate::memcheck::Custom {
+            pre,
+            post,
+            ignore: rcmake_base::list::split(
+                &cx.var_or_empty(b"CTEST_CUSTOM_MEMCHECK_IGNORE"),
+                rcmake_base::list::Empty::Drop,
+            ),
+        });
+    }
     let _environment = crate::PresetEnvironment::apply(host.as_ref(), &invocation.environment);
-    let configuration = configuration(
+    let mut configuration = configuration(
         cx,
         &build,
         previous.as_ref().map(|start| start.source.as_path()),
     )?;
+    if memcheck {
+        for &(key, variable) in MEMCHECK_VARIABLES {
+            if cx.var_defined(variable) {
+                configuration.set(key, &cx.var_or_empty(variable));
+            }
+        }
+    }
     let tag = match previous.filter(|start| start.build == build) {
         Some(start) => start.tag,
         None => Tag::read(host.as_ref(), &build).map_err(|err| error(err.to_string()))?,
@@ -85,15 +161,36 @@ fn run_test(cx: &mut Cx<'_>, args: &Arguments<'_>) -> Result<HandlerResult, CmdE
             cx.set_fatal();
             return Err(CmdError::Reported);
         }
+        Err(CtestError::Memcheck { message, error }) => {
+            host.write_out(Stream::Stderr, format!("{message}\n").as_bytes());
+            return Ok(HandlerResult {
+                code: -1,
+                capture_error: error,
+            });
+        }
+        Err(CtestError::Resource(message)) => {
+            host.write_out(Stream::Stderr, format!("{message}\n").as_bytes());
+            return Ok(HandlerResult {
+                code: -1,
+                capture_error: false,
+            });
+        }
         Err(failure) => return Err(error(failure.to_string())),
     };
     if run.no_tests && !invocation.options.ignore_no_tests && !args.flag(b"RETURN_VALUE") {
         cx.set_fatal();
         return Err(CmdError::Reported);
     }
+    let mut capture_error = run.start_error;
+    if let Some((defects, errors)) = run.memcheck {
+        capture_error |= errors;
+        if let Some(variable) = args.value(b"DEFECT_COUNT") {
+            cx.set_var(variable, defects.to_string().into());
+        }
+    }
     Ok(HandlerResult {
         code: if run.outcome.exit_code == 0 { 0 } else { -1 },
-        capture_error: run.start_error,
+        capture_error,
     })
 }
 
@@ -210,8 +307,30 @@ fn test_invocation(
     if let Some(file) = args.value(b"EXCLUDE_FROM_FILE") {
         invocation.selection.exclude_from_file = Some(path::to_native(file));
     }
+    let range = [b"START".as_slice(), b"END", b"STRIDE"]
+        .map(|key| args.value(key).cloned().unwrap_or_default());
+    if range.iter().any(|value| !value.is_empty()) {
+        invocation.selection.indices = Some(crate::selection::IndexSource::Argument(
+            range.join(b",".as_slice()).into(),
+        ));
+    }
+    if let Some(random) = args.value(b"SCHEDULE_RANDOM") {
+        invocation.execution.schedule_random = Some(rcmake_base::truth::is_on(random));
+    }
+    if let Some(stop) = args.value(b"STOP_TIME") {
+        invocation.stop_time = cli::parse_stop_time(stop);
+    }
     invocation.coverage_tool = args.value(b"COVERAGE_TOOL").cloned();
     invocation.execution.no_tests_action = settings.no_tests_action;
+    invocation.execution.resource_spec_file = args
+        .value(b"RESOURCE_SPEC_FILE")
+        .filter(|file| !file.is_empty())
+        .cloned()
+        .or_else(|| {
+            cx.var(b"CTEST_RESOURCE_SPEC_FILE")
+                .filter(|file| !file.is_empty())
+        })
+        .or(settings.resource_spec_file);
     invocation.execution.interactive_debugging = settings.interactive_debugging.or(Some(false));
     invocation.output.max_passed_test_output_size =
         parse_output_limit(cx, b"CTEST_CUSTOM_MAXIMUM_PASSED_TEST_OUTPUT_SIZE");

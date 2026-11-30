@@ -10,9 +10,10 @@ use rcmake_host::{CommandSpec, Host, Input, Output, ReadRange, RunRequest, path:
 use rcmake_presets::{RepeatMode, TestRepeat};
 
 use crate::cli::Invocation;
-use crate::execution::{self, ResultLine, Status};
+use crate::execution::{self, ResultLine, SkipReason, Status};
 use crate::jobserver::{Event, Tokens};
 use crate::reporting::Report;
+use crate::resources::{ErrorAction, Resources};
 use crate::selection::{Plan, PlannedTest};
 use crate::{CtestError, CtestOptions, state};
 
@@ -635,6 +636,8 @@ fn invariant_error() -> CtestError {
 pub(crate) struct RunConfig<'a> {
     pub(crate) deadline: Option<Duration>,
     pub(crate) coverage_tool: &'a [u8],
+    /// The program that merges the `.profraw` files of a test.
+    pub(crate) coverage_merge: &'a [u8],
     pub(crate) interactive_debugging: bool,
 }
 
@@ -649,11 +652,18 @@ pub(crate) fn run(
     plan: &Plan,
     report: &Report<'_>,
     config: &RunConfig<'_>,
+    mut memcheck: Option<&mut crate::memcheck::Session>,
 ) -> Result<Vec<Option<Status>>, CtestError> {
     let deadline = config.deadline;
     let coverage_tool = config.coverage_tool;
     let interactive_debugging = config.interactive_debugging;
     let options = &invocation.options;
+    let mut pool = Resources::new(
+        host,
+        dir,
+        plan,
+        invocation.execution.resource_spec_file.as_ref(),
+    )?;
     let (send, receive) = mpsc::channel::<Event<Attempt>>();
     let mut tokens = Tokens::connect(host, send.clone());
     if tokens.is_some() {
@@ -693,7 +703,6 @@ pub(crate) fn run(
     let mut load = 0;
     let mut runs = vec![0; plan.tests.len()];
 
-    let memcheck = crate::memcheck::Session::start(host, dir, invocation)?;
     let instrument = crate::instrumentation::Recorder::open(host, dir, options.config.as_ref())?;
     let instrument = instrument.as_ref();
     thread::scope(|scope| -> Result<(), CtestError> {
@@ -734,7 +743,7 @@ pub(crate) fn run(
                     .ready
                     .ordered
                     .iter()
-                    .find(|&&(_, id)| running.fits(&resources[id], spare))
+                    .find(|&&(_, id)| running.fits(&resources[id], spare) && pool.can_start(id))
                 {
                     if let Some(tokens) = &mut tokens
                         && !tokens.try_acquire()
@@ -750,80 +759,115 @@ pub(crate) fn run(
                     let test = &plan.tests[id];
                     runs[id] += 1;
                     let run = scheduler.repetition.numbered_run(id, runs[id]);
-                    let result = match prepare(
-                        host,
-                        options,
-                        plan,
-                        &scheduler.statuses,
-                        test,
-                        interactive_debugging,
-                    ) {
-                        Ok(mut request) => {
-                            if let Some(memcheck) = &memcheck {
-                                memcheck.apply(&mut request, test.number);
+                    let refusal = pool.refusal(id);
+                    let result = if let Some(refusal) = refusal {
+                        report.start(test, None, run);
+                        let status = match refusal.action {
+                            ErrorAction::Fail => {
+                                report.error(&refusal.message);
+                                Status::NotRun
                             }
-                            if coverage_tool == b"LLVM-COV" {
-                                let name = test.name.to_string().replace(['/', '\\'], "_");
-                                let profile = rcmake_host::path::from_native_cmake(
-                                    &dir.join(format!("{name}_%p.profraw")),
-                                );
-                                request.env.retain(|(name, _)| name != "LLVM_PROFILE_FILE");
-                                request.env.push(("LLVM_PROFILE_FILE".into(), profile));
-                            }
-                            report.start(test, Some(&request), run);
-                            let send = send.clone();
-                            let repeat = scheduler.repetition.individual(id);
-                            let worker_request = request.clone();
-                            let worker = thread::Builder::new().spawn_scoped(scope, move || {
-                                let result =
-                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                        run_attempts(
-                                            host,
-                                            test,
-                                            worker_request,
-                                            instrument,
-                                            repeat,
-                                            deadline,
-                                            |result, again| {
-                                                send.send(Event::Done(Attempt {
-                                                    id,
-                                                    result,
-                                                    again,
-                                                }))
-                                                .is_ok()
-                                            },
-                                        );
-                                    }));
-                                if result.is_err() {
-                                    let _ = send.send(Event::Done(Attempt {
-                                        id,
-                                        again: false,
-                                        result: ResultLine::not_run(
-                                            "The test worker stopped unexpectedly.",
-                                        ),
-                                    }));
-                                }
-                            });
-                            match worker {
-                                Ok(_) => {
-                                    running.start(&resources[id]);
-                                    budget = Some(
-                                        budget
-                                            .unwrap_or_default()
-                                            .checked_sub(resources[id].slots)
-                                            .ok_or_else(invariant_error)?,
-                                    );
-                                    requests.insert(id, request);
-                                    continue;
-                                }
-                                Err(error) => ResultLine::not_run(format!(
-                                    "Cannot start test worker: {error}"
-                                )),
-                            }
+                            ErrorAction::Skip => Status::Skipped,
+                        };
+                        ResultLine {
+                            skip_reason: Some(SkipReason::Resources),
+                            ..ResultLine::new(status)
                         }
-                        Err(result) => {
-                            report.start(test, None, run);
-                            result
+                    } else {
+                        match prepare(
+                            host,
+                            options,
+                            plan,
+                            &scheduler.statuses,
+                            test,
+                            interactive_debugging,
+                        ) {
+                            Ok(mut request) => {
+                                if let Some(memcheck) = &memcheck {
+                                    memcheck.apply(host, &mut request, test.number);
+                                }
+                                match pool.start(id) {
+                                    Some(variables) => {
+                                        request.env.retain(|(name, _)| {
+                                            !variables.iter().any(|(variable, _)| variable == name)
+                                        });
+                                        request.env.extend(variables.iter().cloned());
+                                        report.resources(test, &variables);
+                                    }
+                                    None => request
+                                        .env
+                                        .retain(|(name, _)| name != "CTEST_RESOURCE_GROUP_COUNT"),
+                                }
+                                if coverage_tool == b"LLVM-COV" {
+                                    let stem = crate::llvm_coverage::profile_stem(&test.name);
+                                    let profile = crate::llvm_coverage::profile_pattern(
+                                        &test.directory,
+                                        &stem,
+                                    );
+                                    crate::llvm_coverage::clean_test(host, &test.directory, &stem);
+                                    request.env.retain(|(name, _)| name != "LLVM_PROFILE_FILE");
+                                    request.env.push(("LLVM_PROFILE_FILE".into(), profile));
+                                }
+                                report.start(test, Some(&request), run);
+                                let send = send.clone();
+                                let repeat = scheduler.repetition.individual(id);
+                                let worker_request = request.clone();
+                                let worker =
+                                    thread::Builder::new().spawn_scoped(scope, move || {
+                                        let result = std::panic::catch_unwind(
+                                            std::panic::AssertUnwindSafe(|| {
+                                                run_attempts(
+                                                    host,
+                                                    test,
+                                                    worker_request,
+                                                    instrument,
+                                                    repeat,
+                                                    deadline,
+                                                    |result, again| {
+                                                        send.send(Event::Done(Attempt {
+                                                            id,
+                                                            result,
+                                                            again,
+                                                        }))
+                                                        .is_ok()
+                                                    },
+                                                );
+                                            }),
+                                        );
+                                        if result.is_err() {
+                                            let _ = send.send(Event::Done(Attempt {
+                                                id,
+                                                again: false,
+                                                result: ResultLine::not_run(
+                                                    "The test worker stopped unexpectedly.",
+                                                ),
+                                            }));
+                                        }
+                                    });
+                                match worker {
+                                    Ok(_) => {
+                                        running.start(&resources[id]);
+                                        budget = Some(
+                                            budget
+                                                .unwrap_or_default()
+                                                .checked_sub(resources[id].slots)
+                                                .ok_or_else(invariant_error)?,
+                                        );
+                                        requests.insert(id, request);
+                                        continue;
+                                    }
+                                    Err(error) => {
+                                        pool.finish(id);
+                                        ResultLine::not_run(format!(
+                                            "Cannot start test worker: {error}"
+                                        ))
+                                    }
+                                }
+                            }
+                            Err(result) => {
+                                report.start(test, None, run);
+                                result
+                            }
                         }
                     };
                     if let Some(tokens) = &mut tokens {
@@ -889,12 +933,33 @@ pub(crate) fn run(
                 }
             };
             let test = &plan.tests[id];
+            let mut result = result;
+            let generated = generated_spec(host, dir, &mut pool, id, test, &mut result);
+            if !again && coverage_tool == b"LLVM-COV" && requests.contains_key(&id) {
+                let stem = crate::llvm_coverage::profile_stem(&test.name);
+                if let Err(message) = crate::llvm_coverage::merge_test(
+                    host,
+                    &test.directory,
+                    &stem,
+                    config.coverage_merge,
+                ) {
+                    crate::llvm_coverage::report_error(host, &message);
+                }
+            }
+            if !again && let Some(memcheck) = memcheck.as_deref_mut() {
+                memcheck.finish_test(host, test, requests.get(&id), &mut result);
+            }
             state.record(test, &result, requests.get(&id))?;
             let progress = match scheduler.repetition.individual(id) {
                 Some(repeat) if repeat.mode == RepeatMode::UntilFail => runs[id] == repeat.count,
                 _ => runs[id] == 1 || scheduler.repetition.group_of[id].is_some(),
             };
             report.finish(test, &result, progress.then_some(scheduler.completed + 1));
+            match generated {
+                Some(Ok(file)) => report.generated_spec(&file),
+                Some(Err(message)) => report.error(&message),
+                None => {}
+            }
             if again {
                 runs[id] += 1;
                 report.start(
@@ -906,6 +971,7 @@ pub(crate) fn run(
             }
             if requests.remove(&id).is_some() {
                 running.finish(&resources[id])?;
+                pool.finish(id);
                 if let Some(tokens) = &mut tokens {
                     tokens.release();
                 }
@@ -944,11 +1010,41 @@ pub(crate) fn run(
     if !rcmake_instrument::interrupt::is_interrupted() {
         state.finish(plan, &scheduler.statuses)?;
         state::clear_checkpoint(host, dir)?;
-        if let Some(memcheck) = memcheck {
-            memcheck.finish(host, dir, options.quiet)?;
-        }
     }
     Ok(scheduler.statuses)
+}
+
+/// Loads the spec file that the test `id` generates, after the test ran.
+///
+/// A spec file that cannot be read makes the test fail with the reason
+/// `Invalid resource spec file`. Returns the file on success, the error
+/// message on failure, and `None` for other tests.
+fn generated_spec(
+    host: &dyn Host,
+    dir: &Path,
+    pool: &mut Resources,
+    id: usize,
+    test: &PlannedTest,
+    result: &mut ResultLine,
+) -> Option<Result<BString, String>> {
+    let file = pool.generated_file(id)?.clone();
+    if matches!(result.status, Status::NotRun | Status::Disabled) {
+        return None;
+    }
+    match pool.load_generated(host, dir, id) {
+        Ok(()) => Some(Ok(file)),
+        Err(message) => {
+            if result.exit_code.is_some() && result.status != Status::Skipped {
+                if truth::is_on(test.property(b"WILL_FAIL")) {
+                    result.status = Status::Passed;
+                } else {
+                    result.status = Status::Failed;
+                    result.failure_reason = Some(execution::FailureReason::InvalidResourceSpec);
+                }
+            }
+            Some(Err(message))
+        }
+    }
 }
 
 #[allow(

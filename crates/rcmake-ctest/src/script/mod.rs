@@ -47,6 +47,7 @@ struct Settings {
     selection: crate::selection::SelectionOptions,
     interactive_debugging: Option<bool>,
     no_tests_action: Option<rcmake_presets::NoTestsAction>,
+    resource_spec_file: Option<BString>,
     include_labels: Vec<BString>,
     exclude_labels: Vec<BString>,
     definitions: BTreeMap<BString, BString>,
@@ -105,6 +106,7 @@ pub(crate) fn run_script(
         selection: invocation.selection.clone(),
         interactive_debugging: invocation.execution.interactive_debugging,
         no_tests_action: invocation.execution.no_tests_action,
+        resource_spec_file: invocation.execution.resource_spec_file.clone(),
         include_labels: invocation.options.include_labels.clone(),
         exclude_labels: invocation.options.exclude_labels.clone(),
         overrides: invocation.overwrite_configuration_file.clone(),
@@ -330,6 +332,7 @@ fn register(registry: &mut Registry) {
         ("ctest_upload", reports::ctest_upload),
         ("ctest_read_custom_files", ctest_read_custom_files),
         ("ctest_test", test::ctest_test),
+        ("ctest_memcheck", test::ctest_memcheck),
         ("ctest_empty_binary_directory", ctest_empty_binary_directory),
         ("ctest_run_script", ctest_run_script),
     ] {

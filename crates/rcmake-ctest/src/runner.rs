@@ -26,6 +26,8 @@ pub(crate) struct TestRunOutcome {
     pub(crate) outcome: CtestOutcome,
     pub(crate) start_error: bool,
     pub(crate) no_tests: bool,
+    /// The defect count of a memory check run, and `true` if it reported an error.
+    pub(crate) memcheck: Option<(u64, bool)>,
 }
 
 pub(crate) fn run_tests_with_dashboard(
@@ -237,7 +239,9 @@ impl TestRun<'_> {
         let dir = &self.dir;
         let invocation = self.invocation;
         let options = &invocation.options;
-        let mut tests = match discovery::load(Arc::clone(self.host), dir, options.config.as_ref()) {
+        let loaded =
+            discovery::load_with_settings(Arc::clone(self.host), dir, options.config.as_ref());
+        let (mut tests, testfile) = match loaded {
             Err(error @ CtestError::Load(_)) if show_project && !json_only && !options.quiet => {
                 host.write_out(
                     Stream::Stdout,
@@ -251,6 +255,17 @@ impl TestRun<'_> {
             }
             result => result?,
         };
+        if crate::memcheck::requested(invocation) {
+            let ignore = match &invocation.memcheck_custom {
+                Some(custom) => custom.ignore.clone(),
+                None => {
+                    discovery::custom_commands(Arc::clone(self.host), dir)?
+                        .memcheck
+                        .ignore
+                }
+            };
+            tests.retain(|test| !ignore.contains(&test.name));
+        }
         if let Some(args) = &invocation.execution.test_passthrough_arguments {
             for test in &mut tests {
                 test.command.args.extend_from_slice(args);
@@ -276,6 +291,7 @@ impl TestRun<'_> {
         } else {
             selection::plan(tests, options)?
         };
+        plan.testfile = testfile;
         plan.test_file_read = ["CTestTestfile.cmake", "DartTestfile.txt"]
             .iter()
             .any(|name| host.metadata(&dir.join(name), Follow::Yes).is_ok());
@@ -318,8 +334,23 @@ impl TestRun<'_> {
             .coverage_tool
             .as_ref()
             .unwrap_or(&configuration.coverage_tool);
-        let custom = discovery::custom_commands(Arc::clone(self.host), dir)?;
-        run_custom_commands(host, dir, custom.before, options.quiet)?;
+        let mut custom = discovery::custom_commands(Arc::clone(self.host), dir)?;
+        let show_project = dashboard.is_none_or(|dashboard| dashboard.show_project);
+        let mut memcheck = crate::memcheck::Session::start(
+            host,
+            dir,
+            invocation,
+            configuration,
+            options.quiet || !show_project,
+        )?;
+        if memcheck.is_some() {
+            if let Some(overrides) = &invocation.memcheck_custom {
+                custom.memcheck = overrides.clone();
+            }
+            run_memcheck_commands(host, dir, &custom.memcheck.pre, "pre")?;
+        } else {
+            run_custom_commands(host, dir, std::mem::take(&mut custom.before), options.quiet)?;
+        }
         let (interactive_debugging, _debug_environment) =
             self.debug_environment(dashboard.is_some());
         report.check_dependency_graph();
@@ -332,8 +363,10 @@ impl TestRun<'_> {
             &schedule::RunConfig {
                 deadline,
                 coverage_tool,
+                coverage_merge: &configuration.coverage_merge_executable,
                 interactive_debugging,
             },
+            memcheck.as_mut(),
         )?;
         let elapsed = host.monotonic().saturating_sub(started);
         report.summary(
@@ -343,8 +376,21 @@ impl TestRun<'_> {
             dir,
             write_dashboard,
             &configuration.labels_for_subprojects,
+            show_project,
         );
-        run_custom_commands(host, dir, custom.after, options.quiet)?;
+        let mut defects = None;
+        if let Some(session) = memcheck {
+            let times = crate::memcheck::Times {
+                started: wall_clock_start,
+                ended: host.now(),
+                elapsed,
+            };
+            let summary = session.finish(host, dashboard, &times, report.name_width())?;
+            defects = Some((summary.defect_count, summary.has_errors));
+            run_memcheck_commands(host, dir, &custom.memcheck.post, "post")?;
+        } else {
+            run_custom_commands(host, dir, custom.after, options.quiet)?;
+        }
         let records = report.records();
         let reports = dart::TestRun {
             plan,
@@ -354,7 +400,9 @@ impl TestRun<'_> {
             elapsed,
             output: &invocation.output,
         };
-        self.finish(&reports, dashboard, junit)
+        let mut outcome = self.finish(&reports, dashboard, junit)?;
+        outcome.memcheck = defects;
+        Ok(outcome)
     }
 
     fn configuration(&self) -> Result<dart::Configuration, CtestError> {
@@ -437,15 +485,18 @@ impl TestRun<'_> {
         junit: Option<&BString>,
     ) -> Result<TestRunOutcome, CtestError> {
         let junit_failed = self.write_junit(report, dashboard, junit)?;
-        if let Some(dashboard) = dashboard
-            && !crate::memcheck::requested(self.invocation)
-        {
-            dart::write_test_xml(self.host.as_ref(), dashboard, report).map_err(|source| {
-                CtestError::Access {
+        if let Some(dashboard) = dashboard {
+            let name = if crate::memcheck::requested(self.invocation) {
+                "DynamicAnalysis-Test.xml"
+            } else {
+                "Test.xml"
+            };
+            dart::write_test_xml(self.host.as_ref(), dashboard, report, name).map_err(
+                |source| CtestError::Access {
                     path: dashboard.directory.join("Testing"),
                     source,
-                }
-            })?;
+                },
+            )?;
         }
         let no_tests = report
             .statuses
@@ -478,6 +529,7 @@ impl TestRun<'_> {
             outcome,
             start_error,
             no_tests,
+            memcheck: None,
         })
     }
 
@@ -530,6 +582,45 @@ impl TestRun<'_> {
         }
         Ok(false)
     }
+}
+
+/// Runs the `CTEST_CUSTOM_<PRE|POST>_MEMCHECK` commands.
+///
+/// # Errors
+///
+/// Returns [`CtestError::Memcheck`] with the CTest messages when a command
+/// does not run or exits with a code other than zero.
+fn run_memcheck_commands(
+    host: &dyn Host,
+    dir: &Path,
+    commands: &[(BString, rcmake_host::CommandSpec)],
+    stage: &str,
+) -> Result<(), CtestError> {
+    for (text, command) in commands {
+        let result = script::run_process(
+            host,
+            dir.to_path_buf(),
+            command.program.clone(),
+            command.args.clone(),
+            host.env_all(),
+            false,
+        );
+        let passed = result.is_ok_and(|result| {
+            matches!(
+                result.results.as_slice(),
+                [rcmake_host::ProcessResult::Exited(0)]
+            )
+        });
+        if !passed {
+            return Err(CtestError::Memcheck {
+                message: format!(
+                    "Problem running command: {text}\nProblem executing {stage}-memcheck command(s)."
+                ),
+                error: true,
+            });
+        }
+    }
+    Ok(())
 }
 
 fn run_custom_commands(

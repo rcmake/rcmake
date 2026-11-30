@@ -53,6 +53,7 @@ pub(super) fn run(
             labels: &[],
             append: false,
             log: !invocation.options.quiet,
+            verbose: invocation.options.verbose && !invocation.options.quiet,
         },
     )
 }
@@ -65,7 +66,12 @@ pub(crate) struct Options<'a> {
     pub(crate) labels: &'a [BString],
     pub(crate) append: bool,
     pub(crate) log: bool,
+    /// Print each processed file, as `ctest -V` does.
+    pub(crate) verbose: bool,
 }
+
+/// Largest number of files in one `CoverageLog-<N>.xml` file.
+const FILES_PER_LOG: usize = 100;
 
 type SourceLabels = BTreeMap<PathBuf, BTreeSet<BString>>;
 type Coverage = BTreeMap<PathBuf, BTreeMap<u32, u64>>;
@@ -105,6 +111,19 @@ pub(crate) fn collect(
                 }
             }
         }
+    }
+    match crate::llvm_coverage::export(
+        host,
+        options.build,
+        &config.coverage_merge_executable,
+        &config.coverage_data_executable,
+    ) {
+        Ok(reports) => {
+            for report in reports {
+                saw_data |= merge_lcov(host, options, &report, &mut coverage);
+            }
+        }
+        Err(message) => crate::llvm_coverage::report_error(host, &message),
     }
     if !saw_data {
         if options.log && !failed {
@@ -275,6 +294,33 @@ fn parse_gcov(
     }
 }
 
+/// Adds the LCOV records of one `llvm-cov export` run to `coverage`.
+///
+/// A source file that already has coverage keeps its data, as CTest reads
+/// only the first record of each file. Returns `true` if a file was added.
+fn merge_lcov(
+    host: &dyn Host,
+    options: &Options<'_>,
+    report: &[u8],
+    coverage: &mut Coverage,
+) -> bool {
+    let mut added = false;
+    for file in crate::llvm_coverage::parse_lcov(report) {
+        let Some(source) = coverage_source(host, options, options.build, &file.source) else {
+            continue;
+        };
+        if coverage.get(&source).is_some_and(|lines| !lines.is_empty()) {
+            continue;
+        }
+        let lines = coverage.entry(source).or_default();
+        for (number, hits) in file.lines {
+            lines.insert(number, hits);
+        }
+        added = true;
+    }
+    added
+}
+
 fn coverage_source(
     host: &dyn Host,
     options: &Options<'_>,
@@ -403,10 +449,40 @@ fn write_report(
         format!(" ChangeId=\"{}\"", escape(&config.change_id, true))
     };
     let date = |time| crate::reporting::format_date(host, time, true, "%b %d %H:%M GMT");
-    let mut xml = format!(
+    let mut header = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Site BuildName=\"{build}\" BuildStamp=\"{stamp}\" Name=\"{site}\" Generator=\"ctest-{version}\"{append}{change_id}>\n"
     );
-    dart::write_subprojects(&mut xml, &config.labels_for_subprojects);
+    dart::write_subprojects(&mut header, &config.labels_for_subprojects);
+    let mut xml = header.clone();
+    let directory = options.build.join("Testing").join(tag.stamp());
+    let log_start = format!(
+        "{header}<CoverageLog>\n<StartDateTime>{}</StartDateTime>\n<StartTime>{}</StartTime>\n",
+        date(start),
+        start.secs
+    );
+    let mut log = log_start.clone();
+    let mut log_index = 0;
+    let finish_log = |log: &mut String, index: usize| -> Result<(), String> {
+        let end = host.now();
+        let _ = writeln!(
+            log,
+            "<EndDateTime>{}</EndDateTime>\n<EndTime>{}</EndTime>\n</CoverageLog>\n</Site>",
+            date(end),
+            end.secs
+        );
+        write_file(
+            host,
+            &directory.join(format!("CoverageLog-{index}.xml")),
+            log.as_bytes(),
+        )
+        .map_err(|error| error.to_string())
+    };
+    if options.log {
+        host.write_out(
+            Stream::Stdout,
+            b"\n   Accumulating results (each . represents one file):\n    ",
+        );
+    }
     let _ = writeln!(
         xml,
         "<Coverage>\n<StartDateTime>{}</StartDateTime>\n<StartTime>{}</StartTime>",
@@ -415,7 +491,21 @@ fn write_report(
     );
     let mut tested = 0;
     let mut untested = 0;
-    for (file, lines) in coverage {
+    for (count, (file, lines)) in coverage.into_iter().enumerate() {
+        if options.log {
+            host.write_out(Stream::Stdout, b".");
+            if options.verbose {
+                host.write_out(
+                    Stream::Stdout,
+                    format!("Process file: {}\n", path::from_native_cmake(&file)).as_bytes(),
+                );
+            }
+        }
+        if count > 0 && count % FILES_PER_LOG == 0 {
+            finish_log(&mut log, log_index)?;
+            log_index += 1;
+            log.clone_from(&log_start);
+        }
         let file_tested = lines.values().filter(|&&hits| hits > 0).count();
         let file_untested = lines.len() - file_tested;
         tested += file_tested;
@@ -435,9 +525,29 @@ fn write_report(
         let full = escape(&short, true);
         let percent = percent(file_tested, lines.len());
         let metric = (file_tested + 10) as f64 / (lines.len() + 10) as f64;
+        let _ = writeln!(log, "<File Name=\"{name}\" FullPath=\"{full}\"><Report>");
+        let mut remaining = MAX_INPUT_BYTES;
+        let source = read(host, &file, &mut remaining).unwrap_or_default();
+        let text = source.strip_suffix(b"\n").unwrap_or(&source);
+        if !source.is_empty() {
+            for (index, line) in text.split(|&byte| byte == b'\n').enumerate() {
+                let line = line.strip_suffix(b"\r").unwrap_or(line);
+                let hits = u32::try_from(index + 1)
+                    .ok()
+                    .and_then(|number| lines.get(&number))
+                    .map_or_else(|| "-1".to_owned(), ToString::to_string);
+                let _ = writeln!(
+                    log,
+                    "<Line Number=\"{index}\" Count=\"{hits}\">{}</Line>",
+                    escape(line, false)
+                );
+            }
+        }
+        log.push_str("</Report>\n</File>\n");
+        let covered = if lines.is_empty() { "false" } else { "true" };
         let _ = writeln!(
             xml,
-            "<File Name=\"{name}\" FullPath=\"{full}\" Covered=\"true\"><LOCTested>{file_tested}</LOCTested><LOCUnTested>{file_untested}</LOCUnTested><BranchesTested>0</BranchesTested><BranchesUnTested>0</BranchesUnTested><PercentCoverage>{percent:.2}</PercentCoverage><CoverageMetric>{metric:.2}</CoverageMetric>"
+            "<File Name=\"{name}\" FullPath=\"{full}\" Covered=\"{covered}\"><LOCTested>{file_tested}</LOCTested><LOCUnTested>{file_untested}</LOCUnTested><BranchesTested>0</BranchesTested><BranchesUnTested>0</BranchesUnTested><PercentCoverage>{percent:.2}</PercentCoverage><CoverageMetric>{metric:.2}</CoverageMetric>"
         );
         if let Some(labels) = labels.get(&file).filter(|labels| !labels.is_empty()) {
             xml.push_str("<Labels>\n");
@@ -464,6 +574,7 @@ fn write_report(
         .join(tag.stamp())
         .join("Coverage.xml");
     write_file(host, &file, xml.as_bytes()).map_err(|error| error.to_string())?;
+    finish_log(&mut log, log_index)?;
     host.write_out(
         Stream::Stdout,
         format!("\n\tCovered LOC:         {tested}\n\tNot covered LOC:     {untested}\n\tTotal LOC:           {lines}\n\tPercentage Coverage: {percent:.2}%\n").as_bytes(),

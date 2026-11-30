@@ -68,10 +68,10 @@ pub(super) fn plan(
         let has_macro = !scan.moc.macro_name.is_empty();
         if row.kind == JobKind::Module && info.qt_version < (6, 13) {
             if has_macro {
-                return Err(format!(
-                    "The C++ module unit \"{}\" contains {}. AUTOMOC on C++ module units requires Qt 6.13 or later.",
-                    row.path.display(),
-                    scan.moc.macro_name
+                return Err(unsupported_module_message(
+                    &from_native(&row.path),
+                    &scan.moc.macro_name,
+                    info.qt_version,
                 ));
             }
             continue;
@@ -93,6 +93,38 @@ pub(super) fn plan(
         jobs.add(output, row.kind, &row.path, aggregate, None)?;
     }
     Ok(())
+}
+
+/// Returns the AUTOMOC error for a meta-object macro in a C++ module unit when
+/// the Qt version is older than 6.13, with the CMake 4.5.1 wording.
+fn unsupported_module_message(path: &[u8], macro_name: &[u8], qt_version: (u32, u32)) -> String {
+    let (major, minor) = qt_version;
+    format!(
+        "{}\ncontains a {} macro, but it is a C++ module unit and moc from Qt {major}.{minor} cannot process those.\nAUTOMOC handles meta-object macros in C++ module units with Qt 6.13 or newer.\nConsider to\n  - move the affected class out of the module unit\n  - enable SKIP_AUTOMOC for this file",
+        quoted(path),
+        quoted(macro_name)
+    )
+}
+
+/// Quotes text and escapes the characters that AUTOMOC messages escape.
+fn quoted(text: &[u8]) -> String {
+    let mut result = String::from("\"");
+    for character in String::from_utf8_lossy(text).chars() {
+        match character {
+            '\\' => result.push_str("\\\\"),
+            '"' => result.push_str("\\\""),
+            '\u{7}' => result.push_str("\\a"),
+            '\u{8}' => result.push_str("\\b"),
+            '\u{c}' => result.push_str("\\f"),
+            '\n' => result.push_str("\\n"),
+            '\r' => result.push_str("\\r"),
+            '\t' => result.push_str("\\t"),
+            '\u{b}' => result.push_str("\\v"),
+            other => result.push(other),
+        }
+    }
+    result.push('"');
+    result
 }
 
 fn source_jobs(
@@ -469,4 +501,23 @@ fn response_file(
     args: Vec<BString>,
 ) -> Result<Vec<BString>> {
     Ok(args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{quoted, unsupported_module_message};
+
+    #[test]
+    fn module_unit_message_matches_cmake_wording() {
+        let message = unsupported_module_message(b"/src/mod.cppm", b"Q_OBJECT", (6, 8));
+        assert_eq!(
+            message,
+            "\"/src/mod.cppm\"\ncontains a \"Q_OBJECT\" macro, but it is a C++ module unit and moc from Qt 6.8 cannot process those.\nAUTOMOC handles meta-object macros in C++ module units with Qt 6.13 or newer.\nConsider to\n  - move the affected class out of the module unit\n  - enable SKIP_AUTOMOC for this file"
+        );
+    }
+
+    #[test]
+    fn quoted_escapes_control_characters() {
+        assert_eq!(quoted(b"a\\b\"c\nd\te"), "\"a\\\\b\\\"c\\nd\\te\"");
+    }
 }

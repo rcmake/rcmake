@@ -22,6 +22,10 @@ pub(crate) struct Configuration {
     pub(crate) source_directory: BString,
     pub(crate) build_directory: BString,
     pub(crate) coverage_tool: BString,
+    /// The `CTestTestCoverageMergeExecutable` setting, for example `llvm-profdata`.
+    pub(crate) coverage_merge_executable: BString,
+    /// The `CTestTestCoverageDataExecutable` setting, for example `llvm-cov`.
+    pub(crate) coverage_data_executable: BString,
     pub(crate) change_id: BString,
     pub(crate) labels_for_subprojects: BString,
     pub(crate) submit_url: BString,
@@ -32,8 +36,8 @@ pub(crate) struct Configuration {
     pub(crate) tls_version: Option<BString>,
     pub(crate) tls_verify: Option<BString>,
     pub(crate) update_command: BString,
-    pub(crate) memory_check_type: BString,
-    pub(crate) memory_check_options: BString,
+    /// The memory checker settings, by configuration key.
+    pub(crate) memory_check: BTreeMap<BString, BString>,
 }
 
 impl Configuration {
@@ -116,6 +120,10 @@ impl Configuration {
             b"SourceDirectory" => self.source_directory = value.into(),
             b"BuildDirectory" => self.build_directory = value.into(),
             b"CTestTestCoverageTool" => self.coverage_tool = value.into(),
+            b"CTestTestCoverageMergeExecutable" => {
+                self.coverage_merge_executable = value.into();
+            }
+            b"CTestTestCoverageDataExecutable" => self.coverage_data_executable = value.into(),
             b"SubmitURL" => self.submit_url = value.into(),
             b"SubmitInactivityTimeout" => self.submit_inactivity_timeout = Some(value.into()),
             b"DropMethod" => self.drop_method = value.into(),
@@ -124,10 +132,16 @@ impl Configuration {
             b"TLSVersion" if !value.is_empty() => self.tls_version = Some(value.into()),
             b"TLSVerify" if !value.is_empty() => self.tls_verify = Some(value.into()),
             b"UpdateCommand" => self.update_command = value.into(),
-            b"MemoryCheckType" => self.memory_check_type = value.into(),
-            b"MemoryCheckSanitizerOptions" => self.memory_check_options = value.into(),
+            _ if crate::memcheck::CONFIGURATION_KEYS.contains(&key) => {
+                self.memory_check.insert(key.into(), value.into());
+            }
             _ => {}
         }
+    }
+
+    /// Returns the memory checker setting `key`, or an empty value.
+    pub(crate) fn memory_check_value(&self, key: &[u8]) -> BString {
+        self.memory_check.get(key).cloned().unwrap_or_default()
     }
 }
 
@@ -308,11 +322,30 @@ pub(crate) struct TestRun<'a> {
     pub(crate) output: &'a rcmake_presets::TestOutput,
 }
 
+/// Writes the test results to `Testing/<tag>/<name>`, for example `Test.xml`.
 pub(crate) fn write_test_xml(
     host: &dyn Host,
     dashboard: &Dashboard,
     run: &TestRun<'_>,
+    name: &str,
 ) -> HostResult<()> {
+    let mut xml = site_header(host, dashboard);
+    xml.push_str("\t<Testing>\n");
+    let xml = write_test_body(host, dashboard, run, xml)?;
+    write_file(
+        host,
+        &dashboard
+            .directory
+            .join("Testing")
+            .join(&dashboard.tag.stamp)
+            .join(name),
+        xml.as_bytes(),
+    )
+}
+
+/// Returns the XML declaration and the `<Site>` start tag that CTest writes
+/// at the top of each dashboard XML file, with the subproject list.
+pub(crate) fn site_header(host: &dyn Host, dashboard: &Dashboard) -> String {
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Site");
     let config = &dashboard.configuration;
     let stamp = format!("{}-{}", dashboard.tag.stamp, dashboard.tag.track);
@@ -354,7 +387,15 @@ pub(crate) fn write_test_xml(
     }
     xml.push_str("\n\t>\n");
     write_subprojects(&mut xml, &config.labels_for_subprojects);
-    xml.push_str("\t<Testing>\n");
+    xml
+}
+
+fn write_test_body(
+    host: &dyn Host,
+    dashboard: &Dashboard,
+    run: &TestRun<'_>,
+    mut xml: String,
+) -> HostResult<String> {
     date_elements(host, &mut xml, "Start", run.started);
     xml.push_str("\t\t<TestList>\n");
     let tests = || {
@@ -465,7 +506,10 @@ pub(crate) fn write_test_xml(
         measurement(&mut xml, "text/string", "Command Line", command);
         let mut environment = Vec::new();
         if !command.is_empty() {
-            environment.push("#CTEST_RESOURCE_GROUP_COUNT=".into());
+            match &record.resource_environment {
+                Some(variables) => environment.extend(variables.iter().cloned()),
+                None => environment.push("#CTEST_RESOURCE_GROUP_COUNT=".into()),
+            }
             environment.extend(test.list(b"ENVIRONMENT"));
         }
         let environment = environment
@@ -509,15 +553,7 @@ pub(crate) fn write_test_xml(
         (run.elapsed.as_secs() / 60).to_string().as_bytes(),
     );
     xml.push_str("\t</Testing>\n</Site>\n");
-    write_file(
-        host,
-        &dashboard
-            .directory
-            .join("Testing")
-            .join(&dashboard.tag.stamp)
-            .join("Test.xml"),
-        xml.as_bytes(),
-    )
+    Ok(xml)
 }
 
 fn element_value<'a>(text: &'a [u8], start: &[u8], end: &[u8]) -> Option<&'a [u8]> {
@@ -560,7 +596,8 @@ fn site_value(value: &[u8]) -> &[u8] {
     if value.is_empty() { b"(empty)" } else { value }
 }
 
-fn date_elements(host: &dyn Host, xml: &mut String, prefix: &str, time: FileTime) {
+/// Writes the `<prefix>DateTime` and `<prefix>TestTime` elements for `time`.
+pub(crate) fn date_elements(host: &dyn Host, xml: &mut String, prefix: &str, time: FileTime) {
     let date = format_date(host, time, true, "%b %e %H:%M GMT");
     element(xml, 2, &format!("{prefix}DateTime"), date.as_bytes());
     element(

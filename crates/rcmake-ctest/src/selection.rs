@@ -59,6 +59,8 @@ pub(crate) struct Plan {
     pub(crate) fixture_additions: Vec<FixtureAddition>,
     /// `true` if discovery read a `CTestTestfile.cmake` or `DartTestfile.txt`.
     pub(crate) test_file_read: bool,
+    /// The resource settings of the top-level `CTestTestfile.cmake`.
+    pub(crate) testfile: crate::resources::TestfileSettings,
 }
 
 /// A test that the selection includes only because a selected test requires its fixture.
@@ -129,6 +131,7 @@ impl Plan {
             prerequisites,
             fixture_additions: Vec::new(),
             test_file_read: false,
+            testfile: crate::resources::TestfileSettings::default(),
         }
     }
 }

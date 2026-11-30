@@ -432,6 +432,10 @@ fn install_project(
             cx.set_var(variable, value.into());
         }
     }
+    // Everything in an APK is relative to its root.
+    if cfg.get(b"CPACK_GENERATOR") == Some(b"APK") {
+        cx.set_var(b"CMAKE_ERROR_ON_ABSOLUTE_INSTALL_DESTINATION", "1".into());
+    }
     for entry in cfg.list(b"CPACK_CUSTOM_INSTALL_VARIABLES") {
         let (name, value) = entry.split_once_str(b"=").unwrap_or((&entry, b""));
         if !name.is_empty() {
@@ -841,7 +845,8 @@ pub(crate) fn package_components(cfg: &CpackConfig, selection: &[u8]) -> Vec<BSt
         Some(b"DEB") => cfg.on(b"CPACK_DEB_COMPONENT_INSTALL"),
         Some(b"RPM") => cfg.on(b"CPACK_RPM_COMPONENT_INSTALL"),
         Some(b"NuGet") => cfg.on(b"CPACK_NUGET_COMPONENT_INSTALL"),
-        Some(b"AppImage") => false,
+        // An APK holds one application, so it has no component packages.
+        Some(b"APK" | b"AppImage") => false,
         Some(b"DragNDrop") => cfg
             .get(b"CPACK_DMG_COMPONENT_INSTALL")
             .is_none_or(truth::is_on),

@@ -74,15 +74,25 @@ impl Drop for DiscoveryScope {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn load(
     host: Arc<dyn Host>,
     dir: &Path,
     config: Option<&BString>,
 ) -> Result<Vec<Test>, CtestError> {
+    load_with_settings(host, dir, config).map(|(tests, _)| tests)
+}
+
+/// Loads the tests and the resource settings of the top-level test file.
+pub(crate) fn load_with_settings(
+    host: Arc<dyn Host>,
+    dir: &Path,
+    config: Option<&BString>,
+) -> Result<(Vec<Test>, crate::resources::TestfileSettings), CtestError> {
     let path = dir.join(TEST_FILE);
     match host.metadata(&path, Follow::Yes) {
         Ok(_) => {}
-        Err(error) if error.kind == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind == ErrorKind::NotFound => return Ok(Default::default()),
         Err(source) => return Err(CtestError::Access { path, source }),
     }
     let mut interp = interpreter(host, dir, register);
@@ -94,7 +104,12 @@ pub(crate) fn load(
     if interp.run_embedded_script(&path).exit_code != 0 {
         return Err(CtestError::Load(path));
     }
-    Ok(COLLECTOR.take().tests)
+    let mut cx = interp.cx();
+    let settings = crate::resources::TestfileSettings {
+        spec_file: cx.var(b"CTEST_RESOURCE_SPEC_FILE"),
+        error_action: cx.var(b"CTEST_RESOURCE_ERROR_ACTION"),
+    };
+    Ok((COLLECTOR.take().tests, settings))
 }
 
 fn interpreter(host: Arc<dyn Host>, dir: &Path, commands: fn(&mut Registry)) -> Interp {
@@ -126,6 +141,8 @@ fn interpreter(host: Arc<dyn Host>, dir: &Path, commands: fn(&mut Registry)) -> 
 pub(crate) struct CustomCommands {
     pub(crate) before: Vec<CommandSpec>,
     pub(crate) after: Vec<CommandSpec>,
+    /// The memory check commands and ignore list.
+    pub(crate) memcheck: crate::memcheck::Custom,
 }
 
 pub(crate) fn custom_commands(
@@ -145,27 +162,47 @@ pub(crate) fn custom_commands(
     let mut cx = interp.cx();
     let mut read = |key: &[u8]| {
         let value = cx.var_or_empty(key);
-        list::split(&value, list::Empty::Drop)
-            .iter()
-            .map(|raw| {
-                let words = crate::script::split_command(&mut cx, raw)
-                    .map_err(|_| CtestError::Load(path.clone()))?;
-                let mut words = words.into_iter();
-                let program = words
-                    .next()
-                    .filter(|word| !word.is_empty())
-                    .ok_or_else(|| CtestError::Load(path.clone()))?;
-                Ok(CommandSpec {
-                    program,
-                    args: words.collect(),
-                })
-            })
-            .collect::<Result<Vec<_>, CtestError>>()
+        split_commands(&mut cx, &value).ok_or_else(|| CtestError::Load(path.clone()))
+    };
+    let commands =
+        |pairs: Vec<(BString, CommandSpec)>| pairs.into_iter().map(|(_, spec)| spec).collect();
+    let before = commands(read(b"CTEST_CUSTOM_PRE_TEST")?);
+    let after = commands(read(b"CTEST_CUSTOM_POST_TEST")?);
+    let memcheck = crate::memcheck::Custom {
+        pre: read(b"CTEST_CUSTOM_PRE_MEMCHECK")?,
+        post: read(b"CTEST_CUSTOM_POST_MEMCHECK")?,
+        ignore: list::split(
+            &cx.var_or_empty(b"CTEST_CUSTOM_MEMCHECK_IGNORE"),
+            list::Empty::Drop,
+        ),
     };
     Ok(CustomCommands {
-        before: read(b"CTEST_CUSTOM_PRE_TEST")?,
-        after: read(b"CTEST_CUSTOM_POST_TEST")?,
+        before,
+        after,
+        memcheck,
     })
+}
+
+/// Splits each command of the CMake list `value` into a program and arguments.
+///
+/// Returns each command text with its split form, or `None` for a command
+/// that does not split or has no program.
+pub(crate) fn split_commands(cx: &mut Cx<'_>, value: &[u8]) -> Option<Vec<(BString, CommandSpec)>> {
+    list::split(value, list::Empty::Drop)
+        .into_iter()
+        .map(|raw| {
+            let words = crate::script::split_command(cx, &raw).ok()?;
+            let mut words = words.into_iter();
+            let program = words.next().filter(|word| !word.is_empty())?;
+            Some((
+                raw,
+                CommandSpec {
+                    program,
+                    args: words.collect(),
+                },
+            ))
+        })
+        .collect()
 }
 
 fn register(registry: &mut Registry) {

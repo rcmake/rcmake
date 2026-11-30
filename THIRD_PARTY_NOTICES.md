@@ -15,6 +15,7 @@ Rcmake also bundles and attributes the following permissively licensed third-par
 - `crates/rcmake-diag/src/generated_policies.rs` contains policy metadata and help titles from CMake 4.5.1.
 - `crates/rcmake-lsp/src/generated_catalog.rs` contains summaries and signatures from CMake Help and module documentation.
 - `crates/rcmake-commands/src/targets/generated_init.rs` contains target property and initializer variable pairs from CMake Help.
+- `crates/rcmake-cpack/src/gen/apk.rs` and `crates/rcmake-cpack/src/gen/apk/` reproduce diagnostic wording and module line references from CMake 4.5.1's `CPackAPK.cmake` and `CPackAPKMaven.cmake` for drop-in CLI parity.
 - **Full licence & contributors:**
   - `third_party/licences/CMake-BSD-3-Clause.txt`
   - `third_party/licences/CMake-CONTRIBUTORS.rst`

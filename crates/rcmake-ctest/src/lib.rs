@@ -25,9 +25,11 @@ mod instrumentation;
 mod jobserver;
 mod junit;
 mod launch;
+mod llvm_coverage;
 mod measurements;
 mod memcheck;
 mod reporting;
+mod resources;
 mod runner;
 mod schedule;
 mod script;
@@ -140,6 +142,17 @@ pub enum CtestError {
     /// Test dependencies or fixture repeat modes prevent scheduling.
     #[error("{0}")]
     Schedule(String),
+    /// The resource spec file or the resource test properties are not valid.
+    #[error("{0}")]
+    Resource(String),
+    /// The memory checker cannot start, or a memory check command failed.
+    #[error("{message}")]
+    Memcheck {
+        /// The CTest message.
+        message: String,
+        /// `true` for an error message, `false` for a warning.
+        error: bool,
+    },
 }
 
 /// Discover and run the tests under `options.test_dir`. Write reports through `host`.
@@ -340,7 +353,12 @@ fn run_cli_tests(
             reporting::failure_summary(host.as_ref(), dir, &invocation.options);
             Ok(8)
         }
-        Err(error @ CtestError::Schedule(_)) => {
+        Err(CtestError::Memcheck { message, .. }) => {
+            host.write_out(Stream::Stderr, format!("{message}\n").as_bytes());
+            reporting::failure_summary(host.as_ref(), dir, &invocation.options);
+            Ok(8)
+        }
+        Err(error @ (CtestError::Schedule(_) | CtestError::Resource(_))) => {
             host.write_out(Stream::Stderr, format!("{error}\n").as_bytes());
             reporting::failure_summary(host.as_ref(), dir, &invocation.options);
             Ok(8)

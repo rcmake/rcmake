@@ -1,5 +1,6 @@
-//! Generator registry and the External, Linux, macOS, Windows, and IFW generators.
+//! Generator registry and the Android, External, Linux, macOS, Windows, and IFW generators.
 
+mod apk;
 mod appimage;
 pub mod bundle;
 mod deb;
@@ -48,7 +49,8 @@ pub fn create(name: &[u8]) -> Option<Box<dyn PackageGenerator>> {
 /// Resolve a generator for the runtime host reported by [`Host::system`].
 ///
 /// Platform gating:
-/// - `NSIS`, `NSIS64`, `IFW`, `External`, and all archive generators are available on all platforms.
+/// - `APK`, `NSIS`, `NSIS64`, `IFW`, `External`, and all archive generators are available on all
+///   platforms.
 /// - `productbuild` is available on macOS (`Darwin`).
 /// - `WIX` is available on [`HostPlatform::Windows`], which also covers Cygwin, MSYS, and MinGW
 ///   system names ([`installer::classify_sysname`]). Upstream CMake enables `WIX` on Windows,
@@ -86,6 +88,7 @@ fn create_for_platform(
         return Some(Box::new(ArchiveGenerator { kind }));
     }
     match name {
+        b"APK" => Some(Box::new(apk::Apk)),
         b"DEB" => Some(Box::new(deb::Deb)),
         b"RPM" => Some(Box::new(rpm::Rpm)),
         b"AppImage" if unrestricted || platform == HostPlatform::Linux => {
