@@ -24,6 +24,10 @@
 //! - With `RCMAKE_REPLAY_SHADOW=1`, a unit that would replay runs live, and the
 //!   engine compares the live effects and outputs with the record. A difference
 //!   is a missed read hook: the configure fails with a clear error.
+//! - A file write of `configure_file()` or `file(WRITE|APPEND|CONFIGURE|
+//!   MAKE_DIRECTORY)` is an effect (see `host`). Each other host change is opaque.
+//! - With `RCMAKE_REPLAY_EXPLAIN=1`, the engine counts the opaque units and their
+//!   live time by reason, and the configure prints a summary on standard error.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -31,19 +35,21 @@ use std::mem::size_of;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rcmake_base::BString;
 use rcmake_expr::ExpandedArg;
-use rcmake_host::{Host, path};
+use rcmake_host::{FileKind, Follow, Host, HostResult, ReadRange, WriteMode, path};
 use rcmake_model::{Binding, DirId};
 
 use super::archive::{ArchiveError, MAX_DECODED_BYTES, Reader, Writer};
 use super::effects::{
-    CacheRecord, CommandRecord, DeferRecord, STDOUT, UnitEffect, body_digest, effect_digest,
-    output_digest, pack_diags, pack_policies, unpack_diags, unpack_policies,
+    CacheRecord, CommandRecord, DeferRecord, MAX_WRITE_TOTAL_BYTES, STDOUT, UnitEffect, WriteKind,
+    body_digest, effect_digest, output_digest, pack_diags, pack_policies, unpack_diags,
+    unpack_policies,
 };
 use super::generation::GenerationDomainDigests;
-use super::host::{HostFrame, HostLog};
+use super::host::{FileWriteScope, HostFrame, HostLog, WriteScopeGuard};
 use super::reads::{ReadKind, UnitRead, present};
 use super::trace::JournalHasher;
 use super::{EntryContext, JournalDigest, JournalStamp, PropertyOrigin, UnitBoundary};
@@ -105,6 +111,7 @@ pub(super) const UNIT_COMMANDS: &[&[u8]] = &[
     b"cmake_minimum_required",
     b"cmake_language",
     b"file",
+    b"configure_file",
 ];
 
 /// `file()` subcommands that a replay unit may run. All of them only read the host.
@@ -130,6 +137,10 @@ const FILE_READS: &[&[u8]] = &[
     b"SHA3_384",
     b"SHA3_512",
 ];
+
+/// `file()` subcommands that write files. A replay unit records their writes as
+/// effects (see `host`).
+const FILE_WRITES: &[&[u8]] = &[b"WRITE", b"APPEND", b"CONFIGURE", b"MAKE_DIRECTORY"];
 
 /// The call site of a [`UnitKind::Call`] unit.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -202,6 +213,19 @@ pub struct UnitRecord {
     pub listfiles: Vec<PathBuf>,
     /// Largest growth of the live variable bytes while the unit ran.
     pub peak: u64,
+}
+
+/// The opaque units of one reason in the last incremental configure
+/// (`RCMAKE_REPLAY_EXPLAIN=1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpaqueReasonCount {
+    /// Why the units could not replay.
+    pub reason: &'static str,
+    /// Number of opaque units with this reason.
+    pub units: u64,
+    /// Live run time of these units in nanoseconds. A nested unit counts also in the
+    /// time of its parent.
+    pub nanos: u64,
 }
 
 /// Counters of the hierarchical replay units of the last incremental configure.
@@ -375,6 +399,12 @@ impl UnitArchive {
             _ => return Err(ArchiveError::Malformed),
         };
         let effects = input.list(2, MAX_EFFECTS, UnitEffect::read)?;
+        let write_bytes = effects
+            .iter()
+            .try_fold(0_usize, |sum, effect| sum.checked_add(effect.write_bytes()));
+        if write_bytes.is_none_or(|bytes| bytes > MAX_WRITE_TOTAL_BYTES) {
+            return Err(ArchiveError::Malformed);
+        }
         let (record_count, mut records) = input.reserve::<UnitRecord>(200, MAX_RECORDS)?;
         // Per record: `true` when a parent names it, and the height of its subtree.
         let mut parented = vec![false; record_count];
@@ -470,6 +500,20 @@ pub(crate) enum UnitStart {
     Replayed,
 }
 
+/// Scopes that [`Interp::unit_check_builtin`] opened for one built-in command. Give
+/// it to [`Interp::unit_builtin_done`] after the command.
+#[derive(Default)]
+#[must_use]
+pub(crate) struct UnitBuiltinScope {
+    /// The command runs in the cache scope.
+    cache: bool,
+    /// The file write scope of the command.
+    write: Option<WriteScopeGuard>,
+    /// For `configure_file()`: the model mutation count and the listfile count of the
+    /// current directory before the command.
+    listfile: Option<(u64, usize)>,
+}
+
 /// One active unit.
 struct UnitFrame {
     key: UnitKey,
@@ -493,6 +537,8 @@ struct UnitFrame {
     deferred_dirs: BTreeSet<Vec<u8>>,
     /// Command-line cache variables that the unit used.
     used: BTreeSet<BString>,
+    /// Host monotonic time at unit entry (`RCMAKE_REPLAY_EXPLAIN=1` only).
+    started: Option<Duration>,
 }
 
 impl UnitFrame {
@@ -521,6 +567,9 @@ struct Prepared {
     commands: Vec<Arc<UserCommand>>,
     defer_dirs: Vec<DirId>,
 }
+
+/// Count and live time of the opaque units of each reason.
+type OpaqueReasons = BTreeMap<&'static str, (u64, u64)>;
 
 /// The hierarchical replay engine of one incremental configure.
 pub(crate) struct UnitEngine {
@@ -556,6 +605,10 @@ pub(crate) struct UnitEngine {
     cache_scope: Cell<u32>,
     options: JournalDigest,
     executable: JournalDigest,
+    /// Bytes of the [`UnitEffect::WriteFile`] effects of the new records.
+    write_bytes: usize,
+    /// Opaque units by reason, when `RCMAKE_REPLAY_EXPLAIN=1` is on.
+    explain: Option<OpaqueReasons>,
 }
 
 impl UnitEngine {
@@ -598,7 +651,51 @@ impl UnitEngine {
             cache_scope: Cell::new(0),
             options,
             executable: executable.unwrap_or_else(|| JournalDigest::from_bytes([0_u8; 32])),
+            write_bytes: 0,
+            explain: None,
         }
+    }
+
+    /// Count the opaque units by reason (`RCMAKE_REPLAY_EXPLAIN=1`).
+    pub(super) fn explain(&mut self) {
+        self.explain.get_or_insert_default();
+    }
+
+    /// The opaque units by reason, most units first. `None` when the engine does not
+    /// count them.
+    pub(super) fn opaque_reasons(&self) -> Option<Vec<OpaqueReasonCount>> {
+        let explain = self.explain.as_ref()?;
+        let mut reasons: Vec<OpaqueReasonCount> = explain
+            .iter()
+            .map(|(reason, (units, nanos))| OpaqueReasonCount {
+                reason,
+                units: *units,
+                nanos: *nanos,
+            })
+            .collect();
+        reasons.sort_by(|a, b| {
+            b.units
+                .cmp(&a.units)
+                .then(b.nanos.cmp(&a.nanos))
+                .then(a.reason.cmp(b.reason))
+        });
+        Some(reasons)
+    }
+
+    /// Count an opaque unit that started at `started`.
+    fn note_opaque(&mut self, reason: &'static str, started: Option<Duration>) {
+        let now = started.map(|_| self.base.monotonic());
+        let Some(explain) = &mut self.explain else {
+            return;
+        };
+        let nanos = now
+            .zip(started)
+            .map_or(0, |(now, started)| now.saturating_sub(started).as_nanos());
+        let entry = explain.entry(reason).or_default();
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 = entry
+            .1
+            .saturating_add(u64::try_from(nanos).unwrap_or(u64::MAX));
     }
 
     /// The previous generation digests, if the previous archive had them.
@@ -717,7 +814,10 @@ impl UnitEngine {
         }
         let stamps = self.stamps.saturating_add(record.host.len());
         let reads = self.reads.saturating_add(record.state.len());
-        if stamps > MAX_STAMPS || reads > MAX_READS {
+        let write_bytes = effects.iter().fold(self.write_bytes, |sum, effect| {
+            sum.saturating_add(effect.write_bytes())
+        });
+        if stamps > MAX_STAMPS || reads > MAX_READS || write_bytes > MAX_WRITE_TOTAL_BYTES {
             return None;
         }
         let mut height = 1_usize;
@@ -766,6 +866,7 @@ impl UnitEngine {
         self.decoded = decoded;
         self.stamps = stamps;
         self.reads = reads;
+        self.write_bytes = write_bytes;
         self.pending.effects.extend(effects);
         self.pending.records.push(record);
         Some(index)
@@ -1126,24 +1227,30 @@ impl Interp {
         }
     }
 
-    /// Check a built-in command that an active unit is about to run, and record the
-    /// cache entries that it reads. Return `true` when the command runs in the cache
-    /// scope; then call [`Self::unit_builtin_done`] after it.
-    pub(crate) fn unit_check_builtin(&self, lower: &[u8], args: &[ExpandedArg]) -> bool {
+    /// Check a built-in command that an active unit is about to run, record the cache
+    /// entries that it reads, and open the scopes that the command needs: the cache
+    /// scope, or a file write scope. Give the result to [`Self::unit_builtin_done`]
+    /// after the command.
+    pub(crate) fn unit_check_builtin(
+        &self,
+        lower: &[u8],
+        args: &[ExpandedArg],
+    ) -> UnitBuiltinScope {
         let Some(units) = self.units().filter(|units| units.active()) else {
-            return false;
+            return UnitBuiltinScope::default();
         };
         self.note_unit_command(lower);
         if !self.registry.unit_safe(lower) {
             units.mark_opaque("command without a unit contract");
-            return false;
+            return UnitBuiltinScope::default();
         }
         let first = args.first().map(|arg| arg.value.as_slice());
         let has = |word: &[u8]| args.iter().any(|arg| arg.value.as_slice() == word);
         let allowed = match lower {
             b"string" => !matches!(first, Some(b"TIMESTAMP" | b"RANDOM")),
             b"file" => {
-                first.is_some_and(|sub| FILE_READS.contains(&sub)) && !has(b"CONFIGURE_DEPENDS")
+                first.is_some_and(|sub| FILE_READS.contains(&sub) || FILE_WRITES.contains(&sub))
+                    && !has(b"CONFIGURE_DEPENDS")
             }
             b"include_guard" => !has(b"DIRECTORY") && !has(b"GLOBAL"),
             b"get_filename_component" => !has(b"CACHE"),
@@ -1152,7 +1259,32 @@ impl Interp {
         };
         if !allowed {
             units.mark_opaque("command form without a unit contract");
-            return false;
+            return UnitBuiltinScope::default();
+        }
+        let write = match (lower, first) {
+            (b"configure_file", _) | (b"file", Some(b"CONFIGURE")) => {
+                Some(FileWriteScope::IfDifferent)
+            }
+            (b"file", Some(b"WRITE" | b"APPEND")) => Some(FileWriteScope::Always),
+            (b"file", Some(b"MAKE_DIRECTORY")) => Some(FileWriteScope::MakeDir),
+            _ => None,
+        };
+        if lower == b"configure_file" && self.unit_configures_in_place(args) {
+            // The scope drops the stamps of the output, and the output is also the
+            // template, so no stamp would check the template.
+            units.mark_opaque("configure_file() output is its input");
+            return UnitBuiltinScope::default();
+        }
+        if let Some(kind) = write {
+            let listfile = (lower == b"configure_file").then(|| {
+                let dir = self.project.dir(self.current_dir_id());
+                (self.project.mutations(), dir.listfiles.len())
+            });
+            return UnitBuiltinScope {
+                cache: false,
+                write: Some(units.log.begin_write_scope(kind)),
+                listfile,
+            };
         }
         let names: Vec<&[u8]> = match lower {
             b"set" if has(b"CACHE") => first.into_iter().collect(),
@@ -1163,7 +1295,7 @@ impl Interp {
                 .map(|arg| arg.value.as_slice())
                 .filter(|name| !matches!(*name, b"CLEAR" | b"FORCE"))
                 .collect(),
-            _ => return false,
+            _ => return UnitBuiltinScope::default(),
         };
         for name in &names {
             self.note_unit_cache_read(name);
@@ -1180,15 +1312,162 @@ impl Interp {
         units
             .cache_scope
             .set(units.cache_scope.get().saturating_add(1));
-        true
+        UnitBuiltinScope {
+            cache: true,
+            write: None,
+            listfile: None,
+        }
     }
 
-    /// End the cache scope that [`Self::unit_check_builtin`] opened.
-    pub(crate) fn unit_builtin_done(&self) {
+    /// End the scopes that [`Self::unit_check_builtin`] opened.
+    pub(crate) fn unit_builtin_done(&self, scope: UnitBuiltinScope) {
+        let UnitBuiltinScope {
+            cache,
+            write,
+            listfile,
+        } = scope;
+        // Dropping the guard ends the file write scope in the innermost frame.
+        drop(write);
+        if cache {
+            self.unit_cache_scope_end();
+        }
+        if let Some((mutations, listfiles)) = listfile {
+            self.unit_note_configured_template(mutations, listfiles);
+        }
+    }
+
+    fn unit_cache_scope_end(&self) {
         if let Some(units) = self.units() {
             units
                 .cache_scope
                 .set(units.cache_scope.get().saturating_sub(1));
+        }
+    }
+
+    /// `configure_file()` appends its template to the listfiles of the current
+    /// directory through one counted model access. When that access is the only
+    /// model change of the command, a [`UnitEffect::Listfile`] effect describes it,
+    /// so the access does not make the units opaque.
+    fn unit_note_configured_template(&self, mutations: u64, listfiles: usize) {
+        let Some(units) = self.units().filter(|units| units.active()) else {
+            return;
+        };
+        let dir = self.project.dir(self.current_dir_id());
+        if self.project.mutations() != mutations.wrapping_add(1)
+            || dir.listfiles.len() != listfiles.saturating_add(1)
+        {
+            return;
+        }
+        let Some(template) = dir.listfiles.last().cloned() else {
+            return;
+        };
+        self.note_unit_listfile_effect(&template);
+        units.each_frame(|frame| {
+            frame.model_mutations = frame.model_mutations.wrapping_add(1);
+        });
+    }
+
+    /// Check that `configure_file(<input> <output>)` writes its own input. The paths
+    /// resolve as in `configure_file()`: the input against the current source
+    /// directory, the output against the current binary directory, and an output
+    /// that is an existing directory gets the file name of the input.
+    fn unit_configures_in_place(&self, args: &[ExpandedArg]) -> bool {
+        let ([input, output, ..], Some(units)) = (args, self.units()) else {
+            return false;
+        };
+        let input = path::to_native(&input.value);
+        let source = normalize(&if input.is_absolute() {
+            input
+        } else {
+            self.current_source_dir().join(input)
+        });
+        let mut dest = normalize(
+            &self
+                .current_binary_dir()
+                .join(path::to_native(&output.value)),
+        );
+        if units
+            .base
+            .metadata(&dest, Follow::Yes)
+            .is_ok_and(|metadata| metadata.kind == FileKind::Dir)
+            && let Some(name) = source.file_name()
+        {
+            dest.push(name);
+        }
+        source == dest
+    }
+
+    /// Check that a file effect can apply: its path is absolute, and the entry at the
+    /// path is missing or has the `kind` that the effect writes.
+    fn unit_file_target_ok(&self, path: &[u8], kind: FileKind) -> bool {
+        let Some(units) = self.units() else {
+            return false;
+        };
+        let native = path::to_native(path);
+        if !native.is_absolute() {
+            return false;
+        }
+        match units.base.metadata(&native, Follow::Yes) {
+            Ok(metadata) => metadata.kind == kind,
+            Err(error) => error.kind == std::io::ErrorKind::NotFound,
+        }
+    }
+
+    /// Check that the replay can write a `configure_file()` output (an effect with a
+    /// `mode`) in place. A live `configure_file()` writes a temporary file and
+    /// renames it, so it replaces a symbolic link or a read-only file. The replay
+    /// writes the file in place, so the unit runs live when the entry at the path is
+    /// a symbolic link, or a read-only file that the replay must write.
+    fn unit_replace_target_ok(&self, path: &[u8], kind: WriteKind, bytes: &[u8]) -> bool {
+        let Some(units) = self.units() else {
+            return false;
+        };
+        let native = path::to_native(path);
+        match units.base.metadata(&native, Follow::No) {
+            Ok(metadata) if metadata.kind != FileKind::File => false,
+            Ok(metadata) if metadata.mode & 0o200 == 0 => {
+                kind == WriteKind::IfDifferent
+                    && units
+                        .base
+                        .read(
+                            &native,
+                            ReadRange::All {
+                                limit: bytes.len() as u64,
+                            },
+                        )
+                        .is_ok_and(|old| old == bytes)
+            }
+            Ok(_) => true,
+            Err(error) => error.kind == std::io::ErrorKind::NotFound,
+        }
+    }
+
+    /// Apply a file effect through the interpreter host, and give it to the parent
+    /// units. A failed write is a configure error, as in a live run.
+    fn unit_apply_file(&mut self, effect: &UnitEffect) {
+        let Some(log) = self.units().map(|units| Arc::clone(&units.log)) else {
+            return;
+        };
+        let host = Arc::clone(&self.config.host);
+        let result = {
+            let _scope = log.begin_write_scope(FileWriteScope::Replay);
+            apply_file_effect(host.as_ref(), effect)
+        };
+        log.with_top(|frame| frame.add_writes(std::iter::once(effect)));
+        if let Err(error) = result {
+            let path = match effect {
+                UnitEffect::WriteFile { path, .. } | UnitEffect::MakeDir { path } => {
+                    path.as_slice()
+                }
+                _ => b"",
+            };
+            self.error_no_location(
+                format!(
+                    "Cannot replay the file write of {}: {error}",
+                    String::from_utf8_lossy(path)
+                )
+                .into(),
+            );
         }
     }
 
@@ -1426,6 +1705,10 @@ impl Interp {
     }
 
     fn unit_push(&mut self, key: UnitKey, entry: EntryContext, shadow_of: Option<usize>) {
+        let started = self
+            .units()
+            .filter(|units| units.explain.is_some())
+            .map(|units| units.base.monotonic());
         let listfiles = match &key.kind {
             UnitKind::Include { file } => vec![file.clone()],
             UnitKind::Directory => Vec::new(),
@@ -1451,6 +1734,7 @@ impl Interp {
             defer_next: self.hooks.next_defer_id,
             deferred_dirs: BTreeSet::new(),
             used: BTreeSet::new(),
+            started,
         };
         let Some(units) = self.replay.units.as_deref() else {
             return;
@@ -1540,6 +1824,24 @@ impl Interp {
                 UnitEffect::Defer(record) => {
                     record.arguments()?;
                     prepared.defer_dirs.push(self.frame_dir(&record.dir)?);
+                }
+                UnitEffect::WriteFile {
+                    path,
+                    kind,
+                    mode,
+                    bytes,
+                    ..
+                } => {
+                    if !self.unit_file_target_ok(path, FileKind::File)
+                        || (mode.is_some() && !self.unit_replace_target_ok(path, *kind, bytes))
+                    {
+                        return None;
+                    }
+                }
+                UnitEffect::MakeDir { path } => {
+                    if !self.unit_file_target_ok(path, FileKind::Dir) {
+                        return None;
+                    }
                 }
                 UnitEffect::DirectoryMacro { .. }
                 | UnitEffect::DeferCounter { .. }
@@ -1700,7 +2002,7 @@ impl Interp {
                             self.project.untracked_mut().cache.remove(name);
                         }
                     }
-                    self.unit_builtin_done();
+                    self.unit_cache_scope_end();
                 }
                 UnitEffect::Command(_) => {
                     if let Some(user) = commands.next() {
@@ -1743,6 +2045,9 @@ impl Interp {
                 }
                 UnitEffect::MarkUsed { name } => self.record_variable_access(name),
                 UnitEffect::Listfile { path } => self.record_list_file(path),
+                UnitEffect::WriteFile { .. } | UnitEffect::MakeDir { .. } => {
+                    self.unit_apply_file(effect);
+                }
             }
         }
     }
@@ -1797,6 +2102,7 @@ impl Interp {
                 bytes: bytes.clone(),
             });
         }
+        effects.extend(host.write_effects());
         for (scope, name, binding) in &vars.writes {
             effects.push(UnitEffect::Variable {
                 scope: *scope,
@@ -1860,12 +2166,16 @@ impl Interp {
             units.log.with_top(|parent| parent.absorb(host));
         };
         let listfiles = record.listfiles.clone();
-        let stored = if opaque.is_none() {
-            units.stats.recorded += 1;
-            units.store(record, frame.children, effects)
-        } else {
-            units.stats.opaque += 1;
-            None
+        let stored = match opaque {
+            None => {
+                units.stats.recorded += 1;
+                units.store(record, frame.children, effects)
+            }
+            Some(reason) => {
+                units.stats.opaque += 1;
+                units.note_opaque(reason, frame.started);
+                None
+            }
         };
         parent_absorb(units, host);
         if let Ok(mut frames) = units.frames.try_borrow_mut()
@@ -1944,6 +2254,101 @@ impl Interp {
     pub fn set_replay_shadow(&mut self, shadow: Option<bool>) {
         self.replay.shadow = shadow;
     }
+
+    /// Count the opaque units of each incremental configure by reason, and print a
+    /// summary on standard error at the end of the configure
+    /// (`RCMAKE_REPLAY_EXPLAIN=1`). `None` reads the environment variable.
+    pub fn set_replay_explain(&mut self, explain: Option<bool>) {
+        self.replay.explain = explain;
+    }
+
+    /// The opaque units of the last incremental configure by reason, most units
+    /// first. Empty unless `RCMAKE_REPLAY_EXPLAIN=1` (or
+    /// [`Self::set_replay_explain`]) was on.
+    #[must_use]
+    pub fn replay_opaque_reasons(&self) -> &[OpaqueReasonCount] {
+        &self.replay.opaque_reasons
+    }
+}
+
+/// Apply a [`UnitEffect::WriteFile`] or [`UnitEffect::MakeDir`] effect to `host`.
+///
+/// A [`WriteKind::IfDifferent`] write leaves a file with the same content untouched,
+/// so that the file keeps its modification time. A [`WriteKind::Always`] write
+/// always writes. A write creates the parent directory when it is missing.
+fn apply_file_effect(host: &dyn Host, effect: &UnitEffect) -> HostResult<()> {
+    match effect {
+        UnitEffect::WriteFile {
+            path,
+            kind,
+            mode,
+            bytes,
+            ..
+        } => {
+            let native = path::to_native(path);
+            let limit = bytes.len() as u64;
+            let same = *kind == WriteKind::IfDifferent
+                && host
+                    .read(&native, ReadRange::All { limit })
+                    .is_ok_and(|old| old == *bytes);
+            if !same {
+                if let Some(parent) = native.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    host.create_dir_all(parent)?;
+                }
+                host.write(&native, bytes, WriteMode::Truncate)?;
+            }
+            if let Some(mode) = *mode
+                && host.metadata(&native, Follow::Yes)?.mode & 0o7777 != mode
+            {
+                host.set_permissions(&native, mode)?;
+            }
+            Ok(())
+        }
+        UnitEffect::MakeDir { path } => host.create_dir_all(&path::to_native(path)),
+        _ => Ok(()),
+    }
+}
+
+/// Remove `.` components and resolve `..` components lexically, as
+/// `configure_file()` does with its input and output paths.
+fn normalize(input: &std::path::Path) -> PathBuf {
+    use std::path::Component;
+    let mut path = PathBuf::new();
+    for part in input.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => match path.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    path.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => path.push(part),
+            },
+            _ => path.push(part),
+        }
+    }
+    path
+}
+
+/// The summary that `RCMAKE_REPLAY_EXPLAIN=1` prints: one line for each opaque reason
+/// with the unit count and the live time.
+pub(super) fn explain_summary(stats: &UnitReplayStats, reasons: &[OpaqueReasonCount]) -> String {
+    use std::fmt::Write as _;
+    let mut out = format!(
+        "-- RCMAKE_REPLAY_EXPLAIN: {} opaque units, {} recorded, {} hits, {} misses\n",
+        stats.opaque, stats.recorded, stats.hits, stats.misses
+    );
+    for reason in reasons {
+        let millis = reason.nanos as f64 / 1e6;
+        let _ = writeln!(
+            out,
+            "--   {:>8} units {:>12.1} ms  {}",
+            reason.units, millis, reason.reason
+        );
+    }
+    out
 }
 
 fn count_nested(archive: &UnitArchive, record: &UnitRecord) -> u64 {

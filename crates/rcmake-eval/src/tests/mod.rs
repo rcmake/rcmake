@@ -7,6 +7,7 @@ mod message_and_errors;
 mod oracle_frontend;
 mod parse_and_recovery;
 mod policies_and_includes;
+mod release_state;
 mod resource_limits;
 mod scopes_and_callables;
 

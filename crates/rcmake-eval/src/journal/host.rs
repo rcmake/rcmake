@@ -8,11 +8,16 @@
 //!
 //! A frame gives its stamps, outputs, and opaque reason to its parent frame when it
 //! ends, so that an outer unit checks the complete host closure of its children.
+//!
+//! A built-in command that writes files (`configure_file()`, `file(WRITE)`, and
+//! others) runs in a [`FileWriteScope`]. Inside a scope, a file write or a directory
+//! creation does not make the frame opaque. The frame records it as a
+//! [`UnitEffect::WriteFile`] or [`UnitEffect::MakeDir`] effect instead.
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -25,7 +30,9 @@ use rcmake_host::{
 };
 use sha2::{Digest as _, Sha256};
 
-use super::effects::{STDERR, STDOUT};
+use super::effects::{
+    MAX_WRITE_FILE_BYTES, MAX_WRITE_TOTAL_BYTES, STDERR, STDOUT, UnitEffect, WriteKind,
+};
 use super::trace::entries_digest;
 use super::{JournalDigest, JournalFileStat, JournalStamp};
 
@@ -34,6 +41,84 @@ const MAX_STAMPS: usize = 1 << 16;
 
 /// Most output bytes in one frame. A frame with more output is opaque.
 const MAX_OUTPUT: usize = 16 << 20;
+
+/// The file write scope of the built-in command that runs now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileWriteScope {
+    /// No scope: each host change makes the unit opaque.
+    None = 0,
+    /// `configure_file()` and `file(CONFIGURE)`: the command reads the output to
+    /// compare it, and writes it only when it differs.
+    IfDifferent = 1,
+    /// `file(WRITE)` and `file(APPEND)`.
+    Always = 2,
+    /// `file(MAKE_DIRECTORY)`.
+    MakeDir = 3,
+    /// A replay applies file effects. The host records no stamp and no effect.
+    Replay = 4,
+}
+
+impl FileWriteScope {
+    fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::IfDifferent,
+            2 => Self::Always,
+            3 => Self::MakeDir,
+            4 => Self::Replay,
+            _ => Self::None,
+        }
+    }
+}
+
+/// A host write of a unit, before it becomes a [`UnitEffect`].
+#[derive(Clone)]
+enum HostWrite {
+    File {
+        path: Vec<u8>,
+        kind: WriteKind,
+        mode: Option<u32>,
+        bytes: Vec<u8>,
+    },
+    Dir {
+        path: Vec<u8>,
+    },
+}
+
+/// A file that the command of the open scope wrote and did not finish yet. For
+/// example, `configure_file()` writes a temporary file and renames it.
+struct Pending {
+    path: PathBuf,
+    mode: Option<u32>,
+    bytes: Vec<u8>,
+}
+
+/// The open file write scope of a frame.
+struct OpenScope {
+    kind: FileWriteScope,
+    pending: Vec<Pending>,
+    /// Stamps of an [`FileWriteScope::IfDifferent`] scope. At the end of the scope,
+    /// the stamps of each written file are dropped: they are only the compare check.
+    stamps: Vec<JournalStamp>,
+    /// Paths of an [`FileWriteScope::IfDifferent`] scope whose read failed because
+    /// the file is larger than the read limit. For example, `file(CONFIGURE)` reads
+    /// its output with the length of the new content as the limit. At the end of
+    /// the scope, each path that the command did not write makes the frame opaque.
+    too_large: Vec<PathBuf>,
+}
+
+/// The path of a stamp that observes one file system entry.
+fn stamp_path(stamp: &JournalStamp) -> Option<&Path> {
+    match stamp {
+        JournalStamp::FileStat { path, .. }
+        | JournalStamp::FileHash { path, .. }
+        | JournalStamp::DirEntries { path, .. }
+        | JournalStamp::Missing { path }
+        | JournalStamp::Link { path, .. }
+        | JournalStamp::Canonical { path, .. }
+        | JournalStamp::Metadata { path, .. } => Some(path),
+        JournalStamp::EnvVar { .. } | JournalStamp::NegativeLookup { .. } => None,
+    }
+}
 
 /// Host observations of one active unit.
 #[derive(Default)]
@@ -45,6 +130,15 @@ pub(super) struct HostFrame {
     output_bytes: usize,
     /// Why the unit cannot replay, if it cannot.
     pub(super) opaque: Option<&'static str>,
+    /// File writes and directory creations in order.
+    writes: Vec<HostWrite>,
+    /// Index in `writes` of the file write of each path.
+    files: BTreeMap<Vec<u8>, usize>,
+    /// Paths of the directory creations in `writes`.
+    dirs: std::collections::BTreeSet<Vec<u8>>,
+    /// Bytes of all file writes in `writes`.
+    write_bytes: usize,
+    scope: Option<OpenScope>,
 }
 
 impl HostFrame {
@@ -87,12 +181,339 @@ impl HostFrame {
         for (stream, bytes) in child.output {
             self.output(stream, &bytes);
         }
+        if child.scope.is_some() {
+            self.opaque("file write scope across a unit end");
+        }
+        for write in child.writes {
+            match write {
+                HostWrite::File {
+                    path,
+                    kind,
+                    mode,
+                    bytes,
+                } => self.add_file(path, kind, mode, bytes),
+                HostWrite::Dir { path } => self.add_dir(path),
+            }
+        }
     }
 
     /// Add stamps of a replayed unit.
     pub(super) fn add_stamps<'a>(&mut self, stamps: impl IntoIterator<Item = &'a JournalStamp>) {
         for stamp in stamps {
             self.stamp(stamp.clone());
+        }
+    }
+
+    /// Add the file effects of a replayed unit.
+    pub(super) fn add_writes<'a>(&mut self, effects: impl IntoIterator<Item = &'a UnitEffect>) {
+        for effect in effects {
+            match effect {
+                UnitEffect::WriteFile {
+                    path,
+                    kind,
+                    mode,
+                    bytes,
+                    ..
+                } => self.add_file(path.clone(), *kind, *mode, bytes.clone()),
+                UnitEffect::MakeDir { path } => self.add_dir(path.clone()),
+                _ => {}
+            }
+        }
+    }
+
+    /// The file effects of the frame, in order.
+    pub(super) fn write_effects(&self) -> impl Iterator<Item = UnitEffect> + '_ {
+        self.writes.iter().map(|write| match write {
+            HostWrite::File {
+                path,
+                kind,
+                mode,
+                bytes,
+            } => UnitEffect::WriteFile {
+                path: path.clone(),
+                digest: JournalDigest::hash(bytes),
+                kind: *kind,
+                mode: *mode,
+                bytes: bytes.clone(),
+            },
+            HostWrite::Dir { path } => UnitEffect::MakeDir { path: path.clone() },
+        })
+    }
+
+    /// Record a host read. Inside a [`FileWriteScope::IfDifferent`] scope, keep the
+    /// stamp aside until the scope ends.
+    fn observe(&mut self, stamp: JournalStamp) {
+        match &mut self.scope {
+            Some(scope) if scope.kind == FileWriteScope::IfDifferent => {
+                if scope.stamps.len() >= MAX_STAMPS {
+                    self.opaque.get_or_insert("too many host observations");
+                } else {
+                    scope.stamps.push(stamp);
+                }
+            }
+            _ => self.stamp(stamp),
+        }
+    }
+
+    fn opaque(&mut self, reason: &'static str) {
+        self.opaque.get_or_insert(reason);
+    }
+
+    /// Add a directory creation once for each path.
+    fn add_dir(&mut self, path: Vec<u8>) {
+        if !self.dirs.contains(&path) {
+            self.dirs.insert(path.clone());
+            self.writes.push(HostWrite::Dir { path });
+        }
+    }
+
+    /// Add the final content of a file. A later write of the same path replaces the
+    /// earlier write and moves it to the end, so that the replay keeps the order of
+    /// the last writes when two paths name the same file. When the two contents
+    /// differ, a live run always changes the file, so the replay must always write
+    /// it too.
+    fn add_file(&mut self, path: Vec<u8>, kind: WriteKind, mode: Option<u32>, bytes: Vec<u8>) {
+        if self.opaque.is_some() {
+            return;
+        }
+        if bytes.len() > MAX_WRITE_FILE_BYTES {
+            self.opaque("file write above the replay budget");
+            return;
+        }
+        let earlier = self.files.remove(&path).and_then(|index| {
+            if index >= self.writes.len() {
+                return None;
+            }
+            for slot in self.files.values_mut() {
+                if *slot > index {
+                    *slot -= 1;
+                }
+            }
+            match self.writes.remove(index) {
+                HostWrite::File {
+                    kind, mode, bytes, ..
+                } => Some((kind, mode, bytes)),
+                HostWrite::Dir { .. } => None,
+            }
+        });
+        let added = bytes.len();
+        let (kind, mode, removed) = match earlier {
+            Some((old_kind, old_mode, old_bytes)) => {
+                let kind = if old_bytes != bytes || old_kind == WriteKind::Always {
+                    WriteKind::Always
+                } else {
+                    kind
+                };
+                (kind, mode.or(old_mode), old_bytes.len())
+            }
+            None => (kind, mode, 0),
+        };
+        self.files.insert(path.clone(), self.writes.len());
+        self.writes.push(HostWrite::File {
+            path,
+            kind,
+            mode,
+            bytes,
+        });
+        self.charge_write(added, removed);
+    }
+
+    /// Append to a file that the unit wrote before.
+    fn append_file(&mut self, path: &[u8], data: &[u8]) {
+        let entry = self
+            .files
+            .get(path)
+            .and_then(|index| match self.writes.get_mut(*index) {
+                Some(HostWrite::File { kind, bytes, .. }) => Some((kind, bytes)),
+                _ => None,
+            });
+        let Some((kind, bytes)) = entry else {
+            self.opaque("append to a file that the unit did not write");
+            return;
+        };
+        if bytes.len().saturating_add(data.len()) > MAX_WRITE_FILE_BYTES {
+            self.opaque("file write above the replay budget");
+            return;
+        }
+        *kind = WriteKind::Always;
+        bytes.extend_from_slice(data);
+        self.charge_write(data.len(), 0);
+    }
+
+    fn charge_write(&mut self, added: usize, removed: usize) {
+        self.write_bytes = self
+            .write_bytes
+            .saturating_sub(removed)
+            .saturating_add(added);
+        if self.write_bytes > MAX_WRITE_TOTAL_BYTES {
+            self.opaque("file writes above the replay budget");
+            self.writes.clear();
+            self.files.clear();
+            self.dirs.clear();
+            self.write_bytes = 0;
+        }
+    }
+
+    fn begin_scope(&mut self, kind: FileWriteScope) {
+        if self.scope.is_some() {
+            self.opaque("nested file write scope");
+            return;
+        }
+        self.scope = Some(OpenScope {
+            kind,
+            pending: Vec::new(),
+            stamps: Vec::new(),
+            too_large: Vec::new(),
+        });
+    }
+
+    /// End the open scope: record its finished files, and keep each stamp that does
+    /// not observe one of them.
+    fn end_scope(&mut self) {
+        let Some(scope) = self.scope.take() else {
+            return;
+        };
+        let kind = match scope.kind {
+            FileWriteScope::IfDifferent => WriteKind::IfDifferent,
+            _ => WriteKind::Always,
+        };
+        let written: Vec<PathBuf> = scope.pending.iter().map(|file| file.path.clone()).collect();
+        for file in scope.pending {
+            self.add_file(
+                rcmake_host::path::from_native(&file.path).to_vec(),
+                kind,
+                file.mode,
+                file.bytes,
+            );
+        }
+        for stamp in scope.stamps {
+            if !stamp_path(&stamp).is_some_and(|path| written.iter().any(|file| file == path)) {
+                self.stamp(stamp);
+            }
+        }
+        if scope
+            .too_large
+            .iter()
+            .any(|path| !written.iter().any(|file| file == path))
+        {
+            self.opaque("unverifiable host read");
+        }
+    }
+
+    /// A read inside a scope failed because the file is larger than the read limit.
+    /// Inside a [`FileWriteScope::IfDifferent`] scope, this is the compare check of
+    /// an output that is longer than the new content, if the command then writes it.
+    fn read_too_large(&mut self, path: &Path) {
+        match &mut self.scope {
+            Some(scope) if scope.kind == FileWriteScope::IfDifferent && path.is_absolute() => {
+                if scope.too_large.len() >= MAX_STAMPS {
+                    self.opaque.get_or_insert("too many host observations");
+                } else {
+                    scope.too_large.push(path.to_path_buf());
+                }
+            }
+            _ => self.opaque("unverifiable host read"),
+        }
+    }
+
+    fn pending(&mut self, path: &Path) -> Option<&mut Pending> {
+        self.scope
+            .as_mut()?
+            .pending
+            .iter_mut()
+            .find(|file| file.path == path)
+    }
+
+    /// A file write inside a scope succeeded.
+    fn file_written(&mut self, path: &Path, data: &[u8], mode: WriteMode) {
+        let kind = self
+            .scope
+            .as_ref()
+            .map_or(FileWriteScope::None, |scope| scope.kind);
+        if !matches!(kind, FileWriteScope::IfDifferent | FileWriteScope::Always)
+            || !path.is_absolute()
+        {
+            self.opaque("host write");
+            return;
+        }
+        match mode {
+            WriteMode::Truncate | WriteMode::CreateNew => {
+                if data.len() > MAX_WRITE_FILE_BYTES {
+                    self.opaque("file write above the replay budget");
+                    if let Some(scope) = &mut self.scope {
+                        scope.pending.retain(|file| file.path != path);
+                    }
+                    return;
+                }
+                match self.pending(path) {
+                    Some(file) => data.clone_into(&mut file.bytes),
+                    None => {
+                        if let Some(scope) = &mut self.scope {
+                            scope.pending.push(Pending {
+                                path: path.to_path_buf(),
+                                mode: None,
+                                bytes: data.to_vec(),
+                            });
+                        }
+                    }
+                }
+            }
+            WriteMode::Append => {
+                if let Some(file) = self.pending(path) {
+                    if file.bytes.len().saturating_add(data.len()) > MAX_WRITE_FILE_BYTES {
+                        self.opaque("file write above the replay budget");
+                    } else {
+                        file.bytes.extend_from_slice(data);
+                    }
+                } else if kind == FileWriteScope::Always {
+                    self.append_file(&rcmake_host::path::from_native(path), data);
+                } else {
+                    self.opaque("host write");
+                }
+            }
+            WriteMode::TruncateRegular | WriteMode::AppendRegular => self.opaque("host write"),
+        }
+    }
+
+    /// A directory creation inside a scope succeeded.
+    fn dir_created(&mut self, path: &Path) {
+        if self.scope.is_none() || !path.is_absolute() {
+            self.opaque("host write");
+            return;
+        }
+        self.add_dir(rcmake_host::path::from_native(path).to_vec());
+    }
+
+    /// A permission change inside a scope succeeded.
+    fn permissions_set(&mut self, path: &Path, mode: u32) {
+        match self.pending(path) {
+            Some(file) => file.mode = Some(mode & 0o7777),
+            None => self.opaque("host write"),
+        }
+    }
+
+    /// A rename inside a scope succeeded.
+    fn renamed(&mut self, from: &Path, to: &Path) {
+        if !to.is_absolute() || self.pending(from).is_none() {
+            self.opaque("host write");
+            return;
+        }
+        if let Some(scope) = &mut self.scope {
+            scope.pending.retain(|file| file.path != to);
+            if let Some(file) = scope.pending.iter_mut().find(|file| file.path == from) {
+                file.path = to.to_path_buf();
+            }
+        }
+    }
+
+    /// A file removal inside a scope succeeded.
+    fn removed(&mut self, path: &Path) {
+        if self.pending(path).is_none() {
+            self.opaque("host write");
+            return;
+        }
+        if let Some(scope) = &mut self.scope {
+            scope.pending.retain(|file| file.path != path);
         }
     }
 }
@@ -104,6 +525,25 @@ pub(crate) struct HostLog {
     /// Incremented by each host change, so that a verified stamp memo can expire.
     epoch: AtomicU64,
     frames: Mutex<Vec<HostFrame>>,
+    /// The [`FileWriteScope`] of the built-in command that runs now.
+    write_scope: AtomicU8,
+}
+
+/// Restores the previous [`FileWriteScope`] when it is dropped, and ends the scope
+/// in the innermost frame.
+pub(crate) struct WriteScopeGuard {
+    log: Arc<HostLog>,
+    kind: FileWriteScope,
+    previous: u8,
+}
+
+impl Drop for WriteScopeGuard {
+    fn drop(&mut self) {
+        self.log.write_scope.store(self.previous, Ordering::Release);
+        if self.kind != FileWriteScope::Replay {
+            self.log.with_top(HostFrame::end_scope);
+        }
+    }
 }
 
 impl HostLog {
@@ -118,6 +558,42 @@ impl HostLog {
     /// The number of host changes so far.
     pub(super) fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Acquire)
+    }
+
+    fn write_scope(&self) -> FileWriteScope {
+        FileWriteScope::from_code(self.write_scope.load(Ordering::Acquire))
+    }
+
+    /// Open a file write scope until the guard drops. In a scope other than
+    /// [`FileWriteScope::Replay`], the innermost frame records the file writes.
+    pub(super) fn begin_write_scope(self: &Arc<Self>, kind: FileWriteScope) -> WriteScopeGuard {
+        let previous = self.write_scope.swap(kind as u8, Ordering::AcqRel);
+        if kind != FileWriteScope::Replay {
+            self.with_top(|frame| frame.begin_scope(kind));
+        }
+        WriteScopeGuard {
+            log: Arc::clone(self),
+            kind,
+            previous,
+        }
+    }
+
+    /// Record a host change of a scoped write operation. `record` runs on the
+    /// innermost frame when the operation succeeded.
+    fn scoped_change<T>(
+        &self,
+        scope: FileWriteScope,
+        result: &HostResult<T>,
+        record: impl FnOnce(&mut HostFrame),
+    ) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        if scope == FileWriteScope::Replay {
+            return;
+        }
+        match result {
+            Ok(_) => self.with_top(record),
+            Err(_) => self.opaque("host write failed"),
+        }
     }
 
     /// Start a frame for a unit that starts to record.
@@ -157,13 +633,28 @@ impl HostLog {
     }
 
     fn stamp(&self, stamp: impl FnOnce() -> Option<JournalStamp>) {
-        if !self.active() {
+        if !self.active() || self.write_scope() == FileWriteScope::Replay {
             return;
         }
         match stamp() {
-            Some(stamp) => self.with_top(|frame| frame.stamp(stamp)),
+            Some(stamp) => self.with_top(|frame| frame.observe(stamp)),
             None => self.opaque("unverifiable host read"),
         }
+    }
+
+    /// Record a whole-file read. A read that fails because the file is larger than
+    /// the limit inside a [`FileWriteScope::IfDifferent`] scope stays aside until
+    /// the scope ends.
+    fn stamp_read(&self, path: &Path, range: ReadRange, result: &HostResult<Vec<u8>>) {
+        if let Err(error) = result
+            && error.kind == ErrorKind::FileTooLarge
+            && self.active()
+            && self.write_scope() == FileWriteScope::IfDifferent
+        {
+            self.with_top(|frame| frame.read_too_large(path));
+            return;
+        }
+        self.stamp(|| read_stamp(path, range, result));
     }
 }
 
@@ -246,20 +737,19 @@ impl Host for RecordingHost {
 
     fn read(&self, p: &Path, range: ReadRange) -> HostResult<Vec<u8>> {
         let result = self.inner.read(p, range);
-        self.log.stamp(|| read_stamp(p, range, &result));
+        self.log.stamp_read(p, range, &result);
         result
     }
 
     fn read_with_origin(&self, p: &Path, range: ReadRange, origin: &Path) -> HostResult<Vec<u8>> {
         let result = self.inner.read_with_origin(p, range, origin);
-        self.log.stamp(|| read_stamp(p, range, &result));
+        self.log.stamp_read(p, range, &result);
         result
     }
 
     fn read_regular(&self, p: &Path, limit: u64) -> HostResult<Vec<u8>> {
         let result = self.inner.read_regular(p, limit);
-        self.log
-            .stamp(|| read_stamp(p, ReadRange::All { limit }, &result));
+        self.log.stamp_read(p, ReadRange::All { limit }, &result);
         result
     }
 
@@ -284,8 +774,21 @@ impl Host for RecordingHost {
     }
 
     fn write(&self, p: &Path, data: &[u8], mode: WriteMode) -> HostResult<()> {
-        self.log.changed("host write");
-        self.inner.write(p, data, mode)
+        let scope = self.log.write_scope();
+        if scope == FileWriteScope::None {
+            self.log.changed("host write");
+            return self.inner.write(p, data, mode);
+        }
+        let result = self.inner.write(p, data, mode);
+        // A failed exclusive creation changes nothing: `configure_file()` then tries
+        // the next temporary name.
+        let exists = matches!(&result, Err(error) if error.kind == ErrorKind::AlreadyExists)
+            && matches!(mode, WriteMode::CreateNew);
+        if !exists {
+            self.log
+                .scoped_change(scope, &result, |frame| frame.file_written(p, data, mode));
+        }
+        result
     }
 
     fn read_dir(&self, p: &Path) -> HostResult<Vec<DirEntry>> {
@@ -314,8 +817,15 @@ impl Host for RecordingHost {
     }
 
     fn create_dir_all(&self, p: &Path) -> HostResult<()> {
-        self.log.changed("host write");
-        self.inner.create_dir_all(p)
+        let scope = self.log.write_scope();
+        if scope == FileWriteScope::None {
+            self.log.changed("host write");
+            return self.inner.create_dir_all(p);
+        }
+        let result = self.inner.create_dir_all(p);
+        self.log
+            .scoped_change(scope, &result, |frame| frame.dir_created(p));
+        result
     }
 
     fn create_private_dir(&self, p: &Path) -> HostResult<()> {
@@ -324,8 +834,15 @@ impl Host for RecordingHost {
     }
 
     fn remove_file(&self, p: &Path) -> HostResult<()> {
-        self.log.changed("host write");
-        self.inner.remove_file(p)
+        let scope = self.log.write_scope();
+        if scope == FileWriteScope::None {
+            self.log.changed("host write");
+            return self.inner.remove_file(p);
+        }
+        let result = self.inner.remove_file(p);
+        self.log
+            .scoped_change(scope, &result, |frame| frame.removed(p));
+        result
     }
 
     fn remove_dir(&self, p: &Path) -> HostResult<()> {
@@ -339,8 +856,15 @@ impl Host for RecordingHost {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> HostResult<()> {
-        self.log.changed("host write");
-        self.inner.rename(from, to)
+        let scope = self.log.write_scope();
+        if scope == FileWriteScope::None {
+            self.log.changed("host write");
+            return self.inner.rename(from, to);
+        }
+        let result = self.inner.rename(from, to);
+        self.log
+            .scoped_change(scope, &result, |frame| frame.renamed(from, to));
+        result
     }
 
     fn rename_noreplace(&self, from: &Path, to: &Path) -> HostResult<()> {
@@ -414,8 +938,15 @@ impl Host for RecordingHost {
     }
 
     fn set_permissions(&self, p: &Path, mode: u32) -> HostResult<()> {
-        self.log.changed("host write");
-        self.inner.set_permissions(p, mode)
+        let scope = self.log.write_scope();
+        if scope == FileWriteScope::None {
+            self.log.changed("host write");
+            return self.inner.set_permissions(p, mode);
+        }
+        let result = self.inner.set_permissions(p, mode);
+        self.log
+            .scoped_change(scope, &result, |frame| frame.permissions_set(p, mode));
+        result
     }
 
     fn set_times(

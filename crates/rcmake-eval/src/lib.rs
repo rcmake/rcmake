@@ -1009,6 +1009,42 @@ impl Interp {
         Cx { interp: self }
     }
 
+    /// Release the evaluator state that only command evaluation uses, to lower the
+    /// peak memory of the generate step.
+    ///
+    /// Call it after the last command evaluation of a configure: after the rule
+    /// configurators run, before the build graph is resolved. It releases:
+    ///
+    /// - the handle of this interpreter to the shared parse cache. A later parse
+    ///   still works, without the cache. Other holders of the cache keep its entries.
+    /// - the compiled regular expression cache. A later match compiles again.
+    /// - the `function()` and `macro()` definitions, when no debugger is attached.
+    ///   The built-in commands stay.
+    /// - the text of the parsed listfiles, when `keep_sources` is `false`. Rich
+    ///   diagnostics show this text, so keep it when they are on. Each source
+    ///   identifier stays valid: a later diagnostic cannot point into another file.
+    ///
+    /// The project model, the variables and the cache, the diagnostic engine and
+    /// state, the variable use tracking, the find trace, and the replay results stay.
+    pub fn release_evaluation_state(&mut self, keep_sources: bool) {
+        self.parse_cache = None;
+        self.regex_cache = RegexCache::default();
+        self.arg_bufs = Vec::new();
+        if !self.debug_attached && self.debugger.is_none() {
+            let table = self.scripted.untracked_mut();
+            table.retain(|_, command| !matches!(command, Command::User(_)));
+            table.shrink_to_fit();
+        }
+        if !keep_sources {
+            let mut sources = SourceMap::default();
+            for file in self.sources.files() {
+                // A new empty text for each file keeps the identifier of each file.
+                let _ = sources.add(file.path.clone(), file.kind, Arc::from(Vec::new()));
+            }
+            self.sources = sources;
+        }
+    }
+
     /// Make a top-level `CMakeLists.txt` without `project()` warn and run an implicit
     /// `project(Project)` first, as the `cmake` tool does (`cmMakefile::Configure`).
     pub fn set_project_injection(&mut self, inject: bool) {

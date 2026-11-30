@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use rcmake_base::{BString, Limits};
 use rcmake_expr::ExpandedArg;
-use rcmake_host::{FileKind, Follow, Host, Metadata, path};
+use rcmake_host::{FileKind, Follow, Host, Metadata, Stream, path};
 use rcmake_json::{FieldError, FromJson, Value, opt_or_else, req};
 use rcmake_model::DirId;
 use rcmake_syntax::{ArgKind, Argument};
@@ -24,7 +24,7 @@ use super::receipts::ReplayReceipts;
 use super::region::RegionPayload;
 use super::setup::{SetupRecord, SetupSession, is_engine_ledger_prop};
 use super::trace::JournalHasher;
-use super::unit::{UnitArchive, UnitEngine, UnitReplayStats};
+use super::unit::{OpaqueReasonCount, UnitArchive, UnitEngine, UnitReplayStats, explain_summary};
 use super::{
     CacheValue, ConfigureSnapshot, EntryContext, JournalDigest, JournalEffect, JournalFileStat,
     JournalInput, JournalStamp, OpaqueReason, PropertyOrigin, RegionKey, RegionKind, RegionRecord,
@@ -392,6 +392,11 @@ pub(crate) struct ReplayState {
     pub(crate) shadow_failures: Vec<String>,
     /// Shadow mode override. `None` reads `RCMAKE_REPLAY_SHADOW`.
     pub(crate) shadow: Option<bool>,
+    /// Opaque reason counting override. `None` reads `RCMAKE_REPLAY_EXPLAIN`.
+    pub(crate) explain: Option<bool>,
+    /// Opaque units by reason of the last incremental configure
+    /// (`RCMAKE_REPLAY_EXPLAIN=1`).
+    pub(crate) opaque_reasons: Vec<OpaqueReasonCount>,
     /// `true` when the caller enabled unit replay for each incremental configure.
     unit_enabled: bool,
     /// Unit archive that the caller gave for the next incremental configure.
@@ -714,6 +719,7 @@ impl Interp {
         self.replay.setup_keys = None;
         self.replay.unit_stats = UnitReplayStats::default();
         self.replay.shadow_failures.clear();
+        self.replay.opaque_reasons.clear();
         self.replay.unit_output = None;
         self.replay.previous_generation = None;
         self.replay.generation_ready = false;
@@ -738,6 +744,13 @@ impl Interp {
         if let Some(units) = &units {
             self.replay.unit_stats = units.stats();
             self.replay.shadow_failures = units.shadow_failures().to_vec();
+            if let Some(reasons) = units.opaque_reasons() {
+                let summary = explain_summary(&self.replay.unit_stats, &reasons);
+                self.config
+                    .host
+                    .write_out(Stream::Stderr, summary.as_bytes());
+                self.replay.opaque_reasons = reasons;
+            }
         }
         // A setup span that did not end (for example after a fatal error) leaves its
         // watches armed. No checkpoint needs them any more.
@@ -786,8 +799,8 @@ impl Interp {
     ///
     /// Unit replay is on only when the caller enabled it
     /// ([`Self::set_unit_replay_enabled`]), gave an archive
-    /// ([`Self::set_replay_unit_archive`]), or asked for shadow mode, or when the build
-    /// tree has an archive. Otherwise return `None`: the configure then does no unit
+    /// ([`Self::set_replay_unit_archive`]), or asked for shadow mode or for the opaque
+    /// reason summary, or when the build tree has an archive. Otherwise return `None`: the configure then does no unit
     /// work at all.
     fn start_units(
         &mut self,
@@ -799,7 +812,11 @@ impl Interp {
             base.env_get(b"RCMAKE_REPLAY_SHADOW")
                 .is_some_and(|value| value.as_slice() == b"1")
         });
-        let requested = self.replay.unit_enabled || unit_input.is_some() || shadow;
+        let explain = self.replay.explain.unwrap_or_else(|| {
+            base.env_get(b"RCMAKE_REPLAY_EXPLAIN")
+                .is_some_and(|value| value.as_slice() == b"1")
+        });
+        let requested = self.replay.unit_enabled || unit_input.is_some() || shadow || explain;
         let bytes = unit_input.or_else(|| {
             let file = session.root.binary_dir.join(REPLAY_UNIT_ARCHIVE);
             let limit = MAX_ARCHIVE_BYTES as u64;
@@ -821,7 +838,7 @@ impl Interp {
         options.field(1, session.options.as_bytes());
         options.field(2, base.initial_cwd().as_os_str().as_encoded_bytes());
         let log = Arc::new(HostLog::default());
-        let engine = UnitEngine::new(
+        let mut engine = UnitEngine::new(
             Arc::clone(&base),
             Arc::clone(&log),
             previous,
@@ -829,6 +846,9 @@ impl Interp {
             executable,
             shadow,
         );
+        if explain {
+            engine.explain();
+        }
         self.replay.previous_generation = engine.previous_generation().cloned();
         self.replay.base_host = Some(base);
         self.replay.units = Some(Box::new(engine));

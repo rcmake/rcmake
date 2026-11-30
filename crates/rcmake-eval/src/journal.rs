@@ -45,7 +45,7 @@ pub use activate::{
     ExecutableDigestSource, REPLAY_UNIT_ARCHIVE, ReplayHost, SharedExecutableDigest,
 };
 #[cfg(feature = "replay")]
-pub use effects::{CacheRecord, CommandRecord, DeferRecord, UnitEffect};
+pub use effects::{CacheRecord, CommandRecord, DeferRecord, UnitEffect, WriteKind};
 #[cfg(feature = "replay")]
 pub use frame::{EncodeError, EncodeJson, JsonSink, ObjectWriter};
 #[cfg(feature = "replay")]
@@ -57,7 +57,7 @@ pub use reads::UnitRead;
 #[cfg(feature = "replay")]
 pub use receipts::{MAX_PROCESS_RECEIPT_BYTES, ProcessReceipt, ReplayReceipts};
 #[cfg(feature = "replay")]
-pub use unit::{CallSite, UnitKey, UnitKind, UnitRecord, UnitReplayStats};
+pub use unit::{CallSite, OpaqueReasonCount, UnitKey, UnitKind, UnitRecord, UnitReplayStats};
 
 #[cfg(feature = "replay")]
 pub use region::{
@@ -118,6 +118,10 @@ mod disabled {
     }
 
     pub(crate) struct ForeachSaved;
+
+    /// Scopes of a built-in command in a replay unit. Empty without the `replay`
+    /// feature.
+    pub(crate) struct UnitBuiltinScope;
 
     impl Registry {
         /// Mark the standard implementations that have a configure replay contract.
@@ -185,12 +189,16 @@ mod disabled {
         pub(crate) fn note_unit_listfile_effect(&self, _file: &[u8]) {}
 
         #[inline(always)]
-        pub(crate) fn unit_check_builtin(&self, _lower: &[u8], _args: &[ExpandedArg]) -> bool {
-            false
+        pub(crate) fn unit_check_builtin(
+            &self,
+            _lower: &[u8],
+            _args: &[ExpandedArg],
+        ) -> UnitBuiltinScope {
+            UnitBuiltinScope
         }
 
         #[inline(always)]
-        pub(crate) fn unit_builtin_done(&self) {}
+        pub(crate) fn unit_builtin_done(&self, _scope: UnitBuiltinScope) {}
 
         #[inline(always)]
         pub(crate) fn note_replay_source(&mut self, _abs: &[u8], _text: &SourceText) {}

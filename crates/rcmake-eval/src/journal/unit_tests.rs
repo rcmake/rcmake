@@ -6,13 +6,15 @@ use std::sync::Arc;
 use rcmake_base::{BString, list};
 use rcmake_diag::{DiagAction, DiagCategory, PolicyId, PolicyStatus};
 use rcmake_expr::ExpandedArg;
-use rcmake_host::{Host, PureHost, Stream, path};
-use rcmake_model::{Binding, CacheType};
+use rcmake_host::{FileKind, Follow, Host, PureHost, ReadRange, Stream, WriteMode, path};
+use rcmake_model::{Binding, CacheType, DirId};
 
 use sha2::{Digest as _, Sha256};
 
 use super::super::archive::{ARCHIVE_MAGIC, ArchiveError, MAX_ARCHIVE_BYTES};
-use super::super::effects::{CommandRecord, UnitEffect, body_digest, pack_diags, pack_policies};
+use super::super::effects::{
+    CommandRecord, UnitEffect, WriteKind, body_digest, pack_diags, pack_policies,
+};
 use super::super::generation::{GenerationSkipDecision, build_digest};
 use super::super::host::HostLog;
 use super::super::reads::UnitRead;
@@ -48,8 +50,57 @@ fn set(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
     Ok(Flow::Normal)
 }
 
-/// `file(READ <path> <var>)`.
+fn host_error(error: rcmake_host::HostError) -> CmdError {
+    CmdError::status(error.to_string())
+}
+
+/// `file(READ <path> <var>)`, `file(WRITE|APPEND <path> <content>...)`,
+/// `file(CONFIGURE OUTPUT <path> CONTENT <content>)`, or
+/// `file(MAKE_DIRECTORY <dir>...)`, with the host calls of the standard
+/// implementations.
 fn file(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
+    let words: Vec<&[u8]> = args.iter().map(|arg| arg.value.as_slice()).collect();
+    match words.as_slice() {
+        [b"WRITE" | b"APPEND", file, content @ ..] => {
+            let file = path::to_native(file);
+            let mode = if words.first() == Some(&b"APPEND".as_slice()) {
+                WriteMode::Append
+            } else {
+                WriteMode::Truncate
+            };
+            if let Some(parent) = file.parent() {
+                cx.host().create_dir_all(parent).map_err(host_error)?;
+            }
+            cx.host()
+                .write(&file, &content.concat(), mode)
+                .map_err(host_error)?;
+            return Ok(Flow::Normal);
+        }
+        [b"CONFIGURE", b"OUTPUT", file, b"CONTENT", content] => {
+            let file = path::to_native(file);
+            let range = ReadRange::All {
+                limit: content.len() as u64,
+            };
+            let host = cx.host();
+            if !host.read(&file, range).is_ok_and(|old| old == *content) {
+                if let Some(parent) = file.parent() {
+                    host.create_dir_all(parent).map_err(host_error)?;
+                }
+                host.write(&file, content, WriteMode::Truncate)
+                    .map_err(host_error)?;
+            }
+            return Ok(Flow::Normal);
+        }
+        [b"MAKE_DIRECTORY", dirs @ ..] => {
+            for dir in dirs {
+                cx.host()
+                    .create_dir_all(&path::to_native(dir))
+                    .map_err(host_error)?;
+            }
+            return Ok(Flow::Normal);
+        }
+        _ => {}
+    }
     let [mode, file, var] = args else {
         return Err(CmdError::status("Expected READ <path> <var>."));
     };
@@ -64,6 +115,68 @@ fn file(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
         )
         .map_err(|error| CmdError::status(error.to_string()))?;
     cx.set_var(&var.value, BString::from(bytes));
+    Ok(Flow::Normal)
+}
+
+/// `configure_file(<input> <output>)`: replace each `@VAR@` with the value of `VAR`.
+/// The host calls are those of the standard implementation: compare the output,
+/// then write a temporary file, set its mode, and rename it to the output. An
+/// output that is an existing directory gets the file name of the input.
+fn configure_file(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
+    let [input, output] = args else {
+        return Err(CmdError::status("Expected <input> <output>."));
+    };
+    let source = path::to_native(&input.value);
+    let mut dest = path::to_native(&output.value);
+    let limit = ReadRange::All { limit: 1 << 24 };
+    let source_mode = cx
+        .host()
+        .metadata(&source, Follow::Yes)
+        .map_err(host_error)?
+        .mode
+        & 0o7777;
+    let mut dest_meta = cx.host().metadata(&dest, Follow::Yes);
+    if dest_meta
+        .as_ref()
+        .is_ok_and(|meta| meta.kind == FileKind::Dir)
+        && let Some(name) = source.file_name()
+    {
+        dest.push(name);
+        dest_meta = cx.host().metadata(&dest, Follow::Yes);
+    }
+    let template = cx.host().read(&source, limit).map_err(host_error)?;
+    let mut content = Vec::new();
+    for (index, part) in template.split(|byte| *byte == b'@').enumerate() {
+        if index % 2 == 1 {
+            content.extend_from_slice(&cx.var(part).unwrap_or_default());
+        } else {
+            content.extend_from_slice(part);
+        }
+    }
+    let host = cx.host();
+    let same = dest_meta
+        .as_ref()
+        .is_ok_and(|meta| meta.kind == FileKind::File && meta.len == content.len() as u64)
+        && host.read(&dest, limit).is_ok_and(|old| old == content);
+    if !same {
+        let parent = dest
+            .parent()
+            .ok_or_else(|| CmdError::status("No parent."))?;
+        if dest_meta.is_err() {
+            host.create_dir_all(parent).map_err(host_error)?;
+        }
+        let temp = parent.join(".rcmake-configure-1-0.tmp");
+        host.write(&temp, b"", WriteMode::CreateNew)
+            .and_then(|()| host.write(&temp, &content, WriteMode::Truncate))
+            .and_then(|()| host.set_permissions(&temp, source_mode))
+            .and_then(|()| host.rename(&temp, &dest))
+            .map_err(host_error)?;
+    }
+    let dir = cx.current_dir_id();
+    cx.project()
+        .dir_mut(dir)
+        .listfiles
+        .push(path::from_native_cmake(&source));
     Ok(Flow::Normal)
 }
 
@@ -180,6 +293,7 @@ fn register(registry: &mut Registry) {
     let flags = CmdFlags { scriptable: true };
     registry.add("set", set, flags);
     registry.add("file", file, flags);
+    registry.add("configure_file", configure_file, flags);
     registry.add_raw("cmake_language", cmake_language, flags);
     registry.add("cmake_policy", cmake_policy, flags);
     registry.add("list", sneaky_list, flags);
@@ -221,6 +335,8 @@ impl Run {
 struct Fixture {
     host: Arc<PureHost>,
     root: PathBuf,
+    /// Count the opaque units by reason (`RCMAKE_REPLAY_EXPLAIN=1`).
+    explain: bool,
 }
 
 impl Fixture {
@@ -228,7 +344,11 @@ impl Fixture {
         let root = PathBuf::from(if cfg!(windows) { "C:/work" } else { "/work" });
         let host = Arc::new(PureHost::new(root.clone(), root.join("rcmake")));
         host.seed_file(&root.join("rcmake"), b"executable identity")?;
-        let fixture = Self { host, root };
+        let fixture = Self {
+            host,
+            root,
+            explain: false,
+        };
         fixture.file("src/CMakeLists.txt", lists)?;
         Ok(fixture)
     }
@@ -267,6 +387,7 @@ impl Fixture {
             register,
         );
         interp.set_replay_shadow(Some(shadow));
+        interp.set_replay_explain(Some(self.explain));
         interp.set_unit_replay_enabled(units);
         if !tracked.is_empty() {
             interp.track_variable_reads(tracked.iter().map(|name| BString::from(*name)));
@@ -1481,5 +1602,585 @@ fn engine_stores_only_archives_that_decode() -> TestResult {
         .ok_or("archive")?;
     let archive = UnitArchive::decode(&bytes).map_err(|e| format!("{e:?}"))?;
     assert_eq!(archive.records.len(), MAX_DEPTH);
+    Ok(())
+}
+
+/// The file effects of the records of a run, in archive order.
+fn file_effects(run: &Run) -> Result<Vec<UnitEffect>, Box<dyn std::error::Error>> {
+    Ok(run
+        .archive()?
+        .effects
+        .into_iter()
+        .filter(|effect| {
+            matches!(
+                effect,
+                UnitEffect::WriteFile { .. } | UnitEffect::MakeDir { .. }
+            )
+        })
+        .collect())
+}
+
+impl Fixture {
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
+        self.host
+            .read(&self.root.join(name), ReadRange::All { limit: 1 << 24 })
+            .ok()
+    }
+
+    fn mtime(&self, name: &str) -> Result<rcmake_host::FileTime, Box<dyn std::error::Error>> {
+        Ok(self
+            .host
+            .metadata(&self.root.join(name), Follow::Yes)?
+            .mtime)
+    }
+}
+
+const CONFIGURE_LISTS: &str = "set(G 1)\ninclude(/work/src/gen.cmake)\nprobe(G)\n";
+
+fn configure_fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
+    let fixture = Fixture::new(CONFIGURE_LISTS)?;
+    fixture.file(
+        "src/gen.cmake",
+        "configure_file(/work/src/in.h.in /work/build/gen/out.h)\n",
+    )?;
+    fixture.file("src/in.h.in", "#define G @G@\n")?;
+    Ok(fixture)
+}
+
+#[test]
+fn configure_file_replay_keeps_an_unchanged_output() -> TestResult {
+    let fixture = configure_fixture()?;
+    let cold = fixture.run(None);
+    assert_eq!(cold.exit, 0);
+    assert_eq!(cold.stats.opaque, 0);
+    assert!(cold.stats.recorded >= 1);
+    let output = "build/gen/out.h";
+    assert_eq!(
+        fixture.read(output).as_deref(),
+        Some(b"#define G 1\n".as_slice())
+    );
+    let effects = file_effects(&cold)?;
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        UnitEffect::WriteFile { path, kind: WriteKind::IfDifferent, bytes, .. }
+            if path.as_slice() == b"/work/build/gen/out.h" && bytes.as_slice() == b"#define G 1\n"
+    )));
+    assert!(
+        !effects.iter().any(
+            |effect| matches!(effect, UnitEffect::WriteFile { path, .. } if path.ends_with(b".tmp"))
+        ),
+        "the temporary file is not an effect"
+    );
+    // The compare check of the output is not a host stamp.
+    let archive = cold.archive()?;
+    assert!(archive.records.iter().all(|record| {
+        record
+            .host
+            .iter()
+            .all(|stamp| !format!("{stamp:?}").contains("out.h"))
+    }));
+    let before = fixture.mtime(output)?;
+    let warm = fixture.run(Some(&cold));
+    assert_eq!(warm.stats.hits, 1);
+    same_output(&cold, &warm);
+    assert_eq!(
+        fixture.mtime(output)?,
+        before,
+        "an unchanged output keeps its time"
+    );
+    let mut warm = warm;
+    let template = b"/work/src/in.h.in".as_slice();
+    assert!(
+        warm.interp
+            .cx()
+            .project()
+            .dir(DirId::ROOT)
+            .listfiles
+            .iter()
+            .any(|file| file.as_slice() == template),
+        "the replay adds the template to the directory listfiles"
+    );
+    // A deleted output comes back.
+    fixture.host.remove_file(&fixture.root.join(output))?;
+    let restored = fixture.run(Some(&warm));
+    assert_eq!(restored.stats.hits, 1);
+    assert_eq!(
+        fixture.read(output).as_deref(),
+        Some(b"#define G 1\n".as_slice())
+    );
+    // A changed output is written again.
+    fixture.file(output, "#define G 2\n")?;
+    let rewritten = fixture.run(Some(&restored));
+    assert_eq!(rewritten.stats.hits, 1);
+    assert_eq!(
+        fixture.read(output).as_deref(),
+        Some(b"#define G 1\n".as_slice())
+    );
+    // A changed variable misses the record, and the live run writes the new value.
+    fixture.file(
+        "src/CMakeLists.txt",
+        &CONFIGURE_LISTS.replace("set(G 1)", "set(G 3)"),
+    )?;
+    let changed = fixture.run(Some(&rewritten));
+    assert_eq!(changed.stats.hits, 0);
+    assert_eq!(
+        fixture.read(output).as_deref(),
+        Some(b"#define G 3\n".as_slice())
+    );
+    Ok(())
+}
+
+#[test]
+fn configure_file_keeps_an_earlier_read_of_its_output() -> TestResult {
+    let lists = "include(/work/src/gen.cmake)\n";
+    let fixture = Fixture::new(lists)?;
+    fixture.file("build/out.txt", "old")?;
+    fixture.file(
+        "src/gen.cmake",
+        "file(READ /work/build/out.txt OLD)\nconfigure_file(/work/src/in.txt /work/build/out.txt)\n",
+    )?;
+    fixture.file("src/in.txt", "new")?;
+    let cold = fixture.run(None);
+    assert_eq!(cold.exit, 0);
+    assert_eq!(cold.stats.opaque, 0);
+    // The read before the scope stays a stamp of the unit: it saw the old content.
+    let archive = cold.archive()?;
+    assert!(archive.records.iter().any(|record| {
+        record
+            .host
+            .iter()
+            .any(|stamp| format!("{stamp:?}").contains("out.txt"))
+    }));
+    // The output now holds the new content, so that stamp fails.
+    let warm = fixture.run(Some(&cold));
+    assert_eq!(warm.stats.hits, 0);
+    Ok(())
+}
+
+#[test]
+fn file_write_replay_always_writes() -> TestResult {
+    let fixture = Fixture::new("include(/work/src/w.cmake)\n")?;
+    fixture.file(
+        "src/w.cmake",
+        "file(WRITE /work/build/w/w.txt \"a\")\nfile(APPEND /work/build/w/w.txt \"b\" \"c\")\n",
+    )?;
+    let cold = fixture.run(None);
+    assert_eq!(cold.exit, 0);
+    assert_eq!(cold.stats.opaque, 0);
+    let output = "build/w/w.txt";
+    assert_eq!(fixture.read(output).as_deref(), Some(b"abc".as_slice()));
+    let writes: Vec<_> = file_effects(&cold)?
+        .into_iter()
+        .filter_map(|effect| match effect {
+            UnitEffect::WriteFile { kind, bytes, .. } => Some((kind, bytes)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(writes, [(WriteKind::Always, b"abc".to_vec())]);
+    let before = fixture.mtime(output)?;
+    let warm = fixture.run(Some(&cold));
+    assert_eq!(warm.stats.hits, 1);
+    assert_eq!(fixture.read(output).as_deref(), Some(b"abc".as_slice()));
+    assert_ne!(fixture.mtime(output)?, before, "file(WRITE) always writes");
+    fixture.host.remove_dir_all(&fixture.root.join("build/w"))?;
+    let restored = fixture.run(Some(&warm));
+    assert_eq!(restored.stats.hits, 1);
+    assert_eq!(fixture.read(output).as_deref(), Some(b"abc".as_slice()));
+    Ok(())
+}
+
+#[test]
+fn file_append_to_an_outside_file_is_opaque() -> TestResult {
+    let mut fixture = Fixture::new("include(/work/src/w.cmake)\n")?;
+    fixture.explain = true;
+    fixture.file("build/log.txt", "x")?;
+    fixture.file("src/w.cmake", "file(APPEND /work/build/log.txt \"y\")\n")?;
+    let cold = fixture.run(None);
+    assert_eq!(cold.exit, 0);
+    assert_eq!(cold.stats.recorded, 0);
+    assert_eq!(cold.stats.opaque, 1);
+    assert_eq!(
+        fixture.read("build/log.txt").as_deref(),
+        Some(b"xy".as_slice())
+    );
+    let reasons = cold.interp.replay_opaque_reasons();
+    assert_eq!(
+        reasons.first().map(|reason| (reason.reason, reason.units)),
+        Some(("append to a file that the unit did not write", 1))
+    );
+    let warm = fixture.run(Some(&cold));
+    assert_eq!(warm.stats.hits, 0);
+    assert_eq!(
+        fixture.read("build/log.txt").as_deref(),
+        Some(b"xyy".as_slice())
+    );
+    Ok(())
+}
+
+#[test]
+fn make_directory_replays_idempotently() -> TestResult {
+    let fixture = Fixture::new("include(/work/src/d.cmake)\n")?;
+    fixture.file(
+        "src/d.cmake",
+        "file(MAKE_DIRECTORY /work/build/made/deep)\n",
+    )?;
+    let cold = fixture.run(None);
+    assert_eq!(cold.exit, 0);
+    assert_eq!(cold.stats.opaque, 0);
+    assert_eq!(
+        file_effects(&cold)?,
+        [UnitEffect::MakeDir {
+            path: b"/work/build/made/deep".to_vec()
+        }]
+    );
+    let deep = fixture.root.join("build/made/deep");
+    // The directory exists: the replay changes nothing.
+    let warm = fixture.run(Some(&cold));
+    assert_eq!(warm.stats.hits, 1);
+    assert_eq!(warm.exit, 0);
+    // A deleted directory comes back.
+    fixture
+        .host
+        .remove_dir_all(&fixture.root.join("build/made"))?;
+    let restored = fixture.run(Some(&warm));
+    assert_eq!(restored.stats.hits, 1);
+    assert_eq!(
+        fixture.host.metadata(&deep, Follow::Yes)?.kind,
+        FileKind::Dir
+    );
+    // A file in place of the directory makes the record miss.
+    fixture
+        .host
+        .remove_dir_all(&fixture.root.join("build/made"))?;
+    fixture.file("build/made/deep", "file")?;
+    let blocked = fixture.run(Some(&restored));
+    assert_eq!(blocked.stats.hits, 0);
+    Ok(())
+}
+
+#[test]
+fn file_write_above_the_budget_is_opaque() -> TestResult {
+    let mut fixture = Fixture::new("include(/work/src/big.cmake)\n")?;
+    fixture.explain = true;
+    let part = "x".repeat(512 << 10);
+    fixture.file(
+        "src/big.cmake",
+        &format!("file(WRITE /work/build/big.txt \"{part}\" \"{part}\" \"y\")\n"),
+    )?;
+    let cold = fixture.run(None);
+    assert_eq!(cold.exit, 0, "the budget never fails the configure");
+    assert_eq!(cold.stats.recorded, 0);
+    assert_eq!(cold.stats.opaque, 1);
+    assert_eq!(
+        fixture.read("build/big.txt").map(|bytes| bytes.len()),
+        Some((1 << 20) + 1)
+    );
+    let reasons = cold.interp.replay_opaque_reasons();
+    assert_eq!(
+        reasons.first().map(|reason| reason.reason),
+        Some("file write above the replay budget")
+    );
+    Ok(())
+}
+
+const SHADOW_WRITE_LISTS: &str = "set(G 1)\ninclude(/work/src/w.cmake)\n";
+
+#[test]
+fn shadow_mode_checks_file_effects() -> TestResult {
+    let fixture = Fixture::new(SHADOW_WRITE_LISTS)?;
+    fixture.file(
+        "src/w.cmake",
+        "file(WRITE /work/build/g.txt \"${G}\")\nfile(MAKE_DIRECTORY /work/build/sd)\n",
+    )?;
+    let cold = fixture.run(None);
+    assert_eq!(cold.stats.opaque, 0);
+    let shadow = fixture.configure(Some(&cold), true, false);
+    assert_eq!(shadow.exit, 0);
+    assert!(shadow.shadow.is_empty(), "{:?}", shadow.shadow);
+    assert_eq!(shadow.stats.shadow_verified, 1);
+    // A missed read of `G`: the record claims the new value, but its write effect
+    // holds the old content. Only the shadow run finds the difference.
+    fixture.file(
+        "src/CMakeLists.txt",
+        &SHADOW_WRITE_LISTS.replace("set(G 1)", "set(G 2)"),
+    )?;
+    let mut archive = cold.archive()?;
+    for record in &mut archive.records {
+        for (read, value) in &mut record.state {
+            if *read == UnitRead::Variable(b"G".to_vec()) {
+                *value = binding_digest(Some(&Binding::Set("2".into())));
+            }
+        }
+    }
+    let tampered = Run {
+        archive: Some(archive.encode().map_err(|e| format!("{e:?}"))?),
+        ..cold
+    };
+    let mismatch = fixture.configure(Some(&tampered), true, false);
+    assert_ne!(mismatch.exit, 0);
+    let message = mismatch.shadow.first().ok_or("missing mismatch")?;
+    assert!(message.contains("the effects differ"), "{message}");
+    Ok(())
+}
+
+#[test]
+fn explain_counts_opaque_reasons() -> TestResult {
+    let mut fixture = Fixture::new("include(/work/src/a.cmake)\ninclude(/work/src/b.cmake)\n")?;
+    fixture.file("src/a.cmake", "gprop(X 1)\n")?;
+    fixture.file("src/b.cmake", "gprop(Y 1)\n")?;
+    let quiet = fixture.run(None);
+    assert!(quiet.interp.replay_opaque_reasons().is_empty());
+    let stderr = |fixture: &Fixture| {
+        String::from_utf8_lossy(&fixture.host.stream_bytes(Stream::Stderr)).into_owned()
+    };
+    assert!(!stderr(&fixture).contains("RCMAKE_REPLAY_EXPLAIN"));
+    fixture.explain = true;
+    let explained = fixture.run(None);
+    let reasons = explained.interp.replay_opaque_reasons();
+    assert_eq!(reasons.len(), 1);
+    let reason = reasons.first().ok_or("missing reason")?;
+    assert_eq!(reason.reason, "command without a unit contract");
+    assert_eq!(reason.units, 2);
+    let printed = stderr(&fixture);
+    assert!(
+        printed.contains("RCMAKE_REPLAY_EXPLAIN: 2 opaque units"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("command without a unit contract"),
+        "{printed}"
+    );
+    Ok(())
+}
+
+/// A crafted archive with one effect: a `WriteFile` of `bytes` with kind code `kind`
+/// and `digest`, repeated `count` times.
+fn crafted_write(kind: u8, bytes: &[u8], digest: &[u8; 32], count: u64) -> Vec<u8> {
+    let mut body = crafted_header();
+    varint(&mut body, count);
+    for _ in 0..count {
+        body.push(10);
+        varint(&mut body, 0);
+        body.extend_from_slice(digest);
+        body.push(kind);
+        body.push(0);
+        varint(&mut body, bytes.len() as u64);
+        body.extend_from_slice(bytes);
+    }
+    varint(&mut body, 0);
+    seal(&[b"/work/build/out.txt"], &body)
+}
+
+#[test]
+fn archive_checks_file_write_effects() {
+    let digest = |bytes: &[u8]| *JournalDigest::hash(bytes).as_bytes();
+    let good = crafted_write(1, b"text", &digest(b"text"), 1);
+    let decoded = UnitArchive::decode(&good).map(|archive| archive.effects);
+    assert_eq!(
+        decoded.ok(),
+        Some(vec![UnitEffect::WriteFile {
+            path: b"/work/build/out.txt".to_vec(),
+            digest: JournalDigest::hash(b"text"),
+            kind: WriteKind::IfDifferent,
+            mode: None,
+            bytes: b"text".to_vec(),
+        }])
+    );
+    let rejected = |bytes: &[u8]| UnitArchive::decode(bytes).err() == Some(ArchiveError::Malformed);
+    assert!(
+        rejected(&crafted_write(3, b"text", &digest(b"text"), 1)),
+        "unknown kind"
+    );
+    assert!(
+        rejected(&crafted_write(1, b"text", &digest(b"other"), 1)),
+        "wrong digest"
+    );
+    let big = vec![b'x'; (1 << 20) + 1];
+    assert!(
+        rejected(&crafted_write(2, &big, &digest(&big), 1)),
+        "file above 1 MiB"
+    );
+    let full = vec![b'x'; 1 << 20];
+    assert!(
+        rejected(&crafted_write(2, &full, &digest(&full), 17)),
+        "archive above 16 MiB of file bytes"
+    );
+    assert!(UnitArchive::decode(&crafted_write(2, &full, &digest(&full), 16)).is_ok());
+}
+
+#[test]
+fn in_place_configure_file_reads_the_new_template() -> TestResult {
+    for output in ["/work/src/f.txt", "/work/src"] {
+        let mut fixture = Fixture::new("set(G 1)\ninclude(/work/src/gen.cmake)\n")?;
+        fixture.explain = true;
+        fixture.file(
+            "src/gen.cmake",
+            &format!("configure_file(/work/src/f.txt {output})\n"),
+        )?;
+        fixture.file("src/f.txt", "v @G@\n")?;
+        let cold = fixture.run(None);
+        assert_eq!(cold.exit, 0);
+        assert_eq!(
+            fixture.read("src/f.txt").as_deref(),
+            Some(b"v 1\n".as_slice())
+        );
+        assert!(
+            cold.interp
+                .replay_opaque_reasons()
+                .iter()
+                .any(|reason| reason.reason == "configure_file() output is its input"),
+            "{output}"
+        );
+        // A user edits the template. The next configure processes the new text.
+        fixture.file("src/f.txt", "w @G@\n")?;
+        let warm = fixture.run(Some(&cold));
+        assert_eq!(warm.exit, 0);
+        assert_eq!(warm.stats.hits, 0, "{output}");
+        assert_eq!(
+            fixture.read("src/f.txt").as_deref(),
+            Some(b"w 1\n".as_slice()),
+            "{output}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn configure_file_replay_runs_live_over_a_symbolic_link() -> TestResult {
+    let output = "build/gen/out.h";
+    for target in ["other/t.h", "other/missing.h"] {
+        let fixture = configure_fixture()?;
+        let cold = fixture.run(None);
+        assert_eq!(cold.exit, 0);
+        assert_eq!(cold.stats.opaque, 0);
+        let other = fixture.root.join(target);
+        if target.ends_with("t.h") {
+            fixture.file(target, "keep\n")?;
+        } else {
+            fixture.host.create_dir_all(&fixture.root.join("other"))?;
+        }
+        fixture.host.remove_file(&fixture.root.join(output))?;
+        fixture.host.symlink(&other, &fixture.root.join(output))?;
+        let warm = fixture.run(Some(&cold));
+        assert_eq!(warm.exit, 0);
+        assert_eq!(warm.stats.hits, 0, "{target}");
+        // The live run replaces the link with a regular file.
+        assert_eq!(
+            fixture
+                .host
+                .metadata(&fixture.root.join(output), Follow::No)?
+                .kind,
+            FileKind::File,
+            "{target}"
+        );
+        assert_eq!(
+            fixture.read(output).as_deref(),
+            Some(b"#define G 1\n".as_slice())
+        );
+        // The link target does not change.
+        if target.ends_with("t.h") {
+            assert_eq!(fixture.read(target).as_deref(), Some(b"keep\n".as_slice()));
+        } else {
+            assert!(fixture.host.metadata(&other, Follow::No).is_err());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn configure_file_replay_runs_live_over_a_changed_read_only_output() -> TestResult {
+    let fixture = configure_fixture()?;
+    let output = "build/gen/out.h";
+    let native = fixture.root.join(output);
+    let cold = fixture.run(None);
+    assert_eq!(cold.exit, 0);
+    assert_eq!(cold.stats.opaque, 0);
+    let mode = fixture.host.metadata(&native, Follow::Yes)?.mode & 0o7777;
+    // A read-only output with the same content needs no write, so the unit replays.
+    fixture.host.set_permissions(&native, 0o444)?;
+    let same = fixture.run(Some(&cold));
+    assert_eq!(same.stats.hits, 1);
+    assert_eq!(
+        fixture.host.metadata(&native, Follow::Yes)?.mode & 0o7777,
+        mode
+    );
+    // A read-only output with other content needs a write, so the unit runs live.
+    fixture.file(output, "#define G 9\n")?;
+    fixture.host.set_permissions(&native, 0o444)?;
+    let changed = fixture.run(Some(&same));
+    assert_eq!(changed.exit, 0);
+    assert_eq!(changed.stats.hits, 0);
+    assert_eq!(
+        fixture.read(output).as_deref(),
+        Some(b"#define G 1\n".as_slice())
+    );
+    assert_eq!(
+        fixture.host.metadata(&native, Follow::Yes)?.mode & 0o7777,
+        mode
+    );
+    Ok(())
+}
+
+#[test]
+fn file_configure_over_a_longer_output_replays() -> TestResult {
+    let fixture = Fixture::new("include(/work/src/c.cmake)\n")?;
+    fixture.file(
+        "src/c.cmake",
+        "file(CONFIGURE OUTPUT /work/build/c.txt CONTENT short)\n",
+    )?;
+    let output = "build/c.txt";
+    fixture.file(output, "a longer old content")?;
+    let cold = fixture.run(None);
+    assert_eq!(cold.exit, 0);
+    assert_eq!(cold.stats.opaque, 0);
+    assert_eq!(fixture.read(output).as_deref(), Some(b"short".as_slice()));
+    fixture.file(output, "a longer old content")?;
+    let warm = fixture.run(Some(&cold));
+    assert_eq!(warm.stats.hits, 1);
+    assert_eq!(fixture.read(output).as_deref(), Some(b"short".as_slice()));
+    Ok(())
+}
+
+#[test]
+fn rewritten_path_replays_after_an_aliased_write() -> TestResult {
+    let fixture = Fixture::new("include(/work/src/w.cmake)\n")?;
+    fixture.file(
+        "src/w.cmake",
+        "file(WRITE /work/build/real.txt A)\nfile(WRITE /work/build/link.txt B)\n\
+         file(WRITE /work/build/real.txt C)\n",
+    )?;
+    fixture.file("build/real.txt", "")?;
+    fixture.host.symlink(
+        &fixture.root.join("build/real.txt"),
+        &fixture.root.join("build/link.txt"),
+    )?;
+    let cold = fixture.run(None);
+    assert_eq!(cold.exit, 0);
+    assert_eq!(cold.stats.opaque, 0);
+    assert_eq!(
+        fixture.read("build/real.txt").as_deref(),
+        Some(b"C".as_slice())
+    );
+    let order: Vec<Vec<u8>> = file_effects(&cold)?
+        .into_iter()
+        .filter_map(|effect| match effect {
+            UnitEffect::WriteFile { path, bytes, .. } => Some([path, bytes].concat()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            b"/work/build/link.txtB".to_vec(),
+            b"/work/build/real.txtC".to_vec()
+        ]
+    );
+    fixture.file("build/real.txt", "X")?;
+    let warm = fixture.run(Some(&cold));
+    assert_eq!(warm.stats.hits, 1);
+    assert_eq!(
+        fixture.read("build/real.txt").as_deref(),
+        Some(b"C".as_slice())
+    );
     Ok(())
 }

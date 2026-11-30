@@ -26,6 +26,45 @@ pub(super) const STDERR: u8 = 2;
 /// parameters, or deferred-call arguments.
 pub(super) const MAX_EFFECT_ITEMS: usize = 1 << 16;
 
+/// Most bytes of one [`UnitEffect::WriteFile`]. A unit that writes a larger file is
+/// opaque.
+pub(super) const MAX_WRITE_FILE_BYTES: usize = 1 << 20;
+
+/// Most bytes of all [`UnitEffect::WriteFile`] effects in one unit frame or in one
+/// archive.
+pub(super) const MAX_WRITE_TOTAL_BYTES: usize = 16 << 20;
+
+/// Permission bits that a [`UnitEffect::WriteFile`] can set.
+const MODE_BITS: u32 = 0o7777;
+
+/// How a replayed [`UnitEffect::WriteFile`] writes its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WriteKind {
+    /// `configure_file()` and `file(CONFIGURE)`: write only when the file content
+    /// differs, so that an unchanged file keeps its modification time.
+    IfDifferent,
+    /// `file(WRITE)` and `file(APPEND)`: always write, so that the file gets a new
+    /// modification time as in a live run.
+    Always,
+}
+
+impl WriteKind {
+    fn code(self) -> u8 {
+        match self {
+            Self::IfDifferent => 1,
+            Self::Always => 2,
+        }
+    }
+
+    fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::IfDifferent),
+            2 => Some(Self::Always),
+            _ => None,
+        }
+    }
+}
+
 /// A cache entry in an effect.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheRecord {
@@ -427,6 +466,26 @@ pub enum UnitEffect {
         /// Absolute path of the listfile.
         path: Vec<u8>,
     },
+    /// The final content of a file that the unit wrote (`configure_file()`,
+    /// `file(WRITE|APPEND|CONFIGURE)`).
+    WriteFile {
+        /// Absolute path of the file, with `/` separators.
+        path: Vec<u8>,
+        /// SHA-256 digest of `bytes`.
+        digest: JournalDigest,
+        /// How a replay writes the file.
+        kind: WriteKind,
+        /// Permission bits that the unit set on the file, if it set them.
+        mode: Option<u32>,
+        /// The file content.
+        bytes: Vec<u8>,
+    },
+    /// A directory that the unit created (`file(MAKE_DIRECTORY)`, or the parent
+    /// directory of a written file).
+    MakeDir {
+        /// Absolute path of the directory, with `/` separators.
+        path: Vec<u8>,
+    },
 }
 
 impl UnitEffect {
@@ -481,6 +540,29 @@ impl UnitEffect {
                 hash.u8(0, 9);
                 hash.field(1, path);
             }
+            Self::WriteFile {
+                path,
+                digest,
+                kind,
+                mode,
+                bytes: _,
+            } => {
+                hash.u8(0, 10);
+                hash.field(1, path);
+                hash.field(2, digest.as_bytes());
+                hash.u8(3, kind.code());
+                match mode {
+                    None => hash.u8(4, 0),
+                    Some(mode) => {
+                        hash.u8(4, 1);
+                        hash.u32(5, *mode);
+                    }
+                }
+            }
+            Self::MakeDir { path } => {
+                hash.u8(0, 11);
+                hash.field(1, path);
+            }
         }
         hash.finish()
     }
@@ -533,6 +615,30 @@ impl UnitEffect {
                 out.u8(9);
                 out.str(path);
             }
+            Self::WriteFile {
+                path,
+                digest,
+                kind,
+                mode,
+                bytes,
+            } => {
+                out.u8(10);
+                out.str(path);
+                out.digest(digest.as_bytes());
+                out.u8(kind.code());
+                match mode {
+                    None => out.u8(0),
+                    Some(mode) => {
+                        out.u8(1);
+                        out.u32(*mode);
+                    }
+                }
+                out.bytes(bytes);
+            }
+            Self::MakeDir { path } => {
+                out.u8(11);
+                out.str(path);
+            }
         }
     }
 
@@ -570,8 +676,46 @@ impl UnitEffect {
             }
             8 => Self::MarkUsed { name: input.str()? },
             9 => Self::Listfile { path: input.str()? },
+            10 => Self::read_write_file(input)?,
+            11 => Self::MakeDir { path: input.str()? },
             _ => return Err(ArchiveError::Malformed),
         })
+    }
+
+    /// Read the fields of a [`Self::WriteFile`]. Reject an unknown kind, a mode with
+    /// bits besides the permission bits, a file above [`MAX_WRITE_FILE_BYTES`], and a
+    /// digest that does not match the bytes.
+    fn read_write_file(input: &mut Reader<'_>) -> Result<Self, ArchiveError> {
+        let path = input.str()?;
+        let digest = JournalDigest::from_bytes(input.digest()?);
+        let kind = WriteKind::from_code(input.u8()?).ok_or(ArchiveError::Malformed)?;
+        let mode = match input.u8()? {
+            0 => None,
+            1 => match input.u32()? {
+                mode if mode & !MODE_BITS == 0 => Some(mode),
+                _ => return Err(ArchiveError::Malformed),
+            },
+            _ => return Err(ArchiveError::Malformed),
+        };
+        let bytes = input.bytes()?;
+        if bytes.len() > MAX_WRITE_FILE_BYTES || JournalDigest::hash(&bytes) != digest {
+            return Err(ArchiveError::Malformed);
+        }
+        Ok(Self::WriteFile {
+            path,
+            digest,
+            kind,
+            mode,
+            bytes,
+        })
+    }
+
+    /// The number of file bytes of a [`Self::WriteFile`], or `0`.
+    pub(super) fn write_bytes(&self) -> usize {
+        match self {
+            Self::WriteFile { bytes, .. } => bytes.len(),
+            _ => 0,
+        }
     }
 }
 

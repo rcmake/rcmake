@@ -739,11 +739,9 @@ impl Interp {
                 };
                 // Install rules use this setting at the call site.
                 let first_install = self.project.installs.len();
-                let unit_cache_scope = self.unit_check_builtin(name, args);
+                let unit_scope = self.unit_check_builtin(name, args);
                 let result = f(&mut Cx { interp: self }, args);
-                if unit_cache_scope {
-                    self.unit_builtin_done();
-                }
+                self.unit_builtin_done(unit_scope);
                 if let Some(state) = legacy_deprecation {
                     *self.diag_top_mut() = state;
                 }
