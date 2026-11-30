@@ -1,0 +1,294 @@
+//! Binary format of `generation.v1.bin`.
+//!
+//! The file starts with [`MAGIC`] and a version, and ends with the SHA-256 digest
+//! of all bytes before it. All integers are little endian. A byte string is a
+//! `u32` length and the bytes. A list is a `u32` count and the items. The decoder
+//! examines each length and count against the bytes that remain, so a damaged file
+//! cannot cause a large allocation.
+
+use rcmake_base::BString;
+use rcmake_base::hash::HashAlgo;
+use rcmake_eval::journal::GenerationDomainDigests;
+use rcmake_gen_ninja::RerunManifestInfo;
+use rcmake_host::Stream;
+use rcmake_model::GeneratorKind;
+
+use super::observe::{Probe, Stamp};
+
+/// The first bytes of the file.
+const MAGIC: &[u8; 8] = b"RCMKF0\0\n";
+
+/// The format version.
+const VERSION: u32 = 1;
+
+/// The length of the SHA-256 trailer.
+const DIGEST_LEN: usize = 32;
+
+/// The largest file that the decoder reads and that the encoder writes.
+pub(super) const MAX_FILE_BYTES: u64 = 64 << 20;
+
+/// The most items that the decoder allocates for a list before it reads them. A
+/// count can be as large as the file, and an item in memory is larger than its
+/// encoding, so a crafted count must not set the allocation.
+pub(super) const MAX_PREALLOCATED_ITEMS: usize = 1024;
+
+/// Return an empty list with space for at most `count` items.
+pub(super) fn list_for<T>(count: usize) -> Vec<T> {
+    Vec::with_capacity(count.min(MAX_PREALLOCATED_ITEMS))
+}
+
+/// The decoded contents of `generation.v1.bin`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Sidecar {
+    /// The generator of the recorded generation: Ninja or Ninja Multi-Config.
+    pub(super) generator: GeneratorKind,
+    /// The digests of the configure state that the generation read.
+    pub(super) digests: GenerationDomainDigests,
+    /// The digest of the diagnostic presentation settings.
+    pub(super) presentation: [u8; 32],
+    /// The rerun edge data of the generated manifests.
+    pub(super) rerun: RerunManifestInfo,
+    /// Each host observation of the generation, with its state after the generation.
+    pub(super) stamps: Vec<(Probe, Stamp)>,
+    /// The text that the generation wrote to the standard streams, in order.
+    pub(super) output: Vec<(Stream, Vec<u8>)>,
+}
+
+/// Return the SHA-256 digest of `data`.
+pub(super) fn sha256(data: &[u8]) -> [u8; 32] {
+    let hex = HashAlgo::Sha256.hex_digest(data);
+    let mut out = [0_u8; 32];
+    let (pairs, _) = hex.as_bytes().as_chunks::<2>();
+    for (byte, pair) in out.iter_mut().zip(pairs) {
+        *byte = std::str::from_utf8(pair)
+            .ok()
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+            .unwrap_or(0);
+    }
+    out
+}
+
+/// Encode `sidecar`. Return `None` if a length does not fit the format, or if the
+/// file would be larger than [`MAX_FILE_BYTES`]: the decoder would not read it.
+pub(super) fn encode(sidecar: &Sidecar) -> Option<Vec<u8>> {
+    let mut out = Writer(Vec::with_capacity(4096));
+    out.0.extend_from_slice(MAGIC);
+    out.u32(VERSION);
+    out.u8(match sidecar.generator {
+        GeneratorKind::Ninja => 1,
+        GeneratorKind::NinjaMultiConfig => 2,
+        _ => return None,
+    });
+    let digests = &sidecar.digests;
+    for digest in [
+        &digests.build,
+        &digests.generator,
+        &digests.cache,
+        &digests.filegen,
+    ] {
+        out.0.extend_from_slice(digest);
+    }
+    for flag in [
+        digests.filegen_has_target_genex,
+        digests.filegen_volatile,
+        digests.generator_volatile,
+    ] {
+        out.u8(u8::from(flag));
+    }
+    out.0.extend_from_slice(&sidecar.presentation);
+    let rerun = &sidecar.rerun;
+    for list in [&rerun.manifests, &rerun.inputs, &rerun.programs] {
+        out.len(list.len())?;
+        for item in list {
+            out.bytes(item)?;
+        }
+    }
+    out.bytes(&rerun.output_prefix)?;
+    out.len(sidecar.stamps.len())?;
+    for (probe, stamp) in &sidecar.stamps {
+        probe.encode(&mut out)?;
+        stamp.encode(&mut out)?;
+    }
+    out.len(sidecar.output.len())?;
+    for (stream, bytes) in &sidecar.output {
+        out.u8(match stream {
+            Stream::Stdout => 1,
+            Stream::Stderr => 2,
+        });
+        out.bytes(bytes)?;
+    }
+    if u64::try_from(out.0.len().saturating_add(DIGEST_LEN)).ok()? > MAX_FILE_BYTES {
+        return None;
+    }
+    let digest = sha256(&out.0);
+    out.0.extend_from_slice(&digest);
+    Some(out.0)
+}
+
+/// Decode a file that [`encode`] wrote. Return the reason of a failure.
+pub(super) fn decode(data: &[u8]) -> Result<Sidecar, &'static str> {
+    let body_len = data
+        .len()
+        .checked_sub(DIGEST_LEN)
+        .ok_or("sidecar-truncated")?;
+    let (body, digest) = data.split_at(body_len);
+    if sha256(body) != digest {
+        return Err("sidecar-digest");
+    }
+    let mut input = Reader(body);
+    if input.take(MAGIC.len())? != MAGIC || input.u32()? != VERSION {
+        return Err("sidecar-version");
+    }
+    let generator = match input.u8()? {
+        1 => GeneratorKind::Ninja,
+        2 => GeneratorKind::NinjaMultiConfig,
+        _ => return Err("sidecar-corrupt"),
+    };
+    let digests = GenerationDomainDigests {
+        build: input.digest()?,
+        generator: input.digest()?,
+        cache: input.digest()?,
+        filegen: input.digest()?,
+        filegen_has_target_genex: input.bool()?,
+        filegen_volatile: input.bool()?,
+        generator_volatile: input.bool()?,
+    };
+    let presentation = input.digest()?;
+    let mut lists = [Vec::new(), Vec::new(), Vec::new()];
+    for list in &mut lists {
+        let count = input.count()?;
+        list.reserve(count.min(MAX_PREALLOCATED_ITEMS));
+        for _ in 0..count {
+            list.push(BString::from(input.bytes()?));
+        }
+    }
+    let [manifests, inputs, programs] = lists;
+    let rerun = RerunManifestInfo {
+        manifests,
+        inputs,
+        programs,
+        output_prefix: input.bytes()?.into(),
+    };
+    let count = input.count()?;
+    let mut stamps = list_for(count);
+    for _ in 0..count {
+        stamps.push((Probe::decode(&mut input)?, Stamp::decode(&mut input)?));
+    }
+    let count = input.count()?;
+    let mut output = list_for(count);
+    for _ in 0..count {
+        let stream = match input.u8()? {
+            1 => Stream::Stdout,
+            2 => Stream::Stderr,
+            _ => return Err("sidecar-corrupt"),
+        };
+        output.push((stream, input.bytes()?.to_vec()));
+    }
+    if !input.0.is_empty() {
+        return Err("sidecar-corrupt");
+    }
+    Ok(Sidecar {
+        generator,
+        digests,
+        presentation,
+        rerun,
+        stamps,
+        output,
+    })
+}
+
+/// The output buffer of [`encode`].
+pub(super) struct Writer(Vec<u8>);
+
+impl Writer {
+    pub(super) fn u8(&mut self, value: u8) {
+        self.0.push(value);
+    }
+
+    pub(super) fn u32(&mut self, value: u32) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    pub(super) fn u64(&mut self, value: u64) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    pub(super) fn i128(&mut self, value: i128) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
+    /// Write a length or a count. Return `None` above `u32::MAX`.
+    pub(super) fn len(&mut self, len: usize) -> Option<()> {
+        self.u32(u32::try_from(len).ok()?);
+        Some(())
+    }
+
+    pub(super) fn bytes(&mut self, bytes: &[u8]) -> Option<()> {
+        self.len(bytes.len())?;
+        self.0.extend_from_slice(bytes);
+        Some(())
+    }
+}
+
+/// The input of [`decode`]: the bytes that remain.
+pub(super) struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize) -> Result<&'a [u8], &'static str> {
+        if len > self.0.len() {
+            return Err("sidecar-truncated");
+        }
+        let (head, rest) = self.0.split_at(len);
+        self.0 = rest;
+        Ok(head)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], &'static str> {
+        let mut out = [0_u8; N];
+        out.copy_from_slice(self.take(N)?);
+        Ok(out)
+    }
+
+    pub(super) fn u8(&mut self) -> Result<u8, &'static str> {
+        Ok(self.array::<1>()?[0])
+    }
+
+    pub(super) fn bool(&mut self) -> Result<bool, &'static str> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err("sidecar-corrupt"),
+        }
+    }
+
+    pub(super) fn u32(&mut self) -> Result<u32, &'static str> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+
+    pub(super) fn u64(&mut self) -> Result<u64, &'static str> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+
+    pub(super) fn i128(&mut self) -> Result<i128, &'static str> {
+        Ok(i128::from_le_bytes(self.array()?))
+    }
+
+    fn digest(&mut self) -> Result<[u8; 32], &'static str> {
+        self.array()
+    }
+
+    /// Read a count of items. Each item has at least one byte, so a count above the
+    /// remaining length is damage.
+    fn count(&mut self) -> Result<usize, &'static str> {
+        let count = usize::try_from(self.u32()?).map_err(|_| "sidecar-corrupt")?;
+        if count > self.0.len() {
+            return Err("sidecar-corrupt");
+        }
+        Ok(count)
+    }
+
+    pub(super) fn bytes(&mut self) -> Result<&'a [u8], &'static str> {
+        let len = usize::try_from(self.u32()?).map_err(|_| "sidecar-corrupt")?;
+        self.take(len)
+    }
+}

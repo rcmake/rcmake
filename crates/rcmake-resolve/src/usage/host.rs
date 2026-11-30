@@ -414,6 +414,9 @@ impl GenexHost for ModelGenexHost<'_, '_> {
         let host = self
             .clock
             .or_else(|| self.resolver.source_paths().map(|paths| paths.host))?;
+        // The shared generator takes its first seed from the clock, and a seeded call
+        // continues the same sequence, so the result depends on the clock in both cases.
+        host.note_clock_content();
         let now = host.now();
         Some((now.secs as u64).rotate_left(11) ^ u64::from(now.nanos))
     }

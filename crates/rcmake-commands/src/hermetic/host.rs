@@ -285,6 +285,10 @@ impl Host for HermeticHost {
         self.inner.now()
     }
 
+    fn note_clock_content(&self) {
+        self.inner.note_clock_content();
+    }
+
     fn monotonic(&self) -> Duration {
         self.inner.monotonic()
     }

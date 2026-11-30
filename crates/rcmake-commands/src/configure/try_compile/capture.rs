@@ -1136,6 +1136,10 @@ impl Host for CapturingHost {
         self.parent.now()
     }
 
+    fn note_clock_content(&self) {
+        self.parent.note_clock_content();
+    }
+
     forward_host!(monotonic() -> Duration);
 
     fn sleep(&self, duration: Duration) {

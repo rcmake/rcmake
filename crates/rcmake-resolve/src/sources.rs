@@ -446,6 +446,10 @@ impl Host for BufferedHost<'_> {
         self.inner.now()
     }
 
+    fn note_clock_content(&self) {
+        self.inner.note_clock_content();
+    }
+
     fn monotonic(&self) -> core::time::Duration {
         self.inner.monotonic()
     }

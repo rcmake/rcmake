@@ -272,12 +272,18 @@ impl ProbeRuntime {
 
     pub(in crate::configure) fn end_configure(&self, ok: bool) {
         if ok {
-            let slot = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(pool) = slot.as_ref() {
-                pool.drop_speculative_pending();
-            }
+            self.drop_speculative_pending();
         } else {
             self.finish_pool(false);
+        }
+    }
+
+    /// Drop the queued speculative jobs. A running job completes, and
+    /// [`Self::finish_pool`] joins it.
+    pub(in crate::configure) fn drop_speculative_pending(&self) {
+        let slot = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(pool) = slot.as_ref() {
+            pool.drop_speculative_pending();
         }
     }
 

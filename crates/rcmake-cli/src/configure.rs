@@ -179,6 +179,7 @@ impl RetainedConfigure {
             drift: inner.drift,
             prior_compdb: inner.prior_compdb,
         };
+        inner.runtime.release_evaluation_state(&inner.interp);
         let outcome = session.generate(&mut inner.interp, inner.configured, &mut inner.results);
         let finish = inner.runtime.finish(outcome.is_ok() && !session.opts.view);
         session
@@ -485,6 +486,7 @@ fn configure_project(
                 preloads,
                 &selection,
             )?;
+            runtime.release_evaluation_state(&interp);
             session.generate(&mut interp, configured, &mut results)
         })();
         let changes = selection.take_changes();
@@ -1017,6 +1019,9 @@ impl<'a> ConfigureSession<'a> {
         }
         let start = host.monotonic();
         let generate_step = crate::InstrumentationStep::start(host, sample);
+        let incremental = interp.cx().services().speed.incremental;
+        let gate =
+            crate::generate::skip::Gate::new(host, &self.opts, incremental, !queries.is_empty());
         let result = self.profiling.measure(host, ProfilePhase::Generate, || {
             crate::generate::run(
                 interp,
@@ -1025,6 +1030,7 @@ impl<'a> ConfigureSession<'a> {
                 &queries,
                 self.opts.persona,
                 Some(&self.prior_compdb),
+                gate,
             )
         });
         use crate::generate::Outcome;
@@ -1052,7 +1058,7 @@ impl<'a> ConfigureSession<'a> {
                 &format!("-- Generating done ({:.1}s)\n", elapsed.as_secs_f64()),
             );
         }
-        let generated = matches!(outcome, Outcome::Complete);
+        let generated = matches!(outcome, Outcome::Complete(_) | Outcome::Skipped);
         let allow_unused_hints = self.opts.persona == Persona::Native
             && !crate::persona::oracle_mode(host)
             && !self.opts.view
@@ -1079,6 +1085,9 @@ impl<'a> ConfigureSession<'a> {
         }
         cache::save(host, &self.bin, interp.cx().cache())
             .map_err(|err| Exit::Message(format!("Could not write CMakeCache.txt: {err}")))?;
+        if let Outcome::Complete(Some(pending)) = outcome {
+            crate::generate::skip::publish(host, &self.bin, *pending);
+        }
         if generated {
             self.drift.generated(interp.cx().cache());
         }

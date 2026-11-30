@@ -880,6 +880,19 @@ pub trait Host: Send + Sync {
     /// Current wall-clock timestamp.
     fn now(&self) -> FileTime;
 
+    /// Report that the caller writes a value of the wall clock into generated content.
+    ///
+    /// Call it, for example, when `$<STRING:TIMESTAMP>` formats the current time
+    /// without `SOURCE_DATE_EPOCH`, or when `$<STRING:RANDOM>` takes its seed from the
+    /// clock. A host that records the inputs of a generation then knows that a later
+    /// run with the same inputs can produce different content. A plain
+    /// [`Host::now`] call does not mean this, because a caller can use the time
+    /// only for a file name or a measurement.
+    ///
+    /// The default does nothing. Wrapper hosts using `forward_host!(..., services)`
+    /// forward it.
+    fn note_clock_content(&self) {}
+
     /// Monotonic elapsed duration since host creation.
     fn monotonic(&self) -> Duration;
 

@@ -163,6 +163,13 @@ impl PreludeCache {
         }
     }
 
+    /// Drop each cached snapshot. The hit, re-record, and refusal counts stay.
+    fn clear_snapshots(&self) {
+        let entries =
+            std::mem::take(&mut *self.entries.lock().unwrap_or_else(PoisonError::into_inner));
+        drop(entries);
+    }
+
     fn remove_if_same(&self, key: &Digest, expected: &Arc<PreludeSnapshot>) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         if entries
@@ -171,6 +178,16 @@ impl PreludeCache {
         {
             entries.remove(key);
         }
+    }
+}
+
+/// Drop the prelude snapshots of the session of `interp`.
+///
+/// Call this after the last listfile evaluation. A later `try_compile` still works:
+/// it captures its prelude again.
+pub(in crate::configure) fn release_snapshots(interp: &rcmake_eval::Interp) {
+    if let Some(cache) = interp.session_data::<Arc<PreludeCache>>() {
+        cache.clear_snapshots();
     }
 }
 
@@ -1361,6 +1378,72 @@ mod tests {
             cx.set_var(b"CMAKE_C_INFORMATION_LOADED", "1".into());
         }
         child
+    }
+
+    /// A release drops the snapshots: the next probe captures again, and the counts stay.
+    #[test]
+    fn release_snapshots_drops_cached_preludes_and_keeps_stats() -> TestResult {
+        let host = setup_host()?;
+        let cache = Arc::new(PreludeCache::default());
+        let mut parent = make_parent(host.clone(), cache.clone());
+        fn plan_in(
+            parent: &mut Interp,
+            host: &dyn Host,
+            dir: &str,
+        ) -> Result<PreludePlan, Box<dyn std::error::Error>> {
+            let scratch = PathBuf::from(dir);
+            host.create_dir_all(&scratch)?;
+            let langs = vec![BString::from("C")];
+            Ok(prepare(
+                &mut parent.cx(),
+                rcmake_diag::DiagState::default(),
+                &[],
+                b"C",
+                &langs,
+                &scratch,
+                &scratch,
+                true,
+                false,
+                true,
+            )
+            .1)
+        }
+        let PreludePlan::Capture(capture) = plan_in(&mut parent, host.as_ref(), "/work/scratch1")?
+        else {
+            return Err("expected Capture on first run".into());
+        };
+        let scratch1 = Path::new("/work/scratch1");
+        let journal = Arc::new(JournalHost::from_shared(
+            host.clone(),
+            scratch1,
+            Arc::new(NoopVerifier),
+            JournalMode::Observe,
+        )?);
+        let cap_host = CapturingHost::for_test(journal.clone(), scratch1, host.system());
+        capture.attach_host(&cap_host);
+        capture.attach_journal(&journal);
+        let mut child = make_child(cap_host.clone(), scratch1);
+        capture.finish(&mut child.cx());
+        drop(child);
+        drop(cap_host);
+        drop(capture);
+        let _finished = Arc::try_unwrap(journal)
+            .map_err(|_| "journal leaked strong reference")?
+            .finish();
+        assert!(matches!(
+            plan_in(&mut parent, host.as_ref(), "/work/scratch2")?,
+            PreludePlan::Hit(_)
+        ));
+        let stats = cache.render_stats();
+
+        release_snapshots(&parent);
+        assert!(cache.entries.lock().is_ok_and(|entries| entries.is_empty()));
+        assert_eq!(cache.render_stats(), stats);
+        assert!(matches!(
+            plan_in(&mut parent, host.as_ref(), "/work/scratch3")?,
+            PreludePlan::Capture(_)
+        ));
+        Ok(())
     }
 
     /// 1. Bundled `Modules/` file changes mid-session -> miss and re-run live.

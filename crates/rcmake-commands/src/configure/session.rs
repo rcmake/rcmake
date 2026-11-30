@@ -147,6 +147,29 @@ impl ConfigureRuntime {
         outcome
     }
 
+    /// Release the caches that only listfile evaluation uses, to lower the peak memory
+    /// of the generate step.
+    ///
+    /// Call this after the last listfile evaluation of the session, before generation.
+    /// It drops the handle of this session to the shared parse cache, the queued
+    /// speculative probe jobs, and the `try_compile` prelude snapshots of `interp`. The
+    /// interpreter keeps its own parse cache handle until
+    /// [`Interp::release_evaluation_state`]. A queued probe job holds only a weak
+    /// handle, so it does not keep the cache after that. A later evaluation still
+    /// works, without these caches. [`Self::finish`] does not use them.
+    pub fn release_evaluation_state(&mut self, interp: &Interp) {
+        #[cfg(all(feature = "native", any(unix, windows)))]
+        {
+            if let Some(native) = &self.native {
+                native.release_speculative_jobs();
+            }
+            self.parse_cache = None;
+            super::try_compile::prelude::release_snapshots(interp);
+        }
+        #[cfg(not(all(feature = "native", any(unix, windows))))]
+        let _ = interp;
+    }
+
     /// Publish session records after successful evaluation and generation.
     ///
     /// Return the publication error, if any.

@@ -114,6 +114,7 @@ macro_rules! forward_host {
         $crate::forward_host!(@method $base, is_terminal(stream: $crate::Stream) -> bool);
         $crate::forward_host!(@method $base, terminal_width(stream: $crate::Stream) -> Option<usize>);
         $crate::forward_host!(@method $base, now() -> $crate::FileTime);
+        $crate::forward_host!(@method $base, note_clock_content());
         $crate::forward_host!(@method $base, monotonic() -> ::core::time::Duration);
         $crate::forward_host!(@method $base, sleep(duration: ::core::time::Duration));
         $crate::forward_host!(@method $base, time_zone() -> $crate::TimeZone);

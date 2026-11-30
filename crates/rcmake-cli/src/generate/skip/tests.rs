@@ -1,0 +1,679 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use rcmake_base::BString;
+use rcmake_eval::journal::GenerationDomainDigests;
+use rcmake_gen_ninja::RerunManifestInfo;
+use rcmake_host::{Follow, Host, PureHost, ReadRange, Stream, WriteMode};
+use rcmake_model::GeneratorKind;
+
+use super::codec::{self, Sidecar};
+use super::observe::{Observer, Probe, Stamp};
+use super::{Pending, publish};
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const SOURCE: &str = "/work/CMakeLists.txt";
+const SIDECAR_FILE: &str = "/work/out/CMakeFiles/rcmake/generation.v1.bin";
+const MANIFEST: &str = "/work/out/build.ninja";
+
+const PROJECT: &str = r#"cmake_minimum_required(VERSION 4.5)
+project(example LANGUAGES NONE)
+add_custom_target(hello ALL COMMAND echo hello)
+install(FILES data.txt DESTINATION share)
+"#;
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn host_with(project: &str) -> Result<Arc<PureHost>, Box<dyn std::error::Error>> {
+    let host = crate::driver_tests::project_host();
+    host.seed_file(Path::new(SOURCE), project.as_bytes())?;
+    host.seed_file(Path::new("/work/data.txt"), b"data\n")?;
+    host.env_set(b"RCMAKE_MEASURE_REPLAY", Some(b"1"));
+    Ok(host)
+}
+
+fn configure(host: &Arc<PureHost>, extra: &[&str]) -> Run {
+    let stdout = host.stream_bytes(Stream::Stdout).len();
+    let stderr = host.stream_bytes(Stream::Stderr).len();
+    let argv: Vec<BString> = ["rcmake", "-S", ".", "-B", "out", "-G", "Ninja"]
+        .iter()
+        .chain(extra)
+        .map(|arg| BString::from(*arg))
+        .collect();
+    let code = crate::run(&argv, host.clone());
+    let tail = |stream, from: usize| {
+        String::from_utf8_lossy(host.stream_bytes(stream).get(from..).unwrap_or_default())
+            .into_owned()
+    };
+    Run {
+        code,
+        stdout: tail(Stream::Stdout, stdout),
+        stderr: tail(Stream::Stderr, stderr),
+    }
+}
+
+fn success(host: &Arc<PureHost>, extra: &[&str]) -> Run {
+    let run = configure(host, extra);
+    assert_eq!(run.code, 0, "{}{}", run.stdout, run.stderr);
+    run
+}
+
+fn read(host: &PureHost, file: &str) -> Option<Vec<u8>> {
+    host.read(Path::new(file), ReadRange::All { limit: 1 << 24 })
+        .ok()
+}
+
+/// Return the decision of the last configure: `skip`, or `full:<reason>`.
+fn decision(host: &PureHost) -> String {
+    let report = read(host, "/work/out/CMakeFiles/rcmake/f0-result.v1.json").unwrap_or_default();
+    let report = String::from_utf8_lossy(&report);
+    let field = |name: &str| {
+        let start = report.find(&format!("\"{name}\":"))? + name.len() + 3;
+        let rest = report.get(start..)?;
+        let end = rest.find([',', '}'])?;
+        Some(rest.get(..end)?.trim_matches('"').to_owned())
+    };
+    match (field("f0_decision").as_deref(), field("f0_reason")) {
+        (Some("skip"), _) => "skip".into(),
+        (Some(decision), Some(reason)) => format!("{decision}:{reason}"),
+        _ => format!("no report: {report}"),
+    }
+}
+
+fn exists(host: &PureHost, file: &str) -> bool {
+    host.metadata(Path::new(file), Follow::No).is_ok()
+}
+
+/// Configure a new build tree twice. The first configure finds the make program, so
+/// its rerun rule lists one more module. The second configure generates the files
+/// that later configures can keep. Return the second run.
+fn settle(host: &Arc<PureHost>, extra: &[&str]) -> Run {
+    success(host, extra);
+    assert_eq!(decision(host), "full:no-sidecar");
+    assert!(exists(host, SIDECAR_FILE));
+    let run = success(host, extra);
+    assert_eq!(decision(host), "full:digests-build");
+    run
+}
+
+/// Add a comment line to the top-level listfile. The configure state does not change.
+fn edit_comment(host: &PureHost, count: usize) -> TestResult {
+    let mut text = read(host, SOURCE).ok_or("no listfile")?;
+    text.extend_from_slice(format!("# comment {count}\n").as_bytes());
+    host.write(Path::new(SOURCE), &text, WriteMode::Truncate)?;
+    Ok(())
+}
+
+#[test]
+fn warm_configure_skips_the_generation_and_prints_the_live_messages() -> TestResult {
+    let host = host_with(PROJECT)?;
+    settle(&host, &[]);
+    let manifest = read(&host, MANIFEST).ok_or("no build.ninja")?;
+
+    edit_comment(&host, 1)?;
+    let skipped = success(&host, &[]);
+    assert_eq!(decision(&host), "skip");
+    assert_eq!(read(&host, MANIFEST), Some(manifest.clone()));
+    assert!(exists(&host, SIDECAR_FILE));
+
+    // The skip updates the sidecar, so the next configure skips again.
+    edit_comment(&host, 2)?;
+    let again = success(&host, &[]);
+    assert_eq!(decision(&host), "skip");
+
+    let live = {
+        host.env_set(b"RCMAKE_SKIP_GENERATION", Some(b"0"));
+        let run = success(&host, &[]);
+        host.env_set(b"RCMAKE_SKIP_GENERATION", None);
+        run
+    };
+    assert_eq!(decision(&host), "full:disabled");
+    assert_eq!(read(&host, MANIFEST), Some(manifest));
+    for run in [&skipped, &again] {
+        assert_eq!(run.stdout, live.stdout);
+        assert_eq!(run.stderr, live.stderr);
+    }
+    assert!(
+        live.stdout
+            .contains("-- Build files have been written to: /work/out\n"),
+        "{}",
+        live.stdout
+    );
+    Ok(())
+}
+
+#[test]
+fn a_changed_output_or_input_forces_the_full_generation() -> TestResult {
+    let host = host_with(PROJECT)?;
+    settle(&host, &[]);
+
+    host.remove_file(Path::new(MANIFEST))?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:stamps");
+    assert!(exists(&host, MANIFEST));
+    success(&host, &[]);
+    assert_eq!(decision(&host), "skip");
+
+    // An install script that the generation wrote.
+    let script = "/work/out/cmake_install.cmake";
+    let mut text = read(&host, script).ok_or("no install script")?;
+    text.extend_from_slice(b"# local edit\n");
+    host.write(Path::new(script), &text, WriteMode::Truncate)?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:stamps");
+    assert!(
+        !read(&host, script)
+            .unwrap_or_default()
+            .ends_with(b"# local edit\n")
+    );
+
+    // A cache entry.
+    success(&host, &["-DSOME_OPTION=1"]);
+    assert_eq!(decision(&host), "full:digests-cache");
+    success(&host, &["-DSOME_OPTION=1"]);
+    assert_eq!(decision(&host), "skip");
+
+    // A new target.
+    let mut text = read(&host, SOURCE).ok_or("no listfile")?;
+    text.extend_from_slice(b"add_custom_target(other COMMAND echo other)\n");
+    host.write(Path::new(SOURCE), &text, WriteMode::Truncate)?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:digests-build");
+    assert!(String::from_utf8_lossy(&read(&host, MANIFEST).unwrap_or_default()).contains("other"),);
+    Ok(())
+}
+
+#[test]
+fn session_options_force_the_full_generation_and_still_record() -> TestResult {
+    let host = host_with(PROJECT)?;
+    settle(&host, &[]);
+    // `--fresh` starts a new cache, so the next configure finds the make program again.
+    success(&host, &["--fresh"]);
+    assert_eq!(decision(&host), "full:fresh");
+    assert!(exists(&host, SIDECAR_FILE));
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:digests-build");
+    success(&host, &[]);
+    assert_eq!(decision(&host), "skip");
+
+    /// Configure arguments, an environment variable, and the expected decision.
+    type Case<'a> = (&'a [&'a str], Option<(&'a [u8], &'a [u8])>, &'a str);
+    let cases: [Case<'_>; 4] = [
+        (
+            &[],
+            Some((b"RCMAKE_SKIP_GENERATION", b"0")),
+            "full:disabled",
+        ),
+        (&[], Some((b"RCMAKE_REPLAY", b"0")), "full:replay-disabled"),
+        (
+            &[],
+            Some((b"RCMAKE_NO_INCREMENTAL", b"1")),
+            "full:not-incremental",
+        ),
+        (&["--graphviz=deps.dot"], None, "full:graphviz"),
+    ];
+    for (args, env, expected) in cases {
+        if let Some((name, value)) = env {
+            host.env_set(name, Some(value));
+        }
+        success(&host, args);
+        assert_eq!(decision(&host), expected);
+        if let Some((name, _)) = env {
+            host.env_set(name, None);
+        }
+        assert!(exists(&host, SIDECAR_FILE), "{expected}");
+        success(&host, &[]);
+        assert_eq!(decision(&host), "skip", "after {expected}");
+    }
+
+    // The fragment cache of the Ninja generator gets no sidecar.
+    host.env_set(b"RCMAKE_INCREMENTAL_NINJA", Some(b"1"));
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:incremental-ninja");
+    assert!(!exists(&host, SIDECAR_FILE));
+    Ok(())
+}
+
+#[test]
+fn a_failed_generation_leaves_no_sidecar() -> TestResult {
+    let host = host_with(PROJECT)?;
+    success(&host, &[]);
+    assert!(exists(&host, SIDECAR_FILE));
+
+    let mut text = read(&host, SOURCE).ok_or("no listfile")?;
+    text.extend_from_slice(b"add_custom_target(broken SOURCES missing.txt)\n");
+    host.write(Path::new(SOURCE), &text, WriteMode::Truncate)?;
+    let failed = configure(&host, &[]);
+    assert_ne!(failed.code, 0, "{}", failed.stdout);
+    assert!(!exists(&host, SIDECAR_FILE));
+
+    host.write(Path::new(SOURCE), PROJECT.as_bytes(), WriteMode::Truncate)?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:no-sidecar");
+    success(&host, &[]);
+    assert_eq!(decision(&host), "skip");
+    Ok(())
+}
+
+#[test]
+fn a_skip_repeats_generation_warnings_and_variable_uses() -> TestResult {
+    let host = host_with(PROJECT)?;
+    let settled = settle(
+        &host,
+        &[
+            "-DCMAKE_SKIP_INSTALL_RULES=ON",
+            "-DCMAKE_STAGING_PREFIX=/stage",
+            "-DNOT_USED=1",
+        ],
+    );
+    let warning = "CMAKE_SKIP_INSTALL_RULES was enabled even though installation rules";
+    assert!(settled.stderr.contains(warning), "{}", settled.stderr);
+
+    // A `-U` and a `-D` with the same value keep the cache, but the configure tracks
+    // the use of the variable again. Only the generation reads `CMAKE_STAGING_PREFIX`.
+    let args = [
+        "-UCMAKE_STAGING_PREFIX",
+        "-DCMAKE_STAGING_PREFIX=/stage",
+        "-UNOT_USED",
+        "-DNOT_USED=1",
+    ];
+    edit_comment(&host, 1)?;
+    let skipped = success(&host, &args);
+    assert_eq!(decision(&host), "skip");
+    assert!(skipped.stderr.contains(warning), "{}", skipped.stderr);
+    assert!(
+        skipped.stderr.contains("    NOT_USED\n"),
+        "{}",
+        skipped.stderr
+    );
+    assert!(
+        !skipped.stderr.contains("CMAKE_STAGING_PREFIX"),
+        "{}",
+        skipped.stderr
+    );
+    host.env_set(b"RCMAKE_SKIP_GENERATION", Some(b"0"));
+    let live = success(&host, &args);
+    assert_eq!(decision(&host), "full:disabled");
+    assert_eq!(skipped.stderr, live.stderr);
+    assert_eq!(skipped.stdout, live.stdout);
+    Ok(())
+}
+
+#[test]
+fn multi_config_ninja_skips_and_other_generators_record_nothing() -> TestResult {
+    let host = host_with(PROJECT)?;
+    settle(&host, &["-G", "Ninja Multi-Config"]);
+    edit_comment(&host, 1)?;
+    success(&host, &["-G", "Ninja Multi-Config"]);
+    assert_eq!(decision(&host), "skip");
+
+    let host = crate::driver_tests::project_host();
+    host.seed_file(Path::new(SOURCE), PROJECT.as_bytes())?;
+    host.seed_file(Path::new("/work/data.txt"), b"data\n")?;
+    host.env_set(b"RCMAKE_MEASURE_REPLAY", Some(b"1"));
+    let argv: Vec<BString> = ["rcmake", "-S", ".", "-B", "out", "-G", "Unix Makefiles"]
+        .map(BString::from)
+        .to_vec();
+    assert_eq!(crate::run(&argv, host.clone()), 0);
+    assert_eq!(decision(&host), "full:generator");
+    assert!(!exists(&host, SIDECAR_FILE));
+    Ok(())
+}
+
+fn sample() -> Sidecar {
+    Sidecar {
+        generator: GeneratorKind::NinjaMultiConfig,
+        digests: GenerationDomainDigests {
+            build: [1; 32],
+            generator: [2; 32],
+            cache: [3; 32],
+            filegen: [4; 32],
+            filegen_has_target_genex: true,
+            filegen_volatile: false,
+            generator_volatile: false,
+        },
+        presentation: [5; 32],
+        rerun: RerunManifestInfo {
+            manifests: vec!["build.ninja".into()],
+            inputs: vec!["/src/CMakeLists.txt".into(), "CMakeCache.txt".into()],
+            programs: vec!["/usr/bin/ninja".into()],
+            output_prefix: BString::default(),
+        },
+        stamps: vec![
+            (Probe::Kind("/src/a.c".into(), true), Stamp::Kind(1)),
+            (
+                Probe::File("/out/build.ninja".into()),
+                Stamp::File {
+                    len: 10,
+                    mtime: -5,
+                    ino: 7,
+                    mode: 0o644,
+                },
+            ),
+            (Probe::Listing("/src".into()), Stamp::Bytes(vec![9; 32])),
+            (Probe::Env("PATH".into()), Stamp::Missing),
+            (Probe::Exe, Stamp::Bytes(b"/bin/rcmake".to_vec())),
+            (Probe::Terminal(true), Stamp::Bytes(vec![0])),
+        ],
+        output: vec![
+            (Stream::Stderr, b"CMake Warning: x\n".to_vec()),
+            (Stream::Stdout, b"text\n".to_vec()),
+        ],
+    }
+}
+
+#[test]
+fn the_sidecar_format_round_trips_and_rejects_damage() -> TestResult {
+    let sidecar = sample();
+    let data = codec::encode(&sidecar).ok_or("encode")?;
+    assert_eq!(codec::decode(&data), Ok(sidecar));
+
+    for index in [0, 9, data.len() / 2, data.len() - 1] {
+        let mut damaged = data.clone();
+        if let Some(byte) = damaged.get_mut(index) {
+            *byte ^= 0x40;
+        }
+        assert_eq!(codec::decode(&damaged), Err("sidecar-digest"), "{index}");
+    }
+    let truncated = data.get(..data.len() - 1).ok_or("short")?;
+    assert!(codec::decode(truncated).is_err());
+    assert_eq!(codec::decode(&[]), Err("sidecar-truncated"));
+
+    // A count above the remaining length, with a valid digest.
+    let mut body = data.get(..data.len() - 32).ok_or("short")?.to_vec();
+    let header = 8 + 4 + 1 + 4 * 32 + 3 + 32;
+    body.get_mut(header..header + 4)
+        .ok_or("short")?
+        .copy_from_slice(&u32::MAX.to_le_bytes());
+    let digest = codec::sha256(&body);
+    body.extend_from_slice(&digest);
+    assert_eq!(codec::decode(&body), Err("sidecar-corrupt"));
+    Ok(())
+}
+
+#[test]
+fn a_damaged_sidecar_forces_the_full_generation() -> TestResult {
+    let host = host_with(PROJECT)?;
+    success(&host, &[]);
+    let mut data = read(&host, SIDECAR_FILE).ok_or("no sidecar")?;
+    if let Some(byte) = data.get_mut(20) {
+        *byte ^= 1;
+    }
+    host.write(Path::new(SIDECAR_FILE), &data, WriteMode::Truncate)?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:sidecar-digest");
+    success(&host, &[]);
+    assert_eq!(decision(&host), "skip");
+    Ok(())
+}
+
+/// Return a host with a stub C compiler.
+pub(in crate::generate) fn c_host(
+    project: &str,
+) -> Result<Arc<PureHost>, Box<dyn std::error::Error>> {
+    let host = crate::driver_tests::project_host();
+    for (module, content) in [
+        (
+            "CMakeDetermineCCompiler.cmake",
+            "file(WRITE \"${CMAKE_PLATFORM_INFO_DIR}/CMakeCCompiler.cmake\" \"set(CMAKE_C_COMPILER_LOADED 1)\\n\")\n",
+        ),
+        (
+            "CMakeCInformation.cmake",
+            "set(CMAKE_C_SOURCE_FILE_EXTENSIONS c)\nset(CMAKE_C_COMPILE_OBJECT \"<CMAKE_C_COMPILER> <DEFINES> <INCLUDES> <FLAGS> -o <OBJECT> -c <SOURCE>\")\n",
+        ),
+        ("CMakeTestCCompiler.cmake", ""),
+    ] {
+        host.seed_file(
+            &Path::new("/usr/local/share/cmake-4.5/Modules").join(module),
+            content.as_bytes(),
+        )?;
+    }
+    host.seed_file(Path::new("/tools/cc"), b"")?;
+    host.seed_file(Path::new(SOURCE), project.as_bytes())?;
+    host.env_set(b"RCMAKE_MEASURE_REPLAY", Some(b"1"));
+    Ok(host)
+}
+
+#[test]
+fn a_new_file_for_an_extensionless_source_forces_the_full_generation() -> TestResult {
+    let host = c_host(
+        "cmake_minimum_required(VERSION 4.5)\ncmake_policy(SET CMP0115 OLD)\nset(CMAKE_C_COMPILER /tools/cc)\nproject(example LANGUAGES C)\nadd_executable(app main)\nset_property(TARGET app PROPERTY LINKER_LANGUAGE C)\n",
+    )?;
+    host.seed_file(Path::new("/work/main.c"), b"int main(void) { return 0; }\n")?;
+    settle(&host, &[]);
+    edit_comment(&host, 1)?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "skip");
+
+    // The source lookup tries the exact name before it adds an extension.
+    host.seed_file(Path::new("/work/main"), b"int main(void) { return 1; }\n")?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:stamps");
+    success(&host, &[]);
+    assert_eq!(decision(&host), "skip");
+    Ok(())
+}
+
+#[test]
+fn a_skip_publishes_a_new_file_api_reply_index() -> TestResult {
+    let host = host_with(PROJECT)?;
+    host.seed_file(Path::new("/work/out/.cmake/api/v1/query/codemodel-v2"), b"")?;
+    let indexes = |host: &PureHost| -> Result<Vec<BString>, Box<dyn std::error::Error>> {
+        Ok(host
+            .read_dir(Path::new("/work/out/.cmake/api/v1/reply"))?
+            .into_iter()
+            .map(|entry| entry.name)
+            .filter(|name| name.starts_with(b"index-"))
+            .collect())
+    };
+    settle(&host, &[]);
+    let before = indexes(&host)?;
+    let [old] = before.as_slice() else {
+        return Err(format!("{before:?}").into());
+    };
+    let reply = Path::new("/work/out/.cmake/api/v1/reply");
+    let content = read(&host, &reply.join(old.to_string()).to_string_lossy());
+
+    edit_comment(&host, 1)?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "skip");
+    let after = indexes(&host)?;
+    let [new] = after.as_slice() else {
+        return Err(format!("{after:?}").into());
+    };
+    assert_ne!(new, old);
+    assert_eq!(
+        read(&host, &reply.join(new.to_string()).to_string_lossy()),
+        content
+    );
+
+    // The sidecar holds the new index, so the next configure skips again. Each skip
+    // replaces the probes of the old index, so the sidecar does not grow.
+    let stamps = |host: &PureHost| -> Result<usize, Box<dyn std::error::Error>> {
+        let data = read(host, SIDECAR_FILE).ok_or("no sidecar")?;
+        Ok(codec::decode(&data)?.stamps.len())
+    };
+    let first = stamps(&host)?;
+    let mut counts = Vec::new();
+    for edit in 2..6 {
+        edit_comment(&host, edit)?;
+        success(&host, &[]);
+        assert_eq!(decision(&host), "skip");
+        assert_eq!(indexes(&host)?.len(), 1);
+        counts.push(stamps(&host)?);
+    }
+    // The second skip also drops the probes that the full generation made of the
+    // index name that the first skip used again.
+    assert!(
+        counts.iter().all(|count| *count <= first),
+        "{first} {counts:?}"
+    );
+    assert!(
+        counts.windows(2).all(|pair| pair[0] == pair[1]),
+        "{counts:?}"
+    );
+    Ok(())
+}
+
+/// A project that writes the clock into a generated file.
+fn clock_project(content: &str) -> String {
+    format!(
+        "{PROJECT}file(GENERATE OUTPUT \"${{CMAKE_BINARY_DIR}}/stamp.txt\" CONTENT \"{content}\")\n"
+    )
+}
+
+#[test]
+fn a_generated_timestamp_or_unseeded_random_string_forces_the_full_generation() -> TestResult {
+    for content in ["$<STRING:TIMESTAMP>", "$<STRING:RANDOM>"] {
+        let host = host_with(&clock_project(content))?;
+        success(&host, &[]);
+        assert!(!exists(&host, SIDECAR_FILE), "{content}");
+        for edit in 0..2 {
+            edit_comment(&host, edit)?;
+            success(&host, &[]);
+            assert_eq!(decision(&host), "full:no-sidecar", "{content}");
+            assert!(!exists(&host, SIDECAR_FILE), "{content}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_timestamp_from_source_date_epoch_keeps_the_skip() -> TestResult {
+    let host = host_with(&clock_project("$<STRING:TIMESTAMP>"))?;
+    host.env_set(b"SOURCE_DATE_EPOCH", Some(b"1700000000"));
+    settle(&host, &[]);
+    edit_comment(&host, 1)?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "skip");
+    let stamp = read(&host, "/work/out/stamp.txt").ok_or("no stamp.txt")?;
+    assert_eq!(stamp, b"2023-11-14T22:13:20".to_vec());
+    Ok(())
+}
+
+#[test]
+fn a_crafted_count_does_not_set_the_allocation() -> TestResult {
+    assert!(codec::list_for::<(Probe, Stamp)>(u32::MAX as usize).capacity() <= 1024);
+    // A body that claims as many stamps as it has bytes, with a valid digest. Each item
+    // is damaged, so the decoder must fail after the first one.
+    let sidecar = Sidecar {
+        stamps: Vec::new(),
+        output: Vec::new(),
+        ..sample()
+    };
+    let data = codec::encode(&sidecar).ok_or("encode")?;
+    // The stamp count is the second count from the end: stamps, then output.
+    let mut body = data.get(..data.len() - 32 - 8).ok_or("short")?.to_vec();
+    let filler = 8 << 20;
+    body.extend_from_slice(&u32::try_from(filler)?.to_le_bytes());
+    body.resize(body.len() + filler, 0xff);
+    let digest = codec::sha256(&body);
+    body.extend_from_slice(&digest);
+    assert_eq!(codec::decode(&body), Err("sidecar-corrupt"));
+    Ok(())
+}
+
+#[test]
+fn the_encoder_refuses_a_file_that_the_decoder_would_not_read() {
+    let large = vec![b'x'; usize::try_from(codec::MAX_FILE_BYTES).unwrap_or(usize::MAX)];
+    let sidecar = Sidecar {
+        output: vec![(Stream::Stdout, large)],
+        ..sample()
+    };
+    assert_eq!(codec::encode(&sidecar), None);
+}
+
+#[test]
+fn an_input_that_changes_during_the_generation_leaves_no_sidecar() -> TestResult {
+    let host = PureHost::new("/work".into(), "/bin/rcmake".into());
+    let input = Path::new("/work/input.txt");
+    host.seed_file(input, b"old\n")?;
+    let bin = Path::new("/work/out");
+    let pending = |host: &PureHost| -> Result<Pending, Box<dyn std::error::Error>> {
+        let observer = Observer::new(host, bin);
+        observer.read(input, ReadRange::All { limit: 1024 })?;
+        let log = observer.into_log();
+        Ok(Pending {
+            sidecar: sample(),
+            probes: log.probes,
+        })
+    };
+
+    publish(&host, bin, pending(&host)?);
+    assert!(exists(&host, SIDECAR_FILE));
+
+    let changed = pending(&host)?;
+    host.write(input, b"new content\n", WriteMode::Truncate)?;
+    publish(&host, bin, changed);
+    assert!(!exists(&host, SIDECAR_FILE));
+    Ok(())
+}
+
+#[test]
+fn the_observer_records_bounded_calls_and_releases_probes_when_volatile() -> TestResult {
+    let host = PureHost::new("/work".into(), "/bin/rcmake".into());
+    let bin = Path::new("/work/out");
+    host.seed_file(Path::new("/work/a.txt"), b"a")?;
+    let observer = Observer::new(&host, bin);
+    observer.read_dir_bounded(Path::new("/work"), 1)?;
+    drop(observer.open_read_with_metadata(Path::new("/work/a.txt"))?);
+    observer.read(Path::new("/work/a.txt"), ReadRange::All { limit: 16 })?;
+    observer.metadata(Path::new("/work/a.txt"), Follow::Yes)?;
+    // Build tree files that the build tool changes give no probe.
+    let _ = observer.metadata(Path::new("/work/out/CMakeFiles/rcmake/x"), Follow::Yes);
+    let _ = observer.metadata(
+        Path::new("/work/out/CMakeFiles/cmake.verify_globs"),
+        Follow::Yes,
+    );
+    let _ = observer.now();
+    let log = observer.into_log();
+    assert_eq!(log.volatile, None);
+    let probes: Vec<&Probe> = log.probes.iter().map(|(probe, _)| probe).collect();
+    assert_eq!(
+        probes,
+        [
+            &Probe::Listing("/work".into()),
+            &Probe::Kind("/work/a.txt".into(), true),
+            &Probe::File("/work/a.txt".into()),
+        ]
+    );
+    assert!(matches!(
+        log.probes.last(),
+        Some((_, Some(Stamp::File { len: 1, .. })))
+    ));
+
+    let observer = Observer::new(&host, bin);
+    observer.read(Path::new("/work/a.txt"), ReadRange::All { limit: 16 })?;
+    observer.note_clock_content();
+    observer
+        .read(Path::new("/work/b.txt"), ReadRange::All { limit: 16 })
+        .ok();
+    observer.write_out(Stream::Stdout, b"text");
+    let log = observer.into_log();
+    assert_eq!(log.volatile, Some("clock"));
+    assert!(log.probes.is_empty() && log.output.is_empty());
+
+    let observer = Observer::new(&host, bin);
+    let request = rcmake_host::RunRequest {
+        pipeline: vec![rcmake_host::CommandSpec {
+            program: "/bin/true".into(),
+            args: Vec::new(),
+        }],
+        cwd: "/work".into(),
+        env: Vec::new(),
+        stdin: rcmake_host::Input::Null,
+        stdout: rcmake_host::Output::Capture,
+        stderr: rcmake_host::Output::Capture,
+        timeout: None,
+        tee: false,
+        default_error_mode: false,
+    };
+    let _ = observer.run_bounded_streaming(&request, 16, &mut |_, _| {});
+    assert_eq!(observer.into_log().volatile, Some("process"));
+    Ok(())
+}

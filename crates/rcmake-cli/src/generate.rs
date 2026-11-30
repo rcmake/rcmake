@@ -25,11 +25,16 @@ mod checks;
 mod file_generate;
 mod install_index;
 mod instrument;
+pub(crate) mod skip;
 
-#[derive(Clone, Copy)]
 pub(crate) enum Outcome {
     Unsupported,
-    Complete,
+    /// The generation wrote all files. Publish the sidecar, if any, after the cache
+    /// is saved ([`skip::publish`]).
+    Complete(Option<Box<skip::Pending>>),
+    /// The inputs of the generation did not change, so the generation did not run
+    /// ([`skip`]).
+    Skipped,
     DeferredError,
 }
 
@@ -51,8 +56,9 @@ pub(crate) fn run(
     queries: &[Query],
     persona: crate::persona::Persona,
     prior_compdb: Option<&common::compile_commands_native::OwnedSnapshot>,
+    gate: skip::Gate,
 ) -> Result<Outcome, Failure> {
-    let outcome = generate(interp, host, bin, queries, persona, prior_compdb);
+    let outcome = generate(interp, host, bin, queries, persona, prior_compdb, gate);
     if matches!(outcome, Err(_) | Ok(Outcome::DeferredError))
         && let Err(error) = common::fileapi::write_error_replies(interp.cx().project(), host, bin)
     {
@@ -81,18 +87,7 @@ fn select_compile_db_mode(
     if persona != crate::persona::Persona::Native || !kind.multi_config() {
         return CompileDbMode::CompatOrSingleConfig;
     }
-    let selected: std::collections::HashSet<_> = interp
-        .cx()
-        .project()
-        .targets()
-        .filter_map(|(id, target)| {
-            target
-                .props
-                .get(b"EXPORT_COMPILE_COMMANDS")
-                .is_some_and(|value| rcmake_base::truth::is_on(value))
-                .then_some(id)
-        })
-        .collect();
+    let selected = export_compile_commands_targets(interp.cx().project());
     let global_on = interp.cx().var_is_on(b"CMAKE_EXPORT_COMPILE_COMMANDS");
     if global_on || !selected.is_empty() {
         CompileDbMode::NativeMultiConfigPublish(selected)
@@ -101,17 +96,51 @@ fn select_compile_db_mode(
     }
 }
 
-fn generate(
-    interp: &mut Interp,
-    host: &dyn Host,
-    bin: &Path,
-    queries: &[Query],
-    persona: crate::persona::Persona,
-    prior_compdb: Option<&common::compile_commands_native::OwnedSnapshot>,
-) -> Result<Outcome, Failure> {
-    let Some(kind) = interp.cx().project().generator else {
-        return Ok(Outcome::Unsupported);
-    };
+/// Return the targets whose `EXPORT_COMPILE_COMMANDS` property is true. The
+/// compatible `compile_commands.json` writer exports only these targets.
+fn export_compile_commands_targets(
+    model: &ProjectModel,
+) -> std::collections::HashSet<rcmake_model::TargetId> {
+    model
+        .targets()
+        .filter_map(|(id, target)| {
+            target
+                .props
+                .get(b"EXPORT_COMPILE_COMMANDS")
+                .is_some_and(|value| rcmake_base::truth::is_on(value))
+                .then_some(id)
+        })
+        .collect()
+}
+
+/// Return the targets that need `compile_db_command` strings from the resolver.
+///
+/// Only the compatible `compile_commands.json` writer of the Ninja generators reads
+/// the strings, and it writes only the targets of
+/// [`export_compile_commands_targets`]. A target gets this property from
+/// `CMAKE_EXPORT_COMPILE_COMMANDS` when it is created, so the set also holds the
+/// targets of a global export.
+fn compile_db_selection(
+    model: &ProjectModel,
+    kind: GeneratorKind,
+    mode: &CompileDbMode,
+) -> rcmake_resolve::CompileDbSelection {
+    use rcmake_resolve::CompileDbSelection;
+    if !matches!(mode, CompileDbMode::CompatOrSingleConfig)
+        || !matches!(kind, GeneratorKind::Ninja | GeneratorKind::NinjaMultiConfig)
+    {
+        return CompileDbSelection::None;
+    }
+    let targets = export_compile_commands_targets(model);
+    if targets.is_empty() {
+        CompileDbSelection::None
+    } else {
+        CompileDbSelection::Only(targets)
+    }
+}
+
+/// Return the configurations to generate.
+fn generation_configs(interp: &mut Interp, kind: GeneratorKind) -> Vec<ConfigId> {
     if matches!(kind, GeneratorKind::Ninja | GeneratorKind::NinjaMultiConfig) {
         interp.cx().var(b"CMAKE_NINJA_OUTPUT_PATH_PREFIX");
     }
@@ -125,7 +154,7 @@ fn generate(
             interp.cx().var(name);
         }
     }
-    let configs = if kind.multi_config() {
+    if kind.multi_config() {
         match interp.cx().var(b"CMAKE_CONFIGURATION_TYPES") {
             Some(value) => {
                 let mut configs: Vec<_> = split(&value, Empty::Drop)
@@ -145,7 +174,97 @@ fn generate(
         }
     } else {
         vec![ConfigId(interp.cx().var_or_empty(b"CMAKE_BUILD_TYPE"))]
+    }
+}
+
+/// Read the variables that a complete generation reads after
+/// [`generation_configs`], with the same accessors. A skipped generation then
+/// marks the same variables as used, for the unused variable warnings.
+fn read_generation_variables(
+    interp: &mut Interp,
+    kind: GeneratorKind,
+    persona: crate::persona::Persona,
+) {
+    let _ = select_compile_db_mode(interp, kind, persona);
+    let mut cx = interp.cx();
+    cx.var(b"CMAKE_INSTALL_PREFIX");
+    cx.var(b"CMAKE_STAGING_PREFIX");
+    let _ = cx.var_or_empty(b"CMAKE_BUILD_TYPE");
+    for name in [
+        b"CMAKE_SKIP_INSTALL_RULES".as_slice(),
+        b"CMAKE_INSTALL_SO_NO_EXE",
+        b"CMAKE_CROSSCOMPILING",
+        b"CMAKE_TESTING_ENABLED",
+    ] {
+        let _ = cx.var_is_on(name);
+    }
+    if cx.var_is_on(b"CTEST_USE_LAUNCHERS") {
+        let _ = cx.var_or_empty(b"CMAKE_PROJECT_NAME");
+    }
+}
+
+fn generate(
+    interp: &mut Interp,
+    host: &dyn Host,
+    bin: &Path,
+    queries: &[Query],
+    persona: crate::persona::Persona,
+    prior_compdb: Option<&common::compile_commands_native::OwnedSnapshot>,
+    gate: skip::Gate,
+) -> Result<Outcome, Failure> {
+    let Some(kind) = interp.cx().project().generator else {
+        return Ok(Outcome::Unsupported);
     };
+    let configs = generation_configs(interp, kind);
+    let recording = match skip::plan(interp, host, bin, kind, gate) {
+        skip::Plan::Skip(candidate) => {
+            read_generation_variables(interp, kind, persona);
+            match skip::apply(interp, host, bin, *candidate) {
+                Ok(()) => return Ok(Outcome::Skipped),
+                Err(recording) => Some(recording),
+            }
+        }
+        skip::Plan::Record(recording) => Some(recording),
+        skip::Plan::Off => None,
+    };
+    let full = |interp: &mut Interp, host: &dyn Host| {
+        generate_full(
+            interp,
+            host,
+            bin,
+            queries,
+            persona,
+            prior_compdb,
+            kind,
+            configs,
+        )
+    };
+    let Some(recording) = recording else {
+        return full(interp, host).map(|(outcome, _)| outcome);
+    };
+    let observer = skip::Observer::new(host, bin);
+    let (outcome, rerun) = full(interp, &observer)?;
+    Ok(match outcome {
+        Outcome::Complete(_) => Outcome::Complete(recording.finish(observer, rerun)),
+        outcome => outcome,
+    })
+}
+
+/// Run the complete generation. Return the rerun edge data of a Ninja generation.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The generation step gets the session state of the configure."
+)]
+fn generate_full(
+    interp: &mut Interp,
+    host: &dyn Host,
+    bin: &Path,
+    queries: &[Query],
+    persona: crate::persona::Persona,
+    prior_compdb: Option<&common::compile_commands_native::OwnedSnapshot>,
+    kind: GeneratorKind,
+    configs: Vec<ConfigId>,
+) -> Result<(Outcome, Option<rcmake_gen_ninja::RerunManifestInfo>), Failure> {
     let options = ResolveOptions {
         provenance: false,
         generator_facts: None,
@@ -162,6 +281,12 @@ fn generate(
     rcmake_resolve::finalize_current_dir_interfaces(interp.cx().project());
     let rich = interp.diag_engine().rich_options();
     let rich_sources = rich.map(|_| interp.diagnostic_sources().clone());
+    // No listfile code runs after the rule configurators. Rich diagnostics and the
+    // annotations of later diagnostics read the listfile text, so keep it for them.
+    let keep_sources = rich.is_some() || interp.cx().services().collect_annotations;
+    interp.release_evaluation_state(keep_sources);
+    let compdb_mode = select_compile_db_mode(interp, kind, persona);
+    let compile_db = compile_db_selection(interp.cx().project(), kind, &compdb_mode);
     let cmake_root = interp.cx().cmake_root().to_path_buf();
     let source_dir = path::to_native(
         &interp
@@ -187,13 +312,21 @@ fn generate(
         let mut cx = interp.cx();
         let model = cx.project();
         let key = b"_RCMAKE_INSTRUMENTATION_QUERIES";
+        let resolve = |model: &ProjectModel| {
+            rcmake_resolve::resolve_with_compile_db(
+                model,
+                resolve_host,
+                &configs,
+                &options,
+                &compile_db,
+            )
+        };
         if queries.is_empty() || !model.global.instrumentation.is_empty() {
-            rcmake_resolve::resolve_with_options(model, resolve_host, &configs, &options)
+            resolve(model)
         } else {
             let previous = model.global.props.get(key).cloned();
             model.global.props.set(key.as_slice().into(), "1".into());
-            let resolved =
-                rcmake_resolve::resolve_with_options(model, resolve_host, &configs, &options);
+            let resolved = resolve(model);
             if let Some(previous) = previous {
                 model.global.props.set(key.as_slice().into(), previous);
             } else {
@@ -277,7 +410,6 @@ fn generate(
     if !queries.is_empty() && !kind.is_ide() {
         instrument::wrap_custom_commands(&mut result, interp.cx().project(), host, bin);
     }
-    let compdb_mode = select_compile_db_mode(interp, kind, persona);
     let native_export_targets = match &compdb_mode {
         CompileDbMode::NativeMultiConfigPublish(targets) => Some(targets),
         CompileDbMode::CompatOrSingleConfig | CompileDbMode::NativeMultiConfigRetire => None,
@@ -349,34 +481,34 @@ fn generate(
     )?;
     let generated = match kind {
         GeneratorKind::Ninja => {
-            generate_ninja_single(&result, host, bin, interp.cx().project(), persona)
+            generate_ninja_single(&result, host, bin, interp.cx().project(), persona).map(Some)
         }
         GeneratorKind::NinjaMultiConfig => {
-            match rcmake_gen_ninja::generate_multi_config_with_compile_db(
+            rcmake_gen_ninja::generate_multi_config_with_manifest_info(
                 &result,
                 host,
                 bin,
                 interp.cx().project(),
                 native_export_targets,
-            ) {
-                Ok(db) => {
-                    native_compdb = db;
-                    Ok(())
-                }
-                Err(err) => Err(err),
-            }
+            )
+            .map(|(db, rerun)| {
+                native_compdb = db;
+                Some(rerun)
+            })
         }
         GeneratorKind::UnixMakefiles => {
             rcmake_gen_make::generate_with_model(&result, host, bin, interp.cx().project())
+                .map(|()| None)
         }
         GeneratorKind::NMakeMakefiles => {
             rcmake_gen_make::generate_nmake_with_model(&result, host, bin, interp.cx().project())
+                .map(|()| None)
         }
-        GeneratorKind::Xcode | GeneratorKind::VisualStudio(_) => Ok(()),
+        GeneratorKind::Xcode | GeneratorKind::VisualStudio(_) => Ok(None),
     };
     match generated {
-        Ok(()) if deferred => Ok(Outcome::DeferredError),
-        Ok(()) => {
+        Ok(_) if deferred => Ok((Outcome::DeferredError, None)),
+        Ok(rerun) => {
             if !queries.is_empty() || interp.cx().var_is_on(b"CTEST_USE_LAUNCHERS") {
                 let project_name = interp.cx().var_or_empty(b"CMAKE_PROJECT_NAME");
                 write_instrumentation_content(
@@ -427,9 +559,9 @@ fn generate(
                         .map_err(|err| err.to_string())?;
                 }
             }
-            Ok(Outcome::Complete)
+            Ok((Outcome::Complete(None), rerun))
         }
-        Err(GenError::Unimplemented(_)) => Ok(Outcome::Unsupported),
+        Err(GenError::Unimplemented(_)) => Ok((Outcome::Unsupported, None)),
         Err(err) => Err(err.to_string().into()),
     }
 }
@@ -463,12 +595,14 @@ fn generate_ninja_single(
     bin: &Path,
     model: &ProjectModel,
     persona: crate::persona::Persona,
-) -> Result<(), GenError> {
+) -> Result<rcmake_gen_ninja::RerunManifestInfo, GenError> {
     let measure = env_flag(host, b"RCMAKE_MEASURE_REPLAY");
     let verify = env_flag(host, b"RCMAKE_VERIFY_INCREMENTAL_GEN");
     let opt_in = env_flag(host, b"RCMAKE_INCREMENTAL_NINJA") || verify;
     if !opt_in && !measure {
-        return rcmake_gen_ninja::generate_single_config_with_model(result, host, bin, model);
+        return rcmake_gen_ninja::generate_single_config_with_manifest_info(
+            result, host, bin, model,
+        );
     }
     let start = host.now();
     let keys = if !opt_in {
@@ -488,7 +622,7 @@ fn generate_ninja_single(
         Ok(keys) => rcmake_gen_ninja::IncrementalInput::Enabled(keys),
         Err(reason) => rcmake_gen_ninja::IncrementalInput::Disabled(reason),
     };
-    let report = rcmake_gen_ninja::generate_single_config_incremental(
+    let (report, rerun) = rcmake_gen_ninja::generate_single_config_incremental_with_manifest_info(
         result,
         host,
         bin,
@@ -525,7 +659,7 @@ fn generate_ninja_single(
             );
         }
     }
-    Ok(())
+    Ok(rerun)
 }
 
 /// Store `<project>_REQUIRES_VS_PACKAGE_RESTORE` for the projects that need a
@@ -816,18 +950,7 @@ fn write_common(
     }
 
     if write_compat_compdb {
-        let export_commands: std::collections::HashSet<_> = interp
-            .cx()
-            .project()
-            .targets()
-            .filter_map(|(id, target)| {
-                target
-                    .props
-                    .get(b"EXPORT_COMPILE_COMMANDS")
-                    .is_some_and(|value| rcmake_base::truth::is_on(value))
-                    .then_some(id)
-            })
-            .collect();
+        let export_commands = export_compile_commands_targets(interp.cx().project());
         if result
             .targets
             .iter()
@@ -1007,6 +1130,109 @@ file(GENERATE OUTPUT includes.txt CONTENT "$<TARGET_PROPERTY:lib,INTERFACE_INCLU
             b"/work/out;/work"
         );
         Ok(())
+    }
+
+    #[test]
+    fn compile_commands_export_only_the_selected_targets() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let project = "cmake_minimum_required(VERSION 4.5)\nset(CMAKE_C_COMPILER /tools/cc)\nproject(example LANGUAGES C)\nadd_executable(a a.c)\nadd_executable(b b.c)\n";
+        /// Extra listfile code, configure arguments, and the exported sources.
+        type Case<'a> = (&'a str, &'a [&'a str], Option<&'a [&'a str]>);
+        let cases: [Case<'_>; 4] = [
+            (
+                "",
+                &["-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"],
+                Some(&["a.c", "b.c"]),
+            ),
+            (
+                "set_property(TARGET b PROPERTY EXPORT_COMPILE_COMMANDS OFF)\n",
+                &["-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"],
+                Some(&["a.c"]),
+            ),
+            (
+                "set_property(TARGET a PROPERTY EXPORT_COMPILE_COMMANDS ON)\n",
+                &[],
+                Some(&["a.c"]),
+            ),
+            ("", &["-DCMAKE_EXPORT_COMPILE_COMMANDS=OFF"], None),
+        ];
+        for (extra, args, expected) in cases {
+            let host = skip::tests::c_host(&format!("{project}{extra}"))?;
+            for source in ["a.c", "b.c"] {
+                host.seed_file(
+                    &Path::new("/work").join(source),
+                    b"int main(void) { return 0; }\n",
+                )?;
+            }
+            let argv: Vec<BString> = ["rcmake", "-S", ".", "-B", "out", "-G", "Ninja"]
+                .iter()
+                .chain(args)
+                .map(|arg| BString::from(*arg))
+                .collect();
+            assert_eq!(
+                crate::run(&argv, host.clone()),
+                0,
+                "{}",
+                host.stream_bytes(Stream::Stderr)
+            );
+            let database = host
+                .read(
+                    Path::new("/work/out/compile_commands.json"),
+                    ReadRange::All { limit: 1 << 20 },
+                )
+                .ok()
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+            let Some(expected) = expected else {
+                assert_eq!(database, None, "{extra}{args:?}");
+                continue;
+            };
+            let database = database.ok_or("no compile_commands.json")?;
+            for source in ["a", "b"] {
+                let entry = format!(
+                    "\"command\": \"/tools/cc -o CMakeFiles/{source}.dir/{source}.c.o -c /work/{source}.c\""
+                );
+                let file = format!("{source}.c");
+                assert_eq!(
+                    database.contains(&entry),
+                    expected.contains(&file.as_str()),
+                    "{extra}{args:?}\n{database}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn compile_db_selection_covers_only_the_compatible_ninja_writer() {
+        use rcmake_resolve::CompileDbSelection;
+        let model = ProjectModel::default();
+        assert_eq!(
+            compile_db_selection(
+                &model,
+                GeneratorKind::Ninja,
+                &CompileDbMode::CompatOrSingleConfig
+            ),
+            CompileDbSelection::None
+        );
+        for (kind, mode) in [
+            (
+                GeneratorKind::UnixMakefiles,
+                CompileDbMode::CompatOrSingleConfig,
+            ),
+            (
+                GeneratorKind::NinjaMultiConfig,
+                CompileDbMode::NativeMultiConfigRetire,
+            ),
+            (
+                GeneratorKind::NinjaMultiConfig,
+                CompileDbMode::NativeMultiConfigPublish(Default::default()),
+            ),
+        ] {
+            assert_eq!(
+                compile_db_selection(&model, kind, &mode),
+                CompileDbSelection::None
+            );
+        }
     }
 
     #[test]

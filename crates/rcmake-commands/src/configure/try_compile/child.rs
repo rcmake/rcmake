@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use rcmake_base::BString;
@@ -34,7 +34,13 @@ pub(super) struct ChildConfig {
     depth: u32,
     trace: Option<TraceConfig>,
     profile: Option<Arc<CommandProfiler>>,
-    parse_cache: Option<Arc<rcmake_eval::SharedParseCache>>,
+    /// The parse cache of the session. A queued speculative job holds the
+    /// configuration, so it must not keep the cache alive after
+    /// [`ConfigureRuntime::release_evaluation_state`]: a run after the release
+    /// parses without the cache.
+    ///
+    /// [`ConfigureRuntime::release_evaluation_state`]: crate::configure::ConfigureRuntime::release_evaluation_state
+    parse_cache: Option<Weak<rcmake_eval::SharedParseCache>>,
 }
 
 impl ChildConfig {
@@ -71,7 +77,7 @@ impl ChildConfig {
             depth,
             trace,
             profile,
-            parse_cache: cx.parse_cache().cloned(),
+            parse_cache: cx.parse_cache().map(Arc::downgrade),
         }
     }
 
@@ -170,12 +176,12 @@ impl ChildConfig {
                     defines: Vec::new(),
                     ..config.clone()
                 });
-            let parse_cache = self.parse_cache.clone();
+            let parse_cache = self.parse_cache.as_ref().and_then(Weak::upgrade);
             let build_interp = || {
                 let mut child = Interp::with_registry(config, child_registry());
                 initialize(&mut child, &host);
-                if let Some(cache) = self.parse_cache {
-                    child.set_parse_cache(cache);
+                if let Some(cache) = &parse_cache {
+                    child.set_parse_cache(Arc::clone(cache));
                 }
                 if let Some(profile) = &profile {
                     child.add_session_data(profile.clone());

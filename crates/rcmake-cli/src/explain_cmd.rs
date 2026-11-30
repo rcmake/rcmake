@@ -480,6 +480,10 @@ impl Host for ReportHost {
         self.base.now()
     }
 
+    fn note_clock_content(&self) {
+        self.base.note_clock_content();
+    }
+
     fn monotonic(&self) -> Duration {
         self.base.monotonic()
     }

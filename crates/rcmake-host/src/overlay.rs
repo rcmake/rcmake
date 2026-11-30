@@ -1023,6 +1023,7 @@ impl<H: Host + ?Sized> Host for OverlayHost<H> {
     crate::forward_host!(@method base, is_terminal(stream: Stream) -> bool);
     crate::forward_host!(@method base, terminal_width(stream: Stream) -> Option<usize>);
     crate::forward_host!(@method base, now() -> FileTime);
+    crate::forward_host!(@method base, note_clock_content());
     crate::forward_host!(@method base, monotonic() -> Duration);
     crate::forward_host!(@method base, sleep(duration: Duration));
     crate::forward_host!(@method base, time_zone() -> crate::TimeZone);

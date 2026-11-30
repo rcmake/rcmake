@@ -357,6 +357,10 @@ impl Host for RichGenerateHost<'_> {
         self.inner.now()
     }
 
+    fn note_clock_content(&self) {
+        self.inner.note_clock_content();
+    }
+
     fn monotonic(&self) -> std::time::Duration {
         self.inner.monotonic()
     }

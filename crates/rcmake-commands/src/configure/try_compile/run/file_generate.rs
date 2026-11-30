@@ -573,6 +573,7 @@ fn format_timestamp(host: &dyn Host, format: Option<&[u8]>, utc: bool) -> Option
         }
         (secs, 0)
     } else {
+        host.note_clock_content();
         let now = host.now();
         (now.secs, i32::try_from(now.nanos).ok()?)
     };

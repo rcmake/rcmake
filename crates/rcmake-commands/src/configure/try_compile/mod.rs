@@ -77,6 +77,29 @@ struct ProbeDirs {
     fresh_scratch: bool,
 }
 
+/// Return the configuration that a queued `try_compile` job of `interp` holds.
+#[cfg(test)]
+pub(in crate::configure) fn queued_child_config(
+    interp: &mut rcmake_eval::Interp,
+) -> Box<dyn std::any::Any> {
+    let dirs = ProbeDirs {
+        source: PathBuf::new(),
+        binary: PathBuf::new(),
+        scratch: None,
+        fresh_scratch: false,
+    };
+    let seed = TryCompileSeed {
+        defines: Vec::new(),
+        cache_ops: Vec::new(),
+        diag: rcmake_diag::DiagState::default(),
+        enabled_languages: BString::default(),
+        probe_languages: Vec::new(),
+        explicit_config: None,
+        caller_config: BString::default(),
+    };
+    Box::new(ChildConfig::new(&mut interp.cx(), &dirs, seed))
+}
+
 impl ProbeDirs {
     fn create(cx: &mut Cx<'_>, signature: &Signature<'_>) -> Result<Self, CmdError> {
         match signature {

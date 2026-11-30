@@ -47,6 +47,29 @@ fn native_runtime_shares_parsed_sources_with_all_speed_options_off() {
     );
 }
 
+#[test]
+fn release_evaluation_state_frees_the_shared_parse_cache() {
+    let source = path("/project");
+    let build = path("/build");
+    let executable = path("/tools/rcmake");
+    let host = Arc::new(PureHost::new(source.clone(), executable.clone()));
+    let mut runtime = ConfigureRuntime::new(host, &source, &build, &Services::default(), true);
+    let mut interp = session_interp(&runtime, &source, &Services::default());
+    runtime.attach(&mut interp);
+    let cache = Arc::downgrade(interp.cx().parse_cache().expect("native parse cache"));
+    assert_eq!(cache.strong_count(), 2);
+    // A queued speculative probe job holds a child configuration.
+    let queued = crate::configure::try_compile::queued_child_config(&mut interp);
+    assert_eq!(cache.strong_count(), 2);
+
+    runtime.release_evaluation_state(&interp);
+    assert_eq!(cache.strong_count(), 1);
+    interp.release_evaluation_state(false);
+    assert_eq!(cache.strong_count(), 0);
+    drop(queued);
+    assert!(runtime.finish(true).is_none());
+}
+
 fn session_interp(runtime: &ConfigureRuntime, source: &Path, services: &Services) -> Interp {
     Interp::new(
         InterpConfig {

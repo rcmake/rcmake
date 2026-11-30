@@ -456,6 +456,10 @@ impl Host for JournalHost<'_> {
         self.inner.now()
     }
 
+    fn note_clock_content(&self) {
+        self.inner.note_clock_content();
+    }
+
     fn monotonic(&self) -> Duration {
         // This clock measures engine budgets and profiling intervals.
         self.inner.monotonic()

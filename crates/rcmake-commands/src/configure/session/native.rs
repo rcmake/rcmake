@@ -193,6 +193,13 @@ impl NativeSession {
         outcome
     }
 
+    /// Drop the queued speculative probe jobs: no later evaluation consumes them.
+    pub(super) fn release_speculative_jobs(&self) {
+        if let Some(probe) = &self.probe {
+            probe.drop_speculative_pending();
+        }
+    }
+
     fn evaluate(
         &mut self,
         interp: &mut Interp,
