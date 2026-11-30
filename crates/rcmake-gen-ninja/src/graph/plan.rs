@@ -63,9 +63,9 @@ impl<'a> Graph<'a> {
             .map(|target| target.name.as_slice())
     }
 
-    /// The link flags of a Swift link step: the flags that the codemodel reports
-    /// for the step (`CMAKE_<TYPE>_LINKER_FLAGS` after the Swift policies, the
-    /// creation flags, and the target flags), then the link options. An
+    /// The link flags of a Swift link step: the step flags
+    /// (`CMAKE_<TYPE>_LINKER_FLAGS` after the Swift policies, the creation
+    /// flags, and the target flags), then the link options. An
     /// executable also has its language flags first, because the link command
     /// of rcmake has no separate `FLAGS` binding.
     fn swift_link_flags(&self, step: &rcmake_resolve::LinkStep) -> BString {
@@ -81,13 +81,12 @@ impl<'a> Graph<'a> {
                         .is_some_and(|link| link.output == step.output)
             })
             && let Some(raw) = model.target(resolved.id)
-            && let Ok((flags, post_flags, _)) = rcmake_resolve::lower::codemodel_link_flags(
+            && let Ok((flags, post_flags)) = rcmake_resolve::lower::swift_rule_link_flags(
                 model,
                 resolved.id,
                 raw,
                 &self.input.config,
                 step,
-                None,
             )
         {
             words = flags;

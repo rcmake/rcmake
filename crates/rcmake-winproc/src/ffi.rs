@@ -30,6 +30,9 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::SystemInformation::{
+    GetLogicalProcessorInformation, RelationProcessorCore, SYSTEM_LOGICAL_PROCESSOR_INFORMATION,
+};
 use windows::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
@@ -94,6 +97,41 @@ fn entry_of(entry: &PROCESSENTRY32W) -> ProcessEntry {
         parent_pid: entry.th32ParentProcessID,
         exe: String::from_utf16_lossy(name.get(..length).unwrap_or_default()),
     }
+}
+
+/// Count the processor cores, as `kwsys::SystemInformation::CPUCountWindows`
+/// does: the `RelationProcessorCore` records of
+/// `GetLogicalProcessorInformation` that have a nonzero processor mask.
+pub(crate) fn physical_core_count() -> io::Result<u32> {
+    let record = size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION>();
+    let mut length = 0u32;
+    // SAFETY: A `None` buffer with a zero length asks only for the required
+    // length. `length` is a writable `u32` that lives for the call.
+    match unsafe { GetLogicalProcessorInformation(None, &mut length) } {
+        Ok(()) => return Ok(0),
+        Err(error) if win32_code(&error) == Some(ERROR_INSUFFICIENT_BUFFER.0) => {}
+        Err(error) => return Err(os_error(error)),
+    }
+    let count = usize::try_from(length)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "length is too large"))?
+        / record;
+    let mut records = vec![SYSTEM_LOGICAL_PROCESSOR_INFORMATION::default(); count];
+    let mut length = count
+        .checked_mul(record)
+        .and_then(|bytes| u32::try_from(bytes).ok())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "length is too large"))?;
+    // SAFETY: `records` is a writable buffer of `count` records, which is
+    // `length` bytes. The call writes at most `length` bytes, then stores the
+    // number of bytes that it wrote in `length`.
+    unsafe { GetLogicalProcessorInformation(Some(records.as_mut_ptr()), &mut length) }
+        .map_err(os_error)?;
+    let written = usize::try_from(length).unwrap_or(0) / record;
+    let cores = records
+        .iter()
+        .take(written)
+        .filter(|info| info.Relationship == RelationProcessorCore && info.ProcessorMask != 0)
+        .count();
+    Ok(u32::try_from(cores).unwrap_or(u32::MAX))
 }
 
 /// Take one `TH32CS_SNAPPROCESS` snapshot and return all its rows.

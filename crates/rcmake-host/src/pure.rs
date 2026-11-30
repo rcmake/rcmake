@@ -723,6 +723,7 @@ fn default_system() -> SystemInfo {
         machine: BString::from("arm64"),
         hostname: BString::from("purehost"),
         cpu_count: 4,
+        physical_cpu_count: 0,
         total_memory: 0,
         pid: 1000,
     }

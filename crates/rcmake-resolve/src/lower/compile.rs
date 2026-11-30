@@ -46,7 +46,7 @@ pub(crate) fn language_flags(
         .collect()
 }
 
-fn language_flag_values<'a>(
+pub(super) fn language_flag_values<'a>(
     model: &'a ProjectModel,
     target: &Target,
     config: &ConfigId,
@@ -216,7 +216,11 @@ fn compile_flag_parts(
     let language = group.language.as_slice();
     let nmake = text == FlagText::NMakeRule;
     let for_codemodel = text == FlagText::CodeModel;
-    let mut leading = if nmake {
+    // `cmLocalGenerator::AddConfigVariableFlags` appends the language flags
+    // as they are. The File API keeps that text; only a build rule of a
+    // Windows host splits it into words again.
+    let verbatim = nmake || for_codemodel;
+    let mut leading = if verbatim {
         language_flag_values(model, target, config, language)
             .cloned()
             .collect()
@@ -253,11 +257,6 @@ fn compile_flag_parts(
     let mut usage = usage;
     let mut flags = Vec::new();
     flags.extend(policy.compile(position_independent));
-    flags.extend(
-        msvc::debug_options(model, target, config, language, usage.as_deref_mut())?
-            .iter()
-            .map(|option| quote(option)),
-    );
     let quote_gpu = |flag: &BString| {
         if for_codemodel {
             codemodel_flag_quote(model, target, flag)
@@ -299,6 +298,14 @@ fn compile_flag_parts(
             .iter()
             .map(|option| quote(option)),
     );
+    // `cmLocalGenerator::AddLanguageFlags` adds the runtime library, the
+    // Watcom runtime library, the runtime checks, and then the debug
+    // information format.
+    flags.extend(
+        msvc::debug_options(model, target, config, language, usage.as_deref_mut())?
+            .iter()
+            .map(|option| quote(option)),
+    );
 
     // The target creation copied `CMAKE_<LANG>_VISIBILITY_PRESET`, so a later
     // directory value does not apply (`cmLocalGenerator::AddVisibilityPresetFlags`).
@@ -330,7 +337,7 @@ fn compile_flag_parts(
     }
     let define_flags = &model.dir(target.dir).define_flags;
     if !define_flags.iter().all(u8::is_ascii_whitespace) {
-        let mut piece = if nmake {
+        let mut piece = if verbatim {
             define_flags.clone()
         } else {
             raw_flags(model, target.dir, define_flags)
@@ -1598,6 +1605,78 @@ mod tests {
             text([&["-O2"], &["-arch", "x86_64"], &[]]),
             "-O2 -arch x86_64"
         );
+    }
+
+    #[test]
+    fn codemodel_compile_flags_keep_language_flags_and_msvc_option_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use rcmake_model::{TargetKind, TargetOrigin, VsVersion};
+
+        // `cmLocalGenerator::AddLanguageFlags`: the language flags keep their
+        // text, then come the runtime library, runtime checks, and debug
+        // information format options.
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        model.generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
+        let root = model.dir_mut(DirId::ROOT);
+        for (key, value) in [
+            ("CMAKE_HOST_SYSTEM_NAME", "Windows"),
+            ("CMAKE_CXX_COMPILER_ID", "MSVC"),
+            ("CMAKE_CXX_FLAGS", "/DWIN32 /GR  /Zi"),
+            ("CMAKE_CXX_FLAGS_DEBUG", "/Ob0"),
+            (
+                "CMAKE_MSVC_RUNTIME_LIBRARY_DEFAULT",
+                "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL",
+            ),
+            (
+                "CMAKE_CXX_COMPILE_OPTIONS_MSVC_RUNTIME_LIBRARY_MultiThreadedDebugDLL",
+                "-MDd",
+            ),
+            (
+                "CMAKE_MSVC_RUNTIME_CHECKS_DEFAULT",
+                "$<$<CONFIG:Debug>:StackFrameErrorCheck;UninitializedVariable>",
+            ),
+            (
+                "CMAKE_CXX_COMPILE_OPTIONS_MSVC_RUNTIME_CHECKS_RTCsu",
+                "-RTC1",
+            ),
+            (
+                "CMAKE_MSVC_DEBUG_INFORMATION_FORMAT_DEFAULT",
+                "$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>",
+            ),
+            (
+                "CMAKE_CXX_COMPILE_OPTIONS_MSVC_DEBUG_INFORMATION_FORMAT_ProgramDatabase",
+                "-Zi",
+            ),
+        ] {
+            root.vars.insert(key.into(), value.into());
+        }
+        let target = Target::new(
+            "app".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        let id = model
+            .add_target(target)
+            .map_err(|error| format!("{error:?}"))?;
+        let target = model.target(id).ok_or("missing target")?;
+        let group = CompileGroup {
+            language: "CXX".into(),
+            ..CompileGroup::default()
+        };
+        let mut usage = UsageResolver::new(&model);
+        let (flags, _) = codemodel_compile_info(
+            &model,
+            target,
+            &ConfigId("Debug".into()),
+            &group,
+            &mut usage,
+        )?;
+        assert_eq!(flags, "/DWIN32 /GR  /Zi /Ob0 -MDd -RTC1 -Zi");
+        Ok(())
     }
 
     #[test]

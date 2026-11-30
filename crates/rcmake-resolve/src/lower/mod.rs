@@ -68,7 +68,7 @@ pub(crate) use link::{
 };
 pub use link::{
     codemodel_link_flags, link_warning_as_error_flags, linker_type_flags, parse_link_flags,
-    static_library_options,
+    static_library_options, swift_rule_link_flags,
 };
 pub(crate) use modules::scan_responses;
 pub use modules::{bmi_script_path, lower_modules};

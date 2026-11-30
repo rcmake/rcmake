@@ -26,6 +26,7 @@ mod selection_change;
 mod session;
 #[cfg(all(feature = "native", any(unix, windows)))]
 pub use doctor::compiler_reuse_warning;
+pub use generator_env::vs_msbuild;
 pub use selection_change::ConfigureSelection;
 pub use session::ConfigureRuntime;
 #[cfg(test)]

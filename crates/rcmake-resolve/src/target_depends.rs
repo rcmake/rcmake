@@ -619,9 +619,8 @@ fn traced_sources(
                 continue;
             };
             let root = &model.dir(rcmake_model::DirId::ROOT).binary_dir;
-            let mut rule = crate::sources::absolute_path(root, output);
-            rule.extend_from_slice(b".rule");
-            sources.insert(rule);
+            let output = crate::sources::absolute_path(root, output);
+            sources.insert(crate::generator_rule_file(model, &output));
         }
     }
     sources.into_iter().collect()

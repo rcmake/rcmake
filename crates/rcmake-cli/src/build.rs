@@ -445,9 +445,25 @@ fn dispatch(
             .map(|entry| entry.value.clone())
             .unwrap_or_default()
     };
-    let make_program = cached(b"CMAKE_MAKE_PROGRAM");
     let project_name = cached(b"CMAKE_PROJECT_NAME");
-    let platform = cached(b"CMAKE_VS_PLATFORM_NAME");
+    // A Visual Studio configure caches neither `CMAKE_MAKE_PROGRAM` nor
+    // `CMAKE_VS_PLATFORM_NAME`. `cmake::Build` applies the cached generator
+    // instance and platform to the generator, as `cmake --build` does.
+    let (make_program, platform) = match kind {
+        GeneratorKind::VisualStudio(version) => {
+            let make_program = cache.get(b"CMAKE_MAKE_PROGRAM").map_or_else(
+                || rcmake_commands::vs_msbuild(host, version, &cached(b"CMAKE_GENERATOR_INSTANCE")),
+                |entry| entry.value.clone(),
+            );
+            let platform =
+                rcmake_model::parse_vs_platform(kind, &cached(b"CMAKE_GENERATOR_PLATFORM"))
+                    .ok()
+                    .and_then(|platform| platform.name)
+                    .unwrap_or_default();
+            (make_program, platform)
+        }
+        _ => (cached(b"CMAKE_MAKE_PROGRAM"), BString::default()),
+    };
     let build_dir = path::from_native_cmake(dir);
     let request = BuildRequest {
         generator: kind,

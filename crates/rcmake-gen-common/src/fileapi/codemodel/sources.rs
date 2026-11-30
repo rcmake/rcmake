@@ -7,9 +7,11 @@ use indexmap::IndexMap;
 use rcmake_base::{BString, Limits, list, path_lex::Lexical, truth::is_on};
 use rcmake_diag::{Backtrace, Frame, FrameKind};
 use rcmake_genex::EvalContext;
-use rcmake_model::{BT, GeneratorKind, PropertyMap, Target, TargetId, TargetKind, UsageField};
+use rcmake_model::{
+    BT, GeneratorKind, ProjectModel, PropertyMap, Target, TargetId, TargetKind, UsageField,
+};
 use rcmake_resolve::{
-    BuildStep, CompileGroup, InterfaceInclude, ResolvedTarget,
+    BuildStep, CompileGroup, InterfaceInclude, ResolvedTarget, generator_rule_file,
     lower::{
         ImplicitIncludes, LanguageStandard, codemodel_compile_info, codemodel_frameworks,
         uses_apple_frameworks,
@@ -291,10 +293,9 @@ impl FileApi<'_, '_> {
                 source_group,
                 compile: None,
             });
-            let mut rule_path = path.clone();
-            rule_path.extend_from_slice(b".rule");
-            seen.insert(rule_path);
-            add_rule(&mut sources, path, &file_trace);
+            let rule_path = generator_rule_file(self.model, &path);
+            seen.insert(rule_path.clone());
+            add_rule(&mut sources, rule_path, &file_trace);
         }
         if !self.result.target_depends.targets().is_empty() {
             let traced = self.result.target_depends.traced_sources(target.id);
@@ -349,7 +350,7 @@ impl FileApi<'_, '_> {
                 {
                     add_rule(
                         &mut sources,
-                        Lexical::new(self.build).append(output),
+                        generator_rule_file(self.model, &Lexical::new(self.build).append(output)),
                         &file_trace,
                     );
                 }
@@ -855,7 +856,7 @@ impl FileApi<'_, '_> {
         traced: &'t [BString],
     ) -> Vec<&'t BString> {
         trace_order_for_graphs(
-            &self.model.dir(rcmake_model::DirId::ROOT).binary_dir,
+            self.model,
             &self.result.graphs,
             target_id,
             initial,
@@ -926,7 +927,7 @@ fn trace_roots<'a>(
 /// Order the traced sources of a target across all configuration graphs as
 /// `cmTargetTraceDependencies` does.
 fn trace_order_for_graphs<'t>(
-    binary_root: &[u8],
+    model: &ProjectModel,
     graphs: &[rcmake_resolve::BuildGraph],
     target_id: TargetId,
     initial: &[&[u8]],
@@ -938,7 +939,7 @@ fn trace_order_for_graphs<'t>(
         let Some(steps) = graph.custom_source_steps.get(&target_id) else {
             continue;
         };
-        for carrier in trace_steps_for_graph(binary_root, graph, steps, initial, utility) {
+        for carrier in trace_steps_for_graph(model, graph, steps, initial, utility) {
             let next = rank.len();
             rank.entry(carrier).or_insert(next);
         }
@@ -967,13 +968,13 @@ fn trace_order_for_graphs<'t>(
 /// trace order. `steps` is the trace with `DEPENDS` in declared order.
 /// `utility` is the output of the custom target command, if any.
 fn trace_steps_for_graph(
-    binary_root: &[u8],
+    model: &ProjectModel,
     graph: &rcmake_resolve::BuildGraph,
     steps: &indexmap::IndexSet<usize>,
     initial: &[&[u8]],
     utility: Option<&[u8]>,
 ) -> Vec<BString> {
-    let root = Lexical::new(binary_root);
+    let root = Lexical::new(&model.dir(rcmake_model::DirId::ROOT).binary_dir);
     let absolute = |path: &[u8]| Lexical::new(&root.append(path)).normalize();
     let sorted_depends = |custom: &rcmake_resolve::CustomStep| {
         let mut depends: Vec<BString> = custom
@@ -1015,11 +1016,7 @@ fn trace_steps_for_graph(
         let main = graph.custom_main_sources.get(&step);
         let carrier = match (main, custom.and_then(|custom| custom.outputs.first())) {
             (Some(main), _) => main.clone(),
-            (None, Some(output)) => {
-                let mut rule = absolute(output);
-                rule.extend_from_slice(b".rule");
-                rule
-            }
+            (None, Some(output)) => generator_rule_file(model, &absolute(output)),
             (None, None) => BString::default(),
         };
         for output in custom.into_iter().flat_map(|custom| &custom.outputs) {
@@ -1472,10 +1469,11 @@ fn default_source_group(path: &[u8]) -> BString {
     .into()
 }
 
-fn add_rule(sources: &mut Vec<Source>, mut output: BString, trace: &Backtrace) {
-    output.extend_from_slice(b".rule");
+/// Add the `.rule` file `rule` of a custom command (see
+/// [`generator_rule_file`]) to `sources`.
+fn add_rule(sources: &mut Vec<Source>, rule: BString, trace: &Backtrace) {
     sources.push(Source {
-        path: output,
+        path: rule,
         trace: trace.clone(),
         generated: true,
         source_group: "CMake Rules".into(),
@@ -1831,6 +1829,13 @@ mod tests {
     use rcmake_genex::ConfigId;
     use rcmake_resolve::{BuildGraph, BuildStep, CustomStep};
 
+    /// A Ninja model whose top build directory is `/build`.
+    fn build_model() -> rcmake_model::ProjectModel {
+        let mut model = rcmake_model::ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/build".into());
+        model
+    }
+
     #[test]
     fn xcode_object_sources_use_the_build_system_object_directory() {
         let build = b"/b/build".as_slice();
@@ -1941,7 +1946,7 @@ mod tests {
         .collect();
         let initial = [b"/build/Debug/gen.h".as_slice(), b"/build/Release/gen.h"];
         let ordered = trace_order_for_graphs(
-            b"/build",
+            &build_model(),
             &[debug_graph, release_graph],
             target_id,
             &initial,
@@ -2025,7 +2030,7 @@ mod tests {
             .map(BString::from)
             .collect();
         let ordered =
-            trace_order_for_graphs(b"/build", &[graph], target_id, &initial, None, &traced);
+            trace_order_for_graphs(&build_model(), &[graph], target_id, &initial, None, &traced);
         let names: Vec<&[u8]> = ordered.iter().map(|path| path.as_slice()).collect();
         assert_eq!(
             names,

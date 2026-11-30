@@ -375,6 +375,9 @@ pub struct SystemInfo {
     pub hostname: BString,
     /// Logical CPU count.
     pub cpu_count: u32,
+    /// Physical CPU core count. Zero means unknown, and the logical count
+    /// applies.
+    pub physical_cpu_count: u32,
     /// Total physical memory in bytes. Zero means unknown.
     pub total_memory: u64,
     /// Current process ID.

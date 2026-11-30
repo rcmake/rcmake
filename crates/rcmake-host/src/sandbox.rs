@@ -1068,6 +1068,7 @@ mod tests {
             machine: "arm64".into(),
             hostname: "test".into(),
             cpu_count: 1,
+            physical_cpu_count: 0,
             total_memory: 0,
             pid: 1,
         })?;

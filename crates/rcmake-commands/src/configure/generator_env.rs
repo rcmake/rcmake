@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use rcmake_base::BString;
 use rcmake_eval::{CmdError, Cx};
-use rcmake_host::{CommandSpec, FileKind, Follow, Input, Output, ProcessResult, RunRequest, path};
+use rcmake_host::{
+    CommandSpec, FileKind, Follow, Host, Input, Output, ProcessResult, ReadRange, RunRequest, path,
+};
 use rcmake_model::{
     CacheType, GeneratorKind, GeneratorSpec, GeneratorSpecError, ParsedToolset, SpecField,
     VsVersion, XcodeBuildSystem, XcodeVersion,
@@ -71,6 +73,17 @@ pub(super) fn initialize(cx: &mut Cx<'_>, generator: GeneratorKind) -> Result<()
         xcode.as_ref(),
     )
     .map_err(|error| crate::command_error(cx, error.to_string()))?;
+    let mut spec = spec;
+    // `cmGlobalVisualStudioVersionedGenerator::SetGeneratorInstance` saves the
+    // selected instance in the cache. Without an instance, CMake fails with
+    // "could not find any instance of Visual Studio". The cross tests on a
+    // host without Visual Studio keep an empty instance and continue.
+    if let GeneratorKind::VisualStudio(version) = generator
+        && spec.instance.is_empty()
+        && let Some((location, _)) = select_vs_instance(cx.host(), version)
+    {
+        spec.instance = location;
+    }
 
     for (key, value, help) in [
         (TOOLSET, &spec.toolset, "Name of generator toolset."),
@@ -137,14 +150,9 @@ pub(super) fn initialize(cx: &mut Cx<'_>, generator: GeneratorKind) -> Result<()
                 .unwrap_or_else(|| default_platform.into());
             cx.set_var(b"MSVC_IDE", "1".into());
             cx.set_var(b"CMAKE_VS_PLATFORM_NAME_DEFAULT", default_platform.into());
-            cx.set_var(b"CMAKE_VS_PLATFORM_NAME", platform.clone());
-            add_cache(
-                cx,
-                b"CMAKE_VS_PLATFORM_NAME",
-                platform,
-                CacheType::Internal,
-                "Name of generator platform.",
-            );
+            // `cmGlobalVisualStudio8Generator::AddPlatformDefinitions` sets a
+            // normal variable only. `--build` parses `CMAKE_GENERATOR_PLATFORM`.
+            cx.set_var(b"CMAKE_VS_PLATFORM_NAME", platform);
             cx.set_var(
                 b"CMAKE_VS_PLATFORM_TOOLSET",
                 toolset
@@ -180,28 +188,36 @@ pub(super) fn initialize(cx: &mut Cx<'_>, generator: GeneratorKind) -> Result<()
     Ok(())
 }
 
+/// `cmGlobalVisualStudioGenerator::FindMakeProgram`: Visual Studio finds its
+/// build tool directly, so `CMAKE_MAKE_PROGRAM` is a normal variable, not a
+/// cache entry.
 pub(super) fn configure_msbuild(cx: &mut Cx<'_>, version: VsVersion) {
     let program = b"CMAKE_MAKE_PROGRAM";
     let mut selected = cx.var_or_empty(program);
     if rcmake_base::truth::is_off(&selected) {
-        let Some(discovered) = find_msbuild(cx, version) else {
+        let instance = cx.project().generator_spec.instance.clone();
+        let Some(discovered) = find_msbuild(cx.host(), version, &instance) else {
             return;
         };
         selected = discovered;
-        add_cache(
-            cx,
-            program,
-            selected.clone(),
-            CacheType::Filepath,
-            "Path to a program.",
-        );
+        cx.set_var(program, selected.clone());
     }
     cx.set_var(b"CMAKE_VS_MSBUILD_COMMAND", selected);
 }
 
-fn find_msbuild(cx: &mut Cx<'_>, version: VsVersion) -> Option<BString> {
-    let instance = cx.project().generator_spec.instance.clone();
-    let host = cx.host();
+/// `cmGlobalVisualStudioVersionedGenerator::FindMSBuildCommand` for the
+/// generator instance specification `instance`
+/// (`CMAKE_GENERATOR_INSTANCE`).
+///
+/// `cmake --build` calls this function because a Visual Studio configure does
+/// not cache `CMAKE_MAKE_PROGRAM`. The result is `MSBuild.exe` when no
+/// installed MSBuild is found.
+#[must_use]
+pub fn vs_msbuild(host: &dyn Host, version: VsVersion, instance: &[u8]) -> BString {
+    find_msbuild(host, version, instance).unwrap_or_else(|| "MSBuild.exe".into())
+}
+
+fn find_msbuild(host: &dyn Host, version: VsVersion, instance: &[u8]) -> Option<BString> {
     let is_file = |candidate: &std::path::Path| {
         host.metadata(candidate, Follow::Yes)
             .is_ok_and(|meta| meta.kind == FileKind::File)
@@ -235,15 +251,6 @@ fn find_msbuild(cx: &mut Cx<'_>, version: VsVersion) -> Option<BString> {
         .split(|&byte| byte == b',')
         .find_map(|field| field.strip_prefix(b"version="))
         .filter(|build| !build.is_empty());
-    if build.is_none()
-        && host
-            .env_get(b"VisualStudioVersion")
-            .is_none_or(|current| current == version.tools_version())
-        && let Some(dir) = host.env_get(b"VSINSTALLDIR").filter(|dir| !dir.is_empty())
-        && let Some(found) = from_install(&dir)
-    {
-        return Some(found);
-    }
     if let Some(found) = find_installed_msbuild(host, version, build, from_install) {
         return Some(found);
     }
@@ -270,7 +277,7 @@ fn find_msbuild(cx: &mut Cx<'_>, version: VsVersion) -> Option<BString> {
 }
 
 fn find_installed_msbuild(
-    host: &dyn rcmake_host::Host,
+    host: &dyn Host,
     version: VsVersion,
     build: Option<&[u8]>,
     from_install: impl Fn(&[u8]) -> Option<BString>,
@@ -329,6 +336,206 @@ fn find_installed_msbuild(
             .unwrap_or(line.trim_ascii());
         (!dir.is_empty()).then(|| from_install(dir)).flatten()
     })
+}
+
+const WIN10_SDK_COMPONENT: &[u8] = b"Microsoft.VisualStudio.Component.Windows10SDK";
+const WIN11_SDK_COMPONENT: &[u8] = b"Microsoft.VisualStudio.Component.Windows11SDK";
+const WIN81_SDK_COMPONENT: &[u8] = b"Microsoft.VisualStudio.Component.Windows81SDK";
+
+/// One Visual Studio instance from the installer, with its Windows SDK flags.
+struct VsInstance {
+    location: BString,
+    version: BString,
+    win10_sdk: bool,
+    win81_sdk: bool,
+}
+
+/// `cmVSSetupAPIHelper::EnumerateAndChooseVSInstance` when no instance is
+/// specified. The result is the installation location and the
+/// `installationVersion` of the selected instance.
+///
+/// 1. An Enterprise WDK environment (`EnterpriseWDK=True` and
+///    `DisableRegistryUse=True`) selects `VSINSTALLDIR` as it is.
+/// 2. Otherwise `vswhere` lists the instances. An instance must have the major
+///    version of the generator and an installed VC toolset.
+/// 3. An instance whose `Common7/Tools` directory is the
+///    `VS<major>0COMNTOOLS` directory is selected first.
+/// 4. Otherwise `cmVSSetupAPIHelper::ChooseVSInstance` prefers a Windows 10 or
+///    11 SDK, then a Windows 8.1 SDK, then the highest version (string order).
+pub(super) fn select_vs_instance(
+    host: &dyn Host,
+    version: VsVersion,
+) -> Option<(BString, BString)> {
+    let major = match version {
+        VsVersion::Vs17 => "17",
+        VsVersion::Vs18 => "18",
+    };
+    if ewdk_enabled(host) {
+        let build = host
+            .env_get(b"VisualStudioVersion")
+            .filter(|value| !value.is_empty())?;
+        let location = host
+            .env_get(b"VSINSTALLDIR")
+            .filter(|value| !value.is_empty())?;
+        return has_vc_toolset(host, &location).then_some((location, build));
+    }
+    let hint = host
+        .env_get(format!("VS{major}0COMNTOOLS").as_bytes())
+        .filter(|value| !value.is_empty())
+        .map(|value| unix_slashes(&value));
+    let windows = cfg!(windows) || host.system().sysname.starts_with(b"Windows");
+    let same_path = |left: &[u8], right: &[u8]| {
+        if windows {
+            left.eq_ignore_ascii_case(right)
+        } else {
+            left == right
+        }
+    };
+    let want = format!("{major}.");
+    let mut candidates = Vec::new();
+    for instance in vswhere_instances(host) {
+        if !instance.version.starts_with(want.as_bytes())
+            || !has_vc_toolset(host, &instance.location)
+        {
+            continue;
+        }
+        if let Some(hint) = &hint {
+            let tools = [instance.location.as_slice(), b"/Common7/Tools"].concat();
+            if same_path(&tools, hint) {
+                return Some((instance.location, instance.version));
+            }
+        }
+        candidates.push(instance);
+    }
+    let chosen = candidates.into_iter().reduce(|chosen, current| {
+        let better = if chosen.win10_sdk != current.win10_sdk {
+            current.win10_sdk
+        } else if chosen.win81_sdk != current.win81_sdk {
+            !current.win10_sdk && current.win81_sdk
+        } else {
+            chosen.version < current.version
+        };
+        if better { current } else { chosen }
+    })?;
+    Some((chosen.location, chosen.version))
+}
+
+/// `cmVSSetupAPIHelper::IsEWDKEnabled`.
+fn ewdk_enabled(host: &dyn Host) -> bool {
+    let is_true = |key: &[u8]| {
+        host.env_get(key)
+            .is_some_and(|value| value.eq_ignore_ascii_case(b"True"))
+    };
+    is_true(b"EnterpriseWDK") && is_true(b"DisableRegistryUse")
+}
+
+/// `LoadVSInstanceVCToolsetVersion`: the default VC toolset version file names
+/// an existing `VC/Tools/MSVC/<version>` directory.
+fn has_vc_toolset(host: &dyn Host, location: &[u8]) -> bool {
+    let root = path::to_native(location);
+    let Ok(text) = host.read(
+        &root.join("VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt"),
+        ReadRange::All { limit: 4096 },
+    ) else {
+        return false;
+    };
+    let line = text.split(|&byte| byte == b'\n').next().unwrap_or_default();
+    let toolset = line.trim_ascii();
+    !toolset.is_empty()
+        && host
+            .metadata(
+                &root.join("VC/Tools/MSVC").join(path::to_native(toolset)),
+                Follow::Yes,
+            )
+            .is_ok_and(|meta| meta.kind == FileKind::Dir)
+}
+
+/// The instances that `vswhere` reports, in its order. The arguments list the
+/// same instances as the Visual Studio Setup COM interface: all products,
+/// prerelease versions, and the installed packages.
+fn vswhere_instances(host: &dyn Host) -> Vec<VsInstance> {
+    // `FindVsWhereCommand`.
+    let locator = [b"ProgramFiles(x86)".as_slice(), b"ProgramFiles"]
+        .into_iter()
+        .filter_map(|key| host.env_get(key))
+        .map(|dir| path::to_native(&dir).join("Microsoft Visual Studio/Installer/vswhere.exe"))
+        .find(|candidate| {
+            host.metadata(candidate, Follow::Yes)
+                .is_ok_and(|meta| meta.kind == FileKind::File)
+        })
+        .map_or_else(|| "vswhere.exe".into(), |file| path::from_native(&file));
+    let request = RunRequest {
+        pipeline: vec![CommandSpec {
+            program: locator,
+            args: [
+                "-products",
+                "*",
+                "-prerelease",
+                "-include",
+                "packages",
+                "-format",
+                "json",
+                "-utf8",
+            ]
+            .into_iter()
+            .map(BString::from)
+            .collect(),
+        }],
+        cwd: host.initial_cwd(),
+        env: host.env_all(),
+        stdin: Input::Null,
+        stdout: Output::Capture,
+        stderr: Output::Null,
+        timeout: Some(Duration::from_secs(10)),
+        tee: false,
+        default_error_mode: false,
+    };
+    let Ok(output) = host.run_bounded(&request, 32 * 1024 * 1024) else {
+        return Vec::new();
+    };
+    let text = output
+        .stdout
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(&output.stdout);
+    let Ok(json) = rcmake_json::parse(text, &rcmake_json::ReadOptions::default()) else {
+        return Vec::new();
+    };
+    let field = |item: &rcmake_json::Value, key: &str| {
+        item.get(key)
+            .and_then(rcmake_json::Value::as_str)
+            .map(BString::from)
+            .unwrap_or_default()
+    };
+    json.as_array()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| {
+            let mut instance = VsInstance {
+                location: unix_slashes(&field(item, "installationPath")),
+                version: field(item, "installationVersion"),
+                win10_sdk: false,
+                win81_sdk: false,
+            };
+            // `cmVSSetupAPIHelper::CheckInstalledComponent`.
+            for package in item
+                .get("packages")
+                .and_then(rcmake_json::Value::as_array)
+                .unwrap_or_default()
+            {
+                if field(package, "type") != "Component" {
+                    continue;
+                }
+                let id = field(package, "id");
+                if id.starts_with(WIN10_SDK_COMPONENT) || id.starts_with(WIN11_SDK_COMPONENT) {
+                    instance.win10_sdk = true;
+                }
+                if id == WIN81_SDK_COMPONENT {
+                    instance.win81_sdk = true;
+                }
+            }
+            instance
+        })
+        .collect()
 }
 
 fn find_xcodebuild(cx: &Cx<'_>) -> Option<BString> {

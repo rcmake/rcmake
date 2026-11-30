@@ -176,6 +176,7 @@ impl Fixture {
         let system = rcmake_host::SystemInfo {
             sysname: "Darwin".into(),
             cpu_count: 4,
+            physical_cpu_count: 0,
             total_memory: 16 << 30,
             ..inner.system()
         };
@@ -1160,6 +1161,7 @@ fn uncertified_ninja_wrapper_bypasses_warm_probe_cache_while_native_ninja_hits()
     let system = rcmake_host::SystemInfo {
         sysname: "Darwin".into(),
         cpu_count: 4,
+        physical_cpu_count: 0,
         total_memory: 16 << 30,
         ..inner.system()
     };
@@ -1360,6 +1362,7 @@ fn speculative_ninja_workers_never_spawn_ninja_version_checks() -> TestResult {
     let system = rcmake_host::SystemInfo {
         sysname: "Darwin".into(),
         cpu_count: 4,
+        physical_cpu_count: 0,
         total_memory: 16 << 30,
         ..inner.system()
     };
@@ -2152,6 +2155,7 @@ endforeach()
     let system = rcmake_host::SystemInfo {
         sysname: "Darwin".into(),
         cpu_count: 4,
+        physical_cpu_count: 0,
         total_memory: 16 << 30,
         ..inner.system()
     };
@@ -2295,6 +2299,7 @@ try_compile(SECOND SOURCE_FROM_CONTENT second.cpp [[int main() { return 2; }]] N
     let system = rcmake_host::SystemInfo {
         sysname: "Darwin".into(),
         cpu_count: 4,
+        physical_cpu_count: 0,
         total_memory: 16 << 30,
         ..inner.system()
     };
@@ -2463,6 +2468,7 @@ file(GLOB_RECURSE SOURCE_FILES \"${CMAKE_SOURCE_DIR}/*\")
     let system = rcmake_host::SystemInfo {
         sysname: "Darwin".into(),
         cpu_count: 4,
+        physical_cpu_count: 0,
         total_memory: 16 << 30,
         ..inner.system()
     };

@@ -60,6 +60,7 @@ impl Fixture {
             machine: "arm64".into(),
             hostname: "test".into(),
             cpu_count: 4,
+            physical_cpu_count: 0,
             total_memory: 16 << 30,
             pid: 1,
         })?;

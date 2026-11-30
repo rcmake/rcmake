@@ -826,6 +826,8 @@ fn project_sets_visual_studio_generator_variables() -> TestResult {
         ] {
             assert_eq!(var(&mut interp, name), Some(value.into()), "{name}");
         }
+        // `CMAKE_VS_PLATFORM_NAME` is a normal variable, not a cache entry.
+        assert!(interp.cx().cache().get(b"CMAKE_VS_PLATFORM_NAME").is_none());
     }
     Ok(())
 }
@@ -870,7 +872,157 @@ fn visual_studio_finds_msbuild_and_preserves_a_user_program() -> TestResult {
             var(&mut interp, "CMAKE_VS_MSBUILD_COMMAND"),
             Some(expected.into())
         );
+        // `cmGlobalVisualStudioGenerator::FindMakeProgram` does not cache a
+        // discovered MSBuild. Only the user entry stays in the cache.
+        assert_eq!(
+            interp
+                .cx()
+                .cache()
+                .get(b"CMAKE_MAKE_PROGRAM")
+                .map(|entry| entry.value.clone()),
+            override_program.map(BString::from)
+        );
     }
+    Ok(())
+}
+
+/// Seed a Visual Studio instance at `location`. With `toolset`, the instance
+/// has the default VC toolset version file and its `VC/Tools/MSVC` directory.
+fn seed_vs_instance(host: &PureHost, location: &str, toolset: bool) -> TestResult {
+    host.seed_file(
+        &Path::new(location).join("MSBuild/Current/Bin/MSBuild.exe"),
+        b"",
+    )?;
+    if toolset {
+        host.seed_file(
+            &Path::new(location).join("VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt"),
+            b"14.40.33807 \r\n",
+        )?;
+        host.create_dir_all(&Path::new(location).join("VC/Tools/MSVC/14.40.33807"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn visual_studio_selects_an_instance_with_vswhere() -> TestResult {
+    use rcmake_host::{ProcessResult, RunOutput};
+    use rcmake_model::{GeneratorKind, VsVersion};
+
+    use super::generator_env::select_vs_instance;
+
+    // `cmVSSetupAPIHelper::EnumerateAndChooseVSInstance`. `/vs/sdk` has a
+    // Windows 11 SDK, `/vs/newer` has a higher version and no SDK, `/vs/broken`
+    // has no VC toolset, and `/vs/old` has another major version.
+    const JSON: &str = r#"[
+  {"installationPath": "\\vs\\newer\\", "installationVersion": "17.9.0.0",
+   "packages": [{"id": "Microsoft.VisualStudio.Component.Windows11SDK.22621", "type": "Workload"}]},
+  {"installationPath": "/vs/sdk", "installationVersion": "17.10.1.0",
+   "packages": [{"id": "Microsoft.VisualStudio.Component.Windows11SDK.22621", "type": "Component"}]},
+  {"installationPath": "/vs/broken", "installationVersion": "17.12.0.0",
+   "packages": [{"id": "Microsoft.VisualStudio.Component.Windows10SDK", "type": "Component"}]},
+  {"installationPath": "/vs/old", "installationVersion": "16.11.0.0",
+   "packages": [{"id": "Microsoft.VisualStudio.Component.Windows10SDK", "type": "Component"}]}
+]"#;
+    let selected = |hint: Option<&str>| -> Result<_, Box<dyn std::error::Error>> {
+        let host = new_host();
+        let locator = "/programs/Microsoft Visual Studio/Installer/vswhere.exe";
+        host.env_set(b"ProgramFiles(x86)", Some(b"/programs"));
+        host.env_set(b"VS170COMNTOOLS", hint.map(str::as_bytes));
+        host.seed_file(Path::new(locator), b"")?;
+        for location in ["/vs/newer", "/vs/sdk", "/vs/old"] {
+            seed_vs_instance(&host, location, true)?;
+        }
+        seed_vs_instance(&host, "/vs/broken", false)?;
+        host.set_command_handler(move |_, request, _| {
+            let Some(command) = request.pipeline.first() else {
+                return Err(rcmake_host::HostError::unsupported("Expected vswhere.exe."));
+            };
+            assert_eq!(
+                rcmake_host::path::to_native(&command.program),
+                Path::new(locator)
+            );
+            assert_eq!(
+                command.args,
+                [
+                    "-products",
+                    "*",
+                    "-prerelease",
+                    "-include",
+                    "packages",
+                    "-format",
+                    "json",
+                    "-utf8"
+                ]
+                .map(BString::from)
+            );
+            Ok(RunOutput {
+                stdout: JSON.as_bytes().to_vec(),
+                results: vec![ProcessResult::Exited(0)],
+                ..RunOutput::default()
+            })
+        })?;
+        Ok((
+            select_vs_instance(&*host, VsVersion::Vs17).map(|(location, _)| location),
+            host,
+        ))
+    };
+
+    // The SDK wins over the higher version. The instance without a VC toolset
+    // and the instance of another major version are never candidates.
+    assert_eq!(selected(None)?.0, Some("/vs/sdk".into()));
+    // `VS170COMNTOOLS` selects its instance first.
+    assert_eq!(
+        selected(Some("\\vs\\newer\\Common7\\Tools\\"))?.0,
+        Some("/vs/newer".into())
+    );
+    // A hint for an instance without a VC toolset does not select it.
+    assert_eq!(
+        selected(Some("/vs/broken/Common7/Tools"))?.0,
+        Some("/vs/sdk".into())
+    );
+
+    // The configure stores the selected instance in the cache and finds the
+    // MSBuild of that instance.
+    let (_, host) = selected(None)?;
+    seed_modules(&host, &[])?;
+    let mut interp = interp(&host, Vec::new());
+    interp.cx().project().generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
+    configure(&host, &mut interp, "project(P NONE)", 0)?;
+    let entry = interp
+        .cx()
+        .cache()
+        .get(b"CMAKE_GENERATOR_INSTANCE")
+        .cloned();
+    assert_eq!(
+        entry.map(|entry| (entry.value, entry.ty)),
+        Some(("/vs/sdk".into(), CacheType::Internal))
+    );
+    assert_eq!(
+        var(&mut interp, "CMAKE_MAKE_PROGRAM"),
+        Some("/vs/sdk/MSBuild/Current/Bin/MSBuild.exe".into())
+    );
+    Ok(())
+}
+
+#[test]
+fn visual_studio_uses_the_enterprise_wdk_instance() -> TestResult {
+    use rcmake_model::VsVersion;
+
+    use super::generator_env::select_vs_instance;
+
+    // `cmVSSetupAPIHelper::IsEWDKEnabled` selects `VSINSTALLDIR` as it is.
+    let host = new_host();
+    seed_vs_instance(&host, "/ewdk/VS", true)?;
+    host.env_set(b"EnterpriseWDK", Some(b"true"));
+    host.env_set(b"DisableRegistryUse", Some(b"TRUE"));
+    host.env_set(b"VisualStudioVersion", Some(b"17.0"));
+    host.env_set(b"VSINSTALLDIR", Some(b"/ewdk/VS/"));
+    assert_eq!(
+        select_vs_instance(&*host, VsVersion::Vs17),
+        Some(("/ewdk/VS/".into(), "17.0".into()))
+    );
+    host.env_set(b"DisableRegistryUse", None);
+    assert_eq!(select_vs_instance(&*host, VsVersion::Vs17), None);
     Ok(())
 }
 
@@ -1915,6 +2067,7 @@ fn determine_system_populates_windows_host_system_version_for_sdk_selection() ->
         machine: "AMD64".into(),
         hostname: "winhost".into(),
         cpu_count: 4,
+        physical_cpu_count: 0,
         total_memory: 0,
         pid: 1,
     })?;

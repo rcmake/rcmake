@@ -931,6 +931,7 @@ dependencies = [
  "jiff",
  "process-wrap",
  "rcmake-base",
+ "rcmake-winproc",
  "rustix",
  "tempfile",
  "thiserror",

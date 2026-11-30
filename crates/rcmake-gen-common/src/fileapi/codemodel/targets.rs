@@ -14,8 +14,9 @@ use rcmake_genex::{ArtifactKind, ArtifactPart, EvalContext};
 use rcmake_host::path::{from_native_cmake, to_native};
 use rcmake_model::{DirId, Directory, GeneratorKind, ProjectModel, Target, TargetId, TargetKind};
 use rcmake_resolve::{
-    ArtifactSet, LinkFragmentRole, LinkKind, ResolvedTarget, TargetMetadata,
+    ArtifactSet, LinkFragmentRole, LinkKind, ResolvedTarget, TargetMetadata, generator_rule_file,
     lower::{codemodel_link_flags, codemodel_runtime_link_fragments},
+    relative_raw_link_paths,
     usage::UsageResolver,
 };
 
@@ -539,10 +540,8 @@ impl FileApi<'_, '_> {
                 ]
             }
             Some(GeneratorKind::VisualStudio(_)) if utility.kind == UtilityKind::ZeroCheck => {
-                let stamp_dir = Lexical::new(&dir.binary_dir).append(b"CMakeFiles");
-                let digest = HashAlgo::Md5.hex_digest(&stamp_dir);
-                let rule_dir = Lexical::new(&stamp_dir).append(digest.as_bytes());
-                let rule = Lexical::new(&rule_dir).append(b"generate.stamp.rule");
+                let stamp = Lexical::new(&dir.binary_dir).append(b"CMakeFiles/generate.stamp");
+                let rule = generator_rule_file(self.model, &stamp);
                 vec![(rule, true, BString::from("CMake Rules"))]
             }
             _ => Vec::new(),
@@ -1046,13 +1045,32 @@ impl FileApi<'_, '_> {
                         ("fragment", Value::string(rpath)),
                     ]));
                 }
+                let visual_studio =
+                    matches!(self.generator(), Some(GeneratorKind::VisualStudio(_)));
+                let user_paths = raw
+                    .filter(|_| visual_studio)
+                    .map(|raw| {
+                        relative_raw_link_paths(
+                            self.model,
+                            raw,
+                            &target.config,
+                            &link.language,
+                            usage,
+                        )
+                    })
+                    .unwrap_or_default();
                 fragments.extend(link.fragments.iter().filter_map(|fragment| {
                     if fragment.role != LinkFragmentRole::Libraries {
                         return None;
                     }
                     let mut item = members([("role", Value::string("libraries"))]);
                     let mut entry = fragment.text.clone();
-                    if !ninja && !entry.value.starts_with(b"-") {
+                    if visual_studio {
+                        // CMake writes a relative user path as it is.
+                        entry.value = user_paths.get(&entry.value).cloned().unwrap_or_else(|| {
+                            self.vs_library_fragment(&entry.value, &target.metadata.binary_dir)
+                        });
+                    } else if !ninja && !entry.value.starts_with(b"-") {
                         entry.value =
                             self.relative_to_cur_bin(&entry.value, &target.metadata.binary_dir);
                     }
@@ -1065,14 +1083,34 @@ impl FileApi<'_, '_> {
                         ("fragment", Value::string(text)),
                     ]));
                 }
+                // `cmLinkLineComputer::ComputeLinkLibraries` puts the
+                // `-rpath-link` flag and `CMAKE_<LANG>_STANDARD_LIBRARIES` in one
+                // last fragment, which `DumpLinkCommandFragments` trims.
+                let mut remaining = BString::default();
                 if let Some(rpath_link) = runtime_paths
                     .and_then(|paths| paths.rpath_link.as_deref())
                     .map(|value| format_runtime_path_fragment(value, ninja))
                     .filter(|value| !value.is_empty())
                 {
+                    remaining.extend_from_slice(&rpath_link);
+                    remaining.push(b' ');
+                }
+                let dir = raw.map_or(DirId::ROOT, |raw| raw.dir);
+                let standard =
+                    [b"CMAKE_", link.language.as_slice(), b"_STANDARD_LIBRARIES"].concat();
+                if let Some(libraries) = self
+                    .model
+                    .definition(dir, &standard)
+                    .filter(|value| !value.is_empty())
+                {
+                    remaining.extend_from_slice(libraries);
+                    remaining.push(b' ');
+                }
+                let remaining = remaining.trim_ascii();
+                if !remaining.is_empty() {
                     fragments.push(object([
                         ("role", Value::string("libraries")),
-                        ("fragment", Value::string(rpath_link)),
+                        ("fragment", Value::string(remaining)),
                     ]));
                 }
             }
@@ -1202,6 +1240,74 @@ fn format_runtime_path_fragment(raw: &[u8], ninja: bool) -> rcmake_base::BString
 }
 
 impl FileApi<'_, '_> {
+    /// A Visual Studio `libraries` fragment as `cmLinkLineComputer::ConvertToLinkReference`
+    /// writes it: a library file path relative to the target binary directory
+    /// `cur_bin` (`MaybeRelativeToCurBinDir`), with Windows separators and
+    /// Windows shell quoting.
+    ///
+    /// The link step gives a library file in the build tree relative to the top
+    /// build directory, with `./` before a file name without a directory. A
+    /// flag (`-...` or `/...:...`), a library name without a directory, and
+    /// text that starts with `$`, a backtick, `LINKER:`, or `SHELL:` stay as
+    /// they are.
+    fn vs_library_fragment(&self, text: &[u8], cur_bin: &[u8]) -> BString {
+        let unquoted: BString = match text {
+            [b'\'', inner @ .., b'\''] => {
+                let mut out = Vec::with_capacity(inner.len());
+                let mut rest = inner;
+                while let Some((&byte, tail)) = rest.split_first() {
+                    if let Some(after) = rest.strip_prefix(b"'\\''") {
+                        out.push(b'\'');
+                        rest = after;
+                    } else {
+                        out.push(byte);
+                        rest = tail;
+                    }
+                }
+                out.into()
+            }
+            [b'"', inner @ .., b'"'] => inner.into(),
+            _ => text.into(),
+        };
+        if [b"$".as_slice(), b"`", b"LINKER:", b"SHELL:"]
+            .iter()
+            .any(|prefix| unquoted.starts_with(prefix))
+        {
+            return text.into();
+        }
+        let drive_absolute =
+            unquoted.get(1) == Some(&b':') && unquoted.first().is_some_and(u8::is_ascii_alphabetic);
+        let path: BString = if let Some(relative) = unquoted.strip_prefix(b"./") {
+            [cmake_style(self.build).as_slice(), b"/", relative]
+                .concat()
+                .into()
+        } else if drive_absolute || (unquoted.starts_with(b"/") && !unquoted.contains(&b':')) {
+            unquoted.clone()
+        } else if !unquoted.starts_with(b"-")
+            && !unquoted.starts_with(b"/")
+            && unquoted.iter().any(|&byte| matches!(byte, b'/' | b'\\'))
+        {
+            [
+                cmake_style(self.build).as_slice(),
+                b"/",
+                &cmake_style(&unquoted),
+            ]
+            .concat()
+            .into()
+        } else {
+            return text.into();
+        };
+        let path = Lexical::new(&cmake_style(&path)).normalize();
+        let relative: Vec<u8> = self
+            .relative_to_cur_bin(&path, cur_bin)
+            .iter()
+            .map(|&byte| if byte == b'/' { b'\\' } else { byte })
+            .collect();
+        let mut out = Vec::with_capacity(relative.len() + 2);
+        rcmake_base::shell::windows_argument(&relative, &mut out, false);
+        out.into()
+    }
+
     /// `cmOutputConverter::MaybeRelativeToCurBinDir`, which the link line
     /// computer of the Makefile, Visual Studio, and Xcode generators uses: a path
     /// becomes relative to the target binary directory `cur_bin` (with `..` parts)

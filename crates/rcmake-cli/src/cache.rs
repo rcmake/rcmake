@@ -444,7 +444,7 @@ fn advanced_value(entry: &CacheEntry) -> Option<&[u8]> {
 }
 
 /// `CMAKE_CACHEFILE_DIR` for `dir`: forward slashes and a lowercase drive letter.
-fn cache_file_dir(dir: &Path) -> BString {
+pub(crate) fn cache_file_dir(dir: &Path) -> BString {
     let mut text = rcmake_host::path::from_native_cmake(dir);
     if text.get(1) == Some(&b':')
         && let Some(drive) = text.first_mut()
@@ -550,7 +550,7 @@ mod tests {
     use rcmake_host::ReadRange;
     use rcmake_model::{Cache, CacheEntry};
 
-    use super::{load, parse_entry, save, typed_value};
+    use super::{cache_file_dir, load, parse_entry, save, typed_value};
 
     fn entry(ty: CacheType, value: &str, help: &str) -> CacheEntry {
         CacheEntry {
@@ -654,6 +654,37 @@ MULTI-ADVANCED:INTERNAL=1
             Some(BString::from("a;b"))
         );
         assert!(loaded.get(b"LONGHELP-STRINGS").is_none());
+    }
+
+    #[test]
+    fn cache_file_dir_lowercases_an_uppercase_drive_letter() {
+        // `cmCacheManager::SaveCache` lowercases an uppercase drive letter.
+        let mut cache = Cache::default();
+        cache.insert(
+            "CMAKE_CACHEFILE_DIR".into(),
+            CacheEntry {
+                value: cache_file_dir(Path::new("C:/b")),
+                ty: CacheType::Internal,
+                help: "This is the directory where this CMakeCache.txt was created".into(),
+                advanced: false,
+                props: Default::default(),
+            },
+        );
+        let host = PureHost::default();
+        host.create_dir_all(Path::new("/b")).unwrap_or_default();
+        save(&host, Path::new("/b"), &cache).unwrap_or_else(|error| panic!("{error}"));
+        let text = host
+            .read(
+                Path::new("/b/CMakeCache.txt"),
+                ReadRange::All { limit: 1 << 20 },
+            )
+            .unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        assert!(
+            text.contains("\nCMAKE_CACHEFILE_DIR:INTERNAL=c:/b\n"),
+            "{text}"
+        );
+        assert_eq!(cache_file_dir(Path::new("/b")), BString::from("/b"));
     }
 
     #[test]

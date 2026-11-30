@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use indexmap::{IndexMap, IndexSet};
 use rcmake_base::{BString, list, path_lex::Lexical, shell::quote, truth};
@@ -1422,6 +1422,57 @@ impl<'a> LinkLibraryFlags<'a> {
             quote(&[self.prefix, value, self.suffix].concat())
         }
     }
+}
+
+/// Return the relative raw link items of `target` that are paths, such as
+/// `sub/foo.lib` or `$(ROOT)/z.lib` from `target_link_libraries()`. Each key is
+/// the link fragment that the item gives, and each value is the item text.
+///
+/// Such an item is text from the project and not a file that the build gives,
+/// so a reader must not change its path. The fragment is the one that
+/// `append_link_item` writes, which can have shell quotes.
+#[must_use]
+pub fn relative_raw_link_paths(
+    model: &ProjectModel,
+    target: &Target,
+    config: &ConfigId,
+    language: &[u8],
+    usage: &mut UsageResolver<'_>,
+) -> HashMap<BString, BString> {
+    let mut paths = HashMap::new();
+    let Some(id) = model.find_target(target.dir, &target.name) else {
+        return paths;
+    };
+    let ctx = EvalContext {
+        config: config.clone(),
+        link_language: Some(language.into()),
+        ..EvalContext::default()
+    };
+    let Ok(items) = usage.ordered_links(id, &ctx) else {
+        return paths;
+    };
+    let naming = LinkLibraryFlags::new(model, target, language);
+    let mut pending: Vec<_> = items.iter().map(AsRef::as_ref).collect();
+    while let Some(item) = pending.pop() {
+        let value = item.text.value.as_slice();
+        match &item.kind {
+            ResolvedLinkKind::Group { members, .. } => pending.extend(members),
+            ResolvedLinkKind::Raw
+                if !value.starts_with(b"-") && !Lexical::new(value).absolute() =>
+            {
+                let fragment = if value.contains(&b'/') {
+                    quote(&library_path_spelling(model, target.dir, value))
+                } else if value.contains(&b'\\') {
+                    naming.library(value)
+                } else {
+                    continue;
+                };
+                paths.insert(fragment, value.into());
+            }
+            _ => {}
+        }
+    }
+    paths
 }
 
 /// Return the link-line spelling of a plain library name, such as `other.lib` for MSVC.

@@ -319,6 +319,7 @@ pub(super) fn system() -> SystemInfo {
             &get_computer_name(ComputerNameKind::DnsHostname).unwrap_or_default(),
         )),
         cpu_count: 0,
+        physical_cpu_count: rcmake_winproc::physical_core_count().unwrap_or(0),
         total_memory: 0,
         pid: 0,
     }

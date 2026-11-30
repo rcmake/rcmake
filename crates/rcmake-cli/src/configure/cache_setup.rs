@@ -138,7 +138,7 @@ pub(super) fn initialize_standard_cache(
         ),
         (
             b"CMAKE_CACHEFILE_DIR",
-            from_native_cmake(bin),
+            cache::cache_file_dir(bin),
             "This is the directory where this CMakeCache.txt was created",
         ),
         (

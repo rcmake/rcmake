@@ -238,6 +238,17 @@ fn environment_block(env: &[(OsString, OsString)]) -> io::Result<Vec<u16>> {
     Ok(block)
 }
 
+/// Return the number of physical processor cores, or `None` when Windows
+/// does not report it.
+///
+/// `cmake_host_system_information(QUERY NUMBER_OF_PHYSICAL_CORES)` uses this
+/// count. Rust `std` gives only the logical processor count.
+#[cfg(windows)]
+#[must_use]
+pub fn physical_core_count() -> Option<u32> {
+    ffi::physical_core_count().ok().filter(|&count| count > 0)
+}
+
 /// Take one snapshot of all processes on the system.
 ///
 /// # Errors

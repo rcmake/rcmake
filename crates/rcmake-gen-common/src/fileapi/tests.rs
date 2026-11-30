@@ -1483,6 +1483,121 @@ fn codemodel_deduplicates_identical_compile_groups_and_preserves_directory_and_f
     Ok(())
 }
 
+/// Visual Studio link library fragments follow
+/// `cmLinkLineComputer::ConvertToLinkReference`: a library file is relative to
+/// the target binary directory and has Windows separators. The last fragment
+/// has `CMAKE_<LANG>_STANDARD_LIBRARIES` (`ComputeLinkLibraries`).
+#[test]
+fn visual_studio_link_libraries_are_relative_with_standard_libraries() -> TestResult {
+    let host = PureHost::default();
+    let build = Path::new("/build");
+    let (mut model, mut result) = fixture(Path::new("/src"), build)?;
+    model.generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
+    let sub = model.add_directory(
+        DirId::ROOT,
+        "/src/sub".into(),
+        "/build/sub".into(),
+        Default::default(),
+    )?;
+    let x = model.add_directory(
+        sub,
+        "/src/sub/x".into(),
+        "/build/sub/x".into(),
+        Default::default(),
+    )?;
+    model.dir_mut(x).vars.insert(
+        "CMAKE_C_STANDARD_LIBRARIES".into(),
+        "kernel32.lib user32.lib ".into(),
+    );
+    let app = model
+        .find_target(DirId::ROOT, b"app")
+        .ok_or("missing app")?;
+    model.target_mut(app).ok_or("missing app")?.dir = x;
+    result.configs = vec![rcmake_genex::ConfigId("Debug".into())];
+    for target in &mut result.targets {
+        target.config.0 = "Debug".into();
+    }
+    let target = result
+        .targets
+        .iter_mut()
+        .find(|target| target.id == app)
+        .ok_or("missing resolved app")?;
+    target.metadata.source_dir = "/src/sub/x".into();
+    target.metadata.binary_dir = "/build/sub/x".into();
+    let link = target.link.as_mut().ok_or("missing app link")?;
+    // A relative item from `target_link_libraries()` is not a build tree file.
+    model
+        .target_mut(app)
+        .ok_or("missing app")?
+        .usage
+        .link_libraries = Some(
+        ["sub/foo.lib", r"..\x\y.lib", "$(VCPKG_ROOT)/lib/z.lib"]
+            .into_iter()
+            .map(|text| rcmake_model::LinkItem {
+                text: BT::new(text.into(), Backtrace::default()),
+                lookup_dir: x,
+                opens_lookup_scope: false,
+                closes_lookup_scope: false,
+                scope: None,
+            })
+            .collect(),
+    );
+    link.fragments = [
+        "sub/foo.lib",
+        r"'..\x\y.lib'",
+        "'$(VCPKG_ROOT)/lib/z.lib'",
+        "`pkg-config --libs x/y`",
+        "SHELL:sub/s.lib",
+        "LINKER:sub/l.lib",
+        "lib/Debug/a.lib",
+        "./top.lib",
+        "'/build/my dir/b.lib'",
+        "advapi32.lib",
+        "-flag",
+    ]
+    .into_iter()
+    .map(|text| LinkFragment {
+        text: BT::new(text.into(), Backtrace::default()),
+        role: LinkFragmentRole::Libraries,
+    })
+    .collect();
+
+    write(&host, &build.join(API_DIR).join("query/codemodel-v2"), b"")?;
+    write_replies(&model, &result, &host, build)?;
+    let reply = build.join(API_DIR).join("reply");
+    let (_, index) = index(&host, &reply)?;
+    let codemodel = follow(&host, &reply, get(get(&index, "reply"), "codemodel-v2"))?;
+    let config = entry(get(&codemodel, "configurations"), "name", "Debug");
+    let reference = items(get(config, "targets"))
+        .iter()
+        .find(|target| get(target, "name") == &Value::string("app"))
+        .ok_or("missing app target")?;
+    let app_reply = follow(&host, &reply, reference)?;
+    let fragments: Vec<&[u8]> = items(get(get(&app_reply, "link"), "commandFragments"))
+        .iter()
+        .filter(|fragment| string(get(fragment, "role")) == b"libraries")
+        .map(|fragment| string(get(fragment, "fragment")))
+        .collect();
+    assert_eq!(
+        fragments,
+        [
+            b"sub/foo.lib".as_slice(),
+            br"..\x\y.lib",
+            b"$(VCPKG_ROOT)/lib/z.lib",
+            b"`pkg-config --libs x/y`",
+            b"SHELL:sub/s.lib",
+            b"LINKER:sub/l.lib",
+            br"..\..\lib\Debug\a.lib",
+            br"..\..\top.lib",
+            br#""..\..\my dir\b.lib""#,
+            b"advapi32.lib",
+            b"-flag",
+            b"kernel32.lib user32.lib",
+        ]
+    );
+    Ok(())
+}
+
 #[test]
 fn xcode_codemodel_sorts_generator_targets_and_matches_their_details() -> TestResult {
     let host = PureHost::default();

@@ -116,7 +116,7 @@ pub(crate) fn traced_sources(
     ResolveError,
 > {
     use indexmap::{IndexMap, IndexSet};
-    use rcmake_base::{BString, ByteSlice, hash::HashAlgo};
+    use rcmake_base::{ByteSlice, hash::HashAlgo};
 
     let mut sources = IndexMap::<_, IndexSet<_>>::new();
     if model
@@ -153,7 +153,7 @@ pub(crate) fn traced_sources(
                         };
                         let dir = model.dir(command.dir);
                         let simple = output.value.replace(b"$<CONFIG>", b"(CONFIG)");
-                        let mut path = if !simple.windows(2).any(|part| part == b"$<") {
+                        let path = if !simple.windows(2).any(|part| part == b"$<") {
                             absolute_path(&dir.binary_dir, &simple)
                         } else {
                             let mut evaluated = IndexSet::new();
@@ -174,14 +174,7 @@ pub(crate) fn traced_sources(
                                 )
                             }
                         };
-                        if let Some(config_dir) = model
-                            .definition(command.dir, b"CMAKE_CFG_INTDIR")
-                            .filter(|dir| dir.starts_with(b"$"))
-                        {
-                            path = BString::from(path.replace(config_dir, b"/CMakeFiles"));
-                        }
-                        path.extend_from_slice(b".rule");
-                        entry.insert(path)
+                        entry.insert(crate::generator_rule_file(model, &path))
                     }
                 };
                 sources.entry(id).or_default().insert(rule.clone());

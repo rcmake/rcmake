@@ -22,6 +22,7 @@ mod model;
 mod parallel;
 mod pipeline;
 mod resolve_link;
+mod rule_file;
 mod scoped_usage_host;
 mod sources;
 mod target;
@@ -46,6 +47,8 @@ pub use pipeline::{
     resolve, resolve_with_compile_db, resolve_with_facts, resolve_with_options,
     validate_codegen_name,
 };
+pub use resolve_link::relative_raw_link_paths;
+pub use rule_file::{generator_rule_file, visual_studio_rule_file};
 pub use target_depends::{TargetDepend, TargetDependGraph, UtilityItem};
 pub use usage::includes::finalize_current_dir_interfaces;
 

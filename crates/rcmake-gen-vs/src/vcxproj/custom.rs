@@ -1,7 +1,6 @@
 //! The project items of custom commands, as CMake names and attaches them.
 
-use md5::{Digest, Md5};
-use rcmake_base::{hash::HashAlgo, path_lex::Lexical, truth};
+use rcmake_base::{hash::HashAlgo, truth};
 use rcmake_diag::{PolicyId, PolicyStatus};
 use rcmake_model::{CommandId, CustomCommand};
 use rcmake_resolve::ide::IdeCustomStep;
@@ -176,17 +175,10 @@ pub(crate) fn rule_file(top: &str, binary: &str, raw: &str, evaluated: &[String]
         )
     };
     let name = absolute(binary, &name);
-    let path = Lexical::new(name.as_bytes());
-    let parent = string(path.parent());
-    let file = string(path.filename());
-    let mut hash = Md5::new();
-    hash.update(parent.as_bytes());
-    let digest = hash
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    join(top, &format!("CMakeFiles/{digest}/{file}.rule"))
+    string(&rcmake_resolve::visual_studio_rule_file(
+        top.trim_end_matches('/').as_bytes(),
+        name.as_bytes(),
+    ))
 }
 
 #[cfg(test)]

@@ -764,6 +764,46 @@ fn vs_package_restore_uses_preset_and_cli_modes() {
     );
 }
 
+#[cfg(any(windows, feature = "vs-cross"))]
+#[test]
+fn vs_build_finds_msbuild_and_platform_without_cached_entries() {
+    // A Visual Studio configure caches neither `CMAKE_MAKE_PROGRAM` nor
+    // `CMAKE_VS_PLATFORM_NAME`. `cmake --build` uses the cached generator
+    // instance and platform.
+    let host = new_host();
+    seed(&host, "/vs/inst/MSBuild/Current/Bin/MSBuild.exe", "");
+    for (platform, expected) in [("Win32", Some("/p:Platform=Win32")), ("", None)] {
+        seed(
+            &host,
+            "/work/out/CMakeCache.txt",
+            &format!(
+                "CMAKE_HOME_DIRECTORY:INTERNAL=/work\nCMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\nCMAKE_GENERATOR_INSTANCE:INTERNAL=/vs/inst\nCMAKE_GENERATOR_PLATFORM:INTERNAL={platform}\nCMAKE_PROJECT_NAME:STATIC=P\n"
+            ),
+        );
+        let commands = build_args(&host, &["out"]);
+        let command = commands.last().cloned().unwrap_or_default();
+        assert_eq!(
+            command.first().map(|program| program.replace('\\', "/")),
+            Some("/vs/inst/MSBuild/Current/Bin/MSBuild.exe".into()),
+            "{command:?}"
+        );
+        let platform_arg = command.iter().find(|arg| arg.starts_with("/p:Platform="));
+        if let Some(expected) = expected {
+            assert_eq!(
+                platform_arg.map(String::as_str),
+                Some(expected),
+                "{command:?}"
+            );
+        } else {
+            // Without `-A`, the generator default platform applies.
+            assert!(
+                platform_arg.is_some_and(|arg| arg != "/p:Platform=Win32"),
+                "{command:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn install_uses_nonparallel_index_configurations_in_component_order() {
     let host = new_host();

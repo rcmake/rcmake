@@ -491,8 +491,14 @@ impl HostFacts {
                     ))
                 })
                 .collect();
+            // `kwsys::SystemInformation::CPUCountWindows` counts the cores that
+            // `GetLogicalProcessorInformation` reports.
             apple(b"hw.physicalcpu")
                 .or_else(|| (!ids.is_empty()).then(|| ids.len().to_string().into()))
+                .or_else(|| {
+                    (host.physical_cpu_count != 0)
+                        .then(|| host.physical_cpu_count.to_string().into())
+                })
                 .unwrap_or_else(|| host.cpu_count.to_string().into())
         };
         let value = match key {

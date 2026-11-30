@@ -176,6 +176,9 @@ mod tests {
             let mut cx = interp.cx();
             let model = cx.project();
             model.generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
+            // A known instance: the configure does not run `vswhere`, so the
+            // backend build is the only process.
+            model.generator_spec.instance = format!("{DRIVE}/vs").into();
             model
                 .global
                 .props
@@ -303,6 +306,9 @@ mod tests {
             let mut cx = interp.cx();
             let model = cx.project();
             model.generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
+            // A known instance: the configure does not run `vswhere`, so the
+            // backend build is the only process.
+            model.generator_spec.instance = format!("{DRIVE}/vs").into();
             model
                 .global
                 .props

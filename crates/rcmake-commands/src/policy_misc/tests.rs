@@ -530,6 +530,31 @@ fn host_information_uses_the_host_and_sysroot() -> TestResult {
 }
 
 #[test]
+fn host_information_uses_the_windows_physical_core_count() -> TestResult {
+    // `kwsys::SystemInformation::CPUCountWindows` counts the processor cores,
+    // not the logical processors.
+    let (host, mut interp) = context(RunMode::Script);
+    host.set_system(rcmake_host::SystemInfo {
+        sysname: "Windows".into(),
+        cpu_count: 4,
+        physical_cpu_count: 2,
+        ..host.system()
+    })?;
+    run(
+        &host,
+        &mut interp,
+        r#"
+        cmake_minimum_required(VERSION 4.5)
+        cmake_host_system_information(RESULT cores QUERY NUMBER_OF_LOGICAL_CORES
+          NUMBER_OF_PHYSICAL_CORES)
+    "#,
+        0,
+    )?;
+    assert_var(&mut interp, "cores", Some("4;2"));
+    Ok(())
+}
+
+#[test]
 fn language_call_eval_and_log_level() -> TestResult {
     let (host, mut interp) = context(RunMode::Script);
     interp.set_log_level(Some(LogLevel::Debug));

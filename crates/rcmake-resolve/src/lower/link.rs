@@ -9,7 +9,7 @@ use rcmake_genex::{ConfigId, EvalContext, UsageTraversal, evaluate};
 use rcmake_model::{DirId, GeneratorKind, ProjectModel, Target, TargetId, TargetKind};
 
 use super::artifacts::{build_relative, is_darwin, is_msvc};
-use super::compile::language_flags;
+use super::compile::{language_flags, msvc};
 use super::launcher;
 use super::policy_flags::Flags;
 use super::shell::{direct, expand_rule_for, join_words, rule_command, simple_args};
@@ -267,6 +267,61 @@ pub fn codemodel_link_flags(
     link: &LinkStep,
     usage: Option<&mut UsageResolver<'_>>,
 ) -> Result<(Vec<BString>, Vec<BString>, bool), ResolveError> {
+    link_step_flags(
+        model,
+        target_id,
+        target,
+        config,
+        link,
+        usage,
+        LanguageFlagText::Codemodel,
+    )
+}
+
+/// Return the flag fragments before link options and the post-option flag
+/// fragments of a Swift link rule.
+///
+/// These are the [`codemodel_link_flags`] fragments, with two differences for
+/// the language flags of an executable. The language flags have the split and
+/// quoting of a command line. The MSVC runtime library, runtime check, and debug
+/// information format options of the codemodel are not there.
+pub fn swift_rule_link_flags(
+    model: &ProjectModel,
+    target_id: TargetId,
+    target: &Target,
+    config: &ConfigId,
+    link: &LinkStep,
+) -> Result<(Vec<BString>, Vec<BString>), ResolveError> {
+    let (flags, post_flags, _) = link_step_flags(
+        model,
+        target_id,
+        target,
+        config,
+        link,
+        None,
+        LanguageFlagText::CommandLine,
+    )?;
+    Ok((flags, post_flags))
+}
+
+/// The reader of the language flags of an executable link step.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LanguageFlagText {
+    /// The File API codemodel.
+    Codemodel,
+    /// A command line of a build rule.
+    CommandLine,
+}
+
+fn link_step_flags(
+    model: &ProjectModel,
+    target_id: TargetId,
+    target: &Target,
+    config: &ConfigId,
+    link: &LinkStep,
+    usage: Option<&mut UsageResolver<'_>>,
+    text: LanguageFlagText,
+) -> Result<(Vec<BString>, Vec<BString>, bool), ResolveError> {
     let kind = link.kind;
     let language = link.language.as_slice();
     let mut flags = Vec::new();
@@ -309,26 +364,18 @@ pub fn codemodel_link_flags(
         return Ok((flags, post_flags, ipo));
     }
     let split_swift = super::swift::is_split_build(model, target);
+    let mut usage = usage;
     if kind == LinkKind::Executable {
-        let mut language_flags = language_flags(model, target, config, language);
-        if ipo {
-            // `AppendFeatureOptions` escapes each option with `AppendFlagEscape`,
-            // which `cmLocalXCodeGenerator` replaces with the Xcode flag escape.
-            let xcode = model.generator == Some(GeneratorKind::Xcode);
-            language_flags.extend(
-                policy
-                    .option(b"COMPILE_OPTIONS_IPO")
-                    .into_iter()
-                    .flat_map(|value| list::split(value, list::Empty::Drop))
-                    .map(|option| {
-                        if xcode {
-                            super::shell::xcode_flag_escape(&option)
-                        } else {
-                            option
-                        }
-                    }),
-            );
-        }
+        // `cmLocalGenerator::AddLanguageFlagsForLinking`: the
+        // `AddLanguageFlags` flags in their order, and then the IPO options.
+        let mut language_flags: Vec<BString> = match text {
+            LanguageFlagText::Codemodel => {
+                super::compile::language_flag_values(model, target, config, language)
+                    .cloned()
+                    .collect()
+            }
+            LanguageFlagText::CommandLine => language_flags(model, target, config, language),
+        };
         if language == b"CUDA" {
             language_flags.extend(
                 super::cuda::link_flags(model, target, config)
@@ -361,6 +408,33 @@ pub fn codemodel_link_flags(
                     ));
                 }
             }
+        }
+        if text == LanguageFlagText::Codemodel {
+            for options in [
+                msvc::runtime_library(model, target, config, language, usage.as_deref_mut())?,
+                msvc::runtime_checks(model, target, config, language, usage.as_deref_mut())?,
+                msvc::debug_options(model, target, config, language, usage.as_deref_mut())?,
+            ] {
+                language_flags.extend(options.iter().map(|option| quote(option)));
+            }
+        }
+        if ipo {
+            // `AppendFeatureOptions` escapes each option with `AppendFlagEscape`,
+            // which `cmLocalXCodeGenerator` replaces with the Xcode flag escape.
+            let xcode = model.generator == Some(GeneratorKind::Xcode);
+            language_flags.extend(
+                policy
+                    .option(b"COMPILE_OPTIONS_IPO")
+                    .into_iter()
+                    .flat_map(|value| list::split(value, list::Empty::Drop))
+                    .map(|option| {
+                        if xcode {
+                            super::shell::xcode_flag_escape(&option)
+                        } else {
+                            option
+                        }
+                    }),
+            );
         }
         // `DumpLinkCommandFragments` trims the language flags and drops them when empty.
         push_non_empty(&mut flags, &join_link_flags(language_flags));
@@ -398,7 +472,6 @@ pub fn codemodel_link_flags(
         }
     }
     push_non_empty(&mut flags, &linker_flags);
-    let mut usage = usage;
     if kind == LinkKind::Executable {
         let extra = executable_extra_flags(
             model,
@@ -2491,6 +2564,65 @@ mod tests {
         let (sfrags, spost, _) = codemodel_link_flags(&sm, sid, st, &cfg, &sstep, None).unwrap();
         assert_eq!(sfrags, vec![BString::from("-Wl,--st -Wl,--strel")]);
         assert!(spost.is_empty());
+
+        // e9: `AddLanguageFlagsForLinking` keeps the language flags as they are
+        // and then adds the MSVC runtime library, runtime checks, and debug
+        // information format options, in that order.
+        let mut vm = ProjectModel::default();
+        vm.generator = Some(GeneratorKind::VisualStudio(rcmake_model::VsVersion::Vs17));
+        vm.set_root_dirs("/src".into(), "/out".into());
+        let root = vm.dir_mut(DirId::ROOT);
+        for (key, value) in [
+            ("CMAKE_CXX_FLAGS", "/DWIN32 /D_WINDOWS"),
+            ("CMAKE_CXX_FLAGS_DEBUG", "/Ob0 /Od /RTC1"),
+            ("CMAKE_CXX_COMPILER_ID", "MSVC"),
+            (
+                "CMAKE_MSVC_RUNTIME_LIBRARY_DEFAULT",
+                "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL",
+            ),
+            (
+                "CMAKE_CXX_COMPILE_OPTIONS_MSVC_RUNTIME_LIBRARY_MultiThreadedDebugDLL",
+                "-MDd",
+            ),
+            (
+                "CMAKE_MSVC_DEBUG_INFORMATION_FORMAT_DEFAULT",
+                "$<$<CONFIG:Debug,RelWithDebInfo>:ProgramDatabase>",
+            ),
+            (
+                "CMAKE_CXX_COMPILE_OPTIONS_MSVC_DEBUG_INFORMATION_FORMAT_ProgramDatabase",
+                "-Zi",
+            ),
+        ] {
+            root.vars.insert(key.into(), value.into());
+        }
+        let vt = Target::new(
+            "app".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        let vid = vm.add_target(vt).unwrap();
+        let vt = vm.target(vid).unwrap();
+        let vstep = LinkStep {
+            kind: LinkKind::Executable,
+            language: "CXX".into(),
+            fragments: Vec::new(),
+            output: "app.exe".into(),
+        };
+        let debug = ConfigId("Debug".into());
+        let (vfrags, _, _) = codemodel_link_flags(&vm, vid, vt, &debug, &vstep, None).unwrap();
+        assert_eq!(
+            vfrags.first(),
+            Some(&BString::from("/DWIN32 /D_WINDOWS /Ob0 /Od /RTC1 -MDd -Zi"))
+        );
+        // e10: a Swift link rule does not get the codemodel MSVC options.
+        let (rule_flags, _) = swift_rule_link_flags(&vm, vid, vt, &debug, &vstep).unwrap();
+        assert_eq!(
+            rule_flags.first(),
+            Some(&BString::from("/DWIN32 /D_WINDOWS /Ob0 /Od /RTC1"))
+        );
     }
 
     #[test]
