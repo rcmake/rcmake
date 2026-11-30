@@ -8,7 +8,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use rcmake_base::BString;
-use rcmake_gen_ninja::{generate_multi_config, generate_single_config};
+use rcmake_gen_ninja::{
+    generate_multi_config, generate_single_config, generate_single_config_with_manifest_info,
+    refresh_after_skip,
+};
 use rcmake_host::{
     CommandSpec, Follow, Host, Input, NativeHost, Output, ProcessResult, ReadRange, RunOutput,
     RunRequest, WriteMode, path,
@@ -252,6 +255,76 @@ fn ninja_builds_and_rebuilds_a_static_library_and_executable() {
             .metadata(&build.join("build.ninja"), Follow::Yes)
             .is_ok()
     );
+}
+
+#[test]
+fn ninja_accepts_the_manifests_after_a_skipped_generation() -> Result<(), Box<dyn std::error::Error>>
+{
+    let project = Project::new();
+    let build = project.dir.join("build");
+    let cmake = project.dir.join("fake cmake");
+    project.write("fake cmake", b"#!/bin/sh\ntouch build.ninja\n");
+    project.host.set_permissions(&cmake, 0o700)?;
+    project
+        .host
+        .env_set(b"CMAKE_COMMAND", Some(&path::from_native(&cmake)));
+    project.host.env_set(b"CMAKE_MAKE_PROGRAM", Some(b"ninja"));
+    let mut model = ProjectModel::default();
+    model.set_root_dirs(path::from_native(&project.dir), path::from_native(&build));
+    model.generator = Some(GeneratorKind::Ninja);
+    let graph = graph(&project, "Debug", "");
+    let mut result = GenerationResult {
+        configs: vec![graph.config.clone()],
+        graphs: vec![graph],
+        ..GenerationResult::default()
+    };
+    let listfile = project.dir.join("CMakeLists.txt");
+    result.metadata.listfiles = vec![path::from_native(&listfile)];
+    let info = generate_single_config_with_manifest_info(&result, &project.host, &build, &model)?;
+
+    let mtime = |file: &Path| project.host.metadata(file, Follow::Yes).map(|m| m.mtime);
+    let edit_listfile = || -> Result<_, Box<dyn std::error::Error>> {
+        // A real edit gets the current time, which the fake CMake can pass.
+        project.host.sleep(Duration::from_millis(20));
+        project.write("CMakeLists.txt", b"project(NinjaTest C)\n# Changed\n");
+        Ok(mtime(&listfile)?)
+    };
+    // Ninja adds `build.ninja` to its log only when it runs the rerun edge.
+    project.run(&build, "ninja", &[]);
+    edit_listfile()?;
+    project.run(&build, "ninja", &[]);
+
+    let edited = edit_listfile()?;
+    let dirty = project.run(&build, "ninja", &["-n"]).stdout;
+    assert!(
+        String::from_utf8_lossy(&dirty).contains("Re-running CMake"),
+        "the edit must make the rerun edge dirty"
+    );
+    refresh_after_skip(&project.host, &build, &info)?;
+    assert_eq!(
+        project.run(&build, "ninja", &["-n"]).stdout,
+        b"ninja: no work to do.\n"
+    );
+
+    let refreshed = mtime(&build.join("build.ninja"))?;
+    assert!(refreshed >= edited);
+    let log = project
+        .host
+        .read(&build.join(".ninja_log"), ReadRange::All { limit: 1 << 20 })?;
+    let logged = String::from_utf8(log)?
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t').skip(2);
+            let time = fields.next()?;
+            (fields.next()? == "build.ninja").then(|| time.parse::<i64>())
+        })
+        .next_back()
+        .ok_or("no log entry for build.ninja")??;
+    assert_eq!(
+        logged,
+        refreshed.secs * 1_000_000_000 + i64::from(refreshed.nanos)
+    );
+    Ok(())
 }
 
 #[test]

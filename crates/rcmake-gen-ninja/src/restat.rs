@@ -12,8 +12,6 @@ use std::time::Duration;
 use rcmake_base::BString;
 use rcmake_host::{CommandSpec, Follow, Host, Input, Output, RunRequest, path};
 
-use crate::Programs;
-
 /// The longest command line for one `restat` run. CMake uses the same limit, because
 /// a `.bat` wrapper of `ninja` on Windows accepts at most 8192 characters.
 const MAX_COMMAND_BYTES: usize = 8000;
@@ -37,10 +35,10 @@ pub(crate) fn restat_manifests(
     host: &dyn Host,
     build_dir: &Path,
     prefix: &[u8],
-    programs: &Programs,
+    programs: &[BString],
     outputs: &[BString],
 ) {
-    let Some(program) = programs.make_program.as_ref() else {
+    let Some(program) = programs.first() else {
         return;
     };
     if !prefix.is_empty()

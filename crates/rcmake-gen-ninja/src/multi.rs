@@ -19,7 +19,7 @@ use rcmake_resolve::{
 use crate::graph::{self, Graph, qualified};
 use crate::syntax::{Edge, Ninja};
 use crate::{
-    Programs, RULES_PATH, add_ctest_files, add_install_scripts,
+    Programs, RULES_PATH, RerunManifestInfo, add_ctest_files, add_install_scripts,
     clean::write_clean_additional_script,
     commands::Commands,
     config_artifacts, fortran, generation_error,
@@ -38,7 +38,7 @@ pub(super) fn generate_multi(
     model: Option<&ProjectModel>,
     commands: Commands,
     export_targets: Option<&HashSet<TargetId>>,
-) -> Result<Option<MultiConfigCompileDatabase>, GenError> {
+) -> Result<(Option<MultiConfigCompileDatabase>, RerunManifestInfo), GenError> {
     let prefix = output_prefix(model, &commands);
     let mut configs = Vec::new();
     let mut names = HashSet::new();
@@ -304,19 +304,17 @@ pub(super) fn generate_multi(
             default.node(&files.implementation),
         ]);
     }
-    crate::refresh_manifest_outputs(
-        host,
-        build_dir,
-        default.prefix,
-        &manifests,
-        &written,
-        &rerun_inputs,
-    );
-    crate::restat::restat_manifests(host, build_dir, default.prefix, &programs, &manifests);
+    let info = RerunManifestInfo {
+        manifests,
+        inputs: rerun_inputs,
+        programs: programs.make_program.into_iter().collect(),
+        output_prefix: default.prefix.into(),
+    };
+    info.record_generation(host, build_dir, &written);
     let db = export_targets.map(|selected| {
         crate::compile_db::collect(&configs, selection.default, build_dir, selected)
     });
-    Ok(db)
+    Ok((db, info))
 }
 
 pub(crate) struct ConfigFiles {

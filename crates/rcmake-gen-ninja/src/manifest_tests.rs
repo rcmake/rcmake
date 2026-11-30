@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use rcmake_base::BString;
 use rcmake_host::{FileTime, Follow, Host, PureHost, ReadRange, RunOutput};
+use rcmake_model::{GeneratorKind, ProjectModel};
 use rcmake_resolve::{
     BuildGraph, BuildStep, ConfigureMetadata, GenerationResult, GraphTarget, Invocation, LinkKind,
     LinkStep,
@@ -16,7 +17,12 @@ use rcmake_resolve::{
 use rcmake_genex::ConfigId;
 
 use crate::stream::{TEST_SPILL_BYTES, write_manifest_with};
-use crate::{Graph, generate_multi_config, generate_single_config};
+use crate::{
+    Graph, IncrementalInput, IncrementalOptions, RerunManifestInfo, generate_multi_config,
+    generate_multi_config_with_manifest_info, generate_single_config,
+    generate_single_config_incremental_with_manifest_info,
+    generate_single_config_with_manifest_info, refresh_after_skip,
+};
 
 const BUILD: &str = "/work/build";
 
@@ -328,5 +334,222 @@ fn restat_does_not_run_a_notfound_make_program() -> Result<(), Box<dyn std::erro
     generate_single_config(&result, &host, Path::new(BUILD))?;
     let seen = requests.lock().map_err(|_| "lock")?.clone();
     assert!(seen.is_empty(), "no restat run expected: {seen:?}");
+    Ok(())
+}
+
+const LISTFILE: &str = "/work/src/CMakeLists.txt";
+const MULTI_MANIFESTS: [&str; 5] = [
+    "build.ninja",
+    "build-Debug.ninja",
+    "CMakeFiles/impl-Debug.ninja",
+    "build-Release.ninja",
+    "CMakeFiles/impl-Release.ninja",
+];
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn strings(values: &[&str]) -> Vec<BString> {
+    values.iter().map(|value| BString::from(*value)).collect()
+}
+
+fn model() -> ProjectModel {
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/work/src".into(), BUILD.into());
+    model.generator = Some(GeneratorKind::Ninja);
+    model
+}
+
+/// Return a host with a listfile, a cache file, and a `.ninja_log`.
+fn skip_host() -> Result<(PureHost, Requests), Box<dyn std::error::Error>> {
+    let (host, requests) = recording_host();
+    host.seed_file(Path::new(LISTFILE), b"project(x)\n")?;
+    host.seed_file(&Path::new(BUILD).join("CMakeCache.txt"), b"")?;
+    host.seed_file(&Path::new(BUILD).join(".ninja_log"), b"# ninja log v7\n")?;
+    Ok((host, requests))
+}
+
+/// Return the current time of `host` plus `offset` seconds.
+fn at(host: &PureHost, offset: i64) -> FileTime {
+    FileTime {
+        secs: host.now().secs + offset,
+        nanos: 0,
+    }
+}
+
+fn set_mtime(host: &PureHost, file: &str, time: FileTime) -> TestResult {
+    host.set_times(&Path::new(BUILD).join(file), None, Some(time))?;
+    Ok(())
+}
+
+/// Set the inputs to a time before the manifests, and the manifests to a time
+/// before the current time.
+fn settle(
+    host: &PureHost,
+    info: &RerunManifestInfo,
+) -> Result<FileTime, Box<dyn std::error::Error>> {
+    for input in &info.inputs {
+        set_mtime(host, &input.to_string(), at(host, -200))?;
+    }
+    let time = at(host, -100);
+    for manifest in &info.manifests {
+        set_mtime(host, &manifest.to_string(), time)?;
+    }
+    Ok(time)
+}
+
+/// Run `refresh_after_skip`, and return the outputs of its one `restat` run.
+fn refresh(
+    host: &PureHost,
+    requests: &Requests,
+    info: &RerunManifestInfo,
+) -> Result<Vec<BString>, Box<dyn std::error::Error>> {
+    requests.lock().map_err(|_| "lock")?.clear();
+    refresh_after_skip(host, Path::new(BUILD), info)?;
+    let seen = requests.lock().map_err(|_| "lock")?.clone();
+    let [(program, args)] = seen.as_slice() else {
+        panic!("one restat run expected: {seen:?}");
+    };
+    assert_eq!(program, "/tools/ninja");
+    Ok(args.get(4..).unwrap_or_default().to_vec())
+}
+
+#[test]
+fn single_config_skip_refreshes_only_old_manifests() -> TestResult {
+    let (host, requests) = skip_host()?;
+    let mut result = result_for(&["Debug"], 2);
+    let generated = "/work/build/generated.cmake";
+    host.seed_file(Path::new(generated), b"")?;
+    result.metadata.generated_files = vec![generated.into()];
+    let info =
+        generate_single_config_with_manifest_info(&result, &host, Path::new(BUILD), &model())?;
+    assert_eq!(
+        info,
+        RerunManifestInfo {
+            manifests: strings(&["build.ninja", "generated.cmake"]),
+            inputs: strings(&[LISTFILE, "CMakeCache.txt"]),
+            programs: strings(&["/tools/ninja"]),
+            output_prefix: BString::default(),
+        }
+    );
+    let manifest = String::from_utf8(read(&host, "build.ninja"))?;
+    assert!(manifest.contains(
+        "build build.ninja generated.cmake: RERUN_CMAKE | /work/src/CMakeLists.txt CMakeCache.txt\n"
+    ));
+
+    let old = settle(&host, &info)?;
+    assert_eq!(refresh(&host, &requests, &info)?, info.manifests);
+    assert_eq!(mtime(&host, "build.ninja"), old);
+    assert_eq!(mtime(&host, "generated.cmake"), old);
+
+    let edited = at(&host, 30);
+    set_mtime(&host, LISTFILE, edited)?;
+    assert_eq!(refresh(&host, &requests, &info)?, info.manifests);
+    assert!(mtime(&host, "build.ninja") >= edited);
+    assert!(mtime(&host, "generated.cmake") >= edited);
+    Ok(())
+}
+
+#[test]
+fn incremental_generation_returns_the_same_rerun_information() -> TestResult {
+    let (host, _) = skip_host()?;
+    let result = result_for(&["Debug"], 2);
+    let full =
+        generate_single_config_with_manifest_info(&result, &host, Path::new(BUILD), &model())?;
+    let (report, info) = generate_single_config_incremental_with_manifest_info(
+        &result,
+        &host,
+        Path::new(BUILD),
+        &model(),
+        IncrementalOptions {
+            input: IncrementalInput::Disabled("test"),
+            verify: false,
+        },
+    )?;
+    assert_eq!(report.fallback, Some("test"));
+    assert_eq!(info, full);
+    Ok(())
+}
+
+#[test]
+fn multi_config_skip_refreshes_each_old_manifest() -> TestResult {
+    let (host, requests) = skip_host()?;
+    let result = result_for(&["Debug", "Release"], 2);
+    let (database, info) =
+        generate_multi_config_with_manifest_info(&result, &host, Path::new(BUILD), &model(), None)?;
+    assert!(database.is_none());
+    assert_eq!(
+        info,
+        RerunManifestInfo {
+            manifests: strings(&MULTI_MANIFESTS),
+            inputs: strings(&[LISTFILE, "CMakeCache.txt"]),
+            programs: strings(&["/tools/ninja"]),
+            output_prefix: BString::default(),
+        }
+    );
+
+    let edited = at(&host, 30);
+    settle(&host, &info)?;
+    set_mtime(&host, "CMakeCache.txt", edited)?;
+    assert_eq!(refresh(&host, &requests, &info)?, info.manifests);
+    for file in MULTI_MANIFESTS {
+        assert!(mtime(&host, file) >= edited, "{file}");
+    }
+
+    // One old manifest among current manifests: only that one gets a new time.
+    let current = settle(&host, &info)?;
+    set_mtime(&host, "CMakeFiles/impl-Release.ninja", at(&host, -300))?;
+    refresh(&host, &requests, &info)?;
+    assert!(mtime(&host, "CMakeFiles/impl-Release.ninja") > current);
+    assert_eq!(mtime(&host, "build.ninja"), current);
+    Ok(())
+}
+
+#[test]
+fn skip_refresh_examines_the_glob_stamp_and_strips_the_output_prefix() -> TestResult {
+    let (host, _) = skip_host()?;
+    let info = RerunManifestInfo {
+        manifests: strings(&["sub/build.ninja"]),
+        inputs: Vec::new(),
+        programs: Vec::new(),
+        output_prefix: "sub".into(),
+    };
+    for file in ["build.ninja", "CMakeFiles/cmake.verify_globs"] {
+        host.seed_file(&Path::new(BUILD).join(file), b"")?;
+    }
+    let stamp = at(&host, 30);
+    set_mtime(&host, "build.ninja", at(&host, -100))?;
+    set_mtime(&host, "CMakeFiles/cmake.verify_globs", stamp)?;
+    refresh_after_skip(&host, Path::new(BUILD), &info)?;
+    assert!(mtime(&host, "build.ninja") >= stamp);
+    Ok(())
+}
+
+#[test]
+fn skip_refresh_fails_when_a_rerun_file_is_missing() -> TestResult {
+    let (host, requests) = skip_host()?;
+    let result = result_for(&["Debug", "Release"], 1);
+    let (_, info) =
+        generate_multi_config_with_manifest_info(&result, &host, Path::new(BUILD), &model(), None)?;
+    requests.lock().map_err(|_| "lock")?.clear();
+    let failure = |info: &RerunManifestInfo| match refresh_after_skip(&host, Path::new(BUILD), info)
+    {
+        Ok(()) => panic!("an error is expected"),
+        Err(error) => error.to_string(),
+    };
+
+    let none = RerunManifestInfo {
+        manifests: Vec::new(),
+        ..info.clone()
+    };
+    assert!(failure(&none).contains("no manifest"));
+
+    host.remove_file(&Path::new(BUILD).join("CMakeFiles/impl-Debug.ninja"))?;
+    assert!(failure(&info).contains("CMakeFiles/impl-Debug.ninja"));
+
+    generate_multi_config(&result, &host, Path::new(BUILD))?;
+    requests.lock().map_err(|_| "lock")?.clear();
+    host.remove_file(Path::new(LISTFILE))?;
+    assert!(failure(&info).contains(LISTFILE));
+    assert!(requests.lock().map_err(|_| "lock")?.is_empty());
     Ok(())
 }

@@ -18,6 +18,7 @@ mod modules;
 mod multi;
 mod prep;
 mod regenerate;
+mod rerun;
 mod response;
 mod restat;
 mod stream;
@@ -28,6 +29,7 @@ mod syntax;
 
 pub use build::build_commands;
 pub use fragment_cache::{IncrementalInput, IncrementalOptions, IncrementalReport};
+pub use rerun::{RerunManifestInfo, refresh_after_skip};
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -167,6 +169,53 @@ pub fn generate_single_config_incremental(
         Commands::new(host),
         Some(options),
     )
+    .map(|(report, _)| report)
+}
+
+/// Write the manifest of [`generate_single_config_with_model`], and return the
+/// rerun edge data for [`refresh_after_skip`].
+///
+/// # Errors
+///
+/// Returns an error if input resolution fails or the host cannot write a file.
+pub fn generate_single_config_with_manifest_info(
+    result: &GenerationResult,
+    host: &dyn Host,
+    build_dir: &Path,
+    model: &ProjectModel,
+) -> Result<RerunManifestInfo, GenError> {
+    generate_single_with(
+        result,
+        host,
+        build_dir,
+        Some(model),
+        Commands::new(host),
+        None,
+    )
+    .map(|(_, info)| info)
+}
+
+/// Write the manifest of [`generate_single_config_incremental`], and also return
+/// the rerun edge data for [`refresh_after_skip`].
+///
+/// # Errors
+///
+/// Returns the errors of [`generate_single_config_incremental`].
+pub fn generate_single_config_incremental_with_manifest_info(
+    result: &GenerationResult,
+    host: &dyn Host,
+    build_dir: &Path,
+    model: &ProjectModel,
+    options: IncrementalOptions<'_>,
+) -> Result<(IncrementalReport, RerunManifestInfo), GenError> {
+    generate_single_with(
+        result,
+        host,
+        build_dir,
+        Some(model),
+        Commands::new(host),
+        Some(options),
+    )
 }
 
 fn output_prefix(model: Option<&ProjectModel>, commands: &Commands) -> BString {
@@ -217,7 +266,7 @@ fn generate_single_with(
     model: Option<&ProjectModel>,
     commands: Commands,
     incremental: Option<IncrementalOptions<'_>>,
-) -> Result<IncrementalReport, GenError> {
+) -> Result<(IncrementalReport, RerunManifestInfo), GenError> {
     let prefix = output_prefix(model, &commands);
     let empty = BuildGraph::default();
     let input = result.graphs.first().unwrap_or(&empty);
@@ -392,71 +441,17 @@ fn generate_single_with(
     }
     drop(step_cache);
     let written = [graph.node(b"build.ninja")];
-    let output_prefix = graph.prefix;
     // Free the generator graph before the time refresh and the Ninja run.
     drop(prep);
     drop(graph);
-    refresh_manifest_outputs(
-        host,
-        build_dir,
-        output_prefix,
-        &manifests,
-        &written,
-        &rerun_inputs,
-    );
-    restat::restat_manifests(host, build_dir, output_prefix, &programs, &manifests);
-    Ok(report)
-}
-
-/// Give each manifest output a modification time that is not older than the time of
-/// any rerun input, the written manifests, and the current time.
-///
-/// Ninja runs CMake again when an output of the rerun edge is older than an input.
-/// An input can be newer than a manifest that was written in the same second, or
-/// newer than the current time on a skewed clock. `build.ninja` gets the time too.
-pub(crate) fn refresh_manifest_outputs(
-    host: &dyn Host,
-    build_dir: &Path,
-    prefix: &[u8],
-    manifests: &[BString],
-    written: &[BString],
-    inputs: &[BString],
-) {
-    let manifest_path = |node: &BString| -> std::path::PathBuf {
-        let stripped = if !prefix.is_empty() {
-            node.strip_prefix(prefix)
-                .and_then(|rest| rest.strip_prefix(b"/"))
-                .unwrap_or(node.as_slice())
-        } else {
-            node.as_slice()
-        };
-        let native = path::to_native(stripped);
-        if native.is_absolute() {
-            native
-        } else {
-            build_dir.join(native)
-        }
+    let info = RerunManifestInfo {
+        manifests,
+        inputs: rerun_inputs,
+        programs: programs.make_program.into_iter().collect(),
+        output_prefix: prefix,
     };
-    let mut target_mtime = host.now();
-    for candidate in written.iter().chain(inputs).map(&manifest_path).chain([
-        build_dir.join(rcmake_gen_common::glob::STAMP),
-        build_dir.join(rcmake_gen_common::glob::SCRIPT),
-    ]) {
-        if let Ok(meta) = host.metadata(&candidate, Follow::Yes)
-            && meta.mtime > target_mtime
-        {
-            target_mtime = meta.mtime;
-        }
-    }
-    let extra = written.iter().filter(|node| !manifests.contains(node));
-    for node in manifests.iter().chain(extra) {
-        let path = manifest_path(node);
-        if let Ok(meta) = host.metadata(&path, Follow::Yes)
-            && meta.mtime < target_mtime
-        {
-            let _ = host.set_times(&path, None, Some(target_mtime));
-        }
-    }
+    info.record_generation(host, build_dir, &written);
+    Ok((report, info))
 }
 
 pub(crate) fn write_always(host: &dyn Host, target: &Path, content: &[u8]) -> Result<(), GenError> {
@@ -522,6 +517,30 @@ pub fn generate_multi_config_with_compile_db(
     model: &ProjectModel,
     export_targets: Option<&HashSet<TargetId>>,
 ) -> Result<Option<MultiConfigCompileDatabase>, GenError> {
+    multi::generate_multi(
+        result,
+        host,
+        build_dir,
+        Some(model),
+        Commands::new(host),
+        export_targets,
+    )
+    .map(|(db, _)| db)
+}
+
+/// Write the manifests of [`generate_multi_config_with_compile_db`], and also
+/// return the rerun edge data for [`refresh_after_skip`].
+///
+/// # Errors
+///
+/// Returns an error if input resolution fails or the host cannot write a file.
+pub fn generate_multi_config_with_manifest_info(
+    result: &GenerationResult,
+    host: &dyn Host,
+    build_dir: &Path,
+    model: &ProjectModel,
+    export_targets: Option<&HashSet<TargetId>>,
+) -> Result<(Option<MultiConfigCompileDatabase>, RerunManifestInfo), GenError> {
     multi::generate_multi(
         result,
         host,
