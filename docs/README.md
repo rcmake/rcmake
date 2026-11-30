@@ -1,6 +1,6 @@
 # rcmake documentation
 
-Use this index to find guides, flag references, architecture notes, and verification details for `rcmake` 0.2.2.
+Use this index to find guides, flag references, architecture notes, and verification details for `rcmake` 0.3.0.
 
 ## Contents
 

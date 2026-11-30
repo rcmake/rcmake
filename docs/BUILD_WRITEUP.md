@@ -165,7 +165,7 @@ The `0.2.2` verification receipts record these results and parity gaps. <!-- MET
 - **Legacy and niche generators.** Legacy extra generators (`CodeBlocks`, `CodeLite`, `Eclipse CDT4`, `Kate`, `Sublime Text 2`), older Makefile variants, `Green Hills MULTI`, `FASTBuild`, and Visual Studio 14 to 16 are omitted.
 - **GPU and Swift CI runner hardware.** CUDA, HIP, and Swift lowering and build-graph generation are implemented, while standard CI runners lack GPU hardware and full Swift or HIP toolchains.
 - **Reproducible `tar` ownership.** `cmake -E tar` and CPack archives write uid 0 and gid 0.
-- **`--version` line 2.** Line 1 prints `<tool> version 4.5.1` and line 2 prints `rcmake 0.2.2`.
+- **`--version` line 2.** Line 1 prints `<tool> version 4.5.1` and line 2 prints `rcmake 0.3.0`.
 - **In-process `try_compile`.** Probes execute via `rcmake-build` instead of Ninja, Make, MSBuild, or xcodebuild, so MSBuild-only and Xcode-only attributes (`CMAKE_GENERATOR_TOOLSET`, `CMAKE_XCODE_ATTRIBUTE_*`) do not affect probes.
 - **Large-project option subsets and Windows ZIP aliases.** The 10 large projects configure reduced option sets for CI limits, and manual Windows ZIP extraction places `cmake.exe`, `ctest.exe`, `cpack.exe`, and `ccmake.exe` directly in `bin`.
 

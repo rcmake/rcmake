@@ -1,6 +1,6 @@
 # rcmake FAQ
 
-Direct answers on CMake 4.5.1 parity, native developer tooling, caching, installation, and limits in `rcmake` 0.2.2.
+Direct answers on CMake 4.5.1 parity, native developer tooling, caching, installation, and limits in `rcmake` 0.3.0.
 
 ## Contents
 
@@ -99,7 +99,7 @@ From version 0.3.0, prebuilt releases cover six targets: `aarch64-apple-darwin`,
 - **GPU and Swift CI coverage.** CUDA, HIP, and Swift target lowering and build-graph generation are implemented, while standard CI runners lack GPU hardware and full Swift or HIP toolchains.
 - **Reproducible archives.** `cmake -E tar` and CPack archive writers record uid 0 and gid 0 for deterministic output.
 - **In-process `try_compile`.** Probes run through `rcmake-build` instead of Ninja, Make, MSBuild, or xcodebuild, so MSBuild-only and Xcode-only attributes (`CMAKE_GENERATOR_TOOLSET`, `CMAKE_XCODE_ATTRIBUTE_*`) do not affect probes.
-- **`--version` line 2.** Line 1 prints `<tool> version 4.5.1` and line 2 prints `rcmake 0.2.2` instead of Kitware's maintainer line.
+- **`--version` line 2.** Line 1 prints `<tool> version 4.5.1` and line 2 prints `rcmake 0.3.0` instead of Kitware's maintainer line.
 - **`CMAKE_STRIP` install guard.** `cmake --install --strip` emits a strip step only when `CMAKE_STRIP` is not a CMake false value.
 
 ## How do I check parity on my project or report a bug?

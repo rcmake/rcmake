@@ -49,12 +49,12 @@ On Windows PowerShell 5.1 or newer, install into `%LOCALAPPDATA%\rcmake`.
 irm https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.ps1 | iex
 ```
 
-Check the binary version and environment. This example shows the 0.2.2 output.
+Check the binary version and environment. This example shows the 0.3.0 output.
 
 ```sh
 rcmake --version
 # cmake version 4.5.1
-# rcmake 0.2.2
+# rcmake 0.3.0
 rcmake doctor
 ```
 
@@ -180,7 +180,7 @@ Set `RCMAKE_ORACLE_MODE=1` to force compatibility mode when invoking `rcmake`.
 - **Omitted legacy generators.** Supported generators are `Ninja`, `Ninja Multi-Config`, `Unix Makefiles`, `NMake Makefiles`, `Xcode`, `Visual Studio 17 2022`, and `Visual Studio 18 2026`. Legacy extra generators (CodeBlocks, CodeLite, Eclipse CDT4, Kate, Sublime Text 2) and older Makefile or Visual Studio 14 to 16 generators are omitted.
 - **GPU and Swift CI coverage.** CUDA, HIP, and Swift target lowering and build-graph generation are implemented, while standard GitHub Actions runners lack GPU hardware and full Swift or HIP toolchains.
 - **Reproducible archives.** `cmake -E tar` and CPack archive generators record uid 0 and gid 0 so archive bytes stay deterministic across machines.
-- **`--version` line 2.** Line 1 prints `<tool> version 4.5.1` and line 2 prints `rcmake 0.2.2` so the binary never misattributes itself to Kitware.
+- **`--version` line 2.** Line 1 prints `<tool> version 4.5.1` and line 2 prints `rcmake 0.3.0` so the binary never misattributes itself to Kitware.
 - **In-process `try_compile`.** Probes execute through `rcmake-build` instead of Ninja, Make, MSBuild, or xcodebuild so probes stay fast and traceable under `JournalHost`. MSBuild-only and Xcode-only attributes (`CMAKE_GENERATOR_TOOLSET`, `CMAKE_XCODE_ATTRIBUTE_*`) do not apply to probes.
 - **`CMAKE_STRIP` install guard.** `cmake --install --strip` writes a strip rule only when `CMAKE_STRIP` is not a CMake false value (`OFF`, `NOTFOUND`, `strip-NOTFOUND`).
 - **Windows ZIP aliases.** Extracting the Windows ZIP archive places `cmake.exe`, `ctest.exe`, `cpack.exe`, and `ccmake.exe` in `bin`, whereas `install.sh` and `install.ps1` create aliases only with `--alias-cmake` or `-AliasCmake`.

@@ -829,11 +829,13 @@ fn simple_var_fast_path_matches_scanner_semantics() {
 }
 
 /// A host that counts `stat` and `lstat` calls.
+#[cfg(unix)]
 struct CountingHost {
     inner: PureHost,
     stats: Arc<std::sync::atomic::AtomicUsize>,
 }
 
+#[cfg(unix)]
 impl Host for CountingHost {
     fn metadata(
         &self,
