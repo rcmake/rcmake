@@ -141,6 +141,14 @@ class NinjaCanonTests(unittest.TestCase):
         self.assertEqual(rows["<build>/out2.cpp"]["depfile"], f"<build>/CMakeFiles/d/{valid_digest}.d")
         self.assertIn(valid_digest, rows["<build>/out2.cpp"]["command"])
 
+    def test_windows_drive_letter_case_variants_normalize_equally(self):
+        normalizer = ninja_canon.Normalizer(
+            self.root / "build",
+            replacements={Path("D:/x/build"): "<build>"},
+        )
+        self.assertEqual(normalizer.text("d:/x/build/y"), "<build>/y")
+        self.assertEqual(normalizer.text("D:/x/build/y"), "<build>/y")
+
 
 if __name__ == "__main__":
     unittest.main()

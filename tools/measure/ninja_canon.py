@@ -211,6 +211,13 @@ def read_edges(build: Path, manifest: str = "build.ninja") -> list[Edge]:
     return read_manifest(build, manifest).edges
 
 
+def _drive_case_variants(spelling: str) -> tuple[str, ...]:
+    """Return both uppercase and lowercase drive-letter spellings for Windows paths."""
+    if len(spelling) >= 2 and spelling[1] == ":" and spelling[0].isascii() and spelling[0].isalpha():
+        return (spelling[0].upper() + spelling[1:], spelling[0].lower() + spelling[1:])
+    return (spelling,)
+
+
 @dataclass
 class Normalizer:
     """Replace checkout, build, and optional tool paths with stable labels."""
@@ -229,16 +236,18 @@ class Normalizer:
             roots[self.source] = "<source>"
         self.labels = {}
         for path, label in roots.items():
-            for absolute in {spelling for p in (path.absolute(), path.resolve())
-                             for spelling in (str(p), p.as_posix())}:
-                self.labels[absolute] = label
-                self.labels[shlex.quote(absolute)] = label
+            for raw in {spelling for p in (path, path.absolute(), path.resolve())
+                        for spelling in (str(p), p.as_posix())}:
+                for absolute in _drive_case_variants(raw):
+                    self.labels[absolute] = label
+                    self.labels[shlex.quote(absolute)] = label
         for path, label in self.alias_replacements.items():
-            alias_paths = (path.absolute(), path.parent.resolve() / path.name)
-            for absolute in {spelling for p in alias_paths
-                             for spelling in (str(p), p.as_posix())}:
-                self.labels[absolute] = label
-                self.labels[shlex.quote(absolute)] = label
+            alias_paths = (path, path.absolute(), path.parent.resolve() / path.name)
+            for raw in {spelling for p in alias_paths
+                        for spelling in (str(p), p.as_posix())}:
+                for absolute in _drive_case_variants(raw):
+                    self.labels[absolute] = label
+                    self.labels[shlex.quote(absolute)] = label
         alternatives = "|".join(map(re.escape, sorted(self.labels, key=len, reverse=True)))
         self.pattern = re.compile(rf"(?:{alternatives})(?=$|[/\\\s'\":;,|)&\]])")
 
