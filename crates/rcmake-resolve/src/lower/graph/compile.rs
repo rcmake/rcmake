@@ -233,6 +233,7 @@ impl TargetPlan<'_> {
                                 skip_file_set_linting: None,
                                 compile_input: None,
                                 pch_compile_pdb: pdb.map(|copy| &copy.path),
+                                compile_db: self.compile_db,
                                 // The synthetic PCH unit has no group index of
                                 // its own, so its flags are not cached.
                                 flag_cache: None,
@@ -287,6 +288,7 @@ impl TargetPlan<'_> {
                         .copied(),
                     pch_compile_pdb: pdb.map(|copy| &copy.path),
                     compile_input: fortran.and_then(|plan| plan.compile_input(&unit.object)),
+                    compile_db: self.compile_db,
                     flag_cache,
                 },
                 usage,

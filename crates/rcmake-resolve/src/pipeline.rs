@@ -11,8 +11,8 @@ use rcmake_host::{Host, Stream};
 use rcmake_model::{CustomCommandKind, DirId, GeneratorKind, ProjectModel, Target, TargetId};
 
 use crate::{
-    BuildGraph, BuildStep, GenerationResult, InstallActionKind, ResolveError, ResolveOptions,
-    ResolvedTarget,
+    BuildGraph, BuildStep, CompileDbSelection, GenerationResult, InstallActionKind, ResolveError,
+    ResolveOptions, ResolvedTarget,
     cxx_modules::{generation_location, module_error, stdlib, synthetic},
     exports::resolve_exports,
     ide, lower,
@@ -58,6 +58,7 @@ pub fn resolve(
         &ResolveOptions::default(),
         false,
         None,
+        &CompileDbSelection::All,
     )
 }
 
@@ -72,7 +73,15 @@ pub fn resolve_with_facts(
         generator_facts: Some(facts),
         ..Default::default()
     };
-    resolve_project(model, host, configs, &options, false, None)
+    resolve_project(
+        model,
+        host,
+        configs,
+        &options,
+        false,
+        None,
+        &CompileDbSelection::All,
+    )
 }
 
 /// Resolve and lower the project in configuration order, with `options`.
@@ -86,7 +95,21 @@ pub fn resolve_with_options(
     configs: &[ConfigId],
     options: &ResolveOptions,
 ) -> Result<GenerationResult, ResolveError> {
-    resolve_project(model, host, configs, options, true, None)
+    resolve_with_compile_db(model, host, configs, options, &CompileDbSelection::All)
+}
+
+/// [`resolve_with_options`] that creates `compile_db_command` strings only for
+/// the targets that `compile_db` includes.
+///
+/// A narrow selection uses less memory. All other results are the same.
+pub fn resolve_with_compile_db(
+    model: &ProjectModel,
+    host: &dyn Host,
+    configs: &[ConfigId],
+    options: &ResolveOptions,
+    compile_db: &CompileDbSelection,
+) -> Result<GenerationResult, ResolveError> {
+    resolve_project(model, host, configs, options, true, None, compile_db)
 }
 
 #[cfg(test)]
@@ -105,16 +128,18 @@ pub(crate) fn resolve_with_workers(
         options,
         collect_source_errors,
         Some(workers),
+        &CompileDbSelection::All,
     )
 }
 
-fn resolve_project(
+pub(crate) fn resolve_project(
     model: &ProjectModel,
     host: &dyn Host,
     configs: &[ConfigId],
     options: &ResolveOptions,
     collect_source_errors: bool,
     workers_override: Option<usize>,
+    compile_db: &CompileDbSelection,
 ) -> Result<GenerationResult, ResolveError> {
     // The passes before source indexing change one model: the first change
     // copies the caller's model, and a later change edits that copy. Custom
@@ -230,6 +255,7 @@ fn resolve_project(
         return Err(ResolveError::Reported("Cannot find source file.".into()));
     }
     let plan = ConfigurationPlan {
+        compile_db,
         cross: CrossPlan::new(model, &configs)?,
         traced_commands: if configs.len() > 1 {
             trace_cross_config_commands(model, &configs, &configured_targets)?
@@ -499,6 +525,7 @@ struct ConfigurationPlan<'a> {
     trace_config: Option<&'a ConfigId>,
     link_languages: IndexMap<TargetId, BString>,
     verification: Option<&'a header_verify::Verification>,
+    compile_db: &'a CompileDbSelection,
 }
 
 fn trace_cross_config_commands(
@@ -1951,6 +1978,7 @@ fn resolve_config(
         plan.trace_config
             .filter(|&first| first == config)
             .map(|_| paths.host),
+        plan.compile_db,
         workers_override,
     )?;
     let mut cross_graphs = IndexMap::new();
@@ -1967,6 +1995,7 @@ fn resolve_config(
             &mut BTreeMap::new(),
             (Some(settings), traced),
             None,
+            plan.compile_db,
             workers_override,
         )?;
         cross_graphs.insert(key, graph);

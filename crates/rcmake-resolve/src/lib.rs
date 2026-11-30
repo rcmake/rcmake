@@ -42,7 +42,10 @@ pub use install_manifest::{
     NamelinkMode, TargetFileInstaller, TargetFileKind, TargetInstaller,
 };
 pub use model::*;
-pub use pipeline::{resolve, resolve_with_facts, resolve_with_options, validate_codegen_name};
+pub use pipeline::{
+    resolve, resolve_with_compile_db, resolve_with_facts, resolve_with_options,
+    validate_codegen_name,
+};
 pub use target_depends::{TargetDepend, TargetDependGraph, UtilityItem};
 pub use usage::includes::finalize_current_dir_interfaces;
 

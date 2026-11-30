@@ -1,5 +1,6 @@
 mod app_bundle;
 mod artifact_cycles;
+mod compile_db;
 mod excluded_export;
 mod generation_rules;
 mod ide_unity;

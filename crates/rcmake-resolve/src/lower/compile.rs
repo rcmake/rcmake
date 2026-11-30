@@ -1005,6 +1005,8 @@ pub(super) struct Settings<'a> {
     pub(super) skip_file_set_linting: Option<bool>,
     pub(super) pch_compile_pdb: Option<&'a BString>,
     pub(super) compile_input: Option<&'a BString>,
+    /// Create the compile database command of a Ninja compile step.
+    pub(super) compile_db: bool,
     /// The flag cache of the target and the index of `group` in
     /// `ResolvedTarget::compile_groups`. Give `None` when the group is not a
     /// resolved compile group, for example a group changed for one source.
@@ -1210,7 +1212,7 @@ pub(super) fn compile(
         captures_msvc_depfile.then_some(&depfile),
         usage,
     )?;
-    let compile_db_command = ninja.then(|| {
+    let compile_db_command = (ninja && settings.compile_db).then(|| {
         let mut db_flags = codemodel_flag_text(base_parts);
         for piece in &extra_flags {
             if !piece.iter().all(u8::is_ascii_whitespace) {

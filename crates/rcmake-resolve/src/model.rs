@@ -182,6 +182,39 @@ impl std::fmt::Debug for ResolveOptions {
     }
 }
 
+/// Which targets get `compile_db_command` strings during resolution.
+///
+/// The strings are the entries of [`BuildGraph::compile_db_commands`]. Only the
+/// Ninja generators create them. A target that the selection excludes has no
+/// entry, and its build steps do not change.
+///
+/// A compile database writer must not include a target that the selection
+/// excludes: the entry of that target is missing. Targets that resolution adds
+/// (for example, module providers) have identifiers that are not in the input
+/// model, so [`CompileDbSelection::Only`] excludes them unless the set names them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum CompileDbSelection {
+    /// Create the strings for every target.
+    #[default]
+    All,
+    /// Create no strings. Use this when no target exports a compile database.
+    None,
+    /// Create the strings only for the targets in this set.
+    Only(std::collections::HashSet<TargetId>),
+}
+
+impl CompileDbSelection {
+    /// Return `true` when `target` gets `compile_db_command` strings.
+    #[must_use]
+    pub fn includes(&self, target: TargetId) -> bool {
+        match self {
+            Self::All => true,
+            Self::None => false,
+            Self::Only(targets) => targets.contains(&target),
+        }
+    }
+}
+
 /// Kind of resolved entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ChainKind {
@@ -917,6 +950,7 @@ pub struct BuildGraph {
     /// Grouped Swift compile/module action metadata indexed by step index in [`Self::steps`].
     pub swift_actions: IndexMap<usize, SwiftAction>,
     /// Ninja-formatted `compile_commands.json` command lines keyed by compile step index in [`Self::steps`].
+    /// [`CompileDbSelection`] selects the targets that have entries.
     pub compile_db_commands: BTreeMap<usize, BString>,
     /// NMake inline file delimiters by target. Each entry holds the opening and closing text.
     pub nmake_temp_file_markers: IndexMap<TargetId, [BString; 2]>,

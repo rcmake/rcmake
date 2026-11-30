@@ -15,9 +15,9 @@ use super::pch;
 use super::{compute_artifacts, linker_language};
 use crate::ide::{IdeCustomPhase, IdeCustomStep};
 use crate::{
-    ArtifactSet, BuildGraph, BuildStep, CompileUnit, CrossConfiguration, CustomStep, GraphTarget,
-    LinkFragmentRole, LinkKind, LinkStep, ResolveError, ResolvedTarget, sources::TargetInputs,
-    unity::TargetUnity, usage::UsageResolver,
+    ArtifactSet, BuildGraph, BuildStep, CompileDbSelection, CompileUnit, CrossConfiguration,
+    CustomStep, GraphTarget, LinkFragmentRole, LinkKind, LinkStep, ResolveError, ResolvedTarget,
+    sources::TargetInputs, unity::TargetUnity, usage::UsageResolver,
 };
 
 mod compile;
@@ -80,6 +80,7 @@ pub(crate) fn lower_with_inputs(
         compile_inputs,
         (cross, traced_commands),
         trace_host,
+        &CompileDbSelection::All,
         None,
     )
 }
@@ -102,6 +103,7 @@ pub(crate) fn lower_with_inputs_workers(
         Option<&IndexMap<TargetId, IndexSet<rcmake_model::CommandId>>>,
     ),
     trace_host: Option<&dyn rcmake_host::Host>,
+    compile_db: &CompileDbSelection,
     workers_override: Option<usize>,
 ) -> Result<BuildGraph, ResolveError> {
     usage.runtime_install_targets = super::install::transitive::collect(model, usage, targets)?
@@ -196,6 +198,7 @@ pub(crate) fn lower_with_inputs_workers(
         for (index, &(target, resolved)) in local.iter().enumerate() {
             let mut plan =
                 TargetPlan::new(model, config, target, resolved, inputs.get(&resolved.id));
+            plan.compile_db = compile_db.includes(resolved.id);
             let unity = usage
                 .source_paths()
                 .and_then(|paths| paths.unity.as_ref())
@@ -365,6 +368,7 @@ pub(crate) fn lower_with_inputs_workers(
                         traced_commands,
                         rule_steps,
                         target_ide_pch.clone(),
+                        compile_db.includes(resolved.id),
                         &mut worker_usage,
                     );
                     let diag_events = events.take_events();
@@ -640,6 +644,8 @@ struct TargetPlan<'a> {
     swift_module_output: Option<BString>,
     /// Compile flag parts for each compile group of this target and configuration.
     compile_flags: super::compile::FlagPartsCache,
+    /// Create compile database commands for the compile steps of this target.
+    compile_db: bool,
 }
 
 impl<'a> TargetPlan<'a> {
@@ -667,6 +673,7 @@ impl<'a> TargetPlan<'a> {
             dependencies,
             ide_steps: resolved.ide.as_ref().map(|_| Vec::new()),
             swift_module_output: None,
+            compile_db: true,
             compile_flags: super::compile::FlagPartsCache::default(),
         }
     }
@@ -1310,10 +1317,12 @@ fn lower_one_target_parallel(
     traced_commands: Option<&IndexMap<TargetId, IndexSet<rcmake_model::CommandId>>>,
     rule_steps: &[BuildStep],
     mut target_ide_pch: Option<Vec<crate::ide::IdePch>>,
+    compile_db: bool,
     usage: &mut UsageResolver<'_>,
 ) -> Result<TargetLowerOutput, ResolveError> {
     let rule_count = rule_steps.len();
     let mut plan = TargetPlan::new(model, config, target, resolved, inputs.get(&resolved.id));
+    plan.compile_db = compile_db;
     let _ = plan.trace_source_commands(commands, None)?;
     if let Some(traced) = traced_commands.and_then(|map| map.get(&resolved.id)) {
         commands.add_traced_commands(traced, &mut plan.steps, &mut plan.dependencies)?;
