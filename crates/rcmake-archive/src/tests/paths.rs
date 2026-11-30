@@ -488,3 +488,151 @@ fn confined_mode_rejects_preexisting_link_targets() -> TestResult {
     }
     Ok(())
 }
+
+fn add_test_tar_dir(builder: &mut Builder<Vec<u8>>, name: &str, mode: u32) -> std::io::Result<()> {
+    let mut header = Header::new_gnu();
+    header.set_entry_type(EntryType::Directory);
+    header.set_size(0);
+    header.set_mode(mode);
+    header.set_mtime(456);
+    builder.append_data(&mut header, name, b"".as_slice())
+}
+
+/// Add enough regular files below `dir` to fill a parallel batch.
+fn add_test_tar_batch(builder: &mut Builder<Vec<u8>>, dir: &str) -> std::io::Result<()> {
+    for index in 0..12 {
+        add_test_tar_file(builder, &format!("{dir}/f{index}"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn verified_directories_do_not_let_symlink_entries_escape() -> TestResult {
+    let host = test_host();
+    let archive = Path::new("/archive");
+    host.create_dir_all(Path::new("/outside"))?;
+    // The third entry of each case is rejected.
+    let rejected = 2;
+    let cases: [&[(&str, Option<&str>)]; 4] = [
+        // A symbolic link below a verified directory, then a file through it.
+        &[
+            ("a/", None),
+            ("a/sub", Some("/outside")),
+            ("a/sub/evil", None),
+        ],
+        // A directory through the symbolic link.
+        &[
+            ("a/", None),
+            ("a/sub", Some("/outside")),
+            ("a/sub/evil/", None),
+        ],
+        // A verified directory cannot become a symbolic link.
+        &[
+            ("a/", None),
+            ("a/sub/", None),
+            ("a/sub", Some("/outside")),
+            ("a/sub/evil", None),
+        ],
+        // A relative symbolic link that leaves the destination.
+        &[
+            ("a/", None),
+            ("a/sub", Some("../../outside")),
+            ("a/sub/evil", None),
+        ],
+    ];
+    for entries in cases {
+        let mut builder = Builder::new(Vec::new());
+        // Queued files and cached directories come before each attack.
+        add_test_tar_batch(&mut builder, "a")?;
+        for (position, &(name, link)) in entries.iter().enumerate() {
+            match link {
+                Some(target) => {
+                    add_test_tar_link(&mut builder, name, EntryType::Symlink, target.as_bytes())?;
+                }
+                None if name.ends_with('/') => add_test_tar_dir(&mut builder, name, 0o755)?,
+                None => add_test_tar_file(&mut builder, name)?,
+            }
+            add_test_tar_batch(&mut builder, &format!("a/more{position}"))?;
+        }
+        host.write(archive, &builder.into_inner()?, WriteMode::Truncate)?;
+        assert!(
+            extract_archive(&host, archive, &extract_options()).is_err(),
+            "{entries:?}"
+        );
+        assert!(absent(&host, "/outside/evil"), "{entries:?}");
+        assert_eq!(host.read_dir(Path::new("/outside"))?, Vec::new());
+        // The queued files before the rejected entry are still extracted.
+        assert_eq!(read_bytes(&host, Path::new("/extract/a/f11"), 1)?, b"x");
+        let before = format!("/extract/a/more{}/f11", rejected - 1);
+        assert_eq!(read_bytes(&host, Path::new(&before), 1)?, b"x");
+        assert!(absent(&host, &format!("/extract/a/more{rejected}")));
+        host.remove_dir_all(Path::new("/extract"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn directory_entries_flush_queued_files_that_take_their_path() -> TestResult {
+    let host = test_host();
+    let archive = Path::new("/archive");
+    // `PureHost` is case-sensitive, so `D/` is a new directory after the flush.
+    for (directory, fails) in [("d/", true), ("d/e/", true), ("D/", false)] {
+        let mut builder = Builder::new(Vec::new());
+        add_test_tar_batch(&mut builder, "queued")?;
+        add_test_tar_file(&mut builder, "d")?;
+        add_test_tar_dir(&mut builder, directory, 0o755)?;
+        add_test_tar_file(&mut builder, "after")?;
+        host.write(archive, &builder.into_inner()?, WriteMode::Truncate)?;
+        let result = extract_archive(&host, archive, &extract_options());
+        assert_eq!(result.is_err(), fails, "{directory}");
+        assert_eq!(absent(&host, "/extract/after"), fails, "{directory}");
+        assert_eq!(read_bytes(&host, Path::new("/extract/d"), 1)?, b"x");
+        assert_eq!(
+            read_bytes(&host, Path::new("/extract/queued/f11"), 1)?,
+            b"x"
+        );
+        host.remove_dir_all(Path::new("/extract"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn interleaved_directories_and_files_restore_every_entry() -> TestResult {
+    let host = test_host();
+    let archive = Path::new("/archive");
+    let mut builder = Builder::new(Vec::new());
+    add_test_tar_dir(&mut builder, "tree/", 0o755)?;
+    for outer in 0..6 {
+        add_test_tar_dir(&mut builder, &format!("tree/d{outer}/"), 0o750)?;
+        for inner in 0..5 {
+            let dir = format!("tree/d{outer}/s{inner}");
+            add_test_tar_dir(&mut builder, &format!("{dir}/"), 0o700)?;
+            add_test_tar_batch(&mut builder, &dir)?;
+        }
+    }
+    host.seed_file(archive, &builder.into_inner()?)?;
+    extract_archive(&host, archive, &extract_options())?;
+    for outer in 0..6 {
+        let dir = format!("/extract/tree/d{outer}");
+        let metadata = host.metadata(Path::new(&dir), Follow::No)?;
+        assert_eq!(
+            (metadata.kind, metadata.mode, metadata.mtime.secs),
+            (FileKind::Dir, 0o750, 456)
+        );
+        for inner in 0..5 {
+            let sub = format!("{dir}/s{inner}");
+            let metadata = host.metadata(Path::new(&sub), Follow::No)?;
+            assert_eq!(
+                (metadata.kind, metadata.mode, metadata.mtime.secs),
+                (FileKind::Dir, 0o700, 456)
+            );
+            for index in 0..12 {
+                assert_eq!(
+                    read_bytes(&host, Path::new(&format!("{sub}/f{index}")), 1)?,
+                    b"x"
+                );
+            }
+        }
+    }
+    Ok(())
+}

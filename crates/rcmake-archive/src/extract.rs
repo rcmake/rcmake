@@ -48,9 +48,11 @@ const MIN_TAR_OVERHEAD: u64 = 64 * 1024;
 const MAX_EXTRACT_ENTRIES: usize = 500_000;
 /// The largest AppleDouble metadata entry that the macOS tar reader accepts.
 const MAX_MAC_METADATA: u64 = 16 * 1024 * 1024;
-/// Maximum worker threads used for parallel regular-file extraction.
-#[cfg(not(target_arch = "wasm32"))]
-const PARALLEL_WORKERS: usize = 4;
+/// Worker thread bounds for parallel regular-file extraction.
+///
+/// File creation is bound by the kernel, so even a small machine gains from
+/// four workers, and more than eight workers add lock contention.
+const PARALLEL_WORKERS: std::ops::RangeInclusive<usize> = 4..=8;
 /// Minimum independent regular files in a batch before spawning scoped workers.
 #[cfg(not(target_arch = "wasm32"))]
 const PARALLEL_MIN_FILES: usize = 8;
@@ -314,7 +316,12 @@ fn run_inner(
             request.confined_links,
         )?;
         for (entry, payload) in entries {
-            unpack.entry(entry, payload, &mut staged)?;
+            if let Err(error) = unpack.entry(entry, payload, &mut staged) {
+                // Keep the files that come before the failed entry, as a streaming
+                // extraction does.
+                unpack.flush_pending(&staged)?;
+                return Err(error);
+            }
         }
         unpack.finish(&mut staged)?;
     }
@@ -1055,8 +1062,9 @@ fn fold_path(path: &Path) -> Vec<u8> {
 struct Unpack<'a> {
     host: &'a dyn Host,
     root: PathBuf,
-    /// Relative directory paths already verified/created as non-symlink directories
-    /// within the active regular-file batch (bounded and cleared on every barrier).
+    /// Relative directory paths already verified or created as directories that are
+    /// not symbolic links. The set is bounded, and symbolic link and hard link
+    /// entries clear it.
     verified_dirs: HashSet<PathBuf>,
     directories: BTreeMap<PathBuf, (Option<u32>, Option<FileTime>)>,
     regular_members: Option<BTreeMap<PathBuf, (u64, u64)>>,
@@ -1066,6 +1074,8 @@ struct Unpack<'a> {
     pending_bytes: usize,
     batch_buf: Vec<u8>,
     bytes_left: u64,
+    /// The number of worker threads for a parallel batch.
+    workers: usize,
 }
 
 impl<'a> Unpack<'a> {
@@ -1090,6 +1100,9 @@ impl<'a> Unpack<'a> {
             pending_bytes: 0,
             batch_buf: Vec::new(),
             bytes_left,
+            workers: usize::try_from(host.system().cpu_count)
+                .unwrap_or(usize::MAX)
+                .clamp(*PARALLEL_WORKERS.start(), *PARALLEL_WORKERS.end()),
         })
     }
 
@@ -1110,6 +1123,17 @@ impl<'a> Unpack<'a> {
         false
     }
 
+    /// Return `true` when a queued file has the folded path or one of its ancestors.
+    fn has_pending_file_on_path(&self, folded: &[u8]) -> bool {
+        self.pending_folded_paths.contains(folded)
+            || folded.iter().enumerate().any(|(idx, &byte)| {
+                byte == b'/'
+                    && folded
+                        .get(..idx)
+                        .is_some_and(|prefix| self.pending_folded_paths.contains(prefix))
+            })
+    }
+
     fn record_pending_path(&mut self, folded: Vec<u8>) {
         for (idx, &byte) in folded.iter().enumerate() {
             if byte == b'/'
@@ -1127,41 +1151,41 @@ impl<'a> Unpack<'a> {
         create_parents: bool,
     ) -> Result<PathBuf, ArchiveError> {
         let relative_parent = relative.parent().unwrap_or(Path::new(""));
-        if !create_parents {
-            ensure_directory(self.host, &self.root, false)?;
-            let mut parent = self.root.clone();
+        if !self.verified_dirs.contains(relative_parent) {
+            // The root must already exist. Only directories below it are created.
+            self.verify_directory(Path::new(""), false)?;
+            let mut ancestor = PathBuf::new();
             for part in relative_parent {
-                parent.push(part);
-                ensure_directory(self.host, &parent, false)?;
-            }
-            return Ok(self.root.join(relative));
-        }
-        if self.verified_dirs.contains(relative_parent) {
-            return Ok(self.root.join(relative));
-        }
-        if !self.verified_dirs.contains(Path::new("")) {
-            ensure_directory(self.host, &self.root, false)?;
-            if self.verified_dirs.len() < MAX_VERIFIED_DIRS {
-                self.verified_dirs.insert(PathBuf::new());
-            }
-        }
-        let mut rel_acc = PathBuf::new();
-        let mut parent = self.root.clone();
-        for part in relative_parent {
-            rel_acc.push(part);
-            parent.push(part);
-            if !self.verified_dirs.contains(&rel_acc) {
-                ensure_directory(self.host, &parent, true)?;
-                if self.verified_dirs.len() < MAX_VERIFIED_DIRS {
-                    self.verified_dirs.insert(rel_acc.clone());
-                }
+                ancestor.push(part);
+                self.verify_directory(&ancestor, create_parents)?;
             }
         }
         Ok(self.root.join(relative))
     }
 
+    /// Make sure that `relative` below the root is a directory and not a symbolic link.
+    ///
+    /// A directory in `verified_dirs` is not examined again. No entry removes or
+    /// replaces a directory (see [`remove_existing_file`]), and directory and
+    /// regular file entries only add names. Symbolic link and hard link entries
+    /// still clear the cache, as a second guard.
+    fn verify_directory(&mut self, relative: &Path, create: bool) -> Result<(), ArchiveError> {
+        if self.verified_dirs.contains(relative) {
+            return Ok(());
+        }
+        let path = if relative.as_os_str().is_empty() {
+            self.root.clone()
+        } else {
+            self.root.join(relative)
+        };
+        ensure_directory(self.host, &path, create)?;
+        if self.verified_dirs.len() < MAX_VERIFIED_DIRS {
+            self.verified_dirs.insert(relative.to_path_buf());
+        }
+        Ok(())
+    }
+
     fn flush_pending(&mut self, stage: &Stage<'_>) -> Result<(), ArchiveError> {
-        self.verified_dirs.clear();
         if self.pending.is_empty() {
             return Ok(());
         }
@@ -1171,7 +1195,7 @@ impl<'a> Unpack<'a> {
         self.pending_bytes = 0;
         let data: &[u8] = stage.memory_bytes().unwrap_or(self.batch_buf.as_slice());
         let track_member = self.regular_members.is_some();
-        let outcome = extract_file_batch(self.host, &jobs, data, track_member);
+        let outcome = extract_file_batch(self.host, &jobs, data, track_member, self.workers);
         self.batch_buf.clear();
         let ids = outcome?;
         if let Some(members) = &mut self.regular_members {
@@ -1227,7 +1251,6 @@ impl<'a> Unpack<'a> {
                     if let (Some(members), Some(dev_ino)) = (&mut self.regular_members, id) {
                         members.insert(entry.path, dev_ino);
                     }
-                    self.verified_dirs.clear();
                 } else {
                     let len_usize = usize::try_from(len).map_err(archive_error)?;
                     if self.has_pending_collision(&folded)
@@ -1250,19 +1273,28 @@ impl<'a> Unpack<'a> {
                 }
                 return Ok(());
             }
-            Data::Directory | Data::Symlink(_) | Data::HardLink(_) => {
+            Data::Directory => {
+                // A directory entry only creates directories, so it does not
+                // invalidate verified directories or queued regular files.
+                // Flush first only when a queued file takes its name or the
+                // name of one of its ancestors.
+                if self.has_pending_file_on_path(&fold_path(&entry.path)) {
+                    self.flush_pending(stage)?;
+                }
+                self.checked_path(&entry.path, true)?;
+                self.verify_directory(&entry.path, true)?;
+                self.directories
+                    .insert(entry.path, (entry.mode, entry.mtime));
+                return Ok(());
+            }
+            Data::Symlink(_) | Data::HardLink(_) => {
                 self.flush_pending(stage)?;
             }
         }
         let path = self.checked_path(&entry.path, true)?;
         let host = self.host;
         match entry.data {
-            Data::Directory => {
-                ensure_directory(host, &path, true)?;
-                self.directories
-                    .insert(entry.path, (entry.mode, entry.mtime));
-            }
-            Data::File(_) => {}
+            Data::Directory | Data::File(_) => {}
             Data::Symlink(target) => {
                 if let Some(members) = &mut self.regular_members {
                     let resolved =
@@ -1325,6 +1357,7 @@ impl<'a> Unpack<'a> {
         self.flush_pending(stage)?;
         self.batch_buf = Vec::new();
         // Restore children first so a directory mode cannot prevent child writes.
+        // Mode and time changes do not change the tree, so verified ancestors stay valid.
         let directories = std::mem::take(&mut self.directories);
         for (relative, (mode, mtime)) in directories.into_iter().rev() {
             let path = self.checked_path(&relative, false)?;
@@ -1343,11 +1376,14 @@ fn extract_file_batch(
     jobs: &[PendingFile],
     data: &[u8],
     track_member: bool,
+    workers: usize,
 ) -> Result<Vec<Option<(u64, u64)>>, ArchiveError> {
     #[cfg(not(target_arch = "wasm32"))]
     if jobs.len() >= PARALLEL_MIN_FILES {
-        return extract_file_batch_parallel(host, jobs, data, track_member);
+        return extract_file_batch_parallel(host, jobs, data, track_member, workers);
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = workers;
     let mut members = Vec::with_capacity(if track_member { jobs.len() } else { 0 });
     for job in jobs {
         let contents = data
@@ -1371,8 +1407,9 @@ fn extract_file_batch_parallel(
     jobs: &[PendingFile],
     data: &[u8],
     track_member: bool,
+    workers: usize,
 ) -> Result<Vec<Option<(u64, u64)>>, ArchiveError> {
-    let worker_count = PARALLEL_WORKERS.min(jobs.len());
+    let worker_count = workers.min(jobs.len());
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
     let results: Vec<Vec<WorkerOutcome>> = std::thread::scope(|scope| {
