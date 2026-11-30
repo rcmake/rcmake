@@ -77,6 +77,10 @@ impl Interp {
 
     /// Write an issued diagnostic to standard error.
     pub(crate) fn emit(&mut self, diag: &Diagnostic, state: &DiagState) {
+        // A shadow interpreter (`Interp::run_dry`) discards all diagnostics.
+        if self.dry_run.is_some() {
+            return;
+        }
         let shown;
         let diag = if let Location::Backtrace(bt) = &diag.location {
             shown = Diagnostic {

@@ -42,6 +42,7 @@ mod configure_log;
 mod cx;
 pub mod debug;
 mod digest;
+mod dry_run;
 mod env;
 mod file_lock;
 pub mod find_trace;
@@ -69,11 +70,15 @@ pub use branch_coverage::{BranchCoverage, BranchState, MAX_BRANCH_RECORDS};
 pub use code::SharedParseCache;
 pub use configure_log::{FindEvent, TryBuildOutcome, TryCompileEvent, TryRunOutcome};
 pub use cx::Cx;
+pub use dry_run::{
+    Continuation, ContinuationSegment, DryRunBudget, DryRunOutcome, DryRunSeed, DryRunSession,
+    DryRunStop,
+};
 pub use env::CxEnv;
 pub use file_lock::FileLockScope;
 pub use find_trace::{FindTraceLevel, FindTraceLimits, FindTraceStore};
 pub use flow::ForeachLookahead;
-pub use hooks::{TraceConfig, TraceFormat, WatchAccess};
+pub use hooks::{ProbeCallReturnHook, TraceConfig, TraceFormat, WatchAccess};
 pub use interp::StopReason;
 pub use profiler::{CommandProfiler, CommandSample, SampleKind};
 pub use provenance::{ValuePreview, VarEvent, VarLedger, VarOp, VarWrite};
@@ -240,6 +245,55 @@ impl Registry {
         keys.sort_unstable();
         keys.into_iter()
     }
+
+    /// A registry with only the commands of `allow` (any case) that this registry
+    /// has, and then each command of `overrides` with its replacement function.
+    ///
+    /// The shadow interpreter of [`Interp::run_dry`] uses such a registry: a command
+    /// that the restricted registry does not have stops the dry run with
+    /// [`DryRunStop::Unsupported`]. Guards of the allowed commands are kept, once
+    /// for each command when `allow` names a command more than once.
+    ///
+    /// An override keeps the `scriptable` flag of the replaced command, and is
+    /// scriptable when this registry does not have the command. An override always
+    /// takes expanded arguments, also when the replaced command takes raw ones, and
+    /// it has no guard.
+    #[must_use]
+    pub fn restricted(&self, allow: &[&[u8]], overrides: &[(&[u8], BuiltinFn)]) -> Self {
+        let mut out = Self::default();
+        for name in allow {
+            let key = fold_command_name(name);
+            if out.builtins.contains_key(&key) {
+                continue;
+            }
+            if let Some(builtin) = self.get_lower(&key) {
+                if let Some((_, guard)) = self.guards.iter().find(|(k, _)| *k == key) {
+                    out.guards.push((key.clone(), *guard));
+                }
+                out.builtins.insert(key, builtin);
+            }
+        }
+        for (name, func) in overrides {
+            let key = fold_command_name(name);
+            let builtin = match self.get_lower(&key) {
+                Some(existing) => Builtin {
+                    func: *func,
+                    raw: false,
+                    ..existing
+                },
+                None => Builtin {
+                    func: *func,
+                    flags: CmdFlags { scriptable: true },
+                    raw: false,
+                    #[cfg(feature = "replay")]
+                    replay: false,
+                },
+            };
+            out.guards.retain(|(k, _)| *k != key);
+            out.builtins.insert(key, builtin);
+        }
+        out
+    }
 }
 
 /// Execution mode of an [`Interp`] session.
@@ -334,12 +388,43 @@ pub struct SubdirOptions {
 }
 
 /// Active function or macro call site captured before entering the callee body.
+///
+/// A [`ProbeCallReturnHook`] gets the frame of the call that returned. Pass it to
+/// [`Cx::continuation_after`] to get the commands that run after the call.
 #[derive(Debug)]
-pub(crate) struct CallSiteFrame {
+pub struct CallSiteFrame {
     pub(crate) cmds: Arc<[CommandInvocation]>,
     pub(crate) index: usize,
     pub(crate) end: usize,
     pub(crate) scope_depth: usize,
+    /// [`Interp`]'s probe epoch when the call started.
+    pub(crate) probe_epoch_at_entry: u64,
+    /// Listfile of the call site.
+    pub(crate) file: Arc<[u8]>,
+    /// Commands of the callee body (the substituted copy for a macro).
+    pub(crate) body: Arc<[CommandInvocation]>,
+    /// Kind of the called command.
+    pub(crate) kind: UserCommandKind,
+}
+
+impl CallSiteFrame {
+    /// The call command as written at the call site.
+    #[must_use]
+    pub fn command(&self) -> Option<&CommandInvocation> {
+        self.cmds.get(self.index)
+    }
+
+    /// Kind of the called command.
+    #[must_use]
+    pub fn kind(&self) -> UserCommandKind {
+        self.kind
+    }
+
+    /// Variable scope depth of the call site.
+    #[must_use]
+    pub fn scope_depth(&self) -> usize {
+        self.scope_depth
+    }
 }
 
 /// One active directory on [`Interp`]'s directory stack.
@@ -490,6 +575,124 @@ impl Default for Frontend {
     }
 }
 
+/// The table of user-defined commands and renamed previous definitions.
+pub(crate) type CommandTable = IndexMap<BString, Command, util::FxBuildHasher>;
+
+#[cfg(feature = "replay")]
+pub(crate) use watch::SetupWatch;
+pub(crate) use watch::Watched;
+
+/// [`Watched`] state. The module keeps the watched value private, so no code
+/// outside it can change the value without [`std::ops::DerefMut`].
+mod watch {
+    /// What a late setup span snapshots of one part of the interpreter state before
+    /// the first change of that part. See `journal::setup`.
+    #[cfg(feature = "replay")]
+    pub(crate) trait SetupWatch {
+        /// What the snapshot needs besides the state, for example the directories
+        /// that the directory domain covers.
+        type Context;
+        /// The snapshot.
+        type Snapshot;
+
+        /// Take the snapshot of the current state.
+        fn snapshot(&self, context: &Self::Context) -> Self::Snapshot;
+    }
+
+    /// The watch of an armed [`Watched`] value: the context of the snapshot, and the
+    /// snapshot after the first mutable access.
+    #[cfg(feature = "replay")]
+    struct Watch<T: SetupWatch> {
+        context: T::Context,
+        before: Option<T::Snapshot>,
+    }
+
+    /// Interpreter state whose first mutable access a late setup span observes.
+    ///
+    /// Soundness invariant: the value is private to this module, and [`std::ops::DerefMut`] is the
+    /// only way to get a `&mut T`. The watched types have no interior mutability. Thus
+    /// the value cannot change between [`Self::arm`] and the first `deref_mut()`, which
+    /// takes the snapshot before it gives out the reference. A value that
+    /// [`Self::disarm`] returns with no snapshot did not change while it was armed.
+    #[cfg(feature = "replay")]
+    pub(crate) struct Watched<T: SetupWatch> {
+        value: T,
+        watch: Option<Watch<T>>,
+    }
+
+    /// Interpreter state. Without the `replay` feature, nothing watches it.
+    #[cfg(not(feature = "replay"))]
+    pub(crate) struct Watched<T> {
+        value: T,
+    }
+
+    #[cfg(feature = "replay")]
+    impl<T: SetupWatch> Watched<T> {
+        pub(crate) fn new(value: T) -> Self {
+            Self { value, watch: None }
+        }
+
+        /// Start to watch. The next mutable access first takes a snapshot with `context`.
+        pub(crate) fn arm(&mut self, context: T::Context) {
+            self.watch = Some(Watch {
+                context,
+                before: None,
+            });
+        }
+
+        /// Stop to watch. `None` when the value was not armed. `Some(None)` when no
+        /// mutable access happened, so the value did not change. `Some(Some(before))`
+        /// gives the snapshot from before the first mutable access.
+        pub(crate) fn disarm(&mut self) -> Option<Option<T::Snapshot>> {
+            self.watch.take().map(|watch| watch.before)
+        }
+    }
+
+    #[cfg(not(feature = "replay"))]
+    impl<T> Watched<T> {
+        pub(crate) fn new(value: T) -> Self {
+            Self { value }
+        }
+    }
+
+    #[cfg(feature = "replay")]
+    impl<T: SetupWatch> std::ops::Deref for Watched<T> {
+        type Target = T;
+
+        fn deref(&self) -> &T {
+            &self.value
+        }
+    }
+
+    #[cfg(feature = "replay")]
+    impl<T: SetupWatch> std::ops::DerefMut for Watched<T> {
+        fn deref_mut(&mut self) -> &mut T {
+            if let Some(watch) = &mut self.watch
+                && watch.before.is_none()
+            {
+                watch.before = Some(self.value.snapshot(&watch.context));
+            }
+            &mut self.value
+        }
+    }
+
+    #[cfg(not(feature = "replay"))]
+    impl<T> std::ops::Deref for Watched<T> {
+        type Target = T;
+
+        fn deref(&self) -> &T {
+            &self.value
+        }
+    }
+
+    #[cfg(not(feature = "replay"))]
+    impl<T> std::ops::DerefMut for Watched<T> {
+        fn deref_mut(&mut self) -> &mut T {
+            &mut self.value
+        }
+    }
+}
+
 /// Hard ceiling for the recursion limit, so that a large
 /// `CMAKE_MAXIMUM_RECURSION_DEPTH` can not exhaust the native stack.
 pub const HARD_RECURSION_CEILING: u32 = 20_000;
@@ -501,14 +704,14 @@ pub const DEFAULT_LIST_FILE_NAME: &str = "CMakeLists.txt";
 pub struct Interp {
     config: InterpConfig,
     /// Project model: cache, global state, and the directory/target arenas.
-    project: ProjectModel,
+    project: Watched<ProjectModel>,
     /// The root directory frame (script mode, or the top-level `CMakeLists.txt`).
     root_frame: DirFrame,
     /// Active subdirectory frames (`add_subdirectory()`), innermost last.
     dir_stack: Vec<DirFrame>,
     registry: Arc<Registry>,
     /// User-defined commands and renamed (`_name`) previous definitions.
-    scripted: IndexMap<BString, Command, util::FxBuildHasher>,
+    scripted: Watched<CommandTable>,
     vars: VarStack,
     policies: LayeredStack<PolicyMap>,
     diags: LayeredStack<DiagState>,
@@ -576,6 +779,14 @@ pub struct Interp {
     command_end: usize,
     call_frames: Vec<Option<CallSiteFrame>>,
     foreach_frames: Vec<flow::ForeachFrame>,
+    /// Active `if`/`while`/`block`/`foreach` bodies, innermost last.
+    flow_frames: Vec<flow::FlowFrame>,
+    /// Number of foreground `try_compile` probes so far ([`Cx::note_probe`]).
+    probe_epoch: u64,
+    /// A [`ProbeCallReturnHook`] call is running.
+    in_probe_hook: bool,
+    /// State of a shadow interpreter ([`Interp::run_dry`]). `None` in the foreground.
+    dry_run: Option<Box<dry_run::DryRunState>>,
     session_data: services::SessionData,
     /// Mirrored from `session_data` to avoid per-command `BTreeMap<TypeId>` lookups.
     hermetic: Option<hermetic::HermeticContext>,
@@ -670,7 +881,7 @@ impl Interp {
             stop_reason: None,
             steps: 0,
             config,
-            project,
+            project: Watched::new(project),
             root_frame: DirFrame {
                 id: DirId::ROOT,
                 trace_base: 0,
@@ -678,7 +889,7 @@ impl Interp {
             },
             dir_stack: Vec::new(),
             registry,
-            scripted: IndexMap::default(),
+            scripted: Watched::new(CommandTable::default()),
             vars: VarStack::default(),
             policies: LayeredStack::new(PolicyMap::default()),
             diags: LayeredStack::new(diag_state),
@@ -730,6 +941,10 @@ impl Interp {
             command_end: 0,
             call_frames: Vec::new(),
             foreach_frames: Vec::new(),
+            flow_frames: Vec::new(),
+            probe_epoch: 0,
+            in_probe_hook: false,
+            dry_run: None,
             session_data: services::SessionData::default(),
             hermetic: None,
             hermetic_sources: None,

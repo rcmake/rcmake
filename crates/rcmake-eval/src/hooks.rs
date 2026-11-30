@@ -64,10 +64,25 @@ impl WatchAccess {
     }
 }
 
+/// Callback that runs when a user `function()` or `macro()` call returns after a
+/// foreground `try_compile` probe ran during the call.
+///
+/// The hook runs after the call finished, so the caller's variables are exact: an
+/// append to a flags variable after the probe already happened. The hook does not
+/// run when the call failed, after a fatal error, inside a shadow interpreter
+/// ([`crate::Interp::run_dry`]), or while another hook call runs.
+pub trait ProbeCallReturnHook: Send + Sync {
+    /// Handle the return of the call at `frame`. A probe (see
+    /// [`crate::Cx::note_probe`]) ran after the call started.
+    fn probe_call_returned(&self, cx: &mut crate::Cx<'_>, frame: &crate::CallSiteFrame);
+}
+
 #[derive(Default)]
 pub(crate) struct Hooks {
     /// Variable watches by variable name.
     pub(crate) watches: BTreeMap<BString, Vec<Watch>>,
+    /// Hook for the return of a call that ran a probe.
+    pub(crate) probe_return: Option<Arc<dyn ProbeCallReturnHook>>,
     next_watch_id: u64,
     pub(crate) next_defer_id: u64,
     pub(crate) running_deferred: bool,
@@ -359,6 +374,9 @@ impl Interp {
 
     /// Report the fatal error for a write that would pass the live variable budget.
     pub(crate) fn report_variable_budget(&mut self) {
+        if let Some(dry) = &mut self.dry_run {
+            dry.budget_hit = true;
+        }
         if !self.fatal {
             let limit = self.config.limits.max_live_variable_bytes;
             self.error_here(

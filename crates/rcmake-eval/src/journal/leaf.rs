@@ -24,8 +24,6 @@ mod codec_tests;
 mod install;
 pub(crate) mod shape;
 
-pub(super) use install::earlier_install_property;
-
 pub(crate) const REPLAY_LINK_CHECK: &[u8] = b"\0rcmake-check-links";
 
 const COMMANDS: &[&[u8]] = &[

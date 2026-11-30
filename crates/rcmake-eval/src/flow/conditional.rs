@@ -51,7 +51,9 @@ impl Interp {
             return Ok(Err(e));
         }
         self.check_block_end(code, i, &[]);
-        let result = self.run_if_branches(code, i, end, truth);
+        let result = self.with_flow_frame(code, i, super::FlowFrameKind::If, |this| {
+            this.run_if_branches(code, i, end, truth)
+        });
         self.trace_unframed(code, end);
         Ok(result)
     }
@@ -116,7 +118,10 @@ impl Interp {
         if let Some(top) = self.loop_blocks.last_mut() {
             *top += 1;
         }
-        let result = self.run_while(code, i, end, cmd);
+        let result =
+            self.with_flow_frame(code, i, super::FlowFrameKind::While { head: i }, |this| {
+                this.run_while(code, i, end, cmd)
+            });
         if let Some(top) = self.loop_blocks.last_mut() {
             *top = top.saturating_sub(1);
         }

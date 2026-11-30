@@ -209,7 +209,6 @@ fn property_prefix(index: usize) -> String {
     format!("_RCMAKE_INSTALL_{index}_")
 }
 
-const INSTALL_PREFIX: &[u8] = b"_RCMAKE_INSTALL_";
 const TARGET_FIELDS: &[&[u8]] = &[
     b"PUBLIC_HEADER",
     b"PRIVATE_HEADER",
@@ -235,18 +234,6 @@ fn target_field(field: &[u8]) -> Option<(&[u8], usize)> {
         let id = field.strip_prefix(key)?.strip_prefix(b"_")?;
         Some((key, index(id)?))
     })
-}
-
-pub(in crate::journal) fn earlier_install_property(name: &[u8], count: usize) -> bool {
-    let Some(suffix) = name.strip_prefix(INSTALL_PREFIX) else {
-        return false;
-    };
-    let mut parts = suffix.splitn(2, |byte| *byte == b'_');
-    let (Some(rule), Some(field)) = (parts.next(), parts.next()) else {
-        return false;
-    };
-    index(rule).is_some_and(|rule| rule < count)
-        && (simple_field(field) || target_field(field).is_some())
 }
 
 impl Installs {

@@ -26,6 +26,8 @@ pub(super) struct NativeSession {
     build: PathBuf,
     snapshot: PathBuf,
     pending: Option<Vec<u8>>,
+    /// The setup key sidecar of a measured configure, published with `pending`.
+    setup_keys: Option<Vec<u8>>,
     report: Option<BString>,
     prelude_report: Option<BString>,
     measure: bool,
@@ -90,6 +92,7 @@ impl NativeSession {
             build: build.to_owned(),
             snapshot,
             pending: None,
+            setup_keys: None,
             report: None,
             prelude_report: None,
             measure,
@@ -154,6 +157,7 @@ impl NativeSession {
     ) -> RunOutcome {
         if self.measure {
             interp.track_executed_listfiles();
+            interp.set_replay_measure(true);
         }
         if let Some(memo) = &self.memo {
             memo.clear();
@@ -198,9 +202,11 @@ impl NativeSession {
             let (outcome, pending) =
                 interp.configure_incremental(source, build, preloads, cached.as_deref());
             self.pending = pending;
+            self.setup_keys = interp.take_replay_setup_keys();
             outcome
         } else {
             self.pending = None;
+            self.setup_keys = None;
             interp.run_configure(source, build, preloads)
         }
     }
@@ -246,8 +252,20 @@ impl NativeSession {
             probe.finish_pool(complete);
         }
         fetch_result?;
-        if complete && let Some(bytes) = self.pending.take() {
-            publish(self.base.as_ref(), &self.build, &self.snapshot, &bytes);
+        if complete
+            && let Some(bytes) = self.pending.take()
+            && publish(self.base.as_ref(), &self.build, &self.snapshot, &bytes)
+        {
+            // The sidecar names the keys of the checkpoints of the published manifest.
+            // An old sidecar would name the keys of another manifest.
+            let sidecar = self.snapshot.with_file_name(SETUP_KEYS_FILE);
+            let published = self
+                .setup_keys
+                .take()
+                .is_some_and(|keys| publish(self.base.as_ref(), &self.build, &sidecar, &keys));
+            if !published {
+                remove_published(self.base.as_ref(), &self.build, &sidecar);
+            }
         }
         if complete
             && let Some(queries) = self.platform_queries.get()
@@ -307,28 +325,52 @@ fn replay_report(interp: &Interp) -> BString {
     let miss = interp
         .replay_setup_miss()
         .map_or(Value::Null, |reason| Value::String(reason.into()));
+    let miss_key = interp
+        .replay_setup_miss_key()
+        .map_or(Value::Null, |key| Value::String(key.into()));
     write_compact(&Value::Object(BTreeMap::from([
         ("version".into(), Value::UInt(1)),
         ("executed".into(), paths(executed)),
         ("replayed".into(), paths(replayed)),
         ("setup_miss".into(), miss),
+        ("setup_miss_key".into(), miss_key),
         ("setup_sources".into(), paths(setup)),
     ])))
 }
 
-fn publish(host: &dyn Host, build_root: &Path, file: &Path, bytes: &[u8]) {
+/// File name of the setup key sidecar of a measured configure, next to the replay
+/// manifest.
+const SETUP_KEYS_FILE: &str = "setup-keys.v1.bin";
+
+/// Write `bytes` to `file` below `build_root` through a new staged file and a rename.
+/// Return `true` when `file` holds `bytes`.
+fn publish(host: &dyn Host, build_root: &Path, file: &Path, bytes: &[u8]) -> bool {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let Some(target) =
         super::super::platform_queries::verified_cache_path(host, build_root, file, true)
     else {
-        return;
+        return false;
     };
-    let Some(dir) = target.parent() else { return };
+    let Some(dir) = target.parent() else {
+        return false;
+    };
     let suffix = NEXT.fetch_add(1, Ordering::Relaxed);
     let staged = dir.join(format!(".configure-{}-{suffix:x}", host.system().pid));
-    if host.write(&staged, bytes, WriteMode::CreateNew).is_ok()
-        && (host.set_permissions(&staged, 0o600).is_err() || host.rename(&staged, &target).is_err())
-    {
+    if host.write(&staged, bytes, WriteMode::CreateNew).is_err() {
+        return false;
+    }
+    if host.set_permissions(&staged, 0o600).is_err() || host.rename(&staged, &target).is_err() {
         let _ = host.remove_file(&staged);
+        return false;
+    }
+    true
+}
+
+/// Remove `file` below `build_root`. A symbolic link is removed, not its target.
+fn remove_published(host: &dyn Host, build_root: &Path, file: &Path) {
+    if let Some(target) =
+        super::super::platform_queries::verified_cache_path(host, build_root, file, false)
+    {
+        let _ = host.remove_file(&target);
     }
 }

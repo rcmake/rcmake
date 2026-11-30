@@ -164,7 +164,21 @@ impl Interp {
             return Err(CmdError::Reported);
         };
         self.check_block_end(code, i, &[]);
+        let result = self.with_flow_frame(code, i, super::FlowFrameKind::Block, |this| {
+            this.run_block(code, i, end, plan)
+        });
+        self.trace_unframed(code, end);
+        Ok(result)
+    }
 
+    /// Run the body of the `block()` at `i` in the scopes of `plan`.
+    fn run_block(
+        &mut self,
+        code: &Code,
+        i: usize,
+        end: usize,
+        plan: BlockPlan,
+    ) -> crate::CmdResult {
         if plan.variables {
             self.push_snapshot();
             self.push_variable_boundary(None);
@@ -197,7 +211,6 @@ impl Interp {
             self.pop_snapshot(report);
             self.vars.pop();
         }
-        self.trace_unframed(code, end);
-        Ok(result)
+        result
     }
 }

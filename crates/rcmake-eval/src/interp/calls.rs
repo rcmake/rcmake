@@ -189,15 +189,7 @@ impl Interp {
         if !self.admit_call_arguments(u, args, true) {
             return Err(CmdError::Reported);
         }
-        let call_site = self
-            .cur_cmd
-            .as_ref()
-            .map(|(cmds, index)| crate::CallSiteFrame {
-                cmds: Arc::clone(cmds),
-                index: *index,
-                end: self.command_end,
-                scope_depth: self.vars.depth(),
-            });
+        let call_site = self.call_site(&u.body.cmds, crate::UserCommandKind::Function);
         self.call_frames.push(call_site);
         self.push_call_scope(u, true);
 
@@ -214,8 +206,55 @@ impl Interp {
         }
         let report = result.is_ok() && !self.fatal;
         self.pop_call_scope(true, report);
-        self.call_frames.pop();
+        let frame = self.call_frames.pop().flatten();
+        if result.is_ok() {
+            self.notify_probe_call_return(frame.as_ref());
+        }
         result.map(|_| Flow::Normal)
+    }
+
+    /// The call site of a call to a command of `kind` with body `body`: the current
+    /// command, its active sequence, and the current scope and probe epoch.
+    fn call_site(
+        &self,
+        body: &Arc<[CommandInvocation]>,
+        kind: crate::UserCommandKind,
+    ) -> Option<crate::CallSiteFrame> {
+        let (cmds, index) = self.cur_cmd.as_ref()?;
+        Some(crate::CallSiteFrame {
+            cmds: Arc::clone(cmds),
+            index: *index,
+            end: self.command_end,
+            scope_depth: self.vars.depth(),
+            probe_epoch_at_entry: self.probe_epoch,
+            file: self
+                .bt
+                .top()
+                .map_or_else(|| Arc::from(&b""[..]), |frame| Arc::clone(&frame.file)),
+            body: Arc::clone(body),
+            kind,
+        })
+    }
+
+    /// Run the [`crate::ProbeCallReturnHook`] for a call that returned successfully, if a
+    /// foreground probe ran during the call.
+    fn notify_probe_call_return(&mut self, frame: Option<&crate::CallSiteFrame>) {
+        let Some(frame) = frame else {
+            return;
+        };
+        if self.fatal
+            || self.dry_run.is_some()
+            || self.in_probe_hook
+            || self.probe_epoch == frame.probe_epoch_at_entry
+        {
+            return;
+        }
+        let Some(hook) = self.hooks.probe_return.clone() else {
+            return;
+        };
+        self.in_probe_hook = true;
+        hook.probe_call_returned(&mut self.cx(), frame);
+        self.in_probe_hook = false;
     }
 
     /// `cmMakefile::CheckCMP0219`.
@@ -433,23 +472,21 @@ impl Interp {
         }
         let body = u.body.with_cmds(cmds);
 
-        let call_site = self
-            .cur_cmd
-            .as_ref()
-            .map(|(cmds, index)| crate::CallSiteFrame {
-                cmds: Arc::clone(cmds),
-                index: *index,
-                end: self.command_end,
-                scope_depth: self.vars.depth(),
-            });
+        let call_site = self.call_site(&body.cmds, crate::UserCommandKind::Macro);
         self.call_frames.push(call_site);
         self.push_call_scope(u, false);
         let result = self.run_code(&body, 0, body.len(), BodyMode::Macro);
         let report = result.is_ok() && !self.fatal;
         self.pop_call_scope(false, report);
-        self.call_frames.pop();
+        let frame = self.call_frames.pop().flatten();
         drop(body);
         self.release_temp(reserved);
+        // A `break()`, `continue()`, or `return()` in a macro body acts on the caller:
+        // the call site does not continue with its next command, so no continuation
+        // from the call site is known.
+        if matches!(result, Ok(Flow::Normal)) {
+            self.notify_probe_call_return(frame.as_ref());
+        }
         result
     }
 }

@@ -18,6 +18,21 @@ use crate::{
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+thread_local! {
+    /// How often this thread digested the current state of each domain.
+    static DIGESTED: std::cell::RefCell<BTreeMap<&'static str, usize>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// Count one digest of the current state of `domain` on this thread.
+pub(super) fn note_digested(domain: &'static str) {
+    DIGESTED.with(|counts| *counts.borrow_mut().entry(domain).or_default() += 1);
+}
+
+fn digested(domain: &str) -> usize {
+    DIGESTED.with(|counts| counts.borrow().get(domain).copied().unwrap_or(0))
+}
+
 fn set(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
     let [name, values @ ..] = args else {
         return Err(CmdError::status("Missing variable name."));
@@ -45,6 +60,41 @@ fn cache(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
         },
     );
     Ok(Flow::Normal)
+}
+
+/// `cache_init(NAME VALUE)`: write an internal cache entry only if it does not exist,
+/// like `set(NAME VALUE CACHE STRING "")` without `FORCE`.
+fn cache_init(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
+    let [name, _] = args else {
+        return Err(CmdError::status("Expected a name and a value."));
+    };
+    if cx.project().cache.get(&name.value).is_none() {
+        cache(cx, args)?;
+    }
+    Ok(Flow::Normal)
+}
+
+/// `gprop(NAME VALUE)`: set a global property.
+fn gprop(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
+    let [name, value] = args else {
+        return Err(CmdError::status("Expected a name and a value."));
+    };
+    cx.project()
+        .global
+        .props
+        .set(name.value.clone(), value.value.clone());
+    Ok(Flow::Normal)
+}
+
+/// `late_setup(FILE)`: include `FILE` in a setup span, like `enable_language()`.
+fn late_setup(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
+    let [file] = args else {
+        return Err(CmdError::status("Missing file."));
+    };
+    cx.begin_replay_setup();
+    let result = cx.include_file(&path::to_native(&file.value), IncludeOptions::default());
+    cx.end_replay_setup(result.is_ok());
+    result
 }
 
 fn subdirectory(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
@@ -107,6 +157,9 @@ fn register(registry: &mut Registry) {
     let flags = CmdFlags { scriptable: true };
     registry.add("set", set, flags);
     registry.add("cache", cache, flags);
+    registry.add("cache_init", cache_init, flags);
+    registry.add("gprop", gprop, flags);
+    registry.add("late_setup", late_setup, flags);
     registry.add("add_subdirectory", subdirectory, flags);
     registry.add("add_library", add_library, flags);
     registry.add("project", project, flags);
@@ -382,7 +435,7 @@ fn corrupt_manifests_and_setup_records_never_panic() -> TestResult {
         allow_comments: false,
         dup_keys_last_wins: false,
     };
-    let newer = text.replace("\"version\":1", "\"version\":2");
+    let newer = text.replace("\"version\":2", "\"version\":3");
     assert!(SetupRecord::from_json(&rcmake_json::parse(newer.as_bytes(), &options)?).is_err());
 
     // Flip, truncate, and replace bytes. Decoding returns a manifest or an error.
@@ -441,7 +494,16 @@ fn setup_decode_rejects_records_beyond_the_writer_limits() -> TestResult {
     let full = SetupRecord {
         cache: ledger(MAX_LEDGER),
         env: ledger(MAX_LEDGER),
-        checkpoints: vec![Vec::new(), Vec::new()],
+        checkpoints: vec![
+            Checkpoint {
+                kind: CheckpointKind::Full,
+                domains: Vec::new(),
+            },
+            Checkpoint {
+                kind: CheckpointKind::Delta,
+                domains: Vec::new(),
+            },
+        ],
         determined: vec![true, false],
         ..SetupRecord::default()
     };
@@ -773,5 +835,494 @@ fn a_command_query_in_a_leaf_sees_a_new_stock_definition() -> TestResult {
     let (warm, _, _) = fixture.run(cold.as_deref());
     let (_, hits, miss) = fixture.run(warm.as_deref());
     assert_eq!((hits, miss), (1, None));
+    Ok(())
+}
+
+/// Lists with a late setup span: a leaf runs after `project()` and before the span,
+/// and `STAMP_VALUE` changes in each configure, like a `string(TIMESTAMP)` result.
+const LATE_LISTS: &str = "set(TOOLCHAIN /work/tc.cmake)\nproject(P)\nset(STAMP_VALUE $ENV{STAMP})\n\
+                          BEFORE\nadd_subdirectory(mid)\nlate_setup(/work/lang.cmake)\n\
+                          add_subdirectory(late)\n";
+
+/// A fixture with [`LATE_LISTS`]. `before` replaces `BEFORE`, and `lang` is the file
+/// of the late setup span.
+fn late_fixture(before: &str, lang: &str) -> Result<Fixture, Box<dyn std::error::Error>> {
+    let fixture = Fixture::new(&LATE_LISTS.replace("BEFORE", before))?;
+    fixture.file("src/mid/CMakeLists.txt", "add_library(mid STATIC mid.c)\n")?;
+    fixture.file("lang.cmake", lang)?;
+    Ok(fixture)
+}
+
+impl Fixture {
+    /// Configure once with `STAMP` set to `stamp`. In a measured configure, also
+    /// return the miss key.
+    fn run_stamped(
+        &self,
+        manifest: Option<&[u8]>,
+        stamp: &str,
+        measure: bool,
+    ) -> (Option<Vec<u8>>, u64, Option<String>, Option<String>) {
+        self.host.env_set(b"STAMP", Some(stamp.as_bytes()));
+        let mut interp = self.interp();
+        interp.set_replay_measure(measure);
+        let record = self.run_with(&mut interp, manifest);
+        // Publish the sidecar with the manifest, like the native configure session.
+        let keys = interp.take_replay_setup_keys();
+        assert_eq!(keys.is_some(), measure && record.is_some());
+        if record.is_some() {
+            let sidecar = self.root.join("build").join(SIDECAR_PATH);
+            match keys {
+                Some(keys) => {
+                    if let Some(dir) = sidecar.parent() {
+                        let _ = self.host.create_dir_all(dir);
+                    }
+                    let _ = self
+                        .host
+                        .write(&sidecar, &keys, rcmake_host::WriteMode::Truncate);
+                }
+                None => {
+                    let _ = self.host.remove_file(&sidecar);
+                }
+            }
+        }
+        let miss = interp.replay_setup_miss().map(str::to_owned);
+        let key = interp.replay_setup_miss_key().map(str::to_owned);
+        (record, interp.replay_hits(), miss, key)
+    }
+}
+
+#[test]
+fn an_engine_ledger_timestamp_before_and_inside_a_late_span_keeps_replay() -> TestResult {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    // `file(GENERATE CONTENT "${stamp}")` records the content in a global property.
+    let fixture = late_fixture(
+        "gprop(_RCMAKE_FILE_GENERATE_0_ARG3 ${STAMP_VALUE})",
+        "gprop(_RCMAKE_FILE_GENERATE_1_ARG3 ${STAMP_VALUE})\nset(CMAKE_LANG_FLAG 1)\n",
+    )?;
+    let (cold, _, _, _) = fixture.run_stamped(None, "1", false);
+    let (warm, hits, miss, _) = fixture.run_stamped(cold.as_deref(), "2", false);
+    assert_eq!((hits, miss), (2, None));
+    let (_, hits, miss, _) = fixture.run_stamped(warm.as_deref(), "3", false);
+    assert_eq!((hits, miss), (2, None));
+    let manifest = ConfigureSnapshot::<Regions>::decode(&warm.ok_or("missing manifest")?)?;
+    let setup = manifest.model.setup.ok_or("missing setup record")?;
+    let kinds: Vec<_> = setup.checkpoints.iter().map(|c| c.kind).collect();
+    assert_eq!(kinds, [CheckpointKind::Full, CheckpointKind::Delta]);
+    Ok(())
+}
+
+#[test]
+fn a_late_span_compares_only_its_own_changes() -> TestResult {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    // A normal global property changes before the late span. The leaves that read
+    // global properties run live, but setup allows replay.
+    let fixture = late_fixture(
+        "gprop(USER_STAMP ${STAMP_VALUE})",
+        "set(CMAKE_LANG_FLAG 1)\n",
+    )?;
+    let (cold, _, _, _) = fixture.run_stamped(None, "1", false);
+    let (warm, _, miss, _) = fixture.run_stamped(cold.as_deref(), "2", false);
+    assert_eq!(miss, None);
+    let (_, _, miss, _) = fixture.run_stamped(warm.as_deref(), "3", false);
+    assert_eq!(miss, None);
+    // A value that the late span itself writes still gates replay.
+    let fixture = late_fixture(
+        "gprop(USER_STAMP ${STAMP_VALUE})",
+        "gprop(LANG_STAMP ${STAMP_VALUE})\n",
+    )?;
+    let (cold, _, _, _) = fixture.run_stamped(None, "1", false);
+    let (warm, _, _, _) = fixture.run_stamped(cold.as_deref(), "1", false);
+    let (_, hits, miss, _) = fixture.run_stamped(warm.as_deref(), "2", false);
+    assert_eq!((hits, miss.as_deref()), (0, Some("checkpoint 1 global")));
+    // Without a listfile region between `project()` and the span, the span takes a
+    // full checkpoint.
+    let fixture = Fixture::new(
+        "set(TOOLCHAIN /work/tc.cmake)\nproject(P)\ngprop(USER_STAMP $ENV{STAMP})\n\
+         late_setup(/work/lang.cmake)\nadd_subdirectory(late)\n",
+    )?;
+    fixture.file("lang.cmake", "set(CMAKE_LANG_FLAG 1)\n")?;
+    let (cold, _, _, _) = fixture.run_stamped(None, "1", false);
+    let (warm, _, _, _) = fixture.run_stamped(cold.as_deref(), "1", false);
+    let (_, _, miss, _) = fixture.run_stamped(warm.as_deref(), "2", false);
+    assert_eq!(miss.as_deref(), Some("checkpoint 1 global"));
+    Ok(())
+}
+
+#[test]
+fn a_cache_entry_forced_after_project_replays_and_an_edit_still_misses() -> TestResult {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    // Setup initializes the entry, and the project forces another value later.
+    let fixture =
+        Fixture::new(&LISTS.replace("project(P)\n", "project(P)\ncache(QT_FLAGS forced)\n"))?;
+    fixture.file("tc.cmake", "cache_init(QT_FLAGS default)\n")?;
+    let run = |manifest: Option<&[u8]>, saved: &rcmake_model::Cache, edit: Option<&str>| {
+        let mut interp = fixture.interp();
+        let mut inputs = ReplaySetupInputs::new();
+        inputs.loaded_cache(saved);
+        interp.add_session_data(inputs);
+        interp.project.cache = saved.clone();
+        if let Some(value) = edit {
+            interp.project.cache.insert(
+                "QT_FLAGS".into(),
+                CacheEntry {
+                    value: value.into(),
+                    ty: CacheType::Internal,
+                    help: BString::default(),
+                    advanced: false,
+                    props: Default::default(),
+                },
+            );
+        }
+        let record = fixture.run_with(&mut interp, manifest);
+        let miss = interp.replay_setup_miss().map(str::to_owned);
+        (
+            record,
+            interp.replay_hits(),
+            miss,
+            interp.project.cache.clone(),
+        )
+    };
+    let (cold, _, _, saved) = run(None, &rcmake_model::Cache::default(), None);
+    assert_eq!(
+        saved.get(b"QT_FLAGS").map(|entry| entry.value.clone()),
+        Some("forced".into())
+    );
+    // The first warm configure loads the forced value.
+    let (warm, hits, miss, saved) = run(cold.as_deref(), &saved, None);
+    assert_eq!((hits, miss), (1, None));
+    let (_, hits, miss, _) = run(warm.as_deref(), &saved, None);
+    assert_eq!((hits, miss), (1, None));
+    // An edit of the saved cache and a command-line edit still miss.
+    let mut edited = saved.clone();
+    if let Some(entry) = edited.get_mut(b"QT_FLAGS") {
+        entry.value = "edited".into();
+    }
+    let (_, hits, miss, _) = run(warm.as_deref(), &edited, None);
+    assert_eq!((hits, miss.as_deref()), (0, Some("cache QT_FLAGS")));
+    let (_, hits, miss, _) = run(warm.as_deref(), &saved, Some("cli"));
+    assert_eq!((hits, miss.as_deref()), (0, Some("cache QT_FLAGS")));
+    // The same check holds for a manifest from the cold configure.
+    let (_, hits, miss, _) = run(cold.as_deref(), &edited, None);
+    assert_eq!((hits, miss.as_deref()), (0, Some("cache QT_FLAGS")));
+    Ok(())
+}
+
+#[test]
+fn a_measured_checkpoint_miss_names_the_first_differing_key() -> TestResult {
+    if cfg!(windows) {
+        return Ok(());
+    }
+    let fixture = late_fixture("", "gprop(LANG_STAMP ${STAMP_VALUE})\n")?;
+    fixture.file("tc.cmake", "set(CMAKE_TC_FLAG 1)\nset(CMAKE_TC_OLD 1)\n")?;
+    let (cold, _, _, _) = fixture.run_stamped(None, "1", true);
+    let (warm, _, miss, key) = fixture.run_stamped(cold.as_deref(), "1", true);
+    assert_eq!((miss, key), (None, None));
+    let sidecar = fixture.root.join("build").join(SIDECAR_PATH);
+    assert!(fixture.host.metadata(&sidecar, Follow::No).is_ok());
+    let cases = [
+        (
+            "set(CMAKE_TC_FLAG 2)\nset(CMAKE_TC_OLD 1)\n",
+            "1",
+            "checkpoint 0 variables CMAKE_TC_FLAG changed",
+        ),
+        (
+            "set(CMAKE_TC_FLAG 1)\nset(CMAKE_TC_OLD 1)\nset(CMAKE_TC_NEW 1)\n",
+            "1",
+            "checkpoint 0 variables CMAKE_TC_NEW added",
+        ),
+        (
+            "set(CMAKE_TC_FLAG 1)\n",
+            "1",
+            "checkpoint 0 variables CMAKE_TC_OLD removed",
+        ),
+        (
+            "set(CMAKE_TC_FLAG 1)\nset(CMAKE_TC_OLD 1)\n",
+            "2",
+            "checkpoint 1 global prop:LANG_STAMP changed",
+        ),
+    ];
+    for (toolchain, stamp, expected) in cases {
+        // Each case compares with the sidecar of a configure of the base files.
+        fixture.file("tc.cmake", "set(CMAKE_TC_FLAG 1)\nset(CMAKE_TC_OLD 1)\n")?;
+        let (base, _, miss, _) = fixture.run_stamped(warm.as_deref(), "1", true);
+        assert_eq!(miss, None);
+        fixture.file("tc.cmake", toolchain)?;
+        let (_, _, miss, key) = fixture.run_stamped(base.as_deref(), stamp, true);
+        assert_eq!(miss.as_deref(), Some(expected));
+        let suffix = expected.splitn(4, ' ').nth(3).map(str::to_owned);
+        assert_eq!(key, suffix, "{expected}");
+    }
+    // Without measure, the miss keeps the domain form.
+    let (_, _, miss, key) = fixture.run_stamped(warm.as_deref(), "2", false);
+    assert_eq!((miss.as_deref(), key), (Some("checkpoint 1 global"), None));
+    Ok(())
+}
+
+#[test]
+fn key_differences_and_the_sidecar_codec_are_exact() -> TestResult {
+    let digest = |text: &str| JournalDigest::hash(text.as_bytes());
+    let list = |items: &[(&str, &str)]| -> Vec<(BString, JournalDigest)> {
+        let mut keys: Vec<_> = items
+            .iter()
+            .map(|(key, value)| (BString::from(*key), digest(value)))
+            .collect();
+        keys.sort_unstable();
+        keys
+    };
+    let base = list(&[("a", "1"), ("b", "1"), ("c", "1")]);
+    assert_eq!(first_difference(&base, &base), None);
+    assert_eq!(
+        first_difference(&base, &list(&[("a", "1"), ("b", "2"), ("c", "1")])),
+        Some(("b".into(), KeyChange::Changed))
+    );
+    assert_eq!(
+        first_difference(&base, &list(&[("a", "1"), ("c", "1")])),
+        Some(("b".into(), KeyChange::Removed))
+    );
+    assert_eq!(
+        first_difference(
+            &base,
+            &list(&[("a", "1"), ("b", "1"), ("bb", "1"), ("c", "1")])
+        ),
+        Some(("bb".into(), KeyChange::Added))
+    );
+    // Insertion order does not change a domain digest.
+    let forward = DomainKeys::new("global", list(&[("x", "1"), ("y", "2")]));
+    let mut reversed = list(&[("x", "1"), ("y", "2")]);
+    reversed.reverse();
+    assert_eq!(
+        forward.digest(),
+        DomainKeys::new("global", reversed).digest()
+    );
+    // A delta holds only the changed keys.
+    let end = DomainKeys::new("global", list(&[("x", "1"), ("y", "3"), ("z", "1")]));
+    let delta = DomainKeys::delta(&forward, &end);
+    let names: Vec<_> = delta.keys.iter().map(|(key, _)| key.clone()).collect();
+    assert_eq!(names, [BString::from("y"), BString::from("z")]);
+    assert!(DomainKeys::delta(&forward, &forward).keys.is_empty());
+    // The sidecar round-trips and rejects every truncation.
+    let checkpoints = vec![vec![forward.clone(), end.clone()], vec![delta]];
+    let bytes = encode_sidecar(&checkpoints).ok_or("encode failed")?;
+    assert_eq!(decode_sidecar(&bytes), Some(checkpoints));
+    for len in 0..bytes.len() {
+        assert_eq!(decode_sidecar(bytes.get(..len).unwrap_or_default()), None);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_crafted_sidecar_count_is_rejected_before_any_allocation() {
+    let mut bytes = SIDECAR_MAGIC.to_vec();
+    // One checkpoint with one domain that claims `u32::MAX` keys, then no keys.
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(decode_sidecar(&bytes), None);
+    // A count that fits the remaining bytes but not at the smallest key size.
+    let mut bytes = SIDECAR_MAGIC.to_vec();
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(&2_u32.to_le_bytes());
+    bytes.extend_from_slice(&[0; 40]);
+    assert_eq!(decode_sidecar(&bytes), None);
+    // More domains than exist, and more checkpoints than the bytes can hold.
+    let mut bytes = SIDECAR_MAGIC.to_vec();
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.extend_from_slice(&9_u32.to_le_bytes());
+    bytes.extend_from_slice(&[0; 9 * 5]);
+    assert_eq!(decode_sidecar(&bytes), None);
+    let mut bytes = SIDECAR_MAGIC.to_vec();
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    assert_eq!(decode_sidecar(&bytes), None);
+    // An input above the size limit is rejected at entry.
+    let mut huge = SIDECAR_MAGIC.to_vec();
+    huge.resize(MAX_SIDECAR_BYTES + 1, 0);
+    assert_eq!(decode_sidecar(&huge), None);
+}
+
+#[test]
+fn engine_ledger_prefixes_need_their_separator() {
+    assert!(is_engine_ledger_prop(b"_RCMAKE_FILE_GENERATE_COUNT"));
+    assert!(is_engine_ledger_prop(b"_RCMAKE_INSTALL_0_ARG1"));
+    assert!(is_engine_ledger_prop(
+        b"_RCMAKE_RUNTIME_DEPENDENCY_SET_0_ARG0"
+    ));
+    assert!(!is_engine_ledger_prop(b"_RCMAKE_FILE_GENERATED_STAMP"));
+    assert!(!is_engine_ledger_prop(b"_RCMAKE_BUILD_EXPORTS"));
+    assert!(!is_engine_ledger_prop(b"_RCMAKE_PACKAGE_EXPORTER"));
+}
+
+#[test]
+fn the_final_cache_ledger_holds_only_changed_present_entries() -> TestResult {
+    let fixture = Fixture::new(LISTS)?;
+    let interp = fixture.interp();
+    let mut session = SetupSession::start(
+        &interp,
+        fixture.host.clone(),
+        JournalDigest::hash(b"options"),
+        &[],
+        None,
+        None,
+    );
+    let digest = |value: &str| {
+        ledger_digest(&CacheEntry {
+            value: value.into(),
+            ty: CacheType::Internal,
+            help: BString::default(),
+            advanced: false,
+            props: Default::default(),
+        })
+    };
+    session.record.cache = vec![
+        (b"SAME".to_vec(), Some(digest("1"))),
+        (b"FORCED".to_vec(), Some(digest("1"))),
+        (b"REMOVED".to_vec(), Some(digest("1"))),
+        (b"ADDED".to_vec(), None),
+    ];
+    let mut cache = rcmake_model::Cache::default();
+    for (name, value) in [("SAME", "1"), ("FORCED", "2"), ("ADDED", "3")] {
+        cache.insert(
+            name.into(),
+            CacheEntry {
+                value: value.into(),
+                ty: CacheType::Internal,
+                help: BString::default(),
+                advanced: false,
+                props: Default::default(),
+            },
+        );
+    }
+    let record = session.finish(&cache).ok_or("missing record")?;
+    assert_eq!(
+        record.cache_final,
+        vec![
+            (b"FORCED".to_vec(), Some(digest("2"))),
+            (b"ADDED".to_vec(), Some(digest("3"))),
+        ]
+    );
+    Ok(())
+}
+
+/// One state change of a late setup span, and the domain that it changes.
+type Change = (&'static str, fn(&mut Interp));
+
+#[test]
+fn a_late_span_digests_only_the_domains_that_it_changes() -> TestResult {
+    let fixture = Fixture::new(LISTS)?;
+    let mut interp = fixture.interp();
+    let mut session = SetupSession::start(
+        &interp,
+        fixture.host.clone(),
+        JournalDigest::hash(b"options"),
+        &[],
+        None,
+        None,
+    );
+    session.complete = true;
+    session.late = true;
+    interp.replay.setup = Some(session);
+    let changes: [Change; 9] = [
+        ("", |interp| {
+            // Reads through the watches take no snapshot.
+            let _ = interp.project.targets().count();
+            let _ = interp.scripted.len();
+        }),
+        ("variables", |interp| {
+            interp.define(b"CMAKE_LATE_FLAG", "1".into())
+        }),
+        ("policies", |interp| {
+            let _ = interp.cx().policies_mut().set(
+                rcmake_diag::PolicyId::new(124),
+                rcmake_diag::PolicyStatus::New,
+            );
+        }),
+        ("diagnostics", |interp| {
+            interp.log_level = Some(crate::LogLevel::Debug);
+        }),
+        ("global", |interp| {
+            interp
+                .project
+                .global
+                .props
+                .set("LATE_PROP".into(), "1".into());
+        }),
+        ("directories", |interp| {
+            interp
+                .project
+                .dir_mut(rcmake_model::DirId::ROOT)
+                .props
+                .set("LATE_DIR_PROP".into(), "1".into());
+        }),
+        ("targets", |interp| {
+            let target = Target::new(
+                "late_target".into(),
+                TargetKind::InterfaceLibrary,
+                rcmake_model::TargetOrigin::Normal,
+                rcmake_model::DirId::ROOT,
+                rcmake_diag::Backtrace::default(),
+                rcmake_diag::PolicyMap::default(),
+            );
+            let _ = interp.project.add_target(target);
+        }),
+        ("commands", |interp| {
+            let flags = CmdFlags { scriptable: true };
+            interp
+                .scripted
+                .insert("late_command".into(), Command::Builtin(set, flags, false));
+        }),
+        ("hooks", |interp| {
+            interp.hooks.next_defer_id = interp.hooks.next_defer_id.saturating_add(1);
+        }),
+    ];
+    let watched = ["global", "directories", "targets", "commands"];
+    for (changed, change) in changes {
+        let before = DOMAINS.map(digested);
+        interp.begin_replay_setup();
+        change(&mut interp);
+        interp.end_replay_setup(false, true);
+        let counts: Vec<usize> = DOMAINS
+            .iter()
+            .zip(before)
+            .map(|(domain, before)| digested(domain) - before)
+            .collect();
+        let setup = interp.replay.setup.as_ref().ok_or("missing setup")?;
+        assert_eq!(setup.miss(), None, "{changed}");
+        let checkpoint = setup
+            .record
+            .checkpoints
+            .last()
+            .ok_or("missing checkpoint")?;
+        assert_eq!(checkpoint.kind, CheckpointKind::Delta);
+        for (index, domain) in DOMAINS.iter().enumerate() {
+            // Only the changed domain has a delta key.
+            let empty = DomainKeys::new(domain, Vec::new()).digest();
+            let digest = checkpoint.domains.get(index).map(|(_, digest)| *digest);
+            assert_eq!(
+                digest != Some(empty),
+                *domain == changed,
+                "{changed}: {domain}"
+            );
+            // The eager domains are digested at the start and at the end. A watched
+            // domain is digested only when its part of the state changed: the three
+            // project domains share one watch.
+            let project = ["global", "directories", "targets"];
+            let digested_twice = !watched.contains(domain)
+                || *domain == changed
+                || (project.contains(domain) && project.contains(&changed));
+            let expected = if digested_twice { 2 } else { 0 };
+            assert_eq!(counts.get(index), Some(&expected), "{changed}: {domain}");
+        }
+    }
+    // No watch stays armed after a span.
+    assert!(interp.project.disarm().is_none());
+    assert!(interp.scripted.disarm().is_none());
     Ok(())
 }

@@ -19,7 +19,7 @@ use super::frame::{EncodeError, EncodeJson, JsonSink, MAX_FRAME_BYTES, encoded_s
 use super::leaf::{LocalState, Usage, Writes};
 use super::receipts::ReplayReceipts;
 use super::region::RegionPayload;
-use super::setup::{SetupRecord, SetupSession};
+use super::setup::{SetupRecord, SetupSession, is_engine_ledger_prop};
 use super::trace::JournalHasher;
 use super::{
     CacheValue, ConfigureSnapshot, EntryContext, JournalDigest, JournalEffect, JournalFileStat,
@@ -367,7 +367,13 @@ pub(crate) struct ReplayState {
     pub(crate) observations: Option<ReplayObservations>,
     pub(crate) setup: Option<SetupSession>,
     setup_miss: Option<String>,
+    setup_miss_key: Option<String>,
     setup_sources: Vec<PathBuf>,
+    /// Measured configure (`RCMAKE_MEASURE_REPLAY=1`): keep setup key lists.
+    measure: bool,
+    /// The encoded setup key sidecar of the last incremental configure, when it
+    /// gave a manifest. See [`Interp::take_replay_setup_keys`].
+    setup_keys: Option<Vec<u8>>,
 }
 
 impl ReplaySession {
@@ -483,6 +489,7 @@ impl ReplaySession {
             options,
             preloads,
             previous.as_ref().map(|frame| frame.model.setup.clone()),
+            interp.replay.measure.then_some(root.binary_dir.as_path()),
         );
         Some((
             Self {
@@ -632,7 +639,9 @@ impl Interp {
         self.replay.hits = 0;
         self.replay.replayed_listfiles.clear();
         self.replay.setup_miss = None;
+        self.replay.setup_miss_key = None;
         self.replay.setup_sources.clear();
+        self.replay.setup_keys = None;
         let started = ReplaySession::start(self, source, build, preloads, cached);
         let (session, setup) = started.map_or((None, None), |(session, setup)| {
             (Some(session), Some(setup))
@@ -640,12 +649,19 @@ impl Interp {
         self.replay.session = session;
         self.replay.setup = setup;
         let result = self.run_configure(source, build, preloads);
+        // A setup span that did not end (for example after a fatal error) leaves its
+        // watches armed. No checkpoint needs them any more.
+        let _ = self.project.disarm();
+        let _ = self.scripted.disarm();
         let session = self.replay.session.take();
         let setup = self.replay.setup.take();
+        let mut keys = None;
         if let Some(setup) = &setup {
             self.replay.setup_miss = setup.miss().map(str::to_owned);
+            self.replay.setup_miss_key = setup.miss_key().map(str::to_owned);
+            keys = setup.encoded_keys();
         }
-        let record = setup.and_then(SetupSession::finish);
+        let record = setup.and_then(|setup| setup.finish(&self.project.cache));
         if let Some(record) = &record {
             self.replay.setup_sources = record
                 .sources
@@ -658,7 +674,20 @@ impl Interp {
         } else {
             None
         };
+        if bytes.is_some() {
+            self.replay.setup_keys = keys;
+        }
         (result, bytes)
+    }
+
+    /// Take the encoded setup key sidecar of the last incremental configure. `Some`
+    /// only for a measured configure ([`Self::set_replay_measure`]) that returned a
+    /// manifest. The caller publishes the bytes to
+    /// `CMakeFiles/rcmake/setup-keys.v1.bin` together with that manifest, and removes
+    /// the old sidecar when it publishes a manifest without one, so the sidecar
+    /// always describes the published manifest.
+    pub fn take_replay_setup_keys(&mut self) -> Option<Vec<u8>> {
+        self.replay.setup_keys.take()
     }
 
     /// The reason that the last incremental configure used no recorded listfile
@@ -667,6 +696,23 @@ impl Interp {
     #[must_use]
     pub fn replay_setup_miss(&self) -> Option<&str> {
         self.replay.setup_miss.as_deref()
+    }
+
+    /// The first setup key that differs at the checkpoint miss of the last
+    /// incremental configure, as `<key> <added|removed|changed>`. Only a measured
+    /// configure ([`Self::set_replay_measure`]) with the key sidecar of an earlier
+    /// measured configure names a key.
+    #[must_use]
+    pub fn replay_setup_miss_key(&self) -> Option<&str> {
+        self.replay.setup_miss_key.as_deref()
+    }
+
+    /// Measure configure replay (`RCMAKE_MEASURE_REPLAY=1`). Each incremental
+    /// configure then reads and writes the setup key sidecar
+    /// `CMakeFiles/rcmake/setup-keys.v1.bin` in the build tree, so that a checkpoint
+    /// miss can name the first key that differs.
+    pub fn set_replay_measure(&mut self, measure: bool) {
+        self.replay.measure = measure;
     }
 
     /// The setup files of the last incremental configure: preload scripts and the
@@ -734,6 +780,9 @@ impl Interp {
         abs: &[u8],
         directory: bool,
     ) -> CmdResult {
+        if let Some(setup) = &mut self.replay.setup {
+            setup.note_region();
+        }
         let Some(mut session) = self.replay.session.take() else {
             return self.run_code(code, 0, code.len(), BodyMode::File);
         };
@@ -1414,10 +1463,9 @@ impl Interp {
                 h.field(16, current.props.get(&name)?);
             }
             for name in self.project.global.props.names() {
-                if writes.installs
-                    && writes.record_variable_reads
-                    && super::leaf::earlier_install_property(&name, self.project.installs.len())
-                {
+                // No replayed listfile reads an engine request ledger. An install
+                // leaf places its own rules after the existing ones.
+                if is_engine_ledger_prop(&name) {
                     continue;
                 }
                 h.field(20, &name);

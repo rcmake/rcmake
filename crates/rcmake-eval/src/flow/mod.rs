@@ -20,6 +20,45 @@ use rcmake_syntax::{Argument, CommandInvocation};
 use crate::{CmdError, CmdResult, Flow, Interp};
 use crate::{code::Code, interp::BodyMode, util::cat};
 
+/// Kind of an active structured body on [`Interp`]'s flow-frame stack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FlowFrameKind {
+    /// An `if`, `elseif`, or `else` body.
+    If,
+    /// A `while` body. The loop runs again from the `while` command at `head`.
+    While {
+        /// Index of the `while` command.
+        head: usize,
+    },
+    /// A `block` body.
+    Block,
+    /// A `foreach` body.
+    Foreach {
+        /// Index of the first body command.
+        body_start: usize,
+        /// Length of the `foreach` frame stack when the loop started. The loop's own
+        /// frame, if it has one, is at this index.
+        foreach_base: usize,
+    },
+}
+
+/// An active structured body: where execution resumes after the block ends.
+#[derive(Clone, Debug)]
+pub(crate) struct FlowFrame {
+    /// The command sequence that holds the block.
+    pub(crate) code: Code,
+    /// Index of the first command after the end command of the block.
+    pub(crate) resume: usize,
+    /// End of the command range that holds the block.
+    pub(crate) end: usize,
+    /// Variable scope depth after the block ends.
+    pub(crate) scope_depth: usize,
+    /// Number of active function and macro calls when the block started.
+    pub(crate) call_depth: usize,
+    /// Kind of the block.
+    pub(crate) kind: FlowFrameKind,
+}
+
 /// Result of a block command. The outer `Err` means that the opener command failed and
 /// did not open a block, so the caller runs the body as ordinary commands. The inner
 /// result is the result of the block.
@@ -33,6 +72,29 @@ fn same_raw_args(a: &[Argument], b: &[Argument]) -> bool {
 }
 
 impl Interp {
+    /// Run `f` with a flow frame for the block that opens at `open` of `code`. The
+    /// frame is removed when `f` returns, also on an error or a control-flow transfer.
+    fn with_flow_frame<R>(
+        &mut self,
+        code: &Code,
+        open: usize,
+        kind: FlowFrameKind,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let mark = self.flow_frames.len();
+        self.flow_frames.push(FlowFrame {
+            code: code.clone(),
+            resume: code.end_of(open).max(open).saturating_add(1),
+            end: self.command_end,
+            scope_depth: self.vars.depth(),
+            call_depth: self.call_frames.len(),
+            kind,
+        });
+        let result = f(self);
+        self.flow_frames.truncate(mark);
+        result
+    }
+
     /// Run `f` with a backtrace frame but without a call scope (`elseif`, `while`
     /// condition re-evaluation, block-end checks).
     fn with_plain_frame_arc<R>(
@@ -104,7 +166,7 @@ impl Interp {
     ///
     /// A body runs after the command frame of its opener returns, so block nesting has its
     /// own depth limit: the same limit as command recursion, and the native stack guard.
-    fn run_body(&mut self, code: &Code, start: usize, end: usize) -> CmdResult {
+    pub(crate) fn run_body(&mut self, code: &Code, start: usize, end: usize) -> CmdResult {
         if start >= end {
             return Ok(Flow::Normal);
         }

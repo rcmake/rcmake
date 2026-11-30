@@ -669,6 +669,13 @@ impl Interp {
     }
 
     fn unknown_command(&mut self, name: &[u8]) {
+        if let Some(dry) = &mut self.dry_run {
+            // A shadow interpreter stops at the first command that it does not have.
+            dry.unsupported
+                .get_or_insert_with(|| fold_command_name(name));
+            self.fatal = true;
+            return;
+        }
         let mut msg = cat(&[b"Unknown CMake command \"", name, b"\"."]);
         let names = self.command_names();
         if let Some(s) = closest(name, &names, Threshold::CmakeCommand) {

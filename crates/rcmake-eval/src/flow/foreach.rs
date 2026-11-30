@@ -43,6 +43,9 @@ pub(crate) struct ForeachFrame {
     scope_depth: usize,
     vars: Vec<BString>,
     remaining: ForeachRemaining,
+    /// The binding of each distinct loop variable before the loop (`CMP0124`). The
+    /// loop restores them when it ends.
+    saved: Vec<(BString, Option<BString>)>,
 }
 
 impl ForeachFrame {
@@ -52,6 +55,87 @@ impl ForeachFrame {
 
     pub(crate) fn scope_depth(&self) -> usize {
         self.scope_depth
+    }
+
+    /// `true` if this is the frame of the loop whose body starts at `start` of `cmds`.
+    pub(crate) fn is_loop(&self, cmds: &Arc<[CommandInvocation]>, start: usize) -> bool {
+        Arc::ptr_eq(&self.cmds, cmds) && self.start == start
+    }
+
+    /// Loop variable names bound on each iteration.
+    pub(crate) fn vars(&self) -> &[BString] {
+        &self.vars
+    }
+
+    /// A copy of the bindings that the loop restores when it ends, or `None` when
+    /// they are larger than `max_bytes`. Each binding counts the size of its slot
+    /// and its bytes.
+    pub(crate) fn saved_bindings(
+        &self,
+        max_bytes: usize,
+    ) -> Option<Vec<(BString, Option<BString>)>> {
+        let slot = std::mem::size_of::<(BString, Option<BString>)>();
+        let bytes = self.saved.iter().fold(0_usize, |sum, (name, value)| {
+            sum.saturating_add(slot)
+                .saturating_add(name.len())
+                .saturating_add(value.as_ref().map_or(0, |v| v.len()))
+        });
+        (bytes <= max_bytes).then(|| self.saved.clone())
+    }
+
+    /// The bindings of the iterations after the current one, one value (`None` to
+    /// unset) per loop variable. Stop before an iteration that would pass
+    /// `max_iterations` iterations or `max_bytes` value bytes. The flag is `true`
+    /// when every remaining iteration fits.
+    pub(crate) fn remaining_bindings(
+        &self,
+        max_iterations: usize,
+        max_bytes: usize,
+    ) -> (Vec<Vec<Option<BString>>>, bool) {
+        let mut out = Vec::new();
+        let mut bytes = 0_usize;
+        // Each slot counts its size, so many unset slots (`ZIP_LISTS` with short
+        // lists) also use the byte budget.
+        let slot = std::mem::size_of::<Option<BString>>();
+        let mut push = |values: Vec<Option<BString>>| -> bool {
+            let size = values
+                .iter()
+                .map(|value| slot.saturating_add(value.as_ref().map_or(0, |v| v.len())))
+                .fold(0_usize, usize::saturating_add);
+            if out.len() >= max_iterations || bytes.saturating_add(size) > max_bytes {
+                return false;
+            }
+            bytes = bytes.saturating_add(size);
+            out.push(values);
+            true
+        };
+        let complete = match &self.remaining {
+            ForeachRemaining::Items { items, next } => items
+                .iter()
+                .skip(*next)
+                .all(|item| push(vec![Some(item.clone())])),
+            ForeachRemaining::Range {
+                next_value,
+                step,
+                remaining,
+                ..
+            } => {
+                let mut value = *next_value;
+                let mut complete = true;
+                for _ in 0..*remaining {
+                    if !push(vec![Some(value.to_string().into())]) {
+                        complete = false;
+                        break;
+                    }
+                    value = value.saturating_add(*step);
+                }
+                complete
+            }
+            ForeachRemaining::Zip { lists, next, max } => {
+                (*next..*max).all(|n| push(lists.iter().map(|list| list.get(n).cloned()).collect()))
+            }
+        };
+        (out, complete)
     }
 }
 
@@ -255,7 +339,13 @@ impl Interp {
         if let Some(top) = self.loop_blocks.last_mut() {
             *top += 1;
         }
-        let result = self.run_foreach(code, i + 1, end, plan);
+        let kind = super::FlowFrameKind::Foreach {
+            body_start: i + 1,
+            foreach_base: self.foreach_frames.len(),
+        };
+        let result = self.with_flow_frame(code, i, kind, |this| {
+            this.run_foreach(code, i + 1, end, plan)
+        });
         if let Some(top) = self.loop_blocks.last_mut() {
             *top = top.saturating_sub(1);
         }
@@ -498,6 +588,15 @@ impl Interp {
         }
     }
 
+    /// Pop the frame of a loop that [`Self::run_foreach`] pushed. Return the saved
+    /// bindings that the frame held.
+    fn pop_foreach_frame(&mut self) -> Vec<(BString, Option<BString>)> {
+        self.foreach_frames
+            .pop()
+            .map(|frame| frame.saved)
+            .unwrap_or_default()
+    }
+
     /// One pass over a loop body.
     fn loop_pass(&mut self, code: &Code, start: usize, end: usize) -> Pass {
         match self.run_body(code, start, end) {
@@ -536,7 +635,7 @@ impl Interp {
         match plan {
             ForeachPlan::Nothing => return Ok(Flow::Normal),
             ForeachPlan::Items { var, items } => {
-                let saved = self.loop_var_saved(&var);
+                let mut saved = vec![(var.clone(), self.loop_var_saved(&var))];
                 let items = Arc::new(items);
                 let pushed = start < end && items.len() > 1;
                 if pushed {
@@ -550,6 +649,7 @@ impl Interp {
                             items: Arc::clone(&items),
                             next: 1,
                         },
+                        saved: std::mem::take(&mut saved),
                     });
                 }
                 let mut budget_stopped = false;
@@ -573,13 +673,15 @@ impl Interp {
                     }
                 }
                 if pushed {
-                    self.foreach_frames.pop();
+                    saved = self.pop_foreach_frame();
                 }
                 if budget_stopped {
                     return Err(CmdError::Reported);
                 }
                 if restore {
-                    self.restore_loop_var(&var, saved);
+                    for (var, old) in saved {
+                        self.restore_loop_var(&var, old);
+                    }
                 }
             }
             ForeachPlan::Range {
@@ -588,7 +690,7 @@ impl Interp {
                 step,
                 count,
             } => {
-                let saved = self.loop_var_saved(&var);
+                let mut saved = vec![(var.clone(), self.loop_var_saved(&var))];
                 let pushed = start < end && count > 1;
                 if pushed {
                     self.foreach_frames.push(ForeachFrame {
@@ -603,6 +705,7 @@ impl Interp {
                             step,
                             remaining: count.saturating_sub(1),
                         },
+                        saved: std::mem::take(&mut saved),
                     });
                 }
                 let mut value = first;
@@ -636,13 +739,15 @@ impl Interp {
                     }
                 }
                 if pushed {
-                    self.foreach_frames.pop();
+                    saved = self.pop_foreach_frame();
                 }
                 if budget_stopped {
                     return Err(CmdError::Reported);
                 }
                 if restore {
-                    self.restore_loop_var(&var, saved);
+                    for (var, old) in saved {
+                        self.restore_loop_var(&var, old);
+                    }
                 }
             }
             ForeachPlan::Zip { vars, lists } => {
@@ -665,9 +770,9 @@ impl Interp {
                 if !self.reserve_temp(saved_bytes) {
                     return Err(CmdError::Reported);
                 }
-                let saved: Vec<(&BString, Option<BString>)> = distinct
+                let mut saved: Vec<(BString, Option<BString>)> = distinct
                     .into_iter()
-                    .map(|var| (var, self.loop_var_saved(var)))
+                    .map(|var| (var.clone(), self.loop_var_saved(var)))
                     .collect();
                 let lists = Arc::new(lists);
                 let pushed = start < end && max > 1;
@@ -683,6 +788,7 @@ impl Interp {
                             next: 1,
                             max,
                         },
+                        saved: std::mem::take(&mut saved),
                     });
                 }
                 let mut stopped = false;
@@ -711,7 +817,7 @@ impl Interp {
                     }
                 }
                 if pushed {
-                    self.foreach_frames.pop();
+                    saved = self.pop_foreach_frame();
                 }
                 if stopped || !restore {
                     drop(saved);
@@ -727,7 +833,7 @@ impl Interp {
                         let charge = old.as_ref().map_or(0, |value| value.len());
                         self.release_temp(charge);
                         released = released.saturating_add(charge);
-                        self.restore_loop_var(var, old);
+                        self.restore_loop_var(&var, old);
                     }
                     self.release_temp(saved_bytes.saturating_sub(released));
                 }
