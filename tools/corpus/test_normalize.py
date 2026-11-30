@@ -119,6 +119,32 @@ class NormalizeCodemodelDependenciesTest(unittest.TestCase):
             ["pkg::@a", "pkg::@b"],
         )
 
+    def test_sorts_order_dependencies_symmetrically(self) -> None:
+        codemodel = {
+            "configurations": [
+                {
+                    "name": "Debug",
+                    "targets": [
+                        {
+                            "id": "app::@1",
+                            "name": "app",
+                            "jsonFile": {
+                                "id": "app::@1",
+                                "name": "app",
+                                "orderDependencies": [
+                                    {"id": "z_gen::@1"},
+                                    {"id": "a_gen::@1"},
+                                ],
+                            },
+                        }
+                    ],
+                }
+            ]
+        }
+        result = normalize.normalize_codemodel_abstract_target_ties(codemodel)
+        order_deps = result["configurations"][0]["targets"][0]["jsonFile"]["orderDependencies"]
+        self.assertEqual([d["id"] for d in order_deps], ["a_gen::@1", "z_gen::@1"])
+
 
 class NinjaCanonPhonyOrderingTest(unittest.TestCase):
     def test_phony_inputs_are_sorted_while_rule_inputs_preserve_order(self) -> None:

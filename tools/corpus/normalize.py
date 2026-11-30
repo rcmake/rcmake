@@ -859,17 +859,23 @@ def _remap_abstract_target_indexes(
 
 
 def _sort_dependency_list(deps: list[Any]) -> tuple[list[Any], bool]:
-    """Symmetrically sort codemodel target dependencies[] by target id.
+    """Symmetrically sort codemodel target dependency arrays by target id.
 
-    Upstream CMake orders cmTargetDependSet by raw C++ pointer address
-    (cmTargetDepend.h:34-37), so dependency array order is non-deterministic
-    across runs and processes.
+    Upstream CMake orders cmTargetDependSet and GetUtilityItems() sets by raw
+    C++ pointer address (cmTargetDepend.h:34-37, cmFileAPICodemodel.cxx:2618),
+    so dependencies[] and orderDependencies[] order is non-deterministic across
+    runs and processes.
     """
     if len(deps) < 2:
         return deps, False
     ordered = sorted(
         deps,
-        key=lambda dep: dep.get("id", "") if isinstance(dep, dict) else "",
+        key=lambda dep: (
+            str(dep.get("id", "")),
+            dep.get("backtrace") if isinstance(dep.get("backtrace"), int) else -1,
+        )
+        if isinstance(dep, dict)
+        else ("", -1),
     )
     if ordered == deps:
         return deps, False
@@ -881,18 +887,30 @@ def _sort_target_entry_dependencies(entry: Any) -> tuple[Any, bool]:
         return entry, False
     entry_changed = False
     updated = entry
-    if isinstance(entry.get("dependencies"), list):
-        ordered, did_sort = _sort_dependency_list(entry["dependencies"])
-        if did_sort:
-            updated = {**updated, "dependencies": ordered}
-            entry_changed = True
-    child = entry.get("jsonFile")
-    if isinstance(child, dict) and isinstance(child.get("dependencies"), list):
-        ordered, did_sort = _sort_dependency_list(child["dependencies"])
-        if did_sort:
+    for field in ("dependencies", "orderDependencies"):
+        if isinstance(updated.get(field), list):
+            ordered, did_sort = _sort_dependency_list(updated[field])
+            if did_sort:
+                if updated is entry:
+                    updated = dict(entry)
+                updated[field] = ordered
+                entry_changed = True
+    child = updated.get("jsonFile")
+    if isinstance(child, dict):
+        updated_child = child
+        child_changed = False
+        for field in ("dependencies", "orderDependencies"):
+            if isinstance(updated_child.get(field), list):
+                ordered, did_sort = _sort_dependency_list(updated_child[field])
+                if did_sort:
+                    if updated_child is child:
+                        updated_child = dict(child)
+                    updated_child[field] = ordered
+                    child_changed = True
+        if child_changed:
             if updated is entry:
                 updated = dict(entry)
-            updated["jsonFile"] = {**child, "dependencies": ordered}
+            updated["jsonFile"] = updated_child
             entry_changed = True
     return updated, entry_changed
 

@@ -475,6 +475,26 @@ class UnseenEvalOptionsAndReportTest(unittest.TestCase):
                 self.assertTrue(tree["bin/app"]["executable"])
                 self.assertFalse(tree["bin/data.txt"]["executable"])
 
+    def test_capture_l1_masks_xcode_random_project_guid_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build, src = root / "build", root / "src"
+            build.mkdir()
+            src.mkdir()
+            (build / "CMakeCache.txt").write_text(
+                "PROJECT_demo_GUID_CMAKE:INTERNAL=0123456789ABCDEF01234567\n"
+                "app_GUID_CMAKE:INTERNAL=FEDCBA9876543210FEDCBA98\n"
+                "PROJECT_bad_GUID_CMAKE:INTERNAL=not-a-guid\n",
+                encoding="utf-8",
+            )
+            artifacts, _, _ = unseen_eval.capture_l1(
+                build, src, {}, {"returncode": 0, "stderr": ""}, generator="Xcode",
+            )
+            cache = artifacts["cache"]
+            self.assertEqual(cache["PROJECT_demo_GUID_CMAKE:INTERNAL"], "<xcode-project-guid>")
+            self.assertEqual(cache["app_GUID_CMAKE:INTERNAL"], "FEDCBA9876543210FEDCBA98")
+            self.assertEqual(cache["PROJECT_bad_GUID_CMAKE:INTERNAL"], "not-a-guid")
+
 
 if __name__ == "__main__":
     unittest.main()

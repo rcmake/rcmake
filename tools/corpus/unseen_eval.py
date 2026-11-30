@@ -90,6 +90,9 @@ def codemodel(build, normalize):
     )
 
 
+XCODE_PROJECT_GUID_RE = re.compile(r"^[0-9A-Fa-f]{24}$")
+
+
 def capture_l1(build, source, tool_paths, configure, generator="Ninja"):
     errors = {}
     try:
@@ -117,8 +120,18 @@ def capture_l1(build, source, tool_paths, configure, generator="Ninja"):
         "stderr": normalize.text(configure["stderr"]).strip(),
     }
     if cache is not None:
-        artifacts["cache"] = {key: cache_tools.get(key, normalize.text(value))
-                              for key, value in cache.items()}
+        normalized_cache = {}
+        for key, value in cache.items():
+            # CMake's Xcode generator derives PROJECT_<name>_GUID_CMAKE from
+            # CFUUIDCreate (cmGlobalXCodeGenerator.cxx:3886-3897, 5021-5026),
+            # whereas target GUIDs are deterministic SHA-256 hashes.
+            if (generator == "Xcode" and key.startswith("PROJECT_")
+                    and key.endswith("_GUID_CMAKE:INTERNAL")
+                    and XCODE_PROJECT_GUID_RE.fullmatch(value)):
+                normalized_cache[key] = "<xcode-project-guid>"
+            else:
+                normalized_cache[key] = cache_tools.get(key, normalize.text(value))
+        artifacts["cache"] = normalized_cache
     captures = [("codemodel", codemodel)]
     if generator == "Ninja":
         captures.append(("ninja", lambda build, normalize: canonicalize(normalize)))
