@@ -102,6 +102,37 @@ pub(crate) enum BypassReason {
     UnverifiedExecution,
 }
 
+impl BypassReason {
+    /// Every reason, in the order of [`Self::index`].
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Disabled,
+        Self::DebugTryCompile,
+        Self::Trace,
+        Self::Profiling,
+        Self::ProjectSignature,
+        Self::ExplicitBinaryDir,
+        Self::UnverifiedExecution,
+    ];
+
+    /// Return the position of this reason in [`Self::ALL`].
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Return the name that `RCMAKE_PROBE_STATS` prints for this reason.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Disabled => "disabled",
+            Self::DebugTryCompile => "debug_try_compile",
+            Self::Trace => "trace",
+            Self::Profiling => "profiling",
+            Self::ProjectSignature => "project_signature",
+            Self::ExplicitBinaryDir => "explicit_binary_dir",
+            Self::UnverifiedExecution => "unverified_execution",
+        }
+    }
+}
+
 /// Whether this call can use the probe cache.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ProbeEligibility {

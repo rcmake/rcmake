@@ -145,7 +145,6 @@ pub(crate) fn is_relative_artifact(path: &Path) -> bool {
 
 /// Cache events counted across all probes that share this cache.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[cfg(test)]
 pub(crate) struct ProbeCacheStats {
     /// Valid cached outcomes.
     pub(crate) hits: u64,
@@ -159,6 +158,8 @@ pub(crate) struct ProbeCacheStats {
     pub(crate) verify_mismatches: u64,
     /// Number of publication errors from the store.
     pub(crate) store_errors: u64,
+    /// Foreground entries that the store committed.
+    pub(crate) published: u64,
 }
 
 /// Reason the cache skipped a publication attempt.
@@ -264,6 +265,7 @@ pub(crate) struct ProbeCache {
     impure: AtomicU64,
     verify_mismatches: AtomicU64,
     store_errors: AtomicU64,
+    published: AtomicU64,
 }
 
 impl ProbeCache {
@@ -290,6 +292,7 @@ impl ProbeCache {
             impure: AtomicU64::default(),
             verify_mismatches: AtomicU64::default(),
             store_errors: AtomicU64::default(),
+            published: AtomicU64::default(),
         }
     }
 
@@ -566,6 +569,9 @@ impl ProbeCache {
             }
             ProbePublishOutcome::StoreError(_) => {
                 self.store_errors.fetch_add(1, Ordering::Relaxed);
+            }
+            ProbePublishOutcome::Published => {
+                self.published.fetch_add(1, Ordering::Relaxed);
             }
             _ => {}
         }
@@ -874,7 +880,6 @@ impl ProbeCache {
     }
 
     /// Read the current cache counters.
-    #[cfg(test)]
     pub(crate) fn stats(&self) -> ProbeCacheStats {
         ProbeCacheStats {
             hits: self.hits.load(Ordering::Relaxed),
@@ -883,6 +888,7 @@ impl ProbeCache {
             impure: self.impure.load(Ordering::Relaxed),
             verify_mismatches: self.verify_mismatches.load(Ordering::Relaxed),
             store_errors: self.store_errors.load(Ordering::Relaxed),
+            published: self.published.load(Ordering::Relaxed),
         }
     }
 }

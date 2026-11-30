@@ -200,7 +200,7 @@ fn isolated_scratch_parent(host: &dyn Host, source: &Path, build: &Path) -> Opti
 impl ProbeRuntime {
     pub(super) fn start_pool(&self, cx: &Cx<'_>) {
         if matches!(self.mode, ProbeCacheMode::Verify | ProbeCacheMode::ReadOnly)
-            || cx.observes_commands()
+            || cx.observes_command_execution()
             || self.pool_started.set(()).is_err()
         {
             return;
@@ -325,6 +325,7 @@ impl ProbeRuntime {
             }
         }
         self.join_prefetch();
+        self.report_stats();
     }
 }
 
@@ -385,7 +386,7 @@ impl PreparedProbe {
         child: &ChildConfig,
         directory: &Path,
     ) {
-        if cx.observes_commands() || cx.trace_config().is_some() {
+        if cx.observes_command_execution() || cx.trace_config().is_some() {
             return;
         }
         let Some(queue) = self.runtime.probe_queue() else {
@@ -1800,6 +1801,7 @@ impl SpeculativeExecution {
             source: scratch.clone(),
             binary: scratch.clone(),
             scratch: Some(scratch),
+            fresh_scratch: true,
         };
         let run_host: Arc<dyn Host> = Arc::clone(&journal) as Arc<dyn Host>;
         let (result, recursion_exceeded) = self.child.run(

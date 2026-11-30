@@ -176,17 +176,40 @@ pub(super) fn admit_cmake_flag(flag: &[u8]) -> bool {
     if key == b"CMAKE_SKIP_RPATH" {
         return rcmake_base::truth::is_on(value) || rcmake_base::truth::is_off(value);
     }
-    matches!(
-        key,
-        b"COMPILE_DEFINITIONS"
-            | b"INCLUDE_DIRECTORIES"
-            | b"LINK_DIRECTORIES"
-            | b"CMAKE_C_FLAGS"
-            | b"CMAKE_CXX_FLAGS"
-            | b"CMAKE_C_STANDARD_LIBRARIES"
-            | b"CMAKE_CXX_STANDARD_LIBRARIES"
-            | b"EXE_LINKER_FLAGS"
-    )
+    // The language standard settings only select compile flags of the test project.
+    // The process verifier still checks each compiler and linker argument.
+    let language_setting = key.strip_prefix(b"CMAKE_").is_some_and(|rest| {
+        [
+            b"_STANDARD".as_slice(),
+            b"_STANDARD_REQUIRED",
+            b"_EXTENSIONS",
+        ]
+        .iter()
+        .any(|suffix| {
+            rest.strip_suffix(*suffix).is_some_and(|language| {
+                matches!(
+                    language,
+                    b"C" | b"CXX" | b"OBJC" | b"OBJCXX" | b"CUDA" | b"HIP"
+                )
+            })
+        })
+    });
+    language_setting
+        || matches!(
+            key,
+            b"COMPILE_DEFINITIONS"
+                | b"INCLUDE_DIRECTORIES"
+                | b"LINK_DIRECTORIES"
+                | b"CMAKE_C_FLAGS"
+                | b"CMAKE_CXX_FLAGS"
+                | b"CMAKE_C_STANDARD_LIBRARIES"
+                | b"CMAKE_CXX_STANDARD_LIBRARIES"
+                | b"EXE_LINKER_FLAGS"
+                | b"CMAKE_EXE_LINKER_FLAGS"
+                | b"CMAKE_SHARED_LINKER_FLAGS"
+                | b"CMAKE_MODULE_LINKER_FLAGS"
+                | b"CMAKE_STATIC_LINKER_FLAGS"
+        )
 }
 
 /// Admit one `COMPILE_DEFINITIONS` item.

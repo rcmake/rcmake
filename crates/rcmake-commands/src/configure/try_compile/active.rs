@@ -17,8 +17,8 @@ use super::args::{Options, Signature, Source};
 use super::cache::{Artifact, ObservedOutcome, PreparedPublish, ProbeCache, VerifyContext};
 use super::journal::{CompileIntervals, Journal, JournalHost};
 use super::plan::{
-    Admission, PathBindings, ProbeEligibility, ProbeRecipe, RcmakeBuildId, ReuseScope, Templated,
-    compute_probe_key, process_environment_fingerprint,
+    Admission, BypassReason, PathBindings, ProbeEligibility, ProbeRecipe, RcmakeBuildId,
+    ReuseScope, Templated, compute_probe_key, process_environment_fingerprint,
 };
 use super::seed::TryCompileSeed;
 use super::template::TemplateCapture;
@@ -134,6 +134,44 @@ impl ExecutableDigest {
     }
 }
 
+/// Probe admission counters that `RCMAKE_PROBE_STATS=1` reports.
+#[derive(Default)]
+struct AdmissionStats {
+    /// Calls that reached probe cache admission.
+    calls: AtomicU64,
+    /// Calls with a complete cache recipe.
+    admitted: AtomicU64,
+    /// Admitted calls that reused a stored or speculative result.
+    hits: AtomicU64,
+    /// Calls that bypassed the cache, by [`BypassReason::index`].
+    bypass: [AtomicU64; BypassReason::ALL.len()],
+    /// The summary was printed.
+    reported: AtomicBool,
+}
+
+impl AdmissionStats {
+    /// Format the one-line summary. `published` and `impure` come from the store.
+    fn summary(&self, published: u64, impure: u64) -> String {
+        let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        let (calls, admitted, hits) = (load(&self.calls), load(&self.admitted), load(&self.hits));
+        let bypassed: u64 = self.bypass.iter().map(load).sum();
+        let mut line = format!(
+            "-- Probe cache: calls={calls} hits={hits} misses={} published={published} \
+             impure={impure} declined={} bypassed={bypassed}",
+            admitted.saturating_sub(hits),
+            calls.saturating_sub(admitted).saturating_sub(bypassed),
+        );
+        for (reason, counter) in BypassReason::ALL.into_iter().zip(&self.bypass) {
+            let count = load(counter);
+            if count > 0 {
+                line.push_str(&format!(" {}={count}", reason.name()));
+            }
+        }
+        line.push('\n');
+        line
+    }
+}
+
 pub(in crate::configure) struct ProbeRuntime {
     host: Arc<dyn Host>,
     journal_host: Arc<dyn Host>,
@@ -165,6 +203,8 @@ pub(in crate::configure) struct ProbeRuntime {
     exec_prefetch: OnceLock<Mutex<Option<std::thread::JoinHandle<()>>>>,
     /// Background toolchain & SDK prefetch worker, once started.
     toolchain_prefetch: OnceLock<Mutex<Option<std::thread::JoinHandle<()>>>>,
+    /// Admission counters, when `RCMAKE_PROBE_STATS=1`.
+    stats: Option<AdmissionStats>,
 }
 
 impl Drop for ProbeRuntime {
@@ -230,6 +270,10 @@ impl ProbeRuntime {
             .env_get(b"RCMAKE_PROBE_PURITY_LOG")
             .filter(|value| !value.is_empty())
             .map(|value| host.initial_cwd().join(path::to_native(&value)));
+        let stats = host
+            .env_get(b"RCMAKE_PROBE_STATS")
+            .is_some_and(|value| value == "1")
+            .then(AdmissionStats::default);
         let mut cache = ProbeCache::for_session(mode);
         let journal_host = generation
             .as_ref()
@@ -250,7 +294,10 @@ impl ProbeRuntime {
                     host.env_get(b"RCMAKE_PROBE_JOBS")
                         .and_then(|value| std::str::from_utf8(&value).ok()?.parse().ok())
                 })
-                .map_or(sys_cpus.min(4), std::num::NonZeroUsize::get);
+                .map_or(
+                    crate::configure::probe_pool::default_probe_jobs(sys_cpus),
+                    std::num::NonZeroUsize::get,
+                );
             hw >= 2 && sys_cpus >= 2 && requested > 1
         };
         Some(Self {
@@ -277,7 +324,26 @@ impl ProbeRuntime {
             prefetch_cancel: Arc::new(AtomicBool::new(false)),
             exec_prefetch: OnceLock::new(),
             toolchain_prefetch: OnceLock::new(),
+            stats,
         })
+    }
+
+    /// Print the `RCMAKE_PROBE_STATS=1` summary once, after the publisher drains.
+    pub(super) fn report_stats(&self) {
+        let Some(stats) = &self.stats else { return };
+        if stats.reported.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let cache = self.cache.stats();
+        let line = stats.summary(cache.published, cache.impure);
+        self.host
+            .write_out(rcmake_host::Stream::Stderr, line.as_bytes());
+    }
+
+    fn count(&self, counter: impl FnOnce(&AdmissionStats) -> &AtomicU64) {
+        if let Some(stats) = &self.stats {
+            counter(stats).fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Return the session memo for file digests and search listings.
@@ -595,15 +661,12 @@ impl PreparedProbe {
             return None;
         }
         let runtime = Arc::clone(cx.session_data::<Arc<ProbeRuntime>>()?);
+        runtime.count(|stats| &stats.calls);
         if runtime.skip_empty_readonly() {
             return None;
         }
 
-        let Signature::Sources {
-            base: None,
-            sources,
-        } = signature
-        else {
+        let Signature::Sources { sources, .. } = signature else {
             return None;
         };
         let (name, file, external) = match sources.as_slice() {
@@ -618,7 +681,10 @@ impl PreparedProbe {
                     return None;
                 }
                 let name = BString::from(source.file_name()?.as_encoded_bytes());
-                (name, source, true)
+                // A source in the scratch directory is removed with it. The key binds
+                // its contents, so it is a private input and not a traced external file.
+                let external = !super::absolute(&dirs.binary, file).starts_with(&dirs.binary);
+                (name, source, external)
             }
             _ => return None,
         };
@@ -635,11 +701,14 @@ impl PreparedProbe {
             store_mode,
             debug_try_compile: cx.var_is_on(b"CMAKE_DEBUG_TRY_COMPILE"),
             trace: cx.trace_config().is_some(),
-            profiling: cx.observes_commands()
+            // A hit applies its results through the same writes as a miss, and the
+            // cached path reads parent variables only without watch notifications, so
+            // `variable_watch()` callbacks fire identically on both paths.
+            profiling: cx.observes_command_execution()
                 || !matches!(cx.services().provenance, LedgerLevel::Off)
                 || cx.services().collect_annotations,
             sources_signature: true,
-            private_scratch: dirs.scratch.is_some(),
+            private_scratch: dirs.scratch.is_some() && dirs.fresh_scratch,
             verified_execution: options.unknown.is_empty()
                 && options
                     .many(b"CMAKE_FLAGS")
@@ -659,7 +728,14 @@ impl PreparedProbe {
                     .all(|flag| compiler::admit_definition(flag)),
         }
         .eligibility();
-        if eligibility != ProbeEligibility::Eligible {
+        if let ProbeEligibility::Bypass(reason) = eligibility {
+            if let Some(counter) = runtime
+                .stats
+                .as_ref()
+                .and_then(|stats| stats.bypass.get(reason.index()))
+            {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
             return None;
         }
         let host = runtime.host.as_ref();
@@ -749,6 +825,7 @@ impl PreparedProbe {
             try_run: false,
             speculative_run: None,
         };
+        runtime.count(|stats| &stats.admitted);
         Some(Self {
             runtime,
             recipe,
@@ -839,6 +916,7 @@ impl PreparedProbe {
                                             .is_some_and(rcmake_eval::CancelToken::is_cancelled)
                                     },
                                 );
+                                runtime.cache.record_publish_outcome(&status);
                                 if status.available() {
                                     runtime.store_generation.fetch_add(1, Ordering::Release);
                                 }
@@ -898,6 +976,7 @@ impl PreparedProbe {
             None
         };
         cx.note_nested_recursion_limit(result.max_start_depth);
+        runtime.count(|stats| &stats.hits);
         Some(ProbeResult {
             max_start_depth: result.max_start_depth,
             outcome: BuildOutcome {

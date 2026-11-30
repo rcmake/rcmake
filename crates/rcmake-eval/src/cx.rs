@@ -201,6 +201,13 @@ impl Cx<'_> {
         self.interp.has_command_observers() || !self.interp.hooks.watches.is_empty()
     }
 
+    /// Return whether tracing, command profiling, or a debugger observes command
+    /// execution. Unlike [`Self::observes_commands`], variable watches do not count.
+    #[must_use]
+    pub fn observes_command_execution(&self) -> bool {
+        self.interp.has_command_observers()
+    }
+
     /// Stop after a denied process caused the current command to fail fatally.
     pub fn stop_for_denied_process(&mut self) {
         self.interp.stop(crate::StopReason::DeniedProcess);

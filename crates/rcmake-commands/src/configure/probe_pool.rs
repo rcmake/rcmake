@@ -39,6 +39,8 @@ const MAX_QUEUE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PUBLISH_QUEUE: usize = 64;
 const MAX_PUBLISH_BYTES: usize = 16 * 1024 * 1024;
 const MAX_JOBS: usize = 32;
+/// The largest default probe count. `RCMAKE_PROBE_JOBS` can request more.
+const DEFAULT_MAX_JOBS: usize = 16;
 const MAX_RESULT_BYTES: u64 = 4 * 1024 * 1024;
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -105,6 +107,15 @@ pub(crate) struct JobLimit {
     pub(crate) clamp: Option<JobClamp>,
 }
 
+/// Return the default total probe count for `cpus` logical processors.
+///
+/// Probe storms are compiler-bound, so the default uses every processor up to
+/// [`DEFAULT_MAX_JOBS`]. A single processor gives one job, which disables the
+/// pool. [`job_limit`] also clamps the count to the physical memory.
+pub(crate) fn default_probe_jobs(cpus: usize) -> usize {
+    cpus.clamp(1, DEFAULT_MAX_JOBS)
+}
+
 /// Reserve 2 GiB for configure and 1 GiB per possible probe.
 pub(crate) fn job_limit(
     host: &dyn Host,
@@ -117,7 +128,7 @@ pub(crate) fn job_limit(
             host.env_get(b"RCMAKE_PROBE_JOBS")
                 .and_then(|value| std::str::from_utf8(&value).ok()?.parse().ok())
         })
-        .map_or(cpus.min(4), NonZeroUsize::get);
+        .map_or(default_probe_jobs(cpus), NonZeroUsize::get);
     let memory = (total_memory / GIB)
         .saturating_sub(2)
         .clamp(1, MAX_JOBS as u64) as usize;

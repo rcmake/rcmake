@@ -71,6 +71,10 @@ struct ProbeDirs {
     source: PathBuf,
     binary: PathBuf,
     scratch: Option<PathBuf>,
+    /// The scratch directory held nothing before the probe other than its own source
+    /// files, so the test project cannot read stale state from it.
+    #[cfg_attr(not(all(feature = "native", any(unix, windows))), allow(dead_code))]
+    fresh_scratch: bool,
 }
 
 impl ProbeDirs {
@@ -92,17 +96,21 @@ impl ProbeDirs {
                     source,
                     binary,
                     scratch: None,
+                    fresh_scratch: false,
                 })
             }
             Signature::Sources {
-                base: Some(base), ..
+                base: Some(base),
+                sources,
             } => {
                 let dir = explicit_binary_dir(cx, base)?.join("CMakeFiles/CMakeTmp");
                 make_scratch(cx.host(), &dir)?;
+                let fresh_scratch = only_source_files(cx.host(), &dir, sources);
                 Ok(Self {
                     source: dir.clone(),
                     binary: dir.clone(),
                     scratch: Some(dir),
+                    fresh_scratch,
                 })
             }
             _ => {
@@ -124,10 +132,33 @@ impl ProbeDirs {
                     source,
                     binary: dir.clone(),
                     scratch: Some(dir),
+                    fresh_scratch: true,
                 })
             }
         }
     }
+}
+
+/// Return whether every entry of `dir` is a regular file that `sources` names.
+///
+/// The `<bindir>` signature reuses `<bindir>/CMakeFiles/CMakeTmp`. Projects often
+/// write the probe source there first, but any other entry can change the test
+/// project and is not an input of the probe cache key.
+fn only_source_files(host: &dyn Host, dir: &Path, sources: &[args::Source<'_>]) -> bool {
+    const MAX_ENTRIES: usize = 64;
+    let Ok((entries, truncated)) = host.read_dir_bounded(dir, MAX_ENTRIES) else {
+        return false;
+    };
+    !truncated
+        && entries.iter().all(|entry| {
+            entry.kind == rcmake_host::FileKind::File
+                && entry.name != "CMakeLists.txt"
+                && sources.iter().any(|source| {
+                    matches!(source, args::Source::File(file)
+                        if path::to_native(file).is_absolute()
+                            && absolute(dir, file) == dir.join(path::to_native(&entry.name)))
+                })
+        })
 }
 
 fn allocate_scratch_dir(

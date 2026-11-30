@@ -317,6 +317,9 @@ pub(super) fn pure_flag(value: &[u8]) -> bool {
             | b"-stdlib=libc++"
             | b"-stdlib=libstdc++"
             | b"-stdlib=platform"
+            | b"-Qunused-arguments"
+            | b"-fdiagnostics-show-option"
+            | b"-fno-diagnostics-show-option"
     ) || codegen_flag(value)
         || value.strip_prefix(b"-std=").is_some_and(|name| {
             !name.is_empty()
@@ -650,12 +653,31 @@ fn codegen_flag(flag: &[u8]) -> bool {
     ) && (!DENIED_PREFIXES
         .iter()
         .any(|prefix| name.starts_with(prefix))
-        || matches!(name, b"diagnostics-color"))
+        || name == b"diagnostics-color")
 }
 
 #[cfg(test)]
 mod codegen_tests {
     use super::pure_flag;
+
+    /// Diagnostic text options that read and write no files stay pure.
+    #[test]
+    fn diagnostic_text_options_are_pure() {
+        for flag in [
+            "-fdiagnostics-show-option",
+            "-fno-diagnostics-show-option",
+            "-Qunused-arguments",
+        ] {
+            assert!(pure_flag(flag.as_bytes()), "{flag}");
+        }
+        for flag in [
+            "-fdiagnostics-format=sarif",
+            "-fdiagnostics-add-output=sarif:file=x",
+            "-Qy",
+        ] {
+            assert!(!pure_flag(flag.as_bytes()), "{flag}");
+        }
+    }
 
     #[test]
     fn codegen_grammar_rejects_external_effects() {

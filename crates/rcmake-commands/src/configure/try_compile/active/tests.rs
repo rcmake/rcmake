@@ -3746,3 +3746,186 @@ fn executable_prefetch_records_only_an_identity_bound_to_the_hashed_handle() -> 
     assert!(digest.executable_digest(exe).is_none());
     Ok(())
 }
+
+#[test]
+fn async_publish_commits_file_source_probe_and_hits_warm() -> TestResult {
+    let source = Path::new("/work/probes/t.c");
+    let fixture = Fixture::new("try_compile(R SOURCES ${CMAKE_SOURCE_DIR}/t.c NO_CACHE NO_LOG)\n")?;
+    fixture
+        .inner
+        .seed_file(source, b"int main(void) { return 0; }\n")?;
+    fixture.inner.sleep(Duration::from_secs(4));
+    for build in ["/work/cold-file", "/work/warm-file"] {
+        let values = fixture.configure_in(build, ProbeCacheMode::ReadWrite, 4, &[b"R"])?;
+        assert_eq!(values, [BString::from("TRUE")]);
+        assert_eq!(fixture.runs.load(Ordering::Relaxed), 2, "build {build}");
+    }
+    Ok(())
+}
+
+#[test]
+fn unrelated_and_result_variable_watches_keep_probes_cached_with_identical_callbacks() -> TestResult
+{
+    let fixture = Fixture::new(
+        "function(log_access var access)
+  set_property(GLOBAL APPEND PROPERTY WATCH_LOG \"${var}:${access}\")
+endfunction()
+variable_watch(UNRELATED_VAR log_access)
+variable_watch(OK log_access)
+variable_watch(OUT log_access)
+try_compile(OK SOURCE_FROM_CONTENT main.c [[int main(void) { return 0; }]] OUTPUT_VARIABLE OUT NO_CACHE NO_LOG)
+get_property(WATCH_LOG GLOBAL PROPERTY WATCH_LOG)
+",
+    )?;
+    let expected = vec![
+        BString::from("TRUE"),
+        BString::from("OK:MODIFIED_ACCESS;OUT:MODIFIED_ACCESS"),
+    ];
+    for build in ["/work/cold-watch", "/work/warm-watch"] {
+        let values =
+            fixture.configure_in(build, ProbeCacheMode::ReadWrite, 1, &[b"OK", b"WATCH_LOG"])?;
+        assert_eq!(values, expected, "build {build}");
+        // The warm configure in a new build tree reuses the stored entry.
+        assert_eq!(fixture.runs.load(Ordering::Relaxed), 2, "build {build}");
+    }
+    Ok(())
+}
+
+/// The cached path must not read or write parent variables through accessors that
+/// notify `variable_watch()`. Otherwise a hit and a miss fire different callbacks.
+#[test]
+fn cached_probe_path_never_notifies_variable_watches() {
+    let sources = [
+        ("active.rs", include_str!("../active.rs")),
+        ("active/compiler.rs", include_str!("compiler.rs")),
+        (
+            "active/compiler/flags.rs",
+            include_str!("compiler/flags.rs"),
+        ),
+        (
+            "active/compiler/hazards.rs",
+            include_str!("compiler/hazards.rs"),
+        ),
+        ("active/compiler/link.rs", include_str!("compiler/link.rs")),
+        (
+            "active/compiler/search.rs",
+            include_str!("compiler/search.rs"),
+        ),
+        (
+            "active/compiler/selection.rs",
+            include_str!("compiler/selection.rs"),
+        ),
+        (
+            "active/compiler/toolchain.rs",
+            include_str!("compiler/toolchain.rs"),
+        ),
+        (
+            "active/compiler/wrapper.rs",
+            include_str!("compiler/wrapper.rs"),
+        ),
+        ("active/remote.rs", include_str!("remote.rs")),
+        ("active/speculate.rs", include_str!("speculate.rs")),
+        ("cache.rs", include_str!("../cache.rs")),
+        ("journal.rs", include_str!("../journal.rs")),
+        ("journal_host.rs", include_str!("../journal_host.rs")),
+        ("template.rs", include_str!("../template.rs")),
+    ];
+    let notifying = [
+        ".var(",
+        ".with_var(",
+        ".append_list_var(",
+        ".set_var(",
+        ".unset_var(",
+        ".set_parent_scope(",
+    ];
+    for (file, text) in sources {
+        for accessor in notifying {
+            assert!(
+                !text.contains(accessor),
+                "{file} calls `{accessor}`, which can notify a variable watch"
+            );
+        }
+    }
+}
+
+#[test]
+fn language_standard_and_linker_flags_are_admitted_and_keyed_by_value() -> TestResult {
+    let source = Path::new("/work/probes/t.c");
+    let lists = |standard: &str, linker: &str| {
+        format!(
+            "{PROJECT}try_compile(OK SOURCES /work/probes/t.c CMAKE_FLAGS \
+             -DCMAKE_C_STANDARD={standard} -DCMAKE_C_STANDARD_REQUIRED=ON \
+             -DCMAKE_C_EXTENSIONS=OFF -DCMAKE_EXE_LINKER_FLAGS={linker} NO_CACHE NO_LOG)\n"
+        )
+    };
+    let fixture = Fixture::new("")?;
+    fixture
+        .inner
+        .seed_file(source, b"int main(void) { return 0; }\n")?;
+    let root = Path::new("/work/probes/CMakeLists.txt");
+    // Each row: standard, linker flags, and the compiler runs after the configure.
+    for (standard, linker, runs) in [
+        ("11", "-Wl,-dead_strip", 2),
+        ("11", "-Wl,-dead_strip", 2),
+        ("17", "-Wl,-dead_strip", 4),
+        ("17", "-Wl,-headerpad_max_install_names", 6),
+        ("11", "-Wl,-dead_strip", 6),
+    ] {
+        fixture
+            .inner
+            .seed_file(root, lists(standard, linker).as_bytes())?;
+        let values = fixture.configure(ProbeCacheMode::ReadWrite, 1, &[b"OK"])?;
+        assert_eq!(values, [BString::from("TRUE")]);
+        assert_eq!(
+            fixture.runs.load(Ordering::Relaxed),
+            runs,
+            "standard {standard}, linker flags {linker}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn bindir_signature_with_source_in_scratch_publishes_and_hits() -> TestResult {
+    let fixture = Fixture::new(
+        "file(WRITE ${CMAKE_BINARY_DIR}/CMakeFiles/CMakeTmp/src.c \"int main(void) { return ${CODE}; }\\n\")
+try_compile(OK ${CMAKE_BINARY_DIR} ${CMAKE_BINARY_DIR}/CMakeFiles/CMakeTmp/src.c OUTPUT_VARIABLE OUT)
+",
+    )?;
+    let root = Path::new("/work/probes/CMakeLists.txt");
+    let base = String::from_utf8(
+        fixture
+            .inner
+            .read(root, ReadRange::All { limit: 1 << 20 })?,
+    )?;
+    // Each row: source code, an extra scratch file, and the compiler runs after the configure.
+    for (code, stale, runs) in [
+        ("0", false, 2),
+        ("0", false, 2),
+        ("1", false, 4),
+        ("0", false, 4),
+        ("0", true, 6),
+        ("0", true, 8),
+    ] {
+        let extra = if stale {
+            "file(WRITE ${CMAKE_BINARY_DIR}/CMakeFiles/CMakeTmp/stale.txt x)\n"
+        } else {
+            ""
+        };
+        let lists = base.replacen(
+            "file(WRITE",
+            &format!("set(CODE {code})\n{extra}file(WRITE"),
+            1,
+        );
+        fixture.inner.seed_file(root, lists.as_bytes())?;
+        let build = format!("/work/bindir-{code}-{stale}-{runs}");
+        let values = fixture.configure_in(&build, ProbeCacheMode::ReadWrite, 4, &[b"OK"])?;
+        assert_eq!(values, [BString::from("TRUE")]);
+        assert_eq!(
+            fixture.runs.load(Ordering::Relaxed),
+            runs,
+            "code {code}, stale scratch file {stale}"
+        );
+    }
+    Ok(())
+}

@@ -94,6 +94,7 @@ fn verifies_inputs_and_materializes_the_copy_file_blob() -> HostResult<()> {
         ProbeCacheStats {
             hits: 1,
             misses: 4,
+            published: 1,
             ..ProbeCacheStats::default()
         }
     );
