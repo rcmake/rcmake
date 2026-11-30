@@ -67,6 +67,9 @@ rcmake --build build-rcmake                   # build
 rcmake explain app -B build-rcmake --flag -O2 # trace where target "app" gets -O2
 rcmake diff-config build-main build-pr        # compare two build directories
 rcmake fmt --check && rcmake lint             # format check and static lint
+rcmake lint --fix                             # apply safe lint fixes
+rcmake unused -B build-rcmake                 # unused packages and redundant links
+rcmake graph -B build-rcmake --format mermaid # target dependency graph
 ```
 
 You can also try `rcmake` in the [browser playground](https://rcmake.github.io/rcmake/playground.html), which compiles configure, Ninja generation, and `rcmake explain` to WebAssembly.
@@ -78,8 +81,8 @@ You can also try `rcmake` in the [browser playground](https://rcmake.github.io/r
 | Check | Result |
 | --- | --- |
 | 3-OS CI (`ubuntu-24.04`, `macos-15`, `windows-2025`) and corpus smoke (6 jobs) | <!-- METRIC:ci_jobs -->6 of 6 jobs green<!-- /METRIC --> |
-| Upstream `Tests/RunCMake`, macOS arm64 (371 of 463 suites) | <!-- METRIC:runcmake_macos -->100.00% (371 / 371 suites, 9,706 / 9,706 cases)<!-- /METRIC --> |
-| Upstream `Tests/RunCMake`, Linux (362 of 463 suites) | <!-- METRIC:runcmake_linux -->100.00% (362 / 362 suites, 9,373 / 9,373 cases)<!-- /METRIC --> |
+| Upstream `Tests/RunCMake`, macOS arm64 (371 of 428 suites) | <!-- METRIC:runcmake_macos -->100.00% (371 / 371 suites, 9,706 / 9,706 cases)<!-- /METRIC --> |
+| Upstream `Tests/RunCMake`, Linux (362 of 428 suites) | <!-- METRIC:runcmake_linux -->100.00% (362 / 362 suites, 9,373 / 9,373 cases)<!-- /METRIC --> |
 | Upstream `Tests/RunCMake`, Windows (366 of 366 suites across 6 shards, `FindPkgConfig` on POSIX only) | <!-- METRIC:runcmake_windows -->100.00% (366 / 366 suites, 8,874 / 8,874 cases)<!-- /METRIC --> |
 | Independent black-box differential suite (20 scenarios, 679 checks) | <!-- METRIC:independent_scenarios -->20 / 20 scenarios (679 / 679 checks passed)<!-- /METRIC --> |
 | Large C++ projects, L1 configure, cache, File API, and graph-edge parity (10 projects) | <!-- METRIC:large_projects_l1 -->10 / 10 passed<!-- /METRIC --> |
@@ -94,7 +97,7 @@ You can also try `rcmake` in the [browser playground](https://rcmake.github.io/r
 | Seeded generative fuzzing, not coverage-guided (14 targets, 1,000,000 inputs each) | <!-- METRIC:fuzz_failures -->14,000,000 inputs, 0 failures<!-- /METRIC --> |
 | WebAssembly and WASI checks (`wasm32-unknown-unknown` and `wasm32-wasip1`) | <!-- METRIC:wasm_smoke -->6 of 6 checks passed<!-- /METRIC --> |
 
-L1 parity checks configure diagnostics, `CMakeCache.txt`, File API `codemodel` v2, and Ninja graph edges against CMake 4.5.1. L2 parity compares Ninja dry-run commands (`ninja -n -v`) for the listed targets. Full methodology, RunCMake exclusions, and benchmark rules live in [docs/BUILD_WRITEUP.md](docs/BUILD_WRITEUP.md#the-differential-oracle-method).
+The upstream CMake 4.5.1 `Tests/RunCMake` directory has 428 suites (subdirectories with a `RunCMakeTest.cmake` driver). L1 parity checks configure diagnostics, `CMakeCache.txt`, File API `codemodel` v2, and Ninja graph edges against CMake 4.5.1. L2 parity compares Ninja dry-run commands (`ninja -n -v`) for the listed targets. Full methodology, RunCMake exclusions, and benchmark rules live in [docs/BUILD_WRITEUP.md](docs/BUILD_WRITEUP.md#the-differential-oracle-method).
 
 The `0.2.2` verification receipts record these results and parity gaps. <!-- METRIC:known_parity_gaps -->RunCMake matched CMake 4.5.1 in 362 of 362 Linux suites (9,373 of 9,373 cases), 371 of 371 macOS suites (9,706 of 9,706 cases), and 366 of 366 Windows suites (8,874 of 8,874 cases across six shards). Linux also passed all 496 extended conformance cases. The `FindPkgConfig` suite runs only on POSIX systems. All 10 large C++ projects passed strict L1 configure parity and L2 Ninja dry-run parity. The 64 vcpkg shards covered 2,621 ports. Rcmake matched all 1,520 port results with an observed CMake configure (100.00 percent, zero mismatches). Of the other ports, 433 installed with CMake without an observed CMake configure, and 668 failed with CMake before configure. Rcmake completed 1,827 installs. CMake completed 1,812. On the sealed unseen holdout, 44 of the 80 repositories that configured with CMake passed strict L1 parity (55.00 percent, up from 39.24 percent in v0.2.1). The other 36 eligible repositories still had parity differences. Rcmake was faster in all 40 benchmark cases. Across five large projects, the geometric mean speedups were 1.25x for cold configure, 1.72x for warm configure with a shared probe cache, and 1.50x after a leaf edit. Peak resident memory was 377.3 MiB for Rcmake and 376.9 MiB for CMake.<!-- /METRIC --> Report any other difference from CMake 4.5.1 with the [parity bug form](https://github.com/rcmake/rcmake/issues/new?template=bug_report.yml).
 
@@ -120,28 +123,34 @@ Native tools stay strictly opt-in under the `rcmake` name and never alter compat
 | `rcmake explain` | Trace target flags, definitions, includes, dependency paths, `find_package()` rejections (`--find`, `why-not`), and generator expressions (`--eval`) in memory. Use `--targets` to list project targets | [TOOLING.md](docs/TOOLING.md#provenance-and-inspection-with-rcmake-explain) |
 | `rcmake preset show <name>` | Show the resolved preset without configuring the project | [TOOLING.md](docs/TOOLING.md#inspect-presets-and-unused-definitions) |
 | `rcmake diff-config` | Compare build trees or portable snapshots across targets, compile, link, toolchain, packages, and cache. Use `--save` to write a snapshot | [TOOLING.md](docs/TOOLING.md#build-tree-comparison-with-rcmake-diff-config) |
-| `rcmake fmt` and `rcmake lint` | Lossless concrete-syntax formatter and 8-rule static linter with `.rcmake.toml`, SARIF output, and `rcmake-lsp` integration | [TOOLING.md](docs/TOOLING.md#lossless-formatting-and-static-linting) |
+| `rcmake unused` | Report unused packages, duplicate or empty `INTERFACE` links, and unused variables as text, JSON, or SARIF | [TOOLING.md](docs/TOOLING.md#unused-packages-links-and-variables-with-rcmake-unused) |
+| `rcmake graph` | Print the target graph as a tree, DOT, Mermaid, or JSON, with cycle detection and `PUBLIC` link bloat checks | [TOOLING.md](docs/TOOLING.md#target-dependency-graphs-with-rcmake-graph) |
+| `rcmake fmt` and `rcmake lint` | Lossless concrete-syntax formatter and 12-rule static linter with automatic fixes (`--fix`, `--unsafe-fixes`, `--dry-run`, `--diff`), `.rcmake.toml`, SARIF output, and `rcmake-lsp` integration | [TOOLING.md](docs/TOOLING.md#lossless-formatting-and-static-linting) |
 | `rcmake verify` | Run `rcmake` and a user-supplied CMake 4.5.1 binary side by side inside the isolated `rcmake-verify` companion | [TOOLING.md](docs/TOOLING.md#side-by-side-parity-checks-with-rcmake-verify) |
 | `--export-compile-commands` | Write root `compile_commands.json` plus per-config `compile_commands_<Config>.json` on multi-config generators | [TOOLING.md](docs/TOOLING.md#multi-configuration-compile-databases) |
 | Probe cache and replay | Cross-project verified probe cache, parallel probes, sound replay with toolchains, presets, `-C`, and `PreLoad.cmake`, plus `cache export` and `cache import` | [CACHING.md](docs/CACHING.md#probe-cache-archives) |
 | `rcmake doctor -B <dir>` | Detect stale `CMakeCache.txt` drift across compilers, toolchain files, launchers, and `CMAKE_PREFIX_PATH` | [CACHING.md](docs/CACHING.md#drift-checks) |
 | `--profile`, `--hermetic`, `--fetch-lock`, `--diagnostics=rich` | Configure flame graphs, input audits, FetchContent lockfiles, and source-span terminal errors | [TOOLING.md](docs/TOOLING.md#profiling-hermetic-audits-fetchcontent-lockfiles-and-diagnostics) |
-| `rcmake-lsp` and `rcmake-api` | Language server over stdio (formatting, 8 lint rules, evaluated hover) and embeddable Rust and WebAssembly engine | [rcmake-lsp](crates/rcmake-lsp/README.md) · [rcmake-api](crates/rcmake-api/README.md) |
+| `rcmake-lsp` | Language server over stdio: formatting, 12 lint rules with quick fixes, evaluated hover with target provenance, dimmed inactive branches, workspace references and rename, and `compile_commands.json` sync on save | [TOOLING.md](docs/TOOLING.md#language-server) |
+| VS Code and Zed extensions | First-party extensions in `editors/vscode/` (also Cursor and Windsurf) and `editors/zed/` that find `rcmake-lsp` without configuration | [TOOLING.md](docs/TOOLING.md#vs-code-and-zed-extensions) |
+| `rcmake-api` | Embeddable Rust and WebAssembly engine | [rcmake-api](crates/rcmake-api/README.md) |
 
 Native configure can suggest a correction for an unused `-D` variable when it finds one close match.
 
 ## Install
 
-Prebuilt [GitHub Releases](https://github.com/rcmake/rcmake/releases) archives target `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, and `x86_64-pc-windows-msvc`. Intel Macs (`x86_64-apple-darwin`) build from source.
+From version 0.3.0, prebuilt [GitHub Releases](https://github.com/rcmake/rcmake/releases) archives target `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, and `aarch64-pc-windows-msvc`. Releases up to 0.2.2 have no Intel macOS or Windows ARM64 archive.
 
 - **Linux and macOS.** `scripts/install.sh` checks SHA-256 sums and installs `bin/rcmake`, `bin/rcmake-lsp`, `bin/rcmake-verify`, `share/cmake-4.5`, completions for Bash, Zsh, Fish, and PowerShell, and the `rcmake(1)` and `ccmake(1)` man pages into `$HOME/.local` (or `$PREFIX`). Pass `--alias-cmake` to also symlink `cmake`, `ctest`, `cpack`, and `ccmake` to `rcmake`, `--version <v>` to pin a release, `--from-source` to build locally, `--archive <path>` for a local tarball, `--force` to replace existing aliases, or `--uninstall` to remove installed files.
 - **Windows.** `scripts/install.ps1` installs `bin\rcmake.exe`, `bin\rcmake-lsp.exe`, `bin\rcmake-verify.exe`, and `share\cmake-4.5` into `%LOCALAPPDATA%\rcmake` (or `-Prefix <dir>`). Download the script to pass `-AliasCmake`, `-Version`, `-Archive`, `-Force`, or `-Uninstall`. If you extract the `.zip` archive manually, keep `bin` next to `share\cmake-4.5`.
-- **Package managers.** The release workflow builds Homebrew, Scoop, and WinGet manifests from the release checksums. See the [package manager guide](packaging/README.md).
+- **Package managers.** Run `brew install rcmake/tap/rcmake`, `scoop install rcmake/rcmake` (after `scoop bucket add rcmake https://github.com/rcmake/scoop-bucket`), or `winget install Rcmake.Rcmake`. The release workflow builds these manifests from the release checksums. See the [package manager guide](packaging/README.md).
+- **Nix.** Run `nix profile install github:rcmake/rcmake` to build from the root `flake.nix`. Use `github:rcmake/rcmake#rcmake-dropin` to also install `cmake`, `ctest`, `cpack`, and `ccmake`.
+- **`cargo-binstall`.** Run `cargo binstall --git https://github.com/rcmake/rcmake rcmake-cli`. This installs only the `rcmake` executable, so set `RCMAKE_VENDORED_DATA_ROOT` to the `share/cmake-4.5` directory of a release archive before you configure a project.
 - **Provenance check.** Verify release archive provenance with `gh attestation verify rcmake-<version>-<target>.tar.gz --repo rcmake/rcmake`.
 - **Build from source.** Requires the Rust toolchain in [rust-toolchain.toml](rust-toolchain.toml) (Rust 1.99.1) and Python 3. Run `scripts/install.sh --from-source` to install into `~/.local`, or `source env/env.sh && RCMAKE_STAGE_PROFILE=release scripts/stage.sh` to populate `target/stage/`.
 - **Upgrade and uninstall.** Re-run the installer with your existing options to upgrade. Uninstalling leaves the local probe and FetchContent cache intact (`~/Library/Caches/rcmake`, `$XDG_CACHE_HOME/rcmake` or `~/.cache/rcmake`, or `%LOCALAPPDATA%\rcmake\cache`).
 
-Editor setup for `rcmake-lsp` lives in [crates/rcmake-lsp/README.md](crates/rcmake-lsp/README.md), shell completion setup lives in [completions/README.md](completions/README.md), and full CLI manuals live in [docs/man/rcmake.1](docs/man/rcmake.1) and [docs/man/ccmake.1](docs/man/ccmake.1).
+Editor setup for `rcmake-lsp` lives in [editors/vscode/README.md](editors/vscode/README.md), [editors/zed/README.md](editors/zed/README.md), and [crates/rcmake-lsp/README.md](crates/rcmake-lsp/README.md), shell completion setup lives in [completions/README.md](completions/README.md), and full CLI manuals live in [docs/man/rcmake.1](docs/man/rcmake.1) and [docs/man/ccmake.1](docs/man/ccmake.1).
 
 ## Modes and troubleshooting
 
@@ -198,6 +207,6 @@ scripts/reproduce-scorecard.sh --dry-run
 
 ## Documentation and licence
 
-Browse the full documentation index in [docs/README.md](docs/README.md), or jump straight to [docs/TOOLING.md](docs/TOOLING.md), [docs/CACHING.md](docs/CACHING.md), [docs/FAQ.md](docs/FAQ.md), [docs/ENV_VARS.md](docs/ENV_VARS.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ADR.md](docs/ADR.md) (57 architecture decision records), [docs/BUILD_WRITEUP.md](docs/BUILD_WRITEUP.md), [docs/REFLECTIONS.md](docs/REFLECTIONS.md), [docs/PRIOR_ART.md](docs/PRIOR_ART.md), [CONTRIBUTING.md](CONTRIBUTING.md), or [SECURITY.md](SECURITY.md).
+Browse the full documentation index in [docs/README.md](docs/README.md), or jump straight to [docs/TOOLING.md](docs/TOOLING.md), [docs/CACHING.md](docs/CACHING.md), [docs/FAQ.md](docs/FAQ.md), [docs/ENV_VARS.md](docs/ENV_VARS.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ADR.md](docs/ADR.md) (61 architecture decision records), [docs/BUILD_WRITEUP.md](docs/BUILD_WRITEUP.md), [docs/REFLECTIONS.md](docs/REFLECTIONS.md), [docs/PRIOR_ART.md](docs/PRIOR_ART.md), [CONTRIBUTING.md](CONTRIBUTING.md), or [SECURITY.md](SECURITY.md).
 
 The five CMake-derived tables and help files listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) section 1 use `BSD-3-Clause`, and the bundled CMake 4.5.1 `Modules/`, `Templates/`, and rendered `Help/` files under `modules/` stay under `BSD-3-Clause` ([third_party/licences/CMake-BSD-3-Clause.txt](third_party/licences/CMake-BSD-3-Clause.txt)) with all original copyright notices intact. All other Rust and Python code in `crates/` and `tools/` is dual-licensed under either the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)) or the MIT License ([LICENSE-MIT](LICENSE-MIT)), at your option. Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in `rcmake` is dual-licensed as above, without any additional terms or conditions.

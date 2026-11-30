@@ -19,7 +19,7 @@
 
 CMake has no formal language specification. Its observable behavior is defined by 227 policies (`CMP0000` to `CMP0226`), `if()` auto-dereference rules, `CMakeCache.txt` serialization, Ninja quoting, and the upstream `Tests/RunCMake` suite. In CMake 4.x, `CMP0000` to `CMP0065` always use NEW behavior, while `CMP0066` to `CMP0226` are the 161 active policies projects can still set to OLD. Pinning CMake 4.5.1 gives every edge case a single testable oracle answer.
 
-The implementation covers `cmake` (including `-P`, `-E`, `--build`, `--install`, `--workflow`, `--find-package`, Presets v13, SARIF 2.1.0, and the `--debugger` Debug Adapter Protocol server), `ccmake`, `ctest`, `cpack` (archives, `DEB`, `RPM`, `External`, macOS `Bundle`, `DragNDrop`, `productbuild`, Windows `WIX` v3 and v4, `NSIS`, `NSIS64`, and `IFW`), File API `codemodel` v2.12, CPS 0.15.0, SPDX 3.0.1 SBOM, Instrumentation API v1, C++20 named modules, CUDA, HIP, Swift, Fortran, and Qt AUTOGEN. Under the `rcmake` name, opt-in native tooling adds the persistent probe cache with portable CI archives, sound setup-checkpoint incremental replay, drift checks, `explain`, `diff-config`, `fmt`, `lint`, `verify`, multi-config `compile_commands.json`, `--profile`, `--diagnostics=rich`, `--hermetic`, `--fetch-lock`, `rcmake-api` (including WebAssembly), and `rcmake-lsp`.
+The implementation covers `cmake` (including `-P`, `-E`, `--build`, `--install`, `--workflow`, `--find-package`, Presets v13, SARIF 2.1.0, and the `--debugger` Debug Adapter Protocol server), `ccmake`, `ctest`, `cpack` (archives, `DEB`, `RPM`, `External`, macOS `Bundle`, `DragNDrop`, `productbuild`, Windows `WIX` v3 and v4, `NSIS`, `NSIS64`, and `IFW`), File API `codemodel` v2.12, CPS 0.15.0, SPDX 3.0.1 SBOM, Instrumentation API v1, C++20 named modules, CUDA, HIP, Swift, Fortran, and Qt AUTOGEN. Under the `rcmake` name, opt-in native tooling adds the persistent probe cache with portable CI archives, sound setup-checkpoint incremental replay, drift checks, `explain`, `diff-config`, `unused`, `graph`, `fmt`, `lint` with automatic fixes, `verify`, multi-config `compile_commands.json`, `--profile`, `--diagnostics=rich`, `--hermetic`, `--fetch-lock`, `rcmake-api` (including WebAssembly), `rcmake-lsp`, and first-party VS Code and Zed extensions.
 
 ### Why `#![forbid(unsafe_code)]`
 
@@ -35,7 +35,7 @@ Three rules enforce the boundary. First, no CMake C++ code is copied or translat
 
 ## Architecture across 41 crates and one `Host` trait
 
-The workspace holds 41 acyclic Rust crates and 57 Architecture Decision Records in [`docs/ADR.md`](ADR.md). [ARCHITECTURE.md](ARCHITECTURE.md) maps every crate and dependency. Five design choices carry most of the engine.
+The workspace holds 41 acyclic Rust crates and 61 Architecture Decision Records in [`docs/ADR.md`](ADR.md). [ARCHITECTURE.md](ARCHITECTURE.md) maps every crate and dependency. Five design choices carry most of the engine.
 
 1. **Byte strings end to end.** `rcmake-base` stores raw `BString` values, list splitting (`;` with `\;` escapes and bracket awareness), CMake truthiness, lexical paths, and `Limits`. `rcmake-syntax` preserves raw bytes, spans, and a lossless concrete token stream (`0..src.len()`) for `fmt`, `lint`, and `lsp`.
 2. **An independent KWSys regex engine.** `rcmake-regex` implements CMake's regex dialect (no non-greedy quantifiers, distinct anchor rules, `CMAKE_MATCH_<n>` side effects) in pure Rust with a step budget.
@@ -47,7 +47,7 @@ Wrapping `Host` turned seven features into small layers without modifying the ev
 
 ## Timeline and multi-agent division of work
 
-One human maintainer set the goals, boundaries, and review gates, coordinating coding agents across seven calendar days.
+One human maintainer set the goals, boundaries, and review gates, coordinating coding agents across eight calendar days.
 
 - **2026-11-23.** Workspace bootstrap, `Host` and `rcmake-syntax` contracts, oracle harness, `rcmake-regex`, `rcmake-expr`, `rcmake-eval`, Presets v13, and `-P` script parity.
 - **2026-11-24.** Full configure and resolution pipeline, Ninja, Unix Makefiles, Xcode, Visual Studio, File API, `ctest`, `cpack`, CPS, SBOM, C++20 modules, Fortran, CUDA, Qt AUTOGEN, probe cache, replay, FetchContent lockfiles, `rcmake-api`, `rcmake-lsp`, and safe-Rust fuzzing.
@@ -57,6 +57,7 @@ One human maintainer set the goals, boundaries, and review gates, coordinating c
 - **2026-11-28 (`v0.2.1`).** Parallel probe lookahead, in-memory `try_compile` prelude cache, `MemoHost` and `FindDirCache` reuse across configure, File API `BacktraceGraph` parity, Ninja dependency and alias-collision fixes reaching 10 of 10 large-project L2 parity and 97.32 percent across all 64 `vcpkg` shards, LZSS-compressed LSP catalog trimming 896 KiB from the release binary, and the tiny safe-Rust `rcmake-shim` launcher cutting the Windows ZIP archive size (ADR-048).
 
 - **2026-11-29 (`v0.2.2`).** Windows `ccmake`, named-pipe debugger transport, and `NMake Makefiles`. This release adds portable configuration snapshots, package manager manifests, preset and target inspection, and unused `-D` spelling hints. It also improves Windows code page handling and build instrumentation, and checks access control lists on macOS SDK directories. See [ADR-049 through ADR-057](ADR.md#adr-049-native-windows-ccmake-console-backend).
+- **2026-11-29 to 2026-11-30 (toward `v0.3.0`).** First-party VS Code and Zed extensions, a six-target release matrix with Intel macOS and Windows ARM64, a Nix flake, and `cargo-binstall` metadata. `rcmake lint` gains four rules (12 in total) and safe and unsafe automatic fixes. The new `rcmake unused` and `rcmake graph` commands analyze the project in memory. `rcmake-lsp` adds evaluated hover provenance, inactive-branch dimming, workspace references and rename, and `compile_commands.json` sync on save. See [ADR-058 through ADR-061](ADR.md#adr-058-first-party-vs-code-and-zed-editor-extensions).
 
 By 2026-11-28, the repository held over 550 commits across 40 crates, 1,077 Rust files, and 483,697 lines of Rust (check the live count with the command in [One command for each claim](#one-command-for-each-claim)). A human did not read most of this code line by line. Cross-model review, the differential oracle, and the seven test layers below verified it instead.
 
@@ -75,7 +76,7 @@ Seven verification layers compare `rcmake` against the pinned CMake 4.5.1 oracle
 | --- | --- | --- | --- |
 | 1 | Unit and integration tests | `cargo test --workspace` on `PureHost` and `NativeHost` | Logic bugs, panics, host-contract drift |
 | 2 | Recorded CLI and script cases | `rcmake-harness` over `conformance/cases/` | Byte-exact `-P`, `-E`, CLI, presets, SARIF, and `configure_file` parity |
-| 3 | Upstream `Tests/RunCMake` | 371 macOS arm64, 362 Linux, and 366 Windows suites targeted (of 463 upstream entries) | Diagnostic text, policy transitions, generator corner cases |
+| 3 | Upstream `Tests/RunCMake` | 371 macOS arm64, 362 Linux, and 366 Windows suites targeted (of 428 upstream suites, the subdirectories with a `RunCMakeTest.cmake` driver) | Diagnostic text, policy transitions, generator corner cases |
 | 4 | Independent black-box suite | 20 scenarios, 679 checks (`independent_verify.py`) | End-to-end build, install, RPATH, `tar`, `ctest`, `cpack`, and File API parity |
 | 5 | Large C++ projects | 10 open-source projects at pinned tags with reduced options (`large_projects.toml`) | Real module scripts, configure diagnostics, cache, File API, and graph edges (L1), plus Ninja dry-run commands (L2) |
 | 6 | Fuzzing and ecosystem lanes | Seeded generative fuzzing (14 targets, 1,000,000 inputs each), 64-shard `vcpkg`, Conan, Qt 6 | Panics, resource exhaustion, package-manager compatibility |

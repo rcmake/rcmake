@@ -11,7 +11,7 @@ Direct answers on CMake 4.5.1 parity, native developer tooling, caching, install
 - [How do the probe cache, portable archives, and drift checks work?](#how-do-the-probe-cache-portable-archives-and-drift-checks-work)
 - [How does incremental configure replay work?](#how-does-incremental-configure-replay-work)
 - [What native developer tools does rcmake include?](#what-native-developer-tools-does-rcmake-include)
-- [Does rcmake include a language server, WebAssembly build, and Rust API?](#does-rcmake-include-a-language-server-webassembly-build-and-rust-api)
+- [Does rcmake include a language server, editor extensions, WebAssembly build, and Rust API?](#does-rcmake-include-a-language-server-editor-extensions-webassembly-build-and-rust-api)
 - [Does rcmake use unsafe Rust or copied CMake C++ code, and what is the licence?](#does-rcmake-use-unsafe-rust-or-copied-cmake-c-code-and-what-is-the-licence)
 - [How do I install rcmake and alias cmake, ctest, cpack, and ccmake?](#how-do-i-install-rcmake-and-alias-cmake-ctest-cpack-and-ccmake)
 - [What is intentionally different or not implemented in rcmake?](#what-is-intentionally-different-or-not-implemented-in-rcmake)
@@ -28,7 +28,7 @@ Yes. `rcmake` is an independent reimplementation of CMake 4.5.1 in safe Rust wit
 `rcmake` chooses its mode from `argv[0]`.
 
 - **Compatibility mode (`cmake`, `ccmake`, `ctest`, `cpack`, or `RCMAKE_ORACLE_MODE=1`).** Flags, output, diagnostics, and exit codes match CMake 4.5.1, subject to the [documented limits](#what-is-intentionally-different-or-not-implemented-in-rcmake). Native subcommands and flags are rejected, and no native metadata files are written.
-- **Native mode (`rcmake`).** Enables the persistent probe cache, parallel probes, sound incremental replay, drift checks, multi-config `compile_commands.json` export, `explain`, `diff-config`, `fmt`, `lint`, `verify`, `doctor`, `cache`, `--profile`, `--diagnostics=rich`, `--hermetic`, and `--fetch-lock`. Build-time regenerations of a native build directory preserve native mode automatically.
+- **Native mode (`rcmake`).** Enables the persistent probe cache, parallel probes, sound incremental replay, drift checks, multi-config `compile_commands.json` export, `explain`, `diff-config`, `unused`, `graph`, `fmt`, `lint`, `verify`, `doctor`, `cache`, `--profile`, `--diagnostics=rich`, `--hermetic`, and `--fetch-lock`. Build-time regenerations of a native build directory preserve native mode automatically.
 
 ## Which generators, languages, and CMake 4.5.1 interfaces are supported?
 
@@ -59,16 +59,19 @@ See [TOOLING.md](TOOLING.md) for examples and every flag.
 
 - **`rcmake explain`.** Traces target flags (`--flag`), definitions (`--define`), includes (`--include`), dependency paths (`--dep`), variable writes (`--var`), `find_package()` rejections (`--find`, `why-not`), and generator expressions (`--eval`, `--eval-property`) in memory with optional `--json`.
 - **`rcmake diff-config <A> <B>`.** Compares any two `rcmake` or official `cmake` build directories (or presets) across targets, compile, link, toolchain, packages, and cache without running `cmake`.
-- **`rcmake fmt` and `rcmake lint`.** Lossless concrete-syntax formatter (`--check`, `--diff`, `--stdin`) and 8-rule static linter (`--sarif`, `--list-rules`, `--deny-warnings`, `# rcmake-lint: disable=<rule>`), configured by `.rcmake.toml` and shared with `rcmake-lsp`.
+- **`rcmake unused`.** Configures the project again in memory and reports found packages that the project does not use, duplicate links, links to empty in-tree `INTERFACE` libraries, and, with `--only vars`, project-local variables that no code reads. Output is terminal text, `--json`, or `--sarif`, and `--deny` fails CI on findings.
+- **`rcmake graph`.** Prints the target dependency graph as a tree, Graphviz DOT, Mermaid, or JSON (`--format tree|dot|mermaid|json`), finds dependency cycles and marks the ones that CMake rejects, and with `--highlight-public-bloat` marks `PUBLIC` links that could be `PRIVATE`.
+- **`rcmake fmt` and `rcmake lint`.** Lossless concrete-syntax formatter (`--check`, `--diff`, `--stdin`) and 12-rule static linter (`--sarif`, `--list-rules`, `--deny-warnings`, `# rcmake-lint: disable=<rule>`), configured by `.rcmake.toml` and shared with `rcmake-lsp`. `rcmake lint --fix` applies safe automatic fixes, `--unsafe-fixes` also applies fixes that can change configure behavior, and `--dry-run` or `--diff` shows the fixes without writing files.
 - **`rcmake verify`.** Runs `rcmake` and a user-supplied CMake 4.5.1 binary side by side inside the isolated `rcmake-verify` companion on staged copies of the project.
 - **Multi-config `compile_commands.json`.** `--export-compile-commands` or `CMAKE_EXPORT_COMPILE_COMMANDS=ON` in native mode writes `compile_commands.json` plus per-config `compile_commands_<Config>.json` on `Ninja Multi-Config`, `Xcode`, and `Visual Studio`.
 - **`--profile`, `--hermetic`, `--fetch-lock`, and `--diagnostics=rich`.** Configure flame graphs, input audits, FetchContent lockfiles, and source-span terminal errors.
 
-## Does rcmake include a language server, WebAssembly build, and Rust API?
+## Does rcmake include a language server, editor extensions, WebAssembly build, and Rust API?
 
 Yes.
 
-- **Language server (`rcmake-lsp` or `rcmake lsp`).** Runs over stdio with hover showing in-memory evaluated values (in `--features eval,stdio` release builds), completion, go to definition, document symbols, semantic tokens, quick fixes, lossless `.rcmake.toml` formatting, and all 8 static `rcmake lint` rules. See [crates/rcmake-lsp/README.md](../crates/rcmake-lsp/README.md) for VS Code, Neovim, Helix, Zed, Emacs, and CLion setup.
+- **Language server (`rcmake-lsp` or `rcmake lsp`).** Runs over stdio with completion, go to definition, document symbols, semantic tokens, formatting, and all 12 `rcmake lint` rules with quick fixes. Release binaries include the evaluated mode, which configures the project in memory over unsaved buffers. This mode adds hover with evaluated values and target usage provenance, dimming of `if()` branches that did not run, and a `compile_commands.json` write after each save for `clangd`. References and rename work across workspace files. Configure it with client settings or the `[lsp]` table of `.rcmake.toml`. See [TOOLING.md](TOOLING.md#language-server) and [crates/rcmake-lsp/README.md](../crates/rcmake-lsp/README.md) for Neovim, Helix, Emacs, and CLion setup.
+- **Editor extensions.** First-party extensions for VS Code (also Cursor and Windsurf) in `editors/vscode/` and for Zed in `editors/zed/` find `rcmake-lsp` without configuration. The VS Code extension also adds a preset picker and configure debugging. See [TOOLING.md](TOOLING.md#vs-code-and-zed-extensions).
 - **Browser playground.** [https://rcmake.github.io/rcmake/playground.html](https://rcmake.github.io/rcmake/playground.html) runs `rcmake` as WebAssembly on `PureHost` with no backend server.
 - **Embedded Rust API.** `rcmake-api` embeds configure and `explain` in Rust applications and compiles to `wasm32-unknown-unknown` and `wasm32-wasip1` with `default-features = false` (no C dependencies). See [crates/rcmake-api/README.md](../crates/rcmake-api/README.md).
 
@@ -78,10 +81,13 @@ Yes.
 
 ## How do I install rcmake and alias cmake, ctest, cpack, and ccmake?
 
-Prebuilt releases cover `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, and `x86_64-pc-windows-msvc`. Intel Macs build from source.
+From version 0.3.0, prebuilt releases cover six targets: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, and `aarch64-pc-windows-msvc`. Releases up to 0.2.2 have no Intel macOS or Windows ARM64 archive.
 
 - **Linux and macOS.** Run `curl -fsSL https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.sh | bash` to install `rcmake`, `rcmake-lsp`, `rcmake-verify`, `share/cmake-4.5`, shell completions, and `rcmake(1)` plus `ccmake(1)` into `~/.local`. Add `-s -- --alias-cmake` after `bash` to symlink `cmake`, `ctest`, `cpack`, and `ccmake` to `rcmake`, and place `~/.local/bin` first on `PATH`. Verify archive provenance with `gh attestation verify rcmake-<version>-<target>.tar.gz --repo rcmake/rcmake`.
 - **Windows.** Run `irm https://raw.githubusercontent.com/rcmake/rcmake/main/scripts/install.ps1 | iex` on PowerShell 5.1 or newer, or download `install.ps1` and run `.\install.ps1 -AliasCmake` (for `cmake`, `ctest`, `cpack`, and `ccmake`).
+- **Homebrew, Scoop, and WinGet.** Run `brew install rcmake/tap/rcmake`, `scoop install rcmake/rcmake` after `scoop bucket add rcmake https://github.com/rcmake/scoop-bucket`, or `winget install Rcmake.Rcmake`. These packages keep `cmake`, `ctest`, `cpack`, and `ccmake` off `PATH` so they do not conflict with an installed CMake.
+- **Nix.** Run `nix profile install github:rcmake/rcmake`, or use `#rcmake-dropin` to also install `cmake`, `ctest`, `cpack`, and `ccmake`.
+- **`cargo-binstall`.** Run `cargo binstall --git https://github.com/rcmake/rcmake rcmake-cli`. This installs only the `rcmake` executable. Set `RCMAKE_VENDORED_DATA_ROOT` to the `share/cmake-4.5` directory of a release archive before you configure a project.
 - **From source.** Run `git clone https://github.com/rcmake/rcmake.git && cd rcmake && scripts/install.sh --from-source` with Rust 1.99.1 and Python 3.
 - **Uninstall.** Run `scripts/install.sh --uninstall` (or `install.ps1 -Uninstall`). Delete the local cache directory separately if you want to reclaim cache space.
 

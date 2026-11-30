@@ -61,6 +61,10 @@ We verified each decision below against the pinned CMake 4.5.1 oracle.
 - [ADR-055 Windows code page conversion through encoding_rs](#adr-055-windows-code-page-conversion-through-encoding_rs)
 - [ADR-056 Windows process FFI for direct-build instrumentation (`rcmake-winproc`)](#adr-056-windows-process-ffi-for-direct-build-instrumentation-rcmake-winproc)
 - [ADR-057 Access control lists for protected SDK directories](#adr-057-access-control-lists-for-protected-sdk-directories)
+- [ADR-058 First-party VS Code and Zed editor extensions](#adr-058-first-party-vs-code-and-zed-editor-extensions)
+- [ADR-059 Six-target release matrix, Nix flake, cargo-binstall metadata, and automated manifest publishing](#adr-059-six-target-release-matrix-nix-flake-cargo-binstall-metadata-and-automated-manifest-publishing)
+- [ADR-060 Lint autofix, 12 lint rules, and evaluated language server features](#adr-060-lint-autofix-12-lint-rules-and-evaluated-language-server-features)
+- [ADR-061 In-memory unused and graph analysis commands](#adr-061-in-memory-unused-and-graph-analysis-commands)
 
 ---
 
@@ -831,7 +835,7 @@ Accepted on 2026-11-27.
 
 Add `rcmake_syntax::concrete` to produce a flat, contiguous byte-covering token stream (`0..src.len()`) paired with strict `ListFile` command associations. It preserves leading UTF-8 BOMs, horizontal space, physical newlines, and line or bracket comments while keeping the runtime evaluator parser unchanged.
 
-Add `crates/rcmake-language-tools` (`#![forbid(unsafe_code)]`) to own `.rcmake.toml` configuration (a bounded TOML subset covering `[fmt]`, `[lint]`, `[lint.severity]`, and `exclude` patterns), bounded file discovery, atomic checked writes that refuse in-place symbolic link overwrites, lossless formatting (`rcmake fmt`), and 8 static lint rules (`rcmake lint`). Every formatting edit modifies only whitespace and optional command identifier case and must pass independent pre-write verification of AST equivalence, protected token bytes, and comment attachment. `rcmake lint` supports `--sarif`, `--list-rules`, `--deny-warnings`, `.rcmake.toml` overrides, and `# rcmake-lint: disable=<rule>` one-command directives.
+Add `crates/rcmake-language-tools` (`#![forbid(unsafe_code)]`) to own `.rcmake.toml` configuration (a bounded TOML subset covering `[fmt]`, `[lint]`, `[lint.severity]`, and `exclude` patterns), bounded file discovery, atomic checked writes that refuse in-place symbolic link overwrites, lossless formatting (`rcmake fmt`), and 8 static lint rules (`rcmake lint`). ADR-060 later extends the set to 12 rules with automatic fixes. Every formatting edit modifies only whitespace and optional command identifier case and must pass independent pre-write verification of AST equivalence, protected token bytes, and comment attachment. `rcmake lint` supports `--sarif`, `--list-rules`, `--deny-warnings`, `.rcmake.toml` overrides, and `# rcmake-lint: disable=<rule>` one-command directives.
 
 Wire both the lossless formatter and static linter directly into `crates/rcmake-lsp` so editors and CLI tools produce identical formatting bytes and lint diagnostics. The language server resolves the nearest `.rcmake.toml` inside the workspace root, falls back to editor `tabSize` and `insertSpaces` only when `indent_width` is unset, watches `.rcmake.toml` and statically included project files, warns on malformed configuration, and accepts `-h`, `--help`, `-V`, `--version`, `--stdio`, and `--clientProcessId=<pid>`.
 
@@ -1098,14 +1102,50 @@ Rcmake calls the safe API and adds no foreign-function declarations. The [licenc
 
 ## ADR-058 First-party VS Code and Zed editor extensions
 
+Accepted on 2026-11-29.
+
 Users of VS Code, Cursor, Windsurf, and Zed previously needed third-party extensions and manual LSP client wiring to use `rcmake-lsp` and `rcmake --debugger`.
 
 Add standalone first-party extensions under `editors/vscode/` (bundled via `esbuild` with `vscode-languageclient`, TextMate highlighting, zero-config `rcmake-lsp` discovery, preset selection, `compile_commands.json` sync, and native DAP pipe support gated by Workspace Trust) and `editors/zed/` (standalone `wasm32` crate using `zed_extension_api` 0.7.0 and `tree-sitter-cmake` v0.7.6, excluded from the root Cargo workspace via `exclude = ["editors/zed"]`). All direct and transitive extension dependencies use `MIT`, `ISC`, or `Apache-2.0` and are recorded in `docs/PRIOR_ART.md` and `THIRD_PARTY_NOTICES.md`.
 
 ## ADR-059 Six-target release matrix, Nix flake, cargo-binstall metadata, and automated manifest publishing
 
+Accepted on 2026-11-29.
+
 Extend ADR-052 to six release targets from `0.3.0` onward by adding Intel macOS (`x86_64-apple-darwin`, cross-compiled on `macos-15` with `MACOSX_DEPLOYMENT_TARGET=11.0`) and Windows ARM64 (`aarch64-pc-windows-msvc`, built natively on `windows-11-arm` with `ilammy/msvc-dev-cmd` `arch: arm64`), while keeping `< 0.3.0` four-target manifest generation and `install.ps1` ARM64-to-x64 fallback intact.
 
 Add a root Nix flake (`flake.nix`, `flake.lock`) using pinned `NixOS/nixpkgs` (`nixos-unstable` plus `nixpkgs-26.05-darwin` solely for `x86_64-darwin`) and `oxalica/rust-overlay` (`MIT` inputs, following root `nixpkgs`) to build with `rust-toolchain.toml`. The default `rcmake` package keeps compatibility symlinks, `ccmake.1`, and `share/cmake-4.5` inside `libexec/rcmake/` so it coexists cleanly with `nixpkgs#cmake`; `rcmake-dropin` layers `cmake`, `ctest`, `cpack`, `ccmake`, and `ccmake.1` via `symlinkJoin`.
 
 Add `[package.metadata.binstall]` to `crates/rcmake-cli/Cargo.toml` (documenting its single-binary `RCMAKE_VENDORED_DATA_ROOT` limitation in `packaging/README.md`) and add a tag-only, non-prerelease `publish-manifests` job to `.github/workflows/release.yml` gated on optional `TAP_DEPLOY_TOKEN` and `WINGET_TOKEN` secrets.
+
+## ADR-060 Lint autofix, 12 lint rules, and evaluated language server features
+
+Accepted on 2026-11-30.
+
+Users had to correct each `rcmake lint` finding by hand, and editors could not see evaluated state such as inactive branches or target usage requirements.
+
+Attach an optional `LintFix` to each `Finding`. A fix is a sorted list of non-overlapping byte edits on the linted buffer with a `FixSafety` class. `Safe` fixes keep the listfile behavior or remove a no-op. `Unsafe` fixes can change configure behavior. `rcmake lint --fix` applies `Safe` fixes in place, `--unsafe-fixes` also applies `Unsafe` fixes, and `--dry-run` and `--diff` report the fixes without writing files. The fixer runs at most `MAX_FIX_PASSES` (4) passes and writes files atomically. `rcmake-lsp` sends the same edits as `quickfix` code actions and marks `Safe` fixes as preferred.
+
+Add four rules, for a total of 12:
+
+- `legacy-block-end-args` (`warning`, `Safe` fix): arguments inside `else()`, `endif()`, `endforeach()`, `endwhile()`, `endfunction()`, or `endmacro()`.
+- `deprecated-link-scope` (`warning`): `LINK_PUBLIC` or `LINK_PRIVATE` in `target_link_libraries()`. The fix is `Safe` only when the linted files create the target, no call uses the plain signature for it, no argument contains `$`, and no external include or macro is in scope. Otherwise it is `Unsafe`.
+- `redundant-fatal-error` (`note`, `Safe` fix): `FATAL_ERROR` in `cmake_minimum_required()`, which CMake ignores.
+- `redundant-policy-pin` (`note`, `Safe` fix): `cmake_policy(SET CMPnnnn NEW)` for a policy that the active policy version already sets to `NEW`.
+
+Add an `[lsp]` table to `.rcmake.toml` with the keys `build_dir`, `preset`, `dim_inactive_branches`, and `sync_compile_commands`. The client settings `buildDirectory`, `configurePreset`, `dimInactiveBranches`, and `syncCompileCommandsOnSave` have priority over these keys. In evaluated mode, the language server adds target usage provenance to hover, dims inactive `if()` branches with `DiagnosticTag.Unnecessary`, writes `<build>/compile_commands.json` 500 ms after a save when the evaluation is valid and the content changed, and masks `@NAME@` placeholders at command position in `*.cmake.in` templates before it parses them. References, `prepareRename`, and `rename` read listfile syntax across workspace files, so they also work without an evaluated snapshot.
+
+Related source files are [lint fixer](../crates/rcmake-language-tools/src/lint/fix.rs), [fix edits](../crates/rcmake-language-tools/src/lint/edits.rs), [rule metadata](../crates/rcmake-language-tools/src/rules_meta.rs), [config parser](../crates/rcmake-language-tools/src/config.rs), [lint CLI](../crates/rcmake-cli/src/lint_cmd.rs), [LSP settings](../crates/rcmake-lsp/src/settings.rs), [build context](../crates/rcmake-lsp/src/build_context.rs), [compile database sync](../crates/rcmake-lsp/src/compdb_sync.rs), [references](../crates/rcmake-lsp/src/references.rs), and [templates](../crates/rcmake-lsp/src/template.rs).
+
+## ADR-061 In-memory unused and graph analysis commands
+
+Accepted on 2026-11-30.
+
+Users could not find unused dependencies or inspect the target graph without external scripts that parse File API replies or Graphviz output.
+
+Add two native-only subcommands that configure the project again in memory with overlay writes and denied subprocesses, so they never change the build tree.
+
+- **`rcmake unused`.** Reports the categories `unused_package`, `optional_not_found` (only with `--include-optional`), `duplicate_link`, `empty_interface_link`, and `unused_variable` in the groups `packages`, `links`, and `vars`. The default groups are `packages,links`. A finding needs proof from the recorded evaluation, and any reference in the text of a project listfile, including a branch that did not run, suppresses it. Output is terminal text, JSON (`rcmake-unused-v1`), or SARIF 2.1.0. `--deny` makes findings exit with code 1.
+- **`rcmake graph`.** Renders the target dependency graph as a tree, Graphviz DOT, Mermaid, or JSON (`rcmake-graph-v1`). It finds cycles with Tarjan's algorithm and marks a cycle as illegal unless it is a link cycle of static libraries. `--highlight-public-bloat` marks `PUBLIC` link edges that could be `PRIVATE` (an executable without `ENABLE_EXPORTS`, a library with no consumers and no export set, or a high transitive fanout), and `--check-headers` adds a public-header include heuristic. Reads stop at 50,000 nodes and 500,000 edges.
+
+Related source files are [unused analysis](../crates/rcmake-api/src/unused.rs), [graph analysis](../crates/rcmake-api/src/graph.rs), [unused CLI](../crates/rcmake-cli/src/unused_cmd.rs), and [graph CLI](../crates/rcmake-cli/src/graph_cmd.rs).
