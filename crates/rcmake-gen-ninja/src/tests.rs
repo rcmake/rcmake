@@ -3086,16 +3086,17 @@ fn utility_custom_target_inherits_transitive_dependency_artifacts_as_order_only(
     Ok(())
 }
 
-#[test]
-fn swift_split_build_emits_all_three_audit_11_ninja_edges_and_rsp()
--> Result<(), Box<dyn std::error::Error>> {
+/// A Swift project with the static libraries `libA` and `libB` and the
+/// executable `app`, which Ninja builds with response files. `prefix` sets
+/// `CMAKE_NINJA_OUTPUT_PATH_PREFIX`.
+fn swift_split_project(
+    prefix: Option<&str>,
+) -> Result<(PureHost, rcmake_model::ProjectModel), Box<dyn std::error::Error>> {
     use rcmake_diag::{PolicyId, PolicyMap, PolicyStatus};
-    use rcmake_genex::ConfigId;
     use rcmake_model::{
         BT, DirId, GeneratorKind, LinkItem, ProjectModel, Target, TargetKind, TargetOrigin,
         UsageScope,
     };
-    use rcmake_resolve::resolve;
 
     let host = PureHost::default();
     host.create_dir_all(Path::new("/work/src"))?;
@@ -3106,7 +3107,6 @@ fn swift_split_build_emits_all_three_audit_11_ninja_edges_and_rsp()
             rcmake_host::WriteMode::Truncate,
         )?;
     }
-    let dir = Path::new("/work/build");
     let mut model = ProjectModel::default();
     model.set_root_dirs("/work/src".into(), "/work/build".into());
     model
@@ -3149,6 +3149,8 @@ fn swift_split_build_emits_all_three_audit_11_ninja_edges_and_rsp()
     root.vars
         .insert("CMAKE_Swift_NUM_THREADS".into(), "4".into());
     root.vars.insert("CMAKE_AR".into(), "/usr/bin/ar".into());
+    root.vars
+        .insert("CMAKE_EXE_LINKER_FLAGS".into(), "-foo".into());
     root.vars.insert(
         "CMAKE_Swift_COMPILE_OBJECT".into(),
         "<CMAKE_Swift_COMPILER> -j 4 -num-threads 4 <DEFINES> <FLAGS> <INCLUDES> <SOURCE>".into(),
@@ -3223,7 +3225,23 @@ fn swift_split_build_emits_all_three_audit_11_ninja_edges_and_rsp()
         .get_or_insert_with(Vec::new)
         .push(link_item("libB"));
     model.add_target(app)?;
+    if let Some(prefix) = prefix {
+        model
+            .dir_mut(DirId::ROOT)
+            .vars
+            .insert("CMAKE_NINJA_OUTPUT_PATH_PREFIX".into(), prefix.into());
+    }
+    Ok((host, model))
+}
 
+#[test]
+fn swift_split_build_emits_all_three_audit_11_ninja_edges_and_rsp()
+-> Result<(), Box<dyn std::error::Error>> {
+    use rcmake_genex::ConfigId;
+    use rcmake_resolve::resolve;
+
+    let (host, model) = swift_split_project(None)?;
+    let dir = Path::new("/work/build");
     let result = resolve(&model, &host, &[ConfigId::default()])?;
     super::generate_single_config_with_model(&result, &host, dir, &model)?;
     let build = read(&host, "build.ninja");
@@ -3275,6 +3293,80 @@ fn swift_split_build_emits_all_three_audit_11_ninja_edges_and_rsp()
     // Edge #3: final link/archive implicitly depends on own .swiftmodule.
     assert!(lib_a_link.contains(&format!("| {mod_a}")), "{lib_a_link}");
     assert!(lib_b_link.contains(&format!("| {mod_b}")), "{lib_b_link}");
+
+    // The CMake rule names, and the variables that the RunCMake checks read.
+    let edge = |needle: &str| {
+        let mut lines = build.lines().skip_while(|line| !line.starts_with(needle));
+        let mut out = lines.next().unwrap_or("").to_owned();
+        for line in lines.take_while(|line| line.starts_with("  ")) {
+            out.push('\n');
+            out.push_str(line);
+        }
+        out
+    };
+    let module = edge(&format!("build {mod_a}:"));
+    assert!(
+        module.contains(": Swift_COMPILER__libA_unscanned_ "),
+        "{module}"
+    );
+    assert!(module.contains("\n  FLAGS = -emit-module "), "{module}");
+    assert!(module.contains(".swiftmodule.rsp"), "{module}");
+    assert!(!module.contains("RSP_ARGS"), "{module}");
+    let objects = edge("build CMakeFiles/libA.dir/a.swift.o:");
+    assert!(
+        objects.contains(": Swift_COMPILER__libA_unscanned_ "),
+        "{objects}"
+    );
+    assert!(objects.contains("\n  FLAGS = -c "), "{objects}");
+    assert!(
+        rules.contains(
+            "rule Swift_COMPILER__libA_unscanned_\n  command = $COMMAND\n  description = $DESC\n  rspfile = $RSP_FILE\n  rspfile_content = $DEFINES $INCLUDES $FLAGS $in\n"
+        ),
+        "{rules}"
+    );
+    let archive = edge("build liblibA.a:");
+    assert!(
+        archive.contains(": Swift_STATIC_LIBRARY_LINKER__libA_ "),
+        "{archive}"
+    );
+    let link = edge("build app:");
+    assert!(link.contains(": Swift_EXECUTABLE_LINKER__app_ "), "{link}");
+    // CMP0214 NEW gives `CMAKE_EXE_LINKER_FLAGS` to a Swift executable.
+    assert!(link.contains("\n  LINK_FLAGS = -foo"), "{link}");
+    assert!(
+        rules.contains("rule Swift_EXECUTABLE_LINKER__app_\n"),
+        "{rules}"
+    );
+    Ok(())
+}
+
+#[test]
+fn swift_output_path_prefix_keeps_the_generic_response_rule()
+-> Result<(), Box<dyn std::error::Error>> {
+    use rcmake_genex::ConfigId;
+    use rcmake_resolve::resolve;
+
+    let (host, model) = swift_split_project(Some("sub"))?;
+    let dir = Path::new("/work/build");
+    let result = resolve(&model, &host, &[ConfigId::default()])?;
+    super::generate_single_config_with_model(&result, &host, dir, &model)?;
+    let build = read(&host, "build.ninja");
+    let rules = read(&host, "CMakeFiles/rules.ninja");
+    // The CMake Swift compile rule writes `$in`, which is not correct after
+    // `cd sub`. The edges keep the generic rule, which writes `$RSP_ARGS`.
+    assert!(!build.contains("Swift_COMPILER__"), "{build}");
+    assert!(!rules.contains("rule Swift_COMPILER__"), "{rules}");
+    let mut lines = build
+        .lines()
+        .skip_while(|line| !(line.starts_with("build ") && line.contains("a.swift.o:")));
+    let mut objects = lines.next().unwrap_or_default().to_owned();
+    for line in lines.take_while(|line| line.starts_with("  ")) {
+        objects.push('\n');
+        objects.push_str(line);
+    }
+    assert!(objects.contains(": COMPILE_RSP "), "{objects}");
+    assert!(objects.contains("\n  RSP_ARGS = "), "{objects}");
+    assert!(!objects.contains("\n  FLAGS = "), "{objects}");
     Ok(())
 }
 

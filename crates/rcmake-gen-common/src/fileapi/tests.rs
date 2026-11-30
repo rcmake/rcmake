@@ -820,6 +820,15 @@ fn check_ide_replies(kind: GeneratorKind, suffix: &str, platform: bool) -> TestR
         let zero_ref = entry(targets, "name", "ZERO_CHECK");
         let zero = follow(&host, &reply, zero_ref)?;
         assert_eq!(get(&zero, "isGeneratorProvided"), &Bool(true));
+        // Only the Xcode utility targets list their rule outputs as sources.
+        // `ALL_BUILD` of Visual Studio has no sources.
+        for utility in [&all, &zero] {
+            assert_eq!(
+                fields(utility).get(b"sources".as_slice()).is_some(),
+                kind == GeneratorKind::Xcode,
+                "{utility:?}"
+            );
+        }
         for dependency in [app, zero_ref] {
             assert!(
                 items(get(&all, "dependencies"))
@@ -1252,5 +1261,350 @@ fn codemodel_deduplicates_identical_compile_groups_and_preserves_directory_and_f
         .expect("directory installer");
     assert_eq!(string(get(dir_inst, "destination")), b"share/cmake/Pkg/");
     assert_eq!(string(at(items(get(dir_inst, "paths")), 0)?), b"z_dir/.");
+    Ok(())
+}
+
+#[test]
+fn xcode_codemodel_sorts_generator_targets_and_matches_their_details() -> TestResult {
+    let host = PureHost::default();
+    let build = Path::new("/build");
+    let (mut model, mut result) = fixture(Path::new("/src"), build)?;
+    model.generator = Some(GeneratorKind::Xcode);
+    let sub = model.add_directory(
+        DirId::ROOT,
+        "/src/sub".into(),
+        "/build/sub".into(),
+        Default::default(),
+    )?;
+    let app = model
+        .find_target(DirId::ROOT, b"app")
+        .ok_or("missing app")?;
+    model.target_mut(app).ok_or("missing app")?.dir = sub;
+    let target = result
+        .targets
+        .iter_mut()
+        .find(|target| target.id == app)
+        .ok_or("missing resolved app")?;
+    target.metadata.source_dir = "/src/sub".into();
+    target.metadata.binary_dir = "/build/sub".into();
+    let link = target.link.as_mut().ok_or("missing app link")?;
+    // C sources linked with C++ get the Xcode `ForceLinkerLanguage` source.
+    link.language = "CXX".into();
+    link.fragments = vec![
+        LinkFragment {
+            text: BT::new("/build/Debug/liblib.a".into(), Backtrace::default()),
+            role: LinkFragmentRole::Libraries,
+        },
+        LinkFragment {
+            text: BT::new("/usr/lib/libz.tbd".into(), Backtrace::default()),
+            role: LinkFragmentRole::Libraries,
+        },
+    ];
+
+    write(&host, &build.join(API_DIR).join("query/codemodel-v2"), b"")?;
+    write_replies(&model, &result, &host, build)?;
+    let reply = build.join(API_DIR).join("reply");
+    let (_, index) = index(&host, &reply)?;
+    let codemodel = follow(&host, &reply, get(get(&index, "reply"), "codemodel-v2"))?;
+    let config = at(items(get(&codemodel, "configurations")), 0)?;
+    let targets = items(get(config, "targets"));
+
+    // C1: every target, the generator-provided ones too, in name order.
+    let names: Vec<&[u8]> = targets
+        .iter()
+        .map(|target| string(get(target, "name")))
+        .collect();
+    assert_eq!(
+        names,
+        [b"ALL_BUILD".as_slice(), b"ZERO_CHECK", b"app", b"lib"]
+    );
+    let directories = items(get(config, "directories"));
+    let indexes = |value: &Value| -> TestResult<Vec<usize>> {
+        items(get(value, "targetIndexes"))
+            .iter()
+            .map(uint)
+            .collect()
+    };
+    assert_eq!(indexes(at(directories, 0)?)?, [0, 1, 3]);
+    assert_eq!(indexes(at(directories, 1)?)?, [2]);
+    assert_eq!(
+        indexes(at(items(get(config, "projects")), 0)?)?,
+        [0, 1, 2, 3]
+    );
+    let root = follow(&host, &reply, at(directories, 0)?)?;
+    let installer = at(items(get(&root, "installers")), 0)?;
+    assert_eq!(uint(get(installer, "targetIndex"))?, 2);
+    assert_eq!(get(installer, "targetId"), get(at(targets, 2)?, "id"));
+
+    // C2: the sources of the generator-provided targets.
+    for (position, name) in [(0, "ALL_BUILD"), (1, "ZERO_CHECK")] {
+        let reply_target = follow(&host, &reply, at(targets, position)?)?;
+        let sources = items(get(&reply_target, "sources"));
+        let paths: Vec<&[u8]> = sources
+            .iter()
+            .map(|source| string(get(source, "path")))
+            .collect();
+        let output = format!("/build/CMakeFiles/{name}");
+        let rule = format!("{output}.rule");
+        assert_eq!(paths, [output.as_bytes(), rule.as_bytes()]);
+        for source in sources {
+            assert_eq!(get(source, "isGenerated"), &Bool(true));
+            assert_eq!(uint(get(source, "backtrace"))?, 0);
+        }
+        let groups: Vec<&[u8]> = items(get(&reply_target, "sourceGroups"))
+            .iter()
+            .map(|group| string(get(group, "name")))
+            .collect();
+        assert_eq!(groups, [b"".as_slice(), b"CMake Rules"]);
+    }
+
+    // C3: every target except `ZERO_CHECK` depends on `ZERO_CHECK`.
+    let zero_id = get(at(targets, 1)?, "id");
+    let zero = follow(&host, &reply, at(targets, 1)?)?;
+    assert!(fields(&zero).get(b"dependencies".as_slice()).is_none());
+    for position in [0, 2, 3] {
+        let reply_target = follow(&host, &reply, at(targets, position)?)?;
+        let first = at(items(get(&reply_target, "dependencies")), 0)?;
+        assert_eq!(get(first, "id"), zero_id);
+    }
+
+    // C4: link items are relative to the binary directory of the target.
+    let app_reply = follow(&host, &reply, at(targets, 2)?)?;
+    let fragments: Vec<&[u8]> = items(get(get(&app_reply, "link"), "commandFragments"))
+        .iter()
+        .filter(|fragment| string(get(fragment, "role")) == b"libraries")
+        .map(|fragment| string(get(fragment, "fragment")))
+        .collect();
+    assert_eq!(
+        fragments,
+        [b"../Debug/liblib.a".as_slice(), b"/usr/lib/libz.tbd"]
+    );
+
+    // C6: the `ForceLinkerLanguage` source has a CXX compile group.
+    let force = items(get(&app_reply, "sources"))
+        .iter()
+        .find(|source| {
+            string(get(source, "path")) == b"/build/sub/CMakeFiles/app-CMakeForceLinker.cxx"
+        })
+        .ok_or("missing ForceLinker source")?;
+    assert!(fields(force).get(b"isGenerated".as_slice()).is_none());
+    let group = at(
+        items(get(&app_reply, "compileGroups")),
+        uint(get(force, "compileGroupIndex"))?,
+    )?;
+    assert_eq!(get(group, "language"), &Value::string("CXX"));
+    Ok(())
+}
+
+/// The `libraries` link fragments of `app` in an Xcode reply. The project has the
+/// top source directory `source` and the top build directory `build`, and `app` is
+/// in the top directory. `paths` are the link items of `app`.
+fn xcode_app_link_libraries(source: &str, build: &str, paths: &[&str]) -> TestResult<Vec<BString>> {
+    let host = PureHost::default();
+    let build_path = Path::new(build);
+    let (mut model, mut result) = fixture(Path::new(source), build_path)?;
+    model.generator = Some(GeneratorKind::Xcode);
+    let app = model
+        .find_target(DirId::ROOT, b"app")
+        .ok_or("missing app")?;
+    let target = result
+        .targets
+        .iter_mut()
+        .find(|target| target.id == app)
+        .ok_or("missing resolved app")?;
+    target.metadata.source_dir = source.into();
+    target.metadata.binary_dir = build.into();
+    let link = target.link.as_mut().ok_or("missing app link")?;
+    link.fragments = paths
+        .iter()
+        .map(|path| LinkFragment {
+            text: BT::new((*path).into(), Backtrace::default()),
+            role: LinkFragmentRole::Libraries,
+        })
+        .collect();
+    write(
+        &host,
+        &build_path.join(API_DIR).join("query/codemodel-v2"),
+        b"",
+    )?;
+    write_replies(&model, &result, &host, build_path)?;
+    let reply = build_path.join(API_DIR).join("reply");
+    let (_, index) = index(&host, &reply)?;
+    let codemodel = follow(&host, &reply, get(get(&index, "reply"), "codemodel-v2"))?;
+    let config = at(items(get(&codemodel, "configurations")), 0)?;
+    let app_reply = follow(&host, &reply, entry(get(config, "targets"), "name", "app"))?;
+    Ok(items(get(get(&app_reply, "link"), "commandFragments"))
+        .iter()
+        .filter(|fragment| string(get(fragment, "role")) == b"libraries")
+        .map(|fragment| BString::from(string(get(fragment, "fragment"))))
+        .collect())
+}
+
+#[test]
+fn xcode_link_items_mask_the_outer_tree_when_one_tree_contains_the_other() -> TestResult {
+    // BinInSrc: a path in the source tree outside the build tree stays absolute.
+    assert_eq!(
+        xcode_app_link_libraries(
+            "/src",
+            "/src/build",
+            &["/src/build/Debug/liblib.a", "/src/vendor/libfoo.a"]
+        )?,
+        ["Debug/liblib.a", "/src/vendor/libfoo.a"]
+    );
+    // SrcInBin: a path in the source tree is not in the build tree.
+    assert_eq!(
+        xcode_app_link_libraries(
+            "/b/src",
+            "/b",
+            &["/b/Debug/liblib.a", "/b/src/vendor/libfoo.a"]
+        )?,
+        ["Debug/liblib.a", "/b/src/vendor/libfoo.a"]
+    );
+    // InSource: the two trees are the same, so no path is masked.
+    assert_eq!(
+        xcode_app_link_libraries("/p", "/p", &["/p/vendor/libfoo.a", "/other/libz.a"])?,
+        ["vendor/libfoo.a", "/other/libz.a"]
+    );
+    Ok(())
+}
+
+#[test]
+fn xcode_target_outside_a_project_directory_uses_the_last_indexed_zero_check() -> TestResult {
+    let host = PureHost::default();
+    let build = Path::new("/build");
+    let (mut model, mut result) = fixture(Path::new("/src"), build)?;
+    model.generator = Some(GeneratorKind::Xcode);
+    let project = |model: &mut ProjectModel, dir: DirId, name: &str, source: &str| {
+        let vars = &mut model.dir_mut(dir).vars;
+        vars.insert("PROJECT_NAME".into(), name.into());
+        vars.insert("PROJECT_SOURCE_DIR".into(), source.into());
+    };
+    project(&mut model, DirId::ROOT, "Probe", "/src");
+    let alpha = model.add_directory(
+        DirId::ROOT,
+        "/src/alpha".into(),
+        "/build/alpha".into(),
+        Default::default(),
+    )?;
+    project(&mut model, alpha, "Alpha", "/src/alpha");
+    let plain = model.add_directory(
+        alpha,
+        "/src/alpha/plain".into(),
+        "/build/alpha/plain".into(),
+        Default::default(),
+    )?;
+    project(&mut model, plain, "Alpha", "/src/alpha");
+    let app = model
+        .find_target(DirId::ROOT, b"app")
+        .ok_or("missing app")?;
+    model.target_mut(app).ok_or("missing app")?.dir = plain;
+    let target = result
+        .targets
+        .iter_mut()
+        .find(|target| target.id == app)
+        .ok_or("missing resolved app")?;
+    target.metadata.source_dir = "/src/alpha/plain".into();
+    target.metadata.binary_dir = "/build/alpha/plain".into();
+
+    write(&host, &build.join(API_DIR).join("query/codemodel-v2"), b"")?;
+    write_replies(&model, &result, &host, build)?;
+    let reply = build.join(API_DIR).join("reply");
+    let (_, index) = index(&host, &reply)?;
+    let codemodel = follow(&host, &reply, get(get(&index, "reply"), "codemodel-v2"))?;
+    let config = at(items(get(&codemodel, "configurations")), 0)?;
+    let targets = items(get(config, "targets"));
+    let zero_check = |directory: usize| -> TestResult<&Value> {
+        let zero = targets
+            .iter()
+            .find(|target| {
+                string(get(target, "name")) == b"ZERO_CHECK"
+                    && uint(get(target, "directoryIndex")).ok() == Some(directory)
+            })
+            .ok_or("missing ZERO_CHECK")?;
+        Ok(get(zero, "id"))
+    };
+    // "Probe" is after "Alpha" in name order, so CMake indexes its ZERO_CHECK last.
+    let probe = zero_check(DirId::ROOT.index())?;
+    let other = zero_check(alpha.index())?;
+    assert_ne!(probe, other);
+    let app_reply = follow(&host, &reply, entry(get(config, "targets"), "name", "app"))?;
+    let dependencies: Vec<&Value> = items(get(&app_reply, "dependencies"))
+        .iter()
+        .map(|dependency| get(dependency, "id"))
+        .collect();
+    assert!(dependencies.contains(&probe), "{dependencies:?}");
+    assert!(!dependencies.contains(&other), "{dependencies:?}");
+    Ok(())
+}
+
+#[test]
+fn xcode_force_linker_source_reads_the_languages_of_used_object_libraries() -> TestResult {
+    use rcmake_resolve::ide::{IdeFacts, IdeSource, IdeSourceKind};
+
+    let (mut model, mut result) = fixture(Path::new("/src"), Path::new("/build"))?;
+    model.generator = Some(GeneratorKind::Xcode);
+    let app = model
+        .find_target(DirId::ROOT, b"app")
+        .ok_or("missing app")?;
+    let objs = model.add_target(Target::new(
+        "objs".into(),
+        TargetKind::ObjectLibrary,
+        TargetOrigin::Normal,
+        DirId::ROOT,
+        Backtrace::default(),
+        PolicyMap::default(),
+    ))?;
+    let mut library = result
+        .targets
+        .iter()
+        .find(|target| target.id != app)
+        .cloned()
+        .ok_or("missing lib")?;
+    library.id = objs;
+    library.metadata.name = "objs".into();
+    library.metadata.kind = TargetKind::ObjectLibrary;
+    library.link = None;
+    for group in &mut library.compile_groups {
+        group.language = "CXX".into();
+    }
+    let mut c_library = library.clone();
+    for group in &mut c_library.compile_groups {
+        group.language = "C".into();
+    }
+    let mut target = result
+        .targets
+        .iter_mut()
+        .find(|target| target.id == app)
+        .ok_or("missing resolved app")?
+        .clone();
+    target.link.as_mut().ok_or("missing app link")?.language = "CXX".into();
+    target.dependencies = vec![objs];
+    let object = IdeSource {
+        path: "/build/build/objs.build/Debug/Objects-normal/arm64/obj.o".into(),
+        kind: IdeSourceKind::Object,
+        group: BString::default(),
+        generated: true,
+        excluded_configs: Vec::new(),
+        file_set: None,
+        package_location: None,
+        skip_precompile_headers: false,
+        compile: None,
+    };
+    let force = "/build/CMakeFiles/app-CMakeForceLinker.cxx";
+    let path = |target: &ResolvedTarget, library: &ResolvedTarget| {
+        let resolved = |id: rcmake_model::TargetId| (id == library.id).then_some(library);
+        crate::ide::xcode_force_linker_source(&model, target, &resolved).map(|source| source.path)
+    };
+
+    // A dependency on the object library without its objects adds no language.
+    assert_eq!(path(&target, &library), Some(force.into()));
+    // The objects of a C++ object library make Xcode link with C++.
+    target.ide = Some(Box::new(IdeFacts {
+        sources: vec![object],
+        ..IdeFacts::default()
+    }));
+    assert_eq!(path(&target, &library), None);
+    // The objects of a C object library do not.
+    assert_eq!(path(&target, &c_library), Some(force.into()));
     Ok(())
 }

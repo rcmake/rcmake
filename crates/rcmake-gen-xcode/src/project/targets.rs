@@ -114,7 +114,9 @@ impl Project<'_> {
                         graph.and_then(|graph| graph.steps.get(index).map(|step| (index, step)))
                     });
                 custom.collect(facts, self.indices, self.bin, steps);
-                let items = source_files(self.model, raw, facts, per_language_flags)
+                let resolved =
+                    |id: TargetId| self.indices.resolved.get(&(id, config.as_bytes())).copied();
+                let items = source_files(self.model, raw, facts, &resolved, per_language_flags)
                     .map_err(|error| self.source_error(raw.dir, error))?;
                 if let Some(original) = &sources {
                     validate_source_flags(original, &items)

@@ -4,10 +4,10 @@
 use std::collections::HashMap;
 
 use indexmap::IndexSet;
-use rcmake_base::{BString, truth};
+use rcmake_base::{BString, path_lex::Lexical, truth};
 use rcmake_host::{FileKind, Follow, Host, path::to_native};
-use rcmake_model::{DirId, GeneratorKind, ProjectModel, TargetId};
-use rcmake_resolve::{ConfigureMetadata, GenerationResult};
+use rcmake_model::{DirId, GeneratorKind, ProjectModel, TargetId, TargetKind};
+use rcmake_resolve::{ConfigureMetadata, GenerationResult, ResolvedTarget, ide::IdeSourceKind};
 
 /// The role of a target that the generator creates and the project does not declare.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -22,7 +22,8 @@ pub enum UtilityKind {
     RunTests,
     /// `package` (Xcode) or `PACKAGE` (Visual Studio).
     Package,
-    /// `package_source` (Xcode only; Visual Studio does not emit `PACKAGE_SOURCE`).
+    /// `package_source`. Only the Makefile, Ninja, and FASTBuild generators make this
+    /// target, so [`utility_targets`] never returns it.
     PackageSource,
 }
 
@@ -41,8 +42,8 @@ pub struct UtilityTarget {
 /// - `ZERO_CHECK` exists unless `CMAKE_SUPPRESS_REGENERATION` is true.
 /// - `install` exists only when the project has install rules.
 /// - `RUN_TESTS` exists only after `enable_testing()` in the top directory.
-/// - `package` and `package_source` exist only when `CPackConfig.cmake` and
-///   `CPackSourceConfig.cmake` exist in the top build directory.
+/// - `package` exists only when `CPackConfig.cmake` exists in the top build directory.
+///   No IDE generator makes `package_source`.
 ///
 /// Names are lowercase for Xcode and uppercase for Visual Studio. A non-IDE generator
 /// gets an empty list.
@@ -88,10 +89,142 @@ pub fn utility_targets(
     if has_file("CPackConfig.cmake") {
         out.push(named("package", UtilityKind::Package));
     }
-    if !upper && has_file("CPackSourceConfig.cmake") {
-        out.push(named("package_source", UtilityKind::PackageSource));
-    }
     out
+}
+
+/// The empty source that the Xcode generator adds to a target so that Xcode links
+/// it with the linker language (`cmGlobalXCodeGenerator::ForceLinkerLanguage`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForceLinkerSource {
+    /// Absolute path: `<target binary dir>/CMakeFiles/<target>-CMakeForceLinker.<lang>`,
+    /// with the language in lowercase.
+    pub path: BString,
+    /// The linker language, which is also the compile language of the source.
+    pub language: BString,
+}
+
+/// The [`ForceLinkerSource`] of `target` for the Xcode generator.
+///
+/// Only executables, shared libraries, and modules get one, and only when no compiled
+/// source of the target has the linker language. The compiled sources include the
+/// sources of each `OBJECT` library whose objects the target uses, through
+/// `$<TARGET_OBJECTS>` or a direct link (`cmGeneratorTarget::GetLanguages`). An
+/// iOS sticker pack (`com.apple.product-type.app-extension.messages-sticker-pack`)
+/// never gets one.
+///
+/// `resolved` finds the resolved facts of another target in the configuration of
+/// `target`.
+#[must_use]
+pub fn xcode_force_linker_source<'a>(
+    model: &ProjectModel,
+    target: &'a ResolvedTarget,
+    resolved: &dyn Fn(TargetId) -> Option<&'a ResolvedTarget>,
+) -> Option<ForceLinkerSource> {
+    if !matches!(
+        target.metadata.kind,
+        TargetKind::Executable | TargetKind::SharedLibrary | TargetKind::ModuleLibrary
+    ) {
+        return None;
+    }
+    let language = &target.link.as_ref()?.language;
+    if language.is_empty() {
+        return None;
+    }
+    let mut visited = vec![target.id];
+    if compiles_language(model, target, language, resolved, &mut visited) {
+        return None;
+    }
+    let raw = model.target(target.id)?;
+    if raw
+        .props
+        .get(b"XCODE_PRODUCT_TYPE")
+        .is_some_and(|ty| ty == "com.apple.product-type.app-extension.messages-sticker-pack")
+    {
+        return None;
+    }
+    let mut path = model.dir(raw.dir).binary_dir.clone();
+    path.extend_from_slice(b"/CMakeFiles/");
+    path.extend_from_slice(&raw.name);
+    path.extend_from_slice(b"-CMakeForceLinker.");
+    path.extend_from_slice(&language.to_ascii_lowercase());
+    Some(ForceLinkerSource {
+        path,
+        language: language.clone(),
+    })
+}
+
+/// Return `true` when `target`, or an `OBJECT` library whose objects it uses, compiles
+/// a source of `language`. `visited` holds the targets that the search already
+/// checked, so that a cycle of object libraries ends.
+fn compiles_language<'a>(
+    model: &ProjectModel,
+    target: &'a ResolvedTarget,
+    language: &[u8],
+    resolved: &dyn Fn(TargetId) -> Option<&'a ResolvedTarget>,
+    visited: &mut Vec<TargetId>,
+) -> bool {
+    let compiled = target
+        .compile_units
+        .iter()
+        .filter_map(|unit| target.compile_groups.get(unit.group))
+        .map(|group| &group.language)
+        .chain(target.ide.iter().flat_map(|ide| {
+            ide.sources.iter().filter_map(|source| match &source.kind {
+                IdeSourceKind::Compile { language } => Some(language),
+                _ => None,
+            })
+        }))
+        .any(|compiled| compiled == language);
+    if compiled {
+        return true;
+    }
+    for library in source_object_libraries(model, target, resolved) {
+        if visited.contains(&library.id) {
+            continue;
+        }
+        visited.push(library.id);
+        if compiles_language(model, library, language, resolved, visited) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The `OBJECT` libraries whose Xcode objects are sources of `target`
+/// (`cmGeneratorTarget::GetSourceObjectLibraries`).
+///
+/// Each such library is a dependency of `target`. Its objects are in
+/// `<top build dir>/build/<library>.build/`, which is the Xcode object directory of
+/// the library without the configuration and the architecture.
+fn source_object_libraries<'a>(
+    model: &ProjectModel,
+    target: &'a ResolvedTarget,
+    resolved: &dyn Fn(TargetId) -> Option<&'a ResolvedTarget>,
+) -> Vec<&'a ResolvedTarget> {
+    let objects: Vec<&BString> = target
+        .ide
+        .iter()
+        .flat_map(|ide| &ide.sources)
+        .filter(|source| source.kind == IdeSourceKind::Object)
+        .map(|source| &source.path)
+        .collect();
+    if objects.is_empty() {
+        return Vec::new();
+    }
+    let build = Lexical::new(&model.dir(DirId::ROOT).binary_dir).append(b"build");
+    target
+        .dependencies
+        .iter()
+        .filter_map(|&id| resolved(id))
+        .filter(|library| library.metadata.kind == TargetKind::ObjectLibrary)
+        .filter(|library| {
+            let dir =
+                Lexical::new(&build).append(&[&library.metadata.name[..], b".build"].concat());
+            objects
+                .iter()
+                .any(|path| Lexical::new(&dir).prefix(Lexical::new(path)))
+        })
+        .collect()
 }
 
 /// One IDE project: a directory with a `project()` call.
@@ -359,8 +492,7 @@ mod tests {
                 b"ALL_BUILD".as_slice(),
                 b"install",
                 b"RUN_TESTS",
-                b"package",
-                b"package_source"
+                b"package"
             ]
         );
         assert_eq!(
@@ -473,5 +605,95 @@ mod tests {
             ..ConfigureMetadata::default()
         };
         assert_eq!(rerun_inputs(&metadata), [BString::from("/a"), "/b".into()]);
+    }
+
+    #[test]
+    fn force_linker_source_needs_a_linking_target_without_linker_language_sources() {
+        let mut model = model();
+        let sub = subdir(&mut model, "sub");
+        let target = |name: &str, kind| {
+            Target::new(
+                name.into(),
+                kind,
+                TargetOrigin::Normal,
+                sub,
+                Default::default(),
+                Default::default(),
+            )
+        };
+        let app = model
+            .add_target(target("app", TargetKind::Executable))
+            .expect("app");
+        let lib = model
+            .add_target(target("lib", TargetKind::StaticLibrary))
+            .expect("lib");
+        let resolved = |id, kind, language: &str| ResolvedTarget {
+            fortran: None,
+            id,
+            config: rcmake_genex::ConfigId("Debug".into()),
+            metadata: TargetMetadata {
+                name: BString::default(),
+                kind,
+                source_dir: BString::default(),
+                binary_dir: BString::default(),
+                backtrace: Default::default(),
+                folder: None,
+                exclude_from_all: false,
+                generator_provided: false,
+            },
+            artifacts: Default::default(),
+            compile_groups: vec![rcmake_resolve::CompileGroup {
+                language: "C".into(),
+                units: vec![0],
+                ..Default::default()
+            }],
+            compile_units: vec![rcmake_resolve::CompileUnit::default()],
+            link: Some(rcmake_resolve::LinkStep {
+                kind: rcmake_resolve::LinkKind::Executable,
+                language: language.into(),
+                fragments: Vec::new(),
+                output: BString::default(),
+            }),
+            dependencies: Vec::new(),
+            cxx_modules: None,
+            ide: None,
+        };
+        assert_eq!(
+            xcode_force_linker_source(
+                &model,
+                &resolved(app, TargetKind::Executable, "CXX"),
+                &|_| None
+            ),
+            Some(ForceLinkerSource {
+                path: "/out/sub/CMakeFiles/app-CMakeForceLinker.cxx".into(),
+                language: "CXX".into(),
+            })
+        );
+        assert_eq!(
+            xcode_force_linker_source(&model, &resolved(app, TargetKind::Executable, "C"), &|_| {
+                None
+            }),
+            None
+        );
+        assert_eq!(
+            xcode_force_linker_source(
+                &model,
+                &resolved(lib, TargetKind::StaticLibrary, "CXX"),
+                &|_| None
+            ),
+            None
+        );
+        model.target_mut(app).expect("app").props.set(
+            "XCODE_PRODUCT_TYPE".into(),
+            "com.apple.product-type.app-extension.messages-sticker-pack".into(),
+        );
+        assert_eq!(
+            xcode_force_linker_source(
+                &model,
+                &resolved(app, TargetKind::Executable, "CXX"),
+                &|_| None
+            ),
+            None
+        );
     }
 }

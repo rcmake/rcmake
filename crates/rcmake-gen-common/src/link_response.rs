@@ -74,6 +74,77 @@ pub fn rewrite(
     })
 }
 
+/// Rewrite selected, possibly adjacent expansions in one link invocation of
+/// `target` and name the response files as the Ninja generator of CMake does
+/// (`cmNinjaNormalTargetGenerator`): `CMakeFiles/<target>.rsp`, or
+/// `CMakeFiles/<target>.<config>.rsp` for a multi-config generator. The path is
+/// relative to the top build directory.
+///
+/// CMake writes one response file for each link edge. `previous` is the number of
+/// response files that the edge already has. A second or later file gets the
+/// suffix `-<number>.<hash>` before `.rsp`, so that it cannot have the name of the
+/// first file of a target that is named `<target>-<number>`.
+///
+/// When `target` or `config` is not a safe file name component, the name is
+/// `CMakeFiles/rcmake-link-<hash>-<number>.rsp`. The hash is of the target, the
+/// configuration, and the number.
+pub fn rewrite_for_target(
+    invocation: &Invocation,
+    (target, config, previous): (&[u8], Option<&[u8]>, usize),
+    build: &Path,
+    select: impl Fn(ResponseRole, usize, Option<bool>) -> bool,
+) -> Option<(Invocation, Vec<File>)> {
+    rewrite_named(invocation, build, true, select, |_, ordinal| {
+        target_response_name(target, config, previous.saturating_add(ordinal))
+    })
+}
+
+/// Return `true` when `name` can be one file name component on every host: it is
+/// not empty, `.`, or `..`, and it has no path separator, drive separator, space,
+/// control byte, or byte that Windows forbids in a file name.
+fn safe_component(name: &[u8]) -> bool {
+    !matches!(name, b"" | b"." | b"..")
+        && !name.iter().any(|&byte| {
+            byte.is_ascii_control()
+                || matches!(
+                    byte,
+                    b'/' | b'\\' | b':' | b' ' | b'"' | b'<' | b'>' | b'|' | b'*' | b'?'
+                )
+        })
+}
+
+fn target_response_name(target: &[u8], config: Option<&[u8]>, number: usize) -> BString {
+    let number_text = number.to_string();
+    let hash = || {
+        HashAlgo::Sha256.hex_digest(
+            &[
+                target,
+                b"\0",
+                config.unwrap_or_default(),
+                b"\0",
+                number_text.as_bytes(),
+            ]
+            .concat(),
+        )
+    };
+    if !safe_component(target) || !config.is_none_or(safe_component) {
+        return format!("CMakeFiles/rcmake-link-{}-{number}.rsp", hash()).into();
+    }
+    let mut name = BString::from("CMakeFiles/");
+    name.extend_from_slice(target);
+    if let Some(config) = config {
+        name.push(b'.');
+        name.extend_from_slice(config);
+    }
+    if number > 0 {
+        let hash = hash();
+        let short = hash.get(..16).unwrap_or(&hash);
+        name.extend_from_slice(format!("-{number}.{short}").as_bytes());
+    }
+    name.extend_from_slice(b".rsp");
+    name
+}
+
 /// Rewrite selected expansions and name each response file with `name`.
 pub fn rewrite_named(
     invocation: &Invocation,
@@ -191,3 +262,62 @@ fn encode(arguments: &[BString], quoting: ResponseQuoting) -> BString {
 }
 
 pub use rcmake_base::shell::windows_argument;
+
+#[cfg(test)]
+mod tests {
+    use super::target_response_name;
+
+    #[test]
+    fn names_follow_the_ninja_link_response_file() {
+        assert_eq!(target_response_name(b"L", None, 0), "CMakeFiles/L.rsp");
+        assert_eq!(
+            target_response_name(b"L", Some(b"Debug"), 0),
+            "CMakeFiles/L.Debug.rsp"
+        );
+    }
+
+    #[test]
+    fn a_later_response_file_cannot_take_the_name_of_another_target() {
+        let later = target_response_name(b"L", None, 1);
+        assert_ne!(later, target_response_name(b"L-1", None, 0));
+        assert!(later.starts_with(b"CMakeFiles/L-1."));
+        assert!(later.ends_with(b".rsp"));
+        assert_ne!(later, target_response_name(b"L", None, 2));
+        assert_eq!(later, target_response_name(b"L", None, 1));
+        assert_ne!(
+            target_response_name(b"L", Some(b"Debug"), 1),
+            target_response_name(b"L", Some(b"Release"), 1)
+        );
+    }
+
+    #[test]
+    fn an_unsafe_target_or_config_gets_a_hashed_name() {
+        let unsafe_names: [(&[u8], Option<&[u8]>); 9] = [
+            (b"../escape", None),
+            (b"a/b", None),
+            (b"a\\b", None),
+            (b"C:x", None),
+            (b"a b", None),
+            (b"..", None),
+            (b".", None),
+            (b"", None),
+            (b"L", Some(b"../Debug")),
+        ];
+        for (target, config) in unsafe_names {
+            let name = target_response_name(target, config, 0);
+            let file = name.strip_prefix(b"CMakeFiles/").unwrap_or_default();
+            assert!(file.starts_with(b"rcmake-link-"), "{name}");
+            assert!(file.ends_with(b"-0.rsp"), "{name}");
+            assert!(
+                !file
+                    .iter()
+                    .any(|byte| matches!(byte, b'/' | b'\\' | b':' | b' ')),
+                "{name}"
+            );
+        }
+        assert_ne!(
+            target_response_name(b"a/b", None, 0),
+            target_response_name(b"a/c", None, 0)
+        );
+    }
+}

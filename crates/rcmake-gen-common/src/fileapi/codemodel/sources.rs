@@ -7,7 +7,7 @@ use indexmap::IndexMap;
 use rcmake_base::{BString, Limits, list, path_lex::Lexical, truth::is_on};
 use rcmake_diag::{Backtrace, Frame, FrameKind};
 use rcmake_genex::EvalContext;
-use rcmake_model::{BT, PropertyMap, Target, TargetId, TargetKind, UsageField};
+use rcmake_model::{BT, GeneratorKind, PropertyMap, Target, TargetId, TargetKind, UsageField};
 use rcmake_resolve::{
     BuildStep, CompileGroup, InterfaceInclude, ResolvedTarget,
     lower::{
@@ -16,7 +16,7 @@ use rcmake_resolve::{
     usage::UsageResolver,
 };
 
-use crate::GenError;
+use crate::{GenError, ide::xcode_force_linker_source};
 
 use super::super::{Bool, FileApi, Members, Object, Value, array, json_bytes, members, relative};
 use super::{
@@ -503,6 +503,35 @@ impl FileApi<'_, '_> {
             });
         }
 
+        // `cmGlobalXCodeGenerator::ForceLinkerLanguage` adds an empty source of the
+        // linker language at generate time. It has a compile group of its own
+        // language, which no resolved compile group gives.
+        let force_linker = raw
+            .filter(|_| self.generator() == Some(GeneratorKind::Xcode))
+            .and_then(|_| {
+                let result = self.result;
+                let resolved = |id: TargetId| {
+                    result
+                        .targets
+                        .iter()
+                        .find(|other| other.id == id && other.config == target.config)
+                };
+                xcode_force_linker_source(self.model, target, &resolved)
+            });
+        let force_group = target.compile_groups.len();
+        if let (Some(force), Some(raw)) = (&force_linker, raw) {
+            let path = Lexical::new(&force.path).normalize();
+            if seen.insert(path.clone()) {
+                sources.push(self.source(
+                    target.id,
+                    raw,
+                    path,
+                    &file_trace,
+                    Some((force_group, BString::default())),
+                ));
+            }
+        }
+
         let mut source_groups = IndexMap::<BString, (Vec<usize>, Vec<usize>)>::new();
         let mut group_matcher = SourceGroupMatcher::default();
         let mut source_entries = Vec::with_capacity(sources.len());
@@ -517,11 +546,10 @@ impl FileApi<'_, '_> {
             let group_name = raw.map_or(source.source_group.clone(), |raw| {
                 self.source_group(raw, &source, member, &mut group_matcher)
             });
-            source_compiles.push(
-                source
-                    .compile
-                    .filter(|(group, _)| *group < target.compile_groups.len()),
-            );
+            source_compiles.push(source.compile.filter(|(group, _)| {
+                *group < target.compile_groups.len()
+                    || (*group == force_group && force_linker.is_some())
+            }));
             let group = source_groups.entry(group_name);
             entry.insert("sourceGroupIndex".into(), number(group.index()));
             group.or_default().0.push(index);
@@ -617,7 +645,13 @@ impl FileApi<'_, '_> {
                 continue;
             }
             let Some(group) = target.compile_groups.get(key.0) else {
-                source_data.push(None);
+                let data = force_linker.as_ref().zip(raw).and_then(|(force, raw)| {
+                    self.language_data(target, raw, usage, &force.language)
+                });
+                source_data.push(data.is_some().then_some(compile_data.len()));
+                if let Some(data) = data {
+                    compile_data.insert(key, data);
+                }
                 continue;
             };
             let context = EvalContext {

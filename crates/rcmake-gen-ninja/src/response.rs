@@ -596,6 +596,197 @@ const RESPONSE_RULES: &[Rule] = &[
     (b"STATIC_ARCHIVE", b"STATIC_ARCHIVE_RSP", b""),
 ];
 
+/// Encode a target name for a Ninja rule name (`cmGlobalNinjaGenerator::EncodeRuleName`).
+/// Ninja rule names must match `[a-zA-Z0-9_.-]+`, so `.` and every other byte
+/// become `.xx` in hexadecimal.
+pub(crate) fn encode_rule_name(name: &[u8], out: &mut Vec<u8>) {
+    for &byte in name {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') {
+            out.push(byte);
+        } else {
+            out.extend_from_slice(format!(".{byte:02x}").as_bytes());
+        }
+    }
+}
+
+/// The compile rule of a Swift target
+/// (`cmNinjaTargetGenerator::LanguageCompilerRule`): `Swift_COMPILER__<target>_unscanned_<config>`.
+/// The target and the configuration are encoded with [`encode_rule_name`].
+pub(crate) fn swift_compile_rule(target: &[u8], config: &[u8]) -> BString {
+    let mut name = b"Swift_COMPILER__".to_vec();
+    encode_rule_name(target, &mut name);
+    name.extend_from_slice(b"_unscanned_");
+    encode_rule_name(config, &mut name);
+    name.into()
+}
+
+/// The link rule of a target that links with Swift
+/// (`cmNinjaNormalTargetGenerator::LanguageLinkerRule`):
+/// `Swift_<target type>_LINKER__<target>_<config>`. The target and the
+/// configuration are encoded with [`encode_rule_name`].
+pub(crate) fn swift_link_rule(kind: LinkKind, target: &[u8], config: &[u8]) -> BString {
+    let kind: &[u8] = match kind {
+        LinkKind::Executable => b"EXECUTABLE",
+        LinkKind::SharedLibrary => b"SHARED_LIBRARY",
+        LinkKind::ModuleLibrary => b"MODULE_LIBRARY",
+        LinkKind::StaticArchive => b"STATIC_LIBRARY",
+    };
+    let mut name = b"Swift_".to_vec();
+    name.extend_from_slice(kind);
+    name.extend_from_slice(b"_LINKER__");
+    encode_rule_name(target, &mut name);
+    name.push(b'_');
+    encode_rule_name(config, &mut name);
+    name.into()
+}
+
+/// The `$DEFINES`, `$INCLUDES`, and `$FLAGS` bindings of a grouped Swift action.
+pub(crate) struct SwiftVariables {
+    pub(crate) defines: BString,
+    pub(crate) includes: BString,
+    pub(crate) flags: BString,
+}
+
+impl Graph<'_> {
+    /// Split the response-file arguments of a Swift action into the CMake rule
+    /// variables. The arguments are `<DEFINES> <INCLUDES> <FLAGS> <sources>`, and
+    /// the flags start with `-emit-module` (module action) or `-c` (object
+    /// action). Return `None` when the arguments do not have this form.
+    pub(crate) fn swift_variables(
+        &self,
+        action: &rcmake_resolve::SwiftAction,
+    ) -> Option<SwiftVariables> {
+        if self.commands.windows() {
+            return None;
+        }
+        let argv = rcmake_resolve::lower::rule_arguments(action.rsp_args.as_ref()?)?;
+        let end = argv.len().checked_sub(action.sources.len())?;
+        let first: &[u8] = match action.kind {
+            rcmake_resolve::SwiftActionKind::Module => b"-emit-module",
+            rcmake_resolve::SwiftActionKind::Objects
+            | rcmake_resolve::SwiftActionKind::Combined => b"-c",
+        };
+        let leading = argv.get(..end)?;
+        let split = split_swift_leading(leading, first)?;
+        let words = |args: &mut dyn Iterator<Item = &BString>| {
+            let mut out = Vec::new();
+            for arg in args {
+                if !out.is_empty() {
+                    out.push(b' ');
+                }
+                self.commands.word(arg, &mut out);
+            }
+            BString::from(out)
+        };
+        Some(SwiftVariables {
+            defines: words(&mut split.defines.into_iter()),
+            includes: words(&mut split.includes.into_iter()),
+            flags: words(&mut leading.get(split.flags..)?.iter()),
+        })
+    }
+}
+
+/// The `<DEFINES>` and `<INCLUDES>` arguments of a Swift action, and the index of
+/// the first `<FLAGS>` argument.
+struct SwiftLeading<'a> {
+    defines: Vec<&'a BString>,
+    includes: Vec<&'a BString>,
+    flags: usize,
+}
+
+/// Split the arguments before the sources of a Swift action at the flag `first`
+/// (`-c` or `-emit-module`).
+///
+/// A `-D`, `-I`, `-F`, or `-Xcc` flag without an attached value takes the next
+/// argument as its value. The value never starts the flags, and the value of `-I`
+/// stays with `-I` even when it starts with `-D`. A define is `-D<symbol>` or
+/// `-D <symbol>`. Every other argument before `first` is an include argument.
+fn split_swift_leading<'a>(leading: &'a [BString], first: &[u8]) -> Option<SwiftLeading<'a>> {
+    let mut defines = Vec::new();
+    let mut includes = Vec::new();
+    let mut index = 0;
+    while let Some(arg) = leading.get(index) {
+        if arg == first {
+            return Some(SwiftLeading {
+                defines,
+                includes,
+                flags: index,
+            });
+        }
+        let target = if arg.starts_with(b"-D") {
+            &mut defines
+        } else {
+            &mut includes
+        };
+        target.push(arg);
+        index += 1;
+        if matches!(arg.as_slice(), b"-D" | b"-I" | b"-F" | b"-Xcc") {
+            target.push(leading.get(index)?);
+            index += 1;
+        }
+    }
+    None
+}
+
+/// Write the CMake-named compile and link rules of the Swift targets.
+///
+/// A compile rule writes its response file from `$DEFINES $INCLUDES $FLAGS $in`,
+/// as the Swift rules of CMake do. A link rule keeps the response file of the
+/// link edge, and has a depfile only when the link edge has one.
+///
+/// The compile rules are not written for a Windows shell or for a non-empty
+/// `CMAKE_NINJA_OUTPUT_PATH_PREFIX`, because no Swift action uses them there
+/// (see [`Graph::swift_variables`]).
+pub(super) fn emit_swift_rules(ninja: &mut Ninja, result: &GenerationResult, compile: bool) {
+    let mut emitted = std::collections::HashSet::new();
+    for graph in &result.graphs {
+        let config = graph.config.0.as_slice();
+        for target in &graph.targets {
+            for &step_index in &target.steps {
+                let rule = if graph.swift_actions.contains_key(&step_index) {
+                    if !compile {
+                        continue;
+                    }
+                    (swift_compile_rule(&target.name, config), None)
+                } else if let Some(rcmake_resolve::BuildStep::Link { step, .. }) =
+                    graph.steps.get(step_index)
+                    && step.language == b"Swift"
+                {
+                    (
+                        swift_link_rule(step.kind, &target.name, config),
+                        Some(graph.link_depfiles.contains_key(&step.output)),
+                    )
+                } else {
+                    continue;
+                };
+                if !emitted.insert(rule.0.clone()) {
+                    continue;
+                }
+                ninja.0.extend_from_slice(b"\nrule ");
+                ninja.0.extend_from_slice(&rule.0);
+                ninja.0.extend_from_slice(
+                    b"\n  command = $COMMAND\n  description = $DESC\n  rspfile = $RSP_FILE\n",
+                );
+                match rule.1 {
+                    None => ninja
+                        .0
+                        .extend_from_slice(b"  rspfile_content = $DEFINES $INCLUDES $FLAGS $in\n"),
+                    Some(depfile) => {
+                        ninja
+                            .0
+                            .extend_from_slice(b"  rspfile_content = $RSP_ARGS\n");
+                        if depfile {
+                            ninja
+                                .0
+                                .extend_from_slice(b"  depfile = $DEP_FILE\n  deps = gcc\n");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn emit_rules(ninja: &mut Ninja) {
     ninja.0.extend_from_slice(
         b"\nrule COMPILE_MSVC\n  command = $COMMAND\n  description = $DESC\n  deps = msvc\n",
@@ -617,6 +808,56 @@ mod tests {
     use rcmake_resolve::{BuildGraph, Invocation, SwiftAction, SwiftActionKind};
 
     use super::*;
+
+    fn args(text: &[&str]) -> Vec<BString> {
+        text.iter().map(|arg| BString::from(*arg)).collect()
+    }
+
+    fn texts(args: &[&BString]) -> Vec<String> {
+        args.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    #[test]
+    fn swift_split_keeps_flag_values_with_their_flags() -> Result<(), &'static str> {
+        // The value of `-I` starts with `-D`, and a define is two arguments.
+        let leading = args(&["-D", "FOO", "-DBAR", "-I", "-Dinc", "-I/abs", "-c", "-g"]);
+        let split = split_swift_leading(&leading, b"-c").ok_or("no -c flag")?;
+        assert_eq!(texts(&split.defines), ["-D", "FOO", "-DBAR"]);
+        assert_eq!(texts(&split.includes), ["-I", "-Dinc", "-I/abs"]);
+        assert_eq!(split.flags, 6);
+
+        // The value of `-I` is `-c` or `-emit-module`. The real flag comes later.
+        let leading = args(&["-I", "-c", "-c", "-module-name", "m"]);
+        let split = split_swift_leading(&leading, b"-c").ok_or("no -c flag")?;
+        assert_eq!(texts(&split.includes), ["-I", "-c"]);
+        assert!(split.defines.is_empty());
+        assert_eq!(split.flags, 2);
+        let leading = args(&["-I", "-emit-module", "-emit-module", "-c"]);
+        let split = split_swift_leading(&leading, b"-emit-module").ok_or("no flag")?;
+        assert_eq!(texts(&split.includes), ["-I", "-emit-module"]);
+        assert_eq!(split.flags, 2);
+
+        // No flag, or a flag without its value, is not the expected form.
+        assert!(split_swift_leading(&args(&["-I", "-c"]), b"-c").is_none());
+        assert!(split_swift_leading(&args(&["-DX", "-I"]), b"-c").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn swift_rule_names_encode_the_configuration() {
+        assert_eq!(
+            swift_compile_rule(b"app", b"Rel With+Debug"),
+            "Swift_COMPILER__app_unscanned_Rel.20With.2bDebug"
+        );
+        assert_eq!(
+            swift_link_rule(LinkKind::Executable, b"app", b"Rel With+Debug"),
+            "Swift_EXECUTABLE_LINKER__app_Rel.20With.2bDebug"
+        );
+        assert_eq!(
+            swift_compile_rule(b"app", b"Debug"),
+            "Swift_COMPILER__app_unscanned_Debug"
+        );
+    }
 
     #[test]
     fn swift_response_retains_multi_command_wrappers_and_moves_only_compiler_args()

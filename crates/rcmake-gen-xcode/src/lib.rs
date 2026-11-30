@@ -74,7 +74,7 @@ pub fn generate_with_compile_db(
     }
     let utilities = utility_targets(GeneratorKind::Xcode, model, host);
     let projects = project_roots(GeneratorKind::Xcode, model);
-    let indices = project::XcodeIndices::new(model, result);
+    let indices = project::XcodeIndices::new(model, result, &utilities);
     for root in &projects {
         let dir = if root.dir == DirId::ROOT {
             bin.to_owned()

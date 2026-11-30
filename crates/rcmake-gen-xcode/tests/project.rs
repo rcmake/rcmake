@@ -1522,3 +1522,54 @@ fn swift_empty_package_clears_cmp0216_and_compilation_mode_reports_warning_and_g
         "Expected non-empty error for invalid Swift_COMPILATION_MODE genex"
     );
 }
+
+#[test]
+fn force_linker_source_compiles_with_the_linker_language() {
+    let host = PureHost::default();
+    let source = Path::new("/src");
+    let out = Path::new("/out");
+    let mut model = model(source, out);
+    define(&mut model, "CMAKE_CXX_COMPILER", "/usr/bin/c++");
+    define(&mut model, "CMAKE_CXX_SOURCE_FILE_EXTENSIONS", "cpp");
+    host.seed_file(Path::new("/src/main.c"), b"int main(void) { return 0; }")
+        .expect("seed source");
+    let app = add(
+        &mut model,
+        "app",
+        TargetKind::Executable,
+        Some("/src/main.c"),
+    );
+    prop(&mut model, app, "LINKER_LANGUAGE", "CXX");
+    add(
+        &mut model,
+        "plain",
+        TargetKind::Executable,
+        Some("/src/main.c"),
+    );
+    let result = resolved(&model, &host);
+    generate(&result, &model, &host, out).expect("generate");
+    let force = "/out/CMakeFiles/app-CMakeForceLinker.cxx";
+    assert_eq!(read(&host, Path::new(force)), "\n");
+    let pbx = read(&host, &out.join("Demo.xcodeproj/project.pbxproj"));
+    assert!(
+        pbx.lines()
+            .any(|line| line.contains("isa = PBXFileReference;")
+                && line.contains("sourcecode.cpp.cpp")
+                && line.contains(force)),
+        "{pbx}"
+    );
+    assert!(
+        pbx.lines()
+            .any(|line| line.contains("app-CMakeForceLinker.cxx in Sources")),
+        "{pbx}"
+    );
+    // A target that compiles a source of its linker language needs no extra source.
+    assert!(!pbx.contains("plain-CMakeForceLinker"), "{pbx}");
+    assert!(
+        host.metadata(
+            Path::new("/out/CMakeFiles/plain-CMakeForceLinker.c"),
+            rcmake_host::Follow::Yes
+        )
+        .is_err()
+    );
+}

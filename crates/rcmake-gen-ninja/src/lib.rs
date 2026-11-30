@@ -508,6 +508,7 @@ fn write_rules(
         ninja.0.extend_from_slice(cuda::RULES.as_bytes());
     }
     response::emit_rules(&mut ninja);
+    response::emit_swift_rules(&mut ninja, result, !commands.windows() && prefix.is_empty());
     instrumented::emit_rules(
         &mut ninja,
         result,

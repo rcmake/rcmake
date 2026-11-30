@@ -57,6 +57,12 @@ impl Graph<'_> {
                 }
                 _ => continue,
             };
+            // Only a target link edge gets the CMake response-file name.
+            let owner = matches!(step, BuildStep::Link { .. })
+                .then(|| self.step_owner.get(&step_index))
+                .flatten()
+                .and_then(|&owner| self.input.targets.get(owner))
+                .map(|target| target.name.as_slice());
             let ordinary = self.link_command_line(invocations, custom);
             let dir = self.target_dir_for_output(raw);
             if !self.use_response(dir, &ordinary) {
@@ -76,12 +82,22 @@ impl Graph<'_> {
                 {
                     continue;
                 }
-                if let Some((invocation, mut inputs)) = link_response::rewrite(
-                    invocation,
-                    (raw, &self.input.config.0, index),
-                    self.build_dir,
-                    |_, _, setting| setting.unwrap_or(true),
-                ) {
+                let select = |_, _, setting: Option<bool>| setting.unwrap_or(true);
+                let rewritten = match owner {
+                    Some(target) => link_response::rewrite_for_target(
+                        invocation,
+                        (target, self.config, files.len()),
+                        self.build_dir,
+                        select,
+                    ),
+                    None => link_response::rewrite(
+                        invocation,
+                        (raw, &self.input.config.0, index),
+                        self.build_dir,
+                        select,
+                    ),
+                };
+                if let Some((invocation, mut inputs)) = rewritten {
                     *revised = invocation;
                     files.append(&mut inputs);
                 }

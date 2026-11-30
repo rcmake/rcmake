@@ -11,12 +11,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rcmake_base::truth;
+use rcmake_base::{BString, truth};
 use rcmake_gen_common::{
     GenError,
     ide::{
         IdeProject, UtilityKind, UtilityTarget, first_config_dependencies, project_roots,
-        targets_for_root_indexed, utility_targets,
+        targets_for_root_indexed, utility_targets, xcode_force_linker_source,
     },
 };
 use rcmake_host::{Host, path::to_native};
@@ -46,10 +46,15 @@ pub(crate) struct XcodeIndices<'a> {
     pub(crate) objlib_objects: HashMap<(&'a [u8], &'a [u8]), Vec<TargetId>>,
     pub(crate) output_rule_verbatim: Vec<bool>,
     pub(crate) target_events: HashMap<TargetId, Vec<(IdeCustomPhase, bool)>>,
+    pub(crate) guid_keys: BTreeMap<String, (Isa, String)>,
 }
 
 impl<'a> XcodeIndices<'a> {
-    pub(crate) fn new(model: &'a ProjectModel, result: &'a GenerationResult) -> Self {
+    pub(crate) fn new(
+        model: &'a ProjectModel,
+        result: &'a GenerationResult,
+        utilities: &[UtilityTarget],
+    ) -> Self {
         let mut resolved = HashMap::with_capacity(result.targets.len());
         let mut objlib_objects: HashMap<(&'a [u8], &'a [u8]), Vec<TargetId>> = HashMap::new();
         for target in &result.targets {
@@ -120,6 +125,7 @@ impl<'a> XcodeIndices<'a> {
             objlib_objects,
             output_rule_verbatim,
             target_events,
+            guid_keys: guid_keys(model, utilities),
         }
     }
 }
@@ -203,26 +209,70 @@ pub(crate) fn populate_guid_cache(model: &mut ProjectModel, host: &dyn Host) {
             &project_key(&name),
         );
     }
-    let mut targets = model
-        .targets()
-        .filter_map(|(_, target)| {
-            let isa = target_type(model, target)?;
-            Some((text(&target.name), isa))
-        })
-        .collect::<Vec<_>>();
-    targets.extend(
-        utility_targets(GeneratorKind::Xcode, model, host)
-            .iter()
-            .map(|target| (text(&target.name), Isa::PBXAggregateTarget)),
-    );
-    for (name, isa) in targets {
-        ids::store(
-            &mut model.cache,
-            target_cache_key(&name),
-            isa,
-            &target_key(&name),
-        );
+    let utilities = utility_targets(GeneratorKind::Xcode, model, host);
+    for (name, (isa, key)) in guid_keys(model, &utilities) {
+        ids::store(&mut model.cache, target_cache_key(&name), isa, &key);
     }
+}
+
+/// The key that hashes to the first stored `<target>_GUID_CMAKE` of each target.
+///
+/// CMake generates the projects in project-name order, and the first project that
+/// creates a target stores its GUID. That project's top binary directory is the root:
+///
+/// - a native target hashes `PBXNativeTarget:<name>:<curbin/name relative to root>`;
+/// - an aggregate target hashes `PBXAggregateTarget:<name>:<absolute curbin>/<name>`.
+///
+/// The generator creates the utility targets in the top directory of each project.
+fn guid_keys(model: &ProjectModel, utilities: &[UtilityTarget]) -> BTreeMap<String, (Isa, String)> {
+    let mut projects: Vec<(BString, Vec<DirId>)> = Vec::new();
+    for project in project_roots(GeneratorKind::Xcode, model) {
+        match projects.iter_mut().find(|(name, _)| *name == project.name) {
+            Some((_, dirs)) => dirs.push(project.dir),
+            None => projects.push((project.name, vec![project.dir])),
+        }
+    }
+    projects.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut out = BTreeMap::new();
+    for (_, dirs) in projects {
+        let Some(&root) = dirs.first() else {
+            continue;
+        };
+        let root_bin = text(&model.dir(root).binary_dir);
+        for (_, target) in model.targets() {
+            let Some(isa) = target_type(model, target) else {
+                continue;
+            };
+            if target.is_imported() || !model.ancestors(target.dir).any(|dir| dirs.contains(&dir)) {
+                continue;
+            }
+            let name = text(&target.name);
+            let curbin = text(&model.dir(target.dir).binary_dir);
+            let key = guid_key(isa, &name, &curbin, &root_bin);
+            out.entry(name).or_insert((isa, key));
+        }
+        for utility in utilities {
+            let name = text(&utility.name);
+            let key = guid_key(Isa::PBXAggregateTarget, &name, &root_bin, &root_bin);
+            out.entry(name).or_insert((Isa::PBXAggregateTarget, key));
+        }
+    }
+    out
+}
+
+fn guid_key(isa: Isa, name: &str, curbin: &str, root_bin: &str) -> String {
+    let path = format!("{}/{name}", curbin.trim_end_matches('/'));
+    if !matches!(isa, Isa::PBXNativeTarget) {
+        return format!("PBXAggregateTarget:{name}:{path}");
+    }
+    let root = root_bin.trim_end_matches('/');
+    // A path outside the root becomes the root itself, as in CMake.
+    let relative = path
+        .strip_prefix(root)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(root_bin);
+    format!("PBXNativeTarget:{name}:{relative}")
 }
 
 pub(crate) fn generate(
@@ -369,6 +419,17 @@ impl Project<'_> {
         let mut tree = Group::default();
         let project_settings = self.project_settings(root.dir, &key, &mut tree)?;
         for target in &targets {
+            let resolved = |id: TargetId| {
+                self.indices
+                    .resolved
+                    .get(&(id, first_config.as_bytes()))
+                    .copied()
+            };
+            if let Some(force) = resolved(target.id)
+                .and_then(|facts| xcode_force_linker_source(self.model, facts, &resolved))
+            {
+                write_file(self.host, &to_native(&force.path), "\n")?;
+            }
             let group = self.target(target, &targets, &target_by_id, &project_ref, zero)?;
             let folder = target
                 .raw
@@ -535,12 +596,15 @@ impl Project<'_> {
 
     fn reserve_target(&mut self, isa: Isa, name: &str) -> Result<Reference, GenError> {
         file_name(name)?;
-        self.objects.reserve(
-            isa,
-            &target_key(name),
-            name,
-            ids::cached(&self.model.cache, &target_cache_key(name)),
-        )
+        let cached = ids::cached(&self.model.cache, &target_cache_key(name)).map(str::to_owned);
+        let id = cached.or_else(|| {
+            self.indices
+                .guid_keys
+                .get(name)
+                .map(|(isa, key)| ids::generate(*isa, key))
+        });
+        self.objects
+            .reserve(isa, &target_key(name), name, id.as_deref())
     }
 
     fn in_all(&self, target: &TargetEntry<'_>) -> bool {
@@ -689,4 +753,102 @@ fn file_ref(
             ("sourceTree", tree.into()),
         ]),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use rcmake_diag::PolicyMap;
+    use rcmake_model::TargetOrigin;
+
+    use super::*;
+
+    fn add(model: &mut ProjectModel, name: &str, kind: TargetKind, dir: DirId) {
+        let target = Target::new(
+            name.into(),
+            kind,
+            TargetOrigin::Normal,
+            dir,
+            Default::default(),
+            PolicyMap::default(),
+        );
+        assert!(model.add_target(target).is_ok());
+    }
+
+    #[test]
+    fn guid_keys_hash_to_the_cmake_target_guids() {
+        // Values from the cache of CMake 4.5.1 for a one-target project.
+        let bin = "/private/tmp/rcmake-p0e-xcode/w1/run/build";
+        let native = guid_key(Isa::PBXNativeTarget, "hello", bin, bin);
+        assert_eq!(native, "PBXNativeTarget:hello:hello");
+        assert_eq!(
+            ids::generate(Isa::PBXNativeTarget, &native),
+            "2FC9FD4B0C3250BF82320C63"
+        );
+        let aggregate = guid_key(Isa::PBXAggregateTarget, "ALL_BUILD", bin, bin);
+        assert_eq!(
+            aggregate,
+            format!("PBXAggregateTarget:ALL_BUILD:{bin}/ALL_BUILD")
+        );
+        assert_eq!(
+            ids::generate(Isa::PBXAggregateTarget, &aggregate),
+            "7AF675C1DEA1471B1701C3DF"
+        );
+    }
+
+    #[test]
+    fn guid_keys_use_the_first_project_by_name() {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        model
+            .dir_mut(DirId::ROOT)
+            .vars
+            .insert("PROJECT_NAME".into(), "Top".into());
+        let sub = model
+            .add_directory(
+                DirId::ROOT,
+                "/src/sub".into(),
+                "/out/sub".into(),
+                Default::default(),
+            )
+            .expect("subdirectory");
+        for (key, value) in [("PROJECT_NAME", "Sub"), ("PROJECT_SOURCE_DIR", "/src/sub")] {
+            model.dir_mut(sub).vars.insert(key.into(), value.into());
+        }
+        let lib = model
+            .add_directory(
+                sub,
+                "/src/sub/lib".into(),
+                "/out/sub/lib".into(),
+                Default::default(),
+            )
+            .expect("nested directory");
+        add(&mut model, "app", TargetKind::Executable, DirId::ROOT);
+        add(&mut model, "core", TargetKind::StaticLibrary, lib);
+        add(&mut model, "docs", TargetKind::Utility, lib);
+        let utilities = [UtilityTarget {
+            name: "ALL_BUILD".into(),
+            kind: UtilityKind::AllBuild,
+        }];
+        let keys = guid_keys(&model, &utilities);
+        let key = |name: &str| keys.get(name).map(|(_, key)| key.as_str());
+        assert_eq!(key("app"), Some("PBXNativeTarget:app:app"));
+        // "Sub" sorts before "Top": its top directory is the root of `core`.
+        assert_eq!(key("core"), Some("PBXNativeTarget:core:lib/core"));
+        assert_eq!(
+            key("docs"),
+            Some("PBXAggregateTarget:docs:/out/sub/lib/docs")
+        );
+        assert_eq!(
+            key("ALL_BUILD"),
+            Some("PBXAggregateTarget:ALL_BUILD:/out/sub/ALL_BUILD")
+        );
+    }
+
+    #[test]
+    fn a_native_target_outside_the_root_hashes_the_root() {
+        assert_eq!(
+            guid_key(Isa::PBXNativeTarget, "dep", "/out/other", "/out/sub"),
+            "PBXNativeTarget:dep:/out/sub"
+        );
+    }
 }

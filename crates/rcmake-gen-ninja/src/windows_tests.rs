@@ -650,7 +650,7 @@ fn windows_export_helper_keeps_literal_object_list() -> Result<(), Box<dyn std::
         assert!(manifest.contains("__create_def CMakeFiles/exported.dir/exports.def CMakeFiles/exported.dir/exports.def.objs"));
         assert!(manifest.contains("vs_link_dll --intdir=CMakeFiles/lib.dir -- C:/VC/link.exe"));
         assert!(manifest.contains("/out:"));
-        assert!(manifest.contains("@CMakeFiles/rcmake-link-"));
+        assert!(manifest.contains("@CMakeFiles/exported.rsp"));
         assert!(
             manifest
                 .lines()

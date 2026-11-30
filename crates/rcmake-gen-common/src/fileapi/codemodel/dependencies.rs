@@ -22,6 +22,7 @@ pub(super) fn write(
     reference: &TargetRef<'_>,
     targets: &BTreeMap<TargetId, TargetRef<'_>>,
     raw: &Target,
+    zero_check: Option<String>,
     usage: &mut UsageResolver<'_>,
     graph: &mut Backtraces<'_>,
     body: &mut Members,
@@ -130,16 +131,21 @@ pub(super) fn write(
     // directory by directory, and targets in definition order in each one.
     if emit_dependencies {
         dependencies.sort_by_cached_key(|id, _| creation_order(model, *id));
+        // The Xcode generator makes every target except `ZERO_CHECK` depend on
+        // `ZERO_CHECK`, without a backtrace.
+        let zero_check = zero_check.map(|id| Object(members([("id", Value::string(id))])));
         optional_array(
             body,
             "dependencies",
-            dependencies.into_values().map(|(id, trace)| {
-                let mut entry = members([("id", Value::string(id))]);
-                if let Some(trace) = trace {
-                    graph.tag(&mut entry, &trace);
-                }
-                Object(entry)
-            }),
+            zero_check
+                .into_iter()
+                .chain(dependencies.into_values().map(|(id, trace)| {
+                    let mut entry = members([("id", Value::string(id))]);
+                    if let Some(trace) = trace {
+                        graph.tag(&mut entry, &trace);
+                    }
+                    Object(entry)
+                })),
         );
     }
 

@@ -62,28 +62,89 @@ pub(super) struct TargetReferences<'a> {
     pub(super) build: Vec<TargetId>,
     pub(super) abstract_targets: Vec<TargetId>,
     pub(super) identities: BTreeMap<TargetId, TargetRef<'a>>,
+    /// Build target index of each utility slot, in slot order.
+    pub(super) utility_indexes: Vec<usize>,
+}
+
+/// A target that an IDE generator creates in the top directory of a project
+/// (`ALL_BUILD` and `ZERO_CHECK`).
+pub(super) struct UtilitySlot {
+    pub(super) name: BString,
+    pub(super) kind: UtilityKind,
+    pub(super) root: DirId,
 }
 
 impl<'a> TargetReferences<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn collect(
         model: &ProjectModel,
         build: &[u8],
-        mut targets: Vec<&'a ResolvedTarget>,
+        targets: Vec<&'a ResolvedTarget>,
+        utilities: &[UtilitySlot],
         directories: &[(DirId, &Directory)],
         project_by_dir: &[usize],
         directory_targets: &mut [TargetIndexes],
         projects: &mut [Project],
     ) -> Self {
-        targets.sort_by_key(|target| (&target.metadata.name, target.id.index()));
+        enum Entry<'a> {
+            Target(&'a ResolvedTarget),
+            Utility(usize),
+        }
+        // `CodemodelConfig::DumpTargets` sorts every generator target by name,
+        // the generator-provided targets too.
+        let mut entries: Vec<(&[u8], usize, Entry<'a>)> = targets
+            .into_iter()
+            .map(|target| {
+                (
+                    target.metadata.name.as_slice(),
+                    target.id.index(),
+                    Entry::Target(target),
+                )
+            })
+            .chain(
+                utilities
+                    .iter()
+                    .enumerate()
+                    .map(|(slot, utility)| (utility.name.as_slice(), slot, Entry::Utility(slot))),
+            )
+            .collect();
+        entries.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
         let mut references = Vec::new();
+        let mut build_count = 0;
         let mut abstract_refs = Vec::new();
         let mut identities = BTreeMap::new();
+        let mut utility_indexes = vec![usize::MAX; utilities.len()];
         let directories_by_build: BTreeMap<_, _> = directories
             .iter()
             .enumerate()
             .map(|(index, (_, dir))| (dir.binary_dir.as_slice(), index))
             .collect();
-        for target in targets {
+        for (_, _, entry) in entries {
+            let target = match entry {
+                Entry::Target(target) => target,
+                Entry::Utility(slot) => {
+                    let Some(utility) = utilities.get(slot) else {
+                        continue;
+                    };
+                    let dir_index = utility.root.index();
+                    let (Some(&project_index), Some(directory)) = (
+                        project_by_dir.get(dir_index),
+                        directory_targets.get_mut(dir_index),
+                    ) else {
+                        continue;
+                    };
+                    let Some(project) = projects.get_mut(project_index) else {
+                        continue;
+                    };
+                    directory.build_targets.push(build_count);
+                    project.targets.build_targets.push(build_count);
+                    if let Some(index) = utility_indexes.get_mut(slot) {
+                        *index = build_count;
+                    }
+                    build_count += 1;
+                    continue;
+                }
+            };
             let raw = model.target(target.id);
             let dir_index = raw
                 .map(|raw| raw.dir.index())
@@ -110,22 +171,20 @@ impl<'a> TargetReferences<'a> {
                 },
                 |raw| !model.is_in_build_system(raw),
             );
-            let (list, directory, project) = if abstract_target {
-                (
-                    &mut abstract_refs,
-                    &mut directory_targets.abstract_targets,
-                    &mut project.targets.abstract_targets,
-                )
+            let index = if abstract_target {
+                let index = abstract_refs.len();
+                directory_targets.abstract_targets.push(index);
+                project.targets.abstract_targets.push(index);
+                abstract_refs.push(target.id);
+                index
             } else {
-                (
-                    &mut references,
-                    &mut directory_targets.build_targets,
-                    &mut project.targets.build_targets,
-                )
+                let index = build_count;
+                build_count += 1;
+                directory_targets.build_targets.push(index);
+                project.targets.build_targets.push(index);
+                references.push(target.id);
+                index
             };
-            let index = list.len();
-            directory.push(index);
-            project.push(index);
             let dir = relative(&target.metadata.binary_dir, build);
             let id = target_id(&target.metadata.name, &dir);
             identities.insert(
@@ -139,12 +198,12 @@ impl<'a> TargetReferences<'a> {
                     abstract_target,
                 },
             );
-            list.push(target.id);
         }
         Self {
             build: references,
             abstract_targets: abstract_refs,
             identities,
+            utility_indexes,
         }
     }
 }
@@ -265,104 +324,251 @@ fn managed_only(raw: &Target, config: &rcmake_genex::ConfigId) -> bool {
 }
 
 impl FileApi<'_, '_> {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn add_utility_targets(
+    /// The `ALL_BUILD` and `ZERO_CHECK` targets of each IDE project, in project order.
+    pub(super) fn utility_slots(&self) -> Vec<UtilitySlot> {
+        let Some(kind) = self.generator().filter(|kind| kind.is_ide()) else {
+            return Vec::new();
+        };
+        let utilities = utility_targets(kind, self.model, self.writer.host);
+        let mut out = Vec::new();
+        for root in project_roots(kind, self.model) {
+            out.extend(
+                utilities
+                    .iter()
+                    .filter(|utility| {
+                        matches!(utility.kind, UtilityKind::AllBuild | UtilityKind::ZeroCheck)
+                    })
+                    .map(|utility| UtilitySlot {
+                        name: utility.name.clone(),
+                        kind: utility.kind,
+                        root: root.dir,
+                    }),
+            );
+        }
+        out
+    }
+
+    /// The `ZERO_CHECK` target that the Xcode generator adds as a dependency of
+    /// every other target (`cmGlobalXCodeGenerator::AddExtraTargets`).
+    ///
+    /// A target finds the `ZERO_CHECK` of its own directory first. Otherwise it
+    /// finds the one that CMake indexes last. CMake indexes the projects in
+    /// ascending name order and each index overwrites the previous one
+    /// (`cmGlobalGenerator::IndexGeneratorTarget`), so the result is in the project
+    /// with the largest name.
+    pub(super) fn xcode_zero_check(&self, utilities: &[UtilitySlot], dir: DirId) -> Option<String> {
+        if self.generator() != Some(GeneratorKind::Xcode) {
+            return None;
+        }
+        let checks = utilities
+            .iter()
+            .filter(|utility| utility.kind == UtilityKind::ZeroCheck);
+        let name_of = |root: DirId| {
+            self.model
+                .definition(root, b"PROJECT_NAME")
+                .or_else(|| self.model.dir(root).props.get(b"PROJECT_NAME"))
+                .cloned()
+                .unwrap_or_default()
+        };
+        let check = checks
+            .clone()
+            .find(|utility| utility.root == dir)
+            .or_else(|| {
+                checks.max_by_key(|utility| (name_of(utility.root), utility.root.index()))
+            })?;
+        let build = relative(&self.model.dir(check.root).binary_dir, self.build);
+        Some(target_id(&check.name, &build))
+    }
+
+    /// Write the replies of the utility slots. Return each build target index
+    /// with its reference object.
+    pub(super) fn utility_target_refs(
         &mut self,
         config: &[u8],
-        identities: &BTreeMap<TargetId, TargetRef<'_>>,
+        utilities: &[UtilitySlot],
+        references: &TargetReferences<'_>,
         project_by_dir: &[usize],
-        dir_targets: &mut [TargetIndexes],
-        projects: &mut [Project],
-        target_refs: &mut Vec<Value>,
         project_indices: &ProjectIndices<'_>,
+    ) -> Result<Vec<(usize, Value)>, GenError> {
+        let mut out = Vec::with_capacity(utilities.len());
+        for (utility, &index) in utilities.iter().zip(&references.utility_indexes) {
+            let root = utility.root;
+            let dir_index = root.index();
+            let Some(&project_index) = project_by_dir.get(dir_index) else {
+                continue;
+            };
+            let dir = self.model.dir(root);
+            let build = relative(&dir.binary_dir, self.build);
+            let name = &utility.name;
+            let id = target_id(name, &build);
+            let mut body = members([
+                ("codemodelVersion", Kind::Codemodel.version_json()),
+                ("name", Value::string(name.clone())),
+                ("id", Value::string(id.as_str())),
+                ("type", Value::string("UTILITY")),
+                (
+                    "paths",
+                    self.relative_paths(&dir.source_dir, &dir.binary_dir),
+                ),
+                ("isGeneratorProvided", Bool(true)),
+            ]);
+            let listfile = to_native(&dir.source_dir).join("CMakeLists.txt");
+            let trace = Backtrace::default().push(Frame {
+                file: from_native_cmake(&listfile).as_slice().into(),
+                line: 0,
+                name: None,
+                kind: FrameKind::Command,
+            });
+            let mut graph = Backtraces::new(self.source);
+            graph.tag(&mut body, &trace);
+            let trace_index = graph.add(&trace);
+            self.utility_sources(&mut body, utility, trace_index)?;
+            body.insert("backtraceGraph".into(), graph.into_json());
+            if utility.kind == UtilityKind::AllBuild {
+                let mut dependencies: Vec<&TargetRef<'_>> =
+                    targets_for_root_indexed(self.model, &project_indices.first_config_deps, root)
+                        .into_iter()
+                        .filter_map(|id| references.identities.get(&id))
+                        .filter(|target| {
+                            !target.abstract_target && !target.target.metadata.exclude_from_all
+                        })
+                        .collect();
+                dependencies.sort_by_key(|target| target.index);
+                let dependencies: Vec<Value> = dependencies
+                    .into_iter()
+                    .map(|target| object([("id", Value::string(target.id.as_str()))]))
+                    .collect();
+                optional_array(&mut body, "orderDependencies", dependencies.iter().cloned());
+                let zero_check = utilities
+                    .iter()
+                    .find(|other| other.kind == UtilityKind::ZeroCheck && other.root == root)
+                    .map(|zero| object([("id", Value::string(target_id(&zero.name, &build)))]));
+                optional_array(
+                    &mut body,
+                    "dependencies",
+                    zero_check.into_iter().chain(dependencies),
+                );
+            }
+            let file = self
+                .writer
+                .hashed(&file_prefix("target", name, config), &Object(body))?;
+            out.push((
+                index,
+                object([
+                    ("name", Value::string(name.clone())),
+                    ("id", Value::string(id.as_str())),
+                    ("directoryIndex", number(dir_index)),
+                    ("projectIndex", number(project_index)),
+                    ("jsonFile", file),
+                ]),
+            ));
+        }
+        Ok(out)
+    }
+
+    /// The sources of an Xcode utility target: the output of its custom command
+    /// (`<binary dir>/CMakeFiles/<name>`) and the `.rule` file of that command.
+    /// `ALL_BUILD` also has the `CMAKE_XCODE_XCCONFIG` files of every
+    /// configuration.
+    ///
+    /// The utility targets of other generators get no sources here. For example,
+    /// `ALL_BUILD` of Visual Studio has no sources, and its `ZERO_CHECK` uses
+    /// `generate.stamp`.
+    fn utility_sources(
+        &self,
+        body: &mut Members,
+        utility: &UtilitySlot,
+        trace: Option<usize>,
     ) -> Result<(), GenError> {
-        if let Some(kind) = self.generator().filter(|kind| kind.is_ide()) {
-            let utilities = utility_targets(kind, self.model, self.writer.host);
-            let zero_check = utilities
-                .iter()
-                .find(|target| target.kind == UtilityKind::ZeroCheck);
-            for root in project_roots(kind, self.model) {
-                let dir_index = root.dir.index();
-                let Some(&project_index) = project_by_dir.get(dir_index) else {
-                    continue;
-                };
-                let (Some(directory_targets), Some(project)) = (
-                    dir_targets.get_mut(dir_index),
-                    projects.get_mut(project_index),
-                ) else {
-                    continue;
-                };
-                let dir = self.model.dir(root.dir);
-                let build = relative(&dir.binary_dir, self.build);
-                let dependencies = targets_for_root_indexed(
-                    self.model,
-                    &project_indices.first_config_deps,
-                    root.dir,
-                )
-                .into_iter()
-                .filter_map(|id| identities.get(&id))
-                .filter(|target| {
-                    !target.abstract_target && !target.target.metadata.exclude_from_all
-                })
-                .map(|target| object([("id", Value::string(target.id.as_str()))]))
-                .collect::<Vec<_>>();
-                for utility in utilities.iter().filter(|utility| {
-                    matches!(utility.kind, UtilityKind::AllBuild | UtilityKind::ZeroCheck)
-                }) {
-                    let name = &utility.name;
-                    let id = target_id(name, &build);
-                    let mut body = members([
-                        ("codemodelVersion", Kind::Codemodel.version_json()),
-                        ("name", Value::string(name.clone())),
-                        ("id", Value::string(id.as_str())),
-                        ("type", Value::string("UTILITY")),
-                        (
-                            "paths",
-                            self.relative_paths(&dir.source_dir, &dir.binary_dir),
-                        ),
-                        ("isGeneratorProvided", Bool(true)),
-                    ]);
-                    let listfile = to_native(&dir.source_dir).join("CMakeLists.txt");
-                    let trace = Backtrace::default().push(Frame {
-                        file: from_native_cmake(&listfile).as_slice().into(),
-                        line: 0,
-                        name: None,
-                        kind: FrameKind::Command,
-                    });
-                    let mut graph = Backtraces::new(self.source);
-                    graph.tag(&mut body, &trace);
-                    body.insert("backtraceGraph".into(), graph.into_json());
-                    if utility.kind == UtilityKind::AllBuild {
-                        optional_array(
-                            &mut body,
-                            "orderDependencies",
-                            dependencies.iter().cloned(),
-                        );
-                        optional_array(
-                            &mut body,
-                            "dependencies",
-                            dependencies.iter().cloned().chain(zero_check.map(|zero| {
-                                object([("id", Value::string(target_id(&zero.name, &build)))])
-                            })),
-                        );
-                    }
-                    let file = self
-                        .writer
-                        .hashed(&file_prefix("target", name, config), &Object(body))?;
-                    let index = target_refs.len();
-                    directory_targets.build_targets.push(index);
-                    project.targets.build_targets.push(index);
-                    target_refs.push(object([
-                        ("name", Value::string(name.clone())),
-                        ("id", Value::string(id.as_str())),
-                        ("directoryIndex", number(dir_index)),
-                        ("projectIndex", number(project_index)),
-                        ("jsonFile", file),
-                    ]));
+        if self.generator() != Some(GeneratorKind::Xcode) {
+            return Ok(());
+        }
+        let dir = self.model.dir(utility.root);
+        let mut output = Lexical::new(&dir.binary_dir).append(b"CMakeFiles");
+        output = Lexical::new(&output).append(&utility.name);
+        let mut rule = output.clone();
+        rule.extend_from_slice(b".rule");
+        let mut files = vec![
+            (output, true, BString::default()),
+            (rule, true, BString::from("CMake Rules")),
+        ];
+        if utility.kind == UtilityKind::AllBuild {
+            for path in self.xcconfig_files(utility.root)? {
+                if files.iter().all(|(existing, _, _)| *existing != path) {
+                    files.push((path, false, BString::default()));
                 }
             }
         }
+        let mut groups: Vec<(BString, Vec<usize>)> = Vec::new();
+        let mut sources = Vec::with_capacity(files.len());
+        for (index, (path, generated, group)) in files.into_iter().enumerate() {
+            let group_index = match groups.iter().position(|(name, _)| *name == group) {
+                Some(position) => position,
+                None => {
+                    groups.push((group, Vec::new()));
+                    groups.len() - 1
+                }
+            };
+            if let Some((_, indexes)) = groups.get_mut(group_index) {
+                indexes.push(index);
+            }
+            let mut entry = members([("path", Value::string(relative(&path, self.source)))]);
+            if let Some(trace) = trace {
+                entry.insert("backtrace".into(), number(trace));
+                entry.insert("backtraces".into(), array([number(trace)]));
+            }
+            if generated {
+                entry.insert("isGenerated".into(), Bool(true));
+            }
+            entry.insert("sourceGroupIndex".into(), number(group_index));
+            sources.push(Object(entry));
+        }
+        body.insert("sources".into(), array(sources));
+        body.insert(
+            "sourceGroups".into(),
+            array(groups.into_iter().map(|(name, indexes)| {
+                object([
+                    ("name", Value::string(name)),
+                    ("sourceIndexes", array(indexes.into_iter().map(number))),
+                ])
+            })),
+        );
         Ok(())
+    }
+
+    /// The `CMAKE_XCODE_XCCONFIG` value of the project directory `dir`, evaluated
+    /// for each configuration, as absolute paths.
+    fn xcconfig_files(&self, dir: DirId) -> Result<Vec<BString>, GenError> {
+        let Some(value) = self
+            .model
+            .definition(dir, b"CMAKE_XCODE_XCCONFIG")
+            .filter(|value| !value.is_empty())
+        else {
+            return Ok(Vec::new());
+        };
+        let error = |error: rcmake_genex::GenexError| {
+            GenError::Invalid(error.without_location().to_string().into())
+        };
+        let ast = rcmake_genex::parse(value).map_err(error)?;
+        let mut usage = UsageResolver::new(self.model);
+        let source_dir = Lexical::new(&self.model.dir(dir).source_dir);
+        let mut out = Vec::new();
+        for config in &self.result.configs {
+            let context = EvalContext {
+                config: config.clone(),
+                ..EvalContext::default()
+            };
+            let (path, _) =
+                rcmake_genex::evaluate(&ast, &context, &mut usage.host(dir)).map_err(error)?;
+            if path.is_empty() {
+                continue;
+            }
+            let path = Lexical::new(&source_dir.append(&path)).normalize();
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        }
+        Ok(out)
     }
 
     pub(super) fn target_references(
@@ -789,10 +995,8 @@ impl FileApi<'_, '_> {
                     let mut item = members([("role", Value::string("libraries"))]);
                     let mut entry = fragment.text.clone();
                     if !ninja && !entry.value.starts_with(b"-") {
-                        let rel = relative_preserve_dots(&entry.value, self.build);
-                        if rel != entry.value {
-                            entry.value = rel;
-                        }
+                        entry.value =
+                            self.relative_to_cur_bin(&entry.value, &target.metadata.binary_dir);
                     }
                     graph.tagged_value(&mut item, "fragment", &entry);
                     Some(Object(item))
@@ -866,8 +1070,9 @@ impl FileApi<'_, '_> {
             optional_array(&mut body, "launchers", launchers);
         }
         if let Some(raw) = raw {
+            let zero_check = self.xcode_zero_check(&config_indices.utilities, raw.dir);
             super::dependencies::write(
-                self, reference, targets, raw, usage, &mut graph, &mut body,
+                self, reference, targets, raw, zero_check, usage, &mut graph, &mut body,
             )?;
         }
         if raw.is_none() {
@@ -936,6 +1141,51 @@ fn format_runtime_path_fragment(raw: &[u8], ninja: bool) -> rcmake_base::BString
         out.push(byte);
     }
     out.into()
+}
+
+impl FileApi<'_, '_> {
+    /// `cmOutputConverter::MaybeRelativeToCurBinDir`, which the link line
+    /// computer of the Makefile, Visual Studio, and Xcode generators uses: a path
+    /// becomes relative to the target binary directory `cur_bin` (with `..` parts)
+    /// only when both paths are in the top build tree or both are in the top
+    /// source tree.
+    ///
+    /// When one top directory is inside the other, CMake masks the outer tree as
+    /// `cmOutputConverter::MaybeRelativeTo` does. For a build tree in the source
+    /// tree (`BinInSrc`), a path in the build tree is not in the source tree. For a
+    /// source tree in the build tree (`SrcInBin`), a path in the source tree is not
+    /// in the build tree.
+    fn relative_to_cur_bin(&self, path: &[u8], cur_bin: &[u8]) -> BString {
+        let path = cmake_style(path);
+        let cur_bin = cmake_style(cur_bin);
+        let source = cmake_style(self.source);
+        let build = cmake_style(self.build);
+        let inside = |root: &[u8], child: &[u8]| {
+            !root.is_empty() && Lexical::new(root).prefix(Lexical::new(child))
+        };
+        let same = Lexical::new(&source).normalize() == Lexical::new(&build).normalize();
+        let bin_in_src = !same && inside(&source, &build);
+        let src_in_bin = !same && inside(&build, &source);
+        let trees = |child: &[u8]| {
+            let mut in_binary = inside(&build, child);
+            let mut in_source = inside(&source, child);
+            if bin_in_src {
+                in_source = in_source && !in_binary;
+            }
+            if src_in_bin {
+                in_binary = in_binary && !in_source;
+            }
+            (in_binary, in_source)
+        };
+        let (path_binary, path_source) = trees(&path);
+        let (cur_binary, cur_source) = trees(&cur_bin);
+        if !(path_binary && cur_binary || path_source && cur_source) {
+            return path;
+        }
+        Lexical::new(&path)
+            .relative(Lexical::new(&cur_bin))
+            .unwrap_or(path)
+    }
 }
 
 fn relative_preserve_dots(path: &[u8], root: &[u8]) -> rcmake_base::BString {

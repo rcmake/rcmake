@@ -36,6 +36,8 @@ pub(super) struct ConfigIndices<'a> {
     pub(super) file_installers_by_rule_target:
         HashMap<(usize, TargetId), Vec<&'a TargetFileInstaller>>,
     pub(super) custom_outputs_by_target: HashMap<TargetId, Vec<(usize, rcmake_model::CommandId)>>,
+    /// The generator-provided `ALL_BUILD` and `ZERO_CHECK` targets of the IDE projects.
+    utilities: Vec<targets::UtilitySlot>,
 }
 
 impl FileApi<'_, '_> {
@@ -146,6 +148,7 @@ impl FileApi<'_, '_> {
             installers_by_rule_target,
             file_installers_by_rule_target,
             custom_outputs_by_target,
+            utilities: self.utility_slots(),
         };
         let abstract_targets = abstract_targets(self.model, config, &targets);
         let targets = targets.into_iter().chain(&abstract_targets).collect();
@@ -156,13 +159,14 @@ impl FileApi<'_, '_> {
             self.model,
             self.build,
             targets,
+            &config_indices.utilities,
             &directories,
             &project_by_dir,
             &mut directory_targets,
             &mut projects,
         );
         let install_rules = InstallRules::collect(self.model);
-        let mut target_refs =
+        let built =
             self.target_references(config, &targets.build, &targets.identities, &config_indices)?;
         let abstract_refs = self.target_references(
             config,
@@ -170,15 +174,30 @@ impl FileApi<'_, '_> {
             &targets.identities,
             &config_indices,
         )?;
-        self.add_utility_targets(
+        let generated = self.utility_target_refs(
             config,
-            &targets.identities,
+            &config_indices.utilities,
+            &targets,
             &project_by_dir,
-            &mut directory_targets,
-            &mut projects,
-            &mut target_refs,
             project_indices,
         )?;
+        // Put the generator-provided targets at their sorted indexes.
+        let mut slots: Vec<Option<Value>> = vec![None; built.len() + generated.len()];
+        for (id, value) in targets.build.iter().zip(built) {
+            if let Some(slot) = targets
+                .identities
+                .get(id)
+                .and_then(|reference| slots.get_mut(reference.index))
+            {
+                *slot = Some(value);
+            }
+        }
+        for (index, value) in generated {
+            if let Some(slot) = slots.get_mut(index) {
+                *slot = Some(value);
+            }
+        }
+        let target_refs: Vec<Value> = slots.into_iter().flatten().collect();
         let directory_refs = self.directory_references(
             config,
             &directories,

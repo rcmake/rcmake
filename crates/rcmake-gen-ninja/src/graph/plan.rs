@@ -8,7 +8,7 @@ use rcmake_resolve::{BuildStep, DependInfo, LinkFragmentRole, LinkKind, progress
 
 use super::order::is_util_output;
 use super::{Graph, StepNodes, is_executable_symlink, is_library_symlink};
-use crate::response::{COMPILE_MSVC, Response};
+use crate::response::{COMPILE_MSVC, Response, swift_compile_rule, swift_link_rule};
 
 pub(super) struct EdgePlan {
     pub(super) rule: Cow<'static, [u8]>,
@@ -54,6 +54,62 @@ impl EdgePlan {
 }
 
 impl<'a> Graph<'a> {
+    /// The name of the target that owns the step `step_index`.
+    fn step_owner_name(&self, step_index: usize) -> Option<&'a [u8]> {
+        let owner = *self.step_owner.get(&step_index)?;
+        self.input
+            .targets
+            .get(owner)
+            .map(|target| target.name.as_slice())
+    }
+
+    /// The link flags of a Swift link step: the flags that the codemodel reports
+    /// for the step (`CMAKE_<TYPE>_LINKER_FLAGS` after the Swift policies, the
+    /// creation flags, and the target flags), then the link options. An
+    /// executable also has its language flags first, because the link command
+    /// of rcmake has no separate `FLAGS` binding.
+    fn swift_link_flags(&self, step: &rcmake_resolve::LinkStep) -> BString {
+        let mut words: Vec<BString> = Vec::new();
+        let mut post = Vec::new();
+        if let (Some(model), Some(result)) =
+            (self.command_settings.model, self.command_settings.result)
+            && let Some(resolved) = result.targets.iter().find(|target| {
+                target.config == self.input.config
+                    && target
+                        .link
+                        .as_ref()
+                        .is_some_and(|link| link.output == step.output)
+            })
+            && let Some(raw) = model.target(resolved.id)
+            && let Ok((flags, post_flags, _)) = rcmake_resolve::lower::codemodel_link_flags(
+                model,
+                resolved.id,
+                raw,
+                &self.input.config,
+                step,
+                None,
+            )
+        {
+            words = flags;
+            post = post_flags;
+        }
+        words.extend(
+            step.fragments
+                .iter()
+                .filter(|fragment| fragment.role == LinkFragmentRole::Flags)
+                .map(|fragment| fragment.text.value.clone()),
+        );
+        words.extend(post);
+        let mut out = BString::default();
+        for word in words.iter().filter(|word| !word.is_empty()) {
+            if !out.is_empty() {
+                out.push(b' ');
+            }
+            out.extend_from_slice(word);
+        }
+        out
+    }
+
     pub(super) fn plan_step(
         &self,
         step_index: usize,
@@ -147,6 +203,22 @@ impl<'a> Graph<'a> {
                 plan.bind(b"DESC", action.description.clone());
                 if action.restat {
                     plan.bind(b"restat", b"1");
+                }
+                // Use the CMake rule of the target, which writes the response file
+                // from the `DEFINES`, `INCLUDES`, and `FLAGS` bindings. The rule
+                // writes `$in`, which is relative to the top build directory. With an
+                // output path prefix, the command runs in the prefix directory, so
+                // keep the generic rule and its `RSP_ARGS`.
+                if matches!(plan.rule.as_ref(), b"COMPILE" | b"COMPILE_RSP")
+                    && self.prefix.is_empty()
+                    && let Some(owner) = self.step_owner_name(step_index)
+                    && let Some(variables) = self.swift_variables(action)
+                {
+                    plan.rule = Cow::Owned(swift_compile_rule(owner, &self.input.config.0).into());
+                    plan.bindings.retain(|(key, _)| *key != b"RSP_ARGS");
+                    plan.bind(b"DEFINES", variables.defines);
+                    plan.bind(b"INCLUDES", variables.includes);
+                    plan.bind(b"FLAGS", variables.flags);
                 }
                 return Ok(plan);
             }
@@ -553,6 +625,16 @@ impl<'a> Graph<'a> {
                 }
                 if let Some(directory) = self.input.install_name_dirs.get(&step.output) {
                     plan.bind(b"INSTALLNAME_DIR", directory.clone());
+                }
+                if step.language == b"Swift"
+                    && let Some(owner) = self.step_owner_name(step_index)
+                {
+                    plan.rule =
+                        Cow::Owned(swift_link_rule(step.kind, owner, &self.input.config.0).into());
+                    let flags = self.swift_link_flags(step);
+                    if !flags.is_empty() {
+                        plan.bind(b"LINK_FLAGS", flags);
+                    }
                 }
                 plan
             }

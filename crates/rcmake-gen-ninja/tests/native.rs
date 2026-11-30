@@ -439,6 +439,16 @@ fn versioned_library_model(
     let vars = &mut model.dir_mut(DirId::ROOT).vars;
     vars.insert("CMAKE_C_COMPILER".into(), "cc".into());
     vars.insert("CMAKE_COMMAND".into(), path::from_native(&symlink));
+    // The C compiler module sets this flag. The resolver adds no default for it.
+    vars.insert(
+        "CMAKE_SHARED_LIBRARY_CREATE_C_FLAGS".into(),
+        if cfg!(target_os = "macos") {
+            "-dynamiclib"
+        } else {
+            "-shared"
+        }
+        .into(),
+    );
     let mut library = c_target("demo", TargetKind::SharedLibrary, "lib source$.c");
     library.props.set("VERSION".into(), "1.2.3".into());
     library.props.set("SOVERSION".into(), "1".into());

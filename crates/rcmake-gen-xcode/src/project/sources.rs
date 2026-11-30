@@ -7,7 +7,7 @@ use std::{
 
 use rcmake_gen_common::GenError;
 use rcmake_host::path::to_native;
-use rcmake_model::{DirId, ProjectModel, Target};
+use rcmake_model::{DirId, ProjectModel, Target, TargetId};
 use rcmake_resolve::{
     ResolvedTarget,
     ide::{BundleKind, IdeCompileSettings, IdeSourceKind},
@@ -209,6 +209,7 @@ pub(super) fn source_files<'a>(
     model: &ProjectModel,
     raw: &Target,
     target: &'a ResolvedTarget,
+    resolved: &dyn Fn(TargetId) -> Option<&'a ResolvedTarget>,
     per_language_flags: bool,
 ) -> Result<Vec<Source<'a>>, GenError> {
     let dir = model.dir(raw.dir);
@@ -331,6 +332,19 @@ pub(super) fn source_files<'a>(
                 source.skip_precompile_headers,
             )?;
         }
+    }
+    if let Some(force) = rcmake_gen_common::ide::xcode_force_linker_source(model, target, resolved)
+    {
+        add(
+            text(&force.path),
+            IdeSourceKind::Compile {
+                language: force.language,
+            },
+            String::new(),
+            None,
+            true,
+            false,
+        )?;
     }
     let listfile = source_dir.join("CMakeLists.txt");
     add(
