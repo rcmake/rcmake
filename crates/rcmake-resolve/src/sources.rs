@@ -692,6 +692,13 @@ pub(crate) struct SourceIndex<'a> {
     /// Whether a Mach-O file uses `@rpath`, for each path and file stamp that
     /// this resolve read. All workers of the resolve share it.
     macho_rpath: Mutex<BTreeMap<(BString, FileStamp), bool>>,
+    /// Whether a library file has a SONAME, for each path and file stamp that
+    /// this resolve read. All workers of the resolve share it.
+    soname_guess: Mutex<BTreeMap<(BString, FileStamp), bool>>,
+    /// The file names that the build creates in each directory, for each
+    /// configuration that this resolve asked for. All workers of the resolve
+    /// share it.
+    build_outputs: Mutex<HashMap<ConfigId, Arc<BuildOutputs>>>,
     /// The real path of each directory that this resolve canonicalized. All
     /// workers of the resolve share it, so each directory is resolved once.
     canonical_dirs: Mutex<HashMap<BString, BString>>,
@@ -707,6 +714,10 @@ pub(crate) struct SourceIndex<'a> {
     /// `index_objects`; see [`SourcePaths::objects_config`].
     objects_config: Option<ConfigId>,
 }
+
+/// The file names that the build creates, keyed by directory
+/// (`cmGlobalGenerator::GetDirectoryContent` without the disk content).
+pub(crate) type BuildOutputs = HashMap<BString, std::collections::HashSet<BString>>;
 
 /// The implicit link directories of one directory and link language: the
 /// normalized paths and their real paths.
@@ -771,6 +782,8 @@ impl<'a> SourcePaths<'a> {
                 header_only: IndexMap::new(),
                 unity: None,
                 macho_rpath: Mutex::default(),
+                soname_guess: Mutex::default(),
+                build_outputs: Mutex::default(),
                 canonical_dirs: Mutex::default(),
                 implicit_link_dirs: Mutex::default(),
                 stat_memo: Mutex::default(),
@@ -1106,6 +1119,55 @@ impl<'a> SourcePaths<'a> {
         self.objects_config.as_ref()
     }
 
+    /// Return `probe(host, path)`: whether the library file `path` has a
+    /// SONAME.
+    ///
+    /// Keep the result for this resolve, keyed by the path and its file stamp,
+    /// so that each library file is read once. A result is kept only when the
+    /// file has metadata and the stamp did not change during the probe. A
+    /// missing file is probed each time, because it can be a dangling symbolic
+    /// link.
+    pub(crate) fn guess_soname(
+        &self,
+        path: &[u8],
+        probe: impl FnOnce(&dyn Host, &[u8]) -> bool,
+    ) -> bool {
+        let native = to_native(path);
+        let stamp = || {
+            self.host
+                .metadata(&native, Follow::Yes)
+                .ok()
+                .map(|metadata| {
+                    (
+                        metadata.len,
+                        metadata.dev,
+                        metadata.ino,
+                        metadata.mtime,
+                        metadata.ctime,
+                    )
+                })
+        };
+        let Some(before) = stamp() else {
+            return probe(self.host, path);
+        };
+        let key = (BString::from(path), before);
+        if let Some(found) = self
+            .soname_guess
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&key).copied())
+        {
+            return found;
+        }
+        let found = probe(self.host, path);
+        if stamp() == Some(key.1)
+            && let Ok(mut cache) = self.soname_guess.lock()
+        {
+            cache.insert(key, found);
+        }
+        found
+    }
+
     /// Return `probe(path)` for the native form of `path`, or `false` when
     /// the probe could not read the file.
     ///
@@ -1219,6 +1281,28 @@ impl<'a> SourcePaths<'a> {
             cache.insert(dir.into(), real.clone());
         }
         real
+    }
+
+    /// Return the file names that the build creates in each directory for
+    /// `config`. `compute` gives them on the first request of this resolve.
+    pub(crate) fn build_outputs(
+        &self,
+        config: &ConfigId,
+        compute: impl FnOnce() -> BuildOutputs,
+    ) -> Arc<BuildOutputs> {
+        if let Some(found) = self
+            .build_outputs
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(config).cloned())
+        {
+            return found;
+        }
+        let computed = Arc::new(compute());
+        match self.build_outputs.lock() {
+            Ok(mut cache) => Arc::clone(cache.entry(config.clone()).or_insert(computed)),
+            Err(_) => computed,
+        }
     }
 
     /// Return the implicit link directories of `dir` and `language`. `compute`

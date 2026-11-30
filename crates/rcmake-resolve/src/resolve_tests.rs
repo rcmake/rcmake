@@ -6,6 +6,7 @@ mod ide_unity;
 mod languages;
 mod link_lines;
 mod model_copies;
+mod no_soname;
 mod parallel_determinism;
 mod parity;
 mod runtime_paths;

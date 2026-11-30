@@ -13,6 +13,17 @@ struct Definition {
     template: Option<BString>,
 }
 
+/// The feature placeholders of a library that the link line names as
+/// `-l<name>` because it has no SONAME (`cmComputeLinkInformation::AddUserItem`).
+pub(super) struct NamedItem {
+    /// `<LIBRARY>`: the library name and the link library suffix, such as `bar`.
+    pub(super) library: BString,
+    /// `<LIB_ITEM>`: the file name of the library, such as `libbar.so`.
+    pub(super) lib_item: BString,
+    /// `<LINK_ITEM>`: the option that links the library, such as `-lbar`.
+    pub(super) link_item: BString,
+}
+
 pub(super) struct Features<'a, 'host> {
     model: &'a ProjectModel,
     target: &'a Target,
@@ -43,7 +54,7 @@ impl<'a, 'host> Features<'a, 'host> {
         &mut self,
         items: impl IntoIterator<Item = &'item ResolvedLinkItem>,
         fragments: &mut Vec<LinkFragment>,
-        plain: &mut impl FnMut(&ResolvedLinkItem, &mut Vec<LinkFragment>),
+        plain: &mut impl FnMut(&ResolvedLinkItem, &mut Vec<LinkFragment>) -> Option<NamedItem>,
     ) -> Result<(), ResolveError> {
         let mut library = None::<(&ResolvedLinkItem, Definition)>;
         for item in items {
@@ -73,10 +84,21 @@ impl<'a, 'host> Features<'a, 'host> {
                 library = Some((item, definition));
             }
             let start = fragments.len();
-            plain(item, fragments);
+            let named = plain(item, fragments);
             if let Some((first, definition)) = library.as_ref()
                 && let Some(template) = definition.template.as_ref()
             {
+                if let Some(named) = &named {
+                    // `AddUserItem` decorates the name without a backtrace.
+                    for fragment in fragments
+                        .iter_mut()
+                        .skip(start)
+                        .filter(|fragment| fragment.role == LinkFragmentRole::Libraries)
+                    {
+                        fragment.text.value = self.expand_named(template, named)?;
+                    }
+                    continue;
+                }
                 let is_framework_feature = first.feature.as_deref().is_some_and(|name| {
                     matches!(
                         name.as_slice(),
@@ -188,6 +210,49 @@ impl<'a, 'host> Features<'a, 'host> {
             self.push(fragments, &definition.suffix, item)?;
         }
         Ok(())
+    }
+
+    /// Return the link line text of `named` with the `$<LINK_LIBRARY:...>`
+    /// feature `feature`.
+    pub(super) fn decorate_named(
+        &mut self,
+        feature: &BString,
+        named: &NamedItem,
+    ) -> Result<BString, ResolveError> {
+        match self.definition(false, feature)?.template {
+            Some(template) => self.expand_named(&template, named),
+            None => Ok(quote(&named.link_item)),
+        }
+    }
+
+    /// Expand the `NAME{...}` form of `template` for `named`
+    /// (`FeatureDescriptor::GetDecoratedItem` with `ItemIsPath::No`).
+    fn expand_named(&self, template: &[u8], named: &NamedItem) -> Result<BString, ResolveError> {
+        let template = alternative(template, false);
+        let comma_arguments = template
+            .strip_prefix(b"LINKER:")
+            .is_some_and(|arguments| !arguments.starts_with(b"SHELL:"));
+        let expand = |template: &[u8]| {
+            let word = |arg: &[u8]| {
+                if comma_arguments {
+                    BString::from(arg)
+                } else {
+                    quote(arg)
+                }
+            };
+            lower::expand_rule(template, |key| match key {
+                b"LIBRARY" => Some(word(&named.library)),
+                b"LIB_ITEM" => Some(word(&named.lib_item)),
+                b"LINK_ITEM" => Some(word(&named.link_item)),
+                _ => None,
+            })
+        };
+        if comma_arguments {
+            let args = self.wrapper.expand(&template)?;
+            Ok(render_arguments(args.iter().map(|arg| expand(arg))))
+        } else {
+            self.render(&expand(&template))
+        }
     }
 
     fn render(&self, text: &BString) -> Result<BString, ResolveError> {
@@ -460,6 +525,7 @@ mod tests {
                 &item.text,
                 LinkFragmentRole::Libraries,
             ));
+            None
         })?;
         assert_eq!(fragments.len(), 2);
         assert_eq!(fragments[0].text.value, "-framework CoreFoundation");

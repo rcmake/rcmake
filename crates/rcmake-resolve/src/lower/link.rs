@@ -33,8 +33,8 @@ use driver::{
     shared_library, target_definition_files, without_empty_output_flags,
 };
 pub(crate) use frameworks::bundle_name as framework_bundle_name;
-pub(crate) use rpath::ide_rpaths;
 pub(crate) use rpath::{SharedDependencyMode, links_shared_dependency, shared_dependency_mode};
+pub(crate) use rpath::{ide_rpaths, implicit_directories};
 
 fn creation_flags<'a>(
     model: &'a ProjectModel,
@@ -1512,7 +1512,7 @@ fn link_libraries(
         .iter()
         .filter(|f| f.role != LinkFragmentRole::Flags);
     let windows = super::shell::windows_host(model, target.dir);
-    let mut libraries = linked_libraries(step, windows);
+    let mut libraries = step_libraries(model, target, config, step, usage, windows);
     // A bare spelling such as `other.lib` can be a plain library name, which is no file.
     if libraries
         .iter()
@@ -1903,13 +1903,51 @@ fn link_fragment_args(text: &[u8], windows: bool) -> Option<Vec<BString>> {
     simple_args(text).or_else(|| windows.then(|| super::shell::windows_arguments(text)))
 }
 
-fn linked_libraries(step: &LinkStep, windows: bool) -> Vec<BString> {
+/// Return the library files that the link step of `target` depends on, in
+/// link order.
+///
+/// These are the files on the link line, and the files of the libraries that
+/// the link line names only as `-l<name>` because they have no SONAME
+/// (`cmComputeLinkInformation::AddSharedLibNoSOName`). CMake keeps those files
+/// as dependencies and runtime path inputs.
+fn step_libraries(
+    model: &ProjectModel,
+    target: &Target,
+    config: &ConfigId,
+    step: &LinkStep,
+    usage: &mut UsageResolver<'_>,
+    windows: bool,
+) -> Vec<BString> {
+    // Each library linked by name has a fragment without a backtrace. An
+    // archive step links no library by name.
+    let named = if step.kind != LinkKind::StaticArchive
+        && step.fragments.iter().any(|fragment| {
+            fragment.role == LinkFragmentRole::Libraries && fragment.text.backtrace.is_empty()
+        }) {
+        crate::resolve_link::no_soname_files(model, target, config, &step.language, usage)
+    } else {
+        Vec::new()
+    };
+    linked_libraries(step, windows, &named)
+}
+
+/// Return the library files on the link line of `step`. `named` gives the file
+/// of each `-l<name>` fragment that links a library without a SONAME. Each
+/// such fragment has no backtrace.
+fn linked_libraries(step: &LinkStep, windows: bool, named: &[(BString, BString)]) -> Vec<BString> {
     let mut libraries = Vec::new();
+    let mut named = named.iter().peekable();
     for fragment in step
         .fragments
         .iter()
         .filter(|f| f.role == LinkFragmentRole::Libraries)
     {
+        if fragment.text.backtrace.is_empty()
+            && let Some((_, file)) = named.next_if(|(text, _)| *text == fragment.text.value)
+        {
+            libraries.push(file.clone());
+            continue;
+        }
         let Some(args) = link_fragment_args(&fragment.text.value, windows) else {
             continue;
         };
@@ -1934,6 +1972,7 @@ fn linked_libraries(step: &LinkStep, windows: bool) -> Vec<BString> {
             }
         }
     }
+    libraries.extend(named.map(|(_, file)| file.clone()));
     libraries
 }
 

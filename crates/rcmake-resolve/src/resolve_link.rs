@@ -15,7 +15,8 @@ use crate::{
 
 pub(crate) mod directories;
 mod features;
-use features::Features;
+pub(crate) mod no_soname;
+use features::{Features, NamedItem};
 
 #[derive(Default)]
 pub(crate) struct ResolvedLink {
@@ -237,6 +238,7 @@ pub(crate) fn resolve_link(
             });
         }
     }
+    let user_at = fragments.len();
     for directory in &directories {
         let text = quote(&[naming.path, directory.value.as_slice()].concat());
         fragments.push(link_fragment(
@@ -245,6 +247,9 @@ pub(crate) fn resolve_link(
             LinkFragmentRole::LibraryPath,
         ));
     }
+    // `cmOrderDirectories` orders the `LINK_DIRECTORIES` with the directories
+    // of the libraries linked by name. The standard directories come after.
+    let search_at = fragments.len();
     if kind != LinkKind::StaticArchive
         && let Some(standard) = lower::definition(
             model,
@@ -296,6 +301,13 @@ pub(crate) fn resolve_link(
             }
         }
     }
+    let mut line = LinkLine {
+        dir: target.dir,
+        naming: &naming,
+        no_soname: (kind != LinkKind::StaticArchive && no_soname::enabled(model, target.dir))
+            .then_some(paths),
+        libraries: Vec::new(),
+    };
     let mut features = Features::new(model, target, paths, &language);
     features.append(
         items.iter().map(Arc::as_ref),
@@ -305,19 +317,48 @@ pub(crate) fn resolve_link(
                 xcframework_root(usage, model, &ctx.config, item).and_then(|root| slices.get(&root))
             {
                 append_library_path(model, target.dir, &slice.library, &item.text, fragments);
+                None
             } else {
                 append_link_item(
                     model,
                     usage,
                     resolved,
-                    (target.dir, &naming),
+                    &mut line,
                     &ctx.config,
                     item,
                     fragments,
-                );
+                )
             }
         },
     )?;
+    if !line.libraries.is_empty() {
+        let search = no_soname::SearchPaths {
+            user: directories
+                .iter()
+                .map(|entry| entry.value.as_slice())
+                .collect(),
+            libraries: &line.libraries,
+        };
+        let order = no_soname::search_order(model, paths, target, &ctx.config, &language, &search);
+        let mut user: Vec<_> = fragments.drain(user_at..search_at).map(Some).collect();
+        let ordered: Vec<_> = order
+            .into_iter()
+            .filter_map(|dir| match dir {
+                no_soname::SearchDir::User(at) => user.get_mut(at).and_then(Option::take),
+                // Like `cmComputeLinkInformation::GetDirectoriesWithBacktraces`,
+                // a directory that no `LINK_DIRECTORIES` entry names has no
+                // backtrace.
+                no_soname::SearchDir::Library(dir) => Some(LinkFragment {
+                    text: BT::new(
+                        quote(&[naming.path, dir.as_slice(), naming.path_terminator].concat()),
+                        Default::default(),
+                    ),
+                    role: LinkFragmentRole::LibraryPath,
+                }),
+            })
+            .collect();
+        fragments.splice(user_at..user_at, ordered);
+    }
     fragments.sort_by_key(|fragment| fragment.role == LinkFragmentRole::Libraries);
     for item in link_items(&items) {
         if let ResolvedLinkKind::Objects(id) = item.kind {
@@ -1017,16 +1058,44 @@ fn links_real_file_name(model: &ProjectModel) -> bool {
     )
 }
 
+/// The link line state that [`append_link_item`] reads and extends.
+struct LinkLine<'a, 'paths> {
+    /// Directory of the linking target.
+    dir: DirId,
+    naming: &'a LinkLibraryFlags<'a>,
+    /// The source paths, when `CMAKE_PLATFORM_USES_PATH_WHEN_NO_SONAME` is on
+    /// and the step links, not archives.
+    no_soname: Option<&'a SourcePaths<'paths>>,
+    /// Files of the libraries linked by name, without repeats, in link order.
+    libraries: Vec<BString>,
+}
+
 fn append_link_item(
     model: &ProjectModel,
     usage: &UsageResolver<'_>,
     resolved: &IndexMap<TargetId, ResolvedTarget>,
-    (dir, naming): (DirId, &LinkLibraryFlags<'_>),
+    line: &mut LinkLine<'_, '_>,
     config: &ConfigId,
     item: &ResolvedLinkItem,
     fragments: &mut Vec<LinkFragment>,
-) {
+) -> Option<NamedItem> {
     use LinkFragmentRole::Libraries;
+    let (dir, naming) = (line.dir, line.naming);
+    if let Some(paths) = line.no_soname
+        && let Some(named) = no_soname::link_by_name(model, paths, config, dir, item)
+    {
+        // `AddSharedLibNoSOName` links the file name as a user item without a
+        // backtrace, and asks `cmOrderDirectories` to search its directory.
+        let named_item = naming.named(&named);
+        fragments.push(LinkFragment {
+            text: BT::new(quote(&named_item.link_item), Default::default()),
+            role: Libraries,
+        });
+        if !line.libraries.contains(&named.file) {
+            line.libraries.push(named.file);
+        }
+        return Some(named_item);
+    }
     let value = item.text.value.as_slice();
     let (text, role) = match &item.kind {
         ResolvedLinkKind::Library(id) => {
@@ -1054,7 +1123,7 @@ fn append_link_item(
                     &item.text,
                     Libraries,
                 ));
-                return;
+                return None;
             }
             let path =
                 if let Some(imported) = model.target(*id).filter(|target| target.is_imported()) {
@@ -1105,24 +1174,16 @@ fn append_link_item(
                     append_framework_dir(model, dir, directory, &item.text, fragments);
                 }
                 append_library_path(model, dir, &path, &item.text, fragments);
-                return;
+                return None;
             }
             (naming.library(value), Libraries)
         }
-        ResolvedLinkKind::Objects(_) | ResolvedLinkKind::Interface(_) => return,
+        ResolvedLinkKind::Objects(_) | ResolvedLinkKind::Interface(_) => return None,
         ResolvedLinkKind::Group { members, .. } => {
             for member in members {
-                append_link_item(
-                    model,
-                    usage,
-                    resolved,
-                    (dir, naming),
-                    config,
-                    member,
-                    fragments,
-                );
+                append_link_item(model, usage, resolved, line, config, member, fragments);
             }
-            return;
+            return None;
         }
         ResolvedLinkKind::ObjectFile => {
             let spelled = object_file_link_path(model, usage, Some(resolved), config, value);
@@ -1133,7 +1194,7 @@ fn append_link_item(
         }
         ResolvedLinkKind::Raw if value.contains(&b'/') && !value.starts_with(b"-") => {
             append_library_path(model, dir, value, &item.text, fragments);
-            return;
+            return None;
         }
         ResolvedLinkKind::Raw if is_framework_option(value) && lower::is_darwin(model, dir) => {
             (value.into(), Libraries)
@@ -1141,6 +1202,7 @@ fn append_link_item(
         ResolvedLinkKind::Raw => (naming.library(value), Libraries),
     };
     fragments.push(link_fragment(text, &item.text, role));
+    None
 }
 
 /// Return the directory that contains `<Name>.framework` for a binary inside
@@ -1186,24 +1248,90 @@ fn append_library_path(
             role: LinkFragmentRole::Libraries,
         });
     } else {
-        let windows = lower::artifacts::is_dll_platform(model, dir);
-        let ninja = model
-            .generator
-            .is_some_and(rcmake_model::GeneratorKind::is_ninja);
-        let mut path = if windows || ninja {
-            lower::build_relative(model, path)
-        } else {
-            path.into()
-        };
-        if windows && !path.contains(&b'/') && !path.contains(&b'\\') {
-            path = [b"./".as_slice(), &path].concat().into();
-        }
         fragments.push(link_fragment(
-            quote(&path),
+            quote(&library_path_spelling(model, dir, path)),
             origin,
             LinkFragmentRole::Libraries,
         ));
     }
+}
+
+/// Return how the link line of a target in `dir` spells the library file
+/// `path`, before shell quoting.
+fn library_path_spelling(model: &ProjectModel, dir: DirId, path: &[u8]) -> BString {
+    let windows = lower::artifacts::is_dll_platform(model, dir);
+    let ninja = model
+        .generator
+        .is_some_and(rcmake_model::GeneratorKind::is_ninja);
+    let mut path = if windows || ninja {
+        lower::build_relative(model, path)
+    } else {
+        path.into()
+    };
+    if windows && !path.contains(&b'/') && !path.contains(&b'\\') {
+        path = [b"./".as_slice(), &path].concat().into();
+    }
+    path
+}
+
+/// Return the libraries that the link line of `target` links by name because
+/// they have no SONAME, in link order.
+///
+/// Each entry is the link line fragment, such as `-lm` or its
+/// `$<LINK_LIBRARY:...>` decoration, and the file spelling
+/// that the link step depends on, such as `/usr/lib/libm.so`. The fragment
+/// does not name the file, so the link step finds the file here.
+pub(crate) fn no_soname_files(
+    model: &ProjectModel,
+    target: &Target,
+    config: &ConfigId,
+    language: &[u8],
+    usage: &mut UsageResolver<'_>,
+) -> Vec<(BString, BString)> {
+    if !no_soname::enabled(model, target.dir) {
+        return Vec::new();
+    }
+    let Some(id) = model.find_target(target.dir, &target.name) else {
+        return Vec::new();
+    };
+    let ctx = EvalContext {
+        config: config.clone(),
+        link_language: Some(language.into()),
+        ..EvalContext::default()
+    };
+    let Ok(items) = usage.ordered_links(id, &ctx) else {
+        return Vec::new();
+    };
+    let Some(paths) = usage.source_paths() else {
+        return Vec::new();
+    };
+    let naming = LinkLibraryFlags::new(model, target, language);
+    let language = BString::from(language);
+    let mut features = Features::new(model, target, paths, &language);
+    let mut files = Vec::new();
+    let mut stack: Vec<&ResolvedLinkItem> = items.iter().rev().map(Arc::as_ref).collect();
+    while let Some(item) = stack.pop() {
+        if let ResolvedLinkKind::Group { members, .. } = &item.kind {
+            stack.extend(members.iter().rev());
+        } else if let Some(named) = no_soname::link_by_name(model, paths, config, target.dir, item)
+        {
+            let named_item = naming.named(&named);
+            let feature = item
+                .feature
+                .as_ref()
+                .filter(|feature| feature.as_slice() != b"DEFAULT");
+            let text = match feature {
+                Some(feature) => match features.decorate_named(feature, &named_item) {
+                    Ok(text) => text,
+                    Err(_) => continue,
+                },
+                None => quote(&named_item.link_item),
+            };
+            let file = library_path_spelling(model, target.dir, &named.file);
+            files.push((text, file));
+        }
+    }
+    files
 }
 
 fn append_framework_dir(
@@ -1264,6 +1392,18 @@ impl<'a> LinkLibraryFlags<'a> {
             prefix: flag(b"LINK_LIBRARY_FLAG", if msvc { b"" } else { b"-l" }),
             suffix: flag(b"LINK_LIBRARY_SUFFIX", if msvc { b".lib" } else { b"" }),
             msvc,
+        }
+    }
+
+    /// Return how the link line names the library `named` that has no SONAME
+    /// (`cmComputeLinkInformation::AddUserItem`).
+    fn named(&self, named: &no_soname::NoSoName) -> NamedItem {
+        NamedItem {
+            library: [named.name.as_slice(), self.suffix].concat().into(),
+            lib_item: Lexical::new(&named.file).filename().into(),
+            link_item: [self.prefix, named.name.as_slice(), self.suffix]
+                .concat()
+                .into(),
         }
     }
 
@@ -1485,7 +1625,12 @@ mod tests {
                 &model,
                 &usage,
                 &IndexMap::new(),
-                (DirId::ROOT, &naming),
+                &mut LinkLine {
+                    dir: DirId::ROOT,
+                    naming: &naming,
+                    no_soname: None,
+                    libraries: Vec::new(),
+                },
                 &ConfigId::default(),
                 &item,
                 &mut fragments,
@@ -1676,7 +1821,12 @@ mod tests {
                 &model,
                 &usage,
                 &resolved,
-                (DirId::ROOT, &naming),
+                &mut LinkLine {
+                    dir: DirId::ROOT,
+                    naming: &naming,
+                    no_soname: None,
+                    libraries: Vec::new(),
+                },
                 &config,
                 item,
                 &mut fragments,

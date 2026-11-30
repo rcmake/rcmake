@@ -15,7 +15,7 @@ use rcmake_diag::{Location, MessageKind};
 use rcmake_genex::{ArtifactKind, ArtifactPart, ConfigId, EvalContext};
 use rcmake_model::{DirId, ProjectModel, Target, TargetId, TargetKind, UsageField};
 
-use super::{frameworks, linked_libraries, shared_library};
+use super::{frameworks, shared_library, step_libraries};
 use crate::{
     LinkFragmentRole, LinkKind, LinkStep, ResolveError, ResolvedTarget,
     lower::{
@@ -610,14 +610,14 @@ fn rpath_link_variable<'a>(
         .map(|flag| flag.as_slice())
 }
 
-pub(in crate::lower) struct ImplicitDirs<'a> {
+pub(crate) struct ImplicitDirs<'a> {
     source_paths: Option<&'a SourcePaths<'a>>,
     dirs: Arc<ImplicitLinkDirs>,
     cache: RefCell<BTreeMap<BString, BString>>,
 }
 
 impl ImplicitDirs<'_> {
-    pub(in crate::lower) fn contains(&self, dir: &[u8]) -> bool {
+    pub(crate) fn contains(&self, dir: &[u8]) -> bool {
         let dir = super::super::without_trailing_slashes(dir);
         let (paths, canonical) = &*self.dirs;
         paths.contains(dir)
@@ -634,7 +634,7 @@ impl ImplicitDirs<'_> {
 /// Return the implicit link directories of the directory of `target` for
 /// `language`. With `source_paths`, also return their real paths, which this
 /// resolve computes once for each directory and language.
-fn implicit_directories<'a>(
+pub(crate) fn implicit_directories<'a>(
     model: &ProjectModel,
     target: &Target,
     language: &[u8],
@@ -724,8 +724,8 @@ fn open_link_paths(
     step: &LinkStep,
     usage: &mut UsageResolver<'_>,
 ) -> Result<RuntimeLibraries, ResolveError> {
-    let mut libraries =
-        linked_libraries(step, super::super::shell::windows_host(model, target.dir));
+    let windows = super::super::shell::windows_host(model, target.dir);
+    let mut libraries = step_libraries(model, target, config, step, usage, windows);
     if is_darwin(model, target.dir) {
         libraries.extend(frameworks::named_framework_files(
             model, target, config, step, &libraries, usage,

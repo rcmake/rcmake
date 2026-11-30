@@ -63,7 +63,7 @@ pub use install::{
 };
 pub use launcher::instrumentation_launcher;
 pub(crate) use link::{
-    SharedDependencyMode, ide_rpaths, install_name_dir, install_name_prefix,
+    SharedDependencyMode, ide_rpaths, implicit_directories, install_name_dir, install_name_prefix,
     links_shared_dependency, shared_dependency_mode, warn_install_name_policy,
 };
 pub use link::{
