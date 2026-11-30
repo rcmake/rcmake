@@ -606,7 +606,7 @@ pub fn write_atomic_checked(
     let before = host
         .metadata_fresh(path, Follow::No)
         .map_err(|err| format!("Failed to stat {}: {err}", path.display()))?;
-    verify_regular_target_stamp(path, &before, expected_stamp, "during formatting")?;
+    verify_regular_target_stamp(path, &before, expected_stamp, "before writing")?;
 
     let pid = host.system().pid;
     let mut temp_path = None;
@@ -669,7 +669,7 @@ fn verify_regular_target_stamp(
 ) -> Result<(), String> {
     if meta.kind == FileKind::Symlink {
         return Err(format!(
-            "Refusing to overwrite symbolic link {} in place; format the target file directly.",
+            "Refusing to overwrite symbolic link {} in place; edit the target file directly.",
             path.display()
         ));
     }

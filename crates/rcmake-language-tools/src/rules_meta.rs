@@ -56,7 +56,7 @@ impl fmt::Display for Severity {
     }
 }
 
-/// Stable public identifier for one of the 8 built-in static lint rules.
+/// Stable public identifier for one of the 12 built-in static lint rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RuleId {
     /// Reference to a proven-absent variable or probable typo of a nearby binding.
@@ -75,6 +75,15 @@ pub enum RuleId {
     OldPolicy,
     /// Unquoted expanding operand inside `if()` / `elseif()` where empty or list values break arity.
     FragileIfExpansion,
+    /// Legacy arguments inside `else()`, `endif()`, `endforeach()`, `endwhile()`,
+    /// `endfunction()`, or `endmacro()`.
+    LegacyBlockEndArgs,
+    /// `LINK_PUBLIC` / `LINK_PRIVATE` keywords in `target_link_libraries()` (CMP0023).
+    DeprecatedLinkScope,
+    /// Ignored `FATAL_ERROR` option in `cmake_minimum_required()`.
+    RedundantFatalError,
+    /// `cmake_policy(SET CMPnnnn NEW)` already guaranteed by the active policy version.
+    RedundantPolicyPin,
 }
 
 /// Static metadata describing a lint rule.
@@ -95,8 +104,8 @@ pub const INVALID_DIRECTIVE_RULE: RuleInfo = RuleInfo {
     default_severity: Severity::Warning,
 };
 
-/// Ordered catalog of all 8 configurable lint rules.
-pub const ALL_RULES: [RuleId; 8] = [
+/// Ordered catalog of all 12 configurable lint rules.
+pub const ALL_RULES: [RuleId; 12] = [
     RuleId::UndefinedVariable,
     RuleId::GlobWithoutConfigureDepends,
     RuleId::SingleConfigCondition,
@@ -105,6 +114,10 @@ pub const ALL_RULES: [RuleId; 8] = [
     RuleId::ObsoleteCommand,
     RuleId::OldPolicy,
     RuleId::FragileIfExpansion,
+    RuleId::LegacyBlockEndArgs,
+    RuleId::DeprecatedLinkScope,
+    RuleId::RedundantFatalError,
+    RuleId::RedundantPolicyPin,
 ];
 
 impl RuleId {
@@ -120,6 +133,10 @@ impl RuleId {
             "obsolete-command" => Some(Self::ObsoleteCommand),
             "old-policy" => Some(Self::OldPolicy),
             "fragile-if-expansion" => Some(Self::FragileIfExpansion),
+            "legacy-block-end-args" => Some(Self::LegacyBlockEndArgs),
+            "deprecated-link-scope" => Some(Self::DeprecatedLinkScope),
+            "redundant-fatal-error" => Some(Self::RedundantFatalError),
+            "redundant-policy-pin" => Some(Self::RedundantPolicyPin),
             _ => None,
         }
     }
@@ -179,6 +196,26 @@ impl RuleId {
                 id: "fragile-if-expansion",
                 short_description: "Unquoted variable expansion in if()/elseif() condition.",
                 default_severity: Severity::Warning,
+            },
+            Self::LegacyBlockEndArgs => RuleInfo {
+                id: "legacy-block-end-args",
+                short_description: "Block-closing command repeats legacy arguments.",
+                default_severity: Severity::Warning,
+            },
+            Self::DeprecatedLinkScope => RuleInfo {
+                id: "deprecated-link-scope",
+                short_description: "LINK_PUBLIC/LINK_PRIVATE keyword in target_link_libraries().",
+                default_severity: Severity::Warning,
+            },
+            Self::RedundantFatalError => RuleInfo {
+                id: "redundant-fatal-error",
+                short_description: "FATAL_ERROR in cmake_minimum_required() is ignored.",
+                default_severity: Severity::Note,
+            },
+            Self::RedundantPolicyPin => RuleInfo {
+                id: "redundant-policy-pin",
+                short_description: "Policy is already NEW under the active policy version.",
+                default_severity: Severity::Note,
             },
         }
     }

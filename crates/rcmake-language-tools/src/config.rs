@@ -168,6 +168,21 @@ impl LintConfig {
     }
 }
 
+/// `[lsp]` table settings from `.rcmake.toml` for `rcmake lsp`.
+///
+/// Every key is optional. A missing key means "use the language server default".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LspConfig {
+    /// Build directory that the language server reads (for example `"build"`).
+    pub build_dir: Option<String>,
+    /// Configure preset name that the language server uses.
+    pub preset: Option<String>,
+    /// Dim `if()` branches that are inactive under the current configuration.
+    pub dim_inactive_branches: Option<bool>,
+    /// Keep `compile_commands.json` synchronized for C/C++ language servers.
+    pub sync_compile_commands: Option<bool>,
+}
+
 /// Complete parsed `.rcmake.toml` configuration.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
@@ -177,6 +192,8 @@ pub struct Config {
     pub fmt: FmtConfig,
     /// Linter settings (`[lint]` and `[lint.severity]`).
     pub lint: LintConfig,
+    /// Language server settings (`[lsp]`).
+    pub lsp: LspConfig,
 }
 
 /// Located error produced while reading or parsing `.rcmake.toml`.
@@ -364,12 +381,13 @@ enum Table {
     Fmt,
     Lint,
     LintSeverity,
+    Lsp,
 }
 
 enum TomlValue {
     String(String),
     Int(i64),
-    Bool,
+    Bool(bool),
     StringArray(Vec<(String, u32, u32)>),
 }
 
@@ -594,6 +612,7 @@ impl<'a> TomlParser<'a> {
             [a] if a == "fmt" => Ok(Table::Fmt),
             [a] if a == "lint" => Ok(Table::Lint),
             [a, b] if a == "lint" && b == "severity" => Ok(Table::LintSeverity),
+            [a] if a == "lsp" => Ok(Table::Lsp),
             _ => Err(self.err(
                 start_line,
                 start_col,
@@ -627,7 +646,7 @@ impl<'a> TomlParser<'a> {
             Some(b'"') => self.parse_basic_string().map(TomlValue::String),
             Some(b'\'') => self.parse_literal_string().map(TomlValue::String),
             Some(b'[') => self.parse_string_array().map(TomlValue::StringArray),
-            Some(b't' | b'f') => self.parse_bool().map(|_| TomlValue::Bool),
+            Some(b't' | b'f') => self.parse_bool().map(TomlValue::Bool),
             Some(b'0'..=b'9' | b'+' | b'-') => self.parse_int().map(TomlValue::Int),
             _ => Err(self.err(start_line, start_col, "Expected a TOML value.")),
         }
@@ -889,7 +908,7 @@ impl<'a> TomlParser<'a> {
                     key_line,
                     key_col,
                     format!(
-                        "Top-level key '{key}' is not supported; only 'exclude' is allowed at top level (place other settings under [fmt], [lint], or [lint.severity])."
+                        "Top-level key '{key}' is not supported; only 'exclude' is allowed at top level (place other settings under [fmt], [lint], [lint.severity], or [lsp])."
                     ),
                 )),
             },
@@ -1032,6 +1051,46 @@ impl<'a> TomlParser<'a> {
                 config.lint.severity.insert(rule, sev);
                 Ok(())
             }
+            Table::Lsp => match key {
+                "build_dir" | "preset" => {
+                    let TomlValue::String(s) = value else {
+                        return Err(self.err(
+                            val_line,
+                            val_col,
+                            format!("Expected a string for lsp.{key}."),
+                        ));
+                    };
+                    if s.trim().is_empty() {
+                        return Err(self.err(
+                            val_line,
+                            val_col,
+                            format!("lsp.{key} must not be empty."),
+                        ));
+                    }
+                    if key == "build_dir" {
+                        config.lsp.build_dir = Some(s);
+                    } else {
+                        config.lsp.preset = Some(s);
+                    }
+                    Ok(())
+                }
+                "dim_inactive_branches" | "sync_compile_commands" => {
+                    let TomlValue::Bool(flag) = value else {
+                        return Err(self.err(
+                            val_line,
+                            val_col,
+                            format!("Expected a boolean for lsp.{key}."),
+                        ));
+                    };
+                    if key == "dim_inactive_branches" {
+                        config.lsp.dim_inactive_branches = Some(flag);
+                    } else {
+                        config.lsp.sync_compile_commands = Some(flag);
+                    }
+                    Ok(())
+                }
+                _ => Err(self.err(key_line, key_col, format!("Unknown [lsp] key '{key}'."))),
+            },
         }
     }
 }
@@ -1117,6 +1176,78 @@ old-policy = 'note'
             ("indent_width = 2\n", "Top-level key"),
             ("exclude = \"vendor\"\n", "Expected an array"),
             ("exclude = [\"\"]\n", "must not be empty"),
+        ];
+        for &(src, expected) in cases {
+            let err = parse_config(src.as_bytes(), None).expect_err(src);
+            assert!(
+                err.message.contains(expected),
+                "expected '{expected}' in '{}' for:\n{src}",
+                err.message
+            );
+        }
+    }
+
+    #[test]
+    fn parses_lsp_table_and_defaults_to_empty() {
+        let src = br#"
+[lsp]
+build_dir = "build/debug"
+preset = 'dev'
+dim_inactive_branches = true
+sync_compile_commands = false
+"#;
+        let cfg = parse_config(src, None).expect("valid [lsp] table");
+        assert_eq!(
+            cfg.lsp,
+            LspConfig {
+                build_dir: Some("build/debug".into()),
+                preset: Some("dev".into()),
+                dim_inactive_branches: Some(true),
+                sync_compile_commands: Some(false),
+            }
+        );
+
+        let partial = parse_config(b"[lsp]\npreset = \"ci\"\n", None).expect("partial [lsp]");
+        assert_eq!(partial.lsp.preset.as_deref(), Some("ci"));
+        assert_eq!(partial.lsp.build_dir, None);
+        assert_eq!(partial.lsp.dim_inactive_branches, None);
+
+        let empty = parse_config(b"[fmt]\nindent_width = 2\n", None).expect("no [lsp]");
+        assert_eq!(empty.lsp, LspConfig::default());
+    }
+
+    #[test]
+    fn rejects_invalid_lsp_table_cases() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "[lsp]\nbuild_directory = \"b\"\n",
+                "Unknown [lsp] key 'build_directory'",
+            ),
+            ("[lsp]\npreset = \"a\"\npreset = \"b\"\n", "Duplicate key"),
+            ("[lsp]\n[lsp]\n", "Duplicate table"),
+            (
+                "[lsp]\nbuild_dir = true\n",
+                "Expected a string for lsp.build_dir",
+            ),
+            ("[lsp]\npreset = 3\n", "Expected a string for lsp.preset"),
+            (
+                "[lsp]\nbuild_dir = \"  \"\n",
+                "lsp.build_dir must not be empty",
+            ),
+            (
+                "[lsp]\ndim_inactive_branches = \"yes\"\n",
+                "Expected a boolean for lsp.dim_inactive_branches",
+            ),
+            (
+                "[lsp]\nsync_compile_commands = 1\n",
+                "Expected a boolean for lsp.sync_compile_commands",
+            ),
+            (
+                "[lsp]\nsync_compile_commands = truthy\n",
+                "Invalid value syntax",
+            ),
+            ("[lsp.extra]\nfoo = 1\n", "Unknown configuration table"),
+            ("build_dir = \"b\"\n", "Top-level key"),
         ];
         for &(src, expected) in cases {
             let err = parse_config(src.as_bytes(), None).expect_err(src);

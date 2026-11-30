@@ -10,7 +10,7 @@ pub mod lint;
 pub mod rules_meta;
 
 pub use config::{
-    CommandCase, Config, ConfigCache, ConfigError, EndOfLine, FmtConfig, LintConfig,
+    CommandCase, Config, ConfigCache, ConfigError, EndOfLine, FmtConfig, LintConfig, LspConfig,
     ResolvedConfig, parse_config, resolve_config,
 };
 pub use fmt::{
@@ -19,8 +19,8 @@ pub use fmt::{
 };
 pub use line_index::{LineCol, LineIndex, display_width};
 pub use lint::{
-    EmptyWorkspaceReader, Finding, HostWorkspaceReader, LintDependencies, LintLimits, LintResult,
-    WorkspaceReader, lint_bytes, lint_concrete, render_terminal, sort_and_dedup_findings,
-    to_sarif_document,
+    EmptyWorkspaceReader, Finding, FixError, FixOptions, FixResult, FixSafety, HostWorkspaceReader,
+    LintDependencies, LintFix, LintLimits, LintResult, WorkspaceReader, apply_fixes, lint_bytes,
+    lint_concrete, render_terminal, sort_and_dedup_findings, to_sarif_document,
 };
 pub use rules_meta::{ALL_RULES, INVALID_DIRECTIVE_RULE, RuleId, RuleInfo, Severity};

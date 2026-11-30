@@ -1,10 +1,12 @@
-//! Static linter for CMake listfiles with 8 stable rules, bounded workspace includes,
-//! comment directives, terminal rendering, and SARIF 2.1.0 output.
+//! Static linter for CMake listfiles with 12 stable rules, bounded workspace includes,
+//! comment directives, lossless auto-fixes, terminal rendering, and SARIF 2.1.0 output.
 
 #![forbid(unsafe_code)]
 
 mod directives;
+mod edits;
 mod expr;
+pub mod fix;
 mod rules;
 mod scope;
 
@@ -22,7 +24,32 @@ use rcmake_syntax::concrete::{ConcreteListFile, parse_concrete_with_budget};
 
 use crate::config::LintConfig;
 use crate::discovery::normalize_lexical;
+pub use crate::fmt::TextEdit;
 pub use crate::rules_meta::{ALL_RULES, INVALID_DIRECTIVE_RULE, RuleId, RuleInfo, Severity};
+pub use fix::{FixError, FixOptions, FixResult, MAX_FIX_PASSES, apply_fixes};
+
+/// Safety class of an automatic [`LintFix`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FixSafety {
+    /// The fix keeps the listfile behavior (or only removes a no-op). `rcmake lint --fix`
+    /// applies it.
+    Safe,
+    /// The fix can change configure behavior. `rcmake lint --fix --unsafe-fixes` applies it.
+    Unsafe,
+}
+
+/// Automatic fix attached to a [`Finding`], expressed as byte edits on the linted buffer.
+///
+/// Editors (for example `rcmake lsp` quick fixes) and `rcmake lint --fix` apply the same edits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LintFix {
+    /// Short imperative description of the fix (for example `"Replace LINK_PUBLIC with PUBLIC"`).
+    pub title: String,
+    /// Whether the fix is applied by default or only with `--unsafe-fixes`.
+    pub safety: FixSafety,
+    /// Sorted, non-overlapping byte edits against the linted buffer.
+    pub edits: Vec<TextEdit>,
+}
 
 /// One static lint finding emitted for a CMake listfile.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +76,8 @@ pub struct Finding {
     pub message: String,
     /// Optional actionable suggestion.
     pub suggestion: Option<String>,
+    /// Optional automatic fix for this finding.
+    pub fix: Option<LintFix>,
 }
 
 /// Resource budgets enforced during static linting.
@@ -433,6 +462,9 @@ pub fn render_terminal(findings: &[Finding], base_dir: Option<&Path>) -> String 
     }
     out
 }
+
+#[cfg(test)]
+mod fix_tests;
 
 #[cfg(test)]
 mod tests {

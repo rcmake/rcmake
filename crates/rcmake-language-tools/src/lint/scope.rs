@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rcmake_base::{BString, Limits, version::Version};
+use rcmake_diag::policy::PolicyId;
 use rcmake_diag::source::{SourceKind, SourceMap};
 use rcmake_diag::suggest::{Namespace, best_match_in};
 use rcmake_syntax::concrete::{ConcreteListFile, parse_concrete_with_budget};
@@ -25,12 +26,15 @@ use crate::line_index::LineIndex;
 use crate::rules_meta::{INVALID_DIRECTIVE_RULE, RuleId};
 
 use super::directives::DirectiveMap;
+use super::edits::{self, CommandView};
 use super::expr::{FragileRole, VarNamespace, analyze_if_condition, scan_arg_expansions};
 use super::rules::{
     check_old_policy_call, classify_add_definitions, is_builtin_or_external_var,
     lookup_obsolete_command, parse_file_glob, parse_version_arg,
 };
-use super::{Finding, LintDependencies, LintLimits, LintResult, WorkspaceReader};
+use super::{
+    Finding, FixSafety, LintDependencies, LintFix, LintLimits, LintResult, WorkspaceReader,
+};
 
 const MAX_PROPAGATE_VARS: usize = 256;
 const MAX_ELSE_DEFINED: usize = 64;
@@ -520,9 +524,203 @@ impl ControlFrame {
     }
 }
 
+/// Conservative top-level policy state of the primary file for `redundant-policy-pin`.
+///
+/// `version` is `Some` only while the active policy version is proven for every path:
+/// any conditional, nested, or opaque policy change resets it to `None`.
+#[derive(Debug, Default)]
+struct PolicyFloor {
+    /// Proven effective policy version (`max` of `min...max` when given).
+    version: Option<Version>,
+    /// Open top-level `cmake_policy(PUSH)` count.
+    push_depth: usize,
+    /// Policies explicitly set to a value other than `NEW` since the last version reset.
+    overridden: BTreeSet<PolicyId>,
+}
+
+/// Static facts about `target_link_libraries()` calls in the primary file.
+#[derive(Debug, Default)]
+struct LinkSignatureFacts {
+    /// Targets created by `add_library()` / `add_executable()` in the primary file.
+    defined_targets: BTreeSet<BString>,
+    /// Targets linked with the plain signature (no `PUBLIC`/`PRIVATE`/`INTERFACE` keyword).
+    plain_targets: BTreeSet<BString>,
+    /// Whether any plain `target_link_libraries(${...} ...)` call has a dynamic target name.
+    has_dynamic_plain: bool,
+    /// Whether the file invokes `include()`, `add_subdirectory()`, `macro()`, or `cmake_language()`.
+    has_external_scope: bool,
+}
+
+impl LinkSignatureFacts {
+    fn collect(commands: &[CommandInvocation]) -> Self {
+        let mut facts = Self::default();
+        for cmd in commands {
+            match cmd.lower.as_slice() {
+                b"include" | b"add_subdirectory" | b"macro" | b"cmake_language" => {
+                    facts.has_external_scope = true;
+                }
+                b"add_library" | b"add_executable" => {
+                    if let Some(first) = cmd.args.first() {
+                        facts.defined_targets.insert(first.text.clone());
+                    }
+                }
+                b"target_link_libraries" => {
+                    let Some(first) = cmd.args.first() else {
+                        continue;
+                    };
+                    let keyword = cmd.args.get(1).is_some_and(|a| {
+                        matches!(
+                            a.text.as_slice(),
+                            b"PUBLIC"
+                                | b"PRIVATE"
+                                | b"INTERFACE"
+                                | b"LINK_PUBLIC"
+                                | b"LINK_PRIVATE"
+                        )
+                    });
+                    if !keyword {
+                        if first.text.as_slice().contains(&b'$') {
+                            facts.has_dynamic_plain = true;
+                        } else {
+                            facts.plain_targets.insert(first.text.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        facts
+    }
+
+    /// Under CMP0023, `LINK_PUBLIC`/`LINK_PRIVATE` are legacy keyword signatures that cannot be
+    /// mixed with plain calls or with `PUBLIC`/`PRIVATE` in the same call. Rewriting them is safe
+    /// only when the target is created locally with no plain calls or external includes/macros.
+    fn link_scope_fix_safety(&self, target: &BString) -> FixSafety {
+        if !self.has_dynamic_plain
+            && !self.has_external_scope
+            && !target.as_slice().contains(&b'$')
+            && self.defined_targets.contains(target)
+            && !self.plain_targets.contains(target)
+        {
+            FixSafety::Safe
+        } else {
+            FixSafety::Unsafe
+        }
+    }
+}
+
+/// Return `true` if `lower` is a built-in CMake command that never mutates the caller's
+/// policy scope (so it cannot be an externally defined macro from `find_package()` or a parent
+/// file).
+fn is_known_policy_neutral_builtin(lower: &[u8]) -> bool {
+    matches!(
+        lower,
+        b"add_compile_definitions"
+            | b"add_compile_options"
+            | b"add_custom_command"
+            | b"add_custom_target"
+            | b"add_definitions"
+            | b"add_dependencies"
+            | b"add_executable"
+            | b"add_library"
+            | b"add_link_options"
+            | b"add_subdirectory"
+            | b"add_test"
+            | b"aux_source_directory"
+            | b"block"
+            | b"break"
+            | b"build_command"
+            | b"cmake_file_api"
+            | b"cmake_host_system_information"
+            | b"cmake_instrumentation"
+            | b"cmake_parse_arguments"
+            | b"cmake_path"
+            | b"cmake_pkg_config"
+            | b"configure_file"
+            | b"continue"
+            | b"create_test_sourcelist"
+            | b"define_property"
+            | b"else"
+            | b"elseif"
+            | b"enable_language"
+            | b"enable_testing"
+            | b"endblock"
+            | b"endforeach"
+            | b"endfunction"
+            | b"endif"
+            | b"endmacro"
+            | b"endwhile"
+            | b"exec_program"
+            | b"execute_process"
+            | b"export"
+            | b"file"
+            | b"find_file"
+            | b"find_library"
+            | b"find_path"
+            | b"find_program"
+            | b"foreach"
+            | b"function"
+            | b"get_cmake_property"
+            | b"get_directory_property"
+            | b"get_filename_component"
+            | b"get_property"
+            | b"get_source_file_property"
+            | b"get_target_property"
+            | b"get_test_property"
+            | b"if"
+            | b"include_directories"
+            | b"include_external_msproject"
+            | b"include_guard"
+            | b"include_regular_expression"
+            | b"install"
+            | b"link_directories"
+            | b"link_libraries"
+            | b"list"
+            | b"load_cache"
+            | b"macro"
+            | b"make_directory"
+            | b"mark_as_advanced"
+            | b"math"
+            | b"message"
+            | b"option"
+            | b"project"
+            | b"remove"
+            | b"remove_definitions"
+            | b"return"
+            | b"separate_arguments"
+            | b"set"
+            | b"set_directory_properties"
+            | b"set_property"
+            | b"set_source_files_properties"
+            | b"set_target_properties"
+            | b"set_tests_properties"
+            | b"site_name"
+            | b"source_group"
+            | b"string"
+            | b"target_compile_definitions"
+            | b"target_compile_features"
+            | b"target_compile_options"
+            | b"target_include_directories"
+            | b"target_link_directories"
+            | b"target_link_libraries"
+            | b"target_link_options"
+            | b"target_precompile_headers"
+            | b"target_sources"
+            | b"try_compile"
+            | b"try_run"
+            | b"unset"
+            | b"variable_watch"
+            | b"while"
+            | b"write_file"
+    )
+}
+
 pub(crate) struct Analyzer<'a> {
     primary_path: &'a Path,
     primary_src: &'a [u8],
+    primary_concrete: &'a ConcreteListFile,
+    policy_floor: PolicyFloor,
+    link_facts: LinkSignatureFacts,
     primary_lines: LineIndex,
     primary_directives: DirectiveMap,
     config: &'a LintConfig,
@@ -551,7 +749,7 @@ impl<'a> Analyzer<'a> {
     pub(crate) fn new(
         primary_path: &'a Path,
         primary_src: &'a [u8],
-        concrete: &ConcreteListFile,
+        concrete: &'a ConcreteListFile,
         config: &'a LintConfig,
         limits: &'a LintLimits,
         reader: &'a dyn WorkspaceReader,
@@ -564,6 +762,9 @@ impl<'a> Analyzer<'a> {
         Self {
             primary_path,
             primary_src,
+            primary_concrete: concrete,
+            policy_floor: PolicyFloor::default(),
+            link_facts: LinkSignatureFacts::collect(&concrete.list_file.commands),
             primary_lines,
             primary_directives,
             config,
@@ -671,6 +872,7 @@ impl<'a> Analyzer<'a> {
                 end_column: end.column,
                 message: issue.message.clone(),
                 suggestion: issue.suggestion.clone(),
+                fix: None,
             });
         }
 
@@ -699,6 +901,18 @@ impl<'a> Analyzer<'a> {
         message: String,
         suggestion: Option<String>,
     ) {
+        self.emit_fix(command_index, rule, span, message, suggestion, None);
+    }
+
+    fn emit_fix(
+        &mut self,
+        command_index: usize,
+        rule: RuleId,
+        span: Range<usize>,
+        message: String,
+        suggestion: Option<String>,
+        fix: Option<LintFix>,
+    ) {
         if !self.config.is_enabled(rule) {
             return;
         }
@@ -725,7 +939,12 @@ impl<'a> Analyzer<'a> {
             end_column: end.column,
             message,
             suggestion,
+            fix,
         });
+    }
+
+    fn primary_view(&self, cmd_idx: usize) -> Option<CommandView<'a>> {
+        CommandView::new(self.primary_concrete, cmd_idx)
     }
 
     fn walk_commands(
@@ -745,6 +964,12 @@ impl<'a> Analyzer<'a> {
             // Check variable reads and glob consumers before applying this command's outputs.
             if is_primary {
                 self.check_undefined_variables(cmd_idx, cmd, src);
+                if matches!(
+                    lower,
+                    b"else" | b"endif" | b"endforeach" | b"endwhile" | b"endfunction" | b"endmacro"
+                ) {
+                    self.check_block_end_args(cmd_idx, cmd);
+                }
             }
             self.check_glob_consumers(cmd, src);
 
@@ -1124,7 +1349,8 @@ impl<'a> Analyzer<'a> {
 
             // Emit command rules only for the primary file; still transfer scope effects for includes.
             if is_primary {
-                self.check_command_rules(cmd_idx, cmd);
+                let top_level = frames.is_empty() && untracked_depth == 0;
+                self.check_command_rules(cmd_idx, cmd, top_level);
             }
             self.apply_command_effects(
                 file_path,
@@ -1326,7 +1552,13 @@ impl<'a> Analyzer<'a> {
                 if let Some((best, _)) = best_match_in(Namespace::Name, name, candidates.iter()) {
                     let display = String::from_utf8_lossy(name);
                     let best_str = String::from_utf8_lossy(best.as_slice());
-                    self.emit(
+                    let fix = edits::replace_variable_name(
+                        src,
+                        var_ref.span.clone(),
+                        name,
+                        best.as_slice(),
+                    );
+                    self.emit_fix(
                         cmd_idx,
                         RuleId::UndefinedVariable,
                         var_ref.span,
@@ -1334,6 +1566,7 @@ impl<'a> Analyzer<'a> {
                             "Variable '{display}' is not defined in this scope; did you mean '{best_str}'?"
                         ),
                         Some(format!("Replace '{display}' with '{best_str}'.")),
+                        fix,
                     );
                 }
             }
@@ -1359,6 +1592,12 @@ impl<'a> Analyzer<'a> {
             let text = String::from_utf8_lossy(fragile.arg_text.as_slice());
             match fragile.role {
                 FragileRole::ComparisonOrUnary => {
+                    let fix = match self.state.cmp0054 {
+                        Cmp0054State::New => {
+                            edits::quote_operand(self.primary_src, fragile.span.clone())
+                        }
+                        Cmp0054State::Old | Cmp0054State::Unknown => None,
+                    };
                     let (msg, suggestion) = match self.state.cmp0054 {
                         Cmp0054State::New => (
                             format!(
@@ -1375,12 +1614,13 @@ impl<'a> Analyzer<'a> {
                             None,
                         ),
                     };
-                    self.emit(
+                    self.emit_fix(
                         cmd_idx,
                         RuleId::FragileIfExpansion,
                         fragile.span.clone(),
                         msg,
                         suggestion,
+                        fix,
                     );
                 }
                 FragileRole::StandaloneTruthTest => {
@@ -1453,7 +1693,10 @@ impl<'a> Analyzer<'a> {
                 "file(GLOB)"
             };
             let var_name = String::from_utf8_lossy(origin.var_name.as_slice());
-            self.emit(
+            let fix = self
+                .primary_view(origin.command_index)
+                .and_then(edits::glob_configure_depends);
+            self.emit_fix(
                 origin.command_index,
                 RuleId::GlobWithoutConfigureDepends,
                 origin.span,
@@ -1463,11 +1706,12 @@ impl<'a> Analyzer<'a> {
                 Some(format!(
                     "List source files explicitly, or add CONFIGURE_DEPENDS to {glob_kind}."
                 )),
+                fix,
             );
         }
     }
 
-    fn check_command_rules(&mut self, cmd_idx: usize, cmd: &CommandInvocation) {
+    fn check_command_rules(&mut self, cmd_idx: usize, cmd: &CommandInvocation, top_level: bool) {
         let lower = cmd.lower.as_slice();
 
         // Rule: obsolete-command (table of deprecated/removed commands)
@@ -1484,12 +1728,16 @@ impl<'a> Analyzer<'a> {
                     info.name, info.deprecated_in.0, info.deprecated_in.1
                 )
             };
-            self.emit(
+            let fix = self
+                .primary_view(cmd_idx)
+                .and_then(edits::obsolete_command_replacement);
+            self.emit_fix(
                 cmd_idx,
                 RuleId::ObsoleteCommand,
                 name_span,
                 message,
                 Some(info.suggestion.to_owned()),
+                fix,
             );
         }
 
@@ -1502,7 +1750,8 @@ impl<'a> Analyzer<'a> {
             let effective = range.effective_policy_version().clone();
             let span = range.span;
             if effective < v3_5 {
-                self.emit(
+                let fix = self.raise_version_fix(cmd_idx, cmd, span.clone(), false);
+                self.emit_fix(
                     cmd_idx,
                     RuleId::ObsoleteCommand,
                     span,
@@ -1510,6 +1759,7 @@ impl<'a> Analyzer<'a> {
                         "Effective policy version {effective} is below 3.5; compatibility with CMake < 3.5 was removed in CMake 4.0."
                     ),
                     Some("Raise the VERSION (or policy max via min...max) to at least 3.5 (3.10+ recommended).".into()),
+                    fix,
                 );
             } else if effective < v3_10 {
                 self.emit(
@@ -1522,7 +1772,8 @@ impl<'a> Analyzer<'a> {
                     Some("Raise the VERSION (or policy max via min...max) to at least 3.10.".into()),
                 );
             } else if range.min < v3_5 {
-                self.emit(
+                let fix = self.raise_version_fix(cmd_idx, cmd, span.clone(), true);
+                self.emit_fix(
                     cmd_idx,
                     RuleId::ObsoleteCommand,
                     span,
@@ -1534,6 +1785,7 @@ impl<'a> Analyzer<'a> {
                         "Consider raising the minimum version from {} to at least 3.5.",
                         range.min
                     )),
+                    fix,
                 );
             }
         }
@@ -1561,7 +1813,19 @@ impl<'a> Analyzer<'a> {
                     introduced.0, introduced.1, introduced.2
                 )
             };
-            self.emit(
+            let fix = self.primary_view(cmd_idx).and_then(|view| {
+                cmd.args
+                    .get(2)
+                    .filter(|a| a.kind == ArgKind::Unquoted && a.text.as_slice() == b"OLD")?;
+                edits::replace_arg(
+                    view,
+                    2,
+                    b"NEW",
+                    format!("Set {id} to NEW"),
+                    FixSafety::Unsafe,
+                )
+            });
+            self.emit_fix(
                 cmd_idx,
                 RuleId::OldPolicy,
                 span,
@@ -1569,8 +1833,14 @@ impl<'a> Analyzer<'a> {
                 Some(format!(
                     "Migrate code to {id} NEW behavior and remove cmake_policy(SET {id} OLD)."
                 )),
+                fix,
             );
         }
+
+        self.check_link_scope(cmd_idx, cmd);
+        self.check_fatal_error(cmd_idx, cmd);
+        self.check_redundant_policy_pin(cmd_idx, cmd, top_level);
+        self.track_policy_floor(cmd, top_level);
 
         // Rule: directory-options (only in proven project configuration scopes)
         if self.mode == ExecutionMode::Configure {
@@ -1655,13 +1925,259 @@ impl<'a> Analyzer<'a> {
                     Some("Guard default initialization with if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES) and use CACHE STRING.".into()),
                 );
             } else if is_force {
-                self.emit(
+                // Only the classic signature ends with FORCE; in set(CACHE{...} ... VALUE ...)
+                // a trailing FORCE is a value.
+                let last = cmd.args.len().saturating_sub(1);
+                let fix = (first.text.as_slice() == b"CMAKE_BUILD_TYPE"
+                    && cmd.args.last().is_some_and(|a| {
+                        a.kind == ArgKind::Unquoted && a.text.as_slice() == b"FORCE"
+                    }))
+                .then(|| self.primary_view(cmd_idx))
+                .flatten()
+                .and_then(|view| {
+                    edits::remove_arg(view, last, "Remove FORCE".into(), FixSafety::Unsafe)
+                });
+                self.emit_fix(
                     cmd_idx,
                     RuleId::UnguardedBuildType,
                     cmd.span.clone(),
                     "Unconditional set(CMAKE_BUILD_TYPE ... CACHE ... FORCE) overwrites the caller's build type.".into(),
                     Some("Remove FORCE so caller-supplied -DCMAKE_BUILD_TYPE is preserved, or guard with if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES).".into()),
+                    fix,
                 );
+            }
+        }
+    }
+
+    /// Unsafe fix that raises a `VERSION` operand below 3.5 to 3.5 (keeping `...max` when
+    /// `keep_max` is set).
+    fn raise_version_fix(
+        &self,
+        cmd_idx: usize,
+        cmd: &CommandInvocation,
+        span: Range<usize>,
+        keep_max: bool,
+    ) -> Option<LintFix> {
+        let view = self.primary_view(cmd_idx)?;
+        let arg_index = cmd
+            .args
+            .iter()
+            .position(|a| a.span == span && a.kind == ArgKind::Unquoted)?;
+        let raw = self.primary_src.get(span)?;
+        let mut replacement = b"3.5".to_vec();
+        if keep_max {
+            let dots = raw.windows(3).position(|w| w == b"...")?;
+            replacement.extend_from_slice(raw.get(dots..)?);
+        }
+        edits::replace_arg(
+            view,
+            arg_index,
+            &replacement,
+            format!("Raise VERSION to {}", String::from_utf8_lossy(&replacement)),
+            FixSafety::Unsafe,
+        )
+    }
+
+    /// Rule `legacy-block-end-args`: arguments inside `else()`/`endif()`/`endforeach()`/
+    /// `endwhile()`/`endfunction()`/`endmacro()`.
+    fn check_block_end_args(&mut self, cmd_idx: usize, cmd: &CommandInvocation) {
+        let (Some(first), Some(last)) = (cmd.args.first(), cmd.args.last()) else {
+            return;
+        };
+        let span = first.span.start..last.span.end;
+        let name = String::from_utf8_lossy(cmd.name.as_slice()).into_owned();
+        let fix = self
+            .primary_view(cmd_idx)
+            .and_then(edits::strip_block_end_args);
+        self.emit_fix(
+            cmd_idx,
+            RuleId::LegacyBlockEndArgs,
+            span,
+            format!("Arguments to {name}() are legacy syntax; CMake ignores them or only checks that they match the opening command."),
+            Some(format!("Write {name}() without arguments.")),
+            fix,
+        );
+    }
+
+    /// Rule `deprecated-link-scope`: `LINK_PUBLIC` / `LINK_PRIVATE` in `target_link_libraries()`.
+    fn check_link_scope(&mut self, cmd_idx: usize, cmd: &CommandInvocation) {
+        if cmd.lower.as_slice() != b"target_link_libraries" {
+            return;
+        }
+        let Some(target) = cmd.args.first() else {
+            return;
+        };
+        let hits: Vec<(Range<usize>, &'static str, &'static str)> = cmd
+            .args
+            .iter()
+            .skip(1)
+            .filter(|a| a.kind == ArgKind::Unquoted)
+            .filter_map(|a| match a.text.as_slice() {
+                b"LINK_PUBLIC" => Some((a.span.clone(), "LINK_PUBLIC", "PUBLIC")),
+                b"LINK_PRIVATE" => Some((a.span.clone(), "LINK_PRIVATE", "PRIVATE")),
+                _ => None,
+            })
+            .collect();
+        if hits.is_empty() {
+            return;
+        }
+        let has_dynamic_arg = cmd
+            .args
+            .iter()
+            .skip(1)
+            .any(|a| a.text.as_slice().contains(&b'$'));
+        let safety = if has_dynamic_arg {
+            FixSafety::Unsafe
+        } else {
+            self.link_facts.link_scope_fix_safety(&target.text)
+        };
+        let fix = self
+            .primary_view(cmd_idx)
+            .and_then(|view| edits::replace_link_scopes(view, safety));
+        for (span, old, new) in hits {
+            self.emit_fix(
+                cmd_idx,
+                RuleId::DeprecatedLinkScope,
+                span,
+                format!("{old} is a legacy target_link_libraries() keyword (CMP0023)."),
+                Some(format!("Use {new} instead of {old}.")),
+                fix.clone(),
+            );
+        }
+    }
+
+    /// Rule `redundant-fatal-error`: `FATAL_ERROR` in `cmake_minimum_required()` (ignored by
+    /// CMake 2.6 and later).
+    fn check_fatal_error(&mut self, cmd_idx: usize, cmd: &CommandInvocation) {
+        if cmd.lower.as_slice() != b"cmake_minimum_required" {
+            return;
+        }
+        for (i, arg) in cmd.args.iter().enumerate() {
+            if arg.kind == ArgKind::Bracket || arg.text.as_slice() != b"FATAL_ERROR" {
+                continue;
+            }
+            let fix = self.primary_view(cmd_idx).and_then(|view| {
+                edits::remove_arg(view, i, "Remove FATAL_ERROR".into(), FixSafety::Safe)
+            });
+            self.emit_fix(
+                cmd_idx,
+                RuleId::RedundantFatalError,
+                arg.span.clone(),
+                "FATAL_ERROR in cmake_minimum_required() is ignored by CMake 2.6 and later.".into(),
+                Some("Remove FATAL_ERROR.".into()),
+                fix,
+            );
+        }
+    }
+
+    /// Rule `redundant-policy-pin`: top-level `cmake_policy(SET CMPnnnn NEW)` when the proven
+    /// policy version already sets `CMPnnnn` to `NEW`.
+    fn check_redundant_policy_pin(
+        &mut self,
+        cmd_idx: usize,
+        cmd: &CommandInvocation,
+        top_level: bool,
+    ) {
+        if !top_level || cmd.lower.as_slice() != b"cmake_policy" || cmd.args.len() != 3 {
+            return;
+        }
+        let (Some(sub), Some(pol), Some(mode)) =
+            (cmd.args.first(), cmd.args.get(1), cmd.args.get(2))
+        else {
+            return;
+        };
+        if sub.text.as_slice() != b"SET" || mode.text.as_slice() != b"NEW" {
+            return;
+        }
+        let Some(id) = PolicyId::parse(pol.text.as_slice()) else {
+            return;
+        };
+        let Some(info) = id.info() else {
+            return;
+        };
+        let Some(floor) = self.policy_floor.version.clone() else {
+            return;
+        };
+        if self.policy_floor.overridden.contains(&id) {
+            return;
+        }
+        let (maj, min, patch) = info.introduced;
+        if Version::from_tuple(maj, min, patch) > floor {
+            return;
+        }
+        let prev_close = edits::previous_close_token(self.primary_concrete, cmd_idx);
+        let fix = self
+            .primary_view(cmd_idx)
+            .and_then(|view| edits::remove_command_line(view, self.primary_src, prev_close));
+        self.emit_fix(
+            cmd_idx,
+            RuleId::RedundantPolicyPin,
+            cmd.span.clone(),
+            format!(
+                "Policy {id} (introduced in CMake {maj}.{min}.{patch}) is already NEW because the active policy version is {floor}."
+            ),
+            Some(format!("Remove cmake_policy(SET {id} NEW).")),
+            fix,
+        );
+    }
+
+    /// Update the conservative policy floor after command `cmd` of the primary file.
+    fn track_policy_floor(&mut self, cmd: &CommandInvocation, top_level: bool) {
+        let floor = &mut self.policy_floor;
+        let sub = cmd.args.first().map(|a| a.text.as_slice());
+        match (cmd.lower.as_slice(), sub) {
+            (b"cmake_minimum_required", _) | (b"cmake_policy", Some(b"VERSION")) => {
+                // cmake_minimum_required(VERSION) and cmake_policy(VERSION) set every policy
+                // up to the version to NEW and reset later ones.
+                floor.version = if top_level && floor.push_depth == 0 {
+                    parse_version_arg(cmd).map(|r| r.effective_policy_version().clone())
+                } else {
+                    None
+                };
+                floor.overridden.clear();
+            }
+            (b"cmake_policy", Some(b"SET")) => {
+                let id = cmd
+                    .args
+                    .get(1)
+                    .and_then(|a| PolicyId::parse(a.text.as_slice()));
+                let mode = cmd.args.get(2).map(|a| a.text.as_slice());
+                match (id, mode) {
+                    (Some(_), Some(b"NEW")) => {}
+                    (Some(id), _) => {
+                        floor.overridden.insert(id);
+                    }
+                    (None, _) => floor.version = None,
+                }
+            }
+            (b"cmake_policy", Some(b"PUSH")) if top_level => {
+                floor.push_depth = floor.push_depth.saturating_add(1);
+            }
+            (b"cmake_policy", Some(b"POP")) if top_level && floor.push_depth > 0 => {
+                floor.push_depth -= 1;
+            }
+            (b"cmake_policy", Some(b"GET")) => {}
+            (b"cmake_policy", _) | (b"cmake_language", _) => floor.version = None,
+            (b"include" | b"find_package", _) => {
+                let opaque = cmd.args.iter().skip(1).any(|a| {
+                    a.text.as_slice() == b"NO_POLICY_SCOPE" || a.text.as_slice().contains(&b'$')
+                });
+                if opaque {
+                    floor.version = None;
+                }
+            }
+            (lower, _) => {
+                // Macro calls (defined here or externally) and NO_POLICY_SCOPE arguments can
+                // change the caller's policy state in ways this file does not show.
+                let opaque = self.state.defined_macros.contains(lower)
+                    || !is_known_policy_neutral_builtin(lower)
+                    || cmd
+                        .args
+                        .iter()
+                        .any(|a| a.text.as_slice() == b"NO_POLICY_SCOPE");
+                if opaque {
+                    floor.version = None;
+                }
             }
         }
     }
@@ -1734,6 +2250,8 @@ impl<'a> Analyzer<'a> {
                     let eff = range.effective_policy_version().clone();
                     if eff >= Version::from_tuple(3, 1, 0) {
                         self.state.cmp0054 = Cmp0054State::New;
+                    } else {
+                        self.state.cmp0054 = Cmp0054State::Unknown;
                     }
                     self.state.effective_version = Some(eff);
                 } else if lower == b"cmake_policy"
@@ -1752,6 +2270,13 @@ impl<'a> Analyzer<'a> {
                         b"OLD" => self.state.cmp0054 = Cmp0054State::Old,
                         _ => {}
                     }
+                } else if lower == b"cmake_policy"
+                    && cmd
+                        .args
+                        .first()
+                        .is_some_and(|a| a.text.as_slice() == b"POP")
+                {
+                    self.state.cmp0054 = Cmp0054State::Unknown;
                 } else if lower == b"cmake_policy"
                     && cmd
                         .args
