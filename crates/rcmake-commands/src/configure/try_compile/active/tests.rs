@@ -3929,3 +3929,39 @@ try_compile(OK ${CMAKE_BINARY_DIR} ${CMAKE_BINARY_DIR}/CMakeFiles/CMakeTmp/src.c
     }
     Ok(())
 }
+
+#[test]
+fn build_tree_include_root_leaves_the_probe_scratch_out_of_its_listing() -> TestResult {
+    // The OpenCV LAPACK check passes `${CMAKE_BINARY_DIR}` as an include root. The
+    // probe's own `CMakeTmp` scratch is below that root.
+    let fixture = Fixture::new(
+        "set(CMAKE_C_COMPILE_OBJECT \"<CMAKE_C_COMPILER> -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk <INCLUDES> -o <OBJECT> -c <SOURCE>\")
+file(WRITE ${CMAKE_BINARY_DIR}/CMakeFiles/CMakeTmp/src.c \"#include <stdio.h>\\nint main(void) { return 0; }\\n\")
+try_compile(OK ${CMAKE_BINARY_DIR} ${CMAKE_BINARY_DIR}/CMakeFiles/CMakeTmp/src.c
+  CMAKE_FLAGS -DINCLUDE_DIRECTORIES=${CMAKE_BINARY_DIR} OUTPUT_VARIABLE OUT)
+",
+    )?;
+    fixture
+        .inner
+        .seed_file(Path::new(SDK).join("usr/include/stdio.h").as_path(), b"")?;
+    // The first warm run sees the files that the cold configure wrote at its end.
+    // Later runs see the same build tree, so only the scratch changes between them.
+    let mut runs = Vec::new();
+    for _ in 0..3 {
+        let values = fixture.configure(ProbeCacheMode::ReadWrite, 1, &[b"OK"])?;
+        assert_eq!(values, [BString::from("TRUE")]);
+        runs.push(fixture.runs.load(Ordering::Relaxed));
+    }
+    assert_eq!(
+        runs[2], runs[1],
+        "compiler runs after each configure: {runs:?}"
+    );
+
+    // A new file outside the scratch changes the listing.
+    fixture
+        .inner
+        .seed_file(Path::new("/work/build/generated.h"), b"")?;
+    fixture.configure(ProbeCacheMode::ReadWrite, 1, &[b"OK"])?;
+    assert!(fixture.runs.load(Ordering::Relaxed) > runs[2]);
+    Ok(())
+}

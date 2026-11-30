@@ -27,15 +27,43 @@ impl CancelCheck<'_> {
 /// Reject trees over 20,000 entries or 16 levels deep. Reject links to directories
 /// because changes below those links would not appear in this listing.
 pub fn tree_listing_digest(host: &dyn Host, root: &Path) -> HostResult<Digest> {
-    ordinary_tree(host, root).map(|(digest, _)| digest)
+    ordinary_tree(host, root, &[]).map(|(digest, _)| digest)
 }
 
-pub(super) fn ordinary_tree(host: &dyn Host, root: &Path) -> HostResult<(Digest, bool)> {
+/// Hash the listing below `root` like [`tree_listing_digest`], but leave out the
+/// subtrees at the absolute paths in `exclude`.
+///
+/// Each excluded path must be strictly below `root` and contain only normal
+/// components. The digest records the excluded relative paths, so the same root
+/// with other exclusions gives another digest. An empty `exclude` gives the
+/// [`tree_listing_digest`] value.
+pub(super) fn ordinary_tree(
+    host: &dyn Host,
+    root: &Path,
+    exclude: &[PathBuf],
+) -> HostResult<(Digest, bool)> {
     let mut confined = true;
     let mut key = KeyHasher::new(Domain::BlobV1);
     key.field(0, b"tree-listing");
     if host.metadata(root, Follow::No)?.kind == FileKind::Symlink {
         key.field(1, host.read_link(root)?.as_os_str().as_encoded_bytes());
+    }
+    let mut excluded = BTreeSet::new();
+    for path in exclude {
+        let relative = path
+            .strip_prefix(root)
+            .ok()
+            .filter(|relative| {
+                relative.components().next().is_some()
+                    && relative
+                        .components()
+                        .all(|part| matches!(part, Component::Normal(_)))
+            })
+            .ok_or_else(|| HostError::unsupported("Excluded path is not below the search root."))?;
+        excluded.insert(relative.to_path_buf());
+    }
+    for relative in &excluded {
+        key.field(8, relative.as_os_str().as_encoded_bytes());
     }
     let mut directories = vec![(root.to_path_buf(), 0)];
     let mut remaining = 20_000_usize;
@@ -57,7 +85,10 @@ pub(super) fn ordinary_tree(host: &dyn Host, root: &Path) -> HostResult<(Digest,
             {
                 return Err(HostError::unsupported("Invalid search directory entry."));
             }
-            let path = directory.join(name);
+            let path = directory.join(&name);
+            if !excluded.is_empty() && excluded.contains(relative.join(name).as_path()) {
+                continue;
+            }
             match entry.kind {
                 FileKind::File => key.field(3, &entry.name),
                 FileKind::Dir => {
@@ -87,6 +118,24 @@ pub(super) fn ordinary_tree(host: &dyn Host, root: &Path) -> HostResult<(Digest,
         }
     }
     Ok((key.finish(), confined))
+}
+
+/// Hash only the target of the directory link at `root`. List no entries.
+///
+/// Reject a `root` that is not a link.
+pub(super) fn root_link_digest(host: &dyn Host, root: &Path) -> HostResult<Digest> {
+    if host.metadata_fresh(root, Follow::No)?.kind != FileKind::Symlink {
+        return Err(HostError::unsupported("The path is not a link."));
+    }
+    Ok(root_link_target_digest(&host.read_link(root)?))
+}
+
+/// Hash the link target of a [`TreePolicy::RootLink`] stamp.
+pub(super) fn root_link_target_digest(target: &Path) -> Digest {
+    let mut key = KeyHasher::new(Domain::BlobV1);
+    key.field(0, b"root-link");
+    key.field(1, target.as_os_str().as_encoded_bytes());
+    key.finish()
 }
 
 /// Hash a bounded SDK search graph, including directory links and dangling links.
@@ -738,4 +787,154 @@ fn link_stays_in_tree(root: &Path, directory: &Path, target: &Path) -> bool {
         }
     }
     true
+}
+
+#[cfg(all(test, unix))]
+mod exclusion_tests {
+    use rcmake_host::PureHost;
+    use rcmake_json::ToJson;
+
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn excluded_scratch_changes_do_not_change_the_listing() -> TestResult {
+        let host = PureHost::default();
+        let root = Path::new("/work/build");
+        let scratch = root.join("CMakeFiles/CMakeTmp");
+        host.create_dir_all(&scratch)?;
+        host.seed_file(&root.join("config.h"), b"#define X 1\n")?;
+        let memo = TraceMemo::default();
+        let exclude = [scratch.clone()];
+        let first = memo.tree_digest_excluding(&host, root, &exclude)?;
+        assert_ne!(first, memo.tree_digest(&host, root)?);
+        assert_eq!(
+            memo.tree_digest_excluding(&host, root, &[])?,
+            memo.tree_digest(&host, root)?
+        );
+
+        host.seed_file(&scratch.join("probe.c"), b"int main(void) { return 0; }\n")?;
+        host.create_dir_all(&scratch.join("CMakeFiles/cmTC_1.dir"))?;
+        assert_eq!(memo.tree_digest_excluding(&host, root, &exclude)?, first);
+
+        host.seed_file(&root.join("CMakeFiles/other.h"), b"")?;
+        assert_ne!(memo.tree_digest_excluding(&host, root, &exclude)?, first);
+        Ok(())
+    }
+
+    #[test]
+    fn excluding_stamps_verify_and_round_trip() -> TestResult {
+        let host = PureHost::default();
+        let root = PathBuf::from("/work/build");
+        let scratch = root.join("CMakeFiles/CMakeTmp");
+        host.create_dir_all(&scratch)?;
+        let memo = TraceMemo::default();
+        let policy = TreePolicy::Excluding(vec![scratch.clone()]);
+        let stamp = InputStamp::TreeListing {
+            digest: memo.tree_digest_excluding(&host, &root, std::slice::from_ref(&scratch))?,
+            path: root.clone(),
+            policy: policy.clone(),
+        };
+        let encoded = stamp.to_json();
+        assert_eq!(InputStamp::from_json(&encoded)?, stamp);
+        assert!(policy.covers(&root, &root.join("config.h")));
+        assert!(!policy.covers(&root, &scratch.join("probe.c")));
+        assert!(!TreePolicy::RootLink.covers(&root, &root.join("config.h")));
+
+        host.seed_file(&scratch.join("probe.c"), b"")?;
+        assert_eq!(
+            memo.verify(&host, std::slice::from_ref(&stamp)),
+            VerifyOutcome::Hit
+        );
+        assert_eq!(
+            verify_trace(&host, std::slice::from_ref(&stamp)),
+            VerifyOutcome::Hit
+        );
+        host.seed_file(&root.join("new.h"), b"")?;
+        assert_ne!(
+            memo.verify(&host, std::slice::from_ref(&stamp)),
+            VerifyOutcome::Hit
+        );
+        assert_ne!(
+            verify_trace(&host, std::slice::from_ref(&stamp)),
+            VerifyOutcome::Hit
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn exclusions_must_be_strictly_below_the_root() -> TestResult {
+        let host = PureHost::default();
+        let root = Path::new("/work/build");
+        host.create_dir_all(root)?;
+        let memo = TraceMemo::default();
+        for bad in [
+            PathBuf::from("/work/elsewhere"),
+            root.to_path_buf(),
+            root.join("a/../b"),
+        ] {
+            assert!(memo.tree_digest_excluding(&host, root, &[bad]).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn root_link_stamps_follow_the_link_target() -> TestResult {
+        let host = PureHost::default();
+        let sdks = Path::new("/sdk/SDKs");
+        host.create_dir_all(&sdks.join("MacOSX27.0.sdk"))?;
+        host.create_dir_all(&sdks.join("MacOSX26.5.sdk"))?;
+        let alias = sdks.join("MacOSX.sdk");
+        host.symlink(Path::new("MacOSX27.0.sdk"), &alias)?;
+        let memo = TraceMemo::default();
+        let stamp = InputStamp::TreeListing {
+            digest: memo.root_link_digest(&host, &alias)?,
+            path: alias.clone(),
+            policy: TreePolicy::RootLink,
+        };
+        assert_eq!(InputStamp::from_json(&stamp.to_json())?, stamp);
+        assert_eq!(
+            memo.verify(&host, std::slice::from_ref(&stamp)),
+            VerifyOutcome::Hit
+        );
+        host.remove_file(&alias)?;
+        host.symlink(Path::new("MacOSX26.5.sdk"), &alias)?;
+        assert_ne!(
+            memo.verify(&host, std::slice::from_ref(&stamp)),
+            VerifyOutcome::Hit
+        );
+        assert!(
+            memo.root_link_digest(&host, &sdks.join("MacOSX27.0.sdk"))
+                .is_err()
+        );
+        // A hash of the target that the caller read is the stamp digest.
+        assert_eq!(
+            TreePolicy::root_link_target_digest(Path::new("MacOSX26.5.sdk")),
+            memo.root_link_digest(&host, &alias)?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn coverage_rejects_parent_components() {
+        let root = Path::new("/work/build");
+        let scratch = root.join("CMakeFiles/CMakeTmp");
+        for policy in [
+            TreePolicy::Ordinary,
+            TreePolicy::Sdk,
+            TreePolicy::Excluding(vec![scratch.clone()]),
+        ] {
+            assert!(policy.covers(root, &root.join("include/config.h")));
+            // A `..` in the file can lead out of the root.
+            assert!(!policy.covers(root, &root.join("../../etc/passwd")));
+            assert!(!policy.covers(root, &root.join("include/../config.h")));
+            // A `..` in the root makes the prefix test meaningless.
+            let dotted = Path::new("/work/x/../build");
+            assert!(!policy.covers(dotted, &dotted.join("config.h")));
+        }
+        // A `..` in an excluded path cannot hide a subtree by spelling.
+        let escaped = TreePolicy::Excluding(vec![root.join("CMakeFiles/../CMakeFiles/CMakeTmp")]);
+        assert!(!escaped.covers(root, &root.join("config.h")));
+    }
 }

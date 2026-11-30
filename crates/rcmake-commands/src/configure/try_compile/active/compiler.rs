@@ -1,11 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rcmake_base::BString;
 use rcmake_eval::Cx;
-use rcmake_host::{FileKind, Follow, Host, ProcessResult, ReadRange, RunOutput, RunRequest, path};
+use rcmake_host::{
+    FileKind, FileTime, Follow, Host, ProcessResult, ReadRange, RunOutput, RunRequest, path,
+};
 use rcmake_store::{Digest, InputStamp, Trace, TraceMemo, VerifyOutcome};
 
 use crate::configure::build_tool_facts::{BuildToolFacts, VerifiedNinja};
@@ -28,7 +31,7 @@ use flags::{
     Flags, admit_linker_args, admit_wl_flag, attached_search, library_file, private_path, pure_flag,
 };
 use hazards::source_hazards;
-use link::link_dependencies;
+use link::{driver_only_failure, link_dependencies};
 use search::SearchMemo;
 pub(super) use selection::ProbeCompiler;
 use toolchain::{Family, ToolchainEvidence, query_in, query_in_exited};
@@ -248,7 +251,8 @@ fn admit_definition_word(flag: &[u8]) -> bool {
 }
 
 pub(super) fn admit_link(flag: &[u8]) -> bool {
-    flag.starts_with(b"-l")
+    admit_framework_item(flag)
+        || flag.starts_with(b"-l")
         || flag.starts_with(b"-L")
         || matches!(
             flag,
@@ -263,7 +267,77 @@ pub(super) fn admit_link(flag: &[u8]) -> bool {
         || (path::to_native(flag).is_absolute() && library_file(flag))
 }
 
+/// Admit `-framework <Name>` as one `LINK_LIBRARIES` item.
+///
+/// The generated link line splits the item into the two words that
+/// `flags::classify` verifies. Other framework options stay out, because
+/// `classify` does not accept them.
+fn admit_framework_item(flag: &[u8]) -> bool {
+    // Only a space or a tab separates the words. A line break or a form feed
+    // stays in the name, so `library_name` rejects it.
+    let mut words = flag
+        .split(|&byte| matches!(byte, b' ' | b'\t'))
+        .filter(|word| !word.is_empty());
+    matches!(
+        (words.next(), words.next(), words.next()),
+        (Some(b"-framework"), Some(name), None)
+            if flags::library_name(name) && !name.starts_with(b".")
+    )
+}
+
 type ToolKey = (PathBuf, PathBuf, BString, bool, Digest);
+
+/// Evidence counters that `RCMAKE_PROBE_STATS=1` reports.
+///
+/// The counters count the second processes that collect dependency evidence,
+/// and the canonical path lookups of the closure checks.
+#[derive(Default)]
+pub(super) struct EvidenceStats {
+    /// Second links for a verbose (`-v`) link.
+    verbose_link: AtomicU64,
+    /// Second links for an Apple link that did not find a library.
+    failed_link_relink: AtomicU64,
+    /// `-E -M -MG` passes for a failed compile.
+    failed_compile_preprocess: AtomicU64,
+    /// Failed Apple links without evidence. These results are not cached.
+    failed_link_no_evidence: AtomicU64,
+    /// Failed compiles that used the depfile of the compile.
+    failed_compile_depfile: AtomicU64,
+    /// Failed compiles that the driver rejected before the compiler ran.
+    driver_only_failure: AtomicU64,
+    /// Wall time in nanoseconds of the second processes.
+    secondary_ns: AtomicU64,
+    /// Canonical path lookups of the sealed root and header coverage checks.
+    closure_canonicalize: AtomicU64,
+    /// The part of [`Self::closure_canonicalize`] that the sealed root check made.
+    sealed_canonicalize: AtomicU64,
+}
+
+impl EvidenceStats {
+    fn count(counter: &AtomicU64) {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Format the one-line evidence summary.
+    pub(super) fn summary(&self) -> String {
+        let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        format!(
+            "-- Probe evidence: verbose_link={} failed_link_relink={} \
+             failed_compile_preprocess={} failed_link_no_evidence={} \
+             failed_compile_depfile={} driver_only_failure={} secondary_ns={} \
+             closure_canonicalize={} sealed_canonicalize={}\n",
+            load(&self.verbose_link),
+            load(&self.failed_link_relink),
+            load(&self.failed_compile_preprocess),
+            load(&self.failed_link_no_evidence),
+            load(&self.failed_compile_depfile),
+            load(&self.driver_only_failure),
+            load(&self.secondary_ns),
+            load(&self.closure_canonicalize),
+            load(&self.sealed_canonicalize),
+        )
+    }
+}
 
 pub(super) use toolchain::AppleToolQueries;
 
@@ -272,6 +346,7 @@ pub(super) struct SessionEvidence {
     tools: Mutex<BTreeMap<ToolKey, Arc<ToolchainEvidence>>>,
     searches: Arc<SearchMemo>,
     pub(super) apple_tools: Arc<AppleToolQueries>,
+    pub(super) stats: Arc<EvidenceStats>,
 }
 
 #[derive(Clone)]
@@ -287,6 +362,9 @@ pub(super) struct CompilerEvidence {
     platform: RecordedQueries,
     live_platform: Arc<Mutex<RecordedQueries>>,
     ninja: Option<VerifiedNinja>,
+    stats: Arc<EvidenceStats>,
+    /// Depfiles that `instrument` could not remove before a compile.
+    stale_traces: Arc<Mutex<BTreeSet<PathBuf>>>,
 }
 
 impl CompilerEvidence {
@@ -408,6 +486,8 @@ impl CompilerEvidence {
             platform,
             live_platform: Arc::default(),
             ninja,
+            stats: Arc::clone(&session.stats),
+            stale_traces: Arc::default(),
         })
     }
 
@@ -521,6 +601,8 @@ impl CompilerEvidence {
             platform: reference.platform.clone(),
             live_platform: Arc::default(),
             ninja: reference.ninja.clone(),
+            stats: Arc::clone(&session.stats),
+            stale_traces: Arc::default(),
         })
     }
 
@@ -801,6 +883,9 @@ impl ProcessVerifier for CompilerEvidence {
         let Some(flags) = self.classify(request) else {
             return;
         };
+        if flags.source.is_some() {
+            self.remove_stale_trace(request, &flags);
+        }
         let Some(command) = request.pipeline.first_mut() else {
             return;
         };
@@ -854,6 +939,15 @@ impl ProcessVerifier for CompilerEvidence {
         let original = strip_instrumentation(request);
         let flags = self.classify(&original)?;
         for directory in self.search_directories(&original, &flags)? {
+            if flags.source.is_none()
+                && flags.frameworks
+                && self.toolchain.family == Family::AppleClang
+                && directory == Path::new(search::FRAMEWORK_ROOT)
+                && let Some(stamps) = self.framework_root_coverage(&directory, &original)?
+            {
+                tools.extend(stamps);
+                continue;
+            }
             if let Some(stamp) = self.coverage(&directory, &request.cwd, flags.source.is_some())? {
                 tools.push(stamp);
             }
@@ -938,7 +1032,29 @@ impl ProcessVerifier for CompilerEvidence {
         output: &RunOutput,
         preflight: &[InputStamp],
     ) -> Option<DependencyClosure> {
-        let mut closure = self.closure(request, output)?;
+        self.verified_dependencies(request, output, preflight, None)
+    }
+
+    fn dependencies_since(
+        &self,
+        request: &RunRequest,
+        output: &RunOutput,
+        preflight: &[InputStamp],
+        spawn: FileTime,
+    ) -> Option<DependencyClosure> {
+        self.verified_dependencies(request, output, preflight, Some(spawn))
+    }
+}
+
+impl CompilerEvidence {
+    fn verified_dependencies(
+        &self,
+        request: &RunRequest,
+        output: &RunOutput,
+        preflight: &[InputStamp],
+        spawn: Option<FileTime>,
+    ) -> Option<DependencyClosure> {
+        let mut closure = self.closure(request, output, spawn)?;
         if self.archive_inputs(request).is_some() {
             return Some(closure);
         }
@@ -961,7 +1077,12 @@ impl ProcessVerifier for CompilerEvidence {
 }
 
 impl CompilerEvidence {
-    fn closure(&self, request: &RunRequest, output: &RunOutput) -> Option<DependencyClosure> {
+    fn closure(
+        &self,
+        request: &RunRequest,
+        output: &RunOutput,
+        spawn: Option<FileTime>,
+    ) -> Option<DependencyClosure> {
         let success = output.results.as_slice() == [ProcessResult::Exited(0)];
         if let Some(inputs) = self.archive_inputs(request) {
             return success.then_some(DependencyClosure {
@@ -973,7 +1094,7 @@ impl CompilerEvidence {
         let flags = self.classify(&original)?;
         if let Some(source) = &flags.source {
             if !success {
-                return self.failure_dependencies(&original, source);
+                return self.failed_compile(request, &flags, source, output, spawn);
             }
             let trace = flags.depfile.unwrap_or_else(|| {
                 request.cwd.join(if self.toolchain.family == Family::Msvc {
@@ -1035,6 +1156,116 @@ impl CompilerEvidence {
 }
 
 impl CompilerEvidence {
+    /// Return the dependency closure of a failed compile.
+    ///
+    /// Use the evidence of the compile itself when it is complete. Otherwise run
+    /// a second `-E -M -MG` pass.
+    fn failed_compile(
+        &self,
+        request: &RunRequest,
+        flags: &Flags,
+        source: &[u8],
+        output: &RunOutput,
+        spawn: Option<FileTime>,
+    ) -> Option<DependencyClosure> {
+        if matches!(self.toolchain.family, Family::Clang | Family::AppleClang)
+            && driver_only_failure(output)
+        {
+            // The driver rejected the command before the compiler read a file.
+            // The source keeps the closure from holding only tools. The key
+            // binds the private source.
+            EvidenceStats::count(&self.stats.driver_only_failure);
+            return Some(DependencyClosure {
+                files: BTreeSet::from([request.cwd.join(path::to_native(source))]),
+                searches: Vec::new(),
+            });
+        }
+        if let Some(closure) = spawn
+            .and_then(|spawn| self.failed_compile_depfile(request, flags, source, output, spawn))
+        {
+            EvidenceStats::count(&self.stats.failed_compile_depfile);
+            return Some(closure);
+        }
+        EvidenceStats::count(&self.stats.failed_compile_preprocess);
+        let original = strip_instrumentation(request);
+        self.timed(|| self.failure_dependencies(&original, source))
+    }
+
+    /// Read the depfile that the failed compile wrote.
+    ///
+    /// The preprocessor reads its files in a fixed order. If no file that it read
+    /// changes, it stops at the same point with the same diagnostics. Thus the
+    /// files that a fresh, complete depfile lists are a closure of the failure.
+    /// Clang removes the depfile when a header is missing, and GCC writes none
+    /// after an error. Those cases use the second pass.
+    ///
+    /// These cases also use the second pass:
+    ///
+    /// - The output reports a missing input. The depfile can omit the
+    ///   search that failed.
+    /// - The command has more than one `-arch`. The driver runs one compile
+    ///   for each architecture, and a failed compile can leave the depfile of
+    ///   another architecture.
+    /// - The depfile ends in a line continuation, so it can be truncated.
+    /// - `instrument` could not remove an old depfile before the compile.
+    fn failed_compile_depfile(
+        &self,
+        request: &RunRequest,
+        flags: &Flags,
+        source: &[u8],
+        output: &RunOutput,
+        spawn: FileTime,
+    ) -> Option<DependencyClosure> {
+        if self.toolchain.family == Family::Msvc
+            || depfile::missing_input_diagnostic(output)
+            || flags.search.iter().filter(|arg| *arg == "-arch").count() > 1
+        {
+            return None;
+        }
+        let trace = compile_trace(request, flags)?;
+        if self.stale_traces().remove(&trace) {
+            return None;
+        }
+        let metadata = self.host.metadata_fresh(&trace, Follow::No).ok()?;
+        let cutoff = time_nanos(spawn)
+            .saturating_sub(i128::try_from(self.timestamp_granularity().as_nanos()).ok()?);
+        if metadata.kind != FileKind::File || time_nanos(metadata.mtime) < cutoff {
+            return None;
+        }
+        let bytes = self
+            .host
+            .read(&trace, ReadRange::All { limit: 1 << 20 })
+            .ok()?;
+        if !bytes.ends_with(b"\n") || bytes.ends_with(b"\\\n") || bytes.ends_with(b"\\\r\n") {
+            return None;
+        }
+        let files = depfile::make_dependencies(&bytes, &request.cwd)?;
+        let source = request.cwd.join(path::to_native(source));
+        if !files.contains(&source)
+            || !files
+                .iter()
+                .all(|file| self.admit_dependency_source(file, &request.cwd))
+        {
+            return None;
+        }
+        Some(DependencyClosure {
+            files,
+            searches: Vec::new(),
+        })
+    }
+
+    /// Run `query` and add its wall time to the evidence counters.
+    fn timed<T>(&self, query: impl FnOnce() -> T) -> T {
+        let start = self.host.monotonic();
+        let value = query();
+        let elapsed = self.host.monotonic().saturating_sub(start);
+        self.stats.secondary_ns.fetch_add(
+            u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        value
+    }
+
     fn failure_dependencies(
         &self,
         request: &RunRequest,
@@ -1160,12 +1391,72 @@ impl CompilerEvidence {
                 .iter()
                 .any(|root| file.starts_with(root))
         };
-        sealed(file)
-            || self
-                .host
-                .canonicalize(file)
-                .is_ok_and(|canonical| sealed(&canonical))
+        // The fast path skips the canonical lookup only for plain names below
+        // a sealed root. A `..` component, as in `.../MacOSX.sdk/../../evil.h`,
+        // can leave the root, so that path needs the canonical lookup.
+        let plain = self.toolchain.sealed.iter().any(|root| {
+            file.strip_prefix(root).is_ok_and(|rest| {
+                rest.components()
+                    .all(|part| matches!(part, Component::Normal(_)))
+            })
+        });
+        if plain {
+            return true;
+        }
+        EvidenceStats::count(&self.stats.sealed_canonicalize);
+        self.canonicalize_counted(file)
+            .is_ok_and(|canonical| sealed(&canonical))
     }
+
+    /// Canonicalize a path for a closure check and count the lookup.
+    fn canonicalize_counted(&self, file: &Path) -> rcmake_host::HostResult<PathBuf> {
+        EvidenceStats::count(&self.stats.closure_canonicalize);
+        self.host.canonicalize(file)
+    }
+
+    /// Remove the depfile of an earlier compile before this compile starts.
+    ///
+    /// A failed compile can leave no depfile. Then an old depfile at the same
+    /// path must not look like evidence of this compile. If the removal fails,
+    /// remember the path, so that [`Self::failed_compile_depfile`] ignores it.
+    fn remove_stale_trace(&self, request: &RunRequest, flags: &Flags) {
+        if self.toolchain.family == Family::Msvc {
+            return;
+        }
+        let Some(trace) = compile_trace(request, flags) else {
+            return;
+        };
+        match self.host.remove_file(&trace) {
+            Err(error) if error.kind != ErrorKind::NotFound => {
+                self.stale_traces().insert(trace);
+            }
+            _ => {
+                self.stale_traces().remove(&trace);
+            }
+        }
+    }
+
+    fn stale_traces(&self) -> std::sync::MutexGuard<'_, BTreeSet<PathBuf>> {
+        self.stale_traces
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Return the depfile path of a compile that is not MSVC.
+///
+/// `instrument` adds the private depfile only to a compile without a build
+/// depfile that is not verbose.
+fn compile_trace(request: &RunRequest, flags: &Flags) -> Option<PathBuf> {
+    match &flags.depfile {
+        Some(depfile) => Some(depfile.clone()),
+        None if !flags.verbose => Some(request.cwd.join(COMPILE_TRACE)),
+        None => None,
+    }
+}
+
+fn time_nanos(time: FileTime) -> i128 {
+    i128::from(time.secs) * 1_000_000_000 + i128::from(time.nanos)
 }
 
 fn strip_instrumentation(request: &RunRequest) -> std::borrow::Cow<'_, RunRequest> {
@@ -1345,6 +1636,70 @@ mod tests {
     }
 
     #[test]
+    fn admit_link_accepts_one_plain_framework_item() {
+        assert!(admit_link(b"-framework Accelerate"));
+        assert!(admit_link(b"-framework\tAccelerate"));
+        for rejected in [
+            b"-framework  A B".as_slice(),
+            b"-framework ../x",
+            b"-framework ..",
+            b"-framework A/B",
+            b"-weak_framework A",
+            b"-needed_framework A",
+            b"-framework A -lm",
+            b"-framework\nAccelerate",
+            b"-framework\rAccelerate",
+            b"-framework\x0cAccelerate",
+            b"-framework \nAccelerate",
+        ] {
+            assert!(
+                !admit_link(rejected),
+                "expected framework item to be rejected: {}",
+                String::from_utf8_lossy(rejected)
+            );
+        }
+    }
+
+    #[test]
+    fn driver_failure_grammar_accepts_only_driver_errors_and_warnings() {
+        let failed = |stderr: &str| RunOutput {
+            results: vec![ProcessResult::Exited(1)],
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
+        };
+        for accepted in [
+            "clang: error: unknown argument: '-mavx2-bogus'\n",
+            "clang++: error: unknown argument: '-fbogus-zz'\nclang++: error: unknown argument: '-mfoo=1'\n",
+            "clang: error: unknown argument '-fno-rttii'; did you mean '-fno-rtti'?\n",
+            "clang++: error: unsupported option '-mfpu=' for target 'arm64-apple-darwin27.0.0'\n",
+            "clang: warning: argument unused during compilation: '-L/x' [-Wunused-command-line-argument]\nclang: error: unknown argument: '-x86'\n",
+            "clang: warning: optimization flag '-ffoo' is not supported [-Wignored-optimization-argument]\nclang: error: unknown argument: '-x86'\n",
+            "clang: warning: unknown warning option '-Wfoo'; did you mean '-Wfor'? [-Wunknown-warning-option]\nclang: error: unknown argument: '-x86'\n",
+        ] {
+            assert!(driver_only_failure(&failed(accepted)), "{accepted}");
+        }
+        for rejected in [
+            "",
+            "clang: warning: optimization flag '-ffoo' is not supported\n",
+            "clang: warning: no such sysroot directory: '/x'\nclang: error: unknown argument: '-x86'\n",
+            "clang: warning: No such file or directory: '/x'\nclang: error: unknown argument: '-x86'\n",
+            "clang: warning: cannot find the SDK: '/x'\nclang: error: unknown argument: '-x86'\n",
+            "clang: warning: using sysroot for 'MacOSX' but targeting 'iPhone' [-Wincompatible-sysroot]\nclang: error: unknown argument: '-x86'\n",
+            "clang: warning: argument unused during compilation: '-L/x' [-Wunused-command-line-argument] extra\nclang: error: unknown argument: '-x86'\n",
+            "clang: warning: argument unused during compilation: 'x' \nclang: error: unknown argument: '-x86'\n",
+            "clang: error: unknown argument: '-mavx2-bogus'\nprobe.c:1:10: fatal error: 'x.h' file not found\n",
+            "clang: error: unsupported argument 'nonsense' to option '-march='\n",
+            "clang: error: argument unused during compilation: '-L/x' [-Werror,-Wunused-command-line-argument]\n",
+            "clang: error: unknown argument: '-mavx2-bogus' extra\n",
+            "clang: error: unknown argument: ''\n",
+            "gcc: error: unrecognized command-line option '-mavx2-bogus'\n",
+            "error: unknown argument: '-x'\n",
+        ] {
+            assert!(!driver_only_failure(&failed(rejected)), "{rejected}");
+        }
+    }
+
+    #[test]
     fn failure_stderr_check_accepts_only_explicit_hash_error_diagnostics() {
         // Clang caret-style `#error` and `#  error`.
         assert!(is_explicit_hash_error_only(
@@ -1371,5 +1726,550 @@ mod tests {
             b"/work/src.cxx:3:2: error: truncated before caret\n"
         ));
         assert!(!is_explicit_hash_error_only(b""));
+    }
+
+    #[cfg(unix)]
+    mod failed_compile {
+        use std::sync::atomic::AtomicUsize;
+        use std::time::Duration;
+
+        use rcmake_host::{HostResult, PureHost};
+        use rcmake_store::TreePolicy;
+
+        use super::*;
+
+        type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+        const SDK: &str = "/sdk/SDKs/MacOSX27.0.sdk";
+        const DRIVER: &str = "/toolchain/usr/bin/clang";
+        const SCRATCH: &str = "/work/scratch";
+
+        /// A host that counts every process and runs `-E -M -MG` passes with `deps`.
+        struct Probe {
+            host: Arc<PureHost>,
+            evidence: CompilerEvidence,
+            processes: Arc<AtomicUsize>,
+        }
+
+        impl Probe {
+            fn new(failure_deps: Option<&'static str>) -> TestResult<Self> {
+                let host = Arc::new(PureHost::new(SCRATCH.into(), "/work/bin/rcmake".into()));
+                host.create_dir_all(Path::new(SCRATCH))?;
+                host.seed_file(
+                    &Path::new(SDK).join("usr/include/stdio.h"),
+                    b"int puts(const char *);\n",
+                )?;
+                host.seed_file(Path::new(DRIVER), b"driver")?;
+                host.seed_file(Path::new("/usr/bin/cc"), b"shim")?;
+                host.seed_file(
+                    &Path::new(SCRATCH).join("probe.c"),
+                    b"#include <stdio.h>\nint main(void) { return missing; }\n",
+                )?;
+                let processes = Arc::new(AtomicUsize::new(0));
+                let count = Arc::clone(&processes);
+                host.set_command_handler(move |host, request, _| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    let command = request.pipeline.first().ok_or_else(|| {
+                        rcmake_host::HostError::unsupported("Expected a process.")
+                    })?;
+                    let deps = failure_deps
+                        .filter(|_| command.args.iter().any(|arg| arg == "-MG"))
+                        .ok_or_else(|| {
+                            rcmake_host::HostError::unsupported("Unexpected process.")
+                        })?;
+                    host.seed_file(&request.cwd.join(FAILURE_TRACE), deps.as_bytes())?;
+                    Ok(RunOutput {
+                        results: vec![ProcessResult::Exited(0)],
+                        ..RunOutput::default()
+                    })
+                })?;
+                let memo = Arc::new(TraceMemo::default());
+                let mut toolchain = ToolchainEvidence::empty(
+                    Family::AppleClang,
+                    Path::new(DRIVER),
+                    Arc::clone(&memo),
+                );
+                toolchain.sdk = Some(PathBuf::from(SDK));
+                toolchain.sealed = vec![PathBuf::from(SDK)];
+                toolchain.link_trace = true;
+                let evidence = CompilerEvidence {
+                    host: host.clone(),
+                    program: PathBuf::from("/usr/bin/cc"),
+                    memo,
+                    toolchain: Arc::new(toolchain),
+                    archive: BTreeMap::new(),
+                    searches: Arc::default(),
+                    cxx: false,
+                    external_source: None,
+                    platform: RecordedQueries::default(),
+                    live_platform: Arc::default(),
+                    ninja: None,
+                    stats: Arc::default(),
+                    stale_traces: Arc::default(),
+                };
+                Ok(Self {
+                    host,
+                    evidence,
+                    processes,
+                })
+            }
+
+            /// The instrumented compile request of the probe.
+            fn request(&self) -> RunRequest {
+                self.request_with(&["-isysroot", SDK, "-o", "probe.o", "-c", "probe.c"])
+            }
+
+            /// The compile request with `args`, as `instrument` changed it
+            /// before the compile started.
+            fn request_with(&self, args: &[&str]) -> RunRequest {
+                let mut request = Self::plain_request(args);
+                if let Some(command) = request.pipeline.first_mut() {
+                    command
+                        .args
+                        .extend(["-MD".into(), "-MF".into(), COMPILE_TRACE.into()]);
+                }
+                request
+            }
+
+            /// A request with `args` that `instrument` did not change.
+            fn plain_request(args: &[&str]) -> RunRequest {
+                RunRequest {
+                    pipeline: vec![rcmake_host::CommandSpec {
+                        program: "/usr/bin/cc".into(),
+                        args: args.iter().map(|arg| BString::from(*arg)).collect(),
+                    }],
+                    cwd: PathBuf::from(SCRATCH),
+                    env: Vec::new(),
+                    stdin: rcmake_host::Input::Null,
+                    stdout: rcmake_host::Output::Capture,
+                    stderr: rcmake_host::Output::Capture,
+                    timeout: None,
+                    tee: false,
+                    default_error_mode: false,
+                }
+            }
+
+            fn depfile(&self, content: &str) -> HostResult<()> {
+                self.host
+                    .seed_file(&Path::new(SCRATCH).join(COMPILE_TRACE), content.as_bytes())
+            }
+
+            fn closure(&self, stderr: &str, spawn: FileTime) -> Option<DependencyClosure> {
+                self.closure_of(&self.request(), stderr, spawn)
+            }
+
+            fn closure_of(
+                &self,
+                request: &RunRequest,
+                stderr: &str,
+                spawn: FileTime,
+            ) -> Option<DependencyClosure> {
+                let output = RunOutput {
+                    results: vec![ProcessResult::Exited(1)],
+                    stdout: Vec::new(),
+                    stderr: stderr.as_bytes().to_vec(),
+                };
+                // The coverage check reads only the listing roots of the preflight.
+                let preflight = [InputStamp::TreeListing {
+                    path: Path::new(SDK).join("usr/include"),
+                    digest: Digest::hash(b"listing"),
+                    policy: TreePolicy::Sdk,
+                }];
+                self.evidence
+                    .dependencies_since(request, &output, &preflight, spawn)
+            }
+
+            fn depfile_hits(&self) -> u64 {
+                self.evidence
+                    .stats
+                    .failed_compile_depfile
+                    .load(Ordering::Relaxed)
+            }
+
+            fn processes(&self) -> usize {
+                self.processes.load(Ordering::Relaxed)
+            }
+        }
+
+        fn source() -> PathBuf {
+            Path::new(SCRATCH).join("probe.c")
+        }
+
+        fn header() -> PathBuf {
+            Path::new(SDK).join("usr/include/stdio.h")
+        }
+
+        const SEMANTIC: &str = "probe.c:2:28: error: use of undeclared identifier 'missing'\n";
+
+        #[test]
+        fn fresh_depfile_of_a_failed_compile_needs_no_second_process() -> TestResult {
+            let probe = Probe::new(None)?;
+            let spawn = probe.host.now();
+            probe.depfile(&format!("probe.o: probe.c {SDK}/usr/include/stdio.h\n"))?;
+            let closure = probe.closure(SEMANTIC, spawn).ok_or("expected a closure")?;
+            assert_eq!(closure.files, BTreeSet::from([source(), header()]));
+            assert!(closure.searches.is_empty());
+            assert_eq!(probe.processes(), 0);
+            assert_eq!(
+                probe
+                    .evidence
+                    .stats
+                    .failed_compile_depfile
+                    .load(Ordering::Relaxed),
+                1
+            );
+            assert_eq!(
+                probe
+                    .evidence
+                    .stats
+                    .failed_compile_preprocess
+                    .load(Ordering::Relaxed),
+                0
+            );
+            Ok(())
+        }
+
+        #[test]
+        fn stale_or_incomplete_depfile_falls_back_to_the_preprocessor() -> TestResult {
+            let probe = Probe::new(Some("probe.o: probe.c\n"))?;
+            probe.depfile(&format!("probe.o: probe.c {SDK}/usr/include/stdio.h\n"))?;
+            probe.host.sleep(Duration::from_secs(10));
+            let closure = probe
+                .closure(SEMANTIC, probe.host.now())
+                .ok_or("expected a closure")?;
+            assert_eq!(closure.files, BTreeSet::from([source()]));
+            assert_eq!(probe.processes(), 1);
+
+            // A depfile without its final newline is incomplete.
+            let spawn = probe.host.now();
+            probe.depfile(&format!("probe.o: probe.c {SDK}/usr/include/stdio.h"))?;
+            let closure = probe.closure(SEMANTIC, spawn).ok_or("expected a closure")?;
+            assert_eq!(closure.files, BTreeSet::from([source()]));
+            assert_eq!(probe.processes(), 2);
+
+            // A depfile that does not list the probe source belongs to another compile.
+            let spawn = probe.host.now();
+            probe.depfile(&format!("other.o: other.c {SDK}/usr/include/stdio.h\n"))?;
+            probe.closure(SEMANTIC, spawn).ok_or("expected a closure")?;
+            assert_eq!(probe.processes(), 3);
+            assert_eq!(
+                probe
+                    .evidence
+                    .stats
+                    .failed_compile_depfile
+                    .load(Ordering::Relaxed),
+                0
+            );
+            Ok(())
+        }
+
+        #[test]
+        fn missing_header_uses_the_second_pass_and_records_the_search() -> TestResult {
+            let probe = Probe::new(Some("probe.o: probe.c nosuch_hdr.h\n"))?;
+            let spawn = probe.host.now();
+            let closure = probe
+                .closure(
+                    "probe.c:1:10: fatal error: 'nosuch_hdr.h' file not found\n",
+                    spawn,
+                )
+                .ok_or("expected a closure")?;
+            assert_eq!(probe.processes(), 1);
+            assert_eq!(closure.files, BTreeSet::from([source()]));
+            assert!(closure.searches.iter().any(|search| {
+                search.root == Path::new(SCRATCH)
+                    && search.relative == Path::new("nosuch_hdr.h")
+                    && !search.found
+            }));
+            Ok(())
+        }
+
+        #[test]
+        fn driver_only_failure_binds_the_source_without_a_second_process() -> TestResult {
+            let probe = Probe::new(None)?;
+            let spawn = probe.host.now();
+            let closure = probe
+                .closure("clang: error: unknown argument: '-mavx2-bogus'\n", spawn)
+                .ok_or("expected a closure")?;
+            assert_eq!(closure.files, BTreeSet::from([source()]));
+            assert!(closure.searches.is_empty());
+            assert_eq!(probe.processes(), 0);
+            // A mixed diagnostic needs the second pass, which this host refuses.
+            assert!(
+                probe
+                    .closure(
+                        "clang: error: unknown argument: '-x'\nprobe.c:1:1: error: expected ';'\n",
+                        spawn
+                    )
+                    .is_none()
+            );
+            assert_eq!(probe.processes(), 1);
+            Ok(())
+        }
+
+        #[test]
+        fn unsafe_depfiles_of_a_failed_compile_use_the_second_pass() -> TestResult {
+            let complete = format!("probe.o: probe.c {SDK}/usr/include/stdio.h\n");
+            let probe = Probe::new(Some("probe.o: probe.c\n"))?;
+
+            // A missing input can leave the failed search out of the depfile.
+            let spawn = probe.host.now();
+            probe.depfile(&complete)?;
+            probe
+                .closure("probe.c:1:10: fatal error: 'x.h' file not found\n", spawn)
+                .ok_or("expected a closure")?;
+            assert_eq!(probe.processes(), 1);
+
+            // With two architectures, the depfile can belong to the other one.
+            let spawn = probe.host.now();
+            probe.depfile(&complete)?;
+            let request = probe.request_with(&[
+                "-isysroot",
+                SDK,
+                "-arch",
+                "arm64",
+                "-arch",
+                "x86_64",
+                "-o",
+                "probe.o",
+                "-c",
+                "probe.c",
+            ]);
+            probe
+                .closure_of(&request, SEMANTIC, spawn)
+                .ok_or("expected a closure")?;
+            assert_eq!(probe.processes(), 2);
+
+            // A final line continuation can mark a truncated depfile.
+            for truncated in [
+                format!("probe.o: probe.c {SDK}/usr/include/stdio.h \\\n"),
+                format!("probe.o: probe.c {SDK}/usr/include/stdio.h \\\r\n"),
+            ] {
+                let spawn = probe.host.now();
+                probe.depfile(&truncated)?;
+                probe.closure(SEMANTIC, spawn).ok_or("expected a closure")?;
+            }
+            assert_eq!(probe.processes(), 4);
+            assert_eq!(probe.depfile_hits(), 0);
+
+            // One architecture and a complete depfile need no second pass.
+            let spawn = probe.host.now();
+            probe.depfile(&complete)?;
+            let request = probe.request_with(&[
+                "-isysroot",
+                SDK,
+                "-arch",
+                "arm64",
+                "-o",
+                "probe.o",
+                "-c",
+                "probe.c",
+            ]);
+            probe
+                .closure_of(&request, SEMANTIC, spawn)
+                .ok_or("expected a closure")?;
+            assert_eq!(probe.processes(), 4);
+            assert_eq!(probe.depfile_hits(), 1);
+            Ok(())
+        }
+
+        #[test]
+        fn instrument_removes_the_depfile_of_an_earlier_compile() -> TestResult {
+            let probe = Probe::new(Some("probe.o: probe.c\n"))?;
+            let spawn = probe.host.now();
+            // An earlier compile left a complete depfile with a fresh time.
+            probe.depfile(&format!("probe.o: probe.c {SDK}/usr/include/stdio.h\n"))?;
+            let mut request =
+                Probe::plain_request(&["-isysroot", SDK, "-o", "probe.o", "-c", "probe.c"]);
+            probe.evidence.instrument(&mut request);
+            assert!(
+                probe
+                    .host
+                    .metadata(&Path::new(SCRATCH).join(COMPILE_TRACE), Follow::No)
+                    .is_err_and(|error| error.kind == ErrorKind::NotFound)
+            );
+            // The failed compile wrote no depfile, so the second pass runs.
+            let closure = probe
+                .closure_of(&request, SEMANTIC, spawn)
+                .ok_or("expected a closure")?;
+            assert_eq!(closure.files, BTreeSet::from([source()]));
+            assert_eq!(probe.processes(), 1);
+            assert_eq!(probe.depfile_hits(), 0);
+            Ok(())
+        }
+
+        #[test]
+        fn excluded_subtrees_stay_uncovered_under_a_root_link() -> TestResult {
+            let probe = Probe::new(None)?;
+            let host = &probe.host;
+            // macOS resolves `/tmp` to `/private/tmp`.
+            host.create_dir_all(Path::new("/private/tmp/build/probe"))?;
+            host.symlink(Path::new("private/tmp"), Path::new("/tmp"))?;
+            host.seed_file(Path::new("/private/tmp/build/probe/x.h"), b"")?;
+            host.seed_file(Path::new("/private/tmp/build/include/a.h"), b"")?;
+            let root = Path::new("/tmp/build");
+            let trace = [InputStamp::TreeListing {
+                path: root.to_owned(),
+                digest: Digest::hash(b"listing"),
+                policy: TreePolicy::Excluding(vec![root.join("probe")]),
+            }];
+            let scratch = Path::new(SCRATCH);
+            assert!(probe.evidence.header_is_covered(
+                Path::new("/private/tmp/build/include/a.h"),
+                scratch,
+                &trace
+            ));
+            for excluded in ["/private/tmp/build/probe/x.h", "/tmp/build/probe/x.h"] {
+                assert!(
+                    !probe
+                        .evidence
+                        .header_is_covered(Path::new(excluded), scratch, &trace),
+                    "{excluded}"
+                );
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn shallow_framework_root_admits_a_framework_from_the_sdk() -> TestResult {
+            let probe = Probe::new(None)?;
+            let host = &probe.host;
+            // A third-party bundle with the usual directory link.
+            let foo = Path::new(search::FRAMEWORK_ROOT).join("Foo.framework");
+            host.seed_file(&foo.join("Versions/A/Foo"), b"")?;
+            host.symlink(Path::new("A"), &foo.join("Versions/Current"))?;
+            host.symlink(Path::new("Versions/Current/Foo"), &foo.join("Foo"))?;
+            host.seed_file(&Path::new(SCRATCH).join("probe.o"), b"object")?;
+            let request = Probe::plain_request(&[
+                "-isysroot",
+                SDK,
+                "probe.o",
+                "-o",
+                "probe",
+                "-framework",
+                "Accelerate",
+            ]);
+            let tools = probe
+                .evidence
+                .preflight(&request)
+                .ok_or("expected a preflight")?;
+            let root = PathBuf::from(search::FRAMEWORK_ROOT);
+            assert!(tools.iter().any(
+                |stamp| matches!(stamp, InputStamp::DirEntries { path, .. } if *path == root)
+            ));
+            assert!(tools.iter().any(|stamp| matches!(
+                stamp,
+                InputStamp::NegativeLookup { root: path, relative, .. }
+                    if *path == root && relative == Path::new("Accelerate.framework")
+            )));
+            assert_eq!(
+                probe.evidence.memo.verify(host.as_ref(), &tools),
+                VerifyOutcome::Hit
+            );
+
+            // A change inside another bundle does not matter.
+            host.seed_file(&foo.join("Versions/A/Headers/foo.h"), b"")?;
+            assert_eq!(
+                probe.evidence.memo.verify(host.as_ref(), &tools),
+                VerifyOutcome::Hit
+            );
+
+            // A new `Accelerate.framework` can change the link.
+            host.create_dir_all(&root.join("Accelerate.framework"))?;
+            assert_ne!(
+                probe.evidence.memo.verify(host.as_ref(), &tools),
+                VerifyOutcome::Hit
+            );
+            assert!(probe.evidence.preflight(&request).is_none());
+            Ok(())
+        }
+
+        #[test]
+        fn sdk_link_alias_is_sealed_and_its_target_is_stamped() -> TestResult {
+            let host = PureHost::default();
+            let sdks = Path::new("/sdk/SDKs");
+            let canonical = sdks.join("MacOSX27.0.sdk");
+            host.seed_file(&canonical.join("usr/include/stdio.h"), b"")?;
+            host.create_dir_all(&sdks.join("MacOSX26.5.sdk"))?;
+            let alias = sdks.join("MacOSX.sdk");
+            host.symlink(Path::new("MacOSX27.0.sdk"), &alias)?;
+            let memo = Arc::new(TraceMemo::default());
+            let mut toolchain =
+                ToolchainEvidence::empty(Family::AppleClang, Path::new(DRIVER), Arc::clone(&memo));
+            assert_eq!(
+                toolchain.sdk_alias(&host, &alias, &canonical),
+                Some(alias.clone())
+            );
+            assert_eq!(memo.verify(&host, &toolchain.tools), VerifyOutcome::Hit);
+
+            // The canonical path, a relative path, and a link to another SDK are no aliases.
+            let mut other =
+                ToolchainEvidence::empty(Family::AppleClang, Path::new(DRIVER), Arc::clone(&memo));
+            assert_eq!(other.sdk_alias(&host, &canonical, &canonical), None);
+            assert_eq!(
+                other.sdk_alias(&host, Path::new("MacOSX.sdk"), &canonical),
+                None
+            );
+            assert_eq!(
+                other.sdk_alias(&host, &alias, &sdks.join("MacOSX26.5.sdk")),
+                None
+            );
+            assert!(other.tools.is_empty());
+
+            // A changed link target invalidates the toolchain.
+            host.remove_file(&alias)?;
+            host.symlink(Path::new("MacOSX26.5.sdk"), &alias)?;
+            assert_ne!(memo.verify(&host, &toolchain.tools), VerifyOutcome::Hit);
+            Ok(())
+        }
+
+        #[test]
+        fn files_under_the_sealed_alias_need_no_canonical_lookup() -> TestResult {
+            let probe = Probe::new(None)?;
+            let mut toolchain = ToolchainEvidence::empty(
+                Family::AppleClang,
+                Path::new(DRIVER),
+                Arc::clone(&probe.evidence.memo),
+            );
+            toolchain.sealed = vec![PathBuf::from(SDK), PathBuf::from("/sdk/SDKs/MacOSX.sdk")];
+            let evidence = CompilerEvidence {
+                toolchain: Arc::new(toolchain),
+                stats: Arc::default(),
+                ..probe.evidence.clone()
+            };
+            assert!(
+                evidence.in_sealed_root(Path::new("/sdk/SDKs/MacOSX.sdk/usr/lib/libSystem.tbd"))
+            );
+            assert_eq!(
+                evidence.stats.sealed_canonicalize.load(Ordering::Relaxed),
+                0
+            );
+            assert_eq!(
+                evidence.stats.closure_canonicalize.load(Ordering::Relaxed),
+                0
+            );
+            assert!(!evidence.in_sealed_root(Path::new("/elsewhere/lib.tbd")));
+            assert_eq!(
+                evidence.stats.sealed_canonicalize.load(Ordering::Relaxed),
+                1
+            );
+            assert_eq!(
+                evidence.stats.closure_canonicalize.load(Ordering::Relaxed),
+                1
+            );
+            // A `..` below a sealed root can leave the root. The canonical
+            // lookup decides.
+            probe.host.seed_file(Path::new("/etc/passwd"), b"root")?;
+            for escape in [
+                "/sdk/SDKs/MacOSX.sdk/../../../../etc/passwd",
+                "/sdk/SDKs/MacOSX27.0.sdk/usr/../../../../etc/passwd",
+            ] {
+                assert!(!evidence.in_sealed_root(Path::new(escape)), "{escape}");
+            }
+            assert_eq!(
+                evidence.stats.sealed_canonicalize.load(Ordering::Relaxed),
+                3
+            );
+            Ok(())
+        }
     }
 }

@@ -335,7 +335,8 @@ impl ProbeRuntime {
             return;
         }
         let cache = self.cache.stats();
-        let line = stats.summary(cache.published, cache.impure);
+        let mut line = stats.summary(cache.published, cache.impure);
+        line.push_str(&self.compiler.stats.summary());
         self.host
             .write_out(rcmake_host::Stream::Stderr, line.as_bytes());
     }

@@ -789,7 +789,8 @@ pub(super) fn source_language(name: &[u8]) -> Option<bool> {
     }
 }
 
-fn library_name(name: &[u8]) -> bool {
+/// Return whether `name` is a plain library or framework name, such as `m` or `Accelerate`.
+pub(super) fn library_name(name: &[u8]) -> bool {
     !name.is_empty()
         && name
             .iter()

@@ -14,7 +14,7 @@ use rcmake_host::{FileKind, Follow, Host, HostError, HostResult, WriteMode, path
 use rcmake_json::{FieldError, FromJson, ToJson, Value, deny_unknown, object, req};
 use rcmake_store::{
     Digest, Domain, Entry, InputStamp, Store, StoreConfig, StoreMode, StoreSession, Trace,
-    TraceMemo,
+    TraceMemo, TreePolicy,
 };
 
 use super::journal::{ImpureReason, Journal, JournalChecks};
@@ -22,7 +22,7 @@ use super::plan::{
     ArtifactRef, CachedEnv, EnvCache, ProbeDiagnostic, ProbeEligibility, ProbeOutcome, ProbeRecipe,
     ReuseScope, compute_probe_key, process_environment_fingerprint,
 };
-use super::template::{Templated, round_trip_verify};
+use super::template::{PathBindings, Templated, round_trip_verify};
 
 mod compare_artifact;
 
@@ -976,10 +976,17 @@ fn entry_fits(trace: &[InputStamp], checks: &JournalChecks, outcome: &ProbeOutco
         .iter()
         .fold(checks.encoded_size_bound(), |bytes, stamp| {
             let keys = match stamp {
+                InputStamp::TreeListing { path, policy, .. } => match policy {
+                    TreePolicy::Excluding(excluded) => {
+                        excluded.iter().fold(path_size(path), |bytes, excluded| {
+                            bytes.saturating_add(path_size(excluded))
+                        })
+                    }
+                    _ => path_size(path),
+                },
                 InputStamp::FileStat { path, .. }
                 | InputStamp::FileHash { path, .. }
                 | InputStamp::DirEntries { path, .. }
-                | InputStamp::TreeListing { path, .. }
                 | InputStamp::Missing { path } => path_size(path),
                 InputStamp::EnvVar { name, .. } => name.len().saturating_mul(4),
                 InputStamp::NegativeLookup {
@@ -1021,12 +1028,15 @@ pub(super) fn verify_remote_payload(
         && entry.payload.checks.verify(host)
 }
 
-/// Check the size limits, the artifact role, and the artifact path for `recipe`.
+/// Check the size limits, the excluded subtrees, the artifact role, and the
+/// artifact path for `recipe`.
 ///
 /// Only a compiled outcome can keep an artifact, and its blob is the only blob.
 fn payload_fits_recipe(host: &dyn Host, recipe: &ProbeRecipe, entry: &Entry<CachedProbe>) -> bool {
     let outcome = &entry.payload.outcome;
-    if !entry_fits(&entry.trace, &entry.payload.checks, outcome) {
+    if !entry_fits(&entry.trace, &entry.payload.checks, outcome)
+        || !exclusions_fit_scratch(&entry.trace, &recipe.bindings)
+    {
         return false;
     }
     match (&outcome.artifact, entry.blobs.as_slice()) {
@@ -1040,6 +1050,44 @@ fn payload_fits_recipe(host: &dyn Host, recipe: &ProbeRecipe, entry: &Entry<Cach
         }
         _ => false,
     }
+}
+
+/// Check that each [`TreePolicy::Excluding`] stamp leaves out only the scratch
+/// directory of this call, or subtrees below it.
+///
+/// The key binds the content of the private scratch, so only that subtree can
+/// stay out of a listing. An entry from another scratch, or an imported entry,
+/// could otherwise hide a changed header below a listed root. Each excluded
+/// path must be absolute, without `.` or `..` components, and the list must
+/// not be empty.
+fn exclusions_fit_scratch(trace: &[InputStamp], bindings: &PathBindings) -> bool {
+    // Binding a path as scratch gives the same bindings only for the scratch path.
+    let expected = bindings.without_canonical_scratch();
+    let is_scratch = |path: &Path| {
+        bindings
+            .clone()
+            .with_scratch(path)
+            .is_some_and(|bound| bound == expected)
+    };
+    trace.iter().all(|stamp| match stamp {
+        InputStamp::TreeListing {
+            policy: TreePolicy::Excluding(excluded),
+            ..
+        } => {
+            !excluded.is_empty()
+                && excluded.iter().all(|path| {
+                    path.is_absolute()
+                        && path.components().all(|part| {
+                            matches!(
+                                part,
+                                Component::Prefix(_) | Component::RootDir | Component::Normal(_)
+                            )
+                        })
+                        && path.ancestors().any(is_scratch)
+                })
+        }
+        _ => true,
+    })
 }
 
 fn read_outcome(
@@ -1444,6 +1492,105 @@ mod payload_shape_tests {
                 "{sample:?}"
             );
         }
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod exclusion_tests {
+    use rcmake_host::PureHost;
+
+    use super::super::journal::{JournalHost, JournalMode};
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn listing(policy: TreePolicy) -> InputStamp {
+        InputStamp::TreeListing {
+            path: PathBuf::from("/work/root"),
+            digest: Digest::from_bytes([7; 32]),
+            policy,
+        }
+    }
+
+    fn entry(
+        host: &PureHost,
+        trace: Trace,
+    ) -> Result<Entry<CachedProbe>, Box<dyn std::error::Error>> {
+        let scratch = Path::new("/work/journal");
+        host.create_dir_all(scratch)?;
+        let journal = JournalHost::new(host, scratch, JournalMode::Observe, None)?.finish();
+        let (_, checks) = journal.verified_inputs(host).ok_or("checks")?;
+        Ok(Entry {
+            trace,
+            blobs: Vec::new(),
+            payload: CachedProbe {
+                outcome: ProbeOutcome {
+                    max_start_depth: 0,
+                    compiled: false,
+                    exit_code: 1,
+                    output: Templated::literal(b"").ok_or("template")?,
+                    artifact: None,
+                    diagnostics: Vec::new(),
+                },
+                checks: checks.clone(),
+            },
+        })
+    }
+
+    /// An excluded subtree must be the scratch of this call or lie below it.
+    #[test]
+    fn exclusions_outside_this_scratch_are_rejected() -> TestResult {
+        let host = PureHost::default();
+        let root = Path::new("/work/root");
+        let recipe = test_support::recipe(&host, root)?;
+        let scratch = root.join("scratch");
+        let fits = |excluded: Vec<PathBuf>| -> Result<bool, Box<dyn std::error::Error>> {
+            let entry = entry(&host, vec![listing(TreePolicy::Excluding(excluded))])?;
+            Ok(payload_fits_recipe(&host, &recipe, &entry))
+        };
+        assert!(fits(vec![scratch.clone()])?);
+        assert!(fits(vec![scratch.join("CMakeFiles/cmTC_1.dir")])?);
+        assert!(payload_fits_recipe(
+            &host,
+            &recipe,
+            &entry(&host, vec![listing(TreePolicy::Ordinary)])?
+        ));
+        for rejected in [
+            // An empty exclusion list has no producer.
+            Vec::new(),
+            // The scratch of another call can hide a changed header.
+            vec![root.join("other-scratch")],
+            vec![scratch.clone(), root.join("include")],
+            // A parent of the scratch hides more than the scratch.
+            vec![root.to_path_buf()],
+            vec![PathBuf::from("/")],
+            // A `..` can spell a path outside the scratch.
+            vec![scratch.join("../include")],
+            vec![PathBuf::from("scratch")],
+        ] {
+            assert!(!fits(rejected.clone())?, "{rejected:?}");
+        }
+        Ok(())
+    }
+
+    /// The size bound counts the excluded paths of a listing.
+    #[test]
+    fn entry_size_bound_counts_excluded_paths() -> TestResult {
+        let host = PureHost::default();
+        let long = PathBuf::from(format!("/work/root/{}", "x".repeat(3 * 1024 * 1024)));
+        let checks = entry(&host, Vec::new())?.payload.checks;
+        let outcome = entry(&host, Vec::new())?.payload.outcome;
+        assert!(entry_fits(
+            &[listing(TreePolicy::Ordinary)],
+            &checks,
+            &outcome
+        ));
+        assert!(!entry_fits(
+            &[listing(TreePolicy::Excluding(vec![long]))],
+            &checks,
+            &outcome
+        ));
         Ok(())
     }
 }

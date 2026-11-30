@@ -140,7 +140,7 @@ struct AppleQueries {
 }
 
 impl ToolchainEvidence {
-    fn empty(family: Family, program: &Path, memo: Arc<TraceMemo>) -> Self {
+    pub(super) fn empty(family: Family, program: &Path, memo: Arc<TraceMemo>) -> Self {
         Self {
             family,
             driver: program.to_owned(),
@@ -211,7 +211,7 @@ impl ToolchainEvidence {
     fn apple(
         &mut self,
         host: &dyn Host,
-        sdk: &Path,
+        requested_sdk: &Path,
         cxx: bool,
         previous: Option<&Self>,
         apple_tools: &AppleToolQueries,
@@ -226,8 +226,8 @@ impl ToolchainEvidence {
         };
         let jobs: Vec<Job<'_, Option<PathBuf>>> = vec![
             Box::new(|| {
-                if sdk.is_absolute() {
-                    return host.canonicalize(sdk).ok();
+                if requested_sdk.is_absolute() {
+                    return host.canonicalize(requested_sdk).ok();
                 }
                 apple_tools.resolve(host, &["--show-sdk-path"])
             }),
@@ -279,6 +279,9 @@ impl ToolchainEvidence {
             self.record(host, file, false, digest)?;
         }
         self.sealed.push(sdk.clone());
+        if let Some(alias) = self.sdk_alias(host, requested_sdk, &sdk) {
+            self.sealed.push(alias);
+        }
         self.sdk = Some(sdk);
         self.link_trace = true;
         self.sealed
@@ -291,6 +294,55 @@ impl ToolchainEvidence {
             clang,
         });
         Some(())
+    }
+
+    /// Return the link spelling of the SDK that the project selected, if any.
+    ///
+    /// The driver and the linker report SDK files with the spelling of
+    /// `CMAKE_OSX_SYSROOT`, for example `.../SDKs/MacOSX.sdk`, which is a link
+    /// to the canonical `MacOSX27.0.sdk`. With the alias in the sealed roots, a
+    /// prefix test replaces a canonical lookup for each reported file.
+    ///
+    /// Accept only a link in a canonical directory whose target is `sdk`
+    /// itself. Stamp the link target, so that a changed link invalidates the
+    /// toolchain. Without an accepted alias, the canonical lookup stays.
+    pub(super) fn sdk_alias(
+        &mut self,
+        host: &dyn Host,
+        requested: &Path,
+        sdk: &Path,
+    ) -> Option<PathBuf> {
+        if !requested.is_absolute()
+            || requested == sdk
+            || !host
+                .metadata(requested, Follow::No)
+                .is_ok_and(|stat| stat.kind == FileKind::Symlink)
+        {
+            return None;
+        }
+        let parent = requested.parent()?;
+        let canonical_parent = host
+            .canonicalize(parent)
+            .is_ok_and(|canonical| canonical == parent);
+        let target = host
+            .read_link(requested)
+            .ok()
+            .filter(|target| parent.join(target) == sdk);
+        let (true, Some(target)) = (canonical_parent, target) else {
+            return None;
+        };
+        // Stamp the target that this check read. A second read could see a
+        // link that changed after the check.
+        let digest = rcmake_store::TreePolicy::root_link_target_digest(&target);
+        let stamp = InputStamp::TreeListing {
+            path: requested.to_owned(),
+            digest,
+            policy: rcmake_store::TreePolicy::RootLink,
+        };
+        if !self.tools.contains(&stamp) {
+            self.tools.push(stamp);
+        }
+        Some(requested.to_owned())
     }
 
     fn clang(&mut self, host: &dyn Host, cxx: bool) -> Option<()> {

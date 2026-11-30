@@ -165,6 +165,22 @@ pub(crate) trait ProcessVerifier: Send + Sync {
         preflight: &[InputStamp],
     ) -> Option<DependencyClosure>;
 
+    /// Read the dependency evidence for the exact request that ran, which the host
+    /// started at `spawn`.
+    ///
+    /// A verifier can use `spawn` to accept only evidence files that the process
+    /// wrote. The default ignores `spawn`.
+    fn dependencies_since(
+        &self,
+        request: &RunRequest,
+        output: &RunOutput,
+        preflight: &[InputStamp],
+        spawn: FileTime,
+    ) -> Option<DependencyClosure> {
+        let _ = spawn;
+        self.dependencies(request, output, preflight)
+    }
+
     /// Return whether a verified request compiles the probe source.
     fn is_probe_compile(&self, _request: &RunRequest) -> bool {
         false
@@ -216,7 +232,9 @@ impl From<&InputStamp> for StampKey {
             InputStamp::FileStat { path, .. } => Self::Stat(path.clone()),
             InputStamp::FileHash { path, .. } => Self::File(path.clone()),
             InputStamp::DirEntries { path, .. } => Self::Directory(path.clone()),
-            InputStamp::TreeListing { path, policy, .. } => Self::Tree(path.clone(), *policy),
+            InputStamp::TreeListing { path, policy, .. } => {
+                Self::Tree(path.clone(), policy.clone())
+            }
             InputStamp::Missing { path } => Self::Missing(path.clone()),
             InputStamp::EnvVar { name, .. } => Self::Env(name.clone()),
             InputStamp::NegativeLookup { root, relative, .. } => {

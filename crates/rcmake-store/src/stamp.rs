@@ -94,35 +94,106 @@ impl From<&Metadata> for FastStat {
 }
 
 /// Select how a search listing handles directory links.
-#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub enum TreePolicy {
     /// Reject directory links.
     #[default]
     Ordinary,
     /// Traverse SDK directory links in a bounded graph.
     Sdk,
+    /// Hash only the target of the directory link at the path. List no entries.
+    ///
+    /// This stamp verifies a link spelling of a directory. It does not cover
+    /// the files below the link.
+    RootLink,
+    /// Like [`Self::Ordinary`], but leave out the subtrees at these absolute
+    /// paths below the root.
+    ///
+    /// Use it only for private subtrees that the computation key already binds,
+    /// such as the scratch directory of a probe.
+    Excluding(Vec<PathBuf>),
 }
 
 impl TreePolicy {
     fn is_ordinary(&self) -> bool {
         *self == Self::Ordinary
     }
+
+    /// Return whether a listing with this policy covers `file` below `root`.
+    ///
+    /// A [`Self::RootLink`] stamp covers no file. An [`Self::Excluding`] stamp
+    /// does not cover files in its excluded subtrees.
+    ///
+    /// The test compares path components and does not touch the file system.
+    /// Thus callers must pass canonical paths. A `..` component in `root`, in
+    /// `file`, or in an excluded path gives `false`, because `..` can lead
+    /// out of the listed tree.
+    #[must_use]
+    pub fn covers(&self, root: &Path, file: &Path) -> bool {
+        let below_root = !has_parent_dir(root)
+            && file.strip_prefix(root).is_ok_and(|rest| {
+                rest.components()
+                    .all(|part| matches!(part, Component::Normal(_)))
+            });
+        match self {
+            Self::Ordinary | Self::Sdk => below_root,
+            Self::RootLink => false,
+            Self::Excluding(excluded) => {
+                below_root
+                    && !excluded.iter().any(|path| has_parent_dir(path))
+                    && !excluded.iter().any(|path| file.starts_with(path))
+            }
+        }
+    }
+
+    /// Hash a link target like the digest of a [`Self::RootLink`] stamp.
+    ///
+    /// A caller that already read and checked the target of a link can stamp
+    /// that same target. A second read of the link could see another target.
+    #[must_use]
+    pub fn root_link_target_digest(target: &Path) -> Digest {
+        tree::root_link_target_digest(target)
+    }
+}
+
+/// Return whether `path` has a `..` component.
+fn has_parent_dir(path: &Path) -> bool {
+    path.components()
+        .any(|part| matches!(part, Component::ParentDir))
 }
 
 impl ToJson for TreePolicy {
     fn to_json(&self) -> Value {
-        Value::string(match self {
-            Self::Ordinary => "Ordinary",
-            Self::Sdk => "Sdk",
-        })
+        match self {
+            Self::Ordinary => Value::string("Ordinary"),
+            Self::Sdk => Value::string("Sdk"),
+            Self::RootLink => Value::string("RootLink"),
+            Self::Excluding(paths) => Value::object_from([(
+                "Excluding",
+                Value::Array(paths.iter().map(|path| path_to_json(path)).collect()),
+            )]),
+        }
     }
 }
 
 impl FromJson for TreePolicy {
     fn from_json(value: &Value) -> Result<Self, FieldError> {
+        if let Value::Object(fields) = value {
+            deny_unknown(fields, &["Excluding"])?;
+            let Value::Array(paths) = req_value(fields, "Excluding")? else {
+                return Err(FieldError::invalid("expected excluded path array"));
+            };
+            return paths
+                .iter()
+                .map(path_from_json)
+                .collect::<Result<Vec<_>, _>>()
+                .map(Self::Excluding)
+                .map_err(|error| error.in_field("Excluding"));
+        }
         match rcmake_json::str(value)? {
             "Ordinary" => Ok(Self::Ordinary),
             "Sdk" => Ok(Self::Sdk),
+            "RootLink" => Ok(Self::RootLink),
             other => Err(FieldError::invalid(format!(
                 "unknown tree policy '{other}'"
             ))),
@@ -689,6 +760,7 @@ struct OrdinaryListing {
     canonical: PathBuf,
     generation: u64,
     root_link: Option<PathBuf>,
+    excluded: Vec<PathBuf>,
     digest: Digest,
 }
 
@@ -1205,13 +1277,33 @@ impl TraceMemo {
 
     /// Hash a search tree. Reuse the listing while its generation stays stable.
     pub fn tree_digest(&self, host: &dyn Host, root: &Path) -> HostResult<Digest> {
+        self.tree_digest_excluding(host, root, &[])
+    }
+
+    /// Hash a search tree without the subtrees at the absolute paths in `exclude`.
+    ///
+    /// Each excluded path must be strictly below `root`. The digest records the
+    /// exclusions. Reuse the listing while its generation stays stable. This is the
+    /// digest of a [`TreePolicy::Excluding`] stamp.
+    ///
+    /// # Errors
+    ///
+    /// Return an error if an excluded path is not below `root`, or if the listing
+    /// fails for the same reasons as [`Self::tree_digest`].
+    pub fn tree_digest_excluding(
+        &self,
+        host: &dyn Host,
+        root: &Path,
+        exclude: &[PathBuf],
+    ) -> HostResult<Digest> {
         if self.verify {
-            return tree_listing_digest(self.live.as_deref().unwrap_or(host), root);
+            return tree::ordinary_tree(self.live.as_deref().unwrap_or(host), root, exclude)
+                .map(|(digest, _)| digest);
         }
         let canonical = host.canonicalize_fresh(root)?;
         for _ in 0..2 {
             let Some(generation) = self.generation(&canonical) else {
-                let digest = tree_listing_digest(host, root)?;
+                let (digest, _) = tree::ordinary_tree(host, root, exclude)?;
                 if host.canonicalize_fresh(root)? == canonical {
                     return Ok(digest);
                 }
@@ -1230,10 +1322,11 @@ impl TraceMemo {
                 listing.canonical == canonical
                     && listing.generation == generation
                     && listing.root_link == root_link
+                    && listing.excluded == exclude
             });
             let (digest, confined) = match cached {
                 Some(listing) => (listing.digest, true),
-                None => tree::ordinary_tree(host, root)?,
+                None => tree::ordinary_tree(host, root, exclude)?,
             };
             if host.canonicalize_fresh(root)? != canonical {
                 break;
@@ -1251,6 +1344,7 @@ impl TraceMemo {
                         canonical,
                         generation,
                         root_link,
+                        excluded: exclude.to_vec(),
                         digest,
                     },
                 );
@@ -1260,6 +1354,16 @@ impl TraceMemo {
         Err(HostError::unsupported(
             "The host changed during the search listing.",
         ))
+    }
+
+    /// Hash the target of the directory link at `path`. This is the digest of a
+    /// [`TreePolicy::RootLink`] stamp.
+    ///
+    /// # Errors
+    ///
+    /// Return an error if `path` is not a link or its target cannot be read.
+    pub fn root_link_digest(&self, host: &dyn Host, path: &Path) -> HostResult<Digest> {
+        tree::root_link_digest(self.live.as_deref().unwrap_or(host), path)
     }
 
     /// Read the current metadata, then return or calculate the file digest.
@@ -1629,6 +1733,11 @@ fn matches_input(host: &dyn Host, input: &InputStamp, memo: Option<&TraceMemo>) 
                 TreePolicy::Sdk => memo.map_or_else(
                     || sdk_tree_listing_digest(host, path),
                     |memo| memo.sdk_digest(host, path),
+                ),
+                TreePolicy::RootLink => tree::root_link_digest(host, path),
+                TreePolicy::Excluding(exclude) => memo.map_or_else(
+                    || tree::ordinary_tree(host, path, exclude).map(|(digest, _)| digest),
+                    |memo| memo.tree_digest_excluding(host, path, exclude),
                 ),
             };
             current.as_ref() == Ok(digest)

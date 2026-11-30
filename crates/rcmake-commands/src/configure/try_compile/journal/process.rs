@@ -401,7 +401,7 @@ impl JournalHost<'_> {
                 verifier.finalize_parallel_evidence(request, output, preflight, evidence)
             }
             Some(None) => None,
-            None => verifier.dependencies(request, output, preflight),
+            None => verifier.dependencies_since(request, output, preflight, spawn),
         };
         let Some(closure) = closure else {
             self.mark_impure(ImpureReason::UnverifiedProcess);

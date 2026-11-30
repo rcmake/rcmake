@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
-use rcmake_store::TreePolicy;
+use rcmake_store::{TreePolicy, directory_digest};
+
+/// The framework directory that an Apple link searches by default.
+pub(super) const FRAMEWORK_ROOT: &str = "/Library/Frameworks";
 
 impl CompilerEvidence {
     pub(super) fn search_directories(
@@ -123,7 +126,7 @@ impl CompilerEvidence {
         } else if self.toolchain.family == Family::AppleClang {
             directories.insert(PathBuf::from("/usr/local/lib"));
             if flags.frameworks {
-                directories.insert(PathBuf::from("/Library/Frameworks"));
+                directories.insert(PathBuf::from(FRAMEWORK_ROOT));
             }
         } else {
             let mut args = link_search_query_args(&flags.search);
@@ -170,11 +173,7 @@ impl CompilerEvidence {
                     digest: self.memo.sdk_digest(self.host.as_ref(), directory).ok()?,
                 }
             }
-            Ok(_) => InputStamp::TreeListing {
-                path: directory.to_owned(),
-                policy: TreePolicy::Ordinary,
-                digest: self.memo.tree_digest(self.host.as_ref(), directory).ok()?,
-            },
+            Ok(_) => self.ordinary_coverage(directory, scratch)?,
             Err(error)
                 if error.kind == ErrorKind::NotFound
                     && self
@@ -189,6 +188,82 @@ impl CompilerEvidence {
             Err(_) => return None,
         };
         Some(Some(stamp))
+    }
+
+    /// Stamp the top level of the default framework directory for a link.
+    ///
+    /// Framework bundles hold directory links, such as `Versions/Current`, so
+    /// an ordinary listing of [`FRAMEWORK_ROOT`] fails. A link with
+    /// `-framework <Name>` looks only for `<Name>.framework` at the top level.
+    /// Thus, when no requested bundle is present, the immediate entries of the
+    /// directory decide the search. Stamp those entries and one negative
+    /// lookup for each requested bundle. The bundles of other frameworks stay
+    /// out of the stamp.
+    ///
+    /// Return `None` when a requested bundle is present, because the linker
+    /// can use it. Return `Some(None)` when the directory is not a plain
+    /// directory, so that the caller uses [`Self::coverage`].
+    pub(super) fn framework_root_coverage(
+        &self,
+        directory: &Path,
+        request: &RunRequest,
+    ) -> Option<Option<Vec<InputStamp>>> {
+        let host = self.host.as_ref();
+        match host.metadata_fresh(directory, Follow::No) {
+            Ok(metadata) if metadata.kind == FileKind::Dir => {}
+            _ => return Some(None),
+        }
+        let names = framework_names(request)?;
+        let listing = directory_digest(host, directory).ok()?;
+        let mut stamps = vec![InputStamp::DirEntries {
+            path: directory.to_owned(),
+            digest: listing,
+        }];
+        for name in names {
+            let relative = path::to_native(&[name.as_slice(), b".framework"].concat());
+            // A lookup through the file system also finds another case spelling.
+            if !host
+                .metadata_fresh(&directory.join(&relative), Follow::No)
+                .is_err_and(|error| error.kind == ErrorKind::NotFound)
+            {
+                return None;
+            }
+            stamps.push(InputStamp::NegativeLookup {
+                root: directory.to_owned(),
+                relative,
+                deepest: directory.to_owned(),
+                listing,
+            });
+        }
+        // A bundle added during the checks changes the listing.
+        (directory_digest(host, directory).ok()? == listing).then_some(Some(stamps))
+    }
+
+    /// Stamp the listing of an ordinary search directory.
+    ///
+    /// When the probe scratch is below `directory`, for example for
+    /// `INCLUDE_DIRECTORIES=${CMAKE_BINARY_DIR}`, leave the scratch out of the
+    /// listing. The scratch is private and the probe key binds its content, so
+    /// the exclusion is sound. Thus the probe's own files do not change the stamp.
+    fn ordinary_coverage(&self, directory: &Path, scratch: &Path) -> Option<InputStamp> {
+        if scratch.starts_with(directory) {
+            let exclude = vec![scratch.to_owned()];
+            if let Ok(digest) =
+                self.memo
+                    .tree_digest_excluding(self.host.as_ref(), directory, &exclude)
+            {
+                return Some(InputStamp::TreeListing {
+                    path: directory.to_owned(),
+                    policy: TreePolicy::Excluding(exclude),
+                    digest,
+                });
+            }
+        }
+        Some(InputStamp::TreeListing {
+            path: directory.to_owned(),
+            policy: TreePolicy::Ordinary,
+            digest: self.memo.tree_digest(self.host.as_ref(), directory).ok()?,
+        })
     }
 
     pub(super) fn header_is_covered(
@@ -208,7 +283,7 @@ impl CompilerEvidence {
             && file
                 .file_name()
                 .is_some_and(|name| name == "SDKSettings.json")
-            && self.host.canonicalize(file).as_ref() == Ok(&sdk.join("SDKSettings.json"))
+            && self.canonicalize_counted(file).as_ref() == Ok(&sdk.join("SDKSettings.json"))
         {
             // AppleClang reports the SDK metadata with its driver-selected spelling.
             // Toolchain discovery already stamped the canonical SDK metadata.
@@ -217,19 +292,30 @@ impl CompilerEvidence {
         let Some(parent) = file.parent() else {
             return false;
         };
+        // A link stamp covers no file below the link.
         let roots = trace.iter().filter_map(|stamp| match stamp {
-            InputStamp::TreeListing { path, .. } => Some(path),
+            InputStamp::TreeListing { path, policy, .. } if *policy != TreePolicy::RootLink => {
+                Some((path, policy))
+            }
             _ => None,
         });
-        let Ok(resolved) = self.host.canonicalize(file) else {
+        let Ok(resolved) = self.canonicalize_counted(file) else {
             return false;
         };
         let Some(resolved_parent) = resolved.parent() else {
             return false;
         };
-        let quoted_parent = self.host.canonicalize(parent).ok();
-        roots.into_iter().any(|root| {
-            let resolved_root = self.host.canonicalize(root).ok();
+        let quoted_parent = self.canonicalize_counted(parent).ok();
+        roots.into_iter().any(|(root, policy)| {
+            let resolved_root = self.canonicalize_counted(root).ok();
+            // A listing does not cover its excluded subtrees.
+            if let TreePolicy::Excluding(excluded) = policy
+                && excluded.iter().any(|path| {
+                    self.excludes(root, resolved_root.as_deref(), path, file, &resolved)
+                })
+            {
+                return false;
+            }
             let canonical_covered = resolved_root
                 .as_ref()
                 .is_some_and(|root| resolved_parent.starts_with(root));
@@ -241,6 +327,76 @@ impl CompilerEvidence {
             canonical_covered && quoted_parent.as_deref() == Some(resolved_parent)
         })
     }
+}
+
+impl CompilerEvidence {
+    /// Return whether the excluded subtree `excluded` of the listing at `root`
+    /// can hold `file`, which resolves to `resolved`.
+    ///
+    /// Compare each spelling of the subtree: the recorded path, its canonical
+    /// path, and the path below the canonical root. For example, macOS
+    /// resolves `/tmp` to `/private/tmp`. Return `true` when a spelling cannot
+    /// be resolved, so that an unknown subtree never counts as covered.
+    fn excludes(
+        &self,
+        root: &Path,
+        resolved_root: Option<&Path>,
+        excluded: &Path,
+        file: &Path,
+        resolved: &Path,
+    ) -> bool {
+        if within(file, excluded) || within(resolved, excluded) {
+            return true;
+        }
+        match self.canonicalize_counted(excluded) {
+            Ok(canonical) if within(resolved, &canonical) => return true,
+            Ok(_) => {}
+            Err(error) if error.kind == ErrorKind::NotFound => {}
+            Err(_) => return true,
+        }
+        let (Some(resolved_root), Ok(rest)) = (resolved_root, excluded.strip_prefix(root)) else {
+            return true;
+        };
+        within(resolved, &resolved_root.join(rest))
+    }
+}
+
+/// Return the names of the `-framework <Name>` options of a link.
+///
+/// Return `None` for a name that is not a plain library name.
+fn framework_names(request: &RunRequest) -> Option<Vec<BString>> {
+    let args = &request.pipeline.first()?.args;
+    let mut names = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        if word == "-framework" {
+            let name = words.next()?;
+            if !flags::library_name(name) || name.starts_with(b".") {
+                return None;
+            }
+            names.push(name.clone());
+        }
+    }
+    Some(names)
+}
+
+/// Return whether `path` is `prefix` or below it.
+///
+/// On macOS and Windows the default file systems ignore case, so the test
+/// ignores ASCII case there. It is used only to reject coverage, so a wider
+/// match is safe.
+fn within(path: &Path, prefix: &Path) -> bool {
+    if !cfg!(any(windows, target_os = "macos")) {
+        return path.starts_with(prefix);
+    }
+    let mut parts = path.components();
+    prefix.components().all(|expected| {
+        parts.next().is_some_and(|part| {
+            part.as_os_str()
+                .as_encoded_bytes()
+                .eq_ignore_ascii_case(expected.as_os_str().as_encoded_bytes())
+        })
+    })
 }
 
 /// Include search lists keyed by driver, query arguments, and locale-neutral environment.

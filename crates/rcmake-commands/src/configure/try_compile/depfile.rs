@@ -174,7 +174,7 @@ pub(crate) fn msvc_show_includes(
     (!paths.is_empty()).then_some(paths)
 }
 
-pub(super) fn missing_input_diagnostic(output: &RunOutput) -> bool {
+pub(crate) fn missing_input_diagnostic(output: &RunOutput) -> bool {
     const MESSAGES: &[&[u8]] = &[
         b"file not found",
         b"No such file or directory",

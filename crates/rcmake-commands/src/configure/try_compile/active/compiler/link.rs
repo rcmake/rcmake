@@ -60,6 +60,7 @@ impl CompilerEvidence {
                     searches: Vec::new(),
                 });
             }
+            EvidenceStats::count(&self.stats.failed_link_no_evidence);
             return None;
         };
         let library = [b"-l".as_slice(), name].concat();
@@ -77,6 +78,7 @@ impl CompilerEvidence {
             }
         }
         args.push("-Wl,-undefined,dynamic_lookup".into());
+        EvidenceStats::count(&self.stats.failed_link_relink);
         self.evidence_link(request, flags, args)
     }
 }
@@ -161,6 +163,7 @@ impl CompilerEvidence {
                 t.min(std::time::Duration::from_secs(4))
             });
         Some(Box::new(move || {
+            EvidenceStats::count(&self.stats.verbose_link);
             self.evidence_link_with(&cwd, &env, &inputs, args, timeout)
         }))
     }
@@ -175,6 +178,7 @@ impl CompilerEvidence {
         flags: &Flags,
     ) -> Option<DependencyClosure> {
         let args = verbose_apple_link_args(request)?;
+        EvidenceStats::count(&self.stats.verbose_link);
         self.evidence_link(request, flags, args)
     }
 
@@ -193,6 +197,17 @@ impl CompilerEvidence {
     }
 
     fn evidence_link_with(
+        &self,
+        cwd: &Path,
+        env: &[(BString, BString)],
+        inputs: &[PathBuf],
+        args: Vec<BString>,
+        timeout: std::time::Duration,
+    ) -> Option<DependencyClosure> {
+        self.timed(|| self.evidence_link_untimed(cwd, env, inputs, args, timeout))
+    }
+
+    fn evidence_link_untimed(
         &self,
         cwd: &Path,
         env: &[(BString, BString)],
@@ -261,6 +276,132 @@ fn unknown_apple_linker_option(output: &RunOutput) -> bool {
         }
     }
     saw_unknown
+}
+
+/// Return whether a failed Clang compile stopped in the driver, before the
+/// compiler read a file.
+///
+/// Every non-empty line must be a driver warning or one of these driver errors,
+/// and at least one error must occur:
+///
+/// - `clang: error: unknown argument: '<option>'`
+/// - `clang: error: unknown argument '<option>'; did you mean '<option>'?`
+/// - `clang: error: unsupported option '<option>' for target '<triple>'`
+///
+/// The driver can also be named `clang++`. Any other line gives `false`.
+///
+/// A driver warning must be one of the argument-only warnings of
+/// [`driver_argument_warning`]. Any other warning gives `false`. For example,
+/// `no such sysroot directory` names a path that the closure does not bind.
+pub(super) fn driver_only_failure(output: &RunOutput) -> bool {
+    let mut saw_error = false;
+    for stream in [&output.stdout, &output.stderr] {
+        for line in stream.split(|&byte| byte == b'\n') {
+            let line = line.trim_ascii();
+            if line.is_empty() {
+                continue;
+            }
+            let Some(message) = line
+                .strip_prefix(b"clang: ")
+                .or_else(|| line.strip_prefix(b"clang++: "))
+            else {
+                return false;
+            };
+            if let Some(warning) = message.strip_prefix(b"warning: ") {
+                if !driver_argument_warning(warning) {
+                    return false;
+                }
+                continue;
+            }
+            if !driver_error(message) {
+                return false;
+            }
+            saw_error = true;
+        }
+    }
+    saw_error
+}
+
+/// Return whether a Clang driver warning is about a command argument only.
+///
+/// These warnings depend only on the command line, which the key binds:
+///
+/// - `argument unused during compilation: '<option>'`
+/// - `optimization flag '<option>' is not supported`
+/// - `unknown warning option '<option>'`, optionally followed by
+///   `; did you mean '<option>'?`
+///
+/// Each one can end with a bracketed `-W` warning flag. A quoted option must
+/// start with `-` and contain no quote or space.
+fn driver_argument_warning(warning: &[u8]) -> bool {
+    let warning = match warning.iter().rposition(|&byte| byte == b'[') {
+        Some(start) if warning.ends_with(b"]") => {
+            let flag = warning
+                .get(start + 1..warning.len() - 1)
+                .unwrap_or_default();
+            if !flag.starts_with(b"-W")
+                || !flag
+                    .iter()
+                    .all(|&byte| byte.is_ascii_alphanumeric() || b"-=+_,".contains(&byte))
+            {
+                return false;
+            }
+            warning.get(..start).unwrap_or_default().trim_ascii_end()
+        }
+        _ => warning,
+    };
+    if let Some(rest) = warning.strip_prefix(b"argument unused during compilation: ") {
+        return quoted_option(rest).is_some_and(<[u8]>::is_empty);
+    }
+    if let Some(rest) = warning.strip_prefix(b"optimization flag ") {
+        return quoted_option(rest).is_some_and(|after| after == b" is not supported");
+    }
+    if let Some(rest) = warning.strip_prefix(b"unknown warning option ") {
+        return quoted_option(rest).is_some_and(|after| {
+            after.is_empty()
+                || after
+                    .strip_prefix(b"; did you mean ")
+                    .and_then(quoted_option)
+                    .is_some_and(|after| after == b"?")
+        });
+    }
+    false
+}
+
+/// Like [`quoted`], but the word must be an option: it starts with `-` and
+/// has only visible ASCII characters, as in `'-L/x'`.
+fn quoted_option(rest: &[u8]) -> Option<&[u8]> {
+    let rest = rest.strip_prefix(b"'")?;
+    let end = rest.iter().position(|&byte| byte == b'\'')?;
+    let (option, after) = (rest.get(..end)?, rest.get(end + 1..)?);
+    (option.starts_with(b"-") && option.iter().all(u8::is_ascii_graphic)).then_some(after)
+}
+
+/// Return whether `message` is one of the driver errors of [`driver_only_failure`].
+fn driver_error(message: &[u8]) -> bool {
+    if let Some(rest) = message.strip_prefix(b"error: unknown argument: ") {
+        return quoted(rest).is_some_and(|after| after.is_empty());
+    }
+    if let Some(rest) = message.strip_prefix(b"error: unknown argument ") {
+        return quoted(rest)
+            .and_then(|after| after.strip_prefix(b"; did you mean "))
+            .and_then(quoted)
+            .is_some_and(|after| after == b"?");
+    }
+    if let Some(rest) = message.strip_prefix(b"error: unsupported option ") {
+        return quoted(rest)
+            .and_then(|after| after.strip_prefix(b" for target "))
+            .and_then(quoted)
+            .is_some_and(|after| after.is_empty());
+    }
+    false
+}
+
+/// Strip one non-empty `'...'` word from the start of `text` and return the rest.
+fn quoted(text: &[u8]) -> Option<&[u8]> {
+    let inner = text.strip_prefix(b"'")?;
+    let end = inner.iter().position(|&byte| byte == b'\'')?;
+    (end > 0).then(|| inner.get(end + 1..)).flatten()
 }
 
 /// Return whether a linker option token requests library or framework search.

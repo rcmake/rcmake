@@ -625,7 +625,15 @@ impl ProbeQueue {
         waited
     }
 
+    /// Take the result for `key`, or wait for the job that runs it.
+    ///
+    /// A queued job that no worker started is removed from the queue, and the
+    /// caller gets [`TakeResult::NotQueued`] at once. The caller then runs the
+    /// same recipe in the foreground instead of waiting behind other queued jobs.
     pub(crate) fn take(&self, key: Digest) -> TakeResult {
+        if self.steal_pending(key) {
+            return TakeResult::NotQueued;
+        }
         let waited = self.wait_for(key);
         if let Some(result) = self.shared.state().complete.remove(&key) {
             TakeResult::Ready(Box::new(result))
@@ -634,6 +642,23 @@ impl ProbeQueue {
         } else {
             TakeResult::NotQueued
         }
+    }
+
+    /// Remove the queued job for `key` if no worker started it.
+    fn steal_pending(&self, key: Digest) -> bool {
+        let mut state = self.shared.state();
+        let Some(index) = state.pending.iter().position(|job| job.key == key) else {
+            return false;
+        };
+        let Some(job) = state.pending.remove(index) else {
+            return false;
+        };
+        state.bytes = state.bytes.saturating_sub(job.bytes);
+        state.inflight.remove(&key);
+        self.shared.changed.notify_all();
+        drop(state);
+        drop(job);
+        true
     }
 
     #[cfg(test)]
@@ -1489,3 +1514,143 @@ fn checked_relative(bytes: &[u8]) -> HostResult<PathBuf> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod steal_tests {
+    use std::sync::mpsc;
+
+    use rcmake_host::PureHost;
+
+    use super::super::try_compile::{
+        cache::test_support::recipe,
+        journal::DependencyClosure,
+        plan::{SpeculativeRun, Templated},
+    };
+    use super::*;
+
+    fn work() -> &'static Path {
+        Path::new(if cfg!(windows) { "C:/work" } else { "/work" })
+    }
+
+    struct Compiler;
+
+    impl ProcessVerifier for Compiler {
+        fn confines_writes(&self, _request: &RunRequest) -> bool {
+            true
+        }
+
+        fn preflight(&self, _request: &RunRequest) -> Option<rcmake_store::Trace> {
+            Some(Vec::new())
+        }
+
+        fn dependencies(
+            &self,
+            _: &RunRequest,
+            _: &rcmake_host::RunOutput,
+            _: &[rcmake_store::InputStamp],
+        ) -> Option<DependencyClosure> {
+            Some(DependencyClosure {
+                files: [work().join("header.h")].into(),
+                searches: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn take_steals_a_queued_job_that_no_worker_started() -> HostResult<()> {
+        let host = PureHost::default();
+        let root = work().join("spec");
+        host.create_dir_all(&root)?;
+        host.seed_file(&work().join("header.h"), b"header")?;
+        host.seed_file(&work().join("compiler"), b"compiler")?;
+        host.sleep(Duration::from_secs(3));
+        let environment = host.env_all();
+        let config = StoreConfig::new(work().join("cache"));
+        let cache = ProbeCache::new(rcmake_store::StoreMode::ReadWrite);
+        let context = WorkerContext {
+            host: &host,
+            store: &config,
+            cache: &cache,
+            scratch_root: &root,
+            process_verifier: Some(&Compiler),
+        };
+        let base = recipe(&host, work())?;
+        let jobs = (1..=8)
+            .map(|index| {
+                let mut job = base.clone();
+                let arg = Templated::literal(format!("job{index}").as_bytes())
+                    .ok_or_else(|| HostError::unsupported("Invalid test argument."))?;
+                job.speculative_run = Some(SpeculativeRun {
+                    program: path::from_native_cmake(&work().join("compiler")),
+                    args: vec![arg],
+                    artifact: None,
+                    timeout: Duration::from_secs(4),
+                });
+                Ok(job)
+            })
+            .collect::<HostResult<Vec<_>>>()?;
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&ran);
+        let (started, first) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        host.set_command_handler(move |_, request, _| {
+            let [command] = request.pipeline.as_slice() else {
+                return Err(HostError::unsupported("Missing test process."));
+            };
+            let arg = command.args.first().cloned().unwrap_or_default();
+            let blocks = arg == "job1";
+            if let Ok(mut log) = log.lock() {
+                log.push(arg);
+            }
+            if blocks {
+                let _ = started.send(());
+                let resumed = released
+                    .lock()
+                    .is_ok_and(|rx| rx.recv_timeout(Duration::from_secs(5)).is_ok());
+                if !resumed {
+                    return Err(HostError::unsupported("Test process did not resume."));
+                }
+            }
+            Ok(rcmake_host::RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+        })?;
+
+        ProbePool::scoped(
+            &context,
+            4 * GIB,
+            NonZeroUsize::new(2),
+            CancelToken::default(),
+            |pool| {
+                assert_eq!(pool.limit().effective, 2);
+                let queue = pool.queue();
+                for job in &jobs {
+                    assert!(queue.submit(job.clone(), environment.clone(), None, 0));
+                }
+                first
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(|e| HostError::unsupported(e.to_string()))?;
+                // The only worker still runs job 1, so job 5 has not started.
+                let stolen = compute_probe_key(&jobs[4]);
+                assert!(matches!(queue.take(stolen), TakeResult::NotQueued));
+                assert!(!queue.wait_for(stolen));
+                release
+                    .send(())
+                    .map_err(|e| HostError::unsupported(e.to_string()))?;
+                for job in &jobs {
+                    queue.wait_for(compute_probe_key(job));
+                }
+                Ok(())
+            },
+        )?;
+        let ran = ran
+            .lock()
+            .map_err(|_| HostError::unsupported("Poisoned log."))?;
+        assert_eq!(ran.len(), 7, "ran: {ran:?}");
+        assert!(!ran.iter().any(|arg| arg == "job5"), "ran: {ran:?}");
+        Ok(())
+    }
+}
