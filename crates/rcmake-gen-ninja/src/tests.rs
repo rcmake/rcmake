@@ -5357,3 +5357,159 @@ fn versioned_framework_binary_symlink_omitted_from_ninja_implicit_outputs()
     );
     Ok(())
 }
+
+/// CMake 4.5.1 reference for three edges, from a probe of the same project:
+/// - a `.util` edge lists the sorted artifacts of its direct target
+///   dependencies as explicit inputs and has no order-only inputs
+///   (`cmNinjaUtilityTargetGenerator::WriteUtilBuildStatements`);
+/// - the link edge of an executable in the top build directory does not order
+///   after the target's own custom command outputs
+///   (`cmNinjaNormalTargetGenerator::WriteLinkStatement`);
+/// - the phony edge of an object library lists its objects without the
+///   precompiled header file (`cmNinjaTargetGenerator::WriteObjectBuildStatement`).
+#[test]
+fn util_link_and_object_library_edges_match_cmake_451() -> Result<(), Box<dyn std::error::Error>> {
+    use rcmake_model::{
+        BT, CustomCommand, CustomCommandKind, DirId, GeneratorKind, ProjectModel, Target,
+        TargetEvent, TargetKind, TargetOrigin, UsageField,
+    };
+
+    let host = PureHost::default();
+    let dir = Path::new("/work/build");
+    for file in ["a.c", "m.c", "pch.h"] {
+        host.seed_file(&Path::new("/work/src").join(file), b"int x;\n")?;
+    }
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/work/src".into(), "/work/build".into());
+    model.generator = Some(GeneratorKind::Ninja);
+    for (name, value) in [
+        ("CMAKE_HOST_SYSTEM_NAME", "Darwin"),
+        ("CMAKE_SYSTEM_NAME", "Darwin"),
+        ("CMAKE_C_COMPILER", "/usr/bin/cc"),
+        ("CMAKE_C_COMPILER_ID", "AppleClang"),
+        ("CMAKE_C_COMPILER_LOADED", "1"),
+        ("CMAKE_C_OUTPUT_EXTENSION", ".o"),
+        ("CMAKE_STATIC_LIBRARY_PREFIX", "lib"),
+        ("CMAKE_STATIC_LIBRARY_SUFFIX", ".a"),
+        (
+            "CMAKE_C_COMPILE_OBJECT",
+            "<CMAKE_C_COMPILER> <DEFINES> <INCLUDES> <FLAGS> -o <OBJECT> -c <SOURCE>",
+        ),
+        (
+            "CMAKE_C_LINK_EXECUTABLE",
+            "<CMAKE_C_COMPILER> <FLAGS> <OBJECTS> -o <TARGET> <LINK_LIBRARIES>",
+        ),
+        (
+            "CMAKE_C_ARCHIVE_CREATE",
+            "/usr/bin/ar qc <TARGET> <OBJECTS>",
+        ),
+        ("CMAKE_PCH_EXTENSION", ".pch"),
+        (
+            "CMAKE_C_COMPILE_OPTIONS_CREATE_PCH",
+            "-Xclang;-emit-pch;-Xclang;-include;-Xclang;<PCH_HEADER>;-x;c-header",
+        ),
+        (
+            "CMAKE_C_COMPILE_OPTIONS_USE_PCH",
+            "-Xclang;-include-pch;-Xclang;<PCH_FILE>;-Xclang;-include;-Xclang;<PCH_HEADER>",
+        ),
+    ] {
+        model
+            .dir_mut(DirId::ROOT)
+            .vars
+            .insert(name.into(), value.into());
+    }
+    let target = |name: &str, kind: TargetKind, sources: &[&str]| {
+        let mut target = Target::new(
+            name.into(),
+            kind,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        for source in sources {
+            target
+                .sources
+                .push(BT::new((*source).into(), Default::default()));
+        }
+        target
+    };
+    let command = |kind: CustomCommandKind, line: &str| {
+        let mut command =
+            CustomCommand::new(DirId::ROOT, kind, Default::default(), Default::default());
+        command.command_lines.push(vec!["echo".into(), line.into()]);
+        command
+    };
+
+    // `cov` has only a POST_BUILD command and target dependencies. The
+    // dependency `deep` of `lib` must not reach the `.util` edge.
+    let deep = model.add_target(target("deep", TargetKind::Utility, &[]))?;
+    model.add_command(command(CustomCommandKind::Utility(deep), "deep"))?;
+    let u0 = model.add_target(target("u0", TargetKind::Utility, &[]))?;
+    model.add_command(command(CustomCommandKind::Utility(u0), "u0"))?;
+    let mut lib = target("lib", TargetKind::StaticLibrary, &["a.c"]);
+    lib.utility_deps
+        .push(BT::new("deep".into(), Default::default()));
+    model.add_target(lib)?;
+    let mut cov = target("cov", TargetKind::Utility, &[]);
+    for dep in ["u0", "lib"] {
+        cov.utility_deps
+            .push(BT::new(dep.into(), Default::default()));
+    }
+    let cov = model.add_target(cov)?;
+    model.add_command(command(
+        CustomCommandKind::TargetEvent {
+            target: cov,
+            event: TargetEvent::PostBuild,
+        },
+        "post",
+    ))?;
+
+    // `rootexe` links in the top build directory and has a generated header.
+    let mut header = command(CustomCommandKind::Output, "gen");
+    header
+        .outputs
+        .push(BT::new("/work/build/gen.h".into(), Default::default()));
+    model.add_command(header)?;
+    model.add_target(target(
+        "rootexe",
+        TargetKind::Executable,
+        &["m.c", "/work/build/gen.h"],
+    ))?;
+
+    // `owner` is an object library with a precompiled header.
+    let mut owner = target("owner", TargetKind::ObjectLibrary, &["a.c"]);
+    owner.usage.push(
+        UsageField::PrecompileHeaders,
+        BT::new("/work/src/pch.h".into(), Default::default()),
+    );
+    model.add_target(owner)?;
+
+    let result = rcmake_resolve::resolve(&model, &host, &[])?;
+    super::generate_single_config_with_model(&result, &host, dir, &model)?;
+    let build = read(&host, "build.ninja");
+    let edge = |prefix: &str| {
+        build
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_default()
+    };
+    let mut failures = Vec::new();
+    let util = edge("build CMakeFiles/cov.util:");
+    if util != "build CMakeFiles/cov.util: CUSTOM_COMMAND liblib.a u0" {
+        failures.push(format!("RC-E: {util}"));
+    }
+    let link = edge("build rootexe:");
+    if !link.contains("CMakeFiles/rootexe.dir/m.c.o") || link.contains("gen.h") {
+        failures.push(format!("RC-G: {link}"));
+    }
+    if !build.contains("CMakeFiles/owner.dir/cmake_pch.h.pch") {
+        failures.push("RC-M: owner does not compile its precompiled header".to_owned());
+    }
+    let owner = edge("build owner:");
+    if owner != "build owner: phony CMakeFiles/owner.dir/a.c.o" {
+        failures.push(format!("RC-M: {owner}"));
+    }
+    assert!(failures.is_empty(), "{failures:#?}\n{build}");
+    Ok(())
+}

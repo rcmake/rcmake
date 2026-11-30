@@ -2025,7 +2025,8 @@ fn codemodel_order_dependencies_and_backtrace_graph_match_cmake_order()
         return Err("expected target object".into());
     };
 
-    // 1. orderDependencies must follow CollectTargets (root creation order, then sub, then imported), NOT alphabetical.
+    // 1. orderDependencies follow the creation order of the generator targets
+    //    (imported, then root, then sub), NOT alphabetical.
     let Some(Value::Array(ord_deps)) = obj.get(b"orderDependencies".as_slice()) else {
         return Err("missing orderDependencies".into());
     };
@@ -2044,9 +2045,11 @@ fn codemodel_order_dependencies_and_backtrace_graph_match_cmake_order()
             _ => None,
         })
         .collect();
+    // `cmGlobalGenerator::CreateGeneratorTargets` creates the imported targets
+    // first, so a CMake 4.5.1 probe lists them first.
     assert_eq!(
         ord_names,
-        vec!["t_m", "t_a", "obj_z", "sub_z", "sub_a", "imp_tool"]
+        vec!["imp_tool", "t_m", "t_a", "obj_z", "sub_z", "sub_a"]
     );
 
     // 2. backtraceGraph nodes must visit compileGroups (options -> defines -> includes -> pch -> standard)
@@ -2680,5 +2683,267 @@ fn fileapi_frameworks_preserve_backtrace_objc_default_standard_and_imported_orde
         })
         .collect();
     assert_eq!(ord_names, vec!["ImpFirst", "ImpSecond"]);
+    Ok(())
+}
+
+/// Read the `target-<name>-*.json` reply of the codemodel in `build`.
+fn target_reply(
+    host: &PureHost,
+    build: &Path,
+    name: &str,
+) -> Result<Members, Box<dyn std::error::Error>> {
+    let reply_dir = build.join(".cmake/api/v1/reply");
+    let prefix = format!("target-{name}-");
+    let entry = host
+        .read_dir(&reply_dir)?
+        .into_iter()
+        .find(|entry| entry.name.starts_with(prefix.as_bytes()))
+        .ok_or_else(|| format!("missing {prefix} reply"))?;
+    let bytes = host.read(
+        &reply_dir.join(String::from_utf8_lossy(&entry.name).as_ref()),
+        ReadRange::All { limit: 400_000 },
+    )?;
+    match rcmake_json::parse(&bytes, &Default::default())? {
+        Value::Object(object) => Ok(object),
+        _ => Err("expected target object".into()),
+    }
+}
+
+/// The string `field` of each object in the array `key`.
+fn strings_of(object: &Members, key: &str, field: &str) -> Vec<String> {
+    array_of(object, key)
+        .iter()
+        .filter_map(|item| match item {
+            Value::Object(item) => match member(item, field)? {
+                Value::String(value) => Some(String::from_utf8_lossy(value).into_owned()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// CMake 4.5.1 reference: `cmGeneratorTarget` evaluates a whole `SOURCES`
+/// entry before the list split, an object library does not take the objects
+/// of a linked object library (`cmGeneratorTarget_Sources.cxx`), linked
+/// `$<TARGET_OBJECTS>` files are `Objects` and not `Libraries`
+/// (`cmGeneratorTarget_Link.cxx`), and `GetObjectSources` includes the
+/// precompiled header source. The expected values come from a CMake 4.5.1
+/// probe of the same project.
+#[test]
+fn codemodel_object_sources_links_and_pch_match_cmake_451() -> Result<(), Box<dyn std::error::Error>>
+{
+    use rcmake_diag::{Backtrace, Frame, FrameKind};
+    use rcmake_model::{
+        BT, DirId, LinkItem, ProjectModel, Target, TargetKind, TargetOrigin, UsageField,
+    };
+
+    let host = PureHost::default();
+    let build = Path::new("/build");
+    for file in ["a.c", "b.c", "c.c", "m.c", "main.c", "pch.h"] {
+        host.seed_file(&Path::new("/src").join(file), b"int x;\n")?;
+    }
+    let query_dir = build.join(".cmake/api/v1/query");
+    host.create_dir_all(&query_dir)?;
+    host.write(&query_dir.join("codemodel-v2"), b"", WriteMode::Truncate)?;
+
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/src".into(), "/build".into());
+    model.generator = Some(rcmake_model::GeneratorKind::Ninja);
+    let root = model.dir_mut(DirId::ROOT);
+    for (key, value) in [
+        ("CMAKE_SYSTEM_NAME", "Darwin"),
+        ("CMAKE_C_COMPILER", "/usr/bin/cc"),
+        ("CMAKE_C_COMPILER_ID", "AppleClang"),
+        ("CMAKE_C_COMPILER_LOADED", "1"),
+        ("CMAKE_C_OUTPUT_EXTENSION", ".o"),
+        ("CMAKE_PCH_EXTENSION", ".pch"),
+        (
+            "CMAKE_C_COMPILE_OPTIONS_CREATE_PCH",
+            "-Xclang;-emit-pch;-Xclang;-include;-Xclang;<PCH_HEADER>;-x;c-header",
+        ),
+        (
+            "CMAKE_C_COMPILE_OPTIONS_USE_PCH",
+            "-Xclang;-include-pch;-Xclang;<PCH_FILE>;-Xclang;-include;-Xclang;<PCH_HEADER>",
+        ),
+    ] {
+        root.vars.insert(key.into(), value.into());
+    }
+    let trace = |command: &str, line: u32| {
+        Backtrace::default().push(Frame {
+            file: b"/src/CMakeLists.txt".as_slice().into(),
+            line,
+            name: Some(command.as_bytes().into()),
+            kind: FrameKind::Command,
+        })
+    };
+    let link = |text: &str| LinkItem {
+        text: BT::new(text.into(), trace("target_link_libraries", 9)),
+        lookup_dir: DirId::ROOT,
+        opens_lookup_scope: false,
+        closes_lookup_scope: false,
+        scope: None,
+    };
+    let add = |model: &mut ProjectModel,
+               name: &str,
+               kind: TargetKind,
+               sources: &[&str],
+               setup: &dyn Fn(&mut Target)|
+     -> Result<(), Box<dyn std::error::Error>> {
+        let mut target = Target::new(
+            name.into(),
+            kind,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            trace("add_library", 5),
+            Default::default(),
+        );
+        for source in sources {
+            target
+                .sources
+                .push(BT::new((*source).into(), trace("add_library", 5)));
+        }
+        setup(&mut target);
+        model.add_target(target)?;
+        Ok(())
+    };
+    add(
+        &mut model,
+        "t2",
+        TargetKind::StaticLibrary,
+        &["$<$<BOOL:ON>:a.c;b.c>;c.c"],
+        &|_| {},
+    )?;
+    add(
+        &mut model,
+        "objA",
+        TargetKind::ObjectLibrary,
+        &["a.c"],
+        &|_| {},
+    )?;
+    add(
+        &mut model,
+        "objB",
+        TargetKind::ObjectLibrary,
+        &["b.c"],
+        &|target| {
+            target.usage.link_libraries = Some(vec![link("objA")]);
+            target.usage.interface_link_libraries = Some(vec![link("objA")]);
+        },
+    )?;
+    add(
+        &mut model,
+        "objC",
+        TargetKind::ObjectLibrary,
+        &["c.c"],
+        &|_| {},
+    )?;
+    add(
+        &mut model,
+        "e1",
+        TargetKind::Executable,
+        &["main.c"],
+        &|target| {
+            target.usage.link_libraries = Some(vec![
+                link("$<TARGET_OBJECTS:objC>"),
+                link("/src/notasource.o"),
+            ]);
+        },
+    )?;
+    add(
+        &mut model,
+        "owner",
+        TargetKind::ObjectLibrary,
+        &["a.c"],
+        &|target| {
+            target.usage.push(
+                UsageField::PrecompileHeaders,
+                BT::new("/src/pch.h".into(), trace("target_precompile_headers", 7)),
+            );
+        },
+    )?;
+    add(
+        &mut model,
+        "linker",
+        TargetKind::Executable,
+        &["main.c"],
+        &|target| {
+            target.usage.link_libraries = Some(vec![link("owner")]);
+        },
+    )?;
+    add(
+        &mut model,
+        "objuser",
+        TargetKind::StaticLibrary,
+        &["m.c", "$<TARGET_OBJECTS:owner>"],
+        &|_| {},
+    )?;
+
+    add(
+        &mut model,
+        "ifc",
+        TargetKind::InterfaceLibrary,
+        &[],
+        &|target| {
+            target.usage.interface_link_libraries = Some(vec![link("$<TARGET_OBJECTS:objC>")]);
+        },
+    )?;
+
+    let result = rcmake_resolve::resolve(&model, &host, &[rcmake_genex::ConfigId::default()])?;
+    super::write_replies(&model, &result, &host, build)?;
+
+    let mut failures = Vec::new();
+    let mut check = |label: &str, actual: Vec<String>, expected: &[&str]| {
+        if actual != expected {
+            failures.push(format!("{label}: {actual:?}"));
+        }
+    };
+    // RC-F: a `;` inside a generator expression does not split the entry.
+    let t2 = target_reply(&host, build, "t2")?;
+    check(
+        "RC-F",
+        strings_of(&t2, "sources", "path"),
+        &["a.c", "b.c", "c.c"],
+    );
+    // RC-H: `objB` does not list the objects of `objA`.
+    let obj_b = target_reply(&host, build, "objB")?;
+    check("RC-H", strings_of(&obj_b, "sources", "path"), &["b.c"]);
+    // RC-I: linked `$<TARGET_OBJECTS>` files are not link libraries. A full
+    // path that is not a known source stays a fragment.
+    let e1 = target_reply(&host, build, "e1")?;
+    check(
+        "RC-I e1",
+        strings_of(&e1, "linkLibraries", "fragment"),
+        &["/src/notasource.o"],
+    );
+    let ifc = target_reply(&host, build, "ifc")?;
+    check(
+        "RC-I ifc",
+        strings_of(&ifc, "interfaceLinkLibraries", "fragment"),
+        &[],
+    );
+    // RC-M: the precompiled header object is an object of `owner`.
+    let owner = target_reply(&host, build, "owner")?;
+    check(
+        "RC-M owner",
+        strings_of(&owner, "artifacts", "path"),
+        &[
+            "CMakeFiles/owner.dir/./cmake_pch.h.pch",
+            "CMakeFiles/owner.dir/./a.c.o",
+        ],
+    );
+    for (consumer, own) in [("linker", "main.c"), ("objuser", "m.c")] {
+        let reply = target_reply(&host, build, consumer)?;
+        check(
+            &format!("RC-M {consumer}"),
+            strings_of(&reply, "sources", "path"),
+            &[
+                own,
+                "/build/CMakeFiles/owner.dir/cmake_pch.h.pch",
+                "/build/CMakeFiles/owner.dir/a.c.o",
+            ],
+        );
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
     Ok(())
 }

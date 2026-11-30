@@ -561,6 +561,14 @@ impl FileApi<'_, '_> {
             body.insert("nameOnDisk".into(), Value::string(name));
         }
         let mut seen = BTreeSet::new();
+        // An object library lists the objects of `GetObjectSources`, which
+        // include the precompiled header sources.
+        let objects: Vec<&rcmake_base::BString> = if metadata.kind == TargetKind::ObjectLibrary {
+            let units = target.compile_units.iter().map(|unit| &unit.object);
+            self.pch_objects(target).into_iter().chain(units).collect()
+        } else {
+            Vec::new()
+        };
         let artifact_paths = [
             main,
             artifacts.import_file.as_ref(),
@@ -569,26 +577,20 @@ impl FileApi<'_, '_> {
         .into_iter()
         .flatten()
         .map(|file| Lexical::new(&relative(file, self.build)).normalize())
-        .chain(
-            target
-                .compile_units
-                .iter()
-                .filter(|_| metadata.kind == TargetKind::ObjectLibrary)
-                .map(|unit| {
-                    let object = raw.map_or_else(
-                        || unit.object.clone(),
-                        |raw| {
-                            rcmake_resolve::lower::file_api_object_path(
-                                self.model,
-                                raw,
-                                &target.config,
-                                &unit.object,
-                            )
-                        },
-                    );
-                    relative_preserve_dots(&object, self.build)
-                }),
-        )
+        .chain(objects.into_iter().map(|unit_object| {
+            let object = raw.map_or_else(
+                || unit_object.clone(),
+                |raw| {
+                    rcmake_resolve::lower::file_api_object_path(
+                        self.model,
+                        raw,
+                        &target.config,
+                        unit_object,
+                    )
+                },
+            );
+            relative_preserve_dots(&object, self.build)
+        }))
         .filter(|file| seen.insert(file.clone()))
         .map(|file| object([("path", Value::string(file))]));
         optional_array(&mut body, "artifacts", artifact_paths);
@@ -865,14 +867,7 @@ impl FileApi<'_, '_> {
         }
         if let Some(raw) = raw {
             super::dependencies::write(
-                self.model,
-                &self.result.target_depends,
-                reference,
-                targets,
-                raw,
-                usage,
-                &mut graph,
-                &mut body,
+                self, reference, targets, raw, usage, &mut graph, &mut body,
             )?;
         }
         if raw.is_none() {

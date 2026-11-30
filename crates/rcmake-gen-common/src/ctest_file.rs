@@ -102,6 +102,22 @@ impl<'a> CtestContext<'a> {
             b"# \n# This file includes the relevant testing commands required for \n\
               # testing this directory and lists subdirectories to be tested as well.\n",
         );
+        // `cmLocalGenerator::GenerateTestFiles` writes these values without escapes.
+        for name in [
+            b"CTEST_RESOURCE_SPEC_FILE".as_slice(),
+            b"CTEST_RESOURCE_ERROR_ACTION",
+        ] {
+            if let Some(value) = model
+                .definition(dir_id, name)
+                .filter(|value| !value.is_empty())
+            {
+                out.extend_from_slice(b"set(");
+                out.extend_from_slice(name);
+                out.extend_from_slice(b" \"");
+                out.extend_from_slice(value);
+                out.extend_from_slice(b"\")\n");
+            }
+        }
         let configs = result.map_or(&[] as &[ConfigId], |result| result.configs.as_slice());
         let multi_config = multi_config || configs.len() > 1;
         render_includes(

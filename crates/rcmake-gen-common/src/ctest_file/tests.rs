@@ -270,6 +270,61 @@ fn ctest_context_reuses_indices_and_leaves_property_names_unquoted() {
     );
 }
 
+/// CMake 4.5.1 (`cmLocalGenerator::GenerateTestFiles`) writes the resource
+/// variables of each directory, without escapes, after the header comment.
+#[test]
+fn writes_ctest_resource_variables_after_the_header() -> Result<(), Box<dyn std::error::Error>> {
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/src".into(), "/build".into());
+    model.cache.insert(
+        "CTEST_RESOURCE_ERROR_ACTION".into(),
+        rcmake_model::CacheEntry {
+            value: "error".into(),
+            ty: rcmake_model::CacheType::String,
+            help: "".into(),
+            advanced: false,
+            props: Default::default(),
+        },
+    );
+    model.dir_mut(DirId::ROOT).vars.insert(
+        "CTEST_RESOURCE_SPEC_FILE".into(),
+        "/src/my \"spec\".json".into(),
+    );
+    let sub = model.add_directory(
+        DirId::ROOT,
+        "/src/sub".into(),
+        "/build/sub".into(),
+        Default::default(),
+    )?;
+    model
+        .dir_mut(sub)
+        .vars
+        .insert("CTEST_RESOURCE_SPEC_FILE".into(), "".into());
+    model.add_test(test_entry("t", ["echo", "hi"]))?;
+
+    let root = render(&model, DirId::ROOT)?.to_string();
+    let header_end = "# testing this directory and lists subdirectories to be tested as well.\n";
+    let body = root
+        .split_once(header_end)
+        .map(|(_, body)| body)
+        .ok_or("missing header")?;
+    assert!(
+        body.starts_with(
+            "set(CTEST_RESOURCE_SPEC_FILE \"/src/my \"spec\".json\")\n\
+             set(CTEST_RESOURCE_ERROR_ACTION \"error\")\n\
+             add_test("
+        ),
+        "{root}"
+    );
+    let sub = render(&model, sub)?.to_string();
+    assert!(!sub.contains("CTEST_RESOURCE_SPEC_FILE"), "{sub}");
+    assert!(
+        sub.contains("set(CTEST_RESOURCE_ERROR_ACTION \"error\")\n"),
+        "{sub}"
+    );
+    Ok(())
+}
+
 fn add_executable(
     model: &mut ProjectModel,
     name: &str,

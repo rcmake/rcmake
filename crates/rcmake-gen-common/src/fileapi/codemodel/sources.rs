@@ -1,5 +1,6 @@
 //! Source and compile group entries in a target reply.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use indexmap::IndexMap;
@@ -153,13 +154,15 @@ impl FileApi<'_, '_> {
                             .values()
                             .filter(|dep| dep.target.metadata.kind == TargetKind::ObjectLibrary)
                             .flat_map(|dep| {
-                                dep.target.compile_units.iter().filter_map(|unit| {
-                                    let group = dep.target.compile_groups.get(unit.group)?;
-                                    Some((
-                                        Lexical::new(self.build).append(&unit.object),
-                                        &group.language,
-                                    ))
-                                })
+                                self.pch_object_languages(dep.target).into_iter().chain(
+                                    dep.target.compile_units.iter().filter_map(|unit| {
+                                        let group = dep.target.compile_groups.get(unit.group)?;
+                                        Some((
+                                            Lexical::new(self.build).append(&unit.object),
+                                            &group.language,
+                                        ))
+                                    }),
+                                )
                             })
                             .collect()
                     });
@@ -197,8 +200,10 @@ impl FileApi<'_, '_> {
                     }
                 };
             for entry in &raw.sources {
-                for source in list::split(&entry.value, list::Empty::Drop) {
-                    if let Some(name) = source
+                // CMake evaluates a whole `SOURCES` entry before it splits the
+                // list, so a `;` inside a generator expression does not split it.
+                for raw_item in split_sources_entry(&entry.value) {
+                    if let Some(name) = raw_item
                         .strip_prefix(b"$<TARGET_OBJECTS:")
                         .and_then(|name| name.strip_suffix(b">"))
                         && rcmake_genex::find_genex(name).is_none()
@@ -208,19 +213,21 @@ impl FileApi<'_, '_> {
                             .find_target(raw.dir, name)
                             .and_then(|id| targets.get(&id))
                         {
-                            append_objects(
+                            self.append_objects(
                                 &mut sources,
                                 &mut seen,
                                 &mut object_languages,
-                                self.build,
                                 dependency.target,
                                 &entry.backtrace,
                             );
                         }
                         continue;
                     }
-                    if rcmake_genex::find_genex(&source).is_some() {
-                        let single = [BT::new(source, entry.backtrace.clone())];
+                    if rcmake_genex::find_genex(raw_item).is_some() {
+                        let single = [BT::new(
+                            BString::from(escape_all_semicolons(raw_item).into_owned()),
+                            entry.backtrace.clone(),
+                        )];
                         if let Ok(evaluated) =
                             usage.file_set_paths(target.id, b"SOURCES", &single, &src_ctx)
                         {
@@ -236,13 +243,15 @@ impl FileApi<'_, '_> {
                         }
                         continue;
                     }
-                    push_evaluated_source(
-                        &source,
-                        &entry.backtrace,
-                        &mut sources,
-                        &mut seen,
-                        &mut object_languages,
-                    );
+                    for source in list::split(raw_item, list::Empty::Drop) {
+                        push_evaluated_source(
+                            &source,
+                            &entry.backtrace,
+                            &mut sources,
+                            &mut seen,
+                            &mut object_languages,
+                        );
+                    }
                 }
             }
             if !raw.is_imported()
@@ -362,13 +371,15 @@ impl FileApi<'_, '_> {
                 .values()
                 .filter(|dep| dep.target.metadata.kind == TargetKind::ObjectLibrary)
                 .flat_map(|dep| {
-                    dep.target.compile_units.iter().filter_map(|unit| {
-                        let group = dep.target.compile_groups.get(unit.group)?;
-                        Some((
-                            Lexical::new(self.build).append(&unit.object),
-                            &group.language,
-                        ))
-                    })
+                    self.pch_object_languages(dep.target).into_iter().chain(
+                        dep.target.compile_units.iter().filter_map(|unit| {
+                            let group = dep.target.compile_groups.get(unit.group)?;
+                            Some((
+                                Lexical::new(self.build).append(&unit.object),
+                                &group.language,
+                            ))
+                        }),
+                    )
                 })
                 .collect();
             for item in &inherited_sources {
@@ -413,8 +424,10 @@ impl FileApi<'_, '_> {
             }
         }
 
-        // Stage 3: objects from direct object-library links.
-        if raw.is_some() {
+        // Stage 3: objects from direct object-library links. An object library
+        // does not take the objects of an object library that it links
+        // (`cmGeneratorTarget::ComputeKindedSources` and `AddObjectEntries`).
+        if raw.is_some_and(|raw| raw.kind != TargetKind::ObjectLibrary) {
             let context = EvalContext {
                 config: target.config.clone(),
                 traversal: rcmake_genex::UsageTraversal::Link,
@@ -428,11 +441,10 @@ impl FileApi<'_, '_> {
                 if let rcmake_resolve::usage::ResolvedLinkKind::Objects(id) = item.kind
                     && let Some(dependency) = targets.get(&id)
                 {
-                    append_objects(
+                    self.append_objects(
                         &mut sources,
                         &mut seen,
                         &mut object_languages,
-                        self.build,
                         dependency.target,
                         &item.text.backtrace,
                     );
@@ -1095,6 +1107,65 @@ fn trace_steps_for_graph(
         .collect()
 }
 
+/// Split a raw `SOURCES` entry on unescaped top-level `;` outside `$<...>` and
+/// `[...]`, leaving bytes inside generator expressions verbatim (including `\;`).
+fn split_sources_entry(value: &[u8]) -> Vec<&[u8]> {
+    let mut items = Vec::new();
+    let mut start = 0;
+    let mut genex_depth = 0_usize;
+    let mut bracket_depth = 0_isize;
+    let mut index = 0;
+    while let Some(&byte) = value.get(index) {
+        match byte {
+            b'$' if value.get(index + 1) == Some(&b'<') => {
+                genex_depth += 1;
+                index += 2;
+                continue;
+            }
+            b'>' if genex_depth > 0 => genex_depth -= 1,
+            b'[' if genex_depth == 0 => bracket_depth += 1,
+            b']' if genex_depth == 0 => bracket_depth -= 1,
+            b'\\' if genex_depth == 0 && value.get(index + 1) == Some(&b';') => {
+                index += 2;
+                continue;
+            }
+            b';' if genex_depth == 0 && bracket_depth == 0 => {
+                if let Some(slice) = value.get(start..index)
+                    && !slice.is_empty()
+                {
+                    items.push(slice);
+                }
+                start = index + 1;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    if let Some(slice) = value.get(start..)
+        && !slice.is_empty()
+    {
+        items.push(slice);
+    }
+    items
+}
+
+/// Prepend one `\` before every `;` so `UsageResolver::file_set_paths`'s
+/// `list::split` unescapes exactly one backslash and preserves both `;` and
+/// escaped `\;` inside generator expressions verbatim.
+fn escape_all_semicolons(value: &[u8]) -> Cow<'_, [u8]> {
+    if !value.contains(&b';') {
+        return Cow::Borrowed(value);
+    }
+    let mut out = Vec::with_capacity(value.len() + 8);
+    for &byte in value {
+        if byte == b';' {
+            out.push(b'\\');
+        }
+        out.push(byte);
+    }
+    Cow::Owned(out)
+}
+
 /// Return `true` if CMake computes compile data for the target
 /// (`cmGeneratorTarget::CanCompileSources`).
 fn can_compile_sources(raw: &Target) -> bool {
@@ -1131,6 +1202,115 @@ fn explicit_source_group(props: &PropertyMap) -> Option<&BString> {
         return None;
     }
     Some(group)
+}
+
+impl FileApi<'_, '_> {
+    /// Add the objects of the object library `dependency` as sources, in the
+    /// order of `cmGeneratorTarget::GetObjectSources`: the objects of the
+    /// precompiled header sources first, then the objects of the other sources.
+    fn append_objects(
+        &self,
+        sources: &mut Vec<Source>,
+        seen: &mut BTreeSet<BString>,
+        languages: &mut BTreeSet<BString>,
+        dependency: &ResolvedTarget,
+        trace: &Backtrace,
+    ) {
+        for group in &dependency.compile_groups {
+            if !languages.contains(&group.language) {
+                languages.insert(group.language.clone());
+            }
+        }
+        let objects = self
+            .pch_objects(dependency)
+            .into_iter()
+            .chain(dependency.compile_units.iter().map(|unit| &unit.object));
+        for object in objects {
+            let path = Lexical::new(self.build).append(object);
+            if seen.insert(path.clone()) {
+                sources.push(Source {
+                    path,
+                    trace: trace.clone(),
+                    generated: true,
+                    source_group: "Object Libraries".into(),
+                    compile: None,
+                });
+            }
+        }
+    }
+
+    /// Objects of the sources that build the precompiled headers of `target`.
+    ///
+    /// `cmLocalGenerator::AddPchDependencies` prepends each creator source with
+    /// `before=true`, so `GetObjectSources` lists them in reverse order.
+    pub(super) fn pch_objects(&self, target: &ResolvedTarget) -> Vec<&BString> {
+        let Some((graph, pch)) = self.result.graphs.iter().find_map(|graph| {
+            (graph.config == target.config)
+                .then(|| graph.pch_details.get(&target.id))
+                .flatten()
+                .map(|pch| (graph, pch))
+        }) else {
+            return Vec::new();
+        };
+        let steps = graph
+            .target_ids
+            .iter()
+            .position(|&id| id == target.id)
+            .and_then(|index| graph.targets.get(index))
+            .map_or(&[][..], |graph_target| graph_target.steps.as_slice());
+        pch.create
+            .iter()
+            .rev()
+            .filter(|create| !create.path.is_empty())
+            .filter_map(|create| {
+                steps.iter().find_map(|&step| match graph.steps.get(step) {
+                    Some(BuildStep::Compile { object, source, .. })
+                        if Lexical::new(self.build).append(source) == create.path =>
+                    {
+                        Some(object)
+                    }
+                    _ => None,
+                })
+            })
+            .collect()
+    }
+
+    fn pch_object_languages<'a>(
+        &'a self,
+        target: &'a ResolvedTarget,
+    ) -> Vec<(BString, &'a BString)> {
+        let Some((graph, pch)) = self.result.graphs.iter().find_map(|graph| {
+            (graph.config == target.config)
+                .then(|| graph.pch_details.get(&target.id))
+                .flatten()
+                .map(|pch| (graph, pch))
+        }) else {
+            return Vec::new();
+        };
+        let steps = graph
+            .target_ids
+            .iter()
+            .position(|&id| id == target.id)
+            .and_then(|index| graph.targets.get(index))
+            .map_or(&[][..], |graph_target| graph_target.steps.as_slice());
+        pch.create
+            .iter()
+            .rev()
+            .filter(|create| !create.path.is_empty())
+            .filter_map(|create| {
+                let group = target.compile_groups.get(create.group)?;
+                let object = steps.iter().find_map(|&step| match graph.steps.get(step) {
+                    Some(BuildStep::Compile { object, source, .. })
+                        if Lexical::new(self.build).append(source) == create.path =>
+                    {
+                        Some(object)
+                    }
+                    _ => None,
+                })?;
+                Some((Lexical::new(self.build).append(object), &group.language))
+            })
+            .collect()
+    }
 }
 
 struct SourceGroupMatcher {
@@ -1210,33 +1390,6 @@ fn default_source_group(path: &[u8]) -> BString {
         _ => "",
     }
     .into()
-}
-
-fn append_objects(
-    sources: &mut Vec<Source>,
-    seen: &mut BTreeSet<BString>,
-    languages: &mut BTreeSet<BString>,
-    build: &[u8],
-    dependency: &ResolvedTarget,
-    trace: &Backtrace,
-) {
-    for group in &dependency.compile_groups {
-        if !languages.contains(&group.language) {
-            languages.insert(group.language.clone());
-        }
-    }
-    for unit in &dependency.compile_units {
-        let path = Lexical::new(build).append(&unit.object);
-        if seen.insert(path.clone()) {
-            sources.push(Source {
-                path,
-                trace: trace.clone(),
-                generated: true,
-                source_group: "Object Libraries".into(),
-                compile: None,
-            });
-        }
-    }
 }
 
 fn add_rule(sources: &mut Vec<Source>, mut output: BString, trace: &Backtrace) {

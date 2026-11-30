@@ -951,6 +951,23 @@ impl<'a> Graph<'a> {
         }
     }
 
+    /// Ninja paths of the generated sources that create precompiled headers for
+    /// the target at `target_index` (excluding `REUSE_FROM` entries).
+    fn pch_create_sources(&self, target_index: usize) -> Vec<BString> {
+        self.input
+            .target_ids
+            .get(target_index)
+            .and_then(|id| self.input.pch_details.get(id))
+            .map(|pch| {
+                pch.create
+                    .iter()
+                    .filter(|source| !source.path.is_empty())
+                    .map(|source| self.node(&source.path))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub(crate) fn node(&self, value: &[u8]) -> BString {
         let value = self.commands.path(value);
         let relative = self
@@ -1559,16 +1576,29 @@ impl<'a> Graph<'a> {
                 | TargetKind::StaticLibrary
                 | TargetKind::ModuleLibrary
                 | TargetKind::UnknownLibrary => meta.artifact_outputs.clone(),
-                TargetKind::ObjectLibrary => target
-                    .steps
-                    .iter()
-                    .filter(|&&idx| {
-                        self.input.swift_actions.contains_key(&idx)
-                            || matches!(self.input.steps.get(idx), Some(BuildStep::Compile { .. }))
-                    })
-                    .filter_map(|&idx| self.steps.get(idx))
-                    .flat_map(|nodes| nodes.outputs.iter().cloned())
-                    .collect(),
+                TargetKind::ObjectLibrary => {
+                    let pch_sources = self.pch_create_sources(target_index);
+                    target
+                        .steps
+                        .iter()
+                        .filter(|&&idx| {
+                            self.input.swift_actions.contains_key(&idx)
+                                || matches!(
+                                    self.input.steps.get(idx),
+                                    Some(BuildStep::Compile {
+                                        source,
+                                        byproducts,
+                                        ..
+                                    }) if !(byproducts.is_empty()
+                                        && !pch_sources.is_empty()
+                                        && pch_sources.contains(&self.node(source)))
+                                )
+                        })
+                        .filter_map(|&idx| self.steps.get(idx))
+                        .flat_map(|nodes| nodes.outputs.iter())
+                        .cloned()
+                        .collect()
+                }
                 TargetKind::Utility | TargetKind::InterfaceLibrary | TargetKind::GlobalTarget => {
                     let utilities = &self.input.utility_steps;
                     let util_outputs: Vec<BString> = target

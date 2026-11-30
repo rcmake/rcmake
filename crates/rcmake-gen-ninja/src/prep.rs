@@ -9,7 +9,7 @@ use rcmake_host::{Follow, Host, path::to_native};
 use rcmake_model::{DirId, InstallKind, InstallRule, ProjectModel, TargetKind};
 use rcmake_resolve::{
     GenerationResult, InstallAction, InstallActionKind, InstallEntry, InstallManifest,
-    lower::lower_install_manifest, usage::UsageResolver,
+    lower::lower_install_manifest, target_depends::is_reserved_target, usage::UsageResolver,
 };
 
 use crate::generation_error;
@@ -854,8 +854,10 @@ fn collect_tests(
         let mut host = usage.host(dir);
         for (_, test) in model.dir_tests(dir) {
             let target = name(b"test_prep/", &test.name);
+            // `cmTestGenerator::EvaluateBuildDependencies` skips invalid and
+            // reserved target names.
             if !test.is_discovery()
-                && (test.name == "all"
+                && (is_reserved_target(&test.name)
                     || test.name.is_empty()
                     || !test
                         .name
@@ -884,14 +886,6 @@ fn collect_tests(
                     collect_ast_target_deps(
                         &ast.nodes, graph, model, dir, &context, &mut host, &mut deps,
                     )?;
-                    if let Some(dep) = graph.file_dependency(&value) {
-                        deps.insert(dep);
-                    } else if let Some(pos) = value.iter().position(|&byte| byte == b'=')
-                        && let Some(rhs) = value.get(pos + 1..)
-                        && let Some(dep) = graph.file_dependency(rhs)
-                    {
-                        deps.insert(dep);
-                    }
                 }
             }
             for input in &test.build_depends {
@@ -1018,16 +1012,6 @@ fn collect_ast_target_deps_inner(
                 | b"TARGET_FILE_BASE_NAME"
                 | b"TARGET_FILE_PREFIX"
                 | b"TARGET_FILE_SUFFIX" => {
-                    let sub_ast = rcmake_genex::GenexAst {
-                        nodes: vec![rcmake_genex::GenexNode::Expr(expr.clone())],
-                    };
-                    if let Ok((sub_val, _)) = evaluate(&sub_ast, context, host) {
-                        for item in list::split(&sub_val, list::Empty::Drop) {
-                            if let Some(dep) = graph.file_dependency(&item) {
-                                deps.insert(dep);
-                            }
-                        }
-                    }
                     if let Some(params) = &expr.params
                         && let Some(target_nodes) = params.first()
                     {
@@ -1549,6 +1533,123 @@ mod tests {
             Some(Vec::new()),
             "inactive $<$<BOOL:0>:$<TARGET_FILE:tool>> must not record dependency"
         );
+        Ok(())
+    }
+
+    /// CMake 4.5.1 (`cmTestGenerator::EvaluateBuildDependencies`) depends on the
+    /// targets of a test, never on an evaluated file such as the real name of
+    /// a versioned library, and skips tests named after reserved targets.
+    #[test]
+    fn test_prep_uses_target_artifacts_and_skips_reserved_names()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::collections::BTreeMap;
+        use std::path::Path;
+
+        use rcmake_base::BString;
+        use rcmake_diag::{Backtrace, PolicyMap};
+        use rcmake_model::{
+            DirId, ProjectModel, PropertyMap, Target, TargetKind, TargetOrigin, TestEntry, TestKind,
+        };
+        use rcmake_resolve::{
+            ArtifactSet, BuildGraph, BuildStep, GraphTarget, Invocation, LinkKind, LinkStep,
+        };
+
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/build".into());
+        for (name, value) in [
+            ("CMAKE_SYSTEM_NAME", "Darwin"),
+            ("CMAKE_SHARED_LIBRARY_PREFIX", "lib"),
+            ("CMAKE_SHARED_LIBRARY_SUFFIX", ".dylib"),
+        ] {
+            model
+                .dir_mut(DirId::ROOT)
+                .vars
+                .insert(name.into(), value.into());
+        }
+        let mut sh = Target::new(
+            "sh".into(),
+            TargetKind::SharedLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        sh.props.set("VERSION".into(), "1.2.3".into());
+        sh.props.set("SOVERSION".into(), "1".into());
+        let sh_id = model.add_target(sh)?;
+        let make_test = |name: &str, command: Vec<BString>| TestEntry {
+            name: name.into(),
+            dir: DirId::ROOT,
+            backtrace: Backtrace::default(),
+            command,
+            configurations: Vec::new(),
+            working_directory: None,
+            command_expand_lists: false,
+            old_style: false,
+            policies: PolicyMap::default(),
+            props: PropertyMap::default(),
+            build_depends: Vec::new(),
+            kind: TestKind::Single,
+        };
+        for reserved in ["help", "install", "clean", "ALL_BUILD", "ZERO_CHECK"] {
+            model.add_test(make_test(reserved, vec!["sh".into()]))?;
+        }
+        model.add_test(make_test(
+            "t1",
+            vec!["echo".into(), "$<TARGET_FILE:sh>".into()],
+        ))?;
+        model.add_test(make_test(
+            "t2",
+            vec!["echo".into(), "-DX=$<TARGET_FILE:sh>".into()],
+        ))?;
+
+        let input = BuildGraph {
+            steps: vec![BuildStep::Link {
+                inputs: Vec::new(),
+                implicit_inputs: Vec::new(),
+                step: LinkStep {
+                    kind: LinkKind::SharedLibrary,
+                    language: "C".into(),
+                    fragments: Vec::new(),
+                    output: "libsh.1.2.3.dylib".into(),
+                },
+                invocations: vec![Invocation::default()],
+            }],
+            targets: vec![GraphTarget {
+                name: "sh".into(),
+                steps: vec![0],
+                depends: Vec::new(),
+                in_all: true,
+            }],
+            target_ids: vec![sh_id],
+            ..BuildGraph::default()
+        };
+        let artifacts = ArtifactSet {
+            file: Some("/build/libsh.1.2.3.dylib".into()),
+            linker_file: Some("/build/libsh.dylib".into()),
+            ..ArtifactSet::default()
+        };
+        let artifact_map = BTreeMap::from([(b"sh".as_slice(), &artifacts)]);
+        let graph = super::Graph::new(&input, &artifact_map, Path::new("/build"), None)?;
+        let mut targets = super::Targets::new();
+        super::collect_tests(&graph, &model, &mut targets)?;
+        let mut failures = Vec::new();
+        let names: Vec<String> = targets.keys().map(ToString::to_string).collect();
+        if names != ["test_prep/t1", "test_prep/t2"] {
+            failures.push(format!("RC-D: reserved test names get edges: {names:?}"));
+        }
+        for test in ["test_prep/t1", "test_prep/t2"] {
+            let deps: Vec<String> = targets
+                .get(test.as_bytes())
+                .into_iter()
+                .flatten()
+                .map(ToString::to_string)
+                .collect();
+            if deps != ["libsh.dylib"] {
+                failures.push(format!("RC-A: {test} depends on {deps:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
         Ok(())
     }
 }

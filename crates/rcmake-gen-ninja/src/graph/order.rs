@@ -5,8 +5,17 @@ use rcmake_gen_common::GenError;
 use rcmake_model::TargetKind;
 use rcmake_resolve::BuildStep;
 
-use super::{Graph, OrderOnly, is_executable_symlink, is_library_symlink};
+use super::{Graph, OrderOnly, StepNodes, is_executable_symlink, is_library_symlink};
 use crate::generation_error;
+
+/// Whether `nodes` is the `CMakeFiles/<target>.util` edge of a utility target
+/// with `PRE_BUILD` or `POST_BUILD` commands.
+pub(super) fn is_util_output(nodes: &StepNodes<'_>) -> bool {
+    nodes
+        .outputs
+        .first()
+        .is_some_and(|output| output.ends_with(b".util"))
+}
 
 fn is_osx_content_copy(custom: &rcmake_resolve::CustomStep) -> bool {
     custom
@@ -166,12 +175,17 @@ impl Graph<'_> {
                     && self.producers.get(alias) != Some(&index)
                     && let Some(nodes) = self.steps.get_mut(index)
                 {
+                    // A `.util` edge lists its target dependencies as explicit
+                    // inputs and has no order-only inputs
+                    // (`cmNinjaUtilityTargetGenerator::WriteUtilBuildStatements`).
                     if self.input.utility_steps.contains(&index) {
-                        nodes
-                            .order_only
-                            .push(OrderOnly::TargetClosure(Cow::Borrowed(dependencies)));
-                        self.order_only_alias_bytes =
-                            self.order_only_alias_bytes.saturating_add(alias_bytes);
+                        if !is_util_output(nodes) {
+                            nodes
+                                .order_only
+                                .push(OrderOnly::TargetClosure(Cow::Borrowed(dependencies)));
+                            self.order_only_alias_bytes =
+                                self.order_only_alias_bytes.saturating_add(alias_bytes);
+                        }
                     } else if matches!(step, BuildStep::Link { .. }) || nodes.link {
                         nodes
                             .order_only
@@ -193,24 +207,31 @@ impl Graph<'_> {
                     self.order_only_alias_bytes =
                         self.order_only_alias_bytes.saturating_add(alias_bytes);
                 }
-                nodes.order_only.extend(
-                    target
-                        .steps
-                        .iter()
-                        .copied()
-                        .filter(|&index| {
-                            index != producer
-                                && !matches!(
-                                    self.input.steps.get(index),
-                                    Some(
-                                        BuildStep::Compile { .. }
-                                            | BuildStep::Scan { .. }
-                                            | BuildStep::Collate { .. }
+                // A link edge orders only after target dependencies and linked
+                // library symlinks, never after the target's own custom outputs
+                // (`cmNinjaNormalTargetGenerator::WriteLinkStatement`).
+                let link = nodes.link
+                    || matches!(self.input.steps.get(producer), Some(BuildStep::Link { .. }));
+                if !link {
+                    nodes.order_only.extend(
+                        target
+                            .steps
+                            .iter()
+                            .copied()
+                            .filter(|&index| {
+                                index != producer
+                                    && !matches!(
+                                        self.input.steps.get(index),
+                                        Some(
+                                            BuildStep::Compile { .. }
+                                                | BuildStep::Scan { .. }
+                                                | BuildStep::Collate { .. }
+                                        )
                                     )
-                                )
-                        })
-                        .map(OrderOnly::StepOutputs),
-                );
+                            })
+                            .map(OrderOnly::StepOutputs),
+                    );
+                }
             }
         }
         Ok(())

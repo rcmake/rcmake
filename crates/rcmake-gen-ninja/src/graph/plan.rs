@@ -6,6 +6,7 @@ use rcmake_gen_common::{GenError, export::ModuleExportJob};
 use rcmake_model::TargetKind;
 use rcmake_resolve::{BuildStep, DependInfo, LinkFragmentRole, LinkKind, progress};
 
+use super::order::is_util_output;
 use super::{Graph, StepNodes, is_executable_symlink, is_library_symlink};
 use crate::response::{COMPILE_MSVC, Response};
 
@@ -563,11 +564,8 @@ impl<'a> Graph<'a> {
                     .comment
                     .as_deref()
                     .is_some_and(|comment| comment.starts_with(b"Copying OS X Content "));
-                let is_util_output = self.input.utility_steps.contains(&step_index)
-                    && nodes
-                        .outputs
-                        .first()
-                        .is_some_and(|output| output.ends_with(b".util"));
+                let is_util_output =
+                    self.input.utility_steps.contains(&step_index) && is_util_output(nodes);
                 let pch_provider = self.input.pch_pdb_provider_outputs.get(&step_index);
                 let resolved = custom
                     .depends
@@ -613,7 +611,10 @@ impl<'a> Graph<'a> {
                 // A target without a file only orders the command, as in CMake.
                 let (targets, files): (Vec<_>, Vec<_>) =
                     resolved.into_iter().partition(|input| input.target_only);
-                let inputs = files.into_iter().map(|input| input.node).collect();
+                let mut inputs: Vec<BString> = files.into_iter().map(|input| input.node).collect();
+                if is_util_output {
+                    self.extend_util_inputs(step_index, &mut inputs);
+                }
                 let rule = if lib_symlink {
                     b"CMAKE_SYMLINK_LIBRARY".as_slice()
                 } else if exe_symlink {
@@ -633,7 +634,9 @@ impl<'a> Graph<'a> {
                 {
                     plan.bind(b"restat", b"1".as_slice());
                 }
-                plan.order_only = targets.into_iter().map(|input| input.node).collect();
+                if !is_util_output {
+                    plan.order_only = targets.into_iter().map(|input| input.node).collect();
+                }
                 if let Some(outputs) = pch_provider {
                     plan.implicit_inputs.push(Self::pch_provider_node(nodes));
                     plan.order_only
@@ -748,6 +751,33 @@ impl<'a> Graph<'a> {
             }
         };
         Ok(plan)
+    }
+
+    /// Append the sorted artifacts of the direct target dependencies of the
+    /// utility target that owns the `.util` step at `step_index`
+    /// (`cmGlobalNinjaGenerator::AppendTargetDepends` with
+    /// `DependOnTargetArtifact`). CMake makes them explicit inputs.
+    fn extend_util_inputs(&self, step_index: usize, inputs: &mut Vec<BString>) {
+        let Some(target) = self
+            .step_owner
+            .get(&step_index)
+            .and_then(|&owner| self.input.targets.get(owner))
+        else {
+            return;
+        };
+        let mut artifacts: Vec<&BString> = target
+            .depends
+            .iter()
+            .filter_map(|&dep| self.target_meta.get(dep))
+            .flat_map(|meta| &meta.artifact_outputs)
+            .collect();
+        artifacts.sort();
+        artifacts.dedup();
+        for artifact in artifacts {
+            if !inputs.contains(artifact) {
+                inputs.push(artifact.clone());
+            }
+        }
     }
 
     fn is_absolute_library_fragment(&self, token: &[u8]) -> bool {
