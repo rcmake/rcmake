@@ -487,6 +487,31 @@ pub(crate) fn resolve_target<'a>(
             scan: false,
         });
     }
+    if let Some(flavor) = flavor {
+        // The object names of all object sources must be known before a
+        // source with a shared object name gets its long name.
+        let shared = ide::SharedObjectNames::new(
+            resolved
+                .compile_units
+                .iter()
+                .map(|unit| unit.source.value.as_slice()),
+        );
+        for unit in &mut resolved.compile_units {
+            if shared.contains(&unit.source.value) {
+                unit.object = lower::build_relative(
+                    model,
+                    &ide::unique_object_path(
+                        model,
+                        target,
+                        &ctx.config,
+                        &unit.source.value,
+                        flavor,
+                        &shared,
+                    ),
+                );
+            }
+        }
+    }
     resolved.compile_groups = groups.into_values().collect();
     if let Some(ide) = ide_compile {
         ide.finish(&mut resolved, model, target, paths, &inputs, &members)?;
@@ -569,6 +594,16 @@ fn ide_artifacts(
         ..Default::default()
     });
     facts.collect_properties(usage, target, id, ctx, flavor)?;
+    if flavor == ide::IdeFlavor::VisualStudio {
+        facts.compile_pdb = lower::artifacts::ide_compile_pdb(
+            model,
+            target,
+            id,
+            &ctx.config,
+            usage,
+            (&facts.naming.prefix, &facts.naming.dir),
+        )?;
+    }
     Ok((artifacts, facts))
 }
 

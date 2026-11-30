@@ -1598,6 +1598,97 @@ fn visual_studio_link_libraries_are_relative_with_standard_libraries() -> TestRe
     Ok(())
 }
 
+/// `cmLocalGenerator::GetTargetFlags` keeps `CMAKE_<LANG>_CREATE_WIN32_EXE` and
+/// the `LINK_FLAGS` property in separate link flag entries. The module
+/// definition flag (`AppendModuleDefinitionFlag`) ends the last entry, with a
+/// path relative to the target binary directory.
+#[test]
+fn visual_studio_link_flags_keep_creation_flags_and_module_definition_apart() -> TestResult {
+    let host = PureHost::default();
+    let build = Path::new("/build");
+    let (mut model, mut result) = fixture(Path::new("/src"), build)?;
+    model.generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
+    let root = model.dir_mut(DirId::ROOT);
+    for (name, value) in [
+        ("CMAKE_EXE_LINKER_FLAGS", "/machine:x64"),
+        ("CMAKE_C_CREATE_WIN32_EXE", "/subsystem:windows"),
+        ("CMAKE_C_CREATE_CONSOLE_EXE", "/subsystem:console"),
+        ("CMAKE_C_LINK_DEF_FILE_FLAG", "/DEF:"),
+    ] {
+        root.vars.insert(name.into(), value.into());
+    }
+    let app = model
+        .find_target(DirId::ROOT, b"app")
+        .ok_or("missing app")?;
+    let raw = model.target_mut(app).ok_or("missing app")?;
+    for (name, value) in [
+        ("WIN32_EXECUTABLE", "ON"),
+        ("LINK_FLAGS", "/ENTRY:mainCRTStartup"),
+        ("ENABLE_EXPORTS", "ON"),
+    ] {
+        raw.props.set(name.into(), value.into());
+    }
+    result.configs = vec![rcmake_genex::ConfigId("Debug".into())];
+    for target in &mut result.targets {
+        target.config.0 = "Debug".into();
+    }
+    let target = result
+        .targets
+        .iter_mut()
+        .find(|target| target.id == app)
+        .ok_or("missing resolved app")?;
+    target.ide = Some(Box::new(rcmake_resolve::ide::IdeFacts {
+        sources: vec![rcmake_resolve::ide::IdeSource {
+            path: "/build/app exports.def".into(),
+            kind: rcmake_resolve::ide::IdeSourceKind::Other,
+            group: BString::default(),
+            generated: true,
+            excluded_configs: Vec::new(),
+            file_set: None,
+            package_location: None,
+            skip_precompile_headers: false,
+            compile: None,
+        }],
+        ..Default::default()
+    }));
+
+    write(&host, &build.join(API_DIR).join("query/codemodel-v2"), b"")?;
+    write_replies(&model, &result, &host, build)?;
+    let reply = build.join(API_DIR).join("reply");
+    let (_, index) = index(&host, &reply)?;
+    let codemodel = follow(&host, &reply, get(get(&index, "reply"), "codemodel-v2"))?;
+    let config = entry(get(&codemodel, "configurations"), "name", "Debug");
+    let reference = items(get(config, "targets"))
+        .iter()
+        .find(|target| get(target, "name") == &Value::string("app"))
+        .ok_or("missing app target")?;
+    let app_reply = follow(&host, &reply, reference)?;
+    let fragments = items(get(get(&app_reply, "link"), "commandFragments"));
+    let flags: Vec<&[u8]> = fragments
+        .iter()
+        .filter(|fragment| string(get(fragment, "role")) == b"flags")
+        .map(|fragment| string(get(fragment, "fragment")))
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            b"/machine:x64".as_slice(),
+            b"/subsystem:windows",
+            b"/ENTRY:mainCRTStartup",
+            br#"/DEF:"app exports.def""#,
+        ]
+    );
+    // CMake gives these flag fragments no backtrace.
+    assert!(
+        fragments
+            .iter()
+            .filter(|fragment| string(get(fragment, "role")) == b"flags")
+            .all(|fragment| fields(fragment).get(b"backtrace".as_slice()).is_none()),
+        "{fragments:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn xcode_codemodel_sorts_generator_targets_and_matches_their_details() -> TestResult {
     let host = PureHost::default();

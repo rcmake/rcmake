@@ -156,6 +156,8 @@ pub(crate) struct Config {
     pub(crate) events: [Vec<Rule>; 3],
     pub(crate) dir: String,
     pub(crate) int_dir: String,
+    /// The compiler program database of `ProgramDataBaseFileName`, if any.
+    pub(crate) compile_pdb: Option<String>,
     pub(crate) name: String,
     pub(crate) extension: String,
     pub(crate) gui: bool,
@@ -333,6 +335,10 @@ impl<'a> Context<'a> {
                 .and_then(|fact| fact.artifacts.object_dir.as_ref())
                 .map(|dir| absolute(&self.settings.bin, &string(dir)))
                 .unwrap_or_else(|| intermediate(self.project, name));
+            config.compile_pdb = fact
+                .and_then(|fact| fact.ide.as_deref())
+                .and_then(|ide| ide.compile_pdb.as_ref())
+                .map(|pdb| absolute(&self.settings.bin, &string(pdb)));
             if let Some(target) = target {
                 config.gui = target
                     .props

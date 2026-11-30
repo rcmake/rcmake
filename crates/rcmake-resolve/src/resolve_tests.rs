@@ -13,6 +13,7 @@ mod parity;
 mod runtime_paths;
 mod rust;
 mod target_depends;
+mod visual_studio;
 mod wave7b;
 
 use std::path::Path;

@@ -944,6 +944,26 @@ impl FileApi<'_, '_> {
                     ])
                 }));
                 post_flags = extra_post_flags;
+                // `cmLocalGenerator::AppendModuleDefinitionFlag` ends the last
+                // flags entry. The link line computer makes the path relative.
+                if let Some(definition) =
+                    rcmake_resolve::lower::module_definition_file(self.model, raw, target)
+                {
+                    let cur_bin = &target.metadata.binary_dir;
+                    let path = if matches!(self.generator(), Some(GeneratorKind::VisualStudio(_))) {
+                        self.vs_library_fragment(&definition.file, cur_bin)
+                    } else {
+                        self.relative_to_cur_bin(&definition.file, cur_bin)
+                    };
+                    let flag = BString::from([definition.flag.as_slice(), &path].concat());
+                    match post_flags.last_mut() {
+                        Some(last) => {
+                            last.push(b' ');
+                            last.extend_from_slice(&flag);
+                        }
+                        None => post_flags.push(flag),
+                    }
+                }
             }
             let framework_flags: Vec<_> = link
                 .fragments

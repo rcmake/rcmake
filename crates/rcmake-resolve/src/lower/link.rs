@@ -121,11 +121,17 @@ fn win32_executable(
     }
 }
 
+/// Return the `CMAKE_<LANG>_CREATE_WIN32_EXE` or `CMAKE_<LANG>_CREATE_CONSOLE_EXE`
+/// flags of an executable.
+///
+/// `cmLocalGenerator::GetTargetFlags` keeps these flags in their own link
+/// flag entry, before the entry of [`executable_extra_flags`]. The File API
+/// codemodel thus shows them as a separate `flags` fragment.
 #[expect(
     clippy::too_many_arguments,
-    reason = "Executable extra-flag resolution evaluates WIN32_EXECUTABLE per target, config, and language."
+    reason = "WIN32_EXECUTABLE is evaluated per target, config, and language."
 )]
-fn executable_extra_flags(
+fn executable_creation_flags(
     model: &ProjectModel,
     target_id: Option<TargetId>,
     target: &Target,
@@ -135,7 +141,7 @@ fn executable_extra_flags(
     policy_181_new: bool,
     usage: Option<&mut UsageResolver<'_>>,
 ) -> Result<BString, ResolveError> {
-    let mut extra = BString::default();
+    let mut flags = BString::default();
     let form = if win32_executable(model, target_id, target, config, language, usage)? {
         b"_CREATE_WIN32_EXE".as_slice()
     } else {
@@ -147,8 +153,22 @@ fn executable_extra_flags(
         } else {
             wrapper.driver_flags(value)
         };
-        append_flag(&mut extra, &parsed);
+        append_flag(&mut flags, &parsed);
     }
+    Ok(flags)
+}
+
+/// Return the executable link flags of `cmLocalGenerator::GetTargetFlags`
+/// after the creation flags: the export flags, the `BUILD_SHARED_LIBS` flags,
+/// and the `LINK_FLAGS[_<CONFIG>]` target properties.
+fn executable_extra_flags(
+    model: &ProjectModel,
+    target: &Target,
+    config: &ConfigId,
+    language: &[u8],
+    wrapper: &LinkerDriver<'_>,
+) -> BString {
+    let mut extra = BString::default();
     let exports = target
         .props
         .get(b"ENABLE_EXPORTS")
@@ -200,7 +220,7 @@ fn executable_extra_flags(
     {
         append_flag(&mut extra, &wrapper.driver_flags(value));
     }
-    Ok(extra)
+    extra
 }
 
 /// Return effective `POSITION_INDEPENDENT_CODE` for `target`, checking the
@@ -255,6 +275,93 @@ fn effective_position_independent(
         }
     }
     None
+}
+
+/// The module definition (`.def`) file of a linked target, as
+/// `cmGeneratorTarget::GetModuleDefinitionInfo` finds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleDefinition {
+    /// `CMAKE_<LANG>_LINK_DEF_FILE_FLAG`, or `CMAKE_LINK_DEF_FILE_FLAG`.
+    pub flag: BString,
+    /// Absolute path of the `.def` file.
+    pub file: BString,
+}
+
+/// Return the module definition file of `resolved` and its link flag.
+///
+/// This is the input of `cmLocalGenerator::AppendModuleDefinitionFlag`. Only
+/// a shared library, a module library, or an executable with
+/// `ENABLE_EXPORTS` has a module definition file. The `.def` sources come
+/// from the IDE facts of `resolved`. Sources with `HEADER_FILE_ONLY`, and
+/// sources that the configuration does not build, are not used. With one
+/// `.def` source, the file is that source. With more than one `.def` source,
+/// or with `WINDOWS_EXPORT_ALL_SYMBOLS`, CMake generates `exports.def` in the
+/// object directory of the target. The result is `None` when the target has
+/// no file, when the target has no IDE facts, or when no flag variable is
+/// defined.
+#[must_use]
+pub fn module_definition_file(
+    model: &ProjectModel,
+    target: &Target,
+    resolved: &ResolvedTarget,
+) -> Option<ModuleDefinition> {
+    let eligible = match target.kind {
+        TargetKind::SharedLibrary | TargetKind::ModuleLibrary => true,
+        TargetKind::Executable => target
+            .props
+            .get(b"ENABLE_EXPORTS")
+            .is_some_and(|value| truth::is_on(value)),
+        _ => false,
+    };
+    let link = resolved.link.as_ref()?;
+    let ide = resolved.ide.as_ref()?;
+    if !eligible {
+        return None;
+    }
+    let sources = ide
+        .sources
+        .iter()
+        .filter(|source| {
+            matches!(source.kind, crate::ide::IdeSourceKind::Other)
+                && source
+                    .path
+                    .last_chunk::<4>()
+                    .is_some_and(|suffix| suffix.eq_ignore_ascii_case(b".def"))
+                && !source
+                    .excluded_configs
+                    .iter()
+                    .any(|config| config.as_slice() == resolved.config.0.as_slice())
+        })
+        .map(|source| &source.path)
+        .collect::<Vec<_>>();
+    let export_all = definition(
+        model,
+        target.dir,
+        b"CMAKE_SUPPORT_WINDOWS_EXPORT_ALL_SYMBOLS",
+    )
+    .is_some_and(|value| truth::is_on(value))
+        && target
+            .props
+            .get(b"WINDOWS_EXPORT_ALL_SYMBOLS")
+            .is_some_and(|value| truth::is_on(value));
+    let file = if export_all || sources.len() > 1 {
+        let flavor = crate::ide::IdeFlavor::from_model(model)?;
+        let dir = crate::ide::object_directory(model, target, &resolved.config, flavor);
+        join(&dir, b"exports.def")
+    } else {
+        (*sources.first()?).clone()
+    };
+    let language = link.language.as_slice();
+    let flag = definition(
+        model,
+        target.dir,
+        &[b"CMAKE_", language, b"_LINK_DEF_FILE_FLAG"].concat(),
+    )
+    .or_else(|| definition(model, target.dir, b"CMAKE_LINK_DEF_FILE_FLAG"))?;
+    Some(ModuleDefinition {
+        flag: flag.clone(),
+        file,
+    })
 }
 
 /// Return the untagged flag fragments before link options, post-option flag
@@ -452,6 +559,7 @@ fn link_step_flags(
         LinkKind::SharedLibrary | LinkKind::ModuleLibrary => language != b"Swift" || split_swift,
         LinkKind::StaticArchive => language != b"Swift",
     };
+    // `AddTargetTypeLinkerFlags` and `AddPerLanguageLinkFlags` are two entries.
     let mut linker_flags = BString::default();
     if include_linker_flags {
         let base = [b"CMAKE_", kind.flag_class(), b"_LINKER_FLAGS"].concat();
@@ -462,18 +570,20 @@ fn link_step_flags(
             }
         }
     }
+    push_non_empty(&mut flags, &linker_flags);
     if policy_new(210) {
+        let mut language_link_flags = BString::default();
         let base = [b"CMAKE_", language, b"_LINK_FLAGS"].concat();
         let configured = [base.as_slice(), b"_", &config.0.to_ascii_uppercase()].concat();
         for key in [&base, &configured] {
             if let Some(value) = definition(model, target.dir, key) {
-                append_flag(&mut linker_flags, &wrapper.flag_string(value)?);
+                append_flag(&mut language_link_flags, &wrapper.flag_string(value)?);
             }
         }
+        push_non_empty(&mut flags, &language_link_flags);
     }
-    push_non_empty(&mut flags, &linker_flags);
     if kind == LinkKind::Executable {
-        let extra = executable_extra_flags(
+        let creation = executable_creation_flags(
             model,
             Some(target_id),
             target,
@@ -483,6 +593,8 @@ fn link_step_flags(
             policy_new(181),
             usage.as_deref_mut(),
         )?;
+        push_non_empty(&mut flags, &creation);
+        let extra = executable_extra_flags(model, target, config, language, &wrapper);
         // CMake checks `!extraFlags.empty()` before trimming, so `BUILD_SHARED_LIBS=ON`
         // with no other extra flags emits `{"fragment": "", "role": "flags"}`.
         if !extra.is_empty() {
@@ -706,7 +818,7 @@ pub(super) fn link(
         }
     }
     if kind == LinkKind::Executable {
-        flags.push(executable_extra_flags(
+        flags.push(executable_creation_flags(
             model,
             Some(resolved.id),
             target,
@@ -716,6 +828,9 @@ pub(super) fn link(
             policy_new(181),
             Some(usage),
         )?);
+        flags.push(executable_extra_flags(
+            model, target, config, language, &wrapper,
+        ));
     } else {
         let raw_flags = kind.target_flags_property();
         flags.extend(

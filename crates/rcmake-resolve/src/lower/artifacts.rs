@@ -170,6 +170,144 @@ pub(super) fn compile_pdb_path(
     Ok(dir)
 }
 
+/// Return the absolute path of the compiler program database that a Visual
+/// Studio project names in `ProgramDataBaseFileName`, or `None` when the
+/// project does not name one.
+///
+/// This is `cmGeneratorTarget::GetCompilePDBPath`. The file name comes from
+/// `COMPILE_PDB_NAME_<CONFIG>` or `COMPILE_PDB_NAME`, with `prefix` and
+/// `.pdb` added. A target that shares its precompiled header
+/// (`PRECOMPILE_HEADERS_REUSE_FROM`) uses the name of the target that makes
+/// the header. The directory is `cmGeneratorTarget::ComputePDBOutputDir` for
+/// `COMPILE_PDB`. Without a directory, a target that has well-defined output
+/// files uses its linker PDB directory. CMake writes no file name when the
+/// path is only a directory. `output_dir` is the absolute output directory of
+/// the target, for the `PDB` default.
+pub(crate) fn ide_compile_pdb(
+    model: &ProjectModel,
+    target: &Target,
+    id: TargetId,
+    config: &ConfigId,
+    usage: &mut UsageResolver<'_>,
+    (prefix, output_dir): (&[u8], &[u8]),
+) -> Result<Option<BString>, ResolveError> {
+    if !matches!(
+        target.kind,
+        TargetKind::Executable
+            | TargetKind::StaticLibrary
+            | TargetKind::SharedLibrary
+            | TargetKind::ModuleLibrary
+            | TargetKind::ObjectLibrary
+    ) {
+        return Ok(None);
+    }
+    let ctx = rcmake_genex::EvalContext {
+        config: config.clone(),
+        ..Default::default()
+    };
+    let upper = config.0.to_ascii_uppercase();
+    let reuse = target
+        .props
+        .get(b"PRECOMPILE_HEADERS_REUSE_FROM")
+        .and_then(|name| model.find_target(target.dir, name))
+        .filter(|&owner| owner != id)
+        .and_then(|owner| model.target(owner).map(|target| (owner, target)));
+    let pch_reused = |owner_id: TargetId, owner: &Target| {
+        !owner
+            .usage
+            .entries(rcmake_model::UsageField::PrecompileHeaders)
+            .is_empty()
+            && model.targets().any(|(_, candidate)| {
+                candidate
+                    .props
+                    .get(b"PRECOMPILE_HEADERS_REUSE_FROM")
+                    .is_some_and(|name| model.find_target(candidate.dir, name) == Some(owner_id))
+            })
+    };
+    // `GetCompilePDBName`: the target that makes the header gives the name.
+    let (owner_id, owner) = reuse.unwrap_or((id, target));
+    let mut name = None;
+    for key in [
+        [b"COMPILE_PDB_NAME_".as_slice(), &upper].concat(),
+        b"COMPILE_PDB_NAME".to_vec(),
+    ] {
+        if let Some(value) = owner.props.get(&key).filter(|value| !value.is_empty()) {
+            name = Some(usage.eval_ide_property(owner_id, &key, value, &ctx)?);
+            break;
+        }
+    }
+    let owner_prefix = if reuse.is_some() {
+        b"".as_slice()
+    } else {
+        prefix
+    };
+    let shares_pch = reuse.is_some() || pch_reused(owner_id, owner);
+    let name = name
+        .or_else(|| shares_pch.then(|| owner.name.clone()))
+        .map(|name| BString::from([owner_prefix, name.as_slice(), b".pdb"].concat()));
+    let shares_pch = reuse.is_some() || pch_reused(id, target);
+    let mut dir = pdb_output_dir(model, target, id, config, usage, b"COMPILE_PDB")?;
+    if dir.is_none() && shares_pch {
+        dir = Some(join(
+            &model.dir(DirId::ROOT).binary_dir,
+            &cmf_support_dir(model, target),
+        ));
+    }
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    if dir.is_none() && target.kind != TargetKind::ObjectLibrary {
+        dir = Some(
+            pdb_output_dir(model, target, id, config, usage, b"PDB")?
+                .unwrap_or_else(|| output_dir.into()),
+        );
+    }
+    Ok(Some(match dir {
+        Some(dir) if !dir.is_empty() => join(&dir, &name),
+        _ => name,
+    }))
+}
+
+/// `cmGeneratorTarget::ComputePDBOutputDir` for the `<kind>_OUTPUT_DIRECTORY`
+/// properties, without the fallback directories. A Visual Studio generator
+/// adds the configuration subdirectory, except for a `_<CONFIG>` property and
+/// for a value that a generator expression changes.
+fn pdb_output_dir(
+    model: &ProjectModel,
+    target: &Target,
+    id: TargetId,
+    config: &ConfigId,
+    usage: &mut UsageResolver<'_>,
+    kind: &[u8],
+) -> Result<Option<BString>, ResolveError> {
+    let ctx = rcmake_genex::EvalContext {
+        config: config.clone(),
+        ..Default::default()
+    };
+    let base = [kind, b"_OUTPUT_DIRECTORY"].concat();
+    let configured = [base.as_slice(), b"_", &config.0.to_ascii_uppercase()].concat();
+    let (out, append_config) = if let Some(value) = target.props.get(&configured) {
+        (
+            usage.eval_ide_property(id, &configured, value, &ctx)?,
+            false,
+        )
+    } else if let Some(value) = target.props.get(&base) {
+        let out = usage.eval_ide_property(id, &base, value, &ctx)?;
+        let same = out == *value;
+        (out, same)
+    } else {
+        return Ok(None);
+    };
+    if out.is_empty() {
+        return Ok(None);
+    }
+    let mut dir = crate::sources::absolute_path(&model.dir(target.dir).binary_dir, &out);
+    if append_config && multi_config(model) && !config.0.is_empty() {
+        dir = join(&dir, &config.0);
+    }
+    Ok(Some(dir))
+}
+
 pub(crate) fn is_darwin(model: &ProjectModel, dir: DirId) -> bool {
     if let Some(system) = definition(model, dir, b"CMAKE_SYSTEM_NAME") {
         return matches!(
@@ -568,6 +706,33 @@ pub fn object_path(
         shorten_object_name(model, target, &dir, name, suffix)
     };
     join(&dir, &name)
+}
+
+/// Return the long object name of `source` that the Visual Studio generator
+/// uses when other sources of the target have the same short object name.
+///
+/// This is `cmLocalGenerator::GetObjectFileNameWithoutTarget`: the path of
+/// the source relative to the source or binary directory, made safe with
+/// `CreateSafeObjectFileName`, with the source extension kept and `suffix`
+/// added. A name that makes the path in `object_dir` too long gets the
+/// `CMAKE_OBJECT_PATH_MAX` hash form. `object_dir` is the absolute object
+/// directory.
+pub(crate) fn long_object_name(
+    model: &ProjectModel,
+    target: &Target,
+    object_dir: &[u8],
+    source: &[u8],
+    suffix: &[u8],
+) -> BString {
+    let (name, suffix) =
+        object_name_with_language_suffix(model, target, source, false, None, suffix);
+    shorten_object_name(
+        model,
+        target,
+        &build_relative(model, object_dir),
+        name,
+        suffix,
+    )
 }
 
 fn object_path_max(model: &ProjectModel, target: &Target) -> Option<usize> {

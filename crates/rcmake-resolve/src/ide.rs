@@ -75,6 +75,9 @@ pub struct IdeFacts {
     pub pch: Vec<IdePch>,
     /// Generated unity batch files and their original member sources for this configuration.
     pub unity_files: Vec<IdeUnityFile>,
+    /// Visual Studio: absolute path of the compiler program database
+    /// (`cmGeneratorTarget::GetCompilePDBPath`), when the target names one.
+    pub compile_pdb: Option<BString>,
 }
 
 /// One generated unity source batch and the original target sources it includes.
@@ -376,6 +379,77 @@ pub(crate) fn object_path(
         &object_directory(model, target, config, flavor),
         &[name, suffix].concat(),
     )
+}
+
+/// The Visual Studio object names that two or more object sources of one
+/// target share.
+///
+/// `cmLocalVisualStudioGenerator::ComputeObjectFilenames` counts the object
+/// name `<file name without last extension>.obj` of each object source.
+/// Windows file names are not case sensitive, so the count ignores case. Each
+/// source with a shared name gets a long object name instead (see
+/// [`unique_object_path`]). For example, `a/xml.cpp` and `b/xml.cpp` both have
+/// the name `xml.obj`, so they get `a/xml.cpp.obj` and `b/xml.cpp.obj`.
+#[derive(Debug, Default)]
+pub(crate) struct SharedObjectNames(std::collections::HashSet<BString>);
+
+impl SharedObjectNames {
+    /// Count the object names of `sources`. A source that is two times in
+    /// `sources` is counted one time.
+    pub(crate) fn new<'a>(sources: impl IntoIterator<Item = &'a [u8]>) -> Self {
+        let unique = sources.into_iter().collect::<IndexSet<_>>();
+        let mut counts = IndexMap::<BString, usize>::new();
+        for source in unique {
+            *counts.entry(Self::key(source)).or_default() += 1;
+        }
+        Self(
+            counts
+                .into_iter()
+                .filter(|(_, count)| *count > 1)
+                .map(|(name, _)| name)
+                .collect(),
+        )
+    }
+
+    /// Return whether another source of the target has the object name of `source`.
+    pub(crate) fn contains(&self, source: &[u8]) -> bool {
+        !self.0.is_empty() && self.0.contains(&Self::key(source))
+    }
+
+    fn key(source: &[u8]) -> BString {
+        let (name, _) = Lexical::new(source).stem_extension(true);
+        [name.to_ascii_lowercase().as_slice(), b".obj"]
+            .concat()
+            .into()
+    }
+}
+
+/// Return the absolute object path of `source` for `flavor`, with the Visual
+/// Studio rule for object names that other sources share.
+///
+/// Visual Studio gives a source whose object name is in `shared` the object
+/// name of `cmLocalGenerator::GetObjectFileNameWithoutTarget`: the path of the
+/// source relative to the source or binary directory, with `../` replaced by
+/// `__/`, and the source extension kept. The Visual Studio project names this
+/// object file in the `ObjectFileName` of the source. Other sources, the short
+/// object path strategy, and Xcode use [`object_path`].
+pub(crate) fn unique_object_path(
+    model: &ProjectModel,
+    target: &Target,
+    config: &ConfigId,
+    source: &[u8],
+    flavor: IdeFlavor,
+    shared: &SharedObjectNames,
+) -> BString {
+    if flavor != IdeFlavor::VisualStudio
+        || lower::short_object_paths(model)
+        || !shared.contains(source)
+    {
+        return object_path(model, target, config, source, flavor);
+    }
+    let dir = object_directory(model, target, config, flavor);
+    let name = lower::artifacts::long_object_name(model, target, &dir, source, b".obj");
+    absolute_path(&dir, &name)
 }
 
 impl IdeFacts {

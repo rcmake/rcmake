@@ -1026,7 +1026,7 @@ impl UsageResolver<'_> {
                 ));
             }
         }
-        let mut files = unity
+        let object_sources = unity
             .into_iter()
             .flat_map(|plan| plan.files.keys())
             .map(|path| (path.clone(), true))
@@ -1054,9 +1054,23 @@ impl UsageResolver<'_> {
                     && (*explicit_language
                         || lower::source_language(self.model, target, source).is_some())
             })
-            .map(|(source, _)| {
+            .map(|(source, _)| source)
+            .collect::<Vec<_>>();
+        // Visual Studio gives sources with a shared object name a long name.
+        let shared = if self.ide.is_some() {
+            crate::ide::SharedObjectNames::new(
+                object_sources.iter().map(|source| source.as_slice()),
+            )
+        } else {
+            crate::ide::SharedObjectNames::default()
+        };
+        let mut files = object_sources
+            .into_iter()
+            .map(|source| {
                 if let Some(flavor) = self.ide {
-                    return crate::ide::object_path(self.model, target, config, &source, flavor);
+                    return crate::ide::unique_object_path(
+                        self.model, target, config, &source, flavor, &shared,
+                    );
                 }
                 let object = unity.and_then(|plan| plan.files.get(&source)).map_or_else(
                     || lower::object_path(self.model, target, config, &source),

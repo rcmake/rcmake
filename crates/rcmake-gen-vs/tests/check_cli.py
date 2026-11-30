@@ -140,7 +140,8 @@ def check_projects(tree, version):
     refs = {entry.get("Include") for entry in app.findall("./m:ItemGroup/m:ProjectReference", NS)}
     assert {"objects.vcxproj", "headers.vcxproj"} <= refs
     objects = project(tree, "objects")
-    assert item(objects, "ClCompile", "object.c").find("m:ObjectFileName", NS) is not None
+    # CMake names an object file only for a source whose object name is not the default.
+    assert item(objects, "ClCompile", "object.c").find("m:ObjectFileName", NS) is None
     assert objects.find("./m:Target[@DependsOnTargets='ClCompile']", NS) is not None
     assert item(project(tree, "headers"), "None", "api.h") is not None
     assert not (tree / "unused.vcxproj").exists()

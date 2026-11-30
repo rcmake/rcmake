@@ -244,6 +244,9 @@ pub(crate) fn render(ctx: &Context<'_>, plan: &Plan) -> String {
         ) {
             xml.text("ObjectFileName", &[], object_file_name(ctx, name));
         }
+        if let Some(pdb) = &config.compile_pdb {
+            xml.text("ProgramDataBaseFileName", &[], &msbuild(&windows(pdb)));
+        }
         xml.end();
         xml.start("ResourceCompile", &[]);
         config.resource.write(&mut xml);
@@ -453,7 +456,13 @@ fn write_items(
             if let Some(rule) = &config.rule {
                 rules::metadata(xml, rule, &condition, run_path);
             }
-            if !config.object.is_empty() {
+            if !config.object.is_empty()
+                && !is_default_object(
+                    &item.path,
+                    &config.object,
+                    plan.configs.get(name).map(|config| config.int_dir.as_str()),
+                )
+            {
                 xml.text("ObjectFileName", &attrs, &msbuild(&windows(&config.object)));
             }
             if let Some(mode) = config.compile_as
@@ -507,6 +516,26 @@ fn runtime_is_debug(kind: TargetKind, plan: &Plan, config: &str) -> Option<bool>
         .get("RuntimeLibrary")
         .filter(|library| !library.is_empty())
         .map(|library| library.contains("Debug"))
+}
+
+/// Return whether `object` is the object file that MSBuild makes for the
+/// source `path` without an `ObjectFileName` of the source.
+///
+/// The target-level `ObjectFileName` makes `$(IntDir)%(Filename).obj`. As
+/// `cmVisualStudio10TargetGenerator::WriteSource` does, the project names an
+/// object file only when it is a different file, for example the long object
+/// name of a source whose file name another source also has. MSBuild compiles
+/// the sources without an object file name in one `cl` batch.
+fn is_default_object(path: &str, object: &str, int_dir: Option<&str>) -> bool {
+    let Some(int_dir) = int_dir.filter(|dir| !dir.is_empty()) else {
+        return false;
+    };
+    let path = path.replace('\\', "/");
+    let file = path.rsplit('/').next().unwrap_or(&path);
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let int_dir = int_dir.replace('\\', "/");
+    let default = format!("{}/{stem}.obj", int_dir.trim_end_matches('/'));
+    object.replace('\\', "/").eq_ignore_ascii_case(&default)
 }
 
 /// The target-level `ObjectFileName`, as CMake writes it.
@@ -661,4 +690,39 @@ fn write_managed_globals(xml: &mut Writer, ctx: &Context<'_>) {
     };
     xml.text("OutputType", &[], output);
     xml.text("AppDesignerFolder", &[], "Properties");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_default_object;
+
+    #[test]
+    fn default_object_file_compares_the_intermediate_directory_and_file_stem() {
+        let int_dir = Some("/build tree/parts.dir/Debug");
+        assert!(is_default_object(
+            "/source tree/a.b.cpp",
+            "/build tree/parts.dir/Debug/a.b.obj",
+            int_dir
+        ));
+        assert!(is_default_object(
+            r"\source tree\Main.CPP",
+            r"\build tree\parts.dir\Debug\main.obj",
+            int_dir
+        ));
+        assert!(!is_default_object(
+            "/source tree/x/xml.cpp",
+            "/build tree/parts.dir/Debug/x/xml.cpp.obj",
+            int_dir
+        ));
+        assert!(!is_default_object(
+            "/source tree/a.cpp",
+            "/build tree/other/a.obj",
+            int_dir
+        ));
+        assert!(!is_default_object(
+            "/source tree/a.cpp",
+            "/build tree/parts.dir/Debug/a.obj",
+            None
+        ));
+    }
 }
