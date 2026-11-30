@@ -5,8 +5,12 @@
 
 mod analysis;
 pub use rcmake_diag::annotate;
+#[cfg(feature = "eval")]
+pub mod build_context;
 mod catalog;
 pub mod cli;
+#[cfg(all(feature = "eval", feature = "stdio"))]
+pub mod compdb_sync;
 #[cfg(feature = "eval")]
 pub mod eval_provider;
 mod expression;
@@ -16,9 +20,12 @@ mod generated_catalog;
 mod json;
 mod lexical;
 mod position;
+mod references;
 mod roles;
 pub mod rpc;
 pub mod server;
+mod settings;
+mod template;
 mod uri;
 mod workspace;
 
@@ -97,6 +104,7 @@ fn send(output: &mut impl std::io::Write, message: RpcMessage) -> std::io::Resul
 pub use position::{Position, PositionEncoding};
 pub use rpc::{RequestId, RpcMessage};
 pub use server::Server;
+pub use settings::LspSettings;
 
 use std::ops::Range;
 
@@ -258,6 +266,33 @@ pub trait SemanticProvider: Send + Sync {
         _context: &SemanticContext<'_>,
     ) -> Option<SemanticResult<SemanticDefinition>> {
         None
+    }
+
+    /// Return every versioned definition in execution order, with the version of each open target.
+    ///
+    /// The server shows all locations when a name has several definitions.
+    fn definitions_result(
+        &self,
+        _context: &SemanticContext<'_>,
+    ) -> Option<SemanticResult<Vec<SemanticDefinition>>> {
+        None
+    }
+
+    /// Return the byte ranges of `if()` branch bodies that did not run in the
+    /// evaluated configuration.
+    ///
+    /// Return `None` when the snapshot is provisional, out of date, or does not
+    /// cover the document.
+    fn inactive_ranges(
+        &self,
+        _document: &SemanticDocument<'_>,
+    ) -> Option<SemanticResult<Vec<Range<usize>>>> {
+        None
+    }
+
+    /// Return the absolute paths of the listfiles that the evaluated project read.
+    fn project_files(&self) -> Vec<std::path::PathBuf> {
+        Vec::new()
     }
 
     /// Return versioned LSP completion items.

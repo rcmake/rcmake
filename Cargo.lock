@@ -982,11 +982,13 @@ dependencies = [
  "rcmake-base",
  "rcmake-diag",
  "rcmake-eval",
+ "rcmake-gen-common",
  "rcmake-genex",
  "rcmake-host",
  "rcmake-json",
  "rcmake-language-tools",
  "rcmake-model",
+ "rcmake-presets",
  "rcmake-resolve",
  "rcmake-syntax",
 ]

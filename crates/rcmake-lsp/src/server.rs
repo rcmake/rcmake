@@ -24,6 +24,7 @@ use crate::{
     json::{array, get, int, object, string},
     position::{Lines, Position, PositionEncoding, range},
     rpc::{MAX_MESSAGE_BYTES, RequestId, RpcMessage},
+    settings::LspSettings,
     uri,
     workspace::{Workspace, WorkspaceCache},
 };
@@ -32,6 +33,7 @@ use crate::{
 mod evaluated_stdio;
 
 mod capabilities;
+mod symbols;
 use capabilities::capabilities;
 
 const MAX_DOCUMENTS: usize = 512;
@@ -43,6 +45,8 @@ const MAX_CHANGE_WORK: usize = 2 * 1024 * 1024 * 1024;
 const MAX_SYNC_CALLER_REFRESHES: usize = 32;
 const WATCH_METHOD: &str = "workspace/didChangeWatchedFiles";
 const LINT_WATCH_REGISTRATION_ID: &str = "rcmake-watch-lint-includes";
+/// Largest number of paths in one dynamic file watch registration.
+const MAX_DYNAMIC_WATCHES: usize = 256;
 
 pub(super) struct DynamicWatches {
     registration_id: &'static str,
@@ -61,11 +65,24 @@ impl DynamicWatches {
         }
     }
 
-    pub(super) fn reconcile(&mut self, mut paths: Vec<PathBuf>, relative: bool) -> Vec<RpcMessage> {
+    /// Replace the registration if the watched paths changed.
+    ///
+    /// The registration has at most [MAX_DYNAMIC_WATCHES] paths. The
+    /// `priority` paths come first, so that the cap never drops them.
+    pub(super) fn reconcile(
+        &mut self,
+        mut priority: Vec<PathBuf>,
+        mut paths: Vec<PathBuf>,
+        relative: bool,
+    ) -> Vec<RpcMessage> {
+        priority.sort();
+        priority.dedup();
         paths.sort();
         paths.dedup();
-        let (paths, watchers): (Vec<_>, Vec<_>) = paths
+        paths.retain(|path| priority.binary_search(path).is_err());
+        let (paths, watchers): (Vec<_>, Vec<_>) = priority
             .into_iter()
+            .chain(paths)
             .filter_map(|path| {
                 let pattern = glob_pattern(&path, relative)?;
                 Some((
@@ -73,7 +90,7 @@ impl DynamicWatches {
                     object([("globPattern", pattern), ("kind", Value::Int(7))]),
                 ))
             })
-            .take(256)
+            .take(MAX_DYNAMIC_WATCHES)
             .unzip();
         if paths == self.paths {
             return Vec::new();
@@ -244,6 +261,12 @@ pub struct Server<'a> {
     open_buffers: Arc<BTreeMap<PathBuf, Arc<[u8]>>>,
     open_bytes: usize,
     open_limit_reported: bool,
+    settings: LspSettings,
+    settings_changed: bool,
+    semantic_refresh: bool,
+    refresh_requests: u64,
+    #[cfg(all(feature = "eval", feature = "stdio"))]
+    build_context: Option<crate::build_context::BuildContext>,
 }
 
 impl<'a> Server<'a> {
@@ -273,7 +296,81 @@ impl<'a> Server<'a> {
             open_buffers: Arc::new(BTreeMap::new()),
             open_bytes: 0,
             open_limit_reported: false,
+            settings: LspSettings::default(),
+            settings_changed: false,
+            semantic_refresh: false,
+            refresh_requests: 0,
+            #[cfg(all(feature = "eval", feature = "stdio"))]
+            build_context: None,
         }
+    }
+
+    /// Get the client settings from `initializationOptions` and the last configuration change.
+    #[must_use]
+    pub fn settings(&self) -> &LspSettings {
+        &self.settings
+    }
+
+    /// Return whether the client settings changed since the last call, and clear the flag.
+    pub fn take_settings_changed(&mut self) -> bool {
+        std::mem::take(&mut self.settings_changed)
+    }
+
+    /// Return whether a URI names a file below a workspace folder.
+    #[must_use]
+    pub fn is_workspace_uri(&self, uri: &str) -> bool {
+        uri::path(uri).is_some_and(|path| self.in_workspace(&path))
+    }
+
+    /// Return whether `path` is below a workspace folder after the host
+    /// resolves symbolic links in both paths.
+    ///
+    /// A link inside the workspace that points outside it is not in the
+    /// workspace. A path that does not exist yet uses its nearest existing
+    /// ancestor.
+    fn in_workspace(&self, path: &Path) -> bool {
+        let path = self.resolved_path(path);
+        self.workspace_roots
+            .iter()
+            .any(|root| path.starts_with(self.resolved_path(&root.path)))
+    }
+
+    /// Resolve the symbolic links in the longest existing ancestor of `path`.
+    ///
+    /// The components that do not exist stay as they are. If no ancestor
+    /// exists, the result is the lexically normalized path.
+    fn resolved_path(&self, path: &Path) -> PathBuf {
+        let path = normalize_lexical(path);
+        let mut missing = Vec::new();
+        let mut cursor = path.as_path();
+        loop {
+            if let Ok(mut resolved) = self.host.canonicalize(cursor) {
+                resolved.extend(missing.iter().rev());
+                return resolved;
+            }
+            match (cursor.parent(), cursor.file_name()) {
+                (Some(parent), Some(name)) => {
+                    missing.push(name);
+                    cursor = parent;
+                }
+                _ => return path.clone(),
+            }
+        }
+    }
+
+    /// Get a `workspace/semanticTokens/refresh` request if the client supports it.
+    ///
+    /// Call this method after a new snapshot changes the semantic tokens.
+    pub fn semantic_tokens_refresh(&mut self) -> Option<RpcMessage> {
+        if !self.semantic_refresh || self.state != State::Running {
+            return None;
+        }
+        self.refresh_requests += 1;
+        Some(RpcMessage::request(
+            RequestId::String(format!("rcmake-tokens-refresh-{}", self.refresh_requests)),
+            "workspace/semanticTokens/refresh",
+            Value::Null,
+        ))
     }
 
     /// Add a semantic provider to the server.
@@ -362,6 +459,15 @@ impl<'a> Server<'a> {
                 .and_then(|caps| get(caps, "documentChanges"))
                 == Some(&Value::Bool(true));
             self.workspace_roots = workspace_roots(params);
+            self.semantic_refresh = workspace
+                .and_then(|caps| get(caps, "semanticTokens"))
+                .and_then(|caps| get(caps, "refreshSupport"))
+                == Some(&Value::Bool(true));
+            if let Some(settings) =
+                get(params, "initializationOptions").and_then(LspSettings::from_json)
+            {
+                self.settings = settings;
+            }
             self.bundled_modules = discover_cmake_root(self.host, None)
                 .1
                 .map(|root| root.join("Modules"));
@@ -387,7 +493,8 @@ impl<'a> Server<'a> {
                 Ok(if method == "textDocument/documentSymbol" {
                     features::symbols(doc, self.encoding)
                 } else {
-                    analysis::semantic_tokens(doc, self.encoding)
+                    let inactive = self.inactive_ranges(uri, doc);
+                    analysis::semantic_tokens(doc, self.encoding, &inactive)
                 })
             }
             "textDocument/formatting" => {
@@ -416,6 +523,9 @@ impl<'a> Server<'a> {
                 ))
             }
             "textDocument/codeAction" => self.code_actions(params),
+            "textDocument/references" | "textDocument/prepareRename" | "textDocument/rename" => {
+                self.symbol_request(method, params)
+            }
             "textDocument/hover" | "textDocument/definition" | "textDocument/completion" => {
                 let uri = document_uri(params).ok_or(INVALID_PARAMS)?;
                 let position = get(params, "position")
@@ -599,6 +709,22 @@ impl<'a> Server<'a> {
                     Some(messages)
                 }
             }
+            "workspace/didChangeConfiguration" => {
+                let settings = get(params, "settings").and_then(LspSettings::from_json)?;
+                if settings == self.settings {
+                    return None;
+                }
+                self.settings = settings;
+                self.settings_changed = true;
+                let uris: Vec<String> = self.documents.keys().cloned().collect();
+                let mut messages: Vec<RpcMessage> = uris
+                    .iter()
+                    .filter_map(|uri| self.refresh_diagnostics(uri))
+                    .collect();
+                messages.extend(self.semantic_tokens_refresh());
+                messages.extend(self.drain_pending_warnings());
+                Some(messages)
+            }
             "$/cancelRequest" => {
                 // Each synchronous request is complete before this notification arrives.
                 None
@@ -761,7 +887,7 @@ impl<'a> Server<'a> {
             .flat_map(|deps| deps.consumed_files.iter().cloned())
             .collect();
         self.lint_watches
-            .reconcile(paths, self.relative_watch_patterns)
+            .reconcile(Vec::new(), paths, self.relative_watch_patterns)
     }
 
     fn replace(
@@ -776,7 +902,7 @@ impl<'a> Server<'a> {
         check_buffer_size(text.len(), other_bytes)?;
         self.open_bytes = other_bytes + text.len();
         let bytes: Arc<[u8]> = Arc::from(text.as_bytes());
-        let doc = Arc::new(Document::new(text, version));
+        let doc = Arc::new(Document::for_uri(text, version, uri));
         if let Some(provider) = self.semantic() {
             provider.update(SemanticUpdate::Changed {
                 uri,
@@ -822,6 +948,8 @@ impl<'a> Server<'a> {
                 let lint_findings = self.lint_document(uri, doc);
                 diagnostics =
                     doc.diagnostics(self.encoding, *show_parse_error, &semantic, &lint_findings);
+                let inactive = self.inactive_ranges(uri, doc);
+                diagnostics.extend(doc.inactive_diagnostics(&inactive, self.encoding));
             } else {
                 self.lint_deps.borrow_mut().remove(uri);
             }
@@ -939,9 +1067,10 @@ impl<'a> Server<'a> {
             config_file: resolved.config_path.map(|p| normalize_lexical(&p)),
         };
 
+        let analysis_text = doc.analysis_text();
         let findings = match lint_bytes(
             &path,
-            doc.text.as_bytes(),
+            analysis_text.as_bytes(),
             &resolved.config.lint,
             &LintLimits::default(),
             &reader,
@@ -1071,7 +1200,7 @@ impl<'a> Server<'a> {
         };
         let selection: Range<Position> = start..end;
         let mut actions = if allows("quickfix") {
-            doc.quick_fixes(
+            let mut actions = doc.quick_fixes(
                 uri,
                 selection.clone(),
                 self.encoding,
@@ -1081,7 +1210,20 @@ impl<'a> Server<'a> {
                     let doc = self.documents.get(uri)?.current()?;
                     (doc.version == version).then_some(doc.as_ref())
                 },
-            )
+            );
+            let findings = self.lint_document(uri, doc);
+            actions.extend(
+                doc.lint_quick_fixes(
+                    uri,
+                    selection.clone(),
+                    self.encoding,
+                    self.versioned_edits,
+                    &findings,
+                )
+                .into_iter()
+                .take(256usize.saturating_sub(actions.len())),
+            );
+            actions
         } else {
             Vec::new()
         };
@@ -1167,6 +1309,26 @@ impl<'a> Server<'a> {
 
     fn definition(&self, doc: &Document, context: &SemanticContext<'_>) -> Value {
         if let Some(provider) = self.semantic() {
+            if let Some(result) = provider
+                .definitions_result(context)
+                .filter(|result| self.current_result(result, context.uri, doc.version))
+            {
+                let mut targets: Vec<Value> = Vec::new();
+                for definition in &result.value {
+                    if let Some(target) = self
+                        .semantic_location(&definition.location, Some(definition.target_version))
+                        && !targets.contains(&target)
+                    {
+                        targets.push(target);
+                    }
+                }
+                if targets.len() > 1 {
+                    return Value::Array(targets);
+                }
+                if let Some(target) = targets.pop() {
+                    return target;
+                }
+            }
             let target = match provider.definition_result(context) {
                 Some(result) if self.current_result(&result, context.uri, doc.version) => {
                     let definition = result.value;

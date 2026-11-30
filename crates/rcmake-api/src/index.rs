@@ -194,6 +194,7 @@ pub struct WorkspaceIndex {
     source_map: Option<Arc<SourceMap>>,
     provisional: bool,
     file_scopes: BTreeMap<BString, Vec<DirId>>,
+    inactive_branches: BTreeMap<BString, Vec<std::ops::Range<u32>>>,
 }
 
 impl WorkspaceIndex {
@@ -212,6 +213,7 @@ impl WorkspaceIndex {
             executed_sites: Arc::clone(&facts.executed_sites),
             source_map: facts.source_map.clone(),
             provisional,
+            inactive_branches: facts.inactive_branches.clone(),
             ..Self::default()
         };
         for (id, target) in model.targets() {
@@ -399,6 +401,17 @@ impl WorkspaceIndex {
     #[must_use]
     pub fn is_provisional(&self) -> bool {
         self.provisional
+    }
+
+    /// Get the byte spans of `if()` branch bodies in `path` that the evaluator
+    /// reached but never ran, in offset order.
+    ///
+    /// The spans refer to the bytes that the evaluator read. Check that the
+    /// editor buffer has the same bytes before you use them. The list is empty
+    /// when branch tracking was off or when no body in the file was inactive.
+    #[must_use]
+    pub fn inactive_branches(&self, path: &[u8]) -> &[std::ops::Range<u32>] {
+        self.inactive_branches.get(path).map_or(&[], Vec::as_slice)
     }
 
     /// Return whether the executed-site limit caused records to be discarded.

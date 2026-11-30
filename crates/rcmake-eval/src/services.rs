@@ -195,7 +195,8 @@ pub struct Services {
     pub track_usage: bool,
     /// Record the code paths (branches) that ran, so an editor can dim the
     /// branches that did not run. This flag is independent of `track_usage`.
-    /// No evaluator service reads it yet.
+    /// The interpreter records the branch coverage of `if()` blocks when this
+    /// flag is `true`, and the journal replay is off for that run.
     pub track_branches: bool,
 }
 

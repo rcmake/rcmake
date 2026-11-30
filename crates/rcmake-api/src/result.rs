@@ -171,6 +171,12 @@ pub struct EvaluationFacts {
     pub find_traces: Option<rcmake_eval::FindTraceStore>,
     /// Package effects and project references, when `Services::track_usage` was set.
     pub usage: Option<rcmake_eval::UsageSnapshot>,
+    /// Byte spans of `if()` branch bodies that the evaluator reached but never ran,
+    /// grouped by listfile path, when `Services::track_branches` was set.
+    ///
+    /// A body inside a function or loop counts as run if it ran in any call or
+    /// iteration. Code that the evaluator never reached has no entry.
+    pub inactive_branches: BTreeMap<BString, Vec<std::ops::Range<u32>>>,
 }
 
 /// Data produced by one configure session.

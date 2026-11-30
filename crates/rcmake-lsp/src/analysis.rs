@@ -34,10 +34,31 @@ pub(crate) struct Document {
     pub(crate) unfinished: Vec<usize>,
     warnings: Vec<SemanticDiagnostic>,
     error: Option<rcmake_syntax::ParseError>,
+    /// The document is a `*.cmake.in` template with `@NAME@` placeholders.
+    pub(crate) template: bool,
 }
 
 impl Document {
+    #[cfg(test)]
     pub(crate) fn new(text: String, version: i64) -> Self {
+        Self::build(text, version, false)
+    }
+
+    /// Analyze a document and use template rules for a `*.cmake.in` URI.
+    pub(crate) fn for_uri(text: String, version: i64, uri: &str) -> Self {
+        Self::build(text, version, crate::template::is_template_uri(uri))
+    }
+
+    /// Get the text that the parser and linter read. Template placeholders become spaces.
+    pub(crate) fn analysis_text(&self) -> std::borrow::Cow<'_, str> {
+        if self.template {
+            crate::template::mask_placeholders(&self.text)
+        } else {
+            std::borrow::Cow::Borrowed(&self.text)
+        }
+    }
+
+    fn build(text: String, version: i64, template: bool) -> Self {
         let lines = Lines::new(&text);
         let mut sources = SourceMap::default();
         let kind = SourceKind::File;
@@ -50,10 +71,16 @@ impl Document {
                 unfinished: Vec::new(),
                 warnings: Vec::new(),
                 error: None,
+                template,
             };
         };
         let limits = Limits::default();
         let syntax = crate::position::syntax_text(&text);
+        let syntax = if template {
+            std::borrow::Cow::Owned(crate::template::mask_placeholders(&syntax).into_owned())
+        } else {
+            syntax
+        };
         let (commands, unfinished, warnings, error) =
             match parse_list_file_with_warnings(syntax.as_bytes(), source, kind, &limits) {
                 Ok(file) => (file.commands, Vec::new(), file.warnings, None),
@@ -89,6 +116,7 @@ impl Document {
             unfinished,
             warnings,
             error,
+            template,
         }
     }
 
@@ -122,22 +150,7 @@ impl Document {
             if overlaps_equivalent_semantic(finding, &span, &covered) {
                 continue;
             }
-            let severity = match finding.severity {
-                Severity::Error => 1,
-                Severity::Warning => 2,
-                Severity::Note => 3,
-            };
-            let message = match &finding.suggestion {
-                Some(suggestion) => format!("{} {suggestion}", finding.message),
-                None => finding.message.clone(),
-            };
-            diagnostics.push(object([
-                ("range", self.span(span, encoding)),
-                ("severity", uint(severity)),
-                ("code", Value::string(finding.rule)),
-                ("source", Value::string(finding.source)),
-                ("message", Value::string(message)),
-            ]));
+            diagnostics.push(self.lint_diagnostic(finding, encoding));
         }
         if include_parse_error && let Some(error) = &self.error {
             let span = point_span(&self.text, &self.lines, error.line, error.column);
@@ -152,6 +165,165 @@ impl Document {
             ]));
         }
         diagnostics
+    }
+
+    /// Render one lint finding as an LSP diagnostic.
+    pub(crate) fn lint_diagnostic(&self, finding: &Finding, encoding: PositionEncoding) -> Value {
+        let span = self.clamped_span(finding.primary_span.clone());
+        let severity = match finding.severity {
+            Severity::Error => 1,
+            Severity::Warning => 2,
+            Severity::Note => 3,
+        };
+        let message = match &finding.suggestion {
+            Some(suggestion) => format!("{} {suggestion}", finding.message),
+            None => finding.message.clone(),
+        };
+        object([
+            ("range", self.span(span, encoding)),
+            ("severity", uint(severity)),
+            ("code", Value::string(finding.rule)),
+            ("source", Value::string(finding.source)),
+            ("message", Value::string(message)),
+        ])
+    }
+
+    /// Render hint diagnostics for `if()` bodies that did not run.
+    pub(crate) fn inactive_diagnostics(
+        &self,
+        ranges: &[Range<usize>],
+        encoding: PositionEncoding,
+    ) -> Vec<Value> {
+        ranges
+            .iter()
+            .take(1024)
+            .filter(|range| self.text.get((*range).clone()).is_some())
+            .map(|range| {
+                object([
+                    ("range", self.span(range.clone(), encoding)),
+                    ("severity", uint(4)),
+                    ("tags", Value::Array(vec![uint(1)])),
+                    ("code", Value::string("inactive-branch")),
+                    ("source", Value::string("rcmake")),
+                    (
+                        "message",
+                        Value::string("This branch does not run in the current configuration."),
+                    ),
+                ])
+            })
+            .collect()
+    }
+
+    /// Convert lint fixes whose findings overlap the selection into quick fixes.
+    ///
+    /// A safe fix is the preferred action. Edits use the negotiated position encoding.
+    pub(crate) fn lint_quick_fixes(
+        &self,
+        uri: &str,
+        selection: Range<Position>,
+        encoding: PositionEncoding,
+        versioned_edits: bool,
+        findings: &[Finding],
+    ) -> Vec<Value> {
+        let (Some(start), Some(end)) = (
+            self.lines
+                .edit_offset(&self.text, selection.start, encoding),
+            self.lines.edit_offset(&self.text, selection.end, encoding),
+        ) else {
+            return Vec::new();
+        };
+        let mut actions = Vec::new();
+        for finding in findings {
+            let Some(fix) = &finding.fix else {
+                continue;
+            };
+            let span = self.clamped_span(finding.primary_span.clone());
+            if span.end < start || end < span.start {
+                continue;
+            }
+            let Some(edits) = self.text_edits(&fix.edits, encoding) else {
+                continue;
+            };
+            let edit = if versioned_edits {
+                object([(
+                    "documentChanges",
+                    Value::Array(vec![object([
+                        (
+                            "textDocument",
+                            object([
+                                ("uri", Value::string(uri)),
+                                ("version", Value::Int(self.version)),
+                            ]),
+                        ),
+                        ("edits", edits),
+                    ])]),
+                )])
+            } else {
+                object([("changes", object([(uri, edits)]))])
+            };
+            actions.push(object([
+                ("title", Value::string(fix.title.as_str())),
+                ("kind", Value::string("quickfix")),
+                (
+                    "isPreferred",
+                    Value::Bool(fix.safety == rcmake_language_tools::FixSafety::Safe),
+                ),
+                (
+                    "diagnostics",
+                    Value::Array(vec![self.lint_diagnostic(finding, encoding)]),
+                ),
+                ("edit", edit),
+            ]));
+            if actions.len() >= 256 {
+                break;
+            }
+        }
+        actions
+    }
+
+    /// Validate byte edits against this text and convert them to LSP text edits.
+    fn text_edits(
+        &self,
+        edits: &[rcmake_language_tools::TextEdit],
+        encoding: PositionEncoding,
+    ) -> Option<Value> {
+        if edits.is_empty() || edits.len() > 1024 {
+            return None;
+        }
+        // The linter reads `@NAME@` placeholders as spaces. An edit that
+        // touches a placeholder would change or remove it.
+        let placeholders = if self.template {
+            crate::template::placeholder_spans(&self.text)
+        } else {
+            Vec::new()
+        };
+        let mut previous_end = 0;
+        let mut values = Vec::with_capacity(edits.len());
+        for (index, edit) in edits.iter().enumerate() {
+            let span = edit.range.clone();
+            if span.start > span.end
+                || (index > 0 && span.start < previous_end)
+                || self.text.get(span.clone()).is_none()
+                || placeholders.iter().any(|placeholder| {
+                    placeholder.start < span.end.max(span.start + 1)
+                        && span.start < placeholder.end
+                        && (span.start != span.end || placeholder.start < span.start)
+                })
+            {
+                return None;
+            }
+            previous_end = span.end;
+            let replacement = std::str::from_utf8(edit.replacement.as_slice()).ok()?;
+            let start = self
+                .lines
+                .exact_position(&self.text, span.start, encoding)?;
+            let end = self.lines.exact_position(&self.text, span.end, encoding)?;
+            values.push(object([
+                ("range", range(start, end)),
+                ("newText", Value::string(replacement)),
+            ]));
+        }
+        Some(Value::Array(values))
     }
 
     fn clamped_span(&self, span: Range<usize>) -> Range<usize> {
@@ -383,6 +555,10 @@ impl Document {
         encoding: PositionEncoding,
         style: &FormatStyle,
     ) -> Option<Value> {
+        // A formatter cannot keep `@NAME@` template placeholders intact.
+        if self.template {
+            return Some(Value::Array(Vec::new()));
+        }
         // Parse actual raw buffer bytes (`SourceKind::File`) for strict format equivalence.
         let limits = FormatLimits {
             max_output_bytes: crate::rpc::MAX_MESSAGE_BYTES,
@@ -560,7 +736,10 @@ fn collect_comments(text: &str, span: Range<usize>, output: &mut Vec<Range<usize
 pub(crate) const TOKEN_TYPES: [&str; 7] = [
     "function", "keyword", "variable", "string", "comment", "class", "operator",
 ];
-pub(crate) const TOKEN_MODIFIERS: [&str; 3] = ["defaultLibrary", "deprecated", "readonly"];
+pub(crate) const TOKEN_MODIFIERS: [&str; 4] =
+    ["defaultLibrary", "deprecated", "readonly", "inactive"];
+/// Modifier bit for a token inside an `if()` branch that did not run.
+const INACTIVE: usize = 1 << 3;
 const DEFAULT_LIBRARY: usize = 1;
 const COMMAND: usize = 0;
 const KEYWORD: usize = 1;
@@ -579,7 +758,11 @@ fn variable_modifiers(name: &str, namespace: Variable) -> usize {
         .map_or(0, |entry| entry.4 & (DEPRECATED | READONLY))
 }
 
-pub(crate) fn semantic_tokens(doc: &Document, encoding: PositionEncoding) -> Value {
+pub(crate) fn semantic_tokens(
+    doc: &Document,
+    encoding: PositionEncoding,
+    inactive: &[Range<usize>],
+) -> Value {
     let mut comments = doc.comments().into_iter().peekable();
     let mut tokens = Tokens {
         doc,
@@ -588,6 +771,7 @@ pub(crate) fn semantic_tokens(doc: &Document, encoding: PositionEncoding) -> Val
         last: Position::default(),
         last_offset: 0,
         last_end: 0,
+        inactive,
     };
     for command in doc.commands.iter() {
         let name = command_name(command);
@@ -679,6 +863,8 @@ struct Tokens<'a> {
     last: Position,
     last_offset: usize,
     last_end: usize,
+    /// Sorted byte ranges of `if()` bodies that did not run.
+    inactive: &'a [Range<usize>],
 }
 
 impl Tokens<'_> {
@@ -697,6 +883,18 @@ impl Tokens<'_> {
     }
 
     fn push_modified(&mut self, span: Range<usize>, kind: usize, modifiers: usize) {
+        let index = self
+            .inactive
+            .partition_point(|range| range.start <= span.start);
+        let modifiers = if index
+            .checked_sub(1)
+            .and_then(|index| self.inactive.get(index))
+            .is_some_and(|range| span.start < range.end)
+        {
+            modifiers | INACTIVE
+        } else {
+            modifiers
+        };
         let mut cursor = span.start;
         while cursor < span.end && self.data.len() < 500_000 {
             let line = self.doc.lines.line_at(cursor);
@@ -798,5 +996,37 @@ mod tests {
             ])]
         );
         Ok(())
+    }
+
+    #[test]
+    fn template_quick_fixes_do_not_touch_placeholders() {
+        let text = "@PACKAGE_INIT@\nset(X 1)\n";
+        let doc = Document::for_uri(text.into(), 1, "file:///work/FooConfig.cmake.in");
+        let edit = |range: Range<usize>| {
+            doc.text_edits(
+                &[rcmake_language_tools::TextEdit {
+                    range,
+                    replacement: "".into(),
+                }],
+                PositionEncoding::Utf16,
+            )
+        };
+        assert!(edit(0..3).is_none());
+        assert!(edit(5..5).is_none());
+        assert!(edit(13..15).is_none());
+        assert!(edit(0..0).is_some());
+        assert!(edit(14..15).is_some());
+        let plain = Document::for_uri(text.into(), 1, "file:///work/CMakeLists.txt");
+        assert!(
+            plain
+                .text_edits(
+                    &[rcmake_language_tools::TextEdit {
+                        range: 0..3,
+                        replacement: "".into(),
+                    }],
+                    PositionEncoding::Utf16,
+                )
+                .is_some()
+        );
     }
 }

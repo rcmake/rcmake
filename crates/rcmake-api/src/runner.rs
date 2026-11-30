@@ -100,6 +100,7 @@ impl PreparedConfigure {
             || !matches!(services.provenance, LedgerLevel::Off)
             || services.collect_annotations
             || services.track_usage
+            || services.track_branches
             || prepared.initial_cache.is_some()
             || prepared
                 .defines
@@ -225,6 +226,9 @@ impl PreparedConfigure {
         );
         result.facts.find_traces = find_traces;
         result.facts.usage = interp.take_usage();
+        if let Some(coverage) = interp.take_branch_coverage() {
+            result.facts.inactive_branches = coverage.inactive_by_file();
+        }
         if prepared.wants_index() {
             result.facts.callables = interp
                 .callable_definitions()
@@ -873,3 +877,48 @@ fn configurations(model: &ProjectModel, generator: GeneratorKind) -> Vec<ConfigI
 #[cfg(test)]
 #[path = "runner_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod branch_tests {
+    use std::sync::Arc;
+
+    use rcmake_host::PureHost;
+
+    use super::*;
+    use crate::Services;
+
+    #[test]
+    fn branch_tracking_fills_inactive_branches_in_the_facts_and_the_index() -> Result<(), ApiError>
+    {
+        let root = Path::new(if cfg!(windows) { "C:/" } else { "/" });
+        let host = Arc::new(PureHost::new(root.to_owned(), root.join("bin/rcmake")));
+        let script = "cmake_minimum_required(VERSION 4.5)\nproject(B LANGUAGES NONE)\nif(ON)\n  set(A 1)\nelse()\n  set(B 1)\nendif()\n";
+        let listfile = root.join("src/CMakeLists.txt");
+        host.seed_file(&listfile, script.as_bytes())?;
+        let request = ConfigureRequest::new("src", "build", "cmake", host.clone())
+            .collect_index(true)
+            .services(Services {
+                track_branches: true,
+                ..Services::default()
+            });
+        let result = run_configure(request)?;
+        let key = rcmake_host::path::from_native_cmake(&listfile);
+        let spans = result
+            .index
+            .as_ref()
+            .map(|index| index.inactive_branches(&key).to_vec())
+            .unwrap_or_default();
+        assert_eq!(spans.len(), 1, "{:?}", result.facts.inactive_branches);
+        let span = spans.first().cloned().unwrap_or_default();
+        let body = script
+            .get(span.start as usize..span.end as usize)
+            .map(str::trim);
+        assert_eq!(body, Some("set(B 1)"));
+        assert_eq!(result.facts.inactive_branches.get(&key), Some(&spans));
+
+        let untracked = ConfigureRequest::new("src", "build", "cmake", host).collect_index(true);
+        let result = run_configure(untracked)?;
+        assert!(result.facts.inactive_branches.is_empty());
+        Ok(())
+    }
+}

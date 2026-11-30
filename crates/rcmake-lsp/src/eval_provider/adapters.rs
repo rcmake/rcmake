@@ -49,6 +49,24 @@ impl SemanticProvider for EvalSemanticProvider {
         self.versioned_definition(context)
     }
 
+    fn definitions_result(
+        &self,
+        context: &SemanticContext<'_>,
+    ) -> Option<SemanticResult<Vec<SemanticDefinition>>> {
+        self.versioned_definitions(context)
+    }
+
+    fn inactive_ranges(
+        &self,
+        document: &SemanticDocument<'_>,
+    ) -> Option<SemanticResult<Vec<Range<usize>>>> {
+        self.inactive_branch_ranges(document)
+    }
+
+    fn project_files(&self) -> Vec<std::path::PathBuf> {
+        self.listfiles()
+    }
+
     fn completions(&self, context: &SemanticContext<'_>) -> Option<SemanticResult<Vec<Value>>> {
         let value = self.completions(context);
         (!value.is_empty()).then(|| SemanticResult {

@@ -26,6 +26,11 @@ pub(super) fn capabilities(encoding: PositionEncoding) -> Value {
                 ("documentSymbolProvider", Value::Bool(true)),
                 ("documentFormattingProvider", Value::Bool(true)),
                 ("definitionProvider", Value::Bool(true)),
+                ("referencesProvider", Value::Bool(true)),
+                (
+                    "renameProvider",
+                    object([("prepareProvider", Value::Bool(true))]),
+                ),
                 ("hoverProvider", Value::Bool(true)),
                 ("codeActionProvider", Value::Bool(true)),
                 (

@@ -11,7 +11,14 @@ repository.workspace = true
 [features]
 default = []
 stdio = []
-eval = ["dep:rcmake-api", "dep:rcmake-genex", "dep:rcmake-model", "dep:rcmake-resolve"]
+eval = [
+    "dep:rcmake-api",
+    "dep:rcmake-gen-common",
+    "dep:rcmake-genex",
+    "dep:rcmake-model",
+    "dep:rcmake-presets",
+    "dep:rcmake-resolve",
+]
 
 [[bin]]
 name = "rcmake-lsp"
@@ -21,11 +28,13 @@ required-features = ["stdio"]
 rcmake-api = { workspace = true, optional = true, default-features = false }
 rcmake-base.workspace = true
 rcmake-diag.workspace = true
+rcmake-gen-common = { workspace = true, optional = true }
 rcmake-genex = { workspace = true, optional = true }
 rcmake-host.workspace = true
 rcmake-json.workspace = true
 rcmake-language-tools.workspace = true
 rcmake-model = { workspace = true, optional = true }
+rcmake-presets = { workspace = true, optional = true }
 rcmake-resolve = { workspace = true, optional = true }
 rcmake-syntax.workspace = true
 

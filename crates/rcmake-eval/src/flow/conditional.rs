@@ -59,6 +59,7 @@ impl Interp {
     fn run_if_branches(&mut self, code: &Code, i: usize, end: usize, truth: bool) -> CmdResult {
         let first_stop = code.next_branch(i);
         if truth {
+            self.note_branches(code, i, end, Some(i));
             return self.run_body(code, i + 1, first_stop);
         }
         let cmds = Arc::clone(&code.cmds);
@@ -68,6 +69,7 @@ impl Interp {
             let Some(bc) = cmds.get(b) else { break };
             if bc.lower.as_slice() == b"else" {
                 self.trace_unframed(code, b);
+                self.note_branches(code, i, end, Some(b));
                 return self.run_body(code, b + 1, stop);
             }
             self.trace_unframed(code, b);
@@ -85,10 +87,12 @@ impl Interp {
                     this.eval_reporting(&bc.args, b"")
                 })?;
             if taken {
+                self.note_branches(code, i, end, Some(b));
                 return self.run_body(code, b + 1, stop);
             }
             b = stop;
         }
+        self.note_branches(code, i, end, None);
         Ok(Flow::Normal)
     }
 

@@ -161,24 +161,42 @@ impl EvalSemanticProvider {
         &self,
         context: &SemanticContext<'_>,
     ) -> Option<SemanticResult<SemanticDefinition>> {
+        let result = self.versioned_definitions(context)?;
+        let value = result.value.into_iter().next()?;
+        Some(SemanticResult {
+            uri: result.uri,
+            version: result.version,
+            value,
+        })
+    }
+
+    pub(super) fn versioned_definitions(
+        &self,
+        context: &SemanticContext<'_>,
+    ) -> Option<SemanticResult<Vec<SemanticDefinition>>> {
         self.snapshots
             .query(|snapshot, buffers| {
                 let query = Query::new(self.host(), snapshot, buffers, context)?;
                 if !query.fresh {
                     return None;
                 }
-                let location = Self::query_definitions(&query).into_iter().next()?;
-                let target_version = buffers
-                    .by_uri
-                    .get(&location.uri)
-                    .map(|buffer| buffer.document.version);
-                Some(SemanticResult {
+                let value: Vec<_> = Self::query_definitions(&query)
+                    .into_iter()
+                    .map(|location| {
+                        let target_version = buffers
+                            .by_uri
+                            .get(&location.uri)
+                            .map(|buffer| buffer.document.version);
+                        SemanticDefinition {
+                            location,
+                            target_version,
+                        }
+                    })
+                    .collect();
+                (!value.is_empty()).then(|| SemanticResult {
                     uri: context.uri.to_owned(),
                     version: context.version,
-                    value: SemanticDefinition {
-                        location,
-                        target_version,
-                    },
+                    value,
                 })
             })?
             .current(&self.snapshots)?
@@ -328,7 +346,7 @@ impl EvalSemanticProvider {
     }
 
     pub(super) fn host(&self) -> &dyn Host {
-        self.snapshots.request.host.as_ref()
+        self.snapshots.host.as_ref()
     }
 }
 

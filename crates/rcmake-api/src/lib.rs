@@ -29,6 +29,7 @@
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;
 
+mod cache_load;
 mod config;
 mod eval_explain;
 mod explain;
@@ -48,6 +49,7 @@ pub use runner::run_configure;
 mod unused;
 mod variable_history;
 
+pub use cache_load::{MAX_CACHE_ENTRIES, MAX_CACHE_FILE_BYTES, load_cache};
 pub use config::{
     ApiError, ConfigureRequest, PreparedConfigure, ProcessPolicy, WriteMode, observe_reads,
 };
@@ -88,7 +90,7 @@ pub use result::{
 pub use rcmake_eval::stack_guard::with_budget as with_stack_budget;
 pub use rcmake_eval::{
     CacheDefine, CancelToken, LedgerLevel, LocalVarWrite, PackageEffectRecord, Services, UsageSite,
-    UsageSnapshot, VarWrite, stack_guard,
+    UsageSnapshot, VarOp, VarWrite, stack_guard,
 };
 
 pub use graph::{

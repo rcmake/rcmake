@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod adapters;
+mod branches;
 mod disk;
 mod presentation;
 mod queries;
@@ -308,7 +309,8 @@ struct Evaluation {
 /// [Self::refresh] while the editor supplies document updates.
 pub struct SnapshotProvider {
     project_root: PathBuf,
-    request: ConfigureRequest,
+    host: Arc<dyn Host>,
+    request: Mutex<ConfigureRequest>,
     evaluate: Box<Evaluate>,
     state: Mutex<State>,
     refresh_on_query: bool,
@@ -319,6 +321,53 @@ impl SnapshotProvider {
     #[must_use]
     pub fn project_root(&self) -> &Path {
         &self.project_root
+    }
+
+    /// Replace the configure request, for example after the build directory changed.
+    ///
+    /// The provider keeps its host and project root. It ignores a request for
+    /// another source directory. A replaced request marks the snapshot stale and
+    /// cancels an active configure. Return whether the provider accepted the request.
+    pub fn update_request(&self, request: ConfigureRequest) -> bool {
+        if self.host.initial_cwd().join(&request.source_dir) != self.project_root {
+            return false;
+        }
+        let request = ConfigureRequest {
+            host: Arc::clone(&self.host),
+            ..request
+        };
+        *self
+            .request
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = request;
+        self.invalidate();
+        true
+    }
+
+    /// Get a copy of the current configure request.
+    #[must_use]
+    pub fn request(&self) -> ConfigureRequest {
+        self.request
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Run a callback with the last accepted configure result.
+    ///
+    /// The second callback argument is `true` when the result describes the
+    /// current buffers and the disk inputs did not change. Return `None` when
+    /// no snapshot exists.
+    pub fn with_latest_result<T>(
+        &self,
+        read: impl FnOnce(&ConfigureResult, bool) -> T,
+    ) -> Option<T> {
+        let (snapshot, buffers) = {
+            let state = self.lock();
+            (state.snapshot.clone()?, Arc::clone(&state.buffers))
+        };
+        let fresh = snapshot.fresh(&buffers);
+        Some(read(&snapshot.result, fresh))
     }
 
     /// Evaluate the latest buffers if an update is pending.
@@ -371,12 +420,9 @@ impl SnapshotProvider {
                     evaluation
                         .snapshot
                         .disk
-                        .retain_missing(self.request.host.as_ref(), &previous.disk);
+                        .retain_missing(self.host.as_ref(), &previous.disk);
                 }
-                let changed = evaluation
-                    .snapshot
-                    .disk
-                    .changed(self.request.host.as_ref(), true);
+                let changed = evaluation.snapshot.disk.changed(self.host.as_ref(), true);
                 (evaluation, changed)
             });
             state = self.lock();
@@ -428,9 +474,7 @@ impl SnapshotProvider {
             }
             (state.snapshot.clone(), Arc::clone(&state.revision))
         };
-        if !snapshot
-            .is_some_and(|snapshot| snapshot.disk.changed(self.request.host.as_ref(), false))
-        {
+        if !snapshot.is_some_and(|snapshot| snapshot.disk.changed(self.host.as_ref(), false)) {
             return false;
         }
         let mut state = self.lock();
@@ -483,8 +527,8 @@ impl SnapshotProvider {
             }) {
                 return;
             }
-            let path = buffer_path(self.request.host.as_ref(), &path);
-            if !path.starts_with(buffer_path(self.request.host.as_ref(), &self.project_root)) {
+            let path = buffer_path(self.host.as_ref(), &path);
+            if !path.starts_with(buffer_path(self.host.as_ref(), &self.project_root)) {
                 return;
             }
             // LSP document versions are signed 32-bit integers.
@@ -492,7 +536,7 @@ impl SnapshotProvider {
                 uri: uri.to_owned(),
                 path,
                 order: state.generation + 1,
-                document: Document::new(text.to_owned(), version),
+                document: Document::for_uri(text.to_owned(), version, uri),
             }))
         } else if prior.is_some() {
             None
@@ -523,7 +567,8 @@ impl SnapshotProvider {
     fn evaluate(&self, buffers: Arc<Buffers>, token: &CancelToken) -> Result<Evaluation, ApiError> {
         let disk = Arc::new(Mutex::new(DiskReads::default()));
         let observed = Arc::clone(&disk);
-        let base = Arc::clone(&self.request.host);
+        let base = Arc::clone(&self.host);
+        let configured = self.request();
         let disk_host = rcmake_api::observe_reads(
             Arc::clone(&base),
             move |path, origin, range, result| {
@@ -541,30 +586,31 @@ impl SnapshotProvider {
             }
             overlay.write(path, &buffer.document.text)?;
         }
-        let mut services = self.request.services.clone();
+        let mut services = configured.services.clone();
         services.collect_annotations = true;
-        let mut limits = self.request.limits.clone();
+        services.track_branches = true;
+        if matches!(services.provenance, rcmake_api::LedgerLevel::Off) {
+            services.provenance = rcmake_api::LedgerLevel::Full { per_name_cap: 16 };
+        }
+        let mut limits = configured.limits.clone();
         limits.wall_budget = Some(
             limits
                 .wall_budget
                 .unwrap_or(MAX_WALL_BUDGET)
                 .min(MAX_WALL_BUDGET),
         );
-        let request = self
-            .request
-            .clone()
+        let step_budget = configured
+            .step_budget
+            .or(configured.services.step_budget)
+            .unwrap_or(DEFAULT_STEP_BUDGET);
+        let request = configured
             .process_policy(ProcessPolicy::Deny)
             .write_mode(WriteMode::Overlay)
             .collect_index(true)
             .limits(limits)
             .services(services)
             .cancel(token.clone())
-            .step_budget(
-                self.request
-                    .step_budget
-                    .or(self.request.services.step_budget)
-                    .unwrap_or(DEFAULT_STEP_BUDGET),
-            );
+            .step_budget(step_budget);
         let mut session = ConfigureRequest {
             host: overlay.host(),
             ..request
@@ -717,7 +763,8 @@ impl EvalSemanticProvider {
         Self {
             snapshots: SnapshotProvider {
                 project_root,
-                request,
+                host: Arc::clone(&request.host),
+                request: Mutex::new(request),
                 evaluate: Box::new(evaluate),
                 refresh_on_query: true,
                 state: Mutex::new(State {

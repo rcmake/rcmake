@@ -35,6 +35,7 @@ use rcmake_syntax::{Argument, CommandInvocation};
 pub mod args;
 
 mod access;
+mod branch_coverage;
 mod builtins;
 mod code;
 mod configure_log;
@@ -64,6 +65,7 @@ mod util;
 #[cfg(test)]
 mod tests;
 
+pub use branch_coverage::{BranchCoverage, BranchState, MAX_BRANCH_RECORDS};
 pub use code::SharedParseCache;
 pub use configure_log::{FindEvent, TryBuildOutcome, TryCompileEvent, TryRunOutcome};
 pub use cx::Cx;
@@ -598,6 +600,8 @@ pub struct Interp {
     debug_call_args: Option<Vec<BString>>,
     /// Usage tracker for `rcmake unused` (`Services::track_usage`).
     usage: usage_track::UsageSlot,
+    /// Branch coverage for editor dimming (`Services::track_branches`).
+    branches: branch_coverage::BranchSlot,
 }
 
 impl Interp {
@@ -654,6 +658,7 @@ impl Interp {
         ]);
         project.set_root_dirs(initial_dir.clone(), initial_dir);
         let usage = usage_track::new_slot(config.services.track_usage);
+        let branches = branch_coverage::new_slot(config.services.track_branches);
         let var_ledger = (!matches!(config.services.provenance, LedgerLevel::Off)).then(|| {
             project.set_prop_ledger(Some(Box::default()));
             VarLedger::new(config.services.provenance.clone())
@@ -740,6 +745,7 @@ impl Interp {
             debug_attached: false,
             debug_call_args: None,
             usage,
+            branches,
         };
         interp.init_default_vars();
         interp

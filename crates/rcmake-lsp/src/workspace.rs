@@ -88,7 +88,11 @@ impl DiskCache {
         if data.len() as u64 != stamp.len || Stamp::read(host, path) != Some(stamp) {
             return None;
         }
-        let document = Arc::new(Document::new(String::from_utf8(data).ok()?, 0));
+        let document = Arc::new(Document::for_uri(
+            String::from_utf8(data).ok()?,
+            0,
+            &uri::file(path),
+        ));
         while self.files.len() >= MAX_FILES || self.bytes + stamp.len > MAX_DISK_BYTES {
             self.bytes -= self.files.pop_back()?.stamp.len;
         }

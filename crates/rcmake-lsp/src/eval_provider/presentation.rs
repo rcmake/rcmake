@@ -1,10 +1,14 @@
 use rcmake_api::{
-    CallableDefinition, CompletionState, ConfigureResult, SourceLocation, TargetDefinition,
-    VariableDefinition,
+    CallableDefinition, CompletionState, ConfigureResult, ExplainEntry, ExplainQuery,
+    ExplainReport, ExplainRoots, ExplainTarget, PreviousValue, SourceLocation, TargetDefinition,
+    VarOp, VariableDefinition,
 };
+use rcmake_diag::Backtrace;
 use rcmake_diag::{Location, MessageKind};
 use rcmake_host::path::to_native;
 use rcmake_json::Value;
+use rcmake_model::{UsageField, UsageScope};
+use rcmake_resolve::ChainKind;
 
 use crate::{
     Position,
@@ -217,7 +221,20 @@ impl<'a> Binding<'a> {
                     code(&single_line(&target.name), markdown),
                     prose(&self.detail(), markdown),
                 );
-                if let Some(real) = result.model.target(target.id) {
+                let explained = match result.explain(&ExplainQuery::Target(target.name.clone())) {
+                    ExplainReport::Target(report)
+                        if report
+                            .configurations
+                            .iter()
+                            .any(|config| !config.entries.is_empty()) =>
+                    {
+                        Some(report)
+                    }
+                    _ => None,
+                };
+                if let Some(report) = explained {
+                    append_provenance(&mut text, &report, markdown);
+                } else if let Some(real) = result.model.target(target.id) {
                     let groups: [(&str, &[&str]); 2] = [
                         (
                             "Compile definitions",
@@ -291,13 +308,15 @@ impl<'a> Binding<'a> {
                     }
                     ValueAt::FinalCache => "Cache value at end of evaluation".to_owned(),
                 };
-                format!(
+                let mut text = format!(
                     "{}\n\n{label}",
                     code(
                         &format!("{} = {}", single_line(name), preview(value, 1024)),
                         markdown
                     )
-                )
+                );
+                append_writes(&mut text, result, name, markdown);
+                text
             }
         };
         if let Some(origin) = self.origin() {
@@ -314,6 +333,174 @@ impl<'a> Binding<'a> {
         // fence markers fit before this limit, even for an all-backtick value.
         clip(&mut text, MAX_HOVER_SECTION);
         text
+    }
+}
+
+/// Maximum number of configurations in a target hover.
+const MAX_HOVER_CONFIGS: usize = 4;
+/// Maximum number of entries in one hover section.
+const MAX_SECTION_ENTRIES: usize = 8;
+/// Number of recent variable writes in a variable hover.
+const MAX_HOVER_WRITES: usize = 3;
+
+/// A hover section label and the entry kinds that it shows.
+type Section = (&'static str, fn(&ChainKind) -> bool);
+
+/// Append resolved usage entries with a short provenance note for each entry.
+fn append_provenance(text: &mut String, report: &ExplainTarget, markdown: bool) {
+    let sections: [Section; 4] = [
+        ("Compile options", |kind| {
+            *kind == ChainKind::Usage(UsageField::CompileOptions)
+        }),
+        ("Compile definitions", |kind| {
+            *kind == ChainKind::Usage(UsageField::CompileDefinitions)
+        }),
+        ("Include directories", |kind| {
+            *kind == ChainKind::Usage(UsageField::IncludeDirectories)
+        }),
+        ("Link libraries", |kind| *kind == ChainKind::LinkItem),
+    ];
+    let several = report.configurations.len() > 1;
+    for config in report.configurations.iter().take(MAX_HOVER_CONFIGS) {
+        if several {
+            let name = if config.name.is_empty() {
+                "Default".to_owned()
+            } else {
+                single_line(&config.name)
+            };
+            let heading = format!("Configuration {}", prose(&name, markdown));
+            text.push_str(&if markdown {
+                format!("\n\n**{heading}**")
+            } else {
+                format!("\n\n{heading}")
+            });
+        }
+        for (label, select) in sections {
+            let entries: Vec<&ExplainEntry> = config
+                .entries
+                .iter()
+                .filter(|entry| select(&entry.kind) && !entry.value.is_empty())
+                .collect();
+            if entries.is_empty() {
+                continue;
+            }
+            text.push_str(&if markdown {
+                format!("\n\n*{label}*")
+            } else {
+                format!("\n\n{label}")
+            });
+            for entry in entries.iter().take(MAX_SECTION_ENTRIES) {
+                let note = provenance_note(entry, &report.roots);
+                text.push_str("\n- ");
+                text.push_str(&prose(&single_line(&entry.value), markdown));
+                if !note.is_empty() {
+                    text.push_str(" (");
+                    text.push_str(&prose(&note, markdown));
+                    text.push(')');
+                }
+            }
+            if entries.len() > MAX_SECTION_ENTRIES {
+                text.push_str("\n- …");
+            }
+        }
+    }
+}
+
+/// Describe where an entry came from, for example `direct, CMakeLists.txt:18`
+/// or `via PUBLIC on Foo::Core`.
+fn provenance_note(entry: &ExplainEntry, roots: &ExplainRoots) -> String {
+    let site = site_text(&entry.origin, roots);
+    let hop = match &entry.chain {
+        Some(chain) if chain.is_empty() => Some("direct".to_owned()),
+        Some(chain) => chain.last().map(|hop| {
+            let scope = match hop.via {
+                UsageScope::Private => "PRIVATE",
+                UsageScope::Public => "PUBLIC",
+                UsageScope::Interface => "INTERFACE",
+            };
+            let target = hop
+                .target
+                .as_ref()
+                .map_or_else(|| "another target".to_owned(), |name| single_line(name));
+            format!("via {scope} on {target}")
+        }),
+        None => None,
+    };
+    match (hop, site) {
+        (Some(hop), Some(site)) => format!("{hop}, {site}"),
+        (Some(hop), None) => hop,
+        (None, Some(site)) => site,
+        (None, None) => String::new(),
+    }
+}
+
+/// Get `file:line` of the innermost frame, relative to the source directory when possible.
+fn site_text(trace: &Backtrace, roots: &ExplainRoots) -> Option<String> {
+    let frame = trace.top()?;
+    if frame.file.is_empty() {
+        return None;
+    }
+    let file: &[u8] = frame.file.as_ref();
+    let source = roots.source.as_slice();
+    let relative = file
+        .strip_prefix(source)
+        .and_then(|rest| rest.strip_prefix(b"/"))
+        .filter(|_| !source.is_empty())
+        .unwrap_or(file);
+    Some(format!("{}:{}", single_line(relative), frame.line))
+}
+
+/// Append the last writes of a variable with their sites and previous values.
+fn append_writes(text: &mut String, result: &ConfigureResult, name: &[u8], markdown: bool) {
+    let ExplainReport::Variable(report) = result.explain(&ExplainQuery::Variable(name.into()))
+    else {
+        return;
+    };
+    if report.writes.is_empty() {
+        return;
+    }
+    text.push_str(if markdown {
+        "\n\n*Recent writes*"
+    } else {
+        "\n\nRecent writes"
+    });
+    for write in report.writes.iter().rev().take(MAX_HOVER_WRITES) {
+        let command = write.command.as_ref().map_or_else(
+            || {
+                match write.operation {
+                    VarOp::Set => "set()",
+                    VarOp::Unset => "unset()",
+                    VarOp::CacheSet | VarOp::CacheDeclare => "set(CACHE)",
+                    VarOp::CacheUnset => "unset(CACHE)",
+                    VarOp::ParentScope => "set(PARENT_SCOPE)",
+                }
+                .to_owned()
+            },
+            |command| {
+                let command = single_line(command);
+                if command.contains('(') {
+                    command
+                } else {
+                    format!("{command}()")
+                }
+            },
+        );
+        let site = site_text(&write.origin, &report.roots).unwrap_or_else(|| {
+            if matches!(write.operation, VarOp::CacheSet | VarOp::CacheDeclare) {
+                "CMakeCache.txt".to_owned()
+            } else {
+                "unknown site".to_owned()
+            }
+        });
+        let previous = match &write.previous {
+            PreviousValue::Unknown => String::new(),
+            PreviousValue::Unset => ", previously unset".to_owned(),
+            PreviousValue::Value(value) => {
+                format!(", previously {}", single_line(&value.prefix))
+            }
+        };
+        text.push_str("\n- ");
+        text.push_str(&prose(&format!("{command} at {site}{previous}"), markdown));
     }
 }
 
@@ -578,4 +765,125 @@ fn advice_actions(
             ])
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use rcmake_api::{ExplainConfig, ExplainHop, ExplainRoots, ExplainTarget};
+    use rcmake_diag::{Frame, FrameKind, PolicyMap};
+    use rcmake_model::{DirId, ProjectModel, Target, TargetKind, TargetOrigin};
+
+    use super::*;
+
+    fn trace(line: u32) -> Backtrace {
+        Backtrace::default().push(Frame {
+            file: std::sync::Arc::from(b"/src/CMakeLists.txt".as_slice()),
+            line,
+            name: None,
+            kind: FrameKind::Command,
+        })
+    }
+
+    fn entry(
+        kind: ChainKind,
+        value: &str,
+        chain: Option<Vec<ExplainHop>>,
+        line: u32,
+    ) -> ExplainEntry {
+        ExplainEntry {
+            kind,
+            value: value.into(),
+            spelling: None,
+            compile_positions: Vec::new(),
+            system_include: None,
+            link_role: None,
+            link_targets: Vec::new(),
+            input: None,
+            build_entry: false,
+            origin: trace(line),
+            chain,
+        }
+    }
+
+    #[test]
+    fn renders_direct_and_transitive_provenance() {
+        let mut model = ProjectModel::default();
+        let id = model.add_target(Target::new(
+            "Foo::Core".into(),
+            TargetKind::InterfaceLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        ));
+        assert!(id.is_ok());
+        let Ok(id) = id else {
+            return;
+        };
+        let hop = ExplainHop {
+            target: Some("Foo::Core".into()),
+            id,
+            via: UsageScope::Public,
+            origin: trace(3),
+        };
+        let mut entries = vec![
+            entry(
+                ChainKind::Usage(UsageField::CompileDefinitions),
+                "APP_DEF",
+                Some(Vec::new()),
+                18,
+            ),
+            entry(
+                ChainKind::Usage(UsageField::IncludeDirectories),
+                "/core/include",
+                Some(vec![hop]),
+                7,
+            ),
+            entry(ChainKind::LinkItem, "Foo::Core", None, 19),
+        ];
+        for index in 0..10 {
+            entries.push(entry(
+                ChainKind::Usage(UsageField::CompileOptions),
+                &format!("-W{index}"),
+                Some(Vec::new()),
+                20,
+            ));
+        }
+        let report = ExplainTarget {
+            name: "app".into(),
+            target: "app".into(),
+            kind: TargetKind::Executable,
+            definition: trace(1),
+            alias_definition: None,
+            sources: Vec::new(),
+            roots: ExplainRoots {
+                source: "/src".into(),
+                build: "/build".into(),
+            },
+            filter: None,
+            typed_filter: None,
+            dependency: None,
+            configurations: vec![ExplainConfig {
+                entries,
+                ..ExplainConfig::default()
+            }],
+            properties: Vec::new(),
+            property_history_incomplete: None,
+            provisional: false,
+        };
+        let mut text = String::new();
+        append_provenance(&mut text, &report, false);
+        assert!(
+            text.contains("- APP_DEF (direct, CMakeLists.txt:18)"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- /core/include (via PUBLIC on Foo::Core, CMakeLists.txt:7)"),
+            "{text}"
+        );
+        assert!(text.contains("- Foo::Core (CMakeLists.txt:19)"), "{text}");
+        assert_eq!(text.matches("- -W").count(), MAX_SECTION_ENTRIES, "{text}");
+        assert!(text.contains("- …"), "{text}");
+        assert!(!text.contains("Configuration"), "{text}");
+    }
 }

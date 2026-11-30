@@ -1266,3 +1266,44 @@ fn l0_open_latency_on_two_thousand_lines() {
         "Median L0 open time reached or exceeded {BUDGET_MS} ms. Samples {samples:?}"
     );
 }
+
+fn rooted<'a>(host: &'a PureHost, root_uri: &str) -> Server<'a> {
+    let mut server = Server::new(host);
+    let _ = server.handle(RpcMessage::request(
+        RequestId::Int(1),
+        "initialize",
+        object(&[
+            ("rootUri", Value::string(root_uri)),
+            ("capabilities", Value::object()),
+        ]),
+    ));
+    let _ = server.handle(RpcMessage::notification("initialized", Value::object()));
+    server
+}
+
+#[cfg(not(windows))]
+#[test]
+fn workspace_checks_resolve_symbolic_links() {
+    let host = host();
+    host.create_dir_all(Path::new("/outside")).unwrap();
+    host.create_dir_all(Path::new(WORK_DIR)).unwrap();
+    host.symlink(Path::new("/outside"), &Path::new(WORK_DIR).join("escape"))
+        .unwrap();
+    host.seed_file(Path::new("/outside/x.cmake"), b"set(A 1)\n")
+        .unwrap();
+    let server = rooted(&host, WORK_URI);
+    assert!(server.is_workspace_uri(URI));
+    assert!(server.is_workspace_uri("file:///work/new/dir/unsaved.cmake"));
+    assert!(!server.is_workspace_uri("file:///work/escape/x.cmake"));
+    assert!(!server.is_workspace_uri("file:///work/escape/new/unsaved.cmake"));
+    assert!(!server.is_workspace_uri("file:///work/../outside/x.cmake"));
+
+    // On macOS, `/var` is a link to `/private/var`.
+    host.create_dir_all(Path::new("/private/var/ws")).unwrap();
+    host.symlink(Path::new("/private/var"), Path::new("/var"))
+        .unwrap();
+    let server = rooted(&host, "file:///var/ws");
+    assert!(server.is_workspace_uri("file:///private/var/ws/CMakeLists.txt"));
+    assert!(server.is_workspace_uri("file:///var/ws/CMakeLists.txt"));
+    assert!(!server.is_workspace_uri("file:///private/var/other/CMakeLists.txt"));
+}
