@@ -7,7 +7,7 @@ use rcmake_base::{BString, hash::HashAlgo, list, path_lex::Lexical};
 use rcmake_genex::{ConfigId, EvalContext};
 use rcmake_host::{
     Host, ReadRange,
-    path::{from_native, to_native},
+    path::{from_native, from_native_cmake, to_native},
 };
 use rcmake_model::{
     DirId, FileSet, FileSetKind, InstallKind, ProjectModel, Target, UsageField, UsageScope,
@@ -198,8 +198,8 @@ pub fn write_module_exports(
                 )?;
                 jobs.push(ModuleExportJob {
                     dyndep: dyndep.clone(),
-                    script: from_native(&script),
-                    output: from_native(&output),
+                    script: from_native_cmake(&script),
+                    output: from_native_cmake(&output),
                 });
                 add_install(
                     &mut install,
@@ -579,7 +579,7 @@ fn write_property_script(
     out.extend_from_slice(b")\n");
     if !plan.install || bmi_destination.is_some() {
         out.extend_from_slice(b"file(READ ");
-        quote(&mut out, &from_native(table));
+        quote(&mut out, &from_native_cmake(table));
         out.extend_from_slice(b" _module_table)\n");
     }
     if plan.install
@@ -635,7 +635,7 @@ endfunction()
     );
     for (scan, source) in scans {
         out.extend_from_slice(b"add_modules(");
-        quote(&mut out, &from_native(scan));
+        quote(&mut out, &from_native_cmake(scan));
         out.push(b' ');
         quote(&mut out, source);
         out.push(b' ');
@@ -650,7 +650,7 @@ endfunction()
         out.extend_from_slice(b")\n");
     }
     out.extend_from_slice(b"file(WRITE ");
-    quote(&mut out, &from_native(output));
+    quote(&mut out, &from_native_cmake(output));
     out.extend_from_slice(b" \"${_properties}\n)\n\")\n");
     write_output(host, script, &out)
 }
@@ -671,7 +671,7 @@ fn add_install(
         action.configurations = vec![config.0.clone()];
     }
     action.kind = InstallActionKind::Files {
-        files: vec![from_native(file)],
+        files: vec![from_native_cmake(file)],
         file_type: "FILE".into(),
         permissions: Vec::new(),
         rename: None,
@@ -718,7 +718,7 @@ fn write_module_install(
     let mut include = BString::from(begin);
     include.extend_from_slice(&install_script::render_with_options(
         manifest,
-        &from_native(bin),
+        &from_native_cmake(bin),
         &InstallScriptOptions {
             top_level: false,
             ..Default::default()

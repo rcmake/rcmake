@@ -9,7 +9,7 @@ use rcmake_cps::{naming, writer};
 use rcmake_genex::{EvalContext, PreprocessMode};
 use rcmake_host::{
     Host, Stream,
-    path::{from_native, to_native},
+    path::{from_native, from_native_cmake, to_native},
 };
 use rcmake_model::{
     DirId, ExportKind, InstallKind, InstallOptions, InstallRule, ProjectMetadata, ProjectModel,
@@ -109,7 +109,7 @@ pub fn write_supplementary_outputs(
                     &rule.options,
                     &destination,
                     config,
-                    vec![from_native(&path)],
+                    vec![from_native_cmake(&path)],
                 );
                 for (name, supplement) in files.supplements {
                     let path = directory.join(to_native(&name));
@@ -124,7 +124,7 @@ pub fn write_supplementary_outputs(
                         &rule.options,
                         &destination,
                         vec![config],
-                        vec![from_native(&path)],
+                        vec![from_native_cmake(&path)],
                     );
                 }
             }
@@ -329,7 +329,7 @@ impl Outputs {
                     options,
                     destination,
                     vec![config.0],
-                    vec![from_native(&path)],
+                    vec![from_native_cmake(&path)],
                 );
             }
         }
@@ -515,13 +515,13 @@ impl Outputs {
                     message: rule.message.clone(),
                 };
                 let mut script = BString::from("if(EXISTS ");
-                quote(&mut script, &from_native(&table));
+                quote(&mut script, &from_native_cmake(&table));
                 script.extend_from_slice(b")\n  file(READ ");
-                quote(&mut script, &from_native(&table));
+                quote(&mut script, &from_native_cmake(&table));
                 script.extend_from_slice(b" _rcmake_modules)\n  foreach(_rcmake_ddi IN ITEMS");
                 for ddi in ddis {
                     script.push(b' ');
-                    quote(&mut script, &from_native(&bin.join(to_native(ddi))));
+                    quote(&mut script, &from_native_cmake(&bin.join(to_native(ddi))));
                 }
                 script.extend_from_slice(br#")
     file(READ "${_rcmake_ddi}" _rcmake_scan)
@@ -535,7 +535,7 @@ impl Outputs {
           string(JSON _rcmake_bmi GET "${_rcmake_modules}" modules "${_rcmake_name}" bmi)
           if(NOT IS_ABSOLUTE "${_rcmake_bmi}")
             set(_rcmake_bmi ""#);
-                crate::quoted_content(&mut script, &from_native(bin));
+                crate::quoted_content(&mut script, &from_native_cmake(bin));
                 script.extend_from_slice(
                     br#"/${_rcmake_bmi}")
           endif()
@@ -556,11 +556,10 @@ impl Outputs {
                 );
                 if !rule.optional {
                     script.extend_from_slice(b"else()\n  message(FATAL_ERROR ");
-                    quote(
-                        &mut script,
-                        &format!("Cannot find C++ module metadata at {}.", table.display())
-                            .into_bytes(),
-                    );
+                    let mut message = BString::from("Cannot find C++ module metadata at ");
+                    message.extend_from_slice(&from_native_cmake(&table));
+                    message.push(b'.');
+                    quote(&mut script, &message);
                     script.extend_from_slice(b")\n");
                 }
                 script.extend_from_slice(b"endif()");

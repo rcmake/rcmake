@@ -11,7 +11,7 @@ use rcmake_base::{
     path_lex::Lexical,
     shell::{quote, windows_argument},
 };
-use rcmake_host::{Host, path::from_native};
+use rcmake_host::{Host, path::from_native_cmake};
 use rcmake_json::{Value, write_styled};
 use rcmake_model::{GeneratorKind, TargetId};
 use rcmake_resolve::{BuildGraph, BuildStep, GenerationResult};
@@ -496,7 +496,7 @@ pub fn write_compile_commands(
     build_dir: &Path,
     host: &dyn Host,
 ) -> Result<(), GenError> {
-    let dir = from_native(build_dir);
+    let dir = from_native_cmake(build_dir);
     let path = build_dir.join("compile_commands.json");
     stream::write_chunked(host, &path, stream::CHUNK_BYTES, |flush| {
         render_with_directories(

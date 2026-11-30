@@ -4,7 +4,7 @@ use rcmake_base::{BString, hash::HashAlgo};
 use rcmake_diag::{Backtrace, Frame, FrameKind};
 use rcmake_genex::ConfigId;
 use rcmake_host::{
-    Host, PureHost, ReadRange,
+    Host, PureHost, ReadRange, WriteMode,
     path::{from_native, from_native_cmake},
 };
 use rcmake_model::{
@@ -12,11 +12,14 @@ use rcmake_model::{
     GeneratorKind, InstallKind, InstallOptions, InstallRule, PackageInfoSpec, ProjectModel,
     SbomSpec, Target, TargetKind, TargetOrigin, TestEntry, TestKind, UsageScope,
 };
-use rcmake_resolve::{ArtifactSet, CompileGroup, GenerationResult, ResolvedTarget, TargetMetadata};
+use rcmake_resolve::{
+    ArtifactSet, BuildStep, CompileGroup, ExportPlan, ExportedTarget, GenerationResult,
+    InstallAction, InstallActionKind, ResolvedTarget, TargetMetadata,
+};
 
 #[cfg(unix)]
 use crate::ctest_file;
-use crate::{GenError, install_script, write_supplementary_outputs};
+use crate::{GenError, export::write_module_exports, install_script, write_supplementary_outputs};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -390,7 +393,6 @@ fn stages_appendix_files_with_lower_case_package_names() -> TestResult {
     Ok(())
 }
 
-#[cfg(unix)]
 fn add_bmi_fixture(
     model: &mut ProjectModel,
     result: &mut GenerationResult,
@@ -436,6 +438,144 @@ fn add_bmi_fixture(
         ("modules/core.pcm", b"BMI content"),
     ] {
         crate::write_output(host, &build.join(name), contents)?;
+    }
+    Ok(())
+}
+
+/// Windows joins native paths with `\`. CMake rejects `\C` and similar text
+/// in a quoted argument, so each generated script must use `/`.
+#[test]
+fn install_scripts_use_cmake_style_paths() -> TestResult {
+    let root = if cfg!(windows) { "C:/work" } else { "/work" };
+    let (source, build) = (format!("{root}/src"), format!("{root}/out"));
+    let (source_dir, build_dir) = (Path::new(&source), Path::new(&build));
+    let host = PureHost::default();
+    let (mut model, mut result) = fixture(source_dir, build_dir, &[""])?;
+    model
+        .dir_mut(DirId::ROOT)
+        .vars
+        .insert("CMAKE_INSTALL_SBOM_FORMATS".into(), "spdx".into());
+    add_bmi_fixture(&mut model, &mut result, build_dir, &host)?;
+
+    let core = model.targets().nth(1).ok_or("missing core target")?.0;
+    let module_source = BString::from(format!("{source}/core.cppm"));
+    model.add_file_set(FileSet {
+        target: core,
+        name: "CXX_MODULES".into(),
+        kind: FileSetKind::CxxModules,
+        scope: UsageScope::Public,
+        base_dirs: vec![BT::new(source.as_str().into(), Default::default())],
+        files: vec![BT::new(module_source.clone(), Default::default())],
+        props: Default::default(),
+    })?;
+    for (arg, value) in ["FILE_SET", "CXX_MODULES", "DESTINATION", "lib/cxx"]
+        .into_iter()
+        .enumerate()
+    {
+        model.global.props.set(
+            format!("_RCMAKE_INSTALL_0_ARG{}", arg + 4).into(),
+            value.into(),
+        );
+    }
+    for step in result.graphs.iter_mut().flat_map(|graph| &mut graph.steps) {
+        if let BuildStep::Scan { source, .. } = step {
+            *source = module_source.clone();
+        }
+    }
+
+    let mut manifest = write_supplementary_outputs(&model, &result, &host, build_dir)?;
+    // `bin.join` adds a native separator before `single` on Windows.
+    let binary_dir = build_dir.join("single");
+    manifest
+        .actions
+        .extend(result.install.actions.iter().cloned());
+    result.exports.push(ExportPlan {
+        set: "sdk".into(),
+        namespace: "Sdk::".into(),
+        file: "sdkTargets.cmake".into(),
+        cxx_modules_directory: Some("cxx".into()),
+        install: true,
+        targets: vec![ExportedTarget {
+            name: "core".into(),
+            kind: "STATIC".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    result.install.actions = vec![InstallAction {
+        all_components: false,
+        exclude_from_all: false,
+        component: "Unspecified".into(),
+        destination: "lib/cmake/sdk".into(),
+        configurations: Vec::new(),
+        kind: InstallActionKind::Export { plan: 0 },
+        optional: false,
+        message: BString::default(),
+    }];
+    host.create_dir_all(&binary_dir)?;
+    install_script::write_install_script(&manifest, &binary_dir, &Default::default(), &host)?;
+    host.write(
+        &build_dir.join("cmake_install.cmake"),
+        &read(&host, &binary_dir.join("cmake_install.cmake"))?,
+        WriteMode::Truncate,
+    )?;
+    let jobs = write_module_exports(&result, &model, &host, build_dir, false)?;
+
+    let script = read(&host, &build_dir.join("cmake_install.cmake"))?.to_string();
+    // Remove the escapes of the fixed script text. Each other `\` is from a path.
+    let mut unescaped = script.clone();
+    for fixed in [
+        r#"\"${CMAKE_INSTALL_CONFIG_NAME}\""#,
+        r#"\"${COMPONENT}\""#,
+        r#"";" "\n""#,
+    ] {
+        unescaped = unescaped.replace(fixed, "");
+    }
+    assert!(!unescaped.contains('\\'), "{script}");
+    let package = HashAlgo::Md5.hex_digest(if cfg!(windows) {
+        b"cps/Sdk"
+    } else {
+        b"lib/cps/Sdk"
+    });
+    let bill = HashAlgo::Md5.hex_digest(b"lib/sbom/Bill");
+    for expected in [
+        format!(r#"FILES "{build}/CMakeFiles/Export/{package}/Sdk.cps""#),
+        format!(r#"FILES "{build}/CMakeFiles/Export/{package}/Sdk@noconfig.cps""#),
+        format!(r#"FILES "{build}/CMakeFiles/sbom/{bill}/Bill-noconfig.spdx.json""#),
+        format!(r#"if(EXISTS "{build}/modules/CXXModules.json")"#),
+        format!(r#"foreach(_rcmake_ddi IN ITEMS "{build}/modules/core.o.ddi")"#),
+        format!(r#"set(_rcmake_bmi "{build}/${{_rcmake_bmi}}")"#),
+        format!(r#"Cannot find C++ module metadata at {build}/modules/CXXModules.json."#),
+        // The C++ module export step adds these actions.
+        format!(
+            r#"FILES "{build}/CMakeFiles/Export/{}/cxx/cxx-modules-sdk.cmake""#,
+            HashAlgo::Md5.hex_digest(b"lib/cmake/sdk")
+        ),
+        format!(r#"file(WRITE "{build}/single/${{CMAKE_INSTALL_MANIFEST}}""#),
+    ] {
+        assert!(script.contains(&expected), "missing {expected}:\n{script}");
+    }
+
+    let [job] = jobs.as_slice() else {
+        return Err("expected one module export job".into());
+    };
+    assert!(!job.script.contains(&b'\\'), "{}", job.script);
+    assert!(!job.output.contains(&b'\\'), "{}", job.output);
+    let properties = read(&host, Path::new(&job.script.to_string()))?.to_string();
+    let path_lines: Vec<_> = properties
+        .lines()
+        .filter(|line| {
+            ["file(READ \"", "add_modules(\"", "file(WRITE \""]
+                .iter()
+                .any(|start| line.starts_with(start))
+        })
+        .collect();
+    assert_eq!(path_lines.len(), 3, "{properties}");
+    for line in path_lines {
+        assert!(line.contains(&format!("\"{build}/")), "{line}");
+        // `\$` is a correct escape. `file(WRITE)` also has the `\n` line end.
+        let paths = line.replace(r"\$", "$").replace(r"${_properties}\n)\n", "");
+        assert!(!paths.contains('\\'), "{line}");
     }
     Ok(())
 }

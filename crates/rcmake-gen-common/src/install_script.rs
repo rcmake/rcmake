@@ -13,7 +13,7 @@ mod strip_tests;
 pub use supplementary::write_supplementary_outputs;
 
 use rcmake_base::BString;
-use rcmake_host::{Host, path::from_native};
+use rcmake_host::{Host, path::from_native_cmake};
 use rcmake_resolve::{InstallAction, InstallActionKind, InstallManifest};
 
 use crate::{GenError, configuration_pattern, quote, quoted_content, write_if_changed};
@@ -197,7 +197,7 @@ pub fn write_install_script(
     options: &InstallScriptOptions<'_>,
     host: &dyn Host,
 ) -> Result<(), GenError> {
-    let content = render_with_options(manifest, &from_native(binary_dir), options)?;
+    let content = render_with_options(manifest, &from_native_cmake(binary_dir), options)?;
     write_if_changed(host, &binary_dir.join("cmake_install.cmake"), &content)
 }
 
