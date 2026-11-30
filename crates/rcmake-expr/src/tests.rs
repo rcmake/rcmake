@@ -20,6 +20,8 @@ struct Env {
     regex_patterns: Vec<BString>,
     match_clears: usize,
     host: PureHost,
+    /// A host for conditions in place of `host`.
+    cond_host: Option<Box<dyn Host>>,
     budget: ArgumentBudget,
 }
 
@@ -35,6 +37,7 @@ impl Env {
             regex_patterns: Vec::new(),
             match_clears: 0,
             host: PureHost::new("/work".into(), "/bin/rcmake".into()),
+            cond_host: None,
             budget: ArgumentBudget::default(),
         }
     }
@@ -120,7 +123,7 @@ impl CondEnv for Env {
     }
 
     fn host(&self) -> &dyn Host {
-        &self.host
+        self.cond_host.as_deref().unwrap_or(&self.host)
     }
 
     fn base_dir(&self) -> &Path {
@@ -823,4 +826,78 @@ fn simple_var_fast_path_matches_scanner_semantics() {
     let err = expand_string(b"${BIG}", &mut env).unwrap_err();
     assert!(err.is_resource_limit());
     assert_eq!(env.lookups, [BString::from("BIG")]);
+}
+
+/// A host that counts `stat` and `lstat` calls.
+struct CountingHost {
+    inner: PureHost,
+    stats: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Host for CountingHost {
+    fn metadata(
+        &self,
+        p: &Path,
+        follow: rcmake_host::Follow,
+    ) -> rcmake_host::HostResult<rcmake_host::Metadata> {
+        self.stats
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.inner.metadata(p, follow)
+    }
+
+    rcmake_host::forward_host!(@method inner, read(p: &Path, range: rcmake_host::ReadRange) -> rcmake_host::HostResult<Vec<u8>>);
+    rcmake_host::forward_host!(@method inner, write(p: &Path, data: &[u8], mode: WriteMode) -> rcmake_host::HostResult<()>);
+    rcmake_host::forward_host!(@method inner, read_dir(p: &Path) -> rcmake_host::HostResult<Vec<rcmake_host::DirEntry>>);
+    rcmake_host::forward_host!(@method inner, create_dir_all(p: &Path) -> rcmake_host::HostResult<()>);
+    rcmake_host::forward_host!(@method inner, remove_file(p: &Path) -> rcmake_host::HostResult<()>);
+    rcmake_host::forward_host!(@method inner, remove_dir(p: &Path) -> rcmake_host::HostResult<()>);
+    rcmake_host::forward_host!(@method inner, remove_dir_all(p: &Path) -> rcmake_host::HostResult<()>);
+    rcmake_host::forward_host!(@method inner, rename(from: &Path, to: &Path) -> rcmake_host::HostResult<()>);
+    rcmake_host::forward_host!(@method inner, copy_file(from: &Path, to: &Path, opts: rcmake_host::CopyOptions) -> rcmake_host::HostResult<()>);
+    rcmake_host::forward_host!(@method inner, symlink(target: &Path, link: &Path) -> rcmake_host::HostResult<()>);
+    rcmake_host::forward_host!(@method inner, hard_link(src: &Path, dst: &Path) -> rcmake_host::HostResult<()>);
+    rcmake_host::forward_host!(@method inner, read_link(p: &Path) -> rcmake_host::HostResult<std::path::PathBuf>);
+    rcmake_host::forward_host!(@method inner, canonicalize(p: &Path) -> rcmake_host::HostResult<std::path::PathBuf>);
+    rcmake_host::forward_host!(@method inner, set_permissions(p: &Path, mode: u32) -> rcmake_host::HostResult<()>);
+    rcmake_host::forward_host!(@method inner, set_times(p: &Path, atime: Option<rcmake_host::FileTime>, mtime: Option<rcmake_host::FileTime>) -> rcmake_host::HostResult<()>);
+    rcmake_host::forward_host!(inner, env, process, services);
+}
+
+#[cfg(unix)]
+#[test]
+fn kind_tests_need_no_stat_when_a_cached_listing_answers() {
+    let inner = PureHost::new("/work".into(), "/bin/rcmake".into());
+    inner.create_dir_all(Path::new("/work/folder")).unwrap();
+    inner
+        .write(Path::new("/work/old"), b"", WriteMode::Truncate)
+        .unwrap();
+    inner
+        .symlink(Path::new("folder"), Path::new("/work/link"))
+        .unwrap();
+    let stats = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let memo = rcmake_host::MemoHost::new(CountingHost {
+        inner,
+        stats: Arc::clone(&stats),
+    });
+    // One listing and one lookup in the directory prove that it permits a search.
+    memo.read_dir(Path::new("/work")).unwrap();
+    memo.metadata(Path::new("/work/old"), rcmake_host::Follow::No)
+        .unwrap();
+    let mut env = Env::new();
+    env.cond_host = Some(Box::new(memo));
+    stats.store(0, std::sync::atomic::Ordering::Relaxed);
+    assert_conditions(
+        &mut env,
+        &[
+            ("IS_DIRECTORY /work/folder", true),
+            ("IS_DIRECTORY /work/old", false),
+            ("IS_SYMLINK /work/link", true),
+            ("IS_SYMLINK /work/folder", false),
+            ("IS_SYMLINK /work/old", false),
+        ],
+    );
+    assert_eq!(stats.load(std::sync::atomic::Ordering::Relaxed), 0);
+    // `stat` of a link must follow it, so that test needs the base.
+    assert_conditions(&mut env, &[("IS_DIRECTORY /work/link", true)]);
+    assert_ne!(stats.load(std::sync::atomic::Ordering::Relaxed), 0);
 }
