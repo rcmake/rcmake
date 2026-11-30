@@ -347,6 +347,9 @@ pub(super) struct SessionEvidence {
     searches: Arc<SearchMemo>,
     pub(super) apple_tools: Arc<AppleToolQueries>,
     pub(super) stats: Arc<EvidenceStats>,
+    /// The evidence of the last foreground selection. A shadow interpreter takes
+    /// its platform and Ninja facts.
+    reference: Mutex<Option<Arc<CompilerEvidence>>>,
 }
 
 #[derive(Clone)]
@@ -527,6 +530,7 @@ impl CompilerEvidence {
     /// write-confined toolchain evidence without running compiler discovery or mutating
     /// foreground variable access state, session tool/search memos, platform queries, or
     /// Ninja verification state.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new_speculative(
         host: Arc<dyn Host>,
         cx: &Cx<'_>,
@@ -534,6 +538,7 @@ impl CompilerEvidence {
         name: &[u8],
         memo: &Arc<TraceMemo>,
         reference: &Self,
+        external_source: Option<(PathBuf, Digest)>,
         env: &CachedEnv,
     ) -> Option<Self> {
         let cxx = flags::source_language(name)?;
@@ -597,7 +602,7 @@ impl CompilerEvidence {
             archive,
             searches: Arc::default(),
             cxx,
-            external_source: None,
+            external_source,
             platform: reference.platform.clone(),
             live_platform: Arc::default(),
             ninja: reference.ninja.clone(),

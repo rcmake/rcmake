@@ -271,6 +271,10 @@ fn probe(cx: &mut Cx<'_>, args: &[ExpandedArg], run: bool) -> CmdResult {
             message,
         );
     }
+    if cx.is_dry_run() {
+        return plan_only(cx, &signature, &options, build_var, run_var);
+    }
+    cx.note_probe();
     if let Some(denial) = process_denial(cx.host()) {
         set_build_result(cx, build_var, &options, false, &denial);
         if let Some(var) = run_var {
@@ -314,6 +318,42 @@ fn probe(cx: &mut Cx<'_>, args: &[ExpandedArg], run: bool) -> CmdResult {
         result?;
     }
     Ok(Flow::Normal)
+}
+
+/// Plan a probe in a shadow interpreter of wrapper speculation, without a build.
+///
+/// The shadow stops at a probe that it cannot plan: `try_run()`, `COPY_FILE`, and
+/// the project signature. The scratch directory is in the overlay host of the
+/// shadow, and the same cleanup as for a build removes it.
+fn plan_only(
+    cx: &mut Cx<'_>,
+    signature: &Signature<'_>,
+    options: &Options<'_>,
+    build_var: &[u8],
+    run_var: Option<&[u8]>,
+) -> CmdResult {
+    let plannable = run_var.is_none()
+        && !options.has(b"COPY_FILE")
+        && !options.has(b"COPY_FILE_ERROR")
+        && matches!(signature, Signature::Sources { .. });
+    #[cfg(all(feature = "native", any(unix, windows)))]
+    if plannable {
+        let dirs = ProbeDirs::create(cx, signature)?;
+        let result = active::wrapper::plan(cx, signature, options, &dirs, build_var);
+        if let Some(scratch) = &dirs.scratch
+            && !cx.var_is_on(b"CMAKE_DEBUG_TRY_COMPILE")
+        {
+            let cleanup = cx.host().remove_dir_all(scratch).map_err(error_text);
+            result?;
+            cleanup?;
+        } else {
+            result?;
+        }
+        return Ok(Flow::Normal);
+    }
+    let _ = (plannable, build_var);
+    cx.set_fatal();
+    Err(CmdError::Reported)
 }
 
 fn process_denial(host: &dyn Host) -> Option<BString> {
@@ -372,25 +412,45 @@ fn initialize_probe(
     let _ = (journaled, capture);
 }
 
-fn build_probe(
+/// The inputs of one test project, before the build.
+struct ProbeInputs {
+    /// The target that the build makes: `cmTC_<n>` for a source signature.
+    target: Option<BString>,
+    seed: TryCompileSeed,
+    imports: Vec<(rcmake_model::Target, Vec<BString>)>,
+    /// The variables that the configure log records.
+    variables: Vec<(BString, BString)>,
+    /// The languages of the sources of a source signature.
+    probe_languages: Option<Vec<BString>>,
+}
+
+/// Write the test project of a source signature and collect the inputs of the
+/// build. `Ok(None)` when the seed is not valid: then this function applied the
+/// failed result already.
+fn probe_inputs(
     cx: &mut Cx<'_>,
     signature: &Signature<'_>,
     options: &Options<'_>,
     dirs: &ProbeDirs,
     build_var: &[u8],
     run_var: Option<&[u8]>,
-) -> Result<(), CmdError> {
+) -> Result<Option<ProbeInputs>, CmdError> {
     let source_signature = matches!(signature, Signature::Sources { .. });
     if source_signature {
         imports::validate_direct_links(cx, options)?;
     }
-    let probe_target;
     let mut probe_languages = None;
-    let target = match signature {
+    let target: Option<BString> = match signature {
         Signature::Sources { sources, .. } => {
             static NEXT_TARGET: AtomicU64 = AtomicU64::new(0);
-            let suffix = NEXT_TARGET.fetch_add(1, Ordering::Relaxed);
-            probe_target = format!("cmTC_{suffix:05x}");
+            // A shadow interpreter must not change the target names of the
+            // foreground probes. The cache keys do not contain the name.
+            let suffix = if cx.is_dry_run() {
+                NEXT_TARGET.load(Ordering::Relaxed)
+            } else {
+                NEXT_TARGET.fetch_add(1, Ordering::Relaxed)
+            };
+            let probe_target = format!("cmTC_{suffix:05x}");
             probe_languages = Some(write_project(
                 cx,
                 options,
@@ -399,9 +459,9 @@ fn build_probe(
                 &probe_target,
                 run_var.is_some(),
             )?);
-            Some(probe_target.as_bytes())
+            Some(probe_target.into())
         }
-        Signature::Project { target, .. } => *target,
+        Signature::Project { target, .. } => target.map(BString::from),
     };
     let mut seed = match TryCompileSeed::new(cx, options, source_signature) {
         Ok(seed) => seed,
@@ -421,18 +481,19 @@ fn build_probe(
                 artifact: None,
                 failure: Some("Failed to configure test project build system."),
             };
-            return apply_probe(
+            apply_probe(
                 cx,
                 options,
                 dirs,
                 (build_var, run_var),
                 (&variables, first_source(signature)),
                 result,
-            );
+            )?;
+            return Ok(None);
         }
     };
     inherit_ignored_diagnostics(cx.diag_state(), &mut seed.diag);
-    let imports = match (probe_languages.as_deref(), target) {
+    let imports = match (probe_languages.as_deref(), target.as_deref()) {
         (Some(languages), Some(target)) => {
             imports::discover(cx, options, &seed, languages, target, run_var.is_some())?
         }
@@ -455,12 +516,38 @@ fn build_probe(
     if let Some(languages) = &probe_languages {
         seed.probe_languages.clone_from(languages);
     }
+    Ok(Some(ProbeInputs {
+        target,
+        seed,
+        imports,
+        variables,
+        probe_languages,
+    }))
+}
+
+fn build_probe(
+    cx: &mut Cx<'_>,
+    signature: &Signature<'_>,
+    options: &Options<'_>,
+    dirs: &ProbeDirs,
+    build_var: &[u8],
+    run_var: Option<&[u8]>,
+) -> Result<(), CmdError> {
+    let source_signature = matches!(signature, Signature::Sources { .. });
+    let Some(ProbeInputs {
+        target,
+        seed,
+        imports,
+        variables,
+        probe_languages,
+    }) = probe_inputs(cx, signature, options, dirs, build_var, run_var)?
+    else {
+        return Ok(());
+    };
+    let target = target.as_ref().map(|target| target.as_slice());
     let save_cache = dirs.scratch.is_none() || cx.var_is_on(b"CMAKE_DEBUG_TRY_COMPILE");
     #[cfg(all(feature = "native", any(unix, windows)))]
-    let mut cached_probe = if run_var.is_none()
-        && seed.cache_ops.is_empty()
-        && seed.diag == rcmake_diag::DiagState::default()
-    {
+    let mut cached_probe = if run_var.is_none() && seed.cache_ops.is_empty() {
         active::PreparedProbe::prepare(cx, signature, options, dirs, target, &seed, &imports)
     } else {
         None
@@ -522,6 +609,7 @@ fn build_probe(
         let (defines, enabled_languages) = child.seed_inputs();
         prelude::prepare(
             cx,
+            child.diag_state(),
             defines,
             enabled_languages,
             probe_languages.as_deref().unwrap_or(&[]),

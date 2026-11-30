@@ -14,6 +14,7 @@ use rcmake_json::{Value, write_compact};
 use crate::fetch_observe::FetchRuntime;
 
 use super::super::try_compile::active::ProbeRuntime;
+use super::super::try_compile::active::wrapper::WrapperSpeculator;
 
 pub(super) struct NativeSession {
     base: Arc<dyn Host>,
@@ -165,6 +166,9 @@ impl NativeSession {
         if let Some(probe) = &self.probe {
             interp.add_session_data(Arc::clone(probe));
             interp.add_session_data(Arc::new(probe.shared_executable_digest()));
+            // Predict the probes after each call that ran a probe. The hook checks
+            // the speculation gates at each call return.
+            interp.set_probe_call_return_hook(Some(Arc::new(WrapperSpeculator::new(probe))));
         }
         let outcome = self.evaluate(interp, source, build, preloads);
         if let Some(probe) = &self.probe {

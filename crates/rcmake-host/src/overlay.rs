@@ -86,6 +86,9 @@ pub struct OverlayHost<H: Host + ?Sized> {
     base: Arc<H>,
     state: RwLock<State<H>>,
     locks: Arc<LockTable>,
+    /// A dry-run overlay ([`OverlayHost::dry_run`]) refuses links and locks and
+    /// discards standard output and error.
+    dry_run: bool,
 }
 
 impl<H: Host> OverlayHost<H> {
@@ -104,8 +107,44 @@ impl<H: Host + ?Sized> OverlayHost<H> {
     /// lookup by default. Set the policy explicitly for other filesystem rules.
     #[must_use]
     pub fn from_shared(base: Arc<H>) -> Self {
+        let policy = Self::default_policy(base.as_ref());
+        Self::with_path_policy(base, policy)
+    }
+
+    /// Wrap a shared host for a shadow interpreter of a dry run.
+    ///
+    /// The overlay keeps at most `byte_limit` bytes (and at most 256 MiB) of
+    /// files and environment values. A change that exceeds the limit fails with
+    /// a [`HostError`]. The overlay also refuses symbolic links, hard links, and
+    /// file locks with an unsupported error, and discards standard output and
+    /// error. Thus no write, process, link, lock, environment change, or output
+    /// reaches the base host.
+    #[must_use]
+    pub fn dry_run(base: Arc<H>, byte_limit: usize) -> Self {
+        let policy = Self::default_policy(base.as_ref());
+        let mut host = Self::with_limit(base, policy, byte_limit.min(MAX_OVERLAY_BYTES));
+        host.dry_run = true;
+        host
+    }
+
+    /// Refuse a base read of `node` in a dry run when it is not a regular file.
+    ///
+    /// A read of a FIFO, a terminal, or `/dev/stdin` can block the foreground
+    /// thread or take bytes that the foreground must read.
+    fn check_base_read(&self, node: &Node, p: &Path) -> HostResult<()> {
+        if self.dry_run && node.stat.kind != FileKind::File {
+            return Err(HostError::unsupported(format!(
+                "{DRY_RUN_SPECIAL_MESSAGE} {}",
+                p.display()
+            )));
+        }
+        Ok(())
+    }
+
+    /// The path policy of [`Self::from_shared`] for `base`.
+    fn default_policy(base: &H) -> OverlayPathPolicy {
         let virtual_base = base.system().sysname.as_slice() == b"PureOS";
-        let policy = OverlayPathPolicy {
+        OverlayPathPolicy {
             style: if virtual_base {
                 OverlayPathStyle::Virtual
             } else if cfg!(windows) {
@@ -114,8 +153,7 @@ impl<H: Host + ?Sized> OverlayHost<H> {
                 OverlayPathStyle::Posix
             },
             case_sensitive: virtual_base || !cfg!(any(windows, target_os = "macos")),
-        };
-        Self::with_path_policy(base, policy)
+        }
     }
 
     /// Wrap a shared host with explicit root, separator, and case rules.
@@ -129,6 +167,7 @@ impl<H: Host + ?Sized> OverlayHost<H> {
             state: RwLock::new(State::new(Arc::clone(&base), policy, limit)),
             base,
             locks: Arc::default(),
+            dry_run: false,
         }
     }
 
@@ -479,6 +518,7 @@ impl<H: Host + ?Sized> OverlayHost<H> {
         let dest = Arc::get_mut(&mut bytes).ok_or_else(poisoned)?;
         let (prefix, tail) = dest.split_at_mut(prefix_len);
         let mut offset = 0_usize;
+        self.check_base_read(source, p)?;
         self.base.read_chunks(source.backing(p)?, &mut |chunk| {
             let end = offset.saturating_add(chunk.len());
             if let Some(slot) = prefix.get_mut(offset..end) {
@@ -533,6 +573,7 @@ impl<H: Host + ?Sized> Host for OverlayHost<H> {
             return Err(SyntheticError::IsADirectory.at(Some(p)));
         }
         let Some(bytes) = state.bytes(node) else {
+            self.check_base_read(node, p)?;
             let backing = node.backing(p)?;
             drop(state);
             return self.base.read_with_origin(backing, range, origin);
@@ -581,6 +622,7 @@ impl<H: Host + ?Sized> Host for OverlayHost<H> {
             }
             Ok(())
         } else {
+            self.check_base_read(node, p)?;
             let backing = node.backing(p)?;
             drop(state);
             self.base.read_chunks(backing, consume)
@@ -686,6 +728,9 @@ impl<H: Host + ?Sized> Host for OverlayHost<H> {
         path: &Path,
         timeout: Option<Duration>,
     ) -> HostResult<Box<dyn FileLockGuard>> {
+        if self.dry_run {
+            return Err(HostError::unsupported(DRY_RUN_MESSAGE));
+        }
         let (key, path) = {
             let mut state = self.write_state()?;
             let dest = state.destination(path, Follow::Yes)?;
@@ -774,6 +819,9 @@ impl<H: Host + ?Sized> Host for OverlayHost<H> {
     }
 
     fn symlink(&self, target: &Path, link: &Path) -> HostResult<()> {
+        if self.dry_run {
+            return Err(HostError::unsupported(DRY_RUN_MESSAGE));
+        }
         let mut state = self.write_state()?;
         let dest = state.destination(link, Follow::No)?;
         if dest.entry.node.is_some() {
@@ -799,6 +847,9 @@ impl<H: Host + ?Sized> Host for OverlayHost<H> {
     }
 
     fn hard_link(&self, src: &Path, dst: &Path) -> HostResult<()> {
+        if self.dry_run {
+            return Err(HostError::unsupported(DRY_RUN_MESSAGE));
+        }
         let mut state = self.write_state()?;
         state.policy.require_absolute(src)?;
         state.policy.require_absolute(dst)?;
@@ -904,7 +955,20 @@ impl<H: Host + ?Sized> Host for OverlayHost<H> {
     }
 
     fn open_jobserver(&self, auth: &[u8]) -> Option<crate::JobServerPipe> {
+        // A dry run runs no process, and the tokens of the pipe belong to the
+        // foreground.
+        if self.dry_run {
+            return None;
+        }
         self.base.open_jobserver(auth)
+    }
+
+    fn read_stdin(&self, limit: u64) -> HostResult<Vec<u8>> {
+        // The bytes of standard input belong to the foreground, and a read can block.
+        if self.dry_run {
+            return Err(HostError::unsupported(DRY_RUN_STDIN_MESSAGE));
+        }
+        self.base.read_stdin(limit)
     }
 
     fn supports_process_execution(&self) -> bool {
@@ -929,8 +993,51 @@ impl<H: Host + ?Sized> Host for OverlayHost<H> {
         Err(HostError::unsupported(crate::no_process::DENIED_MESSAGE))
     }
 
-    crate::forward_host!(base, services);
+    fn write_out(&self, stream: Stream, bytes: &[u8]) {
+        if !self.dry_run {
+            self.base.write_out(stream, bytes);
+        }
+    }
+
+    // The services group without `write_out`, which a dry run discards.
+    crate::forward_host!(@method base, registry_host_view() -> Option<crate::RegistryView>);
+    crate::forward_host!(@method base, registry_value(root: crate::RegistryRoot,
+        subkey: &[u8],
+        name: Option<&[u8]>,
+        view: crate::RegistryView,
+    ) -> HostResult<Option<BString>>);
+    crate::forward_host!(@method base, registry_value_with_separator(root: crate::RegistryRoot,
+        subkey: &[u8],
+        name: Option<&[u8]>,
+        view: crate::RegistryView,
+        separator: Option<&[u8]>,
+    ) -> HostResult<Option<BString>>);
+    crate::forward_host!(@method base, registry_value_names(root: crate::RegistryRoot,
+        subkey: &[u8],
+        view: crate::RegistryView,
+    ) -> HostResult<Option<Vec<BString>>>);
+    crate::forward_host!(@method base, registry_subkeys(root: crate::RegistryRoot,
+        subkey: &[u8],
+        view: crate::RegistryView,
+    ) -> HostResult<Option<Vec<BString>>>);
+    crate::forward_host!(@method base, is_terminal(stream: Stream) -> bool);
+    crate::forward_host!(@method base, terminal_width(stream: Stream) -> Option<usize>);
+    crate::forward_host!(@method base, now() -> FileTime);
+    crate::forward_host!(@method base, monotonic() -> Duration);
+    crate::forward_host!(@method base, sleep(duration: Duration));
+    crate::forward_host!(@method base, time_zone() -> crate::TimeZone);
+    crate::forward_host!(@method base, current_exe() -> HostResult<PathBuf>);
+    crate::forward_host!(@method base, initial_cwd() -> PathBuf);
+    crate::forward_host!(@method base, system() -> crate::SystemInfo);
+    crate::forward_host!(@method base, effective_uid() -> Option<u32>);
 }
+
+/// The error of a link or lock request to a dry-run overlay.
+const DRY_RUN_MESSAGE: &str = "A dry run cannot create links or locks.";
+/// The error of a dry-run read of a file that is not a regular file.
+const DRY_RUN_SPECIAL_MESSAGE: &str = "A dry run reads only regular files:";
+/// The error of a dry-run read of standard input.
+const DRY_RUN_STDIN_MESSAGE: &str = "A dry run cannot read standard input.";
 
 fn env_key(key: &[u8]) -> BString {
     let mut key = BString::from(key);
@@ -942,4 +1049,417 @@ fn env_key(key: &[u8]) -> BString {
 
 fn poisoned() -> HostError {
     HostError::unsupported("Cannot access the overlay host state")
+}
+
+#[cfg(test)]
+mod dry_run_tests {
+    use std::io::ErrorKind;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    use rcmake_base::BString;
+
+    use super::OverlayHost;
+    use crate::{
+        CopyOptions, FileLockGuard, FileTime, Follow, Host, HostResult, PureHost, ReadRange,
+        RunOutput, RunRequest, Stream, WriteMode,
+    };
+
+    const ALL: ReadRange = ReadRange::All { limit: 1 << 20 };
+
+    /// A base host that records each call that changes state, then forwards it.
+    struct Recording {
+        inner: PureHost,
+        calls: Mutex<Vec<&'static str>>,
+    }
+
+    impl Recording {
+        fn new(inner: PureHost) -> Self {
+            Self {
+                inner,
+                calls: Mutex::default(),
+            }
+        }
+
+        fn note(&self, call: &'static str) {
+            if let Ok(mut calls) = self.calls.lock() {
+                calls.push(call);
+            }
+        }
+
+        fn calls(&self) -> Vec<&'static str> {
+            self.calls
+                .lock()
+                .map(|calls| calls.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    impl Host for Recording {
+        // A file under `/dev` is a special file, for example a FIFO.
+        fn metadata(&self, p: &Path, follow: Follow) -> HostResult<crate::Metadata> {
+            let mut meta = self.inner.metadata(p, follow)?;
+            if special(p) && meta.kind == crate::FileKind::File {
+                meta.kind = crate::FileKind::Other;
+            }
+            Ok(meta)
+        }
+
+        fn read(&self, p: &Path, range: ReadRange) -> HostResult<Vec<u8>> {
+            if special(p) {
+                self.note("read_special");
+            }
+            self.inner.read(p, range)
+        }
+
+        fn read_regular(&self, p: &Path, limit: u64) -> HostResult<Vec<u8>> {
+            if special(p) {
+                self.note("read_special");
+            }
+            self.inner.read_regular(p, limit)
+        }
+
+        fn read_stdin(&self, limit: u64) -> HostResult<Vec<u8>> {
+            self.note("read_stdin");
+            self.inner.read_stdin(limit)
+        }
+
+        fn open_jobserver(&self, auth: &[u8]) -> Option<crate::JobServerPipe> {
+            self.note("open_jobserver");
+            self.inner.open_jobserver(auth)
+        }
+
+        crate::forward_host!(@method inner, read_dir(p: &Path) -> HostResult<Vec<crate::DirEntry>>);
+        crate::forward_host!(@method inner, read_link(p: &Path) -> HostResult<PathBuf>);
+        crate::forward_host!(@method inner, canonicalize(p: &Path) -> HostResult<PathBuf>);
+        crate::forward_host!(@method inner, path_on_disk(p: &Path) -> PathBuf);
+        crate::forward_host!(@method inner, env_get(key: &[u8]) -> Option<BString>);
+        crate::forward_host!(@method inner, env_all() -> Vec<(BString, BString)>);
+
+        fn write(&self, p: &Path, data: &[u8], mode: WriteMode) -> HostResult<()> {
+            self.note("write");
+            self.inner.write(p, data, mode)
+        }
+
+        fn create_dir_all(&self, p: &Path) -> HostResult<()> {
+            self.note("create_dir_all");
+            self.inner.create_dir_all(p)
+        }
+
+        fn create_private_dir(&self, p: &Path) -> HostResult<()> {
+            self.note("create_private_dir");
+            self.inner.create_private_dir(p)
+        }
+
+        fn remove_file(&self, p: &Path) -> HostResult<()> {
+            self.note("remove_file");
+            self.inner.remove_file(p)
+        }
+
+        fn remove_dir(&self, p: &Path) -> HostResult<()> {
+            self.note("remove_dir");
+            self.inner.remove_dir(p)
+        }
+
+        fn remove_dir_all(&self, p: &Path) -> HostResult<()> {
+            self.note("remove_dir_all");
+            self.inner.remove_dir_all(p)
+        }
+
+        fn rename(&self, from: &Path, to: &Path) -> HostResult<()> {
+            self.note("rename");
+            self.inner.rename(from, to)
+        }
+
+        fn rename_noreplace(&self, from: &Path, to: &Path) -> HostResult<()> {
+            self.note("rename_noreplace");
+            self.inner.rename_noreplace(from, to)
+        }
+
+        fn lock_file(
+            &self,
+            path: &Path,
+            timeout: Option<core::time::Duration>,
+        ) -> HostResult<Box<dyn FileLockGuard>> {
+            self.note("lock_file");
+            self.inner.lock_file(path, timeout)
+        }
+
+        fn copy_file(&self, from: &Path, to: &Path, opts: CopyOptions) -> HostResult<()> {
+            self.note("copy_file");
+            self.inner.copy_file(from, to, opts)
+        }
+
+        fn symlink(&self, target: &Path, link: &Path) -> HostResult<()> {
+            self.note("symlink");
+            self.inner.symlink(target, link)
+        }
+
+        fn hard_link(&self, src: &Path, dst: &Path) -> HostResult<()> {
+            self.note("hard_link");
+            self.inner.hard_link(src, dst)
+        }
+
+        fn set_permissions(&self, p: &Path, mode: u32) -> HostResult<()> {
+            self.note("set_permissions");
+            self.inner.set_permissions(p, mode)
+        }
+
+        fn set_times(
+            &self,
+            p: &Path,
+            atime: Option<FileTime>,
+            mtime: Option<FileTime>,
+        ) -> HostResult<()> {
+            self.note("set_times");
+            self.inner.set_times(p, atime, mtime)
+        }
+
+        fn set_symlink_times(
+            &self,
+            p: &Path,
+            atime: Option<FileTime>,
+            mtime: Option<FileTime>,
+        ) -> HostResult<()> {
+            self.note("set_symlink_times");
+            self.inner.set_symlink_times(p, atime, mtime)
+        }
+
+        fn env_set(&self, key: &[u8], value: Option<&[u8]>) {
+            self.note("env_set");
+            self.inner.env_set(key, value);
+        }
+
+        fn run(
+            &self,
+            req: &RunRequest,
+            on_output: &mut dyn FnMut(Stream, &[u8]),
+        ) -> HostResult<RunOutput> {
+            self.note("run");
+            self.inner.run(req, on_output)
+        }
+
+        fn write_out(&self, stream: Stream, bytes: &[u8]) {
+            self.note("write_out");
+            self.inner.write_out(stream, bytes);
+        }
+
+        crate::forward_host!(@method inner, is_terminal(stream: Stream) -> bool);
+        crate::forward_host!(@method inner, now() -> FileTime);
+        crate::forward_host!(@method inner, monotonic() -> core::time::Duration);
+        crate::forward_host!(@method inner, sleep(duration: core::time::Duration));
+        crate::forward_host!(@method inner, time_zone() -> crate::TimeZone);
+        crate::forward_host!(@method inner, current_exe() -> HostResult<PathBuf>);
+        crate::forward_host!(@method inner, initial_cwd() -> PathBuf);
+        crate::forward_host!(@method inner, system() -> crate::SystemInfo);
+    }
+
+    /// A path that [`Recording`] reports as a special file.
+    fn special(p: &Path) -> bool {
+        p.starts_with("/dev")
+    }
+
+    fn base() -> HostResult<Arc<Recording>> {
+        let inner = PureHost::default();
+        inner.seed_file(Path::new("/work/build/CMakeCache.txt"), b"cache")?;
+        inner.seed_file(Path::new("/work/src/a.c"), b"a")?;
+        inner.seed_file(Path::new("/work/src/b.c"), b"b")?;
+        inner.seed_file(Path::new("/work/src/c.c"), b"c")?;
+        Ok(Arc::new(Recording::new(inner)))
+    }
+
+    fn assert_unsupported<T>(result: HostResult<T>) {
+        assert_eq!(
+            result.err().map(|err| err.kind),
+            Some(ErrorKind::Unsupported)
+        );
+    }
+
+    #[test]
+    fn dry_run_reads_no_special_file_of_the_base() -> HostResult<()> {
+        let base = base()?;
+        base.inner
+            .seed_file(Path::new("/dev/fifo"), b"foreground bytes")?;
+        base.inner
+            .symlink(Path::new("/dev/fifo"), Path::new("/work/src/link"))?;
+        let host = OverlayHost::dry_run(Arc::clone(&base), 1 << 20);
+        let fifo = Path::new("/dev/fifo");
+        assert_unsupported(host.read(fifo, ALL));
+        assert_unsupported(host.read(Path::new("/work/src/link"), ALL));
+        assert_unsupported(host.read_with_origin(fifo, ALL, fifo));
+        assert_unsupported(host.read_chunks(fifo, &mut |_| {}));
+        assert!(host.read_regular(fifo, 1 << 20).is_err());
+        let tmp = Path::new("/work/build/tmp");
+        host.create_dir_all(tmp)?;
+        // A copy accepts only a regular source file.
+        assert!(
+            host.copy_file(fifo, &tmp.join("copy"), CopyOptions::default())
+                .is_err()
+        );
+        // A regular file of the base stays readable.
+        assert_eq!(host.read(Path::new("/work/src/a.c"), ALL)?, b"a");
+        assert!(
+            !base.calls().contains(&"read_special"),
+            "{:?}",
+            base.calls()
+        );
+
+        // A host that is not a dry run reads the special file.
+        let foreground = OverlayHost::from_shared(Arc::clone(&base));
+        assert_eq!(foreground.read(fifo, ALL)?, b"foreground bytes");
+        assert!(base.calls().contains(&"read_special"));
+        Ok(())
+    }
+
+    #[test]
+    fn dry_run_takes_no_standard_input_or_jobserver() -> HostResult<()> {
+        let base = base()?;
+        base.inner.seed_stdin(b"for the foreground")?;
+        let host = OverlayHost::dry_run(Arc::clone(&base), 1 << 20);
+        assert_unsupported(host.read_stdin(1 << 10));
+        assert!(host.open_jobserver(b"fifo:/tmp/jobserver").is_none());
+        assert!(base.calls().is_empty(), "{:?}", base.calls());
+        // The foreground still reads all of standard input.
+        assert_eq!(base.read_stdin(1 << 10)?, b"for the foreground");
+        Ok(())
+    }
+
+    #[test]
+    fn no_change_reaches_the_base_host() -> HostResult<()> {
+        let base = base()?;
+        let host = OverlayHost::dry_run(Arc::clone(&base), 1 << 20);
+        let tmp = Path::new("/work/build/CMakeFiles/CMakeTmp");
+        host.create_dir_all(tmp)?;
+        host.write(&tmp.join("src.cxx"), b"int main() {}", WriteMode::CreateNew)?;
+        host.write(&tmp.join("src.cxx"), b"\n", WriteMode::Append)?;
+        host.copy_file(
+            Path::new("/work/src/a.c"),
+            &tmp.join("a.c"),
+            CopyOptions::default(),
+        )?;
+        host.rename(&tmp.join("a.c"), &tmp.join("renamed.c"))?;
+        host.set_permissions(&tmp.join("renamed.c"), 0o600)?;
+        host.set_times(&tmp.join("renamed.c"), None, Some(FileTime::default()))?;
+        host.remove_file(Path::new("/work/src/b.c"))?;
+        host.remove_dir_all(tmp)?;
+        host.create_private_dir(Path::new("/work/build/private"))?;
+        host.env_set(b"RCMAKE_SHADOW", Some(b"1"));
+        host.env_set(b"HOME", None);
+        host.write_out(Stream::Stderr, b"shadow output\n");
+        assert_unsupported(host.symlink(Path::new("a.c"), Path::new("/work/link")));
+        assert_unsupported(host.hard_link(Path::new("/work/src/a.c"), Path::new("/work/hard")));
+        assert_unsupported(host.lock_file(Path::new("/work/build/lock"), None));
+        assert!(!host.supports_process_execution());
+        let request = RunRequest {
+            pipeline: vec![crate::CommandSpec {
+                program: "/bin/cc".into(),
+                args: Vec::new(),
+            }],
+            cwd: "/work".into(),
+            env: Vec::new(),
+            stdin: crate::Input::Null,
+            stdout: crate::Output::Capture,
+            stderr: crate::Output::Capture,
+            timeout: None,
+            tee: false,
+            default_error_mode: false,
+        };
+        assert_unsupported(host.run(&request, &mut |_, _| {}));
+        assert_unsupported(host.run_bounded(&request, 1024));
+
+        assert_eq!(base.calls(), Vec::<&str>::new());
+        // The base keeps its files, and the overlay shows its own changes.
+        assert!(
+            base.inner
+                .metadata(Path::new("/work/src/b.c"), Follow::No)
+                .is_ok()
+        );
+        assert!(
+            host.metadata(Path::new("/work/src/b.c"), Follow::No)
+                .is_err()
+        );
+        assert_eq!(host.env_get(b"RCMAKE_SHADOW"), Some("1".into()));
+        assert_eq!(base.inner.env_get(b"RCMAKE_SHADOW"), None);
+        assert!(base.inner.stream_bytes(Stream::Stderr).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn read_dir_merges_additions_and_tombstones() -> HostResult<()> {
+        let base = base()?;
+        let host = OverlayHost::dry_run(Arc::clone(&base), 1 << 20);
+        host.write(Path::new("/work/src/d.c"), b"d", WriteMode::CreateNew)?;
+        host.remove_file(Path::new("/work/src/b.c"))?;
+        host.write(Path::new("/work/src/c.c"), b"changed", WriteMode::Truncate)?;
+        let mut names: Vec<_> = host
+            .read_dir(Path::new("/work/src"))?
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a.c", "c.c", "d.c"]);
+        assert_eq!(host.read(Path::new("/work/src/c.c"), ALL)?, b"changed");
+        assert_eq!(host.read(Path::new("/work/src/a.c"), ALL)?, b"a");
+        assert_eq!(base.inner.read(Path::new("/work/src/c.c"), ALL)?, b"c");
+        // A removed name can come back as a new overlay file.
+        host.write(Path::new("/work/src/b.c"), b"new", WriteMode::CreateNew)?;
+        assert_eq!(host.read(Path::new("/work/src/b.c"), ALL)?, b"new");
+        assert_eq!(base.calls(), Vec::<&str>::new());
+        Ok(())
+    }
+
+    #[test]
+    fn canonicalize_resolves_the_real_prefix_of_overlay_only_paths() -> HostResult<()> {
+        let inner = PureHost::default();
+        inner.create_dir_all(Path::new("/real/build"))?;
+        inner.symlink(Path::new("/real"), Path::new("/alias"))?;
+        let base = Arc::new(Recording::new(inner));
+        let host = OverlayHost::dry_run(Arc::clone(&base), 1 << 20);
+        let tmp = Path::new("/alias/build/CMakeFiles/CMakeTmp");
+        host.create_dir_all(tmp)?;
+        host.write(&tmp.join("src.cxx"), b"int main() {}", WriteMode::CreateNew)?;
+        assert_eq!(
+            host.canonicalize(tmp)?,
+            Path::new("/real/build/CMakeFiles/CMakeTmp")
+        );
+        assert_eq!(
+            host.canonicalize(&tmp.join("../CMakeTmp/./src.cxx"))?,
+            Path::new("/real/build/CMakeFiles/CMakeTmp/src.cxx")
+        );
+        assert_eq!(
+            host.canonicalize(&tmp.join("missing.c"))
+                .err()
+                .map(|err| err.kind),
+            Some(ErrorKind::NotFound)
+        );
+        assert_eq!(base.calls(), Vec::<&str>::new());
+        Ok(())
+    }
+
+    #[test]
+    fn the_byte_limit_rejects_writes_without_partial_state() -> HostResult<()> {
+        let base = base()?;
+        let host = OverlayHost::dry_run(Arc::clone(&base), 4096);
+        let file = Path::new("/work/build/big.txt");
+        host.write(file, &[b'x'; 1024], WriteMode::CreateNew)?;
+        let error = host
+            .write(
+                Path::new("/work/build/huge.txt"),
+                &[b'y'; 8192],
+                WriteMode::CreateNew,
+            )
+            .err();
+        assert!(error.is_some());
+        assert!(
+            host.metadata(Path::new("/work/build/huge.txt"), Follow::No)
+                .is_err()
+        );
+        assert!(host.write(file, &[b'z'; 8192], WriteMode::Append).is_err());
+        assert_eq!(host.read(file, ALL)?.len(), 1024);
+        // A large environment value stays out of the overlay.
+        host.env_set(b"BIG", Some(&[b'v'; 8192]));
+        assert_eq!(host.env_get(b"BIG"), None);
+        assert_eq!(base.calls(), Vec::<&str>::new());
+        Ok(())
+    }
 }

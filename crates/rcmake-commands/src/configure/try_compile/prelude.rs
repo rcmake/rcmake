@@ -791,6 +791,7 @@ impl PrewarmContext {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare(
     cx: &mut Cx<'_>,
+    diag: rcmake_diag::DiagState,
     defines: &[CacheDefine],
     enabled_languages: &[u8],
     probe_languages: &[BString],
@@ -910,6 +911,7 @@ pub(super) fn prepare(
         probe_languages,
         &policies,
         &raw_env,
+        &diag,
     ) else {
         cache.record_refusal("key_unavailable");
         return (prewarm, PreludePlan::Bypass);
@@ -1040,6 +1042,7 @@ fn prelude_key(
     probe_languages: &[BString],
     policies: &[(u16, PolicyStatus); 4],
     raw_env: &[(BString, BString)],
+    diag: &rcmake_diag::DiagState,
 ) -> Option<Digest> {
     if !platform_dir.is_absolute() {
         return None;
@@ -1150,6 +1153,11 @@ fn prelude_key(
             key.field(18, toolchain);
         }
         None => key.field(17, b"unset"),
+    }
+    // The diagnostic state of the test project, for example the categories that
+    // `-Wno-dev` ignores. The default state keeps the earlier key.
+    if *diag != rcmake_diag::DiagState::default() {
+        key.field(19, format!("{diag:?}").as_bytes());
     }
     Some(key.finish())
 }
@@ -1367,6 +1375,7 @@ mod tests {
 
         let plan = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -1406,6 +1415,7 @@ mod tests {
         host.create_dir_all(&scratch2)?;
         let hit = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -1426,6 +1436,7 @@ mod tests {
         )?;
         let after_edit = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -1568,6 +1579,7 @@ mod tests {
         // Capture a non-journaled snapshot (`journaled = false`).
         let plan = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -1590,6 +1602,7 @@ mod tests {
         // A journaled child MUST get `PreludePlan::Bypass` (never `Hit`!).
         let journaled_plan = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -1662,6 +1675,7 @@ mod tests {
             }];
             let PreludePlan::Capture(capture) = prepare(
                 &mut parent.cx(),
+                rcmake_diag::DiagState::default(),
                 &defines,
                 b"C",
                 &langs,
@@ -1697,6 +1711,7 @@ mod tests {
             assert!(matches!(
                 prepare(
                     &mut parent.cx(),
+                    rcmake_diag::DiagState::default(),
                     &defines,
                     b"C",
                     &langs,
@@ -1717,6 +1732,7 @@ mod tests {
             let mut parent = make_parent(host.clone(), cache.clone());
             let PreludePlan::Capture(capture) = prepare(
                 &mut parent.cx(),
+                rcmake_diag::DiagState::default(),
                 &[],
                 b"C",
                 &langs,
@@ -1738,6 +1754,7 @@ mod tests {
             assert!(matches!(
                 prepare(
                     &mut parent.cx(),
+                    rcmake_diag::DiagState::default(),
                     &[],
                     b"C",
                     &langs,
@@ -1758,6 +1775,7 @@ mod tests {
             let mut parent = make_parent(host.clone(), cache.clone());
             let PreludePlan::Capture(capture) = prepare(
                 &mut parent.cx(),
+                rcmake_diag::DiagState::default(),
                 &[],
                 b"C",
                 &langs,
@@ -1781,6 +1799,7 @@ mod tests {
             assert!(matches!(
                 prepare(
                     &mut parent.cx(),
+                    rcmake_diag::DiagState::default(),
                     &[],
                     b"C",
                     &langs,
@@ -1809,6 +1828,7 @@ mod tests {
 
         let PreludePlan::Capture(capture) = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -1839,6 +1859,7 @@ mod tests {
             .set_var(b"CMAKE_MAXIMUM_RECURSION_DEPTH", BString::from("10"));
         let shallow = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -1858,6 +1879,7 @@ mod tests {
         parent.inherit_recursion_depth(5);
         let deep = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -1874,6 +1896,7 @@ mod tests {
         parent.inherit_recursion_depth(4);
         let exact = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -1990,6 +2013,7 @@ mod tests {
 
         let PreludePlan::Capture(capture) = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -2040,6 +2064,7 @@ mod tests {
         // And `prepare` rejects the stale snapshot and returns `Capture`.
         let next = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -2070,6 +2095,7 @@ mod tests {
 
         let PreludePlan::Capture(capture) = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -2095,6 +2121,7 @@ mod tests {
         // Scratch 2 also lacks `OptionalHook` -> snapshot Hit!
         let hit = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -2110,6 +2137,7 @@ mod tests {
         // Scratch 3 contains `OptionalHook` -> must Bypass so the probe sees its own file!
         let bypass = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -2125,6 +2153,7 @@ mod tests {
         // Scratch 2 still hits because scratch-local bypass did not evict the globally valid snapshot.
         let hit_again = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -2161,6 +2190,7 @@ mod tests {
         // First probe captures cleanly even with non-empty `CMAKE_MODULE_PATH`.
         let PreludePlan::Capture(capture) = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -2203,6 +2233,7 @@ mod tests {
         // Second probe with the same `CMAKE_MODULE_PATH` hits `PreludeCache` cleanly.
         let hit = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -2222,6 +2253,7 @@ mod tests {
         )?;
         let after_override = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -2252,6 +2284,7 @@ mod tests {
             .set_var(b"CMAKE_MODULE_PATH", BString::from("/work/mods-a"));
         let PreludePlan::Capture(capture) = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -2275,6 +2308,7 @@ mod tests {
         assert!(matches!(
             prepare(
                 &mut parent.cx(),
+                rcmake_diag::DiagState::default(),
                 &[],
                 b"C",
                 &langs,
@@ -2295,6 +2329,7 @@ mod tests {
         assert!(matches!(
             prepare(
                 &mut parent.cx(),
+                rcmake_diag::DiagState::default(),
                 &[],
                 b"C",
                 &langs,
@@ -2325,6 +2360,7 @@ mod tests {
                 .set_var(b"CMAKE_MODULE_PATH", BString::from(rel));
             let plan = prepare(
                 &mut parent.cx(),
+                rcmake_diag::DiagState::default(),
                 &[],
                 b"C",
                 &langs,
@@ -2352,6 +2388,7 @@ mod tests {
         }];
         let plan = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &defines,
             b"C",
             &langs,
@@ -2378,6 +2415,7 @@ mod tests {
         for read_time_zone in [false, true] {
             let PreludePlan::Capture(capture) = prepare(
                 &mut parent.cx(),
+                rcmake_diag::DiagState::default(),
                 &[],
                 b"C",
                 &langs,
@@ -2406,6 +2444,7 @@ mod tests {
             // Snapshot must NOT have been published into PreludeCache.
             let next = prepare(
                 &mut parent.cx(),
+                rcmake_diag::DiagState::default(),
                 &[],
                 b"C",
                 &langs,
@@ -2440,6 +2479,7 @@ mod tests {
         }];
         let plan = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &defines,
             b"C",
             &langs,
@@ -2455,6 +2495,7 @@ mod tests {
         host.env_set(b"RCMAKE_NO_PRELUDE_REUSE", Some(b"1"));
         let disabled = prepare(
             &mut parent.cx(),
+            rcmake_diag::DiagState::default(),
             &[],
             b"C",
             &langs,
@@ -2561,6 +2602,7 @@ mod tests {
             }];
             let PreludePlan::Capture(capture) = prepare(
                 &mut parent_a.cx(),
+                rcmake_diag::DiagState::default(),
                 &defines_a,
                 b"C",
                 &langs,
@@ -2620,6 +2662,7 @@ mod tests {
             }];
             let hit = prepare(
                 &mut parent_b.cx(),
+                rcmake_diag::DiagState::default(),
                 &defines_b,
                 b"C",
                 &langs,
@@ -2669,6 +2712,7 @@ mod tests {
             }];
             let miss = prepare(
                 &mut parent_c.cx(),
+                rcmake_diag::DiagState::default(),
                 &defines_c,
                 b"C",
                 &langs,
@@ -2755,6 +2799,7 @@ mod tests {
                 }];
                 let PreludePlan::Capture(capture) = prepare(
                     &mut parent_a.cx(),
+                    rcmake_diag::DiagState::default(),
                     &defines_a,
                     b"C",
                     &langs,
@@ -2814,6 +2859,7 @@ mod tests {
             }];
             let plan = prepare(
                 &mut parent_b.cx(),
+                rcmake_diag::DiagState::default(),
                 &defines_b,
                 b"C",
                 &langs,
@@ -3015,6 +3061,7 @@ mod tests {
             ];
             let PreludePlan::Capture(capture) = prepare(
                 &mut parent_a.cx(),
+                rcmake_diag::DiagState::default(),
                 &defines_a,
                 b"C",
                 &langs,
@@ -3103,6 +3150,7 @@ mod tests {
             ];
             let same_project = prepare(
                 &mut parent_a.cx(),
+                rcmake_diag::DiagState::default(),
                 &defines_a2,
                 b"C",
                 &langs,
@@ -3170,6 +3218,7 @@ mod tests {
             ];
             let plan = prepare(
                 &mut parent_b.cx(),
+                rcmake_diag::DiagState::default(),
                 &defines_b,
                 b"C",
                 &langs,
@@ -3237,6 +3286,7 @@ mod tests {
             ];
             let plan = prepare(
                 &mut parent_a.cx(),
+                rcmake_diag::DiagState::default(),
                 &defines_a,
                 b"C",
                 &langs,
@@ -3340,6 +3390,7 @@ mod tests {
             ];
             let hit = prepare(
                 &mut parent_b.cx(),
+                rcmake_diag::DiagState::default(),
                 &defines_b,
                 b"C",
                 &langs,

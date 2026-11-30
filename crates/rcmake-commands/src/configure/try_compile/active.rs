@@ -27,6 +27,7 @@ use super::{ProbeDirs, ProbeResult};
 mod compiler;
 mod remote;
 mod speculate;
+pub(in crate::configure) mod wrapper;
 
 /// Single-flight session cache for the handle-bound SHA-256 of the running `rcmake` binary.
 #[derive(Default)]
@@ -205,6 +206,10 @@ pub(in crate::configure) struct ProbeRuntime {
     toolchain_prefetch: OnceLock<Mutex<Option<std::thread::JoinHandle<()>>>>,
     /// Admission counters, when `RCMAKE_PROBE_STATS=1`.
     stats: Option<AdmissionStats>,
+    /// The predictions of wrapper speculation that wait for the foreground.
+    wrapper: Mutex<wrapper::WrapperState>,
+    /// Counts of wrapper speculation.
+    wrapper_stats: wrapper::WrapperStats,
 }
 
 impl Drop for ProbeRuntime {
@@ -325,6 +330,8 @@ impl ProbeRuntime {
             exec_prefetch: OnceLock::new(),
             toolchain_prefetch: OnceLock::new(),
             stats,
+            wrapper: Mutex::default(),
+            wrapper_stats: wrapper::WrapperStats::default(),
         })
     }
 
@@ -336,6 +343,8 @@ impl ProbeRuntime {
         }
         let cache = self.cache.stats();
         let mut line = stats.summary(cache.published, cache.impure);
+        // The wrapper fields follow the earlier fields on the same line.
+        line.insert_str(line.len().saturating_sub(1), &self.wrapper_stats.fields());
         line.push_str(&self.compiler.stats.summary());
         self.host
             .write_out(rcmake_host::Stream::Stderr, line.as_bytes());
@@ -658,11 +667,17 @@ impl PreparedProbe {
         seed: &TryCompileSeed,
         imports: &[(rcmake_model::Target, Vec<BString>)],
     ) -> Option<Self> {
-        if !seed.cache_ops.is_empty() || seed.diag != rcmake_diag::DiagState::default() {
+        if !seed.cache_ops.is_empty() {
             return None;
         }
         let runtime = Arc::clone(cx.session_data::<Arc<ProbeRuntime>>()?);
-        runtime.count(|stats| &stats.calls);
+        // A shadow interpreter plans probes for wrapper speculation. It counts them
+        // apart from the calls of the foreground, and it reads its files from its
+        // overlay host.
+        let dry_run = cx.is_dry_run();
+        if !dry_run {
+            runtime.count(|stats| &stats.calls);
+        }
         if runtime.skip_empty_readonly() {
             return None;
         }
@@ -689,7 +704,9 @@ impl PreparedProbe {
             }
             _ => return None,
         };
-        runtime.start_pool(cx);
+        if !dry_run {
+            runtime.start_pool(cx);
+        }
         let store_mode = if runtime.mode == ProbeCacheMode::Off {
             runtime
                 .probe_queue()?
@@ -698,6 +715,13 @@ impl PreparedProbe {
         } else {
             runtime.store.mode
         };
+        // `cmMakefile::TryCompile` builds each probe of a Visual Studio generator with
+        // MSBuild. A stored or speculative result comes from an in-process build, so
+        // it must never replace the MSBuild result.
+        let msbuild = matches!(
+            cx.project().generator,
+            Some(rcmake_model::GeneratorKind::VisualStudio(_))
+        );
         let eligibility = Admission {
             store_mode,
             debug_try_compile: cx.var_is_on(b"CMAKE_DEBUG_TRY_COMPILE"),
@@ -710,7 +734,8 @@ impl PreparedProbe {
                 || cx.services().collect_annotations,
             sources_signature: true,
             private_scratch: dirs.scratch.is_some() && dirs.fresh_scratch,
-            verified_execution: options.unknown.is_empty()
+            verified_execution: !msbuild
+                && options.unknown.is_empty()
                 && options
                     .many(b"CMAKE_FLAGS")
                     .iter()
@@ -730,37 +755,63 @@ impl PreparedProbe {
         }
         .eligibility();
         if let ProbeEligibility::Bypass(reason) = eligibility {
-            if let Some(counter) = runtime
-                .stats
-                .as_ref()
-                .and_then(|stats| stats.bypass.get(reason.index()))
+            if !dry_run
+                && let Some(counter) = runtime
+                    .stats
+                    .as_ref()
+                    .and_then(|stats| stats.bypass.get(reason.index()))
             {
                 counter.fetch_add(1, Ordering::Relaxed);
             }
             return None;
         }
-        let host = runtime.host.as_ref();
+        let host_arc = if dry_run {
+            cx.host_arc()
+        } else {
+            Arc::clone(&runtime.host)
+        };
+        let host = host_arc.as_ref();
         let contents = host.read(&file, ReadRange::All { limit: 1 << 20 }).ok()?;
         if !compiler::admit_source(&name, &contents) {
             return None;
         }
-        let env_snapshot = runtime.env_snapshot();
+        // A shadow reads the environment of its overlay host: a wrapper can change
+        // the environment around a probe, for example `LC_ALL`.
+        let env_snapshot = if dry_run {
+            super::plan::EnvCache::default().snapshot(host)
+        } else {
+            runtime.env_snapshot()
+        };
         if !env_snapshot.admitted {
             return None;
         }
         let select = |cx: &mut Cx<'_>| {
+            let external_source = external.then(|| (file, Digest::hash(&contents)));
+            if dry_run {
+                // A shadow reads only the evidence that the foreground verified. It
+                // runs no discovery process and changes no session evidence.
+                return compiler::ProbeCompiler::select_cached(
+                    Arc::clone(&runtime.journal_host),
+                    cx,
+                    &runtime.compiler,
+                    &name,
+                    &runtime.cache.memo,
+                    external_source,
+                    &env_snapshot,
+                );
+            }
             compiler::ProbeCompiler::select(
                 Arc::clone(&runtime.journal_host),
                 cx,
                 &runtime.compiler,
                 &name,
                 &runtime.cache.memo,
-                external.then(|| (file, Digest::hash(&contents))),
+                external_source,
                 &dirs.binary,
                 &env_snapshot,
             )
         };
-        let compiler = if runtime.executable.once.get().is_none() {
+        let compiler = if runtime.executable.once.get().is_none() && !dry_run {
             // The first probe hashes the Rcmake executable while it selects the compiler.
             crate::configure::concurrent::join(|| runtime.executable(), || select(cx)).1
         } else {
@@ -786,6 +837,7 @@ impl PreparedProbe {
         ]);
         let (seed, bound) = seed_digest(
             cx,
+            &seed.diag,
             &seed.defines,
             &seed.enabled_languages,
             &seed.probe_languages,
@@ -826,7 +878,9 @@ impl PreparedProbe {
             try_run: false,
             speculative_run: None,
         };
-        runtime.count(|stats| &stats.admitted);
+        if !dry_run {
+            runtime.count(|stats| &stats.admitted);
+        }
         Some(Self {
             runtime,
             recipe,
@@ -847,6 +901,8 @@ impl PreparedProbe {
         let host = runtime.host.as_ref();
         let need_artifact = options.has(b"COPY_FILE") || runtime.mode == ProbeCacheMode::Verify;
         let key = compute_probe_key(&self.recipe);
+        let predicted = runtime.observe_foreground_probe(key);
+        let mut from_pool = false;
         // Coordinate with any in-flight ordered foreground publisher for the same key
         // BEFORE checking the store, avoiding both TOCTOU races and redundant lookups.
         let _ = runtime.wait_for_publish(key);
@@ -874,6 +930,7 @@ impl PreparedProbe {
                         if runtime.mode == ProbeCacheMode::Off {
                             return None;
                         }
+                        from_pool = true;
                         runtime.cache.lookup_uncounted_for_probe(
                             host,
                             &runtime.store,
@@ -883,6 +940,7 @@ impl PreparedProbe {
                     }
                     TakeResult::Ready(spec) => {
                         let spec = *spec;
+                        from_pool = true;
                         if runtime.mode == ProbeCacheMode::Off {
                             return super::cache::rebind_speculation(
                                 host,
@@ -978,6 +1036,9 @@ impl PreparedProbe {
         };
         cx.note_nested_recursion_limit(result.max_start_depth);
         runtime.count(|stats| &stats.hits);
+        if predicted && from_pool {
+            runtime.note_adopted();
+        }
         Some(ProbeResult {
             max_start_depth: result.max_start_depth,
             outcome: BuildOutcome {
@@ -1159,8 +1220,10 @@ impl PreparedProbe {
 
 type SeedDigestParts = (Digest, std::collections::BTreeSet<PathBuf>);
 
+#[allow(clippy::too_many_arguments)]
 fn seed_digest(
     cx: &Cx<'_>,
+    diag: &rcmake_diag::DiagState,
     defines: &[rcmake_eval::CacheDefine],
     enabled_languages: &[u8],
     probe_languages: &[BString],
@@ -1173,6 +1236,7 @@ fn seed_digest(
         cx,
         &command,
         &platform,
+        diag,
         defines,
         enabled_languages,
         probe_languages,
@@ -1181,8 +1245,10 @@ fn seed_digest(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn seed_digest_peek(
     cx: &Cx<'_>,
+    diag: &rcmake_diag::DiagState,
     defines: &[rcmake_eval::CacheDefine],
     enabled_languages: &[u8],
     probe_languages: &[BString],
@@ -1200,6 +1266,7 @@ fn seed_digest_peek(
         cx,
         command,
         &platform,
+        diag,
         defines,
         enabled_languages,
         probe_languages,
@@ -1213,6 +1280,7 @@ fn seed_digest_with(
     cx: &Cx<'_>,
     command: &[u8],
     platform: &Path,
+    diag: &rcmake_diag::DiagState,
     defines: &[rcmake_eval::CacheDefine],
     enabled_languages: &[u8],
     probe_languages: &[BString],
@@ -1221,7 +1289,7 @@ fn seed_digest_with(
 ) -> Option<SeedDigestParts> {
     let mut bound = std::collections::BTreeSet::new();
     let mut key = KeyHasher::new(Domain::ProbeV1);
-    key.field(6, format!("{:?}", cx.limits()).as_bytes());
+    key.field(6, format!("{:?}", wrapper::effective_limits(cx)).as_bytes());
     key.field(7, command);
     for define in defines {
         key.field(8, &define.name);
@@ -1235,6 +1303,11 @@ fn seed_digest_with(
         );
     }
     key.field(11, enabled_languages);
+    // The diagnostic state of the test project, for example the categories that a
+    // caller with `-Wno-dev` ignores. The default state keeps the earlier key.
+    if *diag != rcmake_diag::DiagState::default() {
+        key.field(15, format!("{diag:?}").as_bytes());
+    }
     if platform.is_absolute() {
         if host.metadata(platform, Follow::Yes).ok()?.kind != FileKind::Dir {
             return None;

@@ -244,57 +244,95 @@ mod tests {
         Ok(())
     }
 
+    /// `cmMakefile::TryCompile` builds every probe of a Visual Studio
+    /// generator with MSBuild, so the C and C++ probes also get the Windows
+    /// SDK libraries (for example `kernel32.lib`).
     #[test]
-    fn probe_without_csharp_builds_in_process() -> TestResult {
-        let outcome = run_probe("C", "add_custom_target(app)\n", 0)?;
-        assert!(outcome.seen.is_empty(), "{:?}", outcome.seen);
-        assert!(outcome.commands.is_empty(), "{:?}", outcome.commands);
-        assert!(outcome.result.starts_with("TRUE\n"), "{}", outcome.result);
+    fn every_visual_studio_probe_builds_through_the_ide_backend() -> TestResult {
+        for (languages, targets) in [
+            ("C", "add_custom_target(app)\n"),
+            ("C", "add_library(app SHARED app.c)\n"),
+            ("C;CXX", "add_library(app SHARED app.c)\n"),
+            ("C;CXX;CSharp", "add_library(app SHARED app.c)\n"),
+        ] {
+            let outcome = run_probe(languages, targets, 0)?;
+            assert_eq!(outcome.seen.len(), 1, "{languages}: {:?}", outcome.seen);
+            assert_eq!(outcome.commands, ["MSBuild.exe app.csproj /v:n"]);
+            assert!(outcome.result.starts_with("TRUE\n"), "{}", outcome.result);
+        }
         Ok(())
     }
 
-    /// The probe inherits `CSharp` in `ENABLED_LANGUAGES` from a
-    /// `project(Foo C CXX CSharp)` parent. Only a probe target that
-    /// compiles C# selects the IDE backend.
+    /// A C `try_compile(SOURCE_FROM_CONTENT)` of a Visual Studio generator
+    /// builds with the installed IDE backend and not with `cl.exe` directly.
     #[test]
-    fn only_a_csharp_target_of_a_mixed_parent_selects_the_ide_backend() -> TestResult {
-        let utility = run_probe("C;CXX;CSharp", "add_custom_target(app)\n", 0)?;
-        assert!(utility.seen.is_empty(), "{:?}", utility.seen);
-        assert!(utility.commands.is_empty(), "{:?}", utility.commands);
-        assert!(utility.result.starts_with("TRUE\n"), "{}", utility.result);
-
-        let native = run_probe("C;CXX;CSharp", "add_library(app SHARED app.c)\n", 0)?;
-        assert!(native.seen.is_empty(), "{:?}", native.seen);
-        assert!(
-            !native.commands.iter().any(|line| line.contains("MSBuild")),
-            "{:?}",
-            native.commands
+    fn a_c_source_probe_of_a_visual_studio_generator_uses_the_ide_backend() -> TestResult {
+        let host = Arc::new(PureHost::default());
+        let commands = Arc::new(Mutex::new(Vec::<String>::new()));
+        let record = Arc::clone(&commands);
+        host.set_command_handler(move |_, request, _| {
+            if let Some(command) = request.pipeline.first()
+                && let Ok(mut guard) = record.lock()
+            {
+                guard.push(command.program.to_string());
+            }
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                ..RunOutput::default()
+            })
+        })?;
+        let root = PathBuf::from(format!("{DRIVE}/work"));
+        let compiler = format!("{DRIVE}/work/tools/cl.exe");
+        host.seed_file(Path::new(&compiler), b"")?;
+        host.seed_file(
+            &root.join("CMakeLists.txt"),
+            format!(
+                "cmake_minimum_required(VERSION 4.5)\n\
+                 project(Parent NONE)\n\
+                 set(CMAKE_C_COMPILER \"{compiler}\")\n\
+                 set(CMAKE_MAKE_PROGRAM \"{DRIVE}/vs/MSBuild.exe\")\n\
+                 try_compile(OK SOURCE_FROM_CONTENT main.c \"int main(void) {{ return 0; }}\" \
+                 NO_CACHE NO_LOG)\n"
+            )
+            .as_bytes(),
+        )?;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let mut interp = super::super::tests::interpreter(host.clone(), &root)?;
+        interp.add_session_data(IdeProbeHook(Arc::new(Recorder(Arc::clone(&seen)))));
+        {
+            let mut cx = interp.cx();
+            let model = cx.project();
+            model.generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
+            model
+                .global
+                .props
+                .set("ENABLED_LANGUAGES".into(), "C".into());
+        }
+        let outcome = interp.run_configure(&root, &root.join("build"), &[]);
+        assert_eq!(
+            outcome.exit_code,
+            0,
+            "{}",
+            host.stream_bytes(Stream::Stderr)
         );
-
-        let csharp = run_probe("C;CXX;CSharp", CSHARP_PROBE, 0)?;
-        assert_eq!(csharp.seen.len(), 1, "{:?}", csharp.seen);
-        assert_eq!(csharp.commands, ["MSBuild.exe app.csproj /v:n"]);
+        assert_eq!(interp.cx().var_or_empty(b"OK"), "TRUE");
+        let seen = seen.lock().map_err(|error| error.to_string())?;
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(seen[0].target.is_some(), "{seen:?}");
+        let commands = commands.lock().map_err(|error| error.to_string())?.clone();
+        assert_eq!(commands, ["MSBuild.exe"]);
         Ok(())
     }
 
     #[test]
-    fn only_the_selected_configuration_can_route_a_probe_to_msbuild() -> TestResult {
+    fn the_ide_backend_builds_the_selected_configuration() -> TestResult {
         let targets = "set(CMAKE_CONFIGURATION_TYPES Debug Release)\n\
-                       set(CMAKE_CSharp_SOURCE_FILE_EXTENSIONS cs)\n\
-                       add_library(app SHARED app.c $<$<CONFIG:Release>:app.cs>)\n";
-        let debug = run_probe_config("C;CSharp", targets, 0, "Debug")?;
-        assert!(debug.seen.is_empty(), "{:?}", debug.seen);
-        assert!(
-            !debug
-                .commands
-                .iter()
-                .any(|command| command.contains("MSBuild"))
-        );
-
-        let release = run_probe_config("C;CSharp", targets, 0, "Release")?;
-        assert_eq!(release.seen.len(), 1, "{:?}", release.seen);
-        assert_eq!(release.seen[0].config, "Release");
-        assert_eq!(release.commands, ["MSBuild.exe app.csproj /v:n"]);
+                       add_library(app SHARED app.c)\n";
+        for config in ["Debug", "Release"] {
+            let outcome = run_probe_config("C", targets, 0, config)?;
+            assert_eq!(outcome.seen.len(), 1, "{:?}", outcome.seen);
+            assert_eq!(outcome.seen[0].config, config);
+        }
         Ok(())
     }
 

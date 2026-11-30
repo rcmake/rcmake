@@ -89,7 +89,7 @@ pub(super) fn build_child(
     for config in &plan.resolve_configs {
         apple::resolve(child, &mut model, directory, config).map_err(ChildError::Generate)?;
     }
-    if let Some(hook) = csharp_ide_hook(child, &model, &plan.header_config) {
+    if let Some(hook) = ide_hook(child, &model) {
         let probe = IdeProbe {
             directory,
             plan: &plan,
@@ -193,92 +193,17 @@ pub(super) fn build_child(
     Ok((combined, artifact, header))
 }
 
-/// Get the IDE backend for a probe that CMake builds with the native tool:
-/// a C# probe of a Visual Studio generator. Other probes build in-process.
+/// Get the IDE backend for a probe of a Visual Studio generator.
 ///
-/// The probe inherits `ENABLED_LANGUAGES` from the parent project, so a C or C++
-/// probe of a `project(Foo C CXX CSharp)` parent also has `CSharp` there. Thus the
-/// probe takes the IDE path only when one of its own targets compiles C#.
-fn csharp_ide_hook(
-    child: &Cx<'_>,
-    model: &ProjectModel,
-    config: &ConfigId,
-) -> Option<IdeProbeHook> {
+/// `cmMakefile::TryCompile` builds every probe of an IDE generator with the
+/// native build tool, so a C or C++ probe also builds with MSBuild. MSBuild
+/// finds the Windows SDK and the MSVC libraries (for example `kernel32.lib`)
+/// without a Developer Command Prompt environment.
+fn ide_hook(child: &Cx<'_>, model: &ProjectModel) -> Option<IdeProbeHook> {
     if !matches!(model.generator, Some(GeneratorKind::VisualStudio(_))) {
         return None;
     }
-    let enabled = model
-        .global
-        .props
-        .get(b"ENABLED_LANGUAGES")
-        .is_some_and(|languages| {
-            list::split(languages, list::Empty::Drop)
-                .iter()
-                .any(|language| language == CSHARP)
-        });
-    (enabled && compiles_csharp(child, model, config))
-        .then(|| child.session_data::<IdeProbeHook>().cloned())
-        .flatten()
-}
-
-const CSHARP: &[u8] = b"CSharp";
-
-/// Check whether a target of the probe project links as C# or has a C# source.
-fn compiles_csharp(child: &Cx<'_>, model: &ProjectModel, config: &ConfigId) -> bool {
-    let extensions = child
-        .peek_var(b"CMAKE_CSharp_SOURCE_FILE_EXTENSIONS")
-        .map_or_else(
-            || vec![BString::from("cs")],
-            |value| list::split(value, list::Empty::Drop),
-        );
-    model_compiles_csharp(model, &extensions, config)
-}
-
-/// Check whether a normal target of `model` links as C# or has a C# source.
-///
-/// A source with a generator expression, such as `$<1:app.cs>`, counts when it
-/// gives a C# source for the selected configuration of the probe.
-fn model_compiles_csharp(model: &ProjectModel, extensions: &[BString], config: &ConfigId) -> bool {
-    let is_csharp = |target: &rcmake_model::Target, source: &[u8]| {
-        match rcmake_resolve::lower::source_language(model, target, source) {
-            Some(language) => language == CSHARP,
-            None => {
-                let (_, extension) =
-                    rcmake_base::path_lex::Lexical::new(source).stem_extension(true);
-                let extension = extension.strip_prefix(b".").unwrap_or(extension);
-                extensions.iter().any(|item| item == extension)
-            }
-        }
-    };
-    let mut usage = None;
-    model
-        .targets()
-        .filter(|(_, target)| target.origin == rcmake_model::TargetOrigin::Normal)
-        .any(|(id, target)| {
-            if target
-                .props
-                .get(b"LINKER_LANGUAGE")
-                .is_some_and(|language| language == CSHARP)
-            {
-                return true;
-            }
-            target.sources.iter().any(|source| {
-                if rcmake_genex::find_genex(&source.value).is_none() {
-                    return is_csharp(target, &source.value);
-                }
-                let usage =
-                    usage.get_or_insert_with(|| rcmake_resolve::usage::UsageResolver::new(model));
-                usage
-                    .target_toolchain_property(id, &config.0, b"", b"", Some(&source.value))
-                    .ok()
-                    .flatten()
-                    .is_some_and(|value| {
-                        list::split(&value, list::Empty::Drop)
-                            .iter()
-                            .any(|item| is_csharp(target, item))
-                    })
-            })
-        })
+    child.session_data::<IdeProbeHook>().cloned()
 }
 
 struct IdeProbe<'a> {
@@ -956,57 +881,5 @@ fn apply_output(cx: &mut Cx<'_>, options: &Options<'_>, build_output: &[u8], res
             .concat()
             .into(),
         );
-    }
-}
-
-#[cfg(test)]
-mod csharp_tests {
-    use rcmake_base::BString;
-    use rcmake_model::{BT, DirId, ProjectModel, Target, TargetKind, TargetOrigin};
-
-    use super::{ConfigId, model_compiles_csharp};
-
-    fn model_with_source(source: &str) -> ProjectModel {
-        let mut model = ProjectModel::default();
-        model.set_root_dirs("/src".into(), "/build".into());
-        model
-            .dir_mut(DirId::ROOT)
-            .vars
-            .insert("CMAKE_CONFIGURATION_TYPES".into(), "Debug;Release".into());
-        let mut target = Target::new(
-            "app".into(),
-            TargetKind::Executable,
-            TargetOrigin::Normal,
-            DirId::ROOT,
-            Default::default(),
-            Default::default(),
-        );
-        target
-            .sources
-            .push(BT::new(source.into(), Default::default()));
-        let _ = model.add_target(target);
-        model
-    }
-
-    #[test]
-    fn csharp_sources_inside_generator_expressions_route_to_msbuild() {
-        let extensions = [BString::from("cs")];
-        for (source, debug, release) in [
-            ("app.cs", true, true),
-            ("app.c", false, false),
-            ("$<1:app.cs>", true, true),
-            ("$<$<CONFIG:Release>:dir/app.cs>", false, true),
-            ("$<0:app.cs>", false, false),
-            ("$<1:app.c>", false, false),
-        ] {
-            let model = model_with_source(source);
-            for (config, expected) in [("Debug", debug), ("Release", release)] {
-                assert_eq!(
-                    model_compiles_csharp(&model, &extensions, &ConfigId(config.into())),
-                    expected,
-                    "{source} in {config}"
-                );
-            }
-        }
     }
 }

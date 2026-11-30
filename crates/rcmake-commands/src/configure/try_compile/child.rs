@@ -18,7 +18,7 @@ use super::seed::{CacheArg, TryCompileSeed};
 use super::{ProbeDirs, ProbeResult, probe_cache};
 
 /// Shared read-only command registry reused across all `try_compile` child interpreters.
-fn child_registry() -> Arc<Registry> {
+pub(super) fn child_registry() -> Arc<Registry> {
     static REGISTRY: OnceLock<Arc<Registry>> = OnceLock::new();
     Arc::clone(REGISTRY.get_or_init(|| Interp::build_registry(crate::register_all)))
 }
@@ -80,10 +80,25 @@ impl ChildConfig {
         (&self.config.defines, &self.enabled_languages)
     }
 
+    /// The initial diagnostic state of the test project. The probe and prelude
+    /// cache keys contain it.
+    #[cfg(all(feature = "native", any(unix, windows)))]
+    pub(super) fn diag_state(&self) -> rcmake_diag::DiagState {
+        self.config.diag.initial_state
+    }
+
     #[cfg(all(feature = "native", any(unix, windows)))]
     pub(super) fn bypasses_prelude_cache(&self) -> bool {
-        self.config.diag.initial_state != rcmake_diag::DiagState::default()
-            || !self.cache_ops.is_empty()
+        !self.cache_ops.is_empty()
+    }
+
+    /// Use `host` and `limits` for the test project. A probe that a shadow
+    /// interpreter plans gets the limits of the foreground, and its queued job
+    /// does not keep the host of the shadow alive.
+    #[cfg(all(feature = "native", any(unix, windows)))]
+    pub(super) fn rehost(&mut self, host: Arc<dyn Host>, limits: rcmake_base::Limits) {
+        self.config.host = host;
+        self.config.limits = limits;
     }
 
     #[cfg(all(feature = "native", any(unix, windows)))]

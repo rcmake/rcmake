@@ -35,6 +35,8 @@ struct Fixture {
     speculative: Arc<AtomicUsize>,
     /// The `LC_ALL` value of each include search query.
     searches: Arc<std::sync::Mutex<Vec<Option<BString>>>>,
+    /// The program of each process request, in order.
+    processes: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Fixture {
@@ -65,11 +67,17 @@ impl Fixture {
         let worker_count = Arc::clone(&speculative);
         let searches = Arc::new(std::sync::Mutex::new(Vec::new()));
         let search_log = Arc::clone(&searches);
+        let processes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let process_log = Arc::clone(&processes);
         inner.set_command_handler(move |host, request, _| {
             let command = request
                 .pipeline
                 .first()
                 .ok_or_else(|| HostError::unsupported("Expected a process."))?;
+            process_log
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(command.program.to_string());
             if command.program == "/usr/bin/xcrun" {
                 let tool = command
                     .args
@@ -125,6 +133,14 @@ impl Fixture {
                     std::thread::sleep(Duration::from_millis(30));
                 }
             }
+            // A flag that starts with `-Wbad-` fails the compile.
+            if command.args.iter().any(|arg| arg.starts_with(b"-Wbad-")) {
+                return Ok(RunOutput {
+                    stdout: Vec::new(),
+                    stderr: b"error: unknown warning option\n".to_vec(),
+                    results: vec![ProcessResult::Exited(1)],
+                });
+            }
             let argument = |flag: &[u8]| {
                 command.args.windows(2).find_map(|pair| match pair {
                     [key, value] if key.as_slice() == flag => {
@@ -170,6 +186,7 @@ impl Fixture {
             runs,
             speculative,
             searches,
+            processes,
         })
     }
 
@@ -240,6 +257,545 @@ impl Fixture {
             .collect();
         Ok(values)
     }
+}
+
+/// The observable result of one configure for the wrapper speculation tests.
+struct WrapperRun {
+    /// Values of the requested variables.
+    values: Vec<BString>,
+    /// The cache entries, one `name:type=value` line each, sorted.
+    cache: String,
+    /// `wrapper_planned` and `wrapper_adopted` of `RCMAKE_PROBE_STATS=1`.
+    planned: u64,
+    adopted: u64,
+    /// Planned (`true`) and foreground (`false`) probe keys in order.
+    trail: Vec<(bool, rcmake_store::Digest)>,
+    /// Compiles in the foreground and in the pool.
+    runs: usize,
+    /// Compiles in the pool.
+    speculative: usize,
+    /// Admission counts of `RCMAKE_PROBE_STATS=1`: admitted calls, and calls that
+    /// bypassed the cache for an unverified execution.
+    admitted: u64,
+    unverified: u64,
+}
+
+impl Fixture {
+    /// Configure with `jobs` probe jobs.
+    fn configure_wrapper(
+        &self,
+        jobs: usize,
+        languages: &str,
+        names: &[&[u8]],
+    ) -> TestResult<WrapperRun> {
+        self.configure_wrapper_in("/work/build", None, jobs, languages, names)
+    }
+
+    /// Configure in `build` with `jobs` probe jobs and with `generator`.
+    fn configure_wrapper_in(
+        &self,
+        build: &str,
+        generator: Option<rcmake_model::GeneratorKind>,
+        jobs: usize,
+        languages: &str,
+        names: &[&[u8]],
+    ) -> TestResult<WrapperRun> {
+        let root = Path::new("/work/probes");
+        let build = Path::new(build);
+        let mut services = Services::default();
+        services.speed.probe_cache = ProbeCacheMode::ReadWrite;
+        services.speed.probe_jobs = NonZeroUsize::new(jobs);
+        let mut runtime = ConfigureRuntime::new(self.host.clone(), root, build, &services, true);
+        let mut interp = interpreter(runtime.host(), root)?;
+        {
+            let mut cx = interp.cx();
+            let project = cx.project();
+            project
+                .global
+                .props
+                .set("ENABLED_LANGUAGES".into(), languages.into());
+            if generator.is_some() {
+                project.generator = generator;
+            }
+        }
+        self.inner.sleep(Duration::from_secs(4));
+        let outcome = runtime.run(&mut interp, &[]);
+        runtime.finish(outcome.exit_code == 0);
+        assert_eq!(
+            outcome.exit_code,
+            0,
+            "stderr: {}",
+            self.inner.stream_bytes(rcmake_host::Stream::Stderr)
+        );
+        let mut cx = interp.cx();
+        let values = names.iter().map(|name| cx.var_or_empty(name)).collect();
+        let mut cache: Vec<String> = cx
+            .cache()
+            .iter()
+            .map(|(name, entry)| {
+                format!(
+                    "{}:{}={}",
+                    String::from_utf8_lossy(name),
+                    entry.ty.as_str(),
+                    String::from_utf8_lossy(&entry.value)
+                )
+            })
+            .collect();
+        cache.sort();
+        let probe = cx.session_data::<Arc<super::ProbeRuntime>>().cloned();
+        let trail = probe
+            .as_ref()
+            .and_then(|runtime| runtime.wrapper.lock().ok().map(|state| state.trail.clone()))
+            .unwrap_or_default();
+        let count = |field: fn(&super::wrapper::WrapperStats) -> &std::sync::atomic::AtomicU64| {
+            probe.as_ref().map_or(0, |runtime| {
+                field(&runtime.wrapper_stats).load(Ordering::Relaxed)
+            })
+        };
+        let stats = probe.as_ref().and_then(|runtime| runtime.stats.as_ref());
+        let admitted = stats.map_or(0, |stats| stats.admitted.load(Ordering::Relaxed));
+        let unverified = stats
+            .and_then(|stats| {
+                stats
+                    .bypass
+                    .get(super::BypassReason::UnverifiedExecution.index())
+            })
+            .map_or(0, |counter| counter.load(Ordering::Relaxed));
+        Ok(WrapperRun {
+            values,
+            cache: cache.join("\n"),
+            planned: count(|stats| &stats.planned),
+            adopted: count(|stats| &stats.adopted),
+            trail,
+            runs: self.runs.load(Ordering::Relaxed),
+            speculative: self.speculative.load(Ordering::Relaxed),
+            admitted,
+            unverified,
+        })
+    }
+}
+
+impl Fixture {
+    /// Configure in `build` with one probe job, with `ignored` warnings off as
+    /// `-Wno-<category>` turns them off.
+    fn configure_ignoring(
+        &self,
+        build: &str,
+        ignored: Option<rcmake_diag::DiagCategory>,
+        names: &[&[u8]],
+    ) -> TestResult<Vec<BString>> {
+        let root = Path::new("/work/probes");
+        let mut services = Services::default();
+        services.speed.probe_cache = ProbeCacheMode::ReadWrite;
+        services.speed.probe_jobs = NonZeroUsize::new(1);
+        let mut runtime =
+            ConfigureRuntime::new(self.host.clone(), root, Path::new(build), &services, true);
+        let mut interp = interpreter(runtime.host(), root)?;
+        if let Some(category) = ignored {
+            interp
+                .cx()
+                .diag_state_mut()
+                .set(category, rcmake_diag::DiagAction::Ignore, true);
+        }
+        self.inner.sleep(Duration::from_secs(4));
+        let outcome = runtime.run(&mut interp, &[]);
+        runtime.finish(outcome.exit_code == 0);
+        assert_eq!(
+            outcome.exit_code,
+            0,
+            "stderr: {}",
+            self.inner.stream_bytes(rcmake_host::Stream::Stderr)
+        );
+        Ok(names
+            .iter()
+            .map(|name| interp.cx().var_or_empty(name))
+            .collect())
+    }
+}
+
+#[test]
+fn ignored_warning_categories_keep_probes_cacheable_and_keyed() -> TestResult {
+    let fixture = Fixture::new(
+        "try_compile(OK SOURCE_FROM_CONTENT main.c [[int main(void) { return 0; }]] NO_CACHE)\n",
+    )?;
+    let dev = Some(rcmake_diag::DiagCategory::Author);
+    for build in ["/work/cold", "/work/warm"] {
+        assert_eq!(
+            fixture.configure_ignoring(build, dev, &[b"OK"])?,
+            vec![BString::from("TRUE")]
+        );
+        // The warm configure takes the stored result.
+        assert_eq!(fixture.runs.load(Ordering::Relaxed), 2);
+    }
+    // The default warning state has another key, so the probe runs again.
+    assert_eq!(
+        fixture.configure_ignoring("/work/default", None, &[b"OK"])?,
+        vec![BString::from("TRUE")]
+    );
+    assert_eq!(fixture.runs.load(Ordering::Relaxed), 4);
+    Ok(())
+}
+
+/// Configure `script` with one probe job and with four, and check that the
+/// results and the cache are equal. Return the run with four jobs.
+fn wrapper_matches_serial(
+    script: &str,
+    languages: &str,
+    names: &[&[u8]],
+    modules: bool,
+) -> TestResult<(WrapperRun, WrapperRun)> {
+    let serial = Fixture::new(script)?;
+    let parallel = Fixture::new(script)?;
+    if modules {
+        seed_all_stock_check_modules(&serial)?;
+        seed_all_stock_check_modules(&parallel)?;
+    }
+    let serial = serial.configure_wrapper(1, languages, names)?;
+    let parallel = parallel.configure_wrapper(4, languages, names)?;
+    assert_eq!(parallel.values, serial.values);
+    assert_eq!(parallel.cache, serial.cache);
+    assert_eq!(serial.planned, 0);
+    assert_eq!(serial.adopted, 0);
+    assert!(serial.trail.iter().all(|(planned, _)| !planned));
+    Ok((serial, parallel))
+}
+
+/// Check that each planned key is the key of a later foreground probe.
+fn assert_recipe_parity(run: &WrapperRun) {
+    for (index, (planned, key)) in run.trail.iter().enumerate() {
+        if *planned {
+            assert!(
+                run.trail
+                    .get(index + 1..)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|(planned, later)| !planned && later == key),
+                "planned key {index} has no foreground probe: {:?}",
+                run.trail
+            );
+        }
+    }
+}
+
+/// A C++ compiler for the wrapper speculation fixtures, with the defines and flags
+/// on the compile line.
+const WRAPPER_TOOLS: &str = "\
+set(CMAKE_C_COMPILE_OBJECT \"<CMAKE_C_COMPILER> <DEFINES> <FLAGS> -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk -o <OBJECT> -c <SOURCE>\")
+set(CMAKE_CXX_COMPILER /usr/bin/c++)
+set(CMAKE_CXX_COMPILER_ID AppleClang)
+set(CMAKE_CXX_COMPILE_OBJECT \"<CMAKE_CXX_COMPILER> <DEFINES> <FLAGS> -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk -o <OBJECT> -c <SOURCE>\")
+set(CMAKE_CXX_LINK_EXECUTABLE \"<CMAKE_CXX_COMPILER> -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk -o <TARGET> <OBJECTS>\")
+";
+
+/// A macro chain writes the probe source with `file(WRITE)` into `CMakeTmp`,
+/// switches the source for a `-Werror` flag, and runs the old `<bindir>`
+/// signature. No stock lookahead knows this chain.
+const MACRO_CHAIN: &str = "\
+macro(probe_flag flag var)
+  set(_src \"${CMAKE_BINARY_DIR}/CMakeFiles/CMakeTmp/src.c\")
+  if(\"${flag}\" MATCHES \"^-Werror\")
+    file(WRITE \"${_src}\" \"int main(void) { return 0; }\\n/* werror */\\n\")
+  else()
+    file(WRITE \"${_src}\" \"int main(void) { return 0; }\\n\")
+  endif()
+  TRY_COMPILE(${var} ${CMAKE_BINARY_DIR} ${_src} COMPILE_DEFINITIONS ${flag} OUTPUT_VARIABLE _out)
+  if(${var})
+    list(APPEND PROBE_FLAGS ${flag})
+  endif()
+endmacro()
+macro(probe_flags)
+  foreach(f ${ARGN})
+    string(MAKE_C_IDENTIFIER \"HAVE_${f}\" v)
+    probe_flag(${f} ${v})
+  endforeach()
+endmacro()
+probe_flags(-Wall -Werror=return-type -Wextra -Wshadow -Wformat)
+";
+
+/// A function wraps `check_cxx_source_compiles()`, and each call is independent.
+const SOURCE_WRAPPER: &str = "\
+include(CheckCXXSourceCompiles)
+function(check_feature name body)
+  check_cxx_source_compiles(\"${body}\" HAVE_${name})
+endfunction()
+check_feature(A \"int main() { return 0; }\")
+check_feature(B \"int main() { return 1; }\")
+check_feature(C \"int main() { return 2; }\")
+check_feature(D \"int main() { return 3; }\")
+";
+
+/// A function checks a flag with the flags that passed before, and gives the
+/// accumulated flags to its caller with `PARENT_SCOPE`.
+const FLAG_ACCUMULATION: &str = "\
+include(CheckCXXCompilerFlag)
+function(add_flag_if_supported flag)
+  string(MAKE_C_IDENTIFIER \"HAVE_${flag}\" var)
+  set(CMAKE_REQUIRED_FLAGS \"${SUPPORTED_FLAGS}\")
+  check_cxx_compiler_flag(\"${flag}\" ${var})
+  if(${var})
+    set(SUPPORTED_FLAGS \"${SUPPORTED_FLAGS} ${flag}\" PARENT_SCOPE)
+  endif()
+endfunction()
+foreach(flag IN ITEMS -Wall -Wextra -Wshadow -Wformat)
+  add_flag_if_supported(${flag})
+endforeach()
+";
+
+#[test]
+fn wrapper_speculation_plans_a_macro_chain_with_file_write_and_bindir_signature() -> TestResult {
+    let script = format!("{WRAPPER_TOOLS}{MACRO_CHAIN}");
+    let names = [
+        b"PROBE_FLAGS".as_slice(),
+        b"HAVE__Wall",
+        b"HAVE__Werror_return_type",
+        b"HAVE__Wformat",
+    ];
+    let (serial, parallel) = wrapper_matches_serial(&script, "C", &names, false)?;
+    assert_eq!(
+        serial.values[0],
+        "-Wall;-Werror=return-type;-Wextra;-Wshadow;-Wformat"
+    );
+    assert!(parallel.planned >= 3, "planned={}", parallel.planned);
+    assert!(parallel.adopted >= 1, "adopted={}", parallel.adopted);
+    assert_eq!(parallel.runs, serial.runs, "trail={:?}", parallel.trail);
+    Ok(())
+}
+
+#[test]
+fn wrapper_speculation_plans_independent_calls_of_a_source_check_wrapper() -> TestResult {
+    let script = format!("{WRAPPER_TOOLS}{SOURCE_WRAPPER}");
+    let names = [b"HAVE_A".as_slice(), b"HAVE_B", b"HAVE_C", b"HAVE_D"];
+    let (serial, parallel) = wrapper_matches_serial(&script, "C;CXX", &names, true)?;
+    assert_eq!(serial.values, vec![BString::from("1"); 4]);
+    assert!(parallel.planned >= 3, "planned={}", parallel.planned);
+    assert!(parallel.adopted >= 1, "adopted={}", parallel.adopted);
+    assert_eq!(parallel.runs, serial.runs, "trail={:?}", parallel.trail);
+    Ok(())
+}
+
+#[test]
+fn wrapper_speculation_follows_parent_scope_flag_accumulation() -> TestResult {
+    let script = format!("{WRAPPER_TOOLS}{FLAG_ACCUMULATION}");
+    let names = [
+        b"SUPPORTED_FLAGS".as_slice(),
+        b"HAVE__Wall",
+        b"HAVE__Wformat",
+    ];
+    let (serial, parallel) = wrapper_matches_serial(&script, "C;CXX", &names, true)?;
+    assert_eq!(serial.values[0], " -Wall -Wextra -Wshadow -Wformat");
+    assert!(parallel.planned >= 3, "planned={}", parallel.planned);
+    assert!(parallel.adopted >= 1, "adopted={}", parallel.adopted);
+    assert_eq!(parallel.runs, serial.runs, "trail={:?}", parallel.trail);
+    Ok(())
+}
+
+#[test]
+fn wrapper_speculation_misprediction_retires_stale_predictions() -> TestResult {
+    // The shadow predicts that `-Wbad-flag-one` passes, so its later recipes carry
+    // the flag. The foreground probe for `-Wextra` does not match a prediction.
+    let script = format!(
+        "{WRAPPER_TOOLS}\
+include(CheckCCompilerFlag)
+function(add_flag flag)
+  string(MAKE_C_IDENTIFIER \"HAVE_${{flag}}\" var)
+  set(CMAKE_REQUIRED_FLAGS \"${{ACCUMULATED}}\")
+  check_c_compiler_flag(\"${{flag}}\" ${{var}})
+  if(${{var}})
+    set(ACCUMULATED \"${{ACCUMULATED}} ${{flag}}\" PARENT_SCOPE)
+  endif()
+endfunction()
+foreach(flag IN ITEMS -Wall -Wbad-flag-one -Wextra -Wshadow -Wformat)
+  add_flag(${{flag}})
+endforeach()
+"
+    );
+    let names = [
+        b"ACCUMULATED".as_slice(),
+        b"HAVE__Wbad_flag_one",
+        b"HAVE__Wextra",
+    ];
+    let (serial, parallel) = wrapper_matches_serial(&script, "C", &names, true)?;
+    assert_eq!(serial.values[0], " -Wall -Wextra -Wshadow -Wformat");
+    assert_eq!(serial.values[1], "");
+    // A foreground probe after a prediction was not predicted, and a refill
+    // followed it.
+    let trail = &parallel.trail;
+    let miss = trail
+        .iter()
+        .enumerate()
+        .position(|(index, (planned, key))| {
+            !planned
+                && trail
+                    .get(..index)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|(planned, _)| *planned)
+                && !trail
+                    .get(..index)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|(planned, earlier)| *planned && earlier == key)
+        });
+    let miss = miss.ok_or_else(|| format!("no misprediction: {trail:?}"))?;
+    assert!(
+        trail
+            .get(miss + 1..)
+            .unwrap_or_default()
+            .iter()
+            .any(|(planned, _)| *planned),
+        "no refill after the misprediction: {trail:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn wrapper_speculation_runs_no_process_for_an_uncached_compiler() -> TestResult {
+    // The shadow predicts that `-Wbad-flag` passes, so it takes the branch that
+    // switches to a compiler with no cached evidence. The foreground does not.
+    let script = format!(
+        "{WRAPPER_TOOLS}\
+macro(probe var flag)
+  try_compile(${{var}} SOURCE_FROM_CONTENT main.c \"int main(void) {{ return 0; }}\\n\"
+    COMPILE_DEFINITIONS ${{flag}} NO_CACHE)
+endmacro()
+probe(HAVE_A -Wall)
+probe(HAVE_BAD -Wbad-flag)
+if(HAVE_BAD)
+  set(CMAKE_C_COMPILER /work/probes/uncached-gcc)
+  set(CMAKE_C_COMPILER_ID GNU)
+  probe(HAVE_C -Wextra)
+endif()
+"
+    );
+    let fixture = Fixture::new(&script)?;
+    fixture
+        .inner
+        .seed_file(Path::new("/work/probes/uncached-gcc"), b"fixture")?;
+    let run = fixture.configure_wrapper(4, "C", &[b"HAVE_A".as_slice(), b"HAVE_BAD"])?;
+    assert_eq!(
+        run.values,
+        vec![BString::from("TRUE"), BString::from("FALSE")]
+    );
+    // The shadow planned the probe of `-Wbad-flag` before it reached the branch.
+    assert!(
+        run.planned >= 1,
+        "planned={} trail={:?}",
+        run.planned,
+        run.trail
+    );
+    let processes = fixture
+        .processes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    assert!(
+        !processes
+            .iter()
+            .any(|program| program.contains("uncached-gcc")),
+        "the shadow ran a discovery process: {processes:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn visual_studio_probes_bypass_the_probe_cache_and_speculation() -> TestResult {
+    let script = format!("{WRAPPER_TOOLS}{SOURCE_WRAPPER}");
+    let names = [b"HAVE_A".as_slice(), b"HAVE_B", b"HAVE_C", b"HAVE_D"];
+    let fixture = Fixture::new(&script)?;
+    seed_all_stock_check_modules(&fixture)?;
+    fixture.inner.env_set(b"RCMAKE_PROBE_STATS", Some(b"1"));
+    let vs = Some(rcmake_model::GeneratorKind::VisualStudio(
+        rcmake_model::VsVersion::Vs17,
+    ));
+    let cold = fixture.configure_wrapper_in("/work/vs-cold", vs, 4, "C;CXX", &names)?;
+    assert_eq!(cold.values, vec![BString::from("1"); 4]);
+    assert_eq!(cold.admitted, 0);
+    assert!(cold.unverified >= 4, "unverified={}", cold.unverified);
+    assert_eq!(cold.planned, 0, "trail={:?}", cold.trail);
+    assert_eq!(cold.speculative, 0);
+    // A second configure takes no stored result: each probe builds again.
+    let warm = fixture.configure_wrapper_in("/work/vs-warm", vs, 4, "C;CXX", &names)?;
+    assert_eq!(warm.values, cold.values);
+    assert_eq!(warm.runs, cold.runs * 2);
+    assert_eq!(warm.speculative, 0);
+
+    // The same project with the default generator speculates.
+    let fixture = Fixture::new(&script)?;
+    seed_all_stock_check_modules(&fixture)?;
+    fixture.inner.env_set(b"RCMAKE_PROBE_STATS", Some(b"1"));
+    let ninja = fixture.configure_wrapper_in("/work/ninja", None, 4, "C;CXX", &names)?;
+    assert!(ninja.admitted >= 4, "admitted={}", ninja.admitted);
+    assert!(ninja.planned >= 1, "planned={}", ninja.planned);
+    Ok(())
+}
+
+#[test]
+fn shadow_include_refuses_files_outside_the_stock_modules() -> TestResult {
+    use rcmake_host::WriteMode;
+
+    let host = PureHost::new("/work/probes".into(), "/work/probes/bin/rcmake".into());
+    let host: Arc<dyn Host> = Arc::new(host);
+    let mut interp = interpreter(Arc::clone(&host), Path::new("/work/probes"))?;
+    let mut cx = interp.cx();
+    let modules = cx.cmake_root().join("Modules");
+    let text = modules.display().to_string();
+    // `<CMAKE_ROOT>/Modules/../../proj` names this directory.
+    let proj = Path::new("/work/probes/proj");
+    host.write(&modules.join("Stock.cmake"), b"", WriteMode::Truncate)?;
+    host.create_dir_all(proj)?;
+    for name in ["Evil.cmake", "Stock.cmake"] {
+        host.write(&proj.join(name), b"", WriteMode::Truncate)?;
+    }
+    host.symlink(&proj.join("Evil.cmake"), &modules.join("Linked.cmake"))?;
+    host.symlink(proj, &modules.join("escape"))?;
+    let check = |cx: &mut rcmake_eval::Cx<'_>, module_path: &str, name: &str| {
+        cx.set_var(b"CMAKE_MODULE_PATH", module_path.into());
+        super::wrapper::includes_stock_module(cx, &modules, name.as_bytes())
+    };
+    assert!(check(&mut cx, "", "Stock"));
+    assert!(check(&mut cx, &text, "Stock"));
+    assert!(check(&mut cx, "", &format!("{text}/Stock.cmake")));
+    // `include(Stock)` reads `<proj>/Stock.cmake` through the `..` entry.
+    let dotdot = format!("{text}/../../proj");
+    assert!(!check(&mut cx, &dotdot, "Stock"));
+    assert!(!check(&mut cx, &dotdot, "Evil"));
+    // A relative entry of the module path.
+    assert!(!check(&mut cx, "../proj", "Stock"));
+    assert!(!check(&mut cx, "cmake/Modules", "Stock"));
+    // An absolute entry outside the stock modules comes first in the search.
+    assert!(!check(&mut cx, "/work/probes/proj", "Stock"));
+    // Symbolic links in the stock modules that point out of them.
+    assert!(!check(&mut cx, "", "Linked"));
+    assert!(!check(&mut cx, "", "escape/Evil"));
+    assert!(!check(&mut cx, &format!("{text}/escape"), "Evil"));
+    assert!(!check(&mut cx, "", &format!("{text}/Linked.cmake")));
+    assert!(!check(
+        &mut cx,
+        "",
+        &format!("{text}/../../proj/Evil.cmake")
+    ));
+    Ok(())
+}
+
+#[test]
+fn wrapper_speculation_plans_the_foreground_recipe_of_each_probe() -> TestResult {
+    for (script, languages, modules) in [
+        (format!("{WRAPPER_TOOLS}{MACRO_CHAIN}"), "C", false),
+        (format!("{WRAPPER_TOOLS}{SOURCE_WRAPPER}"), "C;CXX", true),
+        (format!("{WRAPPER_TOOLS}{FLAG_ACCUMULATION}"), "C;CXX", true),
+    ] {
+        let fixture = Fixture::new(&script)?;
+        if modules {
+            seed_all_stock_check_modules(&fixture)?;
+        }
+        let run = fixture.configure_wrapper(4, languages, &[])?;
+        assert!(
+            run.trail.iter().any(|(planned, _)| *planned),
+            "no planned probe: {script}"
+        );
+        assert_recipe_parity(&run);
+    }
+    Ok(())
 }
 
 fn success(stdout: Vec<u8>) -> RunOutput {
@@ -1067,7 +1623,9 @@ check_c_compiler_flag(-Wextra HAVE_GOOD_2)
         );
     }
 
-    // Overriding check_c_compiler_flag must disable speculative lookahead cleanly.
+    // An overridden check_c_compiler_flag turns off the stock lookahead. Wrapper
+    // speculation runs the macro in a shadow interpreter instead, so the probe after
+    // it can still run in the pool, and no compile runs twice.
     let overridden = "\
 set(CMAKE_C_COMPILE_OBJECT \"<CMAKE_C_COMPILER> <DEFINES> <FLAGS> -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk -o <OBJECT> -c <SOURCE>\")
 include(CheckCCompilerFlag)
@@ -1078,15 +1636,21 @@ check_c_compiler_flag(-Wall HAVE_O1)
 check_c_compiler_flag(-Wextra HAVE_O2)
 ";
     let ov_names = [b"HAVE_O1".as_slice(), b"HAVE_O2"];
+    let ov_serial = make_fixture(overridden)?;
+    assert_eq!(
+        ov_serial.configure_with_languages(ProbeCacheMode::ReadWrite, 1, "C", &ov_names)?,
+        vec![BString::from("1"); 2]
+    );
     let ov = make_fixture(overridden)?;
     assert_eq!(
         ov.configure_with_languages(ProbeCacheMode::ReadWrite, 4, "C", &ov_names)?,
         vec![BString::from("1"); 2]
     );
     assert_eq!(
-        ov.speculative.load(Ordering::Relaxed),
-        0,
-        "overridden check_c_compiler_flag must not speculate"
+        ov.runs.load(Ordering::Relaxed),
+        ov_serial.runs.load(Ordering::Relaxed),
+        "spec={}",
+        ov.speculative.load(Ordering::Relaxed)
     );
     Ok(())
 }

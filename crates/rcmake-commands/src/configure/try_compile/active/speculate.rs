@@ -609,6 +609,7 @@ impl PreparedProbe {
             let (defines, enabled_languages) = child.seed_inputs();
             let Some((seed, bound)) = super::seed_digest_peek(
                 cx,
+                &child.diag_state(),
                 defines,
                 enabled_languages,
                 &[language],
@@ -1169,42 +1170,103 @@ impl PreparedProbe {
         allow_failure: bool,
         target_dir_len: usize,
     ) {
-        if !compiler.confines_speculative_writes() {
-            return;
-        }
-        let host = Arc::clone(&self.runtime.journal_host);
-        let memo = Arc::clone(&self.runtime.cache.memo);
-        let target = BString::from(target);
-        let child_bytes = child.retained_bytes();
-        let child = child.clone();
-        let intervals = self.runtime.intervals.clone();
-        let facts = cx
-            .session_data::<Arc<crate::configure::build_tool_facts::BuildToolFacts>>()
-            .cloned();
-        queue.submit(
-            recipe,
-            environment,
-            Some(Box::new(move |scratch, recipe, environment, budget| {
-                let execution = SpeculativeExecution {
-                    host,
-                    compiler,
-                    memo,
-                    target,
-                    child,
-                    bound,
-                    intervals,
-                    facts,
-                    allow_failure,
-                    target_dir_len,
-                };
-                execution.run(scratch, recipe, environment, budget)
-            })),
-            child_bytes,
+        enqueue_planned(
+            &self.runtime,
+            cx,
+            queue,
+            PlannedJob {
+                recipe,
+                environment,
+                compiler,
+                target,
+                child,
+                bound,
+                allow_failure,
+                target_dir_len,
+                wrapper: false,
+            },
         );
     }
 }
 
-fn speculation_fanout_limit(cx: &Cx<'_>) -> usize {
+/// A speculative probe for [`enqueue_planned`].
+pub(super) struct PlannedJob<'a> {
+    pub(super) recipe: ProbeRecipe,
+    /// The complete environment of the test project.
+    pub(super) environment: Vec<(BString, BString)>,
+    pub(super) compiler: Arc<compiler::CompilerEvidence>,
+    pub(super) target: &'a str,
+    pub(super) child: &'a ChildConfig,
+    /// Platform files whose contents the seed binds.
+    pub(super) bound: std::collections::BTreeSet<PathBuf>,
+    /// A failed build is a result that the foreground can take.
+    pub(super) allow_failure: bool,
+    /// The length of the scratch directory of the planned probe.
+    pub(super) target_dir_len: usize,
+    /// Wrapper speculation planned the job. A rejection of such a job counts in
+    /// the wrapper statistics, not in the statistics of the pool.
+    pub(super) wrapper: bool,
+}
+
+/// Queue `job` on the speculative pool. Return whether the pool queued it.
+pub(super) fn enqueue_planned(
+    runtime: &ProbeRuntime,
+    cx: &Cx<'_>,
+    queue: &ProbeQueue,
+    job: PlannedJob<'_>,
+) -> bool {
+    let PlannedJob {
+        recipe,
+        environment,
+        compiler,
+        target,
+        child,
+        bound,
+        allow_failure,
+        target_dir_len,
+        wrapper,
+    } = job;
+    if !compiler.confines_speculative_writes() {
+        return false;
+    }
+    let host = Arc::clone(&runtime.journal_host);
+    let memo = Arc::clone(&runtime.cache.memo);
+    let target = BString::from(target);
+    let child_bytes = child.retained_bytes();
+    let child = child.clone();
+    let intervals = runtime.intervals.clone();
+    let facts = cx
+        .session_data::<Arc<crate::configure::build_tool_facts::BuildToolFacts>>()
+        .cloned();
+    let submit = if wrapper {
+        ProbeQueue::submit_uncounted
+    } else {
+        ProbeQueue::submit
+    };
+    submit(
+        queue,
+        recipe,
+        environment,
+        Some(Box::new(move |scratch, recipe, environment, budget| {
+            let execution = SpeculativeExecution {
+                host,
+                compiler,
+                memo,
+                target,
+                child,
+                bound,
+                intervals,
+                facts,
+                allow_failure,
+                target_dir_len,
+            };
+            execution.run(scratch, recipe, environment, budget)
+        })),
+        child_bytes,
+    )
+}
+
+pub(super) fn speculation_fanout_limit(cx: &Cx<'_>) -> usize {
     (cx.host().system().cpu_count as usize)
         .saturating_sub(1)
         .max(1)

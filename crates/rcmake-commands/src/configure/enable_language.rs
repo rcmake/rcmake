@@ -485,6 +485,11 @@ impl Bootstrap {
             read_list_file(cx, &system_file)?;
         }
         if read_system {
+            // `cmGlobalGenerator::EnableLanguage` gives the system to the generator
+            // before it finds the build tool.
+            if let GeneratorKind::VisualStudio(version) = self.generator {
+                super::generator_env::select_windows_sdk(cx, version)?;
+            }
             if !self.generator.is_ide() {
                 for (var, what) in [
                     (b"CMAKE_GENERATOR_INSTANCE".as_slice(), "instance"),

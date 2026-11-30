@@ -156,6 +156,19 @@ enum JobKind {
     SpeculateChild(ChildJob),
 }
 
+/// State of one key in the speculative probe queue, from [`ProbeQueue::peek`].
+#[derive(Debug)]
+pub(crate) enum Peek<T = ObservedOutcome> {
+    /// No job is queued, running, or complete for the key.
+    Absent,
+    /// A job is queued, and no worker started it.
+    Pending,
+    /// A worker runs the job.
+    Running,
+    /// The job is complete, and its result is in memory.
+    Done(T),
+}
+
 /// Result of checking the speculative probe queue for a key.
 pub(crate) enum TakeResult {
     /// No job was queued, in-flight, or completed for this key.
@@ -542,6 +555,9 @@ impl ProbeQueue {
     ///
     /// Use the same plan to compute the key when the original call consumes
     /// the result. The worker only executes source writes and the declared process.
+    ///
+    /// The queue has at most one job per key: a key that is queued, running, or
+    /// complete is not queued again, and the call returns `false`.
     pub(crate) fn submit(
         &self,
         recipe: ProbeRecipe,
@@ -549,11 +565,36 @@ impl ProbeQueue {
         child: Option<ChildJob>,
         child_bytes: usize,
     ) -> bool {
+        self.submit_counted(recipe, environment, child, child_bytes, true)
+    }
+
+    /// Like [`Self::submit`], but a rejection does not change the `rejected`
+    /// counter of the pool. Wrapper speculation counts its rejections itself.
+    pub(crate) fn submit_uncounted(
+        &self,
+        recipe: ProbeRecipe,
+        environment: Vec<(BString, BString)>,
+        child: Option<ChildJob>,
+        child_bytes: usize,
+    ) -> bool {
+        self.submit_counted(recipe, environment, child, child_bytes, false)
+    }
+
+    fn submit_counted(
+        &self,
+        recipe: ProbeRecipe,
+        environment: Vec<(BString, BString)>,
+        child: Option<ChildJob>,
+        child_bytes: usize,
+        count: bool,
+    ) -> bool {
         let reject = || {
-            self.shared
-                .counters
-                .rejected
-                .fetch_add(1, Ordering::Relaxed);
+            if count {
+                self.shared
+                    .counters
+                    .rejected
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             false
         };
         if !self.available()
@@ -642,6 +683,74 @@ impl ProbeQueue {
         } else {
             TakeResult::NotQueued
         }
+    }
+
+    /// Return the state of `key` without a change to the queue. A complete result
+    /// stays in the queue for [`Self::take`].
+    pub(crate) fn peek(&self, key: Digest) -> Peek {
+        self.peek_state(key, |result| result.outcome.clone())
+    }
+
+    /// Like [`Self::peek`], but map a complete result with `done`.
+    ///
+    /// The queue lock is held only to copy the recipe and the outcome. `done`
+    /// runs after the lock is released, so the workers do not wait for it.
+    pub(crate) fn peek_with<T>(
+        &self,
+        key: Digest,
+        done: impl FnOnce(&ProbeRecipe, &ObservedOutcome) -> T,
+    ) -> Peek<T> {
+        match self.peek_state(key, |result| {
+            (result.recipe.clone(), result.outcome.clone())
+        }) {
+            Peek::Done((recipe, outcome)) => Peek::Done(done(&recipe, &outcome)),
+            Peek::Pending => Peek::Pending,
+            Peek::Running => Peek::Running,
+            Peek::Absent => Peek::Absent,
+        }
+    }
+
+    /// Return the state of `key`, and map a complete result with `copy` while the
+    /// queue lock is held. `copy` must only copy data.
+    fn peek_state<T>(&self, key: Digest, copy: impl FnOnce(&ChildResult) -> T) -> Peek<T> {
+        let state = self.shared.state();
+        if let Some(result) = state.complete.get(&key) {
+            Peek::Done(copy(result))
+        } else if state.pending.iter().any(|job| job.key == key) {
+            Peek::Pending
+        } else if state.inflight.contains_key(&key) {
+            Peek::Running
+        } else {
+            Peek::Absent
+        }
+    }
+
+    /// Remove each queued job that no worker started and whose key matches `retire`.
+    /// Running jobs finish within their deadline. Return the number of removed jobs.
+    ///
+    /// The removed jobs do not change the `cancelled` counter of the pool. The
+    /// caller counts them.
+    pub(crate) fn retire_pending(&self, retire: impl Fn(&Digest) -> bool) -> usize {
+        let mut state = self.shared.state();
+        let mut retired = Vec::new();
+        let mut kept = VecDeque::with_capacity(state.pending.len());
+        for job in std::mem::take(&mut state.pending) {
+            if retire(&job.key) {
+                retired.push(job);
+            } else {
+                kept.push_back(job);
+            }
+        }
+        state.pending = kept;
+        for job in &retired {
+            state.bytes = state.bytes.saturating_sub(job.bytes);
+            state.inflight.remove(&job.key);
+        }
+        if !retired.is_empty() {
+            self.shared.changed.notify_all();
+        }
+        drop(state);
+        retired.len()
     }
 
     /// Remove the queued job for `key` if no worker started it.
@@ -1651,6 +1760,116 @@ mod steal_tests {
             .map_err(|_| HostError::unsupported("Poisoned log."))?;
         assert_eq!(ran.len(), 7, "ran: {ran:?}");
         assert!(!ran.iter().any(|arg| arg == "job5"), "ran: {ran:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn peek_and_retire_pending_leave_running_jobs_alone() -> HostResult<()> {
+        let host = PureHost::default();
+        let root = work().join("spec");
+        host.create_dir_all(&root)?;
+        host.seed_file(&work().join("header.h"), b"header")?;
+        host.seed_file(&work().join("compiler"), b"compiler")?;
+        host.sleep(Duration::from_secs(3));
+        let environment = host.env_all();
+        let config = StoreConfig::new(work().join("cache"));
+        let cache = ProbeCache::new(rcmake_store::StoreMode::ReadWrite);
+        let context = WorkerContext {
+            host: &host,
+            store: &config,
+            cache: &cache,
+            scratch_root: &root,
+            process_verifier: Some(&Compiler),
+        };
+        let base = recipe(&host, work())?;
+        let jobs = (1..=8)
+            .map(|index| {
+                let mut job = base.clone();
+                let arg = Templated::literal(format!("job{index}").as_bytes())
+                    .ok_or_else(|| HostError::unsupported("Invalid test argument."))?;
+                job.speculative_run = Some(SpeculativeRun {
+                    program: path::from_native_cmake(&work().join("compiler")),
+                    args: vec![arg],
+                    artifact: None,
+                    timeout: Duration::from_secs(4),
+                });
+                Ok(job)
+            })
+            .collect::<HostResult<Vec<_>>>()?;
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&ran);
+        let (started, first) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        host.set_command_handler(move |_, request, _| {
+            let [command] = request.pipeline.as_slice() else {
+                return Err(HostError::unsupported("Missing test process."));
+            };
+            let arg = command.args.first().cloned().unwrap_or_default();
+            let blocks = arg == "job1";
+            if let Ok(mut log) = log.lock() {
+                log.push(arg);
+            }
+            if blocks {
+                let _ = started.send(());
+                let resumed = released
+                    .lock()
+                    .is_ok_and(|rx| rx.recv_timeout(Duration::from_secs(5)).is_ok());
+                if !resumed {
+                    return Err(HostError::unsupported("Test process did not resume."));
+                }
+            }
+            Ok(rcmake_host::RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            })
+        })?;
+
+        ProbePool::scoped(
+            &context,
+            4 * GIB,
+            NonZeroUsize::new(2),
+            CancelToken::default(),
+            |pool| {
+                assert_eq!(pool.limit().effective, 2);
+                let queue = pool.queue();
+                for job in &jobs {
+                    assert!(queue.submit(job.clone(), environment.clone(), None, 0));
+                }
+                first
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(|e| HostError::unsupported(e.to_string()))?;
+                let key = |index: usize| compute_probe_key(&jobs[index]);
+                // The only worker runs job 1, and jobs 2 to 8 wait.
+                assert!(matches!(queue.peek(key(0)), Peek::Running));
+                assert!(matches!(queue.peek(key(4)), Peek::Pending));
+                // The queue has one job per key.
+                assert!(!queue.submit(jobs[1].clone(), environment.clone(), None, 0));
+                let retire = [key(0), key(4), key(5)];
+                assert_eq!(queue.retire_pending(|k| retire.contains(k)), 2);
+                assert!(matches!(queue.peek(key(0)), Peek::Running));
+                assert!(matches!(queue.peek(key(4)), Peek::Absent));
+                assert!(matches!(queue.peek(key(5)), Peek::Absent));
+                assert!(matches!(queue.peek(key(6)), Peek::Pending));
+                release
+                    .send(())
+                    .map_err(|e| HostError::unsupported(e.to_string()))?;
+                for job in &jobs {
+                    queue.wait_for(compute_probe_key(job));
+                }
+                Ok(())
+            },
+        )?;
+        let ran = ran
+            .lock()
+            .map_err(|_| HostError::unsupported("Poisoned log."))?;
+        assert_eq!(ran.len(), 6, "ran: {ran:?}");
+        assert!(ran.iter().any(|arg| arg == "job1"), "ran: {ran:?}");
+        assert!(
+            !ran.iter().any(|arg| arg == "job5" || arg == "job6"),
+            "ran: {ran:?}"
+        );
         Ok(())
     }
 }

@@ -747,6 +747,36 @@ fn enable_language_sets_xcode_defaults_without_xcodebuild() -> TestResult {
 }
 
 #[test]
+fn visual_studio_rejects_a_platform_version_for_another_system() -> TestResult {
+    use rcmake_model::{GeneratorKind, VsVersion};
+
+    // `cmGlobalVisualStudio14Generator::VerifyNoGeneratorPlatformVersion`.
+    let host = new_host();
+    seed_modules(&host, &[])?;
+    let mut interp = interp(
+        &host,
+        vec![define("CMAKE_MAKE_PROGRAM", "C:/VS/MSBuild.exe")],
+    );
+    {
+        let mut cx = interp.cx();
+        let project = cx.project();
+        project.generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
+        project.generator_spec.platform = "Win32,version=10.0".into();
+    }
+    configure(&host, &mut interp, "project(P NONE)", 1)?;
+    let stderr = host.stream_bytes(Stream::Stderr).to_string();
+    for line in [
+        "given platform specification containing a",
+        "    version=10.0",
+        "field.  The version field is not supported when targeting",
+        "    Fake ",
+    ] {
+        assert!(stderr.contains(line), "missing {line:?} in {stderr}");
+    }
+    Ok(())
+}
+
+#[test]
 fn project_sets_visual_studio_generator_variables() -> TestResult {
     use rcmake_model::{GeneratorKind, VsVersion};
 
@@ -756,7 +786,7 @@ fn project_sets_visual_studio_generator_variables() -> TestResult {
         (
             VsVersion::Vs18,
             "ClangCL,host=x64",
-            "Win32,version=10.0",
+            "Win32",
             "ClangCL",
             "Win32",
             "x64",
@@ -1469,5 +1499,406 @@ fn rust_needs_the_experimental_activation_value() -> TestResult {
             .to_string()
             .contains("CMakeDetermineRustCompiler"),
     );
+    Ok(())
+}
+
+/// Inputs of one Windows SDK selection configure.
+#[derive(Default)]
+struct SdkCase<'a> {
+    /// Value of the `CMAKE_WINDOWS_KITS_10_DIR` environment variable.
+    kits_env: Option<&'a str>,
+    /// `KitsRoot10` of the 32-bit `HKLM` registry view.
+    kits_registry: Option<&'a str>,
+    /// SDK versions in the environment root, and whether each has `um/windows.h`.
+    env_sdks: &'a [(&'a str, bool)],
+    /// SDK versions in the registry root.
+    registry_sdks: &'a [&'a str],
+    /// `CMAKE_GENERATOR_PLATFORM`.
+    platform: &'a str,
+    system_version: &'a str,
+    /// `CMP0149` setting, `NEW` or `OLD`.
+    cmp0149: &'a str,
+    windows_sdk_env: Option<&'a str>,
+    maximum: Option<&'a str>,
+    /// `KitsRoot81` of the 32-bit `HKLM` registry view, with a Windows 8.1 SDK.
+    win81_root: Option<&'a str>,
+}
+
+/// The exit code, `CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION`, standard output, and
+/// standard error of one configure.
+type SdkOutcome = (i32, Option<BString>, String, String);
+
+/// Configure a Visual Studio 17 2022 project that targets Windows, and return the
+/// exit code, `CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION`, standard output, and
+/// standard error.
+fn select_sdk(case: &SdkCase<'_>) -> Result<SdkOutcome, Box<dyn std::error::Error>> {
+    use rcmake_host::{RegistryRoot, RegistryView};
+    use rcmake_model::{GeneratorKind, VsVersion};
+
+    let host = new_host();
+    seed_modules(&host, &[])?;
+    host.seed_file(
+        &Path::new(ROOT).join("CMakeDetermineSystem.cmake"),
+        format!(
+            "file(WRITE ${{CMAKE_PLATFORM_INFO_DIR}}/CMakeSystem.cmake \
+             \"set(CMAKE_SYSTEM Windows-{0})\\nset(CMAKE_SYSTEM_NAME Windows)\\n\
+             set(CMAKE_SYSTEM_VERSION {0})\\nset(CMAKE_SYSTEM_LOADED 1)\\n\")\n",
+            case.system_version
+        )
+        .as_bytes(),
+    )?;
+    if let Some(root) = case.kits_env {
+        host.env_set(b"CMAKE_WINDOWS_KITS_10_DIR", Some(root.as_bytes()));
+        for (version, windows_h) in case.env_sdks {
+            let dir = Path::new(root).join("Include").join(version);
+            host.seed_file(&dir.join("ucrt/stdio.h"), b"")?;
+            if *windows_h {
+                host.seed_file(&dir.join("um/windows.h"), b"")?;
+            }
+        }
+    }
+    if let Some(root) = case.kits_registry {
+        host.seed_registry_value(
+            RegistryRoot::LocalMachine,
+            b"SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots",
+            Some(b"KitsRoot10"),
+            RegistryView::Bits32,
+            root.replace('/', "\\").as_bytes(),
+        )?;
+        for version in case.registry_sdks {
+            let dir = Path::new(root).join("Include").join(version);
+            host.seed_file(&dir.join("um/windows.h"), b"")?;
+        }
+    }
+    if let Some(version) = case.windows_sdk_env {
+        host.env_set(b"WindowsSDKVersion", Some(version.as_bytes()));
+    }
+    if let Some(root) = case.win81_root {
+        host.seed_registry_value(
+            RegistryRoot::LocalMachine,
+            b"SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots",
+            Some(b"KitsRoot81"),
+            RegistryView::Bits32,
+            root.replace('/', "\\").as_bytes(),
+        )?;
+        host.seed_file(&Path::new(root).join("include/um/windows.h"), b"")?;
+    }
+    let mut definitions = vec![define("CMAKE_MAKE_PROGRAM", "/vs/MSBuild.exe")];
+    if let Some(maximum) = case.maximum {
+        definitions.push(define(
+            "CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION_MAXIMUM",
+            maximum,
+        ));
+    }
+    let mut interp = interp(&host, definitions);
+    {
+        let mut cx = interp.cx();
+        let project = cx.project();
+        project.generator = Some(GeneratorKind::VisualStudio(VsVersion::Vs17));
+        project.generator_spec.platform = case.platform.into();
+    }
+    let cmp0149 = if case.cmp0149.is_empty() {
+        "NEW"
+    } else {
+        case.cmp0149
+    };
+    host.seed_file(
+        Path::new("/work/src/CMakeLists.txt"),
+        format!("cmake_policy(SET CMP0149 {cmp0149})\nproject(P NONE)\n").as_bytes(),
+    )?;
+    let outcome = interp.run_configure(Path::new("/work/src"), Path::new("/work/build"), &[]);
+    let selected = var(&mut interp, "CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION");
+    Ok((
+        outcome.exit_code,
+        selected,
+        String::from_utf8_lossy(&host.stream_bytes(Stream::Stdout)).into_owned(),
+        String::from_utf8_lossy(&host.stream_bytes(Stream::Stderr)).into_owned(),
+    ))
+}
+
+#[test]
+fn windows_sdk_selection_uses_the_kits_root_environment_variable() -> TestResult {
+    let (code, selected, stdout, stderr) = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &[
+            ("10.0.19041.0", true),
+            ("10.0.22621.0", true),
+            ("10.0.26100.0", false),
+        ],
+        system_version: "10.0.22631",
+        ..SdkCase::default()
+    })?;
+    assert_eq!(code, 0, "{stderr}");
+    // `10.0.26100.0` has only the UCRT, so the newest full SDK wins.
+    assert_eq!(selected, Some("10.0.22621.0".into()));
+    assert!(
+        stdout.contains(
+            "-- Selecting Windows SDK version 10.0.22621.0 to target Windows 10.0.22631.\n"
+        ),
+        "{stdout}"
+    );
+    Ok(())
+}
+
+#[test]
+fn windows_sdk_selection_reads_the_registry_root() -> TestResult {
+    let (code, selected, _, stderr) = select_sdk(&SdkCase {
+        kits_registry: Some("/registry kits/10"),
+        registry_sdks: &["10.0.18362.0", "10.0.20348.0"],
+        system_version: "10.0.22631",
+        ..SdkCase::default()
+    })?;
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(selected, Some("10.0.20348.0".into()));
+    Ok(())
+}
+
+#[test]
+fn windows_sdk_selection_follows_cmp0149() -> TestResult {
+    let sdks = [
+        ("10.0.19041.0", true),
+        ("10.0.22000.0", true),
+        ("10.0.22621.0", true),
+    ];
+    // NEW prefers `WindowsSDKVersion`, which ends with a backslash.
+    let (code, selected, stdout, stderr) = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &sdks,
+        system_version: "10.0.22000.0",
+        cmp0149: "NEW",
+        windows_sdk_env: Some("10.0.19041.0\\"),
+        ..SdkCase::default()
+    })?;
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(selected, Some("10.0.19041.0".into()));
+    assert!(
+        stdout.contains("Selecting Windows SDK version 10.0.19041.0"),
+        "{stdout}"
+    );
+
+    // OLD prefers the SDK that matches `CMAKE_SYSTEM_VERSION`, with no status line.
+    let (code, selected, stdout, stderr) = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &sdks,
+        system_version: "10.0.22000.0",
+        cmp0149: "OLD",
+        windows_sdk_env: Some("10.0.19041.0\\"),
+        ..SdkCase::default()
+    })?;
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(selected, Some("10.0.22000.0".into()));
+    assert!(!stdout.contains("Selecting Windows SDK"), "{stdout}");
+
+    // NEW with an unknown `WindowsSDKVersion` takes the newest SDK.
+    let (_, selected, _, _) = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &sdks,
+        system_version: "10.0.22000.0",
+        cmp0149: "NEW",
+        windows_sdk_env: Some("10.0.99999.0\\"),
+        ..SdkCase::default()
+    })?;
+    assert_eq!(selected, Some("10.0.22621.0".into()));
+    Ok(())
+}
+
+#[test]
+fn windows_sdk_selection_drops_versions_above_the_maximum() -> TestResult {
+    let sdks = [("10.0.19041.0", true), ("10.0.22621.0", true)];
+    let (code, selected, _, stderr) = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &sdks,
+        system_version: "10.0.22631",
+        maximum: Some("10.0.20000.0"),
+        ..SdkCase::default()
+    })?;
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(selected, Some("10.0.19041.0".into()));
+    // An off value removes the maximum.
+    let (_, selected, _, _) = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &sdks,
+        system_version: "10.0.22631",
+        maximum: Some("OFF"),
+        ..SdkCase::default()
+    })?;
+    assert_eq!(selected, Some("10.0.22621.0".into()));
+    Ok(())
+}
+
+#[test]
+fn windows_sdk_selection_takes_the_exact_platform_version_or_fails() -> TestResult {
+    let sdks = [("10.0.19041.0", true), ("10.0.22621.0", true)];
+    let (code, selected, stdout, stderr) = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &sdks,
+        platform: "x64,version=10.0.19041.0",
+        system_version: "10.0.22631",
+        ..SdkCase::default()
+    })?;
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(selected, Some("10.0.19041.0".into()));
+    assert!(
+        stdout.contains(
+            "-- Selecting Windows SDK version 10.0.19041.0 to target Windows 10.0.22631.\n"
+        ),
+        "{stdout}"
+    );
+
+    let (code, _, _, stderr) = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &sdks,
+        platform: "x64,version=10.0.17763.0",
+        system_version: "10.0.22631",
+        ..SdkCase::default()
+    })?;
+    assert_ne!(code, 0);
+    for line in [
+        "given platform specification with",
+        "    version=10.0.17763.0",
+        "field, but no Windows SDK with that version was found.",
+    ] {
+        assert!(stderr.contains(line), "{stderr}");
+    }
+    Ok(())
+}
+
+#[test]
+fn windows_sdk_selection_without_an_sdk_sets_an_empty_version() -> TestResult {
+    let (code, selected, stdout, stderr) = select_sdk(&SdkCase {
+        system_version: "10.0.22631",
+        ..SdkCase::default()
+    })?;
+    assert_eq!(code, 0, "{stderr}");
+    // `SetWindowsTargetPlatformVersion` defines the variable also when it is empty,
+    // so `if(DEFINED CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION)` is true.
+    assert_eq!(selected, Some(BString::default()));
+    assert!(!stdout.contains("Selecting Windows SDK"), "{stdout}");
+    Ok(())
+}
+
+/// Assert that a configure failed and that its standard error has each line.
+fn assert_sdk_error(outcome: &SdkOutcome, lines: &[&str]) {
+    let (code, _, _, stderr) = outcome;
+    assert_ne!(*code, 0, "{stderr}");
+    for line in lines {
+        assert!(stderr.contains(line), "missing {line:?} in {stderr}");
+    }
+}
+
+#[test]
+fn windows_sdk_selection_accepts_a_plain_10_0_version() -> TestResult {
+    let (code, selected, stdout, stderr) = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &[("10.0.22621.0", true)],
+        platform: "x64,version=10.0",
+        system_version: "10.0.22631",
+        ..SdkCase::default()
+    })?;
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(selected, Some("10.0".into()));
+    assert!(
+        stdout.contains("-- Selecting Windows SDK version 10.0 to target Windows 10.0.22631.\n"),
+        "{stdout}"
+    );
+    Ok(())
+}
+
+#[test]
+fn windows_sdk_selection_takes_version_8_1_only_with_the_sdk() -> TestResult {
+    let (code, selected, _, stderr) = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &[("10.0.22621.0", true)],
+        win81_root: Some("/kits/8.1"),
+        platform: "x64,version=8.1",
+        system_version: "10.0.22631",
+        ..SdkCase::default()
+    })?;
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(selected, Some("8.1".into()));
+
+    let missing = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &[("10.0.22621.0", true)],
+        platform: "x64,version=8.1",
+        system_version: "10.0.22631",
+        ..SdkCase::default()
+    })?;
+    assert_sdk_error(
+        &missing,
+        &[
+            "given platform specification containing a",
+            "    version=8.1",
+            "field, but the Windows 8.1 SDK is not installed.",
+        ],
+    );
+    Ok(())
+}
+
+#[test]
+fn windows_sdk_selection_rejects_an_empty_or_unsupported_version() -> TestResult {
+    let sdks = [("10.0.22621.0", true)];
+    let empty = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &sdks,
+        platform: "x64,version=",
+        system_version: "10.0.22631",
+        ..SdkCase::default()
+    })?;
+    assert_sdk_error(
+        &empty,
+        &[
+            "given platform specification with empty",
+            "    version=\n",
+            "  field.",
+        ],
+    );
+    let unsupported = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &sdks,
+        platform: "x64,version=7.0",
+        system_version: "10.0.22631",
+        ..SdkCase::default()
+    })?;
+    assert_sdk_error(
+        &unsupported,
+        &[
+            "given platform specification containing a",
+            "    version=7.0",
+            "field with unsupported value.",
+        ],
+    );
+    Ok(())
+}
+
+#[test]
+fn windows_sdk_selection_takes_an_explicit_10_0_version_for_a_windows_8_1_target() -> TestResult {
+    // The explicit version wins over the Windows 8.1 system and `CMP0149` OLD.
+    let (code, selected, stdout, stderr) = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &[("10.0.19041.0", true), ("10.0.22621.0", true)],
+        win81_root: Some("/kits/8.1"),
+        platform: "x64,version=10.0.19041.0",
+        system_version: "8.1",
+        cmp0149: "OLD",
+        ..SdkCase::default()
+    })?;
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(selected, Some("10.0.19041.0".into()));
+    assert!(
+        stdout.contains("-- Selecting Windows SDK version 10.0.19041.0 to target Windows 8.1.\n"),
+        "{stdout}"
+    );
+    // Without an explicit version, the same target takes the Windows 8.1 SDK.
+    let (code, selected, _, stderr) = select_sdk(&SdkCase {
+        kits_env: Some("/kits/10"),
+        env_sdks: &[("10.0.19041.0", true)],
+        win81_root: Some("/kits/8.1"),
+        system_version: "8.1",
+        cmp0149: "OLD",
+        ..SdkCase::default()
+    })?;
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(selected, Some("8.1".into()));
     Ok(())
 }

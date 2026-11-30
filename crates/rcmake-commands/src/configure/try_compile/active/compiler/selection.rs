@@ -33,7 +33,7 @@ impl ProbeCompiler {
         probe_cwd: &Path,
         env: &CachedEnv,
     ) -> Option<Self> {
-        let compiler = CompilerEvidence::new(
+        let compiler = Arc::new(CompilerEvidence::new(
             host,
             cx,
             session,
@@ -41,6 +41,40 @@ impl ProbeCompiler {
             memo,
             external_source,
             probe_cwd,
+            env,
+        )?);
+        if let Ok(mut reference) = session.reference.lock() {
+            *reference = Some(Arc::clone(&compiler));
+        }
+        Some(Self {
+            identity: compiler.identity(),
+            verifier: compiler,
+        })
+    }
+
+    /// Select a compiler for a shadow interpreter from cached evidence only.
+    ///
+    /// The selection runs no discovery or search process, samples no build tool,
+    /// and changes no session evidence. It takes the platform and Ninja facts of
+    /// the last foreground selection. Without cached evidence it returns `None`.
+    pub(in super::super) fn select_cached(
+        host: Arc<dyn Host>,
+        cx: &Cx<'_>,
+        session: &SessionEvidence,
+        name: &[u8],
+        memo: &Arc<TraceMemo>,
+        external_source: Option<(PathBuf, Digest)>,
+        env: &CachedEnv,
+    ) -> Option<Self> {
+        let reference = session.reference.lock().ok()?.clone()?;
+        let compiler = CompilerEvidence::new_speculative(
+            host,
+            cx,
+            session,
+            name,
+            memo,
+            &reference,
+            external_source,
             env,
         )?;
         Some(Self {
@@ -61,7 +95,7 @@ impl ProbeCompiler {
         env: &CachedEnv,
     ) -> Option<Self> {
         let compiler =
-            CompilerEvidence::new_speculative(host, cx, session, name, memo, reference, env)?;
+            CompilerEvidence::new_speculative(host, cx, session, name, memo, reference, None, env)?;
         Some(Self {
             identity: compiler.identity(),
             verifier: Arc::new(compiler),

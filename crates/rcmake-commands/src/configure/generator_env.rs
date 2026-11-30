@@ -465,3 +465,281 @@ fn validate_vs_instance(version: VsVersion, spec: &[u8]) -> Result<(), String> {
     }
     Ok(())
 }
+
+const KITS_ROOTS: &[u8] = b"SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots";
+const SDK_VERSION: &[u8] = b"CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION";
+const SDK_MAXIMUM: &[u8] = b"CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION_MAXIMUM";
+const CMP0149: rcmake_diag::PolicyId = rcmake_diag::PolicyId::new(149);
+
+/// `cmGlobalVisualStudio10Generator::InitializePlatform` and
+/// `cmGlobalVisualStudio14Generator::InitializePlatformWindows`: select the
+/// Windows SDK of a Visual Studio generator after `CMakeSystem.cmake` loads.
+///
+/// The selection sets `CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION`. Only the
+/// `Windows` and `WindowsStore` systems select an SDK. Another system does not
+/// accept a `version=` field.
+pub(super) fn select_windows_sdk(cx: &mut Cx<'_>, version: VsVersion) -> Result<(), CmdError> {
+    let system = cx.var_or_empty(b"CMAKE_SYSTEM_NAME");
+    let system_version = cx.var_or_empty(b"CMAKE_SYSTEM_VERSION");
+    let requested = cx
+        .project()
+        .generator_spec
+        .parsed_platform
+        .as_ref()
+        .and_then(|platform| platform.version.clone());
+    let name = GeneratorKind::VisualStudio(version).name();
+    if system != "Windows" && system != "WindowsStore" {
+        // `VerifyNoGeneratorPlatformVersion`.
+        if let Some(requested) = requested.filter(|_| !system.is_empty()) {
+            let message = format!(
+                "Generator\n  {name}\ngiven platform specification containing a\n  \
+                 version={}\nfield.  The version field is not supported when targeting\n  \
+                 {} {}\n",
+                String::from_utf8_lossy(&requested),
+                String::from_utf8_lossy(&system),
+                String::from_utf8_lossy(&system_version),
+            );
+            return Err(crate::command_error(cx, message));
+        }
+        return Ok(());
+    }
+    // An explicit `version=` field selects the SDK before the system version.
+    if let Some(requested) = requested {
+        let message = match requested.as_slice() {
+            // Visual Studio 2019 and later accept a plain `10.0`. Each supported
+            // generator is Visual Studio 2022 or later.
+            b"10.0" => {
+                set_windows_sdk(cx, b"10.0", &system_version);
+                return Ok(());
+            }
+            value if value.starts_with(b"10.0.") => {
+                return select_windows10_sdk(cx, name, Some(&requested), &system, &system_version);
+            }
+            b"8.1" if win81_sdk_installed(cx.host()) => {
+                set_windows_sdk(cx, b"8.1", &system_version);
+                return Ok(());
+            }
+            b"8.1" => format!(
+                "Generator\n  {name}\ngiven platform specification containing a\n  \
+                 version=8.1\nfield, but the Windows 8.1 SDK is not installed.\n"
+            ),
+            b"" => format!(
+                "Generator\n  {name}\ngiven platform specification with empty\n  \
+                 version=\nfield.\n"
+            ),
+            value => format!(
+                "Generator\n  {name}\ngiven platform specification containing a\n  \
+                 version={}\nfield with unsupported value.\n",
+                String::from_utf8_lossy(value)
+            ),
+        };
+        return Err(crate::command_error(cx, message));
+    }
+    // A Windows 10 or later target selects a Windows 10 SDK. Without a Windows
+    // 8.1 SDK, an older target also selects a Windows 10 SDK.
+    if system_version.starts_with(b"10.0") || !win81_sdk_installed(cx.host()) {
+        return select_windows10_sdk(cx, name, None, &system, &system_version);
+    }
+    // `CMP0149` NEW searches for a Windows 10 SDK also for an older target.
+    if cx.policy(CMP0149) == rcmake_diag::PolicyStatus::New {
+        let sdk = windows10_sdk_version(cx, None, &system_version);
+        if !sdk.is_empty() {
+            set_windows_sdk(cx, &sdk, &system_version);
+            return Ok(());
+        }
+    }
+    // Visual Studio 2019 and later name the Windows 8.1 SDK explicitly.
+    if version_compare(&system_version, b"8.1") != std::cmp::Ordering::Greater {
+        set_windows_sdk(cx, b"8.1", &system_version);
+    }
+    Ok(())
+}
+
+/// `cmGlobalVisualStudio14Generator::SelectWindows10SDK`: select the Windows 10
+/// SDK that matches `requested`, or the default Windows 10 SDK.
+fn select_windows10_sdk(
+    cx: &mut Cx<'_>,
+    name: &str,
+    requested: Option<&BString>,
+    system: &[u8],
+    system_version: &[u8],
+) -> Result<(), CmdError> {
+    let sdk = windows10_sdk_version(cx, requested.map(|value| value.as_slice()), system_version);
+    if sdk.is_empty() {
+        if let Some(requested) = requested {
+            let message = format!(
+                "Generator\n  {name}\ngiven platform specification with\n  version={}\n\
+                 field, but no Windows SDK with that version was found.",
+                String::from_utf8_lossy(requested)
+            );
+            return Err(crate::command_error(cx, message));
+        }
+        if system == b"WindowsStore" {
+            return Err(crate::command_error(
+                cx,
+                "Could not find an appropriate version of the Windows 10 SDK installed on \
+                 this machine",
+            ));
+        }
+    }
+    set_windows_sdk(cx, &sdk, system_version);
+    Ok(())
+}
+
+/// `cmGlobalVisualStudio14Generator::SetWindowsTargetPlatformVersion`.
+///
+/// The variable is always set, also to an empty value when no SDK was found.
+/// The project files then name no SDK, and MSBuild uses its default.
+fn set_windows_sdk(cx: &mut Cx<'_>, sdk: &[u8], system_version: &[u8]) {
+    if !sdk.is_empty() && version_compare(sdk, system_version) != std::cmp::Ordering::Equal {
+        let line = format!(
+            "-- Selecting Windows SDK version {} to target Windows {}.\n",
+            String::from_utf8_lossy(sdk),
+            String::from_utf8_lossy(system_version)
+        );
+        cx.host()
+            .write_out(rcmake_host::Stream::Stdout, line.as_bytes());
+    }
+    cx.set_var(SDK_VERSION, sdk.into());
+}
+
+/// `cmGlobalVisualStudio14Generator::GetWindows10SDKVersion`. An empty result
+/// means that no SDK matches.
+fn windows10_sdk_version(
+    cx: &mut Cx<'_>,
+    requested: Option<&[u8]>,
+    system_version: &[u8],
+) -> BString {
+    let host = cx.host();
+    let mut roots = Vec::new();
+    if let Some(root) = host
+        .env_get(b"CMAKE_WINDOWS_KITS_10_DIR")
+        .filter(|root| !root.is_empty())
+    {
+        roots.push(unix_slashes(&root));
+    }
+    if let Some(root) = kits_root(host, b"KitsRoot10") {
+        roots.push(root);
+    }
+    let mut sdks: Vec<BString> = Vec::new();
+    for root in &roots {
+        let include = path::to_native(root).join("Include");
+        let Ok(entries) = host.read_dir(&include) else {
+            continue;
+        };
+        for entry in entries {
+            let dir = include.join(path::to_native(&entry.name));
+            let is_dir = host
+                .metadata(&dir, Follow::Yes)
+                .is_ok_and(|meta| meta.kind == FileKind::Dir);
+            // Only the UCRT of an SDK without `um/windows.h` is installed.
+            let has_windows_h = host
+                .metadata(&dir.join("um/windows.h"), Follow::Yes)
+                .is_ok_and(|meta| meta.kind == FileKind::File);
+            if is_dir && has_windows_h && !sdks.contains(&entry.name) {
+                sdks.push(entry.name);
+            }
+        }
+    }
+    let maximum = cx.var(SDK_MAXIMUM);
+    // Visual Studio 2017 and later have no default maximum. An off value
+    // also means no maximum.
+    if let Some(maximum) = maximum.filter(|value| !rcmake_base::truth::is_off(value)) {
+        sdks.retain(|sdk| version_compare(sdk, &maximum) != std::cmp::Ordering::Greater);
+    }
+    sdks.sort_by(|left, right| version_compare(right, left));
+    if let Some(requested) = requested {
+        // The caller reports a missing exact version.
+        return sdks
+            .into_iter()
+            .find(|sdk| version_compare(sdk, requested) == std::cmp::Ordering::Equal)
+            .unwrap_or_default();
+    }
+    let preferred = if cx.policy(CMP0149) == rcmake_diag::PolicyStatus::New {
+        cx.host().env_get(b"WindowsSDKVersion")
+    } else {
+        Some(system_version.into())
+    };
+    if let Some(preferred) = preferred
+        && let Some(sdk) = sdks
+            .iter()
+            .find(|sdk| version_compare(sdk, &preferred) == std::cmp::Ordering::Equal)
+    {
+        return sdk.clone();
+    }
+    sdks.into_iter().next().unwrap_or_default()
+}
+
+/// `cmGlobalVisualStudioVersionedGenerator::IsWin81SDKInstalled`, by the registry.
+fn win81_sdk_installed(host: &dyn rcmake_host::Host) -> bool {
+    kits_root(host, b"KitsRoot81").is_some_and(|root| {
+        host.metadata(
+            &path::to_native(&root).join("include/um/windows.h"),
+            Follow::Yes,
+        )
+        .is_ok_and(|meta| meta.kind == FileKind::File)
+    })
+}
+
+/// Read an installed Windows Kits root from `HKLM`, then from `HKCU` (32-bit view).
+fn kits_root(host: &dyn rcmake_host::Host, name: &[u8]) -> Option<BString> {
+    [
+        rcmake_host::RegistryRoot::LocalMachine,
+        rcmake_host::RegistryRoot::CurrentUser,
+    ]
+    .into_iter()
+    .find_map(|root| {
+        host.registry_value(
+            root,
+            KITS_ROOTS,
+            Some(name),
+            rcmake_host::RegistryView::Bits32,
+        )
+        .ok()
+        .flatten()
+        .filter(|value| !value.is_empty())
+    })
+    .map(|root| unix_slashes(&root))
+}
+
+/// `cmSystemTools::ConvertToUnixSlashes`: forward slashes and no trailing slash.
+fn unix_slashes(value: &[u8]) -> BString {
+    let mut out: Vec<u8> = value
+        .iter()
+        .map(|&byte| if byte == b'\\' { b'/' } else { byte })
+        .collect();
+    while out.len() > 1 && out.last() == Some(&b'/') && !out.ends_with(b":/") {
+        out.pop();
+    }
+    out.into()
+}
+
+/// `cmSystemTools::VersionCompare`: compare the numeric components in order.
+/// Any one character separates components, and a missing component is zero.
+fn version_compare(left: &[u8], right: &[u8]) -> std::cmp::Ordering {
+    fn component(text: &[u8], at: &mut usize) -> u64 {
+        let mut value = 0u64;
+        while let Some(digit) = text.get(*at).filter(|byte| byte.is_ascii_digit()) {
+            value = value
+                .saturating_mul(10)
+                .saturating_add(u64::from(digit - b'0'));
+            *at += 1;
+        }
+        value
+    }
+    let digit_at = |text: &[u8], at: usize| text.get(at).is_some_and(u8::is_ascii_digit);
+    let (mut left_at, mut right_at) = (0, 0);
+    while digit_at(left, left_at) || digit_at(right, right_at) {
+        let order = component(left, &mut left_at).cmp(&component(right, &mut right_at));
+        if order != std::cmp::Ordering::Equal {
+            return order;
+        }
+        if left.get(left_at) == Some(&b'.') {
+            left_at += 1;
+        }
+        if right.get(right_at) == Some(&b'.') {
+            right_at += 1;
+        }
+    }
+    std::cmp::Ordering::Equal
+}

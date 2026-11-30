@@ -1193,6 +1193,26 @@ pub(super) fn rebind_speculation(
     render_outcome(&templated, &bindings, artifact)
 }
 
+/// Rebind a complete speculative child result for a prediction, without a change
+/// to the queue and without a check of its inputs.
+///
+/// A shadow interpreter uses the result only to predict the next probes, so an
+/// input that changed only makes a prediction wrong. The foreground checks the
+/// inputs when it takes the result.
+pub(super) fn rebind_speculation_peek(
+    host: &dyn Host,
+    recipe: &ProbeRecipe,
+    spec_recipe: &ProbeRecipe,
+    spec_outcome: &ObservedOutcome,
+) -> Option<ObservedOutcome> {
+    if compute_probe_key(spec_recipe) != compute_probe_key(recipe) {
+        return None;
+    }
+    let templated = template_outcome(spec_recipe, &spec_recipe.bindings, spec_outcome)?;
+    let bindings = recipe.bindings.clone().with_canonical(host);
+    render_outcome(&templated, &bindings, None)
+}
+
 /// Validate and rebind a speculative child result for immediate foreground reuse,
 /// simultaneously producing an owned [`PreparedPublish`] for ordered background
 /// store publication without blocking the foreground on disk I/O or Zstd framing.
