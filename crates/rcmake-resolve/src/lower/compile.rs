@@ -22,7 +22,8 @@ use super::shell::{
 use super::standard::{LanguageStandard, codemodel_standard, escaped_standard_flag};
 use super::{definition, expand_rule, join, object_path, without_trailing_slashes};
 use crate::{
-    ArtifactSet, BuildStep, CompileGroup, CompileUnit, ResolveError, usage::UsageResolver,
+    ArtifactSet, BuildStep, CompileGroup, CompileUnit, InterfaceInclude, ResolveError,
+    usage::UsageResolver,
 };
 
 /// Return whether `target` uses CMake's bundled one-step Swift compilation mode
@@ -442,18 +443,119 @@ fn compile_argument(model: &ProjectModel, target: &Target, prefix: &[u8], value:
         .into()
 }
 
-/// Return the identities of `CMAKE_<LANG>_IMPLICIT_INCLUDE_DIRECTORIES`.
-pub(crate) fn implicit_include_dirs(
-    model: &ProjectModel,
-    target: &Target,
-    language: &[u8],
-) -> IndexSet<BString> {
-    let key = [b"CMAKE_", language, b"_IMPLICIT_INCLUDE_DIRECTORIES"].concat();
-    definition(model, target.dir, &key)
-        .into_iter()
-        .flat_map(|value| list::split(value, list::Empty::Drop))
-        .map(|path| include_identity(&path))
-        .collect()
+/// The include directory rule of `cmLocalGenerator::GetIncludeDirectories`
+/// (`GetIncludeDirectoriesImplicit` with `stripImplicitDirs`) for one language
+/// in one directory.
+///
+/// The target include directories drop the implicit include directories. The
+/// `CMAKE_<LANG>_STANDARD_INCLUDE_DIRECTORIES` then come at the end, also when
+/// they are implicit.
+#[derive(Clone, Debug, Default)]
+pub struct ImplicitIncludes {
+    /// The identities of the dropped include directories: the standard include
+    /// directories, then the `CMAKE_<LANG>_IMPLICIT_INCLUDE_DIRECTORIES`
+    /// except for Fortran, then the excluded `/usr/include`.
+    implicit: IndexSet<BString>,
+    /// The `CMAKE_<LANG>_STANDARD_INCLUDE_DIRECTORIES`, with forward slashes.
+    standard: Vec<BString>,
+}
+
+impl ImplicitIncludes {
+    /// Read the rule of `language` in `dir`.
+    ///
+    /// `/usr/include` is also dropped in two cases. For C, CXX, and CUDA, a
+    /// directory ends with `/usr/include` but none is `/usr/include`: on macOS,
+    /// the SDK holds `/usr/include` in this way. For HIP, no implicit include
+    /// directory is known and no standard include directory is `/usr/include`.
+    #[must_use]
+    pub fn new(model: &ProjectModel, dir: DirId, language: &[u8]) -> Self {
+        let paths = |kind: &[u8]| -> Vec<BString> {
+            let key = [b"CMAKE_", language, b"_", kind, b"_INCLUDE_DIRECTORIES"].concat();
+            definition(model, dir, &key)
+                .into_iter()
+                .flat_map(|value| list::split(value, list::Empty::Drop))
+                .map(|path| {
+                    path.iter()
+                        .map(|&byte| if byte == b'\\' { b'/' } else { byte })
+                        .collect::<Vec<u8>>()
+                        .into()
+                })
+                .collect()
+        };
+        let standard = paths(b"STANDARD");
+        let mut implicit: IndexSet<BString> =
+            standard.iter().map(|path| include_identity(path)).collect();
+        let usr_include = b"/usr/include".as_slice();
+        let mut exclude = false;
+        if language != b"Fortran" {
+            let dirs = paths(b"IMPLICIT");
+            exclude = language == b"HIP" && dirs.is_empty() && !implicit.contains(usr_include);
+            implicit.extend(dirs.iter().map(|path| include_identity(path)));
+        }
+        exclude |= matches!(language, b"C" | b"CXX" | b"CUDA")
+            && !implicit.contains(usr_include)
+            && implicit.iter().any(|path| path.ends_with(usr_include));
+        if exclude {
+            implicit.insert(usr_include.into());
+        }
+        Self { implicit, standard }
+    }
+
+    /// Whether the target include directories drop `path` before the standard
+    /// include directories come at the end.
+    #[must_use]
+    pub fn is_implicit(&self, path: &[u8]) -> bool {
+        self.implicit.contains(&include_identity(path))
+    }
+
+    /// Drop the implicit include directories from `includes` after its first
+    /// `keep` entries, then append each standard include directory that is
+    /// not in those entries yet. A standard include directory has no backtrace
+    /// (`emitDir`) and is always treated as a system include directory
+    /// (`cmGlobalGenerator::FinalizeTargetConfiguration`).
+    pub fn strip(&self, includes: &mut Vec<InterfaceInclude>, keep: usize) {
+        if self.implicit.is_empty() {
+            return;
+        }
+        let mut dropped: HashMap<BString, InterfaceInclude> = HashMap::new();
+        let mut index = 0;
+        includes.retain(|include| {
+            index += 1;
+            let identity = include_identity(&include.path.value);
+            if index <= keep || !self.implicit.contains(&identity) {
+                return true;
+            }
+            dropped.entry(identity).or_insert_with(|| include.clone());
+            false
+        });
+        let mut emitted: HashSet<BString> = includes
+            .iter()
+            .skip(keep)
+            .map(|include| include.path.value.clone())
+            .collect();
+        for path in &self.standard {
+            let mut include = dropped
+                .get(&include_identity(path))
+                .cloned()
+                .unwrap_or_else(|| InterfaceInclude {
+                    path: rcmake_model::BT::new(path.clone(), Default::default()),
+                    system: true,
+                });
+            if emitted.insert(include.path.value.clone()) {
+                include.path.backtrace = Default::default();
+                include.system = true;
+                includes.push(include);
+            }
+        }
+    }
+
+    /// Whether `path` is a standard include directory.
+    fn is_standard(&self, path: &[u8]) -> bool {
+        let identity = include_identity(path);
+        self.standard
+            .iter()
+            .any(|standard| include_identity(standard) == identity)
+    }
 }
 
 /// Return the comparison identity of an include directory.
@@ -469,7 +571,7 @@ fn includes(
     system_dirs: Option<&HashSet<BString>>,
 ) -> BString {
     let darwin = is_darwin(model, target.dir);
-    let implicit = implicit_include_dirs(model, target, &group.language);
+    let implicit = ImplicitIncludes::new(model, target.dir, &group.language);
     let configured_include = definition(
         model,
         target.dir,
@@ -518,7 +620,11 @@ fn includes(
     let mut frameworks = implicit_frameworks();
     let mut flags = join_words(group.includes.iter().filter_map(|include| {
         let path = clean_include_path(&include.path.value);
-        if implicit.contains(&include_identity(&path)) || !paths.insert(path.clone()) {
+        // The standard include directories come at the end of the stripped
+        // target include directories, also when they are implicit.
+        if (implicit.is_implicit(&path) && !implicit.is_standard(&path))
+            || !paths.insert(path.clone())
+        {
             return None;
         }
         if darwin && let Some(directory) = framework_directory(&path) {

@@ -312,11 +312,21 @@ pub fn codemodel_link_flags(
     if kind == LinkKind::Executable {
         let mut language_flags = language_flags(model, target, config, language);
         if ipo {
+            // `AppendFeatureOptions` escapes each option with `AppendFlagEscape`,
+            // which `cmLocalXCodeGenerator` replaces with the Xcode flag escape.
+            let xcode = model.generator == Some(GeneratorKind::Xcode);
             language_flags.extend(
                 policy
                     .option(b"COMPILE_OPTIONS_IPO")
                     .into_iter()
-                    .flat_map(|value| list::split(value, list::Empty::Drop)),
+                    .flat_map(|value| list::split(value, list::Empty::Drop))
+                    .map(|option| {
+                        if xcode {
+                            super::shell::xcode_flag_escape(&option)
+                        } else {
+                            option
+                        }
+                    }),
             );
         }
         if language == b"CUDA" {

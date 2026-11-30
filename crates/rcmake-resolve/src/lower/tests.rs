@@ -1009,6 +1009,224 @@ fn file_api_object_path_keeps_the_ninja_intermediate_dir() -> TestResult {
 }
 
 #[test]
+fn implicit_includes_follow_get_include_directories_implicit() {
+    let sdk = "/SDKs/MacOSX.sdk/usr/include";
+    let mut model = fixture("Darwin");
+    for language in ["C", "CXX", "OBJC", "Fortran"] {
+        var(
+            &mut model,
+            &format!("CMAKE_{language}_IMPLICIT_INCLUDE_DIRECTORIES"),
+            &format!("{sdk}/;/clang/include"),
+        );
+    }
+    let rule = |model: &ProjectModel, language: &str| {
+        ImplicitIncludes::new(model, DirId::ROOT, language.as_bytes())
+    };
+    let implicit = |language: &str| {
+        [
+            "/SDKs/MacOSX.sdk/usr/include/",
+            "/clang/include",
+            "/usr/include",
+            "/usr/include/",
+        ]
+        .map(|path| rule(&model, language).is_implicit(path.as_bytes()))
+    };
+    // The SDK holds `/usr/include`, so C and C++ also drop `/usr/include`.
+    assert_eq!(implicit("C"), [true, true, true, true]);
+    assert_eq!(implicit("CXX"), [true, true, true, true]);
+    assert_eq!(implicit("OBJC"), [true, true, false, false]);
+    // Fortran ignores the implicit include directories.
+    assert_eq!(implicit("Fortran"), [false; 4]);
+    assert_eq!(implicit("Swift"), [false; 4]);
+    // HIP without implicit include directories drops `/usr/include`.
+    assert_eq!(implicit("HIP"), [false, false, true, true]);
+    var(
+        &mut model,
+        "CMAKE_HIP_STANDARD_INCLUDE_DIRECTORIES",
+        "/usr/include",
+    );
+    assert!(rule(&model, "HIP").is_implicit(b"/usr/include"));
+    var(
+        &mut model,
+        "CMAKE_HIP_IMPLICIT_INCLUDE_DIRECTORIES",
+        "/rocm/include",
+    );
+    var(&mut model, "CMAKE_HIP_STANDARD_INCLUDE_DIRECTORIES", "");
+    assert!(!rule(&model, "HIP").is_implicit(b"/usr/include"));
+}
+
+#[test]
+fn standard_include_directories_stay_at_the_end_when_implicit() {
+    let mut model = fixture("Linux");
+    var(
+        &mut model,
+        "CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES",
+        "/sys/include;/std/include",
+    );
+    var(
+        &mut model,
+        "CMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES",
+        "/std/include;/extra/include",
+    );
+    var(
+        &mut model,
+        "CMAKE_Fortran_STANDARD_INCLUDE_DIRECTORIES",
+        "/fstd",
+    );
+    let traced = rcmake_diag::Backtrace::default().push(rcmake_diag::Frame {
+        file: b"/project/CMakeLists.txt".as_slice().into(),
+        line: 3,
+        name: Some(b"include_directories".as_slice().into()),
+        kind: rcmake_diag::FrameKind::Command,
+    });
+    let include = |path: &str, system: bool| InterfaceInclude {
+        path: BT::new(path.into(), traced.clone()),
+        system,
+    };
+    let summary = |includes: &[InterfaceInclude]| -> Vec<(String, bool, bool)> {
+        includes
+            .iter()
+            .map(|include| {
+                (
+                    String::from_utf8_lossy(&include.path.value).into_owned(),
+                    include.system,
+                    include.path.backtrace.is_empty(),
+                )
+            })
+            .collect()
+    };
+    let mut includes = vec![
+        include("/source/only", false),
+        include("/user", false),
+        include("/extra/include", false),
+        include("/sys/include", false),
+        include("/std/include", true),
+    ];
+    let rule = ImplicitIncludes::new(&model, DirId::ROOT, b"CXX");
+    rule.strip(&mut includes, 1);
+    // The implicit `/sys/include` goes. The standard include directories move
+    // to the end without a backtrace, in their variable order.
+    let entry = |path: &str, system, untraced| (path.to_owned(), system, untraced);
+    assert_eq!(
+        summary(&includes),
+        [
+            entry("/source/only", false, false),
+            entry("/user", false, false),
+            entry("/std/include", true, true),
+            entry("/extra/include", true, true),
+        ]
+    );
+    // A second pass changes nothing.
+    let stripped = includes.clone();
+    rule.strip(&mut includes, 1);
+    assert_eq!(includes, stripped);
+
+    // Even when a user entry lists a standard directory with `system = false`,
+    // the appended standard directory is always marked as a system include.
+    let mut dup_includes = vec![include("/std/include", false), include("/user", false)];
+    rule.strip(&mut dup_includes, 0);
+    assert_eq!(
+        summary(&dup_includes),
+        [
+            entry("/user", false, false),
+            entry("/std/include", true, true),
+            entry("/extra/include", true, true),
+        ]
+    );
+
+    // Fortran ignores the implicit include directories but keeps the standard ones.
+    let mut includes = vec![include("/fstd", false), include("/sys/include", false)];
+    ImplicitIncludes::new(&model, DirId::ROOT, b"Fortran").strip(&mut includes, 0);
+    assert_eq!(
+        summary(&includes),
+        [
+            entry("/sys/include", false, false),
+            entry("/fstd", true, true)
+        ]
+    );
+}
+
+#[test]
+fn codemodel_ipo_link_options_take_the_xcode_flag_escape() -> TestResult {
+    use rcmake_model::GeneratorKind;
+    let mut model = fixture("Darwin");
+    var(&mut model, "CMAKE_C_FLAGS", "-O2");
+    var(
+        &mut model,
+        "CMAKE_C_COMPILE_OPTIONS_IPO",
+        "-flto=thin;-fno-x",
+    );
+    let mut app = raw_target("app", TargetKind::Executable);
+    app.policies.policies.set(
+        rcmake_diag::PolicyId::new(69),
+        rcmake_diag::PolicyStatus::New,
+    )?;
+    app.props
+        .set("INTERPROCEDURAL_OPTIMIZATION".into(), "ON".into());
+    let id = model.add_target(app)?;
+    let step = LinkStep {
+        kind: LinkKind::Executable,
+        language: "C".into(),
+        fragments: Vec::new(),
+        output: "app".into(),
+    };
+    let config = ConfigId("Release".into());
+    for (generator, expected) in [
+        (GeneratorKind::Xcode, "-O2 '-flto=thin' -fno-x"),
+        (GeneratorKind::Ninja, "-O2 -flto=thin -fno-x"),
+    ] {
+        model.generator = Some(generator);
+        let raw = model.target(id).ok_or("missing app")?;
+        let (flags, _, ipo) = codemodel_link_flags(&model, id, raw, &config, &step, None)?;
+        assert!(ipo);
+        assert_eq!(flags.first(), Some(&BString::from(expected)));
+    }
+    Ok(())
+}
+
+#[test]
+fn file_api_object_source_names_the_visual_studio_build_system_directory() -> TestResult {
+    use rcmake_model::{GeneratorKind, VsVersion};
+    let mut model = fixture("Windows");
+    let mut raw = raw_target("ob", TargetKind::ObjectLibrary);
+    raw.dir = model.add_directory(
+        DirId::ROOT,
+        "/project/sub".into(),
+        "/build/sub".into(),
+        Default::default(),
+    )?;
+    let config = ConfigId("Debug".into());
+    let object = b"/build/sub/ob.dir/Debug/c.obj".as_slice();
+    for version in VsVersion::ALL {
+        model.generator = Some(GeneratorKind::VisualStudio(version));
+        assert_eq!(
+            file_api_object_source(&model, &raw, &config, object),
+            "/build/sub/ob.dir/$(Configuration)/c.obj"
+        );
+        // A path outside the object directory of the configuration stays the same.
+        for other in [
+            b"/build/sub/ob.dir/Release/c.obj".as_slice(),
+            b"/build/sub/other.dir/Debug/c.obj",
+        ] {
+            assert_eq!(file_api_object_source(&model, &raw, &config, other), other);
+        }
+    }
+    for generator in [
+        None,
+        Some(GeneratorKind::Ninja),
+        Some(GeneratorKind::NinjaMultiConfig),
+        Some(GeneratorKind::Xcode),
+    ] {
+        model.generator = generator;
+        assert_eq!(
+            file_api_object_source(&model, &raw, &config, object),
+            object
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn classifies_sources_and_keeps_external_object_paths_distinct() {
     let mut model = fixture("Linux");
     let raw = raw_target("main", TargetKind::ObjectLibrary);

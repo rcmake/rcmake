@@ -1660,10 +1660,48 @@ fn xcode_subproject_reply_matches_cmake_flag_escape_includes_and_all_build() -> 
 
 #[test]
 fn xcode_target_objects_use_the_build_system_object_directory_once() -> TestResult {
+    let expected = "/build/build/objs.build/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)/$(OBJECT_FILE_DIR_normal:base)/arm64/o.o";
+    let object = "build/objs.build/Debug/Objects-normal/arm64/o.o";
+    for from in [ObjectsFrom::Sources, ObjectsFrom::InterfaceSources] {
+        let objects = target_object_sources(GeneratorKind::Xcode, from, object)?;
+        assert_eq!(objects, [expected], "{from:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn visual_studio_target_objects_use_the_build_system_object_directory() -> TestResult {
+    let expected = "/build/objs.dir/$(Configuration)/o.obj";
+    for version in VsVersion::ALL {
+        for from in [ObjectsFrom::Sources, ObjectsFrom::InterfaceSources] {
+            let generator = GeneratorKind::VisualStudio(version);
+            let objects = target_object_sources(generator, from, "objs.dir/Debug/o.obj")?;
+            assert_eq!(objects, [expected], "{version:?} {from:?}");
+        }
+    }
+    Ok(())
+}
+
+/// Where `app` names `$<TARGET_OBJECTS:objs>`.
+#[derive(Clone, Copy, Debug)]
+enum ObjectsFrom {
+    /// The `SOURCES` of `app`.
+    Sources,
+    /// The `INTERFACE_SOURCES` of an interface library that `app` links.
+    InterfaceSources,
+}
+
+/// Return the File API source paths of `app` that name an object of the
+/// object library `objs`, whose compile unit has the object `object`.
+fn target_object_sources(
+    generator: GeneratorKind,
+    from: ObjectsFrom,
+    object: &str,
+) -> TestResult<Vec<String>> {
     let host = PureHost::default();
     let build = Path::new("/build");
     let (mut model, mut result) = fixture(Path::new("/src"), build)?;
-    model.generator = Some(GeneratorKind::Xcode);
+    model.generator = Some(generator);
     model
         .dir_mut(DirId::ROOT)
         .vars
@@ -1685,14 +1723,41 @@ fn xcode_target_objects_use_the_build_system_object_directory_once() -> TestResu
     let app = model
         .find_target(DirId::ROOT, b"app")
         .ok_or("missing app")?;
-    model
-        .target_mut(app)
-        .ok_or("missing app")?
-        .sources
-        .push(BT::new(
-            "$<TARGET_OBJECTS:objs>".into(),
-            Backtrace::default(),
-        ));
+    let genex = BT::new("$<TARGET_OBJECTS:objs>".into(), Backtrace::default());
+    match from {
+        ObjectsFrom::Sources => {
+            model
+                .target_mut(app)
+                .ok_or("missing app")?
+                .sources
+                .push(genex);
+        }
+        ObjectsFrom::InterfaceSources => {
+            let mut iface = Target::new(
+                "iface".into(),
+                TargetKind::InterfaceLibrary,
+                TargetOrigin::Normal,
+                DirId::ROOT,
+                Backtrace::default(),
+                PolicyMap::default(),
+            );
+            iface
+                .usage
+                .push(rcmake_model::UsageField::InterfaceSources, genex);
+            model.add_target(iface)?;
+            model
+                .target_mut(app)
+                .ok_or("missing app")?
+                .usage
+                .link_libraries = Some(vec![rcmake_model::LinkItem {
+                opens_lookup_scope: false,
+                closes_lookup_scope: false,
+                scope: None,
+                text: BT::new("iface".into(), Backtrace::default()),
+                lookup_dir: DirId::ROOT,
+            }]);
+        }
+    }
     let mut library = result
         .targets
         .iter()
@@ -1707,7 +1772,7 @@ fn xcode_target_objects_use_the_build_system_object_directory_once() -> TestResu
     library.dependencies.clear();
     library.compile_units = vec![CompileUnit {
         source: BT::new("/src/o.c".into(), Backtrace::default()),
-        object: "build/objs.build/Debug/Objects-normal/arm64/o.o".into(),
+        object: object.into(),
         group: 0,
         scan: false,
     }];
@@ -1726,14 +1791,11 @@ fn xcode_target_objects_use_the_build_system_object_directory_once() -> TestResu
     let codemodel = follow(&host, &reply, get(get(&index, "reply"), "codemodel-v2"))?;
     let config = at(items(get(&codemodel, "configurations")), 0)?;
     let app_reply = follow(&host, &reply, entry(get(config, "targets"), "name", "app"))?;
-    let objects: Vec<&[u8]> = items(get(&app_reply, "sources"))
+    Ok(items(get(&app_reply, "sources"))
         .iter()
-        .map(|source| string(get(source, "path")))
-        .filter(|path| path.ends_with(b".o"))
-        .collect();
-    let expected = b"/build/build/objs.build/$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)/$(OBJECT_FILE_DIR_normal:base)/arm64/o.o";
-    assert_eq!(objects, [expected.as_slice()], "{objects:?}");
-    Ok(())
+        .map(|source| String::from_utf8_lossy(string(get(source, "path"))).into_owned())
+        .filter(|path| path.contains("objs."))
+        .collect())
 }
 
 #[test]

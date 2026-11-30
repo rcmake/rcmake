@@ -6,12 +6,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use indexmap::IndexMap;
 use rcmake_base::{BString, Limits, list, path_lex::Lexical, truth::is_on};
 use rcmake_diag::{Backtrace, Frame, FrameKind};
-use rcmake_genex::{ConfigId, EvalContext};
+use rcmake_genex::EvalContext;
 use rcmake_model::{BT, GeneratorKind, PropertyMap, Target, TargetId, TargetKind, UsageField};
 use rcmake_resolve::{
     BuildStep, CompileGroup, InterfaceInclude, ResolvedTarget,
     lower::{
-        LanguageStandard, codemodel_compile_info, codemodel_frameworks, uses_apple_frameworks,
+        ImplicitIncludes, LanguageStandard, codemodel_compile_info, codemodel_frameworks,
+        uses_apple_frameworks,
     },
     usage::UsageResolver,
 };
@@ -136,7 +137,7 @@ impl FileApi<'_, '_> {
                 traversal: rcmake_genex::UsageTraversal::Compile,
                 ..Default::default()
             };
-            let mut object_files: Option<BTreeMap<BString, &BString>> = None;
+            let mut object_files: Option<BTreeMap<BString, (&BString, &ResolvedTarget)>> = None;
             let mut push_evaluated_source =
                 |source: &BString,
                  backtrace: &Backtrace,
@@ -153,25 +154,15 @@ impl FileApi<'_, '_> {
                         targets
                             .values()
                             .filter(|dep| dep.target.metadata.kind == TargetKind::ObjectLibrary)
-                            .flat_map(|dep| {
-                                self.pch_object_languages(dep.target).into_iter().chain(
-                                    dep.target.compile_units.iter().filter_map(|unit| {
-                                        let group = dep.target.compile_groups.get(unit.group)?;
-                                        Some((
-                                            Lexical::new(self.build).append(&unit.object),
-                                            &group.language,
-                                        ))
-                                    }),
-                                )
-                            })
+                            .flat_map(|dep| self.object_languages(dep.target))
                             .collect()
                     });
-                    if let Some(&language) = objects.get(&path) {
+                    if let Some(&(language, dependency)) = objects.get(&path) {
                         if !object_languages.contains(language) {
                             object_languages.insert(language.clone());
                         }
                         if seen.insert(path.clone()) {
-                            let path = self.object_library_source(path, &target.config);
+                            let path = self.object_library_source(path, dependency);
                             seen.insert(path.clone());
                             sources.push(Source {
                                 path,
@@ -369,20 +360,10 @@ impl FileApi<'_, '_> {
         if let Some(raw) = raw
             && !inherited_sources.is_empty()
         {
-            let objects: BTreeMap<BString, &BString> = targets
+            let objects: BTreeMap<BString, (&BString, &ResolvedTarget)> = targets
                 .values()
                 .filter(|dep| dep.target.metadata.kind == TargetKind::ObjectLibrary)
-                .flat_map(|dep| {
-                    self.pch_object_languages(dep.target).into_iter().chain(
-                        dep.target.compile_units.iter().filter_map(|unit| {
-                            let group = dep.target.compile_groups.get(unit.group)?;
-                            Some((
-                                Lexical::new(self.build).append(&unit.object),
-                                &group.language,
-                            ))
-                        }),
-                    )
-                })
+                .flat_map(|dep| self.object_languages(dep.target))
                 .collect();
             for item in &inherited_sources {
                 let path = self
@@ -391,11 +372,14 @@ impl FileApi<'_, '_> {
                     .resolved_source(target.id, &item.value)
                     .cloned()
                     .unwrap_or_else(|| Lexical::new(&source_dir.append(&item.value)).normalize());
-                if let Some(&language) = objects.get(&path) {
+                if let Some(&(language, dependency)) = objects.get(&path) {
                     if !object_languages.contains(language) {
                         object_languages.insert(language.clone());
                     }
+                    // Later source passes name the object by its configured path.
                     if seen.insert(path.clone()) {
+                        let path = self.object_library_source(path, dependency);
+                        seen.insert(path.clone());
                         sources.push(Source {
                             path,
                             trace: item.backtrace.clone(),
@@ -833,9 +817,8 @@ impl FileApi<'_, '_> {
                 define.value = BString::from(name);
             }
         }
-        let implicit = implicit_include_identities(self.model, raw.dir, &language);
         let mut includes = usage.collect_includes(target.id, &context).ok()?;
-        includes.retain(|include| !implicit.contains(&include_identity(&include.path.value)));
+        ImplicitIncludes::new(self.model, raw.dir, &language).strip(&mut includes, 0);
         let group = CompileGroup {
             language,
             flags,
@@ -1203,50 +1186,6 @@ fn can_compile_sources(raw: &Target) -> bool {
         )
 }
 
-/// Return the identities of the include directories that
-/// `cmLocalGenerator::GetIncludeDirectoriesImplicit` drops from the target
-/// include directories of `language` in `dir`.
-///
-/// These are the `CMAKE_<LANG>_IMPLICIT_INCLUDE_DIRECTORIES`, except for
-/// Fortran. For C, CXX, and CUDA, `/usr/include` is also dropped when an
-/// implicit directory ends with `/usr/include` but none is `/usr/include`. On
-/// macOS, the SDK holds `/usr/include` in this way.
-fn implicit_include_identities(
-    model: &rcmake_model::ProjectModel,
-    dir: rcmake_model::DirId,
-    language: &[u8],
-) -> BTreeSet<BString> {
-    if language == b"Fortran" {
-        return BTreeSet::new();
-    }
-    let key = [b"CMAKE_", language, b"_IMPLICIT_INCLUDE_DIRECTORIES"].concat();
-    let mut implicit: BTreeSet<BString> = model
-        .definition(dir, &key)
-        .into_iter()
-        .flat_map(|value| list::split(value, list::Empty::Drop))
-        .map(|path| include_identity(&path))
-        .collect();
-    if matches!(language, b"C" | b"CXX" | b"CUDA")
-        && !implicit.contains(b"/usr/include".as_slice())
-        && implicit.iter().any(|path| path.ends_with(b"/usr/include"))
-    {
-        implicit.insert(BString::from("/usr/include"));
-    }
-    implicit
-}
-
-/// Return the comparison identity of an include directory.
-fn include_identity(path: &[u8]) -> BString {
-    let normalized = Lexical::new(path).normalize();
-    let lexical = Lexical::new(&normalized);
-    let root = lexical.root_name().len() + lexical.root_directory().len();
-    let end = normalized
-        .iter()
-        .rposition(|&byte| byte != b'/')
-        .map_or(0, |index| index + 1);
-    BString::from(normalized.get(..end.max(root)).unwrap_or(&normalized))
-}
-
 fn explicit_source_group(props: &PropertyMap) -> Option<&BString> {
     let group = props
         .get(b"SOURCE_GROUP")
@@ -1298,15 +1237,49 @@ fn xcode_object_source(path: BString, build: &[u8], config: &[u8]) -> BString {
 }
 
 impl FileApi<'_, '_> {
-    /// Return the File API path of an object that `$<TARGET_OBJECTS>` of a
-    /// target in `config` names (see [`xcode_object_source`]).
-    fn object_library_source(&self, path: BString, config: &ConfigId) -> BString {
-        if self.model.generator != Some(GeneratorKind::Xcode) {
-            return path;
+    /// Return the File API path of an object of `dependency` that
+    /// `$<TARGET_OBJECTS>` names: the object directory placeholder of an IDE
+    /// build system replaces the directory of one configuration (see
+    /// [`xcode_object_source`] and
+    /// [`rcmake_resolve::lower::file_api_object_source`]).
+    fn object_library_source(&self, path: BString, dependency: &ResolvedTarget) -> BString {
+        match self.model.generator {
+            Some(GeneratorKind::Xcode) => {
+                let build = Lexical::new(&self.model.dir(rcmake_model::DirId::ROOT).binary_dir)
+                    .append(b"build");
+                xcode_object_source(path, &build, dependency.config.0.as_slice())
+            }
+            Some(GeneratorKind::VisualStudio(_)) => match self.model.target(dependency.id) {
+                Some(raw) => rcmake_resolve::lower::file_api_object_source(
+                    self.model,
+                    raw,
+                    &dependency.config,
+                    &path,
+                ),
+                None => path,
+            },
+            _ => path,
         }
-        let build =
-            Lexical::new(&self.model.dir(rcmake_model::DirId::ROOT).binary_dir).append(b"build");
-        xcode_object_source(path, &build, config.0.as_slice())
+    }
+
+    /// The configured objects of the object library `target`, each with its
+    /// language and `target`: the objects of the precompiled header sources,
+    /// then the objects of the compile units.
+    fn object_languages<'a>(
+        &'a self,
+        target: &'a ResolvedTarget,
+    ) -> Vec<(BString, (&'a BString, &'a ResolvedTarget))> {
+        self.pch_object_languages(target)
+            .into_iter()
+            .chain(target.compile_units.iter().filter_map(|unit| {
+                let group = target.compile_groups.get(unit.group)?;
+                Some((
+                    Lexical::new(self.build).append(&unit.object),
+                    &group.language,
+                ))
+            }))
+            .map(|(path, language)| (path, (language, target)))
+            .collect()
     }
 
     /// Add the objects of the object library `dependency` as sources, in the
@@ -1331,7 +1304,7 @@ impl FileApi<'_, '_> {
             .chain(dependency.compile_units.iter().map(|unit| &unit.object));
         for object in objects {
             let configured = Lexical::new(self.build).append(object);
-            let path = self.object_library_source(configured.clone(), &dependency.config);
+            let path = self.object_library_source(configured.clone(), dependency);
             // Later source passes name the object by its configured path.
             if seen.insert(configured) {
                 seen.insert(path.clone());
@@ -1542,16 +1515,9 @@ impl CompileData {
             // compile groups, but the File API lists the target include
             // directories of `cmLocalGenerator::GetIncludeDirectories`, which
             // drops them. The source include directories stay.
-            let implicit = implicit_include_identities(api.model, raw.dir, &group.language);
-            if !implicit.is_empty() {
-                let source_includes = group.source_include_count.min(group.includes.len());
-                let mut index = 0;
-                group.includes.retain(|include| {
-                    index += 1;
-                    index <= source_includes
-                        || !implicit.contains(&include_identity(&include.path.value))
-                });
-            }
+            let source_includes = group.source_include_count.min(group.includes.len());
+            ImplicitIncludes::new(api.model, raw.dir, &group.language)
+                .strip(&mut group.includes, source_includes);
         }
         let mut flags = Vec::new();
         let mut standard = None;
@@ -1860,10 +1826,7 @@ impl CompileData {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        SourceGroupMatcher, implicit_include_identities, trace_order_for_graphs, trace_roots,
-        xcode_object_source,
-    };
+    use super::{SourceGroupMatcher, trace_order_for_graphs, trace_roots, xcode_object_source};
     use rcmake_base::BString;
     use rcmake_genex::ConfigId;
     use rcmake_resolve::{BuildGraph, BuildStep, CustomStep};
@@ -1890,44 +1853,6 @@ mod tests {
         ] {
             assert_eq!(object(path, config), path, "{path}");
         }
-    }
-
-    #[test]
-    fn implicit_include_identities_follow_get_include_directories_implicit() {
-        use rcmake_model::{DirId, ProjectModel};
-
-        let sdk = "/SDKs/MacOSX.sdk/usr/include";
-        let mut model = ProjectModel::default();
-        for language in ["C", "CXX", "OBJC", "Fortran"] {
-            model.dir_mut(DirId::ROOT).vars.insert(
-                format!("CMAKE_{language}_IMPLICIT_INCLUDE_DIRECTORIES").into(),
-                format!("{sdk}/;/clang/include").into(),
-            );
-        }
-        let identities = |language: &str| -> Vec<BString> {
-            implicit_include_identities(&model, DirId::ROOT, language.as_bytes())
-                .into_iter()
-                .collect()
-        };
-        // The SDK holds `/usr/include`, so C and C++ also drop `/usr/include`.
-        assert_eq!(
-            identities("C"),
-            [
-                BString::from("/SDKs/MacOSX.sdk/usr/include"),
-                "/clang/include".into(),
-                "/usr/include".into()
-            ]
-        );
-        assert_eq!(identities("CXX"), identities("C"));
-        assert_eq!(
-            identities("OBJC"),
-            [
-                BString::from("/SDKs/MacOSX.sdk/usr/include"),
-                "/clang/include".into()
-            ]
-        );
-        assert!(identities("Fortran").is_empty());
-        assert!(identities("Swift").is_empty());
     }
 
     #[test]

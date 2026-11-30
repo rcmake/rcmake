@@ -1,11 +1,11 @@
 use indexmap::{IndexMap, IndexSet};
-use rcmake_base::{BString, list, path_lex::Lexical, shell::quote, truth};
+use rcmake_base::{BString, list, path_lex::Lexical, truth};
 use rcmake_diag::MessageKind;
 use rcmake_genex::{ConfigId, EvalContext};
 use rcmake_host::{Host, ReadRange, WriteMode, path::to_native};
 use rcmake_model::{DirId, GeneratorKind, ProjectModel, Target, TargetId, TargetKind, UsageField};
 
-use super::{definition, expand_rule, join, policy_flags::Flags};
+use super::{definition, expand_rule, join, policy_flags::Flags, shell::FlagEscape};
 use crate::{
     CompileUnit, PchDetails, PchSource, ResolveError, ResolvedTarget,
     cxx_modules::generation_location,
@@ -57,16 +57,26 @@ impl<'a> PchFlags<'a> {
         language: &[u8],
     ) -> Vec<BString> {
         let build = &model.dir(DirId::ROOT).binary_dir;
-        self.options_with_root(model, target, language, Some(build))
+        self.options_with_root(model, target, language, Some(build), FlagEscape::Shell)
     }
 
+    /// Return the precompiled header options, each escaped with `escape`.
+    ///
+    /// `cmGeneratorTarget::GetPchCreateCompileOptions` and
+    /// `GetPchUseCompileOptions` put the raw `<PCH_HEADER>` and `<PCH_FILE>`
+    /// paths in the option list, and `cmLocalGenerator::AppendCompileOptions`
+    /// escapes each option. The Xcode escape follows this rule. For example,
+    /// `-include<PCH_HEADER>` becomes `'-include/b/cmake_pch.hxx'`. The shell
+    /// escape quotes the substituted paths in place.
     fn options_with_root(
         self,
         model: &ProjectModel,
         target: &Target,
         language: &[u8],
         build: Option<&[u8]>,
+        escape: FlagEscape,
     ) -> Vec<BString> {
+        let quote = |value: &[u8]| escape.apply(value);
         let policy = Flags::new(model, target, language);
         let mut flags = Vec::new();
         if target
@@ -107,14 +117,22 @@ impl<'a> PchFlags<'a> {
                 .into_iter()
                 .flat_map(|value| list::split(value, list::Empty::Drop))
                 .map(|option| {
-                    expand_rule(&option, |key| match key {
-                        b"PCH_HEADER" => Some(quote(&plan.header)),
-                        b"PCH_FILE" => Some(build.map_or_else(
-                            || quote(&plan.artifact),
-                            |build| quote(&join(build, &plan.artifact)),
-                        )),
+                    let expand = |path: BString| match escape {
+                        FlagEscape::Shell => escape.apply(&path),
+                        FlagEscape::Xcode => path,
+                    };
+                    let expanded = expand_rule(&option, |key| match key {
+                        b"PCH_HEADER" => Some(expand(plan.header.clone())),
+                        b"PCH_FILE" => Some(expand(build.map_or_else(
+                            || plan.artifact.clone(),
+                            |build| join(build, &plan.artifact),
+                        ))),
                         _ => None,
-                    })
+                    });
+                    match escape {
+                        FlagEscape::Shell => expanded,
+                        FlagEscape::Xcode => escape.apply(&expanded),
+                    }
                 }),
         );
         flags
@@ -243,6 +261,8 @@ impl Plans {
             return Ok(result);
         }
         let build = &model.dir(DirId::ROOT).binary_dir;
+        // Only the File API codemodel reads these flags.
+        let escape = FlagEscape::codemodel(model);
         let mut first_group_by_lang: IndexMap<&[u8], usize> = IndexMap::new();
         for unit in &resolved.compile_units {
             let Some(group) = resolved.compile_groups.get(unit.group) else {
@@ -262,6 +282,7 @@ impl Plans {
                 target,
                 &group.language,
                 Some(build),
+                escape,
             ));
             result
                 .use_flags
@@ -279,7 +300,13 @@ impl Plans {
                 continue;
             };
             let flags = |flags: PchFlags<'_>| {
-                super::shell::join_words(flags.options_with_root(model, target, lang, Some(build)))
+                super::shell::join_words(flags.options_with_root(
+                    model,
+                    target,
+                    lang,
+                    Some(build),
+                    escape,
+                ))
             };
             if owner == resolved.id {
                 result.create.extend(plans.iter().map(|plan| PchSource {
@@ -757,6 +784,87 @@ mod tests {
             vec![
                 BString::from("-include-pch"),
                 BString::from("/out/CMakeFiles/owner.dir/cmake_pch.hxx.pch"),
+            ]
+        );
+    }
+
+    #[test]
+    fn xcode_pch_options_escape_each_substituted_option() {
+        let mut model = ProjectModel::default();
+        model.set_root_dirs("/src".into(), "/out".into());
+        let root = model.dir_mut(DirId::ROOT);
+        for (key, value) in [
+            ("CMAKE_CXX_COMPILE_OPTIONS_INVALID_PCH", "-Winvalid-pch"),
+            (
+                "CMAKE_CXX_COMPILE_OPTIONS_CREATE_PCH",
+                "-Xclang;-emit-pch;-include;<PCH_HEADER>;-x;c++-header",
+            ),
+            (
+                "CMAKE_CXX_COMPILE_OPTIONS_USE_PCH",
+                "-Xclang;-include-pch;-Xclang;<PCH_FILE>;-include<PCH_HEADER>",
+            ),
+        ] {
+            root.vars.insert(key.into(), value.into());
+        }
+        let target = Target::new(
+            "app".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        let plan = Plan {
+            arch: None,
+            companion_object: None,
+            header: "/out/app dir/cmake_pch.hxx".into(),
+            source: "/out/app dir/cmake_pch.hxx.cxx".into(),
+            artifact: "app dir/cmake_pch.hxx.pch".into(),
+            project_headers: Vec::new(),
+        };
+        let plans = [&plan];
+        let options = |flags: PchFlags<'_>, escape| {
+            let build = Some(b"/out".as_slice());
+            let options = flags.options_with_root(&model, &target, b"CXX", build, escape);
+            options
+                .iter()
+                .map(|option| String::from_utf8_lossy(option).into_owned())
+                .collect::<Vec<_>>()
+        };
+        // `AppendCompileOptions` escapes each option after the substitution.
+        assert_eq!(
+            options(PchFlags::Use(&plans), FlagEscape::Xcode),
+            [
+                "-Winvalid-pch",
+                "-Xclang",
+                "-include-pch",
+                "-Xclang",
+                "'/out/app dir/cmake_pch.hxx.pch'",
+                "'-include/out/app dir/cmake_pch.hxx'",
+            ]
+        );
+        assert_eq!(
+            options(PchFlags::Create(&plan), FlagEscape::Xcode),
+            [
+                "-Winvalid-pch",
+                "-Xclang",
+                "-emit-pch",
+                "-include",
+                "'/out/app dir/cmake_pch.hxx'",
+                "-x",
+                "'c++-header'",
+            ]
+        );
+        // The shell escape stays as the Makefile and Ninja generators need it.
+        assert_eq!(
+            options(PchFlags::Use(&plans), FlagEscape::Shell),
+            [
+                "-Winvalid-pch",
+                "-Xclang",
+                "-include-pch",
+                "-Xclang",
+                "'/out/app dir/cmake_pch.hxx.pch'",
+                "-include'/out/app dir/cmake_pch.hxx'",
             ]
         );
     }

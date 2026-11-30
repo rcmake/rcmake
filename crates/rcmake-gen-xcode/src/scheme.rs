@@ -40,7 +40,7 @@ pub(crate) fn write(
     let container = escape(&project.to_string_lossy());
     let blueprint = escape(&reference.comment);
     let product = escape(product);
-    let id = &reference.id;
+    let id = escape(&reference.id);
     let build_ref = format!(
         "<BuildableReference BuildableIdentifier=\"primary\" BlueprintIdentifier=\"{id}\" BuildableName=\"{product}\" BlueprintName=\"{blueprint}\" ReferencedContainer=\"container:{container}\"></BuildableReference>"
     );
@@ -208,4 +208,45 @@ pub(crate) fn write(
             .join(format!("{}.xcscheme", file_name(&name)?)),
         &out,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use rcmake_diag::{Backtrace, PolicyMap};
+    use rcmake_host::{Host, PureHost, ReadRange};
+    use rcmake_model::{DirId, Target, TargetKind, TargetOrigin};
+
+    use super::write;
+    use crate::object::Reference;
+
+    #[test]
+    fn escapes_a_stored_target_guid() {
+        let host = PureHost::default();
+        let target = Target::new(
+            "app".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Backtrace::default(),
+            PolicyMap::default(),
+        );
+        let reference = Reference {
+            id: "a\"b<c>&d".into(),
+            comment: "app".into(),
+        };
+        let project = Path::new("/build/P.xcodeproj");
+        write(&host, project, &target, &reference, "app", "Debug", "1500")
+            .expect("write the scheme");
+        let scheme = host
+            .read(
+                Path::new("/build/P.xcodeproj/xcshareddata/xcschemes/app.xcscheme"),
+                ReadRange::All { limit: 1 << 20 },
+            )
+            .expect("read the scheme");
+        let scheme = String::from_utf8_lossy(&scheme);
+        assert!(scheme.contains("BlueprintIdentifier=\"a&quot;b&lt;c&gt;&amp;d\""));
+        assert!(!scheme.contains("a\"b"));
+    }
 }

@@ -385,14 +385,10 @@ pub(crate) fn resolve_target<'a>(
                         }
                         let mut includes = usage.collect_includes_for_result(id, &compile_ctx)?;
                         if flavor.is_none() {
-                            // `cmLocalGenerator::GetIncludeDirectories` drops the implicit directories.
-                            let implicit =
-                                lower::compile::implicit_include_dirs(model, target, &language);
-                            includes.retain(|include| {
-                                !implicit.contains(&lower::compile::include_identity(
-                                    &include.path.value,
-                                ))
-                            });
+                            // `cmLocalGenerator::GetIncludeDirectories` drops the implicit
+                            // directories and appends the standard directories.
+                            lower::ImplicitIncludes::new(model, target.dir, &language)
+                                .strip(&mut includes, 0);
                         }
                         Ok((features, flags, defines, includes))
                     })?;

@@ -655,6 +655,41 @@ pub fn file_api_object_path(
     object.into()
 }
 
+/// Return the path that the File API codemodel reports for an object file of
+/// `$<TARGET_OBJECTS>` in the sources of a target.
+///
+/// `TARGET_OBJECTS` evaluates sources for the build system. A Visual Studio
+/// generator has no cross-configuration support, so it names
+/// `cmGeneratorTarget::ObjectDirectory`, which is
+/// `<support dir>/$(Configuration)/`
+/// (`cmGlobalVisualStudioGenerator::ComputeTargetObjectDirectory`), not the
+/// directory of one configuration. For example, `<bin>/ob.dir/Debug/a.obj`
+/// becomes `<bin>/ob.dir/$(Configuration)/a.obj`. `object` is the absolute
+/// object path of a compile unit of `target` in `config`. The paths of other
+/// generators, and paths outside the object directory, stay the same.
+#[must_use]
+pub fn file_api_object_source(
+    model: &ProjectModel,
+    target: &Target,
+    config: &ConfigId,
+    object: &[u8],
+) -> BString {
+    if !matches!(model.generator, Some(GeneratorKind::VisualStudio(_))) {
+        return object.into();
+    }
+    let flavor = IdeFlavor::VisualStudio;
+    let dir = ide::object_directory(model, target, config, flavor);
+    let Some(name) = object
+        .strip_prefix(dir.as_slice())
+        .and_then(|rest| rest.strip_prefix(b"/"))
+    else {
+        return object.into();
+    };
+    let placeholder = ConfigId(b"$(Configuration)".as_slice().into());
+    let dir = ide::object_directory(model, target, &placeholder, flavor);
+    [dir.as_slice(), b"/", name].concat().into()
+}
+
 fn object_name(
     model: &ProjectModel,
     target: &Target,

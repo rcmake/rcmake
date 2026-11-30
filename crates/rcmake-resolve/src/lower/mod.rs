@@ -47,10 +47,11 @@ pub(crate) use artifacts::{
     build_relative, compile_object_path, install_object_name_strategy, is_darwin,
 };
 pub use artifacts::{
-    compute_artifacts, file_api_object_path, linker_language, object_path, source_language,
+    compute_artifacts, file_api_object_path, file_api_object_source, linker_language, object_path,
+    source_language,
 };
 pub(crate) use artifacts::{object_dir, short_object_paths};
-pub use compile::codemodel_compile_info;
+pub use compile::{ImplicitIncludes, codemodel_compile_info};
 pub(crate) use compile::{language_flags, msvc::debug_options as msvc_debug_options};
 pub(crate) use custom::{checked_command_outputs, command_outputs};
 pub use graph::lower;
