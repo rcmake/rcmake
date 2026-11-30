@@ -9,9 +9,12 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -494,6 +497,103 @@ class UnseenEvalOptionsAndReportTest(unittest.TestCase):
             self.assertEqual(cache["PROJECT_demo_GUID_CMAKE:INTERNAL"], "<xcode-project-guid>")
             self.assertEqual(cache["app_GUID_CMAKE:INTERNAL"], "FEDCBA9876543210FEDCBA98")
             self.assertEqual(cache["PROJECT_bad_GUID_CMAKE:INTERNAL"], "not-a-guid")
+
+
+L3_MANIFEST = CORPUS_DIR.parents[1] / "conformance/corpus/l3_generators.toml"
+ECOSYSTEM_WORKFLOW = CORPUS_DIR.parents[1] / ".github/workflows/ecosystem.yml"
+L3_JOBS = {"l3-ninja": "Ninja", "l3-xcode": "Xcode", "l3-vs": "Visual Studio 17 2022"}
+
+
+def _workflow_job(text: str, job: str) -> str:
+    """Return the text of one top-level workflow job."""
+    match = re.search(rf"^  {re.escape(job)}:\n((?:(?:    .*)?\n)*)", text, re.MULTILINE)
+    if match is None:
+        raise AssertionError(f"The workflow has no {job} job.")
+    return match[1]
+
+
+class L3GeneratorsManifestTest(unittest.TestCase):
+    """Check the L3 generator manifest with the evaluator's own loader."""
+
+    def _projects(self) -> list[dict]:
+        args = _options("--manifest", str(L3_MANIFEST), "--split", "dev", "--level", "L3")
+        return unseen_eval.select_projects(args)
+
+    def test_loader_accepts_ten_unique_pinned_dev_projects(self) -> None:
+        projects = self._projects()
+        self.assertEqual(len(projects), 10)
+        names = [project["name"].lower() for project in projects]
+        self.assertEqual(len(set(names)), len(names))
+        for project in projects:
+            with self.subTest(project=project["name"]):
+                self.assertEqual(project["split"], "dev")
+                self.assertRegex(project["commit"], r"\A[0-9a-f]{40}\Z")
+                self.assertEqual(project["url"], f'https://github.com/{project["name"]}')
+        args = _options("--manifest", str(L3_MANIFEST), "--split", "holdout")
+        self.assertEqual(unseen_eval.select_projects(args), [])
+
+    def test_xcode_set_excludes_fmt(self) -> None:
+        # CMake 4.5.1 with Xcode fails the fmt module test, and the Xcode lane reads this manifest.
+        repos = {project["name"].lower() for project in self._projects()}
+        self.assertNotIn("fmtlib/fmt", repos)
+
+    def test_projects_never_enter_the_unseen_pool(self) -> None:
+        # A repository in the pool exclusions cannot be selected into the unseen holdout split.
+        from unseen_pool import exclusions
+
+        _, excluded_repos = exclusions()
+        for project in self._projects():
+            with self.subTest(project=project["name"]):
+                self.assertIn(project["name"].lower(), excluded_repos)
+
+
+class L3GeneratorsWorkflowTest(unittest.TestCase):
+    """Check that the ecosystem L3 jobs give the evaluator valid options."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.text = ECOSYSTEM_WORKFLOW.read_text(encoding="utf-8")
+
+    def test_dispatch_lanes_and_matrix_select_the_l3_jobs(self) -> None:
+        options = re.search(r"^        options: \[(.*)\]$", self.text, re.MULTILINE)
+        self.assertIsNotNone(options)
+        lanes = {lane.strip() for lane in options[1].split(",")}
+        self.assertLessEqual({"l3-generators", *L3_JOBS}, lanes)
+        expected_os = {"l3-ninja": "ubuntu-24.04", "l3-xcode": "macos-15", "l3-vs": "windows-2025"}
+        for job, os_name in expected_os.items():
+            with self.subTest(job=job):
+                self.assertIn(f'"{job}": ["{os_name}"],', self.text)
+                body = _workflow_job(self.text, job)
+                self.assertIn(f"runs-on: {os_name}", body)
+                self.assertIn(f"inputs.lane == '{job}'", body)
+                self.assertIn("inputs.lane == 'l3-generators'", body)
+                self.assertIn("inputs.lane == 'all'", body)
+        self.assertIn('"l3-generators": ["ubuntu-24.04", "macos-15", "windows-2025"],', self.text)
+
+    def test_jobs_need_existing_jobs(self) -> None:
+        jobs = set(re.findall(r"^  ([A-Za-z0-9_-]+):$", self.text, re.MULTILINE))
+        for job in L3_JOBS:
+            with self.subTest(job=job):
+                needs = re.search(r"^    needs: \[(.*)\]$", _workflow_job(self.text, job), re.MULTILINE)
+                self.assertIsNotNone(needs)
+                self.assertLessEqual({need.strip() for need in needs[1].split(",")}, jobs)
+
+    @unittest.skipIf(shutil.which("bash") is None, "The workflow step needs Bash.")
+    def test_run_step_options_parse_for_each_generator(self) -> None:
+        self.assertIn("--manifest conformance/corpus/l3_generators.toml --split dev", self.text)
+        start = self.text.index('          options=(--generator "$L3_GENERATOR")')
+        end = self.text.index("          esac\n", start) + len("          esac\n")
+        script = textwrap.dedent(self.text[start:end]) + 'printf "%s\\n" "${options[@]}"\n'
+        for job, generator in L3_JOBS.items():
+            with self.subTest(job=job):
+                self.assertIn(f"L3_GENERATOR: {generator}\n", _workflow_job(self.text, job))
+                result = subprocess.run(["bash", "-c", script], env={**os.environ, "L3_GENERATOR": generator},
+                                        capture_output=True, text=True, check=True, timeout=30)
+                args = _options("--manifest", str(L3_MANIFEST), "--level", "L3",
+                                *result.stdout.splitlines())
+                self.assertEqual(args.generator, generator)
+                self.assertEqual(args.config, "Debug")
+                self.assertEqual(args.arch, "x64" if generator.startswith("Visual Studio") else None)
 
 
 if __name__ == "__main__":
