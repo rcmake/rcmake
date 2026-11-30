@@ -659,7 +659,7 @@ mod native {
 
         let temp = tempfile::tempdir().map_err(io)?;
         let file = temp.path().join("big-tool.bin");
-        // Write > 512 KiB so the reader spans multiple 256 KiB chunks.
+        // Write > 512 KiB so the reader spans multiple chunks.
         let payload = vec![0x42u8; 600 * 1024];
         let native = NativeHost::new()?;
         native.write(&file, &payload, WriteMode::CreateNew)?;

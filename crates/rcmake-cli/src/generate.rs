@@ -245,7 +245,7 @@ fn generate(
     let observer = skip::Observer::new(host, bin);
     let (outcome, rerun) = full(interp, &observer)?;
     Ok(match outcome {
-        Outcome::Complete(_) => Outcome::Complete(recording.finish(observer, rerun)),
+        Outcome::Complete(_) => Outcome::Complete(recording.finish(host, bin, observer, rerun)),
         outcome => outcome,
     })
 }

@@ -1805,7 +1805,9 @@ fn file_append_to_an_outside_file_is_opaque() -> TestResult {
     );
     let reasons = cold.interp.replay_opaque_reasons();
     assert_eq!(
-        reasons.first().map(|reason| (reason.reason, reason.units)),
+        reasons
+            .first()
+            .map(|reason| (reason.reason.as_ref(), reason.units)),
         Some(("append to a file that the unit did not write", 1))
     );
     let warm = fixture.run(Some(&cold));
@@ -1877,7 +1879,7 @@ fn file_write_above_the_budget_is_opaque() -> TestResult {
     );
     let reasons = cold.interp.replay_opaque_reasons();
     assert_eq!(
-        reasons.first().map(|reason| reason.reason),
+        reasons.first().map(|reason| reason.reason.as_ref()),
         Some("file write above the replay budget")
     );
     Ok(())
@@ -1939,7 +1941,7 @@ fn explain_counts_opaque_reasons() -> TestResult {
     let reasons = explained.interp.replay_opaque_reasons();
     assert_eq!(reasons.len(), 1);
     let reason = reasons.first().ok_or("missing reason")?;
-    assert_eq!(reason.reason, "command without a unit contract");
+    assert_eq!(reason.reason, "command without a unit contract: gprop");
     assert_eq!(reason.units, 2);
     let printed = stderr(&fixture);
     assert!(
@@ -1947,8 +1949,47 @@ fn explain_counts_opaque_reasons() -> TestResult {
         "{printed}"
     );
     assert!(
-        printed.contains("command without a unit contract"),
+        printed.contains("command without a unit contract: gprop"),
         "{printed}"
+    );
+    Ok(())
+}
+
+#[test]
+fn explain_names_each_opaque_command_and_command_form() -> TestResult {
+    let mut fixture = Fixture::new(
+        "include(/work/src/a.cmake)\ninclude(/work/src/b.cmake)\n\
+         include(/work/src/c.cmake)\ninclude(/work/src/d.cmake)\n",
+    )?;
+    fixture.file("src/a.cmake", "string(TIMESTAMP T)\n")?;
+    fixture.file("src/b.cmake", "string(TIMESTAMP U)\n")?;
+    fixture.file(
+        "src/c.cmake",
+        "file(WRITE /work/build/c.txt CONFIGURE_DEPENDS)\n",
+    )?;
+    fixture.file("src/d.cmake", "probe(T)\n")?;
+    // Without explain mode, the engine keeps no reason.
+    let quiet = fixture.run(None);
+    assert_eq!(quiet.stats.opaque, 4);
+    assert!(quiet.interp.replay_opaque_reasons().is_empty());
+    fixture.explain = true;
+    let explained = fixture.run(None);
+    let reasons: Vec<(&str, u64)> = explained
+        .interp
+        .replay_opaque_reasons()
+        .iter()
+        .map(|reason| (reason.reason.as_ref(), reason.units))
+        .collect();
+    assert_eq!(
+        reasons,
+        vec![
+            ("command form without a unit contract: string(TIMESTAMP)", 2),
+            (
+                "command form without a unit contract: file(WRITE CONFIGURE_DEPENDS)",
+                1
+            ),
+            ("command without a unit contract: probe", 1),
+        ]
     );
     Ok(())
 }

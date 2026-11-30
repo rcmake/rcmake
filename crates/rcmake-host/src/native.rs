@@ -106,6 +106,14 @@ fn io_at<T>(result: io::Result<T>, path: &Path) -> HostResult<T> {
     result.map_err(|err| HostError::from_io(err, Some(path.to_path_buf())))
 }
 
+/// Return the kind of a directory entry. Only an error builds the entry path.
+fn entry_kind(entry: &fs::DirEntry) -> HostResult<FileKind> {
+    entry
+        .file_type()
+        .map(file_kind)
+        .map_err(|err| HostError::from_io(err, Some(entry.path())))
+}
+
 fn file_kind(kind: FileType) -> FileKind {
     if kind.is_file() {
         FileKind::File
@@ -373,7 +381,7 @@ impl Host for NativeHost {
                 let entry = io_at(entry, p)?;
                 Ok(DirEntry {
                     name: crate::path::from_native(Path::new(&entry.file_name())),
-                    kind: file_kind(io_at(entry.file_type(), &entry.path())?),
+                    kind: entry_kind(&entry)?,
                 })
             })
             .collect()
@@ -382,7 +390,7 @@ impl Host for NativeHost {
     fn read_dir_bounded(&self, p: &Path, limit: usize) -> HostResult<(Vec<DirEntry>, bool)> {
         HostError::require_absolute(p)?;
         let iter = io_at(fs::read_dir(p), p)?;
-        let mut entries = Vec::with_capacity(limit.min(1024));
+        let mut entries = Vec::new();
         for entry in iter {
             if entries.len() == limit {
                 let _ = io_at(entry, p)?;
@@ -391,7 +399,7 @@ impl Host for NativeHost {
             let entry = io_at(entry, p)?;
             entries.push(DirEntry {
                 name: crate::path::from_native(Path::new(&entry.file_name())),
-                kind: file_kind(io_at(entry.file_type(), &entry.path())?),
+                kind: entry_kind(&entry)?,
             });
         }
         Ok((entries, false))

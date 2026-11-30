@@ -8,7 +8,7 @@ use rcmake_host::{Follow, Host, PureHost, ReadRange, Stream, WriteMode};
 use rcmake_model::GeneratorKind;
 
 use super::codec::{self, Sidecar};
-use super::observe::{Observer, Probe, Stamp};
+use super::observe::{Observer, Probe, Stamp, observe};
 use super::{Pending, publish};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -601,6 +601,8 @@ fn an_input_that_changes_during_the_generation_leaves_no_sidecar() -> TestResult
         Ok(Pending {
             sidecar: sample(),
             probes: log.probes,
+            reason: "no-sidecar",
+            measure: true,
         })
     };
 
@@ -675,5 +677,353 @@ fn the_observer_records_bounded_calls_and_releases_probes_when_volatile() -> Tes
     };
     let _ = observer.run_bounded_streaming(&request, 16, &mut |_, _| {});
     assert_eq!(observer.into_log().volatile, Some("process"));
+    Ok(())
+}
+
+/// Root cause of `f0_record_reason = "volatile:process"` on the large projects: the
+/// install rules of an executable run the `strip -u -r` syntax query of
+/// `CMAKE_STRIP` during the generation. The query is a stamp, not a reason to drop
+/// the sidecar, and a later configure runs it again to compare its output.
+#[test]
+fn a_query_process_of_the_generation_is_a_stamp_and_not_volatile() -> TestResult {
+    use rcmake_host::{CommandSpec, Input, Output, ProcessResult, RunOutput, RunRequest};
+    use std::sync::Mutex;
+
+    let host = PureHost::new("/work".into(), "/bin/rcmake".into());
+    let syntax = Arc::new(Mutex::new(
+        b"fatal error: /usr/bin/strip: no files specified\n".to_vec(),
+    ));
+    let shared = Arc::clone(&syntax);
+    host.set_command_handler(move |_, _, _| {
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(1)],
+            stdout: Vec::new(),
+            stderr: shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        })
+    })?;
+    let bin = Path::new("/work/out");
+    let strip = RunRequest {
+        pipeline: vec![CommandSpec {
+            program: "/usr/bin/strip".into(),
+            args: vec!["-u".into(), "-r".into()],
+        }],
+        cwd: bin.to_path_buf(),
+        env: host.env_all(),
+        stdin: Input::Null,
+        stdout: Output::Capture,
+        stderr: Output::Capture,
+        timeout: Some(std::time::Duration::from_secs(5)),
+        tee: false,
+        default_error_mode: false,
+    };
+    let observer = Observer::new(&host, bin);
+    let output = observer.run_bounded(&strip, 4096)?;
+    assert!(output.stderr.starts_with(b"fatal error: /"));
+    // A second identical query reuses the probe.
+    observer.run_bounded(&strip, 4096)?;
+    let log = observer.into_log();
+    assert_eq!(log.volatile, None);
+    let [(probe @ Probe::Query(_), Some(stamp))] = log.probes.as_slice() else {
+        return Err(format!("unexpected probes: {:?}", log.probes).into());
+    };
+    let (probe, stamp) = (probe.clone(), stamp.clone());
+    assert_eq!(observe(&host, &probe), stamp);
+
+    publish(
+        &host,
+        bin,
+        Pending {
+            sidecar: sample(),
+            probes: log.probes,
+            reason: "no-sidecar",
+            measure: true,
+        },
+    );
+    let data = read(&host, SIDECAR_FILE).ok_or("no sidecar")?;
+    let sidecar = codec::decode(&data)?;
+    assert!(sidecar.stamps.contains(&(probe.clone(), stamp.clone())));
+    let report = read(&host, "/work/out/CMakeFiles/rcmake/f0-result.v1.json").unwrap_or_default();
+    assert!(
+        String::from_utf8_lossy(&report).contains("\"f0_record_decision\":\"written\""),
+        "{}",
+        String::from_utf8_lossy(&report)
+    );
+
+    // Another `strip` gives another output, so the stamp no longer holds.
+    *syntax
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = b"usage: strip file\n".to_vec();
+    assert_ne!(observe(&host, &probe), stamp);
+
+    // A process with standard input, or with another environment, is not a query.
+    for request in [
+        RunRequest {
+            stdin: Input::Bytes(b"x".to_vec()),
+            ..strip.clone()
+        },
+        RunRequest {
+            env: vec![("ONLY".into(), "this".into())],
+            ..strip.clone()
+        },
+    ] {
+        let observer = Observer::new(&host, bin);
+        observer.run_bounded(&request, 4096)?;
+        assert_eq!(observer.into_log().volatile, Some("process"));
+    }
+    Ok(())
+}
+
+/// A query whose output changes between two runs of one generation cannot hold a
+/// stamp.
+#[test]
+fn a_query_with_two_outputs_in_one_generation_is_volatile() -> TestResult {
+    use rcmake_host::{CommandSpec, Input, Output, ProcessResult, RunOutput, RunRequest};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let host = PureHost::new("/work".into(), "/bin/rcmake".into());
+    let runs = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&runs);
+    host.set_command_handler(move |_, _, _| {
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            stdout: counter
+                .fetch_add(1, Ordering::Relaxed)
+                .to_string()
+                .into_bytes(),
+            stderr: Vec::new(),
+        })
+    })?;
+    let query = RunRequest {
+        pipeline: vec![CommandSpec {
+            program: "/usr/bin/moc".into(),
+            args: vec!["--version".into()],
+        }],
+        cwd: "/work".into(),
+        env: host.env_all(),
+        stdin: Input::Null,
+        stdout: Output::Capture,
+        stderr: Output::Null,
+        timeout: Some(std::time::Duration::from_secs(15)),
+        tee: false,
+        default_error_mode: false,
+    };
+    let observer = Observer::new(&host, Path::new("/work/out"));
+    observer.run_bounded(&query, 64)?;
+    observer.run_bounded(&query, 64)?;
+    assert_eq!(observer.into_log().volatile, Some("query-output"));
+    Ok(())
+}
+
+/// The read-only queries of the generation, with a timeout and an output limit.
+fn query_cases() -> (Vec<Probe>, Vec<Probe>) {
+    use std::time::Duration;
+
+    use super::observe::Query;
+
+    let five = Some(Duration::from_secs(5));
+    let query = |program: &str, args: &[&str], timeout, limit| {
+        Probe::Query(Box::new(Query::for_test(program, args, timeout, limit)))
+    };
+    let allowed = vec![
+        query("/usr/bin/strip", &["-u", "-r"], five, 4096),
+        query("/opt/llvm/bin/llvm-strip", &["-u", "-r"], five, 4096),
+        query("/opt/homebrew/bin/ninja", &["--version"], five, 4096),
+        query("C:\\Tools\\Ninja.EXE", &["--version"], five, 4096),
+        query("/opt/qt/libexec/moc", &["--version"], five, 16 << 20),
+        query("/opt/qt/libexec/rcc", &["-h"], five, 16 << 20),
+        query(
+            "/opt/qt/libexec/rcc",
+            &["--list", "app.qrc"],
+            five,
+            16 << 20,
+        ),
+        query("/usr/bin/rcc-qt5", &["-list", "app.qrc"], five, 16 << 20),
+    ];
+    let refused = vec![
+        // No timeout, or an output limit above 16 MiB.
+        query("/usr/bin/strip", &["-u", "-r"], None, 4096),
+        query("/usr/bin/strip", &["-u", "-r"], five, (16 << 20) + 1),
+        // Another program with the arguments of a query.
+        query("/usr/bin/install_name_tool", &["-u", "-r"], five, 4096),
+        query("/bin/rm", &["--version"], five, 4096),
+        query("/bin/sh", &["-h"], five, 4096),
+        query("/usr/bin/strip", &[], five, 4096),
+        // Other arguments of a query program.
+        query(
+            "/usr/bin/strip",
+            &["-u", "-r", "/work/out/lib.a"],
+            five,
+            4096,
+        ),
+        query("/usr/bin/strip", &["/work/out/lib.a"], five, 4096),
+        query("/opt/homebrew/bin/ninja", &["-t", "clean"], five, 4096),
+        query("/opt/qt/libexec/rcc", &["--list", "../app.qrc"], five, 4096),
+        query("/opt/qt/libexec/rcc", &["--list", "-o"], five, 4096),
+        query(
+            "/opt/qt/libexec/rcc",
+            &["-o", "out.cpp", "app.qrc"],
+            five,
+            4096,
+        ),
+    ];
+    (allowed, refused)
+}
+
+#[test]
+fn sidecars_hold_only_read_only_queries() -> TestResult {
+    let (allowed, refused) = query_cases();
+    for probe in allowed {
+        let sidecar = Sidecar {
+            stamps: vec![(probe.clone(), Stamp::Missing)],
+            ..sample()
+        };
+        let data = codec::encode(&sidecar).ok_or("cannot encode")?;
+        let decoded = codec::decode(&data)?;
+        assert_eq!(decoded.stamps, [(probe, Stamp::Missing)]);
+    }
+    for probe in refused {
+        let sidecar = Sidecar {
+            stamps: vec![(probe.clone(), Stamp::Missing)],
+            ..sample()
+        };
+        let data = codec::encode(&sidecar).ok_or("cannot encode")?;
+        assert_eq!(
+            codec::decode(&data).err(),
+            Some("sidecar-corrupt"),
+            "{probe:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn only_read_only_queries_are_admitted_as_probes() -> TestResult {
+    use rcmake_host::{CommandSpec, Input, Output, ProcessResult, RunOutput, RunRequest};
+
+    let host = PureHost::new("/work".into(), "/bin/rcmake".into());
+    host.set_command_handler(|_, _, _| {
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            ..RunOutput::default()
+        })
+    })?;
+    let request = |program: &str, args: &[&str], timeout, limit: usize| {
+        (
+            RunRequest {
+                pipeline: vec![CommandSpec {
+                    program: program.into(),
+                    args: args.iter().map(|arg| BString::from(*arg)).collect(),
+                }],
+                cwd: "/work".into(),
+                env: host.env_all(),
+                stdin: Input::Null,
+                stdout: Output::Capture,
+                stderr: Output::Capture,
+                timeout,
+                tee: false,
+                default_error_mode: false,
+            },
+            limit,
+        )
+    };
+    let five = Some(std::time::Duration::from_secs(5));
+    for (req, limit) in [
+        request("/usr/bin/strip", &["-u", "-r"], five, 4096),
+        request("/opt/homebrew/bin/ninja", &["--version"], five, 4096),
+        request("/opt/qt/libexec/moc", &["--version"], five, 16 << 20),
+        request("/opt/qt/libexec/rcc", &["-h"], five, 16 << 20),
+        request(
+            "/opt/qt/libexec/rcc",
+            &["--list", "app.qrc"],
+            five,
+            16 << 20,
+        ),
+    ] {
+        let observer = Observer::new(&host, Path::new("/work/out"));
+        observer.run_bounded(&req, limit)?;
+        let log = observer.into_log();
+        assert_eq!(log.volatile, None, "{req:?}");
+        assert!(
+            matches!(log.probes.as_slice(), [(Probe::Query(_), Some(_))]),
+            "{req:?}"
+        );
+    }
+    for (req, limit) in [
+        request("/usr/bin/strip", &["-u", "-r"], None, 4096),
+        request("/usr/bin/strip", &["-u", "-r"], five, (16 << 20) + 1),
+        request(
+            "/usr/bin/install_name_tool",
+            &["-id", "x", "lib.dylib"],
+            five,
+            4096,
+        ),
+        request("/usr/bin/tool", &[], five, 4096),
+    ] {
+        let observer = Observer::new(&host, Path::new("/work/out"));
+        observer.run_bounded(&req, limit)?;
+        assert_eq!(observer.into_log().volatile, Some("process"), "{req:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_query_that_changes_during_the_generation_names_its_program() -> TestResult {
+    use rcmake_host::{CommandSpec, Input, Output, ProcessResult, RunOutput, RunRequest};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    let host = PureHost::new("/work".into(), "/bin/rcmake".into());
+    let runs = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&runs);
+    host.set_command_handler(move |_, _, _| {
+        Ok(RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            stdout: counter
+                .fetch_add(1, Ordering::Relaxed)
+                .to_string()
+                .into_bytes(),
+            stderr: Vec::new(),
+        })
+    })?;
+    let bin = Path::new("/work/out");
+    let query = RunRequest {
+        pipeline: vec![CommandSpec {
+            program: "/opt/homebrew/bin/ninja".into(),
+            args: vec!["--version".into()],
+        }],
+        cwd: "/work".into(),
+        env: host.env_all(),
+        stdin: Input::Null,
+        stdout: Output::Capture,
+        stderr: Output::Capture,
+        timeout: Some(std::time::Duration::from_secs(5)),
+        tee: false,
+        default_error_mode: false,
+    };
+    let observer = Observer::new(&host, bin);
+    observer.run_bounded(&query, 4096)?;
+    let log = observer.into_log();
+    assert_eq!(log.volatile, None);
+    // The check before the sidecar write runs the query again and gets
+    // another output.
+    publish(
+        &host,
+        bin,
+        Pending {
+            sidecar: sample(),
+            probes: log.probes,
+            reason: "no-sidecar",
+            measure: true,
+        },
+    );
+    assert!(read(&host, SIDECAR_FILE).is_none());
+    let report = read(&host, "/work/out/CMakeFiles/rcmake/f0-result.v1.json").unwrap_or_default();
+    let report = String::from_utf8_lossy(&report);
+    assert!(
+        report.contains("\"f0_record_reason\":\"query-race:/opt/homebrew/bin/ninja\""),
+        "{report}"
+    );
     Ok(())
 }

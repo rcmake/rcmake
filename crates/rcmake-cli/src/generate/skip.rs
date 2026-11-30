@@ -127,6 +127,10 @@ pub(crate) struct Recording {
     generator: GeneratorKind,
     digests: GenerationDomainDigests,
     presentation: [u8; 32],
+    /// Why the generation is full, for the measurement report.
+    reason: &'static str,
+    /// Whether to write the measurement report.
+    measure: bool,
 }
 
 /// A sidecar whose digests and stamps match the current state.
@@ -141,6 +145,9 @@ pub(crate) struct Pending {
     /// Each probe, and the stamp of a file that the generation only read, from
     /// before its first read.
     probes: Vec<(Probe, Option<Stamp>)>,
+    /// Why the generation was full, and whether to write the measurement report.
+    reason: &'static str,
+    measure: bool,
 }
 
 /// Decide whether the generation can be skipped.
@@ -164,7 +171,10 @@ pub(crate) fn plan(
     }
     match decision {
         Ok(candidate) => Plan::Skip(candidate),
-        Err((_, Some(recording))) => Plan::Record(recording),
+        Err((reason, Some(mut recording))) => {
+            recording.reason = reason;
+            Plan::Record(recording)
+        }
         Err((_, None)) => Plan::Off,
     }
 }
@@ -193,6 +203,8 @@ fn decide(
         generator,
         digests,
         presentation: presentation_key(interp),
+        reason: "",
+        measure: gate.measure,
     });
     if let Some(reason) = gate.blocked {
         return Err((reason, Some(recording)));
@@ -320,6 +332,8 @@ pub(crate) fn apply(
             generator: sidecar.generator,
             digests: sidecar.digests,
             presentation: sidecar.presentation,
+            reason,
+            measure: measured,
         })
     };
     // The rerun rule compares the manifests with `CMakeCache.txt`. The save keeps the
@@ -368,15 +382,26 @@ impl Recording {
     /// observations of `observer` cannot hold all inputs of the generation.
     pub(crate) fn finish(
         self,
+        host: &dyn Host,
+        bin: &Path,
         observer: Observer<'_>,
         rerun: Option<RerunManifestInfo>,
     ) -> Option<Box<Pending>> {
         let log = observer.into_log();
-        if log.volatile.is_some() {
-            return None;
+        let dropped = |record: &str| {
+            measure_record(host, bin, self.measure, self.reason, Some(record));
+            None
+        };
+        if let Some(volatile) = log.volatile {
+            return dropped(&format!("volatile:{volatile}"));
         }
         // `refresh_after_skip` does not run Ninja below an output path prefix.
-        let rerun = rerun.filter(|rerun| rerun.output_prefix.is_empty())?;
+        let Some(rerun) = rerun else {
+            return dropped("rerun-missing");
+        };
+        if !rerun.output_prefix.is_empty() {
+            return dropped("output-prefix");
+        }
         let mut probes = log.probes;
         // A new executable can write other files.
         if !probes.iter().any(|(probe, _)| *probe == Probe::Exe) {
@@ -392,6 +417,8 @@ impl Recording {
                 output: log.output,
             },
             probes,
+            reason: self.reason,
+            measure: self.measure,
         }))
     }
 }
@@ -405,19 +432,44 @@ pub(crate) fn publish(host: &dyn Host, bin: &Path, pending: Pending) {
     let Pending {
         mut sidecar,
         probes,
+        reason,
+        measure,
     } = pending;
     let mut stamps = Vec::with_capacity(probes.len());
     for (probe, before) in probes {
         let stamp = observe(host, &probe);
         if before.is_some_and(|before| before != stamp) {
             invalidate(host, bin);
+            measure_record(host, bin, measure, reason, Some(&race_reason(&probe)));
             return;
         }
         stamps.push((probe, stamp));
     }
     sidecar.stamps = stamps;
-    if !write_sidecar(host, bin, &sidecar) {
+    let dropped = match codec::encode(&sidecar) {
+        None => Some("encode-too-large"),
+        Some(data) => (!write_sidecar_bytes(host, bin, &data)).then_some("write-failed"),
+    };
+    if dropped.is_some() {
         invalidate(host, bin);
+    }
+    measure_record(host, bin, measure, reason, dropped);
+}
+
+/// Return the record reason for `probe` that changed during the generation:
+/// `query-race:<program>` for a query process, and `read-race:<path>` for every
+/// other probe.
+fn race_reason(probe: &Probe) -> String {
+    match probe {
+        Probe::Query(query) => {
+            format!("query-race:{}", String::from_utf8_lossy(query.program()))
+        }
+        _ => format!(
+            "read-race:{}",
+            probe
+                .path()
+                .map_or_else(String::new, |file| file.display().to_string())
+        ),
     }
 }
 
@@ -428,9 +480,12 @@ pub(crate) fn invalidate(host: &dyn Host, bin: &Path) {
 
 /// Write `sidecar` with a new temporary file and a rename. Return `false` on error.
 fn write_sidecar(host: &dyn Host, bin: &Path, sidecar: &Sidecar) -> bool {
-    let Some(data) = codec::encode(sidecar) else {
-        return false;
-    };
+    codec::encode(sidecar).is_some_and(|data| write_sidecar_bytes(host, bin, &data))
+}
+
+/// Write the encoded sidecar `data` with a new temporary file and a rename. Return
+/// `false` on error.
+fn write_sidecar_bytes(host: &dyn Host, bin: &Path, data: &[u8]) -> bool {
     let file = bin.join(SIDECAR);
     let Some(dir) = file.parent() else {
         return false;
@@ -445,7 +500,7 @@ fn write_sidecar(host: &dyn Host, bin: &Path, sidecar: &Sidecar) -> bool {
         time.secs,
         time.nanos
     ));
-    if host.write(&temp, &data, WriteMode::CreateNew).is_err() {
+    if host.write(&temp, data, WriteMode::CreateNew).is_err() {
         return false;
     }
     if host.rename(&temp, &file).is_err() {
@@ -563,9 +618,63 @@ fn measure(host: &dyn Host, bin: &Path, enabled: bool, full_reason: Option<&str>
     }
     let (decision, reason) = match full_reason {
         None => ("skip", "null".to_owned()),
-        Some(reason) => ("full", format!("\"{reason}\"")),
+        Some(reason) => ("full", json_string(reason)),
     };
-    let json = format!("{{\"version\":1,\"f0_decision\":\"{decision}\",\"f0_reason\":{reason}}}\n");
+    write_measure(
+        host,
+        bin,
+        &format!("{{\"version\":1,\"f0_decision\":\"{decision}\",\"f0_reason\":{reason}}}\n"),
+    );
+}
+
+/// Write the measurement report of a full generation that recorded a sidecar:
+/// `"written"`, or `"dropped"` and the reason (`dropped`) that no sidecar was
+/// written.
+fn measure_record(
+    host: &dyn Host,
+    bin: &Path,
+    enabled: bool,
+    full_reason: &str,
+    dropped: Option<&str>,
+) {
+    if !enabled {
+        return;
+    }
+    let (decision, reason) = match dropped {
+        None => ("written", "null".to_owned()),
+        Some(reason) => ("dropped", json_string(reason)),
+    };
+    write_measure(
+        host,
+        bin,
+        &format!(
+            "{{\"version\":1,\"f0_decision\":\"full\",\"f0_reason\":{},\
+             \"f0_record_decision\":\"{decision}\",\"f0_record_reason\":{reason}}}\n",
+            json_string(full_reason)
+        ),
+    );
+}
+
+/// Return `text` as a JSON string.
+fn json_string(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            control if u32::from(control) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(control));
+            }
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn write_measure(host: &dyn Host, bin: &Path, json: &str) {
     let file = bin.join(MEASURE_FILE);
     // The report is only a measurement, so a write error does not fail the configure.
     if let Some(dir) = file.parent()

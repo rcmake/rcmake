@@ -650,6 +650,26 @@ endforeach()
 }
 
 #[test]
+fn wrapper_speculation_runs_after_a_store_miss_but_not_after_a_store_hit() -> TestResult {
+    let script = format!("{WRAPPER_TOOLS}{MACRO_CHAIN}");
+    let names = [b"PROBE_FLAGS".as_slice(), b"HAVE__Wall"];
+    let fixture = Fixture::new(&script)?;
+    let planned = |run: &WrapperRun| run.trail.iter().filter(|(planned, _)| *planned).count();
+    // Cold: each foreground probe misses the store, so a shadow plans the next ones.
+    let cold = fixture.configure_wrapper_in("/work/cold", None, 4, "C", &names)?;
+    assert!(planned(&cold) >= 1, "trail={:?}", cold.trail);
+    assert!(cold.planned >= 1, "planned={}", cold.planned);
+    // Warm: each foreground probe hits the store, so no shadow runs.
+    let warm = fixture.configure_wrapper_in("/work/warm", None, 4, "C", &names)?;
+    assert_eq!(warm.values, cold.values);
+    assert_eq!(warm.runs, cold.runs, "the warm configure compiled");
+    assert!(warm.trail.iter().any(|(planned, _)| !planned));
+    assert_eq!(planned(&warm), 0, "trail={:?}", warm.trail);
+    assert_eq!(warm.planned, 0);
+    Ok(())
+}
+
+#[test]
 fn wrapper_speculation_runs_no_process_for_an_uncached_compiler() -> TestResult {
     // The shadow predicts that `-Wbad-flag` passes, so it takes the branch that
     // switches to a compiler with no cached evidence. The foreground does not.

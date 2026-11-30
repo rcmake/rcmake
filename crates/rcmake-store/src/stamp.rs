@@ -4,6 +4,7 @@ mod tree;
 
 pub use tree::{sdk_tree_listing_digest, tree_listing_digest};
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
@@ -1569,23 +1570,24 @@ fn hash_bound_file_cancellable(
         ));
     }
     let mut reader = reader.take(before.len + 1);
-    let mut buffer = vec![0; reader.limit().min(256 * 1024) as usize];
-    loop {
-        if should_cancel.is_some_and(|cancel| cancel()) {
-            return Err(HostError::unsupported("File digest was cancelled."));
-        }
-        match reader.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(len) => {
-                let bytes = buffer.get(..len).ok_or_else(|| {
-                    crate::io_at(std::io::Error::other("Invalid trace read length."), path)
-                })?;
-                hash.update(bytes);
+    with_hash_buffer(|buffer| {
+        loop {
+            if should_cancel.is_some_and(|cancel| cancel()) {
+                return Err(HostError::unsupported("File digest was cancelled."));
             }
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => return Err(crate::io_at(error, path)),
+            match reader.read(buffer) {
+                Ok(0) => return Ok(()),
+                Ok(len) => {
+                    let bytes = buffer.get(..len).ok_or_else(|| {
+                        crate::io_at(std::io::Error::other("Invalid trace read length."), path)
+                    })?;
+                    hash.update(bytes);
+                }
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) => return Err(crate::io_at(error, path)),
+            }
         }
-    }
+    })?;
     if should_cancel.is_some_and(|cancel| cancel()) {
         return Err(HostError::unsupported("File digest was cancelled."));
     }
@@ -1607,6 +1609,27 @@ fn hash_bound_file_cancellable(
     Ok((Digest::from_bytes(hash.finalize().into()), bound))
 }
 
+/// The number of bytes that one file hash reads at a time.
+const HASH_CHUNK: usize = 64 * 1024;
+
+thread_local! {
+    // One buffer for each thread, so that a file hash does not allocate.
+    static HASH_BUFFER: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+}
+
+/// Call `read` with a buffer of [`HASH_CHUNK`] bytes that this thread reuses.
+///
+/// The call takes the buffer out of its slot. Thus a nested call finds an empty
+/// slot and allocates its own buffer.
+fn with_hash_buffer<T>(read: impl FnOnce(&mut [u8]) -> T) -> T {
+    let mut buffer = HASH_BUFFER.try_with(Cell::take).unwrap_or_default();
+    buffer.resize(HASH_CHUNK, 0);
+    let result = read(&mut buffer);
+    // A thread that is stopping has no slot. The buffer then drops here.
+    let _ = HASH_BUFFER.try_with(|slot| slot.set(buffer));
+    result
+}
+
 /// Hash the sorted byte names and kinds of a directory's immediate entries.
 pub fn directory_digest(host: &dyn Host, path: &Path) -> HostResult<Digest> {
     let mut entries = host.read_dir(path)?;
@@ -1625,6 +1648,14 @@ pub fn directory_digest(host: &dyn Host, path: &Path) -> HostResult<Digest> {
     Ok(hasher.finish())
 }
 
+/// Smallest trace that verification splits across worker threads.
+///
+/// Most traces hit the session memo for their file digests, so a check costs
+/// less than a thread start. A configure checks thousands of traces, and new
+/// threads for each of them only wait on the memo lock.
+#[cfg(not(target_arch = "wasm32"))]
+const PARALLEL_VERIFY_MIN_STAMPS: usize = 512;
+
 /// Check all inputs through the host. A changed, invalid, or unreadable input is a miss.
 pub fn verify_trace(host: &dyn Host, trace: &[InputStamp]) -> VerifyOutcome {
     verify_with(host, trace, None)
@@ -1632,22 +1663,8 @@ pub fn verify_trace(host: &dyn Host, trace: &[InputStamp]) -> VerifyOutcome {
 
 fn verify_with(host: &dyn Host, trace: &[InputStamp], memo: Option<&TraceMemo>) -> VerifyOutcome {
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let heavy = trace
-            .iter()
-            .filter(|input| {
-                matches!(
-                    input,
-                    InputStamp::TreeListing { .. }
-                        | InputStamp::FileHash { .. }
-                        | InputStamp::FileStat { .. }
-                )
-            })
-            .take(2)
-            .count();
-        if heavy >= 2 || trace.len() >= 64 {
-            return verify_parallel(host, trace, memo);
-        }
+    if trace.len() >= PARALLEL_VERIFY_MIN_STAMPS {
+        return verify_parallel(host, trace, memo);
     }
     for (stamp, input) in trace.iter().enumerate() {
         if !matches_input(host, input, memo) {
@@ -1822,5 +1839,50 @@ fn usable_stamps(
         stamps.dirs
     } else {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod hash_buffer_tests {
+    use rcmake_host::PureHost;
+
+    use super::*;
+
+    #[test]
+    fn digests_do_not_depend_on_the_previous_content_of_the_buffer() -> HostResult<()> {
+        let host = PureHost::default();
+        // Each length is at or near a chunk limit. The long file comes first, so
+        // that a short file reads into a buffer that holds other bytes.
+        let lengths = [
+            3 * HASH_CHUNK + 7,
+            0,
+            1,
+            HASH_CHUNK - 1,
+            HASH_CHUNK,
+            HASH_CHUNK + 1,
+        ];
+        for (number, length) in lengths.into_iter().enumerate() {
+            let path = host.initial_cwd().join(number.to_string());
+            let content: Vec<u8> = (0..=u8::MAX).cycle().skip(number).take(length).collect();
+            host.seed_file(&path, &content)?;
+            assert_eq!(
+                file_digest(&host, &path)?,
+                Digest::hash(&content),
+                "{length}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_nested_call_gets_its_own_buffer() {
+        with_hash_buffer(|outer| {
+            outer.fill(1);
+            with_hash_buffer(|inner| {
+                assert_eq!(inner.len(), HASH_CHUNK);
+                inner.fill(2);
+            });
+            assert!(outer.iter().all(|byte| *byte == 1));
+        });
     }
 }

@@ -17,10 +17,10 @@ use std::time::Duration;
 
 use rcmake_base::BString;
 use rcmake_host::{
-    ControlledOutput, CopyOptions, DeadlineUpdate, DirEntry, FileKind, FileLockGuard, FileTime,
-    Follow, GracefulTimeout, Host, HostResult, JobServerPipe, Metadata, ReadRange, ReadSeek,
-    RegistryRoot, RegistryView, RunOutput, RunRequest, ScratchFile, Stream, SystemInfo, TimeZone,
-    WriteMode, WriteScope, path,
+    CommandSpec, ControlledOutput, CopyOptions, DeadlineUpdate, DirEntry, FileKind, FileLockGuard,
+    FileTime, Follow, GracefulTimeout, Host, HostResult, Input, JobServerPipe, Metadata, Output,
+    ReadRange, ReadSeek, RegistryRoot, RegistryView, RunOutput, RunRequest, ScratchFile, Stream,
+    SystemInfo, TimeZone, WriteMode, WriteScope, path,
 };
 
 use super::codec::{Reader, Writer, sha256};
@@ -54,6 +54,173 @@ pub(crate) enum Probe {
     Cwd,
     /// Whether a standard stream is a terminal, and its width.
     Terminal(bool),
+    /// The output of a query process ([`Query`]).
+    Query(Box<Query>),
+}
+
+/// A bounded process that the generation runs only for its output, such as the
+/// `strip -u -r` syntax query of the install rules.
+///
+/// The process reads no standard input and writes all output to the generation.
+/// Its environment is the session environment. The stamp is the digest of the
+/// results and the output, and a later configure runs the process again to compare.
+///
+/// A later configure runs the process of a sidecar again, so only the read-only
+/// queries of the generation are queries ([`Query::allowed`]). Each must have a
+/// timeout and an output limit of at most [`MAX_QUERY_LIMIT`].
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Query {
+    program: BString,
+    args: Vec<BString>,
+    cwd: PathBuf,
+    /// The standard error mode: 0 capture, 1 null, 2 shared with the standard output.
+    stderr: u8,
+    timeout: Option<Duration>,
+    limit: u64,
+}
+
+/// Largest output limit of a [`Query`].
+const MAX_QUERY_LIMIT: u64 = 16 * 1024 * 1024;
+
+impl Query {
+    /// Return `true` if the query is one of the read-only queries that the
+    /// generation runs, with a timeout and a bounded output:
+    ///
+    /// - `<strip> -u -r`: the Apple `strip` syntax check of the install rules.
+    /// - `<ninja> --version`: the C++ module dependency check.
+    /// - `<moc> --version`: the Qt version check of `AUTOMOC`.
+    /// - `<rcc> -h`, and `<rcc> --list <file>` or `<rcc> -list <file>`: the
+    ///   resource listing of `AUTORCC`.
+    ///
+    /// The file name of the program (without `.exe`, in lowercase) must name the
+    /// tool, so a sidecar cannot run another program with these arguments.
+    fn allowed(&self) -> bool {
+        if self.timeout.is_none() || self.limit > MAX_QUERY_LIMIT {
+            return false;
+        }
+        let Some(tool) = tool_name(&self.program) else {
+            return false;
+        };
+        let args: Vec<&[u8]> = self.args.iter().map(|arg| arg.as_slice()).collect();
+        match args.as_slice() {
+            [b"-u", b"-r"] => tool.ends_with("strip"),
+            [b"--version"] => {
+                tool.starts_with("ninja") || tool == "samu" || tool.starts_with("moc")
+            }
+            [b"-h"] => tool.starts_with("rcc"),
+            [b"--list" | b"-list", file] => {
+                tool.starts_with("rcc")
+                    && !file.is_empty()
+                    && !file.starts_with(b"-")
+                    && !file.iter().any(|byte| matches!(byte, b'/' | b'\\'))
+            }
+            _ => false,
+        }
+    }
+
+    /// Return the query of `req`, or `None` if `req` is not a query process.
+    fn admit(host: &dyn Host, req: &RunRequest, limit: usize) -> Option<Self> {
+        let [command] = req.pipeline.as_slice() else {
+            return None;
+        };
+        let stderr = match req.stderr {
+            Output::Capture => 0,
+            Output::Null => 1,
+            Output::SharedWithStdout => 2,
+            _ => return None,
+        };
+        let admitted = req.stdin == Input::Null
+            && req.stdout == Output::Capture
+            && !req.tee
+            && !req.default_error_mode
+            && req.env == host.env_all();
+        let query = Self {
+            program: command.program.clone(),
+            args: command.args.clone(),
+            cwd: req.cwd.clone(),
+            stderr,
+            timeout: req.timeout,
+            limit: u64::try_from(limit).unwrap_or(u64::MAX),
+        };
+        (admitted && query.allowed()).then_some(query)
+    }
+
+    /// The program of the query, for a diagnostic.
+    pub(super) fn program(&self) -> &[u8] {
+        &self.program
+    }
+
+    /// Run the query again on `host`, with the current session environment.
+    fn run(&self, host: &dyn Host) -> Stamp {
+        let request = RunRequest {
+            pipeline: vec![CommandSpec {
+                program: self.program.clone(),
+                args: self.args.clone(),
+            }],
+            cwd: self.cwd.clone(),
+            env: host.env_all(),
+            stdin: Input::Null,
+            stdout: Output::Capture,
+            stderr: match self.stderr {
+                0 => Output::Capture,
+                1 => Output::Null,
+                _ => Output::SharedWithStdout,
+            },
+            timeout: self.timeout,
+            tee: false,
+            default_error_mode: false,
+        };
+        let limit = usize::try_from(self.limit).unwrap_or(usize::MAX);
+        query_stamp(&host.run_bounded(&request, limit))
+    }
+}
+
+#[cfg(test)]
+impl Query {
+    /// Return a query with the session working directory and captured standard
+    /// error. The query can be one that [`Query::allowed`] refuses.
+    pub(super) fn for_test(
+        program: &str,
+        args: &[&str],
+        timeout: Option<Duration>,
+        limit: u64,
+    ) -> Self {
+        Self {
+            program: program.into(),
+            args: args.iter().map(|arg| BString::from(*arg)).collect(),
+            cwd: "/work".into(),
+            stderr: 0,
+            timeout,
+            limit,
+        }
+    }
+}
+
+/// Return the file name of `program` in lowercase, without a final `.exe`.
+fn tool_name(program: &[u8]) -> Option<String> {
+    let name = program
+        .rsplit(|byte| matches!(byte, b'/' | b'\\'))
+        .next()
+        .filter(|name| !name.is_empty())?;
+    let name = std::str::from_utf8(name).ok()?.to_ascii_lowercase();
+    Some(
+        name.strip_suffix(".exe")
+            .map_or_else(|| name.clone(), str::to_owned),
+    )
+}
+
+/// Return the stamp of the result of a query process.
+fn query_stamp(result: &HostResult<RunOutput>) -> Stamp {
+    let Ok(output) = result else {
+        return Stamp::Missing;
+    };
+    let mut data = format!("{:?}", output.results).into_bytes();
+    for stream in [&output.stdout, &output.stderr] {
+        data.push(0);
+        data.extend_from_slice(&(stream.len() as u64).to_le_bytes());
+        data.extend_from_slice(stream);
+    }
+    Stamp::Bytes(sha256(&data).to_vec())
 }
 
 /// The state of a [`Probe`].
@@ -151,6 +318,7 @@ pub(crate) fn observe(host: &dyn Host, probe: &Probe) -> Stamp {
             data.extend_from_slice(&width.to_le_bytes());
             Stamp::Bytes(data)
         }
+        Probe::Query(query) => query.run(host),
     }
 }
 
@@ -183,7 +351,7 @@ impl Probe {
             | Self::Canonical(path)
             | Self::Link(path)
             | Self::OnDisk(path) => Some(path),
-            Self::Env(_) | Self::Exe | Self::Cwd | Self::Terminal(_) => None,
+            Self::Env(_) | Self::Exe | Self::Cwd | Self::Terminal(_) | Self::Query(_) => None,
         }
     }
 
@@ -220,6 +388,25 @@ impl Probe {
                 out.u8(u8::from(*stderr));
                 Some(())
             }
+            Self::Query(query) => {
+                out.u8(11);
+                out.bytes(&query.program)?;
+                out.len(query.args.len())?;
+                for arg in &query.args {
+                    out.bytes(arg)?;
+                }
+                out.bytes(&path_bytes(&query.cwd))?;
+                out.u8(query.stderr);
+                match query.timeout {
+                    None => out.u8(0),
+                    Some(timeout) => {
+                        out.u8(1);
+                        out.u64(u64::try_from(timeout.as_nanos()).ok()?);
+                    }
+                }
+                out.u64(query.limit);
+                Some(())
+            }
         }
     }
 
@@ -240,6 +427,37 @@ impl Probe {
             8 => Self::Exe,
             9 => Self::Cwd,
             10 => Self::Terminal(input.bool()?),
+            11 => {
+                let program = input.bytes()?.into();
+                let count = input.count()?;
+                let mut args = super::codec::list_for(count);
+                for _ in 0..count {
+                    args.push(input.bytes()?.into());
+                }
+                let cwd = path::to_native(input.bytes()?);
+                let stderr = input.u8()?;
+                if stderr > 2 {
+                    return Err("sidecar-corrupt");
+                }
+                let timeout = if input.bool()? {
+                    Some(Duration::from_nanos(input.u64()?))
+                } else {
+                    None
+                };
+                let query = Query {
+                    program,
+                    args,
+                    cwd,
+                    stderr,
+                    timeout,
+                    limit: input.u64()?,
+                };
+                // A changed sidecar must not run another process.
+                if !query.allowed() {
+                    return Err("sidecar-corrupt");
+                }
+                Self::Query(Box::new(query))
+            }
             _ => return Err("sidecar-corrupt"),
         })
     }
@@ -346,6 +564,8 @@ struct State {
     count: usize,
     output: Vec<(Stream, Vec<u8>)>,
     output_len: usize,
+    /// Each query process, with the stamp of the output that the generation got.
+    queries: BTreeMap<Query, Stamp>,
     volatile: Option<&'static str>,
 }
 
@@ -367,6 +587,7 @@ impl State {
         self.env = BTreeSet::new();
         self.output = Vec::new();
         self.output_len = 0;
+        self.queries = BTreeMap::new();
     }
 
     /// Add `bits` to the probes of `path`, and mark the file changed if `written`.
@@ -439,6 +660,13 @@ impl State {
                 probes.push((probe, None));
             }
         }
+        // Each query runs again when its stamp is taken, so it comes last: a skip
+        // compares the cheaper stamps first.
+        probes.extend(
+            self.queries
+                .into_iter()
+                .map(|(query, stamp)| (Probe::Query(Box::new(query)), Some(stamp))),
+        );
         Log {
             probes,
             output: self.output,
@@ -625,13 +853,44 @@ impl<'a> Observer<'a> {
         if self.is_volatile() {
             return;
         }
-        let restat = matches!(req.pipeline.as_slice(), [command]
-            if command.args.get(2).is_some_and(|arg| arg == "-t")
-                && command.args.get(3).is_some_and(|arg| arg == "restat"));
-        if !restat {
+        if !is_restat(req) {
             self.mark_volatile("process");
         }
     }
+
+    /// Run a bounded process. Record a query process ([`Query`]) as a probe, and
+    /// mark the observations volatile for each other process but the restat run.
+    fn bounded(&self, req: &RunRequest, limit: usize) -> HostResult<RunOutput> {
+        let query = (!self.is_volatile() && !is_restat(req))
+            .then(|| Query::admit(self.inner, req, limit))
+            .flatten();
+        let Some(query) = query else {
+            self.process(req);
+            return self.inner.run_bounded(req, limit);
+        };
+        let result = self.inner.run_bounded(req, limit);
+        let stamp = query_stamp(&result);
+        self.with_state(|state| {
+            if let Some(old) = state.queries.get(&query) {
+                // The same query gave another output: no stamp can hold it.
+                if *old != stamp {
+                    state.make_volatile("query-output");
+                }
+            } else if state.room() {
+                state.queries.insert(query, stamp);
+            }
+        });
+        result
+    }
+}
+
+/// Return `true` for the run that records the manifest times in `.ninja_log`
+/// (`<make program> -C <dir> -t restat`). That run does not change the generated
+/// files.
+fn is_restat(req: &RunRequest) -> bool {
+    matches!(req.pipeline.as_slice(), [command]
+        if command.args.get(2).is_some_and(|arg| arg == "-t")
+            && command.args.get(3).is_some_and(|arg| arg == "restat"))
 }
 
 impl Host for Observer<'_> {
@@ -969,8 +1228,7 @@ impl Host for Observer<'_> {
     }
 
     fn run_bounded(&self, req: &RunRequest, limit: usize) -> HostResult<RunOutput> {
-        self.process(req);
-        self.inner.run_bounded(req, limit)
+        self.bounded(req, limit)
     }
 
     fn run_bounded_streaming(

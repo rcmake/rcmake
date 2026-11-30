@@ -113,7 +113,8 @@ fn ninja_reruns_a_skipped_generation_once_and_then_has_no_work() -> io::Result<(
     configure()?;
     assert_eq!(
         decision(&build)?,
-        "{\"version\":1,\"f0_decision\":\"full\",\"f0_reason\":\"stamps\"}\n"
+        "{\"version\":1,\"f0_decision\":\"full\",\"f0_reason\":\"stamps\",\
+         \"f0_record_decision\":\"written\",\"f0_record_reason\":null}\n"
     );
     assert_eq!(fs::read(build.join("build.ninja"))?, manifest);
     assert!(ninja()?.contains("ninja: no work to do."));

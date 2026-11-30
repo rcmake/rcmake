@@ -29,6 +29,7 @@
 //! - With `RCMAKE_REPLAY_EXPLAIN=1`, the engine counts the opaque units and their
 //!   live time by reason, and the configure prints a summary on standard error.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::mem::size_of;
@@ -217,10 +218,11 @@ pub struct UnitRecord {
 
 /// The opaque units of one reason in the last incremental configure
 /// (`RCMAKE_REPLAY_EXPLAIN=1`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpaqueReasonCount {
-    /// Why the units could not replay.
-    pub reason: &'static str,
+    /// Why the units could not replay. A reason for a command names the command,
+    /// such as `command without a unit contract: add_library`.
+    pub reason: Cow<'static, str>,
     /// Number of opaque units with this reason.
     pub units: u64,
     /// Live run time of these units in nanoseconds. A nested unit counts also in the
@@ -527,7 +529,7 @@ struct UnitFrame {
     events: Vec<UnitEffect>,
     children: Vec<u32>,
     listfiles: Vec<PathBuf>,
-    opaque: Option<&'static str>,
+    opaque: Option<Cow<'static, str>>,
     has_setup: bool,
     model_mutations: u64,
     diagnostics: usize,
@@ -554,7 +556,7 @@ impl UnitFrame {
             return;
         }
         if self.read_count >= MAX_FRAME_READS {
-            self.opaque = Some("too many entry reads");
+            self.opaque = Some("too many entry reads".into());
             return;
         }
         reads.insert(name.into(), value());
@@ -569,7 +571,7 @@ struct Prepared {
 }
 
 /// Count and live time of the opaque units of each reason.
-type OpaqueReasons = BTreeMap<&'static str, (u64, u64)>;
+type OpaqueReasons = BTreeMap<Cow<'static, str>, (u64, u64)>;
 
 /// The hierarchical replay engine of one incremental configure.
 pub(crate) struct UnitEngine {
@@ -668,7 +670,7 @@ impl UnitEngine {
         let mut reasons: Vec<OpaqueReasonCount> = explain
             .iter()
             .map(|(reason, (units, nanos))| OpaqueReasonCount {
-                reason,
+                reason: reason.clone(),
                 units: *units,
                 nanos: *nanos,
             })
@@ -677,13 +679,13 @@ impl UnitEngine {
             b.units
                 .cmp(&a.units)
                 .then(b.nanos.cmp(&a.nanos))
-                .then(a.reason.cmp(b.reason))
+                .then(a.reason.cmp(&b.reason))
         });
         Some(reasons)
     }
 
     /// Count an opaque unit that started at `started`.
-    fn note_opaque(&mut self, reason: &'static str, started: Option<Duration>) {
+    fn note_opaque(&mut self, reason: Cow<'static, str>, started: Option<Duration>) {
         let now = started.map(|_| self.base.monotonic());
         let Some(explain) = &mut self.explain else {
             return;
@@ -750,10 +752,24 @@ impl UnitEngine {
         }
     }
 
-    fn mark_opaque(&self, reason: &'static str) {
+    fn mark_opaque(&self, reason: Cow<'static, str>) {
         self.each_frame(|frame| {
-            frame.opaque.get_or_insert(reason);
+            frame.opaque.get_or_insert_with(|| reason.clone());
         });
+    }
+
+    /// The opaque `reason` of a command. In explain mode, the reason also names the
+    /// command with `detail`, so that the summary counts each command. Otherwise
+    /// it is `reason` alone and allocates nothing.
+    fn command_reason(
+        &self,
+        reason: &'static str,
+        detail: impl FnOnce() -> String,
+    ) -> Cow<'static, str> {
+        if self.explain.is_none() {
+            return Cow::Borrowed(reason);
+        }
+        Cow::Owned(format!("{reason}: {}", detail()))
     }
 
     /// Check a host stamp against the base host, with a memo that expires when the
@@ -898,7 +914,7 @@ impl Interp {
     /// Make each active unit opaque.
     pub(crate) fn mark_unit_opaque(&self, reason: &'static str) {
         if let Some(units) = self.units() {
-            units.mark_opaque(reason);
+            units.mark_opaque(reason.into());
         }
     }
 
@@ -907,7 +923,7 @@ impl Interp {
         if let Some(units) = self.units() {
             units.each_frame(|frame| {
                 frame.has_setup = true;
-                frame.opaque.get_or_insert("setup span");
+                frame.opaque.get_or_insert("setup span".into());
             });
         }
     }
@@ -950,7 +966,7 @@ impl Interp {
             return;
         };
         if units.cache_scope.get() == 0 {
-            units.mark_opaque("cache write outside a cache command");
+            units.mark_opaque("cache write outside a cache command".into());
         }
         units.each_frame(|frame| {
             if !frame.cache_written.contains(name) {
@@ -964,7 +980,7 @@ impl Interp {
         if let Some(units) = self.units().filter(|units| units.active())
             && units.cache_scope.get() == 0
         {
-            units.mark_opaque("raw cache access");
+            units.mark_opaque("raw cache access".into());
         }
     }
 
@@ -1113,7 +1129,7 @@ impl Interp {
             if frame.deferred_dirs.contains(&binary) {
                 frame
                     .opaque
-                    .get_or_insert("deferred-call query after a deferred call");
+                    .get_or_insert("deferred-call query after a deferred call".into());
             } else {
                 frame.read(ReadKind::DeferQueue, &binary, || {
                     self.defer_queue_digest(&binary)
@@ -1141,7 +1157,7 @@ impl Interp {
         };
         let binary = self.dir_binary(dir);
         let Some(call) = self.last_deferred(dir) else {
-            units.mark_opaque("deferred call lost");
+            units.mark_opaque("deferred call lost".into());
             return;
         };
         let (id, file, cmd) = call.parts();
@@ -1241,7 +1257,9 @@ impl Interp {
         };
         self.note_unit_command(lower);
         if !self.registry.unit_safe(lower) {
-            units.mark_opaque("command without a unit contract");
+            units.mark_opaque(units.command_reason("command without a unit contract", || {
+                String::from_utf8_lossy(lower).into_owned()
+            }));
             return UnitBuiltinScope::default();
         }
         let first = args.first().map(|arg| arg.value.as_slice());
@@ -1258,7 +1276,11 @@ impl Interp {
             _ => true,
         };
         if !allowed {
-            units.mark_opaque("command form without a unit contract");
+            units.mark_opaque(
+                units.command_reason("command form without a unit contract", || {
+                    command_form(lower, args)
+                }),
+            );
             return UnitBuiltinScope::default();
         }
         let write = match (lower, first) {
@@ -1272,7 +1294,7 @@ impl Interp {
         if lower == b"configure_file" && self.unit_configures_in_place(args) {
             // The scope drops the stamps of the output, and the output is also the
             // template, so no stamp would check the template.
-            units.mark_opaque("configure_file() output is its input");
+            units.mark_opaque("configure_file() output is its input".into());
             return UnitBuiltinScope::default();
         }
         if let Some(kind) = write {
@@ -1952,7 +1974,7 @@ impl Interp {
                 match kept {
                     Some(kept) => parent.children.push(kept),
                     None => {
-                        parent.opaque.get_or_insert("archive budget");
+                        parent.opaque.get_or_insert("archive budget".into());
                     }
                 }
                 parent.listfiles.extend(record.listfiles.iter().cloned());
@@ -2064,36 +2086,40 @@ impl Interp {
         let host = units.log.pop();
         let vars = self.vars.end_unit();
         if !ok || self.fatal || self.cmd_failed {
-            frame.opaque.get_or_insert("unit failed");
+            frame.opaque.get_or_insert("unit failed".into());
         }
         if !self.can_replay() {
-            frame.opaque.get_or_insert("replay disabled");
+            frame.opaque.get_or_insert("replay disabled".into());
         }
         if let Some(reason) = vars.opaque {
-            frame.opaque.get_or_insert(reason);
+            frame.opaque.get_or_insert(reason.into());
         }
         if let Some(reason) = host.opaque {
-            frame.opaque.get_or_insert(reason);
+            frame.opaque.get_or_insert(reason.into());
         }
         if self.project.mutations() != frame.model_mutations {
-            frame.opaque.get_or_insert("untracked project model change");
+            frame
+                .opaque
+                .get_or_insert("untracked project model change".into());
         }
         if self.engine.diagnostics().len() != frame.diagnostics {
-            frame.opaque.get_or_insert("diagnostic");
+            frame.opaque.get_or_insert("diagnostic".into());
         }
         if self.configure_log.len() != frame.log_len {
-            frame.opaque.get_or_insert("configure log");
+            frame.opaque.get_or_insert("configure log".into());
         }
         if self.checks_digest() != frame.checks {
-            frame.opaque.get_or_insert("check stack changed");
+            frame.opaque.get_or_insert("check stack changed".into());
         }
         let (policies, diag) = self.unit_policy_digests();
         let log_level = self.log_level.map_or(255, |level| level as u8);
         if policies != frame.entry.policies {
-            frame.opaque.get_or_insert("policy stack changed");
+            frame.opaque.get_or_insert("policy stack changed".into());
         }
         if diag != frame.entry.diag || log_level != frame.entry.log_level {
-            frame.opaque.get_or_insert("diagnostic state changed");
+            frame
+                .opaque
+                .get_or_insert("diagnostic state changed".into());
         }
         let mut effects = std::mem::take(&mut frame.events);
         for (stream, bytes) in &host.output {
@@ -2157,8 +2183,8 @@ impl Interp {
             listfiles: frame.listfiles,
             peak: vars.peak as u64,
         };
-        let opaque = frame.opaque;
-        self.unit_shadow_check(frame.shadow_of, &record, opaque);
+        let opaque = frame.opaque.take();
+        self.unit_shadow_check(frame.shadow_of, &record, opaque.as_deref());
         let Some(units) = self.replay.units.as_deref_mut() else {
             return;
         };
@@ -2166,14 +2192,14 @@ impl Interp {
             units.log.with_top(|parent| parent.absorb(host));
         };
         let listfiles = record.listfiles.clone();
-        let stored = match opaque {
+        let stored = match &opaque {
             None => {
                 units.stats.recorded += 1;
                 units.store(record, frame.children, effects)
             }
             Some(reason) => {
                 units.stats.opaque += 1;
-                units.note_opaque(reason, frame.started);
+                units.note_opaque(reason.clone(), frame.started);
                 None
             }
         };
@@ -2187,7 +2213,7 @@ impl Interp {
                 }
                 (None, Some(index)) => parent.children.push(index),
                 (None, None) => {
-                    parent.opaque.get_or_insert("archive budget");
+                    parent.opaque.get_or_insert("archive budget".into());
                 }
             }
             parent.listfiles.extend(listfiles);
@@ -2199,7 +2225,7 @@ impl Interp {
         &mut self,
         shadow_of: Option<usize>,
         live: &UnitRecord,
-        opaque: Option<&'static str>,
+        opaque: Option<&str>,
     ) {
         let Some(index) = shadow_of else {
             return;
@@ -2330,6 +2356,42 @@ fn normalize(input: &std::path::Path) -> PathBuf {
         }
     }
     path
+}
+
+/// Name the form of a command call that has no unit contract, such as
+/// `file(GLOB CONFIGURE_DEPENDS)` or `string(TIMESTAMP)`.
+///
+/// The form keeps the subcommand of `string()`, `file()`, and `cmake_language()`,
+/// and the keywords that make a form opaque. It never names a variable or a path,
+/// so the explain summary has one line for each form.
+fn command_form(lower: &[u8], args: &[ExpandedArg]) -> String {
+    const FLAGS: [&[u8]; 4] = [b"CONFIGURE_DEPENDS", b"DIRECTORY", b"GLOBAL", b"CACHE"];
+    let keyword = |word: &[u8]| {
+        !word.is_empty()
+            && word.len() <= 32
+            && word
+                .iter()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || *byte == b'_')
+    };
+    let mut words: Vec<&[u8]> = Vec::new();
+    if matches!(lower, b"string" | b"file" | b"cmake_language") {
+        words.push(match args.first() {
+            Some(first) if keyword(&first.value) => first.value.as_slice(),
+            Some(_) => b"?",
+            None => b"",
+        });
+    }
+    for flag in FLAGS {
+        if args.iter().any(|arg| arg.value.as_slice() == flag) {
+            words.push(flag);
+        }
+    }
+    let words: Vec<&[u8]> = words.into_iter().filter(|word| !word.is_empty()).collect();
+    format!(
+        "{}({})",
+        String::from_utf8_lossy(lower),
+        String::from_utf8_lossy(&words.join(&b' '))
+    )
 }
 
 /// The summary that `RCMAKE_REPLAY_EXPLAIN=1` prints: one line for each opaque reason

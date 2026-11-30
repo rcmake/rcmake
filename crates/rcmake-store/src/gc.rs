@@ -3,10 +3,17 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rcmake_host::{FileKind, FileTime, HostResult, Metadata, path};
+use rcmake_host::{FileKind, FileTime, Follow, HostResult, Metadata, path};
 use rcmake_json::{FieldError, FromJson, Value, deny_unknown, object, req, req_value};
 
 use crate::{CacheRead, Digest, Domain, LockedStore, Store};
+
+/// The age at which collection removes an item that remains in `tmp`.
+const STAGING_TTL: Duration = Duration::from_secs(3600);
+
+/// The name prefix of a directory in `tmp` that holds the files of a probe run
+/// receipt. A process that stops early does not remove its directory.
+const RECEIPT_STAGE_PREFIX: &[u8] = b"receipt-";
 
 /// Files removed by one garbage collection pass.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -15,9 +22,11 @@ pub struct GcReport {
     pub entries_removed: usize,
     /// Number of removed blobs.
     pub blobs_removed: usize,
-    /// Number of removed staging files and import candidate entries and blobs.
+    /// Number of removed staging files and directories, and import candidate
+    /// entries and blobs.
     pub staging_removed: usize,
-    /// Combined file size freed in bytes.
+    /// Combined file size freed in bytes. The files in a removed staging
+    /// directory are not included.
     pub bytes_removed: u64,
 }
 
@@ -143,11 +152,17 @@ impl Store<'_> {
         let staging = self.config.root.join("tmp");
         for file in self.list_dir(&staging)? {
             let path = staging.join(path::to_native(&file.name));
+            if file.kind == FileKind::Dir
+                && file.name.starts_with(RECEIPT_STAGE_PREFIX)
+                && self.remove_stale_stage(&path, now)
+            {
+                report.staging_removed += 1;
+            }
             if file.kind != FileKind::File {
                 continue;
             }
             if let Some(stat) = self.file_metadata(&path)? {
-                if older_than(now, stat.mtime, Duration::from_secs(3600))
+                if older_than(now, stat.mtime, STAGING_TTL)
                     && locked.remove_if_unchanged(&path, &stat)?
                 {
                     report.staging_removed += 1;
@@ -259,6 +274,21 @@ impl Store<'_> {
             }
         }
         Ok(report)
+    }
+
+    /// Remove the directory at `path` if it is older than [`STAGING_TTL`].
+    /// Return `true` after a removal.
+    ///
+    /// A link at `path` stays. A directory that the host cannot remove stays for
+    /// a later pass, and does not stop this pass.
+    fn remove_stale_stage(&self, path: &Path, now: FileTime) -> bool {
+        // Read the kind again without a cache, immediately before the removal.
+        self.host
+            .metadata_fresh(path, Follow::No)
+            .is_ok_and(|stat| {
+                stat.kind == FileKind::Dir && older_than(now, stat.mtime, STAGING_TTL)
+            })
+            && self.host.remove_dir_all(path).is_ok()
     }
 
     /// Remove expired and invalid candidates. Add the size of the others to `total`.
@@ -426,3 +456,6 @@ pub(crate) fn older_than(now: FileTime, mtime: FileTime, grace: Duration) -> boo
     let nanos = |time: FileTime| i128::from(time.secs) * 1_000_000_000 + i128::from(time.nanos);
     nanos(now) - nanos(mtime) >= grace.as_nanos() as i128
 }
+
+#[cfg(test)]
+mod tests;

@@ -20,15 +20,27 @@
 //! as `/opt/homebrew/Cellar/git/2.55.0`. The sandbox allows reads in that tree,
 //! less any `site-packages` directory in it.
 //!
-//! The key of every adapter binds the program, its arguments, the exact
-//! environment, the working directory, the output modes, the timeout, and the
-//! operating system build. An adapter never accepts `cmake`, `rcmake`, `ctest`,
+//! The key of every adapter binds the program, its arguments, the environment,
+//! the output modes, the timeout, and the operating system build. The environment
+//! leaves out the variables that only name the shell session, such as `PWD` and
+//! `SHLVL` ([`process_environment_fingerprint`]), unless a Python snippet can read
+//! the environment. Then the key binds the exact environment.
+//!
+//! The `git` key binds the working directory, and `PWD` when it names that
+//! directory, because `git` prints paths below it. A Python snippet that cannot
+//! name the working directory gets a key without it: the key binds the entries of
+//! the working directory that Python can import (`sys.path[0]`). So two build
+//! directories with the same such entries share a receipt, and a new `sys.py` in
+//! either of them gives another key. The sandbox refuses reads of the module files
+//! there, so the certifying run of an import from the working directory fails. A
+//! package directory without `__init__.py` needs no read, so the key also binds the
+//! working directory if the snippet names such an entry. An adapter never accepts `cmake`, `rcmake`, `ctest`,
 //! or `cpack`, a request with an input or output file, or a request that echoes
 //! its output. The live run always uses the request of the caller unchanged.
 //! Only the certifying sandboxed run captures an inherited standard error.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use rcmake_base::BString;
 use rcmake_eval::Cx;
@@ -36,11 +48,12 @@ use rcmake_host::sandbox::{SeatbeltProfile, linked_libraries, path_links};
 use rcmake_host::{
     FileKind, Follow, Host, HostResult, Input, Output, ReadRange, RunOutput, RunRequest, path,
 };
-use rcmake_store::{Digest, Domain, InputStamp, KeyHasher, Trace};
+use rcmake_store::{Digest, Domain, InputStamp, KeyHasher, Trace, TraceMemo, TreePolicy};
 
 use super::super::try_compile::cache::receipts::{
-    self, ReceiptPlan, ReceiptUse, entries_or_missing, file_or_missing,
+    self, KeyCheck, ReceiptPlan, ReceiptUse, entries_or_missing, file_or_missing,
 };
+use super::super::try_compile::plan::process_environment_fingerprint;
 
 /// Largest number of stamps for the references of one repository.
 const MAX_REFERENCE_STAMPS: usize = 512;
@@ -188,6 +201,50 @@ const PYTHON_DENIED_DOTTED: &[(&str, &str)] = &[
     ("sys", "modules"),
 ];
 
+/// Python names that read the working directory or the environment. A snippet
+/// that names one of them gets a key with the working directory and the exact
+/// environment.
+const PYTHON_LOCATION_NAMES: &[&str] = &[
+    "getcwd",
+    "getcwdb",
+    "abspath",
+    "relpath",
+    "commonpath",
+    "posixpath",
+    "ntpath",
+    "genericpath",
+    "environ",
+    "environb",
+    "getenv",
+    "getenvb",
+    "putenv",
+    "unsetenv",
+    "expanduser",
+    "expandvars",
+    "chdir",
+    "fchdir",
+];
+
+/// File name extensions of the entries that Python can import from a directory on
+/// `sys.path`, or that `site` reads there.
+///
+/// `pkg_resources` reads the distribution metadata (`.dist-info`, `.egg-info`)
+/// and the eggs (`.egg`) of each `sys.path` directory.
+const PYTHON_IMPORT_EXTENSIONS: &[&[u8]] = &[
+    b".py",
+    b".pyc",
+    b".pyo",
+    b".pyw",
+    b".pyd",
+    b".so",
+    b".dylib",
+    b".pth",
+    b".zip",
+    b".dist-info",
+    b".egg-info",
+    b".egg",
+];
+
 /// Double-underscore names that a snippet can use. Every other one can reach
 /// the built-in functions or the import system.
 const PYTHON_ALLOWED_DUNDERS: &[&str] = &["__version__", "__name__", "__doc__"];
@@ -288,6 +345,80 @@ enum Family {
     Git,
 }
 
+/// How the key of a query binds the working directory and the environment.
+enum Location {
+    /// The exact working directory and the exact environment.
+    Exact,
+    /// A Python query that cannot name its working directory. The key binds the
+    /// digest of the importable entries of the working directory (`None` if it
+    /// cannot be listed), and the directory if the snippet names an importable
+    /// entry that is not a file (`named`) or if the listing failed.
+    Imports {
+        cwd: PathBuf,
+        imports: Option<Digest>,
+        named: bool,
+    },
+    /// A `git` query: the working directory, and `PWD` when it names that directory.
+    Repository { pwd: Option<BString> },
+}
+
+impl Location {
+    fn of(host: &dyn Host, family: &Family, request: &RunRequest, args: &[BString]) -> Self {
+        match family {
+            Family::Python => {
+                let Some(names) = python_location_names(args) else {
+                    return Self::Exact;
+                };
+                let imports = python_imports(host, &request.cwd);
+                let named = imports.as_ref().is_some_and(|(_, entries)| {
+                    entries.iter().any(|entry| {
+                        entry.kind != FileKind::File
+                            && std::str::from_utf8(&entry.name)
+                                .is_ok_and(|name| names.contains(name))
+                    })
+                });
+                Self::Imports {
+                    cwd: request.cwd.clone(),
+                    imports: imports.map(|(digest, _)| digest),
+                    named,
+                }
+            }
+            Family::Git => {
+                // `git` prints a path below `PWD` when `PWD` names the working
+                // directory, so that it keeps the spelling of a linked directory.
+                let pwd = request
+                    .env
+                    .iter()
+                    .find(|(name, _)| name == "PWD")
+                    .map(|(_, value)| value.clone())
+                    .filter(|pwd| {
+                        let canonical = |path: &Path| host.canonicalize(path).ok();
+                        canonical(&path::to_native(pwd))
+                            .is_some_and(|pwd| canonical(&request.cwd) == Some(pwd))
+                    });
+                Self::Repository { pwd }
+            }
+        }
+    }
+
+    /// The check that the importable entries of the working directory still
+    /// match the key.
+    fn key_check(&self) -> Option<KeyCheck> {
+        let Self::Imports {
+            cwd,
+            imports: Some(digest),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let (cwd, digest) = (cwd.clone(), *digest);
+        Some(Box::new(move |host: &dyn Host| {
+            python_imports(host, &cwd).is_some_and(|(current, _)| current == digest)
+        }))
+    }
+}
+
 impl Family {
     fn tag(&self) -> &'static [u8] {
         match self {
@@ -332,16 +463,23 @@ pub(super) fn run(
         certifying.stderr = Output::Capture;
     }
     let digest = receipts::content_digest(cx, &program.canonical)?;
-    let key = key(host, &family, &program, digest, request);
+    let location = Location::of(host, &family, request, &command.args);
+    let key = key(host, &family, &program, digest, request, &location);
     let mut live = || host.run(request, &mut |_, _| {});
+    let request = request.clone();
     receipts::run(
         cx,
         key,
         &certifying,
-        |live_host| match family {
-            Family::Python => python_plan(live_host, &program, request),
-            Family::Git => git_plan(live_host, &program, request),
-        },
+        Box::new(move |live_host, memo| {
+            let mut plan = match family {
+                Family::Python => python_plan(live_host, memo, &program, &request, &location),
+                Family::Git => git_plan(live_host, memo, &program, &request),
+            }?;
+            plan.key_check = location.key_check();
+            Some(plan)
+        }),
+        None,
         &mut live,
     )
 }
@@ -352,9 +490,10 @@ fn key(
     program: &Program,
     digest: Digest,
     request: &RunRequest,
+    location: &Location,
 ) -> Digest {
     let mut key = KeyHasher::new(Domain::ConfigureV1);
-    key.field(0, b"execute_process receipt v2");
+    key.field(0, b"execute_process receipt v3");
     key.field(1, family.tag());
     for command in &request.pipeline {
         key.field(2, &command.program);
@@ -368,8 +507,29 @@ fn key(
     for missing in &program.missing {
         key.field(6, path::from_native(missing).as_slice());
     }
-    key.field(8, path::from_native(&request.cwd).as_slice());
-    key.field(9, receipts::environment_digest(&request.env).as_bytes());
+    let cwd = path::from_native(&request.cwd);
+    match location {
+        Location::Exact => {
+            key.field(8, cwd.as_slice());
+            key.field(9, receipts::environment_digest(&request.env).as_bytes());
+        }
+        Location::Imports { imports, named, .. } => {
+            if let Some(digest) = imports {
+                key.field(12, digest.as_bytes());
+            }
+            if *named || imports.is_none() {
+                key.field(8, cwd.as_slice());
+            }
+            key.field(13, process_environment_fingerprint(&request.env).as_bytes());
+        }
+        Location::Repository { pwd } => {
+            key.field(8, cwd.as_slice());
+            key.field(13, process_environment_fingerprint(&request.env).as_bytes());
+            if let Some(pwd) = pwd {
+                key.field(14, pwd);
+            }
+        }
+    }
     let stdin = u8::from(request.stdin == Input::Null);
     let stderr = match request.stderr {
         Output::Capture => 1,
@@ -500,6 +660,7 @@ fn allow_program_links(
 /// names one installed version, and the profile allows reads in it.
 fn allow_libraries(
     host: &dyn Host,
+    memo: &TraceMemo,
     binary: &Path,
     profile: &mut SeatbeltProfile,
     stamps: &mut Trace,
@@ -515,7 +676,7 @@ fn allow_libraries(
         if trusted.is_some_and(|tree| library.starts_with(tree)) {
             continue;
         }
-        stamps.push(file_or_missing(host, &library)?);
+        stamps.push(file_or_missing(host, memo, &library)?);
     }
     Some(())
 }
@@ -735,12 +896,26 @@ impl ModuleBudget {
 }
 
 /// A read that a fully stamped module directory needs outside its own tree.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum ExtraRead {
     File(PathBuf),
     Tree(PathBuf),
+    /// A versioned Homebrew keg ([`versioned_keg`]) that a link leads into.
+    Keg(PathBuf),
 }
 
-fn python_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Option<ReceiptPlan> {
+fn python_plan(
+    host: &dyn Host,
+    memo: &TraceMemo,
+    program: &Program,
+    request: &RunRequest,
+    location: &Location,
+) -> Option<ReceiptPlan> {
+    // A working directory that cannot be listed has no stamp and no key digest,
+    // so a new module in it would not miss.
+    if matches!(location, Location::Imports { imports: None, .. }) {
+        return None;
+    }
     let canonical = &program.canonical;
     let prefix = installation_prefix(canonical)?;
     let name = canonical.file_name()?.to_str()?;
@@ -755,7 +930,14 @@ fn python_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Opti
     profile.allow_exec_tree(&prefix).ok()?;
     profile.allow_read_tree(&prefix).ok()?;
     allow_program_links(host, program, &prefix, &mut profile)?;
-    allow_libraries(host, canonical, &mut profile, &mut stamps, Some(&prefix))?;
+    allow_libraries(
+        host,
+        memo,
+        canonical,
+        &mut profile,
+        &mut stamps,
+        Some(&prefix),
+    )?;
     let mut budget = ModuleBudget {
         entries: MAX_MODULE_ENTRIES,
         bytes: MAX_MODULE_BYTES,
@@ -769,7 +951,7 @@ fn python_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Opti
         let Some(dir) = start.parent() else { continue };
         for candidate in [Some(dir), dir.parent()].into_iter().flatten() {
             let config = candidate.join("pyvenv.cfg");
-            let stamp = file_or_missing(host, &config)?;
+            let stamp = file_or_missing(host, memo, &config)?;
             if matches!(stamp, InputStamp::FileHash { .. }) && venv.is_none() {
                 let root = host.canonicalize(candidate).ok()?;
                 profile.allow_read(&host.canonicalize(&config).ok()?).ok()?;
@@ -793,10 +975,25 @@ fn python_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Opti
         }
     }
     // With `-c`, the first `sys.path` entry is the working directory, so a
-    // new module there changes imports.
+    // new module there changes imports. The key binds its importable entries,
+    // or the stamps bind its listing.
     let cwd = host.canonicalize(&request.cwd).ok()?;
     profile.allow_list(&cwd).ok()?;
-    stamps.push(entries_or_missing(host, &cwd)?);
+    // The key of an `Imports` query does not bind the working directory, so a
+    // receipt can replace a run in another directory. The snippet can still
+    // print the directory without a location name, for example through
+    // `site.makepath('.')`. Such output must not replay in another directory.
+    let mut forbidden = Vec::new();
+    match location {
+        Location::Exact => stamps.push(entries_or_missing(host, &cwd)?),
+        Location::Imports { .. } => {
+            forbidden.push(path::from_native(&request.cwd).to_vec());
+            if cwd != request.cwd {
+                forbidden.push(path::from_native(&cwd).to_vec());
+            }
+        }
+        Location::Repository { .. } => {}
+    }
     // `PYTHONPATH` directories come first in `sys.path`. The key binds the
     // variable, and the stamps bind every file below each directory.
     if let Some((_, value)) = request
@@ -812,7 +1009,15 @@ fn python_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Opti
             if !dir.is_absolute() {
                 return None;
             }
-            allow_module_tree(host, &dir, &prefix, &mut profile, &mut stamps, &mut budget)?;
+            allow_module_tree(
+                host,
+                memo,
+                &dir,
+                &prefix,
+                &mut profile,
+                &mut stamps,
+                &mut budget,
+            )?;
         }
     }
     // The C library reads the time zone at start-up.
@@ -822,7 +1027,7 @@ fn python_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Opti
     profile
         .allow_metadata(Path::new("/private/etc/localtime"))
         .ok()?;
-    stamps.push(file_or_missing(host, Path::new("/etc/localtime"))?);
+    stamps.push(file_or_missing(host, memo, Path::new("/etc/localtime"))?);
     stamps.push(entries_or_missing(host, &prefix)?);
     // `sys.path` also names `lib/pythonXY.zip`, which is normally missing.
     stamps.push(entries_or_missing(host, &prefix.join("lib"))?);
@@ -868,8 +1073,15 @@ fn python_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Opti
     let mut seen = BTreeSet::new();
     let mut pth_files = 0_usize;
     for dir in site_dirs {
-        let Some(canonical_dir) =
-            allow_module_tree(host, &dir, &prefix, &mut profile, &mut stamps, &mut budget)?
+        let Some(canonical_dir) = allow_module_tree(
+            host,
+            memo,
+            &dir,
+            &prefix,
+            &mut profile,
+            &mut stamps,
+            &mut budget,
+        )?
         else {
             continue;
         };
@@ -886,13 +1098,14 @@ fn python_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Opti
                 return None;
             }
             let pth = canonical_dir.join(path::to_native(&entry.name));
-            stamps.push(file_or_missing(host, &pth)?);
+            stamps.push(file_or_missing(host, memo, &pth)?);
             // `site` reads the attributes of the entry itself. Homebrew links a
             // `.pth` file from another keg.
             profile.allow_metadata(&pth).ok()?;
             profile.allow_read(&host.canonicalize(&pth).ok()?).ok()?;
             allow_pth_paths(
                 host,
+                memo,
                 &pth,
                 &canonical_dir,
                 &prefix,
@@ -906,7 +1119,8 @@ fn python_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Opti
         stamps,
         checks: Vec::new(),
         profile,
-        forbidden: Vec::new(),
+        forbidden,
+        key_check: None,
     })
 }
 
@@ -922,6 +1136,7 @@ fn python_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Opti
 /// `None` for a path that the profile cannot hold.
 fn allow_module_tree(
     host: &dyn Host,
+    memo: &TraceMemo,
     dir: &Path,
     prefix: &Path,
     profile: &mut SeatbeltProfile,
@@ -938,18 +1153,34 @@ fn allow_module_tree(
         profile.exclude_tree(&canonical).ok()?;
     }
     let mut tree = Vec::new();
-    let mut extra = Vec::new();
+    let mut extra = BTreeSet::new();
     let mut trial = ModuleBudget { ..*budget };
-    if stamp_module_tree(host, &canonical, &mut tree, &mut extra, &mut trial, 0).is_some() {
+    if stamp_module_tree(host, memo, &canonical, &mut tree, &mut extra, &mut trial, 0).is_some() {
         *budget = trial;
         profile.allow_read_tree(&canonical).ok()?;
+        stamps.push(stamp);
         for read in extra {
             match read {
-                ExtraRead::File(file) => profile.allow_read(&file).ok()?,
-                ExtraRead::Tree(tree) => profile.allow_read_tree(&tree).ok()?,
-            };
+                ExtraRead::File(file) => {
+                    profile.allow_read(&file).ok()?;
+                }
+                ExtraRead::Tree(tree) => {
+                    profile.allow_read_tree(&tree).ok()?;
+                }
+                ExtraRead::Keg(keg) => {
+                    // A keg does not change while it exists: one listing stamp
+                    // holds all files in it. `brew reinstall` of the same
+                    // version writes a new `INSTALL_RECEIPT.json`.
+                    profile.allow_read_tree(&keg).ok()?;
+                    stamps.push(entries_or_missing(host, &keg)?);
+                    stamps.push(file_or_missing(
+                        host,
+                        memo,
+                        &keg.join("INSTALL_RECEIPT.json"),
+                    )?);
+                }
+            }
         }
-        stamps.push(stamp);
         stamps.extend(tree);
     } else {
         profile.allow_list(&canonical).ok()?;
@@ -963,11 +1194,16 @@ fn allow_module_tree(
 /// A link to a file stamps the target content. A link to a directory stamps
 /// the target tree. `extra` gets each link target, because the sandbox checks
 /// the resolved path of a read.
+///
+/// A link straight into a versioned Homebrew keg ([`keg_link`]) stamps only its
+/// target path: the keg does not change while it exists, so `extra` gets the keg
+/// as one read tree and one listing stamp, not each file below it.
 fn stamp_module_tree(
     host: &dyn Host,
+    memo: &TraceMemo,
     dir: &Path,
     stamps: &mut Trace,
-    extra: &mut Vec<ExtraRead>,
+    extra: &mut BTreeSet<ExtraRead>,
     budget: &mut ModuleBudget,
     depth: usize,
 ) -> Option<()> {
@@ -981,8 +1217,14 @@ fn stamp_module_tree(
         let kind = match entry.kind {
             FileKind::Symlink => {
                 let target = host.canonicalize(&child).ok()?;
+                if let Some((keg, stamp)) = keg_link(host, &child, &target) {
+                    budget.take(0)?;
+                    stamps.push(stamp);
+                    extra.insert(ExtraRead::Keg(keg));
+                    continue;
+                }
                 let kind = host.metadata(&target, Follow::No).ok()?.kind;
-                extra.push(match kind {
+                extra.insert(match kind {
                     FileKind::Dir => ExtraRead::Tree(target),
                     _ => ExtraRead::File(target),
                 });
@@ -995,6 +1237,7 @@ fn stamp_module_tree(
                 let target = host.canonicalize(&child).ok()?;
                 stamp_module_tree(
                     host,
+                    memo,
                     &target,
                     stamps,
                     extra,
@@ -1005,7 +1248,7 @@ fn stamp_module_tree(
             FileKind::File => {
                 let len = host.metadata(&child, Follow::Yes).ok()?.len;
                 budget.take(len)?;
-                stamps.push(file_or_missing(host, &child)?);
+                stamps.push(file_or_missing(host, memo, &child)?);
             }
             FileKind::Symlink | FileKind::Other => return None,
         }
@@ -1013,12 +1256,154 @@ fn stamp_module_tree(
     Some(())
 }
 
+/// Return the versioned Homebrew keg of a canonical path, such as
+/// `/opt/homebrew/Cellar/numpy/2.3.4` for a file below it.
+///
+/// A keg version starts with a digit. Homebrew installs a new version in a new
+/// keg and never changes the files of a version in place, so the tree of a keg
+/// does not change while it exists. The installation prefix of a query program
+/// uses the same rule ([`installation_prefix`]).
+fn versioned_keg(canonical: &Path) -> Option<PathBuf> {
+    ["/opt/homebrew/Cellar", "/usr/local/Cellar"]
+        .into_iter()
+        .find_map(|cellar| {
+            let rest = canonical.strip_prefix(cellar).ok()?;
+            let mut parts = rest.components();
+            let (Some(Component::Normal(name)), Some(Component::Normal(version)), Some(_)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                return None;
+            };
+            let version = version.to_str()?;
+            let valid = version.starts_with(|c: char| c.is_ascii_digit())
+                && version.len() <= 64
+                && version
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'));
+            valid.then(|| Path::new(cellar).join(name).join(version))
+        })
+}
+
+/// Return the keg and the link stamp of a link at `link` that leads straight into
+/// a versioned keg ([`versioned_keg`]) at its canonical `target`.
+///
+/// The stamp holds the text of the link, so a new target misses. The link must
+/// name its target without another link on the way: its text, put after the
+/// canonical directory of the link, must give `target` with only leading `..`
+/// parts. Otherwise a change of another link could move the target.
+fn keg_link(host: &dyn Host, link: &Path, target: &Path) -> Option<(PathBuf, InputStamp)> {
+    let keg = versioned_keg(target)?;
+    let text = host.read_link(link).ok()?;
+    let mut resolved = if text.is_absolute() {
+        PathBuf::new()
+    } else {
+        link.parent()?.to_path_buf()
+    };
+    let mut leading = true;
+    for part in text.components() {
+        match part {
+            Component::ParentDir if leading => {
+                if !resolved.pop() {
+                    return None;
+                }
+            }
+            Component::RootDir => resolved.push("/"),
+            Component::Normal(name) => {
+                leading = false;
+                resolved.push(name);
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::Prefix(_) => return None,
+        }
+    }
+    (resolved == target).then(|| {
+        let stamp = InputStamp::TreeListing {
+            path: link.to_path_buf(),
+            digest: TreePolicy::root_link_target_digest(&text),
+            policy: TreePolicy::RootLink,
+        };
+        (keg, stamp)
+    })
+}
+
+/// Return the names of a Python query that cannot name its working directory or
+/// read its environment: `-V`, or a `-c` snippet that names no
+/// [`PYTHON_LOCATION_NAMES`] entry. Return `None` for every other query.
+fn python_location_names(args: &[BString]) -> Option<BTreeSet<String>> {
+    let Some(snippet) = args
+        .iter()
+        .position(|arg| arg == "-c")
+        .and_then(|index| args.get(index.saturating_add(1)))
+    else {
+        return matches!(args, [flag] if flag == "-V" || flag == "--version").then(BTreeSet::new);
+    };
+    let names: BTreeSet<String> = python_name_chains(std::str::from_utf8(snippet).ok()?)
+        .into_iter()
+        .flatten()
+        .collect();
+    (!names
+        .iter()
+        .any(|name| PYTHON_LOCATION_NAMES.contains(&name.as_str())))
+    .then_some(names)
+}
+
+/// Return `true` for a directory entry that Python can import from a directory on
+/// `sys.path`: a module or extension file, `__pycache__`, or a package or link
+/// with the name of a Python identifier.
+fn python_importable(entry: &rcmake_host::DirEntry) -> bool {
+    let name = entry.name.as_slice();
+    if PYTHON_IMPORT_EXTENSIONS
+        .iter()
+        .any(|extension| name.ends_with(extension))
+        || name == b"__pycache__"
+    {
+        return true;
+    }
+    entry.kind != FileKind::File
+        && name
+            .first()
+            .is_some_and(|first| first.is_ascii_alphabetic() || *first == b'_')
+        && name
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+}
+
+/// Return the digest and the list of the importable entries
+/// ([`python_importable`]) of `cwd`. Return `None` if `cwd` cannot be listed.
+fn python_imports(host: &dyn Host, cwd: &Path) -> Option<(Digest, Vec<rcmake_host::DirEntry>)> {
+    let mut entries: Vec<rcmake_host::DirEntry> = host
+        .read_dir(cwd)
+        .ok()?
+        .into_iter()
+        .filter(python_importable)
+        .collect();
+    entries.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    let mut key = KeyHasher::new(Domain::ConfigureV1);
+    key.field(0, b"python importable entries v1");
+    for entry in &entries {
+        key.field(1, &entry.name);
+        let kind: u8 = match entry.kind {
+            FileKind::File => 1,
+            FileKind::Dir => 2,
+            FileKind::Symlink => 3,
+            FileKind::Other => 4,
+        };
+        key.field(2, &[kind]);
+    }
+    Some((key.finish(), entries))
+}
+
 /// Allow and stamp the directories that the plain path lines of a `.pth` file add.
 ///
 /// Python ignores comment lines and runs lines that start with `import`. The
 /// sandbox still checks every file that an `import` line reads.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The module tree walk shares the host, the memo, and the plan state."
+)]
 fn allow_pth_paths(
     host: &dyn Host,
+    memo: &TraceMemo,
     pth: &Path,
     site_dir: &Path,
     prefix: &Path,
@@ -1042,7 +1427,7 @@ fn allow_pth_paths(
             return None;
         }
         let added = site_dir.join(path::to_native(line));
-        allow_module_tree(host, &added, prefix, profile, stamps, budget)?;
+        allow_module_tree(host, memo, &added, prefix, profile, stamps, budget)?;
     }
     Some(())
 }
@@ -1150,7 +1535,12 @@ struct Repository {
     common_dir: PathBuf,
 }
 
-fn git_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Option<ReceiptPlan> {
+fn git_plan(
+    host: &dyn Host,
+    memo: &TraceMemo,
+    program: &Program,
+    request: &RunRequest,
+) -> Option<ReceiptPlan> {
     let canonical = &program.canonical;
     let prefix = installation_prefix(canonical)?;
     let mut stamps = program_stamps(program);
@@ -1158,10 +1548,17 @@ fn git_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Option<
     profile.allow_exec_tree(&prefix).ok()?;
     profile.allow_read_tree(&prefix).ok()?;
     allow_program_links(host, program, &prefix, &mut profile)?;
-    allow_libraries(host, canonical, &mut profile, &mut stamps, Some(&prefix))?;
+    allow_libraries(
+        host,
+        memo,
+        canonical,
+        &mut profile,
+        &mut stamps,
+        Some(&prefix),
+    )?;
 
     let cwd = host.canonicalize(&request.cwd).ok()?;
-    let repository = discover(host, &cwd, &mut stamps)?;
+    let repository = discover(host, memo, &cwd, &mut stamps)?;
     // `git` opens the working directory and each parent up to the root of
     // the working tree.
     for dir in cwd.ancestors() {
@@ -1189,12 +1586,13 @@ fn git_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Option<
         if entry.name.ends_with(b"HEAD") && matches!(entry.kind, FileKind::File | FileKind::Symlink)
         {
             let file = repository.git_dir.join(path::to_native(&entry.name));
-            allow_stamped_file(host, &file, &mut profile, &mut stamps)?;
+            allow_stamped_file(host, memo, &file, &mut profile, &mut stamps)?;
         }
     }
     for relative in GIT_COMMON_FILES {
         allow_stamped_file(
             host,
+            memo,
             &repository.common_dir.join(relative),
             &mut profile,
             &mut stamps,
@@ -1203,6 +1601,7 @@ fn git_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Option<
     for relative in GIT_WORKTREE_FILES {
         allow_stamped_file(
             host,
+            memo,
             &repository.git_dir.join(relative),
             &mut profile,
             &mut stamps,
@@ -1216,7 +1615,7 @@ fn git_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Option<
         reference_dirs.push(repository.git_dir.join("refs"));
     }
     for refs in reference_dirs {
-        stamp_tree(host, &refs, &mut stamps, &mut budget, 0)?;
+        stamp_tree(host, memo, &refs, &mut stamps, &mut budget, 0)?;
         if host
             .metadata(&refs, Follow::No)
             .is_ok_and(|metadata| metadata.kind == FileKind::Dir)
@@ -1257,13 +1656,14 @@ fn git_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Option<
         configs.push(xdg.join("git/config"));
     }
     for config in configs {
-        allow_stamped_file(host, &config, &mut profile, &mut stamps)?;
+        allow_stamped_file(host, memo, &config, &mut profile, &mut stamps)?;
     }
     Some(ReceiptPlan {
         stamps,
         checks: Vec::new(),
         profile,
         forbidden: Vec::new(),
+        key_check: None,
     })
 }
 
@@ -1274,11 +1674,12 @@ fn git_plan(host: &dyn Host, program: &Program, request: &RunRequest) -> Option<
 /// link with `lstat` first.
 fn allow_stamped_file(
     host: &dyn Host,
+    memo: &TraceMemo,
     file: &Path,
     profile: &mut SeatbeltProfile,
     stamps: &mut Trace,
 ) -> Option<()> {
-    let stamp = file_or_missing(host, file)?;
+    let stamp = file_or_missing(host, memo, file)?;
     if matches!(stamp, InputStamp::FileHash { .. }) {
         for link in path_links(host, file)? {
             profile.allow_metadata(&link).ok()?;
@@ -1291,13 +1692,18 @@ fn allow_stamped_file(
 
 /// Find the repository of `cwd` the way `git` does, and stamp each directory
 /// without `.git` on the way.
-fn discover(host: &dyn Host, cwd: &Path, stamps: &mut Trace) -> Option<Repository> {
+fn discover(
+    host: &dyn Host,
+    memo: &TraceMemo,
+    cwd: &Path,
+    stamps: &mut Trace,
+) -> Option<Repository> {
     for dir in cwd.ancestors().take(MAX_DISCOVERY_DEPTH) {
         let dot_git = dir.join(".git");
         match host.metadata(&dot_git, Follow::Yes) {
             Ok(metadata) if metadata.kind == FileKind::Dir => {
                 let git_dir = host.canonicalize(&dot_git).ok()?;
-                let common_dir = common_dir(host, &git_dir, stamps)?;
+                let common_dir = common_dir(host, memo, &git_dir, stamps)?;
                 return Some(Repository {
                     root: dir.to_path_buf(),
                     git_dir,
@@ -1306,11 +1712,11 @@ fn discover(host: &dyn Host, cwd: &Path, stamps: &mut Trace) -> Option<Repositor
             }
             Ok(metadata) if metadata.kind == FileKind::File => {
                 // A worktree or submodule names its repository in a `.git` file.
-                stamps.push(file_or_missing(host, &dot_git)?);
+                stamps.push(file_or_missing(host, memo, &dot_git)?);
                 let text = read_small(host, &dot_git)?;
                 let target = text.strip_prefix("gitdir:")?.trim();
                 let git_dir = host.canonicalize(&dir.join(target)).ok()?;
-                let common_dir = common_dir(host, &git_dir, stamps)?;
+                let common_dir = common_dir(host, memo, &git_dir, stamps)?;
                 return Some(Repository {
                     root: dir.to_path_buf(),
                     git_dir,
@@ -1327,9 +1733,14 @@ fn discover(host: &dyn Host, cwd: &Path, stamps: &mut Trace) -> Option<Repositor
     None
 }
 
-fn common_dir(host: &dyn Host, git_dir: &Path, stamps: &mut Trace) -> Option<PathBuf> {
+fn common_dir(
+    host: &dyn Host,
+    memo: &TraceMemo,
+    git_dir: &Path,
+    stamps: &mut Trace,
+) -> Option<PathBuf> {
     let link = git_dir.join("commondir");
-    let stamp = file_or_missing(host, &link)?;
+    let stamp = file_or_missing(host, memo, &link)?;
     let common = if matches!(stamp, InputStamp::FileHash { .. }) {
         let text = read_small(host, &link)?;
         host.canonicalize(&git_dir.join(text.trim())).ok()?
@@ -1355,6 +1766,7 @@ fn read_small(host: &dyn Host, file: &Path) -> Option<String> {
 /// Stamp the entries of `dir` and every file below it, within `budget` stamps.
 fn stamp_tree(
     host: &dyn Host,
+    memo: &TraceMemo,
     dir: &Path,
     stamps: &mut Trace,
     budget: &mut usize,
@@ -1373,10 +1785,12 @@ fn stamp_tree(
     for entry in host.read_dir(dir).ok()? {
         let child = dir.join(path::to_native(&entry.name));
         match entry.kind {
-            FileKind::Dir => stamp_tree(host, &child, stamps, budget, depth.saturating_add(1))?,
+            FileKind::Dir => {
+                stamp_tree(host, memo, &child, stamps, budget, depth.saturating_add(1))?
+            }
             FileKind::File => {
                 *budget = budget.checked_sub(1)?;
-                stamps.push(file_or_missing(host, &child)?);
+                stamps.push(file_or_missing(host, memo, &child)?);
             }
             FileKind::Symlink | FileKind::Other => return None,
         }

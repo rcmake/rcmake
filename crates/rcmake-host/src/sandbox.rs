@@ -806,7 +806,9 @@ fn be_u32(bytes: &[u8], at: usize) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Output, PureHost, SystemInfo};
+    use crate::Output;
+    #[cfg(unix)]
+    use crate::{PureHost, SystemInfo};
 
     fn request(program: &str, args: &[&str]) -> RunRequest {
         RunRequest {
@@ -1079,6 +1081,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn macho(commands: &[(u32, &str)]) -> Vec<u8> {
         let mut body = Vec::new();
         for (command, name) in commands {

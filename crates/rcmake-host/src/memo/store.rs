@@ -634,7 +634,7 @@ impl Store {
             })
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn holds_listing(&self, dir: &Path) -> bool {
         self.groups
             .get(dir.as_os_str())

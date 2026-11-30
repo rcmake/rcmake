@@ -279,7 +279,7 @@ impl<'a> Reader<'a> {
 
     /// Read a count of items. Each item has at least one byte, so a count above the
     /// remaining length is damage.
-    fn count(&mut self) -> Result<usize, &'static str> {
+    pub(super) fn count(&mut self) -> Result<usize, &'static str> {
         let count = usize::try_from(self.u32()?).map_err(|_| "sidecar-corrupt")?;
         if count > self.0.len() {
             return Err("sidecar-corrupt");

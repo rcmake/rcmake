@@ -266,6 +266,422 @@ fn python_receipts_replay_and_miss_on_pyvenv_and_pythonpath() -> TestResult {
     Ok(())
 }
 
+/// An `execute_process` of `snippet` in the working directory `dir`.
+fn python_in(dir: &str, snippet: &str) -> String {
+    format!(
+        "execute_process(COMMAND python3.12 -c \"{snippet}\" WORKING_DIRECTORY {dir} \
+         OUTPUT_VARIABLE OUT RESULT_VARIABLE RV)\n"
+    )
+}
+
+#[test]
+fn python_receipts_share_build_directories_and_miss_on_an_importable_entry() -> TestResult {
+    let mut fixture = python_fixture()?;
+    for dir in ["/work/b1", "/work/b2", "/work/b3", "/work/b4"] {
+        fixture.host.create_dir_all(Path::new(dir))?;
+    }
+    let version = "import sys; print(sys.version)";
+    assert_eq!(
+        fixture.run(&python_in("/work/b1", version))?,
+        ("3.12.1".into(), 1, 1)
+    );
+    // Another build directory with entries that Python cannot import, and other
+    // shell session variables, share the receipt.
+    fixture
+        .host
+        .seed_file(Path::new("/work/b2/CMakeCache.txt"), b"")?;
+    fixture.host.env_set(b"PWD", Some(b"/somewhere/else"));
+    fixture.host.env_set(b"OLDPWD", Some(b"/old"));
+    fixture.host.env_set(b"SHLVL", Some(b"3"));
+    assert_eq!(
+        fixture.run(&python_in("/work/b2", version))?,
+        ("3.12.1".into(), 0, 0)
+    );
+    // A module that can shadow an import gives another key.
+    fixture.host.seed_file(Path::new("/work/b2/sys.py"), b"")?;
+    assert_eq!(fixture.run(&python_in("/work/b2", version))?.1, 1);
+    fixture.host.seed_file(Path::new("/work/b3/foo.so"), b"")?;
+    assert_eq!(fixture.run(&python_in("/work/b3", version))?.1, 1);
+    // A package directory without `__init__.py` that the snippet does not name
+    // keeps the key free of the directory, but one that it names binds it.
+    fixture
+        .host
+        .create_dir_all(Path::new("/work/b1/CMakeFiles"))?;
+    fixture
+        .host
+        .create_dir_all(Path::new("/work/b4/CMakeFiles"))?;
+    assert_eq!(fixture.run(&python_in("/work/b1", version))?.1, 1);
+    assert_eq!(fixture.run(&python_in("/work/b4", version))?.1, 0);
+    let named = "import CMakeFiles; print(sys.version)";
+    assert_eq!(fixture.run(&python_in("/work/b1", named))?.1, 1);
+    assert_eq!(fixture.run(&python_in("/work/b1", named))?.1, 0);
+    assert_eq!(fixture.run(&python_in("/work/b4", named))?.1, 1);
+    Ok(())
+}
+
+#[test]
+fn python_snippets_that_read_the_location_bind_the_directory_and_environment() -> TestResult {
+    let mut fixture = python_fixture()?;
+    for dir in ["/work/b1", "/work/b2"] {
+        fixture.host.create_dir_all(Path::new(dir))?;
+    }
+    for snippet in [
+        "import os; print(os.getcwd())",
+        "import os; print(os.environ.get('PWD'))",
+        "import posixpath; print(posixpath.abspath('x'))",
+    ] {
+        assert_eq!(
+            fixture.run(&python_in("/work/b1", snippet))?.1,
+            1,
+            "{snippet}"
+        );
+        assert_eq!(
+            fixture.run(&python_in("/work/b1", snippet))?.1,
+            0,
+            "{snippet}"
+        );
+        // Another working directory misses.
+        assert_eq!(
+            fixture.run(&python_in("/work/b2", snippet))?.1,
+            1,
+            "{snippet}"
+        );
+        // So does another value of a shell session variable.
+        fixture.host.env_set(b"OLDPWD", Some(snippet.as_bytes()));
+        assert_eq!(
+            fixture.run(&python_in("/work/b1", snippet))?.1,
+            1,
+            "{snippet}"
+        );
+    }
+    assert!(super::python_location_names(&["-V".into()]).is_some());
+    assert!(
+        super::python_location_names(&["-c".into(), "import os; os.getcwdb()".into()]).is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn links_into_a_versioned_keg_stamp_the_link_and_read_the_keg_tree() -> TestResult {
+    use rcmake_store::{InputStamp, TreePolicy};
+
+    let host = PureHost::default();
+    let keg = Path::new("/opt/homebrew/Cellar/numpy/2.3.4_1");
+    let site = Path::new("/opt/homebrew/lib/python3.12/site-packages");
+    host.create_dir_all(site)?;
+    for index in 0..8 {
+        let file = keg.join(format!("lib/python3.12/site-packages/m{index}.py"));
+        host.seed_file(&file, b"module")?;
+        host.symlink(
+            Path::new(&format!(
+                "../../../Cellar/numpy/2.3.4_1/lib/python3.12/site-packages/m{index}.py"
+            )),
+            &site.join(format!("m{index}.py")),
+        )?;
+    }
+    host.seed_file(Path::new("/opt/homebrew/mutable.py"), b"m")?;
+    host.symlink(Path::new("../../../mutable.py"), &site.join("mutable.py"))?;
+    let mut profile = rcmake_host::sandbox::SeatbeltProfile::new();
+    let mut stamps = Vec::new();
+    let mut budget = super::ModuleBudget {
+        entries: super::MAX_MODULE_ENTRIES,
+        bytes: super::MAX_MODULE_BYTES,
+    };
+    let memo = rcmake_store::TraceMemo::default();
+    super::allow_module_tree(
+        &host,
+        &memo,
+        site,
+        Path::new("/opt/py/3.12.1"),
+        &mut profile,
+        &mut stamps,
+        &mut budget,
+    )
+    .ok_or("no module tree")?;
+    let rendered = profile.render();
+    // One read tree for the keg, and no rule for each file in it.
+    assert!(
+        rendered.contains("(subpath \"/opt/homebrew/Cellar/numpy/2.3.4_1\")"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("m3.py"), "{rendered}");
+    // The link outside a keg keeps its file rule and its content stamp.
+    assert!(rendered.contains("/opt/homebrew/mutable.py"), "{rendered}");
+    let links = stamps
+        .iter()
+        .filter(|stamp| {
+            matches!(
+                stamp,
+                InputStamp::TreeListing {
+                    policy: TreePolicy::RootLink,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(links, 8);
+    assert!(stamps.iter().any(|stamp| matches!(stamp,
+        InputStamp::DirEntries { path, .. } if path == keg)));
+    let hashed: Vec<&Path> = stamps
+        .iter()
+        .filter_map(|stamp| match stamp {
+            InputStamp::FileHash { path, .. } => Some(path.as_path()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(hashed, [site.join("mutable.py").as_path()]);
+    // The stamps hold now, and a new link target misses.
+    assert_eq!(
+        rcmake_store::verify_trace(&host, &stamps),
+        rcmake_store::VerifyOutcome::Hit
+    );
+    host.remove_file(&site.join("m3.py"))?;
+    host.symlink(Path::new("../../../mutable.py"), &site.join("m3.py"))?;
+    assert_ne!(
+        rcmake_store::verify_trace(&host, &stamps),
+        rcmake_store::VerifyOutcome::Hit
+    );
+
+    assert_eq!(
+        super::versioned_keg(Path::new("/usr/local/Cellar/git/2.55.0/bin/git")),
+        Some(Path::new("/usr/local/Cellar/git/2.55.0").to_path_buf())
+    );
+    for unversioned in [
+        "/opt/homebrew/Cellar/git/HEAD-1234/bin/git",
+        "/opt/homebrew/Cellar/git/2.55.0",
+        "/opt/homebrew/lib/git",
+    ] {
+        assert_eq!(
+            super::versioned_keg(Path::new(unversioned)),
+            None,
+            "{unversioned}"
+        );
+    }
+    Ok(())
+}
+
+/// A `python3.12 -c` request in `cwd`.
+fn python_request(host: &PureHost, cwd: &str) -> rcmake_host::RunRequest {
+    rcmake_host::RunRequest {
+        pipeline: vec![rcmake_host::CommandSpec {
+            program: PY.into(),
+            args: vec!["-c".into(), "import sys; print(sys.version)".into()],
+        }],
+        cwd: cwd.into(),
+        env: host.env_all(),
+        stdin: rcmake_host::Input::Null,
+        stdout: rcmake_host::Output::Capture,
+        stderr: rcmake_host::Output::Capture,
+        timeout: None,
+        tee: false,
+        default_error_mode: false,
+    }
+}
+
+#[test]
+fn python_import_plans_forbid_the_working_directory_and_need_its_listing() -> TestResult {
+    let fixture = python_fixture()?;
+    let host = fixture.host.as_ref();
+    host.create_dir_all(Path::new("/work/real"))?;
+    host.symlink(Path::new("/work/real"), Path::new("/work/link"))?;
+    let program = super::Program {
+        found: PY.into(),
+        canonical: PY.into(),
+        missing: Vec::new(),
+    };
+    let memo = rcmake_store::TraceMemo::default();
+    let request = python_request(host, "/work/link");
+    let [command] = request.pipeline.as_slice() else {
+        return Err("no command".into());
+    };
+    let location = super::Location::of(host, &super::Family::Python, &request, &command.args);
+    assert!(matches!(
+        location,
+        super::Location::Imports {
+            imports: Some(_),
+            ..
+        }
+    ));
+    let plan = super::python_plan(host, &memo, &program, &request, &location).ok_or("no plan")?;
+    // Both spellings of the working directory decline a receipt.
+    assert!(plan.forbidden.contains(&b"/work/link".to_vec()));
+    assert!(plan.forbidden.contains(&b"/work/real".to_vec()));
+
+    // A working directory that cannot be listed gets no plan.
+    let unlisted = super::Location::Imports {
+        cwd: "/work/link".into(),
+        imports: None,
+        named: false,
+    };
+    assert!(super::python_plan(host, &memo, &program, &request, &unlisted).is_none());
+    assert!(super::python_imports(host, Path::new("/work/absent")).is_none());
+    Ok(())
+}
+
+#[test]
+fn python_output_with_the_working_directory_never_replays() -> TestResult {
+    // The snippet reads the working directory in a way that the snippet rules
+    // cannot see, such as `site.makepath('.')`.
+    let mut fixture = Fixture::new(Arc::new(|_, program, _, _| {
+        if program.ends_with("python3.12") {
+            ok(b"/work/real\n")
+        } else {
+            killed()
+        }
+    }))?;
+    fixture.program(PY)?;
+    fixture
+        .host
+        .seed_file(Path::new("/opt/py/3.12.1/lib/python3.12/os.py"), b"")?;
+    fixture.host.create_dir_all(Path::new("/work/real"))?;
+    fixture
+        .host
+        .symlink(Path::new("/work/real"), Path::new("/work/link"))?;
+    // The working directory is a link, and the output names its target. The
+    // first run certifies and declines. The second run is live only.
+    let version = python_in("/work/link", "import sys; print(sys.version)");
+    assert_eq!(fixture.run(&version)?.1, 1);
+    let (out, live, sandboxed) = fixture.run(&version)?;
+    assert_eq!(
+        (out.as_slice(), live, sandboxed),
+        (&b"/work/real\n"[..], 1, 0)
+    );
+    Ok(())
+}
+
+#[test]
+fn python_imports_list_distribution_metadata_and_eggs() {
+    let entry = |name: &str, kind| rcmake_host::DirEntry {
+        name: name.into(),
+        kind,
+    };
+    for importable in [
+        entry("foo-1.0.dist-info", rcmake_host::FileKind::Dir),
+        entry("foo-1.0.egg-info", rcmake_host::FileKind::Dir),
+        entry("foo-1.0.egg-info", rcmake_host::FileKind::File),
+        entry("foo-1.0-py3.12.egg", rcmake_host::FileKind::File),
+        entry("foo-1.0-py3.12.egg", rcmake_host::FileKind::Dir),
+    ] {
+        assert!(
+            super::python_importable(&importable),
+            "{:?}",
+            importable.name
+        );
+    }
+    for other in [
+        entry("CMakeCache.txt", rcmake_host::FileKind::File),
+        entry("foo-1.0.tar.gz", rcmake_host::FileKind::File),
+        entry("build.ninja", rcmake_host::FileKind::File),
+    ] {
+        assert!(!super::python_importable(&other), "{:?}", other.name);
+    }
+}
+
+#[test]
+fn a_new_install_receipt_of_a_collapsed_keg_misses() -> TestResult {
+    let host = PureHost::default();
+    let keg = Path::new("/opt/homebrew/Cellar/numpy/2.3.4");
+    let site = Path::new("/opt/homebrew/lib/python3.12/site-packages");
+    host.create_dir_all(site)?;
+    host.seed_file(&keg.join("lib/python3.12/site-packages/m.py"), b"module")?;
+    host.seed_file(&keg.join("INSTALL_RECEIPT.json"), b"{\"time\":1}")?;
+    host.symlink(
+        Path::new("../../../Cellar/numpy/2.3.4/lib/python3.12/site-packages/m.py"),
+        &site.join("m.py"),
+    )?;
+    let mut profile = rcmake_host::sandbox::SeatbeltProfile::new();
+    let mut stamps = Vec::new();
+    let mut budget = super::ModuleBudget {
+        entries: super::MAX_MODULE_ENTRIES,
+        bytes: super::MAX_MODULE_BYTES,
+    };
+    let memo = rcmake_store::TraceMemo::default();
+    super::allow_module_tree(
+        &host,
+        &memo,
+        site,
+        Path::new("/opt/py/3.12.1"),
+        &mut profile,
+        &mut stamps,
+        &mut budget,
+    )
+    .ok_or("no module tree")?;
+    assert_eq!(
+        rcmake_store::verify_trace(&host, &stamps),
+        rcmake_store::VerifyOutcome::Hit
+    );
+    // `brew reinstall` of the same version writes a new receipt file only.
+    host.seed_file(&keg.join("INSTALL_RECEIPT.json"), b"{\"time\":2}")?;
+    assert_ne!(
+        rcmake_store::verify_trace(&host, &stamps),
+        rcmake_store::VerifyOutcome::Hit
+    );
+    Ok(())
+}
+
+#[test]
+fn a_cold_miss_returns_the_live_result_and_certifies_in_the_background() -> TestResult {
+    use std::sync::{Condvar, Mutex, PoisonError};
+
+    // Each sandboxed run waits until the test opens `gate`.
+    let gate = Arc::new((Mutex::new(true), Condvar::new()));
+    let inner = python_behavior();
+    let wait = Arc::clone(&gate);
+    let mut fixture = Fixture::new(Arc::new(move |host, program, args, sandbox| {
+        if sandbox.is_some() {
+            let (open, changed) = &*wait;
+            let mut open = open.lock().unwrap_or_else(PoisonError::into_inner);
+            while !*open {
+                open = changed.wait(open).unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+        inner(host, program, args, sandbox)
+    }))?;
+    fixture.program(PY)?;
+    fixture
+        .host
+        .seed_file(Path::new("/opt/py/3.12.1/lib/python3.12/os.py"), b"")?;
+    let runtime = fixture
+        .interp
+        .cx()
+        .session_data::<Arc<ProbeRuntime>>()
+        .cloned()
+        .ok_or("no probe runtime")?;
+    let certifier = runtime.certifier();
+    certifier.set_foreground(false);
+    let set_gate = |value: bool| {
+        let (open, changed) = &*gate;
+        *open.lock().unwrap_or_else(PoisonError::into_inner) = value;
+        changed.notify_all();
+    };
+
+    // The live result returns, and the background thread stores the receipt.
+    assert_eq!(fixture.run(PYTHON)?.0, BString::from("3.12.1"));
+    certifier.join();
+    assert_eq!(fixture.sandboxed.load(Ordering::Relaxed), 1);
+    assert_eq!(fixture.run(PYTHON)?, ("3.12.1".into(), 0, 0));
+
+    // The end of the configure does not wait for a sandboxed run. The running
+    // certification and the queued one store nothing.
+    set_gate(false);
+    let first = python_in("/work", "import sys; print(sys.prefix)");
+    let second = python_in("/work", "import sys; print(sys.platform)");
+    assert_eq!(fixture.run(&first)?.1, 1);
+    assert_eq!(fixture.run(&second)?.1, 1);
+    certifier.finish(std::time::Duration::ZERO);
+    set_gate(true);
+    certifier.set_foreground(true);
+    for script in [&first, &second] {
+        assert_eq!(fixture.run(script)?.1, 1);
+        assert_eq!(
+            fixture.run(script)?.1,
+            1,
+            "a stopped certifier stored a receipt"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn an_edit_of_a_module_in_pythonpath_misses_and_shows_the_new_output() -> TestResult {
     let mut fixture = python_fixture()?;
@@ -499,7 +915,13 @@ fn git_profiles_allow_only_stamped_repository_files() -> TestResult {
         tee: false,
         default_error_mode: false,
     };
-    let plan = super::git_plan(fixture.host.as_ref(), &program, &request).ok_or("no plan")?;
+    let plan = super::git_plan(
+        fixture.host.as_ref(),
+        &rcmake_store::TraceMemo::default(),
+        &program,
+        &request,
+    )
+    .ok_or("no plan")?;
     let profile = plan.profile.render();
     for allowed in [
         "(literal \"/work/repo/.git/config\")",
@@ -546,7 +968,15 @@ fn git_profiles_allow_only_stamped_repository_files() -> TestResult {
     fixture
         .host
         .create_dir_all(Path::new("/work/repo/.git/reftable"))?;
-    assert!(super::git_plan(fixture.host.as_ref(), &program, &request).is_none());
+    assert!(
+        super::git_plan(
+            fixture.host.as_ref(),
+            &rcmake_store::TraceMemo::default(),
+            &program,
+            &request
+        )
+        .is_none()
+    );
     Ok(())
 }
 

@@ -210,10 +210,14 @@ pub(in crate::configure) struct ProbeRuntime {
     wrapper: Mutex<wrapper::WrapperState>,
     /// Counts of wrapper speculation.
     wrapper_stats: wrapper::WrapperStats,
+    /// The certifying runs of process receipts. Unit tests certify in the
+    /// foreground, so that a receipt exists when the query returns.
+    certifier: super::cache::receipts::Certifier,
 }
 
 impl Drop for ProbeRuntime {
     fn drop(&mut self) {
+        self.certifier.finish(std::time::Duration::ZERO);
         self.cancel_prefetch();
         // Cancel the publisher first so queued store writes stop immediately before waiting
         // for speculative lookahead workers to join.
@@ -332,6 +336,7 @@ impl ProbeRuntime {
             stats,
             wrapper: Mutex::default(),
             wrapper_stats: wrapper::WrapperStats::default(),
+            certifier: super::cache::receipts::Certifier::new(cfg!(test)),
         })
     }
 
@@ -359,6 +364,11 @@ impl ProbeRuntime {
     /// Return the session memo for file digests and search listings.
     pub(in crate::configure) fn trace_memo(&self) -> &Arc<TraceMemo> {
         &self.cache.memo
+    }
+
+    /// Return the certifier of process receipts.
+    pub(in crate::configure) fn certifier(&self) -> &super::cache::receipts::Certifier {
+        &self.certifier
     }
 
     /// Return the unwrapped live host for fresh validation outside any `MemoHost`.
@@ -907,9 +917,12 @@ impl PreparedProbe {
         // BEFORE checking the store, avoiding both TOCTOU races and redundant lookups.
         let _ = runtime.wait_for_publish(key);
         let gen_before = runtime.store_generation();
-        let result = runtime
-            .cache
-            .lookup_for_probe(host, &runtime.store, &self.recipe, need_artifact)
+        let stored =
+            runtime
+                .cache
+                .lookup_for_probe(host, &runtime.store, &self.recipe, need_artifact);
+        runtime.note_foreground_lookup(stored.is_some());
+        let result = stored
             .or_else(|| {
                 let queue = runtime.probe_queue()?;
                 match queue.take(key) {

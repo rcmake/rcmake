@@ -323,6 +323,10 @@ pub(super) struct WrapperState {
     generation: u64,
     /// The last foreground probe was not predicted, so the next call return refills.
     force_refill: bool,
+    /// The last foreground probe missed the persistent store. A shadow runs only
+    /// after such a probe: after a store hit, the next probes are most likely
+    /// stored too, so a shadow would cost time and memory and save nothing.
+    store_missed: bool,
     /// Planned (`true`) and foreground (`false`) probe keys in order.
     #[cfg(test)]
     pub(super) trail: Vec<(bool, Digest)>,
@@ -373,6 +377,15 @@ impl ProbeRuntime {
         drop(state);
         self.retire(&stale);
         false
+    }
+
+    /// Note whether the persistent store had the result of the last foreground
+    /// probe.
+    pub(super) fn note_foreground_lookup(&self, stored: bool) {
+        self.wrapper
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .store_missed = !stored;
     }
 
     /// Note that a predicted foreground probe took its result from the pool.
@@ -454,6 +467,9 @@ fn speculate(runtime: &Arc<ProbeRuntime>, cx: &mut Cx<'_>, frame: &CallSiteFrame
             .wrapper
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if !state.store_missed {
+            return;
+        }
         if !state.force_refill && state.predicted.len().saturating_mul(2) >= window {
             return;
         }

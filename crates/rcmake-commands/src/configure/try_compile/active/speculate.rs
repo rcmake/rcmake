@@ -288,6 +288,13 @@ impl ProbeRuntime {
     }
 
     pub(in crate::configure) fn finish_pool(&self, complete: bool) {
+        // A cold configure never waits for the sandbox: the certifier drops its
+        // queue and waits only a short time for the running certification.
+        self.certifier().finish(if complete {
+            super::super::cache::receipts::DRAIN_LIMIT
+        } else {
+            std::time::Duration::ZERO
+        });
         self.cancel_prefetch();
         if !complete {
             // Cancel queued store publication FIRST on failure so writes stop immediately

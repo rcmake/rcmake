@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::Mutex;
+use std::sync::mpsc;
 
 use rcmake_base::BString;
 
@@ -85,18 +85,18 @@ pub(super) fn ordinary_tree(
             {
                 return Err(HostError::unsupported("Invalid search directory entry."));
             }
-            let path = directory.join(&name);
-            if !excluded.is_empty() && excluded.contains(relative.join(name).as_path()) {
+            if !excluded.is_empty() && excluded.contains(relative.join(&name).as_path()) {
                 continue;
             }
             match entry.kind {
                 FileKind::File => key.field(3, &entry.name),
                 FileKind::Dir => {
                     key.field(4, &entry.name);
-                    directories.push((path, depth + 1));
+                    directories.push((directory.join(&name), depth + 1));
                 }
                 FileKind::Symlink => {
                     confined = false;
+                    let path = directory.join(&name);
                     key.field(5, &entry.name);
                     key.field(6, host.read_link(&path)?.as_os_str().as_encoded_bytes());
                     match host.metadata(&path, Follow::Yes) {
@@ -464,14 +464,14 @@ fn list_sdk_dir(host: &dyn Host, canonical: &Path, directory: &Path) -> HostResu
                 stamp: None,
             });
         }
-        let child = directory.join(name);
         match entry.kind {
             FileKind::File => parsed.push(SdkEntry::File(entry.name.clone())),
             FileKind::Dir => parsed.push(SdkEntry::Dir {
                 name: entry.name.clone(),
-                child,
+                child: directory.join(name),
             }),
             FileKind::Symlink => {
+                let child = directory.join(name);
                 let target = match host.read_link(&child) {
                     Ok(target) => target,
                     Err(error) => {
@@ -563,6 +563,20 @@ fn list_sdk_dir(host: &dyn Host, canonical: &Path, directory: &Path) -> HostResu
     })
 }
 
+/// The directories of one depth that the walk threads share.
+#[cfg(not(target_arch = "wasm32"))]
+struct SdkWave {
+    dirs: Vec<PathBuf>,
+    next: AtomicUsize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+type SdkListings = Vec<(PathBuf, HostResult<SdkDirSnapshot>)>;
+
+/// One wave for a helper thread, and the channel for its listings.
+#[cfg(not(target_arch = "wasm32"))]
+type SdkJob = (Arc<SdkWave>, mpsc::Sender<SdkListings>);
+
 #[cfg(not(target_arch = "wasm32"))]
 fn prefetch_sdk_graph(
     host: &dyn Host,
@@ -572,87 +586,106 @@ fn prefetch_sdk_graph(
     cancel: Option<&CancelCheck<'_>>,
 ) -> HashMap<PathBuf, HostResult<SdkDirSnapshot>> {
     let cancelled = || cancel.is_some_and(CancelCheck::is_cancelled);
+    // List the directories of a wave that no other thread claimed.
+    let list = |wave: &SdkWave| {
+        let mut listings = SdkListings::new();
+        while !cancelled() {
+            let Some(dir) = wave.dirs.get(wave.next.fetch_add(1, Ordering::Relaxed)) else {
+                break;
+            };
+            listings.push((dir.clone(), read_sdk_dir(host, canonical, dir, stamp)));
+        }
+        listings
+    };
     let mut prefetched = HashMap::new();
     let mut seen = BTreeSet::from([canonical.to_owned()]);
     let mut frontier = vec![canonical.to_owned()];
     let mut budget = 65_536_usize;
 
-    for _depth in 0..=32 {
-        if frontier.is_empty() || cancelled() {
-            break;
-        }
-        let wave: Vec<(PathBuf, HostResult<SdkDirSnapshot>)> = if frontier.len() <= 2 {
-            frontier
-                .iter()
-                .map(|dir| (dir.clone(), read_sdk_dir(host, canonical, dir, stamp)))
-                .collect()
-        } else {
-            let next = AtomicUsize::new(0);
-            let out = Mutex::new(Vec::with_capacity(frontier.len()));
-            let worker_count = frontier.len().min(workers.max(1));
-            let work = || {
-                let mut local = Vec::new();
-                while !cancelled() {
-                    let idx = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(dir) = frontier.get(idx) else {
-                        break;
-                    };
-                    local.push((dir.clone(), read_sdk_dir(host, canonical, dir, stamp)));
-                }
-                if let Ok(mut guard) = out.lock() {
-                    guard.extend(local);
-                }
+    std::thread::scope(|scope| {
+        // The helpers stay for the whole walk, so that a deep tree does not
+        // start new threads at each depth. They stop when `helpers` drops.
+        let mut helpers: Vec<mpsc::Sender<SdkJob>> = Vec::new();
+        let mut handles = Vec::new();
+        for _depth in 0..=32 {
+            if frontier.is_empty() || cancelled() {
+                break;
+            }
+            // This thread also lists, so it needs one helper less.
+            let wanted = if frontier.len() <= 2 {
+                0
+            } else {
+                frontier.len().min(workers.max(1)) - 1
             };
-            std::thread::scope(|scope| {
-                let mut handles = Vec::with_capacity(worker_count.saturating_sub(1));
-                for _ in 1..worker_count {
-                    if let Ok(handle) = std::thread::Builder::new().spawn_scoped(scope, work) {
-                        handles.push(handle);
+            while helpers.len() < wanted {
+                let (jobs, inbox) = mpsc::channel::<SdkJob>();
+                let list = &list;
+                let helper = move || {
+                    for (wave, done) in inbox {
+                        // A send fails only after the walk stopped.
+                        let _ = done.send(list(&wave));
                     }
-                }
-                work();
-                for handle in handles {
-                    let _ = handle.join();
-                }
+                };
+                let Ok(handle) = std::thread::Builder::new().spawn_scoped(scope, helper) else {
+                    break;
+                };
+                helpers.push(jobs);
+                handles.push(handle);
+            }
+            let wave = Arc::new(SdkWave {
+                dirs: std::mem::take(&mut frontier),
+                next: AtomicUsize::new(0),
             });
-            out.into_inner()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        };
+            // Each job owns a sender. Thus the receive loop ends even if a
+            // helper stops early. The walk reads a missing directory again.
+            let (done, results) = mpsc::channel();
+            for jobs in helpers.iter().take(wanted) {
+                let _ = jobs.send((Arc::clone(&wave), done.clone()));
+            }
+            drop(done);
+            let mut listings = list(&wave);
+            listings.extend(results.into_iter().flatten());
 
-        let mut next_frontier = Vec::new();
-        let mut exhausted = false;
-        for (dir, result) in wave {
-            if let Ok(snapshot) = &result {
-                if let Some(left) = budget.checked_sub(snapshot.entry_count) {
-                    budget = left;
-                    if let Ok(entries) = &snapshot.entries {
-                        for entry in entries {
-                            match entry {
-                                SdkEntry::Dir { child, .. } if seen.insert(child.clone()) => {
-                                    next_frontier.push(child.clone());
+            let mut next_frontier = Vec::new();
+            let mut exhausted = false;
+            for (dir, result) in listings {
+                if let Ok(snapshot) = &result {
+                    if let Some(left) = budget.checked_sub(snapshot.entry_count) {
+                        budget = left;
+                        if let Ok(entries) = &snapshot.entries {
+                            for entry in entries {
+                                match entry {
+                                    SdkEntry::Dir { child, .. } if seen.insert(child.clone()) => {
+                                        next_frontier.push(child.clone());
+                                    }
+                                    SdkEntry::SymlinkResolved {
+                                        resolved,
+                                        kind: FileKind::Dir,
+                                        ..
+                                    } if seen.insert(resolved.clone()) => {
+                                        next_frontier.push(resolved.clone());
+                                    }
+                                    _ => {}
                                 }
-                                SdkEntry::SymlinkResolved {
-                                    resolved,
-                                    kind: FileKind::Dir,
-                                    ..
-                                } if seen.insert(resolved.clone()) => {
-                                    next_frontier.push(resolved.clone());
-                                }
-                                _ => {}
                             }
                         }
+                    } else {
+                        exhausted = true;
                     }
-                } else {
-                    exhausted = true;
                 }
+                prefetched.insert(dir, result);
             }
-            prefetched.insert(dir, result);
+            if exhausted {
+                break;
+            }
+            frontier = next_frontier;
         }
-        if exhausted {
-            break;
+        drop(helpers);
+        for handle in handles {
+            // A helper panic loses only prefetched listings.
+            let _ = handle.join();
         }
-        frontier = next_frontier;
-    }
+    });
     prefetched
 }
 
@@ -936,5 +969,140 @@ mod exclusion_tests {
         // A `..` in an excluded path cannot hide a subtree by spelling.
         let escaped = TreePolicy::Excluding(vec![root.join("CMakeFiles/../CMakeFiles/CMakeTmp")]);
         assert!(!escaped.covers(root, &root.join("config.h")));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod walk_tests {
+    use std::sync::Mutex;
+    use std::thread::ThreadId;
+    use std::time::Duration;
+
+    use rcmake_host::{FileLockGuard, FileTime, PureHost, WriteMode};
+
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// Record each thread that lists a directory.
+    struct ListingThreadHost {
+        base: PureHost,
+        threads: Mutex<Vec<ThreadId>>,
+    }
+
+    impl Host for ListingThreadHost {
+        fn read_dir(&self, p: &Path) -> HostResult<Vec<rcmake_host::DirEntry>> {
+            let id = std::thread::current().id();
+            let mut threads = self
+                .threads
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !threads.contains(&id) {
+                threads.push(id);
+            }
+            drop(threads);
+            // Give the other workers time to claim a directory.
+            std::thread::sleep(Duration::from_millis(1));
+            self.base.read_dir(p)
+        }
+
+        rcmake_host::forward_host!(@ base, read);
+        rcmake_host::forward_host!(@ base, read_with_origin);
+        rcmake_host::forward_host!(@ base, read_chunks);
+        rcmake_host::forward_host!(@method base, metadata(p: &Path, follow: Follow) -> HostResult<Metadata>);
+        rcmake_host::forward_host!(@method base, metadata_fresh(p: &Path, follow: Follow) -> HostResult<Metadata>);
+        rcmake_host::forward_host!(@method base, write(p: &Path, data: &[u8], mode: WriteMode) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, create_dir_all(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, create_private_dir(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, remove_file(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, remove_dir(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, remove_dir_all(p: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, rename(from: &Path, to: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, rename_noreplace(from: &Path, to: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, lock_file(path: &Path, timeout: Option<Duration>) -> HostResult<Box<dyn FileLockGuard>>);
+        rcmake_host::forward_host!(@method base, copy_file(from: &Path, to: &Path, opts: rcmake_host::CopyOptions) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, symlink(target: &Path, link: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, hard_link(src: &Path, dst: &Path) -> HostResult<()>);
+        rcmake_host::forward_host!(@ base, read_link);
+        rcmake_host::forward_host!(@method base, canonicalize(p: &Path) -> HostResult<PathBuf>);
+        rcmake_host::forward_host!(@method base, canonicalize_fresh(p: &Path) -> HostResult<PathBuf>);
+        rcmake_host::forward_host!(@method base, set_permissions(p: &Path, mode: u32) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, set_times(p: &Path, atime: Option<FileTime>, mtime: Option<FileTime>) -> HostResult<()>);
+        rcmake_host::forward_host!(@method base, set_symlink_times(path: &Path, atime: Option<FileTime>, mtime: Option<FileTime>) -> HostResult<()>);
+        rcmake_host::forward_host!(@ base, open_read);
+        rcmake_host::forward_host!(@ base, scratch_file);
+        rcmake_host::forward_host!(@ base, scratch_file_in);
+        rcmake_host::forward_host!(@method base, write_from(path: &Path, mode: WriteMode, input: &mut dyn std::io::Read, len: u64) -> HostResult<()>);
+        rcmake_host::forward_host!(base, env, process, services);
+    }
+
+    /// Each level has more than two directories, so each level uses the workers.
+    fn deep_wide_tree(host: &PureHost, root: &Path) -> HostResult<()> {
+        for branch in 0..8 {
+            let mut dir = root.join(format!("branch{branch}"));
+            for level in 0..12 {
+                dir.push(format!("level{level}"));
+                host.create_dir_all(&dir)?;
+                host.seed_file(&dir.join("header.h"), b"")?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn one_sdk_walk_reuses_a_bounded_set_of_threads() -> TestResult {
+        let host = ListingThreadHost {
+            base: PureHost::default(),
+            threads: Mutex::default(),
+        };
+        let root = Path::new("/sdk");
+        deep_wide_tree(&host.base, root)?;
+        for workers in [1, BACKGROUND_WORKERS, FOREGROUND_WORKERS] {
+            host.threads.lock().map_err(|_| "lock")?.clear();
+            let digest = sdk_graph(&host, root, None, workers, None, |_, _| {})?;
+            let used = host.threads.lock().map_err(|_| "lock")?.len();
+            assert!(used <= workers, "{used} threads for {workers} workers");
+            assert_eq!(digest, sdk_graph_digest(&host.base, root)?);
+        }
+        Ok(())
+    }
+
+    /// The digests are cache keys. A change to the walk must not change them.
+    #[test]
+    fn tree_digests_keep_their_recorded_values() -> TestResult {
+        let host = PureHost::default();
+        let root = Path::new("/golden");
+        for dir in ["b/inner", "a", "c/deeper/deepest", "skip"] {
+            host.create_dir_all(&root.join(dir))?;
+        }
+        for file in [
+            "z.h",
+            "a/one.h",
+            "b/two.h",
+            "b/inner/three.h",
+            "c/deeper/deepest/four.h",
+            "skip/five.h",
+        ] {
+            host.seed_file(&root.join(file), b"")?;
+        }
+        host.symlink(Path::new("z.h"), &root.join("link-file"))?;
+        host.symlink(Path::new("nowhere"), &root.join("link-missing"))?;
+        let ordinary = tree_listing_digest(&host, root)?;
+        let excluding = ordinary_tree(&host, root, &[root.join("skip")])?.0;
+        host.symlink(Path::new("../a"), &root.join("b/link-dir"))?;
+        let mut links = Vec::new();
+        let sdk = sdk_graph(&host, root, None, FOREGROUND_WORKERS, None, |link, _| {
+            links.push(link);
+        })?;
+        assert_eq!(
+            [ordinary, excluding, sdk].map(Digest::to_hex),
+            [
+                "bfa54533d4efda648c5fef8d754bf7cab3fca74f51ab4a8677eac9f4a3058a0f",
+                "988e5bf2bfa5df5715a79dcc46754b5acb1fed261dc8ae85111448d480adeec1",
+                "9329d438876b0aee9cb1f8f5e5052ac777261a68d86bcaabdbcc767d4cf974e7",
+            ]
+        );
+        assert_eq!(links, [root.join("link-missing"), root.join("b/link-dir")]);
+        Ok(())
     }
 }
