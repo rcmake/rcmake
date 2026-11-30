@@ -33,6 +33,7 @@ impl Interp {
     }
 
     pub(crate) fn record_guarded_var_read(&self, name: &[u8]) {
+        self.note_usage_read(name);
         let Some(guard) = &self.non_stock_var_guard else {
             return;
         };

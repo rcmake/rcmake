@@ -198,6 +198,7 @@ impl Interp {
         if let Some(old) = self.lookup_command(&lower) {
             self.scripted.insert(cat(&[b"_", &lower]), old);
         }
+        self.note_usage_callable_defined(&lower);
         self.scripted.insert(lower, Command::User(cmd));
         true
     }
@@ -466,6 +467,11 @@ impl Interp {
         out: &mut Vec<ExpandedArg>,
     ) -> Result<(), CmdError> {
         out.clear();
+        // Condition and loop arguments, such as `if(${${name}})`, come here
+        // without `exec_command`, so record dynamic references here.
+        if self.usage.is_some() {
+            self.note_usage_raw(b"", args);
+        }
         let expand = self.frontend.expand;
         let mut failed = false;
         let mut budget = self.argument_budget();
@@ -624,6 +630,13 @@ impl Interp {
             self.unknown_command(&cmd.name);
             return Err(CmdError::Reported);
         };
+        // `expand_into_buf` records nested references. Commands that expand their
+        // own arguments, and `cmake_language(EVAL)`, are recorded here.
+        if self.usage.is_some()
+            && (matches!(command, Command::Builtin(_, _, true)) || lower == b"cmake_language")
+        {
+            self.note_usage_raw(lower, &cmd.args);
+        }
         if matches!(command, Command::Builtin(_, _, true)) {
             return self.invoke(lower, command, &[]);
         }
@@ -685,6 +698,9 @@ impl Interp {
     }
 
     fn invoke(&mut self, name: &[u8], command: Command, args: &[ExpandedArg]) -> CmdResult {
+        if self.usage.is_some() {
+            self.note_usage_command(name, matches!(command, Command::User(_)), args);
+        }
         match command {
             Command::Builtin(f, flags, _) => {
                 if self.config.mode == RunMode::Script && !flags.scriptable {

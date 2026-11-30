@@ -99,6 +99,7 @@ impl PreparedConfigure {
         if prepared.wants_index()
             || !matches!(services.provenance, LedgerLevel::Off)
             || services.collect_annotations
+            || services.track_usage
             || prepared.initial_cache.is_some()
             || prepared
                 .defines
@@ -223,6 +224,7 @@ impl PreparedConfigure {
             prepared.wants_index(),
         );
         result.facts.find_traces = find_traces;
+        result.facts.usage = interp.take_usage();
         if prepared.wants_index() {
             result.facts.callables = interp
                 .callable_definitions()

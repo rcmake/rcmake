@@ -18,6 +18,14 @@ rcmake extensions
   rcmake diff-config --prepare <build-dir>...
   rcmake fmt [--check] [--diff] [--stdin [--stdin-filepath <path>]] [paths...]
   rcmake lint [--sarif] [--deny-warnings] [--list-rules] [paths...]
+  rcmake unused [-B <build-dir>] [-S <source-dir>] [--only packages|links|vars]
+                [--include-optional] [--json] [--sarif] [--deny]
+                [--color=auto|always|never]
+  rcmake graph [-B <build-dir>] [-S <source-dir>] [--target <name>] [--reverse]
+               [--format tree|dot|mermaid|json] [--config <cfg>]
+               [--no-external] [--highlight-public-bloat] [--check-headers]
+               [--cycles-only] [--depth <N>] [-o <file>]
+               [--color=auto|always|never]
   rcmake verify [--json] [--timeout <secs>] [--oracle <path>] -- <configure args>
   rcmake doctor [-B <build-dir>]
                                Show tool paths, probe cache, and build drift.

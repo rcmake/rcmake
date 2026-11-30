@@ -60,6 +60,7 @@ impl Interp {
     }
 
     pub(crate) fn record_var_write(&mut self, name: &[u8], op: VarOp, new: Option<&[u8]>) {
+        self.note_usage_write(name, op, new);
         let Some(ledger) = &mut self.var_ledger else {
             return;
         };

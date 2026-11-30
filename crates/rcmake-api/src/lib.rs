@@ -39,11 +39,13 @@ mod explain_json;
 mod explain_render;
 mod find_explain;
 mod find_trace_json;
+mod graph;
 mod index;
 mod overlay_diff;
 mod result;
 mod runner;
 pub use runner::run_configure;
+mod unused;
 mod variable_history;
 
 pub use config::{
@@ -84,6 +86,20 @@ pub use result::{
 /// Set a native stack budget around [`PreparedConfigure::evaluate`] or
 /// [`run_configure`] on a thread with a known larger stack.
 pub use rcmake_eval::stack_guard::with_budget as with_stack_budget;
-pub use rcmake_eval::{CacheDefine, CancelToken, LedgerLevel, Services, VarWrite, stack_guard};
+pub use rcmake_eval::{
+    CacheDefine, CancelToken, LedgerLevel, LocalVarWrite, PackageEffectRecord, Services, UsageSite,
+    UsageSnapshot, VarWrite, stack_guard,
+};
 
+pub use graph::{
+    BloatTier, DependencyGraph, EdgeScope, GRAPH_SCHEMA, GraphCycle, GraphEdge, GraphError,
+    GraphNode, GraphOptions, GraphRenderOptions, GraphSummary, HeaderSource, MAX_GRAPH_EDGES,
+    MAX_GRAPH_NODES, MAX_HEADER_BYTES, MAX_HEADERS_PER_TARGET, NoHeaders, PublicBloatInfo,
+    render_graph_dot, render_graph_json, render_graph_mermaid, render_graph_tree,
+};
+pub use unused::{
+    MAX_FINDINGS, MAX_SOURCE_BYTES, MAX_TOTAL_SOURCE_BYTES, SourceReader, UNUSED_SCHEMA,
+    UnusedCategory, UnusedFinding, UnusedOptions, UnusedRenderOptions, UnusedReport,
+    render_unused_json, render_unused_sarif, render_unused_terminal,
+};
 pub use variable_history::{VarLedgerSnapshot, VariableHistory};

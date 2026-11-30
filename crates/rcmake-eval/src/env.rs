@@ -186,6 +186,7 @@ impl CondEnv for Interp {
     }
 
     fn target_exists(&self, name: &[u8]) -> bool {
+        self.note_usage_target_test(name);
         self.project
             .find_target(self.current_dir_id(), name)
             .is_some()

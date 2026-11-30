@@ -109,6 +109,7 @@ impl Interp {
     /// Push a file frame (`cmListFileContext::FromListFilePath`) and a `LISTFILE_STACK`
     /// entry. Returns the previous backtrace for [`Self::pop_file_frame`].
     pub(crate) fn push_file_frame(&mut self, abs: &[u8]) -> Backtrace {
+        self.note_usage_file(abs);
         let saved = self.bt.clone();
         let file: Arc<[u8]> = Arc::from(abs);
         self.listfiles.push(Arc::clone(&file));

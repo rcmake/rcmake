@@ -169,6 +169,8 @@ pub struct EvaluationFacts {
     pub resolved_entries: Vec<ResolvedEntry>,
     /// `find_package()` records, when the services requested them.
     pub find_traces: Option<rcmake_eval::FindTraceStore>,
+    /// Package effects and project references, when `Services::track_usage` was set.
+    pub usage: Option<rcmake_eval::UsageSnapshot>,
 }
 
 /// Data produced by one configure session.

@@ -16,6 +16,7 @@ mod explain_cmd;
 mod find_package;
 mod fmt_cmd;
 mod generate;
+mod graph_cmd;
 mod help;
 mod install;
 mod instrumentation;
@@ -33,6 +34,7 @@ mod resource;
 mod sarif;
 mod stamp_check;
 mod system_information;
+mod unused_cmd;
 mod verify_cmd;
 mod workflow;
 
@@ -317,8 +319,10 @@ fn run_cmake(
             b"diff-config" => return diff_config_cmd::run(argv.first(), args, host),
             b"explain" => return explain_cmd::run(argv.first(), args, host),
             b"fmt" => return fmt_cmd::run(argv.first(), args, host),
+            b"graph" => return graph_cmd::run(argv.first(), args, host),
             b"lint" => return lint_cmd::run(argv.first(), args, host),
             b"preset" => return preset_cmd::run(args, host.as_ref()),
+            b"unused" => return unused_cmd::run(argv.first(), args, host),
             b"verify" => return verify_cmd::run(argv.first(), args, host),
             b"ctest" | b"cpack" | b"ccmake" => {
                 let (tool_name, tool) = match command.as_slice() {
@@ -1186,8 +1190,10 @@ mod tests {
             "diff-config",
             "explain",
             "fmt",
+            "graph",
             "lint",
             "preset",
+            "unused",
             "verify",
             "ccmake",
             "ctest",

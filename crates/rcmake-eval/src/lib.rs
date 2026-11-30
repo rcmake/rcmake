@@ -58,6 +58,7 @@ mod scope;
 mod services;
 mod stack;
 pub mod stack_guard;
+mod usage_track;
 mod util;
 
 #[cfg(test)]
@@ -78,6 +79,10 @@ pub use rcmake_model::Binding;
 pub use services::{
     CancelToken, FetchLockMode, HermeticMode, LedgerLevel, ProbeCacheMode, Services, Site,
     SpeedOptions,
+};
+pub use usage_track::{
+    LocalVarWrite, MAX_LOCAL_WRITES, MAX_PACKAGE_NAMES, MAX_PACKAGE_RECORDS, MAX_PROJECT_FILES,
+    MAX_USAGE_NAMES, PackageEffectRecord, UsageSite, UsageSnapshot, is_bookkeeping_var,
 };
 
 use code::Code;
@@ -591,6 +596,8 @@ pub struct Interp {
     debug_attached: bool,
     /// Arguments of the command that starts the next debugger frame.
     debug_call_args: Option<Vec<BString>>,
+    /// Usage tracker for `rcmake unused` (`Services::track_usage`).
+    usage: usage_track::UsageSlot,
 }
 
 impl Interp {
@@ -646,6 +653,7 @@ impl Interp {
             b"/Modules/",
         ]);
         project.set_root_dirs(initial_dir.clone(), initial_dir);
+        let usage = usage_track::new_slot(config.services.track_usage);
         let var_ledger = (!matches!(config.services.provenance, LedgerLevel::Off)).then(|| {
             project.set_prop_ledger(Some(Box::default()));
             VarLedger::new(config.services.provenance.clone())
@@ -731,6 +739,7 @@ impl Interp {
             debugger: None,
             debug_attached: false,
             debug_call_args: None,
+            usage,
         };
         interp.init_default_vars();
         interp

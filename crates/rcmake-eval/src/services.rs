@@ -190,6 +190,13 @@ pub struct Services {
     /// Record per-language compiler identification proofs for native drift tracking.
     /// Compatibility personas keep this `false` so build trees match CMake exactly.
     pub track_compiler_identifications: bool,
+    /// Record package effects and project references for `rcmake unused`.
+    /// The evaluator does no usage work when this is `false`.
+    pub track_usage: bool,
+    /// Record the code paths (branches) that ran, so an editor can dim the
+    /// branches that did not run. This flag is independent of `track_usage`.
+    /// No evaluator service reads it yet.
+    pub track_branches: bool,
 }
 
 /// Position of a parsed command within a listfile or virtual source.
@@ -234,5 +241,7 @@ mod tests {
         assert_eq!(services.step_budget, None);
         assert_eq!(services.find_trace, crate::FindTraceLevel::Off);
         assert!(!services.track_compiler_identifications);
+        assert!(!services.track_usage);
+        assert!(!services.track_branches);
     }
 }

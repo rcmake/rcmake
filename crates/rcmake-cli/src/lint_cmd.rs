@@ -7,15 +7,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use rcmake_base::BString;
-use rcmake_host::{discover_cmake_root, FileKind, Follow, Host, ReadRange, Stream};
+use rcmake_host::{FileKind, Follow, Host, ReadRange, Stream, discover_cmake_root};
 use rcmake_language_tools::config::ConfigCache;
 use rcmake_language_tools::discovery::{
-    discover_files_with_config, write_atomic_checked, DiscoveryLimits, FileStamp, ProjectRootCache,
+    DiscoveryLimits, FileStamp, ProjectRootCache, discover_files_with_config, write_atomic_checked,
 };
-use rcmake_language_tools::fmt::{unified_diff, DEFAULT_MAX_DIFF_BYTES};
+use rcmake_language_tools::fmt::{DEFAULT_MAX_DIFF_BYTES, unified_diff};
 use rcmake_language_tools::lint::{
-    apply_fixes, lint_bytes, render_terminal, sort_and_dedup_findings, to_sarif_document, Finding,
-    FixOptions, FixSafety, HostWorkspaceReader, LintLimits, Severity, ALL_RULES,
+    ALL_RULES, Finding, FixOptions, FixSafety, HostWorkspaceReader, LintLimits, Severity,
+    apply_fixes, lint_bytes, render_terminal, sort_and_dedup_findings, to_sarif_document,
 };
 
 const MAX_TOTAL_READ_BYTES: usize = 256 * 1024 * 1024;

@@ -237,6 +237,18 @@ pub(super) fn request(
     host: &Arc<dyn Host>,
     find_trace: FindTraceLevel,
 ) -> Result<ConfigureRequest, String> {
+    request_for("explain", build_arg, argv0, host, find_trace)
+}
+
+/// Build the overlay re-configure request of the subcommand `command`, such as
+/// `unused`. The error hint names `command`.
+pub(super) fn request_for(
+    command: &str,
+    build_arg: Option<&BString>,
+    argv0: Option<&BString>,
+    host: &Arc<dyn Host>,
+    find_trace: FindTraceLevel,
+) -> Result<ConfigureRequest, String> {
     let build = build_arg.map_or_else(
         || host.initial_cwd(),
         |dir| resolve_cli_path(host.as_ref(), dir),
@@ -260,9 +272,9 @@ pub(super) fn request(
                 .metadata(&build.join("build/CMakeCache.txt"), Follow::Yes)
                 .is_ok_and(|meta| meta.kind == FileKind::File)
         {
-            "\nHint: found ./build/CMakeCache.txt. Try `rcmake explain ... -B build`."
+            format!("\nHint: found ./build/CMakeCache.txt. Try `rcmake {command} ... -B build`.")
         } else {
-            ""
+            String::new()
         };
         format!(
             "No configured build directory at {}. {CONFIGURE_FIRST}{hint}",

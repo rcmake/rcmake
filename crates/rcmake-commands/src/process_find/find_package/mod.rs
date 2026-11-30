@@ -31,7 +31,22 @@ pub(super) const PACKAGE_ROOTS: &[u8] = b"_RCMAKE_FIND_PACKAGE_ROOTS";
 const PACKAGE_ROOT_SPELLINGS: &[u8] = b"_RCMAKE_FIND_PACKAGE_ROOT_SPELLINGS";
 
 pub(super) fn find_package(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
-    find_package_with_options(cx, args, None, None)
+    let Some(name) = args
+        .first()
+        .filter(|_| cx.tracks_usage())
+        .map(|arg| arg.value.clone())
+    else {
+        return find_package_with_options(cx, args, None, None);
+    };
+    cx.begin_package_usage(&name);
+    let result = find_package_with_options(cx, args, None, None);
+    // Read the outcome while the package frame is active, so that these reads do
+    // not count as project reads.
+    let found = cx.var_is_on(&cat(&[&name, b"_FOUND"]));
+    let required = args.iter().skip(1).any(|arg| arg.value == b"REQUIRED")
+        || cx.var_is_on(&cat(&[b"CMAKE_REQUIRE_FIND_PACKAGE_", &name]));
+    cx.end_package_usage(found, required);
+    result
 }
 
 pub(super) fn find_package_dependency(
