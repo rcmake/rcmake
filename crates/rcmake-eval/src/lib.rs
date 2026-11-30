@@ -160,6 +160,10 @@ struct Builtin {
     raw: bool,
     #[cfg(feature = "replay")]
     replay: bool,
+    /// Whether a replay unit may run this standard implementation (see
+    /// `journal::unit`). Registering a replacement clears it.
+    #[cfg(feature = "replay")]
+    unit: bool,
 }
 
 impl Registry {
@@ -217,6 +221,8 @@ impl Registry {
                 raw,
                 #[cfg(feature = "replay")]
                 replay: false,
+                #[cfg(feature = "replay")]
+                unit: false,
             },
         );
     }
@@ -279,6 +285,8 @@ impl Registry {
                 Some(existing) => Builtin {
                     func: *func,
                     raw: false,
+                    #[cfg(feature = "replay")]
+                    unit: false,
                     ..existing
                 },
                 None => Builtin {
@@ -287,6 +295,8 @@ impl Registry {
                     raw: false,
                     #[cfg(feature = "replay")]
                     replay: false,
+                    #[cfg(feature = "replay")]
+                    unit: false,
                 },
             };
             out.guards.retain(|(k, _)| *k != key);
@@ -618,6 +628,9 @@ mod watch {
     pub(crate) struct Watched<T: SetupWatch> {
         value: T,
         watch: Option<Watch<T>>,
+        /// Number of mutable accesses through [`std::ops::DerefMut`]. Replay units use
+        /// it to detect a change that no unit effect describes.
+        mutations: u64,
     }
 
     /// Interpreter state. Without the `replay` feature, nothing watches it.
@@ -629,7 +642,28 @@ mod watch {
     #[cfg(feature = "replay")]
     impl<T: SetupWatch> Watched<T> {
         pub(crate) fn new(value: T) -> Self {
-            Self { value, watch: None }
+            Self {
+                value,
+                watch: None,
+                mutations: 0,
+            }
+        }
+
+        /// Number of mutable accesses through [`std::ops::DerefMut`] so far.
+        pub(crate) fn mutations(&self) -> u64 {
+            self.mutations
+        }
+
+        /// Mutable access that a setup watch observes, but that the mutation counter
+        /// does not count. Only a caller that records a replay unit effect for each
+        /// change (or that guards the access for replay units) may use it.
+        pub(crate) fn untracked_mut(&mut self) -> &mut T {
+            if let Some(watch) = &mut self.watch
+                && watch.before.is_none()
+            {
+                watch.before = Some(self.value.snapshot(&watch.context));
+            }
+            &mut self.value
         }
 
         /// Start to watch. The next mutable access first takes a snapshot with `context`.
@@ -667,11 +701,15 @@ mod watch {
     #[cfg(feature = "replay")]
     impl<T: SetupWatch> std::ops::DerefMut for Watched<T> {
         fn deref_mut(&mut self) -> &mut T {
-            if let Some(watch) = &mut self.watch
-                && watch.before.is_none()
-            {
-                watch.before = Some(self.value.snapshot(&watch.context));
-            }
+            self.mutations = self.mutations.wrapping_add(1);
+            self.untracked_mut()
+        }
+    }
+
+    #[cfg(not(feature = "replay"))]
+    impl<T> Watched<T> {
+        /// Mutable access. Without the `replay` feature, nothing counts it.
+        pub(crate) fn untracked_mut(&mut self) -> &mut T {
             &mut self.value
         }
     }

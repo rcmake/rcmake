@@ -128,6 +128,7 @@ impl Cx<'_> {
         if !self.admit_cache_entry(&name, &entry) {
             return false;
         }
+        self.interp.note_unit_cache_write(&name);
         self.cache().insert(name, entry);
         true
     }
@@ -174,6 +175,7 @@ impl Cx<'_> {
 
     /// Record a `set(... CACHE ...)` or `option(...)` declaration that kept an existing value.
     pub fn record_cache_declare(&mut self, name: &[u8]) {
+        self.interp.note_unit_cache_read(name);
         let value = self
             .interp
             .project
@@ -197,8 +199,13 @@ impl Cx<'_> {
     }
 
     /// Mutable access to the [`Cache`].
+    ///
+    /// An active replay unit allows this access only inside a cache command of the
+    /// unit allowlist, which records the entries that it names. Otherwise the unit is
+    /// opaque.
     pub fn cache(&mut self) -> &mut Cache {
-        &mut self.interp.project.cache
+        self.interp.note_unit_cache_access();
+        &mut self.interp.project.untracked_mut().cache
     }
 }
 

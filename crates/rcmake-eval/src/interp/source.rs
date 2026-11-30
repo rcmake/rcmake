@@ -188,19 +188,20 @@ impl Interp {
             self.diags.push_copy();
         }
         let vars = self.push_list_file_vars(abs);
-        let read = match self.parse_file(abs) {
-            Some(code) => {
-                let r = self.run_listfile_body(&code, abs, false);
-                if let Ok(Flow::Return {
-                    propagate: Some(names),
-                }) = &r
-                {
-                    self.raise_vars(names);
-                }
-                true
+        // The included file is a replay unit.
+        let read = self.run_unit(crate::journal::UnitBoundary::Include(abs), true, |this| {
+            let Some(code) = this.parse_file(abs) else {
+                return (false, false);
+            };
+            let r = this.run_listfile_body(&code, abs, false);
+            if let Ok(Flow::Return {
+                propagate: Some(names),
+            }) = &r
+            {
+                this.raise_vars(names);
             }
-            None => false,
-        };
+            (true, matches!(r, Ok(Flow::Normal | Flow::Return { .. })))
+        });
         let report = !self.fatal;
         self.pop_list_file_vars(vars);
         let base = self.snapshot_bases();

@@ -56,6 +56,17 @@ impl Registry {
                 builtin.replay = true;
             }
         }
+        for &name in super::unit::UNIT_COMMANDS {
+            if let Some(builtin) = self.builtins.get_mut(name) {
+                builtin.unit = true;
+            }
+        }
+    }
+
+    /// `true` when the standard implementation of built-in command `lower` is on the
+    /// replay unit allowlist (see [`Self::mark_replay_commands`]).
+    pub(crate) fn unit_safe(&self, lower: &[u8]) -> bool {
+        self.builtins.get(lower).is_some_and(|builtin| builtin.unit)
     }
 }
 

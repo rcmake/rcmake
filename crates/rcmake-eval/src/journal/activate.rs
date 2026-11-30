@@ -14,13 +14,17 @@ use rcmake_model::DirId;
 use rcmake_syntax::{ArgKind, Argument};
 use sha2::{Digest as _, Sha256};
 
+use super::archive::MAX_ARCHIVE_BYTES;
 use super::codec;
 use super::frame::{EncodeError, EncodeJson, JsonSink, MAX_FRAME_BYTES, encoded_size};
+use super::generation::GenerationDomainDigests;
+use super::host::{HostLog, RecordingHost};
 use super::leaf::{LocalState, Usage, Writes};
 use super::receipts::ReplayReceipts;
 use super::region::RegionPayload;
 use super::setup::{SetupRecord, SetupSession, is_engine_ledger_prop};
 use super::trace::JournalHasher;
+use super::unit::{UnitArchive, UnitEngine, UnitReplayStats};
 use super::{
     CacheValue, ConfigureSnapshot, EntryContext, JournalDigest, JournalEffect, JournalFileStat,
     JournalInput, JournalStamp, OpaqueReason, PropertyOrigin, RegionKey, RegionKind, RegionRecord,
@@ -30,6 +34,12 @@ use super::{
 use crate::code::Code;
 use crate::interp::BodyMode;
 use crate::{CmdResult, Flow, HermeticMode, Interp, LedgerLevel, RunMode, RunOutcome};
+
+/// Path of the hierarchical replay unit archive, relative to the build tree.
+///
+/// The caller publishes the bytes of [`Interp::take_replay_unit_archive`] at this
+/// path together with the configure manifest, after generation succeeds.
+pub const REPLAY_UNIT_ARCHIVE: &str = "CMakeFiles/rcmake/units.v2.bin";
 
 /// Base host used to verify journal inputs without a filesystem query cache.
 pub struct ReplayHost(pub Arc<dyn Host>);
@@ -361,8 +371,8 @@ pub(crate) type ForeachSaved = Option<crate::Binding>;
 #[derive(Default)]
 pub(crate) struct ReplayState {
     session: Option<ReplaySession>,
-    hits: u64,
-    replayed_listfiles: BTreeSet<PathBuf>,
+    pub(crate) hits: u64,
+    pub(crate) replayed_listfiles: BTreeSet<PathBuf>,
     pub(crate) executed_listfiles: Option<BTreeSet<PathBuf>>,
     pub(crate) observations: Option<ReplayObservations>,
     pub(crate) setup: Option<SetupSession>,
@@ -374,6 +384,41 @@ pub(crate) struct ReplayState {
     /// The encoded setup key sidecar of the last incremental configure, when it
     /// gave a manifest. See [`Interp::take_replay_setup_keys`].
     setup_keys: Option<Vec<u8>>,
+    /// The hierarchical replay unit engine while an incremental configure runs.
+    pub(crate) units: Option<Box<UnitEngine>>,
+    /// Unit counters of the last incremental configure.
+    pub(crate) unit_stats: UnitReplayStats,
+    /// `RCMAKE_REPLAY_SHADOW` mismatches of the last incremental configure.
+    pub(crate) shadow_failures: Vec<String>,
+    /// Shadow mode override. `None` reads `RCMAKE_REPLAY_SHADOW`.
+    pub(crate) shadow: Option<bool>,
+    /// `true` when the caller enabled unit replay for each incremental configure.
+    unit_enabled: bool,
+    /// Unit archive that the caller gave for the next incremental configure.
+    unit_input: Option<Vec<u8>>,
+    /// Unit archive of the last incremental configure, when it gave a manifest.
+    unit_output: Option<Vec<u8>>,
+    /// Generation digests in the unit archive of the previous configure.
+    pub(crate) previous_generation: Option<GenerationDomainDigests>,
+    /// `true` when the last incremental configure succeeded with a unit archive.
+    pub(crate) generation_ready: bool,
+    /// Digest of the running executable, known after an incremental configure
+    /// that gave a manifest.
+    pub(crate) executable: Option<JournalDigest>,
+    /// Base host of the last incremental configure (no query cache, no recording).
+    base_host: Option<Arc<dyn Host>>,
+}
+
+impl ReplayState {
+    /// The base host of the last incremental configure.
+    pub(crate) fn base_host(&self) -> Option<Arc<dyn Host>> {
+        self.base_host.clone()
+    }
+
+    /// The setup miss of the last incremental configure.
+    pub(crate) fn setup_miss_reason(&self) -> Option<&str> {
+        self.setup_miss.as_deref()
+    }
 }
 
 impl ReplaySession {
@@ -572,7 +617,40 @@ impl ReplaySession {
             .then(|| JournalDigest::from_bytes(bytes))
     }
 
-    fn finish(mut self, setup: Option<SetupRecord>) -> Option<Vec<u8>> {
+    /// The digest of the running executable that the records use.
+    fn final_executable(&self) -> Option<JournalDigest> {
+        if let Some(digest) = self.executable {
+            return Some(digest);
+        }
+        let expected = self.startup_exe.as_ref()?;
+        self.shared_executable_digest(expected)
+            .or_else(|| executable_digest_pinned(self.host.as_ref(), &self.program, Some(expected)))
+    }
+
+    /// Encode the manifest, if the configure has a record to keep. With `units`, also
+    /// return the executable digest that the unit records use, also without a
+    /// manifest. Without `units`, hash the executable only for a manifest.
+    fn finish(
+        self,
+        setup: Option<SetupRecord>,
+        units: bool,
+    ) -> (Option<Vec<u8>>, Option<JournalDigest>) {
+        if !units {
+            return (self.encode(setup, None), None);
+        }
+        let Some(executable) = self.final_executable() else {
+            return (None, None);
+        };
+        (self.encode(setup, Some(executable)), Some(executable))
+    }
+
+    /// Encode the manifest. Compute the executable digest after the checks when
+    /// `executable` is `None`.
+    fn encode(
+        mut self,
+        setup: Option<SetupRecord>,
+        executable: Option<JournalDigest>,
+    ) -> Option<Vec<u8>> {
         let setup = setup?;
         let size = encoded_size(&setup, self.bytes_left)?;
         self.bytes_left = self.bytes_left.saturating_sub(size + 16);
@@ -590,17 +668,9 @@ impl ReplaySession {
         {
             return None;
         }
-        let executable = match self.executable {
+        let executable = match executable {
             Some(digest) => digest,
-            None => {
-                let expected = self.startup_exe.as_ref()?;
-                match self.shared_executable_digest(expected) {
-                    Some(digest) => digest,
-                    None => {
-                        executable_digest_pinned(self.host.as_ref(), &self.program, Some(expected))?
-                    }
-                }
-            }
+            None => self.final_executable()?,
         };
         if let Some(root) = &mut self.root_record {
             root.context.rcmake = executable;
@@ -642,13 +712,33 @@ impl Interp {
         self.replay.setup_miss_key = None;
         self.replay.setup_sources.clear();
         self.replay.setup_keys = None;
+        self.replay.unit_stats = UnitReplayStats::default();
+        self.replay.shadow_failures.clear();
+        self.replay.unit_output = None;
+        self.replay.previous_generation = None;
+        self.replay.generation_ready = false;
+        self.replay.executable = None;
+        self.replay.base_host = None;
+        let unit_input = self.replay.unit_input.take();
         let started = ReplaySession::start(self, source, build, preloads, cached);
         let (session, setup) = started.map_or((None, None), |(session, setup)| {
             (Some(session), Some(setup))
         });
+        let saved_host = session
+            .as_ref()
+            .and_then(|session| self.start_units(session, unit_input));
         self.replay.session = session;
         self.replay.setup = setup;
         let result = self.run_configure(source, build, preloads);
+        if let Some(host) = saved_host {
+            self.config.host = host;
+        }
+        let units = self.replay.units.take();
+        let units_on = units.is_some();
+        if let Some(units) = &units {
+            self.replay.unit_stats = units.stats();
+            self.replay.shadow_failures = units.shadow_failures().to_vec();
+        }
         // A setup span that did not end (for example after a fatal error) leaves its
         // watches armed. No checkpoint needs them any more.
         let _ = self.project.disarm();
@@ -669,15 +759,107 @@ impl Interp {
                 .map(|(path, _)| path.clone())
                 .collect();
         }
-        let bytes = if result.exit_code == 0 && self.can_replay() {
-            session.and_then(|session| session.finish(record))
-        } else {
-            None
+        let (bytes, executable) = match session {
+            Some(session)
+                if result.exit_code == 0
+                    && self.can_replay()
+                    && self.replay.shadow_failures.is_empty() =>
+            {
+                session.finish(record, units_on)
+            }
+            _ => (None, None),
         };
+        self.replay.executable = executable;
+        if let (Some(units), Some(executable)) = (units, executable) {
+            let generation = self.compute_generation_digests();
+            self.replay.unit_output = units.finish(Some(generation), executable);
+            self.replay.generation_ready = self.replay.unit_output.is_some();
+        }
         if bytes.is_some() {
             self.replay.setup_keys = keys;
         }
         (result, bytes)
+    }
+
+    /// Start the unit engine for an incremental configure, and install the recording
+    /// host. Return the host to restore after the configure.
+    ///
+    /// Unit replay is on only when the caller enabled it
+    /// ([`Self::set_unit_replay_enabled`]), gave an archive
+    /// ([`Self::set_replay_unit_archive`]), or asked for shadow mode, or when the build
+    /// tree has an archive. Otherwise return `None`: the configure then does no unit
+    /// work at all.
+    fn start_units(
+        &mut self,
+        session: &ReplaySession,
+        unit_input: Option<Vec<u8>>,
+    ) -> Option<Arc<dyn Host>> {
+        let base = Arc::clone(&session.host);
+        let shadow = self.replay.shadow.unwrap_or_else(|| {
+            base.env_get(b"RCMAKE_REPLAY_SHADOW")
+                .is_some_and(|value| value.as_slice() == b"1")
+        });
+        let requested = self.replay.unit_enabled || unit_input.is_some() || shadow;
+        let bytes = unit_input.or_else(|| {
+            let file = session.root.binary_dir.join(REPLAY_UNIT_ARCHIVE);
+            let limit = MAX_ARCHIVE_BYTES as u64;
+            base.read(&file, rcmake_host::ReadRange::All { limit }).ok()
+        });
+        if !requested && bytes.is_none() {
+            return None;
+        }
+        let previous = bytes.and_then(|bytes| UnitArchive::decode(&bytes).ok());
+        // The entry context of each record holds the executable digest. Without a
+        // manifest, the session has no digest yet, so compute it for the archive.
+        let executable = match (&previous, session.executable) {
+            (Some(_), None) => session.final_executable(),
+            (_, executable) => executable,
+        };
+        // Allowlisted commands resolve relative paths against the initial working
+        // directory, which no host stamp verifies.
+        let mut options = JournalHasher::new(b"unit-options");
+        options.field(1, session.options.as_bytes());
+        options.field(2, base.initial_cwd().as_os_str().as_encoded_bytes());
+        let log = Arc::new(HostLog::default());
+        let engine = UnitEngine::new(
+            Arc::clone(&base),
+            Arc::clone(&log),
+            previous,
+            options.finish(),
+            executable,
+            shadow,
+        );
+        self.replay.previous_generation = engine.previous_generation().cloned();
+        self.replay.base_host = Some(base);
+        self.replay.units = Some(Box::new(engine));
+        let inner = Arc::clone(&self.config.host);
+        Some(std::mem::replace(
+            &mut self.config.host,
+            Arc::new(RecordingHost { inner, log }),
+        ))
+    }
+
+    /// Turn hierarchical unit replay on or off for each later incremental configure.
+    /// When it is off, a configure still uses unit replay if the caller gives an
+    /// archive, shadow mode is on, or the build tree has an archive.
+    pub fn set_unit_replay_enabled(&mut self, enabled: bool) {
+        self.replay.unit_enabled = enabled;
+    }
+
+    /// Give the unit archive of the previous configure (the bytes at
+    /// [`REPLAY_UNIT_ARCHIVE`]) to the next incremental configure. Without it, the
+    /// configure reads the archive from the build tree.
+    pub fn set_replay_unit_archive(&mut self, bytes: Option<Vec<u8>>) {
+        self.replay.unit_input = bytes;
+    }
+
+    /// Take the encoded unit archive of the last incremental configure. `Some` only
+    /// when the configure succeeded and replay was possible, also without a manifest.
+    /// After generation succeeds, the caller publishes the bytes to
+    /// [`REPLAY_UNIT_ARCHIVE`] in the same step as the manifest, and removes the old
+    /// archive when it has no new one.
+    pub fn take_replay_unit_archive(&mut self) -> Option<Vec<u8>> {
+        self.replay.unit_output.take()
     }
 
     /// Take the encoded setup key sidecar of the last incremental configure. `Some`
@@ -786,7 +968,12 @@ impl Interp {
         let Some(mut session) = self.replay.session.take() else {
             return self.run_code(code, 0, code.len(), BodyMode::File);
         };
-        let Some(plan) = self.plan_replay(code, abs, directory, &mut session) else {
+        // The region bookkeeping reads whole scopes. It is not an input of a replay
+        // unit: a region hit makes each active unit opaque instead.
+        self.pause_units();
+        let plan = self.plan_replay(code, abs, directory, &mut session);
+        self.resume_units();
+        let Some(plan) = plan else {
             self.replay.session = Some(session);
             return self.run_code(code, 0, code.len(), BodyMode::File);
         };
@@ -794,7 +981,13 @@ impl Interp {
         // Restored backtraces keep the live nodes of the entry call stack, so that
         // replayed and live values on one caller share the File API backtrace nodes.
         let entry = super::region::EntryScope::enter(&self.bt);
-        let hit = if let Some((record, state, checked)) = self.find_candidate(&session, &plan)
+        self.pause_units();
+        let candidate = self.find_candidate(&session, &plan);
+        self.resume_units();
+        if candidate.is_some() {
+            self.mark_unit_opaque("listfile region replay");
+        }
+        let hit = if let Some((record, state, checked)) = candidate
             && state.restore(self, &plan.writes)
         {
             Some(
@@ -992,6 +1185,8 @@ impl Interp {
             ..ReplayObservations::default()
         });
         let result = self.run_code(code, 0, code.len(), BodyMode::File);
+        // The region bookkeeping after the body is not an input of a replay unit.
+        self.pause_units();
         let observations = self.replay.observations.take().unwrap_or_default();
         let used_cli = if writes.record_variable_reads {
             let mut used = observations.cli_reads.into_inner();
@@ -1082,6 +1277,7 @@ impl Interp {
                 session.keep(journal.finish(key, context), state);
             }
         }
+        self.resume_units();
         result
     }
 
@@ -1222,6 +1418,7 @@ impl Interp {
     }
 
     pub(crate) fn note_replay_cache_write(&mut self, name: &[u8]) {
+        self.note_unit_cache_write(name);
         if let Some(observed) = &mut self.replay.observations {
             observed.cache.insert(name.into());
         }

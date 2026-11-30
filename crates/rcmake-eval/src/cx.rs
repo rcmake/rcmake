@@ -56,6 +56,7 @@ impl Cx<'_> {
     /// Get the defining listfile of a function or macro.
     #[must_use]
     pub fn user_command_file(&self, name: &[u8]) -> Option<&[u8]> {
+        self.interp.note_unit_command(name);
         match self.interp.scripted.get(name)? {
             crate::Command::User(command) => Some(&command.body.file),
             crate::Command::Builtin(..) => None,
@@ -65,6 +66,7 @@ impl Cx<'_> {
     /// Return whether a built-in implements the specified lowercase command.
     #[must_use]
     pub fn is_builtin(&self, name: &[u8]) -> bool {
+        self.interp.note_unit_command(name);
         matches!(
             self.interp.lookup_command(name),
             Some(crate::Command::Builtin(..))
@@ -157,6 +159,7 @@ impl Cx<'_> {
     #[must_use]
     pub fn peek_var_at_depth(&self, scope_depth: usize, name: &[u8]) -> Option<&BString> {
         self.interp.vars.get_in(scope_depth, name).or_else(|| {
+            self.interp.note_unit_cache_read(name);
             self.interp
                 .project
                 .cache
@@ -170,6 +173,7 @@ impl Cx<'_> {
     #[must_use]
     pub fn peek_var(&self, name: &[u8]) -> Option<&BString> {
         self.interp.vars.get(name).or_else(|| {
+            self.interp.note_unit_cache_read(name);
             self.interp
                 .project
                 .cache
@@ -182,6 +186,7 @@ impl Cx<'_> {
     /// observations.
     #[must_use]
     pub fn peek_cache_var(&self, name: &[u8]) -> Option<&BString> {
+        self.interp.note_unit_cache_read(name);
         self.interp
             .project
             .cache
@@ -192,6 +197,8 @@ impl Cx<'_> {
     /// Read-only access to [`ProjectModel`] (for side-effect-free speculative lookahead).
     #[must_use]
     pub fn project_ref(&self) -> &ProjectModel {
+        // A replay unit cannot tell which part of the model the caller reads.
+        self.interp.mark_unit_opaque("project model read");
         &self.interp.project
     }
 
@@ -368,7 +375,10 @@ impl Cx<'_> {
     pub fn var_defined(&self, name: &[u8]) -> bool {
         self.interp.observe_replay_variable(name);
         self.interp.record_guarded_var_read(name);
-        self.interp.vars.get(name).is_some() || self.interp.project.cache.contains(name)
+        self.interp.vars.get(name).is_some() || {
+            self.interp.note_unit_cache_read(name);
+            self.interp.project.cache.contains(name)
+        }
     }
 
     /// Arm a guard that flags any read of `name` performed by a listfile or call frame
@@ -421,6 +431,7 @@ impl Cx<'_> {
     /// All registered builtin + user-defined command names, sorted (`COMMANDS` property).
     #[must_use]
     pub fn registered_command_names(&self) -> Vec<BString> {
+        self.interp.mark_unit_opaque("command table read");
         let mut names: Vec<BString> = self.interp.registry.names().cloned().collect();
         names.extend(self.interp.scripted.keys().cloned());
         for kw in [
@@ -609,7 +620,9 @@ impl Cx<'_> {
     /// Kind of a user-defined command (`None` for built-ins and unknown names).
     #[must_use]
     pub fn user_command_kind(&self, name: &[u8]) -> Option<UserCommandKind> {
-        match self.interp.scripted.get(&fold_command_name(name)) {
+        let lower = fold_command_name(name);
+        self.interp.note_unit_command(&lower);
+        match self.interp.scripted.get(&lower) {
             Some(Command::User(u)) => Some(u.kind),
             _ => None,
         }

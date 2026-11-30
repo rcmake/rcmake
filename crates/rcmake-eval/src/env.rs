@@ -37,11 +37,18 @@ impl ExpandEnv for CxEnv<'_, '_> {
 
     fn cache_var(&mut self, name: &[u8]) -> Option<BString> {
         self.cx.interp.record_guarded_var_read(name);
-        self.cx.cache().get(name).map(|entry| entry.value.clone())
+        self.cx.interp.note_unit_cache_read(name);
+        self.cx
+            .interp
+            .project
+            .cache
+            .get(name)
+            .map(|entry| entry.value.clone())
     }
 
     fn cache_var_ref(&mut self, name: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
         self.cx.interp.record_guarded_var_read(name);
+        self.cx.interp.note_unit_cache_read(name);
         self.cx
             .interp
             .project
@@ -101,11 +108,13 @@ impl ExpandEnv for Interp {
 
     fn cache_var(&mut self, name: &[u8]) -> Option<BString> {
         self.record_guarded_var_read(name);
+        self.note_unit_cache_read(name);
         self.project.cache.get(name).map(|e| e.value.clone())
     }
 
     fn cache_var_ref(&mut self, name: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
         self.record_guarded_var_read(name);
+        self.note_unit_cache_read(name);
         self.project
             .cache
             .get(name)
@@ -157,7 +166,10 @@ impl Interp {
 impl CondEnv for Interp {
     fn is_defined(&mut self, name: &[u8]) -> bool {
         self.record_guarded_var_read(name);
-        let defined = self.vars.get(name).is_some() || self.project.cache.contains(name);
+        let defined = self.vars.get(name).is_some() || {
+            self.note_unit_cache_read(name);
+            self.project.cache.contains(name)
+        };
         if !defined {
             self.fire_watches(name, WatchAccess::UnknownDefined, None);
         }
@@ -166,6 +178,7 @@ impl CondEnv for Interp {
 
     fn cache_defined(&mut self, name: &[u8]) -> bool {
         self.record_guarded_var_read(name);
+        self.note_unit_cache_read(name);
         self.project.cache.contains(name)
     }
 
@@ -187,18 +200,21 @@ impl CondEnv for Interp {
 
     fn target_exists(&self, name: &[u8]) -> bool {
         self.note_usage_target_test(name);
+        self.note_unit_target(name);
         self.project
             .find_target(self.current_dir_id(), name)
             .is_some()
     }
 
     fn test_exists(&self, name: &[u8]) -> bool {
+        self.note_unit_test(name);
         self.project
             .find_test(self.current_dir_id(), name)
             .is_some()
     }
 
     fn rule_exists(&self, name: &[u8]) -> bool {
+        self.mark_unit_opaque("custom rule query");
         self.project
             .custom_rule(self.current_dir_id(), name)
             .is_some()

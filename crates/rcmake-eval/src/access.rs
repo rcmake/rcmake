@@ -110,12 +110,22 @@ impl Interp {
     }
 
     pub(crate) fn record_variable_access(&self, name: &[u8]) {
-        if self.trace_expanding || self.unread_tracked.load(Ordering::Relaxed) == 0 {
+        if self.trace_expanding || self.variable_access.is_empty() {
             return;
         }
-        if let Some(used) = self.variable_access.get(name)
-            && !used.swap(true, Ordering::Relaxed)
-        {
+        // An active replay unit records each use, also of a variable that is already
+        // used, so the fast path applies only without one.
+        let units = self.unit_tracks_variable_use();
+        if !units && self.unread_tracked.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let Some(used) = self.variable_access.get(name) else {
+            return;
+        };
+        if units {
+            self.note_unit_variable_use(name);
+        }
+        if !used.swap(true, Ordering::Relaxed) {
             self.unread_tracked.fetch_sub(1, Ordering::Relaxed);
         }
     }

@@ -8,6 +8,7 @@ use rcmake_host::{FileKind, Follow, HostResult, Stream, path};
 use rcmake_model::{CacheEntry, CacheType, DirId};
 
 use crate::interp::IssueClass;
+use crate::journal::UnitBoundary;
 use crate::util::{cat, collapse_full_path};
 use crate::{CmdError, DirFrame, Flow, Interp, RunMode, RunOutcome, SubdirOptions};
 
@@ -98,27 +99,41 @@ impl Interp {
         } else {
             None
         };
-        let read = match self.parse_file(abs) {
-            Some(code) => {
-                if directory {
-                    self.inject_project_command(&code, abs);
-                }
-                let r = self.run_listfile_body(&code, abs, directory);
-                if let Ok(Flow::Return {
-                    propagate: Some(names),
-                }) = &r
-                {
-                    self.raise_vars(names);
-                }
-                if directory {
-                    self.run_deferred(abs);
-                    self.run_legacy_subdirs();
-                    self.add_user_configure_depends();
-                }
-                true
+        // A subdirectory body with its deferred calls is a replay unit. The root
+        // directory is not: setup runs there.
+        let unit = directory && !self.dir_stack.is_empty();
+        let body = |this: &mut Self| {
+            if directory {
+                this.note_unit_listfile(abs);
             }
-            None => false,
+            let Some(code) = this.parse_file(abs) else {
+                return (false, false);
+            };
+            if directory {
+                this.inject_project_command(&code, abs);
+            }
+            let r = this.run_listfile_body(&code, abs, directory);
+            if let Ok(Flow::Return {
+                propagate: Some(names),
+            }) = &r
+            {
+                this.raise_vars(names);
+            }
+            let ok = matches!(r, Ok(Flow::Normal | Flow::Return { .. }));
+            if directory {
+                this.run_deferred(abs);
+            }
+            (true, ok)
         };
+        let read = if unit {
+            self.run_unit(UnitBoundary::Directory, true, body)
+        } else {
+            body(self).0
+        };
+        if read && directory {
+            self.run_legacy_subdirs();
+            self.add_user_configure_depends();
+        }
         if directory {
             self.dir_frame_mut().defer = saved_defer;
             let policies = *self.policies.top();
@@ -499,9 +514,15 @@ impl Interp {
         self.project.dir_mut(id).props.unset(LEGACY_SUBDIRS_PROP);
     }
 
-    pub(super) fn record_list_file(&mut self, abs: &[u8]) {
+    pub(crate) fn record_list_file(&mut self, abs: &[u8]) {
         let id = self.current_dir_id();
-        self.project.dir_mut(id).listfiles.push(BString::from(abs));
+        // A replay unit effect describes this change.
+        self.note_unit_listfile_effect(abs);
+        self.project
+            .untracked_mut()
+            .dir_mut(id)
+            .listfiles
+            .push(BString::from(abs));
     }
 
     /// `cmMakefile::AddSubDirectory` + `ConfigureSubDirectory` (see
@@ -549,10 +570,13 @@ impl Interp {
         if options.system {
             dir.props.set("SYSTEM".into(), "TRUE".into());
         }
+        // `cmMakefile::Configure` ensures `<binary_dir>/CMakeFiles` exists for each
+        // configured directory before running its listfile.
+        let files_dir = cat(&[&bin_abs, b"/CMakeFiles"]);
         let _ = self
             .config
             .host
-            .create_dir_all(&rcmake_host::path::to_native(&bin_abs));
+            .create_dir_all(&rcmake_host::path::to_native(&files_dir));
 
         self.push_variable_boundary(Some(id));
         self.loop_blocks.push(0);

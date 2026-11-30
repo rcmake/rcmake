@@ -158,6 +158,7 @@ fn unexpected_text(lower: &[u8]) -> Option<&'static str> {
 impl Interp {
     pub(crate) fn command_exists(&self, name: &[u8]) -> bool {
         let lower = fold_command_name(name);
+        self.note_unit_command(&lower);
         FLOW_CONTROL.contains(&lower.as_slice())
             || self.scripted.contains_key(&lower)
             || self.registry.get_lower(&lower).is_some()
@@ -195,10 +196,14 @@ impl Interp {
             ]));
             return false;
         }
-        if let Some(old) = self.lookup_command(&lower) {
+        self.note_unit_define_before(&lower);
+        let old = self.lookup_command(&lower);
+        let renamed = old.is_some();
+        if let Some(old) = old {
             self.scripted.insert(cat(&[b"_", &lower]), old);
         }
         self.note_usage_callable_defined(&lower);
+        self.note_unit_define(&lower, &cmd, renamed);
         self.scripted.insert(lower, Command::User(cmd));
         true
     }
@@ -734,7 +739,11 @@ impl Interp {
                 };
                 // Install rules use this setting at the call site.
                 let first_install = self.project.installs.len();
+                let unit_cache_scope = self.unit_check_builtin(name, args);
                 let result = f(&mut Cx { interp: self }, args);
+                if unit_cache_scope {
+                    self.unit_builtin_done();
+                }
                 if let Some(state) = legacy_deprecation {
                     *self.diag_top_mut() = state;
                 }
@@ -761,10 +770,18 @@ impl Interp {
                 }
                 result
             }
-            Command::User(u) => match u.kind {
-                UserCommandKind::Function => self.call_function(&u, args),
-                UserCommandKind::Macro => self.call_macro(&u, args),
-            },
+            Command::User(u) => {
+                self.note_unit_command(name);
+                let boundary = crate::journal::UnitBoundary::Call(&u, args);
+                self.run_unit(boundary, Ok(Flow::Normal), |this| {
+                    let result = match u.kind {
+                        UserCommandKind::Function => this.call_function(&u, args),
+                        UserCommandKind::Macro => this.call_macro(&u, args),
+                    };
+                    let ok = matches!(result, Ok(Flow::Normal));
+                    (result, ok)
+                })
+            }
         }
     }
 

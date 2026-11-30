@@ -439,7 +439,8 @@ fn cmd_include(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
 
 fn is_target_export(cx: &mut Cx<'_>, path: &[u8]) -> bool {
     let key = cat(&[b"_RCMAKE_TARGET_EXPORT_OUTPUT_", path]);
-    cx.global().props.get(&key).is_some()
+    cx.interp.note_unit_global_property(&key);
+    cx.interp.project.global.props.get(&key).is_some()
 }
 
 fn cmd_include_guard(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {

@@ -235,6 +235,12 @@ pub(crate) struct VarStack {
     recursion_limit: Option<Option<u32>>,
     /// Sum of `Scope::bytes` over all scopes.
     live: usize,
+    /// Read and write records of the active replay units, innermost last.
+    #[cfg(feature = "replay")]
+    track: std::cell::RefCell<Vec<UnitVars>>,
+    /// Nonzero while replay bookkeeping reads variables that no unit observes.
+    #[cfg(feature = "replay")]
+    paused: std::cell::Cell<u32>,
 }
 
 impl Default for VarStack {
@@ -244,6 +250,10 @@ impl Default for VarStack {
             next_id: 1,
             recursion_limit: None,
             live: 0,
+            #[cfg(feature = "replay")]
+            track: std::cell::RefCell::default(),
+            #[cfg(feature = "replay")]
+            paused: std::cell::Cell::new(0),
         }
     }
 }
@@ -275,6 +285,8 @@ impl VarStack {
 
     /// Find the innermost binding for `name`.
     pub(crate) fn lookup(&self, name: &[u8]) -> Option<&Binding> {
+        #[cfg(feature = "replay")]
+        self.note_read(name, 0, self.scopes.len());
         let mut shard = None;
         self.scopes
             .iter()
@@ -294,6 +306,8 @@ impl VarStack {
     }
 
     pub(crate) fn get_from(&self, name: &[u8], parent: bool) -> Option<&BString> {
+        #[cfg(feature = "replay")]
+        self.note_read(name, usize::from(parent), self.scopes.len());
         let mut shard = None;
         let binding = self
             .scopes
@@ -327,6 +341,9 @@ impl VarStack {
         max_value_bytes: usize,
         live_limit: usize,
     ) -> AppendOutcome {
+        // The appended value depends on the old value: an active replay unit reads it.
+        #[cfg(feature = "replay")]
+        self.note_read(name, 0, self.scopes.len());
         if items.is_empty() || name == RECURSION_LIMIT {
             return AppendOutcome::NotLocal;
         }
@@ -369,6 +386,8 @@ impl VarStack {
         }
         top.bytes = new_scope_bytes;
         self.live = new_live;
+        #[cfg(feature = "replay")]
+        self.note_write(self.scopes.len().saturating_sub(1), name);
         AppendOutcome::Appended
     }
 
@@ -393,6 +412,8 @@ impl VarStack {
             top.recursion_limit = recursion;
             self.recursion_limit = top.recursion_limit.configured();
         }
+        #[cfg(feature = "replay")]
+        self.note_write(self.scopes.len().saturating_sub(1), name);
         Ok(())
     }
 
@@ -508,6 +529,10 @@ impl VarStack {
             if let Some(recursion) = recursion {
                 scope.recursion_limit = recursion;
             }
+            #[cfg(feature = "replay")]
+            for name in bindings.keys() {
+                self.note_write(index, name);
+            }
         }
         if recursion.is_some() {
             self.update_recursion_limit();
@@ -587,11 +612,15 @@ impl VarStack {
             if let Some(recursion) = recursion {
                 scope.recursion_limit = recursion;
             }
+            #[cfg(feature = "replay")]
+            self.note_write(parent, name);
         }
         Ok(true)
     }
 
     pub(crate) fn snapshot(&mut self) -> VarSnapshot {
+        #[cfg(feature = "replay")]
+        self.note_opaque("whole variable scope read");
         VarSnapshot::from_layers(
             self.scopes
                 .iter_mut()
@@ -620,6 +649,8 @@ impl VarStack {
 
     /// Set values visible from scope `extent - 1` and below, sorted by name.
     pub(crate) fn visible_in(&self, extent: usize) -> BTreeMap<&BString, &BString> {
+        #[cfg(feature = "replay")]
+        self.note_opaque("whole variable scope read");
         let mut seen: BTreeMap<&BString, Option<&BString>> = BTreeMap::new();
         for scope in self.scopes.iter().take(extent).rev() {
             for (name, binding) in scope.bindings.iter() {
@@ -636,6 +667,8 @@ impl VarStack {
 
     /// Value of `name` visible from scope `extent - 1` and below.
     pub(crate) fn get_in(&self, extent: usize, name: &[u8]) -> Option<&BString> {
+        #[cfg(feature = "replay")]
+        self.note_read(name, 0, extent.min(self.scopes.len()));
         let mut shard = None;
         let binding = self
             .scopes
@@ -651,6 +684,8 @@ impl VarStack {
 
     /// All names with a [`Binding::Set`] value visible from the innermost scope, sorted.
     pub(crate) fn visible_names(&self) -> Vec<BString> {
+        #[cfg(feature = "replay")]
+        self.note_opaque("whole variable scope read");
         let mut seen: BTreeMap<&BString, bool> = BTreeMap::new();
         for scope in self.scopes.iter().rev() {
             for (name, binding) in scope.bindings.iter() {
@@ -662,6 +697,278 @@ impl VarStack {
             .filter(|&(_, set)| set)
             .map(|(name, _)| name.clone())
             .collect()
+    }
+}
+
+/// Digest of a variable binding: `None` when no scope binds the name.
+#[cfg(feature = "replay")]
+pub(crate) fn binding_digest(binding: Option<&Binding>) -> Option<crate::digest::JournalDigest> {
+    match binding? {
+        Binding::Set(value) => {
+            let mut bytes = Vec::with_capacity(value.len() + 1);
+            bytes.push(1);
+            bytes.extend_from_slice(value);
+            Some(crate::digest::JournalDigest::hash(&bytes))
+        }
+        Binding::Unset => Some(crate::digest::JournalDigest::hash(&[2])),
+    }
+}
+
+/// Most variable reads that one replay unit records.
+#[cfg(feature = "replay")]
+const MAX_UNIT_READS: usize = 1 << 16;
+
+/// Variable reads and writes of one active replay unit.
+///
+/// A scope with an identifier below `first_internal` existed at unit entry. A read
+/// that resolves in a newer scope depends on nothing outside the unit. A read of a
+/// name that the unit wrote into an entry scope depends on the unit write: every write
+/// binds the innermost entry scope, or copies the visible binding there first (raise
+/// then set), so the entry binding is never visible again unread.
+#[cfg(feature = "replay")]
+#[derive(Debug)]
+pub(crate) struct UnitVars {
+    first_internal: u64,
+    entry_ids: Vec<u64>,
+    entry_live: usize,
+    peak: usize,
+    reads: BTreeMap<BString, Option<crate::digest::JournalDigest>>,
+    pre_written: BTreeSet<BString>,
+    writes: BTreeSet<(u64, BString)>,
+    opaque: Option<&'static str>,
+}
+
+/// What one replay unit read from and wrote to the variable scopes of its entry.
+#[cfg(feature = "replay")]
+#[derive(Debug, Default)]
+pub(crate) struct UnitVarRecord {
+    /// Entry reads with the digest of the binding at entry.
+    pub(crate) reads: BTreeMap<BString, Option<crate::digest::JournalDigest>>,
+    /// Final bindings in entry scopes, by scope index.
+    pub(crate) writes: Vec<(u32, BString, Binding)>,
+    /// Largest growth of the live variable bytes above the entry value.
+    pub(crate) peak: usize,
+    /// Why the unit cannot replay, if it cannot.
+    pub(crate) opaque: Option<&'static str>,
+}
+
+#[cfg(feature = "replay")]
+impl VarStack {
+    /// Start to record the variable reads and writes of a replay unit.
+    pub(crate) fn begin_unit(&self) {
+        let Ok(mut track) = self.track.try_borrow_mut() else {
+            return;
+        };
+        track.push(UnitVars {
+            first_internal: self.next_id,
+            entry_ids: self.scopes.iter().map(|scope| scope.id).collect(),
+            entry_live: self.live,
+            peak: 0,
+            reads: BTreeMap::new(),
+            pre_written: BTreeSet::new(),
+            writes: BTreeSet::new(),
+            opaque: None,
+        });
+    }
+
+    /// Stop to record the innermost replay unit and return its record.
+    pub(crate) fn end_unit(&self) -> UnitVarRecord {
+        let Some(unit) = self.track.try_borrow_mut().ok().and_then(|mut t| t.pop()) else {
+            return UnitVarRecord {
+                opaque: Some("variable record missing"),
+                ..UnitVarRecord::default()
+            };
+        };
+        let mut record = UnitVarRecord {
+            reads: unit.reads,
+            writes: Vec::with_capacity(unit.writes.len()),
+            peak: unit.peak,
+            opaque: unit.opaque,
+        };
+        let prefix_kept = self.scopes.len() >= unit.entry_ids.len()
+            && self
+                .scopes
+                .iter()
+                .zip(&unit.entry_ids)
+                .all(|(scope, id)| scope.id == *id);
+        if !prefix_kept {
+            record.opaque.get_or_insert("variable scopes changed");
+            return record;
+        }
+        for (id, name) in unit.writes {
+            let Some(index) = unit.entry_ids.iter().position(|entry| *entry == id) else {
+                record.opaque.get_or_insert("variable scope lost");
+                continue;
+            };
+            let binding = self
+                .scopes
+                .get(index)
+                .and_then(|scope| scope.bindings.get(&name, &mut None));
+            match (binding, u32::try_from(index)) {
+                (Some(binding), Ok(index)) => record.writes.push((index, name, binding.clone())),
+                _ => {
+                    record.opaque.get_or_insert("variable binding lost");
+                }
+            }
+        }
+        record.writes.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        record
+    }
+
+    /// Stop recording reads for replay bookkeeping. Each call needs one
+    /// [`Self::resume_tracking`].
+    pub(crate) fn pause_tracking(&self) {
+        self.paused.set(self.paused.get().saturating_add(1));
+    }
+
+    /// Resume recording after [`Self::pause_tracking`].
+    pub(crate) fn resume_tracking(&self) {
+        self.paused.set(self.paused.get().saturating_sub(1));
+    }
+
+    fn tracking(&self) -> Option<std::cell::RefMut<'_, Vec<UnitVars>>> {
+        if self.paused.get() > 0 {
+            return None;
+        }
+        let track = self.track.try_borrow_mut().ok()?;
+        (!track.is_empty()).then_some(track)
+    }
+
+    /// Record a read of `name` that skips the innermost `skip` scopes and every scope
+    /// at or above `extent`.
+    fn note_read(&self, name: &[u8], skip: usize, extent: usize) {
+        let Some(mut track) = self.tracking() else {
+            return;
+        };
+        let window = self.scopes.get(..extent).unwrap_or(&self.scopes);
+        let visible_len = window.len().saturating_sub(skip);
+        let min_skipped = self
+            .scopes
+            .iter()
+            .skip(visible_len)
+            .map(|scope| scope.id)
+            .min()
+            .unwrap_or(u64::MAX);
+        let mut shard = None;
+        let found = window
+            .iter()
+            .take(visible_len)
+            .rev()
+            .find_map(|scope| Some((scope.id, scope.bindings.get(name, &mut shard)?)));
+        for unit in track.iter_mut() {
+            if unit.opaque.is_some() {
+                continue;
+            }
+            if min_skipped < unit.first_internal {
+                unit.opaque = Some("variable read below the unit scope");
+                continue;
+            }
+            if found.is_some_and(|(id, _)| id >= unit.first_internal)
+                || unit.pre_written.contains(name)
+                || unit.reads.contains_key(name)
+            {
+                continue;
+            }
+            if unit.reads.len() >= MAX_UNIT_READS {
+                unit.opaque = Some("too many variable reads");
+                continue;
+            }
+            unit.reads.insert(
+                name.into(),
+                binding_digest(found.map(|(_, binding)| binding)),
+            );
+        }
+    }
+
+    /// Record a read of the whole visible scope.
+    fn note_opaque(&self, reason: &'static str) {
+        if let Some(mut track) = self.tracking() {
+            for unit in track.iter_mut() {
+                unit.opaque.get_or_insert(reason);
+            }
+        }
+    }
+
+    /// Record a write of `name` into the scope at `index`.
+    fn note_write(&self, index: usize, name: &[u8]) {
+        let Ok(mut track) = self.track.try_borrow_mut() else {
+            return;
+        };
+        if track.is_empty() {
+            return;
+        }
+        let Some(id) = self.scopes.get(index).map(|scope| scope.id) else {
+            return;
+        };
+        for unit in track.iter_mut() {
+            unit.peak = unit.peak.max(self.live.saturating_sub(unit.entry_live));
+            if id < unit.first_internal {
+                if !unit.pre_written.contains(name) {
+                    unit.pre_written.insert(name.into());
+                }
+                unit.writes.insert((id, name.into()));
+            }
+        }
+    }
+
+    /// Bind `name` in the scope at `index`, for a replayed unit effect.
+    pub(crate) fn bind_at(
+        &mut self,
+        index: usize,
+        name: &[u8],
+        binding: Binding,
+        limit: usize,
+    ) -> Result<(), BudgetExceeded> {
+        let Some(scope) = self.scopes.get_mut(index) else {
+            return Err(BudgetExceeded);
+        };
+        let recursion = (name == RECURSION_LIMIT).then(|| recursion_binding(&binding));
+        self.live = scope.bind(name, binding, self.live, limit)?;
+        if let Some(recursion) = recursion {
+            scope.recursion_limit = recursion;
+            self.update_recursion_limit();
+        }
+        self.note_write(index, name);
+        Ok(())
+    }
+
+    /// The binding digest of `name` as a unit entry read sees it. Records nothing.
+    pub(crate) fn unit_read_digest(&self, name: &[u8]) -> Option<crate::digest::JournalDigest> {
+        let mut shard = None;
+        binding_digest(
+            self.scopes
+                .iter()
+                .rev()
+                .find_map(|scope| scope.bindings.get(name, &mut shard)),
+        )
+    }
+
+    /// Observe a read of `name` for the active units, as a lookup does.
+    pub(crate) fn observe(&self, name: &[u8]) {
+        self.note_read(name, 0, self.scopes.len());
+    }
+
+    /// Digest of the scope structure: each scope's directory boundary and parent policy.
+    pub(crate) fn shape_digest(&self) -> crate::digest::JournalDigest {
+        let mut bytes = Vec::with_capacity(self.scopes.len() * 12);
+        bytes.extend_from_slice(&(self.scopes.len() as u64).to_le_bytes());
+        for scope in &self.scopes {
+            match scope.directory {
+                None => bytes.push(0),
+                Some(dir) => {
+                    bytes.push(1);
+                    bytes.extend_from_slice(&(dir.index() as u64).to_le_bytes());
+                }
+            }
+            match scope.parent_policy {
+                None => bytes.push(0),
+                Some((depth, status)) => {
+                    bytes.push(1 + status as u8);
+                    bytes.extend_from_slice(&(depth as u64).to_le_bytes());
+                }
+            }
+        }
+        crate::digest::JournalDigest::hash(&bytes)
     }
 }
 

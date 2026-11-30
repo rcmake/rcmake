@@ -45,9 +45,12 @@ impl Interp {
     pub(crate) fn lookup_var(&self, name: &[u8]) -> Option<&BString> {
         self.record_variable_access(name);
         self.record_guarded_var_read(name);
-        self.vars
-            .get(name)
-            .or_else(|| self.project.cache.get(name).map(|e| &e.value))
+        if let Some(value) = self.vars.get(name) {
+            return Some(value);
+        }
+        // The value comes from the cache: an active replay unit depends on the entry.
+        self.note_unit_cache_read(name);
+        self.project.cache.get(name).map(|e| &e.value)
     }
 
     /// `PARENT_SCOPE` for one variable (`cmMakefile::RaiseScope(var, def)`).

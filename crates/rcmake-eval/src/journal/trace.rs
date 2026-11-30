@@ -287,7 +287,7 @@ impl JournalStamp {
         }
     }
 
-    fn matches(&self, host: &dyn Host) -> bool {
+    pub(super) fn matches(&self, host: &dyn Host) -> bool {
         match self {
             Self::FileStat { path, stat, digest } => {
                 path.is_absolute()
@@ -332,6 +332,200 @@ impl JournalStamp {
     }
 }
 
+fn write_path(out: &mut super::archive::Writer, path: &Path) {
+    out.str(&rcmake_host::path::from_native(path));
+}
+
+fn read_path(
+    input: &mut super::archive::Reader<'_>,
+) -> Result<PathBuf, super::archive::ArchiveError> {
+    Ok(rcmake_host::path::to_native(&input.str()?))
+}
+
+impl JournalFileStat {
+    fn write_v2(&self, out: &mut super::archive::Writer) {
+        out.u8(self.kind);
+        out.varint(self.len);
+        out.i64(self.mtime_secs);
+        out.u32(self.mtime_nanos);
+        out.u32(self.mode);
+        out.varint(self.dev);
+        out.varint(self.ino);
+    }
+
+    fn read_v2(
+        input: &mut super::archive::Reader<'_>,
+    ) -> Result<Self, super::archive::ArchiveError> {
+        Ok(Self {
+            kind: input.u8()?,
+            len: input.varint()?,
+            mtime_secs: input.i64()?,
+            mtime_nanos: input.u32()?,
+            mode: input.u32()?,
+            dev: input.varint()?,
+            ino: input.varint()?,
+        })
+    }
+}
+
+impl JournalStamp {
+    /// A key that identifies what the stamp observes: the variant and its path or name.
+    /// Two stamps with one key observe the same input.
+    pub(super) fn observation_key(&self) -> Vec<u8> {
+        let (tag, mut key): (u8, Vec<u8>) = match self {
+            Self::FileStat { path, .. } => (1, rcmake_host::path::from_native(path).into()),
+            Self::FileHash { path, .. } => (2, rcmake_host::path::from_native(path).into()),
+            Self::DirEntries { path, .. } => (3, rcmake_host::path::from_native(path).into()),
+            Self::Missing { path } => (4, rcmake_host::path::from_native(path).into()),
+            Self::Link { path, .. } => (5, rcmake_host::path::from_native(path).into()),
+            Self::Canonical { path, .. } => (6, rcmake_host::path::from_native(path).into()),
+            Self::Metadata { path, follow, .. } => {
+                let mut key: Vec<u8> = rcmake_host::path::from_native(path).into();
+                key.push(u8::from(*follow));
+                (7, key)
+            }
+            Self::EnvVar { name, .. } => (8, name.clone()),
+            Self::NegativeLookup { root, relative, .. } => {
+                let mut key: Vec<u8> = rcmake_host::path::from_native(root).into();
+                key.push(0);
+                key.extend_from_slice(&rcmake_host::path::from_native(relative));
+                (9, key)
+            }
+        };
+        key.insert(0, tag);
+        key
+    }
+
+    /// Write the stamp in the binary unit archive.
+    pub(super) fn write_v2(&self, out: &mut super::archive::Writer) {
+        match self {
+            Self::FileStat { path, stat, digest } => {
+                out.u8(1);
+                write_path(out, path);
+                stat.write_v2(out);
+                match digest {
+                    None => out.u8(0),
+                    Some(digest) => {
+                        out.u8(1);
+                        out.digest(digest.as_bytes());
+                    }
+                }
+            }
+            Self::FileHash { path, digest } => {
+                out.u8(2);
+                write_path(out, path);
+                out.digest(digest.as_bytes());
+            }
+            Self::DirEntries { path, digest } => {
+                out.u8(3);
+                write_path(out, path);
+                out.digest(digest.as_bytes());
+            }
+            Self::Missing { path } => {
+                out.u8(4);
+                write_path(out, path);
+            }
+            Self::Link { path, target } => {
+                out.u8(5);
+                write_path(out, path);
+                write_path(out, target);
+            }
+            Self::Canonical { path, target } => {
+                out.u8(6);
+                write_path(out, path);
+                write_path(out, target);
+            }
+            Self::Metadata { path, follow, stat } => {
+                out.u8(7);
+                write_path(out, path);
+                out.bool(*follow);
+                stat.write_v2(out);
+            }
+            Self::EnvVar { name, digest } => {
+                out.u8(8);
+                out.str(name);
+                match digest {
+                    None => out.u8(0),
+                    Some(digest) => {
+                        out.u8(1);
+                        out.digest(digest.as_bytes());
+                    }
+                }
+            }
+            Self::NegativeLookup {
+                root,
+                relative,
+                deepest,
+                listing,
+            } => {
+                out.u8(9);
+                write_path(out, root);
+                write_path(out, relative);
+                write_path(out, deepest);
+                out.digest(listing.as_bytes());
+            }
+        }
+    }
+
+    /// Read a stamp that [`Self::write_v2`] wrote.
+    pub(super) fn read_v2(
+        input: &mut super::archive::Reader<'_>,
+    ) -> Result<Self, super::archive::ArchiveError> {
+        use super::archive::ArchiveError;
+        let digest =
+            |input: &mut super::archive::Reader<'_>| input.digest().map(JournalDigest::from_bytes);
+        let opt_digest = |input: &mut super::archive::Reader<'_>| match input.u8()? {
+            0 => Ok(None),
+            1 => input
+                .digest()
+                .map(|bytes| Some(JournalDigest::from_bytes(bytes))),
+            _ => Err(ArchiveError::Malformed),
+        };
+        Ok(match input.u8()? {
+            1 => Self::FileStat {
+                path: read_path(input)?,
+                stat: JournalFileStat::read_v2(input)?,
+                digest: opt_digest(input)?,
+            },
+            2 => Self::FileHash {
+                path: read_path(input)?,
+                digest: digest(input)?,
+            },
+            3 => Self::DirEntries {
+                path: read_path(input)?,
+                digest: digest(input)?,
+            },
+            4 => Self::Missing {
+                path: read_path(input)?,
+            },
+            5 => Self::Link {
+                path: read_path(input)?,
+                target: read_path(input)?,
+            },
+            6 => Self::Canonical {
+                path: read_path(input)?,
+                target: read_path(input)?,
+            },
+            7 => Self::Metadata {
+                path: read_path(input)?,
+                follow: input.bool()?,
+                stat: JournalFileStat::read_v2(input)?,
+            },
+            8 => Self::EnvVar {
+                name: input.str()?,
+                digest: opt_digest(input)?,
+            },
+            9 => Self::NegativeLookup {
+                root: read_path(input)?,
+                relative: read_path(input)?,
+                deepest: read_path(input)?,
+                listing: digest(input)?,
+            },
+            _ => return Err(ArchiveError::Malformed),
+        })
+    }
+}
+
 fn is_missing(host: &dyn Host, path: &Path) -> bool {
     path.is_absolute()
         && host
@@ -373,13 +567,17 @@ pub fn directory_digest(host: &dyn Host, path: &Path) -> HostResult<JournalDiges
     if !path.is_absolute() {
         return Err(HostError::not_absolute(path.to_owned()));
     }
+    Ok(entries_digest(host.read_dir(path)?))
+}
+
+/// Hash the sorted names and types of directory entries, as [`directory_digest`] does.
+pub(super) fn entries_digest(mut entries: Vec<rcmake_host::DirEntry>) -> JournalDigest {
     let kind_tag = |kind| match kind {
         FileKind::File => 1,
         FileKind::Dir => 2,
         FileKind::Symlink => 3,
         FileKind::Other => 4,
     };
-    let mut entries = host.read_dir(path)?;
     entries.sort_unstable_by(|left, right| {
         left.name
             .cmp(&right.name)
@@ -389,7 +587,7 @@ pub fn directory_digest(host: &dyn Host, path: &Path) -> HostResult<JournalDiges
     for entry in entries {
         hasher.field(kind_tag(entry.kind), &entry.name);
     }
-    Ok(hasher.finish())
+    hasher.finish()
 }
 
 /// Hash a regular file through the host using bounded reads.

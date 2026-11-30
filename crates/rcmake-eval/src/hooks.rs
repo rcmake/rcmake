@@ -135,6 +135,14 @@ pub(crate) struct DeferredCall {
     cmd: CommandInvocation,
 }
 
+#[cfg(feature = "replay")]
+impl DeferredCall {
+    /// The identifier, the scheduling file, and the command with its raw arguments.
+    pub(crate) fn parts(&self) -> (&[u8], &[u8], &CommandInvocation) {
+        (&self.id, &self.file, &self.cmd)
+    }
+}
+
 /// Seconds since the epoch with 17 significant digits (JsonCpp `double` output).
 fn json_time(secs: i64, nanos: u32) -> String {
     let int_digits = secs.unsigned_abs().to_string().len();
@@ -539,6 +547,8 @@ impl Interp {
 
     /// `cmGlobalGenerator::NewDeferId`: `__0`, `__1`, and so on.
     pub(crate) fn new_defer_id(&mut self) -> BString {
+        #[cfg(feature = "replay")]
+        self.note_unit_defer_counter();
         let id = format!("__{}", self.hooks.next_defer_id);
         self.hooks.next_defer_id = self.hooks.next_defer_id.saturating_add(1);
         BString::from(id)
@@ -575,11 +585,50 @@ impl Interp {
             file,
             cmd: synthetic_invocation(command, args, line),
         });
+        #[cfg(feature = "replay")]
+        self.note_unit_defer(dir);
         true
+    }
+
+    /// Queue a deferred call that a replay unit recorded. The arguments keep their
+    /// recorded lines.
+    #[cfg(feature = "replay")]
+    pub(crate) fn push_deferred_call(
+        &mut self,
+        dir: DirId,
+        id: BString,
+        file: Arc<[u8]>,
+        command: &[u8],
+        args: Vec<Argument>,
+        line: u32,
+    ) -> bool {
+        let Some(queue) = self.deferred_queue_mut(dir) else {
+            return false;
+        };
+        queue.push(DeferredCall {
+            id,
+            file,
+            cmd: synthetic_invocation(command, args, line),
+        });
+        true
+    }
+
+    /// The deferred-call queue of directory `dir`, if it is active.
+    #[cfg(feature = "replay")]
+    pub(crate) fn deferred_queue_ref(&self, dir: DirId) -> Option<&[DeferredCall]> {
+        self.deferred_queue(dir)
+    }
+
+    /// The last call in the deferred-call queue of directory `dir`.
+    #[cfg(feature = "replay")]
+    pub(crate) fn last_deferred(&self, dir: DirId) -> Option<&DeferredCall> {
+        self.deferred_queue(dir)?.last()
     }
 
     /// `cmMakefile::DeferCancelCall`.
     pub(crate) fn cancel_deferred(&mut self, dir: DirId, id: &[u8]) -> bool {
+        #[cfg(feature = "replay")]
+        self.mark_unit_opaque("deferred-call cancel");
         let Some(queue) = self.deferred_queue_mut(dir) else {
             return false;
         };
@@ -591,6 +640,8 @@ impl Interp {
 
     /// `cmMakefile::DeferGetCallIds`.
     pub(crate) fn deferred_ids(&self, dir: DirId) -> Option<Vec<BString>> {
+        #[cfg(feature = "replay")]
+        self.note_unit_defer_queue(dir);
         self.deferred_queue(dir).map(|queue| {
             queue
                 .iter()
@@ -603,6 +654,8 @@ impl Interp {
     /// `cmMakefile::DeferGetCall`: `[command, args...]`, or an empty list for an unknown
     /// identifier. `None` when no deferred-call queue is active.
     pub(crate) fn deferred_call(&self, dir: DirId, id: &[u8]) -> Option<Vec<BString>> {
+        #[cfg(feature = "replay")]
+        self.note_unit_defer_queue(dir);
         let queue = self.deferred_queue(dir)?;
         let Some(call) = queue
             .iter()

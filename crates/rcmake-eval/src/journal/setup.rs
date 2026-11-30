@@ -775,6 +775,7 @@ fn reserved_name(name: &[u8]) -> bool {
 impl Interp {
     /// Note that the running setup span determines the system or a compiler.
     pub(crate) fn note_replay_determination(&mut self) {
+        self.mark_unit_opaque("system determination");
         if let Some(setup) = &mut self.replay.setup {
             setup.determined = true;
         }
@@ -787,6 +788,7 @@ impl Interp {
     /// takes the start keys of its domains only before the first change, so a span
     /// that changes no target and no command digests no target and no command.
     pub(crate) fn begin_replay_setup(&mut self) {
+        self.note_unit_setup();
         let Some(setup) = &self.replay.setup else {
             return;
         };
@@ -1099,7 +1101,7 @@ fn global_keys(project: &ProjectModel) -> DomainKeys {
     keys.finish("global")
 }
 
-fn target_keys(project: &ProjectModel) -> DomainKeys {
+pub(super) fn target_keys(project: &ProjectModel) -> DomainKeys {
     let mut keys = KeySink::default();
     for (id, target) in project.targets() {
         let mut hash = JournalHasher::new(b"setup-target");

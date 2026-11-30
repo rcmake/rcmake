@@ -59,7 +59,10 @@ impl Interp {
             && self.policy_status(PolicyId::new(217)) != PolicyStatus::New
         {
             let dir = self.current_dir_id();
+            // A replay unit effect describes this change.
+            self.note_unit_macro(&name);
             self.project
+                .untracked_mut()
                 .dir_mut(dir)
                 .props
                 .append(BString::from("MACROS"), &name);
