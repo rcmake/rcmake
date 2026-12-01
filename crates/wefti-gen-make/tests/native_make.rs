@@ -19,10 +19,7 @@ use wefti_resolve::{
 };
 
 fn invocation(shell: &str) -> Invocation {
-    Invocation {
-        shell: shell.into(),
-        ..Invocation::default()
-    }
+    Invocation::from_shell(shell)
 }
 
 fn graph_target(name: &str, steps: Vec<usize>, depends: Vec<usize>, in_all: bool) -> GraphTarget {
@@ -160,11 +157,12 @@ fn native_make_builds_c_archive_and_executable_incrementally() {
                     comment: Some("Generate C source and header".into()),
                     invocations: vec![
                         invocation("cp 'library input.c' 'gen $/library file.c'"),
-                        Invocation {
-                            working_dir: Some("gen $".into()),
-                            argv: vec!["cp".into(), "../header input".into(), "value.h".into()],
-                            ..Invocation::default()
-                        },
+                        Invocation::from_argv(vec![
+                            "cp".into(),
+                            "../header input".into(),
+                            "value.h".into(),
+                        ])
+                        .in_dir(Some("gen $".into())),
                         invocation("printf '%s\\n' generated >> 'gen $/record'"),
                     ],
                     ..CustomStep::default()

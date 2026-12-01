@@ -257,8 +257,9 @@ impl CacheView {
     }
 
     fn sort_entries(&mut self) {
-        self.entries
-            .sort_by(|a, b| b.is_new.cmp(&a.is_new).then_with(|| a.name.cmp(&b.name)));
+        wefti_base::sort::sort_by_dyn(&mut self.entries, &mut |a, b| {
+            b.is_new.cmp(&a.is_new).then_with(|| a.name.cmp(&b.name))
+        });
     }
 }
 

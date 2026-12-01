@@ -31,13 +31,14 @@ const RULES: [Rule; 4] = [
     SCANNED_DEPFILE_RULE,
 ];
 
-fn arguments(invocation: &Invocation) -> Option<(&BString, &[BString])> {
-    let [program, flag, args @ ..] = invocation.argv.as_slice() else {
-        return None;
-    };
+fn arguments(invocation: &Invocation) -> Option<(&BString, Vec<&BString>)> {
+    let argv = invocation.argv();
+    let (program, mut rest) = argv.split_first()?;
+    let flag = rest.next()?;
+    let args: Vec<&BString> = rest.collect();
     (invocation.working_dir.is_none()
         && flag == b"--instrument"
-        && args.first().is_some_and(|arg| arg == b"--command-type"))
+        && args.first().is_some_and(|arg| *arg == b"--command-type"))
     .then_some((program, args))
 }
 
@@ -60,7 +61,7 @@ pub(crate) fn compile(
         return (ordinary, None);
     };
     let command = if commands.windows() {
-        commands.argv(args)
+        commands.argv(&args.iter().map(|arg| (*arg).clone()).collect::<Vec<_>>())
     } else {
         let mut command = Vec::new();
         for (index, arg) in args.iter().enumerate() {
@@ -424,11 +425,12 @@ fn split_windows_args(input: &[u8]) -> Option<Vec<BString>> {
     Some(args)
 }
 
-fn launch_parts(invocation: &Invocation, windows: bool) -> Option<(BString, &[u8], &[u8])> {
+fn launch_parts(invocation: &Invocation, windows: bool) -> Option<(BString, BString, BString)> {
     if invocation.working_dir.is_some() {
         return None;
     }
-    let shell = invocation.shell.as_slice();
+    let shell_text = invocation.shell();
+    let shell: &[u8] = &shell_text;
     let (after_prog, program) = if windows {
         parse_literal_program_windows(shell)?
     } else {
@@ -451,7 +453,7 @@ fn launch_parts(invocation: &Invocation, windows: bool) -> Option<(BString, &[u8
             if command.is_empty() {
                 return None;
             }
-            return Some((program, launch_args, command));
+            return Some((program, launch_args.into(), command.into()));
         }
         cursor = tok_end;
     }
@@ -493,7 +495,7 @@ pub(crate) fn collect_launchers(
                 && !slots.contains_key(&program)
             {
                 let slot = ordered.len();
-                let quoted = invocation.shell.trim_ascii_start().starts_with(b"\"");
+                let quoted = invocation.shell().trim_ascii_start().starts_with(b"\"");
                 ordered.push((program.clone(), quoted));
                 slots.insert(program, slot);
             }
@@ -512,6 +514,8 @@ pub(crate) fn launched(
     commands: &Commands,
 ) -> Option<LaunchedCompile> {
     let (program, launch_args, rest) = launch_parts(invocation, commands.windows())?;
+    let launch_args = launch_args.as_slice();
+    let rest = rest.as_slice();
     let &slot = launcher_slots.get(&program)?;
     let base_rule = if msvc {
         if scanned {

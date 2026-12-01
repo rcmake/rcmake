@@ -263,7 +263,7 @@ fn walk_dir(
         root.join(rel)
     };
     let mut entries = host.read_dir(&dir)?;
-    entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    wefti_base::sort::sort_unstable_by_dyn(&mut entries, &mut |a, b| a.name.cmp(&b.name));
     for entry in entries {
         if entry.name.starts_with(b"._") {
             continue;

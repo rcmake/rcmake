@@ -14,7 +14,7 @@ pub(crate) fn render(solution: &Solution, settings: &Settings, projects: &[Proje
     xml.empty("Platform", &[("Name", &settings.platform)]);
     xml.end();
     let mut members: Vec<_> = solution.members(projects).collect();
-    members.sort_by(|a, b| a.name.cmp(&b.name));
+    wefti_base::sort::sort_by_dyn(&mut members, &mut |a, b| a.name.cmp(&b.name));
     let mut by_folder: BTreeMap<&str, Vec<&Project>> = BTreeMap::new();
     for project in members {
         by_folder

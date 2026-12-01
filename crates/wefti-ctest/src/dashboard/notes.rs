@@ -18,7 +18,7 @@ pub(super) fn run(host: &dyn Host, dashboard: &Dashboard) -> Result<i32, String>
     if notes.is_empty() {
         return Ok(0);
     }
-    notes.sort_by(|left, right| left.name.cmp(&right.name));
+    wefti_base::sort::sort_by_dyn(&mut notes, &mut |left, right| left.name.cmp(&right.name));
     let config = &dashboard.config;
     let build = escape(&config.build_name, true);
     let site = escape(&config.site, true);

@@ -131,7 +131,9 @@ pub(super) fn write_graphviz(
         .filter(|(_, target)| !target.is_imported() && !target.name.starts_with(b"__cmake_"))
         .map(|(id, _)| Node::Target(id))
         .collect();
-    roots.sort_by(|left, right| name(model, left).cmp(name(model, right)));
+    wefti_base::sort::sort_by_dyn(&mut roots, &mut |left, right| {
+        name(model, left).cmp(name(model, right))
+    });
     let mut usage = UsageResolver::new(model);
     let mut edges = Edges::new();
     let mut aliases = BTreeMap::<_, BTreeSet<_>>::new();
@@ -148,7 +150,9 @@ pub(super) fn write_graphviz(
                 aliases.entry(id).or_default().extend(names);
             }
             connections.extend(deps.edges);
-            connections.sort_by(|(a, _), (b, _)| name(model, a).cmp(name(model, b)));
+            wefti_base::sort::sort_by_dyn(&mut connections, &mut |(a, _), (b, _)| {
+                name(model, a).cmp(name(model, b))
+            });
             pending.extend(connections.iter().map(|(dep, _)| dep.clone()));
         }
         edges.insert(node, connections);

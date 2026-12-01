@@ -88,7 +88,9 @@ pub(super) fn collect(
     let mut include_dirs_seen = BTreeSet::new();
     let mut required_names = BTreeMap::<_, BTreeSet<_>>::new();
     let mut sources: Vec<_> = target.sources.iter().collect();
-    sources.sort_by(|first, second| first.source.object.cmp(&second.source.object));
+    wefti_base::sort::sort_by_dyn(&mut sources, &mut |first, second| {
+        first.source.object.cmp(&second.source.object)
+    });
     for entry in sources {
         let source = &entry.source;
         let settings = ScanSettings {

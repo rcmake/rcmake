@@ -1,5 +1,6 @@
 mod app_bundle;
 mod artifact_cycles;
+mod command_sharing;
 mod compile_db;
 mod excluded_export;
 mod generation_rules;
@@ -145,7 +146,7 @@ fn compile_flags_keep_shell_arguments_and_property_order() -> TestResult {
         .steps
         .iter()
         .filter_map(|step| match step {
-            BuildStep::Compile { invocation, .. } => Some(&invocation.argv),
+            BuildStep::Compile { invocation, .. } => Some(invocation.argv().to_vec()),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -202,7 +203,7 @@ fn darwin_framework_items_keep_linker_argument_boundaries() -> TestResult {
         return Err("Expected one linker invocation.".into());
     };
     assert!(
-        link.argv.ends_with(
+        link.argv().to_vec().ends_with(
             &[
                 "-F/framework dir",
                 "-framework",
@@ -266,7 +267,7 @@ fn darwin_imported_framework_adds_search_and_runtime_paths() -> TestResult {
     };
     let argv = invocations
         .iter()
-        .flat_map(|invocation| invocation.argv.iter())
+        .flat_map(|invocation| invocation.argv().iter())
         .collect::<Vec<_>>();
     assert!(argv.contains(&&BString::from("-Wl,-rpath,/sdk/lib")));
     assert!(argv.contains(&&BString::from(binary)));
@@ -491,15 +492,15 @@ fn resolves_build_install_and_export_for_each_config() -> TestResult {
     assert!(matches!(
         math_target.steps.first().and_then(|&step| graph.steps.get(step)),
         Some(BuildStep::Compile { invocation, .. })
-            if invocation.argv.contains(&"-DMATH_TRACE".into())
-                && invocation.argv.contains(&include_arg)
+            if invocation.argv().to_vec().contains(&"-DMATH_TRACE".into())
+                && invocation.argv().to_vec().contains(&include_arg)
     ));
     let library_arg = BString::from(format!("-L{library_dir}"));
     assert!(matches!(
         link_build_step(graph, "app")?,
         BuildStep::Link { inputs, invocations, .. }
             if inputs.contains(&archive_path)
-                && invocations.iter().any(|invocation| invocation.argv.contains(&library_arg))
+                && invocations.iter().any(|invocation| invocation.argv().to_vec().contains(&library_arg))
     ));
     let install_entries = result
         .install
@@ -719,9 +720,9 @@ fn resolves_normal_definitions_before_cache_values() -> TestResult {
         .ok_or("Expected a compile step.")?;
     for arg in ["/sub/cc", "-O1", "-g", "-DSUBDIR_CLANG"] {
         assert!(
-            invocation.argv.contains(&arg.into()),
+            invocation.argv().to_vec().contains(&arg.into()),
             "{:?}",
-            invocation.argv
+            invocation.argv()
         );
     }
     Ok(())
@@ -797,7 +798,7 @@ fn adds_export_symbols_only_to_the_library_compile_steps() -> TestResult {
             })
             .ok_or("Expected a compile step.")?;
         let definitions: Vec<_> = invocation
-            .argv
+            .argv()
             .iter()
             .filter(|arg| arg.starts_with(b"-D"))
             .collect();
@@ -915,8 +916,8 @@ fn assert_object_input(graph: &BuildGraph, name: &str, path: &BString) -> TestRe
     assert_eq!(
         invocations
             .iter()
-            .flat_map(|command| &command.argv)
-            .filter(|arg| *arg == path)
+            .flat_map(|command| command.argv().to_vec())
+            .filter(|arg| arg == path)
             .count(),
         1
     );
@@ -1166,8 +1167,8 @@ fn interface_object_library_link_requires_explicit_objects() -> TestResult {
     assert_eq!(
         invocations
             .iter()
-            .flat_map(|command| &command.argv)
-            .filter(|arg| *arg == &object)
+            .flat_map(|command| command.argv().to_vec())
+            .filter(|arg| *arg == object)
             .count(),
         1
     );
@@ -1350,7 +1351,10 @@ fn custom_command_outputs_and_byproducts_are_sources_across_directories() -> Tes
         recipe.invocations[0].working_dir,
         Some("/out/gen/stage-Debug".into())
     );
-    assert_eq!(recipe.invocations[0].argv, ["echo", "Debug", "", "a;b"]);
+    assert_eq!(
+        recipe.invocations[0].argv().to_vec(),
+        ["echo", "Debug", "", "a;b"]
+    );
     // The dependency trace follows an output of a custom command, not a byproduct. The
     // object library owns the command, and `app` only links its objects.
     let runs_generator = |target: &crate::GraphTarget| {
@@ -1447,7 +1451,7 @@ fn transitive_compile_features_raise_the_standard_when_needed() -> TestResult {
             })
             .ok_or("Expected a compiler invocation.")?;
         let flags: Vec<_> = invocation
-            .argv
+            .argv()
             .iter()
             .filter(|arg| arg.starts_with(b"-std="))
             .cloned()
@@ -1793,7 +1797,7 @@ fn lowers_clang_module_scans_and_linked_module_inputs() -> TestResult {
         return Err("Missing scan step".into());
     };
     assert_eq!(
-        invocation.argv,
+        invocation.argv(),
         [
             BString::from("scan"),
             "/toolchain/c++".into(),
@@ -1813,7 +1817,7 @@ fn lowers_clang_module_scans_and_linked_module_inputs() -> TestResult {
     assert!(matches!(&graph.steps[*compile], BuildStep::Compile {
         modmap: Some(map), dyndep: Some(dd), invocation, ..
     } if map == format!("{object}.modmap").as_str() && dd == &producer.dyndep
-        && invocation.argv.contains(&BString::from(format!("@{map}")))));
+        && invocation.argv().to_vec().contains(&BString::from(format!("@{map}")))));
     assert!(graph.steps.iter().any(|step| matches!(step, BuildStep::Collate {
         target, implicit_inputs, depend_info, ..
     } if target == "app"
@@ -2825,7 +2829,7 @@ fn ipo_compile_flag_precedes_apple_architecture_flags() -> TestResult {
         .steps
         .iter()
         .find_map(|step| match step {
-            BuildStep::Compile { invocation, .. } => Some(invocation.shell.to_string()),
+            BuildStep::Compile { invocation, .. } => Some(invocation.shell_text().to_string()),
             _ => None,
         })
         .ok_or("missing compile step")?;
@@ -2921,7 +2925,7 @@ fn darwin_direct_raw_framework_emits_compile_includes_and_codemodel_frameworks()
             .find_map(|step| match step {
                 BuildStep::Compile {
                     source, invocation, ..
-                } if source.ends_with(stem.as_bytes()) => Some(invocation.shell.to_string()),
+                } if source.ends_with(stem.as_bytes()) => Some(invocation.shell_text().to_string()),
                 _ => None,
             })
             .ok_or_else(|| format!("missing compile step for {stem}").into())
@@ -3217,7 +3221,9 @@ fn cxx_modules_synthesizes_cached_providers_for_msvc_runtime_variants() -> TestR
             .steps
             .iter()
             .find_map(|&idx| match result.graphs[0].steps.get(idx) {
-                Some(BuildStep::Compile { invocation, .. }) => Some(invocation.shell.to_string()),
+                Some(BuildStep::Compile { invocation, .. }) => {
+                    Some(invocation.shell_text().to_string())
+                }
                 _ => None,
             })
             .ok_or("missing synthetic compile step")?;
@@ -3278,7 +3284,7 @@ fn msvc_system_include_respects_cmake_include_system_flag() -> TestResult {
         .steps
         .iter()
         .find_map(|s| match s {
-            BuildStep::Compile { invocation, .. } => Some(invocation.shell.to_string()),
+            BuildStep::Compile { invocation, .. } => Some(invocation.shell_text().to_string()),
             _ => None,
         })
         .ok_or("missing compile step")?;
@@ -3301,7 +3307,7 @@ fn msvc_system_include_respects_cmake_include_system_flag() -> TestResult {
         .steps
         .iter()
         .find_map(|s| match s {
-            BuildStep::Compile { invocation, .. } => Some(invocation.shell.to_string()),
+            BuildStep::Compile { invocation, .. } => Some(invocation.shell_text().to_string()),
             _ => None,
         })
         .ok_or("missing compile step 2")?;
@@ -4055,7 +4061,7 @@ fn darwin_unified_framework_includes_ordering_dedup_and_provenance() -> TestResu
             .find_map(|step| match step {
                 BuildStep::Compile {
                     source, invocation, ..
-                } if source.ends_with(stem.as_bytes()) => Some(invocation.shell.to_string()),
+                } if source.ends_with(stem.as_bytes()) => Some(invocation.shell_text().to_string()),
                 _ => None,
             })
             .ok_or_else(|| format!("missing compile step for {stem}").into())
@@ -4178,7 +4184,7 @@ fn darwin_transitive_framework_target_flags_and_object_library_exclusion() -> Te
             .find_map(|step| match step {
                 BuildStep::Compile {
                     source, invocation, ..
-                } if source.ends_with(stem.as_bytes()) => Some(invocation.shell.to_string()),
+                } if source.ends_with(stem.as_bytes()) => Some(invocation.shell_text().to_string()),
                 _ => None,
             })
             .ok_or_else(|| format!("missing compile step for {stem}").into())
@@ -4449,7 +4455,7 @@ fn objcxx_inherits_cxx_compile_feature_unless_own_standard_is_set() -> TestResul
             .find_map(|step| match step {
                 BuildStep::Compile {
                     source, invocation, ..
-                } if source.ends_with(stem.as_bytes()) => Some(invocation.shell.to_string()),
+                } if source.ends_with(stem.as_bytes()) => Some(invocation.shell_text().to_string()),
                 _ => None,
             })
             .ok_or_else(|| format!("missing compile step for {stem}").into())

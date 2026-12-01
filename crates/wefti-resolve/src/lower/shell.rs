@@ -147,12 +147,7 @@ pub(super) fn ninja_custom(
             }
         }
     }
-    Invocation {
-        argv,
-        shell,
-        working_dir,
-        link_response: None,
-    }
+    Invocation::new(argv, shell).in_dir(working_dir)
 }
 
 pub(crate) fn windows_host(model: &ProjectModel, dir: DirId) -> bool {
@@ -300,12 +295,7 @@ pub(super) fn nmake_custom(mut argv: Vec<BString>, working_dir: Option<BString>)
         // The native executor runs shell commands through cmd.exe when there is no argv.
         argv.clear();
     }
-    Invocation {
-        argv,
-        shell,
-        working_dir,
-        link_response: None,
-    }
+    Invocation::new(argv, shell).in_dir(working_dir)
 }
 
 pub(super) fn cmd_argument(argument: &[u8]) -> BString {
@@ -326,12 +316,7 @@ fn direct_with_operators(
             quote(arg)
         }
     }));
-    Invocation {
-        argv,
-        shell,
-        working_dir,
-        link_response: None,
-    }
+    Invocation::new(argv, shell).in_dir(working_dir)
 }
 
 pub(super) fn command(shell: BString) -> Invocation {
@@ -341,12 +326,7 @@ pub(super) fn command(shell: BString) -> Invocation {
                 .is_some_and(|program| !is_shell_prefix(program))
         })
         .unwrap_or_else(|| vec!["sh".into(), "-c".into(), shell.clone()]);
-    Invocation {
-        argv,
-        shell,
-        working_dir: None,
-        link_response: None,
-    }
+    Invocation::new(argv, shell)
 }
 
 pub(super) fn rule_command(shell: BString, nmake: bool) -> Invocation {
@@ -356,12 +336,7 @@ pub(super) fn rule_command(shell: BString, nmake: bool) -> Invocation {
     let argv = rule_args_spanned(&shell, true)
         .map(|(args, _)| args)
         .unwrap_or_default();
-    Invocation {
-        argv,
-        shell,
-        working_dir: None,
-        link_response: None,
-    }
+    Invocation::new(argv, shell)
 }
 
 fn is_shell_prefix(program: &[u8]) -> bool {
@@ -788,7 +763,8 @@ mod tests {
                     .map(|name| quote(name.as_bytes()))
             })
             .remove(0)
-            .argv
+            .argv()
+            .to_vec()
         };
         assert_eq!(compile(&model, None), ["nvcc", "-c"]);
         let modes = ["PTX", "CUBIN", "FATBIN", "OPTIX"];
@@ -858,7 +834,7 @@ mod tests {
                 return Err("Expected one compiler invocation.");
             };
             assert_eq!(
-                rule.argv,
+                rule.argv(),
                 [
                     "/cc tools/cc",
                     "-mthumb",
@@ -888,7 +864,7 @@ mod custom_tests {
         ] {
             let invocation =
                 ninja_custom(args.into_iter().map(BString::from).collect(), None, true);
-            assert_eq!(invocation.shell, expected);
+            assert_eq!(invocation.shell_text(), expected);
         }
     }
 
@@ -899,9 +875,9 @@ mod custom_tests {
             .map(BString::from)
             .collect();
         let legacy = ninja_custom(args.clone(), None, false);
-        assert_eq!(legacy.shell, "echo first   last");
+        assert_eq!(legacy.shell_text(), "echo first   last");
         let verbatim = ninja_custom(args, None, true);
-        assert_eq!(verbatim.shell, "echo first \"\" \"\" last");
+        assert_eq!(verbatim.shell_text(), "echo first \"\" \"\" last");
     }
 
     #[test]
@@ -911,13 +887,13 @@ mod custom_tests {
             .map(BString::from)
             .collect();
         let legacy = ninja_custom(trailing.clone(), None, false);
-        assert_eq!(legacy.shell, "git rev-parse  HEAD ");
+        assert_eq!(legacy.shell_text(), "git rev-parse  HEAD ");
         let verbatim = ninja_custom(trailing, None, true);
-        assert_eq!(verbatim.shell, "git rev-parse \"\" HEAD \"\"");
+        assert_eq!(verbatim.shell_text(), "git rev-parse \"\" HEAD \"\"");
 
         let escaped_space: Vec<BString> =
             ["echo", "tail "].into_iter().map(BString::from).collect();
         let escaped = ninja_custom(escaped_space, None, false);
-        assert_eq!(escaped.shell, r"echo tail\ ");
+        assert_eq!(escaped.shell_text(), r"echo tail\ ");
     }
 }

@@ -404,7 +404,7 @@ fn walk(host: &dyn Host, plan: &Plan, files: &mut BTreeSet<PathBuf>) -> bool {
         {
             continue;
         }
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        wefti_base::sort::sort_by_dyn(&mut entries, &mut |a, b| a.name.cmp(&b.name));
         let mut subdirs = Vec::new();
         for entry in entries {
             let name = entry.name.as_slice();

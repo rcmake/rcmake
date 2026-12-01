@@ -232,7 +232,7 @@ fn guid_keys(model: &ProjectModel, utilities: &[UtilityTarget]) -> BTreeMap<Stri
             None => projects.push((project.name, vec![project.dir])),
         }
     }
-    projects.sort_by(|a, b| a.0.cmp(&b.0));
+    wefti_base::sort::sort_by_dyn(&mut projects, &mut |a, b| a.0.cmp(&b.0));
     let mut out = BTreeMap::new();
     for (_, dirs) in projects {
         let Some(&root) = dirs.first() else {

@@ -158,7 +158,7 @@ pub(crate) fn target_labels(host: &dyn Host, dir: &Path, name: &[u8]) -> Vec<BSt
 fn snippets(host: &dyn Host, dir: &Path, since: i64) -> Vec<Object> {
     let data = dir.join(".cmake/instrumentation/v1/data");
     let mut entries = host.read_dir(&data).unwrap_or_default();
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    wefti_base::sort::sort_by_dyn(&mut entries, &mut |a, b| a.name.cmp(&b.name));
     entries
         .into_iter()
         .filter(|entry| entry.name.ends_with(b".json"))

@@ -1010,7 +1010,9 @@ impl<'a> Csharp<'a> {
             .iter()
             .filter_map(|&index| self.ctx.projects.get(index))
             .collect::<Vec<_>>();
-        dependencies.sort_by_key(|dep| (dep.name != "ZERO_CHECK", dep.name.clone()));
+        wefti_base::sort::sort_by_key_dyn(&mut dependencies, |dep| {
+            (dep.name != "ZERO_CHECK", dep.name.clone())
+        });
         xml.start("ItemGroup", &[]);
         for dep in dependencies {
             let path = windows(&dep.path());

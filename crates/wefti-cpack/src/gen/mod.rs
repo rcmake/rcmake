@@ -182,7 +182,9 @@ pub fn documentation() -> String {
         .iter()
         .chain(PLATFORM_GENERATORS)
         .collect();
-    generators.sort_unstable_by(|left, right| left.0.as_bytes().cmp(right.0.as_bytes()));
+    wefti_base::sort::sort_unstable_by_dyn(&mut generators, &mut |left, right| {
+        left.0.as_bytes().cmp(right.0.as_bytes())
+    });
     let mut text = String::from("Generators\n");
     for (name, description) in generators {
         text.push_str(&format!("  {name:<width$}= ", width = NAME_WIDTH));

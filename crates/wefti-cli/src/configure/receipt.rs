@@ -223,7 +223,7 @@ fn file_stamp(host: &dyn Host, file: &[u8]) -> String {
 /// `INTERNAL`.
 fn cache_digests(cache: &Cache) -> (String, BTreeMap<BString, Value>) {
     let mut entries: Vec<_> = cache.iter().collect();
-    entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    wefti_base::sort::sort_unstable_by_dyn(&mut entries, &mut |a, b| a.0.cmp(b.0));
     let mut all = Vec::new();
     let mut each = BTreeMap::new();
     for (name, entry) in entries {

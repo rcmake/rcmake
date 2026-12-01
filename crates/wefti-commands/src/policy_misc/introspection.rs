@@ -61,7 +61,7 @@ pub(super) fn targets(cx: &mut Cx<'_>, args: &[&[u8]]) -> CmdResult {
         }
         lines.push((&target.name, target.kind, is_imported));
     }
-    lines.sort_by(|left, right| left.0.cmp(right.0));
+    wefti_base::sort::sort_by_dyn(&mut lines, &mut |left, right| left.0.cmp(right.0));
     if lines.is_empty() {
         if pattern.is_some() {
             warn(

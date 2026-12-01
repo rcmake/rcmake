@@ -348,7 +348,7 @@ impl Autogen {
         let mut rows = reader.rows("HEADERS", JobKind::Header, &common, moc.is_some())?;
         rows.extend(reader.rows("CXX_MODULE_UNITS", JobKind::Module, &common, moc.is_some())?);
         rows.extend(reader.rows("SOURCES", JobKind::Source, &common, moc.is_some())?);
-        rows.sort_by(|a, b| a.path.cmp(&b.path));
+        wefti_base::sort::sort_by_dyn(&mut rows, &mut |a, b| a.path.cmp(&b.path));
         let uic = reader
             .tool("QT_UIC_EXECUTABLE", &common, false)?
             .map(|executable| Uic::read(reader, &common, executable))

@@ -39,11 +39,7 @@ fn compile_step(
         object,
         source,
         depfile: None,
-        invocation: Invocation {
-            shell: command,
-            working_dir: directory,
-            ..Invocation::default()
-        },
+        invocation: Invocation::from_shell(command).in_dir(directory),
         modmap: None,
         dyndep: None,
     }

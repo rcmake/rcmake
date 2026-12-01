@@ -50,7 +50,7 @@ fn compile_commands(result: &GenerationResult, source: &str) -> Vec<String> {
 }
 
 fn shell(invocation: &Invocation) -> String {
-    String::from_utf8_lossy(&invocation.shell).into_owned()
+    String::from_utf8_lossy(&invocation.shell()).into_owned()
 }
 
 /// The command and implicit inputs of the link step of `name`.

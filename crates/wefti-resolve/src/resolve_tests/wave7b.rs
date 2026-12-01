@@ -297,7 +297,7 @@ fn executable_link_flags_include_export_flags_in_cmake_order() -> TestResult {
         };
         assert!(
             invocations[0]
-                .shell
+                .shell()
                 .windows(flags.len())
                 .any(|part| part == flags),
             "{invocations:?}"

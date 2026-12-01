@@ -262,11 +262,11 @@ fn linker_type_selects_flags_or_reports_an_unknown_type() -> TestResult {
                 };
                 assert!(
                     invocations.iter().any(|invocation| invocation
-                        .argv
+                        .argv()
                         .iter()
                         .any(|arg| arg == flag)
                         || invocation
-                            .shell
+                            .shell()
                             .windows(flag.len())
                             .any(|part| part == flag.as_bytes())),
                     "{invocations:?}"
@@ -428,7 +428,7 @@ fn selects_direct_linker_in_the_link_language_context() -> TestResult {
             .iter()
             .flat_map(|graph| &graph.steps)
             .any(|step| matches!(step,
-        BuildStep::Link { invocations, .. } if invocations.iter().any(|command| command.argv.first()
+        BuildStep::Link { invocations, .. } if invocations.iter().any(|command| command.argv().first()
             .is_some_and(|path| path == "/tools/custom linker"))))
     );
     Ok(())
@@ -543,7 +543,7 @@ fn ninja_transformed_depfile_hashes_the_absolute_input_and_creates_its_directory
         return Err("Expected the command and depfile transform.".into());
     };
     assert_eq!(
-        command.shell,
+        command.shell(),
         br#"echo -DDET_NAME=\"det\" "two words""#.as_slice()
     );
     assert_eq!(command.working_dir, transform.working_dir);

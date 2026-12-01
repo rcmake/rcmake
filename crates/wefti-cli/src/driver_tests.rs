@@ -1330,6 +1330,7 @@ fn bare_profile_followed_by_non_project_path_suggests_equals_syntax() {
 }
 
 mod generation;
+mod instrumentation_sampling;
 
 #[test]
 fn native_doctor_reports_paths_and_cache_mode() -> wefti_host::HostResult<()> {

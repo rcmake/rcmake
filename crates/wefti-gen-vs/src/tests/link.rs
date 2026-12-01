@@ -177,8 +177,8 @@ fn writes_the_configured_module_definition_pre_link_command()
                 },
                 inputs: Vec::new(),
                 implicit_inputs: Vec::new(),
-                invocations: vec![Invocation {
-                    argv: [
+                invocations: vec![Invocation::from_argv(
+                    [
                         "cmake",
                         "-E",
                         "__create_def",
@@ -188,8 +188,7 @@ fn writes_the_configured_module_definition_pre_link_command()
                     .into_iter()
                     .map(BString::from)
                     .collect(),
-                    ..Default::default()
-                }],
+                )],
             }],
             targets: vec![GraphTarget {
                 name: "dll".into(),

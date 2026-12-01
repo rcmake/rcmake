@@ -619,7 +619,7 @@ fn finalize_report(
     if !all {
         targets.retain(|target| !target.imported && !target.synthetic);
     }
-    targets.sort_by(|a, b| {
+    wefti_base::sort::sort_by_dyn(&mut targets, &mut |a, b| {
         a.name
             .cmp(&b.name)
             .then_with(|| a.directory.cmp(&b.directory))

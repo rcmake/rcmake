@@ -453,7 +453,9 @@ impl<'a, 'cx> Glob<'a, 'cx> {
             }
         }
         let mut roots: Vec<_> = roots.into_iter().collect();
-        roots.sort_unstable_by_key(|(_, cursors)| cursors.first().map(|cursor| cursor.expression));
+        wefti_base::sort::sort_unstable_by_key_dyn(&mut roots, |(_, cursors)| {
+            cursors.first().map(|cursor| cursor.expression)
+        });
         let result = roots
             .into_iter()
             .try_for_each(|(root, cursors)| self.walk(root, &cursors, 0));

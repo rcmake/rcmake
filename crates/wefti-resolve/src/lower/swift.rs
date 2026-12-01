@@ -1152,7 +1152,7 @@ mod tests {
         assert_ne!(obj_action.outputs[0], obj_action.outputs[1]);
 
         let mod_shell = match &graph.steps[mod_idx] {
-            BuildStep::Custom(step) => step.invocations[0].shell.to_string(),
+            BuildStep::Custom(step) => step.invocations[0].shell_text().to_string(),
             _ => return Err("module step should be Custom".into()),
         };
         assert!(mod_shell.contains("-emit-module"), "{mod_shell}");
@@ -1233,7 +1233,7 @@ mod tests {
         assert_eq!(action.outputs.len(), 2); // single module object + wmo.swiftmodule
         assert!(action.outputs.iter().any(|o| o == "wmo.swiftmodule"));
         let shell = match &graph.steps[idx] {
-            BuildStep::Compile { invocation, .. } => invocation.shell.to_string(),
+            BuildStep::Compile { invocation, .. } => invocation.shell_text().to_string(),
             _ => return Err("expected Compile step".into()),
         };
         assert!(shell.contains("-wmo"), "{shell}");
@@ -1259,7 +1259,7 @@ mod tests {
                 BuildStep::Link { invocations, .. } => Some(
                     invocations
                         .iter()
-                        .map(|inv| inv.shell.to_string())
+                        .map(|inv| inv.shell_text().to_string())
                         .collect::<Vec<_>>()
                         .join(" && "),
                 ),
@@ -1346,7 +1346,7 @@ mod tests {
             .find(|(_, a)| a.module_name == "genexlib" && a.kind == SwiftActionKind::Module)
             .ok_or("missing genexlib module action")?;
         let mod_shell = match &graph.steps[mod_idx] {
-            BuildStep::Custom(step) => step.invocations[0].shell.to_string(),
+            BuildStep::Custom(step) => step.invocations[0].shell_text().to_string(),
             _ => return Err("expected Custom step for module".into()),
         };
         assert!(mod_shell.contains("rule-wrap setup "), "{mod_shell}");
@@ -1364,7 +1364,7 @@ mod tests {
             .rsp_invocation
             .as_ref()
             .ok_or("missing rsp_invocation")?;
-        let rsp_shell = rsp_inv.shell.to_string();
+        let rsp_shell = rsp_inv.shell_text().to_string();
         assert!(rsp_shell.contains("rule-wrap setup "), "{rsp_shell}");
         assert!(
             rsp_shell.contains("rule-wrap ccache /usr/bin/swiftc -j 4 "),
@@ -1403,7 +1403,7 @@ mod tests {
             app_action.implicit_inputs
         );
         let app_shell = match &graph.steps[app_idx] {
-            BuildStep::Compile { invocation, .. } => invocation.shell.to_string(),
+            BuildStep::Compile { invocation, .. } => invocation.shell_text().to_string(),
             _ => return Err("expected Compile step for app".into()),
         };
         assert!(
@@ -1474,8 +1474,8 @@ mod tests {
 
         for (&idx, action) in &graph.swift_actions {
             let shell = match &graph.steps[idx] {
-                BuildStep::Custom(step) => step.invocations[0].shell.to_string(),
-                BuildStep::Compile { invocation, .. } => invocation.shell.to_string(),
+                BuildStep::Custom(step) => step.invocations[0].shell_text().to_string(),
+                BuildStep::Compile { invocation, .. } => invocation.shell_text().to_string(),
                 _ => return Err("unexpected step kind for swift action".into()),
             };
             assert!(
@@ -1600,7 +1600,7 @@ mod tests {
                 BuildStep::Link { invocations, .. } => invocations.first(),
                 _ => None,
             })
-            .map(|invocation| invocation.shell.to_string())
+            .map(|invocation| invocation.shell_text().to_string())
             .ok_or("missing link step")?;
         assert!(!shell.contains("-dynamiclib"), "{shell}");
         assert!(

@@ -765,9 +765,11 @@ fn pack(units: &BTreeMap<BString, Unit>, requests: &[(usize, u64)]) -> Option<Ve
         .enumerate()
         .map(|(request, &(_, slots))| (request, slots))
         .collect();
-    needs.sort_by_key(|&(_, slots)| std::cmp::Reverse(slots));
+    wefti_base::sort::sort_by_key_dyn(&mut needs, |&(_, slots)| std::cmp::Reverse(slots));
     let mut order: Vec<usize> = (0..ids.len()).collect();
-    order.sort_by_key(|&unit| std::cmp::Reverse(free.get(unit).copied().unwrap_or(0)));
+    wefti_base::sort::sort_by_key_dyn(&mut order, |&unit| {
+        std::cmp::Reverse(free.get(unit).copied().unwrap_or(0))
+    });
     let mut chosen = vec![0_usize; requests.len()];
     let mut frames = vec![Frame {
         free,

@@ -260,7 +260,7 @@ fn option<'a>(args: &'a [BString], key: &[u8]) -> Option<&'a BString> {
 pub(crate) fn diagnostics(host: &dyn Host, build: &Path, since: FileTime) -> String {
     let dir = build.join("Testing/Temporary/Launch");
     let mut entries = host.read_dir(&dir).unwrap_or_default();
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    wefti_base::sort::sort_by_dyn(&mut entries, &mut |a, b| a.name.cmp(&b.name));
     let mut xml = String::new();
     for entry in entries
         .into_iter()

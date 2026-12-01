@@ -15,10 +15,7 @@ fn windows() -> Commands {
 }
 
 fn argv(args: &[&str]) -> Invocation {
-    Invocation {
-        argv: args.iter().copied().map(BString::from).collect(),
-        ..Invocation::default()
-    }
+    Invocation::from_argv(args.iter().copied().map(BString::from).collect())
 }
 
 fn msvc_compile() -> BuildStep {
@@ -35,7 +32,7 @@ fn msvc_compile() -> BuildStep {
         source,
         "/showIncludes",
     ]);
-    invocation.shell = "cl.exe -c 'POSIX shell text'".into();
+    invocation.set_shell("cl.exe -c 'POSIX shell text'");
     BuildStep::Compile {
         byproducts: Vec::new(),
         compile_input: None,
@@ -264,7 +261,7 @@ fn windows_uses_configured_response_files_and_moves_long_archive_inputs()
         .map(|i| format!("many archive objects/compiled source with spaces {i}.obj").into())
         .collect();
     let mut libr = argv(&["C:/VC/lib.exe", "/nologo", "/out:archive.lib"]);
-    libr.argv.extend(objects.iter().cloned());
+    libr.argv_mut().extend(objects.iter().cloned());
     let archive = BuildStep::Link {
         implicit_inputs: Vec::new(),
         inputs: objects,
@@ -315,11 +312,7 @@ fn windows_compound_commands_change_drives_and_group_alternatives() {
 fn windows_runs_each_simple_command_in_a_lowered_chain() {
     let commands = windows();
     let shell = "first.exe 'a && b' && second.exe 'C:/a path'".to_owned();
-    let invocation = Invocation {
-        argv: vec!["sh".into(), "-c".into(), shell.clone().into()],
-        shell: shell.into(),
-        ..Default::default()
-    };
+    let invocation = Invocation::new(vec!["sh".into(), "-c".into(), shell.clone().into()], shell);
     let rendered = commands.line(&[invocation], false, b"C:/build dir", false);
     assert_eq!(rendered, br#"C:\Windows\System32\cmd.exe /D /S /V:OFF /C "first.exe "a && b" && second.exe "C:/a path"""#);
 }
@@ -521,11 +514,11 @@ else:
     let invocation = |directory: &str, mode: &str, args: &[&str]| {
         let mut invocation = argv(&["python.exe"]);
         invocation
-            .argv
+            .argv_mut()
             .push(path::from_native_cmake(&fixture.1.join("capture argv.py")));
-        invocation.argv.push(mode.into());
+        invocation.argv_mut().push(mode.into());
         invocation
-            .argv
+            .argv_mut()
             .extend(args.iter().copied().map(BString::from));
         invocation.working_dir = Some(path::from_native_cmake(&fixture.1.join(directory)));
         invocation

@@ -46,7 +46,7 @@ pub(super) fn render(plan: &ExportPlan, destination: &[u8]) -> BString {
             if !target.properties.contains_key(&link_key) {
                 properties.push((&link_key, &empty));
             }
-            properties.sort_unstable_by_key(|(key, _)| *key);
+            wefti_base::sort::sort_unstable_by_key_dyn(&mut properties, |(key, _)| *key);
             for (key, value) in properties {
                 match key.as_slice() {
                     b"INTERFACE_COMPILE_OPTIONS" => {

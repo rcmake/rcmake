@@ -445,7 +445,7 @@ fn scan_non_oem(
         return None;
     }
     let mut entries = host.read_dir(path).ok()?;
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    wefti_base::sort::sort_by_dyn(&mut entries, &mut |a, b| a.name.cmp(&b.name));
     for entry in entries {
         let child_path = path.join(to_native(&entry.name));
         let child_rel = if relative.is_empty() {

@@ -15,7 +15,7 @@ pub(super) fn print_environment(
     cx: &ToolCtx<'_>,
 ) {
     let mut entries: Vec<_> = env.into_iter().collect();
-    entries.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    wefti_base::sort::sort_unstable_by_dyn(&mut entries, &mut |(a, _), (b, _)| a.cmp(b));
     for (key, value) in entries {
         write(cx, Stream::Stdout, &[&key, b"=", &value, b"\n"]);
     }

@@ -109,13 +109,12 @@ fn spans(ordinary: &Invocation, marked: &Invocation, nmake: bool) -> Option<Vec<
     }
     let mut args = Vec::new();
     let mut spans = Vec::new();
-    let marked_prefix;
-    let mut marked = if marked.argv.is_empty() {
-        marked_prefix = response_args(marked, nmake)?.0;
-        marked_prefix.iter()
+    let marked_words = if marked.argv().is_empty() {
+        response_args(marked, nmake)?.0
     } else {
-        marked.argv.iter()
+        marked.argv().to_vec()
     };
+    let mut marked = marked_words.iter();
     while let Some(arg) = marked.next() {
         let Some((_, _, end, role)) = MARKERS.iter().find(|(_, begin, ..)| arg == *begin) else {
             args.push(arg);
@@ -148,10 +147,11 @@ fn response_args(
     invocation: &Invocation,
     nmake: bool,
 ) -> Option<(Vec<BString>, Vec<Range<usize>>)> {
-    if nmake && invocation.argv.is_empty() {
+    if nmake && invocation.argv().is_empty() {
         // NMake keeps the inline file in the shell text. Only use arguments before its opener.
-        let first_line = invocation.shell.split(|&byte| byte == b'\n').next()?;
-        if first_line.len() == invocation.shell.len() {
+        let shell = invocation.shell();
+        let first_line = shell.split(|&byte| byte == b'\n').next()?;
+        if first_line.len() == shell.len() {
             return None;
         }
         let opener = first_line.windows(3).position(|bytes| bytes == b"@<<")?;
@@ -161,8 +161,8 @@ fn response_args(
             .filter(|byte| byte.is_ascii_whitespace())
             .and_then(|_| rule_args_spanned(prefix, true));
     }
-    let (args, ranges) = rule_args_spanned(&invocation.shell, nmake)?;
-    (args == invocation.argv).then_some((args, ranges))
+    let (args, ranges) = rule_args_spanned(&invocation.shell(), nmake)?;
+    (args == *invocation.argv()).then_some((args, ranges))
 }
 
 pub(super) fn detach(
@@ -170,10 +170,10 @@ pub(super) fn detach(
     nmake: bool,
 ) -> Option<(Vec<BString>, Box<LinkResponse>)> {
     let response = invocation.link_response.take()?;
-    let args = if invocation.argv.is_empty() {
+    let args = if invocation.argv().is_empty() {
         response_args(invocation, nmake)?.0
     } else {
-        invocation.argv.clone()
+        invocation.argv().to_vec()
     };
     Some((args, response))
 }

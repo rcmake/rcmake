@@ -424,7 +424,7 @@ fn canonical_order_combining(chars: &mut [char]) {
             i += 1;
         }
         if let Some(run) = chars.get_mut(start..i) {
-            run.sort_by_key(|&c| combining_class(c));
+            wefti_base::sort::sort_by_key_dyn(run, |&c| combining_class(c));
         }
     }
 }

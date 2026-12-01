@@ -20,7 +20,9 @@ pub(super) fn aux_source_directory(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> Cmd
         .host()
         .read_dir(&cx.resolve_path(path))
         .unwrap_or_default();
-    entries.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    wefti_base::sort::sort_unstable_by_dyn(&mut entries, &mut |left, right| {
+        left.name.cmp(&right.name)
+    });
     let mut result = cx.var(output).unwrap_or_default();
     if !result.is_empty() {
         result.push(b';');

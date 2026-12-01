@@ -41,7 +41,7 @@ fn target(name: &str, kind: TargetKind, source: &str) -> Target {
 }
 
 fn has(invocation: &Invocation, word: &str) -> bool {
-    invocation.argv.iter().any(|arg| arg == word)
+    invocation.argv().iter().any(|arg| arg == word)
 }
 
 #[test]
@@ -165,8 +165,14 @@ fn lowers_pie_ipo_warning_as_error_and_launcher_arguments() -> TestResult {
         let [linker] = invocations.as_slice() else {
             panic!("Expected one link invocation")
         };
-        assert_eq!(compiler.argv[..2], ["/tool path/wrap", "compile argument"]);
-        assert_eq!(linker.argv[..2], ["/tool path/wrap", "link argument"]);
+        assert_eq!(
+            compiler.argv().to_vec()[..2],
+            ["/tool path/wrap", "compile argument"]
+        );
+        assert_eq!(
+            linker.argv().to_vec()[..2],
+            ["/tool path/wrap", "link argument"]
+        );
         for invocation in [compiler, linker] {
             for flag in ["-fPIE", "-flto=thin", "-arch", "arm64"] {
                 assert!(has(invocation, flag), "Missing {flag} in {invocation:?}");
@@ -179,7 +185,7 @@ fn lowers_pie_ipo_warning_as_error_and_launcher_arguments() -> TestResult {
             "-Wl,-search_paths_first",
             "-Wl,-headerpad_max_install_names",
         ] {
-            assert_eq!(linker.argv.iter().filter(|arg| *arg == flag).count(), 1);
+            assert_eq!(linker.argv().iter().filter(|arg| *arg == flag).count(), 1);
         }
     }
     Ok(())
@@ -363,7 +369,7 @@ fn windows_shared_library_does_not_pass_pic_flags_to_resource_compiler() -> Test
         })
         .ok_or("Missing resource compile step")?;
     assert_eq!(
-        invocation.argv.first().map(|word| word.as_slice()),
+        invocation.argv().first().map(|word| word.as_slice()),
         Some(b"rc.exe".as_slice())
     );
     assert!(!has(invocation, "-fPIC"));
@@ -420,7 +426,7 @@ fn apple_universal_pch_uses_one_create_per_architecture() -> TestResult {
         ("arm64", "-isysroot/arm SDK"),
     ]) {
         assert!(object.to_string().contains(arch));
-        let args = &invocation.argv;
+        let args = &invocation.argv();
         assert_eq!(args.iter().filter(|arg| *arg == b"-arch").count(), 1);
         assert!(has(invocation, arch));
         assert!(has(invocation, &format!("-Xarch_{arch}")));

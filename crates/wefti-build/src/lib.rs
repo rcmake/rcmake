@@ -244,7 +244,7 @@ pub fn execute(
             steps_run += 1;
             for (index, invocation) in invocations.iter().enumerate() {
                 let revised = if windows
-                    && invocation.argv.is_empty()
+                    && invocation.argv().is_empty()
                     && invocation.link_response.is_some()
                     && let BuildStep::Link { step, .. } = step
                     && let Some((revised, files)) = link_response::rewrite(
@@ -589,7 +589,11 @@ fn run_with_env(
     );
     // The scripts go away on each return path and on a panic.
     let mut scripts = None;
-    let batch = windows.then(|| windows::batch_rule(invocation)).flatten();
+    let shell = invocation.shell();
+    let words = invocation.argv().as_slice();
+    let batch = windows
+        .then(|| windows::batch_rule(&words, &shell))
+        .flatten();
     let (program, args) = if let Some((launcher, shell)) = batch {
         let (command, files) = windows::shell_command(host, &cwd, base_env, shell, created_dirs)?;
         scripts = Some(files);
@@ -601,7 +605,7 @@ fn run_with_env(
         } else {
             (command.program, command.args)
         }
-    } else if let Some((program, args)) = invocation.argv.split_first() {
+    } else if let Some((program, args)) = words.split_first() {
         if windows {
             windows::prepare_outputs(host, &cwd, args, created_dirs)?;
         }
@@ -609,18 +613,18 @@ fn run_with_env(
     } else {
         (
             "/bin/sh".into(),
-            vec!["-c".into(), invocation.shell.clone()],
+            vec!["-c".into(), BString::from(shell.as_ref())],
         )
     };
     if verbose {
-        if invocation.shell.is_empty() {
+        if shell.is_empty() {
             output.extend_from_slice(&program);
             for arg in &args {
                 output.push(b' ');
                 output.extend_from_slice(arg);
             }
         } else {
-            output.extend_from_slice(&invocation.shell);
+            output.extend_from_slice(&shell);
         }
         output.push(b'\n');
     }

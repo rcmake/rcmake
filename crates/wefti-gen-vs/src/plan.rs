@@ -279,7 +279,7 @@ impl Solution {
             .intersection(&self.members)
             .filter_map(|&index| projects.get(index))
             .collect::<Vec<_>>();
-        dependencies.sort_by(|a, b| a.name.cmp(&b.name));
+        wefti_base::sort::sort_by_dyn(&mut dependencies, &mut |a, b| a.name.cmp(&b.name));
         dependencies.into_iter()
     }
 }
@@ -465,7 +465,9 @@ fn generation_order(model: &ProjectModel, projects: &[Project]) -> Vec<usize> {
             }
         }
     }
-    targets.sort_by_key(|&(rank, index)| (rank, order.get(index).copied().unwrap_or(usize::MAX)));
+    wefti_base::sort::sort_by_key_dyn(&mut targets, |&(rank, index)| {
+        (rank, order.get(index).copied().unwrap_or(usize::MAX))
+    });
     targets.into_iter().map(|(_, index)| index).collect()
 }
 

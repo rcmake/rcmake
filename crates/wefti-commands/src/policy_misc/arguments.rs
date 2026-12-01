@@ -208,12 +208,15 @@ pub(super) fn parse<'a>(cx: &mut Cx<'_>, args: &'a [ExpandedArg]) -> CmdResult {
     let base_len = var_buf.len();
 
     let mut outputs: Vec<_> = keywords.into_iter().collect();
-    outputs.sort_unstable_by(|(a_name, a_kind), (b_name, b_kind)| {
-        a_kind
-            .group_order()
-            .cmp(&b_kind.group_order())
-            .then_with(|| a_name.as_ref().cmp(b_name.as_ref()))
-    });
+    wefti_base::sort::sort_unstable_by_dyn(
+        &mut outputs,
+        &mut |(a_name, a_kind), (b_name, b_kind)| {
+            a_kind
+                .group_order()
+                .cmp(&b_kind.group_order())
+                .then_with(|| a_name.as_ref().cmp(b_name.as_ref()))
+        },
+    );
 
     for (keyword, parsed) in outputs {
         var_buf.truncate(base_len);

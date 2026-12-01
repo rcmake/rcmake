@@ -699,7 +699,7 @@ fn distribution_fallback(
         .iter()
         .map(|script| cx.resolve_path(script)),
     );
-    scripts.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    wefti_base::sort::sort_by_dyn(&mut scripts, &mut |a, b| a.file_name().cmp(&b.file_name()));
     for script in scripts {
         let mut fields = cx.with_variable_scope(|cx| {
             cx.set_var(b"CMAKE_SYSROOT", path::from_native(root));

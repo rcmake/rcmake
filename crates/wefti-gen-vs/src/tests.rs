@@ -696,33 +696,29 @@ fn fallback_steps(bin: &Path, name: &str) -> Vec<BuildStep> {
             compile_input: None,
             object: format!("{name}/fallback.obj").into(),
             source: "/source tree/fallback.c".into(),
-            invocation: Invocation {
-                argv: vec![
-                    "cl.exe".into(),
-                    "/W3".into(),
-                    "/MDd".into(),
-                    "/c".into(),
-                    "/source tree/fallback.c".into(),
-                    format!("/Fo{name}/fallback.obj").into(),
-                ],
-                ..Default::default()
-            },
+            invocation: Invocation::from_argv(vec![
+                "cl.exe".into(),
+                "/W3".into(),
+                "/MDd".into(),
+                "/c".into(),
+                "/source tree/fallback.c".into(),
+                format!("/Fo{name}/fallback.obj").into(),
+            ]),
             depfile: None,
             modmap: None,
             dyndep: None,
         },
         BuildStep::Custom(CustomStep {
             outputs: vec!["graph.out".into()],
-            invocations: vec![Invocation {
-                argv: vec![
+            invocations: vec![
+                Invocation::from_argv(vec![
                     "cmake".into(),
                     "-E".into(),
                     "touch".into(),
                     "graph.out".into(),
-                ],
-                working_dir: Some(from_native(bin)),
-                ..Default::default()
-            }],
+                ])
+                .in_dir(Some(from_native(bin))),
+            ],
             ..Default::default()
         }),
     ]

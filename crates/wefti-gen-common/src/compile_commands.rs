@@ -199,13 +199,14 @@ fn render_with_directories<'a>(
         if objects.is_some_and(|objects| !objects.contains(object.as_slice())) {
             continue;
         }
-        let raw_shell = if ninja_style {
+        let invocation_shell = invocation.shell();
+        let raw_shell: &[u8] = if ninja_style {
             graph
                 .compile_db_commands
                 .get(&step_idx)
-                .map_or(invocation.shell.as_slice(), |cmd| cmd.as_slice())
+                .map_or(invocation_shell.as_ref(), |cmd| cmd.as_slice())
         } else {
-            invocation.shell.as_slice()
+            invocation_shell.as_ref()
         };
         let directory = directories.get(object.as_slice());
         let target_markers = directory
@@ -656,10 +657,7 @@ mod tests {
                 compile_input: None,
                 object: "CMakeFiles/app.dir/a.c.obj".into(),
                 source: "/src/a.c".into(),
-                invocation: wefti_resolve::Invocation {
-                    shell: shell.into(),
-                    ..wefti_resolve::Invocation::default()
-                },
+                invocation: wefti_resolve::Invocation::from_shell(shell),
                 depfile: None,
                 modmap: None,
                 dyndep: None,
@@ -904,16 +902,18 @@ mod tests {
     fn omits_dependency_flags_from_the_database_command() {
         for flag in ["-MD", "-MMD"] {
             let graph = BuildGraph {
-                steps: vec![BuildStep::Compile { byproducts: Vec::new(), compile_input: None,
+                steps: vec![BuildStep::Compile {
+                    byproducts: Vec::new(),
+                    compile_input: None,
                     object: "obj file.o".into(),
                     source: "source file.c".into(),
                     depfile: Some("obj file.o.d".into()),
-                    invocation: Invocation {
-                        shell: format!(
-                            "cc '-DVARIABLE=-MD -MF' {flag} -MT 'obj file.o' -MF \"obj file.o.d\" -o 'obj file.o' -c 'source file.c'"
-                        ).into(),
-                        ..Invocation::default()
-                    }, modmap: None, dyndep: None, }],
+                    invocation: Invocation::from_shell(format!(
+                        "cc '-DVARIABLE=-MD -MF' {flag} -MT 'obj file.o' -MF \"obj file.o.d\" -o 'obj file.o' -c 'source file.c'"
+                    )),
+                    modmap: None,
+                    dyndep: None,
+                }],
                 ..BuildGraph::default()
             };
             let output = render(&graph, b"/work").unwrap().to_string();
@@ -962,10 +962,9 @@ mod tests {
                 byproducts: vec!["CMakeFiles/lib.dir/b.swift.o".into()],
                 source: "../src/a.swift".into(),
                 compile_input: None,
-                invocation: Invocation {
-                    shell: "swiftc -c -output-file-map map.json /src/a.swift /src/b.swift".into(),
-                    ..Invocation::default()
-                },
+                invocation: Invocation::from_shell(
+                    "swiftc -c -output-file-map map.json /src/a.swift /src/b.swift",
+                ),
                 depfile: None,
                 modmap: None,
                 dyndep: None,
@@ -1029,11 +1028,9 @@ mod tests {
                 byproducts: vec!["wmo.swiftmodule".into()],
                 source: "../src/w1.swift".into(),
                 compile_input: None,
-                invocation: Invocation {
-                    shell: "swiftc -c -wmo -o CMakeFiles/wmo.dir/wmo.o /src/w1.swift /src/w2.swift"
-                        .into(),
-                    ..Invocation::default()
-                },
+                invocation: Invocation::from_shell(
+                    "swiftc -c -wmo -o CMakeFiles/wmo.dir/wmo.o /src/w1.swift /src/w2.swift",
+                ),
                 depfile: None,
                 modmap: None,
                 dyndep: None,
@@ -1107,10 +1104,9 @@ mod tests {
                 compile_input: None,
                 object: format!("CMakeFiles/app.dir/src_{index}.c.o").into(),
                 source: format!("/src/dir \"q\"/src_{index}.c").into(),
-                invocation: Invocation {
-                    shell: format!("cc -DN={index} -c '/src/dir \"q\"/src_{index}.c'").into(),
-                    ..Invocation::default()
-                },
+                invocation: Invocation::from_shell(format!(
+                    "cc -DN={index} -c '/src/dir \"q\"/src_{index}.c'"
+                )),
                 depfile: None,
                 modmap: None,
                 dyndep: None,

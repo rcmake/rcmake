@@ -182,7 +182,7 @@ impl Host for HermeticHost {
         let mut state = self.state();
         let mut env = state.auditor.process_env(self.inner.env_all());
         self.seed_source_date_epoch(&mut env);
-        env.sort_by(|(left, _), (right, _)| left.cmp(right));
+        wefti_base::sort::sort_by_dyn(&mut env, &mut |(left, _), (right, _)| left.cmp(right));
         for (key, _) in &env {
             state.inputs.env(key);
         }

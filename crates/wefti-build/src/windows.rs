@@ -10,7 +10,7 @@ use wefti_base::{
     shell::{quote, windows_argument},
 };
 use wefti_host::{CommandSpec, FileKind, Follow, Host, HostError, WriteMode, path};
-use wefti_resolve::{Invocation, lower::windows_arguments};
+use wefti_resolve::lower::windows_arguments;
 
 use crate::create_dir_cached;
 
@@ -322,16 +322,18 @@ pub(super) enum BatchRule<'a> {
     Lowered(&'a [u8]),
 }
 
-pub(super) fn batch_rule(invocation: &Invocation) -> Option<(&[BString], BatchRule<'_>)> {
-    match invocation.argv.as_slice() {
-        [] => Some((&[], BatchRule::Native(&invocation.shell))),
+pub(super) fn batch_rule<'a>(
+    argv: &'a [BString],
+    shell: &'a [u8],
+) -> Option<(&'a [BString], BatchRule<'a>)> {
+    match argv {
+        [] => Some((&[], BatchRule::Native(shell))),
         [launcher @ .., program, option, command]
             if program == b"sh"
                 && option == b"-c"
-                && (invocation.shell == *command
+                && (shell == command.as_slice()
                     || (!launcher.is_empty()
-                        && (invocation.shell.ends_with(command)
-                            || invocation.shell.ends_with(&quote(command))))) =>
+                        && (shell.ends_with(command) || shell.ends_with(&quote(command))))) =>
         {
             Some((launcher, BatchRule::Lowered(command)))
         }

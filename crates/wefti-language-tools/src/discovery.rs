@@ -513,7 +513,7 @@ fn walk_directory(
             });
         }
         *visited_entries = next_visited;
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        wefti_base::sort::sort_by_dyn(&mut entries, &mut |a, b| a.name.cmp(&b.name));
 
         // Skip nested build trees while keeping an in-source root directory walkable
         // (CMakeFiles inside the root is still excluded below).

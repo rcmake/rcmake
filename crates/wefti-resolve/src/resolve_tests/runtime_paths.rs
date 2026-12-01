@@ -57,7 +57,7 @@ fn recipe(result: &GenerationResult, target: &[u8]) -> Result<String, Box<dyn st
             }
         })
         .ok_or("Missing link recipe")?;
-    Ok(command.shell.to_string())
+    Ok(command.shell_text().to_string())
 }
 
 #[test]
@@ -897,32 +897,35 @@ fn link_what_you_use_adds_the_flag_and_check_for_ninja_and_make() -> TestResult 
             .find_map(|step| {
                 if let BuildStep::Link { invocations, .. } = step {
                     invocations.iter().find(|invocation| {
-                        invocation.argv.iter().any(|arg| arg == "__run_co_compile")
+                        invocation
+                            .argv()
+                            .iter()
+                            .any(|arg| arg == "__run_co_compile")
                     })
                 } else {
                     None
                 }
             })
             .ok_or("Missing unused-library check.")?;
-        assert!(check.argv.iter().any(|arg| arg == "--lwyu=ldd;-u;-r"));
-        assert!(check.argv.iter().any(|arg| arg == "--source=app"));
+        assert!(check.argv().iter().any(|arg| arg == "--lwyu=ldd;-u;-r"));
+        assert!(check.argv().iter().any(|arg| arg == "--source=app"));
         assert!(
             check
-                .shell
+                .shell_text()
                 .as_slice()
                 .windows(b"--lwyu=\"ldd;-u;-r\"".len())
                 .any(|w| w == b"--lwyu=\"ldd;-u;-r\""),
             "POSIX lwyu check must double-quote value after --lwyu=: {}",
-            check.shell
+            check.shell_text()
         );
         assert!(
             check
-                .shell
+                .shell_text()
                 .as_slice()
                 .windows(b"--source=app".len())
                 .any(|w| w == b"--source=app"),
             "POSIX lwyu check must keep --source=app: {}",
-            check.shell
+            check.shell_text()
         );
     }
     Ok(())

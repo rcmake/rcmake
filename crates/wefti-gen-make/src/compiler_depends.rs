@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn captures_msvc_includes(step: &Step<'_>) -> bool {
     step.depfile.is_some()
         && matches!(step.action, BuildStep::Compile { invocation, .. }
-            if invocation.shell.find(b" -E cmake_cl_compile_depends ").is_some())
+            if invocation.shell().find(b" -E cmake_cl_compile_depends ").is_some())
 }
 
 pub(super) struct TargetDepend {

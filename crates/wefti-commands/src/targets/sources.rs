@@ -491,7 +491,7 @@ fn validate_file_set_paths(model: &ProjectModel, set: &FileSet) -> Result<(), Pa
     let dir = model.dir(target.dir).source_dir.as_slice();
     let bases = literal_paths(set.base_dirs.iter(), dir).collect::<Vec<_>>();
     let mut keys: Vec<_> = bases.iter().map(|base| (path_key(base), base)).collect();
-    keys.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    wefti_base::sort::sort_unstable_by_dyn(&mut keys, &mut |a, b| a.0.cmp(&b.0));
     keys.dedup_by(|a, b| a.0 == b.0);
     for pair in keys.windows(2) {
         if let [(parent, first), (child, second)] = pair

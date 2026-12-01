@@ -81,12 +81,12 @@ impl<'a> Graph<'a> {
         self.language_setting(dir, language, b"_DEPFILE_FORMAT")
             .map_or_else(
                 || {
-                    invocation.argv.iter().any(|arg| {
+                    invocation.argv().iter().any(|arg| {
                         arg.eq_ignore_ascii_case(b"/showIncludes")
                             || arg.eq_ignore_ascii_case(b"-showIncludes")
-                    }) || (invocation.argv.is_empty()
+                    }) || (invocation.argv().is_empty()
                         && invocation
-                            .shell
+                            .shell()
                             .split(|&byte| byte.is_ascii_whitespace())
                             .any(|arg| {
                                 arg.eq_ignore_ascii_case(b"/showIncludes")
@@ -132,7 +132,7 @@ impl<'a> Graph<'a> {
         .map(BString::from)
         .collect();
         argv.insert(0, compiler.clone());
-        let mut flags = invocation.argv.iter().skip(1);
+        let mut flags = invocation.argv().iter().skip(1);
         while let Some(flag) = flags.next() {
             if let [
                 b'/' | b'-',
@@ -150,12 +150,7 @@ impl<'a> Graph<'a> {
             }
         }
         argv.push(source.clone());
-        Some(Invocation {
-            argv,
-            working_dir: invocation.working_dir.clone(),
-
-            ..Default::default()
-        })
+        Some(Invocation::from_argv(argv).in_dir(invocation.working_dir.clone()))
     }
 
     pub(super) fn compile_response(
@@ -166,7 +161,7 @@ impl<'a> Graph<'a> {
         ordinary: &[u8],
     ) -> Option<Response> {
         let (dir, language) = self.compile_location(object);
-        let argv = &invocation.argv;
+        let argv = &invocation.argv();
         let msvc = argv.iter().any(|arg| msvc_compile_program(arg));
         if language == b"RC" || invocation.working_dir.is_some() {
             return None;
@@ -237,13 +232,15 @@ impl<'a> Graph<'a> {
             return None;
         }
         let flag = flag.map_or(b"@".as_slice(), |value| value.as_slice());
-        let argv = &invocation.argv;
+        let words = invocation.argv().as_slice();
+        let argv: &[BString] = &words;
+        let shell_text = invocation.shell();
         let rendered;
-        let shell = if invocation.shell.is_empty() {
+        let shell = if shell_text.is_empty() {
             rendered = self.commands.argv(argv);
             rendered.as_slice()
         } else {
-            invocation.shell.as_slice()
+            shell_text.as_ref()
         };
         let words = posix_word_spans(shell);
         if words.len() != argv.len() {
@@ -376,7 +373,7 @@ impl<'a> Graph<'a> {
         let [invocation] = invocations else {
             return None;
         };
-        if invocation.working_dir.is_some() || invocation.argv.len() < 2 {
+        if invocation.working_dir.is_some() || invocation.argv().len() < 2 {
             return None;
         }
         let flag = self
@@ -386,7 +383,7 @@ impl<'a> Graph<'a> {
         let command_file = self.commands.path(file);
         let mut revised = invocation.clone();
         let mut contents = Vec::new();
-        for argument in invocation.argv.iter().skip(1) {
+        for argument in invocation.argv().iter().skip(1) {
             if !contents.is_empty() {
                 contents.push(b' ');
             }
@@ -405,9 +402,9 @@ impl<'a> Graph<'a> {
         } else {
             vec![BString::from(trimmed), command_file]
         };
-        revised.argv.splice(1.., reference);
+        revised.argv_mut().splice(1.., reference);
         if !self.commands.windows() {
-            revised.shell = self.commands.argv(&revised.argv).into();
+            revised.set_shell(self.commands.argv(&revised.argv().as_slice()));
         }
         Some(Response {
             rule: Some(response_rule(b"COMPILE")?),
@@ -439,7 +436,7 @@ impl<'a> Graph<'a> {
         let archive = step.kind == LinkKind::StaticArchive;
         let msvc = invocations
             .iter()
-            .any(|invocation| msvc_link_program(&invocation.argv).is_some());
+            .any(|invocation| msvc_link_program(&invocation.argv().as_slice()).is_some());
 
         let flag = archive
             .then(|| self.language_setting(dir, language, b"_RESPONSE_FILE_ARCHIVE_FLAG"))
@@ -460,7 +457,8 @@ impl<'a> Graph<'a> {
                 if invocation.working_dir.is_some() {
                     return None;
                 }
-                let argv = &invocation.argv;
+                let words = invocation.argv().as_slice();
+                let argv: &[BString] = &words;
                 let (program, wrapped) = link_program(argv)?;
                 let native = msvc_link_program(argv);
                 if let Some(program) = native.filter(|_| library_response) {
@@ -507,7 +505,7 @@ impl<'a> Graph<'a> {
         let mut contents = Vec::new();
         let mut retained = Vec::new();
         let mut next = false;
-        for argument in invocation.argv.get(range.clone())? {
+        for argument in invocation.argv().as_slice().get(range.clone())? {
             if wrapped && (next || wrapper_control_argument(argument)) {
                 retained.push(argument.clone());
                 next = !next
@@ -536,10 +534,10 @@ impl<'a> Graph<'a> {
             vec![BString::from(trimmed), command_file]
         };
         invocation
-            .argv
+            .argv_mut()
             .splice(range, retained.into_iter().chain(reference));
         if !self.commands.windows() {
-            invocation.shell = self.commands.argv(&invocation.argv).into();
+            invocation.set_shell(self.commands.argv(&invocation.argv().as_slice()));
         }
         Some(Response {
             rule: Some(response_rule(rule)?),
@@ -1057,11 +1055,7 @@ mod tests {
             byproducts: Vec::new(),
             source: "/src/a.c".into(),
             compile_input: None,
-            invocation: Invocation {
-                argv: args(&argv),
-                shell: shell.into(),
-                ..Invocation::default()
-            },
+            invocation: Invocation::new(args(&argv), shell),
             depfile: Some("a.o.d".into()),
             modmap: None,
             dyndep: None,
@@ -1120,19 +1114,20 @@ mod tests {
                     fragments: Vec::new(),
                     output: "app".into(),
                 },
-                invocations: vec![Invocation {
-                    argv: args(&["cc", "-O2", "a.o", "b.o", "-o", "app", "-L/lib", "libx.a"]),
-                    shell: shell.into(),
-                    working_dir: None,
-                    link_response: Some(Box::new(LinkResponse {
+                invocations: vec![
+                    Invocation::new(
+                        args(&["cc", "-O2", "a.o", "b.o", "-o", "app", "-L/lib", "libx.a"]),
+                        shell,
+                    )
+                    .with_link_response(Some(Box::new(LinkResponse {
                         flag: "@".into(),
                         quoting: ResponseQuoting::Gnu,
                         objects: None,
                         libraries,
                         spans: spans.into_iter().flatten().collect(),
                         archive_batch: false,
-                    })),
-                }],
+                    }))),
+                ],
             })?;
             assert!(
                 build.contains("build app: LINK_EXECUTABLE_RSP_LINES a.o b.o\n"),
@@ -1224,18 +1219,16 @@ mod tests {
             order_only_inputs: Vec::new(),
             description: "Building Swift Module 'demo' objects with 1 source".into(),
             rsp_file: "CMakeFiles/demo.dir/demo.o.swift.rsp".into(),
-            rsp_invocation: Some(Invocation {
-                shell: "rule-wrap setup && rule-wrap ccache swiftc -j 4 @CMakeFiles/demo.dir/demo.o.swift.rsp && rule-wrap post".into(),
-                ..Invocation::default()
-            }),
+            rsp_invocation: Some(Invocation::from_shell(
+                "rule-wrap setup && rule-wrap ccache swiftc -j 4 @CMakeFiles/demo.dir/demo.o.swift.rsp && rule-wrap post",
+            )),
             rsp_args: Some("-DFLAG -I /inc -c -module-name demo /src/a.swift".into()),
             single_output: false,
             restat: true,
         };
-        let ordinary_inv = Invocation {
-            shell: "rule-wrap setup && rule-wrap ccache swiftc -j 4 -DFLAG -I /inc -c -module-name demo /src/a.swift && rule-wrap post".into(),
-            ..Invocation::default()
-        };
+        let ordinary_inv = Invocation::from_shell(
+            "rule-wrap setup && rule-wrap ccache swiftc -j 4 -DFLAG -I /inc -c -module-name demo /src/a.swift && rule-wrap post",
+        );
         let ordinary = graph.command_line(std::slice::from_ref(&ordinary_inv), false);
         let resp = graph
             .swift_response(&action, std::slice::from_ref(&ordinary_inv), &ordinary)

@@ -7,10 +7,7 @@ use wefti_resolve::{CustomStep, GraphTarget, LinkKind, LinkStep};
 use super::*;
 
 fn invocation(argv: &[&str]) -> Invocation {
-    Invocation {
-        argv: argv.iter().copied().map(BString::from).collect(),
-        ..Invocation::default()
-    }
+    Invocation::from_argv(argv.iter().copied().map(BString::from).collect())
 }
 
 fn custom(program: &str) -> BuildStep {
@@ -199,11 +196,7 @@ fn uses_argv_and_shell_fallback_and_stops_at_first_failed_invocation() -> Result
             link(
                 "bin/main",
                 vec![
-                    Invocation {
-                        shell: "first link".into(),
-                        working_dir: Some("obj".into()),
-                        ..Invocation::default()
-                    },
+                    Invocation::from_shell("first link").in_dir(Some("obj".into())),
                     invocation(&["must-not-run"]),
                 ],
             ),
@@ -520,10 +513,7 @@ fn windows_shell_fragment_runs_from_a_temporary_command_file() -> Result<(), Hos
             ..RunOutput::default()
         })
     })?;
-    let invocation = Invocation {
-        shell: cmd.into(),
-        ..Invocation::default()
-    };
+    let invocation = Invocation::from_shell(cmd);
     assert_eq!(
         run(
             &host,
@@ -577,12 +567,7 @@ fn windows_compound_rule_uses_comspec_and_preserves_literal_arguments() -> Resul
         quote(br"C:\100% complete\"),
         quote(br"/PDB:symbol dir\build%PATH%.pdb"),
     ));
-    let invocation = Invocation {
-        argv: vec!["sh".into(), "-c".into(), shell.clone()],
-        shell,
-        working_dir: None,
-        link_response: None,
-    };
+    let invocation = Invocation::new(vec!["sh".into(), "-c".into(), shell.clone()], shell);
     assert_eq!(
         run(
             &host,
@@ -617,9 +602,8 @@ fn windows_direct_link_moves_objects_from_a_long_nmake_command()
     let limit = link_response::command_line_limit(b"Windows");
     assert!(end > limit && end - start < limit / 2);
     shell.extend_from_slice(b" @<<\n/out:app.exe\n<<");
-    let invocation = Invocation {
-        shell,
-        link_response: Some(Box::new(LinkResponse {
+    let invocation =
+        Invocation::from_shell(shell).with_link_response(Some(Box::new(LinkResponse {
             flag: "@".into(),
             quoting: ResponseQuoting::Msvc,
             objects: None,
@@ -630,9 +614,7 @@ fn windows_direct_link_moves_objects_from_a_long_nmake_command()
                 shell: start..end,
             }],
             archive_batch: false,
-        })),
-        ..Invocation::default()
-    };
+        })));
     let graph = BuildGraph {
         steps: vec![link("app.exe", vec![invocation])],
         targets: vec![target("app", vec![0], Vec::new(), true)],
@@ -734,12 +716,7 @@ fn windows_nmake_inline_file_becomes_a_response_file() -> Result<(), HostError> 
         quote(br#"-DCMAKE_INTDIR="Debug""#),
         quote(b"/FoCMakeFiles/t.dir/a b.obj"),
     ));
-    let invocation = Invocation {
-        argv: vec!["sh".into(), "-c".into(), shell.clone()],
-        shell,
-        working_dir: None,
-        link_response: None,
-    };
+    let invocation = Invocation::new(vec!["sh".into(), "-c".into(), shell.clone()], shell);
     assert_eq!(
         run(
             &host,
@@ -790,12 +767,8 @@ fn windows_native_inline_file_preserves_arguments_and_prepares_pdb_directory()
             ..RunOutput::default()
         })
     })?;
-    let invocation = Invocation {
-        shell: [b"cl.exe @<<\n".as_slice(), arguments, b"\n<<"]
-            .concat()
-            .into(),
-        ..Invocation::default()
-    };
+    let invocation =
+        Invocation::from_shell([b"cl.exe @<<\n".as_slice(), arguments, b"\n<<"].concat());
     assert_eq!(
         run(
             &host,
@@ -866,12 +839,7 @@ fn run_lowered_windows_rule(
             ..RunOutput::default()
         })
     })?;
-    let invocation = Invocation {
-        argv: vec!["sh".into(), "-c".into(), shell.into()],
-        shell: shell.into(),
-        working_dir: None,
-        link_response: None,
-    };
+    let invocation = Invocation::new(vec!["sh".into(), "-c".into(), shell.into()], shell);
     let code = run(
         host,
         Path::new("/work"),
@@ -962,12 +930,7 @@ fn windows_named_inline_file_never_truncates_through_a_link() -> Result<(), Host
         })
     })?;
     let shell = "tool.exe @<<named.rsp\n/c\n<<";
-    let invocation = Invocation {
-        argv: vec!["sh".into(), "-c".into(), shell.into()],
-        shell: shell.into(),
-        working_dir: None,
-        link_response: None,
-    };
+    let invocation = Invocation::new(vec!["sh".into(), "-c".into(), shell.into()], shell);
     let error = run(
         &host,
         Path::new("/work"),

@@ -62,7 +62,9 @@ impl EvalSemanticProvider {
                         }
                     }
                 }
-                ranges.sort_unstable_by_key(|range| (range.start, range.end));
+                wefti_base::sort::sort_unstable_by_key_dyn(&mut ranges, |range| {
+                    (range.start, range.end)
+                });
                 Some(SemanticResult {
                     uri: document.uri.to_owned(),
                     version: document.version,

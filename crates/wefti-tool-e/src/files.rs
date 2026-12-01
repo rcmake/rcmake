@@ -296,7 +296,7 @@ fn copy_tree_entries(
         }
     }
     let mut entries = cx.host.read_dir(src)?;
-    entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    wefti_base::sort::sort_unstable_by_dyn(&mut entries, &mut |a, b| a.name.cmp(&b.name));
     if target.is_err() {
         cx.host.create_dir_all(dst)?;
     }

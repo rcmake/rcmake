@@ -1073,7 +1073,7 @@ fn separate_library_symlinks(link: &mut BuildStep, after: &mut CustomStep) -> Op
         .iter()
         .enumerate()
         .find_map(|(index, invocation)| {
-            match invocation.argv.get(2).map(|word| word.as_slice()) {
+            match invocation.argv().get(2).map(|word| word.as_slice()) {
                 Some(b"cmake_symlink_library") => Some((index, "library")),
                 Some(b"cmake_symlink_executable") => Some((index, "executable")),
                 _ => None,
@@ -1086,8 +1086,8 @@ fn separate_library_symlinks(link: &mut BuildStep, after: &mut CustomStep) -> Op
     let mut symlink = std::mem::take(after);
     after.byproducts = byproducts;
     let command = invocations.remove(index);
-    let links: IndexSet<_> = command
-        .argv
+    let argv = command.argv().to_vec();
+    let links: IndexSet<_> = argv
         .get(4..)?
         .iter()
         .filter(|path| **path != step.output)

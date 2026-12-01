@@ -150,7 +150,9 @@ pub(super) fn html_summary(
             rows.push((label, stats.self_time, stats.calls as u64));
         }
     }
-    rows.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    wefti_base::sort::sort_unstable_by_dyn(&mut rows, &mut |a, b| {
+        b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))
+    });
     rows.truncate(5);
     HtmlSummary {
         project,
@@ -394,7 +396,7 @@ fn top<K: Ord>(
     elapsed: impl Fn(&Timing) -> Duration,
 ) -> impl Iterator<Item = (K, Timing)> {
     let mut entries: Vec<_> = timings.into_iter().collect();
-    entries.sort_unstable_by(|(a, a_time), (b, b_time)| {
+    wefti_base::sort::sort_unstable_by_dyn(&mut entries, &mut |(a, a_time), (b, b_time)| {
         b_time
             .measured
             .cmp(&a_time.measured)

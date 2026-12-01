@@ -408,7 +408,7 @@ pub(crate) fn clean_lint_fixes(model: &ProjectModel, host: &dyn Host, graphs: &[
         .iter()
         .flat_map(|graph| &graph.steps)
         .filter_map(|step| match step {
-            BuildStep::Compile { invocation, .. } => Some(&invocation.argv),
+            BuildStep::Compile { invocation, .. } => Some(invocation.argv()),
             _ => None,
         })
         .flat_map(|args| {

@@ -459,7 +459,7 @@ impl Ifw {
                 )?;
             } else {
                 let mut sources: Vec<&BString> = pkg.source_components.iter().collect();
-                sources.sort_by_key(|name| {
+                wefti_base::sort::sort_by_key_dyn(&mut sources, |name| {
                     members
                         .iter()
                         .position(|member| &member.name == *name)

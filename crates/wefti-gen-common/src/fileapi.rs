@@ -200,7 +200,7 @@ impl ReplyWriter<'_> {
     }
 
     fn remove_stale(&self, mut entries: Vec<DirEntry>) -> Result<(), GenError> {
-        entries.sort_by_key(|entry| !entry.name.starts_with(b"index-"));
+        wefti_base::sort::sort_by_key_dyn(&mut entries, |entry| !entry.name.starts_with(b"index-"));
         for entry in entries {
             if !matches!(entry.kind, FileKind::File | FileKind::Symlink)
                 || self.files.contains(&entry.name)
@@ -476,7 +476,7 @@ impl FileApi<'_, '_> {
 
 fn cache(model: &ProjectModel) -> Members {
     let mut entries: Vec<_> = model.cache.iter().collect();
-    entries.sort_by_key(|(name, _)| *name);
+    wefti_base::sort::sort_by_key_dyn(&mut entries, |(name, _)| *name);
     let entries = entries.into_iter().map(|(name, entry)| {
         let mut properties: BTreeMap<_, _> = entry
             .props
@@ -510,7 +510,7 @@ fn cache(model: &ProjectModel) -> Members {
 
 fn toolchains(model: &ProjectModel, metadata: &ConfigureMetadata) -> Members {
     let mut languages: Vec<_> = metadata.toolchains.iter().collect();
-    languages.sort_by_key(|(language, _)| *language);
+    wefti_base::sort::sort_by_key_dyn(&mut languages, |(language, _)| *language);
     let entries = languages
         .into_iter()
         .filter(|(language, _)| language.as_slice() != b"NONE")

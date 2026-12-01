@@ -42,10 +42,9 @@ fn chain_graph(count: usize, config: &str) -> BuildGraph {
                 compile_input: None,
                 object: object.clone(),
                 source: format!("/work/src/t_{i:03}_{part}.c").into(),
-                invocation: Invocation {
-                    shell: format!("cc -c /work/src/t_{i:03}_{part}.c -o {object}").into(),
-                    ..Invocation::default()
-                },
+                invocation: Invocation::from_shell(format!(
+                    "cc -c /work/src/t_{i:03}_{part}.c -o {object}"
+                )),
                 depfile: Some(format!("obj/t_{i:03}_{part}.d").into()),
                 modmap: None,
                 dyndep: None,
@@ -63,10 +62,9 @@ fn chain_graph(count: usize, config: &str) -> BuildGraph {
                 fragments: Vec::new(),
                 output: library.clone(),
             },
-            invocations: vec![Invocation {
-                shell: format!("ar qc {library} obj/t_{i:03}_a.o obj/t_{i:03}_b.o").into(),
-                ..Invocation::default()
-            }],
+            invocations: vec![Invocation::from_shell(format!(
+                "ar qc {library} obj/t_{i:03}_a.o obj/t_{i:03}_b.o"
+            ))],
         });
         targets.push(GraphTarget {
             name: format!("t_{i:03}").into(),

@@ -559,7 +559,7 @@ fn children(
     let order = request.sort_order.as_slice();
     if matches!(order, b"NAME" | b"NATURAL") {
         let ascending = request.sort_ascending;
-        entries.sort_by(|a, b| {
+        wefti_base::sort::sort_by_dyn(&mut entries, &mut |a, b| {
             let order = if order == b"NAME" {
                 a.name.cmp(&b.name)
             } else {

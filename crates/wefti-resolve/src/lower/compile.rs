@@ -126,6 +126,8 @@ struct FlagPartsKey {
 #[derive(Debug, Default)]
 pub(super) struct FlagPartsCache {
     parts: HashMap<FlagPartsKey, [Vec<BString>; 3]>,
+    /// The command words that the compile steps of a group share, for each group index.
+    prefixes: HashMap<usize, Option<Arc<[BString]>>>,
     system_includes: HashMap<(ConfigId, BString), Arc<HashSet<BString>>>,
     /// The number of results that came from the cache.
     #[cfg(test)]
@@ -133,6 +135,11 @@ pub(super) struct FlagPartsCache {
 }
 
 impl FlagPartsCache {
+    /// Return the slot for the shared command words of the compile group `group`.
+    fn prefix_slot(&mut self, group: usize) -> &mut Option<Arc<[BString]>> {
+        self.prefixes.entry(group).or_default()
+    }
+
     /// Return the cached parts for `key`, or compute, keep, and return them.
     /// A failed computation keeps nothing.
     fn get_or_compute(
@@ -1037,7 +1044,7 @@ pub(super) fn compile(
     artifacts: &ArtifactSet,
     unit: &CompileUnit,
     group: &CompileGroup,
-    settings: Settings<'_>,
+    mut settings: Settings<'_>,
     usage: &mut UsageResolver<'_>,
 ) -> Result<LoweredCompile, ResolveError> {
     let language = group.language.as_slice();
@@ -1057,7 +1064,10 @@ pub(super) fn compile(
         &source,
         settings.position_independent,
         (settings.pch.and_then(PchFlags::architecture), Some(usage)),
-        settings.flag_cache,
+        settings
+            .flag_cache
+            .as_mut()
+            .map(|(cache, index)| (&mut **cache, *index)),
         if nmake {
             FlagText::NMakeRule
         } else {
@@ -1224,6 +1234,14 @@ pub(super) fn compile(
         captures_msvc_depfile.then_some(&depfile),
         usage,
     )?;
+    let mut invocation = invocation;
+    // Only the object, depfile, and source words differ between the steps of one group.
+    let input = settings.compile_input.unwrap_or(&source);
+    let varies = |word: &[u8]| contains_bytes(word, &object) || contains_bytes(word, input);
+    if let Some((cache, group_index)) = settings.flag_cache.as_mut() {
+        invocation.share_prefix(cache.prefix_slot(*group_index), varies);
+    }
+    invocation.derive_shell();
     let compile_db_command = (ninja && settings.compile_db).then(|| {
         let mut db_flags = codemodel_flag_text(base_parts);
         for piece in &extra_flags {
@@ -1256,11 +1274,13 @@ pub(super) fn compile(
             0
         };
         if let (Some(prefix), Some(inv)) = (&launcher_prefix, db_invocations.get_mut(slot_index)) {
-            inv.shell = join_words([prefix.clone(), std::mem::take(&mut inv.shell)]);
+            let shell = join_words([prefix.clone(), inv.take_shell()]);
+            inv.set_shell(shell);
         }
         if let Some(prefix) = &rule_launcher_prefix {
             for inv in &mut db_invocations {
-                inv.shell = join_words([prefix.clone(), std::mem::take(&mut inv.shell)]);
+                let shell = join_words([prefix.clone(), inv.take_shell()]);
+                inv.set_shell(shell);
             }
         }
         let mut line = BString::default();
@@ -1268,7 +1288,7 @@ pub(super) fn compile(
             if !line.is_empty() {
                 line.extend_from_slice(b" && ");
             }
-            line.extend_from_slice(&inv.shell);
+            line.extend_from_slice(&inv.shell());
         }
         line
     });
@@ -1295,7 +1315,7 @@ pub(super) fn compile(
 }
 
 fn uses_show_includes(invocation: &crate::Invocation) -> bool {
-    super::shell::windows_arguments(&invocation.shell)
+    super::shell::windows_arguments(&invocation.shell())
         .iter()
         .any(|arg| {
             arg.eq_ignore_ascii_case(b"/showIncludes") || arg.eq_ignore_ascii_case(b"-showIncludes")
@@ -1330,7 +1350,7 @@ fn wrap_show_includes(
         wefti_base::shell::windows_argument(value, &mut command, true);
     }
     command.extend_from_slice(b" -- ");
-    command.extend_from_slice(&invocation.shell);
+    command.extend_from_slice(&invocation.shell());
     let working_dir = invocation.working_dir.take();
     *invocation = super::shell::rule_command(command.into(), true);
     invocation.working_dir = working_dir;
@@ -1456,18 +1476,18 @@ fn finalize_compile_invocations_inner(
             let working_dir = invocation.working_dir.take();
             let body = if windows
                 && !nmake
-                && !invocation.argv.is_empty()
+                && !invocation.argv().is_empty()
                 && !matches!(
-                    invocation.argv.as_slice(),
+                    &*invocation.argv().as_slice(),
                     [prog, flag, ..] if prog == b"sh" && flag == b"-c"
                 ) {
-                join_words(invocation.argv.iter().map(|arg| {
+                join_words(invocation.argv().iter().map(|arg| {
                     let mut out = Vec::new();
                     wefti_base::shell::windows_argument(arg, &mut out, false);
                     BString::from(out)
                 }))
             } else {
-                std::mem::take(&mut invocation.shell)
+                invocation.take_shell()
             };
             let shell = join_words([prefix.clone(), body]);
             *invocation = super::shell::rule_command(shell, nmake);
@@ -1488,13 +1508,17 @@ fn finalize_compile_invocations_inner(
                 if !line.is_empty() {
                     line.extend_from_slice(b" && ");
                 }
-                line.extend_from_slice(&invocation.shell);
+                line.extend_from_slice(&invocation.shell());
             }
             super::shell::rule_command(line, nmake)
         }
     };
     let invocation = launch.wrap(model, target, invocation);
     Ok((invocation, launcher_prefix, rule_launcher_prefix))
+}
+
+fn contains_bytes(text: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && text.windows(needle.len()).any(|part| part == needle)
 }
 
 fn has_placeholder(text: &[u8], key: &[u8]) -> bool {

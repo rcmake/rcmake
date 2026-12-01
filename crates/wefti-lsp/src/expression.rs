@@ -154,7 +154,7 @@ fn scan(text: &str, mut generator: impl FnMut(Range<usize>)) -> Vec<Expression> 
     while let Some(frame) = stack.pop() {
         frame.emit(text, text.len(), false, &mut found);
     }
-    found.sort_by_key(|expr| expr.span.start);
+    wefti_base::sort::sort_by_key_dyn(&mut found, |expr| expr.span.start);
     found
 }
 

@@ -122,39 +122,41 @@ fn encode_invocation(
 ) -> CommandEncoding {
     let strip_gnu_depfiles = has_depfile && !graph.msvc_deps(object, invocation);
     if is_complete_argv(graph, invocation) {
-        let stripped = strip_co_compile_argv(&invocation.argv);
+        let words = invocation.argv().as_slice();
+        let stripped = strip_co_compile_argv(&words);
         let cleaned = strip_depfile_argv_if(stripped, strip_gnu_depfiles);
         if !cleaned.is_empty() {
             return CommandEncoding::Arguments(cleaned);
         }
     }
-    if !invocation.shell.is_empty() {
+    if !invocation.shell().is_empty() {
         return CommandEncoding::Command(clean_compile_shell_for_dialect(
-            &invocation.shell,
+            &invocation.shell(),
             strip_gnu_depfiles,
         ));
     }
     let command = graph.commands.argv(&strip_depfile_argv_if(
-        strip_co_compile_argv(&invocation.argv),
+        strip_co_compile_argv(&invocation.argv().as_slice()),
         strip_gnu_depfiles,
     ));
     CommandEncoding::Command(BString::from(command))
 }
 
 fn is_complete_argv(graph: &Graph<'_>, invocation: &Invocation) -> bool {
-    if invocation.argv.is_empty() {
+    if invocation.argv().is_empty() {
         return false;
     }
     if graph.commands.raw_script(invocation).is_some() {
         return false;
     }
     if matches!(
-        invocation.argv.as_slice(),
-        [program, option, _] if program.as_slice() == b"sh" && option.as_slice() == b"-c"
+        invocation.argv().fixed::<3>(),
+        Some([program, option, _]) if program.as_slice() == b"sh" && option.as_slice() == b"-c"
     ) {
         return false;
     }
-    if invocation.shell.find(b"&&").is_some() && !invocation.argv.iter().any(|arg| arg == b"&&") {
+    if invocation.shell().find(b"&&").is_some() && !invocation.argv().iter().any(|arg| arg == b"&&")
+    {
         // Multi-command shell chain that is not represented directly in argv.
         return false;
     }

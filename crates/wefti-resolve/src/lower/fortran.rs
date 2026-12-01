@@ -712,16 +712,16 @@ fn chain_commands(
             shell.extend_from_slice(b" && ");
         }
         if windows {
-            if invocation.argv.starts_with(&["sh".into(), "-c".into()]) {
+            if invocation.argv().starts_with(&["sh".into(), "-c".into()]) {
                 return Err(ResolveError::Message(
                     "The Fortran preprocessing rule requires a POSIX shell.".into(),
                 ));
             }
-            let words = invocation.argv.iter().map(|word| windows_argument(word));
+            let words = invocation.argv().iter().map(|word| windows_argument(word));
             shell.extend_from_slice(&join_words(words));
         } else {
             shell.push(b'(');
-            shell.extend_from_slice(&invocation.shell);
+            shell.extend_from_slice(&invocation.shell());
             shell.push(b')');
         }
     }
@@ -736,12 +736,7 @@ fn chain_commands(
             "/C".into(),
             shell.clone(),
         ];
-        Ok(Invocation {
-            argv,
-            shell,
-            working_dir: None,
-            link_response: None,
-        })
+        Ok(Invocation::new(argv, shell))
     } else {
         Ok(command(shell))
     }
@@ -890,7 +885,12 @@ mod tests {
             Some(&BString::from("/other"))
         );
         assert_eq!(pp, "CMakeFiles/consumer.dir/consumer.F90-pp.f90");
-        assert!(invocation.shell.to_string().contains("-Jmodule files"));
+        assert!(
+            invocation
+                .shell_text()
+                .to_string()
+                .contains("-Jmodule files")
+        );
         assert_eq!(
             implicit_inputs,
             &[

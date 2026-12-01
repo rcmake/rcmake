@@ -352,7 +352,7 @@ fn render_target(
         })
         .collect::<Vec<_>>();
     if !properties.is_empty() {
-        properties.sort_unstable_by_key(|(key, _)| *key);
+        wefti_base::sort::sort_unstable_by_key_dyn(&mut properties, |(key, _)| *key);
         start_properties(out, &name);
         for (property, value) in properties {
             render_property(out, property, value, plan.install);

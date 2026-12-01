@@ -65,11 +65,10 @@ fn single_config_writes_rules_edges_and_utilities() {
                     outputs: vec!["generated $:file".into()],
                     byproducts: vec!["include|generated.h".into()],
                     depends: vec!["/work/config.in".into()],
-                    invocations: vec![Invocation {
-                        shell: "printf '%s' '$value'".into(),
-                        working_dir: Some("/work/a dir".into()),
-                        ..Invocation::default()
-                    }],
+                    invocations: vec![
+                        Invocation::from_shell("printf '%s' '$value'")
+                            .in_dir(Some("/work/a dir".into())),
+                    ],
                     comment: Some("Generate $: file".into()),
                     depfile: Some("a $:file.d".into()),
                     uses_terminal: true,
@@ -81,10 +80,7 @@ fn single_config_writes_rules_edges_and_utilities() {
                     compile_input: None,
                     object: "obj/a $:file.o".into(),
                     source: "/work/src/a $:file.c".into(),
-                    invocation: Invocation {
-                        shell: "cc -c '/work/src/a $:file.c'".into(),
-                        ..Invocation::default()
-                    },
+                    invocation: Invocation::from_shell("cc -c '/work/src/a $:file.c'"),
                     depfile: Some("obj/a $:file.d".into()),
                     modmap: None,
                     dyndep: None,
@@ -98,16 +94,10 @@ fn single_config_writes_rules_edges_and_utilities() {
                         fragments: vec![],
                         output: "libshared.so".into(),
                     },
-                    invocations: vec![Invocation {
-                        shell: "cc -shared".into(),
-                        ..Invocation::default()
-                    }],
+                    invocations: vec![Invocation::from_shell("cc -shared")],
                 },
                 BuildStep::Custom(CustomStep {
-                    invocations: vec![Invocation {
-                        argv: vec!["true".into()],
-                        ..Invocation::default()
-                    }],
+                    invocations: vec![Invocation::from_argv(vec!["true".into()])],
                     job_pool: Some("slow".into()),
                     ..CustomStep::default()
                 }),
@@ -226,19 +216,13 @@ fn custom_command_orders_after_a_target_without_a_file() {
         graphs: vec![BuildGraph {
             steps: vec![
                 BuildStep::Custom(CustomStep {
-                    invocations: vec![Invocation {
-                        argv: vec!["true".into()],
-                        ..Invocation::default()
-                    }],
+                    invocations: vec![Invocation::from_argv(vec!["true".into()])],
                     ..CustomStep::default()
                 }),
                 BuildStep::Custom(CustomStep {
                     outputs: vec!["stamp".into()],
                     depends: vec!["order_deps".into(), "/work/tool".into()],
-                    invocations: vec![Invocation {
-                        argv: vec!["touch".into(), "stamp".into()],
-                        ..Invocation::default()
-                    }],
+                    invocations: vec![Invocation::from_argv(vec!["touch".into(), "stamp".into()])],
                     ..CustomStep::default()
                 }),
                 BuildStep::Custom(CustomStep {
@@ -377,10 +361,10 @@ fn custom_command_build_edge(
         graphs: vec![BuildGraph {
             steps: vec![BuildStep::Custom(CustomStep {
                 outputs: vec!["generated".into()],
-                invocations: vec![Invocation {
-                    argv: vec!["touch".into(), "generated".into()],
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_argv(vec![
+                    "touch".into(),
+                    "generated".into(),
+                ])],
                 ..CustomStep::default()
             })],
             custom_output_owners: [(0, owners)].into_iter().collect(),
@@ -1068,11 +1052,10 @@ fn cross_config_shared_pch_database_keeps_each_copy_stamp() -> Result<(), Box<dy
             outputs: vec![format!("{config}/copy.stamp").into()],
             byproducts: vec!["shared/provider.pdb".into()],
             depends: vec![provider.clone()],
-            invocations: vec![Invocation {
-                argv: vec!["cmake".into(), "-P".into(), "copy.cmake".into()],
-                shell: "cmake -P copy.cmake".into(),
-                ..Invocation::default()
-            }],
+            invocations: vec![Invocation::new(
+                vec!["cmake".into(), "-P".into(), "copy.cmake".into()],
+                "cmake -P copy.cmake",
+            )],
             ..CustomStep::default()
         }));
         graph.pch_pdb_provider_outputs.insert(0, vec![provider]);
@@ -1169,11 +1152,7 @@ fn custom_link_recipe_orders_utility_dependencies_on_the_link_edge()
             BuildStep::Custom(CustomStep {
                 outputs: vec!["bin/app".into()],
                 byproducts: vec!["bin/note".into()],
-                invocations: vec![Invocation {
-                    argv: vec!["cc".into()],
-                    shell: "cc".into(),
-                    ..Default::default()
-                }],
+                invocations: vec![Invocation::new(vec!["cc".into()], "cc")],
                 ..Default::default()
             }),
             BuildStep::Custom(CustomStep {
@@ -1288,10 +1267,7 @@ fn custom_command_restat_depends_on_symbolic_outputs_and_byproducts() {
             symbolic,
             symbolic_outputs,
             byproducts,
-            invocations: vec![Invocation {
-                shell: "touch output".into(),
-                ..Invocation::default()
-            }],
+            invocations: vec![Invocation::from_shell("touch output")],
             ..CustomStep::default()
         })
     })
@@ -1437,10 +1413,9 @@ fn compile_launcher_with_ctest_launch_splits_launcher_binding() {
             compile_input: None,
             object: "CMakeFiles/app.dir/main.c.o".into(),
             source: "/work/src/main.c".into(),
-            invocation: Invocation {
-                shell: "\"/usr/bin/ctest\" --launch --target-name app -- env USED_LAUNCHER=1 cc -c /work/src/main.c -o CMakeFiles/app.dir/main.c.o".into(),
-                ..Invocation::default()
-            },
+            invocation: Invocation::from_shell(
+                "\"/usr/bin/ctest\" --launch --target-name app -- env USED_LAUNCHER=1 cc -c /work/src/main.c -o CMakeFiles/app.dir/main.c.o",
+            ),
             depfile: None,
             modmap: None,
             dyndep: None,
@@ -1498,8 +1473,8 @@ fn non_windows_msvc_compiles_get_instrumented_and_launched_msvc_rules() {
             modmap: None,
             dyndep: None,
         };
-        let instrumented = Invocation {
-            argv: [
+        let instrumented = Invocation::from_argv(
+            [
                 "/usr/bin/ctest",
                 "--instrument",
                 "--command-type",
@@ -1514,15 +1489,10 @@ fn non_windows_msvc_compiles_get_instrumented_and_launched_msvc_rules() {
             .filter(|arg| !arg.is_empty())
             .map(BString::from)
             .collect(),
-            ..Invocation::default()
-        };
-        let launched = Invocation {
-            shell: format!(
-                "\"/usr/bin/ctest\" --launch --target-name app -- clang-cl {show_includes} -c /work/src/main.c"
-            )
-            .into(),
-            ..Invocation::default()
-        };
+        );
+        let launched = Invocation::from_shell(format!(
+            "\"/usr/bin/ctest\" --launch --target-name app -- clang-cl {show_includes} -c /work/src/main.c"
+        ));
         let graph = BuildGraph {
             steps: vec![
                 compile("CMakeFiles/app.dir/a.c.o", instrumented),
@@ -1582,10 +1552,9 @@ fn compile_launcher_preserves_distinct_programs_quoted_separator_and_prefix() {
                 compile_input: None,
                 object: "CMakeFiles/a.dir/a.c.o".into(),
                 source: "/work/src/a.c".into(),
-                invocation: Invocation {
-                    shell: "\"/usr/bin/ctest\" --launch --option \"foo -- bar\" -- env USED_LAUNCHER=1 cc -c /work/src/a.c -o CMakeFiles/a.dir/a.c.o".into(),
-                    ..Invocation::default()
-                },
+                invocation: Invocation::from_shell(
+                    "\"/usr/bin/ctest\" --launch --option \"foo -- bar\" -- env USED_LAUNCHER=1 cc -c /work/src/a.c -o CMakeFiles/a.dir/a.c.o",
+                ),
                 depfile: None,
                 modmap: None,
                 dyndep: None,
@@ -1595,10 +1564,9 @@ fn compile_launcher_preserves_distinct_programs_quoted_separator_and_prefix() {
                 compile_input: None,
                 object: "CMakeFiles/b.dir/b.c.o".into(),
                 source: "/work/src/b.c".into(),
-                invocation: Invocation {
-                    shell: "\"/opt/custom/launcher\" --launch --target-name b -- env USED_LAUNCHER=2 cc -c /work/src/b.c -o CMakeFiles/b.dir/b.c.o".into(),
-                    ..Invocation::default()
-                },
+                invocation: Invocation::from_shell(
+                    "\"/opt/custom/launcher\" --launch --target-name b -- env USED_LAUNCHER=2 cc -c /work/src/b.c -o CMakeFiles/b.dir/b.c.o",
+                ),
                 depfile: None,
                 modmap: None,
                 dyndep: None,
@@ -1684,10 +1652,7 @@ fn compile_launcher_preserves_shell_expansion_in_program_word() {
         byproducts: Vec::new(),
         source: source.into(),
         compile_input: None,
-        invocation: Invocation {
-            shell: shell.into(),
-            ..Invocation::default()
-        },
+        invocation: Invocation::from_shell(shell),
         depfile: None,
         modmap: None,
         dyndep: None,
@@ -1787,17 +1752,16 @@ fn link_depfile_survives_response_file_selection() -> Result<(), Box<dyn std::er
                     fragments: Vec::new(),
                     output: "app".into(),
                 },
-                invocations: vec![Invocation {
-                    argv: vec![
+                invocations: vec![Invocation::new(
+                    vec![
                         "cc".into(),
                         flag.clone().into(),
                         "app.o".into(),
                         "-o".into(),
                         "app".into(),
                     ],
-                    shell: format!("cc {flag} app.o -o app").into(),
-                    ..Invocation::default()
-                }],
+                    format!("cc {flag} app.o -o app"),
+                )],
             }],
             targets: vec![GraphTarget {
                 name: "app".into(),
@@ -1848,10 +1812,7 @@ fn parallel_emit_matches_serial_across_80_targets() -> Result<(), Box<dyn std::e
             compile_input: None,
             object: obj_a.clone(),
             source: format!("/work/src/t_{i:02}_a.c").into(),
-            invocation: Invocation {
-                shell: format!("cc -c /work/src/t_{i:02}_a.c -o {obj_a}").into(),
-                ..Invocation::default()
-            },
+            invocation: Invocation::from_shell(format!("cc -c /work/src/t_{i:02}_a.c -o {obj_a}")),
             depfile: Some(format!("obj/t_{i:02}_a.d").into()),
             modmap: None,
             dyndep: None,
@@ -1862,10 +1823,7 @@ fn parallel_emit_matches_serial_across_80_targets() -> Result<(), Box<dyn std::e
             compile_input: None,
             object: obj_b.clone(),
             source: format!("/work/src/t_{i:02}_b.c").into(),
-            invocation: Invocation {
-                shell: format!("cc -c /work/src/t_{i:02}_b.c -o {obj_b}").into(),
-                ..Invocation::default()
-            },
+            invocation: Invocation::from_shell(format!("cc -c /work/src/t_{i:02}_b.c -o {obj_b}")),
             depfile: Some(format!("obj/t_{i:02}_b.d").into()),
             modmap: None,
             dyndep: None,
@@ -1880,10 +1838,9 @@ fn parallel_emit_matches_serial_across_80_targets() -> Result<(), Box<dyn std::e
                 fragments: Vec::new(),
                 output: lib,
             },
-            invocations: vec![Invocation {
-                shell: format!("ar qc libt_{i:02}.a obj/t_{i:02}_a.o obj/t_{i:02}_b.o").into(),
-                ..Invocation::default()
-            }],
+            invocations: vec![Invocation::from_shell(format!(
+                "ar qc libt_{i:02}.a obj/t_{i:02}_a.o obj/t_{i:02}_b.o"
+            ))],
         });
         targets.push(GraphTarget {
             name: format!("t_{i:02}").into(),
@@ -1940,10 +1897,7 @@ fn parallel_emit_with_shared_outputs_byproducts_and_aliases_is_deterministic()
             steps.push(BuildStep::Custom(CustomStep {
                 outputs: vec!["gen_10.c".into()],
                 byproducts: vec!["shared_custom_byproduct.h".into()],
-                invocations: vec![Invocation {
-                    shell: "echo gen".into(),
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_shell("echo gen")],
                 ..CustomStep::default()
             }));
             targets.push(GraphTarget {
@@ -1962,10 +1916,7 @@ fn parallel_emit_with_shared_outputs_byproducts_and_aliases_is_deterministic()
             compile_input: None,
             object: obj.clone(),
             source: format!("/work/src/t_{i:02}.c").into(),
-            invocation: Invocation {
-                shell: format!("cc -c /work/src/t_{i:02}.c -o {obj}").into(),
-                ..Invocation::default()
-            },
+            invocation: Invocation::from_shell(format!("cc -c /work/src/t_{i:02}.c -o {obj}")),
             depfile: None,
             modmap: None,
             dyndep: None,
@@ -1980,10 +1931,9 @@ fn parallel_emit_with_shared_outputs_byproducts_and_aliases_is_deterministic()
                 fragments: Vec::new(),
                 output: lib.clone(),
             },
-            invocations: vec![Invocation {
-                shell: format!("cc -shared -o {lib} obj/t_{i:02}.o").into(),
-                ..Invocation::default()
-            }],
+            invocations: vec![Invocation::from_shell(format!(
+                "cc -shared -o {lib} obj/t_{i:02}.o"
+            ))],
         });
         if i == 20 {
             artifact_sets.push((
@@ -2298,10 +2248,7 @@ fn wave_c2_targets_aliases_order_depends_and_link_edges() -> Result<(), Box<dyn 
         steps: vec![
             // 0: sub_util empty-output custom command (E3)
             BuildStep::Custom(CustomStep {
-                invocations: vec![Invocation {
-                    argv: vec!["true".into()],
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_argv(vec!["true".into()])],
                 ..CustomStep::default()
             }),
             // 1: sub_obj compile
@@ -2310,10 +2257,9 @@ fn wave_c2_targets_aliases_order_depends_and_link_edges() -> Result<(), Box<dyn 
                 compile_input: None,
                 object: "sub/CMakeFiles/sub_obj.dir/o.c.o".into(),
                 source: "/work/src/sub/o.c".into(),
-                invocation: Invocation {
-                    shell: "cc -c /work/src/sub/o.c -o sub/CMakeFiles/sub_obj.dir/o.c.o".into(),
-                    ..Invocation::default()
-                },
+                invocation: Invocation::from_shell(
+                    "cc -c /work/src/sub/o.c -o sub/CMakeFiles/sub_obj.dir/o.c.o",
+                ),
                 depfile: None,
                 modmap: None,
                 dyndep: None,
@@ -2324,10 +2270,9 @@ fn wave_c2_targets_aliases_order_depends_and_link_edges() -> Result<(), Box<dyn 
                 compile_input: None,
                 object: "sub/CMakeFiles/sh.dir/sh.c.o".into(),
                 source: "/work/src/sub/sh.c".into(),
-                invocation: Invocation {
-                    shell: "cc -c /work/src/sub/sh.c -o sub/CMakeFiles/sh.dir/sh.c.o".into(),
-                    ..Invocation::default()
-                },
+                invocation: Invocation::from_shell(
+                    "cc -c /work/src/sub/sh.c -o sub/CMakeFiles/sh.dir/sh.c.o",
+                ),
                 depfile: None,
                 modmap: None,
                 dyndep: None,
@@ -2342,45 +2287,40 @@ fn wave_c2_targets_aliases_order_depends_and_link_edges() -> Result<(), Box<dyn 
                     fragments: Vec::new(),
                     output: "sub/libsh.1.2.3.dylib".into(),
                 },
-                invocations: vec![Invocation {
-                    shell: "cc -shared -o sub/libsh.1.2.3.dylib sub/CMakeFiles/sh.dir/sh.c.o"
-                        .into(),
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_shell(
+                    "cc -shared -o sub/libsh.1.2.3.dylib sub/CMakeFiles/sh.dir/sh.c.o",
+                )],
             },
             // 4: sh library symlink (E9: 2 outputs -> double space + && :)
             BuildStep::Custom(CustomStep {
                 outputs: vec!["sub/libsh.1.dylib".into(), "sub/libsh.dylib".into()],
                 depends: vec!["sub/libsh.1.2.3.dylib".into()],
-                invocations: vec![Invocation {
-                    argv: vec![
-                        "cmake".into(),
-                        "-E".into(),
-                        "cmake_symlink_library".into(),
-                        "sub/libsh.1.2.3.dylib".into(),
-                        "sub/libsh.1.dylib".into(),
-                        "sub/libsh.dylib".into(),
-                    ],
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_argv(vec![
+                    "cmake".into(),
+                    "-E".into(),
+                    "cmake_symlink_library".into(),
+                    "sub/libsh.1.2.3.dylib".into(),
+                    "sub/libsh.1.dylib".into(),
+                    "sub/libsh.dylib".into(),
+                ])],
                 ..CustomStep::default()
             }),
             // 5: st public generated header
             BuildStep::Custom(CustomStep {
                 outputs: vec!["sub/pub.h".into()],
-                invocations: vec![Invocation {
-                    argv: vec!["touch".into(), "sub/pub.h".into()],
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_argv(vec![
+                    "touch".into(),
+                    "sub/pub.h".into(),
+                ])],
                 ..CustomStep::default()
             }),
             // 6: st private generated header (CMP0154 _private phony)
             BuildStep::Custom(CustomStep {
                 outputs: vec!["sub/priv.h".into()],
-                invocations: vec![Invocation {
-                    argv: vec!["touch".into(), "sub/priv.h".into()],
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_argv(vec![
+                    "touch".into(),
+                    "sub/priv.h".into(),
+                ])],
                 ..CustomStep::default()
             }),
             // 7: st compile
@@ -2389,10 +2329,9 @@ fn wave_c2_targets_aliases_order_depends_and_link_edges() -> Result<(), Box<dyn 
                 compile_input: None,
                 object: "sub/CMakeFiles/st.dir/st.c.o".into(),
                 source: "/work/src/sub/st.c".into(),
-                invocation: Invocation {
-                    shell: "cc -c /work/src/sub/st.c -o sub/CMakeFiles/st.dir/st.c.o".into(),
-                    ..Invocation::default()
-                },
+                invocation: Invocation::from_shell(
+                    "cc -c /work/src/sub/st.c -o sub/CMakeFiles/st.dir/st.c.o",
+                ),
                 depfile: None,
                 modmap: None,
                 dyndep: None,
@@ -2407,10 +2346,9 @@ fn wave_c2_targets_aliases_order_depends_and_link_edges() -> Result<(), Box<dyn 
                     fragments: Vec::new(),
                     output: "sub/libst.a".into(),
                 },
-                invocations: vec![Invocation {
-                    shell: "ar qc sub/libst.a sub/CMakeFiles/st.dir/st.c.o".into(),
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_shell(
+                    "ar qc sub/libst.a sub/CMakeFiles/st.dir/st.c.o",
+                )],
             },
             // 9: app compile
             BuildStep::Compile {
@@ -2418,10 +2356,9 @@ fn wave_c2_targets_aliases_order_depends_and_link_edges() -> Result<(), Box<dyn 
                 compile_input: None,
                 object: "CMakeFiles/app.dir/main.c.o".into(),
                 source: "/work/src/main.c".into(),
-                invocation: Invocation {
-                    shell: "cc -c /work/src/main.c -o CMakeFiles/app.dir/main.c.o".into(),
-                    ..Invocation::default()
-                },
+                invocation: Invocation::from_shell(
+                    "cc -c /work/src/main.c -o CMakeFiles/app.dir/main.c.o",
+                ),
                 depfile: None,
                 modmap: None,
                 dyndep: None,
@@ -2444,10 +2381,9 @@ fn wave_c2_targets_aliases_order_depends_and_link_edges() -> Result<(), Box<dyn 
                     }],
                     output: "app".into(),
                 },
-                invocations: vec![Invocation {
-                    shell: "cc -o app CMakeFiles/app.dir/main.c.o sub/libsh.1.2.3.dylib sub/libst.a /opt/ext/libfoo.a".into(),
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_shell(
+                    "cc -o app CMakeFiles/app.dir/main.c.o sub/libsh.1.2.3.dylib sub/libst.a /opt/ext/libfoo.a",
+                )],
             },
         ],
         targets: vec![
@@ -2678,33 +2614,26 @@ fn wave_c2_executable_symlinks_and_single_call_archive_response()
                         output: "bin/inline-1.0".into(),
                     },
                     invocations: vec![
-                        Invocation {
-                            argv: vec![
+                        Invocation::new(
+                            vec![
                                 "cc".into(),
                                 "a.o".into(),
                                 "-o".into(),
                                 "bin/inline-1.0".into(),
                             ],
-                            shell: "cc a.o -o bin/inline-1.0".into(),
-                            ..Invocation::default()
-                        },
-                        Invocation {
-                            argv: vec![
+                            "cc a.o -o bin/inline-1.0",
+                        ),
+                        Invocation::new(
+                            vec![
                                 "cmake".into(),
                                 "-E".into(),
                                 "cmake_symlink_executable".into(),
                                 "bin/inline-1.0".into(),
                                 "bin/inline".into(),
                             ],
-                            shell: "cmake -E cmake_symlink_executable bin/inline-1.0 bin/inline"
-                                .into(),
-                            ..Invocation::default()
-                        },
-                        Invocation {
-                            argv: vec!["echo".into(), "post".into()],
-                            shell: "echo post".into(),
-                            ..Invocation::default()
-                        },
+                            "cmake -E cmake_symlink_executable bin/inline-1.0 bin/inline",
+                        ),
+                        Invocation::new(vec!["echo".into(), "post".into()], "echo post"),
                     ],
                 },
                 // Pre-split versioned executable link + separate Custom symlink step (no post-build).
@@ -2717,41 +2646,32 @@ fn wave_c2_executable_symlinks_and_single_call_archive_response()
                         fragments: Vec::new(),
                         output: "bin/split-2.0".into(),
                     },
-                    invocations: vec![Invocation {
-                        shell: "cc b.o -o bin/split-2.0".into(),
-                        ..Invocation::default()
-                    }],
+                    invocations: vec![Invocation::from_shell("cc b.o -o bin/split-2.0")],
                 },
                 BuildStep::Custom(CustomStep {
                     outputs: vec!["bin/split".into()],
                     depends: vec!["bin/split-2.0".into()],
-                    invocations: vec![Invocation {
-                        argv: vec![
-                            "cmake".into(),
-                            "-E".into(),
-                            "cmake_symlink_executable".into(),
-                            "bin/split-2.0".into(),
-                            "bin/split".into(),
-                        ],
-                        ..Invocation::default()
-                    }],
+                    invocations: vec![Invocation::from_argv(vec![
+                        "cmake".into(),
+                        "-E".into(),
+                        "cmake_symlink_executable".into(),
+                        "bin/split-2.0".into(),
+                        "bin/split".into(),
+                    ])],
                     ..CustomStep::default()
                 }),
                 // 1-output library symlink (single space + && :).
                 BuildStep::Custom(CustomStep {
                     outputs: vec!["libone.so".into()],
                     depends: vec!["libone.so.1".into()],
-                    invocations: vec![Invocation {
-                        argv: vec![
-                            "cmake".into(),
-                            "-E".into(),
-                            "cmake_symlink_library".into(),
-                            "libone.so.1".into(),
-                            "libone.so.1".into(),
-                            "libone.so".into(),
-                        ],
-                        ..Invocation::default()
-                    }],
+                    invocations: vec![Invocation::from_argv(vec![
+                        "cmake".into(),
+                        "-E".into(),
+                        "cmake_symlink_library".into(),
+                        "libone.so.1".into(),
+                        "libone.so.1".into(),
+                        "libone.so".into(),
+                    ])],
                     ..CustomStep::default()
                 }),
             ],
@@ -2836,10 +2756,8 @@ fn wave_c2_executable_symlinks_and_single_call_archive_response()
                         fragments: Vec::new(),
                         output: "libbig.a".into(),
                     },
-                    invocations: vec![Invocation {
-                        argv,
-                        shell: shell.into(),
-                        link_response: Some(Box::new(LinkResponse {
+                    invocations: vec![Invocation::new(argv, shell).with_link_response(Some(
+                        Box::new(LinkResponse {
                             flag: flag.into(),
                             quoting: ResponseQuoting::Gnu,
                             objects: None,
@@ -2850,9 +2768,8 @@ fn wave_c2_executable_symlinks_and_single_call_archive_response()
                                 shell: prefix_len..shell_len,
                             }],
                             archive_batch: false,
-                        })),
-                        ..Invocation::default()
-                    }],
+                        }),
+                    ))],
                 }],
                 targets: vec![GraphTarget {
                     name: "big".into(),
@@ -2953,10 +2870,9 @@ fn link_absolute_library_fragments_deduplicate_in_insertion_order()
                     fragments,
                     output: "app".into(),
                 },
-                invocations: vec![Invocation {
-                    shell: "cc -o app CMakeFiles/app.dir/main.c.o".into(),
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_shell(
+                    "cc -o app CMakeFiles/app.dir/main.c.o",
+                )],
             }],
             targets: vec![GraphTarget {
                 name: "app".into(),
@@ -3026,10 +2942,9 @@ fn utility_custom_target_inherits_transitive_dependency_artifacts_as_order_only(
                     fragments: vec![],
                     output: "libjansson.a".into(),
                 },
-                invocations: vec![Invocation {
-                    shell: "ar qc libjansson.a CMakeFiles/jansson.dir/j.c.o".into(),
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_shell(
+                    "ar qc libjansson.a CMakeFiles/jansson.dir/j.c.o",
+                )],
             },
             BuildStep::Link {
                 implicit_inputs: vec!["libjansson.a".into()],
@@ -3040,19 +2955,15 @@ fn utility_custom_target_inherits_transitive_dependency_artifacts_as_order_only(
                     fragments: vec![],
                     output: "test_array".into(),
                 },
-                invocations: vec![Invocation {
-                    shell: "cc -o test_array CMakeFiles/test_array.dir/t.c.o libjansson.a".into(),
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_shell(
+                    "cc -o test_array CMakeFiles/test_array.dir/t.c.o libjansson.a",
+                )],
             },
             BuildStep::Custom(CustomStep {
                 outputs: vec!["CMakeFiles/check".into()],
                 byproducts: vec![],
                 depends: vec!["test_array".into()],
-                invocations: vec![Invocation {
-                    shell: "ctest".into(),
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_shell("ctest")],
                 comment: Some("Running tests".into()),
                 uses_terminal: false,
                 job_pool: None,
@@ -3869,10 +3780,7 @@ fn custom_command_order_only_phony_depends_cross_dir_and_repeated_link_libs()
             BuildStep::Custom(CustomStep {
                 outputs: vec!["a.txt".into()],
                 depends: vec!["tool".into()],
-                invocations: vec![Invocation {
-                    argv: vec!["tool".into()],
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_argv(vec!["tool".into()])],
                 ..CustomStep::default()
             }),
             // 2: subA/CMakeFiles/a_hier (utility phony)
@@ -3884,10 +3792,7 @@ fn custom_command_order_only_phony_depends_cross_dir_and_repeated_link_libs()
             BuildStep::Custom(CustomStep {
                 outputs: vec!["b.txt".into()],
                 depends: vec!["tool".into(), "a.txt".into()],
-                invocations: vec![Invocation {
-                    argv: vec!["tool".into()],
-                    ..Invocation::default()
-                }],
+                invocations: vec![Invocation::from_argv(vec!["tool".into()])],
                 ..CustomStep::default()
             }),
             // 4: subB/CMakeFiles/b_hier (utility phony with target-only depend a_hier)
@@ -4041,29 +3946,25 @@ fn link_custom_step_keeps_pre_link_colon_prefix_when_post_build_present()
             byproducts: vec!["tests/btop.stamp".into()],
             depends: vec!["CMakeFiles/btop_test.dir/main.cpp.o".into()],
             invocations: vec![
-                Invocation {
-                    argv: vec![
+                Invocation::new(
+                    vec![
                         "/usr/bin/c++".into(),
                         "CMakeFiles/btop_test.dir/main.cpp.o".into(),
                         "-o".into(),
                         "tests/btop_test".into(),
                     ],
-                    shell: "/usr/bin/c++ CMakeFiles/btop_test.dir/main.cpp.o -o tests/btop_test"
-                        .into(),
-                    working_dir: None,
-                    link_response: None,
-                },
-                Invocation {
-                    argv: vec![
+                    "/usr/bin/c++ CMakeFiles/btop_test.dir/main.cpp.o -o tests/btop_test",
+                ),
+                Invocation::new(
+                    vec![
                         "cmake".into(),
                         "-E".into(),
                         "touch".into(),
                         "tests/btop.stamp".into(),
                     ],
-                    shell: "cmake -E touch tests/btop.stamp".into(),
-                    working_dir: Some("/work/build".into()),
-                    link_response: None,
-                },
+                    "cmake -E touch tests/btop.stamp",
+                )
+                .in_dir(Some("/work/build".into())),
             ],
             ..CustomStep::default()
         })],
@@ -4776,10 +4677,7 @@ fn link_event_byproducts_custom_byproducts_dup_depends_and_assumed_source()
                 outputs: vec!["ep-complete".into()],
                 byproducts: vec!["libcurl.a".into()],
                 depends: vec!["ep-install".into(), "ep-mkdir".into(), "ep-install".into()],
-                invocations: vec![Invocation {
-                    shell: "cmake -E touch ep-complete".into(),
-                    ..Default::default()
-                }],
+                invocations: vec![Invocation::from_shell("cmake -E touch ep-complete")],
                 ..Default::default()
             }),
             BuildStep::Compile {
@@ -4787,10 +4685,9 @@ fn link_event_byproducts_custom_byproducts_dup_depends_and_assumed_source()
                 byproducts: Vec::new(),
                 source: "/work/build/gen/sqlite3.c".into(),
                 compile_input: None,
-                invocation: Invocation {
-                    shell: "cc -c gen/sqlite3.c -o CMakeFiles/btop_test.dir/sqlite3.c.o".into(),
-                    ..Default::default()
-                },
+                invocation: Invocation::from_shell(
+                    "cc -c gen/sqlite3.c -o CMakeFiles/btop_test.dir/sqlite3.c.o",
+                ),
                 depfile: None,
                 modmap: None,
                 dyndep: None,
@@ -4808,10 +4705,9 @@ fn link_event_byproducts_custom_byproducts_dup_depends_and_assumed_source()
                     fragments: vec![],
                     output: "btop_test".into(),
                 },
-                invocations: vec![Invocation {
-                    shell: "c++ CMakeFiles/btop_test.dir/sqlite3.c.o -o btop_test libbtop.a".into(),
-                    ..Default::default()
-                }],
+                invocations: vec![Invocation::from_shell(
+                    "c++ CMakeFiles/btop_test.dir/sqlite3.c.o -o btop_test libbtop.a",
+                )],
             },
         ],
         targets: vec![GraphTarget {
@@ -4908,10 +4804,9 @@ fn colliding_output_name_does_not_leak_order_only_deps_across_targets()
                 compile_input: None,
                 object: "CMakeFiles/duckdb_obj.dir/obj.cpp.o".into(),
                 byproducts: Vec::new(),
-                invocation: Invocation {
-                    shell: "c++ -c /work/src/obj.cpp -o CMakeFiles/duckdb_obj.dir/obj.cpp.o".into(),
-                    ..Default::default()
-                },
+                invocation: Invocation::from_shell(
+                    "c++ -c /work/src/obj.cpp -o CMakeFiles/duckdb_obj.dir/obj.cpp.o",
+                ),
                 depfile: None,
                 dyndep: None,
                 modmap: None,
@@ -4925,11 +4820,9 @@ fn colliding_output_name_does_not_leak_order_only_deps_across_targets()
                     fragments: Vec::new(),
                     output: "src/libduckdb.so".into(),
                 },
-                invocations: vec![Invocation {
-                    shell: "c++ -shared CMakeFiles/duckdb_obj.dir/obj.cpp.o -o src/libduckdb.so"
-                        .into(),
-                    ..Default::default()
-                }],
+                invocations: vec![Invocation::from_shell(
+                    "c++ -shared CMakeFiles/duckdb_obj.dir/obj.cpp.o -o src/libduckdb.so",
+                )],
             },
             BuildStep::Link {
                 inputs: vec!["CMakeFiles/shell.dir/shell.cpp.o".into()],
@@ -4940,10 +4833,9 @@ fn colliding_output_name_does_not_leak_order_only_deps_across_targets()
                     fragments: Vec::new(),
                     output: "duckdb".into(),
                 },
-                invocations: vec![Invocation {
-                    shell: "c++ CMakeFiles/shell.dir/shell.cpp.o -o duckdb src/libduckdb.so".into(),
-                    ..Default::default()
-                }],
+                invocations: vec![Invocation::from_shell(
+                    "c++ CMakeFiles/shell.dir/shell.cpp.o -o duckdb src/libduckdb.so",
+                )],
             },
         ],
         targets: vec![
@@ -5222,11 +5114,10 @@ fn wave5b_windows_dll_alias_link_warning_rerun_and_multi_start_instrument()
                 fragments: Vec::new(),
                 output: "Debug/simpleshared.dll".into(),
             },
-            invocations: vec![Invocation {
-                argv: vec!["ctest".into(), "--instrument".into(), "link".into()],
-                shell: "ctest --instrument link".into(),
-                ..Invocation::default()
-            }],
+            invocations: vec![Invocation::new(
+                vec!["ctest".into(), "--instrument".into(), "link".into()],
+                "ctest --instrument link",
+            )],
         }],
         targets: vec![GraphTarget {
             name: "simpleshared".into(),
@@ -5282,16 +5173,15 @@ fn wave5b_wholearchive_fragment_is_not_mistaken_for_prerequisite()
                 }],
                 output: "app.exe".into(),
             },
-            invocations: vec![Invocation {
-                argv: vec![
+            invocations: vec![Invocation::new(
+                vec![
                     "link.exe".into(),
                     "/out:app.exe".into(),
                     "main.obj".into(),
                     "/WHOLEARCHIVE:foo.lib".into(),
                 ],
-                shell: "link.exe /out:app.exe main.obj /WHOLEARCHIVE:foo.lib".into(),
-                ..Invocation::default()
-            }],
+                "link.exe /out:app.exe main.obj /WHOLEARCHIVE:foo.lib",
+            )],
         }],
         targets: vec![GraphTarget {
             name: "app".into(),
@@ -5374,18 +5264,16 @@ fn versioned_framework_binary_symlink_omitted_from_ninja_implicit_outputs()
                     fragments: Vec::new(),
                     output: "lib/QtCore.framework/Versions/A/QtCore".into(),
                 },
-                invocations: vec![Invocation {
-                    argv: vec![
+                invocations: vec![Invocation::new(
+                    vec![
                         "c++".into(),
                         "-dynamiclib".into(),
                         "-o".into(),
                         "lib/QtCore.framework/Versions/A/QtCore".into(),
                         "core.o".into(),
                     ],
-                    shell: "c++ -dynamiclib -o lib/QtCore.framework/Versions/A/QtCore core.o"
-                        .into(),
-                    ..Invocation::default()
-                }],
+                    "c++ -dynamiclib -o lib/QtCore.framework/Versions/A/QtCore core.o",
+                )],
             },
             BuildStep::Link {
                 implicit_inputs: Vec::new(),
@@ -5396,17 +5284,16 @@ fn versioned_framework_binary_symlink_omitted_from_ninja_implicit_outputs()
                     fragments: Vec::new(),
                     output: "lib/libfoo.1.0.dylib".into(),
                 },
-                invocations: vec![Invocation {
-                    argv: vec![
+                invocations: vec![Invocation::new(
+                    vec![
                         "c++".into(),
                         "-dynamiclib".into(),
                         "-o".into(),
                         "lib/libfoo.1.0.dylib".into(),
                         "foo.o".into(),
                     ],
-                    shell: "c++ -dynamiclib -o lib/libfoo.1.0.dylib foo.o".into(),
-                    ..Invocation::default()
-                }],
+                    "c++ -dynamiclib -o lib/libfoo.1.0.dylib foo.o",
+                )],
             },
         ],
         targets: vec![

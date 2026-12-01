@@ -99,8 +99,9 @@ impl Observations {
         {
             push_unique(canonical);
         }
-        self.roots
-            .sort_by_key(|(_, root)| std::cmp::Reverse(root.components().count()));
+        wefti_base::sort::sort_by_key_dyn(&mut self.roots, |(_, root)| {
+            std::cmp::Reverse(root.components().count())
+        });
     }
 
     pub(super) fn env(&mut self, key: &[u8]) {

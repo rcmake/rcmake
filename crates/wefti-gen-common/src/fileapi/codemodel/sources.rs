@@ -968,7 +968,7 @@ fn trace_order_for_graphs<'t>(
             )
         })
         .collect();
-    ordered.sort_by_key(|(rank, _)| *rank);
+    wefti_base::sort::sort_by_key_dyn(&mut ordered, |(rank, _)| *rank);
     ordered.into_iter().map(|(_, path)| path).collect()
 }
 
@@ -1669,7 +1669,7 @@ impl CompileData {
         // the first entry of each value.
         let sorted = |defines: &[BT<BString>]| {
             let mut sorted: Vec<_> = defines.iter().collect();
-            sorted.sort_by(|a, b| a.value.cmp(&b.value));
+            wefti_base::sort::sort_by_dyn(&mut sorted, &mut |a, b| a.value.cmp(&b.value));
             sorted.dedup_by(|a, b| a.value == b.value);
             sorted.into_iter().cloned().collect::<Vec<_>>()
         };
@@ -1681,7 +1681,7 @@ impl CompileData {
             .map(|define| define.backtrace)
             .collect();
         let source_defines = sorted(source_level);
-        group.defines.sort_by(|a, b| a.value.cmp(&b.value));
+        wefti_base::sort::sort_by_dyn(&mut group.defines, &mut |a, b| a.value.cmp(&b.value));
         group.defines.dedup_by(|a, b| a.value == b.value);
         let mut seen = BTreeSet::new();
         let mut headers = usage

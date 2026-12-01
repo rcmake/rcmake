@@ -362,7 +362,7 @@ done
 export CARGO_ENCODED_RUSTFLAGS="$flags"
 unset RUSTFLAGS
 
-cargo build --locked --release -p wefti-cli --bin wefti -p wefti-harness --bin wefti-verify --target "$target" --target-dir "$target_dir"
+cargo build --locked --release -p wefti-cli --bin wefti -p wefti-harness --bin wefti-verify --features wefti-cli/embedded-data --target "$target" --target-dir "$target_dir"
 
 name="wefti-$version-$target"
 work="$(mktemp -d "$out_dir/.wefti-dist.XXXXXXXX")"

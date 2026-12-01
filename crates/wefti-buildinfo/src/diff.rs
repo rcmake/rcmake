@@ -544,7 +544,7 @@ pub fn normalize(snapshot: &mut BuildSnapshot) {
             roots.push((home, b"${home}"));
         }
     }
-    roots.sort_by_key(|(root, _)| std::cmp::Reverse(root.len()));
+    wefti_base::sort::sort_by_key_dyn(&mut roots, |(root, _)| std::cmp::Reverse(root.len()));
     let fix_text = |value: &mut BString| {
         for (root, token) in &roots {
             replace_root(value, root, token, windows_paths);

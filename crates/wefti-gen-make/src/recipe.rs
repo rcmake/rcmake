@@ -104,7 +104,7 @@ pub(super) fn write_step(
         }
         for invocation in invocations {
             if invocation
-                .argv
+                .argv()
                 .first()
                 .is_some_and(|program| program == b"$(CMAKE_COMMAND)")
             {
@@ -214,7 +214,7 @@ pub(super) fn include_nmake_file(out: &mut Vec<u8>, file: &[u8]) -> Result<(), G
 }
 
 fn shell_invocation_for(dialect: MakeDialect, invocation: &Invocation) -> Option<Vec<u8>> {
-    if invocation.shell.is_empty() && invocation.argv.is_empty() {
+    if invocation.shell().is_empty() && invocation.argv().is_empty() {
         return None;
     }
     if dialect.is_nmake() {
@@ -224,53 +224,62 @@ fn shell_invocation_for(dialect: MakeDialect, invocation: &Invocation) -> Option
             command.push_str(quote_cmd(directory));
             command.push_str(b" && ");
         }
-        if invocation.shell.is_empty() {
-            for (index, arg) in invocation.argv.iter().enumerate() {
+        if invocation.shell().is_empty() {
+            for (index, arg) in invocation.argv().iter().enumerate() {
                 if index != 0 {
                     command.push(b' ');
                 }
                 command.push_str(quote_cmd(arg));
             }
-        } else if !invocation.argv.is_empty() && !uses_shell_body(invocation) {
-            for (index, arg) in invocation.argv.iter().enumerate() {
+        } else if !invocation.argv().is_empty() && !uses_shell_body(invocation) {
+            for (index, arg) in invocation.argv().iter().enumerate() {
                 if index != 0 {
                     command.push(b' ');
                 }
                 wefti_base::shell::cmd_argument(arg, &mut command);
             }
         } else {
-            command.push_str(&invocation.shell);
+            command.push_str(invocation.shell());
         }
         return Some(command);
     }
     let mut command = shell_command_prefix(invocation);
-    if invocation.shell.is_empty() {
-        for (index, arg) in invocation.argv.iter().enumerate() {
+    if invocation.shell().is_empty() {
+        for (index, arg) in invocation.argv().iter().enumerate() {
             if index != 0 {
                 command.push(b' ');
             }
             command.push_str(quote_always(arg));
         }
     } else {
-        command.push_str(&invocation.shell);
+        command.push_str(invocation.shell());
     }
     command.push(b')');
     Some(command)
 }
 
 fn uses_shell_body(invocation: &Invocation) -> bool {
-    matches!(
-        invocation.argv.as_slice(),
-        [program, arguments @ .., script] if script == &invocation.shell
-            && arguments.last().is_some_and(|option| {
-                (program == b"sh" && option == b"-c")
-                    || (option.eq_ignore_ascii_case(b"/c")
-                        && program.rsplit(|&byte| matches!(byte, b'/' | b'\\')).next()
-                            .is_some_and(|name| {
-                                name.eq_ignore_ascii_case(b"cmd") || name.eq_ignore_ascii_case(b"cmd.exe")
-                            }))
-            })
-    )
+    let words = invocation.argv();
+    let (Some(program), Some(script), Some(option)) = (
+        words.first(),
+        words.last(),
+        words
+            .len()
+            .checked_sub(2)
+            .and_then(|index| words.get(index)),
+    ) else {
+        return false;
+    };
+    words.len() >= 3
+        && script.as_slice() == invocation.shell().as_ref()
+        && ((program == b"sh" && option == b"-c")
+            || (option.eq_ignore_ascii_case(b"/c")
+                && program
+                    .rsplit(|&byte| matches!(byte, b'/' | b'\\'))
+                    .next()
+                    .is_some_and(|name| {
+                        name.eq_ignore_ascii_case(b"cmd") || name.eq_ignore_ascii_case(b"cmd.exe")
+                    })))
 }
 
 pub(super) fn recipe_invocation(
@@ -281,7 +290,7 @@ pub(super) fn recipe_invocation(
     let mut recipe = Vec::new();
     if custom
         && invocation
-            .argv
+            .argv()
             .first()
             .is_some_and(|program| program == b"$(MAKE)")
     {
@@ -391,10 +400,10 @@ fn write_custom_arguments(
     out: &mut Vec<u8>,
     invocation: &Invocation,
 ) -> Result<(), GenError> {
-    if let Some((program, arguments)) = invocation.argv.split_first() {
+    if let Some((program, arguments)) = invocation.argv().split_first() {
         if !dialect.is_nmake() {
             let word = wefti_base::shell::quote(program);
-            if let Some(shell) = invocation.shell.strip_prefix(word.as_slice()) {
+            if let Some(shell) = invocation.shell().strip_prefix(word.as_slice()) {
                 return make_recipe_text_for(dialect, out, shell);
             }
         }
@@ -461,8 +470,8 @@ mod tests {
 
     #[test]
     fn custom_recipes_keep_shell_operators_and_quote_other_arguments() -> Result<(), GenError> {
-        let invocation = Invocation {
-            argv: [
+        let invocation = Invocation::new(
+            [
                 "$(MAKE)",
                 "value with spaces",
                 "a; b",
@@ -479,10 +488,8 @@ mod tests {
             ]
             .map(BString::from)
             .to_vec(),
-            shell: "echo '>'".into(),
-            working_dir: None,
-            link_response: None,
-        };
+            "echo '>'",
+        );
         assert_eq!(
             recipe_invocation(MakeDialect::Unix, &invocation, true)?,
             Some(

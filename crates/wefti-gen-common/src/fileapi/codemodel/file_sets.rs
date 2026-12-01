@@ -136,7 +136,9 @@ impl FileSets {
             }
             per_set_files.push((set.name.clone(), index, set_paths));
         }
-        per_set_files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        wefti_base::sort::sort_by_dyn(&mut per_set_files, &mut |a, b| {
+            a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1))
+        });
         let mut named_seen = BTreeSet::new();
         for (_, _, paths) in per_set_files {
             for path in paths {

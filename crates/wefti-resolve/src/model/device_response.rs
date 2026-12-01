@@ -15,7 +15,7 @@ impl DeviceLinkResponseFile {
         invocation: &Invocation,
         path: &[u8],
     ) -> Option<(Invocation, Vec<BString>)> {
-        if invocation.argv.len() < 2 || self.objects.is_empty() {
+        if invocation.argv().len() < 2 || self.objects.is_empty() {
             return None;
         }
         let mut ranges = Vec::new();
@@ -24,7 +24,8 @@ impl DeviceLinkResponseFile {
             .filter(|words| !words.is_empty())
         {
             let start = invocation
-                .argv
+                .argv()
+                .as_slice()
                 .windows(words.len())
                 .position(|args| args == words)?;
             ranges.push(start..start + words.len());
@@ -34,9 +35,9 @@ impl DeviceLinkResponseFile {
             return None;
         }
         let flag = self.flag.trim_ascii_end();
-        let mut argv = Vec::with_capacity(invocation.argv.len());
+        let mut argv = Vec::with_capacity(invocation.argv().len());
         let mut arguments = Vec::new();
-        for (index, argument) in invocation.argv.iter().enumerate() {
+        for (index, argument) in invocation.argv().iter().enumerate() {
             if index == first.start {
                 if flag.len() == self.flag.len() {
                     argv.push([flag, path].concat().into());
@@ -51,12 +52,7 @@ impl DeviceLinkResponseFile {
             }
         }
         Some((
-            Invocation {
-                argv,
-                shell: BString::default(),
-                working_dir: invocation.working_dir.clone(),
-                link_response: None,
-            },
+            Invocation::new(argv, BString::default()).in_dir(invocation.working_dir.clone()),
             arguments,
         ))
     }

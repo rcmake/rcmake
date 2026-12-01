@@ -306,7 +306,7 @@ fn driver_expands_library_rule_and_records_response_file_arguments() -> Result<(
         ));
     };
     assert_eq!(
-        invocation.argv,
+        invocation.argv(),
         [
             "rule-wrapper",
             "kernels",
@@ -328,7 +328,7 @@ fn driver_expands_library_rule_and_records_response_file_arguments() -> Result<(
     );
     assert!(
         invocation
-            .shell
+            .shell_text()
             .to_string()
             .contains(r#"--required "required value""#)
     );
@@ -398,12 +398,12 @@ fn unresolved_archives_enable_device_ipo_when_the_executable_disables_it()
             return Err("Expected driver device linking.".into());
         };
         assert_eq!(
-            invocation.argv.get(1).map(|arg| arg.as_slice()),
+            invocation.argv().get(1).map(|arg| arg.as_slice()),
             Some(b"--required".as_slice())
         );
         assert_eq!(
             invocation
-                .argv
+                .argv()
                 .iter()
                 .filter(|arg| arg.as_slice() == b"-dlto")
                 .count(),
@@ -441,7 +441,7 @@ fn driver_rule_keeps_multiple_commands_in_order() -> Result<(), Box<dyn std::err
         return Err("Expected driver device linking.".into());
     };
     assert_eq!(
-        invocation.argv,
+        invocation.argv(),
         [
             "sh",
             "-c",
@@ -522,7 +522,7 @@ fn explicit_plan_emits_one_registration_header() -> Result<(), ResolveError> {
                 .iter()
                 .filter(|link| link
                     .invocation
-                    .argv
+                    .argv()
                     .iter()
                     .any(|arg| arg.starts_with(b"--register-link-binaries=")))
                 .count(),
@@ -530,19 +530,19 @@ fn explicit_plan_emits_one_registration_header() -> Result<(), ResolveError> {
         );
         assert!(
             fatbinary
-                .argv
+                .argv()
                 .iter()
                 .any(|arg| arg.starts_with(b"-im=profile=sm_90,"))
         );
-        assert!(compile.argv.iter().any(|arg| arg == b"link.stub"));
+        assert!(compile.argv().iter().any(|arg| arg == b"link.stub"));
         assert_eq!(
-            compile.argv.first().map(|arg| arg.as_slice()),
+            compile.argv().first().map(|arg| arg.as_slice()),
             Some(b"clang".as_slice())
         );
-        assert!(compile.argv.iter().any(
+        assert!(compile.argv().iter().any(
             |arg| arg == b"-DFATBINFILE=\"/build/CMakeFiles/cuda app.dir/cmake_cuda_fatbin.h\""
         ));
-        assert!(compile.argv.iter().any(|arg| {
+        assert!(compile.argv().iter().any(|arg| {
             arg
             == b"-DREGISTERLINKBINARYFILE=\"/build/CMakeFiles/cuda app.dir/cmake_cuda_register.h\""
         }));
@@ -584,7 +584,7 @@ fn clang_19_device_link_expands_named_architectures() -> Result<(), Box<dyn std:
         assert_eq!(
             cubins
                 .iter()
-                .filter_map(|link| link.invocation.argv.get(1).map(|arg| arg.as_slice()))
+                .filter_map(|link| link.invocation.argv().get(1).map(|arg| arg.as_slice()))
                 .collect::<Vec<_>>(),
             expected
                 .iter()
@@ -725,7 +725,7 @@ fn explicit_resolve_device_symbols_links_cuda_archive_by_path_once()
     let argv_count: usize = link_step
         .1
         .iter()
-        .map(|inv| inv.argv.iter().filter(|arg| *arg == dlink_obj).count())
+        .map(|inv| inv.argv().iter().filter(|arg| *arg == dlink_obj).count())
         .sum();
     assert_eq!(
         argv_count, 1,

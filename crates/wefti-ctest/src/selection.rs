@@ -842,7 +842,7 @@ fn schedule_order(
     let priority = |id: usize| priorities.get(id).copied().unwrap_or_default();
     if options.jobs > 1 {
         let levels = dependency_depths(plan, &dependencies);
-        order.sort_by(|&left, &right| {
+        wefti_base::sort::sort_by_dyn(&mut order, &mut |&left, &right| {
             let (left_failed, left_cost) = priority(left);
             let (right_failed, right_cost) = priority(right);
             right_failed
@@ -852,7 +852,9 @@ fn schedule_order(
         });
         return Ok(order);
     }
-    order.sort_by(|&left, &right| priority(right).1.total_cmp(&priority(left).1));
+    wefti_base::sort::sort_by_dyn(&mut order, &mut |&left, &right| {
+        priority(right).1.total_cmp(&priority(left).1)
+    });
     Ok(serial_dependencies_first(order, &dependencies))
 }
 

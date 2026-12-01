@@ -361,7 +361,7 @@ pub fn lint_concrete(
 /// Sort findings deterministically by `(path, span.start, span.end, rule, message)` and
 /// remove exact duplicates.
 pub fn sort_and_dedup_findings(findings: &mut Vec<Finding>) {
-    findings.sort_by(|a, b| {
+    wefti_base::sort::sort_by_dyn(findings, &mut |a, b| {
         (
             &a.path,
             a.primary_span.start,

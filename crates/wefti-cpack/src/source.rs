@@ -596,7 +596,7 @@ fn validate_dir_walk(
     if truncated {
         return Err(error("CPack staging file count exceeds the limit"));
     }
-    entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    wefti_base::sort::sort_unstable_by_dyn(&mut entries, &mut |a, b| a.name.cmp(&b.name));
     for entry in entries {
         *remaining = remaining
             .checked_sub(1)
@@ -1025,7 +1025,7 @@ fn copy_tree(
     if truncated {
         return Err(error("CPack source file count exceeds the limit"));
     }
-    entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    wefti_base::sort::sort_unstable_by_dyn(&mut entries, &mut |a, b| a.name.cmp(&b.name));
     for entry in entries {
         *remaining = remaining
             .checked_sub(1)

@@ -11,6 +11,9 @@ use wefti_model::{BT, CommandId, DirId, TargetId, TargetKind, UsageField, UsageS
 use crate::{InstallManifest, ide};
 
 mod device_response;
+mod invocation;
+
+pub use invocation::{CommandArgs, Invocation, ShellStyle};
 
 /// Error of resolution or lowering.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -588,19 +591,6 @@ pub struct LinkResponse {
     pub spans: Vec<ResponseSpan>,
     /// The command is part of an archive create, append, and finish sequence.
     pub archive_batch: bool,
-}
-
-/// One process invocation.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Invocation {
-    /// Program and arguments.
-    pub argv: Vec<BString>,
-    /// The command text for the selected build shell.
-    pub shell: BString,
-    /// Working directory (`None` means the build directory).
-    pub working_dir: Option<BString>,
-    /// Input spans and tool settings for link response files.
-    pub link_response: Option<Box<LinkResponse>>,
 }
 
 /// A lowered custom command.

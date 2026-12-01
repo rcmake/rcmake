@@ -194,15 +194,16 @@ fn write_outputs_file(
 }
 
 fn wrap(invocation: &mut Invocation, ctest: &BString, prefix: &[BString], shell_prefix: &[u8]) {
-    if invocation.argv.is_empty()
+    if invocation.argv().is_empty()
         || invocation
-            .argv
+            .argv()
             .starts_with(&[ctest.clone(), "--instrument".into()])
     {
         return;
     }
-    invocation.argv.splice(0..0, prefix.iter().cloned());
-    invocation.shell = [shell_prefix, invocation.shell.as_slice()].concat().into();
+    let shell = [shell_prefix, invocation.shell().as_ref()].concat();
+    invocation.argv_mut().splice(0..0, prefix.iter().cloned());
+    invocation.set_shell(shell);
 }
 
 fn append_shell_argument(shell: &mut BString, value: &[u8]) {

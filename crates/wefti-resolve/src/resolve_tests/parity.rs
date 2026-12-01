@@ -171,7 +171,7 @@ fn framework_feature_names_a_framework_target_by_bundle() -> TestResult {
     };
     let argv: Vec<_> = invocations
         .iter()
-        .flat_map(|invocation| invocation.argv.iter())
+        .flat_map(|invocation| invocation.argv().iter())
         .collect();
     let at = argv
         .iter()
@@ -332,7 +332,7 @@ fn cmp0128_new_unset_extensions_defaults_to_standard_option() -> TestResult {
         .steps
         .iter()
         .find_map(|step| match step {
-            BuildStep::Compile { invocation, .. } => Some(&invocation.argv),
+            BuildStep::Compile { invocation, .. } => Some(invocation.argv().to_vec()),
             _ => None,
         })
         .ok_or("Missing compile step")?;
@@ -818,7 +818,7 @@ fn swift_link_rule_expands_swift_placeholders() -> TestResult {
             BuildStep::Link { invocations, .. } => Some(
                 invocations
                     .iter()
-                    .map(|inv| String::from_utf8_lossy(&inv.shell).into_owned())
+                    .map(|inv| String::from_utf8_lossy(&inv.shell()).into_owned())
                     .collect::<Vec<_>>()
                     .join(" && "),
             ),
@@ -884,7 +884,7 @@ fn swift_ios_static_library_receives_sdk_and_target_triple() -> TestResult {
             BuildStep::Link { invocations, .. } => Some(
                 invocations
                     .iter()
-                    .map(|inv| String::from_utf8_lossy(&inv.shell).into_owned())
+                    .map(|inv| String::from_utf8_lossy(&inv.shell()).into_owned())
                     .collect::<Vec<_>>()
                     .join(" && "),
             ),
@@ -990,7 +990,7 @@ fn swift_one_step_link_includes_non_swift_objects_defines_includes_and_output_na
                 step.output.clone(),
                 invocations
                     .iter()
-                    .map(|inv| String::from_utf8_lossy(&inv.shell).into_owned())
+                    .map(|inv| String::from_utf8_lossy(&inv.shell()).into_owned())
                     .collect::<Vec<_>>()
                     .join(" && "),
             )),
@@ -1127,7 +1127,7 @@ fn swift_one_step_executable_with_exports_uses_export_link_rule() -> TestResult 
                     step.output.clone(),
                     invocations
                         .iter()
-                        .map(|inv| String::from_utf8_lossy(&inv.shell).into_owned())
+                        .map(|inv| String::from_utf8_lossy(&inv.shell()).into_owned())
                         .collect::<Vec<_>>()
                         .join(" && "),
                 )),
@@ -1198,7 +1198,7 @@ fn swift_macos_deployment_target_uses_intel_default_arch_and_preserves_explicit_
             graph.steps.iter().find_map(|step| match step {
                 BuildStep::Link { invocations, .. } => invocations
                     .first()
-                    .map(|inv| String::from_utf8_lossy(&inv.shell).into_owned()),
+                    .map(|inv| String::from_utf8_lossy(&inv.shell()).into_owned()),
                 _ => None,
             })
         })
@@ -1225,7 +1225,7 @@ fn swift_macos_deployment_target_uses_intel_default_arch_and_preserves_explicit_
             graph.steps.iter().find_map(|step| match step {
                 BuildStep::Link { invocations, .. } => invocations
                     .first()
-                    .map(|inv| String::from_utf8_lossy(&inv.shell).into_owned()),
+                    .map(|inv| String::from_utf8_lossy(&inv.shell()).into_owned()),
                 _ => None,
             })
         })

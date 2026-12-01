@@ -558,7 +558,9 @@ fn validate_dependencies(cx: &mut Cx<'_>) -> bool {
             .iter()
             .filter(|dep| model.find_target(target.dir, &dep.value).is_none())
             .collect();
-        deps.sort_unstable_by(|left, right| left.value.cmp(&right.value));
+        wefti_base::sort::sort_unstable_by_dyn(&mut deps, &mut |left, right| {
+            left.value.cmp(&right.value)
+        });
         missing.extend(deps.into_iter().map(|dep| {
             (
                 Location::Backtrace(dep.backtrace.clone()),

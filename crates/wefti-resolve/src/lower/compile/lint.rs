@@ -76,7 +76,7 @@ pub(super) fn launch(
         return Ok((launcher::prepend_nmake(prefix, invocation), launcher_shell));
     }
     let has_simple_argv =
-        simple_args(&invocation.shell).is_some_and(|args| args == invocation.argv);
+        simple_args(&invocation.shell()).is_some_and(|args| args == *invocation.argv());
     let prefix_shell = (!windows && has_simple_argv).then(|| {
         join_words(prefix.iter().enumerate().map(|(index, arg)| {
             if co_compile
@@ -89,12 +89,15 @@ pub(super) fn launch(
             }
         }))
     });
-    prefix.extend(invocation.argv);
+    prefix.extend(invocation.argv().iter().cloned());
+    let original_shell = invocation.shell_text();
     let mut command = direct(prefix, invocation.working_dir);
     if windows {
-        command.shell = join_words(command.argv.iter().map(|arg| quote_for_host(arg, true)));
+        command.set_shell(join_words(
+            command.argv().iter().map(|arg| quote_for_host(arg, true)),
+        ));
     } else if let Some(prefix_shell) = prefix_shell {
-        command.shell = join_words([prefix_shell, invocation.shell]);
+        command.set_shell(join_words([prefix_shell, original_shell]));
     }
     Ok((command, launcher_shell))
 }

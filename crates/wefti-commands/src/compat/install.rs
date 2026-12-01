@@ -187,7 +187,9 @@ fn matching_paths(cx: &mut Cx<'_>, pattern: &[u8]) -> Result<Vec<BString>, CmdEr
     };
     let mut budget = cx.limits().regex_steps;
     let mut paths = Vec::new();
-    entries.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    wefti_base::sort::sort_unstable_by_dyn(&mut entries, &mut |left, right| {
+        left.name.cmp(&right.name)
+    });
     for entry in entries {
         if regex
             .find_at(&entry.name, 0, MatchOptions::default(), &mut budget)

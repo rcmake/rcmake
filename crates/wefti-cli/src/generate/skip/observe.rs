@@ -285,7 +285,9 @@ pub(crate) fn observe(host: &dyn Host, probe: &Probe) -> Stamp {
         Probe::File(path) => file_state(host, path),
         Probe::Listing(path) => match host.read_dir(path) {
             Ok(mut entries) => {
-                entries.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+                wefti_base::sort::sort_unstable_by_dyn(&mut entries, &mut |left, right| {
+                    left.name.cmp(&right.name)
+                });
                 let mut data = Vec::new();
                 for entry in entries {
                     data.extend_from_slice(&entry.name);

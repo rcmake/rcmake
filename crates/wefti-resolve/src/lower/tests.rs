@@ -173,7 +173,8 @@ fn nmake_include_capture_wraps_the_compiler_launcher_and_uses_each_language_pref
         } else {
             ("CXX prefix: ", "cl.exe")
         };
-        let command = std::str::from_utf8(&invocation.shell)?;
+        let shell_text = invocation.shell_text();
+        let command = std::str::from_utf8(&shell_text)?;
         assert!(
             command.starts_with("rule-wrap.exe \"cmake.exe\" -E cmake_cl_compile_depends "),
             "{command}"
@@ -372,25 +373,25 @@ fn windows_ninja_links_resources_and_import_libraries() -> TestResult {
     };
     let (_, invocation) = compile(b"/a.c").ok_or("Missing DLL compiler command.")?;
     assert_eq!(
-        invocation.argv.first().map(|value| value.as_slice()),
+        invocation.argv().first().map(|value| value.as_slice()),
         Some(b"C:/Program Files/Tools/cl.exe".as_slice())
     );
     assert!(
         invocation
-            .argv
+            .argv()
             .iter()
             .any(|arg| arg == b"/Fdcompile symbols/compiled.pdb")
     );
     assert!(
         invocation
-            .argv
+            .argv()
             .iter()
             .any(|arg| arg == b"C:/Source Tree/a.c")
     );
     let (_, invocation) = compile(b"/app.c").ok_or("Missing executable compiler command.")?;
     assert!(
         invocation
-            .argv
+            .argv()
             .iter()
             .any(|arg| arg == b"/FdCMakeFiles/app.dir/")
     );
@@ -398,7 +399,7 @@ fn windows_ninja_links_resources_and_import_libraries() -> TestResult {
         compile(b"/archive.c").ok_or("Missing static library compiler command.")?;
     assert!(
         invocation
-            .argv
+            .argv()
             .iter()
             .any(|arg| arg == b"/FdCMakeFiles/archive.dir/archive.pdb")
     );
@@ -407,12 +408,13 @@ fn windows_ninja_links_resources_and_import_libraries() -> TestResult {
     assert!(resource.ends_with(b".res"));
     assert!(
         invocation
-            .argv
+            .argv()
             .starts_with(&["C:/Program Files/SDK/rc.exe".into(), "/nologo".into()])
     );
     assert!(
         invocation
-            .argv
+            .argv()
+            .to_vec()
             .windows(2)
             .any(|pair| matches!(pair, [flag, output] if flag == b"/fo" && output == resource))
     );
@@ -462,9 +464,9 @@ fn windows_ninja_links_resources_and_import_libraries() -> TestResult {
         "/stub:run files/shared",
     ] {
         assert!(
-            dll.argv.iter().any(|arg| arg == argument),
+            dll.argv().iter().any(|arg| arg == argument),
             "{argument}: {:?}",
-            dll.argv
+            dll.argv()
         );
     }
     let (inputs, _, app) = link(LinkKind::Executable).ok_or("Missing executable link command.")?;
@@ -473,18 +475,18 @@ fn windows_ninja_links_resources_and_import_libraries() -> TestResult {
     assert!(!inputs.iter().any(|arg| arg == b"C:/SDK/bin/sdk.dll"));
     let app = app.first().ok_or("Missing linker invocation.")?;
     assert!(
-        app.argv
+        app.argv()
             .iter()
             .any(|arg| arg == b"-LIBPATH:C:/Dependency Path")
     );
-    assert!(app.argv.ends_with(&[
+    assert!(app.argv().to_vec().ends_with(&[
         "bare.lib".into(),
         "ready.LIB".into(),
         "kernel32.lib".into(),
         "user32.lib".into()
     ]));
     assert!(
-        !app.argv
+        !app.argv()
             .iter()
             .any(|arg| arg.starts_with(b"-l") || arg.starts_with(b"-L/") || arg == b"/implib:")
     );
@@ -493,7 +495,7 @@ fn windows_ninja_links_resources_and_import_libraries() -> TestResult {
         return Err("Expected one librarian command.".into());
     };
     assert_eq!(
-        archive.argv.first().map(|value| value.as_slice()),
+        archive.argv().first().map(|value| value.as_slice()),
         Some(b"C:/Program Files/Tools/lib.exe".as_slice())
     );
     assert!(result.install.actions.iter().any(|action| action.component == "Runtime" && action.destination == "bin"
@@ -510,8 +512,8 @@ fn windows_ninja_links_resources_and_import_libraries() -> TestResult {
             step, invocations, ..
         } if step.output == "exported.dll" => {
             matches!(invocations.as_slice(), [generate, link]
-                if generate.argv.iter().any(|arg| arg == b"__create_def")
-                  && link.argv.iter().any(|arg| arg == b"/DEF:CMakeFiles/exported.dir/exports.def"))
+                if generate.argv().iter().any(|arg| arg == b"__create_def")
+                  && link.argv().iter().any(|arg| arg == b"/DEF:CMakeFiles/exported.dir/exports.def"))
         }
         _ => false,
     }));
@@ -545,7 +547,7 @@ fn fortran_and_swift_compile_artifacts_omit_compiler_depfiles() -> TestResult {
             return Err("Missing compile step.".into());
         };
         assert!(depfile.is_none());
-        assert!(!invocation.argv.iter().any(|arg| arg == b"-MMD"));
+        assert!(!invocation.argv().iter().any(|arg| arg == b"-MMD"));
     }
     Ok(())
 }
@@ -609,7 +611,7 @@ fn executable_rules_preserve_paths_and_library_inputs() -> TestResult {
         return Err("Expected a compile step and a link step.".into());
     };
     assert_eq!(
-        invocation.argv,
+        invocation.argv(),
         [
             "/tool dir/cc",
             "-MD",
@@ -635,7 +637,7 @@ fn executable_rules_preserve_paths_and_library_inputs() -> TestResult {
         return Err("Expected one linker invocation.".into());
     };
     assert_eq!(
-        linker.argv,
+        linker.argv(),
         [
             "/tool dir/cc",
             "CMakeFiles/main.dir/main_file.c.o",
@@ -679,11 +681,11 @@ fn archive_create_finish_and_cleanup_use_configured_tools() -> TestResult {
         return Err("Expected three archive invocations.".into());
     };
     assert_eq!(
-        cleanup.argv,
+        cleanup.argv(),
         ["cmake", "-E", "rm", "-f", "lib/libstuff.archive"]
     );
     assert_eq!(
-        create.argv,
+        create.argv(),
         [
             "/tools dir/ar",
             "qc",
@@ -692,7 +694,10 @@ fn archive_create_finish_and_cleanup_use_configured_tools() -> TestResult {
             "CMakeFiles/stuff.dir/b.c.o"
         ]
     );
-    assert_eq!(finish.argv, ["custom-ranlib", "-D", "lib/libstuff.archive"]);
+    assert_eq!(
+        finish.argv().to_vec(),
+        ["custom-ranlib", "-D", "lib/libstuff.archive"]
+    );
     Ok(())
 }
 
@@ -741,7 +746,7 @@ fn darwin_shared_library_uses_install_name_versions_and_symlinks() -> TestResult
         return Err("Expected the linker and the symlink command.".into());
     };
     assert_eq!(
-        linker.argv,
+        linker.argv(),
         [
             "cc",
             "-dynamiclib",
@@ -759,7 +764,7 @@ fn darwin_shared_library_uses_install_name_versions_and_symlinks() -> TestResult
         ]
     );
     assert_eq!(
-        symlinks.argv,
+        symlinks.argv(),
         [
             "cmake",
             "-E",
@@ -805,7 +810,7 @@ fn executable_uses_runtime_search_paths_for_shared_libraries_in_the_build_tree()
     let [linker] = invocations.as_slice() else {
         return Err("Expected one linker invocation.".into());
     };
-    assert!(linker.argv.ends_with(&[
+    assert!(linker.argv().to_vec().ends_with(&[
         "-Wl,-rpath,/build/lib dir".into(),
         "lib dir/libexample.dylib".into(),
         "/usr/lib/libsystem.dylib".into(),
@@ -877,7 +882,7 @@ fn compile_flag_order_matches_the_lowering_contract() -> TestResult {
     let Some(BuildStep::Compile { invocation, .. }) = graph.steps.first() else {
         return Err("Expected a compile step.".into());
     };
-    assert!(invocation.argv.windows(15).any(|flags| flags
+    assert!(invocation.argv().to_vec().windows(15).any(|flags| flags
         == [
             "-Wall",
             "-Wextra",
@@ -895,7 +900,7 @@ fn compile_flag_order_matches_the_lowering_contract() -> TestResult {
             "-fvisibility-inlines-hidden",
             "-Werror",
         ]));
-    assert!(invocation.argv.windows(10).any(|args| args
+    assert!(invocation.argv().to_vec().windows(10).any(|args| args
         == [
             "-DFIRST",
             "-DNAME=Some 'text'",
@@ -939,7 +944,8 @@ fn compile_architecture_defaults_follow_darwin_initialization() -> TestResult {
         let Some(BuildStep::Compile { invocation, .. }) = graph.steps.first() else {
             return Err("Expected a compile step.".into());
         };
-        let architecture = invocation.argv.windows(2).find_map(|args| match args {
+        let words = invocation.argv().to_vec();
+        let architecture = words.windows(2).find_map(|args| match args {
             [flag, value] if flag == "-arch" => Some(value.as_slice()),
             _ => None,
         });
@@ -1403,25 +1409,25 @@ fn custom_commands_attach_to_consumers_in_dependency_order() -> TestResult {
         return Err("Expected the generator invocation.".into());
     };
     assert_eq!(
-        invocation.argv,
+        invocation.argv(),
         ["/build/generator", "it's literal $HOME", ""]
     );
     assert_eq!(invocation.working_dir, Some("/build/stage".into()));
     assert_eq!(
-        invocation.shell,
+        invocation.shell_text(),
         r"/build/generator 'it'\''s literal $HOME' ''"
     );
     assert_eq!(
-        super::shell::simple_args(&invocation.shell),
-        Some(invocation.argv.clone())
+        super::shell::simple_args(&invocation.shell()),
+        Some(invocation.argv().to_vec().clone())
     );
     let [pre_build, pre_link, linker, post_build] = invocations.as_slice() else {
         return Err("Expected build events around the linker invocation.".into());
     };
-    assert_eq!(pre_build.argv, ["echo", "pre-build"]);
-    assert_eq!(pre_link.argv, ["echo", "pre-link"]);
-    assert!(linker.argv.iter().any(|arg| arg == "-o"));
-    assert_eq!(post_build.argv, ["echo", "post-build"]);
+    assert_eq!(pre_build.argv().to_vec(), ["echo", "pre-build"]);
+    assert_eq!(pre_link.argv().to_vec(), ["echo", "pre-link"]);
+    assert!(linker.argv().iter().any(|arg| arg == "-o"));
+    assert_eq!(post_build.argv().to_vec(), ["echo", "post-build"]);
     Ok(())
 }
 
@@ -1724,11 +1730,14 @@ fn target_events_evaluate_artifacts_and_run_after_linker_symlinks() -> TestResul
             "Expected the target events before linking and after the linker symlinks.".into(),
         );
     };
-    assert_eq!(pre.argv, ["echo", "library context"]);
-    assert!(linker.argv.iter().any(|arg| arg == "-o"));
-    assert_eq!(symlinks.argv.get(2), Some(&"cmake_symlink_library".into()));
+    assert_eq!(pre.argv().to_vec(), ["echo", "library context"]);
+    assert!(linker.argv().iter().any(|arg| arg == "-o"));
     assert_eq!(
-        post.argv,
+        symlinks.argv().get(2),
+        Some(&"cmake_symlink_library".into())
+    );
+    assert_eq!(
+        post.argv(),
         [
             "wefti",
             "-E",
@@ -1787,9 +1796,9 @@ fn utility_events_share_one_recipe_in_event_order() -> TestResult {
     let [main, pre, post] = recipe.invocations.as_slice() else {
         return Err("Expected three commands after generator expression evaluation.".into());
     };
-    assert_eq!(pre.argv, ["echo", "pre"]);
-    assert_eq!(main.argv, ["echo", "a", "b", "last"]);
-    assert_eq!(post.argv, ["echo", "post"]);
+    assert_eq!(pre.argv().to_vec(), ["echo", "pre"]);
+    assert_eq!(main.argv().to_vec(), ["echo", "a", "b", "last"]);
+    assert_eq!(post.argv().to_vec(), ["echo", "post"]);
     assert_eq!(recipe.byproducts, ["post-Release.txt"]);
     Ok(())
 }
@@ -1831,13 +1840,24 @@ fn compile_excludes_normalized_implicit_include_paths() -> TestResult {
     };
     assert!(
         invocation
-            .argv
+            .argv()
+            .to_vec()
             .windows(2)
             .any(|pair| pair == ["-isystem", "/sdk/usr/include/addon"])
     );
-    assert!(invocation.argv.contains(&"-I/keep".into()));
-    assert!(!invocation.argv.contains(&"/sdk/usr/lib/../include".into()));
-    assert!(!invocation.argv.contains(&"-I/toolchain/include".into()));
+    assert!(invocation.argv().to_vec().contains(&"-I/keep".into()));
+    assert!(
+        !invocation
+            .argv()
+            .to_vec()
+            .contains(&"/sdk/usr/lib/../include".into())
+    );
+    assert!(
+        !invocation
+            .argv()
+            .to_vec()
+            .contains(&"-I/toolchain/include".into())
+    );
     Ok(())
 }
 
@@ -1895,7 +1915,7 @@ fn ninja_linker_depfile_uses_the_configured_wrapper_and_support_directory() -> T
             expected.then(|| path.into()).as_ref()
         );
         let flag = format!("--dependency-file={path}");
-        let args = &invocations[0].argv;
+        let args = invocations[0].argv().to_vec();
         if expected && generator == NinjaMultiConfig {
             assert!(
                 args.windows(2)
@@ -2031,7 +2051,8 @@ fn two_token_link_flags_are_not_file_inputs_and_ipo_precedes_arch() -> TestResul
         inputs.iter().any(|p| p == b"/usr/lib/libIOReport.tbd"),
         "real .tbd file must stay a link input: {inputs:?}"
     );
-    let shell = invocations[0].shell.as_slice();
+    let shell_text = invocations[0].shell_text();
+    let shell = shell_text.as_slice();
     let flto = shell
         .windows(b"-flto=thin".len())
         .position(|w| w == b"-flto=thin")
@@ -2047,7 +2068,7 @@ fn two_token_link_flags_are_not_file_inputs_and_ipo_precedes_arch() -> TestResul
     assert!(
         flto < arch && arch < lld,
         "expected -flto=thin before -arch arm64 and -fuse-ld=lld after: {}",
-        invocations[0].shell
+        invocations[0].shell_text()
     );
     Ok(())
 }
@@ -2226,35 +2247,37 @@ fn posix_link_wildcards_use_double_quotes_and_asm_omits_bogus_color_flag() -> Te
             if source.ends_with(b"k.S") {
                 assert!(
                     !invocation
-                        .shell
+                        .shell()
                         .windows(b"-fno-color-diagnostics".len())
                         .any(|w| w == b"-fno-color-diagnostics"),
                     "ASM without CMAKE_ASM_COMPILE_OPTIONS_COLOR_DIAGNOSTICS_OFF must not emit -fno-color-diagnostics: {}",
-                    invocation.shell
+                    invocation.shell_text()
                 );
             }
             assert!(
                 !invocation
-                    .shell
+                    .shell_text()
                     .windows(b"SHELL:".len())
                     .any(|w| w == b"SHELL:"),
                 "SHELL: sentinel must never appear in compile commands: {}",
-                invocation.shell
+                invocation.shell_text()
             );
         }
         if let BuildStep::Link { invocations, .. } = step {
-            let shell = &invocations[0].shell;
+            let shell = &invocations[0].shell_text();
             assert!(
                 shell
                     .windows(b"-Xlinker \"_usearch_*\"".len())
                     .any(|w| w == b"-Xlinker \"_usearch_*\""),
-                "wildcard LINKER: option must use double quotes: {shell}"
+                "wildcard LINKER: option must use double quotes: {}",
+                shell
             );
             assert!(
                 shell
                     .windows(b"\"-Wl,-exported_symbol,_extra_*\"".len())
                     .any(|w| w == b"\"-Wl,-exported_symbol,_extra_*\""),
-                "wildcard link option must use double quotes: {shell}"
+                "wildcard link option must use double quotes: {}",
+                shell
             );
         }
     }
@@ -2307,11 +2330,11 @@ fn empty_source_compile_flags_splits_compile_group_without_leaking_shell_prefix(
         if let BuildStep::Compile { invocation, .. } = step {
             assert!(
                 !invocation
-                    .shell
+                    .shell()
                     .windows(b"SHELL:".len())
                     .any(|w| w == b"SHELL:"),
                 "SHELL: sentinel must never appear in compile commands: {}",
-                invocation.shell
+                invocation.shell_text()
             );
         }
     }
@@ -2874,7 +2897,7 @@ fn cluster3_def_eligibility_no_exe_implib_symlink_and_vs_nm_gating() -> TestResu
     assert!(
         !plain_cmds
             .iter()
-            .any(|inv| inv.argv.iter().any(|arg| arg == "__create_def")),
+            .any(|inv| inv.argv().iter().any(|arg| arg == "__create_def")),
         "plain exe must not generate .def: {plain_cmds:?}"
     );
 
@@ -2883,17 +2906,18 @@ fn cluster3_def_eligibility_no_exe_implib_symlink_and_vs_nm_gating() -> TestResu
     assert!(
         say_cmds
             .iter()
-            .any(|inv| inv.argv.iter().any(|arg| arg == "__create_def")
+            .any(|inv| inv.argv().iter().any(|arg| arg == "__create_def")
                 && inv
-                    .argv
+                    .argv()
                     .iter()
                     .any(|arg| arg == "--nm=C:/tools/llvm-nm.exe")),
         "Ninja exported exe must pass --nm: {say_cmds:?}"
     );
     assert!(
-        !say_cmds
+        !say_cmds.iter().any(|inv| inv
+            .argv()
             .iter()
-            .any(|inv| inv.argv.iter().any(|arg| arg == "cmake_symlink_executable")),
+            .any(|arg| arg == "cmake_symlink_executable")),
         "Windows exported exe must not overwrite implib with cmake_symlink_executable: {say_cmds:?}"
     );
 
@@ -2936,7 +2960,7 @@ fn cluster3_def_eligibility_no_exe_implib_symlink_and_vs_nm_gating() -> TestResu
             })
             .ok_or("vs say link")?;
         let has_nm = say_inv.iter().any(|inv| {
-            inv.argv
+            inv.argv()
                 .iter()
                 .any(|arg| arg == "--nm=C:/tools/llvm-nm.exe")
         });
@@ -3115,13 +3139,13 @@ fn cluster4_wholearchive_runtime_dlls_win32_genex_and_cmp0212() -> TestResult {
     assert!(
         invocations
             .iter()
-            .any(|inv| inv.shell.windows(14).any(|w| w == b"/WHOLEARCHIVE:")),
+            .any(|inv| inv.shell().windows(14).any(|w| w == b"/WHOLEARCHIVE:")),
         "command line must keep /WHOLEARCHIVE: decoration: {invocations:?}"
     );
     assert!(
         invocations
             .iter()
-            .any(|inv| inv.shell.windows(18).any(|w| w == b"/subsystem:windows")),
+            .any(|inv| inv.shell().windows(18).any(|w| w == b"/subsystem:windows")),
         "WIN32_EXECUTABLE genex must evaluate ON in Release: {invocations:?}"
     );
 
@@ -3275,9 +3299,9 @@ fn cluster5_msvc_defines_pdb_cmp0202_runtime_checks_and_pch_pdb_dir() -> TestRes
         })
         .ok_or("compile step")?;
     assert!(
-        compile_cmd.shell.windows(5).any(|w| w == b"-RTC1"),
+        compile_cmd.shell().windows(5).any(|w| w == b"-RTC1"),
         "expected combined -RTC1 in compile flags: {}",
-        compile_cmd.shell
+        compile_cmd.shell_text()
     );
 
     // CMP0202 Warn emits exactly one policy warning via genex evaluation for both

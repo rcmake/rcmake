@@ -926,8 +926,6 @@ impl<'a> ConfigureSession<'a> {
             wefti_instrument::query::write_generated_query(host, &self.bin, &query)
                 .map_err(Exit::message)?;
         }
-        // Configure scripts can add a query that requests the initial sample.
-        let mut configure_step = crate::InstrumentationStep::start(host, true);
         let key = b"CMAKE_INSTALL_PREFIX";
         if let Some(entry) = interp.cx().cache().get_mut(key)
             && !entry.value.is_empty()
@@ -953,6 +951,11 @@ impl<'a> ConfigureSession<'a> {
                 noop: Some(noop),
             });
         }
+        // Only a query that exists before evaluation needs the initial system sample.
+        // A no-op hit returns above, so it never spawns a sampling process.
+        let sample_before = wefti_instrument::query::read_queries(host, &self.bin)
+            .is_ok_and(|queries| crate::sample_instrumentation(&queries));
+        let mut configure_step = crate::InstrumentationStep::start(host, sample_before);
         let result = self.profiling.measure(host, ProfilePhase::Eval, || {
             self.profiling.measure_listfile(
                 host,
@@ -994,6 +997,9 @@ impl<'a> ConfigureSession<'a> {
         let sample = crate::sample_instrumentation(&queries);
         if !sample {
             configure_step.before = None;
+        } else if configure_step.before.is_none() {
+            // A script query that requests dynamic information appeared during evaluation.
+            configure_step.before = Some(wefti_instrument::snippet::SystemSample::collect(host));
         }
         if !queries.is_empty() {
             configure_step
@@ -1438,7 +1444,7 @@ fn resolve_directories(
     }
     let source = source.map(|(_, path, _)| path);
     let binary = binary.map(|(_, path, _)| path);
-    ignored.sort_by_key(|(index, _, _)| *index);
+    wefti_base::sort::sort_by_key_dyn(&mut ignored, |(index, _, _)| *index);
     for (_, path, positional_raw) in ignored {
         if source != Some(path) && binary != Some(path) {
             let rendered = format_ignored_path(path, positional_raw);

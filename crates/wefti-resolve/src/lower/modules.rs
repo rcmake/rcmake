@@ -377,14 +377,20 @@ fn scan(
     let invocation = match commands.as_slice() {
         [] => command(":".into()),
         [invocation] => invocation.clone(),
-        _ => command(
-            commands
+        _ => {
+            let shells: Vec<_> = commands
                 .iter()
-                .map(|invocation| invocation.shell.as_slice())
-                .collect::<Vec<_>>()
-                .join(b" && ".as_slice())
-                .into(),
-        ),
+                .map(|invocation| invocation.shell())
+                .collect();
+            command(
+                shells
+                    .iter()
+                    .map(|shell| shell.as_ref())
+                    .collect::<Vec<&[u8]>>()
+                    .join(b" && ".as_slice())
+                    .into(),
+            )
+        }
     };
     let invocation = launcher::Command {
         role: "compile",

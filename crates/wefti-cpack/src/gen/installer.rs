@@ -1507,7 +1507,9 @@ pub(crate) fn redact_secrets(text: &[u8], secrets: &[BString]) -> BString {
         .map(|s| s.as_slice())
         .filter(|s| !s.is_empty())
         .collect();
-    ordered.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    wefti_base::sort::sort_by_dyn(&mut ordered, &mut |a, b| {
+        b.len().cmp(&a.len()).then_with(|| a.cmp(b))
+    });
     ordered.dedup();
     let mut buf = text.to_vec();
     for secret in ordered {

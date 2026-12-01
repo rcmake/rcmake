@@ -835,7 +835,7 @@ fn walk_and_emit_dir(
         return Err(error("WiX staging directory depth exceeds the limit"));
     }
     let mut entries = host.read_dir(dir)?;
-    entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    wefti_base::sort::sort_unstable_by_dyn(&mut entries, &mut |a, b| a.name.cmp(&b.name));
     entries.retain(|e| !e.name.starts_with(b"._"));
 
     let rel_dir = dir.strip_prefix(staging_dir).unwrap_or(Path::new(""));

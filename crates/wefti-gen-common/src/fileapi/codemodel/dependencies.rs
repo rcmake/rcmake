@@ -251,7 +251,7 @@ pub(super) fn write(
     // `GetUtilityItems` is a set ordered by generator target, then by the
     // cross-configuration flag.
     let mut ordered: Vec<_> = ordered.into_iter().collect();
-    ordered.sort_by_key(|((_, cross), (order, _))| (*order, *cross));
+    wefti_base::sort::sort_by_key_dyn(&mut ordered, |((_, cross), (order, _))| (*order, *cross));
     optional_array(
         body,
         "orderDependencies",

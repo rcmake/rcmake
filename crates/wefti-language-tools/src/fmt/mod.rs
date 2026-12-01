@@ -1178,7 +1178,7 @@ fn normalize_edits(
     max_edits: usize,
 ) -> Result<Vec<TextEdit>, FormatError> {
     edits.retain(|e| src.get(e.range.clone()).unwrap_or_default() != e.replacement.as_slice());
-    edits.sort_by_key(|e| (e.range.start, e.range.end));
+    wefti_base::sort::sort_by_key_dyn(&mut edits, |e| (e.range.start, e.range.end));
 
     let mut merged: Vec<TextEdit> = Vec::with_capacity(edits.len());
     for edit in edits {

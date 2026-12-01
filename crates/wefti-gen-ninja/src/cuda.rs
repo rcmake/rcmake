@@ -200,10 +200,7 @@ mod tests {
     use super::*;
 
     fn invocation(args: &[&str]) -> Invocation {
-        Invocation {
-            argv: args.iter().copied().map(BString::from).collect(),
-            ..Invocation::default()
-        }
+        Invocation::from_argv(args.iter().copied().map(BString::from).collect())
     }
 
     #[test]

@@ -186,7 +186,7 @@ impl TextEditWidget {
             .into_iter()
             .filter(|item| (!dirs_only || item.is_dir) && item.name.as_slice().starts_with(leaf))
             .collect();
-        matches.sort_by(|a, b| a.name.cmp(&b.name));
+        wefti_base::sort::sort_by_dyn(&mut matches, &mut |a, b| a.name.cmp(&b.name));
         if matches.is_empty() {
             self.completion = None;
             return;

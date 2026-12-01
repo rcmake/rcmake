@@ -381,7 +381,9 @@ fn recorded_archives(
     let grouping = crate::stage::grouping(cfg);
     if grouping == ComponentGrouping::AllComponentsInOne {
         let mut components = members.iter().collect::<Vec<_>>();
-        components.sort_by(|left, right| left.name.cmp(&right.name));
+        wefti_base::sort::sort_by_dyn(&mut components, &mut |left, right| {
+            left.name.cmp(&right.name)
+        });
         return Ok(vec![ComponentArchive {
             name: base.into(),
             source: ArchiveSource::Recorded(components.into_iter().map(&root).collect()),
@@ -785,7 +787,9 @@ fn level_number<T: std::str::FromStr>(value: &[u8], variable: &str) -> Result<T,
 
 fn children(host: &dyn Host, path: &Path) -> Result<Vec<PathBuf>, CpackError> {
     let mut entries = host.read_dir(path)?;
-    entries.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    wefti_base::sort::sort_unstable_by_dyn(&mut entries, &mut |left, right| {
+        left.name.cmp(&right.name)
+    });
     Ok(entries
         .into_iter()
         .filter(|entry| !entry.name.starts_with(b"._"))

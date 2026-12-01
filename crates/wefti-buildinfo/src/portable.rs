@@ -537,7 +537,7 @@ fn encode_snapshot_bounded(
     }
 
     let mut sorted_toolchains: Vec<&ToolchainSnapshot> = prepared.toolchains.iter().collect();
-    sorted_toolchains.sort_by(|a, b| {
+    wefti_base::sort::sort_by_dyn(&mut sorted_toolchains, &mut |a, b| {
         a.language
             .cmp(&b.language)
             .then_with(|| a.compiler_id.cmp(&b.compiler_id))

@@ -97,7 +97,7 @@ impl Repetition {
                     && previous != mode
                 {
                     let mut requests = [(&test.name, mode), (&plan.tests[owner].name, previous)];
-                    requests.sort_by(|a, b| a.0.cmp(b.0));
+                    wefti_base::sort::sort_by_dyn(&mut requests, &mut |a, b| a.0.cmp(b.0));
                     let [(first, first_mode), (second, second_mode)] = requests;
                     return Err(CtestError::Schedule(format!(
                         "Error: the setup and cleanup tests of fixture \"{name}\" request conflicting FIXTURE_REPEAT_MODE values:\n  \"{first}\" requests {}\n  \"{second}\" requests {}\nAll setup and cleanup tests of a fixture must request the same mode.",

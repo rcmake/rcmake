@@ -7,10 +7,7 @@ use wefti_resolve::{CustomStep, GraphTarget, Invocation};
 use super::*;
 
 fn invocation(shell: &str) -> Invocation {
-    Invocation {
-        shell: shell.into(),
-        ..Invocation::default()
-    }
+    Invocation::from_shell(shell)
 }
 
 fn graph_target(name: &str, steps: Vec<usize>, depends: Vec<usize>, in_all: bool) -> GraphTarget {
@@ -41,10 +38,9 @@ fn writes_hierarchy_and_escapes_make_and_shell_words() {
                     byproducts: vec!["generated $/byproduct".into()],
                     depends: vec!["input #1.txt".into()],
                     comment: Some("Create $ headers".into()),
-                    invocations: vec![Invocation {
-                        working_dir: Some("some dir".into()),
-                        ..invocation("printf '%s' '$value'")
-                    }],
+                    invocations: vec![
+                        invocation("printf '%s' '$value'").in_dir(Some("some dir".into())),
+                    ],
                     depfile: Some("generated $/custom.d".into()),
                     ..CustomStep::default()
                 }),
@@ -363,16 +359,15 @@ fn nmake_dialect_emits_windows_nmake_and_cmd_syntax() -> Result<(), Box<dyn std:
                     outputs: vec!["generated/first.h".into(), "generated/second.h".into()],
                     depends: vec!["D:/src (x86)/input.txt".into()],
                     comment: Some("Generate headers".into()),
-                    invocations: vec![Invocation {
-                        argv: vec![
+                    invocations: vec![
+                        Invocation::from_argv(vec![
                             "cmake".into(),
                             "-E".into(),
                             "echo".into(),
                             "hello world".into(),
-                        ],
-                        working_dir: Some("sub dir".into()),
-                        ..Invocation::default()
-                    }],
+                        ])
+                        .in_dir(Some("sub dir".into())),
+                    ],
                     depfile: Some("generated/custom.d".into()),
                     ..CustomStep::default()
                 }),
@@ -803,8 +798,9 @@ fn nmake_msvc_keeps_inline_link_flags_and_moves_objects_to_a_response_file()
             _ => None,
         })
         .ok_or("Missing app link command.")?;
-    assert!(link.argv.is_empty());
-    let (original, inline) = std::str::from_utf8(&link.shell)?
+    assert!(link.argv().is_empty());
+    let link_shell = link.shell_text();
+    let (original, inline) = std::str::from_utf8(&link_shell)?
         .split_once("@<<\n")
         .ok_or("Missing inline link file.")?;
     assert!(original.len() > 8191);

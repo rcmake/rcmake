@@ -248,7 +248,9 @@ impl Scan<'_> {
                 Some(Entry { name, kind })
             })
             .collect();
-        entries.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        wefti_base::sort::sort_unstable_by_dyn(&mut entries, &mut |left, right| {
+            left.name.cmp(&right.name)
+        });
         entries
     }
 

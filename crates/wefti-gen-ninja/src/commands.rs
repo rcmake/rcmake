@@ -166,9 +166,7 @@ impl Commands {
         if !self.windows() {
             return None;
         }
-        let [program, d, s, v, c, script] = invocation.argv.as_slice() else {
-            return None;
-        };
+        let [program, d, s, v, c, script] = invocation.argv().fixed::<6>()?;
         let name = program
             .rsplit(|&byte| matches!(byte, b'/' | b'\\'))
             .next()?;
@@ -205,7 +203,7 @@ impl Commands {
                     return self.cmd(script);
                 }
                 if !needs_cmd(invocation, custom) {
-                    return self.argv(&invocation.argv);
+                    return self.argv(&invocation.argv().as_slice());
                 }
             }
             self.cmd(&self.windows_script(invocations, custom, build_dir, prefix, false))
@@ -262,7 +260,7 @@ impl Commands {
             out.extend_from_slice(b" && ");
         }
         if let Some((first, rest)) = invocations.split_first() {
-            if let [cmake, dash_e, helper, real, soname, linker] = first.argv.as_slice()
+            if let Some([cmake, dash_e, helper, real, soname, linker]) = first.argv().fixed::<6>()
                 && dash_e == b"-E"
                 && helper == b"cmake_symlink_library"
             {
@@ -349,7 +347,7 @@ impl Commands {
                     || needs_cmd(invocation, true)
             });
         let literal_percent = invocations.iter().any(|invocation| {
-            invocation.argv.iter().any(|arg| arg.contains(&b'%'))
+            invocation.argv().iter().any(|arg| arg.contains(&b'%'))
                 || invocation
                     .working_dir
                     .as_ref()
@@ -412,15 +410,15 @@ impl Commands {
             }
             let raw = self.raw_script(invocation);
             let group = raw.is_some()
-                || invocation.argv.is_empty()
-                || custom && invocation.argv.iter().any(|word| word == b"||");
+                || invocation.argv().is_empty()
+                || custom && invocation.argv().iter().any(|word| word == b"||");
             if group {
                 out.extend_from_slice(b"( ");
             }
             if let Some(raw) = raw {
                 out.extend_from_slice(raw);
                 current = None;
-            } else if let Some((program, arguments)) = invocation.argv.split_first() {
+            } else if let Some((program, arguments)) = invocation.argv().split_first() {
                 if is_batch(program) {
                     out.extend_from_slice(b"call ");
                 }
@@ -436,10 +434,10 @@ impl Commands {
                 if builtin(program) {
                     current = None;
                 }
-            } else if invocation.shell.is_empty() {
+            } else if invocation.shell().is_empty() {
                 out.extend_from_slice(b"ver >NUL");
             } else {
-                out.extend_from_slice(&invocation.shell);
+                out.extend_from_slice(&invocation.shell());
                 current = None;
             }
             if group {
@@ -457,16 +455,18 @@ impl Commands {
 }
 
 fn lowered_chain(invocations: &[Invocation]) -> Option<Vec<Invocation>> {
-    let chain = |invocation: &Invocation| match invocation.argv.as_slice() {
-        [program, option, shell]
-            if program == b"sh" && option == b"-c" && shell == &invocation.shell =>
+    let chain = |invocation: &Invocation| match invocation.argv().fixed::<3>() {
+        Some([program, option, shell])
+            if program == b"sh"
+                && option == b"-c"
+                && shell.as_slice() == invocation.shell().as_ref() =>
         {
             wefti_resolve::lower::rule_command_chain(shell)
         }
         _ => None,
     };
     if !invocations.iter().any(|invocation| {
-        matches!(invocation.argv.as_slice(), [program, option, _] if program == b"sh" && option == b"-c")
+        matches!(invocation.argv().fixed::<3>(), Some([program, option, _]) if program == b"sh" && option == b"-c")
     }) {
         return None;
     }
@@ -479,11 +479,8 @@ fn lowered_chain(invocations: &[Invocation]) -> Option<Vec<Invocation>> {
                     |commands| {
                         commands
                             .into_iter()
-                            .map(|argv| Invocation {
-                                argv,
-                                working_dir: invocation.working_dir.clone(),
-
-                                ..Default::default()
+                            .map(|argv| {
+                                Invocation::from_argv(argv).in_dir(invocation.working_dir.clone())
                             })
                             .collect()
                     },
@@ -503,12 +500,12 @@ fn drive(path: &[u8]) -> bool {
 
 fn needs_cmd(invocation: &Invocation, custom: bool) -> bool {
     invocation
-        .argv
+        .argv()
         .first()
         .is_none_or(|program| is_batch(program) || builtin(program))
         || custom
             && invocation
-                .argv
+                .argv()
                 .iter()
                 .skip(1)
                 .any(|arg| custom_shell_operator(arg))
@@ -620,7 +617,7 @@ fn posix_link_line(invocations: &[Invocation], build_dir: &[u8], prefix: bool) -
         line.extend_from_slice(b"cd ");
         line.extend_from_slice(&cmake_posix_quote(build_dir));
     }
-    for invocation in link.iter().filter(|cmd| cmd.shell != b":") {
+    for invocation in link.iter().filter(|cmd| cmd.shell().as_ref() != b":") {
         line.extend_from_slice(b" && ");
         let command = std::slice::from_ref(invocation);
         line.extend(if invocation.working_dir.is_none() {
@@ -658,8 +655,8 @@ fn posix_commands(
             result.extend_from_slice(b" && ");
             current = Some(directory);
         }
-        if invocation.shell.is_empty() {
-            if let Some((program, args)) = invocation.argv.split_first() {
+        if invocation.shell().is_empty() {
+            if let Some((program, args)) = invocation.argv().split_first() {
                 result.extend_from_slice(&cmake_posix_quote(program));
                 for arg in args {
                     result.push(b' ');
@@ -673,7 +670,7 @@ fn posix_commands(
                 result.push(b':');
             }
         } else {
-            result.extend_from_slice(&invocation.shell);
+            result.extend_from_slice(&invocation.shell());
         }
     }
     trim_trailing_unescaped_spaces(&mut result);
@@ -711,9 +708,9 @@ fn posix_line(invocations: &[Invocation]) -> Vec<u8> {
             shell_word(directory, &mut result);
             result.extend_from_slice(b" && ");
         }
-        if !invocation.shell.is_empty() {
-            result.extend_from_slice(&invocation.shell);
-        } else if let Some((first, rest)) = invocation.argv.split_first() {
+        if !invocation.shell().is_empty() {
+            result.extend_from_slice(&invocation.shell());
+        } else if let Some((first, rest)) = invocation.argv().split_first() {
             shell_word(first, &mut result);
             for arg in rest {
                 result.push(b' ');
@@ -738,10 +735,8 @@ mod tests {
 
     #[test]
     fn link_lines_keep_target_events_and_restore_the_link_directory() {
-        let command = |shell: &str, dir: Option<&str>| Invocation {
-            shell: shell.into(),
-            working_dir: dir.map(BString::from),
-            ..Invocation::default()
+        let command = |shell: &str, dir: Option<&str>| {
+            Invocation::from_shell(shell).in_dir(dir.map(BString::from))
         };
         let commands = Commands::default();
         let line = commands.link_line(
@@ -773,10 +768,8 @@ mod tests {
 
     #[test]
     fn custom_commands_share_one_working_directory_change() {
-        let command = |shell: &str| Invocation {
-            working_dir: Some("/work/build with space".into()),
-            shell: shell.into(),
-            ..Invocation::default()
+        let command = |shell: &str| {
+            Invocation::from_shell(shell).in_dir(Some("/work/build with space".into()))
         };
         let line = Commands::default().line(
             &[
@@ -795,10 +788,7 @@ mod tests {
 
     #[test]
     fn posix_custom_commands_trim_only_final_trailing_spaces_and_preserve_chained_separators() {
-        let command = |shell: &str| Invocation {
-            shell: shell.into(),
-            ..Invocation::default()
-        };
+        let command = |shell: &str| Invocation::from_shell(shell);
         // Chained commands keep trailing space before `&&`, while the final
         // trailing space on the combined line (e.g. `btop`) is trimmed.
         let chained = Commands::default().line(

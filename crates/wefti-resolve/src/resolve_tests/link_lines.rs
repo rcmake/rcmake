@@ -21,13 +21,14 @@ fn archive_commands(
     Ok(invocations
         .iter()
         .map(|invocation| {
-            String::from_utf8_lossy(if invocation.shell.is_empty() {
+            let shell = invocation.shell_text();
+            String::from_utf8_lossy(if shell.is_empty() {
                 invocation
-                    .argv
+                    .argv()
                     .first()
                     .map_or(&[][..], |arg| arg.as_slice())
             } else {
-                &invocation.shell
+                &shell
             })
             .into_owned()
         })
@@ -87,7 +88,11 @@ fn visibility_preset_uses_the_value_copied_at_target_creation() -> TestResult {
             .find_map(|index| match graph.steps.get(*index) {
                 Some(BuildStep::Compile { invocation, .. }) => Some(
                     String::from_utf8_lossy(
-                        &[invocation.shell.as_slice(), &invocation.argv.concat()].concat(),
+                        &[
+                            invocation.shell_text().as_slice(),
+                            &invocation.argv().to_vec().concat(),
+                        ]
+                        .concat(),
                     )
                     .into_owned(),
                 ),
@@ -114,7 +119,7 @@ fn directory_define_flags_follow_the_color_flags() -> TestResult {
         .steps
         .iter()
         .find_map(|step| match step {
-            BuildStep::Compile { invocation, .. } => Some(invocation.shell.clone()),
+            BuildStep::Compile { invocation, .. } => Some(invocation.shell().clone()),
             _ => None,
         })
         .ok_or("Missing compile step")?;
@@ -143,7 +148,7 @@ fn ninja_versioned_executable_symlink_is_a_separate_edge() -> TestResult {
     assert!(
         invocations
             .iter()
-            .all(|invocation| invocation.argv.get(2) != Some(&"cmake_symlink_executable".into()))
+            .all(|invocation| invocation.argv().get(2) != Some(&"cmake_symlink_executable".into()))
     );
     let symlink = graph
         .steps

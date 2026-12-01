@@ -1424,7 +1424,7 @@ pub(super) fn link(
             link = command.launch_tool(model, target, b"_LINKER_LAUNCHER", link, usage)?;
         }
         if let Some(prefix) = &rule_launcher {
-            link = rule_command(join_words([prefix.clone(), link.shell]), nmake);
+            link = rule_command(join_words([prefix.clone(), link.shell_text()]), nmake);
         }
         *invocation = command.wrap(model, target, link);
         if let Some((original, response)) = annotated {
@@ -1447,15 +1447,16 @@ pub(super) fn link(
             None,
         );
         if !super::shell::windows_host(model, target.dir) {
-            invocation.shell = [
-                super::shell::cmake_posix_quote(&program).as_slice(),
-                b" -E __run_co_compile --lwyu=",
-                super::shell::cmake_posix_quote(check).as_slice(),
-                b" --source=",
-                super::shell::cmake_posix_quote(&step.output).as_slice(),
-            ]
-            .concat()
-            .into();
+            invocation.set_shell(
+                [
+                    super::shell::cmake_posix_quote(&program).as_slice(),
+                    b" -E __run_co_compile --lwyu=",
+                    super::shell::cmake_posix_quote(check).as_slice(),
+                    b" --source=",
+                    super::shell::cmake_posix_quote(&step.output).as_slice(),
+                ]
+                .concat(),
+            );
         }
         invocations.push(invocation);
     }
@@ -2840,12 +2841,12 @@ mod tests {
         assert!(
             !direct_invocations
                 .iter()
-                .any(|inv| inv.argv.iter().any(|arg| arg == "rm"))
+                .any(|inv| inv.argv().iter().any(|arg| arg == "rm"))
         );
         assert!(
             !direct_invocations
                 .iter()
-                .any(|inv| inv.argv.iter().any(|arg| arg == "touch"))
+                .any(|inv| inv.argv().iter().any(|arg| arg == "touch"))
         );
 
         let fallback_model = make_model(false)?;
@@ -2863,10 +2864,10 @@ mod tests {
             })
             .ok_or("missing fallback link step")?;
         assert_eq!(fallback_invocations.len(), 4);
-        assert!(fallback_invocations[0].argv.iter().any(|arg| arg == "rm"));
+        assert!(fallback_invocations[0].argv().iter().any(|arg| arg == "rm"));
         assert!(
             fallback_invocations[3]
-                .argv
+                .argv()
                 .iter()
                 .any(|arg| arg == "touch")
         );

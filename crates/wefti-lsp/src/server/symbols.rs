@@ -193,7 +193,7 @@ impl Server<'_> {
             let Some(input) = search.files().get(file) else {
                 continue;
             };
-            spans.sort_unstable_by_key(|span| span.start);
+            wefti_base::sort::sort_unstable_by_key_dyn(&mut spans, |span| span.start);
             spans.dedup();
             let values = Value::Array(
                 spans

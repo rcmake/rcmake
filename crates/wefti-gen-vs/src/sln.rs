@@ -11,7 +11,7 @@ pub(crate) fn render(solution: &Solution, settings: &Settings, projects: &[Proje
     );
 
     let mut members: Vec<_> = solution.members(projects).collect();
-    members.sort_by_key(|project| {
+    wefti_base::sort::sort_by_key_dyn(&mut members, |project| {
         (
             solution.startup.as_ref() != Some(&project.name),
             &project.name,

@@ -98,19 +98,16 @@ impl Drop for Project {
 fn compile(source: BString, object: BString) -> BuildStep {
     let mut depfile = object.clone();
     depfile.extend_from_slice(b".d");
-    let invocation = Invocation {
-        argv: vec![
-            "cc".into(),
-            "-MMD".into(),
-            "-MF".into(),
-            depfile.clone(),
-            "-c".into(),
-            source.clone(),
-            "-o".into(),
-            object.clone(),
-        ],
-        ..Invocation::default()
-    };
+    let invocation = Invocation::from_argv(vec![
+        "cc".into(),
+        "-MMD".into(),
+        "-MF".into(),
+        depfile.clone(),
+        "-c".into(),
+        source.clone(),
+        "-o".into(),
+        object.clone(),
+    ]);
     BuildStep::Compile {
         byproducts: Vec::new(),
         compile_input: None,
@@ -133,10 +130,7 @@ fn link(kind: LinkKind, output: BString, inputs: Vec<BString>, args: Vec<BString
             fragments: Vec::new(),
             output,
         },
-        invocations: vec![Invocation {
-            argv: args,
-            ..Invocation::default()
-        }],
+        invocations: vec![Invocation::from_argv(args)],
     }
 }
 
@@ -651,10 +645,12 @@ printf '%s\n' 'module\ state/unit.o.ddi: main.c' > "$2"
                     source: "main.c".into(),
                     object: object.clone(),
                     ddi: ddi.clone(),
-                    invocation: Invocation {
-                        argv: vec!["sh".into(), "scan.sh".into(), ddi.clone(), depfile.clone()],
-                        ..Invocation::default()
-                    },
+                    invocation: Invocation::from_argv(vec![
+                        "sh".into(),
+                        "scan.sh".into(),
+                        ddi.clone(),
+                        depfile.clone(),
+                    ]),
                     depfile: Some(depfile),
                 },
                 BuildStep::Collate {
@@ -673,17 +669,14 @@ printf '%s\n' 'module\ state/unit.o.ddi: main.c' > "$2"
                     compile_input: None,
                     object: object.clone(),
                     source: "main.c".into(),
-                    invocation: Invocation {
-                        argv: vec![
-                            "sh".into(),
-                            "-c".into(),
-                            "test -f \"$1\" && printf built > \"$2\"".into(),
-                            "compile".into(),
-                            map,
-                            object,
-                        ],
-                        ..Invocation::default()
-                    },
+                    invocation: Invocation::from_argv(vec![
+                        "sh".into(),
+                        "-c".into(),
+                        "test -f \"$1\" && printf built > \"$2\"".into(),
+                        "compile".into(),
+                        map,
+                        object,
+                    ]),
                     depfile: None,
                     modmap: Some("module state/unit.o.modmap".into()),
                     dyndep: Some(dd),

@@ -384,7 +384,7 @@ mod tests {
         );
         assert_eq!(hip_inv.len(), 1);
         assert_eq!(
-            hip_inv[0].argv.first().map(|a| a.as_slice()),
+            hip_inv[0].argv().first().map(|a| a.as_slice()),
             Some(b"/opt/my tools/hip-host-link".as_slice())
         );
 
@@ -396,7 +396,7 @@ mod tests {
         );
         assert_eq!(cuda_inv.len(), 1);
         assert_eq!(
-            cuda_inv[0].argv.first().map(|a| a.as_slice()),
+            cuda_inv[0].argv().first().map(|a| a.as_slice()),
             Some(b"/opt/my tools/cuda-host-link".as_slice())
         );
     }

@@ -513,14 +513,14 @@ fn invocation_settings(
     object: &[u8],
     toolset: &str,
 ) -> Option<flags_table::Settings> {
-    let (compiler, args) = invocation.argv.split_first()?;
+    let (compiler, args) = invocation.argv().split_first()?;
     let compiler = string(compiler);
     let name = compiler.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
     if !matches!(name.as_str(), "cl" | "cl.exe" | "clang-cl" | "clang-cl.exe") {
         return None;
     }
     let mut flags = Vec::new();
-    let mut args = args.iter();
+    let mut args = args;
     while let Some(arg) = args.next() {
         if arg.as_slice() == source
             || arg.as_slice() == object
@@ -546,7 +546,7 @@ fn invocation_rule(step: &CustomStep) -> Rule {
             .invocations
             .iter()
             .map(|cmd| Command {
-                argv: cmd.argv.iter().map(|arg| string(arg)).collect(),
+                argv: cmd.argv().iter().map(|arg| string(arg)).collect(),
                 dir: cmd
                     .working_dir
                     .as_ref()

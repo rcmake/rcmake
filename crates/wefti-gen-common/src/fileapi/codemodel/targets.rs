@@ -107,7 +107,7 @@ impl<'a> TargetReferences<'a> {
                     .map(|(slot, utility)| (utility.name.as_slice(), slot, Entry::Utility(slot))),
             )
             .collect();
-        entries.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        wefti_base::sort::sort_by_dyn(&mut entries, &mut |a, b| (a.0, a.1).cmp(&(b.0, b.1)));
         let mut references = Vec::new();
         let mut build_count = 0;
         let mut abstract_refs = Vec::new();
@@ -463,7 +463,7 @@ impl FileApi<'_, '_> {
                             !target.abstract_target && !target.target.metadata.exclude_from_all
                         })
                         .collect();
-                dependencies.sort_by_key(|target| target.index);
+                wefti_base::sort::sort_by_key_dyn(&mut dependencies, |target| target.index);
                 let dependencies: Vec<Value> = dependencies
                     .into_iter()
                     .map(|target| object([("id", Value::string(target.id.as_str()))]))

@@ -64,7 +64,7 @@ impl Context<'_> {
         }
         if let Some(fact) = fact
             && let Some(command) = self.definition_command(fact)
-            && let Some(output) = command.argv.get(3)
+            && let Some(output) = command.argv().get(3)
         {
             let output = absolute(&self.settings.bin, &string(output));
             config
@@ -73,7 +73,7 @@ impl Context<'_> {
             config.events.get_mut(1).into_iter().for_each(|rules| {
                 rules.push(Rule {
                     commands: vec![Command {
-                        argv: command.argv.iter().map(|arg| string(arg)).collect(),
+                        argv: command.argv().iter().map(|arg| string(arg)).collect(),
                         dir: self.settings.bin.clone(),
                     }],
                     message: "Generate the module definition file".into(),
@@ -175,9 +175,9 @@ impl Context<'_> {
                     return None;
                 };
                 invocations.iter().find(|command| {
-                    command.argv.get(1).is_some_and(|arg| arg == b"-E")
+                    command.argv().get(1).is_some_and(|arg| arg == b"-E")
                         && command
-                            .argv
+                            .argv()
                             .get(2)
                             .is_some_and(|arg| arg == b"__create_def")
                 })

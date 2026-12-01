@@ -161,7 +161,7 @@ fn apply_verified(
         .iter()
         .flat_map(|fix| fix.edits.iter().cloned())
         .collect();
-    edits.sort_by_key(|e| (e.range.start, e.range.end));
+    wefti_base::sort::sort_by_key_dyn(&mut edits, |e| (e.range.start, e.range.end));
     let next = apply_edits(current, &edits, limits.max_input_bytes)
         .map_err(|err| FixError::Budget(err.to_string()))?;
 
@@ -261,7 +261,7 @@ fn validate_edits(fix: &LintFix, src: &[u8]) -> Result<(), FixError> {
         }
     }
     let mut ranges: Vec<&Range<usize>> = fix.edits.iter().map(|e| &e.range).collect();
-    ranges.sort_by_key(|r| (r.start, r.end));
+    wefti_base::sort::sort_by_key_dyn(&mut ranges, |r| (r.start, r.end));
     if ranges.windows(2).any(|w| match w {
         [a, b] => conflicts(a, b),
         _ => false,
@@ -291,7 +291,7 @@ fn select_fixes<'f>(
         let end = fix.edits.iter().map(|e| e.range.end).max().unwrap_or(0);
         candidates.push((start..end, fix));
     }
-    candidates.sort_by_key(|(cover, _)| (cover.start, cover.end));
+    wefti_base::sort::sort_by_key_dyn(&mut candidates, |(cover, _)| (cover.start, cover.end));
 
     let mut taken: Vec<Range<usize>> = Vec::new();
     let mut selected = Vec::new();

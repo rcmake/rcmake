@@ -752,7 +752,7 @@ fn walk_nsis_dir(
     if truncated {
         return Err(error("NSIS staging entry count exceeds the limit"));
     }
-    entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    wefti_base::sort::sort_unstable_by_dyn(&mut entries, &mut |a, b| a.name.cmp(&b.name));
     for entry in entries {
         *remaining = remaining
             .checked_sub(1)
@@ -1197,7 +1197,7 @@ fn render_components(
     subs: &mut BTreeMap<String, String>,
 ) -> Result<(), CpackError> {
     let mut install_types_sorted: Vec<_> = catalog.install_types.values().collect();
-    install_types_sorted.sort_by_key(|t| t.index);
+    wefti_base::sort::sort_by_key_dyn(&mut install_types_sorted, |t| t.index);
     let mut install_types_code = String::new();
     for ty in install_types_sorted {
         let display = escape_nsis_literal(

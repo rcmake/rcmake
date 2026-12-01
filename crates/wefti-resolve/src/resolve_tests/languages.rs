@@ -64,7 +64,7 @@ fn fortran_uses_typed_scans_and_preserves_source_identity() -> TestResult {
     assert!(graph.steps.iter().any(|step| matches!(step, BuildStep::Compile {
         source, compile_input: Some(input), invocation, depfile: None, dyndep: Some(_), ..
     } if source.ends_with(b"provider.F90") && input == pp
-        && invocation.argv.contains(pp) && invocation.argv.iter().any(|arg| arg.starts_with(b"-J")))));
+        && invocation.argv().to_vec().contains(pp) && invocation.argv().to_vec().iter().any(|arg| arg.starts_with(b"-J")))));
     model.generator = Some(GeneratorKind::UnixMakefiles);
     let output = resolve(&model, &host, &[])?;
     assert!(
@@ -162,20 +162,20 @@ fn cuda_device_link_and_host_link_use_separate_options() -> TestResult {
     };
     let link = invocations.first().ok_or("Missing host link invocation.")?;
     assert_eq!(inputs.iter().filter(|input| *input == output).count(), 1);
-    assert_eq!(link.argv.iter().filter(|arg| *arg == output).count(), 1);
-    assert!(link.argv.iter().any(|arg| arg == b"-lcudart"));
-    assert!(link.argv.iter().any(|arg| arg == b"--host-flag"));
-    assert!(invocation.argv.iter().any(|arg| arg == b"--device-flag"));
+    assert_eq!(link.argv().iter().filter(|arg| *arg == output).count(), 1);
+    assert!(link.argv().iter().any(|arg| arg == b"-lcudart"));
+    assert!(link.argv().iter().any(|arg| arg == b"--host-flag"));
+    assert!(invocation.argv().iter().any(|arg| arg == b"--device-flag"));
     assert!(
         invocation
-            .argv
+            .argv()
             .iter()
             .any(|arg| arg == b"--inherited-device")
     );
     assert_eq!(step.language, "CXX");
     assert!(
         invocation
-            .argv
+            .argv()
             .iter()
             .any(|arg| arg.ends_with(b"code=[sm_90a]"))
     );
@@ -191,11 +191,11 @@ fn cuda_device_link_and_host_link_use_separate_options() -> TestResult {
     );
     assert!(
         !link
-            .argv
+            .argv()
             .iter()
             .any(|arg| arg.ends_with(b"direct.in") || arg == b"--device-flag")
     );
-    assert!(!invocation.argv.iter().any(|arg| arg == b"--host-flag"));
+    assert!(!invocation.argv().iter().any(|arg| arg == b"--host-flag"));
     Ok(())
 }
 
@@ -295,12 +295,12 @@ fn autogen_writes_metadata_for_the_generated_sources() -> TestResult {
             BuildStep::Custom(custom) => custom
                 .invocations
                 .iter()
-                .flat_map(|command| &command.argv)
+                .flat_map(|command| command.argv().to_vec())
                 .find(|arg| arg.ends_with(b"AutogenInfo.json")),
             _ => None,
         })
         .ok_or("Missing Qt metadata path.")?;
-    let info_file = wefti_host::path::to_native(info);
+    let info_file = wefti_host::path::to_native(&info);
     let read = || host.read(&info_file, wefti_host::ReadRange::All { limit: 65_536 });
     let data = read()?;
     let text = String::from_utf8(data.clone())?;
@@ -475,7 +475,7 @@ fn autogen_and_object_intermediate_directory_strategies_are_independent() -> Tes
                 BuildStep::Custom(custom) => custom
                     .invocations
                     .iter()
-                    .flat_map(|command| &command.argv)
+                    .flat_map(|command| command.argv().to_vec())
                     .find(|arg| arg.ends_with(b"AutogenInfo.json")),
                 _ => None,
             })

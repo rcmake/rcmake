@@ -67,7 +67,7 @@ fn link_with(
         inputs: inputs.iter().map(ToString::to_string).collect(),
         command: invocations
             .first()
-            .map(|invocation| invocation.shell.to_string())
+            .map(|invocation| invocation.shell_text().to_string())
             .unwrap_or_default(),
     })
 }

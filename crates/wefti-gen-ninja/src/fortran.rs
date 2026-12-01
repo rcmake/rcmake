@@ -155,13 +155,7 @@ pub(crate) fn emit_collate(
     if let Some(format) = modmap_format {
         argv.push(option(b"--modmapfmt=", format.as_str().as_bytes()));
     }
-    ninja.invocation(
-        graph,
-        &Invocation {
-            argv,
-            ..Invocation::default()
-        },
-    );
+    ninja.invocation(graph, &Invocation::from_argv(argv));
     ninja.binding(b"RSP_FILE", &graph.node(&rspfile));
 
     // The command opens the response file and the scans from the physical
@@ -283,10 +277,7 @@ mod tests {
             ..FortranTargetInfo::default()
         };
         let mut ninja = Ninja::default();
-        let command = Invocation {
-            shell: "fc -E input && cmake -E cmake_ninja_depends".into(),
-            ..Invocation::default()
-        };
+        let command = Invocation::from_shell("fc -E input && cmake -E cmake_ninja_depends");
         let scan = BuildStep::Scan {
             lang: "Fortran".into(),
             source: "/src/a $.F90".into(),

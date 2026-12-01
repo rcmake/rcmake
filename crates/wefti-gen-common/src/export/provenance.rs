@@ -110,7 +110,7 @@ pub(crate) fn exports(
                 });
             }
         }
-        exports.sort_unstable_by(|a, b| a.file.cmp(&b.file));
+        wefti_base::sort::sort_unstable_by_dyn(&mut exports, &mut |a, b| a.file.cmp(&b.file));
     }
     Ok(exports)
 }

@@ -312,7 +312,9 @@ pub(crate) fn render(ctx: &Context<'_>, plan: &Plan) -> String {
             .iter()
             .filter_map(|&index| ctx.projects.get(index))
             .collect::<Vec<_>>();
-        dependencies.sort_by_key(|dep| (dep.name != "ZERO_CHECK", dep.name.clone()));
+        wefti_base::sort::sort_by_key_dyn(&mut dependencies, |dep| {
+            (dep.name != "ZERO_CHECK", dep.name.clone())
+        });
         xml.start("ItemGroup", &[]);
         for dep in dependencies {
             let path = msbuild(&windows(&dep.path_from(&project.dir)));

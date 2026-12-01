@@ -507,7 +507,7 @@ impl<'a> Graph<'a> {
                         {
                             let symlink_raw = invocations
                                 .get(split_at)
-                                .and_then(|inv| inv.argv.get(4))
+                                .and_then(|inv| inv.argv().get(4))
                                 .cloned()
                                 .or_else(|| {
                                     graph
@@ -2396,7 +2396,7 @@ struct CustomInput {
 fn is_library_symlink(custom: &wefti_resolve::CustomStep) -> bool {
     custom.invocations.first().is_some_and(|invocation| {
         invocation
-            .argv
+            .argv()
             .get(2)
             .is_some_and(|word| word == b"cmake_symlink_library")
     })
@@ -2408,7 +2408,7 @@ fn is_executable_symlink(custom: &wefti_resolve::CustomStep) -> bool {
 
 fn is_exe_symlink_call(invocation: &wefti_resolve::Invocation) -> bool {
     invocation
-        .argv
+        .argv()
         .get(2)
         .is_some_and(|word| word == b"cmake_symlink_executable")
 }

@@ -291,7 +291,9 @@ pub(super) fn copy_entry(
             .read_dir(source)
             .map_err(|e| copy_error(command, "read directory", source, &e))?;
         if options.install {
-            children.sort_by(|left, right| left.name.cmp(&right.name));
+            wefti_base::sort::sort_by_dyn(&mut children, &mut |left, right| {
+                left.name.cmp(&right.name)
+            });
         }
         for entry in children {
             let name = to_native(&entry.name);

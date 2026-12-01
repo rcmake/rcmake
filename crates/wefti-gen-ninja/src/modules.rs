@@ -134,11 +134,11 @@ pub(crate) fn emit_synthetic_rules(
                         has_depfile = true;
                     }
                     if windows
-                        && (invocation.argv.iter().any(|arg| {
+                        && (invocation.argv().iter().any(|arg| {
                             arg.eq_ignore_ascii_case(b"/showIncludes")
                                 || arg.eq_ignore_ascii_case(b"-showIncludes")
                         }) || invocation
-                            .shell
+                            .shell()
                             .split(|&byte| byte.is_ascii_whitespace())
                             .any(|arg| {
                                 arg.eq_ignore_ascii_case(b"/showIncludes")
@@ -363,10 +363,10 @@ pub(crate) fn write_metadata(
                     .iter()
                     .map(|unit| &unit.object)
                     .collect::<HashSet<_>>();
-                let contents = wefti_cxxmodules::tdi::write_database_template(
-                    target,
-                    &graph.config.0,
-                    graph.steps.iter().filter_map(|step| {
+                let selected: Vec<_> = graph
+                    .steps
+                    .iter()
+                    .filter_map(|step| {
                         let BuildStep::Compile {
                             object,
                             source,
@@ -378,19 +378,28 @@ pub(crate) fn write_metadata(
                         };
                         units
                             .contains(object)
-                            .then(|| wefti_cxxmodules::tdi::DatabaseUnit {
+                            .then(|| (source, object, invocation, invocation.argv().as_slice()))
+                    })
+                    .collect();
+                let contents = wefti_cxxmodules::tdi::write_database_template(
+                    target,
+                    &graph.config.0,
+                    selected
+                        .iter()
+                        .map(|(source, object, invocation, arguments)| {
+                            wefti_cxxmodules::tdi::DatabaseUnit {
                                 source,
                                 object,
-                                arguments: &invocation.argv,
+                                arguments,
                                 working_directory: invocation
                                     .working_dir
                                     .as_deref()
                                     .map_or(top_bld.as_slice(), Vec::as_slice),
-                                private: info.cxx_modules.get(object).is_none_or(|source| {
+                                private: info.cxx_modules.get(*object).is_none_or(|source| {
                                     source.visibility == ModuleVisibility::Private
                                 }),
-                            })
-                    }),
+                            }
+                        }),
                 );
                 let template = path::to_native(&database.template_path);
                 if let Some(directory) = template.parent() {

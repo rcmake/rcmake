@@ -74,15 +74,15 @@ fn resolve_one_in(
     let command = invocations
         .iter()
         .map(|invocation| {
-            if invocation.shell.is_empty() {
+            if invocation.shell().is_empty() {
                 invocation
-                    .argv
+                    .argv()
                     .iter()
                     .map(|arg| String::from_utf8_lossy(arg).into_owned())
                     .collect::<Vec<_>>()
                     .join(" ")
             } else {
-                String::from_utf8_lossy(&invocation.shell).into_owned()
+                String::from_utf8_lossy(&invocation.shell()).into_owned()
             }
         })
         .collect::<Vec<_>>()

@@ -710,7 +710,7 @@ mod session {
                     }
                 })
                 .collect();
-            items.sort_by(|a, b| a.name.cmp(&b.name));
+            wefti_base::sort::sort_by_dyn(&mut items, &mut |a, b| a.name.cmp(&b.name));
             items
         }
     }

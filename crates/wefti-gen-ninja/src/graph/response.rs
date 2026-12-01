@@ -234,8 +234,10 @@ impl Graph<'_> {
         if spans.next().is_some() {
             return None;
         }
-        let object_args = invocation.argv.get(objects.argv.clone())?;
-        let object_text = invocation.shell.get(objects.shell.clone())?;
+        let all_args = invocation.argv().as_slice();
+        let object_args = all_args.get(objects.argv.clone())?;
+        let invocation_shell = invocation.shell();
+        let object_text = invocation_shell.get(objects.shell.clone())?;
         let move_libraries = settings.libraries != Some(false);
         let library_spans: Vec<_> = settings
             .spans
@@ -253,24 +255,22 @@ impl Graph<'_> {
         }
         for span in &library_spans {
             libraries.push(b' ');
-            libraries.extend_from_slice(invocation.shell.get(span.shell.clone())?);
+            libraries.extend_from_slice(invocation_shell.get(span.shell.clone())?);
         }
         let mut shortened = invocation.clone();
         for span in library_spans.iter().rev() {
             if span.shell.start < objects.shell.end
                 || span.argv.start < objects.argv.end
-                || span.argv.end > shortened.argv.len()
+                || span.argv.end > shortened.argv().len()
             {
                 return None;
             }
-            shortened.argv.drain(span.argv.clone());
-            let start = shortened
-                .shell
-                .get(..span.shell.start)?
-                .trim_ascii_end()
-                .len();
-            shortened.shell.get(start..span.shell.end)?;
-            shortened.shell.drain(start..span.shell.end);
+            shortened.argv_mut().drain(span.argv.clone());
+            let mut text = shortened.take_shell();
+            let start = text.get(..span.shell.start)?.trim_ascii_end().len();
+            text.get(start..span.shell.end)?;
+            text.drain(start..span.shell.end);
+            shortened.set_shell(text);
         }
         let (mut linker, files) = link_response::rewrite_for_target(
             &shortened,
@@ -282,8 +282,12 @@ impl Graph<'_> {
             return None;
         };
         // Empty placeholders leave no separators at the end of the CMake command.
-        while move_libraries && linker.shell.ends_with(b" ") && !linker.shell.ends_with(b"\\ ") {
-            linker.shell.pop();
+        if move_libraries {
+            let mut text = linker.take_shell();
+            while text.ends_with(b" ") && !text.ends_with(b"\\ ") {
+                text.pop();
+            }
+            linker.set_shell(text);
         }
         let mut revised = invocations.to_vec();
         *revised.get_mut(index)? = linker;

@@ -116,7 +116,9 @@ impl Document {
                                 commands.push(recover_partial(partial, &lines));
                             }
                         }
-                        commands.sort_unstable_by_key(|command| command.span.start);
+                        wefti_base::sort::sort_unstable_by_key_dyn(&mut commands, |command| {
+                            command.span.start
+                        });
                         (commands.into(), unfinished, recovered.warnings, Some(error))
                     }
                 }
@@ -496,7 +498,7 @@ impl Document {
         }
         let mut changes = Vec::new();
         for (uri, (doc, mut edits)) in by_uri {
-            edits.sort_unstable_by_key(|(span, _)| span.start);
+            wefti_base::sort::sort_unstable_by_key_dyn(&mut edits, |(span, _)| span.start);
             let mut prev: Option<Range<usize>> = None;
             let mut values = Vec::new();
             for (span, text) in edits {

@@ -64,17 +64,12 @@ impl Command<'_> {
             return Ok(prepend_nmake(args, invocation));
         }
         let prefix = join_words(args.iter().map(|arg| quote(arg)));
-        let shell = join_words([prefix, invocation.shell]);
-        if invocation.argv.is_empty() {
+        let shell = join_words([prefix, invocation.shell_text()]);
+        if invocation.argv().is_empty() {
             return Ok(command(shell));
         }
-        args.extend(invocation.argv);
-        Ok(Invocation {
-            argv: args,
-            shell,
-            working_dir: invocation.working_dir,
-            link_response: None,
-        })
+        args.extend(invocation.argv().iter().cloned());
+        Ok(Invocation::new(args, shell).in_dir(invocation.working_dir))
     }
 
     pub(super) fn tool_prefix(
@@ -141,14 +136,14 @@ impl Command<'_> {
         if model.generator == Some(GeneratorKind::NMakeMakefiles) {
             return prepend_nmake(args, invocation);
         }
-        args.extend(invocation.argv);
+        args.extend(invocation.argv().iter().cloned());
         direct(args, invocation.working_dir)
     }
 }
 
 pub(super) fn prepend_nmake(args: Vec<BString>, invocation: Invocation) -> Invocation {
     let prefix = join_words(args.iter().map(|arg| cmd_argument(arg)));
-    let mut launched = rule_command(join_words([prefix, invocation.shell]), true);
+    let mut launched = rule_command(join_words([prefix, invocation.shell_text()]), true);
     launched.working_dir = invocation.working_dir;
     launched
 }

@@ -882,7 +882,7 @@ fn plan_items(
         .collect();
     names.sort();
     // The main binary moves last, so every helper is in place first.
-    names.sort_by_key(|name| name == Path::new(install.engine_name));
+    wefti_base::sort::sort_by_key_dyn(&mut names, |name| name == Path::new(install.engine_name));
     for name in names {
         add(
             &Path::new("bin").join(&name),

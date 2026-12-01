@@ -147,7 +147,7 @@ fn response_invocation(
     let forced = host
         .env_get(b"CMAKE_CUDA_USE_RESPONSE_FILE_FOR_OBJECTS")
         .is_some_and(|value| wefti_base::truth::is_on(&value));
-    if !forced && invocation.shell.len() <= 7_500 {
+    if !forced && invocation.shell().len() <= 7_500 {
         return Ok(None);
     }
     let file: BString = [output, b".rsp"].concat().into();
@@ -271,10 +271,7 @@ mod tests {
     use super::*;
 
     fn invocation(words: &[&str]) -> Invocation {
-        Invocation {
-            argv: words.iter().copied().map(BString::from).collect(),
-            ..Invocation::default()
-        }
+        Invocation::from_argv(words.iter().copied().map(BString::from).collect())
     }
 
     fn render(mode: DeviceLinkMode) -> Result<(String, Vec<BString>), GenError> {

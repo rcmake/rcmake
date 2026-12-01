@@ -33,7 +33,7 @@ impl Rule {
                 .invocations
                 .iter()
                 .map(|invocation| Command {
-                    argv: invocation.argv.iter().map(|arg| string(arg)).collect(),
+                    argv: invocation.argv().iter().map(|arg| string(arg)).collect(),
                     dir: invocation
                         .working_dir
                         .as_ref()

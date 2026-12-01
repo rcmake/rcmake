@@ -29,9 +29,9 @@ pub fn make_policy(
     invocation: &Invocation,
     limit: usize,
 ) -> impl Fn(ResponseRole, usize, Option<bool>) -> bool {
-    let inline_prefix_over_limit = invocation.argv.is_empty()
+    let inline_prefix_over_limit = invocation.argv().is_empty()
         && invocation
-            .shell
+            .shell()
             .split(|&byte| byte == b'\n')
             .next()
             .and_then(|line| line.windows(3).position(|bytes| bytes == b"@<<"))
@@ -183,18 +183,22 @@ pub fn rewrite_named(
     }
     let mut revised = invocation.clone();
     let mut files = Vec::with_capacity(spans.len());
-    let inline = invocation.argv.is_empty();
+    let inline = invocation.argv().is_empty();
     for (ordinal, span) in spans.into_iter().enumerate().rev() {
         let contents = if inline {
             // NMake inline rules keep their arguments in the shell text.
-            let text = invocation.shell.get(span.shell.clone())?;
+            let shell = invocation.shell();
+            let text = shell.get(span.shell.clone())?;
             let args = windows_arguments(text);
             if args.len() != span.argv.len() {
                 return None;
             }
             encode(&args, settings.quoting)
         } else {
-            encode(invocation.argv.get(span.argv.clone())?, settings.quoting)
+            encode(
+                invocation.argv().as_slice().get(span.argv.clone())?,
+                settings.quoting,
+            )
         };
         let path = name(span.role, ordinal);
         let reference_path = if invocation
@@ -228,9 +232,11 @@ pub fn rewrite_named(
             })
             .collect::<Vec<_>>();
         if !inline {
-            revised.argv.splice(span.argv, references);
+            revised.argv_mut().splice(span.argv.clone(), references);
         }
-        revised.shell.splice(span.shell, shell.join(&b' '));
+        let mut text = revised.take_shell();
+        text.splice(span.shell.clone(), shell.join(&b' '));
+        revised.set_shell(text);
         files.push(File { path, contents });
     }
     revised.link_response = None;

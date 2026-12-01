@@ -946,12 +946,12 @@ fn generation_error(path: &Path, message: impl Into<BString>) -> GenError {
 
 fn is_instrumented_invocation(invocation: &wefti_resolve::Invocation) -> bool {
     invocation
-        .argv
+        .argv()
         .get(1)
         .is_some_and(|arg| arg == b"--instrument")
-        || (invocation.argv.get(1).is_some_and(|arg| arg == b"-E")
+        || (invocation.argv().get(1).is_some_and(|arg| arg == b"-E")
             && invocation
-                .argv
+                .argv()
                 .get(2)
                 .is_some_and(|arg| arg == b"__instrument"))
 }

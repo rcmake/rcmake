@@ -814,7 +814,7 @@ impl<'a> Commands<'a> {
                 if event.is_some()
                     && self.model.generator == Some(GeneratorKind::NMakeMakefiles)
                     && step.invocations.iter().any(|invocation| {
-                        invocation.shell.contains(&b'\n')
+                        invocation.shell().contains(&b'\n')
                             || invocation
                                 .working_dir
                                 .as_ref()
@@ -875,11 +875,11 @@ impl<'a> Commands<'a> {
                     && !rest.is_empty()
                     && rest.iter().all(|cmd| cmd.working_dir == first.working_dir)
                 {
-                    let shell = step
-                        .invocations
+                    let shells: Vec<_> = step.invocations.iter().map(|cmd| cmd.shell()).collect();
+                    let shell = shells
                         .iter()
-                        .map(|cmd| cmd.shell.as_slice())
-                        .collect::<Vec<_>>()
+                        .map(|shell| shell.as_ref())
+                        .collect::<Vec<&[u8]>>()
                         .join(b" && ".as_slice());
                     let mut invocation = super::shell::command(shell.into());
                     invocation.working_dir.clone_from(&first.working_dir);
@@ -1102,7 +1102,7 @@ pub(super) fn ide_custom_step(
         commands: step
             .invocations
             .iter()
-            .map(|invocation| invocation.argv.clone())
+            .map(|invocation| invocation.argv().to_vec())
             .collect(),
         working_dir: step
             .invocations
