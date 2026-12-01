@@ -18,3 +18,7 @@ __pycache__/
 
 # Temporary test outputs
 *.tmp
+
+# Local-only blog draft & assets (kept locally, not tracked in repo)
+/docs/REFLECTIONS.md
+/assets/reflections/

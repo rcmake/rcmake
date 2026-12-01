@@ -37,7 +37,6 @@ Wefti is a drop-in replacement for CMake 4.5.1. Start with the README, then pick
 - [Architecture decision records](ADR.md). Why each major design choice was made.
 - [Prior art and licences](PRIOR_ART.md). Vendored CMake files and third-party dependencies.
 - [Build write-up](BUILD_WRITEUP.md). The testing method, the hard bugs it found, and how to reproduce the results.
-- [My early reflections](REFLECTIONS.md). A log of the first seven days of the build.
 
 ## Contribute
 
