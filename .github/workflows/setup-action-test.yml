@@ -1,0 +1,143 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+name: Setup action test
+
+"on":
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "actions/setup-wefti/**"
+      - ".github/workflows/setup-action-test.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: setup-wefti ${{ matrix.version }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+        version: [latest, "v0.3.0"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - id: wefti
+        uses: ./actions/setup-wefti
+        with:
+          version: ${{ matrix.version }}
+          cache-key-suffix: smoke-${{ github.run_id }}
+
+      - name: Check outputs and aliases
+        env:
+          INSTALLED: ${{ steps.wefti.outputs.version }}
+          PREFIX: ${{ steps.wefti.outputs.prefix }}
+          CACHE_HIT: ${{ steps.wefti.outputs.cache-hit }}
+          REQUESTED: ${{ matrix.version }}
+        run: |
+          set -euo pipefail
+          [[ -n "$INSTALLED" && -n "$PREFIX" ]]
+          [[ "$CACHE_HIT" == true || "$CACHE_HIT" == false ]]
+          [[ "$REQUESTED" == latest || "$INSTALLED" == "${REQUESTED#v}" ]]
+          for tool in wefti cmake ctest cpack; do
+            command -v "$tool"
+            "$tool" --version | grep -F "wefti $INSTALLED"
+          done
+
+      - name: Configure and test with the aliases
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/smoke"
+          cd "$RUNNER_TEMP/smoke"
+          printf '%s\n' \
+            'cmake_minimum_required(VERSION 3.20)' \
+            'project(smoke NONE)' \
+            'enable_testing()' \
+            'add_test(NAME smoke COMMAND ${CMAKE_COMMAND} -E echo ok)' > CMakeLists.txt
+          cmake -S . -B build
+          ctest --test-dir build -C Release --output-on-failure --no-tests=error
+
+      # `wefti cache status` fails if Wefti refuses the cache directory.
+      - name: Check the cache directory
+        run: |
+          set -euo pipefail
+          [[ -n "$WEFTI_CACHE_DIR" ]]
+          wefti cache status
+
+      - name: Check that a C configure fills the probe cache
+        if: runner.os != 'Windows'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/probe"
+          cd "$RUNNER_TEMP/probe"
+          printf '%s\n' \
+            'cmake_minimum_required(VERSION 3.20)' \
+            'project(probe C)' \
+            'add_executable(probe main.c)' > CMakeLists.txt
+          printf 'int main(void) { return 0; }\n' > main.c
+          wefti -S . -B build
+          cmake --build build
+          wefti cache status | tee status.txt
+          grep -E '^Entries: [1-9]' status.txt
+
+  no-drop-in:
+    name: setup-wefti without aliases on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - id: wefti
+        uses: ./actions/setup-wefti
+        with:
+          drop-in: "false"
+          cache: "false"
+          install-prefix: custom prefix
+
+      - name: Check that only the wefti names exist
+        env:
+          PREFIX: ${{ steps.wefti.outputs.prefix }}
+        run: |
+          set -euo pipefail
+          cd "$PREFIX/bin"
+          wefti --version
+          for tool in cmake ctest cpack ccmake; do
+            [[ ! -e "$tool" && ! -e "$tool.exe" ]]
+          done
+          [[ -z "${WEFTI_CACHE_DIR:-}" ]]
+
+  invalid-input:
+    name: setup-wefti rejects invalid input
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - id: rejected
+        continue-on-error: true
+        uses: ./actions/setup-wefti
+        with:
+          version: '0.3.0"; echo injected; "'
+
+      - name: Check that the action failed
+        env:
+          OUTCOME: ${{ steps.rejected.outcome }}
+        run: test "$OUTCOME" = failure

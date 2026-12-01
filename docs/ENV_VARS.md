@@ -1,6 +1,8 @@
-# wefti environment variables
+# Wefti environment variables
 
-`wefti` selects its mode from `argv[0]`. Running as `wefti` enables native mode unless `WEFTI_ORACLE_MODE=1` forces compatibility mode. Running as `cmake`, `ccmake`, `ctest`, or `cpack` always selects CMake 4.5.1 compatibility mode and ignores native speed settings. When both a command-line option and an environment variable control the same setting, the command-line option wins.
+You do not need any of these to use Wefti. When a command-line option and a variable control the same setting, the option wins.
+
+The name you call decides the mode. `wefti` runs in native mode unless `WEFTI_ORACLE_MODE=1` is set. `cmake`, `ccmake`, `ctest`, and `cpack` always run in CMake 4.5.1 compatibility mode and ignore the native speed settings.
 
 ## Contents
 
@@ -16,14 +18,14 @@
 
 | Variable | Effect |
 | --- | --- |
-| `WEFTI_PROBE_CACHE` | Select `readwrite` (default), `readonly`, `verify`, or `off`. The values `1` and `on` map to `readwrite`, and `0` maps to `off`. In `verify` mode, each hit is compared against a fresh probe and configure uses the fresh result. |
+| `WEFTI_PROBE_CACHE` | Select `readwrite` (default), `readonly`, `verify`, or `off`. `1` and `on` mean `readwrite`, and `0` means `off`. In `verify` mode, Wefti compares each hit with a fresh probe and uses the fresh result. The [`setup-wefti`](../actions/setup-wefti/README.md) action sets `on` when its `cache` input is `true`. |
 | `WEFTI_NO_PROBE_CACHE` | Set to `1` to disable the probe cache, or `0` to keep `WEFTI_PROBE_CACHE`. |
-| `WEFTI_CACHE_DIR` | Override the shared storage root for the probe cache and FetchContent. Relative paths resolve from the invocation directory, and an empty value uses the OS cache directory. |
-| `WEFTI_PROBE_CACHE_DIR` | Override the probe storage root separately from `WEFTI_CACHE_DIR`. Relative paths resolve from the invocation directory. |
+| `WEFTI_CACHE_DIR` | Move the shared storage for the probe cache and FetchContent. A relative path starts at the directory you run from, and an empty value uses the operating system cache directory. |
+| `WEFTI_PROBE_CACHE_DIR` | Move only the probe cache. A relative path starts at the directory you run from. |
 | `WEFTI_CACHE_MAX_SIZE` | Set the shared store size limit in bytes (default 2 GiB). The Git mirror cache has its own cap. |
-| `WEFTI_PROBE_JOBS` | Request a positive integer number of concurrent probe jobs including the foreground job (`1` runs serially). Defaults to the smaller of 16 and logical CPUs, capped at logical CPUs, 32, and available memory (reserving 2 GiB for configure plus 1 GiB per job, or 1 job if RAM size is unknown). |
+| `WEFTI_PROBE_JOBS` | Set how many probes run at once, counting the main one. `1` runs them one at a time. The default is the smaller of 16 and your logical CPU count. The limit is the smallest of your CPU count, 32, and what memory allows. Wefti keeps 2 GiB for configure plus 1 GiB for each job, and runs 1 job when it cannot read the RAM size. |
 | `WEFTI_NO_INCREMENTAL` | Set to `1` to disable incremental configure replay. |
-| `WEFTI_REPLAY_SETUP` | Set to `0` to disable incremental replay when toolchain files, configure presets, `-C` scripts, or `PreLoad.cmake` are active. By default (`0.2.0` and later), setup checkpoints allow sound replay with those inputs. |
+| `WEFTI_REPLAY_SETUP` | Set to `0` to disable incremental replay when toolchain files, configure presets, `-C` scripts, or `PreLoad.cmake` are active. By default (`0.2.0` and later), replay stays on with those inputs. |
 | `WEFTI_SKIP_GENERATION` | Set to `0` to always run the full Ninja generation. By default, a native warm configure skips the generation when its inputs did not change. See [Ninja generation skip](CACHING.md#ninja-generation-skip). |
 | `WEFTI_REPLAY` | Set to `0` to prevent the Ninja generation skip. |
 | `WEFTI_REPLAY_EXPLAIN` | Set to `1` to print a summary on stderr at the end of an incremental configure. The summary counts the replay units that had to run live (opaque units), with the unit count and live time for each reason. |
@@ -33,11 +35,11 @@
 | `WEFTI_INCREMENTAL_NINJA` | Set to `1` to turn on the experimental per-target Ninja fragment cache for single-configuration `Ninja` builds. It also turns off the Ninja generation skip. |
 | `WEFTI_VERIFY_INCREMENTAL_GEN` | Set to `1` to turn on the Ninja fragment cache, render every target a second time, and fail when the two `build.ninja` results differ. |
 
-An invalid probe cache mode turns the probe cache off, and an invalid job count falls back to the default, printing a warning in native mode.
+An invalid probe cache mode turns the probe cache off. An invalid job count uses the default. In native mode, Wefti prints a warning for either one.
 
 ### Incremental replay
 
-Native-mode incremental replay turns off for the invocation when any of these conditions hold.
+Any of these turns incremental replay off for that run.
 
 - `--fresh`, `--debugger`, `--trace*`, `--profile`, `WEFTI_PROFILE`, or CMake-format profiling is active.
 - `--check-system-vars`, `--log-context`, `--debug-output`, or `--debug-find*` is active.
@@ -75,9 +77,9 @@ Both `--diagnostics=cmake` and `--diagnostics=rich` allow replay.
 | `WEFTI_HERMETIC_ALLOW_ENV` | Semicolon-separated list of permitted environment variable names in hermetic mode. |
 | `WEFTI_HERMETIC_ALLOW_PATHS` | Semicolon-separated list of resolvable permitted absolute file or directory paths. |
 | `WEFTI_HERMETIC_ALLOW_PROGRAMS` | Semicolon-separated list of resolvable permitted absolute executable paths. |
-| `WEFTI_EXTRACT_MAX_BYTES` | Override the archive extraction output size cap in bytes (default 200x compressed size clamped between 1 GiB and 64 GiB, hard ceiling 64 GiB). |
+| `WEFTI_EXTRACT_MAX_BYTES` | Set the size limit in bytes for extracted archives. The default is 200 times the compressed size, at least 1 GiB and at most 64 GiB. The limit can never go above 64 GiB. |
 
-Invalid hermetic allowlist entries print a warning and are ignored.
+Wefti ignores an invalid hermetic allow entry and prints a warning.
 
 ## Command-line output, CPack, and data discovery
 
@@ -94,7 +96,7 @@ Invalid hermetic allowlist entries print a warning and are ignored.
 
 ## Parity verification and conformance harness
 
-The core `wefti` binary never reads `WEFTI_ORACLE_CMAKE` or executes upstream `cmake`. `WEFTI_VERIFY_TIMEOUT` sets the deadline forwarded by `wefti verify`, while the remaining variables below apply strictly to the isolated `wefti-verify` companion binary and `wefti-harness`.
+The `wefti` program never reads `WEFTI_ORACLE_CMAKE` and never runs upstream `cmake`. `WEFTI_VERIFY_TIMEOUT` sets the time limit that `wefti verify` passes on. The other variables below apply only to the separate `wefti-verify` program and to `wefti-harness`.
 
 | Variable | Effect |
 | --- | --- |
@@ -118,4 +120,4 @@ The core `wefti` binary never reads `WEFTI_ORACLE_CMAKE` or executes upstream `c
 | `WEFTI_ARCHIVE_INTEROP_CMAKE`, `WEFTI_CTEST_COMPARISON`, `WEFTI_NINJA_TEST_CMAKE`, `WEFTI_TEST_EXECUTABLE`, `WEFTI_TEST_REFERENCE_CMAKE`, `WEFTI_TEST_REFERENCE_CPACK` | Optional reference executables used only by ignored or optional Rust integration tests. |
 | `WEFTI_TEST_INDEX_LOCK_BUILD`, `WEFTI_VS_TEST_OUTPUT` | Internal test paths for instrumentation index locking and Visual Studio fixture output. |
 
-Internal unit tests also read fixture-scoped variables (`WEFTI_HOST_CONFORMANCE`, `WEFTI_HIDDEN`, `WEFTI_VALUE`, `WEFTI_TEST_UNDECLARED`, `WEFTI_VAR_TEST`, `WEFTI_TEST_EPOCH`, `WEFTI_TEST_UNSET`, `WEFTI_FETCH_LOCK_MODE`, `WEFTI_PROBE_LOG`, `WEFTI_RECEIPT_TEST`, `WEFTI_SHADOW`, `WEFTI_WINPROC_TEST_HELPER`, and `WEFTI_M6_*` wrapper logs). `WEFTI_OPEN_PATH` is an internal variable that passes a file path to a child PowerShell process. Names such as `WEFTI_HERMETIC_ENV` and `WEFTI_HERMETIC_READ` are hermetic diagnostic codes, not environment variables.
+Internal unit tests also read their own variables (`WEFTI_HOST_CONFORMANCE`, `WEFTI_HIDDEN`, `WEFTI_VALUE`, `WEFTI_TEST_UNDECLARED`, `WEFTI_VAR_TEST`, `WEFTI_TEST_EPOCH`, `WEFTI_TEST_UNSET`, `WEFTI_FETCH_LOCK_MODE`, `WEFTI_PROBE_LOG`, `WEFTI_RECEIPT_TEST`, `WEFTI_SHADOW`, `WEFTI_WINPROC_TEST_HELPER`, and `WEFTI_M6_*` wrapper logs). `WEFTI_OPEN_PATH` is an internal variable that passes a file path to a child PowerShell process. Names such as `WEFTI_HERMETIC_ENV` and `WEFTI_HERMETIC_READ` are hermetic diagnostic codes, not environment variables.

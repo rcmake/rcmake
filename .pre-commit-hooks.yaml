@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Hooks for https://pre-commit.com. Each hook runs the wefti that is on PATH.
+- id: wefti-fmt
+  name: wefti fmt (check)
+  description: Report CMake files that need formatting.
+  entry: wefti fmt --check
+  language: system
+  files: '(^|/)CMakeLists\.txt$|\.cmake$'
+
+- id: wefti-fmt-fix
+  name: wefti fmt
+  description: Format CMake files in place.
+  entry: wefti fmt
+  language: system
+  files: '(^|/)CMakeLists\.txt$|\.cmake$'
+
+- id: wefti-lint
+  name: wefti lint
+  description: Lint CMake files.
+  entry: wefti lint
+  language: system
+  files: '(^|/)CMakeLists\.txt$|\.cmake$'

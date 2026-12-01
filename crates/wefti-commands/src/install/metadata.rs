@@ -354,6 +354,28 @@ fn sbom_format(label: &[u8], format: &[u8]) -> Result<BString> {
     }
 }
 
+/// The destination of a package information install rule without `DESTINATION`:
+/// `cps/<name>` on Windows, else `<libdir>/cps/<name>`.
+pub(super) fn default_package_destination(
+    cx: &mut Cx<'_>,
+    spec: &PackageInfoSpec,
+) -> Result<BString> {
+    let lib = type_destination(cx, b"LIB")?;
+    let name = package_filename_stem(spec);
+    let system = cx.var_or_empty(b"CMAKE_SYSTEM_NAME");
+    let windows = if system.is_empty() {
+        cx.host().system().sysname == b"Windows"
+    } else {
+        system == b"Windows"
+    };
+    let path = if windows {
+        [b"cps/", name.as_slice()].concat()
+    } else {
+        [lib.as_slice(), b"/cps/", &name].concat()
+    };
+    Ok(path.into())
+}
+
 pub(super) fn install(
     cx: &mut Cx<'_>,
     signature: &[u8],
@@ -361,26 +383,15 @@ pub(super) fn install(
     options: &mut InstallOptions,
 ) -> Result<InstallKind> {
     let args = Arguments::parse(signature, input, true)?;
-    let lib = type_destination(cx, b"LIB")?;
     if signature == b"PACKAGE_INFO" {
         let spec = package_info(cx, &args)?;
-        let name = package_filename_stem(&spec);
-        let system = cx.var_or_empty(b"CMAKE_SYSTEM_NAME");
-        let windows = if system.is_empty() {
-            cx.host().system().sysname == b"Windows"
-        } else {
-            system == b"Windows"
-        };
-        let path = if windows {
-            [b"cps/", name.as_slice()].concat()
-        } else {
-            [lib.as_slice(), b"/cps/", &name].concat()
-        };
-        *options = args.install_options(cx, path.into())?;
+        let path = default_package_destination(cx, &spec)?;
+        *options = args.install_options(cx, path)?;
         ensure_export_set(cx, &spec.export);
         Ok(InstallKind::PackageInfo(Box::new(spec)))
     } else {
         let spec = sbom(cx, &args)?;
+        let lib = type_destination(cx, b"LIB")?;
         let path = BString::from([lib.as_slice(), b"/sbom/", spec.name.as_slice()].concat());
         *options = args.install_options(cx, path)?;
         let path = options.destination.as_ref();

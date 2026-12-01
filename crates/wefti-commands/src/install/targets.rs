@@ -18,6 +18,57 @@ pub(super) type Parsed = (
     Option<RuntimeDependencyFilters>,
 );
 
+/// Split the arguments of `install(TARGETS)` into the arguments that [`parse`] and
+/// every later reader of the recorded call use, and the `INCLUDES` directories.
+///
+/// An `INCLUDES` section ends only at an artifact keyword. Repeated sections make one
+/// list. CMake 4.5.1 drops the first token of the list, which is `DESTINATION` in the
+/// documented form. All other tokens are include directories, also tokens such as
+/// `COMPONENT`, `EXPORT`, or `NAMELINK_COMPONENT`.
+///
+/// CMake 4.5.1 also ignores `NAMELINK_COMPONENT` without a value, at each position.
+/// An empty value removes an earlier value of the same group.
+pub(super) fn split_arguments<'a>(input: &[&'a [u8]]) -> (Vec<&'a [u8]>, Vec<&'a [u8]>) {
+    let mut arguments = Vec::with_capacity(input.len());
+    let mut includes = Vec::new();
+    let mut in_includes = false;
+    let mut group_start = 0;
+    let mut tokens = input.iter().copied().peekable();
+    while let Some(token) = tokens.next() {
+        if artifact(token) {
+            in_includes = false;
+            group_start = arguments.len();
+        } else if token == b"INCLUDES" {
+            in_includes = true;
+            continue;
+        } else if in_includes {
+            includes.push(token);
+            continue;
+        } else if token == b"NAMELINK_COMPONENT" {
+            match tokens.next_if(|next| !keyword(next)) {
+                None => {}
+                Some(b"") => remove_namelink_component(&mut arguments, group_start),
+                Some(component) => arguments.extend([token, component]),
+            }
+            continue;
+        }
+        arguments.push(token);
+    }
+    (arguments, includes.into_iter().skip(1).collect())
+}
+
+/// Remove each `NAMELINK_COMPONENT <component>` pair at or after `start`.
+fn remove_namelink_component(arguments: &mut Vec<&[u8]>, start: usize) {
+    let mut tail = arguments.split_off(start).into_iter();
+    while let Some(token) = tail.next() {
+        if token == b"NAMELINK_COMPONENT" {
+            tail.next();
+        } else {
+            arguments.push(token);
+        }
+    }
+}
+
 pub(super) fn parse(
     cx: &mut Cx<'_>,
     args: &mut Args<'_>,
@@ -54,15 +105,6 @@ pub(super) fn parse(
             b"RUNTIME_DEPENDENCY_TARGETS" if group.is_none() => transitive = true,
             key if anonymous_dependencies && group.is_none() && runtime::filter_keyword(key) => {
                 runtime::add_filter(&mut filters, key, values(args));
-            }
-            b"INCLUDES" => {
-                if args.next_if_eq(&b"DESTINATION".as_slice()).is_some()
-                    || args.next_if(|token| !keyword(token)).is_some()
-                {
-                    options
-                        .includes_destination
-                        .extend(values(args).into_iter().map(BString::from));
-                }
             }
             b"NAMELINK_COMPONENT" | b"NAMELINK_ONLY" | b"NAMELINK_SKIP" => {
                 if !matches!(group, Some(b"LIBRARY" | b"ARCHIVE")) {

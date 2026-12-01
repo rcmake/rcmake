@@ -804,6 +804,8 @@ struct Programs {
     testing: bool,
     test_depends_all: bool,
     install: bool,
+    /// The `install` utilities depend on `all`.
+    install_depends_all: bool,
     strip: bool,
     parallel_install: bool,
     directories: Vec<BString>,
@@ -894,6 +896,9 @@ impl Programs {
                 || (!result.install.actions.is_empty()
                     && !definition(b"CMAKE_SKIP_INSTALL_RULES")
                         .is_some_and(|value| wefti_base::truth::is_on(value))),
+            // CMake keeps the dependency only for an unset or "off" value.
+            install_depends_all: definition(b"CMAKE_SKIP_INSTALL_ALL_DEPENDENCY")
+                .is_none_or(|value| wefti_base::truth::is_off(value)),
             strip: definition(b"CMAKE_STRIP")
                 .is_some_and(|value| !value.is_empty() && !value.ends_with(b"-NOTFOUND")),
             parallel_install: model

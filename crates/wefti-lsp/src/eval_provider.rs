@@ -226,6 +226,14 @@ impl Snapshot {
         }
     }
 
+    /// Return whether the configure reported an error.
+    fn failed(&self) -> bool {
+        self.result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.effect != wefti_diag::Effect::None)
+    }
+
     fn fresh(&self, buffers: &Buffers) -> bool {
         self.disk.complete() && std::ptr::eq(self.inputs.as_ref(), buffers)
     }
@@ -256,6 +264,9 @@ struct State {
     running: Option<CancelToken>,
     draining: bool,
     snapshot: Option<Arc<Snapshot>>,
+    /// The last snapshot whose configure reported no error. If each configure
+    /// reported an error, this is the last snapshot with an index.
+    last_good: Option<Arc<Snapshot>>,
 }
 
 /// Result of a refresh request that did not fail.
@@ -435,7 +446,14 @@ impl SnapshotProvider {
             }
             let (evaluation, changed) = result?;
             state.revision = Arc::new(());
-            state.snapshot = Some(Arc::new(evaluation.snapshot));
+            let snapshot = Arc::new(evaluation.snapshot);
+            // A listfile that the user is typing often fails to configure.
+            if snapshot.result.index.is_some()
+                && (!snapshot.failed() || state.last_good.as_ref().is_none_or(|last| last.failed()))
+            {
+                state.last_good = Some(Arc::clone(&snapshot));
+            }
+            state.snapshot = Some(snapshot);
             if changed {
                 Self::invalidate_state(&mut state);
             }
@@ -723,6 +741,17 @@ impl SnapshotProvider {
         })
     }
 
+    /// Get the last good snapshot and the current buffers.
+    ///
+    /// Use this only for names that stay useful while the user types.
+    fn last_good(&self) -> Option<(Arc<Snapshot>, Arc<Buffers>)> {
+        if self.refresh_on_query {
+            let _ = self.refresh();
+        }
+        let state = self.lock();
+        Some((state.last_good.clone()?, Arc::clone(&state.buffers)))
+    }
+
     fn query<T>(&self, query: impl FnOnce(&Snapshot, &Buffers) -> T) -> Option<SnapshotReply<T>> {
         if self.refresh_on_query {
             let _ = self.refresh();
@@ -775,6 +804,7 @@ impl EvalSemanticProvider {
                     running: None,
                     draining: false,
                     snapshot: None,
+                    last_good: None,
                 }),
             },
         }

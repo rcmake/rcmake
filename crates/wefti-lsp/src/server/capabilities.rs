@@ -2,7 +2,14 @@ use wefti_json::Value;
 
 use crate::{analysis, json::object, position::PositionEncoding};
 
-pub(super) fn capabilities(encoding: PositionEncoding) -> Value {
+/// The method that formats a document.
+pub(super) const FORMATTING_METHOD: &str = "textDocument/formatting";
+
+/// Build the `initialize` result.
+///
+/// Set `register_formatting` if the server registers formatting later with its own
+/// document selector. The result then has no static formatting capability.
+pub(super) fn capabilities(encoding: PositionEncoding, register_formatting: bool) -> Value {
     object([
         (
             "serverInfo",
@@ -24,7 +31,10 @@ pub(super) fn capabilities(encoding: PositionEncoding) -> Value {
                     ]),
                 ),
                 ("documentSymbolProvider", Value::Bool(true)),
-                ("documentFormattingProvider", Value::Bool(true)),
+                (
+                    "documentFormattingProvider",
+                    Value::Bool(!register_formatting),
+                ),
                 ("definitionProvider", Value::Bool(true)),
                 ("referencesProvider", Value::Bool(true)),
                 (

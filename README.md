@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/wefti-wordmark-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/brand/wefti-wordmark-light.svg">
-    <img alt="Wefti" src="assets/brand/wefti-wordmark-light.svg" width="294">
+    <img alt="Wefti" src="assets/brand/wefti-wordmark-light.svg" width="260">
   </picture>
 </p>
 
@@ -20,7 +20,6 @@
 </p>
 
 <p align="center">
-  Guides:
   <a href="https://wefti.github.io/wefti/cmake-linter-formatter.html">CMake Linter and Formatter</a> ·
   <a href="https://wefti.github.io/wefti/debug-cmake.html">Debug CMake</a> ·
   <a href="https://wefti.github.io/wefti/cmake-ci-cache.html">CI Cache</a> ·
@@ -30,11 +29,13 @@
 
 # Wefti
 
-**Wefti** (`wefti`, pronounced **WEF-tee**, `/ˈwɛfti/`) is a better, faster drop-in replacement for CMake 4.5.1 in safe Rust. It contains no copied or translated CMake C++ source code, and the core engine never calls an upstream `cmake` binary at runtime. One multi-call binary provides `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, and the `wefti-lsp` language server, while an isolated sibling binary (`wefti-verify`) runs explicit side-by-side parity checks when you ask for `wefti verify`. It reads existing `CMakeLists.txt` files, Presets v13, and caches without rewriting your project, writes compatible `Ninja`, `Unix Makefiles`, `NMake Makefiles`, `Xcode`, and `Visual Studio` build trees, works with `vcpkg` and Conan, and adds opt-in native tools (`wefti explain`, `wefti lint --fix`, `wefti fmt`, `wefti unused`, `wefti graph`, `wefti diff-config`, `wefti doctor`, shared probe cache, and incremental configure replay).
+**Wefti** (`wefti`, pronounced **WEF-tee**, `/ˈwɛfti/`) is a faster drop-in replacement for CMake 4.5.1 written from scratch in safe Rust. It contains no copied or translated CMake C++ code, and the core engine never calls an upstream `cmake` binary at runtime. One multi-call binary runs as `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, and the `wefti-lsp` language server. An isolated companion binary (`wefti-verify`) runs side-by-side parity checks against CMake 4.5.1 when you invoke `wefti verify`.
 
-All 41 `wefti` crates forbid `unsafe` code, with one audited exception: `crates/wefti-winproc/src/ffi.rs` holds the Windows process calls of [ADR-056](docs/ADR.md#adr-056-windows-process-ffi-for-direct-build-instrumentation-wefti-winproc), and each `unsafe` block there has a `SAFETY:` comment. External Rust dependencies such as `rustix` and `memchr` use `unsafe` internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8. Coding models wrote most of the Rust implementation, and differential testing against CMake 4.5.1 plus cross-model review checked its behavior as described in [docs/BUILD_WRITEUP.md](docs/BUILD_WRITEUP.md#timeline-and-multi-agent-division-of-work). `wefti` is not affiliated with Kitware, and CMake is a trademark of Kitware, Inc.
+Wefti reads your existing `CMakeLists.txt` files, Presets v13, and `CMakeCache.txt` files without requiring a rewrite. It generates compatible `Ninja`, `Ninja Multi-Config`, `Unix Makefiles`, `NMake Makefiles`, `Xcode`, and `Visual Studio` build trees, works with `vcpkg` and Conan, and adds opt-in native tools under the `wefti` name (`wefti explain`, `wefti lint --fix`, `wefti fmt`, `wefti unused`, `wefti graph`, `wefti diff-config`, `wefti doctor`, a shared probe cache, and incremental configure replay).
 
-I also documented some of my early thoughts and experiences building `wefti` in [my early reflections](docs/REFLECTIONS.md).
+All 41 `wefti` crates forbid `unsafe` code, with one audited exception in `crates/wefti-winproc/src/ffi.rs` for the Windows process calls of [ADR-056](docs/ADR.md#adr-056-windows-process-ffi-for-direct-build-instrumentation-wefti-winproc), where every `unsafe` block carries a `SAFETY` comment. External Rust crates such as `rustix` and `memchr` use `unsafe` internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8. Coding models wrote most of the Rust implementation, and differential testing against CMake 4.5.1 plus cross-model review checked its behavior as described in [docs/BUILD_WRITEUP.md](docs/BUILD_WRITEUP.md#timeline-and-multi-agent-division-of-work). Wefti is an independent project and is not affiliated with Kitware. CMake is a trademark of Kitware, Inc.
+
+Early notes and reflections from building Wefti live in [docs/REFLECTIONS.md](docs/REFLECTIONS.md).
 
 ## Contents
 
@@ -143,7 +144,7 @@ Native tools stay strictly opt-in under the `wefti` name and never alter compati
 | Probe cache and replay | Cross-project verified probe cache, parallel probes, sound replay with toolchains, presets, `-C`, and `PreLoad.cmake`, plus `cache export` and `cache import` | [CACHING.md](docs/CACHING.md#probe-cache-archives) |
 | `wefti doctor -B <dir>` | Detect stale `CMakeCache.txt` drift across compilers, toolchain files, launchers, and `CMAKE_PREFIX_PATH` | [CACHING.md](docs/CACHING.md#drift-checks) |
 | `--profile`, `--hermetic`, `--fetch-lock`, `--diagnostics=rich` | Configure flame graphs, input audits, FetchContent lockfiles, and source-span terminal errors | [TOOLING.md](docs/TOOLING.md#profiling-hermetic-audits-fetchcontent-lockfiles-and-diagnostics) |
-| `wefti-lsp` | Language server over stdio: formatting, 12 lint rules with quick fixes, evaluated hover with target provenance, dimmed inactive branches, workspace references and rename, and `compile_commands.json` sync on save | [TOOLING.md](docs/TOOLING.md#language-server) |
+| `wefti-lsp` | Language server over stdio with formatting, 12 lint rules with quick fixes, evaluated hover with target provenance, dimmed inactive branches, workspace references and rename, and `compile_commands.json` sync on save | [TOOLING.md](docs/TOOLING.md#language-server) |
 | VS Code and Zed extensions | First-party extensions in `editors/vscode/` (also Cursor and Windsurf) and `editors/zed/` that find `wefti-lsp` without configuration | [TOOLING.md](docs/TOOLING.md#vs-code-and-zed-extensions) |
 | `wefti-api` | Embeddable Rust and WebAssembly engine | [wefti-api](crates/wefti-api/README.md) |
 

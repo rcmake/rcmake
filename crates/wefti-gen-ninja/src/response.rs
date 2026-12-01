@@ -21,7 +21,9 @@ pub(super) struct Settings<'a> {
 }
 
 pub(super) struct Response {
-    pub(super) rule: &'static [u8],
+    /// The response variant of the edge rule. `None` keeps the edge rule, and
+    /// the edge then names its response file itself.
+    pub(super) rule: Option<&'static [u8]>,
     pub(super) file: BString,
     pub(super) contents: BString,
     pub(super) command: Vec<u8>,
@@ -166,18 +168,21 @@ impl<'a> Graph<'a> {
         let (dir, language) = self.compile_location(object);
         let argv = &invocation.argv;
         let msvc = argv.iter().any(|arg| msvc_compile_program(arg));
-        if language == b"RC"
-            || !self.use_response(dir, ordinary)
-            || (!self.commands.windows() && !msvc)
-            || invocation.working_dir.is_some()
-        {
+        if language == b"RC" || invocation.working_dir.is_some() {
             return None;
         }
-        let compiler = self
-            .command_settings
-            .result
-            .and_then(|result| result.metadata.toolchains.get(language))
-            .map(|toolchain| &toolchain.compiler_path);
+        if !self.commands.windows() && !msvc {
+            // CMake never selects a compile response file by command length.
+            return if self.force_response(dir) {
+                self.driver_compile_response(rule, object, invocation, ordinary)
+            } else {
+                None
+            };
+        }
+        if !self.use_response(dir, ordinary) {
+            return None;
+        }
+        let compiler = self.compiler_path(language);
         let program = argv.iter().position(|arg| {
             msvc_compile_program(arg) || compiler.is_some_and(|expected| same_tool(arg, expected))
         })?;
@@ -202,6 +207,130 @@ impl<'a> Graph<'a> {
             flag,
             msvc,
         )
+    }
+
+    fn compiler_path(&self, language: &[u8]) -> Option<&BString> {
+        self.command_settings
+            .result
+            .and_then(|result| result.metadata.toolchains.get(language))
+            .map(|toolchain| &toolchain.compiler_path)
+    }
+
+    /// Move `<DEFINES> <INCLUDES> <FLAGS>` of a POSIX compile command into the
+    /// response file `<object>.rsp`, as the CMake compile rule does.
+    ///
+    /// The compiler, its first arguments, its target options, the dependency
+    /// flags, and the source stay on the command line. The edit applies to the
+    /// final command, so a launcher or wrapper before the compiler stays.
+    fn driver_compile_response(
+        &self,
+        rule: &[u8],
+        object: &BString,
+        invocation: &Invocation,
+        command: &[u8],
+    ) -> Option<Response> {
+        let (dir, language) = self.compile_location(object);
+        let flag = self
+            .language_setting(dir, language, b"_RESPONSE_FILE_FLAG")
+            .filter(|flag| !flag.is_empty());
+        if language == b"CUDA" && flag.is_none() {
+            return None;
+        }
+        let flag = flag.map_or(b"@".as_slice(), |value| value.as_slice());
+        let argv = &invocation.argv;
+        let rendered;
+        let shell = if invocation.shell.is_empty() {
+            rendered = self.commands.argv(argv);
+            rendered.as_slice()
+        } else {
+            invocation.shell.as_slice()
+        };
+        let words = posix_word_spans(shell);
+        if words.len() != argv.len() {
+            return None;
+        }
+        let program = match self.compiler_path(language) {
+            Some(compiler) => argv.iter().position(|arg| same_tool(arg, compiler))?,
+            None => 0,
+        };
+        let first = self.after_compiler_prefix(dir, language, argv, program + 1);
+        let end = (first..argv.len()).find(|&index| {
+            let is = |at: usize, names: &[&[u8]]| {
+                argv.get(at)
+                    .is_some_and(|arg| names.contains(&arg.as_slice()))
+            };
+            is(index, &[b"-o", b"-c"])
+                || (is(index, &[b"-MD", b"-MMD"]) && is(index + 1, &[b"-MT", b"-MF", b"-MQ"]))
+        })?;
+        let before = words.get(first.checked_sub(1)?)?;
+        let after = words.get(end)?;
+        let segment = shell.get(before.end..after.start)?;
+        let contents = segment.strip_prefix(b" ")?.strip_suffix(b" ")?;
+        let needle = shell.get(before.start..after.end)?;
+        let found = command
+            .windows(needle.len())
+            .position(|window| window == needle)?;
+        let start = found + before.len();
+
+        let file = self.node(&[object.as_slice(), b".rsp"].concat());
+        let trimmed = flag.trim_ascii_end();
+        let mut reference = b" ".to_vec();
+        if trimmed.len() == flag.len() {
+            self.commands
+                .word(&[flag, file.as_slice()].concat(), &mut reference);
+        } else {
+            self.commands.word(trimmed, &mut reference);
+            reference.push(b' ');
+            self.commands.word(&file, &mut reference);
+        }
+        reference.push(b' ');
+        let mut revised = command.to_vec();
+        revised.splice(start..start + segment.len(), reference);
+        Some(Response {
+            rule: response_rule(rule),
+            file,
+            contents: contents.into(),
+            command: revised,
+        })
+    }
+
+    /// Skip the words that the CMake compile rule writes between the compiler and
+    /// `<DEFINES>`: `CMAKE_<LANG>_COMPILER_ARG1` and the target options.
+    fn after_compiler_prefix(
+        &self,
+        dir: DirId,
+        language: &[u8],
+        argv: &[BString],
+        start: usize,
+    ) -> usize {
+        let setting = |suffix: &[u8]| {
+            self.language_setting(dir, language, suffix)
+                .filter(|value| !value.is_empty())
+        };
+        let mut next =
+            start + setting(b"_COMPILER_ARG1").map_or(0, |value| posix_word_spans(value).len());
+        for (option, value) in [
+            (
+                b"_COMPILE_OPTIONS_TARGET".as_slice(),
+                b"_COMPILER_TARGET".as_slice(),
+            ),
+            (
+                b"_COMPILE_OPTIONS_EXTERNAL_TOOLCHAIN",
+                b"_COMPILER_EXTERNAL_TOOLCHAIN",
+            ),
+        ] {
+            let (Some(option), Some(value)) = (setting(option), setting(value)) else {
+                continue;
+            };
+            if argv.get(next) == Some(&[option.as_slice(), value].concat().into()) {
+                next += 1;
+            } else if argv.get(next).map(|arg| arg.as_slice()) == option.strip_suffix(b";")
+                && argv.get(next + 1) == Some(value)
+            {
+                next += 2;
+            }
+        }
+        next
     }
 
     /// Build a response-file invocation for a grouped Swift module or object action
@@ -238,7 +367,7 @@ impl<'a> Graph<'a> {
                 return None;
             }
             return Some(Response {
-                rule: response_rule(b"COMPILE")?,
+                rule: Some(response_rule(b"COMPILE")?),
                 file: self.node(file),
                 contents,
                 command: self.command_line(std::slice::from_ref(rsp_invocation), false),
@@ -281,7 +410,7 @@ impl<'a> Graph<'a> {
             revised.shell = self.commands.argv(&revised.argv).into();
         }
         Some(Response {
-            rule: response_rule(b"COMPILE")?,
+            rule: Some(response_rule(b"COMPILE")?),
             file: self.node(file),
             contents: contents.into(),
             command: self.command_line(std::slice::from_ref(&revised), false),
@@ -413,7 +542,7 @@ impl<'a> Graph<'a> {
             invocation.shell = self.commands.argv(&invocation.argv).into();
         }
         Some(Response {
-            rule: RESPONSE_RULES.iter().find(|(base, _, _)| *base == rule)?.1,
+            rule: Some(response_rule(rule)?),
             file: self.node(&file),
             contents: contents.into(),
             command: self.command_line(&revised, false),
@@ -468,6 +597,38 @@ impl<'a> Graph<'a> {
             .model?
             .definition(dir, &[b"CMAKE_", language, suffix].concat())
     }
+}
+
+/// The byte range of each word of a POSIX shell command.
+fn posix_word_spans(shell: &[u8]) -> Vec<Range<usize>> {
+    let mut words = Vec::new();
+    let mut start = None;
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, &byte) in shell.iter().enumerate() {
+        if start.is_none() {
+            if byte.is_ascii_whitespace() {
+                continue;
+            }
+            start = Some(index);
+        }
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, byte) {
+            (Some(open), _) if byte == open => quote = None,
+            (Some(b'\''), _) => {}
+            (_, b'\\') => escaped = true,
+            (None, b'\'' | b'"') => quote = Some(byte),
+            (None, _) if byte.is_ascii_whitespace() => {
+                words.extend(start.take().map(|start| start..index));
+            }
+            _ => {}
+        }
+    }
+    words.extend(start.map(|start| start..shell.len()));
+    words
 }
 
 fn wrapper_control_argument(argument: &[u8]) -> bool {
@@ -595,6 +756,35 @@ const RESPONSE_RULES: &[Rule] = &[
         b"  depfile = $DEP_FILE\n  deps = gcc\n",
     ),
     (b"STATIC_ARCHIVE", b"STATIC_ARCHIVE_RSP", b""),
+];
+
+/// The variant of a link rule that writes the explicit inputs of the edge to the
+/// response file, one for each line, and then `$RSP_ARGS`.
+pub(super) fn input_lines_rule(rule: &[u8]) -> Option<&'static [u8]> {
+    INPUT_LINES_RULES
+        .iter()
+        .find(|(base, _, _)| *base == rule)
+        .map(|entry| entry.1)
+}
+
+const INPUT_LINES_RULES: &[Rule] = &[
+    (b"LINK_EXECUTABLE", b"LINK_EXECUTABLE_RSP_LINES", b""),
+    (
+        b"LINK_SHARED_LIBRARY",
+        b"LINK_SHARED_LIBRARY_RSP_LINES",
+        b"",
+    ),
+    (
+        b"LINK_MODULE_LIBRARY",
+        b"LINK_MODULE_LIBRARY_RSP_LINES",
+        b"",
+    ),
+    (
+        b"LINK_DEPFILE",
+        b"LINK_DEPFILE_RSP_LINES",
+        b"  depfile = $DEP_FILE\n  deps = gcc\n",
+    ),
+    (b"STATIC_ARCHIVE", b"STATIC_ARCHIVE_RSP_LINES", b""),
 ];
 
 /// Encode a target name for a Ninja rule name (`cmGlobalNinjaGenerator::EncodeRuleName`).
@@ -793,10 +983,22 @@ pub(super) fn emit_rules(ninja: &mut Ninja) {
     ninja.0.extend_from_slice(
         b"\nrule COMPILE_MSVC\n  command = $COMMAND\n  description = $DESC\n  deps = msvc\n",
     );
-    for (_, rule, deps) in RESPONSE_RULES {
+    let rules = RESPONSE_RULES
+        .iter()
+        .map(|rule| (rule, b"$RSP_ARGS".as_slice()))
+        .chain(
+            INPUT_LINES_RULES
+                .iter()
+                .map(|rule| (rule, b"$in_newline$RSP_ARGS".as_slice())),
+        );
+    for ((_, rule, deps), contents) in rules {
         ninja.0.extend_from_slice(b"\nrule ");
         ninja.0.extend_from_slice(rule);
-        ninja.0.extend_from_slice(b"\n  command = $COMMAND\n  description = $DESC\n  rspfile = $RSP_FILE\n  rspfile_content = $RSP_ARGS\n");
+        ninja.0.extend_from_slice(
+            b"\n  command = $COMMAND\n  description = $DESC\n  rspfile = $RSP_FILE\n  rspfile_content = ",
+        );
+        ninja.0.extend_from_slice(contents);
+        ninja.0.push(b'\n');
         ninja.0.extend_from_slice(deps);
     }
 }
@@ -817,6 +1019,149 @@ mod tests {
 
     fn texts(args: &[&BString]) -> Vec<String> {
         args.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    fn forced_manifest(step: wefti_resolve::BuildStep) -> Result<String, GenError> {
+        let input = BuildGraph {
+            steps: vec![step],
+            targets: vec![wefti_resolve::GraphTarget {
+                name: "app".into(),
+                steps: vec![0],
+                in_all: true,
+                ..Default::default()
+            }],
+            ..BuildGraph::default()
+        };
+        let result = GenerationResult {
+            graphs: vec![input],
+            ..GenerationResult::default()
+        };
+        let build = Path::new("/work/build");
+        let host = wefti_host::PureHost::default();
+        // CMake tests only that the variable exists, so an empty value forces.
+        host.env_set(b"CMAKE_NINJA_FORCE_RESPONSE_FILE", Some(b""));
+        crate::generate_single_config(&result, &host, build)?;
+        Ok(crate::tests::read(&host, "build.ninja"))
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn forced_posix_compile_moves_only_flags_into_the_response_file() -> Result<(), GenError> {
+        let shell = "env cc  -DA='x y' -I/inc -O2 -MD -MT a.o -MF a.o.d -o a.o -c /src/a.c";
+        let argv = [
+            "env", "cc", "-DA=x y", "-I/inc", "-O2", "-MD", "-MT", "a.o", "-MF", "a.o.d", "-o",
+            "a.o", "-c", "/src/a.c",
+        ];
+        let build = forced_manifest(wefti_resolve::BuildStep::Compile {
+            object: "a.o".into(),
+            byproducts: Vec::new(),
+            source: "/src/a.c".into(),
+            compile_input: None,
+            invocation: Invocation {
+                argv: args(&argv),
+                shell: shell.into(),
+                ..Invocation::default()
+            },
+            depfile: Some("a.o.d".into()),
+            modmap: None,
+            dyndep: None,
+        });
+        // Without toolchain facts the first word is the compiler.
+        let build = build?;
+        assert!(
+            build.contains("  COMMAND = env @a.o.rsp -MD -MT a.o"),
+            "{build}"
+        );
+        assert!(build.contains("build a.o: COMPILE_DEPFILE_RSP "), "{build}");
+        assert!(build.contains("  RSP_FILE = a.o.rsp\n"), "{build}");
+        assert!(
+            build.contains("  RSP_ARGS = cc  -DA='x y' -I/inc -O2\n"),
+            "{build}"
+        );
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn forced_posix_link_writes_objects_and_libraries_in_cmake_form() -> Result<(), GenError> {
+        use wefti_resolve::{LinkResponse, LinkStep, ResponseQuoting, ResponseRole, ResponseSpan};
+
+        let shell = "cc -O2 a.o b.o -o app  -L/lib  libx.a";
+        let span = |role, argv: Range<usize>, text: &str| -> Option<ResponseSpan> {
+            let start = shell.find(text)?;
+            Some(ResponseSpan {
+                role,
+                argv,
+                shell: start..start + text.len(),
+            })
+        };
+        for (libraries, command, contents) in [
+            (
+                None,
+                "cc -O2 @CMakeFiles/app.rsp -o app && :",
+                "$  -L/lib  libx.a",
+            ),
+            (
+                Some(false),
+                "cc -O2 @CMakeFiles/app.rsp -o app  -L/lib  libx.a && :",
+                "",
+            ),
+        ] {
+            let spans = [
+                span(ResponseRole::Objects, 2..4, "a.o b.o"),
+                span(ResponseRole::Libraries, 6..8, "-L/lib  libx.a"),
+            ];
+            let build = forced_manifest(wefti_resolve::BuildStep::Link {
+                inputs: args(&["a.o", "b.o"]),
+                implicit_inputs: Vec::new(),
+                step: LinkStep {
+                    kind: LinkKind::Executable,
+                    language: "C".into(),
+                    fragments: Vec::new(),
+                    output: "app".into(),
+                },
+                invocations: vec![Invocation {
+                    argv: args(&["cc", "-O2", "a.o", "b.o", "-o", "app", "-L/lib", "libx.a"]),
+                    shell: shell.into(),
+                    working_dir: None,
+                    link_response: Some(Box::new(LinkResponse {
+                        flag: "@".into(),
+                        quoting: ResponseQuoting::Gnu,
+                        objects: None,
+                        libraries,
+                        spans: spans.into_iter().flatten().collect(),
+                        archive_batch: false,
+                    })),
+                }],
+            })?;
+            assert!(
+                build.contains("build app: LINK_EXECUTABLE_RSP_LINES a.o b.o\n"),
+                "{build}"
+            );
+            assert!(build.contains(command), "{build}");
+            assert!(
+                build.contains("  RSP_FILE = CMakeFiles/app.rsp\n"),
+                "{build}"
+            );
+            assert!(
+                build.contains(&format!("  RSP_ARGS = {contents}\n")),
+                "{build}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn posix_word_spans_keep_quoted_and_escaped_spaces_in_one_word() {
+        let shell = br#"  cc -DA='x y' -DB="a \" b" c\ d  "#;
+        let words: Vec<_> = posix_word_spans(shell)
+            .into_iter()
+            .filter_map(|range| shell.get(range))
+            .collect();
+        assert_eq!(
+            words,
+            [b"cc".as_slice(), b"-DA='x y'", br#"-DB="a \" b""#, br"c\ d",]
+        );
     }
 
     #[test]
@@ -895,7 +1240,7 @@ mod tests {
         let resp = graph
             .swift_response(&action, std::slice::from_ref(&ordinary_inv), &ordinary)
             .expect("expected Swift response file");
-        assert_eq!(resp.rule, b"COMPILE_RSP");
+        assert_eq!(resp.rule, Some(b"COMPILE_RSP".as_slice()));
         assert_eq!(
             resp.file,
             BString::from("CMakeFiles/demo.dir/demo.o.swift.rsp")

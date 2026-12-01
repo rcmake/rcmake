@@ -16,6 +16,7 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 DIST_SH = ROOT / "scripts" / "dist.sh"
@@ -303,6 +304,7 @@ class InstallShTests(unittest.TestCase):
         self,
         *args: str,
         path_entries: list[str] | None = None,
+        extra_env: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         python_dir = str(Path(sys.executable).resolve().parent)
         base_path = [python_dir, "/usr/bin", "/bin"]
@@ -315,6 +317,7 @@ class InstallShTests(unittest.TestCase):
             "TMPDIR": str(self.tmp_dir),
             "PATH": os.pathsep.join(base_path),
             "LC_ALL": "C",
+            **(extra_env or {}),
         }
         return subprocess.run(
             ["/bin/bash", str(INSTALL_SH), *args],
@@ -324,6 +327,131 @@ class InstallShTests(unittest.TestCase):
             text=True,
             timeout=30,
         )
+
+    def wire(self, archive: Path, *args: str, shell: str = "/bin/zsh",
+             **env: str) -> subprocess.CompletedProcess[str]:
+        result = self.run_install(
+            "--archive", str(archive), "--wire-shell", *args, extra_env={"SHELL": shell, **env}
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
+
+    def uninstall(self, *args: str) -> str:
+        result = self.run_install("--uninstall", *args, extra_env={"SHELL": "/bin/zsh"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_wire_shell_adds_one_zsh_block_and_uninstall_restores_the_file(self) -> None:
+        archive = _make_fake_archive(self.archives, include_completions_and_man=True)
+        zshrc = self.fake_home / ".zshrc"
+        original = b"alias ll='ls -l'\n\n# user comment\n\n"
+        zshrc.write_bytes(original)
+
+        plain = self.run_install("--archive", str(archive), extra_env={"SHELL": "/bin/zsh"})
+        self.assertEqual(plain.returncode, 0, plain.stderr)
+        self.assertEqual(zshrc.read_bytes(), original, "The default install must not edit .zshrc")
+
+        self.assertIn(f"Added the wefti block to {zshrc}.", self.wire(archive).stdout)
+        wired = zshrc.read_bytes()
+        self.assertTrue(wired.startswith(original))
+        text = wired.decode("utf-8")
+        self.assertEqual(text.count("# >>> wefti >>>"), 1)
+        self.assertIn(f"export PATH='{self.prefix}/bin':\"$PATH\"", text)
+        self.assertIn(f"fpath=('{self.prefix}/share/zsh/site-functions' $fpath)", text)
+
+        self.wire(archive)
+        self.assertEqual(zshrc.read_bytes(), wired, "A second install must not add a second block")
+
+        self.assertIn(f"Removed the wefti block from {zshrc}.", self.uninstall())
+        self.assertEqual(zshrc.read_bytes(), original)
+
+    @unittest.skipIf(shutil.which("zsh") is None, "zsh is not installed")
+    def test_wired_zshrc_sets_path_and_completion_in_zsh(self) -> None:
+        archive = _make_fake_archive(self.archives, include_completions_and_man=True)
+        completion = self.root / "_wefti"
+        completion.write_text("#compdef wefti\n", encoding="ascii")
+        self.prefix = self.root / "it's a prefix"
+        self.wire(archive)
+        shutil.copyfile(completion, self.prefix / "share/zsh/site-functions/_wefti")
+        zshrc = self.fake_home / ".zshrc"
+        script = 'source "$1"; source "$1"; print -r -- "$PATH"; print -r -- "$_comps[wefti]"'
+        for before in ("", "autoload -Uz compinit && compinit -u -D; "):
+            with self.subTest(compinit_first=bool(before)):
+                result = subprocess.run(
+                    [shutil.which("zsh"), "-f", "-c",
+                     # compinit -u skips the prompt about directory permissions.
+                     "autoload -Uz compinit; compinit() { unfunction compinit; autoload -Uz compinit; "
+                     "compinit -u -D }; " + before + script, "zsh", str(zshrc)],
+                    env={"HOME": str(self.fake_home), "PATH": "/usr/bin:/bin"},
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                path, completer = result.stdout.splitlines()
+                self.assertEqual(path, f"{self.prefix}/bin:/usr/bin:/bin")
+                self.assertEqual(completer, "_wefti")
+
+    def test_wire_shell_follows_zdotdir_and_keeps_a_symlinked_zshrc(self) -> None:
+        archive = _make_fake_archive(self.archives)
+        dotfiles = self.root / "dotfiles"
+        zdotdir = self.root / "zdotdir"
+        dotfiles.mkdir()
+        zdotdir.mkdir()
+        target = dotfiles / "zshrc"
+        target.write_text("# managed elsewhere\n", encoding="ascii")
+        (zdotdir / ".zshrc").symlink_to(target)
+
+        self.wire(archive, ZDOTDIR=str(zdotdir))
+        self.assertTrue((zdotdir / ".zshrc").is_symlink())
+        self.assertIn("# >>> wefti >>>", target.read_text(encoding="utf-8"))
+        self.assertNotIn("fpath=", target.read_text(encoding="utf-8"), "This archive has no completion")
+        self.assertFalse((self.fake_home / ".zshrc").exists())
+
+        result = self.run_install("--uninstall", extra_env={"ZDOTDIR": str(zdotdir)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((zdotdir / ".zshrc").is_symlink())
+        self.assertEqual(target.read_text(encoding="utf-8"), "# managed elsewhere\n")
+
+    def test_uninstall_of_another_prefix_keeps_the_block(self) -> None:
+        archive = _make_fake_archive(self.archives)
+        self.wire(archive)
+        wired = (self.fake_home / ".zshrc").read_bytes()
+        other = self.root / "other"
+        self.assertEqual(
+            self.run_install("--archive", str(archive), "--prefix", str(other)).returncode, 0
+        )
+        self.assertIn("it belongs to another prefix", self.uninstall("--prefix", str(other)))
+        self.assertEqual((self.fake_home / ".zshrc").read_bytes(), wired)
+
+    def test_wire_shell_prints_hints_for_bash_and_fish_without_editing_files(self) -> None:
+        archive = _make_fake_archive(self.archives, include_completions_and_man=True)
+        for shell, needles in (
+            ("/bin/bash", ("~/.bashrc", "share/bash-completion/completions/wefti'")),
+            ("/usr/local/bin/fish", ("config.fish", "fish_add_path ", "wefti.fish'")),
+            ("/bin/tcsh", ("It changed no shell file.",)),
+        ):
+            with self.subTest(shell=shell):
+                output = self.wire(archive, shell=shell).stdout
+                for needle in needles:
+                    self.assertIn(needle, output)
+                for rc in (".zshrc", ".bashrc", ".config/fish/config.fish", ".tcshrc"):
+                    self.assertFalse((self.fake_home / rc).exists(), rc)
+
+    def test_wire_shell_rejects_uninstall_and_a_block_without_an_end(self) -> None:
+        both = self.run_install("--uninstall", "--wire-shell")
+        self.assertEqual(both.returncode, 2)
+
+        archive = _make_fake_archive(self.archives)
+        zshrc = self.fake_home / ".zshrc"
+        broken = b"# >>> wefti >>>\nalias keep=me\n"
+        zshrc.write_bytes(broken)
+        result = self.run_install("--archive", str(archive), "--wire-shell", extra_env={"SHELL": "/bin/zsh"})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("without an end marker", result.stderr)
+        self.assertEqual(zshrc.read_bytes(), broken)
+        self.uninstall()
+        self.assertEqual(zshrc.read_bytes(), broken)
 
     def test_bash_syntax_check(self) -> None:
         result = subprocess.run(
@@ -1325,6 +1453,8 @@ class InstallPs1Tests(unittest.TestCase):
             "$Archive",
             "$AliasCmake",
             "$Force",
+            "$AddToPath",
+            "$WireShell",
             "$Uninstall",
             "$Help",
         ):
@@ -1459,9 +1589,150 @@ class InstallPs1Tests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         params = set(result.stdout.strip().split(","))
         self.assertTrue(
-            {"Version", "Prefix", "Archive", "AliasCmake", "Force", "Uninstall", "Help"}.issubset(params),
+            {"Version", "Prefix", "Archive", "AliasCmake", "Force", "AddToPath", "WireShell",
+             "Uninstall", "Help"}.issubset(params),
             f"Unexpected parsed parameters: {params}",
         )
+
+
+@unittest.skipIf(shutil.which("pwsh") is None, "pwsh is not installed")
+@unittest.skipIf(os.name == "nt", "The fake wefti.exe is a POSIX shell script")
+class InstallPs1ShellWiringTests(unittest.TestCase):
+    """Run install.ps1 with the user PATH registry value kept in a file."""
+
+    def setUp(self) -> None:
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.prefix = self.root / "it's a prefix"
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.user_path = self.root / "user-path"
+        self.user_path.write_text("%USERPROFILE%\\tools;/opt/other", encoding="utf-8")
+        self.profile = self.home / ".config/powershell/Microsoft.PowerShell_profile.ps1"
+
+        source = INSTALL_PS1.read_text(encoding="utf-8")
+        for name, body in (
+            ("Get-UserPathValue", "return [IO.File]::ReadAllText($env:FAKE_USER_PATH)"),
+            ("Set-UserPathValue", "param([string]$Value) [IO.File]::WriteAllText($env:FAKE_USER_PATH, $Value)"),
+        ):
+            source, count = re.subn(
+                rf"(?ms)^function {name} \{{\n.*?^\}}\n",
+                lambda _, name=name, body=body: f"function {name} {{\n    {body}\n}}\n",
+                source,
+            )
+            self.assertEqual(count, 1, name)
+        # Zip extraction sets no executable bit, so the shell runs the fake program.
+        for variable in ("$stagedBin", "$weftiPath"):
+            call = f"& {variable} --version"
+            self.assertIn(call, source)
+            source = source.replace(call, f"& /bin/sh {variable} --version")
+        self.script = self.root / "install.ps1"
+        self.script.write_text(source, encoding="utf-8")
+
+        self.archive = self.root / "wefti-0.3.0-test.zip"
+        with zipfile.ZipFile(self.archive, "w") as archive:
+            for name, data in (
+                ("bin/wefti.exe", '#!/bin/sh\nprintf "cmake version 4.5.1\\nwefti 0.3.0\\n"\n'),
+                ("share/cmake-4.5/Modules/CMake.cmake", "# fake\n"),
+                ("share/cmake-4.5/Templates/CPackConfig.cmake.in", "# fake\n"),
+                ("share/wefti/completions/wefti.ps1", "$global:WeftiCompletionLoaded = $true\n"),
+            ):
+                archive.writestr(f"wefti-0.3.0-test/{name}", data)
+
+    def pwsh(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [shutil.which("pwsh"), "-NoProfile", "-NonInteractive", *args],
+            env={
+                **os.environ,
+                "HOME": str(self.home),
+                "XDG_CONFIG_HOME": str(self.home / ".config"),
+                "FAKE_USER_PATH": str(self.user_path),
+                "WEFTI_CACHE_DIR": str(self.root / "cache-unused"),
+                "NO_COLOR": "1",
+            },
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+
+    def run_script(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return self.pwsh("-File", str(self.script), "-Prefix", str(self.prefix), *args)
+
+    def install(self, *args: str) -> str:
+        result = self.run_script("-Archive", str(self.archive), *args)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def uninstall(self) -> str:
+        result = self.run_script("-Uninstall")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def test_default_install_changes_neither_path_nor_profile(self) -> None:
+        before = self.user_path.read_bytes()
+        self.install()
+        self.assertEqual(self.user_path.read_bytes(), before)
+        self.assertFalse(self.profile.exists())
+
+    def test_add_to_path_is_idempotent_and_uninstall_removes_only_its_entry(self) -> None:
+        before = self.user_path.read_text(encoding="utf-8")
+        bin_dir = str(self.prefix / "bin")
+        self.assertIn("to your user PATH", self.install("-AddToPath"))
+        self.assertEqual(self.user_path.read_text(encoding="utf-8"), f"{bin_dir};{before}")
+        self.assertIn("already in your user PATH", self.install("-AddToPath"))
+        self.assertEqual(self.user_path.read_text(encoding="utf-8"), f"{bin_dir};{before}")
+        self.assertIn("(user PATH entry)", self.uninstall())
+        self.assertEqual(self.user_path.read_text(encoding="utf-8"), before)
+        self.assertFalse((self.prefix / "share/wefti").exists())
+
+    def test_uninstall_keeps_a_path_entry_that_the_user_added(self) -> None:
+        value = f"{self.prefix / 'bin'};/opt/other"
+        self.user_path.write_text(value, encoding="utf-8")
+        self.install("-AddToPath")
+        self.uninstall()
+        self.assertEqual(self.user_path.read_text(encoding="utf-8"), value)
+
+    def test_wire_shell_loads_completions_and_uninstall_restores_the_profile(self) -> None:
+        self.profile.parent.mkdir(parents=True)
+        original = b"# caf\xc3\xa9 prompt\r\nSet-Alias ll Get-ChildItem\r\n"
+        self.profile.write_bytes(original)
+        self.install("-WireShell")
+        self.install("-WireShell")
+        wired = self.profile.read_bytes()
+        self.assertTrue(wired.startswith(original), wired)
+        self.assertEqual(wired.count(b"# >>> wefti >>>"), 1)
+        self.assertNotIn(b"\n", wired.replace(b"\r\n", b""), "Keep the CRLF line ends")
+
+        quoted = str(self.profile).replace("'", "''")
+        loaded = self.pwsh("-Command", f". '{quoted}'; $global:WeftiCompletionLoaded")
+        self.assertEqual(loaded.stdout.strip(), "True", loaded.stderr)
+
+        self.assertIn("(wefti block)", self.uninstall())
+        self.assertEqual(self.profile.read_bytes(), original)
+
+    def test_wire_shell_keeps_ansi_bytes_and_other_prefix_blocks(self) -> None:
+        self.profile.parent.mkdir(parents=True)
+        original = b"# caf\xe9 in an ANSI code page\n"
+        self.profile.write_bytes(original)
+        self.install("-WireShell")
+        self.assertTrue(self.profile.read_bytes().startswith(original))
+
+        wired = self.profile.read_bytes()
+        result = self.pwsh("-File", str(self.script), "-Uninstall", "-Prefix", str(self.root / "other"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("belongs to another prefix", result.stdout)
+        self.assertEqual(self.profile.read_bytes(), wired)
+
+        self.uninstall()
+        self.assertEqual(self.profile.read_bytes(), original)
+
+    def test_uninstall_rejects_the_install_options(self) -> None:
+        for option in ("-AddToPath", "-WireShell"):
+            with self.subTest(option=option):
+                result = self.run_script("-Uninstall", option)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Use -Uninstall alone", result.stderr + result.stdout)
 
 
 if __name__ == "__main__":

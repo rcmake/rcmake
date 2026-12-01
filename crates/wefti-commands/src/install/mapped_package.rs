@@ -62,11 +62,12 @@ fn rule(
         )));
     }
     let spec = metadata::mapped_spec(cx, &tokens)?;
+    let path = match parts.next().filter(|path| !path.is_empty()) {
+        Some(path) => path.into(),
+        None => metadata::default_package_destination(cx, &spec)?,
+    };
     let options = InstallOptions {
-        destination: parts
-            .next()
-            .filter(|path| !path.is_empty())
-            .map(|path| destination(cx, path)),
+        destination: Some(destination(cx, &path)),
         component: options.component.clone(),
         permissions: options.permissions.clone(),
         configurations: options.configurations.clone(),

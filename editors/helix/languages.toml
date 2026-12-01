@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+# Wefti for Helix. Add these tables to ~/.config/helix/languages.toml,
+# or to .helix/languages.toml in your project.
+
+[language-server.wefti-lsp]
+command = "wefti-lsp"
+
+[[language]]
+name = "cmake"
+language-servers = ["wefti-lsp"]
+formatter = { command = "wefti", args = ["fmt", "--stdin"] }
+auto-format = true

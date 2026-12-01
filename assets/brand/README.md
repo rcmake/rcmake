@@ -1,20 +1,31 @@
-# wefti brand kit
+# Wefti brand kit
 
-This directory holds the SVG brand marks, wordmarks, favicon, and Open Graph artwork for wefti.
+This directory holds the weaver bird mascot marks, wordmarks, favicons, avatars, and social preview cards for Wefti.
 
 ## Assets
 
-| File | Dimensions or viewBox | Background | Purpose |
+| File | Dimensions or viewBox | Surface | Purpose |
 | --- | --- | --- | --- |
-| `wefti-mark.svg` | `0 0 128 128` | Light backgrounds, `#FFFFFF` to `#F4F4F5` | Primary square emblem |
-| `wefti-mark-dark.svg` | `0 0 128 128` | Dark backgrounds, `#09090B` to `#18181B` | Dark-mode square emblem |
-| `wefti-wordmark-light.svg` | `0 0 216 80` | Light backgrounds | Horizontal mark and `wefti` wordmark |
-| `wefti-wordmark-dark.svg` | `0 0 216 80` | Dark backgrounds | Horizontal mark and `wefti` wordmark |
-| `favicon.svg` | `0 0 128 128` | Light and dark browser tabs | 16 by 16 pixel icon with `prefers-color-scheme` support |
-| `og-card.svg` | `0 0 1200 630` | Social and link previews | Open Graph SVG source |
+| `wefti-mark-light.svg` | `0 0 128 128` | Light surfaces, `#FFFFFF` to `#F5F1E8` | Deep charcoal mascot mark |
+| `wefti-mark-dark.svg` | `0 0 128 128` | Dark surfaces, `#0C0F12` to `#1A1F26` | Warm ivory mascot mark |
+| `wefti-mark.svg` | `0 0 128 128` | Adaptive via `prefers-color-scheme` | Standalone mascot mark |
+| `wefti-wordmark-light.svg` | `0 0 250 88` | Light surfaces | Horizontal mascot mark and Wefti wordmark |
+| `wefti-wordmark-dark.svg` | `0 0 250 88` | Dark surfaces | Horizontal mascot mark and Wefti wordmark |
+| `wefti-mark-512.png` | `512 x 512` | Transparent | High-resolution two-tone mascot PNG |
+| `wefti-mark-256.png` | `256 x 256` | Transparent | Medium two-tone mascot PNG |
+| `wefti-mark-128.png` | `128 x 128` | Transparent | Extension and toolbar icon PNG |
+| `wefti-avatar-512.png` | `512 x 512` | `#F5F1E8` square tile | GitHub organization avatar |
+| `favicon.svg` | `0 0 128 128` | Light and dark browser tabs | Tight-cropped adaptive browser favicon |
+| `favicon-32x32.png` | `32 x 32` | Rounded parchment badge | Raster browser favicon fallback |
+| `apple-touch-icon.png` | `180 x 180` | `#F5F1E8` square tile | iOS and iPadOS home screen icon |
+| `icon-192.png` | `192 x 192` | `#F5F1E8` square tile | Web manifest icon |
+| `icon-512.png` | `512 x 512` | `#F5F1E8` square tile | High-resolution web manifest icon |
+| `og-card.svg` | `1200 x 630` | Social and link previews | Open Graph SVG source |
 | `og-card.png` | `1200 x 630` | Social and link previews | Rasterized Open Graph preview card |
+| `social-preview.svg` | `1280 x 640` | GitHub repository preview | Repository social preview SVG source |
+| `social-preview.png` | `1280 x 640` | GitHub repository preview | Rasterized GitHub repository preview card |
 
-Self-contained copies of these assets also live in `site/assets/` so publishing `site/` directly as a GitHub Pages root needs no parent-directory traversal.
+Self-contained copies of the web assets also live in `site/assets/` so GitHub Pages can serve `site/` directly.
 
 ## Color tokens
 
@@ -22,28 +33,26 @@ Self-contained copies of these assets also live in `site/assets/` so publishing 
 
 | Role | Token | Hex | RGB |
 | --- | --- | --- | --- |
-| Top triangle, red | `--brand-red` | `#D92626` | `rgb(217, 38, 38)` |
-| Lower-left triangle, green | `--brand-green` | `#15803D` | `rgb(21, 128, 61)` |
-| Lower-right triangle, blue | `--brand-blue` | `#1D4ED8` | `rgb(29, 78, 216)` |
-| Primary ink | `--ink-primary` | `#09090B` | `rgb(9, 9, 11)` |
-| Secondary ink | `--ink-muted` | `#52525B` | `rgb(82, 82, 91)` |
+| Primary ink | `--ink` | `#13171D` | `rgb(19, 23, 29)` |
+| Secondary ink | `--ink-2` | `#4A4E54` | `rgb(74, 78, 84)` |
+| Parchment canvas | `--bg` | `#F5F1E8` | `rgb(245, 241, 232)` |
+| Woven ochre accent | `--accent` | `#9A5B13` | `rgb(154, 91, 19)` |
+| Leaf green | `--pass` | `#166C41` | `rgb(22, 108, 65)` |
 
 ### Dark mode
 
 | Role | Token | Hex | RGB |
 | --- | --- | --- | --- |
-| Top triangle, red | `--brand-red` | `#EF4444` | `rgb(239, 68, 68)` |
-| Lower-left triangle, green | `--brand-green` | `#22B55A` | `rgb(34, 181, 90)` |
-| Lower-right triangle, blue | `--brand-blue` | `#3B82F6` | `rgb(59, 130, 246)` |
-| Primary ink | `--ink-primary` | `#FAFAFA` | `rgb(250, 250, 250)` |
-| Secondary ink | `--ink-muted` | `#A1A1AA` | `rgb(161, 161, 170)` |
+| Primary ink | `--ink` | `#F3EFE8` | `rgb(243, 239, 232)` |
+| Secondary ink | `--ink-2` | `#ABA79E` | `rgb(171, 167, 158)` |
+| Slate canvas | `--bg` | `#0C0F12` | `rgb(12, 15, 18)` |
+| Woven straw accent | `--accent` | `#D99B43` | `rgb(217, 155, 67)` |
+| Leaf green | `--pass` | `#5EC98E` | `rgb(94, 201, 142)` |
 
-## Geometry and usage
+## Usage
 
-The emblem uses three congruent `30-120-30` isosceles triangles arranged with 3-fold rotational symmetry at 120 degrees along a regular pointy-top hexagon. In the `128x128` viewBox, the hexagon has circumradius `R = 56` and an inner parallel inset of `d = 3.0`, which leaves a central inverted negative-space triangle and three uniform negative-space channels. At `24px` and below, use `favicon.svg` instead. It increases the circumradius to `R = 60` and the channel inset to `d = 4.5` so every gap stays sharp on 1x and 2x displays.
-
-Keep at least `0.25x` of the mark height as clear padding on all four sides of the emblem and wordmark. Do not rotate individual triangles, break the 3-fold symmetry, add drop shadows or gradients to the mark, or place the light variant on a dark background.
+The mascot shows a weaver bird inside a hanging woven teardrop nest on a twig with two leaves. Leave clear padding around all four sides of the mark and wordmark, use the light variant on light backgrounds and the dark variant on dark backgrounds, and keep the silhouette free of drop shadows or distortion.
 
 ## License
 
-All files in `assets/brand/` are dual-licensed under `MIT OR Apache-2.0`, the same license as the wefti Rust engine. See `LICENSE-MIT` and `LICENSE-APACHE` at the repository root.
+All files in `assets/brand/` are dual-licensed under `MIT OR Apache-2.0`, the same license as the Wefti Rust engine. See `LICENSE-MIT` and `LICENSE-APACHE` at the repository root.

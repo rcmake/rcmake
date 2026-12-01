@@ -25,12 +25,10 @@ use crate::{
     ide::{UtilityKind, project_roots, targets_for_root_indexed, utility_targets},
 };
 
-use super::super::{
-    Bool, FileApi, Kind, Members, Object, Value, array, cache_value, members, object, relative,
-};
+use super::super::{Bool, FileApi, Kind, Members, Object, Value, array, members, object, relative};
 use super::{
     ConfigIndices, ProjectIndices, backtraces::Backtraces, file_prefix,
-    includes::interface_includes, indices, number, optional_array, projects::Project,
+    includes::interface_includes, indices, installers, number, optional_array, projects::Project,
 };
 
 pub(super) struct TargetRef<'a> {
@@ -898,19 +896,19 @@ impl FileApi<'_, '_> {
                         })
                 });
         if !destinations.is_empty() || has_install_rule || has_bmi_install {
+            // The prefix is the final value in the directory of the target. A normal
+            // variable there overrides the cache entry.
+            let dir = raw.map_or(DirId::ROOT, |raw| raw.dir);
+            let prefix = installers::prefix_path(
+                self.model
+                    .definition(dir, b"CMAKE_INSTALL_PREFIX")
+                    .map_or(b"", |value| value.as_slice()),
+                || self.writer.host.env_get(b"HOME"),
+            );
             body.insert(
                 "install".into(),
                 object([
-                    (
-                        "prefix",
-                        object([(
-                            "path",
-                            Value::string(
-                                cache_value(self.model, b"CMAKE_INSTALL_PREFIX")
-                                    .unwrap_or(b"/usr/local"),
-                            ),
-                        )]),
-                    ),
+                    ("prefix", object([("path", Value::string(prefix))])),
                     ("destinations", array(destinations)),
                 ]),
             );

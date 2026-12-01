@@ -14,7 +14,7 @@ use wefti_resolve::usage::UsageResolver;
 use crate::GenError;
 
 use super::super::{
-    Bool, FileApi, Kind, Object, Value, array, cache_value, members, object, relative,
+    Bool, FileApi, Kind, Members, Object, Value, array, cache_value, members, object, relative,
 };
 use super::{
     ConfigIndices,
@@ -22,6 +22,9 @@ use super::{
     file_prefix, indices, installers, number, other_installers, relative_or_root,
     targets::{TargetIndexes, TargetRef},
 };
+
+#[cfg(test)]
+mod tests;
 
 type RulesByDir<'a> = BTreeMap<DirId, Vec<(usize, &'a InstallRule)>>;
 
@@ -234,19 +237,35 @@ impl FileApi<'_, '_> {
                 base.insert("isExcludeFromAll".into(), Bool(true));
             }
             let is_directory_rule = matches!(rule.kind, InstallKind::Directory(_));
+            // CMake writes the destination of an export installer without evaluation.
+            // The digest in the path of the export file uses the same text.
+            let is_export_rule = matches!(
+                rule.kind,
+                InstallKind::Export { .. } | InstallKind::PackageInfo(_)
+            );
             let evaluated_destination = rule
                 .options
                 .destination
                 .as_ref()
                 .map(|destination| {
-                    eval_install_genex(self.model, rule.dir, config, &rule.backtrace, destination)
-                        .map(|evaluated| {
-                            if is_directory_rule {
-                                cmake_style(&evaluated)
-                            } else {
-                                strip_trailing_slash(&evaluated)
-                            }
-                        })
+                    let text = if is_export_rule {
+                        Ok(destination.clone())
+                    } else {
+                        eval_install_genex(
+                            self.model,
+                            rule.dir,
+                            config,
+                            &rule.backtrace,
+                            destination,
+                        )
+                    };
+                    text.map(|text| {
+                        if is_directory_rule {
+                            cmake_style(&text)
+                        } else {
+                            strip_trailing_slash(&text)
+                        }
+                    })
                 })
                 .transpose()?;
             if let Some(destination) = &evaluated_destination {
@@ -282,10 +301,15 @@ impl FileApi<'_, '_> {
                             expanded_files.push(file.value.clone());
                         }
                     }
-                    if expanded_files.is_empty() {
+                    let directory = matches!(rule.kind, InstallKind::Directory(_));
+                    // With no source, `install(DIRECTORY)` makes the destination only,
+                    // and CMake writes one empty path. Sources that all evaluate to
+                    // nothing make no installer.
+                    if directory && files.iter().all(|file| file.value.is_empty()) {
+                        expanded_files.push(BString::default());
+                    } else if expanded_files.is_empty() {
                         continue;
                     }
-                    let directory = matches!(rule.kind, InstallKind::Directory(_));
                     let evaluated_rename = rule
                         .options
                         .rename
@@ -332,38 +356,29 @@ impl FileApi<'_, '_> {
                     "script"
                 }
                 InstallKind::Code(_) => "code",
-                // The codemodel has no installer type for CPS and SBOM files.
-                InstallKind::PackageInfo(_) | InstallKind::Sbom(_) => continue,
+                // CMake writes no installer type for an SBOM file.
+                InstallKind::Sbom(_) => continue,
                 InstallKind::Export { set, file, .. } => {
-                    base.insert("exportName".into(), Value::string(set.clone()));
                     let file = file
                         .clone()
                         .unwrap_or_else(|| format!("{set}.cmake").into());
                     let destination = evaluated_destination
                         .as_deref()
                         .map_or(b"".as_slice(), Vec::as_slice);
-                    let dir_rel = relative(&dir.binary_dir, self.build);
-                    base.insert(
-                        "paths".into(),
-                        array([Value::string(installers::export_path(
-                            &dir_rel,
-                            destination,
-                            &file,
-                        ))]),
-                    );
-                    if let Some(export) = self.model.exports.get(set) {
-                        base.insert(
-                            "exportTargets".into(),
-                            array(export.targets.iter().filter_map(|id| targets.get(id)).map(
-                                |target| {
-                                    object([
-                                        ("id", Value::string(target.id.as_str())),
-                                        ("index", number(target.index)),
-                                    ])
-                                },
-                            )),
-                        );
-                    }
+                    self.export_members(&mut base, dir, set, destination, &file, targets);
+                    "export"
+                }
+                InstallKind::PackageInfo(spec) => {
+                    let file = wefti_cps::naming::package_file_name(
+                        &spec.package,
+                        spec.appendix.as_ref().map(|name| name.as_slice()),
+                        spec.lower_case_file,
+                    )
+                    .map_err(crate::export::cps::cps_error)?;
+                    let destination = evaluated_destination
+                        .as_deref()
+                        .map_or(b"".as_slice(), Vec::as_slice);
+                    self.export_members(&mut base, dir, &spec.export, destination, &file, targets);
                     "export"
                 }
             };
@@ -395,6 +410,46 @@ impl FileApi<'_, '_> {
             ("installers", array(installers)),
             ("backtraceGraph", graph.into_json()),
         ]))
+    }
+
+    /// Add the members that the export installers of `install(EXPORT)` and
+    /// `install(PACKAGE_INFO)` share.
+    fn export_members(
+        &self,
+        row: &mut Members,
+        dir: &Directory,
+        set: &BString,
+        destination: &[u8],
+        file: &BString,
+        targets: &BTreeMap<TargetId, TargetRef<'_>>,
+    ) {
+        row.insert("exportName".into(), Value::string(set.clone()));
+        let dir_rel = relative(&dir.binary_dir, self.build);
+        row.insert(
+            "paths".into(),
+            array([Value::string(installers::export_path(
+                &dir_rel,
+                destination,
+                file,
+            ))]),
+        );
+        if let Some(export) = self.model.exports.get(set) {
+            row.insert(
+                "exportTargets".into(),
+                array(
+                    export
+                        .targets
+                        .iter()
+                        .filter_map(|id| targets.get(id))
+                        .map(|target| {
+                            object([
+                                ("id", Value::string(target.id.as_str())),
+                                ("index", number(target.index)),
+                            ])
+                        }),
+                ),
+            );
+        }
     }
 }
 

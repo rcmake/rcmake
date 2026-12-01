@@ -39,12 +39,29 @@ impl EdgePlan {
 
     pub(super) fn bind_command(&mut self, command: Vec<u8>, response: Option<Response>) {
         if let Some(response) = response {
-            self.rule = Cow::Borrowed(response.rule);
             self.bind(b"COMMAND", response.command);
-            self.bind(b"RSP_FILE", response.file);
-            self.bind(b"RSP_ARGS", response.contents);
+            self.bind_response(response.rule, response.file, response.contents);
         } else {
             self.bind(b"COMMAND", command);
+        }
+    }
+
+    /// Bind a response file. Without a response `rule`, keep the edge rule and
+    /// name the response file on the edge.
+    pub(super) fn bind_response(
+        &mut self,
+        rule: Option<&'static [u8]>,
+        file: BString,
+        contents: BString,
+    ) {
+        if let Some(rule) = rule {
+            self.rule = Cow::Borrowed(rule);
+            self.bind(b"RSP_FILE", file);
+            self.bind(b"RSP_ARGS", contents);
+        } else {
+            self.bind(b"RSP_FILE", file.clone());
+            self.bind(b"rspfile", file);
+            self.bind(b"rspfile_content", contents);
         }
     }
 

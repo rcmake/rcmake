@@ -18,6 +18,8 @@
 
 #![forbid(unsafe_code)]
 
+mod memo;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -32,6 +34,8 @@ use wefti_json::{
 };
 use wefti_model::Cache;
 use wefti_store::Digest;
+
+pub(crate) use memo::DigestMemo;
 
 /// Path of the receipt relative to the build directory.
 pub(crate) const RECEIPT: &str = "CMakeFiles/wefti/toolchain-inputs-v1.json";
@@ -452,50 +456,6 @@ fn compiler_file_values(text: &[u8]) -> BTreeMap<BString, BString> {
     values
 }
 
-/// File identity that decides whether a saved digest is still valid.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct FileIdentity {
-    len: u64,
-    mtime: (i64, u32),
-    dev: u64,
-    ino: u64,
-}
-
-/// Digests of tool files, reused while the file identity stays the same.
-///
-/// One configure uses one memo for its checks before and after generation, so a
-/// large compiler is hashed once. A digest is reused only when the length, the
-/// modification time, the device, and the inode still match.
-#[derive(Default)]
-pub(crate) struct DigestMemo(RefCell<BTreeMap<PathBuf, (FileIdentity, Option<Digest>)>>);
-
-impl DigestMemo {
-    fn digest(&self, host: &dyn Host, file: &Path) -> Option<Digest> {
-        let identity = host
-            .metadata(file, Follow::Yes)
-            .ok()
-            .map(|meta| FileIdentity {
-                len: meta.len,
-                mtime: (meta.mtime.secs, meta.mtime.nanos),
-                dev: meta.dev,
-                ino: meta.ino,
-            });
-        if let Some(identity) = identity
-            && let Some((saved, digest)) = self.0.borrow().get(file)
-            && *saved == identity
-        {
-            return *digest;
-        }
-        let digest = wefti_store::file_digest(host, file).ok();
-        if let Some(identity) = identity {
-            self.0
-                .borrow_mut()
-                .insert(file.to_owned(), (identity, digest));
-        }
-        digest
-    }
-}
-
 /// How a relative tool path from the cache is found.
 #[derive(Clone, Copy)]
 enum Lookup<'a> {
@@ -879,7 +839,8 @@ pub(crate) struct Tracker {
     fresh: Cell<bool>,
     pending: RefCell<Option<Receipt>>,
     finished: Cell<bool>,
-    /// Tool digests shared by [`Self::check`] and [`Self::generated`].
+    /// Tool digests shared by [`Self::check`], [`Self::generated`], and later
+    /// configures.
     memo: DigestMemo,
 }
 
@@ -909,6 +870,11 @@ impl Tracker {
             .as_deref()
             .map(|host| clear_identifications(host, bin))
             .unwrap_or_default();
+        // Load before a cache cleanup can remove `CMakeFiles`.
+        let memo = host
+            .as_deref()
+            .map(|host| DigestMemo::load(host, bin))
+            .unwrap_or_default();
         Self {
             finished: Cell::new(host.is_none()),
             host,
@@ -920,7 +886,7 @@ impl Tracker {
             warned: RefCell::new(BTreeSet::new()),
             fresh: Cell::new(false),
             pending: RefCell::new(None),
-            memo: DigestMemo::default(),
+            memo,
         }
     }
 
@@ -1022,6 +988,9 @@ impl Tracker {
             return;
         }
         let pending = self.pending.borrow_mut().take();
+        if success {
+            self.memo.save(host, &self.bin);
+        }
         let file = receipt_path(&self.bin);
         let (bytes, action) = match (success, pending) {
             (true, Some(receipt)) => {

@@ -1,14 +1,16 @@
-# Contributing to wefti
+# Contributing to Wefti
 
-Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the crate structure and data flow.
+Thank you for helping. Bug reports, tests, docs, and code are all welcome.
 
 ## Goal of the project
 
-`wefti` must behave the way CMake 4.5.1 behaves. The official CMake 4.5.1 binary is the reference oracle. Whenever `wefti` and CMake 4.5.1 give different results, `wefti` has the bug, unless CMake 4.5.1 itself is nondeterministic or crashes.
+Wefti must behave like CMake 4.5.1. We test it against the official CMake 4.5.1 binary, which we call the oracle. When the two give different results, Wefti has the bug, unless CMake itself gives random results or crashes.
+
+[Architecture](docs/ARCHITECTURE.md) explains the crates and how data moves between them.
 
 ## Set up
 
-1. Install the Rust toolchain pinned in `rust-toolchain.toml`, which is Rust 1.99.1 with `rustfmt` and `clippy`. `rustup` installs it automatically when you run a Cargo command in the repository.
+1. Use the Rust toolchain in `rust-toolchain.toml`, which is Rust 1.99.1 with `rustfmt` and `clippy`. `rustup` installs it when you first run a Cargo command in the repository.
 2. Install Python 3.11 or later for the scripts in `tools/`.
 3. Install Ninja to run the generator and corpus tests.
 4. Load the environment in each new shell.
@@ -23,9 +25,9 @@ Read [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the crate structure and 
    scripts/fetch-oracle.sh
    ```
 
-`env/env.sh` exports `WEFTI_ORACLE_CMAKE`, `WEFTI_ORACLE_SRC`, and the other oracle variables. It also sets default limits of 2 Cargo build jobs and 3 test threads so builds stay within memory on smaller machines. If your machine has more RAM, export higher `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS` values before sourcing `env/env.sh`.
+`env/env.sh` sets `WEFTI_ORACLE_CMAKE`, `WEFTI_ORACLE_SRC`, and the other oracle variables. It also limits Cargo to 2 build jobs and 3 test threads, so builds fit in the memory of a smaller computer. If you have more RAM, set higher `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS` values before you load `env/env.sh`.
 
-## First contribution in 2 minutes
+## Your first change
 
 Complete [Set up](#set-up) first.
 
@@ -38,7 +40,7 @@ Complete [Set up](#set-up) first.
 
    This writes the staged tree into `target/stage`, where `target/stage/bin/cmake` links to `wefti`.
 
-2. Run a single unit test by passing its crate name to `-p` and part of the test name.
+2. Run one unit test. Pass the crate name to `-p`, then part of the test name.
 
    ```sh
    cargo test -p wefti-commands search_replace_and_join
@@ -50,7 +52,7 @@ Complete [Set up](#set-up) first.
    registry.add("cmake_path", path_cmd::run, flags);
    ```
 
-4. Compare a behavior directly against CMake 4.5.1 by running the same small script with both binaries and diffing their output.
+4. Compare a behavior with CMake 4.5.1. Run the same small script with both and compare the output.
 
    ```sh
    printf 'string(TOUPPER "abc" out)\nmessage(STATUS "${out}")\n' > probe.cmake
@@ -79,7 +81,7 @@ Complete [Set up](#set-up) first.
 
 ## Independent implementation and licensing rules
 
-- Write all Rust code in `crates/` and `tools/` from scratch. Never copy, translate, or adapt CMake C++ source code.
+- Write all code in `crates/` and `tools/` from scratch. Never copy, translate, or adapt CMake C++ source code.
 - You may read the CMake documentation and run the CMake 4.5.1 binary to observe exact behavior. Capture what you learn in a test rather than in copied code.
 - The CMake 4.5.1 files in `modules/cmake-4.5/` stay under `BSD-3-Clause`. Keep their original copyright headers intact.
 - Do not add files under GPL, LGPL, AGPL, MPL, or other copyleft licences.
@@ -93,7 +95,7 @@ The workspace sets `unsafe_code = "forbid"` and uses `#![forbid(unsafe_code)]` i
 
 ### Treat all input as untrusted
 
-`CMakeLists.txt` files, cache files, presets, environment variables, archives, and process output can contain arbitrary bytes. Follow these rules on every path that reads untrusted input.
+`CMakeLists.txt` files, cache files, presets, environment variables, archives, and process output can hold any bytes. Follow these rules wherever code reads them.
 
 - Return an error instead of calling `unwrap()`, `expect()`, `panic!()`, `todo!()`, or `unimplemented!()`.
 - Never index slices directly. Call `get()` and handle `None`.
@@ -104,7 +106,7 @@ Clippy catches these mistakes in library and binary code. Unit tests may use `un
 
 ### Use the `Host` trait for system access
 
-The evaluator, expression engines, presets loader, and generators must not call `std::fs`, `std::env`, `std::process`, or the system clock directly. Route all operating system access through the `wefti_host::Host` trait.
+The evaluator, expression engines, presets loader, and generators must not call `std::fs`, `std::env`, `std::process`, or the system clock. Go through the `wefti_host::Host` trait for all of these.
 
 | Need | `Host` method |
 | --- | --- |
@@ -127,7 +129,7 @@ Every public item needs a doc comment. The workspace sets `missing_docs = "warn"
 
 ## Quality gates
 
-Run these commands before opening a pull request.
+Run these commands before you open a pull request.
 
 ```sh
 source env/env.sh
@@ -173,7 +175,7 @@ scripts/stage.sh
 cargo run --bin wefti-harness -- --suite <name> --record
 ```
 
-Pass `--offline` to compare against the recorded baselines when the oracle is unavailable.
+If you do not have the oracle, pass `--offline` to compare with the recorded baselines.
 
 ## Add a dependency
 
@@ -210,7 +212,7 @@ test(presets): cover schema 13 include cycles
 
 ## Report a security problem
 
-`wefti` reads untrusted project files and archives. Do not open a public issue for a security problem. Follow [`SECURITY.md`](SECURITY.md) to report it privately.
+Please do not open a public issue for a security problem. [SECURITY.md](SECURITY.md) shows how to report it privately.
 
 ## Licence of contributions
 

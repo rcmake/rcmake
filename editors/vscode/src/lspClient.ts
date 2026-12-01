@@ -88,8 +88,12 @@ export class LspController {
       options: { cwd: paths.dirname(resolution.command) },
     };
     const clientOptions: LanguageClientOptions = {
-      documentSelector: [{ scheme: 'file', language: 'cmake' }],
-      initializationOptions: () => serverSettings(),
+      documentSelector: [
+        { scheme: 'file', language: 'cmake' },
+        { scheme: 'file', pattern: '**/{CMakePresets,CMakeUserPresets}.json' },
+      ],
+      // The server then registers its formatter for CMake files only, not for the JSON presets files.
+      initializationOptions: () => ({ ...serverSettings(), listfileFormattingOnly: true }),
       outputChannel: this.output,
       middleware: {
         // A `.cmake.in` template is not valid CMake before `configure_file` fills it.

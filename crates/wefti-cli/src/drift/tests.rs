@@ -541,19 +541,16 @@ fn a_relative_toolchain_file_uses_the_binary_then_the_source_directory() -> Test
 }
 
 #[test]
-fn digests_are_reused_only_while_the_file_identity_matches() -> TestResult {
+fn only_a_successful_configure_saves_the_tool_digests() -> TestResult {
     let tree = Tree::new()?;
-    let memo = DigestMemo::default();
-    let first = memo.digest(tree.host.as_ref(), &tree.cc).ok_or("digest")?;
-    let sentinel = Digest::from_bytes([9; 32]);
-    for (_, digest) in memo.0.borrow_mut().values_mut() {
-        *digest = Some(sentinel);
-    }
-    assert_eq!(memo.digest(tree.host.as_ref(), &tree.cc), Some(sentinel));
-    tree.host
-        .write(&tree.cc, b"a longer compiler", WriteMode::Truncate)?;
-    let changed = memo.digest(tree.host.as_ref(), &tree.cc).ok_or("digest")?;
-    assert_ne!(changed, sentinel);
-    assert_ne!(changed, first);
+    tree.host.sleep(std::time::Duration::from_secs(5));
+    let digests = tree.bin.join(path::to_native(memo::DIGESTS.as_bytes()));
+    let saved = || tree.host.metadata(&digests, Follow::No).is_ok();
+    tree.configure(&tree.cache(None), false, true, false, false);
+    tree.configure(&tree.cache(None), false, false, false, true);
+    tree.configure(&tree.cache(None), false, true, true, true);
+    assert!(!saved());
+    tree.configure(&tree.cache(None), false, true, false, true);
+    assert!(saved());
     Ok(())
 }

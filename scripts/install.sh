@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: install.sh [--version <v> | --from-source | --archive <path>] [--prefix <dir>] [--alias-cmake] [--force]
+Usage: install.sh [--version <v> | --from-source | --archive <path>] [--prefix <dir>] [--alias-cmake] [--force] [--wire-shell]
        install.sh --uninstall [--prefix <dir>]
 
 Install wefti, wefti-lsp, and wefti-verify into $PREFIX/bin, the bundled CMake 4.5.1
@@ -23,9 +23,14 @@ Options:
   --alias-cmake      Also create cmake, ctest, cpack, and ccmake links to wefti.
   --force            Allow replacement of unmarked share/cmake-4.5 data.
                      With --alias-cmake, also replace existing aliases.
+  --wire-shell       Set up your shell. For zsh, add a marked block to .zshrc
+                     that sets PATH and loads completions. For bash and fish,
+                     print the lines to add. Without this option, the installer
+                     does not edit shell files.
   --uninstall        Remove wefti, wefti-lsp, wefti-verify, the links to wefti,
                      managed share/cmake-4.5 data, share/doc/wefti, and the wefti
-                     completions and man page from $PREFIX.
+                     completions and man page from $PREFIX. Also remove the
+                     .zshrc block that --wire-shell added for $PREFIX.
   -h, --help         Show this help.
 
 Requirements: bash, python3, and curl (for release downloads).
@@ -44,6 +49,7 @@ prefix="${PREFIX:-$HOME/.local}"
 alias_cmake=false
 force=false
 uninstall=false
+wire_shell=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --from-source|--archive)
@@ -81,6 +87,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --alias-cmake) alias_cmake=true ;;
     --force) force=true ;;
+    --wire-shell) wire_shell=true ;;
     --uninstall) uninstall=true ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'Unknown option %s. Run install.sh --help.\n' "$1" >&2; exit 2 ;;
@@ -118,6 +125,119 @@ is_wefti_link() {
   [[ -L "$1" && "$(readlink "$1")" == wefti ]]
 }
 
+wire_begin='# >>> wefti >>>'
+wire_end='# <<< wefti <<<'
+
+# Quote a value so that a POSIX shell, zsh, or fish reads it as one literal word.
+shell_quote() {
+  printf "'"
+  printf '%s' "$1" | sed "s/'/'\\\\''/g"
+  printf "'"
+}
+
+# The absolute form of the prefix, which the .zshrc block records.
+absolute_prefix() {
+  (CDPATH='' cd "$1" 2>/dev/null && pwd) || printf '%s' "$1"
+}
+
+zshrc_path() {
+  printf '%s/.zshrc' "${ZDOTDIR:-$HOME}"
+}
+
+has_wefti_block() {
+  [[ -f "$1" ]] && grep -qxF "$wire_begin" "$1" && grep -qxF "$wire_end" "$1"
+}
+
+# Print a file without its marked block. A block with no end marker stays.
+without_wefti_block() {
+  awk -v begin="$wire_begin" -v end="$wire_end" '
+    !inside && $0 == begin { inside = 1; held = $0 ORS; next }
+    inside { held = held $0 ORS; if ($0 == end) { inside = 0; held = "" } next }
+    { print }
+    END { printf "%s", held }
+  ' "$1"
+}
+
+# Write through the existing file, so a symbolic link and its mode stay.
+remove_wefti_block() {
+  local rc="$1" kept
+  kept="$(without_wefti_block "$rc" && printf x)" || return 1
+  printf '%s' "${kept%x}" > "$rc"
+}
+
+wire_zsh() {
+  local root="$1" rc
+  rc="$(zshrc_path)"
+  mkdir -p "$(dirname "$rc")"
+  if has_wefti_block "$rc"; then
+    remove_wefti_block "$rc" || return 1
+  elif [[ -f "$rc" ]] && grep -qxF "$wire_begin" "$rc"; then
+    die "$rc has a wefti block without an end marker. Remove that block, then run the installer again."
+  fi
+  {
+    # Start on a new line if the file does not end with one.
+    if [[ -s "$rc" && -n "$(tail -c 1 "$rc")" ]]; then
+      printf '\n'
+    fi
+    printf '%s\n' "$wire_begin"
+    printf '# prefix: %s\n' "$root"
+    printf 'case ":$PATH:" in\n'
+    printf '  *:%s:*) ;;\n' "$(shell_quote "$root/bin")"
+    printf '  *) export PATH=%s:"$PATH" ;;\n' "$(shell_quote "$root/bin")"
+    printf 'esac\n'
+    if [[ -f "$root/share/zsh/site-functions/_wefti" ]]; then
+      printf 'fpath=(%s $fpath)\n' "$(shell_quote "$root/share/zsh/site-functions")"
+      printf 'if (( $+functions[compdef] )); then\n'
+      printf '  autoload -Uz _wefti && compdef _wefti wefti\n'
+      printf 'else\n'
+      printf '  autoload -Uz compinit && compinit\n'
+      printf 'fi\n'
+    fi
+    printf '%s\n' "$wire_end"
+  } >> "$rc" || return 1
+  printf '\nAdded the wefti block to %s. Open a new terminal to use it.\n' "$rc"
+}
+
+wire_current_shell() {
+  local root="$1" file
+  case "${SHELL:-}" in
+    */zsh|zsh)
+      wire_zsh "$root" || die "Installed wefti, but could not update $(zshrc_path)."
+      ;;
+    */bash|bash)
+      printf '\nAdd these lines to ~/.bashrc:\n'
+      printf '  export PATH=%s:"$PATH"\n' "$(shell_quote "$root/bin")"
+      file="$root/share/bash-completion/completions/wefti"
+      if [[ -f "$file" ]]; then
+        printf '  source %s\n' "$(shell_quote "$file")"
+      fi
+      ;;
+    */fish|fish)
+      printf '\nAdd these lines to ~/.config/fish/config.fish:\n'
+      printf '  fish_add_path %s\n' "$(shell_quote "$root/bin")"
+      file="$root/share/fish/vendor_completions.d/wefti.fish"
+      if [[ -f "$file" ]]; then
+        printf '  source %s\n' "$(shell_quote "$file")"
+      fi
+      ;;
+    *)
+      printf '\n--wire-shell supports zsh, bash, and fish. It changed no shell file.\n'
+      ;;
+  esac
+}
+
+unwire_zsh() {
+  local root="$1" rc
+  rc="$(zshrc_path)"
+  has_wefti_block "$rc" || return 0
+  if ! grep -qxF "# prefix: $root" "$rc"; then
+    printf 'Kept the wefti block in %s because it belongs to another prefix.\n' "$rc"
+    return 0
+  fi
+  remove_wefti_block "$rc" || die "Could not remove the wefti block from $rc."
+  printf 'Removed the wefti block from %s.\n' "$rc"
+}
+
 check_no_symlink_ancestors() {
   local root="${1%/}"
   local rel="$2"
@@ -147,7 +267,7 @@ check_under_real_prefix() {
 }
 
 if "$uninstall"; then
-  if [[ "$mode" != release || "$alias_cmake" == true || "$force" == true ]]; then
+  if [[ "$mode" != release || "$alias_cmake" == true || "$force" == true || "$wire_shell" == true ]]; then
     printf 'Use --uninstall with only an optional --prefix.\n' >&2
     exit 2
   fi
@@ -301,6 +421,7 @@ if "$uninstall"; then
     printf 'Removed:\n'
     printf '  %s\n' "${removed[@]}"
   fi
+  unwire_zsh "$(absolute_prefix "$prefix")"
   case "$(uname -s)" in
     Darwin) cache="$HOME/Library/Caches/wefti" ;;
     *) cache="${XDG_CACHE_HOME:-$HOME/.cache}/wefti" ;;
@@ -859,9 +980,14 @@ for entry in ${path_entries[@]+"${path_entries[@]}"}; do
     break
   fi
 done
+if "$wire_shell"; then
+  wire_current_shell "$(absolute_prefix "$prefix")"
+fi
 if ! "$on_path"; then
-  printf '\n%s is not on PATH. Add this line to your shell profile (for example ~/.bashrc or ~/.zshrc):\n' "$bin_dir"
-  printf '  export PATH="%s:$PATH"\n' "$bin_dir"
+  if ! "$wire_shell"; then
+    printf '\n%s is not on PATH. Add this line to your shell profile (for example ~/.bashrc or ~/.zshrc):\n' "$bin_dir"
+    printf '  export PATH="%s:$PATH"\n' "$bin_dir"
+  fi
 elif "$alias_cmake"; then
   first="$(command -v cmake || true)"
   if [[ -n "$first" && "$(cd "$(dirname "$first")" && pwd -P)" != "$bin_real" ]]; then

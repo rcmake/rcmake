@@ -1,6 +1,8 @@
 # Native developer tooling
 
-Invoking the binary as `wefti` unlocks opt-in diagnostic, formatting, linting, comparison, and verification commands. Compatibility mode (`cmake`, `ccmake`, `ctest`, `cpack`, or `WEFTI_ORACLE_MODE=1`) rejects these subcommands and flags and writes no native metadata files. Build-time regenerations of a native build directory preserve the native persona automatically.
+Call the program as `wefti` to get the commands that Wefti adds to CMake. These commands explain, compare, format, lint, and check your project. This is native mode.
+
+When you call it as `cmake`, `ccmake`, `ctest`, or `cpack`, or set `WEFTI_ORACLE_MODE=1`, it behaves like CMake 4.5.1. It then rejects the extra commands and flags and writes none of its own files. When a build of a native build directory runs configure again, it stays in native mode.
 
 ## Contents
 
@@ -16,18 +18,19 @@ Invoking the binary as `wefti` unlocks opt-in diagnostic, formatting, linting, c
 - [Profiling, hermetic audits, FetchContent lockfiles, and diagnostics](#profiling-hermetic-audits-fetchcontent-lockfiles-and-diagnostics)
 - [Language server](#language-server)
 - [VS Code and Zed extensions](#vs-code-and-zed-extensions)
+- [CI and pre-commit](#ci-and-pre-commit)
 - [Install channels and release targets](#install-channels-and-release-targets)
 - [Rust and WebAssembly API](#rust-and-webassembly-api)
 
 ## Provenance and inspection with `wefti explain`
 
-`wefti explain` evaluates a configured build directory in memory without spawning external processes or modifying files on disk. Pass `-B <build>` if the build directory is not the current directory, `--json` for structured `wefti-explain-v1` output, or `--color=auto`, `--color=always`, or `--color=never`.
+`wefti explain` answers questions about a configured build directory. It works in memory, starts no other program, and changes no file. Pass `-B <build>` when the build directory is not the current directory. Pass `--json` for `wefti-explain-v1` output, or `--color=auto`, `--color=always`, or `--color=never`.
 
 Use `wefti explain --targets -B build` to list project targets with their type and source directory. The command reads a current File API reply or evaluates the project in memory. Use `--config` to select a configuration, `--all` to include imported, utility, and synthetic targets, and `--json` for structured output.
 
 ### Target and variable provenance
 
-Query a target to trace where its compile options, preprocessor definitions, include directories, and link libraries originate across `PRIVATE`, `PUBLIC`, and `INTERFACE` usage chains. Query a variable to trace every write across listfiles, functions, macros, cache entries, and `-D` options. Narrow a target query with one typed filter (`--flag`, `--define`, `--include`, `--dep`, or `--filter`) and optional `--config <cfg>`.
+Ask about a target to see where its compile options, definitions, include directories, and libraries come from through `PRIVATE`, `PUBLIC`, and `INTERFACE` links. Ask about a variable to see every place that wrote it, including listfiles, functions, macros, cache entries, and `-D` options. Narrow a target query with one typed filter (`--flag`, `--define`, `--include`, `--dep`, or `--filter`) and optional `--config <cfg>`.
 
 ```sh
 wefti explain app -B build
@@ -42,7 +45,7 @@ Use `--flag=--sysroot=...` when a flag starts with `--`. Dependency path searche
 
 ### Package lookup diagnosis
 
-Inspect how `find_package()` resolved a dependency or why it rejected candidate config files.
+See how `find_package()` found a dependency, or why it rejected a config file.
 
 ```sh
 wefti explain --find OpenSSL -B build
@@ -53,7 +56,7 @@ When a fresh native trace exists at `CMakeFiles/wefti/find-trace.v1.json`, `weft
 
 ### Generator expression evaluation
 
-Evaluate an arbitrary generator expression or a target property against a configured build directory and inspect each intermediate step.
+Evaluate a generator expression or a target property and see each step.
 
 ```sh
 wefti explain --eval '$<$<CONFIG:Debug>:-DTRACE>' -B build --config Debug
@@ -64,13 +67,13 @@ Wrap expressions in single quotes so the shell does not expand `$<`, or pass `@<
 
 ## Inspect presets and unused definitions
 
-Run `wefti preset show <name> -S .` to inspect a preset without configuring the project. It resolves includes, inheritance, macros, and conditions. The output hides sensitive environment and cache values by default. Use `--json` for structured output.
+Run `wefti preset show <name> -S .` to see a preset without configuring the project. It resolves includes, inheritance, macros, and conditions, and it hides sensitive environment and cache values by default. Use `--json` for JSON output.
 
-During native configure, an unused `-D` definition can get a spelling hint when the name has one close match. Compatibility mode uses the CMake 4.5.1 diagnostic.
+In a native configure, an unused `-D` definition can get a spelling hint when its name has one close match. Compatibility mode prints the CMake 4.5.1 message.
 
 ## Build tree comparison with `wefti diff-config`
 
-`wefti diff-config` compares two configured build directories produced by either `wefti` or official `cmake` without invoking `cmake`. It reads CMake File API replies, `CMakeCache.txt`, `compile_commands.json`, and saved native find traces.
+`wefti diff-config` compares two configured build directories. Each one can come from Wefti or from official CMake, and the command never runs `cmake`. It reads CMake File API replies, `CMakeCache.txt`, `compile_commands.json`, and saved native find traces.
 
 ```sh
 wefti diff-config build-main build-pr
@@ -92,7 +95,7 @@ wefti diff-config --prepare build-main build-pr
 
 ## Unused packages, links, and variables with `wefti unused`
 
-`wefti unused` configures the project again in memory and reports what the project declares but does not use. It writes no files to the build tree and starts no subprocesses. It reads `CMakeCache.txt` from `-B <build>` (default: the current directory), or evaluates `-S <source>` when the build directory has no cache.
+`wefti unused` configures the project again in memory and reports what the project declares but does not use. It writes no files to the build tree and starts no other programs. It reads `CMakeCache.txt` from `-B <build>`, which defaults to the current directory. When the build directory has no cache, it evaluates `-S <source>`.
 
 ```sh
 wefti unused -B build
@@ -127,17 +130,17 @@ wefti graph -B build --highlight-public-bloat --check-headers
 - **Formats.** `--format tree` (default), `dot` (Graphviz), `mermaid`, or `json` (schema `wefti-graph-v1`). Use `-o <file>` to write to a file.
 - **Selection.** `--target <name>` shows one target and its dependencies, and `--reverse` shows its dependents instead. `--depth <N>` limits the levels, `--config <cfg>` selects a configuration, and `--no-external` omits `IMPORTED` targets and external libraries.
 - **Cycle detection.** The command finds cycles with Tarjan's algorithm and marks each cycle as legal or illegal. CMake accepts only link cycles of static libraries, and a cycle that contains an `add_dependencies()` edge is always illegal. `--cycles-only` shows only the targets in cycles.
-- **`PUBLIC` bloat analysis.** `--highlight-public-bloat` marks `PUBLIC` links that could be `PRIVATE`: a `PUBLIC` link on an executable without `ENABLE_EXPORTS`, a library with no consumers that no export set contains, and an edge with a high transitive fanout. `--check-headers` also reads public headers and marks a `PUBLIC` link when no public header includes a header of the dependency.
+- **Links that could be `PRIVATE`.** `--highlight-public-bloat` marks three cases. They are a `PUBLIC` link on an executable without `ENABLE_EXPORTS`, a library that has no consumers and is in no export set, and a link that spreads to many other targets. `--check-headers` also reads public headers and marks a `PUBLIC` link when no public header includes a header of the dependency.
 
 The command reads at most 50,000 nodes and 500,000 edges. It exits with code 0 when it writes the graph, code 1 when the configure fails or the target or configuration is unknown, and code 2 on invalid arguments or a missing build or source directory.
 
 ## Lossless formatting and static linting
 
-`wefti fmt` and `wefti lint` share one concrete-syntax parser, discovery engine, and `.wefti.toml` configuration with `wefti-lsp`. Recursive discovery skips `.git`, `.hg`, `.svn`, `.bzr`, `CMakeFiles`, `Testing`, nested build trees, AppleDouble `._*` files, symbolic links, and project `exclude` patterns.
+`wefti fmt`, `wefti lint`, and `wefti-lsp` share one parser, one file search, and one `.wefti.toml` file. The file search skips `.git`, `.hg`, `.svn`, `.bzr`, `CMakeFiles`, `Testing`, nested build trees, AppleDouble `._*` files, symbolic links, and project `exclude` patterns.
 
 ### Formatting with `wefti fmt`
 
-`wefti fmt` edits only whitespace and optional ASCII command identifier case. Before writing any file, an independent verifier confirms AST equivalence, unchanged protected tokens, and preserved comment attachment. In-place formatting refuses to overwrite direct symbolic link operands.
+`wefti fmt` changes only whitespace and, if you ask, the letter case of command names. Before it writes a file, a second check confirms that the syntax tree, the protected text, and the comment positions did not change. It refuses to overwrite a symbolic link that you name directly.
 
 ```sh
 wefti fmt                         # format project in place
@@ -175,7 +178,7 @@ wefti lint --deny-warnings --sarif > wefti-lint.sarif
 
 ### Automatic fixes with `wefti lint --fix`
 
-`wefti lint` applies fixes as byte edits on the concrete syntax tree, so comments and formatting outside each edit stay the same. `wefti-lsp` offers the same edits as quick fixes.
+`wefti lint` changes only the bytes of each fix, so your comments and formatting stay the same. `wefti-lsp` offers the same edits as quick fixes.
 
 ```sh
 wefti lint --fix                   # apply safe fixes in place, then report what remains
@@ -219,50 +222,56 @@ sync_compile_commands = false   # see "Language server"
 
 ## Side-by-side parity checks with `wefti verify`
 
-`wefti verify` tests whether `wefti` matches an upstream CMake 4.5.1 installation on your project without modifying your working directory.
+`wefti verify` checks that Wefti and your CMake 4.5.1 give the same result on your project. It does not change your working directory.
 
 ```sh
 wefti verify --oracle /path/to/cmake-4.5.1 -- -S . -G Ninja
 wefti verify --timeout 300 --json -- -S . -G Ninja -DCMAKE_BUILD_TYPE=Release
 ```
 
-To preserve the clean-room runtime boundary, `wefti` itself never discovers or executes upstream `cmake`. Instead, `wefti verify` validates configure arguments and passes a typed request to the isolated sibling binary `wefti-verify`. That companion binary resolves `--oracle` (falling back to `WEFTI_ORACLE_CMAKE` strictly inside `wefti-verify`), stages clean copies of the source tree into a private scratch directory, configures with both engines under a shared deadline (`--timeout` or `WEFTI_VERIFY_TIMEOUT`, default 600 seconds), and compares configure status, File API codemodel, `CMakeCache.txt`, `compile_commands.json`, and Ninja dry-run output.
+Wefti itself never looks for or runs upstream `cmake`. Instead, `wefti verify` checks your arguments and hands the work to a separate program, `wefti-verify`.
+
+1. It finds the CMake binary from `--oracle`, or from `WEFTI_ORACLE_CMAKE`, which only `wefti-verify` reads.
+2. It copies your source tree into a private temporary directory.
+3. It configures with both tools under one time limit, set by `--timeout` or `WEFTI_VERIFY_TIMEOUT` (default 600 seconds).
+4. It compares the configure status, File API codemodel, `CMakeCache.txt`, `compile_commands.json`, and the Ninja dry run.
 
 `wefti verify` exits with code 0 on full parity, code 1 when differences appear, and code 2 on invalid arguments, missing `wefti-verify`, unsupported oracle versions, matched configure failures, or incomplete evidence.
 
 ## Multi-configuration compile databases
 
-Upstream CMake exports a single `compile_commands.json` only for Makefile and Ninja generators (`Ninja` and `Ninja Multi-Config`), omitting `Xcode`, `Visual Studio`, and per-configuration split databases. In native mode, passing `--export-compile-commands` or setting `CMAKE_EXPORT_COMPILE_COMMANDS=ON` generates per-configuration compile databases across `Ninja Multi-Config`, `Xcode`, and `Visual Studio`.
+CMake writes one `compile_commands.json`, and only for Makefile and Ninja generators. In native mode, Wefti writes one for each configuration, for `Ninja Multi-Config`, `Xcode`, and `Visual Studio`. Pass `--export-compile-commands` or set `CMAKE_EXPORT_COMPILE_COMMANDS=ON`.
 
 ```sh
 wefti -S . -B build -G "Ninja Multi-Config" --export-compile-commands
 ```
 
-`wefti` writes one `compile_commands_<Config>.json` file per configuration alongside a root `compile_commands.json` matching the default configuration. It records owned file digests in `CMakeFiles/wefti/compile-commands-v1.json` under a lock so externally edited files are never overwritten or deleted. Compatibility mode stays identical to CMake 4.5.1 and omits these native files.
+You get one `compile_commands_<Config>.json` for each configuration, plus a `compile_commands.json` for the default one. Wefti records what it wrote in `CMakeFiles/wefti/compile-commands-v1.json`, so it never overwrites or deletes a file that you edited. Compatibility mode writes none of these extra files.
 
 ## Interactive cache editor and DAP debugger
 
 ### Terminal cache editor (`ccmake`)
 
-On macOS, Linux, and Windows, `ccmake` (or `wefti ccmake`) launches a clean-room safe-Rust terminal cache editor with no `ncurses` dependency. It runs configure (`c`) and generate (`g`) in separate phases over a retained in-process configure session, captures child output in a bounded scrollback buffer, and restores terminal raw mode on exit. See [docs/man/ccmake.1](man/ccmake.1) for all options and key bindings.
+Run `ccmake` or `wefti ccmake` to edit the cache in your terminal. It works on macOS, Linux, and Windows and needs no `ncurses`. Press `c` to configure and `g` to generate. Output from child programs stays in a scrollback buffer, and your terminal settings come back when you quit. The [ccmake manual](man/ccmake.1) lists every option and key.
 
 ### Debug Adapter Protocol server (`--debugger`)
 
-Use `--debugger --debugger-pipe=<path>` to start a CMake 4.5.1 Debug Adapter Protocol server for configure runs and `-P` scripts. Use a Unix domain socket path on macOS and Linux or `\\.\pipe\<name>` on Windows. Pass `--debugger-dap-log=<file>` to record protocol messages. `-E capabilities` reports `"debugger": true` on these platforms. The debugger disables incremental replay so breakpoints pause live execution.
+Pass `--debugger --debugger-pipe=<path>` to debug a configure run or a `-P` script from your IDE. The server speaks the Debug Adapter Protocol, as CMake 4.5.1 does. The path is a Unix socket on macOS and Linux, or `\\.\pipe\<name>` on Windows. Pass `--debugger-dap-log=<file>` to record the messages. `-E capabilities` reports `"debugger": true` on these systems. The debugger turns off incremental replay, so breakpoints stop real execution.
 
 ## Profiling, hermetic audits, FetchContent lockfiles, and diagnostics
 
-- **Configure profiling (`--profile[=<dir>]`).** Writes `trace.json`, `stacks.folded`, and an interactive `flamegraph.html` into `<dir>` (default `<build>/wefti-profile`) while archiving each run under `run-<id>/`.
-- **Rich terminal diagnostics (`--diagnostics=rich` or `--diagnostics=cmake`).** Defaults to `rich` on a terminal in native mode, rendering source spans and suggested fixes, and falls back to `cmake` format when stderr is redirected.
-- **Hermetic input auditing (`--hermetic=warn` or `--hermetic=strict`).** Reports or rejects undeclared environment reads, file reads outside project and tool roots, child processes, and network access. Configure allowlists with `WEFTI_HERMETIC_ALLOW_ENV`, `WEFTI_HERMETIC_ALLOW_PATHS`, and `WEFTI_HERMETIC_ALLOW_PROGRAMS`.
-- **FetchContent lockfiles (`--fetch-lock=off`, `auto`, `update`, or `frozen`).** Pins archive hashes and Git commits in `wefti-fetch.lock`. In native online mode, prefetch can download already-declared pinned sources ahead of `FetchContent_MakeAvailable()`.
-- **Cache sharing and drift checks.** Use `wefti cache export` and `wefti cache import` to share compiler probes across CI runners, and `wefti doctor -B <dir>` to detect stale `CMakeCache.txt` drift without running compilers. See [docs/CACHING.md](CACHING.md) for both workflows.
+- **Configure profiling (`--profile[=<dir>]`).** Writes `trace.json`, `stacks.folded`, and an interactive `flamegraph.html` into `<dir>`, which defaults to `<build>/wefti-profile`. Each run is also kept under `run-<id>/`.
+- **Rich errors (`--diagnostics=rich` or `--diagnostics=cmake`).** In native mode on a terminal, the default is `rich`, which points at the source line and suggests fixes. When you redirect error output, you get the `cmake` format.
+- **Hermetic checks (`--hermetic=warn` or `--hermetic=strict`).** Reports or rejects environment reads you did not declare, file reads outside the project and tool directories, child processes, and network access. Allow specific ones with `WEFTI_HERMETIC_ALLOW_ENV`, `WEFTI_HERMETIC_ALLOW_PATHS`, and `WEFTI_HERMETIC_ALLOW_PROGRAMS`.
+- **FetchContent lockfiles (`--fetch-lock=off`, `auto`, `update`, or `frozen`).** Pins archive hashes and Git commits in `wefti-fetch.lock`. When online, Wefti can download pinned sources before `FetchContent_MakeAvailable()` asks for them.
+- **Cache sharing and drift checks.** `wefti cache export` and `wefti cache import` share compiler check results between CI runners. `wefti doctor -B <dir>` finds a stale `CMakeCache.txt` without running a compiler. See [Caching](CACHING.md).
 
 ## Language server
 
-Run the language server as `wefti-lsp` or `wefti lsp` over stdio. Release binaries include the evaluated mode, which configures the project in memory over unsaved editor buffers. A standalone build needs `cargo build --release -p wefti-lsp --features eval,stdio`. See [crates/wefti-lsp/README.md](../crates/wefti-lsp/README.md) for VS Code, Neovim, Helix, Zed, Emacs, and CLion setup.
+Run `wefti-lsp` or `wefti lsp`. It talks to your editor over standard input and output. Release builds can configure your project in memory, including changes you have not saved. If you build the server alone, use `cargo build --release -p wefti-lsp --features eval,stdio`. The [editor guide](../editors/README.md) shows how to set up your editor, and the [server guide](../crates/wefti-lsp/README.md) lists every setting.
 
-- **Syntax features.** Completion, go to definition, document symbols, semantic tokens, and lossless formatting with the `wefti fmt` engine and the `[fmt]` settings of `.wefti.toml`.
+- **Editing.** Completion, go to definition, document symbols, semantic tokens, and formatting that follows `wefti fmt` and the `[fmt]` settings.
+- **Completion.** Installed packages inside `find_package()`, targets inside `target_link_libraries()`, and keys, preset names, and macros in `CMakePresets.json` and `CMakeUserPresets.json`.
 - **Lint diagnostics and quick fixes.** All 12 `wefti lint` rules. Each automatic fix is a `quickfix` code action, and `safe` fixes are marked as the preferred action.
 - **Evaluated hover.** Hover shows the evaluated value of a variable or cache variable. On a target, hover lists the resolved usage requirements, with a note for each entry that tells where it comes from (direct or through a transitive link).
 - **Dead-branch dimming.** Hint diagnostics with the code `inactive-branch` and `DiagnosticTag.Unnecessary`, and the `inactive` semantic token modifier, dim `if()` branches that did not run in the current configuration.
@@ -270,7 +279,7 @@ Run the language server as `wefti-lsp` or `wefti lsp` over stdio. Release binari
 - **`compile_commands.json` sync on save.** After you save a listfile, the server writes `<build>/compile_commands.json` from the in-memory configure result, so `clangd` and other C and C++ servers see new sources and flags. The server waits 500 ms after the last save and writes only when the evaluation is valid and the content changed.
 - **`.cmake.in` templates.** In `*.cmake.in` files, the server replaces `@NAME@` placeholders at command position (for example `@PACKAGE_INIT@`) with spaces of the same length before it parses. Thus diagnostics and positions stay correct.
 
-The server selects a build directory in this order:
+The server picks a build directory in this order.
 
 1. The client settings `buildDirectory` and `configurePreset`.
 2. The `[lsp]` table of `.wefti.toml` (`build_dir` and `preset`).
@@ -278,16 +287,26 @@ The server selects a build directory in this order:
 4. A configured `build`, `out/build/*`, or `cmake-build-*` directory whose cache names the workspace as `CMAKE_HOME_DIRECTORY` (the newest cache wins).
 5. `<workspace>/.wefti-lsp` with an empty cache.
 
-Client settings come as a flat object or under an `wefti` member: `buildDirectory`, `configurePreset`, `dimInactiveBranches`, and `syncCompileCommandsOnSave`. A client setting has priority over the matching `[lsp]` key. Dimming is on by default. The `compile_commands.json` sync runs when the build directory is configured for the workspace and the setting is not `false`, and one of these is true: the setting is `true`, the cache sets `CMAKE_EXPORT_COMPILE_COMMANDS` to a true value, or the file already exists.
+The client settings are `buildDirectory`, `configurePreset`, `dimInactiveBranches`, and `syncCompileCommandsOnSave`. Send them as a flat object or under a `wefti` member. A client setting wins over the matching `[lsp]` key. Dimming is on by default.
+
+The `compile_commands.json` sync needs a build directory that is configured for the workspace, and the setting must not be `false`. One of these must also be true.
+
+- The setting is `true`.
+- The cache sets `CMAKE_EXPORT_COMPILE_COMMANDS` to a true value.
+- The file already exists.
 
 ## VS Code and Zed extensions
 
-The repository contains two first-party editor extensions. Both find `wefti-lsp` without configuration (ADR-058).
+The repository has two editor extensions. Both find `wefti-lsp` without any settings (ADR-058).
 
-- **VS Code, Cursor, and Windsurf (`editors/vscode/`).** Highlighting for `CMakeLists.txt`, `*.cmake`, and `*.cmake.in`, all `wefti-lsp` features, the default CMake formatter, and breakpoints for configure runs and `-P` scripts through the `wefti` debugger. The commands `wefti.restartLsp`, `wefti.selectPreset`, and `wefti.syncCompileCommands` restart the server, select a configure preset, and refresh `compile_commands.json`. Settings are `wefti.lspPath`, `wefti.executablePath`, `wefti.buildDirectory`, `wefti.configurePreset`, `wefti.dimInactiveBranches`, and `wefti.syncCompileCommandsOnSave`. Build the package with `npm install && npm run package` in `editors/vscode`. See [editors/vscode/README.md](../editors/vscode/README.md).
-- **Zed (`editors/zed/`).** Tree-sitter highlighting, bracket matching, indentation, outline, and `wefti-lsp`. The extension uses `lsp.wefti-lsp.binary.path`, then `wefti-lsp` on `PATH`, then `wefti lsp --stdio`, and then downloads the latest GitHub release. Install it with `zed: install dev extension` on the `editors/zed` directory. See [editors/zed/README.md](../editors/zed/README.md).
+- **VS Code, Cursor, and Windsurf (`editors/vscode/`).** Syntax highlighting for `CMakeLists.txt`, `*.cmake`, and `*.cmake.in`, all `wefti-lsp` features, the default CMake formatter, and breakpoints for configure runs and `-P` scripts through the `wefti` debugger. Use `wefti.restartLsp` to restart the server, `wefti.selectPreset` to pick a configure preset, and `wefti.syncCompileCommands` to refresh `compile_commands.json`. Settings are `wefti.lspPath`, `wefti.executablePath`, `wefti.buildDirectory`, `wefti.configurePreset`, `wefti.dimInactiveBranches`, and `wefti.syncCompileCommandsOnSave`. Build the package with `npm install && npm run package` in `editors/vscode`. See [editors/vscode/README.md](../editors/vscode/README.md).
+- **Zed (`editors/zed/`).** Tree-sitter highlighting, bracket matching, indentation, outline, and `wefti-lsp`. To find the server, it tries `lsp.wefti-lsp.binary.path`, then `wefti-lsp` on `PATH`, then `wefti lsp --stdio`, and last it downloads the latest GitHub release. Install it with `zed: install dev extension` on the `editors/zed` directory. See [editors/zed/README.md](../editors/zed/README.md).
 
-Disable other CMake language extensions in the same workspace to prevent duplicate results.
+Turn off other CMake language extensions in the same workspace, so you do not see each result twice. For other editors, see the [editor guide](../editors/README.md).
+
+## CI and pre-commit
+
+The [`setup-wefti`](../actions/setup-wefti/README.md) GitHub Action installs Wefti and keeps its cache between jobs. [pre-commit](https://pre-commit.com) users get the `wefti-fmt`, `wefti-fmt-fix`, and `wefti-lint` hooks, shown in the [editor guide](../editors/README.md#pre-commit). Both arrive with version 0.3.1.
 
 ## Install channels and release targets
 
@@ -302,13 +321,13 @@ From version 0.3.0, each release has six archives (ADR-059). Releases up to 0.2.
 | Windows x64 | `x86_64-pc-windows-msvc` |
 | Windows ARM64 | `aarch64-pc-windows-msvc` |
 
-- **Install scripts.** `scripts/install.sh` (Linux and macOS) and `scripts/install.ps1` (Windows) select the archive for the host and check SHA-256 sums.
+- **Install scripts.** `scripts/install.sh` (Linux and macOS) and `scripts/install.ps1` (Windows) pick the archive for your computer and check its SHA-256 digest. `--wire-shell` and `-WireShell` also set up your shell.
 - **Homebrew, Scoop, and WinGet.** `brew install wefti/tap/wefti`, `scoop bucket add wefti https://github.com/wefti/scoop-bucket` then `scoop install wefti/wefti`, or `winget install Wefti.Wefti`. These packages put only `wefti`, `wefti-lsp`, and `wefti-verify` on `PATH`, so they do not conflict with an installed CMake.
 - **Nix.** The root `flake.nix` builds from source for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, and `aarch64-darwin`. Run `nix profile install github:wefti/wefti` for the `wefti` commands, `nix profile install github:wefti/wefti#wefti-dropin` to also get `cmake`, `ctest`, `cpack`, and `ccmake`, or `nix develop github:wefti/wefti` for a development shell.
-- **`cargo-binstall`.** Run `cargo binstall --git https://github.com/wefti/wefti wefti-cli`. This installs only the `wefti` executable without the bundled CMake data, so `wefti` cannot configure a project until you set `WEFTI_VENDORED_DATA_ROOT` to the `share/cmake-4.5` directory of a release archive.
+- **`cargo-binstall`.** Run `cargo binstall --git https://github.com/wefti/wefti wefti-cli`. This installs only the `wefti` program. Before you configure a project, set `WEFTI_VENDORED_DATA_ROOT` to the `share/cmake-4.5` directory of a release archive.
 
-See the [package manager guide](../packaging/README.md) for details.
+See [Packaging](../packaging/README.md) for details, including Python wheels.
 
 ## Rust and WebAssembly API
 
-`wefti-api` runs configure and `explain` in process over `wefti_host::Host` and compiles to `wasm32-unknown-unknown` and `wasm32-wasip1` with `default-features = false`. See [crates/wefti-api/README.md](../crates/wefti-api/README.md).
+`wefti-api` runs configure and `explain` inside your own Rust program through the `wefti_host::Host` trait. It builds for `wasm32-unknown-unknown` and `wasm32-wasip1` with `default-features = false`. See [wefti-api](../crates/wefti-api/README.md).

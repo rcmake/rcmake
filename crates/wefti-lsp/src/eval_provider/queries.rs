@@ -13,13 +13,13 @@ use wefti_host::{
     path::{from_native_cmake, to_native},
 };
 use wefti_json::Value;
-use wefti_model::DirId;
+use wefti_model::{DirId, TargetOrigin};
 use wefti_resolve::usage::{ObjectPaths, UsageResolver};
 use wefti_syntax::{ArgKind, Argument, CommandInvocation};
 
 use crate::{
-    Position, PositionEncoding, SemanticContext, SemanticDefinition, SemanticLocation,
-    SemanticResult,
+    LinkTarget, LinkTargets, PackageHints, Position, PositionEncoding, SemanticContext,
+    SemanticDefinition, SemanticLocation, SemanticResult,
     analysis::Document,
     catalog::escape_markdown,
     expression::{self, Kind as ExprKind},
@@ -38,6 +38,8 @@ use super::{
 
 const MAX_DEFINITIONS: usize = 32;
 const MAX_COMPLETIONS: usize = 256;
+const MAX_LINK_TARGETS: usize = 4096;
+const MAX_HINT_DIRECTORIES: usize = 256;
 const MAX_HOVER_BYTES: usize = 8192;
 
 type HoverText = (String, Option<i64>);
@@ -345,6 +347,45 @@ impl EvalSemanticProvider {
         items
     }
 
+    /// Get the targets that a link item can name, from the last good snapshot.
+    ///
+    /// The snapshot can be older than the buffer, because the user is typing.
+    pub(super) fn evaluated_link_targets(
+        &self,
+        context: &SemanticContext<'_>,
+    ) -> Option<LinkTargets> {
+        let (snapshot, buffers) = self.snapshots.last_good()?;
+        Query::new(self.host(), &snapshot, &buffers, context).map(|query| query.link_targets())
+    }
+
+    /// Get the package search variables from the cache and each directory.
+    pub(super) fn evaluated_package_hints(&self) -> PackageHints {
+        let mut hints = PackageHints::default();
+        let Some((snapshot, _)) = self.snapshots.last_good() else {
+            return hints;
+        };
+        let result = &snapshot.result;
+        for (name, entry) in result.model.cache().iter() {
+            if let (Ok(name), Ok(value)) =
+                (std::str::from_utf8(name), std::str::from_utf8(&entry.value))
+            {
+                hints.add(name, value);
+            }
+        }
+        let name = "CMAKE_PREFIX_PATH";
+        if let Some(index) = &result.index {
+            for (dir, _) in result.model.dirs().take(MAX_HINT_DIRECTORIES) {
+                if let Some(variable) = index.lookup_variable(dir, name.as_bytes())
+                    && !variable.cached
+                    && let Ok(value) = std::str::from_utf8(&variable.value)
+                {
+                    hints.add(name, value);
+                }
+            }
+        }
+        hints
+    }
+
     pub(super) fn host(&self) -> &dyn Host {
         self.snapshots.host.as_ref()
     }
@@ -470,6 +511,89 @@ impl<'a> Query<'a> {
             fresh: same_buffer && snapshot.fresh(buffers),
             checked_sources: RefCell::default(),
         })
+    }
+
+    /// List the targets that are visible in the directories that read this file.
+    fn link_targets(&self) -> LinkTargets {
+        let mut result = LinkTargets::default();
+        let self_name = self
+            .doc
+            .command_at(self.offset)
+            .and_then(|command| command.args.first())
+            .map(|arg| arg.text.as_slice());
+        let mut seen = BTreeSet::new();
+        for dir in self
+            .spellings
+            .iter()
+            .flat_map(|path| self.index.scopes_for_file(path))
+        {
+            if let Some(name) = self_name.and_then(|name| self.expand(*dir, name)) {
+                if let Some(real) = self
+                    .index
+                    .lookup_target(*dir, &name)
+                    .and_then(|target| target.alias_of.as_ref())
+                {
+                    result.self_names.push(String::from_utf8_lossy(real).into());
+                }
+                result
+                    .self_names
+                    .push(String::from_utf8_lossy(&name).into());
+            }
+            for item in self.index.completions_for_scope(*dir, b"") {
+                if result.targets.len() == MAX_LINK_TARGETS {
+                    return result;
+                }
+                if item.kind != CompletionKind::Target {
+                    continue;
+                }
+                let Some(target) = self.index.lookup_target(*dir, item.name) else {
+                    continue;
+                };
+                // A utility target cannot be a link item.
+                let kind = target.kind.as_str();
+                if !(target.kind.is_library() || kind == "EXECUTABLE") {
+                    continue;
+                }
+                let Ok(name) = std::str::from_utf8(item.name) else {
+                    continue;
+                };
+                if !seen.insert(name) {
+                    continue;
+                }
+                result.targets.push(LinkTarget {
+                    name: name.to_owned(),
+                    kind,
+                    imported: self
+                        .snapshot
+                        .result
+                        .model
+                        .target(target.id)
+                        .is_some_and(|real| matches!(real.origin, TargetOrigin::Imported(_))),
+                    alias_of: target
+                        .alias_of
+                        .as_ref()
+                        .map(|real| String::from_utf8_lossy(real).into_owned()),
+                });
+            }
+        }
+        result
+    }
+
+    /// Replace `${name}` references with the final values of a directory.
+    fn expand(&self, dir: DirId, text: &[u8]) -> Option<Vec<u8>> {
+        let mut rest = std::str::from_utf8(text).ok()?;
+        let mut result = Vec::new();
+        while let Some((head, tail)) = rest.split_once("${") {
+            let (name, tail) = tail.split_once('}')?;
+            result.extend_from_slice(head.as_bytes());
+            result.extend_from_slice(&self.index.lookup_variable(dir, name.as_bytes())?.value);
+            if result.len() > MAX_HOVER_BYTES {
+                return None;
+            }
+            rest = tail;
+        }
+        result.extend_from_slice(rest.as_bytes());
+        Some(result)
     }
 
     fn site(&self, path: &BString) -> Option<SourceLocation> {

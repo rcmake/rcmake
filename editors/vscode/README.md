@@ -5,6 +5,8 @@ This extension adds CMake support from [wefti](https://github.com/wefti/wefti) t
 
 - Syntax highlighting for `CMakeLists.txt`, `*.cmake`, and `*.cmake.in` files.
 - Hover with evaluated values and target usage provenance, completion, go to definition, references, rename, symbols, diagnostics, lint autofix quick fixes, inactive `if()` branch dimming, and formatting from the `wefti-lsp` language server.
+- Completion of installed packages in `find_package()` and of targets in `target_link_libraries()`.
+- Completion of keys, preset names, and macros in `CMakePresets.json` and `CMakeUserPresets.json`.
 - Breakpoints and stepping for configure runs and `-P` scripts with the `wefti` debugger.
 - A configure preset picker, a `compile_commands.json` refresh on save, and a command that refreshes `compile_commands.json`.
 

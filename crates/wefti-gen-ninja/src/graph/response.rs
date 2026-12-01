@@ -1,15 +1,33 @@
 use wefti_base::{BString, hash::HashAlgo, shell::quote};
 use wefti_gen_common::{GenError, link_response};
 use wefti_host::{Host, path};
-use wefti_resolve::{BuildStep, Invocation};
+use wefti_resolve::{BuildStep, Invocation, ResponseQuoting, ResponseRole};
 
 use super::{Graph, StepNodes, plan::EdgePlan};
-use crate::{generation_error, response::response_rule, write_if_changed};
+use crate::{
+    generation_error,
+    response::{input_lines_rule, response_rule},
+    write_if_changed,
+};
 
 pub(super) struct LinkCommand {
     command: BString,
     files: Vec<BString>,
     native_response: Option<(BString, BString)>,
+    target_response: Option<TargetResponse>,
+}
+
+/// The response file of a target link edge in the form of CMake: the explicit
+/// inputs, then the link libraries.
+struct TargetResponse {
+    file: BString,
+    /// The nodes of the objects that left the command line.
+    objects: Vec<BString>,
+    /// The command text of those objects.
+    object_text: BString,
+    /// `<LINK_PATH> <LINK_LIBRARIES>` with its leading separator, or empty if the
+    /// libraries stay on the command line.
+    libraries: BString,
 }
 
 impl LinkCommand {
@@ -22,6 +40,17 @@ impl LinkCommand {
             plan.rule = std::borrow::Cow::Borrowed(rule);
             plan.bind(b"RSP_FILE", file.clone());
             plan.bind(b"RSP_ARGS", contents.clone());
+        }
+        if let Some(response) = &self.target_response {
+            let file = response.file.clone();
+            if let Some(rule) =
+                input_lines_rule(&plan.rule).filter(|_| plan.inputs == response.objects)
+            {
+                plan.bind_response(Some(rule), file, response.libraries.clone());
+            } else {
+                let contents = [response.object_text.as_slice(), &response.libraries].concat();
+                plan.bind_response(response_rule(&plan.rule), file, contents.into());
+            }
         }
     }
 }
@@ -36,6 +65,7 @@ impl Graph<'_> {
             let Some(output) = nodes.outputs.first() else {
                 continue;
             };
+            let swift = matches!(step, BuildStep::Link { step, .. } if step.language == b"Swift");
             let (raw, invocations, custom) = match step {
                 BuildStep::Link {
                     step, invocations, ..
@@ -66,6 +96,13 @@ impl Graph<'_> {
             let ordinary = self.link_command_line(invocations, custom);
             let dir = self.target_dir_for_output(raw);
             if !self.use_response(dir, &ordinary) {
+                continue;
+            }
+            // Swift targets have their own response-file rules.
+            if let Some(target) = owner.filter(|_| !self.commands.windows() && !custom && !swift)
+                && let Some(link) = self.target_link_response(invocations, target)
+            {
+                self.link_commands.insert(output.clone(), link);
                 continue;
             }
             let mut revised = invocations.to_vec();
@@ -158,11 +195,110 @@ impl Graph<'_> {
                         command: command.into(),
                         files: implicit,
                         native_response: native,
+                        target_response: None,
                     },
                 );
             }
         }
         Ok(())
+    }
+
+    /// Move the objects and libraries of a POSIX target link into one response
+    /// file, as the CMake link rule does: `@file` replaces `<OBJECTS>`, and
+    /// `<LINK_LIBRARIES>` leaves the command line.
+    ///
+    /// Return `None` if the rule does not have exactly one object list before its
+    /// libraries, or if the command stays too long.
+    fn target_link_response(
+        &self,
+        invocations: &[Invocation],
+        target: &[u8],
+    ) -> Option<LinkCommand> {
+        let is_objects = |role| role == ResponseRole::Objects;
+        let mut linkers = invocations.iter().enumerate().filter(|(_, invocation)| {
+            invocation
+                .link_response
+                .as_ref()
+                .is_some_and(|settings| settings.spans.iter().any(|span| is_objects(span.role)))
+        });
+        let (index, invocation) = linkers.next()?;
+        let settings = invocation.link_response.as_ref()?;
+        if linkers.next().is_some()
+            || settings.quoting != ResponseQuoting::Gnu
+            || invocation.working_dir.is_some()
+        {
+            return None;
+        }
+        let mut spans = settings.spans.iter().filter(|span| is_objects(span.role));
+        let objects = spans.next()?;
+        if spans.next().is_some() {
+            return None;
+        }
+        let object_args = invocation.argv.get(objects.argv.clone())?;
+        let object_text = invocation.shell.get(objects.shell.clone())?;
+        let move_libraries = settings.libraries != Some(false);
+        let library_spans: Vec<_> = settings
+            .spans
+            .iter()
+            .filter(|span| move_libraries && !is_objects(span.role))
+            .collect();
+        // CMake separates the empty `<LINK_PATH>` from the libraries.
+        let mut libraries = if move_libraries {
+            b" ".to_vec()
+        } else {
+            Vec::new()
+        };
+        if move_libraries && library_spans.is_empty() {
+            libraries.push(b' ');
+        }
+        for span in &library_spans {
+            libraries.push(b' ');
+            libraries.extend_from_slice(invocation.shell.get(span.shell.clone())?);
+        }
+        let mut shortened = invocation.clone();
+        for span in library_spans.iter().rev() {
+            if span.shell.start < objects.shell.end
+                || span.argv.start < objects.argv.end
+                || span.argv.end > shortened.argv.len()
+            {
+                return None;
+            }
+            shortened.argv.drain(span.argv.clone());
+            let start = shortened
+                .shell
+                .get(..span.shell.start)?
+                .trim_ascii_end()
+                .len();
+            shortened.shell.get(start..span.shell.end)?;
+            shortened.shell.drain(start..span.shell.end);
+        }
+        let (mut linker, files) = link_response::rewrite_for_target(
+            &shortened,
+            (target, self.config, 0),
+            self.build_dir,
+            |role, _, _| is_objects(role),
+        )?;
+        let [file] = files.as_slice() else {
+            return None;
+        };
+        // Empty placeholders leave no separators at the end of the CMake command.
+        while move_libraries && linker.shell.ends_with(b" ") && !linker.shell.ends_with(b"\\ ") {
+            linker.shell.pop();
+        }
+        let mut revised = invocations.to_vec();
+        *revised.get_mut(index)? = linker;
+        let command = self.link_command_line(&revised, false);
+        (!self.command_exceeds_budget(&command)).then(|| LinkCommand {
+            command: command.into(),
+            files: Vec::new(),
+            native_response: None,
+            target_response: Some(TargetResponse {
+                file: self.node(&file.path),
+                objects: object_args.iter().map(|arg| self.node(arg)).collect(),
+                object_text: object_text.into(),
+                libraries: libraries.into(),
+            }),
+        })
     }
 
     fn posix_link_script(

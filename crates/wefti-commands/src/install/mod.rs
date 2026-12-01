@@ -163,22 +163,35 @@ fn common(
 
 /// Parse an argument-group `DESTINATION` (`cmInstallCommandArguments::Finalize`).
 fn destination(cx: &Cx<'_>, path: &[u8]) -> BString {
-    convert_to_unix_slashes(&normalized_destination(cx, path))
+    convert_to_unix_slashes(cx, &normalized_destination(cx, path))
 }
 
-/// `cmSystemTools::ConvertToUnixSlashes` without home expansion: use `/` separators,
-/// merge doubled separators after a leading `//`, and remove one trailing `/`.
-fn convert_to_unix_slashes(path: &[u8]) -> BString {
+/// Convert a path as CMake 4.5.1 converts `DESTINATION` and `INCLUDES` paths
+/// (`cmSystemTools::ConvertToUnixSlashes`).
+///
+/// Backslashes become slashes. Repeated slashes merge, except exactly two leading
+/// slashes. A leading `~` alone or before `/` becomes `HOME`. One trailing slash
+/// goes, except in `/`, `//`, and `c:/`. The `~user` form needs an account lookup
+/// that `Host` does not offer, so it stays as it is.
+fn convert_to_unix_slashes(cx: &Cx<'_>, path: &[u8]) -> BString {
+    let keep_double = matches!(path, [b'/' | b'\\', b'/' | b'\\', rest @ ..]
+        if !matches!(rest.first(), Some(b'/' | b'\\')));
     let mut out = BString::default();
     for (index, &byte) in path.iter().enumerate() {
         let byte = if byte == b'\\' { b'/' } else { byte };
-        if byte == b'/' && index > 1 && out.last() == Some(&b'/') {
+        if byte == b'/' && out.last() == Some(&b'/') && !(keep_double && index == 1) {
             continue;
         }
         out.push(byte);
     }
+    if let Some(rest) = out.strip_prefix(b"~")
+        && (rest.is_empty() || rest.starts_with(b"/"))
+        && let Some(home) = cx.host().env_get(b"HOME")
+    {
+        out = [home.as_slice(), rest].concat().into();
+    }
     let drive_root = out.len() == 3 && out.get(1) == Some(&b':');
-    if out.len() > 1 && out.last() == Some(&b'/') && !drive_root {
+    if out != b"//".as_slice() && out.len() > 1 && out.last() == Some(&b'/') && !drive_root {
         out.pop();
     }
     out
@@ -235,7 +248,11 @@ fn type_destination(cx: &Cx<'_>, kind: &[u8]) -> Result<BString> {
 }
 
 fn install(cx: &mut Cx<'_>, input: &[ExpandedArg]) -> CmdResult {
-    let input: Vec<_> = input.iter().map(|arg| arg.value.as_slice()).collect();
+    let mut input: Vec<_> = input.iter().map(|arg| arg.value.as_slice()).collect();
+    let mut includes = Vec::new();
+    if input.first() == Some(&b"TARGETS".as_slice()) {
+        (input, includes) = targets::split_arguments(&input);
+    }
     let [signature, rest @ ..] = input.as_slice() else {
         return Ok(Flow::Normal);
     };
@@ -290,7 +307,13 @@ fn install(cx: &mut Cx<'_>, input: &[ExpandedArg]) -> CmdResult {
     }
     destinations::warn_unnormalized(cx, rest);
     let mut args = rest.iter().copied().peekable();
-    let mut options = InstallOptions::default();
+    let mut options = InstallOptions {
+        includes_destination: includes
+            .into_iter()
+            .map(|path| convert_to_unix_slashes(cx, path))
+            .collect(),
+        ..InstallOptions::default()
+    };
     let mut extra_destinations = Vec::new();
     let mut library_namelink_only = false;
     let mut target_components = None;
@@ -480,16 +503,14 @@ fn install(cx: &mut Cx<'_>, input: &[ExpandedArg]) -> CmdResult {
 }
 
 /// Drop genuinely empty or valueless `DESTINATION` clauses in `install(TARGETS)` recorded
-/// arguments (excluding `INCLUDES DESTINATION`) using the pre-normalization `raw` tokens
+/// arguments using the pre-normalization `raw` tokens
 /// so a valid destination such as `./COMPONENT` normalized to `COMPONENT` under `CMP0177 NEW`
 /// is preserved while empty/missing destinations fall back to defaults downstream.
 fn sanitize_target_recorded_args(raw: &[&[u8]], normalized: &[BString]) -> Vec<BString> {
     let mut out = Vec::with_capacity(normalized.len());
     let mut index = 0;
     while let (Some(&raw_token), Some(norm_token)) = (raw.get(index), normalized.get(index)) {
-        let after_includes =
-            index > 0 && raw.get(index - 1).copied() == Some(b"INCLUDES".as_slice());
-        if raw_token == b"DESTINATION" && !after_includes {
+        if raw_token == b"DESTINATION" {
             match (raw.get(index + 1).copied(), normalized.get(index + 1)) {
                 (Some(raw_next), Some(norm_next)) if !keyword(raw_next) => {
                     if !raw_next.is_empty() && !norm_next.is_empty() {

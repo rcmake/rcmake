@@ -11,6 +11,7 @@ mod catalog;
 pub mod cli;
 #[cfg(all(feature = "eval", feature = "stdio"))]
 pub mod compdb_sync;
+mod completion;
 #[cfg(feature = "eval")]
 pub mod eval_provider;
 mod expression;
@@ -230,6 +231,59 @@ pub struct SemanticSource {
     pub version: i64,
 }
 
+/// A target that an item of `target_link_libraries()` can name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkTarget {
+    /// Target name or alias name.
+    pub name: String,
+    /// CMake target type, such as `STATIC_LIBRARY`.
+    pub kind: &'static str,
+    /// The target is an `IMPORTED` target.
+    pub imported: bool,
+    /// Real target name when this name is an `ALIAS`.
+    pub alias_of: Option<String>,
+}
+
+/// The evaluated targets that are visible at a `target_link_libraries()` call.
+#[derive(Clone, Debug, Default)]
+pub struct LinkTargets {
+    /// Names of the target that the call configures. It cannot link to itself.
+    pub self_names: Vec<String>,
+    /// Targets and aliases that the call can see.
+    pub targets: Vec<LinkTarget>,
+}
+
+/// CMake variables of a project that select where `find_package()` searches.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PackageHints {
+    /// Items of `CMAKE_PREFIX_PATH` and `CMAKE_INSTALL_PREFIX`.
+    pub prefix_paths: Vec<String>,
+    /// Package name and directory of each `<Package>_DIR` value.
+    pub package_dirs: Vec<(String, String)>,
+}
+
+impl PackageHints {
+    /// Add one CMake variable. Ignore a variable that does not select a search location.
+    pub fn add(&mut self, name: &str, value: &str) {
+        if value.is_empty() || value.ends_with("-NOTFOUND") {
+            return;
+        }
+        if matches!(name, "CMAKE_PREFIX_PATH" | "CMAKE_INSTALL_PREFIX") {
+            self.prefix_paths.extend(
+                value
+                    .split(';')
+                    .filter(|part| !part.is_empty())
+                    .map(str::to_owned),
+            );
+        } else if let Some(package) = name.strip_suffix("_DIR")
+            && !package.is_empty()
+        {
+            self.package_dirs
+                .push((package.to_owned(), value.to_owned()));
+        }
+    }
+}
+
 /// Read semantic results from an evaluated project.
 ///
 /// Keep query methods fast. A provider can prepare an immutable snapshot on a
@@ -298,6 +352,18 @@ pub trait SemanticProvider: Send + Sync {
     /// Return versioned LSP completion items.
     fn completions(&self, _context: &SemanticContext<'_>) -> Option<SemanticResult<Vec<Value>>> {
         None
+    }
+
+    /// Return the targets for a link item of `target_link_libraries()`.
+    ///
+    /// The result can come from an earlier edit, because target names change rarely.
+    fn link_targets(&self, _context: &SemanticContext<'_>) -> Option<LinkTargets> {
+        None
+    }
+
+    /// Return the package search variables of the evaluated project.
+    fn package_hints(&self) -> PackageHints {
+        PackageHints::default()
     }
 
     /// Return versioned diagnostics and their source annotations.

@@ -103,24 +103,19 @@ pub(super) fn drop_headers_without_destination<'a>(
 }
 
 /// Each `DESTINATION` value with the artifact group that owns it (`None` for the
-/// generic destination). `INCLUDES DESTINATION` is not an install destination.
+/// generic destination).
 fn destinations<'a>(args: &[&'a [u8]]) -> Vec<(Option<&'a [u8]>, &'a [u8])> {
     let mut found = Vec::new();
     let mut group = None;
-    let mut previous: &[u8] = b"";
     let mut tokens = args.iter().copied().peekable();
     while let Some(token) = tokens.next() {
         if artifact(token) {
             group = Some(token);
         } else if token == b"DESTINATION"
-            && previous != b"INCLUDES"
             && let Some(path) = tokens.next_if(|path| !keyword(path))
         {
             found.push((group, path));
-            previous = path;
-            continue;
         }
-        previous = token;
     }
     found
 }

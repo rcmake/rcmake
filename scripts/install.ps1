@@ -6,6 +6,8 @@ param(
     [string]$Archive = '',
     [switch]$AliasCmake,
     [switch]$Force,
+    [switch]$AddToPath,
+    [switch]$WireShell,
     [switch]$Uninstall,
     [switch]$Help
 )
@@ -16,6 +18,7 @@ $ErrorActionPreference = 'Stop'
 function Show-Usage {
     $usage = @'
 Usage: install.ps1 [-Version <version>] [-Prefix <dir>] [-Archive <path>] [-AliasCmake] [-Force]
+                   [-AddToPath] [-WireShell]
        install.ps1 -Uninstall [-Prefix <dir>]
 
 Install wefti.exe, wefti-lsp.exe, and wefti-verify.exe into <Prefix>\bin, the bundled CMake 4.5.1
@@ -33,9 +36,13 @@ Options:
                      aliases from wefti.exe (hardlink, falling back to copy).
   -Force             Allow replacement of unmarked share\cmake-4.5 data.
                      With -AliasCmake, also replace existing aliases.
+  -AddToPath         Add <Prefix>\bin to your user PATH.
+  -WireShell         Add a marked block to your PowerShell $PROFILE that loads
+                     wefti completions.
   -Uninstall         Remove wefti.exe, wefti-lsp.exe, wefti-verify.exe, wefti-owned aliases,
                      managed share\cmake-4.5 data, share\doc\wefti, and
-                     share\wefti\completions\wefti.ps1 from Prefix.
+                     share\wefti\completions\wefti.ps1 from Prefix. Also undo
+                     what -AddToPath and -WireShell did for Prefix.
   -Help              Show this help.
 
 Requirements: Windows PowerShell 5.1 or PowerShell 7+.
@@ -452,6 +459,161 @@ function Normalize-PathEntry {
     }
 }
 
+$profileBegin = '# >>> wefti >>>'
+$profileEnd = '# <<< wefti <<<'
+# One complete block. The match cannot run past a second begin marker.
+$profileBlock = '(?ms)^' + $profileBegin + '\r?\n(?:(?!^' + $profileBegin + ').)*?^' + $profileEnd + '\r?(?:\n|\z)'
+
+# Read and write the registry directly. This keeps %VARIABLE% references in the
+# user PATH, which [Environment]::SetEnvironmentVariable would expand.
+function Get-UserPathValue {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+    if ($null -eq $key) {
+        return ''
+    }
+    try {
+        return [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    } finally {
+        $key.Dispose()
+    }
+}
+
+function Set-UserPathValue {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Value)
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try {
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($key.GetValueNames() -contains 'Path') {
+            $kind = $key.GetValueKind('Path')
+        }
+        $key.SetValue('Path', $Value, $kind)
+    } finally {
+        $key.Dispose()
+    }
+    # A change through this API tells open programs to read the environment again.
+    [Environment]::SetEnvironmentVariable('WEFTI_PATH_REFRESH', '1', 'User')
+    [Environment]::SetEnvironmentVariable('WEFTI_PATH_REFRESH', $null, 'User')
+}
+
+function Test-SamePathEntry {
+    param([AllowNull()][string]$Entry, [Parameter(Mandatory)][string]$Directory)
+    $expanded = [Environment]::ExpandEnvironmentVariables([string]$Entry)
+    return (Normalize-PathEntry -Entry $expanded) -ieq (Normalize-PathEntry -Entry $Directory)
+}
+
+function Add-UserPathEntry {
+    param([Parameter(Mandatory)][string]$Directory)
+    $current = Get-UserPathValue
+    if (@($current -split ';' | Where-Object { Test-SamePathEntry -Entry $_ -Directory $Directory }).Count -gt 0) {
+        return $false
+    }
+    Set-UserPathValue -Value $(if ($current) { "$Directory;$current" } else { $Directory })
+    return $true
+}
+
+function Remove-UserPathEntry {
+    param([Parameter(Mandatory)][string]$Directory)
+    $entries = @((Get-UserPathValue) -split ';')
+    $kept = @($entries | Where-Object { -not (Test-SamePathEntry -Entry $_ -Directory $Directory) })
+    if ($kept.Count -ne $entries.Count) {
+        Set-UserPathValue -Value ($kept -join ';')
+    }
+}
+
+# Keep the encoding and the byte order mark of an existing profile.
+function Read-ProfileFile {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        # Windows PowerShell 5.1 needs the byte order mark to read UTF-8.
+        return @{ Text = ''; Encoding = (New-Object System.Text.UTF8Encoding($true)) }
+    }
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $skip = 0
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+        $encoding = New-Object System.Text.UTF8Encoding($true)
+        $skip = 3
+    } elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+        $encoding = New-Object System.Text.UnicodeEncoding($false, $true)
+        $skip = 2
+    } elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) {
+        $encoding = New-Object System.Text.UnicodeEncoding($true, $true)
+        $skip = 2
+    } else {
+        $encoding = New-Object System.Text.UTF8Encoding($false)
+        try {
+            [void](New-Object System.Text.UTF8Encoding($false, $true)).GetString($bytes)
+        } catch {
+            # Latin-1 keeps every byte of a file in an ANSI code page.
+            $encoding = [Text.Encoding]::GetEncoding(28591)
+        }
+    }
+    return @{ Text = $encoding.GetString($bytes, $skip, $bytes.Length - $skip); Encoding = $encoding }
+}
+
+function Add-ProfileBlock {
+    param(
+        [Parameter(Mandatory)][string]$ProfilePath,
+        [Parameter(Mandatory)][string]$PrefixRoot,
+        [Parameter(Mandatory)][string]$CompletionScript
+    )
+    $file = Read-ProfileFile -Path $ProfilePath
+    $text = [regex]::Replace($file.Text, $profileBlock, '')
+    if ($text -match ('(?m)^' + $profileBegin)) {
+        Stop-Install "$ProfilePath has a wefti block without an end marker. Remove that block, then run the installer again."
+    }
+    $newLine = if ($text.Contains("`r`n")) { "`r`n" } elseif ($text.Contains("`n")) { "`n" } else { [Environment]::NewLine }
+    if ($text.Length -gt 0 -and -not $text.EndsWith("`n")) {
+        $text += $newLine
+    }
+    $quoted = "'" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($CompletionScript) + "'"
+    $block = @(
+        $profileBegin
+        "# prefix: $PrefixRoot"
+        "if (Test-Path -LiteralPath $quoted) { . $quoted }"
+        $profileEnd
+    ) -join $newLine
+    $encoding = $file.Encoding
+    if ($block -match '[^\x00-\x7F]' -and $encoding.CodePage -eq 65001) {
+        $encoding = New-Object System.Text.UTF8Encoding($true)
+    }
+    $parent = Split-Path -Parent $ProfilePath
+    if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+    [IO.File]::WriteAllText($ProfilePath, $text + $block + $newLine, $encoding)
+}
+
+# Remove the block only when it belongs to this prefix.
+function Remove-ProfileBlock {
+    param([Parameter(Mandatory)][string]$ProfilePath, [Parameter(Mandatory)][string]$PrefixRoot)
+    if (-not (Test-Path -LiteralPath $ProfilePath -PathType Leaf)) {
+        return $false
+    }
+    $file = Read-ProfileFile -Path $ProfilePath
+    $match = [regex]::Match($file.Text, $profileBlock)
+    if (-not $match.Success) {
+        return $false
+    }
+    $owner = '(?m)^# prefix: ' + [regex]::Escape($PrefixRoot) + '\r?$'
+    if (-not [regex]::IsMatch($match.Value, $owner, [Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        Write-Host "Kept the wefti block in $ProfilePath because it belongs to another prefix."
+        return $false
+    }
+    [IO.File]::WriteAllText($ProfilePath, $file.Text.Remove($match.Index, $match.Length), $file.Encoding)
+    return $true
+}
+
+function Test-ProfileScriptsBlocked {
+    if ($env:OS -ne 'Windows_NT') {
+        return $false
+    }
+    # The process scope does not count, because it ends with this session.
+    $policy = @('MachinePolicy', 'UserPolicy', 'CurrentUser', 'LocalMachine' |
+        ForEach-Object { "$(Get-ExecutionPolicy -Scope $_)" } |
+        Where-Object { $_ -ne 'Undefined' })
+    return $policy.Count -eq 0 -or $policy[0] -eq 'Restricted' -or $policy[0] -eq 'AllSigned'
+}
+
 if ($Help) {
     Show-Usage
     return
@@ -469,6 +631,9 @@ $docDir = Join-Path (Join-Path (Join-Path $prefixFull 'share') 'doc') 'wefti'
 $docManifestPath = Join-Path $docDir '.wefti-manifest'
 $completionDir = Join-Path (Join-Path (Join-Path $prefixFull 'share') 'wefti') 'completions'
 $completionPath = Join-Path $completionDir 'wefti.ps1'
+# This file records that -AddToPath changed the user PATH.
+$pathMarker = Join-Path (Split-Path -Parent $completionDir) '.user-path'
+$profilePath = [string]$PROFILE
 $weftiPath = Join-Path $binDir 'wefti.exe'
 $lspPath = Join-Path $binDir 'wefti-lsp.exe'
 $verifyPath = Join-Path $binDir 'wefti-verify.exe'
@@ -503,7 +668,7 @@ function Test-ManagedData {
 }
 
 if ($Uninstall) {
-    if ($Archive -or $AliasCmake -or $Force -or $PSBoundParameters.ContainsKey('Version')) {
+    if ($Archive -or $AliasCmake -or $Force -or $AddToPath -or $WireShell -or $PSBoundParameters.ContainsKey('Version')) {
         Stop-Install 'Use -Uninstall alone (optionally with -Prefix).'
     }
 
@@ -630,6 +795,20 @@ if ($Uninstall) {
             if ((Test-Path -LiteralPath $dirToPrune -PathType Container) -and (@(Get-ChildItem -LiteralPath $dirToPrune -Force).Count -eq 0)) {
                 Remove-Item -LiteralPath $dirToPrune -Force
             }
+        }
+    }
+
+    if ($profilePath -and (Remove-ProfileBlock -ProfilePath $profilePath -PrefixRoot $prefixFull)) {
+        $removed += "$profilePath (wefti block)"
+    }
+    $markerItem = Get-ItemOrNull -Path $pathMarker
+    if ($null -ne $markerItem -and -not $markerItem.PSIsContainer -and -not ($markerItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-UserPathEntry -Directory $binDir
+        Remove-Item -LiteralPath $pathMarker -Force
+        $removed += "$binDir (user PATH entry)"
+        $markerParent = Split-Path -Parent $pathMarker
+        if (@(Get-ChildItem -LiteralPath $markerParent -Force).Count -eq 0) {
+            Remove-Item -LiteralPath $markerParent -Force
         }
     }
 
@@ -1111,6 +1290,34 @@ try {
     }
     if (Test-Path -LiteralPath $downloadWork) {
         Remove-Item -LiteralPath $downloadWork -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+if ($AddToPath) {
+    Assert-DirectoryAncestors -TargetPath $pathMarker -PrefixRoot $prefixFull
+    if (Add-UserPathEntry -Directory $binDir) {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $pathMarker) -Force | Out-Null
+        [IO.File]::WriteAllText($pathMarker, "$binDir`n")
+        Write-Host "Added $binDir to your user PATH. Open a new terminal to use it in other windows."
+    } else {
+        Write-Host "$binDir is already in your user PATH."
+    }
+    if (@($env:Path -split ';' | Where-Object { Test-SamePathEntry -Entry $_ -Directory $binDir }).Count -eq 0) {
+        $env:Path = "$binDir;$env:Path"
+    }
+}
+
+if ($WireShell) {
+    if (-not $profilePath) {
+        Write-Warning 'This PowerShell host has no profile. -WireShell changed nothing.'
+    } elseif (-not (Test-Path -LiteralPath $completionPath -PathType Leaf)) {
+        Write-Warning "$completionPath does not exist. -WireShell changed nothing."
+    } else {
+        Add-ProfileBlock -ProfilePath $profilePath -PrefixRoot $prefixFull -CompletionScript $completionPath
+        Write-Host "Added the wefti block to $profilePath. Open a new terminal to use it."
+        if (Test-ProfileScriptsBlocked) {
+            Write-Warning 'Your execution policy blocks profile scripts. Run Set-ExecutionPolicy -Scope CurrentUser RemoteSigned to load them.'
+        }
     }
 }
 

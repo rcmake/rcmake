@@ -18,8 +18,13 @@ use wefti_language_tools::{
 };
 
 use crate::{
+    PackageHints,
     analysis::{self, Document},
     catalog::{code_block, code_span, escape_markdown},
+    completion::{
+        packages::{self, Installed, PackageCache},
+        presets, targets,
+    },
     features,
     json::{array, get, int, object, string},
     position::{Lines, Position, PositionEncoding, range},
@@ -34,7 +39,7 @@ mod evaluated_stdio;
 
 mod capabilities;
 mod symbols;
-use capabilities::capabilities;
+use capabilities::{FORMATTING_METHOD, capabilities};
 
 const MAX_DOCUMENTS: usize = 512;
 const MAX_BUFFER_BYTES: usize = MAX_MESSAGE_BYTES;
@@ -250,6 +255,9 @@ pub struct Server<'a> {
     #[cfg(all(feature = "eval", feature = "stdio"))]
     disk_watches: evaluated_stdio::DiskWatches,
     versioned_edits: bool,
+    /// Register formatting for CMake documents only, after `initialized`.
+    register_formatting: bool,
+    package_cache: RefCell<PackageCache>,
     bundled_modules: Option<PathBuf>,
     workspace_cache: RefCell<WorkspaceCache>,
     config_cache: RefCell<ConfigCache>,
@@ -285,6 +293,8 @@ impl<'a> Server<'a> {
             #[cfg(all(feature = "eval", feature = "stdio"))]
             disk_watches: evaluated_stdio::DiskWatches::default(),
             versioned_edits: false,
+            register_formatting: false,
+            package_cache: RefCell::default(),
             bundled_modules: None,
             workspace_cache: RefCell::default(),
             config_cache: RefCell::default(),
@@ -459,6 +469,16 @@ impl<'a> Server<'a> {
                 .and_then(|caps| get(caps, "documentChanges"))
                 == Some(&Value::Bool(true));
             self.workspace_roots = workspace_roots(params);
+            // A client that also opens JSON presets files asks for this, so that the
+            // editor does not offer a CMake formatter for JSON.
+            self.register_formatting = get(params, "initializationOptions")
+                .and_then(|options| get(options, "listfileFormattingOnly"))
+                == Some(&Value::Bool(true))
+                && get(params, "capabilities")
+                    .and_then(|caps| get(caps, "textDocument"))
+                    .and_then(|document| get(document, "formatting"))
+                    .and_then(|formatting| get(formatting, "dynamicRegistration"))
+                    == Some(&Value::Bool(true));
             self.semantic_refresh = workspace
                 .and_then(|caps| get(caps, "semanticTokens"))
                 .and_then(|caps| get(caps, "refreshSupport"))
@@ -472,7 +492,7 @@ impl<'a> Server<'a> {
                 .1
                 .map(|root| root.join("Modules"));
             self.state = State::AwaitInitialized;
-            return Ok(capabilities(self.encoding));
+            return Ok(capabilities(self.encoding, self.register_formatting));
         }
         if method == "initialize" || self.state == State::Shutdown {
             return Err((-32600, "Request is invalid in the current server state."));
@@ -483,6 +503,12 @@ impl<'a> Server<'a> {
         }
         if self.state != State::Running {
             return Err((-32002, "Server has not received initialized."));
+        }
+        if let Some(uri) = document_uri(params)
+            && let Some(doc) = self.documents.get(uri).and_then(OpenDocument::current)
+            && doc.presets
+        {
+            return self.presets_request(method, params, uri, doc);
         }
         match method {
             "textDocument/documentSymbol" | "textDocument/semanticTokens/full" => {
@@ -549,25 +575,104 @@ impl<'a> Server<'a> {
                 Ok(match method {
                     "textDocument/hover" => self.hover(doc, &context),
                     "textDocument/definition" => self.definition(doc, &context),
-                    _ => self
-                        .semantic()
-                        .and_then(|provider| provider.completions(&context))
-                        .filter(|result| self.current_result(result, uri, doc.version))
-                        .map_or_else(
-                            || {
-                                features::completion(
-                                    doc,
-                                    || self.workspace(uri),
-                                    offset,
-                                    self.encoding,
-                                )
-                            },
-                            |result| features::completion_items(result.value),
-                        ),
+                    _ => self.completion(doc, &context),
                 })
             }
             _ => Err((-32601, "Method not found.")),
         }
+    }
+
+    /// Answer a request for a presets file. Only completion has results.
+    fn presets_request(
+        &self,
+        method: &str,
+        params: &Value,
+        uri: &str,
+        doc: &Document,
+    ) -> Result<Value, (i64, &'static str)> {
+        match method {
+            "textDocument/completion" => {
+                let position = get(params, "position")
+                    .and_then(Position::parse)
+                    .ok_or(INVALID_PARAMS)?;
+                let offset = doc
+                    .lines
+                    .offset(&doc.text, position, self.encoding)
+                    .ok_or(INVALID_PARAMS)?;
+                let files = presets::Files {
+                    host: self.host,
+                    open: &self.open_buffers,
+                };
+                Ok(presets::completion(
+                    &files,
+                    uri,
+                    &doc.text,
+                    &doc.lines,
+                    offset,
+                    self.encoding,
+                ))
+            }
+            "textDocument/codeAction" => Ok(Value::Array(Vec::new())),
+            "textDocument/documentSymbol"
+            | "textDocument/semanticTokens/full"
+            | "textDocument/formatting"
+            | "textDocument/references"
+            | "textDocument/prepareRename"
+            | "textDocument/rename"
+            | "textDocument/hover"
+            | "textDocument/definition" => Ok(Value::Null),
+            _ => Err((-32601, "Method not found.")),
+        }
+    }
+
+    fn completion(&self, doc: &Document, context: &SemanticContext<'_>) -> Value {
+        // A link item combines listfile and evaluated targets, so that the
+        // keywords stay and the configured target is not in the list.
+        let link_item = targets::link_item(doc, context.offset).is_some();
+        if !link_item
+            && let Some(result) = self
+                .semantic()
+                .and_then(|provider| provider.completions(context))
+                .filter(|result| self.current_result(result, context.uri, doc.version))
+        {
+            return features::completion_items(result.value);
+        }
+        features::completion(
+            doc,
+            &features::Sources {
+                workspace: &|| self.workspace(context.uri),
+                packages: &|| self.installed_packages(context.uri),
+                modules: self.bundled_modules.as_deref(),
+                link_targets: &|| {
+                    self.semantic()
+                        .and_then(|provider| provider.link_targets(context))
+                },
+            },
+            context.offset,
+            self.encoding,
+        )
+    }
+
+    /// Get the installed config packages for the project of a document.
+    fn installed_packages(&self, uri: &str) -> Arc<Installed> {
+        let mut hints = self
+            .semantic()
+            .map_or_else(PackageHints::default, SemanticProvider::package_hints);
+        if let Some(build_dir) = self.package_build_dir(uri) {
+            packages::read_cache_hints(self.host, &build_dir, &mut hints);
+        }
+        let inputs = packages::search_inputs(self.host, &hints);
+        self.package_cache.borrow_mut().installed(self.host, inputs)
+    }
+
+    fn package_build_dir(&self, uri: &str) -> Option<PathBuf> {
+        #[cfg(all(feature = "eval", feature = "stdio"))]
+        if let Some(context) = &self.build_context {
+            return Some(context.build_dir.clone());
+        }
+        let root = self.root_for_path(&uri::path(uri)?)?;
+        let build = self.settings.build_directory.as_deref().unwrap_or("build");
+        Some(root.join(wefti_host::path::to_native(build.as_bytes())))
     }
 
     fn notification(&mut self, method: &str, params: &Value) -> Option<Vec<RpcMessage>> {
@@ -577,7 +682,13 @@ impl<'a> Server<'a> {
         }
         if self.state == State::AwaitInitialized && method == "initialized" {
             self.state = State::Running;
-            return self.watch_files.then(|| vec![register_watchers()]);
+            let messages: Vec<_> = self
+                .watch_files
+                .then(register_watchers)
+                .into_iter()
+                .chain(self.register_formatting.then(register_formatting))
+                .collect();
+            return (!messages.is_empty()).then_some(messages);
         }
         if self.state != State::Running {
             return None;
@@ -679,6 +790,7 @@ impl<'a> Server<'a> {
                     .take(4096)
                     .filter_map(|change| get(change, "uri").and_then(string).and_then(uri::path))
                     .collect();
+                self.package_cache.get_mut().clear();
                 let mut affected_uris = BTreeSet::new();
                 for path in changes {
                     self.workspace_cache
@@ -716,6 +828,7 @@ impl<'a> Server<'a> {
                 }
                 self.settings = settings;
                 self.settings_changed = true;
+                self.package_cache.get_mut().clear();
                 let uris: Vec<String> = self.documents.keys().cloned().collect();
                 let mut messages: Vec<RpcMessage> = uris
                     .iter()
@@ -903,7 +1016,9 @@ impl<'a> Server<'a> {
         self.open_bytes = other_bytes + text.len();
         let bytes: Arc<[u8]> = Arc::from(text.as_bytes());
         let doc = Arc::new(Document::for_uri(text, version, uri));
-        if let Some(provider) = self.semantic() {
+        if !doc.presets
+            && let Some(provider) = self.semantic()
+        {
             provider.update(SemanticUpdate::Changed {
                 uri,
                 text: &doc.text,
@@ -943,6 +1058,7 @@ impl<'a> Server<'a> {
                 show_parse_error,
                 ..
             } = doc
+                && !doc.presets
             {
                 let semantic = self.semantic_diagnostics(&self.semantic_document(uri, doc));
                 let lint_findings = self.lint_document(uri, doc);
@@ -1439,6 +1555,28 @@ fn show_warning(message: String) -> RpcMessage {
     RpcMessage::notification(
         "window/showMessage",
         object([("type", Value::Int(2)), ("message", Value::string(message))]),
+    )
+}
+
+fn register_formatting() -> RpcMessage {
+    let selector = object([
+        ("scheme", Value::string("file")),
+        ("language", Value::string("cmake")),
+    ]);
+    RpcMessage::request(
+        RequestId::String("wefti-register-formatting".into()),
+        "client/registerCapability",
+        object([(
+            "registrations",
+            Value::Array(vec![object([
+                ("id", Value::string("wefti-formatting")),
+                ("method", Value::string(FORMATTING_METHOD)),
+                (
+                    "registerOptions",
+                    object([("documentSelector", Value::Array(vec![selector]))]),
+                ),
+            ])]),
+        )]),
     )
 }
 

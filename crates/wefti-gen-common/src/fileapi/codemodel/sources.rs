@@ -152,13 +152,8 @@ impl FileApi<'_, '_> {
                         .resolved_source(target.id, source)
                         .cloned()
                         .unwrap_or_else(|| Lexical::new(&source_dir.append(source)).normalize());
-                    let objects = object_files.get_or_insert_with(|| {
-                        targets
-                            .values()
-                            .filter(|dep| dep.target.metadata.kind == TargetKind::ObjectLibrary)
-                            .flat_map(|dep| self.object_languages(dep.target))
-                            .collect()
-                    });
+                    let objects =
+                        object_files.get_or_insert_with(|| self.object_library_objects(targets));
                     if let Some(&(language, dependency)) = objects.get(&path) {
                         if !object_languages.contains(language) {
                             object_languages.insert(language.clone());
@@ -361,11 +356,7 @@ impl FileApi<'_, '_> {
         if let Some(raw) = raw
             && !inherited_sources.is_empty()
         {
-            let objects: BTreeMap<BString, (&BString, &ResolvedTarget)> = targets
-                .values()
-                .filter(|dep| dep.target.metadata.kind == TargetKind::ObjectLibrary)
-                .flat_map(|dep| self.object_languages(dep.target))
-                .collect();
+            let objects = self.object_library_objects(targets);
             for item in &inherited_sources {
                 let path = self
                     .result
@@ -547,15 +538,20 @@ impl FileApi<'_, '_> {
             source_entries.push(entry);
         }
         if let Some(raw) = raw {
-            let interfaces = interface_sources(self.model, target.id, raw, &target.config, usage)?
-                .into_iter()
-                .chain(
-                    file_sets
-                        .sources
-                        .iter()
-                        .filter(|(_, member)| member.interface)
-                        .map(|(path, _)| path.clone()),
-                );
+            let interface_files =
+                interface_sources(self.model, target.id, raw, &target.config, usage)?;
+            let objects = if interface_files.is_empty() {
+                BTreeMap::new()
+            } else {
+                self.object_library_objects(targets)
+            };
+            let interfaces = interface_files.into_iter().chain(
+                file_sets
+                    .sources
+                    .iter()
+                    .filter(|(_, member)| member.interface)
+                    .map(|(path, _)| path.clone()),
+            );
             optional_array(
                 body,
                 "interfaceSources",
@@ -566,7 +562,19 @@ impl FileApi<'_, '_> {
                     if let Some(member) = member {
                         member.tag(&mut entry);
                     }
-                    let source = self.source(target.id, raw, path, &file_trace, None);
+                    // CMake keeps the configured object path here also for a
+                    // generator that renames the object in `sources`.
+                    let source = if objects.contains_key(&path) {
+                        Source {
+                            path,
+                            trace: file_trace.clone(),
+                            generated: true,
+                            source_group: "Object Libraries".into(),
+                            compile: None,
+                        }
+                    } else {
+                        self.source(target.id, raw, path, &file_trace, None)
+                    };
                     let group = source_groups.entry(self.source_group(
                         raw,
                         &source,
@@ -1257,6 +1265,18 @@ impl FileApi<'_, '_> {
             },
             _ => path,
         }
+    }
+
+    /// The configured objects of all object libraries in `targets`, by path.
+    fn object_library_objects<'a>(
+        &'a self,
+        targets: &'a BTreeMap<TargetId, TargetRef<'a>>,
+    ) -> BTreeMap<BString, (&'a BString, &'a ResolvedTarget)> {
+        targets
+            .values()
+            .filter(|dep| dep.target.metadata.kind == TargetKind::ObjectLibrary)
+            .flat_map(|dep| self.object_languages(dep.target))
+            .collect()
     }
 
     /// The configured objects of the object library `target`, each with its

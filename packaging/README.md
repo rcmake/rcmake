@@ -2,7 +2,79 @@
 
 # Packaging
 
-This directory holds the generated package manager manifests for **wefti**. [`scripts/generate-manifests.py`](../scripts/generate-manifests.py) makes them from a release version and `SHA256SUMS.txt` (ADR-052). The Nix flake is [`flake.nix`](../flake.nix).
+Here you can find how to install Wefti with a package manager and how to publish a release.
+
+## Install
+
+The install script picks the right archive for your computer and checks its digest. On Linux or macOS, run this.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash
+```
+
+On Windows, run this in PowerShell.
+
+```powershell
+irm https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.ps1 | iex
+```
+
+Or use a package manager.
+
+| Method | Command |
+| --- | --- |
+| Homebrew | `brew install wefti/tap/wefti` |
+| Scoop | `scoop bucket add wefti https://github.com/wefti/scoop-bucket`, then `scoop install wefti/wefti` |
+| WinGet | `winget install Wefti.Wefti` |
+| Nix | `nix profile install github:wefti/wefti` |
+| `cargo-binstall` | `cargo binstall --git https://github.com/wefti/wefti wefti-cli` |
+
+The `winget` command works after `microsoft/winget-pkgs` accepts the package. In CI on GitHub, use the [`setup-wefti`](../actions/setup-wefti/README.md) action.
+
+### Nix
+
+The flake ([`flake.nix`](../flake.nix)) builds Wefti from source for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, and `aarch64-darwin`.
+
+```sh
+nix profile install github:wefti/wefti                  # wefti commands only
+nix profile install github:wefti/wefti#wefti-dropin     # also cmake, ctest, cpack, ccmake
+nix develop github:wefti/wefti                          # development shell
+```
+
+The default package keeps the CMake commands in `libexec/wefti/bin`. Nixpkgs 26.11 removed `x86_64-darwin`, so for that system only, the flake reads the `nixpkgs-26.05-darwin` branch.
+
+### cargo-binstall
+
+Wefti is not on crates.io, so the command takes the repository URL.
+
+```sh
+cargo binstall --git https://github.com/wefti/wefti wefti-cli
+```
+
+This installs only the `wefti` program, without the bundled CMake data. To configure projects, extract a release archive and set `WEFTI_VENDORED_DATA_ROOT` to its `share/cmake-4.5` directory. The other install methods include the data. The settings are in `[package.metadata.binstall]` in [`crates/wefti-cli/Cargo.toml`](../crates/wefti-cli/Cargo.toml).
+
+### Python wheels
+
+Wefti is not on PyPI yet. [`scripts/build-wheels.py`](../scripts/build-wheels.py) turns release archives into two wheels for each platform.
+
+| Wheel | Commands it installs |
+| --- | --- |
+| `wefti` | `wefti` and `wefti-lsp`, with the bundled CMake data |
+| `wefti-cmake` | `cmake`, `ctest`, `cpack`, and `ccmake`, which run the same version of `wefti` |
+
+Put the release archives and `SHA256SUMS.txt` in `dist/`, then build and install the wheel.
+
+```sh
+python3 scripts/build-wheels.py --dist dist --out-dir dist/wheels
+pip install --find-links dist/wheels wefti
+```
+
+Install `wefti-cmake` only where `cmake` should run Wefti.
+
+## Commands on `PATH`
+
+Homebrew, Scoop, WinGet, and Nix add only `wefti`, `wefti-lsp`, and `wefti-verify` to `PATH`. The `cmake`, `ctest`, `cpack`, and `ccmake` commands stay in a private directory of the package, so the package does not clash with your CMake. To replace CMake, put that directory at the start of `PATH`.
+
+Each package keeps the programs and the CMake 4.5.1 data together, and Wefti finds the data next to its program.
 
 ## Release targets
 
@@ -17,21 +89,13 @@ From version 0.3.0, each release has six archives.
 | Windows x64 | `x86_64-pc-windows-msvc` | `.zip` |
 | Windows ARM64 | `aarch64-pc-windows-msvc` | `.zip` |
 
-Releases up to 0.2.2 have no `x86_64-apple-darwin` archive and no `aarch64-pc-windows-msvc` archive. Thus the manifests for those releases do not include these two targets.
+Releases up to 0.2.2 have no `x86_64-apple-darwin` or `aarch64-pc-windows-msvc` archive, so their manifests leave out these two targets.
 
 The release workflow builds the Intel macOS archive on an Apple Silicon runner. It checks the archive layout, but it does not run the Intel executables.
 
-## Commands on `PATH`
+## Generate and check the manifests
 
-Homebrew, Scoop, WinGet, and Nix add only these commands to `PATH` by default:
-
-- `wefti`
-- `wefti-lsp`
-- `wefti-verify`
-
-The compatibility commands `cmake`, `ctest`, `cpack`, and `ccmake` stay in a private directory of the package. Thus the package does not conflict with an installed CMake. To replace CMake, add that private directory to the start of `PATH`.
-
-Each package keeps the executables and the bundled CMake 4.5.1 data together. wefti finds the data relative to its executable.
+[`scripts/generate-manifests.py`](../scripts/generate-manifests.py) writes the package manager files from a release version and its `SHA256SUMS.txt` (ADR-052).
 
 | Manager | Generated files | Targets |
 | --- | --- | --- |
@@ -39,58 +103,7 @@ Each package keeps the executables and the bundled CMake 4.5.1 data together. we
 | Scoop | `scoop/wefti.json` | Windows x64 and ARM64 |
 | WinGet | `winget/Wefti.Wefti.yaml`, `winget/Wefti.Wefti.installer.yaml`, `winget/Wefti.Wefti.locale.en-US.yaml` | Windows x64 and ARM64 |
 
-## Install
-
-### Homebrew
-
-```sh
-brew install wefti/tap/wefti
-```
-
-### Scoop
-
-```powershell
-scoop bucket add wefti https://github.com/wefti/scoop-bucket
-scoop install wefti/wefti
-```
-
-### WinGet
-
-Use this command after `microsoft/winget-pkgs` accepts the package:
-
-```powershell
-winget install Wefti.Wefti
-```
-
-### Nix
-
-The flake supports `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, and `aarch64-darwin`. It builds wefti from source.
-
-```sh
-nix profile install github:wefti/wefti                  # wefti commands only
-nix profile install github:wefti/wefti#wefti-dropin     # also cmake, ctest, cpack, ccmake
-nix develop github:wefti/wefti                          # development shell
-```
-
-The default package keeps the compatibility commands in `libexec/wefti/bin`.
-
-Nixpkgs 26.11 removed `x86_64-darwin`. For that system only, the flake reads the `nixpkgs-26.05-darwin` branch.
-
-### cargo-binstall
-
-wefti is not on crates.io, so give the repository URL:
-
-```sh
-cargo binstall --git https://github.com/wefti/wefti wefti-cli
-```
-
-**Limit:** `cargo-binstall` installs only the `wefti` executable. It does not install the bundled CMake data, so `wefti` cannot configure a project. Use one of the other methods for a complete installation. As an alternative, extract a release archive and set `WEFTI_VENDORED_DATA_ROOT` to its `share/cmake-4.5` directory.
-
-The settings are in `[package.metadata.binstall]` in [`crates/wefti-cli/Cargo.toml`](../crates/wefti-cli/Cargo.toml).
-
-## Generate and check the manifests
-
-Do not edit the generated files manually. After a release makes `SHA256SUMS.txt`, generate the manifests:
+Do not edit these files by hand. After a release has its `SHA256SUMS.txt`, run the script.
 
 ```sh
 python3 scripts/generate-manifests.py \
@@ -99,14 +112,11 @@ python3 scripts/generate-manifests.py \
   --out-dir packaging
 ```
 
-Add `--check` to compare the committed files with the generator output. This option writes no files.
+Add `--check` to compare the committed files with what the script would write. It changes no file.
 
-The generator applies these rules:
+Version 0.3.0 and later need the checksums of all six archives. An earlier version needs the four original ones, and the script also includes a new target if its checksum exists.
 
-- Version 0.3.0 and later must have the checksums of all six archives.
-- An earlier version must have the checksums of the four original archives. The generator also includes a new target if its checksum exists.
-
-Check the syntax of the generated files:
+Check the syntax of the generated files.
 
 ```sh
 ruby -c packaging/homebrew/wefti.rb
@@ -116,14 +126,14 @@ ruby -ryaml -e 'ARGV.each { |f| YAML.safe_load_file(f) }' packaging/winget/*.yam
 
 ## Publish a release
 
-For a version tag, the `publish-manifests` job of [`release.yml`](../.github/workflows/release.yml) runs after the GitHub Release. It does not run for a prerelease tag such as `v0.3.0-rc.1`. If a secret does not exist, the job writes a notice and succeeds.
+When you push a version tag, the `publish-manifests` job of [`release.yml`](../.github/workflows/release.yml) runs after the GitHub Release. It skips prerelease tags such as `v0.3.0-rc.1`. If a secret is missing, the job writes a notice and still succeeds.
 
 | Secret | Result | Token permissions |
 | --- | --- | --- |
 | `TAP_DEPLOY_TOKEN` | Pushes `Formula/wefti.rb` to `wefti/homebrew-tap` and `bucket/wefti.json` to `wefti/scoop-bucket`. | Contents read and write on both repositories |
 | `WINGET_TOKEN` | Opens or updates a pull request on `microsoft/winget-pkgs` from a fork of the token owner. | Classic token with the `public_repo` scope |
 
-Create the two repositories before the first release:
+Create the two repositories before the first release.
 
 ```sh
 gh repo create wefti/homebrew-tap --public --add-readme --description "Homebrew tap for wefti"
@@ -141,7 +151,7 @@ The owner of `WINGET_TOKEN` must accept the Microsoft Contributor License Agreem
 5. On Windows, run `winget validate --manifest <directory>`.
 6. Open a pull request on `microsoft/winget-pkgs`.
 
-Check the Homebrew formula on macOS or Linux:
+Check the Homebrew formula on macOS or Linux.
 
 ```sh
 brew audit --strict --formula Formula/wefti.rb

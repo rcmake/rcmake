@@ -1363,6 +1363,62 @@ fn ninja_test_depends_on_all_only_if_explicitly_enabled() {
 }
 
 #[test]
+fn ninja_install_depends_on_all_unless_skipped() -> Result<(), Box<dyn std::error::Error>> {
+    use wefti_model::{DirId, ProjectModel};
+    use wefti_resolve::{InstallAction, InstallActionKind};
+
+    let mut result = GenerationResult {
+        graphs: vec![BuildGraph::default()],
+        ..GenerationResult::default()
+    };
+    result.install.actions.push(InstallAction {
+        all_components: false,
+        exclude_from_all: false,
+        component: "Unspecified".into(),
+        destination: "share".into(),
+        configurations: vec![],
+        kind: InstallActionKind::Files {
+            file_type: "FILE".into(),
+            files: vec!["/work/src/data".into()],
+            rename: None,
+            permissions: vec![],
+        },
+        optional: false,
+        message: BString::default(),
+    });
+    // CMake 4.5.1 keeps the dependency only for an unset or "off" value.
+    for (skip, dependency) in [
+        (None, " all"),
+        (Some(""), " all"),
+        (Some("OFF"), " all"),
+        (Some("x-NOTFOUND"), " all"),
+        (Some("TRUE"), ""),
+        (Some("foo"), ""),
+        (Some("0.0"), ""),
+    ] {
+        let mut model = ProjectModel::default();
+        if let Some(skip) = skip {
+            model
+                .dir_mut(DirId::ROOT)
+                .vars
+                .insert("CMAKE_SKIP_INSTALL_ALL_DEPENDENCY".into(), skip.into());
+        }
+        let host = PureHost::default();
+        super::generate_single_config_with_model(&result, &host, Path::new("/work/build"), &model)?;
+        let build = read(&host, "build.ninja");
+        for utility in ["install", "install/local"] {
+            assert!(
+                build.contains(&format!(
+                    "build CMakeFiles/{utility}.util: CUSTOM_COMMAND{dependency}\n"
+                )),
+                "{skip:?}: {build}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn compile_launcher_with_ctest_launch_splits_launcher_binding() {
     use wefti_model::ProjectModel;
 
@@ -2815,16 +2871,24 @@ fn wave_c2_executable_symlinks_and_single_call_archive_response()
     rsp_host.env_set(b"CMAKE_NINJA_FORCE_RESPONSE_FILE", Some(b"1"));
     generate_single_config(&make_archive(4, "@"), &rsp_host, dir)?;
     let rsp_build = read(&rsp_host, "build.ninja");
+    // As in CMake, the rule writes the objects from `$in_newline`.
     assert!(
-        rsp_build.contains("build libbig.a: STATIC_ARCHIVE_RSP"),
+        rsp_build.contains("build libbig.a: STATIC_ARCHIVE_RSP_LINES CMakeFiles/big.dir/"),
         "{rsp_build}"
     );
-    assert!(rsp_build.contains("  RSP_FILE = "), "{rsp_build}");
     assert!(
-        rsp_build
-            .contains(r#"  RSP_ARGS = "CMakeFiles/big.dir/very_long_archive_unit_name_0000.c.o""#),
+        rsp_build.contains("  COMMAND = : && ar qc libbig.a @CMakeFiles/big.rsp && :\n"),
         "{rsp_build}"
     );
+    assert!(
+        rsp_build.contains("  RSP_FILE = CMakeFiles/big.rsp\n"),
+        "{rsp_build}"
+    );
+    assert!(rsp_build.contains("  RSP_ARGS = $  \n"), "{rsp_build}");
+    assert!(read(&rsp_host, "CMakeFiles/rules.ninja").contains(
+        "rule STATIC_ARCHIVE_RSP_LINES\n  command = $COMMAND\n  description = $DESC\n  \
+             rspfile = $RSP_FILE\n  rspfile_content = $in_newline$RSP_ARGS\n"
+    ));
 
     // (b) Toolchain with no response-file flag ("") never emits "@" when forced,
     //     and returns an explicit error instead of panicking when oversized.

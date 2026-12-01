@@ -378,7 +378,11 @@ fn directory_utilities(graph: &Graph<'_>, programs: &Programs, rebuild: &[u8]) -
                 name: name(utility),
                 command,
                 cwd: cwd.clone(),
-                inputs: vec![all.clone()],
+                inputs: if programs.install_depends_all {
+                    vec![all.clone()]
+                } else {
+                    Vec::new()
+                },
                 pool: if utility == "install/local" && programs.parallel_install {
                     b""
                 } else {

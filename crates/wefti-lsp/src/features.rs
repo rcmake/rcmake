@@ -1,13 +1,20 @@
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+    path::Path,
+    sync::Arc,
+};
 
 use wefti_json::Value;
 use wefti_syntax::{ArgKind, Argument, CommandInvocation};
 
 use crate::{
+    LinkTarget, LinkTargets,
     analysis::Document,
     catalog::{
         self, DOCS, Entry, MODULE_COMMANDS, Topic, code_block, code_span, signature_override,
     },
+    completion::{packages::Installed, targets},
     expression::{self, Kind as ExpressionKind},
     json::{object, uint},
     lexical,
@@ -657,9 +664,21 @@ pub(crate) fn location(uri: &str, range: Value) -> Value {
     object([("uri", Value::string(uri)), ("range", range)])
 }
 
+/// Data outside the document that completion reads only when the cursor needs it.
+pub(crate) struct Sources<'a> {
+    /// Listfiles of the project.
+    pub(crate) workspace: &'a dyn Fn() -> Workspace,
+    /// Installed config packages.
+    pub(crate) packages: &'a dyn Fn() -> Arc<Installed>,
+    /// Directory of the bundled CMake modules.
+    pub(crate) modules: Option<&'a Path>,
+    /// Evaluated targets for a link item.
+    pub(crate) link_targets: &'a dyn Fn() -> Option<LinkTargets>,
+}
+
 pub(crate) fn completion(
     doc: &Document,
-    workspace: impl FnOnce() -> Workspace,
+    sources: &Sources<'_>,
     offset: usize,
     encoding: PositionEncoding,
 ) -> Value {
@@ -680,6 +699,7 @@ pub(crate) fn completion(
     let mut keywords: &[roles::Keyword] = &[];
     let mut prefer_targets = false;
     let mut topic = None;
+    let link_self = targets::link_item(doc, offset);
     if let Some(command) = doc.command_at(offset) {
         let name = command_name(command);
         if offset <= name.end {
@@ -718,7 +738,9 @@ pub(crate) fn completion(
                 keywords = arguments.keywords(index);
                 topic = catalog_argument(command, index);
                 if arguments.role(index) == Role::Target {
-                    kinds.push(Kind::Target);
+                    if link_self.is_none() {
+                        kinds.push(Kind::Target);
+                    }
                     prefer_targets = index != 1;
                 }
             }
@@ -741,7 +763,7 @@ pub(crate) fn completion(
     }
     let lower = prefix.to_ascii_lowercase();
     let mut entries = BTreeMap::new();
-    let mut add = |name: &'_ str, kind: usize, detail: Option<&str>| {
+    let mut add = |name: &'_ str, kind: usize, detail: Option<&str>, notes: Option<&str>| {
         if entries.len() < MAX_COMPLETIONS
             && (if kind == 3 || kind == 14 {
                 name.get(..lower.len())
@@ -756,10 +778,11 @@ pub(crate) fn completion(
                 name.to_owned()
             };
             entries.entry(key).or_insert_with(|| {
+                // Link item kinds other than keywords are all targets.
                 let priority = usize::from(match kind {
-                    7 => !prefer_targets,
                     14 => prefer_targets,
-                    _ => false,
+                    7 => !prefer_targets,
+                    _ => link_self.is_some() && !prefer_targets,
                 });
                 let mut fields = vec![
                     ("label", Value::string(name)),
@@ -776,12 +799,25 @@ pub(crate) fn completion(
                 if let Some(detail) = detail {
                     fields.push(("detail", Value::string(detail)));
                 }
+                if let Some(notes) = notes {
+                    fields.push(("documentation", Value::string(notes)));
+                }
                 object(fields)
             });
         }
     };
     for (name, description) in keywords {
-        add(name, 14, Some(description));
+        add(name, 14, Some(description), None);
+    }
+    if let Some(self_name) = link_self {
+        for target in link_candidates(doc, self_name, sources) {
+            add(
+                &target.name,
+                targets::completion_kind(&target),
+                Some(&targets::detail(&target)),
+                None,
+            );
+        }
     }
     let scope = if kinds.iter().any(|kind| matches!(kind, Kind::Variable(_))) {
         scope_at(doc, offset)
@@ -799,10 +835,11 @@ pub(crate) fn completion(
                     decl.name,
                     decl.kind.completion(),
                     declaration_detail(doc, &decl),
+                    None,
                 );
             }
         }
-        let workspace = workspace();
+        let workspace = (sources.workspace)();
         for (uri, candidate, _) in workspace.documents() {
             let variables_visible = workspace.variable_sources(uri);
             for decl in declarations(candidate) {
@@ -814,6 +851,7 @@ pub(crate) fn completion(
                         decl.name,
                         decl.kind.completion(),
                         declaration_detail(candidate, &decl),
+                        None,
                     );
                 }
             }
@@ -821,10 +859,15 @@ pub(crate) fn completion(
     }
     if kinds.contains(&Kind::Function) {
         for entry in Topic::Command.entries() {
-            add(entry.0, 3, signature_override(entry.0).or(Some(entry.2)));
+            add(
+                entry.0,
+                3,
+                signature_override(entry.0).or(Some(entry.2)),
+                None,
+            );
         }
         for (name, _, signature, _) in MODULE_COMMANDS {
-            add(name, 3, Some(signature));
+            add(name, 3, Some(signature), None);
         }
     }
     if kinds
@@ -836,19 +879,85 @@ pub(crate) fn completion(
     match topic {
         Some(SubjectKind::Catalog(topic)) => {
             for entry in topic.entries() {
-                add(entry.0, 6, Some(entry.1));
+                add(entry.0, 6, Some(entry.1), None);
             }
         }
         Some(SubjectKind::Package) => {
-            for entry in Topic::Module.entries() {
-                if let Some(package) = entry.0.strip_prefix("Find") {
-                    add(package, 9, Some(entry.1));
-                }
+            let installed = (sources.packages)();
+            let modules: BTreeMap<&str, &str> = Topic::Module
+                .entries()
+                .filter_map(|entry| Some((entry.0.strip_prefix("Find")?, entry.1)))
+                .collect();
+            // Add installed packages first, so that the item limit keeps them.
+            for (package, config) in installed.iter() {
+                let notes = modules.get(package.as_str()).copied();
+                let source = if notes.is_some() {
+                    "Find module and Config package"
+                } else {
+                    "Config package"
+                };
+                let detail = format!("{source}: {}", config.display());
+                add(package, 9, Some(&detail), notes);
+            }
+            for (package, summary) in modules {
+                let detail = sources.modules.map_or_else(
+                    || "Find module".to_owned(),
+                    |dir| {
+                        let path = dir.join(format!("Find{package}.cmake"));
+                        format!("Find module: {}", path.display())
+                    },
+                );
+                add(package, 9, Some(&detail), Some(summary));
             }
         }
         _ => {}
     }
     completion_items(entries.into_values().collect())
+}
+
+/// Collect link targets. An evaluated target replaces a listfile target of the same name.
+fn link_candidates(doc: &Document, self_name: &str, sources: &Sources<'_>) -> Vec<LinkTarget> {
+    let mut self_names = BTreeSet::from([self_name.to_owned()]);
+    let mut found = BTreeMap::<String, LinkTarget>::new();
+    if let Some(evaluated) = (sources.link_targets)() {
+        self_names.extend(evaluated.self_names);
+        for target in evaluated.targets {
+            found.entry(target.name.clone()).or_insert(target);
+        }
+    }
+    let mut add = |document: &Document| {
+        for decl in declarations(document).filter(|decl| decl.kind == Kind::Target) {
+            if let Some(target) = targets::declared(decl.name, decl.command) {
+                found.entry(target.name.clone()).or_insert(target);
+            }
+        }
+    };
+    add(doc);
+    for (_, document, _) in (sources.workspace)().documents() {
+        add(document);
+    }
+    // An alias has the type of its real target.
+    let real: BTreeMap<_, _> = found
+        .values()
+        .filter(|target| target.alias_of.is_none())
+        .map(|target| (target.name.clone(), target.kind))
+        .collect();
+    found
+        .into_values()
+        .filter(|target| {
+            !self_names.contains(&target.name)
+                && target
+                    .alias_of
+                    .as_ref()
+                    .is_none_or(|real| !self_names.contains(real))
+        })
+        .map(|mut target| {
+            if let Some(kind) = target.alias_of.as_ref().and_then(|name| real.get(name)) {
+                target.kind = kind;
+            }
+            target
+        })
+        .collect()
 }
 
 pub(crate) fn completion_items(mut items: Vec<Value>) -> Value {

@@ -6,6 +6,7 @@ name: Deploy GitHub Pages
     paths:
       - 'site/**'
       - 'assets/brand/**'
+      - 'scripts/install.*'
       - '.github/workflows/pages.yml'
   schedule:
     - cron: '30 6 * * *'
@@ -56,6 +57,9 @@ jobs:
           print(f"Validated site assets: wasm={len(wasm)} bytes, schemaVersion={latest['schemaVersion']}")
           PY
           python3 -m unittest tools/measure/test_site_seo.py
+      # The installers get short URLs without a second copy in git.
+      - name: Add the installers to the site
+        run: cp scripts/install.sh scripts/install.ps1 site/
       - uses: actions/upload-pages-artifact@v4
         with:
           path: site

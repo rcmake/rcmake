@@ -1230,3 +1230,201 @@ install(TARGETS core EXPORT third INCLUDES DESTINATION include extra)
     );
     Ok(())
 }
+
+/// Return the recorded arguments of install rule `rule`.
+fn recorded(interp: &mut Interp, rule: usize) -> Vec<String> {
+    let mut cx = interp.cx();
+    let props = &cx.project().global.props;
+    (0..)
+        .map_while(|index| {
+            props
+                .get(format!("_WEFTI_INSTALL_{rule}_ARG{index}").as_bytes())
+                .map(|value| value.to_string())
+        })
+        .collect()
+}
+
+/// The expected values in the `install(TARGETS)` grammar tests come from CMake
+/// 4.5.1 probes: the exported `INTERFACE_INCLUDE_DIRECTORIES` and the codemodel
+/// installers.
+#[test]
+fn includes_section_takes_every_token_up_to_an_artifact_keyword() -> TestResult {
+    let (_, mut interp) = configure(
+        r#"
+install(TARGETS core ARCHIVE DESTINATION l
+        INCLUDES DESTINATION include COMPONENT c DESTINATION d NAMELINK_COMPONENT dev
+                 NAMELINK_ONLY EXPORT E OPTIONAL RUNTIME_DEPENDENCIES
+        LIBRARY DESTINATION m
+        INCLUDES DESTINATION y)
+install(TARGETS core INCLUDES first more)
+"#,
+        0,
+    )?;
+    {
+        let mut cx = interp.cx();
+        let model = cx.project();
+        assert_eq!(
+            model.installs[0].options.includes_destination,
+            [
+                "include",
+                "COMPONENT",
+                "c",
+                "DESTINATION",
+                "d",
+                "NAMELINK_COMPONENT",
+                "dev",
+                "NAMELINK_ONLY",
+                "EXPORT",
+                "E",
+                "OPTIONAL",
+                "RUNTIME_DEPENDENCIES",
+                // The first token of a second section stays in the list.
+                "DESTINATION",
+                "y",
+            ]
+        );
+        assert!(!model.installs[0].options.optional);
+        assert_eq!(model.installs[0].options.destination, None);
+        assert_eq!(
+            model.installs[0].options.component,
+            Some("Unspecified".into())
+        );
+        assert!(model.exports.is_empty());
+        assert!(model.unnamed_runtime_dependencies.is_empty());
+        assert_eq!(model.installs[1].options.includes_destination, ["more"]);
+    }
+    // Later readers of the call get no token of an `INCLUDES` section.
+    assert_eq!(
+        recorded(&mut interp, 0),
+        [
+            "TARGETS",
+            "core",
+            "ARCHIVE",
+            "DESTINATION",
+            "l",
+            "LIBRARY",
+            "DESTINATION",
+            "m"
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn namelink_options_after_includes_or_without_a_value_do_nothing() -> TestResult {
+    for (arguments, kept) in [
+        (
+            "EXPORT E INCLUDES DESTINATION include NAMELINK_COMPONENT dev",
+            "EXPORT;E",
+        ),
+        (
+            "INCLUDES DESTINATION include NAMELINK_ONLY NAMELINK_SKIP",
+            "",
+        ),
+        ("RUNTIME INCLUDES NAMELINK_COMPONENT dev", "RUNTIME"),
+        ("NAMELINK_COMPONENT", ""),
+        ("NAMELINK_COMPONENT \"\"", ""),
+        ("RUNTIME NAMELINK_COMPONENT", "RUNTIME"),
+        ("RUNTIME NAMELINK_COMPONENT \"\"", "RUNTIME"),
+        ("LIBRARY NAMELINK_COMPONENT OPTIONAL", "LIBRARY;OPTIONAL"),
+        (
+            "LIBRARY NAMELINK_COMPONENT dev NAMELINK_COMPONENT \"\"",
+            "LIBRARY",
+        ),
+        (
+            "LIBRARY NAMELINK_COMPONENT \"\" NAMELINK_COMPONENT dev",
+            "LIBRARY;NAMELINK_COMPONENT;dev",
+        ),
+        (
+            "LIBRARY NAMELINK_COMPONENT dev NAMELINK_COMPONENT",
+            "LIBRARY;NAMELINK_COMPONENT;dev",
+        ),
+        (
+            "ARCHIVE NAMELINK_COMPONENT a LIBRARY NAMELINK_COMPONENT \"\"",
+            "ARCHIVE;NAMELINK_COMPONENT;a;LIBRARY",
+        ),
+    ] {
+        let (_, mut interp) = configure(&format!("install(TARGETS core {arguments})"), 0)?;
+        let expected: Vec<_> = ["TARGETS", "core"]
+            .into_iter()
+            .chain(kept.split(';').filter(|token| !token.is_empty()))
+            .collect();
+        assert_eq!(recorded(&mut interp, 0), expected, "{arguments}");
+    }
+    // A value outside `LIBRARY` and `ARCHIVE` stays an error.
+    for arguments in [
+        "NAMELINK_COMPONENT dev",
+        "RUNTIME NAMELINK_COMPONENT dev",
+        "NAMELINK_ONLY INCLUDES DESTINATION include",
+    ] {
+        let (host, _) = configure(&format!("install(TARGETS core {arguments})"), 1)?;
+        let stderr = host.stream_bytes(Stream::Stderr).to_string();
+        assert!(
+            stderr.contains("option not in LIBRARY or ARCHIVE"),
+            "{stderr}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn destination_and_include_paths_use_cmake_slash_and_home_conversion() -> TestResult {
+    let (_, mut interp) = configure(
+        r#"
+# CMP0177 NEW normalizes the path first, so `//` becomes `/` there.
+cmake_policy(SET CMP0177 OLD)
+set(ENV{HOME} /home/u)
+install(FILES f DESTINATION ///c)
+install(FILES f DESTINATION //)
+install(FILES f DESTINATION ~/c)
+install(TARGETS core INCLUDES DESTINATION x/../y ./z q//w/ ~/h "a\\b" "$<INSTALL_PREFIX>//q/" //d ~other)
+"#,
+        0,
+    )?;
+    let mut cx = interp.cx();
+    let model = cx.project();
+    for (index, expected) in ["/c", "//", "/home/u/c"].into_iter().enumerate() {
+        assert_eq!(
+            model.installs[index].options.destination,
+            Some(expected.into())
+        );
+    }
+    assert_eq!(
+        model.installs[3].options.includes_destination,
+        [
+            "x/../y",
+            "./z",
+            "q/w",
+            "/home/u/h",
+            "a/b",
+            "$<INSTALL_PREFIX>/q",
+            "//d",
+            "~other",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn mapped_package_info_without_a_destination_uses_the_default() -> TestResult {
+    let (_, mut interp) = configure(
+        r#"
+set(CMAKE_SYSTEM_NAME Darwin)
+set(CMAKE_INSTALL_LIBDIR lib64)
+set(CMAKE_EXPERIMENTAL_MAPPED_PACKAGE_INFO "ababa1b5-7099-495f-a9cd-e22d38f274f2")
+set(CMAKE_INSTALL_EXPORTS_AS_PACKAGE_INFO "E:Mapped/l")
+install(TARGETS core EXPORT E)
+install(EXPORT E DESTINATION lib/cmake/p)
+"#,
+        0,
+    )?;
+    let mut cx = interp.cx();
+    let mapped = cx
+        .project()
+        .installs
+        .iter()
+        .find(|rule| matches!(rule.kind, InstallKind::PackageInfo(_)))
+        .ok_or("missing mapped rule")?;
+    assert_eq!(mapped.options.destination, Some("lib64/cps/mapped".into()));
+    Ok(())
+}

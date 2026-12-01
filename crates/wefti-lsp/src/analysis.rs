@@ -36,6 +36,8 @@ pub(crate) struct Document {
     error: Option<wefti_syntax::ParseError>,
     /// The document is a `*.cmake.in` template with `@NAME@` placeholders.
     pub(crate) template: bool,
+    /// The document is a JSON presets file. It has no listfile commands or diagnostics.
+    pub(crate) presets: bool,
 }
 
 impl Document {
@@ -44,8 +46,23 @@ impl Document {
         Self::build(text, version, false)
     }
 
-    /// Analyze a document and use template rules for a `*.cmake.in` URI.
+    /// Analyze a document with the rules that its URI selects.
+    ///
+    /// A `*.cmake.in` URI uses template rules. A presets file is not a listfile.
     pub(crate) fn for_uri(text: String, version: i64, uri: &str) -> Self {
+        if crate::completion::presets::is_presets_uri(uri) {
+            return Self {
+                lines: Lines::new(&text),
+                text,
+                version,
+                commands: Arc::default(),
+                unfinished: Vec::new(),
+                warnings: Vec::new(),
+                error: None,
+                template: false,
+                presets: true,
+            };
+        }
         Self::build(text, version, crate::template::is_template_uri(uri))
     }
 
@@ -72,6 +89,7 @@ impl Document {
                 warnings: Vec::new(),
                 error: None,
                 template,
+                presets: false,
             };
         };
         let limits = Limits::default();
@@ -117,6 +135,7 @@ impl Document {
             warnings,
             error,
             template,
+            presets: false,
         }
     }
 

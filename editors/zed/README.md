@@ -6,6 +6,8 @@ This extension adds CMake support from [wefti](https://github.com/wefti/wefti) t
 - Syntax highlighting, bracket matching, indentation, and outline for `CMakeLists.txt`, `*.cmake`, and `*.cmake.in` files.
 - Hover with evaluated values and target usage provenance, completion, go to definition, references, rename, diagnostics, lint autofix quick fixes, inactive `if()` branch dimming, `compile_commands.json` refresh on save, and formatting from the `wefti-lsp` language server.
 
+Preset completion for `CMakePresets.json` is not available in this extension. Zed opens that file as JSON, and the extension attaches the server to CMake files only.
+
 ## Install
 
 Install it as a development extension. Zed needs a Rust toolchain from [rustup](https://rustup.rs/) to build it.

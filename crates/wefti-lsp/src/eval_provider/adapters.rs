@@ -3,8 +3,9 @@ use std::ops::Range;
 use wefti_json::Value;
 
 use crate::{
-    HoverDoc, Position, SemanticContext, SemanticDefinition, SemanticDiagnostic, SemanticDocument,
-    SemanticLocation, SemanticProvider, SemanticResult, SemanticUpdate,
+    HoverDoc, LinkTargets, PackageHints, Position, SemanticContext, SemanticDefinition,
+    SemanticDiagnostic, SemanticDocument, SemanticLocation, SemanticProvider, SemanticResult,
+    SemanticUpdate,
 };
 
 use super::EvalSemanticProvider;
@@ -74,6 +75,14 @@ impl SemanticProvider for EvalSemanticProvider {
             version: context.version,
             value,
         })
+    }
+
+    fn link_targets(&self, context: &SemanticContext<'_>) -> Option<LinkTargets> {
+        self.evaluated_link_targets(context)
+    }
+
+    fn package_hints(&self) -> PackageHints {
+        self.evaluated_package_hints()
     }
 
     fn diagnostics(

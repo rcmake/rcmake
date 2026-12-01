@@ -1,6 +1,6 @@
 # Architecture
 
-`wefti` splits into 41 acyclic Rust crates matching the four-stage execution model of CMake 4.5.1, plus clean-room interactive, diagnostic, Windows shim, and language tooling. All crates forbid `unsafe` code (`unsafe_code = "forbid"`). The only exception is the audited Windows FFI file `crates/wefti-winproc/src/ffi.rs` (ADR-056).
+Wefti has 41 Rust crates with no dependency cycles. They follow the same four stages as CMake 4.5.1, and add the editor, debugger, terminal, and language tools around them. Every crate forbids `unsafe` code (`unsafe_code = "forbid"`). The one exception is the audited Windows system call file `crates/wefti-winproc/src/ffi.rs` (ADR-056).
 
 ## Contents
 
@@ -33,12 +33,12 @@
 4. Use           cmake --build, cmake --install, wefti-ctest, wefti-cpack
 ```
 
-1. **Command line (`wefti-cli`, `wefti-presets`, `wefti-ccmake`, `wefti-dap`).** The binary selects `cmake`, `ccmake`, `ctest`, `cpack`, `wefti-lsp`, or native `wefti` from `argv[0]`. It parses command-line options and loads Presets schema v13. On macOS, Linux, and Windows, it can attach the Debug Adapter Protocol server (`--debugger`) or run the `ccmake` terminal interface with a retained configure session.
-2. **Configure (`wefti-syntax`, `wefti-regex`, `wefti-expr`, `wefti-eval`, `wefti-commands`).** The parser reads `CMakeLists.txt` and `.cmake` files. The evaluator executes commands, tracks scopes, policies, and diagnostics, runs sound incremental replay with setup checkpoints, and updates `CMakeCache.txt` to build a `ProjectModel`.
-3. **Generate (`wefti-resolve`, `wefti-genex`, `wefti-gen-*`).** The resolver evaluates generator expressions per configuration, resolves transitive usage requirements, link closures, C++20 and Fortran modules, CUDA, HIP, Swift, and Qt AUTOGEN rules, and lowers targets into a `BuildGraph`. Generators only format `BuildGraph`, while `wefti-gen-common` writes File API replies, `compile_commands.json` (including native multi-config databases), install scripts, CTest files, exports, CPS, and SBOM files.
-4. **Build, test, package, and inspect (`wefti-cli`, `wefti-ctest`, `wefti-cpack`, `wefti-buildinfo`, `wefti-language-tools`).** `--build` and `--install` drive builds and installs, `ctest` executes tests, `cpack` builds archives and native installers, `wefti-buildinfo` powers `diff-config` and `verify`, and `wefti-language-tools` powers `fmt`, `lint`, and `wefti-lsp`.
+1. **Command line (`wefti-cli`, `wefti-presets`, `wefti-ccmake`, `wefti-dap`).** The program picks `cmake`, `ccmake`, `ctest`, `cpack`, `wefti-lsp`, or native `wefti` from the name you call (`argv[0]`). It reads the options and Presets v13. It can also start the debugger server (`--debugger`) or the `ccmake` terminal editor.
+2. **Configure (`wefti-syntax`, `wefti-regex`, `wefti-expr`, `wefti-eval`, `wefti-commands`).** The parser reads `CMakeLists.txt` and `.cmake` files. The evaluator runs the commands, tracks scopes, policies, and messages, replays unchanged work, and updates `CMakeCache.txt`. The result is a `ProjectModel`.
+3. **Generate (`wefti-resolve`, `wefti-genex`, `wefti-gen-*`).** The resolver works out each target for each configuration, including generator expressions, usage requirements passed between targets, link lines, C++20 and Fortran modules, CUDA, HIP, Swift, and Qt AUTOGEN. It turns the result into a `BuildGraph`, which lists the build steps. Each generator only writes the `BuildGraph` in its own file format. `wefti-gen-common` writes the shared files, such as File API replies, `compile_commands.json`, install scripts, CTest files, exports, CPS, and SBOM.
+4. **Build, test, package, and inspect (`wefti-cli`, `wefti-ctest`, `wefti-cpack`, `wefti-buildinfo`, `wefti-language-tools`).** `--build` and `--install` run builds and installs. `ctest` runs tests, and `cpack` makes archives and installers. `wefti-buildinfo` powers `diff-config` and `verify`. `wefti-language-tools` powers `fmt`, `lint`, and `wefti-lsp`.
 
-`wefti-api` runs stages 2 and 3 in process for other Rust programs, `wefti-lsp` calls `wefti-api` for evaluated editor queries, and `wefti-wasm` runs `wefti-api` on `PureHost` for the browser playground.
+`wefti-api` runs stages 2 and 3 inside other Rust programs. `wefti-lsp` uses it to answer editor questions with real values, and `wefti-wasm` uses it for the browser playground.
 
 ## Resolution layers
 
@@ -48,7 +48,7 @@
 | `ResolvedTarget` | `wefti-resolve` | Typed per-configuration target facts with generator expressions evaluated, read by File API and `install(EXPORT)` |
 | `BuildGraph` | `wefti-resolve` | Compile, link, device-link, and custom-command steps with escaped arguments plus the install manifest, read by generators and `wefti-build` |
 
-Because generator expressions such as `$<TARGET_PROPERTY:...>` query transitive usage requirements during resolution, `wefti-genex` defines the `GenexHost` trait and `wefti-resolve` implements it, keeping the crate graph acyclic.
+Some generator expressions, such as `$<TARGET_PROPERTY:...>`, need facts that only the resolver has. So `wefti-genex` defines the `GenexHost` trait and `wefti-resolve` implements it. This keeps the crates free of cycles.
 
 ## Workspace crate map
 
@@ -62,7 +62,7 @@ The "Depends on" column lists workspace crates only. See [ADR-001 through ADR-06
 | `wefti-json` | JsonCpp-compatible JSON parser and writers for `string(JSON)`, presets, File API, and SARIF | `base` |
 | `wefti-diag` | Source spans, backtraces, CMake 4.5.1 diagnostic text, policy registry `CMP0000` to `CMP0226`, and SARIF 2.1.0 | `base`, `json` |
 | `wefti-host` | `Host` trait for filesystem, environment, process, and clock access, plus `NativeHost`, `PureHost`, and conformance suite | `base` |
-| `wefti-winproc` | Audited Windows process FFI: parent build tool lookup, process identity, and a detached launch that inherits only listed handles (ADR-056). Only `src/ffi.rs` contains `unsafe` code | `base` |
+| `wefti-winproc` | Audited Windows system calls for parent build tool lookup, process identity, and a detached launch that inherits only listed handles (ADR-056). Only `src/ffi.rs` contains `unsafe` code | `base` |
 | `wefti-syntax` | Raw-byte lexer, strict `ListFile` parser, and lossless concrete token stream (`0..src.len()`) for `fmt`, `lint`, and `lsp` | `base`, `diag` |
 | `wefti-regex` | Independent CMake (KWSys) byte regex engine with `CMAKE_MATCH_<n>` and glob conversion | `base` |
 | `wefti-expr` | Variable expansion (`${}`, `$ENV{}`, `$CACHE{}`), escapes, `if()` and `while()` evaluation, and `configure_file` expansion | `base`, `diag`, `host`, `regex`, `syntax` |
@@ -117,12 +117,12 @@ The "Depends on" column lists workspace crates only. See [ADR-001 through ADR-06
 
 ## The `Host` abstraction
 
-Engine crates never call `std::fs`, `std::env`, `std::process`, or the system clock directly. `clippy.toml` bans direct calls everywhere except `wefti-host`, the `wefti-cli` entry point, and `wefti-harness`.
+The engine reaches files, environment variables, processes, and the clock only through the `Host` trait. Tests can then swap in a fake computer. `clippy.toml` bans direct calls to `std::fs`, `std::env`, `std::process`, and the system clock everywhere except `wefti-host`, the `wefti-cli` entry point, and `wefti-harness`.
 
-- **`NativeHost`.** Real OS backend using `rustix` on Unix and job objects on Windows for process groups and timeouts. It snapshots the process environment once and passes overlays to children so the engine never calls `std::env::set_var`.
-- **`PureHost`.** In-memory filesystem with symlinks, virtual timestamps, scripted subprocesses, and ordered output logs, powering unit tests and WebAssembly builds.
+- **`NativeHost`.** The real operating system. It uses `rustix` on Unix and job objects on Windows to group processes and stop them on timeout. It reads the environment once and gives child processes their changes, so the engine never calls `std::env::set_var`.
+- **`PureHost`.** A computer in memory, with files, symbolic links, fake timestamps, scripted child processes, and ordered output. Unit tests and WebAssembly builds use it.
 
-Every `Host` is `Send + Sync`, accepts only absolute paths, keeps raw OS error text for CMake diagnostic parity, and passes `wefti_host::conformance::run_all`. Thin wrappers over `Host` implement `JournalHost` (probe cache and replay), `CaptureHost` (`ccmake` output capture), hermetic input auditing, and `wefti-lsp` unsaved-buffer overlays without changing the evaluator core.
+Every `Host` is `Send + Sync`, accepts only absolute paths, keeps the raw operating system error text so messages match CMake, and passes `wefti_host::conformance::run_all`. Small wrappers around a `Host` add features without changing the evaluator. They are `JournalHost` for the probe cache and replay, `CaptureHost` for `ccmake` output, the hermetic input checks, and the unsaved editor files in `wefti-lsp`.
 
 ## CMake 4.5.1 invariants
 
@@ -138,13 +138,22 @@ Every `Host` is `Send + Sync`, accepts only absolute paths, keeps raw OS error t
 
 ## Native stack use
 
-Because the command depth counter does not measure native stack frames, `wefti_eval::stack_guard` estimates stack depth from local-variable addresses on each command call (ADR-037). The main `wefti` worker thread gets a 64 MiB stack (56 MiB budget), speculative probe workers get 16 MiB (12 MiB budget), LSP evaluation gets 32 MiB (24 MiB budget), and unbudgeted API callers get a 1 MiB budget requiring at least 2 MiB free stack. `wasm32` omits the stack guard and caps command and block depth at 200.
+Counting command depth does not tell how much stack memory is in use. So `wefti_eval::stack_guard` estimates it from the addresses of local variables on each command call (ADR-037).
+
+| Thread | Stack | Budget |
+| --- | --- | --- |
+| Main `wefti` worker | 64 MiB | 56 MiB |
+| Parallel probe worker | 16 MiB | 12 MiB |
+| Language server evaluation | 32 MiB | 24 MiB |
+| API caller that sets no budget | At least 2 MiB free | 1 MiB |
+
+On `wasm32` there is no stack guard, and command and block depth stop at 200.
 
 Measured stack bytes per recursion level from `stack_bytes_per_level` on macOS arm64 are 8,055 debug and 2,726 release for `function()`, 7,719 debug and 2,726 release for `macro()`, and 13,786 debug and 5,416 release for `cmake_language(EVAL CODE)`. At 1,000 levels, the deepest release path uses about 5.4 MB inside the 56 MiB worker budget.
 
 ## Verification
 
-The pinned CMake 4.5.1 binary is the reference oracle. Only `wefti-harness` (including `wefti-verify`), `tools/`, and differential tests read `WEFTI_ORACLE_CMAKE`. The `wefti` binary never executes upstream `cmake`, enforced by `tools/measure/licence_scan.py`.
+A fixed CMake 4.5.1 binary is the reference that Wefti is tested against, called the oracle. Only `wefti-harness` (including `wefti-verify`), `tools/`, and differential tests read `WEFTI_ORACLE_CMAKE`. The `wefti` binary never executes upstream `cmake`, enforced by `tools/measure/licence_scan.py`.
 
 | Layer | Suite and tool | Pass criterion |
 | --- | --- | --- |
