@@ -1,13 +1,18 @@
 {
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Native Rust drop-in replacement for CMake 4.5.1",
   "homepage": "https://wefti.github.io/wefti/",
   "license": "MIT OR Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/wefti/wefti/releases/download/v0.2.2/wefti-0.2.2-x86_64-pc-windows-msvc.zip",
-      "hash": "f8393ed2293904ea5032e12cc3b5e81391fe53caf95e07c17a796cdcb58ecc45",
-      "extract_dir": "wefti-0.2.2-x86_64-pc-windows-msvc"
+      "url": "https://github.com/wefti/wefti/releases/download/v0.3.0/wefti-0.3.0-x86_64-pc-windows-msvc.zip",
+      "hash": "ae84e0231319e2a497c96ae33018a2e70c7c4533179c147d5ce1401234a71bdb",
+      "extract_dir": "wefti-0.3.0-x86_64-pc-windows-msvc"
+    },
+    "arm64": {
+      "url": "https://github.com/wefti/wefti/releases/download/v0.3.0/wefti-0.3.0-aarch64-pc-windows-msvc.zip",
+      "hash": "ccb906e7804d21568dab7ac505c805b5dd20c77a8156433c1c7fd1d8e6a9514f",
+      "extract_dir": "wefti-0.3.0-aarch64-pc-windows-msvc"
     }
   },
   "bin": [
@@ -27,6 +32,10 @@
       "64bit": {
         "url": "https://github.com/wefti/wefti/releases/download/v$version/wefti-$version-x86_64-pc-windows-msvc.zip",
         "extract_dir": "wefti-$version-x86_64-pc-windows-msvc"
+      },
+      "arm64": {
+        "url": "https://github.com/wefti/wefti/releases/download/v$version/wefti-$version-aarch64-pc-windows-msvc.zip",
+        "extract_dir": "wefti-$version-aarch64-pc-windows-msvc"
       }
     },
     "hash": {

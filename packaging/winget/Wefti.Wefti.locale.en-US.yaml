@@ -3,7 +3,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
 
 PackageIdentifier: Wefti.Wefti
-PackageVersion: 0.2.2
+PackageVersion: 0.3.0
 PackageLocale: en-US
 Publisher: Wefti Contributors
 PublisherUrl: https://github.com/wefti
@@ -11,7 +11,7 @@ PublisherSupportUrl: https://github.com/wefti/wefti/issues
 PackageName: wefti
 PackageUrl: https://wefti.github.io/wefti/
 License: MIT OR Apache-2.0
-LicenseUrl: https://github.com/wefti/wefti/blob/v0.2.2/LICENSE-MIT
+LicenseUrl: https://github.com/wefti/wefti/blob/v0.3.0/LICENSE-MIT
 Copyright: Copyright (c) Wefti Contributors
 ShortDescription: Native Rust drop-in replacement for CMake 4.5.1
 Description: >-
@@ -31,7 +31,7 @@ Tags:
   - lsp
   - ninja
   - rust
-ReleaseNotesUrl: https://github.com/wefti/wefti/releases/tag/v0.2.2
+ReleaseNotesUrl: https://github.com/wefti/wefti/releases/tag/v0.3.0
 Documentations:
   - DocumentLabel: Documentation
     DocumentUrl: https://wefti.github.io/wefti/

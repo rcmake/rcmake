@@ -3,19 +3,29 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json
 
 PackageIdentifier: Wefti.Wefti
-PackageVersion: 0.2.2
+PackageVersion: 0.3.0
 InstallerType: zip
 NestedInstallerType: portable
-NestedInstallerFiles:
-  - RelativeFilePath: wefti-0.2.2-x86_64-pc-windows-msvc\bin\wefti.exe
-    PortableCommandAlias: wefti
-  - RelativeFilePath: wefti-0.2.2-x86_64-pc-windows-msvc\bin\wefti-lsp.exe
-    PortableCommandAlias: wefti-lsp
-  - RelativeFilePath: wefti-0.2.2-x86_64-pc-windows-msvc\bin\wefti-verify.exe
-    PortableCommandAlias: wefti-verify
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/wefti/wefti/releases/download/v0.2.2/wefti-0.2.2-x86_64-pc-windows-msvc.zip
-    InstallerSha256: F8393ED2293904EA5032E12CC3B5E81391FE53CAF95E07C17A796CDCB58ECC45
+    InstallerUrl: https://github.com/wefti/wefti/releases/download/v0.3.0/wefti-0.3.0-x86_64-pc-windows-msvc.zip
+    InstallerSha256: AE84E0231319E2A497C96AE33018A2E70C7C4533179C147D5CE1401234A71BDB
+    NestedInstallerFiles:
+      - RelativeFilePath: wefti-0.3.0-x86_64-pc-windows-msvc\bin\wefti.exe
+        PortableCommandAlias: wefti
+      - RelativeFilePath: wefti-0.3.0-x86_64-pc-windows-msvc\bin\wefti-lsp.exe
+        PortableCommandAlias: wefti-lsp
+      - RelativeFilePath: wefti-0.3.0-x86_64-pc-windows-msvc\bin\wefti-verify.exe
+        PortableCommandAlias: wefti-verify
+  - Architecture: arm64
+    InstallerUrl: https://github.com/wefti/wefti/releases/download/v0.3.0/wefti-0.3.0-aarch64-pc-windows-msvc.zip
+    InstallerSha256: CCB906E7804D21568DAB7AC505C805B5DD20C77A8156433C1C7FD1D8E6A9514F
+    NestedInstallerFiles:
+      - RelativeFilePath: wefti-0.3.0-aarch64-pc-windows-msvc\bin\wefti.exe
+        PortableCommandAlias: wefti
+      - RelativeFilePath: wefti-0.3.0-aarch64-pc-windows-msvc\bin\wefti-lsp.exe
+        PortableCommandAlias: wefti-lsp
+      - RelativeFilePath: wefti-0.3.0-aarch64-pc-windows-msvc\bin\wefti-verify.exe
+        PortableCommandAlias: wefti-verify
 ManifestType: installer
 ManifestVersion: 1.9.0
