@@ -6,8 +6,8 @@
   <title>Wefti vs CMake, Meson, Bazel, Xmake, and Ninja: Build Tool Comparison</title>
   <meta name="description" content="Compare Wefti, CMake, Meson, Bazel, Xmake, and Ninja by project files, caching, package managers, developer tools, and the work needed to switch.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/cmake-vs-wefti.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -29,6 +29,8 @@
   <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
+  <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
   <link rel="stylesheet" href="./styles.css">
   <script type="application/ld+json">
     {
@@ -160,10 +162,10 @@
   <a class="skip-link" href="#main-content">Skip to content</a>
   <header class="topbar guide-topbar">
     <div class="topbar-inner">
-      <a class="brand" href="./" aria-label="wefti home">
-        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="22" height="22">
-        <img class="mark-light" src="./assets/wefti-mark.svg" alt="" width="22" height="22">
-        <span>wefti</span>
+      <a class="brand" href="./" aria-label="Wefti home">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="26" height="26">
+        <img class="mark-light" src="./assets/wefti-mark-light.svg" alt="" width="26" height="26">
+        <span>Wefti</span>
       </a>
       <nav class="nav" aria-label="Primary">
         <a class="opt-overview" href="./">Overview</a>
@@ -196,7 +198,10 @@
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
     </noscript>
     <section class="guide-section">
-      <h2>What each tool does</h2>
+      <div class="section-head">
+        <h2>What each tool does</h2>
+        <figure class="weaver weaver--dropin" aria-hidden="true" style="--wd:0s" data-reveal><span class="weaver-body"><img class="mark-dark" src="./assets/mascots/weaver-dropin-dark.png" alt="" width="417" height="512" loading="lazy" decoding="async"><img class="mark-light" src="./assets/mascots/weaver-dropin-light.png" alt="" width="417" height="512" loading="lazy" decoding="async"></span><svg class="weaver-fx" viewBox="0 0 417 512" aria-hidden="true"><ellipse class="wfx-shadow" cx="208" cy="502" rx="186" ry="12"/><g transform="translate(58 74)"><path class="wfx-spark" style="--d:0.3s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g><g transform="translate(398 120)"><path class="wfx-spark" style="--d:1.5s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g><g transform="translate(372 238)"><path class="wfx-spark" style="--d:2.4s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g></svg></figure>
+      </div>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="C and C++ build tool comparison">
       <table class="guide-table">
         <caption>C and C++ build tool comparison</caption>
@@ -213,6 +218,15 @@
       </table>
     </div>
       <p>Only Wefti and CMake appear in the <a href="./benchmarks.html">v0.3.0 benchmark dataset</a>. See the upstream documentation for <a href="https://mesonbuild.com/Dependencies.html">Meson dependencies</a>, <a href="https://docs.conan.io/2/reference/tools/meson/mesontoolchain.html">Conan for Meson</a>, <a href="https://bazel.build/remote/caching">Bazel remote caching</a>, <a href="https://bazel.build/docs/sandboxing">Bazel sandboxing</a>, the <a href="https://ninja-build.org/manual.html">Ninja manual</a>, and the <a href="https://xmake.io/">Xmake site</a>.</p>
+    </section>
+
+    <section class="guide-section chart-section" id="speed" data-chart-section hidden>
+      <div class="section-head">
+        <h2>Configure speed against CMake 4.5.1</h2>
+        <figure class="weaver weaver--fast" aria-hidden="true" style="--wd:-1s" data-reveal><span class="weaver-body"><img class="mark-dark" src="./assets/mascots/weaver-fast-dark.png" alt="" width="512" height="342" loading="lazy" decoding="async"><img class="mark-light" src="./assets/mascots/weaver-fast-light.png" alt="" width="512" height="342" loading="lazy" decoding="async"></span><svg class="weaver-fx" viewBox="0 0 512 342" aria-hidden="true"><line class="wfx-streak" x1="-70" y1="64" x2="56" y2="64" style="--d:0s"/><line class="wfx-streak" x1="-100" y1="192" x2="30" y2="192" style="--d:0.55s"/><line class="wfx-streak" x1="-50" y1="284" x2="64" y2="284" style="--d:1.1s"/><g transform="translate(300 34)"><path class="wfx-spark" style="--d:0.4s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g></svg></figure>
+      </div>
+      <div class="chart" data-chart="giants" data-test="compare-giants-chart"></div>
+      <p>See every workload in the <a href="./benchmarks.html">benchmark results</a>.</p>
     </section>
 
     <section class="guide-section">
@@ -272,9 +286,9 @@
   <footer class="footer">
     <div class="container footer-inner">
       <a class="brand brand-sm" href="./">
-        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="18" height="18">
-        <img class="mark-light" src="./assets/wefti-mark.svg" alt="" width="18" height="18">
-        <span>wefti</span>
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="22" height="22">
+        <img class="mark-light" src="./assets/wefti-mark-light.svg" alt="" width="22" height="22">
+        <span>Wefti</span>
       </a>
       <nav class="footer-nav" aria-label="Footer">
         <a href="./">Overview</a>
@@ -307,5 +321,6 @@
   </footer>
 
   <script type="module" src="./app.js"></script>
+  <script type="module" src="./weaver.js"></script>
 </body>
 </html>

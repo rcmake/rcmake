@@ -1,7 +1,7 @@
 /* wefti home page controller. MIT OR Apache-2.0. */
 
-import { copyWithFeedback, escapeHtml, formatNumber, initRovingGroup, isPreFreezeGate, loadLatestData, normalizeStatus, statusHtml } from "./app.js";
-import { formatSpeed, isMeasured, normalizeGiants, osStripsHtml, speedupBars, statRow, statTile } from "./charts.js";
+import { copyWithFeedback, escapeHtml, formatNumber, initRovingGroup, initSegPill, isPreFreezeGate, loadLatestData, normalizeStatus, statusHtml } from "./app.js";
+import { GIANT_SCENARIOS, chartLegendHtml, formatSpeed, geomean, giantChartRows, isMeasured, mountChart, normalizeGiants, osStripsHtml, pairedBarsSvg, speedupBars, statRow, statTile } from "./charts.js";
 import { createMotionController, prefersReducedMotion } from "./motion.js";
 import { initPipeline } from "./pipeline.js";
 
@@ -220,13 +220,56 @@ function renderGiantsTable(giants) {
   return `<div style="border-top:1px solid var(--line);overflow-x:auto" data-test="home-giants-bench"><table class="runner-table"><thead><tr><th>Project</th><th>Cold</th><th>Warm probe</th><th>Leaf edit</th><th>Peak RSS</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
+function speedStat({ label, value, unit, testId }) {
+  if (!isMeasured(value) || value <= 0) return statRow({ label, value: null, testId });
+  const text = unit === "x" ? `${formatSpeed(value)}\u00d7` : `${formatNumber(value)}${unit ? ` ${unit}` : ""}`;
+  return `<figure class="stat-card" aria-label="${escapeHtml(`${label}. ${text}.`)}" data-status="pass" data-test="${escapeHtml(testId)}"><div class="stat-num" data-value>${escapeHtml(text)}</div><figcaption class="stat-label">${escapeHtml(label)}</figcaption></figure>`;
+}
+
+function giantsChartHtml(giants, scenario) {
+  const buttons = Object.entries(GIANT_SCENARIOS).map(([id, s]) => `<button type="button" aria-pressed="${id === scenario}" data-scenario="${id}">${escapeHtml(s.label)}</button>`).join("");
+  return `<div class="chart" data-chart-root data-test="speed-giants-chart"><div class="chart-head"><div class="seg" role="group" aria-label="Scenario" data-chart-scenario>${buttons}</div><p class="chart-note" data-chart-note></p></div>${chartLegendHtml([{ kind: "base", label: "CMake 4.5.1" }, { kind: "wefti", label: "Wefti" }])}<div class="chart-canvas" data-chart-canvas>${pairedBarsSvg({ rows: giantChartRows(giants, scenario) })}</div><div class="ch-tip" data-chart-tip hidden></div></div>`;
+}
+
+function bindGiantsChart(el, giants, scenario) {
+  const root = typeof el.querySelector === "function" ? el.querySelector("[data-chart-root]") : null;
+  if (!root) return;
+  const note = root.querySelector("[data-chart-note]");
+  const seg = root.querySelector("[data-chart-scenario]");
+  let current = scenario;
+  const syncNote = () => {
+    const key = GIANT_SCENARIOS[current]?.summary;
+    const g = isMeasured(giants?.summary?.[key]) ? giants.summary[key] : geomean(giantChartRows(giants, current).map((r) => r.speedup));
+    if (note) note.innerHTML = isMeasured(g) ? `Geometric mean <strong>${escapeHtml(formatSpeed(g))}\u00d7</strong>` : "";
+  };
+  const chart = mountChart(root, (w) => pairedBarsSvg({ rows: giantChartRows(giants, current), width: w, label: `${GIANT_SCENARIOS[current].label} configure time on five large C++ projects` }), { reduced: prefersReducedMotion() });
+  syncNote();
+  if (!seg || !chart) return;
+  initSegPill(seg);
+  initRovingGroup(seg, "[data-scenario]", (btn) => {
+    if (btn.dataset.scenario === current) return;
+    current = btn.dataset.scenario;
+    seg.querySelectorAll("[data-scenario]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+    syncNote();
+    chart.replay();
+  });
+}
+
 function renderSpeed(el, bench, motion, giants = null) {
   const b = bench || {};
   const w = b.warmProbeSpeedup || {};
   const c = b.coldConfigureSpeedup || {};
   const l = b.incrementalLeafP95Ms || {};
   const r = b.peakRssMiB || {};
-  el.innerHTML = `${speedupBars({ label: w.label || "New tree with shared probe cache", baseline: w.baseline || "", value: w.value, unit: w.unit, status: w.status, testId: "speed-warm" })}${speedupBars({ label: c.label || "Cold configure on 500 targets", baseline: c.baseline || "", value: c.value, unit: c.unit, status: c.status, testId: "speed-cold" })}<div class="speed-stats">${statRow({ label: l.label || "Leaf edit reconfigure p95", baseline: l.baseline || "", value: l.value, unit: l.unit, status: l.status, testId: "speed-leaf" })}${statRow({ label: r.label || "Peak memory on 500 targets", baseline: r.baseline || "", value: r.value, unit: r.unit, status: r.status, testId: "speed-rss" })}</div>${renderGiantsTable(giants)}`;
+  const table = renderGiantsTable(giants);
+  if (table && giantChartRows(giants, "warmProbe").length) {
+    const stats = `<div class="speed-stats is-four">${speedStat({ label: "New tree with shared probe cache", value: w.value, unit: "x", testId: "speed-warm" })}${speedStat({ label: "Cold configure on 500 targets", value: c.value, unit: "x", testId: "speed-cold" })}${speedStat({ label: l.label || "Leaf edit reconfigure p95", value: l.value, unit: l.unit || "ms", testId: "speed-leaf" })}${speedStat({ label: r.label || "Peak memory on 500 targets", value: r.value, unit: r.unit || "MiB", testId: "speed-rss" })}</div>`;
+    el.innerHTML = `${giantsChartHtml(giants, "warmProbe")}${stats}<details class="chart-table"><summary>Show the table</summary>${table}</details>`;
+    bindGiantsChart(el, giants, "warmProbe");
+    motion.scan(el);
+    return;
+  }
+  el.innerHTML = `${speedupBars({ label: w.label || "New tree with shared probe cache", baseline: w.baseline || "", value: w.value, unit: w.unit, status: w.status, testId: "speed-warm" })}${speedupBars({ label: c.label || "Cold configure on 500 targets", baseline: c.baseline || "", value: c.value, unit: c.unit, status: c.status, testId: "speed-cold" })}<div class="speed-stats">${statRow({ label: l.label || "Leaf edit reconfigure p95", baseline: l.baseline || "", value: l.value, unit: l.unit, status: l.status, testId: "speed-leaf" })}${statRow({ label: r.label || "Peak memory on 500 targets", baseline: r.baseline || "", value: r.value, unit: r.unit, status: r.status, testId: "speed-rss" })}</div>${table}`;
   motion.scan(el);
 }
 

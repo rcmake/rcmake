@@ -1,4 +1,4 @@
-/* wefti pure SVG and HTML chart builders. Zero DOM access. MIT OR Apache-2.0. */
+/* wefti SVG and HTML chart builders, plus one small browser controller (mountChart) that binds them. MIT OR Apache-2.0. */
 
 import { escapeHtml, formatNumber, formatPercent, normalizeStatus, statusHtml } from "./app.js";
 
@@ -333,4 +333,280 @@ export function shardHeatmap(shards, { cols = 8 } = {}) {
         : `shard ${id} \u00b7 pending`;
     return `<button type="button" class="${cls}" data-shard="${id}" data-status="${st}" style="--diag:${Math.floor(idx / c) + (idx % c)}" tabindex="${idx === 0 ? 0 : -1}" aria-pressed="false" data-tip="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}">${String(id).padStart(2, "0")}</button>`;
   }).join("");
+}
+
+/* Benchmark comparison charts. The builders return SVG strings sized to a measured pixel width, so text stays crisp at every size. */
+
+const PROJECT_NAMES = { duckdb: "DuckDB", opencv: "OpenCV", protobuf: "Protobuf", qtbase: "Qt Base", "llvm-project": "LLVM", llvm: "LLVM" };
+
+export const GIANT_SCENARIOS = Object.freeze({
+  cold: { label: "Cold", summary: "coldSpeedupGeomean" },
+  warmProbe: { label: "Warm probe cache", summary: "warmProbeSpeedupGeomean" },
+  incrementalLeaf: { label: "Leaf edit", summary: "incrementalLeafSpeedupGeomean" }
+});
+
+export function formatMsShort(ms) {
+  if (!isMeasured(ms) || ms < 0) return null;
+  if (ms >= 1000) return `${(ms / 1000).toFixed(ms >= 10000 ? 1 : 2)} s`;
+  return `${ms.toFixed(ms >= 100 ? 0 : 1)} ms`;
+}
+
+export function formatMsExact(ms) {
+  if (!isMeasured(ms) || ms < 0) return null;
+  return `${ms.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ms`;
+}
+
+function rowSpeedup(row) {
+  if (isMeasured(row?.speedup) && row.speedup > 0) return row.speedup;
+  if (isMeasured(row?.weftiMs) && isMeasured(row?.baseMs) && row.weftiMs > 0) return row.baseMs / row.weftiMs;
+  return null;
+}
+
+/* One row per large project for one scenario. Rows without both medians are dropped. */
+export function giantChartRows(giants, scenario = "warmProbe") {
+  const projects = Array.isArray(giants?.projects) ? giants.projects : [];
+  return projects.map((p) => {
+    const s = p?.[scenario] || {};
+    const id = String(p?.name || "");
+    return {
+      id,
+      label: PROJECT_NAMES[id.toLowerCase()] || id,
+      sub: String(p?.version || ""),
+      group: "giants",
+      scenario: GIANT_SCENARIOS[scenario]?.label || "",
+      weftiMs: s.weftiMedianMs ?? null,
+      baseMs: s.cmakeMedianMs ?? null,
+      speedup: s.speedup ?? null,
+      weftiRss: s.weftiPeakRssMiB ?? null,
+      baseRss: s.cmakePeakRssMiB ?? null
+    };
+  }).filter((r) => isMeasured(r.weftiMs) && isMeasured(r.baseMs) && r.weftiMs > 0 && r.baseMs > 0);
+}
+
+/* Every measured workload. `extra` is data/benchmarks-<version>.json and `giants` is the normalized giants track. */
+export function workloadChartRows(extra, giants) {
+  const rows = [];
+  const push = (item, group) => {
+    const name = String(item?.name || "");
+    if (!name) return;
+    rows.push({
+      id: name,
+      label: name,
+      sub: "",
+      group,
+      weftiMs: item?.weftiMedianMs ?? null,
+      baseMs: item?.cmakeMedianMs ?? null,
+      speedup: item?.speedup ?? null,
+      weftiRss: item?.weftiPeakRssMiB ?? null,
+      baseRss: item?.cmakePeakRssMiB ?? null
+    });
+  };
+  (Array.isArray(extra?.benchEval) ? extra.benchEval : []).forEach((item) => push(item, /^-[PE]\b/.test(String(item?.name || "")) ? "tools" : "configure"));
+  (Array.isArray(extra?.benchConfigure) ? extra.benchConfigure : []).forEach((item) => push(item, "configure"));
+  Object.keys(GIANT_SCENARIOS).forEach((scenario) => {
+    giantChartRows(giants, scenario).forEach((r) => rows.push({ ...r, label: `${r.label} ${GIANT_SCENARIOS[scenario].label.toLowerCase()}`, id: `${r.id}-${scenario}` }));
+  });
+  return rows.filter((r) => rowSpeedup(r) !== null);
+}
+
+/* Rows for an optional peerBenchmarks list: [{ name, peer, weftiMs, peerMs, speedup?, weftiPeakRssMiB?, peerPeakRssMiB? }]. */
+export function peerChartRows(list) {
+  return (Array.isArray(list) ? list : []).map((item) => ({
+    id: String(item?.name || item?.workload || ""),
+    label: String(item?.name || item?.workload || ""),
+    sub: String(item?.peer || item?.tool || ""),
+    group: "peer",
+    baseName: String(item?.peer || item?.tool || "Peer"),
+    weftiMs: item?.weftiMs ?? item?.weftiMedianMs ?? null,
+    baseMs: item?.peerMs ?? item?.peerMedianMs ?? null,
+    speedup: item?.speedup ?? null,
+    weftiRss: item?.weftiPeakRssMiB ?? null,
+    baseRss: item?.peerPeakRssMiB ?? null
+  })).filter((r) => r.label && isMeasured(r.weftiMs) && isMeasured(r.baseMs) && r.weftiMs > 0 && r.baseMs > 0);
+}
+
+export function geomean(values) {
+  const v = (values || []).filter((x) => isMeasured(x) && x > 0);
+  if (!v.length) return null;
+  return Math.exp(v.reduce((a, x) => a + Math.log(x), 0) / v.length);
+}
+
+function tipAttrs(row, baseName) {
+  const sp = rowSpeedup(row);
+  const pairs = {
+    "data-tip-title": row.sub && row.group !== "peer" ? `${row.label} ${row.sub}` : row.label,
+    "data-tip-sub": row.scenario || (row.group === "peer" ? `against ${baseName}` : ""),
+    "data-tip-base": baseName,
+    "data-tip-w-ms": formatMsExact(row.weftiMs) || "",
+    "data-tip-b-ms": formatMsExact(row.baseMs) || "",
+    "data-tip-w-rss": isMeasured(row.weftiRss) ? `${row.weftiRss.toFixed(2)} MiB` : "",
+    "data-tip-b-rss": isMeasured(row.baseRss) ? `${row.baseRss.toFixed(2)} MiB` : "",
+    "data-tip-speed": sp === null ? "" : sp >= 1 ? `${sp.toFixed(2)}× faster` : `${(1 / sp).toFixed(2)}× slower`
+  };
+  return Object.entries(pairs).map(([k, v]) => `${k}="${escapeHtml(v)}"`).join(" ");
+}
+
+function rowAria(row, baseName) {
+  const sp = rowSpeedup(row);
+  const parts = [`${row.label}${row.sub && row.group !== "peer" ? ` ${row.sub}` : ""}.`];
+  if (formatMsExact(row.weftiMs)) parts.push(`Wefti ${formatMsExact(row.weftiMs)}.`);
+  if (formatMsExact(row.baseMs)) parts.push(`${baseName} ${formatMsExact(row.baseMs)}.`);
+  if (sp !== null) parts.push(sp >= 1 ? `${sp.toFixed(2)} times faster.` : `${(1 / sp).toFixed(2)} times slower.`);
+  return parts.join(" ");
+}
+
+function clip(text, max) {
+  const s = String(text || "");
+  return s.length > max ? `${s.slice(0, Math.max(1, max - 1)).trimEnd()}…` : s;
+}
+
+export function chartLegendHtml(items) {
+  return `<div class="ch-legend" aria-hidden="true">${(items || []).map((it) => `<span class="ch-key"><i class="ch-swatch is-${escapeHtml(it.kind)}"></i>${escapeHtml(it.label)}</span>`).join("")}</div>`;
+}
+
+/* Paired bars. Each row scales to its own slower run, so both bars read as time and the gap reads as speedup. */
+export function pairedBarsSvg({ rows, width = 720, baseName = "CMake 4.5.1", label = "Configure time" } = {}) {
+  const list = (rows || []).filter((r) => isMeasured(r?.weftiMs) && isMeasured(r?.baseMs));
+  if (!list.length) return "";
+  const W = Math.max(280, Math.round(isMeasured(width) ? width : 720));
+  const compact = W < 560;
+  const labelW = compact ? 0 : Math.round(Math.min(176, Math.max(112, W * 0.19)));
+  const speedW = compact ? 72 : 96;
+  const x0 = compact ? 0 : labelW + 20;
+  const x1 = W - speedW - 12;
+  const timeRoom = 64;
+  const barH = compact ? 9 : 10;
+  const gap = 5;
+  const head = compact ? 22 : 0;
+  const rowH = head + barH * 2 + gap + (compact ? 22 : 30);
+  const H = list.length * rowH + 4;
+  const plotW = Math.max(40, x1 - x0 - timeRoom);
+  const body = list.map((r, i) => {
+    const y = i * rowH + 4;
+    const scale = Math.max(r.weftiMs, r.baseMs);
+    const bw = Math.max(2, (r.baseMs / scale) * plotW);
+    const ww = Math.max(2, (r.weftiMs / scale) * plotW);
+    const sp = rowSpeedup(r);
+    const by = y + head;
+    const wy = by + barH + gap;
+    const name = r.baseName || baseName;
+    const labelSvg = compact
+      ? `<text class="ch-label" x="0" y="${y + 13}">${escapeHtml(r.label)}${r.sub ? `<tspan class="ch-sub" dx="6">${escapeHtml(r.sub)}</tspan>` : ""}</text>`
+      : `<text class="ch-label" x="${labelW}" y="${by + barH - 1}" text-anchor="end">${escapeHtml(clip(r.label, 22))}</text>${r.sub ? `<text class="ch-sub" x="${labelW}" y="${wy + barH}" text-anchor="end">${escapeHtml(clip(r.sub, 24))}</text>` : ""}`;
+    const spText = sp === null ? "" : sp >= 1 ? `${sp.toFixed(2)}×` : `${(1 / sp).toFixed(2)}× slower`;
+    const spY = compact ? wy + barH - 1 : (by + wy + barH) / 2 + 6;
+    return `<g class="ch-row" tabindex="0" role="listitem" style="--i:${i}" aria-label="${escapeHtml(rowAria(r, name))}" ${tipAttrs(r, name)}>`
+      + `<rect class="ch-hit" x="0" y="${y - 3}" width="${W}" height="${rowH - 2}" rx="8"/>`
+      + labelSvg
+      + `<rect class="ch-bar is-base" x="${x0}" y="${by}" width="${bw.toFixed(1)}" height="${barH}" rx="${barH / 2}"/>`
+      + `<rect class="ch-bar ${sp !== null && sp < 1 ? "is-slow" : "is-wefti"}" x="${x0}" y="${wy}" width="${ww.toFixed(1)}" height="${barH}" rx="${barH / 2}"/>`
+      + `<text class="ch-time" x="${(x0 + bw + 8).toFixed(1)}" y="${by + barH - 1}">${escapeHtml(formatMsShort(r.baseMs) || "")}</text>`
+      + `<text class="ch-time is-wefti" x="${(x0 + ww + 8).toFixed(1)}" y="${wy + barH - 1}">${escapeHtml(formatMsShort(r.weftiMs) || "")}</text>`
+      + `<text class="ch-speed${sp !== null && sp < 1 ? " is-slow" : ""}" x="${W - 4}" y="${spY.toFixed(1)}" text-anchor="end">${escapeHtml(spText)}</text>`
+      + "</g>";
+  }).join("");
+  const baseline = `<line class="ch-axis" x1="${x0}" x2="${x0}" y1="0" y2="${H}"/>`;
+  return `<svg class="ch-svg ch-paired" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="list" aria-label="${escapeHtml(`${label}. Wefti against ${baseName}.`)}">${baseline}${body}</svg>`;
+}
+
+function logTicks(min, max) {
+  const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500];
+  const lo = [...steps].reverse().find((t) => t <= min) ?? steps[0];
+  const hi = steps.find((t) => t >= max) ?? steps[steps.length - 1];
+  return steps.filter((t) => t >= lo && t <= hi);
+}
+
+/* Log-scale lollipop of speedup. The 1x line is the baseline, so every dot right of it is a faster workload. */
+export function speedupLollipopSvg({ rows, width = 720, baseName = "CMake 4.5.1" } = {}) {
+  const list = (rows || []).map((r) => ({ ...r, sp: rowSpeedup(r) })).filter((r) => r.sp !== null).sort((a, b) => b.sp - a.sp);
+  if (!list.length) return "";
+  const W = Math.max(280, Math.round(isMeasured(width) ? width : 720));
+  const compact = W < 560;
+  const labelW = Math.round(compact ? W * 0.44 : Math.min(300, Math.max(180, W * 0.3)));
+  const maxChars = Math.max(12, Math.floor(labelW / (compact ? 6.6 : 7.1)));
+  const x0 = labelW + 14;
+  const x1 = W - 58;
+  const rowH = compact ? 24 : 26;
+  const top = 30;
+  const H = top + list.length * rowH + 6;
+  const ticks = logTicks(Math.min(1, ...list.map((r) => r.sp)), Math.max(2, ...list.map((r) => r.sp)) * 1.04);
+  const lmin = Math.log(ticks[0]);
+  const lmax = Math.log(ticks[ticks.length - 1]);
+  const x = (v) => x0 + ((Math.log(v) - lmin) / Math.max(1e-9, lmax - lmin)) * (x1 - x0);
+  const xb = x(1);
+  const grid = ticks.map((t) => `<line class="ch-grid${t === 1 ? " is-base" : ""}" x1="${x(t).toFixed(1)}" x2="${x(t).toFixed(1)}" y1="${top - 8}" y2="${H}"/><text class="ch-tick${t === 1 ? " is-base" : ""}" x="${x(t).toFixed(1)}" y="${top - 14}" text-anchor="middle">${t}×</text>`).join("");
+  const body = list.map((r, i) => {
+    const cy = top + i * rowH + rowH / 2;
+    const cx = x(r.sp);
+    const slow = r.sp < 1;
+    return `<g class="ch-row" tabindex="0" role="listitem" style="--i:${Math.min(i, 30)};--dx:${(cx - xb).toFixed(1)}px" aria-label="${escapeHtml(rowAria(r, baseName))}" ${tipAttrs(r, baseName)}>`
+      + `<rect class="ch-hit" x="0" y="${(cy - rowH / 2 + 1).toFixed(1)}" width="${W}" height="${rowH - 2}" rx="6"/>`
+      + `<text class="ch-label" x="${labelW}" y="${(cy + 4).toFixed(1)}" text-anchor="end">${escapeHtml(clip(r.label, maxChars))}</text>`
+      + `<line class="ch-stem${slow ? " is-slow" : ""}" x1="${xb.toFixed(1)}" x2="${cx.toFixed(1)}" y1="${cy}" y2="${cy}" pathLength="1"/>`
+      + `<circle class="ch-dot${slow ? " is-slow" : ""}" cx="${cx.toFixed(1)}" cy="${cy}" r="4.5"/>`
+      + `<text class="ch-val" x="${(cx + 9).toFixed(1)}" y="${(cy + 4).toFixed(1)}">${r.sp.toFixed(2)}×</text>`
+      + "</g>";
+  }).join("");
+  const faster = list.filter((r) => r.sp > 1).length;
+  return `<svg class="ch-svg ch-lollipop" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="list" aria-label="${escapeHtml(`Speedup against ${baseName} on a log scale. Wefti is faster in ${faster} of ${list.length} workloads.`)}">${grid}${body}</svg>`;
+}
+
+/* Browser controller for one chart. It re-renders on resize, plays the entrance once in view, and shows a tooltip for the hovered or focused row. */
+export function mountChart(root, build, { reduced = false } = {}) {
+  if (!root || typeof root.querySelector !== "function" || typeof root.addEventListener !== "function") return null;
+  const canvas = root.querySelector("[data-chart-canvas]");
+  const tip = root.querySelector("[data-chart-tip]");
+  if (!canvas) return null;
+  let width = 0;
+  const draw = () => {
+    width = Math.round(canvas.clientWidth || 720);
+    canvas.innerHTML = build(width);
+  };
+  const replay = () => {
+    draw();
+    if (reduced || !root.classList.contains("is-in")) return;
+    root.classList.remove("is-in");
+    void root.offsetWidth;
+    root.classList.add("is-in");
+  };
+  draw();
+  if (reduced || typeof IntersectionObserver === "undefined") root.classList.add("is-in");
+  else {
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) { root.classList.add("is-in"); io.disconnect(); }
+    }, { threshold: 0.2 });
+    io.observe(root);
+  }
+  if (typeof ResizeObserver !== "undefined") {
+    let queued = false;
+    new ResizeObserver(() => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => { queued = false; if (Math.abs(Math.round(canvas.clientWidth) - width) > 2) draw(); });
+    }).observe(canvas);
+  }
+  const hide = () => { if (tip) tip.hidden = true; root.querySelectorAll(".ch-row.is-hot").forEach((g) => g.classList.remove("is-hot")); };
+  const show = (row, clientX) => {
+    if (!tip || !row) return;
+    root.querySelectorAll(".ch-row.is-hot").forEach((g) => { if (g !== row) g.classList.remove("is-hot"); });
+    row.classList.add("is-hot");
+    const d = row.dataset;
+    const line = (name, ms, rss, cls) => (ms ? `<span class="ch-tip-row ${cls}"><i></i><span>${escapeHtml(name)}</span><b>${escapeHtml(ms)}</b><span>${escapeHtml(rss || "")}</span></span>` : "");
+    tip.innerHTML = `<strong>${escapeHtml(d.tipTitle || "")}</strong>${d.tipSub ? `<span class="ch-tip-sub">${escapeHtml(d.tipSub)}</span>` : ""}${line("Wefti", d.tipWMs, d.tipWRss, "is-wefti")}${line(d.tipBase || "CMake 4.5.1", d.tipBMs, d.tipBRss, "is-base")}${d.tipSpeed ? `<span class="ch-tip-speed">${escapeHtml(d.tipSpeed)}</span>` : ""}`;
+    tip.hidden = false;
+    const box = root.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    const tw = tip.offsetWidth;
+    const th = tip.offsetHeight;
+    const px = isMeasured(clientX) ? clientX - box.left : r.left - box.left + r.width / 2;
+    const left = Math.max(4, Math.min(box.width - tw - 4, px - tw / 2));
+    const above = r.top - box.top - th - 8;
+    tip.style.transform = `translate(${Math.round(left)}px, ${Math.round(above < 0 ? r.bottom - box.top + 8 : above)}px)`;
+  };
+  canvas.addEventListener("pointermove", (e) => { const row = e.target.closest?.(".ch-row"); if (row) show(row, e.clientX); else hide(); });
+  canvas.addEventListener("pointerleave", hide);
+  canvas.addEventListener("focusin", (e) => { const row = e.target.closest?.(".ch-row"); if (row) show(row); });
+  canvas.addEventListener("focusout", hide);
+  root.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  return { redraw: draw, replay };
 }
