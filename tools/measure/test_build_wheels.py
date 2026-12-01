@@ -215,9 +215,35 @@ class BuildWheelsTests(unittest.TestCase):
             self.assertIn(line, headers.splitlines())
         self.assertNotIn("Requires-Dist", headers)
         self.assertTrue(description.startswith("# Wefti\n"))
+        self.assertIn(
+            "Keywords: cmake,cmake-alternative,cmake-replacement,build-system,cpp,c,rust,ninja,ctest,cpack,"
+            "lsp,scikit-build,scikit-build-core,faster-cmake",
+            headers.splitlines(),
+        )
+        self.assertIn(
+            "Summary: Faster drop-in CMake 4.5.1 replacement in safe Rust, with a formatter, a linter, and a language server",
+            headers.splitlines(),
+        )
+        urls = [line.partition(": ")[2].partition(", ")[0] for line in headers.splitlines() if line.startswith("Project-URL: ")]
+        self.assertEqual(urls, ["Homepage", "Repository", "Documentation", "Changelog", "Issues"])
+        classifiers = [line for line in headers.splitlines() if line.startswith("Classifier: ")]
+        for classifier in (
+            "Classifier: Programming Language :: Rust",
+            "Classifier: Programming Language :: C++",
+            "Classifier: Operating System :: Microsoft :: Windows",
+            "Classifier: Topic :: Software Development :: Build Tools",
+        ):
+            self.assertIn(classifier, classifiers)
+        self.assertFalse([c for c in classifiers if c.startswith("Classifier: License ::")], "License-Expression replaces licence classifiers")
+        self.assertIn("scikit-build-core", description)
+        self.assertIn("WEFTI_PROBE_CACHE=on", description)
         shim_metadata = self.read(shim, "wefti_cmake-0.3.0.dist-info/METADATA")
         self.assertIn("Name: wefti-cmake", shim_metadata.splitlines())
         self.assertIn("Requires-Dist: wefti==0.3.0", shim_metadata.splitlines())
+        shim_headers = shim_metadata.partition("\n\n")[0].splitlines()
+        self.assertIn("Keywords: " + headers.split("Keywords: ", 1)[1].splitlines()[0], shim_headers)
+        self.assertTrue(any(line.startswith("Summary: cmake, ctest, cpack, and ccmake commands that run Wefti") for line in shim_headers))
+        self.assertIn("Project-URL: Changelog, https://github.com/wefti/wefti/releases", shim_headers)
         self.assertEqual(
             self.read(wefti, "wefti-0.3.0.dist-info/WHEEL"),
             f"Wheel-Version: 1.0\nGenerator: wefti-build-wheels\nRoot-Is-Purelib: false\nTag: py3-none-{LINUX_TAG}\n",

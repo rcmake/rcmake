@@ -1,6 +1,6 @@
 {
   "version": "0.3.0",
-  "description": "Native Rust drop-in replacement for CMake 4.5.1",
+  "description": "Faster drop-in CMake 4.5.1 replacement in Rust with ctest, cpack, a formatter, a linter, and a language server",
   "homepage": "https://wefti.github.io/wefti/",
   "license": "MIT OR Apache-2.0",
   "architecture": {

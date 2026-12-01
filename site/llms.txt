@@ -31,6 +31,24 @@
 - **How do I install Wefti?** Use the release script, `brew install wefti/tap/wefti`, Scoop, Nix, or cargo-binstall. WinGet works after `microsoft/winget-pkgs` accepts the package. Details: [Install](https://wefti.github.io/wefti/install.html).
 - **When should I not use Wefti?** Keep upstream CMake if you need `cmake-gui`, an omitted legacy generator, Visual Studio 14 to 16, or if `wefti verify` finds differences in your project. A new project with no CMake dependencies can use Meson, Bazel, or Xmake. Details: [Overview](https://wefti.github.io/wefti/).
 
+## Quick answers in one sentence
+
+- **faster cmake.** Wefti is a faster CMake because it configured faster than CMake 4.5.1 in 40 / 40 workloads in v0.3.0, from 1.09x to 39.81x, on an Apple M1.
+- **cmake replacement.** Wefti replaces CMake 4.5.1 without any change to your CMakeLists.txt files, because one binary runs as cmake, ctest, cpack, and ccmake.
+- **cmake alternative.** To keep your CMakeLists.txt, use Wefti, and to start a new project with other build files, compare Meson, Bazel, or Xmake.
+- **drop-in cmake.** Wefti is a drop-in CMake because it runs as cmake, ctest, cpack, and ccmake and reads existing CMakeLists.txt files, presets, and caches.
+- **cmake slow configure.** CMake configure is slow when compiler probes repeat in every build tree and one edit re-evaluates every directory, and wefti --profile shows which part costs the time.
+- **cmake lsp.** wefti-lsp is a CMake language server that evaluates your project in memory and works in VS Code, Cursor, Windsurf, Zed, Neovim, and Helix.
+- **cmake formatter linter.** wefti fmt formats CMake files without changing their meaning, and wefti lint --fix applies fixes for 12 rules.
+- **cmake-format alternative.** wefti fmt and wefti lint --fix replace cmake-format, cmakelang, and gersemi in one Rust program with no Python.
+- **cmake vs meson.** Meson needs a meson.build file in every directory, and Wefti reads your existing CMakeLists.txt.
+- **cmake vs muon.** Muon is a C implementation of Meson, so it needs the same meson.build rewrite, and the Wefti benchmarks include no Muon result.
+- **cmake vs xmake.** Xmake needs xmake.lua files and has its own package repository, and Wefti keeps your CMake files.
+- **cmake vs premake.** Premake5 needs premake5.lua files and leaves packages to you, and Wefti keeps your CMake files.
+- **cmake vs bazel.** Bazel needs BUILD files, and Wefti keeps CMake and adds --hermetic audits, --fetch-lock pins, and a portable probe cache.
+- **rust cmake.** Wefti is an implementation of CMake 4.5.1 written in Rust, and its own code forbids unsafe except in one audited Windows file.
+- **scikit-build-core cmake.** The wefti-cmake wheel installs cmake, ctest, cpack, and ccmake as names for Wefti, and it installs from a local folder because Wefti is not on PyPI yet.
+
 ## Verified v0.3.0 parity and speed results (commit `a39be3aecae6`, 2026-12-01)
 
 - Upstream Tests/RunCMake matched CMake 4.5.1 in 27,953 / 27,953 cases (100.00%) across 1,099 / 1,099 suites on macOS, Linux, and Windows.
@@ -63,6 +81,8 @@
 - [GitHub Actions](https://wefti.github.io/wefti/cmake-github-actions.html)
 - [Python extensions](https://wefti.github.io/wefti/python-scikit-build-cmake.html)
 - [Slow configure](https://wefti.github.io/wefti/cmake-slow-configure.html)
+- [Rust CMake](https://wefti.github.io/wefti/rust-cmake.html)
+- [CMake vs Muon and Premake](https://wefti.github.io/wefti/cmake-vs-muon.html)
 - [Benchmarks](https://wefti.github.io/wefti/benchmarks.html)
 - [Install](https://wefti.github.io/wefti/install.html)
 - [Playground](https://wefti.github.io/wefti/playground.html)
@@ -104,7 +124,7 @@
 ## CMake 4.5.1 parity
 
 - **CLI tools in one binary.** Inspects `argv[0]` to run as `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, or `wefti-lsp` (`wefti lsp`). Covers configure, generate, `-P` scripts, `-E` utilities, `--build`, `--install`, `--workflow`, `--find-package`, `--sarif-output`, and `--debugger` over Unix sockets or Windows named pipes. `ctest` handles parallel runs, GNU make jobserver access, fixtures, resources, JUnit and dashboard XML, and `-S` scripts. `cpack` handles archives (`TGZ`, `TXZ`, `TZST`, `TBZ2`, `TZ`, `TAR`, `STGZ`, `ZIP`, `7Z`), Linux `DEB` and `RPM`, `External`, macOS `Bundle`, `DragNDrop`, and `productbuild`, Windows `WIX` (v3 and v4), and cross-platform `NSIS`, `NSIS64`, and `IFW`.
-- **Two execution modes.** Running as `cmake`, `ccmake`, `ctest`, or `cpack`, or setting `WEFTI_ORACLE_MODE=1`, selects strict CMake 4.5.1 compatibility mode. Running as `wefti` selects native mode and keeps that persona across build-time regenerations.
+- **Two execution modes.** Running as `cmake`, `ccmake`, `ctest`, or `cpack`, or setting `WEFTI_ORACLE_MODE=1`, selects strict CMake 4.5.1 compatibility mode. Running as `wefti` selects native mode and keeps that persona across build-time regenerations. Compatibility mode keeps the probe cache off unless `WEFTI_PROBE_CACHE=on`, and `WEFTI_ORACLE_MODE=1` always keeps it off (ADR-067).
 - **Generators.** `Ninja` and `Ninja Multi-Config` on macOS, Linux, and Windows, `Unix Makefiles` on macOS and Linux, `NMake Makefiles` on Windows, `Xcode` on macOS, and `Visual Studio 17 2022` and `Visual Studio 18 2026` on Windows.
 - **Languages.** C (C90 to C23), C++ with C++20 and C++23 named modules and Ninja `dyndep`, Objective-C, Objective-C++, Fortran with `.mod` scanning, CUDA (NVCC and Clang, separable compilation, device linking), HIP (AMD ROCm, SPIR-V, NVIDIA), Swift (`CMP0157`, `CMP0195`, `CMP0215`, `CMP0216`), `ASM`, `ASM_MASM`, `ASM_NASM`, Windows `RC`, and Qt `AUTOMOC`, `AUTOUIC`, and `AUTORCC`.
 - **CMake 4.5.1 interfaces.** Policies `CMP0000` to `CMP0226` (`CMP0000` to `CMP0065` always NEW, 161 active policies `CMP0066` to `CMP0226`), Presets schema v13, File API (`codemodel` v2.12, `cache` v2, `toolchains` v1, `cmakeFiles` v1, `configureLog` v1), CPS 0.15.0, SPDX 3.0.1 SBOM, Instrumentation API v1, `cmake_diagnostic()` with SARIF 2.1.0, and `compile_commands.json`.

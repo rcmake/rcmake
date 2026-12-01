@@ -69,7 +69,11 @@
               ".direct-answer"
             ]
           },
-          "image": "https://wefti.github.io/wefti/assets/og-card.png"
+          "image": [
+            "https://wefti.github.io/wefti/assets/og-card.png",
+            "https://wefti.github.io/wefti/assets/social-preview.png",
+            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
+          ]
         },
         {
           "@type": "HowTo",
@@ -87,13 +91,13 @@
             {
               "@type": "HowToStep",
               "name": "Configure with wefti",
-              "text": "Call wefti -S . -B build. Only the native command uses the probe cache.",
+              "text": "Call wefti -S . -B build. The native command uses the probe cache, replay, and the Ninja skip.",
               "url": "https://wefti.github.io/wefti/cmake-github-actions.html#configure-native"
             },
             {
               "@type": "HowToStep",
               "name": "Keep your build and test lines",
-              "text": "Leave cmake --build and ctest as they are. The aliases run in compatibility mode.",
+              "text": "Leave cmake --build and ctest as they are. The aliases run in compatibility mode and use the probe cache when WEFTI_PROBE_CACHE=on is set.",
               "url": "https://wefti.github.io/wefti/cmake-github-actions.html#keep-commands"
             },
             {
@@ -159,10 +163,10 @@
             },
             {
               "@type": "Question",
-              "name": "Why does my cmake line not use the cache?",
+              "name": "Does my cmake line use the cache?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "The name cmake selects compatibility mode, which behaves like CMake 4.5.1 and turns off the probe cache. Configure with wefti, then build and test with cmake."
+                "text": "The name cmake selects compatibility mode, which behaves like CMake 4.5.1 and keeps the probe cache off unless WEFTI_PROBE_CACHE is set. With cache true, the action sets WEFTI_PROBE_CACHE=on, so a cmake line uses the cache too. It still gets no replay or Ninja skip, so configure with wefti for the full speedup."
               }
             },
             {
@@ -225,7 +229,7 @@
     <header class="guide-head">
       <h1>Faster CMake in GitHub Actions</h1>
       <p>Every new runner repeats the same compiler checks. The setup-wefti action installs Wefti and keeps the results of those checks for the next run.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Add <code>wefti/wefti/actions/setup-wefti@v0.3.1</code> and configure with <code>wefti -S . -B build</code>. The action installs a verified Wefti release on Linux, macOS, or Windows, adds <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> aliases with <code>drop-in: true</code>, and saves the probe cache with <code>actions/cache</code>. Only the native <code>wefti</code> command uses that cache.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Add <code>wefti/wefti/actions/setup-wefti@v0.3.1</code> and configure with <code>wefti -S . -B build</code>. The action installs a verified Wefti release on Linux, macOS, or Windows, adds <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> aliases with <code>drop-in: true</code>, and saves the probe cache with <code>actions/cache</code>. A <code>cmake</code> line shares that cache because the action sets <code>WEFTI_PROBE_CACHE=on</code>, and only the native <code>wefti</code> command adds replay and the Ninja skip.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -261,7 +265,7 @@
       <p>A probe is a small compiler check such as <code>try_compile</code>, <code>check_include_file</code>, or <code>check_symbol_exists</code>. A native configure saves each result with the path and SHA-256 digest of every input. A later configure reuses a result only when each input still matches.</p>
       <p>The cache key holds the operating system, the CPU architecture, the Wefti version, and your suffix. If no entry has the exact key, the action restores one with the same system, architecture, and version. On Linux and macOS the cache directory is <code>&lt;runner.temp&gt;/wefti-cache</code>. On Windows it is <code>%LOCALAPPDATA%\wefti-actions-cache</code>, because Wefti accepts a Windows cache directory only inside the user profile.</p>
 <pre class="guide-code"><code>wefti-cache-&lt;os&gt;-&lt;arch&gt;-&lt;version&gt;-&lt;suffix&gt;</code></pre>
-      <p>The compiler path and bytes are part of each entry. After a compiler update, Wefti runs the checks again. Configure with <code>wefti</code> and not with <code>cmake</code>, because the names <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> select compatibility mode, which turns the probe cache off. If your scripts call only <code>cmake</code>, set <code>cache: "false"</code>.</p>
+      <p>The compiler path and bytes are part of each entry. After a compiler update, Wefti runs the checks again. Configure with <code>wefti</code> for the full speedup. The names <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> select compatibility mode, which keeps the probe cache off unless <code>WEFTI_PROBE_CACHE</code> is set. The action sets it to <code>on</code>, so a <code>cmake</code> configure reads and writes the same cache from version 0.3.1. Replay and the Ninja skip stay native only, and <code>WEFTI_ORACLE_MODE=1</code> always turns the cache off. If you do not want the cache, set <code>cache: "false"</code>.</p>
     </section>
     <section class="guide-section">
       <h2>vcpkg and Conan in the same workflow</h2>
@@ -295,8 +299,8 @@
       <p>These steps replace a CMake install step and keep the rest of the workflow.</p>
       <ol class="guide-steps">
         <li id="add-action"><strong>Add the action.</strong> Use <code>wefti/wefti/actions/setup-wefti@v0.3.1</code> after checkout. The default <code>drop-in: true</code> also installs <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> aliases.</li>
-        <li id="configure-native"><strong>Configure with wefti.</strong> Call <code>wefti -S . -B build</code>. Only the native command uses the probe cache.</li>
-        <li id="keep-commands"><strong>Keep your build and test lines.</strong> Leave <code>cmake --build</code> and <code>ctest</code> as they are. The aliases run in compatibility mode.</li>
+        <li id="configure-native"><strong>Configure with wefti.</strong> Call <code>wefti -S . -B build</code>. The native command uses the probe cache, replay, and the Ninja skip.</li>
+        <li id="keep-commands"><strong>Keep your build and test lines.</strong> Leave <code>cmake --build</code> and <code>ctest</code> as they are. The aliases run in compatibility mode and use the probe cache when <code>WEFTI_PROBE_CACHE=on</code> is set.</li>
         <li id="set-suffix"><strong>Change the cache key when inputs change.</strong> Set <code>cache-key-suffix</code> to a hash of your CMake files, because GitHub never updates a saved cache entry.</li>
       </ol>
     </section>
@@ -321,8 +325,8 @@
         <div class="faq-answer"><div class="faq-inner"><p>Yes. The action runs on all three systems, and toolchain files keep replay and the probe cache. Each system and CPU architecture has its own cache key.</p></div></div>
       </details>
       <details class="faq-item">
-        <summary>Why does my cmake line not use the cache?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>The name <code>cmake</code> selects compatibility mode, which behaves like CMake 4.5.1 and turns off the probe cache. Configure with <code>wefti</code>, then build and test with <code>cmake</code>.</p></div></div>
+        <summary>Does my cmake line use the cache?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>The name <code>cmake</code> selects compatibility mode, which behaves like CMake 4.5.1 and keeps the probe cache off unless <code>WEFTI_PROBE_CACHE</code> is set. With <code>cache</code> true, the action sets <code>WEFTI_PROBE_CACHE=on</code>, so a <code>cmake</code> line uses the cache too. It still gets no replay or Ninja skip, so configure with <code>wefti</code> for the full speedup.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Which version tag do I use for the action?</summary>
@@ -379,6 +383,8 @@
           <a href="./cmake-github-actions.html">GitHub Actions</a>
           <a href="./python-scikit-build-cmake.html">Python extensions</a>
           <a href="./cmake-slow-configure.html">Slow configure</a>
+          <a href="./rust-cmake.html">Rust CMake</a>
+          <a href="./cmake-vs-muon.html">CMake vs Muon and Premake</a>
           <a href="./llms.txt">llms.txt</a>
           <a href="./llms-full.txt">llms-full.txt</a>
           <a href="./data/facts.json">facts.json</a>

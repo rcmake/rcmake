@@ -13,11 +13,14 @@ PackageUrl: https://wefti.github.io/wefti/
 License: MIT OR Apache-2.0
 LicenseUrl: https://github.com/wefti/wefti/blob/v0.3.0/LICENSE-MIT
 Copyright: Copyright (c) Wefti Contributors
-ShortDescription: Native Rust drop-in replacement for CMake 4.5.1
+ShortDescription: Faster drop-in CMake 4.5.1 replacement in Rust with ctest, cpack, a formatter, a linter, and a language server
 Description: >-
   wefti is an independent reimplementation of CMake 4.5.1 in Rust.
+  It reads your existing CMakeLists.txt files, presets, vcpkg, and Conan setup.
+  A shared probe cache and replay of unchanged directories speed up repeated configures.
   It ships cmake, ctest, cpack, ccmake, and the wefti-lsp language server alongside
-  the isolated wefti-verify parity checker and bundled CMake 4.5.1 modules.
+  wefti fmt and wefti lint --fix for formatting and linting CMake files, the isolated
+  wefti-verify parity checker, and bundled CMake 4.5.1 modules.
   Default portable aliases expose wefti, wefti-lsp, and wefti-verify
   without conflicting with an existing CMake installation.
 Moniker: wefti
@@ -25,9 +28,12 @@ Tags:
   - build-system
   - c
   - cmake
-  - cpp
+  - cmake-alternative
   - cpack
+  - cpp
   - ctest
+  - formatter
+  - linter
   - lsp
   - ninja
   - rust

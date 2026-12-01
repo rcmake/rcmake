@@ -509,6 +509,28 @@ class GenerateManifestsTests(unittest.TestCase):
         )
         self.assertEqual(code, 0, msg=stderr)
 
+    def test_manifest_descriptions_and_tags_help_package_search(self) -> None:
+        rendered = gen.render_all(SAMPLE_VERSION, six_target_hashes(SAMPLE_VERSION))
+        formula = rendered[Path("homebrew/wefti.rb")]
+        desc = re.search(r'^  desc "(.*)"$', formula, re.MULTILINE).group(1)
+        self.assertLessEqual(len(desc), 80, "brew audit rejects a longer description")
+        self.assertFalse(re.match(r"(?i)(a|an|the)\b", desc))
+        self.assertIn("CMake 4.5.1", desc)
+        scoop = json.loads(rendered[Path("scoop/wefti.json")])
+        self.assertIn("language server", scoop["description"])
+        locale = rendered[Path(f"winget/{gen.WINGET_ID}.locale.en-US.yaml")]
+        short = re.search(r"^ShortDescription: (.*)$", locale, re.MULTILINE).group(1)
+        self.assertLessEqual(len(short), 256)
+        tags = re.findall(r"^  - ([a-z0-9-]+)$", locale.split("Tags:\n", 1)[1].split("ReleaseNotesUrl", 1)[0], re.MULTILINE)
+        self.assertEqual(
+            tags,
+            ["build-system", "c", "cmake", "cmake-alternative", "cpack", "cpp", "ctest", "formatter", "linter", "lsp", "ninja", "rust"],
+        )
+        self.assertLessEqual(len(tags), 16)
+        description = locale.split("Description: >-\n", 1)[1].split("Moniker:", 1)[0]
+        for phrase in ("CMakeLists.txt", "probe cache", "wefti fmt", "wefti lint --fix", "wefti-lsp"):
+            self.assertIn(phrase, description)
+
     def test_release_workflow_and_installers_name_the_same_targets(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
         expected = sorted(gen.TARGETS.values())

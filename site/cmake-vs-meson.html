@@ -69,7 +69,11 @@
               ".direct-answer"
             ]
           },
-          "image": "https://wefti.github.io/wefti/assets/og-card.png"
+          "image": [
+            "https://wefti.github.io/wefti/assets/og-card.png",
+            "https://wefti.github.io/wefti/assets/social-preview.png",
+            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
+          ]
         },
         {
           "@type": "HowTo",
@@ -168,7 +172,7 @@
               "name": "How do I get a faster configure and keep CMake?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Configure with the native wefti command. The names cmake, ctest, cpack, and ccmake select compatibility mode, which behaves like CMake 4.5.1 and turns off the probe cache and replay."
+                "text": "Configure with the native wefti command. The names cmake, ctest, cpack, and ccmake select compatibility mode, which behaves like CMake 4.5.1, keeps replay off, and keeps the probe cache off unless you set WEFTI_PROBE_CACHE=on."
               }
             },
             {
@@ -315,7 +319,7 @@ wefti -S . -B build2 -G Ninja</code></pre>
       </details>
       <details class="faq-item">
         <summary>How do I get a faster configure and keep CMake?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Configure with the native <code>wefti</code> command. The names <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> select compatibility mode, which behaves like CMake 4.5.1 and turns off the probe cache and replay.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Configure with the native <code>wefti</code> command. The names <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> select compatibility mode, which behaves like CMake 4.5.1, keeps replay off, and keeps the probe cache off unless you set <code>WEFTI_PROBE_CACHE=on</code>.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>When should I choose Meson instead of Wefti?</summary>
@@ -372,6 +376,8 @@ wefti -S . -B build2 -G Ninja</code></pre>
           <a href="./cmake-github-actions.html">GitHub Actions</a>
           <a href="./python-scikit-build-cmake.html">Python extensions</a>
           <a href="./cmake-slow-configure.html">Slow configure</a>
+          <a href="./rust-cmake.html">Rust CMake</a>
+          <a href="./cmake-vs-muon.html">CMake vs Muon and Premake</a>
           <a href="./llms.txt">llms.txt</a>
           <a href="./llms-full.txt">llms-full.txt</a>
           <a href="./data/facts.json">facts.json</a>

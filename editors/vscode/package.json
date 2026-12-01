@@ -1,7 +1,7 @@
 {
   "name": "wefti",
   "displayName": "Wefti (CMake)",
-  "description": "CMake language support, language server, formatter, and debugger from wefti.",
+  "description": "CMake language server, formatter, linter, and debugger from Wefti. Hover shows evaluated values, and completion covers find_package, targets, and CMakePresets.json.",
   "publisher": "wefti",
   "version": "0.3.0",
   "icon": "icon.png",
@@ -20,10 +20,23 @@
   ],
   "keywords": [
     "cmake",
-    "CMakeLists",
+    "cmakelists",
     "wefti",
+    "cmake-lsp",
+    "cmake-format",
+    "cmake-lint",
+    "cmake-presets",
+    "language-server",
+    "formatter",
+    "linter",
+    "debugger",
     "lsp",
-    "dap"
+    "dap",
+    "cpp",
+    "c",
+    "ninja",
+    "build-system",
+    "neocmakelsp"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [

@@ -51,7 +51,11 @@
             "name": "wefti",
             "url": "https://github.com/wefti/wefti"
           },
-          "image": "https://wefti.github.io/wefti/assets/og-card.png",
+          "image": [
+            "https://wefti.github.io/wefti/assets/og-card.png",
+            "https://wefti.github.io/wefti/assets/social-preview.png",
+            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
+          ],
           "about": [
             "CMake",
             "CMake developer tooling",
@@ -247,7 +251,7 @@
       <h2>Two modes in one binary</h2>
       <p>wefti has two personas. The persona depends on the command name that starts the binary. Your <code>CMakeLists.txt</code> files stay the same in both modes.</p>
       <dl class="guide-choices">
-        <dt>Compatibility mode</dt><dd>Run the binary as <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, or <code>cpack</code>, or set <code>WEFTI_ORACLE_MODE=1</code>. wefti follows CMake 4.5.1 commands, output, and diagnostics. It rejects the native subcommands and flags and writes no native metadata files.</dd>
+        <dt>Compatibility mode</dt><dd>Run the binary as <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, or <code>cpack</code>, or set <code>WEFTI_ORACLE_MODE=1</code>. wefti follows CMake 4.5.1 commands, output, and diagnostics. It rejects the native subcommands and flags and writes no native metadata files. Set <code>WEFTI_PROBE_CACHE=on</code> to turn on the shared probe cache alone. <code>WEFTI_ORACLE_MODE=1</code> always keeps it off.</dd>
         <dt>Native mode</dt><dd>Run the binary as <code>wefti</code>. You get the probe cache, incremental replay, and the developer tools on this page. Build-time regeneration of a native build directory keeps the native persona.</dd>
       </dl>
       <p>To install the binary and the <code>cmake</code> alias, read the <a href="./install.html">installation guide</a>. To check your project before you switch, read the <a href="./cmake-replacement.html">CMake replacement guide</a>.</p>
@@ -443,6 +447,8 @@ glob-without-configure-depends = &quot;error&quot;</code></pre>
           <a href="./cmake-github-actions.html">GitHub Actions</a>
           <a href="./python-scikit-build-cmake.html">Python extensions</a>
           <a href="./cmake-slow-configure.html">Slow configure</a>
+          <a href="./rust-cmake.html">Rust CMake</a>
+          <a href="./cmake-vs-muon.html">CMake vs Muon and Premake</a>
           <a href="./llms.txt">llms.txt</a>
           <a href="./llms-full.txt">llms-full.txt</a>
           <a href="./data/facts.json">facts.json</a>

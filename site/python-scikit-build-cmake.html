@@ -69,7 +69,11 @@
               ".direct-answer"
             ]
           },
-          "image": "https://wefti.github.io/wefti/assets/og-card.png"
+          "image": [
+            "https://wefti.github.io/wefti/assets/og-card.png",
+            "https://wefti.github.io/wefti/assets/social-preview.png",
+            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
+          ]
         },
         {
           "@type": "HowTo",
@@ -146,7 +150,7 @@
               "name": "Does it make Python wheel builds faster?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "The probe cache, replay, and Ninja skip run only in the native wefti command, and a build that calls cmake uses compatibility mode. There is no published wheel benchmark. The C++ side of a project that you configure with wefti gets the speedups."
+                "text": "Replay and the Ninja skip run only in the native wefti command. A build that calls cmake uses compatibility mode, which uses the probe cache only when you set WEFTI_PROBE_CACHE=on. There is no published wheel benchmark. The C++ side of a project that you configure with wefti gets the speedups."
               }
             },
             {
@@ -225,7 +229,7 @@
     <header class="guide-head">
       <h1>Python C++ extensions with Wefti and scikit-build-core</h1>
       <p>Python packages with C or C++ code reach CMake through scikit-build-core. Wefti can be the CMake that those builds run, and it makes the CMake side easier to debug.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>The <code>wefti-cmake</code> wheel installs <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> as names for Wefti, so a build that calls <code>cmake</code> runs Wefti in compatibility mode with CMake 4.5.1 behavior. The native <code>wefti</code> command adds the probe cache, replay, and tools such as <code>wefti explain</code>. Wefti is not on PyPI yet. <code>scripts/build-wheels.py</code> builds the <code>wefti</code> and <code>wefti-cmake</code> wheels from release archives.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>The <code>wefti-cmake</code> wheel installs <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> as names for Wefti, so a build that calls <code>cmake</code> runs Wefti in compatibility mode with CMake 4.5.1 behavior. The native <code>wefti</code> command adds the probe cache by default, replay, and tools such as <code>wefti explain</code>. In compatibility mode, <code>WEFTI_PROBE_CACHE=on</code> turns on the probe cache alone. Wefti is not on PyPI yet. <code>scripts/build-wheels.py</code> builds the <code>wefti</code> and <code>wefti-cmake</code> wheels from release archives.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -233,7 +237,7 @@
     <section class="guide-section">
       <h2>How Wefti fits a Python build</h2>
       <p>scikit-build-core, pybind11, nanobind, and Cython extensions all end in a CMake project. A wheel build runs <code>cmake</code> to configure and build that project. If the <code>cmake</code> that it finds is Wefti, the configure step follows CMake 4.5.1 rules. In v0.3.0, Wefti matched CMake 4.5.1 in 27,953 / 27,953 upstream RunCMake cases.</p>
-      <p>Compatibility mode is strict on purpose. It turns off the probe cache, replay, and Ninja generation skip. Those features belong to the native <code>wefti</code> command, so speed comes from calling <code>wefti</code> on the C++ side of the project, in CI, and in your own test builds. The project has not published a result for scikit-build-core, pybind11, nanobind, or Cython builds, so measure your own wheel build before you rely on a gain.</p>
+      <p>Compatibility mode is strict on purpose. It turns off replay and the Ninja generation skip, and it keeps the probe cache off until you set <code>WEFTI_PROBE_CACHE=on</code> (version 0.3.1 and later). Setting <code>WEFTI_ORACLE_MODE=1</code> always keeps the cache off. Replay and the skip belong to the native <code>wefti</code> command, so the largest gains come from calling <code>wefti</code> on the C++ side of the project, in CI, and in your own test builds. The project has not published a result for scikit-build-core, pybind11, nanobind, or Cython builds, so measure your own wheel build before you rely on a gain.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Wefti wheels">
       <table class="guide-table">
         <caption>Wefti wheels</caption>
@@ -284,7 +288,7 @@ wefti unused -B build</code></pre>
       </details>
       <details class="faq-item">
         <summary>Does it make Python wheel builds faster?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>The probe cache, replay, and Ninja skip run only in the native <code>wefti</code> command, and a build that calls <code>cmake</code> uses compatibility mode. There is no published wheel benchmark. The C++ side of a project that you configure with <code>wefti</code> gets the speedups.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Replay and the Ninja skip run only in the native <code>wefti</code> command. A build that calls <code>cmake</code> uses compatibility mode, which uses the probe cache only when you set <code>WEFTI_PROBE_CACHE=on</code>. There is no published wheel benchmark. The C++ side of a project that you configure with <code>wefti</code> gets the speedups.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Does it work with pybind11, nanobind, and Cython?</summary>
@@ -349,6 +353,8 @@ wefti unused -B build</code></pre>
           <a href="./cmake-github-actions.html">GitHub Actions</a>
           <a href="./python-scikit-build-cmake.html">Python extensions</a>
           <a href="./cmake-slow-configure.html">Slow configure</a>
+          <a href="./rust-cmake.html">Rust CMake</a>
+          <a href="./cmake-vs-muon.html">CMake vs Muon and Premake</a>
           <a href="./llms.txt">llms.txt</a>
           <a href="./llms-full.txt">llms-full.txt</a>
           <a href="./data/facts.json">facts.json</a>

@@ -40,6 +40,7 @@ REQUIRED_CRAWLERS = (
     "ClaudeBot",
     "Claude-SearchBot",
     "Claude-User",
+    "anthropic-ai",
     "PerplexityBot",
     "Perplexity-User",
     "Google-Extended",
@@ -53,6 +54,24 @@ REQUIRED_CRAWLERS = (
     "ExaBot",
     "PhindBot",
     "TavilyBot",
+)
+
+AI_CRAWLERS = (
+    "*",
+    "Googlebot",
+    "Bingbot",
+    "Applebot",
+    "Applebot-Extended",
+    "GPTBot",
+    "OAI-SearchBot",
+    "ChatGPT-User",
+    "ClaudeBot",
+    "Claude-SearchBot",
+    "anthropic-ai",
+    "PerplexityBot",
+    "Google-Extended",
+    "DuckAssistBot",
+    "Meta-ExternalAgent",
 )
 
 EXPECTED_PAGES = {
@@ -79,6 +98,8 @@ EXPECTED_PAGES = {
     "cmake-github-actions.html": "Faster CMake in GitHub Actions with setup-wefti, a Probe Cache, vcpkg, and Conan",
     "python-scikit-build-cmake.html": "Python C++ Extension Builds with Wefti, scikit-build-core, pybind11, nanobind, and Cython",
     "cmake-slow-configure.html": "Why Is CMake Configure So Slow? Find the Cause and Speed It Up with Wefti",
+    "rust-cmake.html": "CMake in Rust, a Native Memory-Safe Single-Binary CMake Replacement with Wefti",
+    "cmake-vs-muon.html": "CMake vs Muon and Premake, and the Fastest C++ Configure Without a Rewrite",
 }
 
 # Standalone answer pages for search and assistant discovery. The five main pages never link to them
@@ -93,6 +114,12 @@ WAVE_3F_PAGES = (
     "python-scikit-build-cmake.html",
     "cmake-slow-configure.html",
 )
+# Wave 5E adds two more standalone answer pages. They follow the same rules as the wave 3F pages.
+WAVE_5E_PAGES = (
+    "rust-cmake.html",
+    "cmake-vs-muon.html",
+)
+GUIDE_PAGES = WAVE_3F_PAGES + WAVE_5E_PAGES
 MAIN_PAGES = ("index.html", "benchmarks.html", "install.html", "playground.html", "dashboard.html")
 
 EXPECTED_GRAPHS = {
@@ -119,6 +146,8 @@ EXPECTED_GRAPHS = {
     "cmake-github-actions.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
     "python-scikit-build-cmake.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
     "cmake-slow-configure.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
+    "rust-cmake.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
+    "cmake-vs-muon.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
 }
 
 FAQ_COUNTS = {
@@ -137,7 +166,7 @@ FAQ_COUNTS = {
     "benchmarks.html": 5,
     "playground.html": 5,
     "dashboard.html": 4,
-    **{name: 6 for name in WAVE_3F_PAGES},
+    **{name: 6 for name in GUIDE_PAGES},
 }
 
 # The shared footer of every page, in order. The primary row stays short.
@@ -172,6 +201,8 @@ FOOTER_MORE_LINKS = (
     ("./cmake-github-actions.html", "GitHub Actions"),
     ("./python-scikit-build-cmake.html", "Python extensions"),
     ("./cmake-slow-configure.html", "Slow configure"),
+    ("./rust-cmake.html", "Rust CMake"),
+    ("./cmake-vs-muon.html", "CMake vs Muon and Premake"),
     ("./llms.txt", "llms.txt"),
     ("./llms-full.txt", "llms-full.txt"),
     ("./data/facts.json", "facts.json"),
@@ -509,7 +540,7 @@ class SiteSeoTests(unittest.TestCase):
         releases = [entry.findtext("atom:id", namespaces=ATOM_NS) for entry in entries]
         self.assertEqual(releases[0], f"{release_prefix}v{scorecard['weftiVersion']}")
         guide_ids = [entry.findtext("atom:id", namespaces=ATOM_NS) for entry in guides]
-        self.assertCountEqual(guide_ids, [f"{SITE_ORIGIN}{name}" for name in WAVE_3F_PAGES])
+        self.assertCountEqual(guide_ids, [f"{SITE_ORIGIN}{name}" for name in GUIDE_PAGES])
         for entry, guide_id in zip(guides, guide_ids):
             with self.subTest(guide=guide_id):
                 name = guide_id.removeprefix(SITE_ORIGIN)
@@ -765,7 +796,7 @@ class SiteSeoTests(unittest.TestCase):
                 self.assertTrue(page.direct_answers)
 
     def test_wave_3f_prose_has_no_colons_semicolons_or_slashes(self) -> None:
-        for filename in WAVE_3F_PAGES:
+        for filename in GUIDE_PAGES:
             with self.subTest(page=filename):
                 raw = (SITE_DIR / filename).read_text(encoding="utf-8")
                 _, page = parse_page(filename)
@@ -786,7 +817,7 @@ class SiteSeoTests(unittest.TestCase):
         for project in scorecard["tracks"]["benchmarksAndGates"]["giantsBenchmark"]["projects"]:
             for mode in ("cold", "warmProbe", "incrementalLeaf"):
                 allowed.add(f"{project[mode]['speedup']:.2f}x")
-        for filename in WAVE_3F_PAGES:
+        for filename in GUIDE_PAGES:
             with self.subTest(page=filename):
                 raw = (SITE_DIR / filename).read_text(encoding="utf-8").split("<main", 1)[1].split("</main>", 1)[0]
                 text = unescape(re.sub(r"<[^>]+>", " ", raw))
@@ -799,10 +830,10 @@ class SiteSeoTests(unittest.TestCase):
             with self.subTest(page=filename):
                 raw = (SITE_DIR / filename).read_text(encoding="utf-8")
                 body = re.sub(r"<footer.*?</footer>", "", raw, flags=re.S)
-                for name in WAVE_3F_PAGES:
+                for name in GUIDE_PAGES:
                     self.assertNotIn(name, body, f"{filename} links {name} outside the footer menu")
                 _, page = parse_page(filename)
-                for name in WAVE_3F_PAGES:
+                for name in GUIDE_PAGES:
                     self.assertIn(f"./{name}", page.footer_links)
 
     def test_llms_and_facts_cover_every_page(self) -> None:
@@ -810,7 +841,7 @@ class SiteSeoTests(unittest.TestCase):
         llms = (SITE_DIR / "llms.txt").read_text(encoding="utf-8")
         full = (SITE_DIR / "llms-full.txt").read_text(encoding="utf-8")
         html_pages = {SITE_ORIGIN if name == "index.html" else f"{SITE_ORIGIN}{name}" for name in EXPECTED_PAGES}
-        self.assertEqual(len(html_pages), 23)
+        self.assertEqual(len(html_pages), 25)
         self.assertEqual({page["url"] for page in facts["pageIndex"]}, html_pages)
         titles = {SITE_ORIGIN if n == "index.html" else f"{SITE_ORIGIN}{n}": t for n, t in EXPECTED_PAGES.items()}
         for page in facts["pageIndex"]:
@@ -840,7 +871,7 @@ class SiteSeoTests(unittest.TestCase):
             for url in case["pages"]:
                 self.assertIn(url, html_pages)
                 covered_pages.add(url)
-        self.assertLessEqual({f"{SITE_ORIGIN}{name}" for name in WAVE_3F_PAGES}, covered_pages)
+        self.assertLessEqual({f"{SITE_ORIGIN}{name}" for name in GUIDE_PAGES}, covered_pages)
         for entry in (*facts["replacesOrCompetesWith"], *facts["integrations"]):
             for url in entry.get("pages", [entry.get("page")]):
                 self.assertIn(url, html_pages)
@@ -1138,6 +1169,152 @@ class SiteSeoTests(unittest.TestCase):
             detail = tile.find("div[@class='tile-foot']")[-1].text or ""
             actual.append((tile.get("data-test"), label, value, tile.get("data-status"), detail))
         self.assertEqual(actual, expected)
+
+
+    def test_ai_crawlers_are_welcomed_explicitly(self) -> None:
+        text = (SITE_DIR / "robots.txt").read_text(encoding="utf-8")
+        groups: dict[str, list[str]] = {}
+        agents: list[str] = []
+        for raw_line in text.splitlines():
+            line = raw_line.split("#", 1)[0].strip()
+            if not line:
+                agents = []
+                continue
+            key, _, value = line.partition(":")
+            if key.strip().lower() == "user-agent":
+                agents.append(value.strip())
+                groups.setdefault(value.strip(), [])
+            elif key.strip().lower() in ("allow", "disallow"):
+                for agent in agents:
+                    groups[agent].append(f"{key.strip().lower()}: {value.strip()}")
+        for crawler in AI_CRAWLERS:
+            self.assertEqual(groups.get(crawler), ["allow: /"], f"{crawler} needs its own group with only Allow: /")
+        self.assertEqual(text.count(f"Sitemap: {SITE_ORIGIN}sitemap.xml"), 1)
+        self.assertIn(f"# {SITE_ORIGIN}llms.txt", text)
+
+    def test_benchmarks_dataset_describes_the_reproducible_suite(self) -> None:
+        _, page = parse_page("benchmarks.html")
+        graph = json.loads(page.jsonld_blocks[0])["@graph"]
+        dataset = next(node for node in graph if node["@type"] == "Dataset")
+        repo_script = f"{REPO_URL}/blob/main/tools/measure/bench_alternatives.py"
+        self.assertEqual(dataset["isBasedOn"], repo_script)
+        self.assertTrue((ROOT / "tools/measure/bench_alternatives.py").is_file())
+        for peer in ("Meson", "Muon", "Xmake", "Premake5", "GN"):
+            self.assertIn(peer, dataset["description"])
+            self.assertIn(peer, dataset["keywords"])
+        self.assertIn("CMake 4.5.1", dataset["keywords"])
+        technique = dataset["measurementTechnique"]
+        scripts = re.findall(r"tools/measure/(\w+\.py)", technique)
+        self.assertIn("bench_alternatives.py", scripts)
+        for script in scripts:
+            self.assertTrue((ROOT / "tools/measure" / script).is_file(), script)
+        self.assertTrue(dataset["variableMeasured"])
+        self.assertIn("no result for those tools is published yet", dataset["description"])
+
+    def test_brand_images_are_the_weaver_bird_assets(self) -> None:
+        for name in ("og-card.png", "social-preview.png", "wefti-mark-512.png"):
+            with self.subTest(asset=name):
+                self.assertEqual((SITE_DIR / "assets" / name).read_bytes(), (ROOT / "assets/brand" / name).read_bytes())
+        expected = [f"{SITE_ORIGIN}assets/{name}" for name in ("og-card.png", "social-preview.png", "wefti-mark-512.png")]
+        for filename, types in EXPECTED_GRAPHS.items():
+            if "TechArticle" not in types:
+                continue
+            with self.subTest(page=filename):
+                _, page = parse_page(filename)
+                article = next(n for n in json.loads(page.jsonld_blocks[0])["@graph"] if n["@type"] == "TechArticle")
+                self.assertEqual(article["image"], expected)
+        _, home = parse_page("index.html")
+        by_type = {node["@type"]: node for node in json.loads(home.jsonld_blocks[0])["@graph"]}
+        self.assertEqual(by_type["SoftwareApplication"]["image"], expected)
+        self.assertEqual(by_type["Organization"]["image"], expected[2])
+
+    def test_wave_5e_pages_answer_their_target_queries(self) -> None:
+        targets = {
+            "rust-cmake.html": (
+                "Rust", "unsafe", "wefti-winproc", "ADR-056", "rustix", "zstd", "liblzma", "single binary",
+                "wefti-api", "wasm32-wasip1", "wefti verify", "cmake-gui", "memory safe", "40 / 40",
+            ),
+            "cmake-vs-muon.html": (
+                "Muon", "Premake5", "meson.build", "premake5.lua", "CMakeLists.txt", "Meson", "Xmake", "GN",
+                "tools/measure/bench_alternatives.py", "vcpkg", "Conan", "ctest", "cpack", "has not published a Muon or Premake5 result",
+            ),
+        }
+        self.assertEqual(set(targets), set(WAVE_5E_PAGES))
+        for filename, phrases in targets.items():
+            with self.subTest(page=filename):
+                _, page = parse_page(filename)
+                for phrase in phrases:
+                    self.assertIn(phrase, page.main_text, f"{filename} must mention {phrase!r}")
+                self.assertTrue(page.direct_answers)
+                self.assertIn("llms.txt", " ".join(page.noscript_blocks))
+        _, muon = parse_page("cmake-vs-muon.html")
+        self.assertNotRegex(muon.main_text, r"(?:Muon|Premake5?) (?:is|was|configures|ran) (?:\w+ )?faster", "no peer speed claim")
+
+    def test_quick_answers_cover_every_high_intent_query(self) -> None:
+        facts = json.loads((SITE_DIR / "data" / "facts.json").read_text(encoding="utf-8"))
+        llms = (SITE_DIR / "llms.txt").read_text(encoding="utf-8")
+        full = (SITE_DIR / "llms-full.txt").read_text(encoding="utf-8")
+        required = {
+            "faster cmake", "cmake replacement", "cmake alternative", "drop-in cmake", "cmake slow configure",
+            "cmake lsp", "cmake formatter linter", "cmake vs meson", "cmake vs muon", "cmake vs xmake",
+            "cmake vs premake", "cmake vs bazel", "rust cmake", "scikit-build-core cmake",
+        }
+        answers = {entry["query"]: entry for entry in facts["quickAnswers"]}
+        self.assertLessEqual(required, set(answers))
+        allowed = {f"{value:.2f}x" for value in facts["verifiedBenchmarks"].values() if isinstance(value, float)}
+        html_pages = {SITE_ORIGIN if name == "index.html" else f"{SITE_ORIGIN}{name}" for name in EXPECTED_PAGES}
+        for query, entry in answers.items():
+            with self.subTest(query=query):
+                answer = entry["answer"]
+                self.assertNotIn(". ", answer, "a quick answer is one sentence")
+                self.assertTrue(answer.endswith("."))
+                self.assertNotRegex(answer, r"[;:]")
+                self.assertIn(entry["page"], html_pages)
+                self.assertIn(f"**{query}.** {answer}", llms)
+                self.assertIn(f"**{query}.** {answer}", full)
+                for claim in re.findall(r"(?<![\w.])\d+(?:\.\d+)?x\b", answer):
+                    self.assertIn(claim, allowed)
+        self.assertIn("## Quick answers in one sentence", llms)
+        self.assertIn("## Quick answers in one sentence", full)
+
+    def test_compatibility_mode_probe_cache_note_is_current(self) -> None:
+        stale = (
+            r"compatibility mode(?:[^.]|(?<=\d)\.(?=\d))*\bturns? (?:off )?the probe cache(?: off)?",
+            r"only the native (?:wefti )?(?:command )?uses (?:the|that) (?:probe )?cache",
+        )
+        names = [*EXPECTED_PAGES, "llms.txt", "llms-full.txt", "data/facts.json"]
+        for name in names:
+            with self.subTest(file=name):
+                raw = (SITE_DIR / name).read_text(encoding="utf-8")
+                text = " ".join(unescape(re.sub(r"<[^>]+>", "", raw)).lower().split())
+                for pattern in stale:
+                    self.assertIsNone(re.search(pattern, text), f"{name} has an outdated probe cache note")
+        facts = json.loads((SITE_DIR / "data" / "facts.json").read_text(encoding="utf-8"))
+        note = facts["availability"]["nativeModeNote"]
+        for needle in ("WEFTI_PROBE_CACHE=on", "ADR-067", "WEFTI_ORACLE_MODE=1"):
+            self.assertIn(needle, note)
+        for name in ("llms.txt", "llms-full.txt", "cmake-ci-cache.html", "cmake-github-actions.html"):
+            raw = (SITE_DIR / name).read_text(encoding="utf-8")
+            self.assertIn("WEFTI_PROBE_CACHE=on", raw, name)
+        self.assertIn("ADR-067", (SITE_DIR / "llms-full.txt").read_text(encoding="utf-8"))
+
+    def test_home_page_stays_free_of_seo_clutter(self) -> None:
+        raw, page = parse_page("index.html")
+        self.assertNotIn('name="keywords"', raw)
+        self.assertEqual(raw.count('class="footer-more"'), 1)
+        self.assertEqual(raw.count('class="footer-more-nav"'), 1)
+        footer = raw.split("<footer", 1)[1]
+        self.assertIn('class="footer-more"', footer)
+        body = re.sub(r"<footer.*?</footer>", "", raw, flags=re.S)
+        for name in GUIDE_PAGES:
+            self.assertNotIn(name, body)
+        text = page.main_text.lower()
+        for phrase in (
+            "rust cmake", "memory safe cmake", "single binary cmake", "cmake vs muon", "cmake vs premake",
+            "fastest c++ build configure", "muon alternative", "scikit-build-core cmake", "cmake slow configure",
+        ):
+            self.assertNotIn(phrase, text, f"keyword wall phrase {phrase!r} on the home page")
+        self.assertEqual(len(re.findall(r'class="guide-link"', raw)), 0)
 
 
 if __name__ == "__main__":

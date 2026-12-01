@@ -72,6 +72,20 @@
     <summary>Find why CMake configure is slow, why try_compile repeats, and why a build reran. Use wefti --profile, explain, unused, graph, and diff-config to fix it.</summary>
   </entry>
   <entry>
+    <id>https://wefti.github.io/wefti/rust-cmake.html</id>
+    <title>CMake in Rust, a Native Memory-Safe Single-Binary CMake Replacement with Wefti</title>
+    <updated>2026-12-01T08:00:00Z</updated>
+    <link rel="alternate" href="https://wefti.github.io/wefti/rust-cmake.html" type="text/html" />
+    <summary>Wefti is CMake 4.5.1 rewritten in Rust. One binary runs cmake, ctest, and cpack on your CMakeLists.txt, and its own code forbids unsafe except in one file.</summary>
+  </entry>
+  <entry>
+    <id>https://wefti.github.io/wefti/cmake-vs-muon.html</id>
+    <title>CMake vs Muon and Premake, and the Fastest C++ Configure Without a Rewrite</title>
+    <updated>2026-12-01T08:00:00Z</updated>
+    <link rel="alternate" href="https://wefti.github.io/wefti/cmake-vs-muon.html" type="text/html" />
+    <summary>Compare CMake, Muon, and Premake5 on rewrite cost and configure speed. Wefti keeps your CMakeLists.txt and ran faster than CMake 4.5.1 in 40 of 40 workloads.</summary>
+  </entry>
+  <entry>
     <id>https://github.com/wefti/wefti/releases/tag/v0.2.2</id>
     <title>wefti v0.2.2</title>
     <updated>2026-11-29T16:22:06Z</updated>

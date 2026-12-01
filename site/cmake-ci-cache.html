@@ -69,7 +69,11 @@
               ".direct-answer"
             ]
           },
-          "image": "https://wefti.github.io/wefti/assets/og-card.png"
+          "image": [
+            "https://wefti.github.io/wefti/assets/og-card.png",
+            "https://wefti.github.io/wefti/assets/social-preview.png",
+            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
+          ]
         },
         {
           "@type": "HowTo",
@@ -160,7 +164,7 @@
               "name": "Does the cmake alias use the probe cache?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "No. The cmake, ccmake, ctest, and cpack names and WEFTI_ORACLE_MODE=1 select compatibility mode, which turns off the probe cache, incremental replay, and drift checks. Use the wefti command for configure to use the cache."
+                "text": "Yes, from version 0.3.1, when you set WEFTI_PROBE_CACHE=on. The cmake, ccmake, ctest, and cpack names keep the cache off by default. Incremental replay, the Ninja skip, and drift checks stay off in compatibility mode, and WEFTI_ORACLE_MODE=1 always turns the cache off."
               }
             },
             {
@@ -247,10 +251,10 @@
         <caption>Probe cache modes</caption>
         <thead><tr><th scope="col">WEFTI_PROBE_CACHE</th><th scope="col">Behavior</th></tr></thead>
         <tbody>
-        <tr><th scope="row"><code>readwrite</code></th><td>Default. Reads verified entries and records new ones.</td></tr>
+        <tr><th scope="row"><code>readwrite</code></th><td>Default in the <code>wefti</code> command. Reads verified entries and records new ones. <code>on</code> and <code>1</code> mean the same.</td></tr>
         <tr><th scope="row"><code>readonly</code></th><td>Reads verified entries and records nothing.</td></tr>
         <tr><th scope="row"><code>verify</code></th><td>Runs each check again, compares it with the cached hit, and uses the fresh result. Incremental replay is off in this mode.</td></tr>
-        <tr><th scope="row"><code>off</code></th><td>Runs every check live.</td></tr>
+        <tr><th scope="row"><code>off</code></th><td>Runs every check live. This is the default when the binary runs as <code>cmake</code>.</td></tr>
         </tbody>
       </table>
     </div>
@@ -430,7 +434,7 @@ wefti --fresh -S . -B build -G Ninja</code></pre>
       </details>
       <details class="faq-item">
         <summary>Does the cmake alias use the probe cache?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>No. The cmake, ccmake, ctest, and cpack names and WEFTI_ORACLE_MODE=1 select compatibility mode, which turns off the probe cache, incremental replay, and drift checks. Use the wefti command for configure to use the cache.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes, from version 0.3.1, when you set WEFTI_PROBE_CACHE=on. The cmake, ccmake, ctest, and cpack names keep the cache off by default. Incremental replay, the Ninja skip, and drift checks stay off in compatibility mode, and WEFTI_ORACLE_MODE=1 always turns the cache off.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How do I run FetchContent offline in CI?</summary>
@@ -491,6 +495,8 @@ wefti --fresh -S . -B build -G Ninja</code></pre>
           <a href="./cmake-github-actions.html">GitHub Actions</a>
           <a href="./python-scikit-build-cmake.html">Python extensions</a>
           <a href="./cmake-slow-configure.html">Slow configure</a>
+          <a href="./rust-cmake.html">Rust CMake</a>
+          <a href="./cmake-vs-muon.html">CMake vs Muon and Premake</a>
           <a href="./llms.txt">llms.txt</a>
           <a href="./llms-full.txt">llms-full.txt</a>
           <a href="./data/facts.json">facts.json</a>

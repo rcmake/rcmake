@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 id = "wefti"
 name = "Wefti (CMake)"
-description = "CMake support from wefti: highlighting, outline, and the wefti-lsp language server."
+description = "CMake support from Wefti with highlighting, outline, and the wefti-lsp language server for hover, completion, formatting, and lint fixes."
 version = "0.3.0"
 schema_version = 1
 authors = ["wefti contributors"]

@@ -114,6 +114,44 @@ def ccmake():
     _tool("ccmake")
 '''
 
+KEYWORDS = (
+    "cmake,cmake-alternative,cmake-replacement,build-system,cpp,c,rust,ninja,ctest,cpack,"
+    "lsp,scikit-build,scikit-build-core,faster-cmake"
+)
+
+PROJECT_URLS = (
+    ("Homepage", "https://wefti.github.io/wefti/"),
+    ("Repository", "https://github.com/wefti/wefti"),
+    ("Documentation", "https://github.com/wefti/wefti/blob/main/docs/README.md"),
+    ("Changelog", "https://github.com/wefti/wefti/releases"),
+    ("Issues", "https://github.com/wefti/wefti/issues"),
+)
+
+# The wheels hold prebuilt native programs, so they name each operating system.
+# Licence classifiers stay out because License-Expression replaces them (PEP 639).
+CLASSIFIERS = (
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: C",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Build Tools",
+)
+
+WEFTI_SUMMARY = (
+    "Faster drop-in CMake 4.5.1 replacement in safe Rust, "
+    "with a formatter, a linter, and a language server"
+)
+CMAKE_SUMMARY = (
+    "cmake, ctest, cpack, and ccmake commands that run Wefti, "
+    "a faster drop-in CMake 4.5.1 replacement in Rust"
+)
+
 WEFTI_DESCRIPTION = """# Wefti
 
 [Wefti](https://github.com/wefti/wefti) is a drop-in replacement for CMake 4.5.1
@@ -131,6 +169,13 @@ You can also run `uv tool install wefti`.
 The package installs the `wefti` and `wefti-lsp` commands. It leaves your current
 `cmake` command as it is. To run Wefti as `cmake`, `ctest`, `cpack`, and
 `ccmake`, install `wefti-cmake`.
+
+The `wefti` command adds a shared compiler probe cache, replay of unchanged
+directories, `wefti fmt`, `wefti lint --fix`, `wefti explain`, and the
+`wefti-lsp` language server. A build that calls `cmake`, such as a
+scikit-build-core, pybind11, nanobind, or Cython extension build, runs Wefti
+once `wefti-cmake` is installed in its environment. In that compatibility mode,
+set `WEFTI_PROBE_CACHE=on` to turn on the probe cache.
 
 Python code can find the binaries in `wefti.WEFTI_BIN_DIR` and the bundled CMake
 data in `wefti.WEFTI_DATA_DIR`.
@@ -297,13 +342,9 @@ def metadata(name: str, version: str, summary: str, description: str,
         f"Summary: {summary}",
         f"License-Expression: {license_expr}",
         *(f"License-File: {licence}" for licence in licence_files),
-        "Project-URL: Homepage, https://wefti.github.io/wefti/",
-        "Project-URL: Repository, https://github.com/wefti/wefti",
-        "Project-URL: Issues, https://github.com/wefti/wefti/issues",
-        "Keywords: cmake,build-system,ctest,cpack",
-        "Classifier: Environment :: Console",
-        "Classifier: Intended Audience :: Developers",
-        "Classifier: Topic :: Software Development :: Build Tools",
+        *(f"Project-URL: {label}, {url}" for label, url in PROJECT_URLS),
+        f"Keywords: {KEYWORDS}",
+        *(f"Classifier: {classifier}" for classifier in CLASSIFIERS),
         "Requires-Python: >=3.8",
         *(f"Requires-Dist: {requirement}" for requirement in requires),
         "Description-Content-Type: text/markdown",
@@ -407,8 +448,7 @@ def build_wheels(archive: Path, checksums: Path, out_dir: Path) -> list[Path]:
     engine = write_wheel(
         out_dir, "wefti", version, tag, files,
         {"wefti": "wefti:main", "wefti-lsp": "wefti:lsp"},
-        metadata("wefti", version, "A faster drop-in replacement for CMake 4.5.1 in safe Rust",
-                 WEFTI_DESCRIPTION, [], licences),
+        metadata("wefti", version, WEFTI_SUMMARY, WEFTI_DESCRIPTION, [], licences),
     )
 
     shim_licences = ["LICENSE-APACHE", "LICENSE-MIT"]
@@ -418,8 +458,8 @@ def build_wheels(archive: Path, checksums: Path, out_dir: Path) -> list[Path]:
     shim = write_wheel(
         out_dir, "wefti-cmake", version, tag, shim_files,
         {tool: f"wefti_cmake:{tool}" for tool in COMPAT_TOOLS},
-        metadata("wefti-cmake", version, "cmake, ctest, cpack, and ccmake commands that run Wefti",
-                 CMAKE_DESCRIPTION, [f"wefti=={version}"], shim_licences),
+        metadata("wefti-cmake", version, CMAKE_SUMMARY, CMAKE_DESCRIPTION,
+                 [f"wefti=={version}"], shim_licences),
     )
     return [engine, shim]
 

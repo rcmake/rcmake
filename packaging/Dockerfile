@@ -10,9 +10,14 @@ FROM gcr.io/distroless/cc-debian13
 # BuildKit sets TARGETARCH for each platform.
 ARG TARGETARCH
 
-LABEL org.opencontainers.image.source="https://github.com/wefti/wefti" \
-      org.opencontainers.image.description="Wefti, a drop-in replacement for CMake 4.5.1" \
-      org.opencontainers.image.licenses="(MIT OR Apache-2.0) AND BSD-3-Clause"
+# The release workflow adds the org.opencontainers.image.version label.
+LABEL org.opencontainers.image.title="wefti" \
+      org.opencontainers.image.description="Faster drop-in CMake 4.5.1 replacement in Rust. One image runs cmake, ctest, cpack, ccmake, and wefti-lsp." \
+      org.opencontainers.image.url="https://wefti.github.io/wefti/" \
+      org.opencontainers.image.source="https://github.com/wefti/wefti" \
+      org.opencontainers.image.documentation="https://github.com/wefti/wefti/blob/main/docs/README.md" \
+      org.opencontainers.image.licenses="(MIT OR Apache-2.0) AND BSD-3-Clause" \
+      org.opencontainers.image.vendor="Wefti"
 
 # bin/ holds wefti and the links cmake, ctest, cpack, ccmake, and wefti-lsp.
 COPY ${TARGETARCH}/bin/ /usr/local/bin/

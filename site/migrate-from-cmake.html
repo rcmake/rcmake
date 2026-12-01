@@ -69,7 +69,11 @@
               ".direct-answer"
             ]
           },
-          "image": "https://wefti.github.io/wefti/assets/og-card.png"
+          "image": [
+            "https://wefti.github.io/wefti/assets/og-card.png",
+            "https://wefti.github.io/wefti/assets/social-preview.png",
+            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
+          ]
         },
         {
           "@type": "HowTo",
@@ -295,7 +299,7 @@ wefti diff-config build-cmake build-wefti</code></pre>
       <h2>4. Choose native or compatibility mode</h2>
       <dl class="guide-choices">
         <dt>Native mode (<code>wefti</code>)</dt><dd>Adds the probe cache, incremental replay, and tools such as <code>explain</code>, <code>lint</code>, and <code>fmt</code>.</dd>
-        <dt>Compatibility mode (<code>cmake</code>, <code>ctest</code>, <code>cpack</code>, <code>ccmake</code>)</dt><dd>Matches CMake 4.5.1 flags, output, and exit codes. Install with <code>--alias-cmake</code> or set <code>WEFTI_ORACLE_MODE=1</code>.</dd>
+        <dt>Compatibility mode (<code>cmake</code>, <code>ctest</code>, <code>cpack</code>, <code>ccmake</code>)</dt><dd>Matches CMake 4.5.1 flags, output, and exit codes. Install with <code>--alias-cmake</code> or set <code>WEFTI_ORACLE_MODE=1</code>. Set <code>WEFTI_PROBE_CACHE=on</code> to add the shared probe cache without changing any output. <code>WEFTI_ORACLE_MODE=1</code> keeps the cache off.</dd>
       </dl>
 <pre class="guide-code"><code>wefti --preset release
 wefti -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=&quot;$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake&quot;
@@ -413,6 +417,8 @@ cmake --fresh -S . -B build -G Ninja</code></pre>
           <a href="./cmake-github-actions.html">GitHub Actions</a>
           <a href="./python-scikit-build-cmake.html">Python extensions</a>
           <a href="./cmake-slow-configure.html">Slow configure</a>
+          <a href="./rust-cmake.html">Rust CMake</a>
+          <a href="./cmake-vs-muon.html">CMake vs Muon and Premake</a>
           <a href="./llms.txt">llms.txt</a>
           <a href="./llms-full.txt">llms-full.txt</a>
           <a href="./data/facts.json">facts.json</a>

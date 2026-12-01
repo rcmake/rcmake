@@ -51,7 +51,11 @@
             "name": "Wefti",
             "url": "https://github.com/wefti/wefti"
           },
-          "image": "https://wefti.github.io/wefti/assets/og-card.png",
+          "image": [
+            "https://wefti.github.io/wefti/assets/og-card.png",
+            "https://wefti.github.io/wefti/assets/social-preview.png",
+            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
+          ],
           "publisher": {
             "@id": "https://wefti.github.io/wefti/#organization"
           },
@@ -92,10 +96,14 @@
           "@type": "Dataset",
           "@id": "https://wefti.github.io/wefti/benchmarks.html#dataset",
           "name": "Wefti v0.3.0 benchmarks against CMake 4.5.1",
-          "description": "Median wall time, speedup, and peak resident memory for 40 matched configure, script, and command workloads on Apple M1.",
+          "description": "Median wall time, speedup, and peak resident memory for 40 matched configure, script, and command workloads on Apple M1. The harness in tools/measure/bench_alternatives.py also times Meson, Muon, Xmake, Premake5, and GN on one generated project, and no result for those tools is published yet.",
           "url": "https://wefti.github.io/wefti/benchmarks.html",
           "datePublished": "2026-11-29",
           "version": "0.3.0",
+          "keywords": ["CMake 4.5.1", "Wefti", "configure time", "build system benchmark", "Ninja", "Meson", "Muon", "Xmake", "Premake5", "GN"],
+          "measurementTechnique": "Median of repeated runs on one machine. Wefti and CMake 4.5.1 read the same CMakeLists.txt files. Reproduce the results with tools/measure/bench_eval.py, tools/measure/bench_configure.py, tools/measure/bench_giants.py, and tools/measure/bench_alternatives.py.",
+          "variableMeasured": ["Median wall time in milliseconds", "Speedup against CMake 4.5.1", "Peak resident memory in MiB"],
+          "isBasedOn": "https://github.com/wefti/wefti/blob/main/tools/measure/bench_alternatives.py",
           "license": [
             "https://spdx.org/licenses/MIT.html",
             "https://spdx.org/licenses/Apache-2.0.html"
@@ -398,6 +406,8 @@ scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane b
           <a href="./cmake-github-actions.html">GitHub Actions</a>
           <a href="./python-scikit-build-cmake.html">Python extensions</a>
           <a href="./cmake-slow-configure.html">Slow configure</a>
+          <a href="./rust-cmake.html">Rust CMake</a>
+          <a href="./cmake-vs-muon.html">CMake vs Muon and Premake</a>
           <a href="./llms.txt">llms.txt</a>
           <a href="./llms-full.txt">llms-full.txt</a>
           <a href="./data/facts.json">facts.json</a>
