@@ -4,6 +4,7 @@
   "description": "CMake language support, language server, formatter, and debugger from wefti.",
   "publisher": "wefti",
   "version": "0.3.0",
+  "icon": "icon.png",
   "license": "MIT OR Apache-2.0",
   "repository": "https://github.com/wefti/wefti",
   "homepage": "https://wefti.github.io/wefti/",

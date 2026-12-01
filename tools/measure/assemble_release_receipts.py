@@ -246,6 +246,19 @@ LANES: tuple[LaneSpec, ...] = (
         builder_flag="--determinism",
     ),
     LaneSpec(
+        key="peer_benchmarks",
+        track="optional",
+        required=False,
+        canonical_name="peer-benchmarks.json",
+        candidates=(
+            "peer-benchmarks.json",
+            "peer_benchmarks.json",
+            "bench-alternatives.json",
+            "bench_alternatives.json",
+        ),
+        builder_flag="--peer-benchmarks",
+    ),
+    LaneSpec(
         key="ide",
         track="optional",
         required=False,

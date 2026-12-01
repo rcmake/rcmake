@@ -1478,6 +1478,7 @@ class InstallPs1Tests(unittest.TestCase):
             "bin/wefti.exe",
             "bin/wefti-lsp.exe",
             "bin/wefti-verify.exe",
+            "bin/wefti-shim.exe",
             "Get-VersionToken",
             "verify_sha256=",
             "Staged wefti.exe --version did not report a version.",
@@ -1504,6 +1505,17 @@ class InstallPs1Tests(unittest.TestCase):
             "Tls12",
         ):
             self.assertIn(needle, content, f"Expected {needle!r} in scripts/install.ps1")
+
+        # `wefti shim enable` copies wefti-shim.exe on Windows, so the installer keeps and removes it.
+        for needle in (
+            "$shimLauncherPath = Join-Path $binDir 'wefti-shim.exe'",
+            "$hasShimLauncher = Test-Path -LiteralPath $stagedShimLauncher -PathType Leaf",
+            "@{ Path = $shimLauncherPath; Present = $hasShimLauncher }",
+            "Move-Item -LiteralPath $stagedShimLauncher -Destination $shimLauncherPath -Force",
+            "foreach ($binaryPath in @($weftiPath, $lspPath, $verifyPath, $shimLauncherPath))",
+        ):
+            self.assertIn(needle, content, f"Expected {needle!r} in scripts/install.ps1")
+        self.assertIn("wefti-shim.exe", content[content.index("function Show-Usage"):content.index("Write-Host $usage")])
 
         # Pre-check for alias collisions must occur before downloading or extracting.
         precheck_pos = content.index("Pre-check all alias collisions")

@@ -21,8 +21,8 @@ Usage: install.ps1 [-Version <version>] [-Prefix <dir>] [-Archive <path>] [-Alia
                    [-AddToPath] [-WireShell]
        install.ps1 -Uninstall [-Prefix <dir>]
 
-Install wefti.exe, wefti-lsp.exe, and wefti-verify.exe into <Prefix>\bin, the bundled CMake 4.5.1
-data into <Prefix>\share\cmake-4.5, licences and third-party notices into
+Install wefti.exe, wefti-lsp.exe, wefti-verify.exe, and wefti-shim.exe into <Prefix>\bin, the bundled
+CMake 4.5.1 data into <Prefix>\share\cmake-4.5, licences and third-party notices into
 <Prefix>\share\doc\wefti, and the PowerShell completion script into
 <Prefix>\share\wefti\completions\wefti.ps1 when present in the archive.
 The default Prefix is %LOCALAPPDATA%\wefti.
@@ -39,7 +39,7 @@ Options:
   -AddToPath         Add <Prefix>\bin to your user PATH.
   -WireShell         Add a marked block to your PowerShell $PROFILE that loads
                      wefti completions.
-  -Uninstall         Remove wefti.exe, wefti-lsp.exe, wefti-verify.exe, wefti-owned aliases,
+  -Uninstall         Remove wefti.exe, wefti-lsp.exe, wefti-verify.exe, wefti-shim.exe, wefti-owned aliases,
                      managed share\cmake-4.5 data, share\doc\wefti, and
                      share\wefti\completions\wefti.ps1 from Prefix. Also undo
                      what -AddToPath and -WireShell did for Prefix.
@@ -300,7 +300,7 @@ function Expand-WeftiArchive {
 
             $relParts = @($parts[1..($parts.Length - 1)])
             $relPosix = $relParts -join '/'
-            $isBinary = ($relPosix -ceq 'bin/wefti.exe') -or ($relPosix -ceq 'bin/wefti-lsp.exe') -or ($relPosix -ceq 'bin/wefti-verify.exe') -or ($relPosix -ceq 'bin/cmake.exe') -or ($relPosix -ceq 'bin/ctest.exe') -or ($relPosix -ceq 'bin/cpack.exe') -or ($relPosix -ceq 'bin/ccmake.exe')
+            $isBinary = ($relPosix -ceq 'bin/wefti.exe') -or ($relPosix -ceq 'bin/wefti-lsp.exe') -or ($relPosix -ceq 'bin/wefti-verify.exe') -or ($relPosix -ceq 'bin/wefti-shim.exe') -or ($relPosix -ceq 'bin/cmake.exe') -or ($relPosix -ceq 'bin/ctest.exe') -or ($relPosix -ceq 'bin/cpack.exe') -or ($relPosix -ceq 'bin/ccmake.exe')
             $isData = ($relPosix -ceq 'share/cmake-4.5') -or $relPosix.StartsWith('share/cmake-4.5/', [StringComparison]::Ordinal)
             $isCompletion = ($relPosix -ceq 'share/wefti/completions/wefti.ps1')
             $isDocFile = ($relPosix -ceq 'LICENSE-APACHE') -or ($relPosix -ceq 'LICENSE-MIT') -or ($relPosix -ceq 'THIRD_PARTY_NOTICES.md')
@@ -637,6 +637,8 @@ $profilePath = [string]$PROFILE
 $weftiPath = Join-Path $binDir 'wefti.exe'
 $lspPath = Join-Path $binDir 'wefti-lsp.exe'
 $verifyPath = Join-Path $binDir 'wefti-verify.exe'
+# `wefti shim enable` on Windows copies this launcher into the shim directory.
+$shimLauncherPath = Join-Path $binDir 'wefti-shim.exe'
 $tools = @('cmake.exe', 'ctest.exe', 'cpack.exe', 'ccmake.exe')
 
 function Get-MarkerSha256 {
@@ -680,6 +682,7 @@ if ($Uninstall) {
     # Pre-flight validate all directory ancestors and manifest targets before removing any file.
     Assert-DirectoryAncestors -TargetPath $weftiPath -PrefixRoot $prefixFull -RejectReparseUnder $prefixFull
     Assert-DirectoryAncestors -TargetPath $lspPath -PrefixRoot $prefixFull -RejectReparseUnder $prefixFull
+    Assert-DirectoryAncestors -TargetPath $shimLauncherPath -PrefixRoot $prefixFull -RejectReparseUnder $prefixFull
     Assert-DirectoryAncestors -TargetPath $dataDir -PrefixRoot $prefixFull -RejectReparseUnder $prefixFull
     Assert-DirectoryAncestors -TargetPath $docDir -PrefixRoot $prefixFull -RejectReparseUnder $prefixFull
     Assert-DirectoryAncestors -TargetPath $docManifestPath -PrefixRoot $prefixFull -RejectReparseUnder $prefixFull
@@ -717,7 +720,7 @@ if ($Uninstall) {
         }
     }
 
-    foreach ($binaryPath in @($weftiPath, $lspPath, $verifyPath)) {
+    foreach ($binaryPath in @($weftiPath, $lspPath, $verifyPath, $shimLauncherPath)) {
         $item = Get-ItemOrNull -Path $binaryPath
         if ($null -ne $item -and -not $item.PSIsContainer) {
             Remove-Item -LiteralPath $binaryPath -Force
@@ -968,6 +971,8 @@ try {
     $hasLsp = Test-Path -LiteralPath $stagedLsp -PathType Leaf
     $stagedVerify = Join-Path (Join-Path $stageWork 'bin') 'wefti-verify.exe'
     $hasVerify = Test-Path -LiteralPath $stagedVerify -PathType Leaf
+    $stagedShimLauncher = Join-Path (Join-Path $stageWork 'bin') 'wefti-shim.exe'
+    $hasShimLauncher = Test-Path -LiteralPath $stagedShimLauncher -PathType Leaf
     $stagedShims = @{}
     $stagedShimSha256 = $null
     foreach ($tool in $tools) {
@@ -1047,6 +1052,7 @@ try {
         @{ Path = $weftiPath; Present = $true },
         @{ Path = $lspPath; Present = $hasLsp },
         @{ Path = $verifyPath; Present = $hasVerify },
+        @{ Path = $shimLauncherPath; Present = $hasShimLauncher },
         @{ Path = $completionPath; Present = $hasCompletion }
     )) {
         if ($checkTarget.Present) {
@@ -1139,6 +1145,12 @@ try {
             & $backupDestination $lspPath
             Move-Item -LiteralPath $stagedLsp -Destination $lspPath -Force
             $installed += $lspPath
+        }
+
+        if ($hasShimLauncher) {
+            & $backupDestination $shimLauncherPath
+            Move-Item -LiteralPath $stagedShimLauncher -Destination $shimLauncherPath -Force
+            $installed += $shimLauncherPath
         }
 
         if ($hasVerify) {

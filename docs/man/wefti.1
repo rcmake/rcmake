@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: MIT OR Apache-2.0
-.TH WEFTI 1 "2026-11-30" "wefti 0.3.0" "User Commands"
+.TH WEFTI 1 "2026-12-01" "wefti 0.3.0" "User Commands"
 .SH NAME
 wefti \- native Rust CMake 4.5.1 compatible build system driver
 .SH SYNOPSIS
@@ -93,6 +93,11 @@ wefti \- native Rust CMake 4.5.1 compatible build system driver
 .RB [ \-\-config
 .IR cfg ]
 .RB [ \-\-all ]
+.RB [ \-\-json ]
+.br
+.B wefti explain \-\-why-rebuilt
+.RB [ \-B
+.IR build-dir ]
 .RB [ \-\-json ]
 .br
 .B wefti preset show
@@ -196,6 +201,31 @@ wefti \- native Rust CMake 4.5.1 compatible build system driver
 .RB [ \-\-sha256
 .IR hex ]]
 .br
+.B wefti watch
+.RB [ \-S
+.IR source-dir ]
+.RB [ \-B
+.IR build-dir ]
+.RB [ \-\-preset
+.IR name ]
+.RB [ \-\-build ]
+.RB [ \-\-test ]
+.RB [ \-\-interval
+.IR ms ]
+.RB [ \-\-once ]
+.br
+.B wefti shim
+.BR enable | disable | status
+.RB [ \-\-dir
+.IR path ]
+.RB [ \-\-write-rc ]
+.br
+.B wefti self-update
+.RB [ \-\-check ]
+.RB [ \-\-version
+.IR v ]
+.RB [ \-\-force ]
+.br
 .B wefti \-P
 .I script.cmake
 .RB [ \-\-
@@ -266,7 +296,11 @@ the native subcommands
 .BR graph ,
 .BR verify ,
 .BR doctor ,
-.BR cache ),
+.BR cache ,
+.BR watch ,
+.BR shim ,
+.BR self-update ),
+the no-op configure, the Ninja generation skip, the Ninja fragment cache,
 rich diagnostics, configure profiling, hermetic input checks, FetchContent
 lockfile enforcement, stale
 .I CMakeCache.txt
@@ -529,6 +563,20 @@ Use
 .B \-S
 .I source-dir
 to name the source directory.
+.TP
+.B wefti explain \-\-why-rebuilt
+Compare the configure receipt
+.I CMakeFiles/wefti/why.v1.json
+of the last native configure with the receipt
+.I CMakeFiles/wefti/why.prev.v1.json
+of the configure before it, and report what changed.
+The receipt holds digests of cache values, never the values.
+The command reads
+.B \-B
+.IR build-dir .
+Use
+.B \-\-json
+for structured output.
 .SS Preset inspection
 .BI "wefti preset show " name
 shows the resolved preset without configuring the project.
@@ -1138,6 +1186,118 @@ Without
 entries are staged outside the live cache as untrusted candidates that never
 trigger cache hits and can only repair missing blobs of matching local entries.
 .RE
+.SS Watch subcommand
+.B wefti watch
+configures the project, then runs the steps again each time a CMake input file
+changes.
+.TP
+.BI \-S " source-dir"
+Project source directory.
+The default is the current directory.
+.TP
+.BI \-B " build-dir"
+Build directory.
+The default is the
+.B binaryDir
+of the preset, or
+.I build
+in the source directory.
+.TP
+.BI \-\-preset " name"
+Configure with this configure preset.
+.TP
+.B \-\-build
+Build after each successful configure.
+.TP
+.B \-\-test
+Run
+.B ctest \-\-output-on-failure
+after each successful build or configure.
+.TP
+.BI \-\-interval " ms"
+Time between checks, from 1 to 3600000.
+The default is 300.
+Wefti waits 200 ms after a change for the files to settle.
+.TP
+.B \-\-once
+Run the steps one time and exit.
+.PP
+The command watches the listfiles of the last configure receipt and the Presets
+files.
+Without a receipt, it searches the source directory for
+.IR CMakeLists.txt ,
+.IR *.cmake ,
+and the Presets files.
+It never watches
+.IR CMakeCache.txt ,
+the build directory, or the CMake data directory.
+A failed configure does not end the watch.
+.SS Shim subcommand
+.B wefti shim
+makes
+.BR cmake ,
+.BR ctest ,
+.BR cpack ,
+and
+.B ccmake
+run Wefti through links in one directory.
+.TP
+.B enable
+Create the shims and print the command that puts the directory in
+.BR PATH .
+On Windows, each shim is a copy of
+.IR wefti-shim.exe ,
+and the file
+.I wefti.target
+in the directory names the engine.
+.TP
+.B disable
+Remove only the shims that Wefti created, and the startup block that
+.B \-\-write-rc
+added.
+.TP
+.B status
+Show the shim directory, its state, each file, and the first
+.B cmake
+in
+.BR PATH .
+.TP
+.BI \-\-dir " path"
+Use this shim directory.
+The default is
+.I ~/.local/share/wefti/shims
+on Linux and macOS and
+.I %LOCALAPPDATA%\ewefti\eshims
+on Windows.
+.TP
+.B \-\-write-rc
+Add a marked block that sets
+.B PATH
+to the startup file of zsh, bash, or fish.
+.SS Self-update subcommand
+.B wefti self-update
+downloads the release archive for this platform, checks its SHA-256 digest
+against
+.IR SHA256SUMS.txt ,
+runs the new binary, and then replaces the installed files.
+If any step fails, the old files stay in place.
+.TP
+.B \-\-check
+Show the current and the latest version and change nothing.
+.TP
+.BI \-\-version " v"
+Install this release, for example
+.B 0.3.1
+or
+.BR v0.3.1 .
+.TP
+.B \-\-force
+Install the same version again, install an older latest release, or replace
+.I share/cmake-4.5
+data that Wefti did not create.
+.PP
+When Homebrew, Scoop, WinGet, Nix, or pip owns the running program, the command
+prints the upgrade command of that package manager and changes nothing.
 .SS Native configure options
 Native extension flags that take a value use an equals sign in the same
 argument.
@@ -1563,8 +1723,15 @@ It accepts
 .BR \-\-stdio ,
 and
 .BI \-\-clientProcessId= pid .
-It provides hover, completion, go to definition, document symbols, semantic
-tokens, quick fixes, lossless
+It provides hover, completion (installed packages in
+.BR find_package() ,
+targets in
+.BR target_link_libraries() ,
+and keys, preset names, and macros in
+.I CMakePresets.json
+and
+.IR CMakeUserPresets.json ),
+go to definition, document symbols, semantic tokens, quick fixes, lossless
 .I \&.wefti.toml
 formatting, references and rename, all 12 static
 .B wefti lint
@@ -1682,16 +1849,26 @@ The default is 2 GiB.
 .B WEFTI_PROBE_CACHE
 Select
 .B readwrite
-as the default, or select
+as the default in native mode, or select
 .BR readonly ,
 .BR verify ,
 or
 .BR off .
+In compatibility mode, the probe cache stays off unless this variable is
+.BR on ,
+.BR 1 ,
+.BR readwrite ,
+.BR readonly ,
+or
+.BR verify .
+No other native feature turns on, and
+.B WEFTI_ORACLE_MODE=1
+always keeps the cache off.
 .TP
 .B WEFTI_NO_PROBE_CACHE
 Set to
 .B 1
-to disable the probe cache.
+to disable the probe cache in both modes.
 .TP
 .B WEFTI_PROBE_CACHE_DIR
 Override the probe storage root separately from
@@ -1715,6 +1892,30 @@ presets,
 scripts, or
 .I PreLoad.cmake
 files are present.
+.TP
+.B WEFTI_NOOP
+Set to
+.B 0
+to turn off the no-op fast path.
+By default, a native configure of an unchanged Ninja build tree checks the
+record
+.I CMakeFiles/wefti/noop.v1.bin
+before it evaluates any listfile.
+.TP
+.B WEFTI_INCREMENTAL_NINJA
+Set to
+.B 0
+to turn off the per-target Ninja fragment cache, which is on by default for an
+incremental native configure of a single-configuration Ninja build tree.
+Set to
+.B 1
+to turn it on when incremental evaluation is off.
+.TP
+.B WEFTI_VERIFY_INCREMENTAL_GEN
+Set to
+.B 1
+to render every Ninja target twice and fail when the results differ.
+This also prevents the Ninja generation skip.
 .TP
 .B WEFTI_SKIP_GENERATION
 Set to
@@ -1895,6 +2096,18 @@ toolchain drift.
 For
 .BR "wefti cache" ,
 a store, archive, or digest error occurred.
+For
+.BR "wefti watch" ,
+a step failed in
+.B \-\-once
+mode or the project could not be read.
+For
+.BR "wefti shim" ,
+a shim could not be changed, or a file in the way belongs to someone else.
+For
+.BR "wefti self-update" ,
+the update failed and the old files are in place, or a package manager owns the
+program.
 .TP
 .B 2
 Invalid arguments to native subcommands
@@ -1908,6 +2121,9 @@ Invalid arguments to native subcommands
 .BR verify ,
 .BR doctor ,
 .BR cache ,
+.BR watch ,
+.BR shim ,
+.BR self-update ,
 or
 .BR wefti-lsp ),
 an unavailable configured build directory, incomplete section evidence in
@@ -1965,6 +2181,31 @@ search trace read by
 .B wefti explain \-\-find
 and
 .BR "wefti diff-config" .
+.TP
+.I <build>/CMakeFiles/wefti/why.v1.json
+Receipt of the last native configure. It records the mode, the Ninja generation
+decision, the listfiles, digests of the cache, and key environment variables.
+The previous receipt is
+.IR why.prev.v1.json .
+Read by
+.B wefti explain \-\-why-rebuilt
+and
+.BR "wefti watch" .
+.TP
+.I <build>/CMakeFiles/wefti/noop.v1.bin
+Record that lets a native configure of an unchanged Ninja build tree skip the
+evaluation of every listfile.
+.TP
+.I <build>/CMakeFiles/wefti/target-cache.v1.bin
+Rendered Ninja text of each target for the fragment cache.
+.TP
+.I <build>/CMakeFiles/wefti/drift-digests-v1.json
+Saved SHA-256 digests of compilers and other tool files for drift checks.
+.TP
+.I <shim directory>/.wefti-shims.json
+Record of the files that
+.B wefti shim enable
+created.
 .TP
 .I <build>/CMakeFiles/wefti/toolchain-inputs-v1.json
 Native toolchain, compiler, launcher, and prefix drift receipt read by warm

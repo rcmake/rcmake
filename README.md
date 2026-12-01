@@ -31,7 +31,7 @@
 
 **Wefti** (`wefti`, pronounced **WEF-tee**, `/ˈwɛfti/`) is a faster drop-in replacement for CMake 4.5.1 written from scratch in safe Rust. It contains no copied or translated CMake C++ code, and the core engine never calls an upstream `cmake` binary at runtime. One multi-call binary runs as `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, and the `wefti-lsp` language server. An isolated companion binary (`wefti-verify`) runs side-by-side parity checks against CMake 4.5.1 when you invoke `wefti verify`.
 
-Wefti reads your existing `CMakeLists.txt` files, Presets v13, and `CMakeCache.txt` files without requiring a rewrite. It generates compatible `Ninja`, `Ninja Multi-Config`, `Unix Makefiles`, `NMake Makefiles`, `Xcode`, and `Visual Studio` build trees, works with `vcpkg` and Conan, and adds opt-in native tools under the `wefti` name (`wefti explain`, `wefti lint --fix`, `wefti fmt`, `wefti unused`, `wefti graph`, `wefti diff-config`, `wefti doctor`, a shared probe cache, and incremental configure replay).
+Wefti reads your existing `CMakeLists.txt` files, Presets v13, and `CMakeCache.txt` files without requiring a rewrite. It generates compatible `Ninja`, `Ninja Multi-Config`, `Unix Makefiles`, `NMake Makefiles`, `Xcode`, and `Visual Studio` build trees, works with `vcpkg` and Conan, and adds opt-in native tools under the `wefti` name (`wefti explain`, `wefti watch`, `wefti lint --fix`, `wefti fmt`, `wefti unused`, `wefti graph`, `wefti diff-config`, `wefti doctor`, `wefti self-update`, a shared probe cache, incremental configure replay, and a no-op configure that skips an unchanged project).
 
 All 41 `wefti` crates forbid `unsafe` code, with one audited exception in `crates/wefti-winproc/src/ffi.rs` for the Windows process calls of [ADR-056](docs/ADR.md#adr-056-windows-process-ffi-for-direct-build-instrumentation-wefti-winproc), where every `unsafe` block carries a `SAFETY` comment. External Rust crates such as `rustix` and `memchr` use `unsafe` internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8. Coding models wrote most of the Rust implementation, and differential testing against CMake 4.5.1 plus cross-model review checked its behavior as described in [docs/BUILD_WRITEUP.md](docs/BUILD_WRITEUP.md#timeline-and-multi-agent-division-of-work). Wefti is an independent project and is not affiliated with Kitware. CMake is a trademark of Kitware, Inc.
 
@@ -53,14 +53,16 @@ Early notes and reflections from building Wefti live in [docs/REFLECTIONS.md](do
 Install the latest release into `~/.local` on Linux or macOS.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash
+curl -fsSL https://wefti.github.io/wefti/install.sh | bash
 ```
 
 On Windows PowerShell 5.1 or newer, install into `%LOCALAPPDATA%\wefti`.
 
 ```powershell
-irm https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.ps1 | iex
+irm https://wefti.github.io/wefti/install.ps1 | iex
 ```
+
+Later, run `wefti self-update` to move to the newest release.
 
 Check the binary version and environment. This example shows the 0.3.0 output.
 
@@ -78,6 +80,8 @@ wefti -S . -B build-wefti -G Ninja           # cold configure (populates probe c
 wefti -S . -B build-wefti-warm -G Ninja      # fresh build tree reusing verified probes
 wefti --build build-wefti                    # build
 wefti explain app -B build-wefti --flag -O2  # trace where target "app" gets -O2
+wefti explain --why-rebuilt -B build-wefti   # what changed since the last configure
+wefti watch -B build-wefti --build           # configure and build again on each save
 wefti diff-config build-main build-pr        # compare two build directories
 wefti fmt --check && wefti lint              # format check and static lint
 wefti lint --fix                             # apply safe lint fixes
@@ -133,7 +137,9 @@ Native tools stay strictly opt-in under the `wefti` name and never alter compati
 
 | Tool or flag | What it does | Guide |
 | --- | --- | --- |
-| `wefti explain` | Trace target flags, definitions, includes, dependency paths, `find_package()` rejections (`--find`, `why-not`), and generator expressions (`--eval`) in memory. Use `--targets` to list project targets | [TOOLING.md](docs/TOOLING.md#provenance-and-inspection-with-wefti-explain) |
+| `wefti explain` | Trace target flags, definitions, includes, dependency paths, `find_package()` rejections (`--find`, `why-not`), and generator expressions (`--eval`) in memory. Use `--targets` to list project targets and `--why-rebuilt` to see what changed between the last two configures | [TOOLING.md](docs/TOOLING.md#provenance-and-inspection-with-wefti-explain) |
+| `wefti watch` | Configure again each time a CMake input file changes, with `--build` and `--test` to follow with a build and `ctest` | [TOOLING.md](docs/TOOLING.md#configure-again-on-every-save-with-wefti-watch) |
+| `wefti self-update` and `wefti shim` | Update an install after a SHA-256 check, and make `cmake`, `ctest`, `cpack`, and `ccmake` run Wefti through a directory of links on `PATH` | [TOOLING.md](docs/TOOLING.md#update-with-wefti-self-update) |
 | `wefti preset show <name>` | Show the resolved preset without configuring the project | [TOOLING.md](docs/TOOLING.md#inspect-presets-and-unused-definitions) |
 | `wefti diff-config` | Compare build trees or portable snapshots across targets, compile, link, toolchain, packages, and cache. Use `--save` to write a snapshot | [TOOLING.md](docs/TOOLING.md#build-tree-comparison-with-wefti-diff-config) |
 | `wefti unused` | Report unused packages, duplicate or empty `INTERFACE` links, and unused variables as text, JSON, or SARIF | [TOOLING.md](docs/TOOLING.md#unused-packages-links-and-variables-with-wefti-unused) |
@@ -141,10 +147,10 @@ Native tools stay strictly opt-in under the `wefti` name and never alter compati
 | `wefti fmt` and `wefti lint` | Lossless concrete-syntax formatter and 12-rule static linter with automatic fixes (`--fix`, `--unsafe-fixes`, `--dry-run`, `--diff`), `.wefti.toml`, SARIF output, and `wefti-lsp` integration | [TOOLING.md](docs/TOOLING.md#lossless-formatting-and-static-linting) |
 | `wefti verify` | Run `wefti` and a user-supplied CMake 4.5.1 binary side by side inside the isolated `wefti-verify` companion | [TOOLING.md](docs/TOOLING.md#side-by-side-parity-checks-with-wefti-verify) |
 | `--export-compile-commands` | Write root `compile_commands.json` plus per-config `compile_commands_<Config>.json` on multi-config generators | [TOOLING.md](docs/TOOLING.md#multi-configuration-compile-databases) |
-| Probe cache and replay | Cross-project verified probe cache, parallel probes, sound replay with toolchains, presets, `-C`, and `PreLoad.cmake`, plus `cache export` and `cache import` | [CACHING.md](docs/CACHING.md#probe-cache-archives) |
+| Probe cache and replay | Cross-project verified probe cache, parallel probes, sound replay with toolchains, presets, `-C`, and `PreLoad.cmake`, a no-op configure, a Ninja generation skip, a Ninja fragment cache, plus `cache export` and `cache import` | [CACHING.md](docs/CACHING.md#probe-cache-archives) |
 | `wefti doctor -B <dir>` | Detect stale `CMakeCache.txt` drift across compilers, toolchain files, launchers, and `CMAKE_PREFIX_PATH` | [CACHING.md](docs/CACHING.md#drift-checks) |
 | `--profile`, `--hermetic`, `--fetch-lock`, `--diagnostics=rich` | Configure flame graphs, input audits, FetchContent lockfiles, and source-span terminal errors | [TOOLING.md](docs/TOOLING.md#profiling-hermetic-audits-fetchcontent-lockfiles-and-diagnostics) |
-| `wefti-lsp` | Language server over stdio with formatting, 12 lint rules with quick fixes, evaluated hover with target provenance, dimmed inactive branches, workspace references and rename, and `compile_commands.json` sync on save | [TOOLING.md](docs/TOOLING.md#language-server) |
+| `wefti-lsp` | Language server over stdio with formatting, 12 lint rules with quick fixes, completion for `find_package()`, `target_link_libraries()`, and `CMakePresets.json`, evaluated hover with target provenance, dimmed inactive branches, workspace references and rename, and `compile_commands.json` sync on save | [TOOLING.md](docs/TOOLING.md#language-server) |
 | VS Code and Zed extensions | First-party extensions in `editors/vscode/` (also Cursor and Windsurf) and `editors/zed/` that find `wefti-lsp` without configuration | [TOOLING.md](docs/TOOLING.md#vs-code-and-zed-extensions) |
 | `wefti-api` | Embeddable Rust and WebAssembly engine | [wefti-api](crates/wefti-api/README.md) |
 
@@ -155,13 +161,17 @@ Native configure can suggest a correction for an unused `-D` variable when it fi
 From version 0.3.0, prebuilt [GitHub Releases](https://github.com/wefti/wefti/releases) archives target `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, and `aarch64-pc-windows-msvc`. Releases up to 0.2.2 have no Intel macOS or Windows ARM64 archive.
 
 - **Linux and macOS.** `scripts/install.sh` checks SHA-256 sums and installs `bin/wefti`, `bin/wefti-lsp`, `bin/wefti-verify`, `share/cmake-4.5`, completions for Bash, Zsh, Fish, and PowerShell, and the `wefti(1)` and `ccmake(1)` man pages into `$HOME/.local` (or `$PREFIX`). Pass `--alias-cmake` to also symlink `cmake`, `ctest`, `cpack`, and `ccmake` to `wefti`, `--version <v>` to pin a release, `--from-source` to build locally, `--archive <path>` for a local tarball, `--force` to replace existing aliases, or `--uninstall` to remove installed files.
-- **Windows.** `scripts/install.ps1` installs `bin\wefti.exe`, `bin\wefti-lsp.exe`, `bin\wefti-verify.exe`, and `share\cmake-4.5` into `%LOCALAPPDATA%\wefti` (or `-Prefix <dir>`). Download the script to pass `-AliasCmake`, `-Version`, `-Archive`, `-Force`, or `-Uninstall`. If you extract the `.zip` archive manually, keep `bin` next to `share\cmake-4.5`.
+- **Windows.** `scripts/install.ps1` installs `bin\wefti.exe`, `bin\wefti-lsp.exe`, `bin\wefti-verify.exe`, `bin\wefti-shim.exe`, and `share\cmake-4.5` into `%LOCALAPPDATA%\wefti` (or `-Prefix <dir>`). Download the script to pass `-AliasCmake`, `-Version`, `-Archive`, `-Force`, or `-Uninstall`. If you extract the `.zip` archive manually, keep `bin` next to `share\cmake-4.5`.
+- **Short URLs.** `https://wefti.github.io/wefti/install.sh` and `https://wefti.github.io/wefti/install.ps1` serve the two scripts. The older `raw.githubusercontent.com` URLs still work.
 - **Package managers.** Run `brew install wefti/tap/wefti`, `scoop install wefti/wefti` (after `scoop bucket add wefti https://github.com/wefti/scoop-bucket`), or `winget install Wefti.Wefti`. The release workflow builds these manifests from the release checksums. See the [package manager guide](packaging/README.md).
+- **Python.** From version 0.3.1, `pip install wefti` installs `wefti` and `wefti-lsp` with the CMake data. `pip install wefti-cmake` adds `cmake`, `ctest`, `cpack`, and `ccmake`, so a `scikit-build-core` build runs Wefti.
+- **GitHub Actions and pre-commit.** From version 0.3.1, `uses: wefti/wefti/actions/setup-wefti@v0.3.1` installs Wefti and caches probes between jobs. The `wefti-fmt`, `wefti-fmt-fix`, and `wefti-lint` hooks of `.pre-commit-hooks.yaml` check CMake files in each commit. See the [editor guide](editors/README.md#pre-commit).
+- **Container.** From version 0.3.1, `docker run --rm -v "$PWD":/work ghcr.io/wefti/wefti:latest -S . -B build` runs `wefti` from a distroless image for `linux/amd64` and `linux/arm64`.
 - **Nix.** Run `nix profile install github:wefti/wefti` to build from the root `flake.nix`. Use `github:wefti/wefti#wefti-dropin` to also install `cmake`, `ctest`, `cpack`, and `ccmake`.
 - **`cargo-binstall`.** Run `cargo binstall --git https://github.com/wefti/wefti wefti-cli`. This installs only the `wefti` executable, so set `WEFTI_VENDORED_DATA_ROOT` to the `share/cmake-4.5` directory of a release archive before you configure a project.
 - **Provenance check.** Verify release archive provenance with `gh attestation verify wefti-<version>-<target>.tar.gz --repo wefti/wefti`.
 - **Build from source.** Requires the Rust toolchain in [rust-toolchain.toml](rust-toolchain.toml) (Rust 1.99.1) and Python 3. Run `scripts/install.sh --from-source` to install into `~/.local`, or `source env/env.sh && WEFTI_STAGE_PROFILE=release scripts/stage.sh` to populate `target/stage/`.
-- **Upgrade and uninstall.** Re-run the installer with your existing options to upgrade. Uninstalling leaves the local probe and FetchContent cache intact (`~/Library/Caches/wefti`, `$XDG_CACHE_HOME/wefti` or `~/.cache/wefti`, or `%LOCALAPPDATA%\wefti\cache`).
+- **Upgrade and uninstall.** Run `wefti self-update` to upgrade. It checks the SHA-256 digest, tests the new binary, keeps the old files if a step fails, and prints the right command when a package manager owns the copy. You can also re-run the installer with your existing options. To use `cmake` without replacing a CMake install, run `wefti shim enable` and put the directory it prints first on `PATH`. Uninstalling leaves the local probe and FetchContent cache intact (`~/Library/Caches/wefti`, `$XDG_CACHE_HOME/wefti` or `~/.cache/wefti`, or `%LOCALAPPDATA%\wefti\cache`).
 
 Editor setup for `wefti-lsp` lives in [editors/vscode/README.md](editors/vscode/README.md), [editors/zed/README.md](editors/zed/README.md), and [crates/wefti-lsp/README.md](crates/wefti-lsp/README.md), shell completion setup lives in [completions/README.md](completions/README.md), and full CLI manuals live in [docs/man/wefti.1](docs/man/wefti.1) and [docs/man/ccmake.1](docs/man/ccmake.1).
 
@@ -172,9 +182,9 @@ The binary selects its persona from `argv[0]`.
 | Executable name | Mode |
 | --- | --- |
 | `cmake`, `ccmake`, `ctest`, `cpack` | Compatibility mode. Flags, diagnostics, and exit codes match CMake 4.5.1, and native flags are rejected. |
-| `wefti` | Native mode. Enables the probe cache, incremental replay, drift checks, multi-config compile databases, and native subcommands. Build-time regenerations keep the native persona. |
+| `wefti` | Native mode. Enables the probe cache, incremental replay, the no-op configure, the Ninja generation skip and fragment cache, drift checks, multi-config compile databases, and native subcommands. Build-time regenerations keep the native persona. |
 
-Set `WEFTI_ORACLE_MODE=1` to force compatibility mode when invoking `wefti`.
+Set `WEFTI_ORACLE_MODE=1` to force compatibility mode when invoking `wefti`. A `cmake` call can still reuse saved compiler checks when you set `WEFTI_PROBE_CACHE=on`. It gains nothing else, and `WEFTI_ORACLE_MODE=1` keeps even that off.
 
 | Problem | Cause and fix |
 | --- | --- |
@@ -183,6 +193,7 @@ Set `WEFTI_ORACLE_MODE=1` to force compatibility mode when invoking `wefti`.
 | `Unknown argument --profile` (or another native flag) | You invoked the binary as `cmake`. Use `wefti` for native subcommands and flags. |
 | Output differs from CMake 4.5.1 | Run `wefti verify --oracle /path/to/cmake-4.5.1 -- -S . -G Ninja` or retry with `WEFTI_ORACLE_MODE=1`, then file a [parity bug](https://github.com/wefti/wefti/issues/new?template=bug_report.yml). |
 | Suspected stale probe or cache drift | Run `wefti doctor -B <build>` for toolchain drift, or set `WEFTI_PROBE_CACHE=verify` to verify probe hits against fresh runs. |
+| A configure skipped work that it should have done | Set `WEFTI_NOOP=0` to turn off the no-op configure, `WEFTI_SKIP_GENERATION=0` to turn off the Ninja generation skip, or `WEFTI_INCREMENTAL_NINJA=0` to turn off the fragment cache. Run `wefti explain --why-rebuilt -B <build>` to compare the last two configures, then file a [parity bug](https://github.com/wefti/wefti/issues/new?template=bug_report.yml). |
 | Probe cache stays at 0 entries | Run `wefti doctor`. On macOS, ensure `/usr/sbin` is on `PATH` for host fingerprinting. Unmodeled `CC` or `CXX` wrappers bypass storage safely. |
 | `-G Ninja --hermetic=strict` rejects `ninja` | Set `WEFTI_HERMETIC_ALLOW_PROGRAMS="$(command -v ninja)"`. |
 
@@ -220,6 +231,6 @@ scripts/reproduce-scorecard.sh --dry-run
 
 ## Documentation and licence
 
-Browse the full documentation index in [docs/README.md](docs/README.md), or jump straight to [docs/TOOLING.md](docs/TOOLING.md), [docs/CACHING.md](docs/CACHING.md), [docs/FAQ.md](docs/FAQ.md), [docs/ENV_VARS.md](docs/ENV_VARS.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ADR.md](docs/ADR.md) (62 architecture decision records), [docs/BUILD_WRITEUP.md](docs/BUILD_WRITEUP.md), [docs/REFLECTIONS.md](docs/REFLECTIONS.md), [docs/PRIOR_ART.md](docs/PRIOR_ART.md), [CONTRIBUTING.md](CONTRIBUTING.md), or [SECURITY.md](SECURITY.md).
+Browse the full documentation index in [docs/README.md](docs/README.md), or jump straight to [docs/TOOLING.md](docs/TOOLING.md), [docs/CACHING.md](docs/CACHING.md), [docs/FAQ.md](docs/FAQ.md), [docs/ENV_VARS.md](docs/ENV_VARS.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ADR.md](docs/ADR.md) (67 architecture decision records), [docs/BUILD_WRITEUP.md](docs/BUILD_WRITEUP.md), [docs/REFLECTIONS.md](docs/REFLECTIONS.md), [docs/PRIOR_ART.md](docs/PRIOR_ART.md), [CONTRIBUTING.md](CONTRIBUTING.md), or [SECURITY.md](SECURITY.md).
 
 The five CMake-derived tables and help files listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) section 1 use `BSD-3-Clause`, and the bundled CMake 4.5.1 `Modules/`, `Templates/`, and rendered `Help/` files under `modules/` stay under `BSD-3-Clause` ([third_party/licences/CMake-BSD-3-Clause.txt](third_party/licences/CMake-BSD-3-Clause.txt)) with all original copyright notices intact. All other Rust and Python code in `crates/` and `tools/` is dual-licensed under either the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)) or the MIT License ([LICENSE-MIT](LICENSE-MIT)), at your option. Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in `wefti` is dual-licensed as above, without any additional terms or conditions.

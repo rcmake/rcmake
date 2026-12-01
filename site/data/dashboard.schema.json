@@ -354,6 +354,10 @@
               "$ref": "#/$defs/differentialFuzzReport",
               "description": "Optional seeded differential property-testing summary from oracle_prop_test.py."
             },
+            "peerBenchmarks": {
+              "$ref": "#/$defs/peerBenchmarksReport",
+              "description": "Optional comparison with other build tools from bench_alternatives.py. The site charts read runs and footprint."
+            },
             "gates": {
               "type": "array",
               "items": {
@@ -520,6 +524,82 @@
         "projects": {
           "type": "array",
           "items": { "$ref": "#/$defs/giantsBenchmarkProject" }
+        }
+      }
+    },
+    "peerBenchmarkRow": {
+      "type": "object",
+      "required": ["name", "peer", "weftiMs", "peerMs", "speedup"],
+      "properties": {
+        "name": { "type": "string" },
+        "scenario": { "type": "string", "enum": ["cold configure", "warm configure", "incremental reconfigure"] },
+        "targets": { "type": "integer", "minimum": 1 },
+        "peer": { "type": "string" },
+        "peerId": { "type": "string" },
+        "weftiMs": { "type": "number", "minimum": 0 },
+        "peerMs": { "type": "number", "minimum": 0 },
+        "speedup": { "type": "number", "minimum": 0 },
+        "weftiPeakRssMiB": { "type": ["number", "null"], "minimum": 0 },
+        "peerPeakRssMiB": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "peerFootprintRow": {
+      "type": "object",
+      "required": ["name", "installMiB"],
+      "properties": {
+        "name": { "type": "string" },
+        "binaryMiB": { "type": ["number", "null"], "minimum": 0 },
+        "installMiB": { "type": "number", "minimum": 0 }
+      }
+    },
+    "peerBenchmarksReport": {
+      "type": "object",
+      "required": ["runs", "footprint"],
+      "properties": {
+        "label": { "type": "string" },
+        "schema": { "type": "string" },
+        "generatedAt": { "type": ["string", "null"] },
+        "releaseCommit": { "type": ["string", "null"] },
+        "binarySha256": { "$ref": "#/$defs/sha256" },
+        "host": {
+          "type": "object",
+          "properties": {
+            "system": { "type": ["string", "null"] },
+            "release": { "type": ["string", "null"] },
+            "machine": { "type": ["string", "null"] },
+            "cpuCount": { "type": ["integer", "null"], "minimum": 1 }
+          }
+        },
+        "targets": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 }
+        },
+        "runCount": { "type": "integer", "minimum": 1 },
+        "leafEdit": { "type": ["string", "null"] },
+        "reproducer": { "type": "string" },
+        "tools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "label", "status"],
+            "properties": {
+              "id": { "type": "string" },
+              "label": { "type": "string" },
+              "version": { "type": ["string", "null"] },
+              "status": { "type": "string", "enum": ["ok", "error", "unavailable"] },
+              "cmakeCompatible": { "type": "boolean" },
+              "warmBasis": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "runs": {
+          "type": "array",
+          "description": "One row for each peer tool, target count, and scenario. The speedup is the peer median divided by the Wefti median.",
+          "items": { "$ref": "#/$defs/peerBenchmarkRow" }
+        },
+        "footprint": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/peerFootprintRow" }
         }
       }
     },

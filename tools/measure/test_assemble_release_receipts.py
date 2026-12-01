@@ -19,6 +19,7 @@ from tools.measure import build_dashboard_json as builder
 from tools.measure import stamp_metrics as stamper
 from tools.measure import verify_release_receipts as verifier
 from tools.measure.runcmake_eval import SUITE_GROUPS
+from tools.measure.test_build_dashboard_json import peer_report
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -693,6 +694,47 @@ class AssembleReleaseReceiptsTests(unittest.TestCase):
             "--file", self.writeup,
         )
         self.assertEqual(check_res.returncode, 0, check_res.stderr)
+
+    def test_optional_peer_benchmarks_lane_reaches_the_dashboard_when_present(self) -> None:
+        self.populate_flat_alias_layout(self.receipts)
+        write_json(self.receipts / "bench-alternatives.json", peer_report(COMMIT, DIGEST))
+        scan = assembler.scan_receipts_dir(self.receipts, COMMIT)
+        lane = next(item for item in scan.lanes if item.spec.key == "peer_benchmarks")
+        self.assertEqual(lane.state, "present")
+        self.assertFalse(lane.spec.required)
+
+        res = self.run_script(
+            ASSEMBLER_SCRIPT,
+            "--receipts-dir", self.receipts,
+            "--commit", COMMIT,
+            "--out-json", self.out_json,
+            "--manifest-out", self.manifest_out,
+            "--verify-json-out", self.findings_out,
+            "--wasm-bundle", self.wasm_bundle,
+            "--assemble",
+        )
+        self.assertEqual(res.returncode, 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}")
+        peers = read_json(self.out_json)["tracks"]["benchmarksAndGates"]["peerBenchmarks"]
+        self.assertEqual(peers["releaseCommit"], COMMIT)
+        self.assertEqual(len(peers["runs"]), 12)
+        self.assertEqual(len(peers["footprint"]), 3)
+        self.assertEqual(Path(read_json(self.manifest_out)["receipts"]["peer_benchmarks"]["path"]).resolve(),
+                         (self.receipts / "bench-alternatives.json").resolve())
+        self.assertTrue(read_json(self.findings_out)["ok"])
+
+    def test_peer_benchmarks_lane_is_absent_without_the_receipt(self) -> None:
+        self.populate_flat_alias_layout(self.receipts)
+        scan = assembler.scan_receipts_dir(self.receipts, COMMIT)
+        lane = next(item for item in scan.lanes if item.spec.key == "peer_benchmarks")
+        self.assertEqual(lane.state, "missing")
+        self.assertTrue(scan.is_complete)
+
+    def test_stale_peer_benchmarks_receipt_blocks_assembly(self) -> None:
+        self.populate_flat_alias_layout(self.receipts)
+        write_json(self.receipts / "peer-benchmarks.json", peer_report(STALE, DIGEST))
+        scan = assembler.scan_receipts_dir(self.receipts, COMMIT)
+        lane = next(item for item in scan.lanes if item.spec.key == "peer_benchmarks")
+        self.assertEqual(lane.state, "sha-mismatch")
 
     def test_default_commit_falls_back_to_git_head_and_partial_stamp_docs(self) -> None:
         head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip().lower()

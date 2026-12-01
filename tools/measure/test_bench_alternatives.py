@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -269,6 +270,13 @@ class DiscoveryTests(unittest.TestCase):
             self.assertFalse(report["tools"][0]["available"])
             self.assertEqual(report["sizes"][0]["results"][0]["status"], "unavailable")
             self.assertIn("| GN | not installed |", out_md.read_text())
+
+    def test_file_digest_matches_the_file_and_handles_a_missing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "wefti"
+            path.write_bytes(b"binary")
+            self.assertEqual(bench.file_sha256(path), hashlib.sha256(b"binary").hexdigest())
+            self.assertIsNone(bench.file_sha256(Path(temporary) / "missing"))
 
     def test_a_renamed_wefti_binary_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

@@ -6,11 +6,56 @@ from datetime import datetime, timezone
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
 from tools.measure import build_dashboard_json as builder
 from tools.measure.test_runcmake_eval import debugger_receipt
+
+CHARTS_JS = Path(__file__).resolve().parents[2] / "site" / "charts.js"
+PEER_DIGEST = "a" * 64
+
+
+def peer_timing(median):
+    return {"median_ms": median, "p95_ms": median * 1.2, "samples_ms": [median]}
+
+
+def peer_result(tool_id, label, cold, warm, incremental, rss, status="ok", **extra):
+    return {
+        "tool": tool_id, "label": label, "available": True, "cmake_compatible": tool_id in ("wefti", "cmake"),
+        "status": status, "cold_configure": peer_timing(cold), "warm_configure": peer_timing(warm),
+        "incremental_reconfigure": peer_timing(incremental), "peak_rss_mib": rss, **extra,
+    }
+
+
+def peer_report(commit="0123456789abcdef0123456789abcdef01234567", digest=PEER_DIGEST):
+    """Return a bench_alternatives.py report with Wefti, two peers, and one missing tool."""
+    footprint = lambda binary, install: {"binary_mib": binary, "total_install_mib": install}
+    tools = [
+        {"tool": "wefti", "label": "Wefti", "available": True, "version": "0.3.1", "cmake_compatible": True,
+         "warm_label": "shared probe cache (warm)", "footprint": footprint(9.5, 12.25)},
+        {"tool": "cmake", "label": "CMake", "available": True, "version": "4.5.1", "cmake_compatible": True,
+         "warm_label": "fresh build tree, no shared cache", "footprint": footprint(28.5, 120.0)},
+        {"tool": "meson", "label": "Meson", "available": True, "version": "1.9.0", "cmake_compatible": False,
+         "warm_label": "fresh build tree, no shared cache", "footprint": footprint(0.5, 30.5)},
+        {"tool": "gn", "label": "GN", "available": False, "version": None, "cmake_compatible": False},
+    ]
+    sizes = []
+    for targets, scale in ((100, 1.0), (500, 5.0)):
+        sizes.append({"targets": targets, "libraries": targets - 1, "chain_length": 10, "results": [
+            peer_result("wefti", "Wefti", 100 * scale, 50 * scale, 10 * scale, 40.0),
+            peer_result("cmake", "CMake", 400 * scale, 400 * scale, 80 * scale, 90.0),
+            peer_result("meson", "Meson", 200 * scale, 200 * scale, 40 * scale, 70.0),
+            {"tool": "gn", "label": "GN", "available": False, "status": "unavailable", "error": "not installed"},
+        ]})
+    return {
+        "schema": "wefti.bench-alternatives.v1", "generated_at": "2026-12-01T10:00:00+00:00",
+        "commit": commit, "binary_sha256": digest,
+        "host": {"system": "Darwin", "release": "27.0.0", "machine": "arm64", "cpu_count": 10},
+        "runs": 5, "leaf_edit": "define", "tools": tools, "sizes": sizes,
+    }
 
 
 class DashboardTests(unittest.TestCase):
@@ -923,6 +968,144 @@ class DashboardTests(unittest.TestCase):
                 with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit_code:
                     builder.main(["--base", self.pending_base, "--out", str(self.output), *bad_args])
                 self.assertEqual(exit_code.exception.code, 2)
+
+
+    def peer_snapshot(self, report=None, *args):
+        path = self.report("peer/bench-alternatives.json", report or peer_report())
+        return self.build("--peer-benchmarks", path, *args)["tracks"]["benchmarksAndGates"]["peerBenchmarks"]
+
+    def test_peer_benchmarks_ingest_rows_footprint_and_metadata(self):
+        peers = self.peer_snapshot()
+        self.assertEqual(peers["targets"], [100, 500])
+        self.assertEqual(peers["runCount"], 5)
+        self.assertEqual(peers["generatedAt"], "2026-12-01T10:00:00+00:00")
+        self.assertEqual(peers["releaseCommit"], "0123456789abcdef0123456789abcdef01234567")
+        self.assertEqual(peers["binarySha256"], PEER_DIGEST)
+        self.assertEqual(peers["host"], {"system": "Darwin", "release": "27.0.0", "machine": "arm64", "cpuCount": 10})
+        self.assertEqual(peers["reproducer"], "python3 tools/measure/bench_alternatives.py --targets 100,500 --runs 5")
+        # Two peers, two target counts, three scenarios. The missing tool and Wefti itself have no row.
+        self.assertEqual(len(peers["runs"]), 12)
+        self.assertEqual({row["peer"] for row in peers["runs"]}, {"CMake", "Meson"})
+        cold = next(row for row in peers["runs"] if row["peerId"] == "cmake" and row["name"] == "500 targets, cold configure")
+        self.assertEqual((cold["weftiMs"], cold["peerMs"], cold["speedup"]), (500.0, 2000.0, 4.0))
+        self.assertEqual((cold["weftiPeakRssMiB"], cold["peerPeakRssMiB"]), (40.0, 90.0))
+        warm = next(row for row in peers["runs"] if row["peerId"] == "cmake" and row["scenario"] == "warm configure"
+                    and row["targets"] == 100)
+        self.assertEqual(warm["speedup"], 8.0)
+        self.assertNotIn("weftiPeakRssMiB", warm)
+        incremental = next(row for row in peers["runs"] if row["peerId"] == "meson"
+                           and row["scenario"] == "incremental reconfigure" and row["targets"] == 100)
+        self.assertEqual(incremental["speedup"], 4.0)
+        self.assertEqual(
+            peers["footprint"],
+            [{"name": "Wefti", "binaryMiB": 9.5, "installMiB": 12.25},
+             {"name": "CMake", "binaryMiB": 28.5, "installMiB": 120.0},
+             {"name": "Meson", "binaryMiB": 0.5, "installMiB": 30.5}],
+        )
+        statuses = {tool["id"]: tool["status"] for tool in peers["tools"]}
+        self.assertEqual(statuses, {"wefti": "ok", "cmake": "ok", "meson": "ok", "gn": "unavailable"})
+
+    def test_peer_benchmarks_skip_a_peer_that_failed_its_run(self):
+        report = peer_report()
+        for size in report["sizes"]:
+            size["results"][2]["status"] = "error"
+        peers = self.peer_snapshot(report)
+        self.assertEqual({row["peerId"] for row in peers["runs"]}, {"cmake"})
+        self.assertEqual({tool["id"]: tool["status"] for tool in peers["tools"]}["meson"], "error")
+        self.assertEqual(len(peers["footprint"]), 3)
+
+    def test_omitting_peer_benchmarks_leaves_the_snapshot_without_them(self):
+        result = self.build()
+        self.assertNotIn("peerBenchmarks", result["tracks"]["benchmarksAndGates"])
+        self.assertNotIn("peerBenchmarks", self.live_base["tracks"]["benchmarksAndGates"])
+        builder.validate(self.live_base, self.schema, self.schema)
+
+    def test_omitting_peer_benchmarks_keeps_the_peers_of_the_base(self):
+        held = self.peer_snapshot()
+        base = json.loads(json.dumps(self.base))
+        base["tracks"]["benchmarksAndGates"]["peerBenchmarks"] = held
+        result = self.build("--base", self.report("peer-base.json", base))
+        self.assertEqual(result["tracks"]["benchmarksAndGates"]["peerBenchmarks"], held)
+
+    def test_peer_benchmark_schema_rejects_malformed_rows(self):
+        held = self.peer_snapshot()
+        valid = json.loads(json.dumps(self.base))
+        valid["tracks"]["benchmarksAndGates"]["peerBenchmarks"] = held
+        builder.validate(valid, self.schema, self.schema)
+        mutations = (
+            lambda peers: peers["runs"][0].update(speedup=-1.0),
+            lambda peers: peers["runs"][0].pop("peerMs"),
+            lambda peers: peers["runs"][0].update(scenario="cold"),
+            lambda peers: peers["footprint"][0].update(installMiB="large"),
+            lambda peers: peers.pop("footprint"),
+            lambda peers: peers.update(runCount=0),
+            lambda peers: peers.update(binarySha256="not-a-digest"),
+        )
+        for index, mutate in enumerate(mutations):
+            with self.subTest(mutation=index):
+                broken = json.loads(json.dumps(valid))
+                mutate(broken["tracks"]["benchmarksAndGates"]["peerBenchmarks"])
+                with self.assertRaises(ValueError):
+                    builder.validate(broken, self.schema, self.schema)
+
+    def test_peer_benchmarks_reject_invalid_reports_without_writing(self):
+        self.output.write_text("keep original", encoding="utf-8")
+        wrong_schema = {**peer_report(), "schema": "wefti.other.v1"}
+        no_wefti = peer_report()
+        no_wefti["tools"][0]["available"] = False
+        no_runs = {**peer_report(), "runs": 0}
+        nothing_measured = peer_report()
+        nothing_measured["sizes"] = [{"targets": 100, "results": [
+            {"tool": "wefti", "label": "Wefti", "available": False, "status": "unavailable"}]}]
+        nothing_measured["tools"] = [{"tool": "wefti", "label": "Wefti", "available": True}]
+        negative = peer_report()
+        negative["sizes"][0]["results"][1]["cold_configure"]["median_ms"] = -4.0
+        for name, report in (("schema", wrong_schema), ("wefti", no_wefti), ("runs", no_runs),
+                             ("empty", nothing_measured), ("negative", negative)):
+            with self.subTest(name=name):
+                path = self.report(f"bad-peer-{name}.json", report)
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit_code:
+                    builder.main(["--out", str(self.output), "--base", self.pending_base, "--peer-benchmarks", path])
+                self.assertEqual(exit_code.exception.code, 2)
+                self.assertEqual(self.output.read_text(encoding="utf-8"), "keep original")
+
+    def test_peer_benchmarks_follow_release_identity_checks(self):
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        good = self.report("peer-identity-good.json", peer_report(commit, PEER_DIGEST))
+        stale = self.report("peer-identity-stale.json", peer_report("f" * 40, PEER_DIGEST))
+        other = self.report("peer-identity-digest.json", peer_report(commit, "b" * 64))
+        missing = peer_report(commit, None)
+        missing.pop("binary_sha256")
+        unsigned = self.report("peer-identity-unsigned.json", missing)
+        identity = ["--release-sha", commit, "--binary-sha256", PEER_DIGEST, "--strict-same-sha"]
+        result = self.build("--peer-benchmarks", good, *identity)
+        self.assertEqual(result["tracks"]["benchmarksAndGates"]["peerBenchmarks"]["releaseCommit"], commit)
+        for name, path in (("stale", stale), ("digest", other), ("unsigned", unsigned)):
+            with self.subTest(name=name):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit_code:
+                    builder.main(["--out", str(self.output), "--base", self.pending_base,
+                                  "--peer-benchmarks", path, *identity])
+                self.assertEqual(exit_code.exception.code, 2)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is not installed.")
+    def test_peer_benchmarks_match_the_site_chart_contract(self):
+        peers = self.peer_snapshot()
+        script = (
+            f"import {{ peerChartRows, footprintRows }} from {json.dumps(CHARTS_JS.as_uri())};"
+            "const peers = JSON.parse(process.argv[1]);"
+            "console.log(JSON.stringify({ rows: peerChartRows(peers.runs), sizes: footprintRows(peers) }));"
+        )
+        done = subprocess.run(
+            ["node", "--no-warnings", "--input-type=module", "-e", script, json.dumps(peers)],
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        charts = json.loads(done.stdout)
+        self.assertEqual(len(charts["rows"]), len(peers["runs"]))
+        self.assertEqual({row["baseName"] for row in charts["rows"]}, {"CMake", "Meson"})
+        self.assertTrue(all(row["weftiMs"] > 0 and row["baseMs"] > 0 for row in charts["rows"]))
+        self.assertEqual([row["label"] for row in charts["sizes"]], ["Wefti", "Meson", "CMake"])
+        self.assertEqual(charts["sizes"][0], {"label": "Wefti", "binary": 9.5, "install": 12.25})
 
 
 if __name__ == "__main__":

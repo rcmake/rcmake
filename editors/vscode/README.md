@@ -4,9 +4,8 @@
 This extension adds CMake support from [wefti](https://github.com/wefti/wefti) to Visual Studio Code, Cursor, and Windsurf.
 
 - Syntax highlighting for `CMakeLists.txt`, `*.cmake`, and `*.cmake.in` files.
-- Hover with evaluated values and target usage provenance, completion, go to definition, references, rename, symbols, diagnostics, lint autofix quick fixes, inactive `if()` branch dimming, and formatting from the `wefti-lsp` language server.
-- Completion of installed packages in `find_package()` and of targets in `target_link_libraries()`.
-- Completion of keys, preset names, and macros in `CMakePresets.json` and `CMakeUserPresets.json`.
+- Hover with evaluated values and target usage provenance, go to definition, references, rename, symbols, diagnostics, lint autofix quick fixes, inactive `if()` branch dimming, and formatting from the `wefti-lsp` language server.
+- Completion inside `find_package()`, `target_link_libraries()`, and the presets files. The [completion section](#completion) has the details.
 - Breakpoints and stepping for configure runs and `-P` scripts with the `wefti` debugger.
 - A configure preset picker, a `compile_commands.json` refresh on save, and a command that refreshes `compile_commands.json`.
 
@@ -15,13 +14,13 @@ This extension adds CMake support from [wefti](https://github.com/wefti/wefti) t
 1. Install wefti. On Linux or macOS, run this command.
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash
+   curl -fsSL https://wefti.github.io/wefti/install.sh | bash
    ```
 
    On Windows PowerShell, run this command.
 
    ```powershell
-   irm https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.ps1 | iex
+   irm https://wefti.github.io/wefti/install.ps1 | iex
    ```
 
 2. Build the extension package from the `editors/vscode` directory of the repository.
@@ -37,7 +36,7 @@ This extension adds CMake support from [wefti](https://github.com/wefti/wefti) t
    code --install-extension wefti-0.3.0.vsix
    ```
 
-The extension needs no configuration. It looks for `wefti-lsp` and `wefti` in this order:
+The extension needs no configuration. It looks for `wefti-lsp` and `wefti` in this order.
 
 1. The `wefti.lspPath` and `wefti.executablePath` settings.
 2. The directory of the program that the other setting names.
@@ -45,6 +44,18 @@ The extension needs no configuration. It looks for `wefti-lsp` and `wefti` in th
 4. `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`. On Windows, `%LOCALAPPDATA%\wefti\bin`.
 
 Disable other CMake language extensions for the same workspace to prevent duplicate results.
+
+To update Wefti later, run `wefti self-update` in a terminal. Then run `Wefti: Restart Language Server` so that the editor uses the new version.
+
+## Completion
+
+The language server completes three kinds of input. The package and target lists arrive with Wefti 0.3.1.
+
+- **`find_package()`.** The list holds the config packages that Wefti finds in `CMAKE_PREFIX_PATH`, in the entries of your `CMakeCache.txt`, in `PATH`, and in the usual install directories, such as `/opt/homebrew` and `/usr/local`. It also holds the `Find` modules that ship with CMake. Each item shows where Wefti found the package.
+- **`target_link_libraries()`.** The list holds the targets of the evaluated project and the targets that `add_library()` and `add_executable()` declare in your workspace. Each item shows the type of the target, such as `STATIC_LIBRARY` or `IMPORTED INTERFACE_LIBRARY`. The target that you are editing is not in the list.
+- **`CMakePresets.json` and `CMakeUserPresets.json`.** The server completes keys for each preset kind and for the `version` of the file, preset names for `inherits`, `configurePreset`, and workflow steps, and macros such as `${sourceDir}` and `$env{`.
+
+The package and target lists are best when the server can see a configured build directory. Select a preset with `Wefti: Select Configure Preset`, or set `wefti.buildDirectory`.
 
 ## Format on save
 
@@ -108,6 +119,26 @@ When an entry has no `preset` and no `buildDirectory`, the extension uses the `w
 | `wefti.syncCompileCommandsOnSave` | `true` | Refresh `compile_commands.json` on save. |
 
 The extension sends the last four settings to the language server. They have priority over the [`[lsp]` table](https://github.com/wefti/wefti/blob/main/crates/wefti-lsp/README.md#settings) of `.wefti.toml`.
+
+## Configure on every save
+
+The extension does not run configure on its own. To configure again each time you save a CMake file, run `wefti watch` in the integrated terminal.
+
+```sh
+wefti watch -B build --build
+```
+
+The command checks `CMakeLists.txt`, `*.cmake`, `CMakePresets.json`, and `CMakeUserPresets.json` every 300 ms. When one changes, it runs the configure step, and with `--build` and `--test` it also builds and runs `ctest`. It keeps watching after a failed configure, so you can save a fix and see the result. Add `--preset dev` to use a configure preset. Press Ctrl-C to stop.
+
+## Find out why a configure did work
+
+Every native configure keeps a receipt in the build directory. When a configure takes longer than you expect, compare the last two receipts.
+
+```sh
+wefti explain --why-rebuilt -B build
+```
+
+The command reports what changed between the last two configures. The receipt holds digests of cache values and never the values.
 
 ## Commands
 

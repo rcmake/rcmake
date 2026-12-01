@@ -7,6 +7,7 @@ When you call it as `cmake`, `ccmake`, `ctest`, or `cpack`, or set `WEFTI_ORACLE
 ## Contents
 
 - [Provenance and inspection with wefti explain](#provenance-and-inspection-with-wefti-explain)
+- [Configure again on every save with wefti watch](#configure-again-on-every-save-with-wefti-watch)
 - [Inspect presets and unused definitions](#inspect-presets-and-unused-definitions)
 - [Build tree comparison with wefti diff-config](#build-tree-comparison-with-wefti-diff-config)
 - [Unused packages, links, and variables with wefti unused](#unused-packages-links-and-variables-with-wefti-unused)
@@ -14,6 +15,8 @@ When you call it as `cmake`, `ccmake`, `ctest`, or `cpack`, or set `WEFTI_ORACLE
 - [Lossless formatting and static linting](#lossless-formatting-and-static-linting)
 - [Side-by-side parity checks with wefti verify](#side-by-side-parity-checks-with-wefti-verify)
 - [Multi-configuration compile databases](#multi-configuration-compile-databases)
+- [Update with wefti self-update](#update-with-wefti-self-update)
+- [Run cmake through shims with wefti shim](#run-cmake-through-shims-with-wefti-shim)
 - [Interactive cache editor and DAP debugger](#interactive-cache-editor-and-dap-debugger)
 - [Profiling, hermetic audits, FetchContent lockfiles, and diagnostics](#profiling-hermetic-audits-fetchcontent-lockfiles-and-diagnostics)
 - [Language server](#language-server)
@@ -64,6 +67,40 @@ wefti explain app --eval-property COMPILE_OPTIONS -B build --lang CXX --no-steps
 ```
 
 Wrap expressions in single quotes so the shell does not expand `$<`, or pass `@<file>` to read up to 64 KiB from disk. Context overrides accept `--target <name>`, `--config <cfg>`, `--lang <lang>`, `--link-lang <lang>`, `--directory <dir>`, `--link`, `--command-config <cfg>`, and `--output-config <cfg>`.
+
+### Why a configure ran
+
+Every native configure that finishes generation writes a receipt at `CMakeFiles/wefti/why.v1.json` and keeps the receipt of the configure before it as `why.prev.v1.json`. Use `--why-rebuilt` to compare the two.
+
+```sh
+wefti explain --why-rebuilt -B build
+```
+
+The receipt records how the configure got its result (`noop`, `incremental`, or `full`), what the Ninja generation did, the listfiles that it read, a digest of the cache, and the environment variables that matter, such as `CC` and `CMAKE_PREFIX_PATH`. It stores digests of cache values, not the values. [Caching](CACHING.md#why-a-configure-ran) lists every field.
+
+## Configure again on every save with `wefti watch`
+
+`wefti watch` configures the project, then runs the same steps again each time a CMake input file changes.
+
+```sh
+wefti watch -B build --build
+wefti watch --preset dev --build --test
+wefti watch --once -B build          # run the steps one time and exit
+```
+
+| Option | Use |
+| --- | --- |
+| `-S <source-dir>` | Project source directory. The default is the current directory. |
+| `-B <build-dir>` | Build directory. The default is the `binaryDir` of the preset, or `build` in the source directory. |
+| `--preset <name>` | Configure with this configure preset. |
+| `--build` | Build after each successful configure. |
+| `--test` | Run `ctest --output-on-failure` after each successful build or configure. |
+| `--interval <ms>` | Time between checks, from 1 to 3,600,000. The default is 300. |
+| `--once` | Run the steps one time and exit. |
+
+The command watches the listfiles that the last configure read (see [Why a configure ran](#why-a-configure-ran)), plus `CMakePresets.json` and `CMakeUserPresets.json`. With no receipt, it searches the source directory for `CMakeLists.txt`, `*.cmake`, and the two presets files. It skips `.git`, `node_modules`, the build directory, and the CMake data directory, and it never watches `CMakeCache.txt`, so a generated file cannot start a loop. After a change, it waits 200 ms for your editor to finish, then runs the steps in order and stops at the first step that fails. A failed configure does not end the watch, so you can save a fix and see the result. Press Ctrl-C to stop.
+
+`wefti watch` exits with code 0 when the steps pass or when you stop a running watch, code 1 when a step fails in `--once` mode or the project cannot be read, and code 2 on invalid arguments.
 
 ## Inspect presets and unused definitions
 
@@ -248,6 +285,35 @@ wefti -S . -B build -G "Ninja Multi-Config" --export-compile-commands
 
 You get one `compile_commands_<Config>.json` for each configuration, plus a `compile_commands.json` for the default one. Wefti records what it wrote in `CMakeFiles/wefti/compile-commands-v1.json`, so it never overwrites or deletes a file that you edited. Compatibility mode writes none of these extra files.
 
+## Update with `wefti self-update`
+
+`wefti self-update` moves an install from the install script or an archive to the newest release.
+
+```sh
+wefti self-update --check        # show the current and the latest version, change nothing
+wefti self-update                # install the newest release
+wefti self-update --version 0.3.1
+```
+
+The command downloads `SHA256SUMS.txt` and the archive for your platform from [GitHub Releases](https://github.com/wefti/wefti/releases) with `curl`, and it checks the SHA-256 digest before it unpacks anything. It then runs the new binary, replaces `bin`, `share/cmake-4.5`, the man pages, and the completions, and runs the installed binary once more. If any step fails, the old files stay or return to their place, and the command exits with code 1. `--force` installs the same version again, installs an older latest release, or replaces `share/cmake-4.5` data that Wefti did not create. Run `gh attestation verify` on the archive for a provenance check.
+
+The command refuses to update a copy that a package manager owns. It prints the right command instead, such as `brew upgrade wefti`, `scoop update wefti`, `winget upgrade Wefti.Wefti`, `nix profile upgrade wefti`, or `pip install -U wefti`. It exits with code 0 when the install is current or the update finishes, and with code 2 on invalid arguments.
+
+## Run `cmake` through shims with `wefti shim`
+
+`wefti shim` makes `cmake`, `ctest`, `cpack`, and `ccmake` run Wefti without touching your install or a package manager. It puts four small links in one shim directory. You put that directory at the start of `PATH`.
+
+```sh
+wefti shim enable                 # create the shims and print the PATH command
+wefti shim status                 # show the shims and the first cmake on PATH
+wefti shim disable                # remove the shims that Wefti created
+wefti shim enable --write-rc      # also add the PATH block to your shell startup file
+```
+
+The shim directory is `~/.local/share/wefti/shims` on Linux and macOS and `%LOCALAPPDATA%\wefti\shims` on Windows. Use `--dir <path>` to choose another one. On Linux and macOS, each shim is a symbolic link to `wefti`. On Windows, each shim is a copy of `wefti-shim.exe`, which the installer places next to `wefti.exe`, and the file `wefti.target` in the shim directory names the engine. The launcher uses that file first, then a `wefti` next to itself, then `wefti` on `PATH`.
+
+Wefti records what it created in `.wefti-shims.json`. `wefti shim enable` stops with exit code 1 when a file with a shim name belongs to someone else, and it changes nothing. `wefti shim disable` removes only a file that still matches the record, and it always removes the startup block that `--write-rc` added. `status` lists each file as `ok`, `missing`, or `changed by someone else`, and it warns when another `cmake` comes first on `PATH`.
+
 ## Interactive cache editor and DAP debugger
 
 ### Terminal cache editor (`ccmake`)
@@ -261,7 +327,7 @@ Pass `--debugger --debugger-pipe=<path>` to debug a configure run or a `-P` scri
 ## Profiling, hermetic audits, FetchContent lockfiles, and diagnostics
 
 - **Configure profiling (`--profile[=<dir>]`).** Writes `trace.json`, `stacks.folded`, and an interactive `flamegraph.html` into `<dir>`, which defaults to `<build>/wefti-profile`. Each run is also kept under `run-<id>/`.
-- **Rich errors (`--diagnostics=rich` or `--diagnostics=cmake`).** In native mode on a terminal, the default is `rich`, which points at the source line and suggests fixes. When you redirect error output, you get the `cmake` format.
+- **Rich errors (`--diagnostics=rich` or `--diagnostics=cmake`).** In native mode on a terminal, the default is `rich`, which points at the source line, suggests fixes, and ends with a `help:` line for four common failures. These are a package that `find_package()` cannot find (the line names `wefti explain why-not <Package>`), a missing target (`wefti explain --targets`), a link visibility that is not consistent, and a generator that differs from the one in the cache (`--fresh`). When you redirect error output, you get the `cmake` format, which has no `help:` line.
 - **Hermetic checks (`--hermetic=warn` or `--hermetic=strict`).** Reports or rejects environment reads you did not declare, file reads outside the project and tool directories, child processes, and network access. Allow specific ones with `WEFTI_HERMETIC_ALLOW_ENV`, `WEFTI_HERMETIC_ALLOW_PATHS`, and `WEFTI_HERMETIC_ALLOW_PROGRAMS`.
 - **FetchContent lockfiles (`--fetch-lock=off`, `auto`, `update`, or `frozen`).** Pins archive hashes and Git commits in `wefti-fetch.lock`. When online, Wefti can download pinned sources before `FetchContent_MakeAvailable()` asks for them.
 - **Cache sharing and drift checks.** `wefti cache export` and `wefti cache import` share compiler check results between CI runners. `wefti doctor -B <dir>` finds a stale `CMakeCache.txt` without running a compiler. See [Caching](CACHING.md).
@@ -271,7 +337,7 @@ Pass `--debugger --debugger-pipe=<path>` to debug a configure run or a `-P` scri
 Run `wefti-lsp` or `wefti lsp`. It talks to your editor over standard input and output. Release builds can configure your project in memory, including changes you have not saved. If you build the server alone, use `cargo build --release -p wefti-lsp --features eval,stdio`. The [editor guide](../editors/README.md) shows how to set up your editor, and the [server guide](../crates/wefti-lsp/README.md) lists every setting.
 
 - **Editing.** Completion, go to definition, document symbols, semantic tokens, and formatting that follows `wefti fmt` and the `[fmt]` settings.
-- **Completion.** Installed packages inside `find_package()`, targets inside `target_link_libraries()`, and keys, preset names, and macros in `CMakePresets.json` and `CMakeUserPresets.json`.
+- **Completion.** Inside `find_package()`, the server lists the config packages that it finds in `CMAKE_PREFIX_PATH`, in the `*_DIR` and prefix entries of `CMakeCache.txt`, in `PATH`, and in the usual install directories, together with the `Find` modules that ship with CMake. Inside `target_link_libraries()`, it lists the targets of the evaluated project and the targets that `add_library()` and `add_executable()` declare in your workspace, with their type, and it leaves out the target that you are editing. In `CMakePresets.json` and `CMakeUserPresets.json`, it completes the keys of each preset kind for the `version` of the file, the preset names for `inherits`, `configurePreset`, and workflow steps, and macros such as `${sourceDir}` and `$env{`. These completions arrive with version 0.3.1.
 - **Lint diagnostics and quick fixes.** All 12 `wefti lint` rules. Each automatic fix is a `quickfix` code action, and `safe` fixes are marked as the preferred action.
 - **Evaluated hover.** Hover shows the evaluated value of a variable or cache variable. On a target, hover lists the resolved usage requirements, with a note for each entry that tells where it comes from (direct or through a transitive link).
 - **Dead-branch dimming.** Hint diagnostics with the code `inactive-branch` and `DiagnosticTag.Unnecessary`, and the `inactive` semantic token modifier, dim `if()` branches that did not run in the current configuration.
@@ -306,7 +372,9 @@ Turn off other CMake language extensions in the same workspace, so you do not se
 
 ## CI and pre-commit
 
-The [`setup-wefti`](../actions/setup-wefti/README.md) GitHub Action installs Wefti and keeps its cache between jobs. [pre-commit](https://pre-commit.com) users get the `wefti-fmt`, `wefti-fmt-fix`, and `wefti-lint` hooks, shown in the [editor guide](../editors/README.md#pre-commit). Both arrive with version 0.3.1.
+The [`setup-wefti`](../actions/setup-wefti/README.md) GitHub Action installs Wefti, adds the `cmake`, `ctest`, `cpack`, and `ccmake` aliases, and keeps the cache between jobs. The `.pre-commit-hooks.yaml` file in the repository root gives [pre-commit](https://pre-commit.com) users the `wefti-fmt`, `wefti-fmt-fix`, and `wefti-lint` hooks, shown in the [editor guide](../editors/README.md#pre-commit). Both arrive with version 0.3.1.
+
+Outside GitHub Actions, the container image `ghcr.io/wefti/wefti` runs `wefti` as its entry point, and the PyPI packages `wefti` and `wefti-cmake` serve Python builds. Set `WEFTI_PROBE_CACHE=on` and `WEFTI_CACHE_DIR` to a saved directory to reuse compiler checks when a job calls `cmake`.
 
 ## Install channels and release targets
 
@@ -321,12 +389,14 @@ From version 0.3.0, each release has six archives (ADR-059). Releases up to 0.2.
 | Windows x64 | `x86_64-pc-windows-msvc` |
 | Windows ARM64 | `aarch64-pc-windows-msvc` |
 
-- **Install scripts.** `scripts/install.sh` (Linux and macOS) and `scripts/install.ps1` (Windows) pick the archive for your computer and check its SHA-256 digest. `--wire-shell` and `-WireShell` also set up your shell.
+- **Install scripts.** `scripts/install.sh` (Linux and macOS) and `scripts/install.ps1` (Windows) pick the archive for your computer and check its SHA-256 digest. `--wire-shell` and `-WireShell` also set up your shell. The short URLs `https://wefti.github.io/wefti/install.sh` and `https://wefti.github.io/wefti/install.ps1` serve the same scripts. `install.ps1` also installs `wefti-shim.exe`, which `wefti shim enable` needs on Windows. Update an install with [`wefti self-update`](#update-with-wefti-self-update).
 - **Homebrew, Scoop, and WinGet.** `brew install wefti/tap/wefti`, `scoop bucket add wefti https://github.com/wefti/scoop-bucket` then `scoop install wefti/wefti`, or `winget install Wefti.Wefti`. These packages put only `wefti`, `wefti-lsp`, and `wefti-verify` on `PATH`, so they do not conflict with an installed CMake.
 - **Nix.** The root `flake.nix` builds from source for `x86_64-linux`, `aarch64-linux`, `x86_64-darwin`, and `aarch64-darwin`. Run `nix profile install github:wefti/wefti` for the `wefti` commands, `nix profile install github:wefti/wefti#wefti-dropin` to also get `cmake`, `ctest`, `cpack`, and `ccmake`, or `nix develop github:wefti/wefti` for a development shell.
-- **`cargo-binstall`.** Run `cargo binstall --git https://github.com/wefti/wefti wefti-cli`. This installs only the `wefti` program. Before you configure a project, set `WEFTI_VENDORED_DATA_ROOT` to the `share/cmake-4.5` directory of a release archive.
+- **`cargo-binstall`.** Run `cargo binstall --git https://github.com/wefti/wefti wefti-cli`. This installs only the `wefti` program. Before you configure a project, set `WEFTI_VENDORED_DATA_ROOT` to the `share/cmake-4.5` directory of a release archive, unless the build includes the `embedded-data` feature (ADR-063).
+- **PyPI.** From version 0.3.1, `pip install wefti` installs `wefti` and `wefti-lsp` with the CMake data, and `pip install wefti-cmake` adds `cmake`, `ctest`, `cpack`, and `ccmake` for builds with `scikit-build-core`.
+- **Container.** From version 0.3.1, `docker run --rm -v "$PWD":/work ghcr.io/wefti/wefti:latest -S . -B build` configures a project in a `linux/amd64` or `linux/arm64` container.
 
-See [Packaging](../packaging/README.md) for details, including Python wheels.
+See [Packaging](../packaging/README.md) for details, including the wheels and the container image.
 
 ## Rust and WebAssembly API
 

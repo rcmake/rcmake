@@ -9,16 +9,18 @@ Here you can find how to install Wefti with a package manager and how to publish
 The install script picks the right archive for your computer and checks its digest. On Linux or macOS, run this.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash
+curl -fsSL https://wefti.github.io/wefti/install.sh | bash
 ```
 
 On Windows, run this in PowerShell.
 
 ```powershell
-irm https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.ps1 | iex
+irm https://wefti.github.io/wefti/install.ps1 | iex
 ```
 
-Or use a package manager.
+The Pages workflow copies `scripts/install.sh` and `scripts/install.ps1` from the `main` branch to the site, so the short URLs serve the current scripts. The long `raw.githubusercontent.com` URLs of earlier releases still work.
+
+Or use a package manager, a Python package, or a container image.
 
 | Method | Command |
 | --- | --- |
@@ -27,8 +29,10 @@ Or use a package manager.
 | WinGet | `winget install Wefti.Wefti` |
 | Nix | `nix profile install github:wefti/wefti` |
 | `cargo-binstall` | `cargo binstall --git https://github.com/wefti/wefti wefti-cli` |
+| PyPI (from 0.3.1) | `pip install wefti`, and `pip install wefti-cmake` where `cmake` should run Wefti |
+| Container (from 0.3.1) | `docker run --rm -v "$PWD":/work ghcr.io/wefti/wefti:latest -S . -B build` |
 
-The `winget` command works after `microsoft/winget-pkgs` accepts the package. In CI on GitHub, use the [`setup-wefti`](../actions/setup-wefti/README.md) action.
+The `winget` command works after `microsoft/winget-pkgs` accepts the package. In CI on GitHub, use the [`setup-wefti`](../actions/setup-wefti/README.md) action. In a pre-commit setup, use the hooks of `.pre-commit-hooks.yaml`, which the [editor guide](../editors/README.md#pre-commit) explains.
 
 ### Nix
 
@@ -54,7 +58,7 @@ This installs only the `wefti` program, without the bundled CMake data. To confi
 
 ### Python wheels
 
-Wefti is not on PyPI yet. [`scripts/build-wheels.py`](../scripts/build-wheels.py) turns release archives into two wheels for each platform.
+From version 0.3.1, the release workflow publishes two wheels for each platform to PyPI. The `publish-pypi` job uploads `wefti`, and the `publish-pypi-cmake` job uploads `wefti-cmake` after it. Both jobs use trusted publishing and run only for stable version tags. [`scripts/build-wheels.py`](../scripts/build-wheels.py) builds the same wheels from release archives, so you can make them yourself. It repacks the archives and checks each one against `SHA256SUMS.txt`, and it needs no build backend.
 
 | Wheel | Commands it installs |
 | --- | --- |
@@ -68,7 +72,29 @@ python3 scripts/build-wheels.py --dist dist --out-dir dist/wheels
 pip install --find-links dist/wheels wefti
 ```
 
-Install `wefti-cmake` only where `cmake` should run Wefti.
+Install `wefti-cmake` only where `cmake` should run Wefti. A Python project that builds with `scikit-build-core` then runs Wefti in compatibility mode, because that build backend calls the `cmake` command. The `wefti-cmake` wheel never uses the PyPI name `cmake`, so it cannot replace the CMake wheel by accident.
+
+### Container image
+
+From version 0.3.1, the `publish-ghcr` job of the release workflow pushes a multi-platform image for `linux/amd64` and `linux/arm64`.
+
+```sh
+docker run --rm -v "$PWD":/work ghcr.io/wefti/wefti:latest -S . -B build -G Ninja
+```
+
+The image has the tags `latest` and the release version, for example `0.3.1`. It uses `gcr.io/distroless/cc-debian13` as its base, because the release binaries need a newer C library than Debian 12 provides. The image has no shell. Its entry point is `wefti`, its working directory is `/work`, and the CMake data lives in `/usr/local/share/cmake-4.5`. The `cmake`, `ctest`, `cpack`, and `ccmake` names are in `/usr/local/bin`, so call them with `--entrypoint`. The job runs `--version` and a `cmake -P` script on each platform before it pushes, and it skips prerelease tags. The [`Dockerfile`](Dockerfile) is in this directory.
+
+### Update an installed copy
+
+Run `wefti self-update` to update an install that came from the install script or from an archive. The command finds the release in `SHA256SUMS.txt`, downloads the archive for your platform with `curl`, checks its SHA-256 digest, and runs the new binary before it replaces any file. If a step fails, the old files stay in place. Use `--check` to compare versions without a change, `--version <v>` to install a given release, and `--force` to install again.
+
+The command refuses to update a copy that a package manager owns. It detects Homebrew, Scoop, WinGet, Nix, and pip from the path of the program, and it prints the matching command, such as `brew upgrade wefti` or `pip install -U wefti`.
+
+### Run `cmake` through shims
+
+`wefti shim enable` makes `cmake`, `ctest`, `cpack`, and `ccmake` run Wefti, without any change to the install directory. It creates the four links in one shim directory, which is `~/.local/share/wefti/shims` on Linux and macOS and `%LOCALAPPDATA%\wefti\shims` on Windows. Put that directory at the start of `PATH`. `wefti shim disable` removes only the files that Wefti created, and `wefti shim status` shows the shims and the first `cmake` on `PATH`.
+
+On Windows, each shim is a copy of `wefti-shim.exe`, and a `wefti.target` file in the shim directory names the engine. The install script `install.ps1` puts `wefti-shim.exe` in `bin` next to `wefti.exe`, and `wefti shim enable` needs it there.
 
 ## Commands on `PATH`
 
@@ -132,6 +158,8 @@ When you push a version tag, the `publish-manifests` job of [`release.yml`](../.
 | --- | --- | --- |
 | `TAP_DEPLOY_TOKEN` | Pushes `Formula/wefti.rb` to `wefti/homebrew-tap` and `bucket/wefti.json` to `wefti/scoop-bucket`. | Contents read and write on both repositories |
 | `WINGET_TOKEN` | Opens or updates a pull request on `microsoft/winget-pkgs` from a fork of the token owner. | Classic token with the `public_repo` scope |
+
+The two PyPI jobs, `publish-pypi` and `publish-pypi-cmake`, need no secret. They use trusted publishing, so register `wefti` and `wefti-cmake` as trusted publishers on PyPI and add the `pypi` and `pypi-cmake` environments to the repository before the first release. The `publish-ghcr` job pushes the container image.
 
 Create the two repositories before the first release.
 

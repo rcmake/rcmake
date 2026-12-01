@@ -65,6 +65,12 @@ We verified each decision below against the pinned CMake 4.5.1 oracle.
 - [ADR-059 Six-target release matrix, Nix flake, cargo-binstall metadata, and automated manifest publishing](#adr-059-six-target-release-matrix-nix-flake-cargo-binstall-metadata-and-automated-manifest-publishing)
 - [ADR-060 Lint autofix, 12 lint rules, and evaluated language server features](#adr-060-lint-autofix-12-lint-rules-and-evaluated-language-server-features)
 - [ADR-061 In-memory unused and graph analysis commands](#adr-061-in-memory-unused-and-graph-analysis-commands)
+- [ADR-062 Permanent project brand rename to `wefti` (`Wefti`)](#adr-062-permanent-project-brand-rename-to-wefti-wefti)
+- [ADR-063 Embedded compressed CMake data archive and cold-crate size profile](#adr-063-embedded-compressed-cmake-data-archive-and-cold-crate-size-profile)
+- [ADR-064 Day-2 distribution with self-update, shims, PyPI wheels, a GitHub Action, and a container image](#adr-064-day-2-distribution-with-self-update-shims-pypi-wheels-a-github-action-and-a-container-image)
+- [ADR-065 Live no-op fast path, split rerun domain, and default Ninja fragment cache](#adr-065-live-no-op-fast-path-split-rerun-domain-and-default-ninja-fragment-cache)
+- [ADR-066 Configure receipts, watch mode, editor completions, and diagnostic hints](#adr-066-configure-receipts-watch-mode-editor-completions-and-diagnostic-hints)
+- [ADR-067 Explicit probe cache opt-in in compatibility mode](#adr-067-explicit-probe-cache-opt-in-in-compatibility-mode)
 
 ---
 
@@ -1166,3 +1172,82 @@ Rename the project permanently to **`wefti`** (display name **`Wefti`**, environ
 - **Clean-room & ADR-056 continuity:** Keep `tools/measure/licence_scan.py` enforcing the sole audited `unsafe` exception at `crates/wefti-winproc/src/ffi.rs` and disallowing oracle env access outside `wefti-harness`.
 - **Clean cutover from `0.2.x`:** Starting with `v0.3.0`, Wefti intentionally does not keep compatibility shims for the pre-rename names. Existing `0.2.x` users should uninstall the previous prefix (or install into a fresh prefix), rename any config file to `.wefti.toml`, update environment variables to the `WEFTI_*` prefix, and switch editor extensions and package manager manifests (`wefti`, `Wefti.Wefti`) to the new identifiers.
 
+
+## ADR-063 Embedded compressed CMake data archive and cold-crate size profile
+
+Accepted on 2026-12-01.
+
+A `wefti` binary that someone copied, or that `cargo binstall` installed, could not configure a project without a separate `share/cmake-4.5` directory. Only a few crates also sit on the hot path of a configure, but the release profile optimized every crate for speed.
+
+Add the `wefti-data` crate. It embeds the CMake 4.5.1 `Modules/`, `Templates/`, and `Help/` directories and three notice files (`THIRD_PARTY_NOTICES.md`, `CMake-BSD-3-Clause.txt`, and `CMake-CONTRIBUTORS.rst`) as one tar archive that `zstd` compresses at level 19 in release builds, which gives 1.74 MiB. Other profiles use level 3. The build is deterministic. It sorts entries by path, sets the modification time, user ID, and group ID to 0, uses mode `0755` or `0644`, and skips `._*` and `.DS_Store` files. The SHA-256 digest of the archive is a compile-time constant.
+
+- **Extraction.** The first use unpacks the archive to `<cache root>/cmake-4.5-<first 16 hex digits of the digest>`. The cache root is the store root, so `WEFTI_CACHE_DIR` moves it. Wefti requires a private directory, takes a lock file with a 120-second timeout, unpacks into `.<name>.tmp-<pid>`, and renames the result into place without replacing an existing directory. If another process wins the race, Wefti uses that directory. A `.complete` marker that holds the digest, and the file `Modules/CMakeDetermineSystem.cmake`, show that a directory is complete. Link targets stay inside the extraction root. The result is remembered for the rest of the process, and a store in `Off` mode never extracts.
+- **Discovery order.** `WEFTI_VENDORED_DATA_ROOT` comes first, then `../share/cmake-4.5` next to the executable, then `modules/cmake-4.5` of a checkout, and last the embedded copy. An installed `share/cmake-4.5` therefore always wins. The `wefti-cli` crate registers the embedded copy only when its `embedded-data` feature is on, and that feature is part of the build identity of ADR-065.
+- **Release profile.** `[profile.release]` sets `opt-level = "z"` with fat link-time optimization, one code generation unit, `panic = "abort"`, and stripped symbols. A configure runs some crates in loops, so they stay at `opt-level = 3`. They are `bstr`, `hashbrown`, `indexmap`, `memchr`, `wefti-base`, `wefti-eval`, `wefti-expr`, `wefti-gen-ninja`, `wefti-genex`, `wefti-json`, `wefti-model`, `wefti-regex`, and `wefti-syntax`. `wefti-resolve` uses `opt-level = "s"`.
+
+Related source files are [archive builder](../crates/wefti-data/build.rs), [extraction](../crates/wefti-data/src/lib.rs), [data root discovery](../crates/wefti-host/src/cmake_root.rs), and [workspace profile](../Cargo.toml).
+
+## ADR-064 Day-2 distribution with self-update, shims, PyPI wheels, a GitHub Action, and a container image
+
+Accepted on 2026-12-01.
+
+After the first install, a user had to run the install script again to update, could not add `cmake` to `PATH` without risking a clash with another install, and had no direct route from Python projects, GitHub Actions, pre-commit, or containers.
+
+Add these pieces. Each one writes only the files that it owns.
+
+- **`wefti self-update`.** The command reads the newest release from `SHA256SUMS.txt`, so it needs no GitHub API. It downloads the archive for the platform with the system `curl` over HTTPS only, checks the SHA-256 digest, and unpacks the archive into `<prefix>/.wefti-update`. It then runs the new binary with `--version`, swaps `bin`, `share/cmake-4.5`, the man pages, and the completions, runs the installed binary once more, and restores the old files if a step fails. It replaces `share/cmake-4.5` only when a `.wefti-managed` marker exists, or when `--force` is set. `--check` changes nothing, and `--version <v>` pins a release. If the path of the running program shows Homebrew, Scoop, WinGet, Nix, or pip, the command prints the upgrade command of that package manager and exits with code 1.
+- **`wefti shim enable|disable|status`.** One shim directory holds `cmake`, `ctest`, `cpack`, and `ccmake`. On Linux and macOS they are symbolic links to the engine. On Windows they are copies of `wefti-shim.exe`, and a `wefti.target` sidecar file holds the absolute path of the engine. The launcher looks for the engine in the sidecar file, then next to itself, then in `PATH`. The manifest `.wefti-shims.json` (schema `wefti-shims-v1`) records every file with its link target, digest, or content, so `disable` removes only unchanged files that Wefti created, and `enable` refuses to replace a file that belongs to someone else. `--write-rc` adds a marked `PATH` block to `.zshrc`, `.bashrc`, or the fish configuration. The Windows archive ships `bin\wefti-shim.exe`, and `install.ps1` installs and removes it.
+- **PyPI wheels.** `scripts/build-wheels.py` repacks the release archives into two wheels for each platform and checks each archive against `SHA256SUMS.txt`. It needs no build backend. The `wefti` wheel holds `wefti`, `wefti-lsp`, and the CMake data. The `wefti-cmake` wheel depends on `wefti==<version>` and installs `cmake`, `ctest`, `cpack`, and `ccmake` as console commands, so a build with `scikit-build-core` runs Wefti. The wheel never takes the PyPI name `cmake`. The release workflow publishes both wheels through trusted publishing for stable tags.
+- **`actions/setup-wefti`.** This composite action runs `install.sh` or `install.ps1`, adds `cmake`, `ctest`, `cpack`, and `ccmake` aliases when `drop-in` is true, and keeps `WEFTI_CACHE_DIR` with `actions/cache` while it sets `WEFTI_PROBE_CACHE=on`.
+- **`.pre-commit-hooks.yaml`.** The hooks `wefti-fmt` (`wefti fmt --check`), `wefti-fmt-fix` (`wefti fmt`), and `wefti-lint` (`wefti lint`) use `language: system` and run on `CMakeLists.txt` and `*.cmake` files.
+- **Container image.** The release workflow pushes `ghcr.io/wefti/wefti` for `linux/amd64` and `linux/arm64` with the tags `latest` and the release version. The base is `gcr.io/distroless/cc-debian13`, because the Linux binaries need glibc 2.39 or later. The entry point is `wefti`. Each platform passes a `--version` check and a `cmake -P` check before the push.
+- **Short install URLs.** The Pages workflow copies `scripts/install.sh` and `scripts/install.ps1` to the site. The URLs are `https://wefti.github.io/wefti/install.sh` and `https://wefti.github.io/wefti/install.ps1`.
+
+`self-update`, `shim`, and `watch` run only in native mode.
+
+Related source files are [self-update](../crates/wefti-cli/src/self_update_cmd.rs), [shim command](../crates/wefti-cli/src/shim_cmd.rs), [Windows launcher](../crates/wefti-shim/src/main.rs), [wheel builder](../scripts/build-wheels.py), [GitHub Action](../actions/setup-wefti/action.yml), [pre-commit hooks](../.pre-commit-hooks.yaml), [`Dockerfile`](../packaging/Dockerfile), and [Pages workflow](../.github/workflows/pages.yml).
+
+## ADR-065 Live no-op fast path, split rerun domain, and default Ninja fragment cache
+
+Accepted on 2026-12-01.
+
+A native configure of an unchanged tree still evaluated every listfile, and a touched listfile changed the `build` digest of the Ninja generation skip even when the generated files stayed the same. The per-target Ninja fragment cache was off by default and turned the generation skip off.
+
+Make three changes in native mode.
+
+- **No-op fast path (R0).** A configure that succeeds records `CMakeFiles/wefti/noop.v1.bin` (format tag `wefti-noop.v2`, at most 64 MiB). The next configure checks that record before it evaluates anything. The key covers the build identity, the session options, the working directory, the system, the replay setup inputs, and the initial cache and variables. Each listfile has a stamp. A stamp hits at once when the file metadata matches and the file did not change within 2 seconds of the record time. Otherwise Wefti reads the file again and compares its content digest, then a digest of its tokens (command names, line numbers, and arguments), so an edit of a comment or of white space that keeps every line number still hits. Wefti writes a record only at a fixed point, where the final cache equals the initial cache, and it verifies each recorded file write. On a hit, Wefti writes the recorded files again, checks the Ninja generation record, prints the recorded text, and runs neither the listfiles nor the generation. A miss runs the normal configure. The path applies only to `Ninja` and `Ninja Multi-Config`, and `WEFTI_NOOP=0` turns it off.
+- **Build identity and drift digests.** The constant `WEFTI_BUILD_IDENTITY` is a SHA-256 digest that `build.rs` computes from the version, target, profile, optimization level, feature flags, manifests, lock file, toolchain file, and sources of the workspace. It replaces a hash of the executable at the start of each run. The file `CMakeFiles/wefti/drift-digests-v1.json` keeps the digests of compilers and other tool files. Wefti reuses a digest only when the length, modification time, change time, device, and inode all match, and it saves one only when the file has been stable for 2 seconds.
+- **Structural variable digest.** `VarSnapshot::structural_digest()` hashes the number of layers and the cached digest of each layer, without building a merged map. Two snapshots with the same digest hold the same visible variables. Two equal snapshots can have different digests, which costs at most one full generation.
+- **Rerun domain.** The generation record now holds five digests, `build`, `rerun`, `generator`, `cache`, and `filegen`. The list of listfiles moved from `build` to the new `rerun` digest, which feeds only the `RERUN_CMAKE` rule and the File API `cmakeFiles` reply. When only `rerun` differs, a single-configuration `Ninja` configure that has no File API query and an unchanged `filegen` digest takes a `rerun-only` skip. That skip rewrites the inputs of the rerun edge and leaves every other generated file as it was. The record format moved to version 3 and the unit archive to version 2.
+- **Fragment cache.** The per-target Ninja fragment cache in `CMakeFiles/wefti/target-cache.v1.bin` is now on by default for an incremental native configure, and it works together with the generation skip. `WEFTI_INCREMENTAL_NINJA=0` turns it off, and `WEFTI_INCREMENTAL_NINJA=1` turns it on even without incremental evaluation. `WEFTI_VERIFY_INCREMENTAL_GEN=1` renders every target twice, fails when the results differ, and blocks the skip.
+
+`WEFTI_ORACLE_MODE=1` and the compatibility names turn all three off, and they leave the build tree as CMake 4.5.1 leaves it.
+
+Related source files are [no-op record](../crates/wefti-eval/src/journal/noop.rs), [generation digests](../crates/wefti-eval/src/journal/generation.rs), [skip decision](../crates/wefti-cli/src/generate/skip.rs), [fragment cache](../crates/wefti-gen-ninja/src/fragment_cache.rs), [variable digest](../crates/wefti-model/src/vars.rs), [drift memo](../crates/wefti-cli/src/drift/memo.rs), [build identity](../crates/wefti-base/src/build_id.rs), and [build script](../crates/wefti-cli/build.rs).
+
+## ADR-066 Configure receipts, watch mode, editor completions, and diagnostic hints
+
+Accepted on 2026-12-01.
+
+Users could not see why a native configure did the work it did, had to configure again by hand after each edit, and got no help from the editor when they wrote `find_package()`, `target_link_libraries()`, or a presets file.
+
+Add four features that read state and change no build input.
+
+- **Configure receipts and `wefti explain --why-rebuilt`.** After each native configure that completes generation, Wefti writes `CMakeFiles/wefti/why.v1.json` and moves the earlier receipt to `why.prev.v1.json`. The receipt records the schema version, the time, the generator, the source and build directories, the mode (`noop`, `incremental`, or `full`), the generation decision (`noop`, `skip`, `rerun-only`, `filegen-only`, or `full`), the listfiles with a stamp for each, the digest of the cache and one short digest for each cache entry, the values of 11 environment variables such as `CC` and `CMAKE_PREFIX_PATH`, and the command line. It stores digests of cache values, not the values, so it copies no secret from the cache. A write error leaves no receipt and never fails the configure. `wefti explain --why-rebuilt` compares the two receipts and reports what changed.
+- **`wefti watch`.** The command configures the project, then checks the files every `--interval` milliseconds (default 300). It waits 200 ms for the files to settle, runs the steps again, and keeps going after a failed configure. `--build` and `--test` add a build and a `ctest` run, `--preset` selects a configure preset, and `--once` runs one cycle. It watches the listfiles of the last receipt, plus the presets files, or it walks the source directory when no receipt exists. It never watches `CMakeCache.txt`, the build directory, or the CMake data directory, so a generated file cannot start a loop.
+- **Editor completions in `wefti-lsp`.** Inside `find_package()`, the server lists installed config packages and the bundled `Find` modules. Inside `target_link_libraries()`, it lists the targets of the evaluated project and the targets that the workspace declares, without the target being configured. In `CMakePresets.json` and `CMakeUserPresets.json`, it completes keys for each preset kind and each presets version, preset names for `inherits`, `configurePreset`, and workflow steps, and macros such as `${sourceDir}`.
+- **Diagnostic hints.** The module `wefti-diag::hints` adds a `help:` line to a rich error for a missing package, a missing target, an inconsistent link visibility, and a generator mismatch. Each line names the command or option that fixes the case. Only the rich renderer reads the module, so the CMake format and SARIF output stay the same as CMake 4.5.1.
+
+Related source files are [receipt writer](../crates/wefti-cli/src/configure/receipt.rs), [watch command](../crates/wefti-cli/src/watch_cmd.rs), [package completion](../crates/wefti-lsp/src/completion/packages.rs), [target completion](../crates/wefti-lsp/src/completion/targets.rs), [presets completion](../crates/wefti-lsp/src/completion/presets.rs), and [diagnostic hints](../crates/wefti-diag/src/hints.rs).
+
+## ADR-067 Explicit probe cache opt-in in compatibility mode
+
+Accepted on 2026-12-01.
+
+The names `cmake`, `ctest`, `cpack`, and `ccmake` keep no state between runs, so a CI job that calls `cmake` through the `setup-wefti` aliases or the `wefti-cmake` wheel never used the shared probe cache. Replay, the generation skip, and the other native features cannot be allowed there, because they change the files that CMake 4.5.1 writes.
+
+Let the environment turn on the probe cache alone. When Wefti runs as `cmake`, `WEFTI_PROBE_CACHE=on`, `1`, or `readwrite` selects read and write, `readonly` selects read only, and `verify` checks each hit against a fresh probe. An unset, `off`, `0`, or unknown value keeps the stateless default, and compatibility mode prints no warning for an unknown value. `WEFTI_NO_PROBE_CACHE=1` and `--no-probe-cache` still turn the cache off, and `WEFTI_PROBE_JOBS` still sets the number of probes that run at once.
+
+`WEFTI_ORACLE_MODE=1` always wins. It gives the stateless default whatever `WEFTI_PROBE_CACHE` says. Incremental replay, the no-op fast path, the generation skip, the fragment cache, FetchContent lock files, and hermetic checks all stay off in compatibility mode. The cache already checks the SHA-256 digest of every input before it reuses a result, so a hit gives the same output that a fresh probe gives.
+
+Related source files are [speed options](../crates/wefti-cli/src/configure/speed.rs) and [`setup-wefti`](../actions/setup-wefti/action.yml).

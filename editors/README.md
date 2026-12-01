@@ -3,6 +3,8 @@
 
 Wefti brings two tools to your editor. The `wefti-lsp` language server gives you hover, completion, go to definition, rename, and diagnostics for `CMakeLists.txt` and `*.cmake` files. The `wefti fmt` command formats the same files. Both read the `.wefti.toml` file of your project, so your editor and your CI agree.
 
+Completion covers three places. Inside `find_package()`, the server lists installed packages and the `Find` modules that ship with CMake. Inside `target_link_libraries()`, it lists the targets of your project. In `CMakePresets.json` and `CMakeUserPresets.json`, it lists keys, preset names, and macros. The first two lists arrive with Wefti 0.3.1. The presets completion needs a client that attaches the server to the JSON files, and the VS Code extension does that.
+
 - [Install Wefti](#install-wefti)
 - [VS Code](#vs-code)
 - [Cursor, VSCodium, and Windsurf](#cursor-vscodium-and-windsurf)
@@ -12,6 +14,7 @@ Wefti brings two tools to your editor. The `wefti-lsp` language server gives you
 - [Emacs](#emacs)
 - [Sublime Text](#sublime-text)
 - [CLion](#clion)
+- [Terminal commands that fit your editor](#terminal-commands-that-fit-your-editor)
 - [pre-commit](#pre-commit)
 
 ## Install Wefti
@@ -113,9 +116,20 @@ The last setting formats on save for every language that has an LSP server.
 
 CLion keeps its own CMake support, and shows the results from `wefti-lsp` next to it. To run the formatter, add an external tool in Settings, then Tools, then External Tools. Set the program to `wefti` and the arguments to `fmt $FilePath$`.
 
+## Terminal commands that fit your editor
+
+Two commands of the `wefti` program help while you edit. Run them in the terminal of your editor.
+
+```sh
+wefti watch -B build --build          # configure and build again each time you save
+wefti explain --why-rebuilt -B build  # what changed since the last configure
+```
+
+`wefti watch` checks `CMakeLists.txt`, `*.cmake`, and the presets files every 300 ms, and it keeps watching after a failed configure. Add `--test` to run `ctest` and `--preset <name>` to use a configure preset. `wefti explain --why-rebuilt` compares the receipts of the last two native configures. To update Wefti, run `wefti self-update`, then restart the language server in your editor.
+
 ## pre-commit
 
-[pre-commit](https://pre-commit.com) runs Wefti on the CMake files in each commit. The hooks use the `wefti` that is on your `PATH`, so install Wefti first. Add this to `.pre-commit-config.yaml` in your project.
+[pre-commit](https://pre-commit.com) runs Wefti on the CMake files in each commit. The hooks come from the `.pre-commit-hooks.yaml` file in the root of the Wefti repository. They use the `wefti` that is on your `PATH`, so install Wefti first. Add this to `.pre-commit-config.yaml` in your project.
 
 ```yaml
 repos:

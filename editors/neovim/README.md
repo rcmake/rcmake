@@ -15,6 +15,14 @@ cp editors/neovim/wefti.lua ~/.config/nvim/lua/plugins/wefti.lua
 
 Restart Neovim and open a `CMakeLists.txt` file. `:checkhealth vim.lsp` lists `wefti` as an active client, and `:ConformInfo` lists `wefti_fmt` as available.
 
+## Completion
+
+Neovim completes through the language server, so you get these lists without any other plugin. Inside `find_package()`, the list holds installed config packages and the `Find` modules that ship with CMake. Inside `target_link_libraries()`, it holds the targets of the project. These lists arrive with Wefti 0.3.1. The file `wefti.lua` attaches the server to `cmake` files only, so preset completion for `CMakePresets.json` is not available in this setup.
+
+## Configure on every save
+
+Run `wefti watch` in a terminal split, for example with `:terminal wefti watch -B build --build`. It configures the project again each time you save a CMake input file. To see what a configure changed, run `wefti explain --why-rebuilt -B build`. Update Wefti with `wefti self-update`.
+
 ## Format on save
 
 The file adds the formatter and leaves your save behavior as it is. To format every CMake file on save, add this option to your conform.nvim settings.

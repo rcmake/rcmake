@@ -1,15 +1,17 @@
 # Caching, replay, and drift detection
 
-When you call `wefti`, repeated configures get faster and stale build trees get caught. Four features do this.
+When you call `wefti`, repeated configures get faster and stale build trees get caught. Six features do this.
 
 | Feature | What it saves or catches |
 | --- | --- |
 | Probe cache | Compiler checks that already ran |
 | Incremental replay | Directories that did not change |
+| No-op configure | Evaluating a project that did not change at all |
 | Ninja generation skip | Writing build files that would not change |
+| Ninja fragment cache | Rendering targets that did not change |
 | Drift checks | A compiler or toolchain that changed under your build tree |
 
-`cmake`, `ccmake`, `ctest`, `cpack`, and `WEFTI_ORACLE_MODE=1` turn all four off and behave like CMake 4.5.1.
+`cmake`, `ccmake`, `ctest`, `cpack`, and `WEFTI_ORACLE_MODE=1` turn all of them off and behave like CMake 4.5.1. The one exception is the probe cache. When you call `cmake` and set `WEFTI_PROBE_CACHE=on`, `readwrite`, `readonly`, or `verify`, it uses the probe cache and nothing else. `WEFTI_ORACLE_MODE=1` always wins over that setting.
 
 ## Contents
 
@@ -19,12 +21,15 @@ When you call `wefti`, repeated configures get faster and stale build trees get 
   - [Import](#import)
   - [CI recipe with `actions/cache`](#ci-recipe-with-actionscache)
 - [Incremental configure replay](#incremental-configure-replay)
+- [No-op configure](#no-op-configure)
 - [Ninja generation skip](#ninja-generation-skip)
+- [Ninja fragment cache](#ninja-fragment-cache)
+- [Why a configure ran](#why-a-configure-ran)
 - [Drift checks](#drift-checks)
 
 ## Cache between CI jobs
 
-On GitHub Actions, the quickest way is [`setup-wefti`](../actions/setup-wefti/README.md). With `cache: true`, which is the default, it sets `WEFTI_CACHE_DIR` and `WEFTI_PROBE_CACHE=on` and keeps the directory with `actions/cache`. Configure with `wefti` to use it. The action arrives with version 0.3.1.
+On GitHub Actions, the quickest way is [`setup-wefti`](../actions/setup-wefti/README.md). With `cache: true`, which is the default, it sets `WEFTI_CACHE_DIR` and `WEFTI_PROBE_CACHE=on` and keeps the directory with `actions/cache`. Configure with `wefti` to use it. The action arrives with version 0.3.1. By default it also adds `cmake`, `ctest`, `cpack`, and `ccmake` aliases. Because the action sets `WEFTI_PROBE_CACHE=on`, a `cmake` call reuses the saved probes too, while the rest of its behavior stays the same as CMake 4.5.1.
 
 ```yaml
 - uses: wefti/wefti/actions/setup-wefti@v0.3.1
@@ -163,15 +168,56 @@ Set `WEFTI_REPLAY_SETUP=0` to turn replay off when setup files are present, or `
 
 Two variables help you look inside. `WEFTI_REPLAY_EXPLAIN=1` prints how many parts ran for real, with the time for each reason. `WEFTI_REPLAY_SHADOW=1` runs every part for real, compares it with the record, and fails the configure if they differ.
 
+## No-op configure
+
+When you configure an unchanged native build tree again, Wefti can skip the evaluation of every listfile. A configure that succeeds writes `CMakeFiles/wefti/noop.v1.bin`. This record holds a key and a stamp for each file that the configure read. The key covers the Wefti build, the options, the working directory, the system, and the cache and variables that the configure started with. The next configure checks the record before it reads any listfile.
+
+A listfile stamp holds the file metadata and a digest of the content. If the metadata matches, the file is a hit, unless it changed within 2 seconds of the record time. Otherwise Wefti reads the file again. If the content differs, Wefti compares a digest of the tokens, which are the command names, their line numbers, and their arguments. So an edit of a comment or of white space that keeps every line number still counts as a hit. Wefti also checks each file that the configure wrote.
+
+On a hit, Wefti writes the recorded files again, checks the record of the Ninja generation, prints the recorded text, and finishes. Any miss runs the normal configure.
+
+Wefti writes the record only when the cache after the configure equals the cache before it. A configure of a new build tree changes the cache, so it writes no record, and the hit comes on a later configure. The fast path works for `Ninja` and `Ninja Multi-Config`. It is off for `--fresh`, `-N`, `--graphviz`, `--debugger`, `--trace*`, and `--profile`, whenever incremental replay is off, and in compatibility mode. Set `WEFTI_NOOP=0` to turn it off. `WEFTI_MEASURE_REPLAY=1` writes the result to `CMakeFiles/wefti/noop-result.v1.json`.
+
 ## Ninja generation skip
 
-After a warm configure, Wefti can skip the `Ninja` or `Ninja Multi-Config` generation step when nothing that the generation reads has changed. A full generation that completes writes `CMakeFiles/wefti/generation.v1.bin`. This file records digests of the configure state, the Ninja rerun inputs, and a stamp for each file, directory listing, and environment variable that the generation read. It also records the text that the generation printed.
+After a warm configure, Wefti can skip the `Ninja` or `Ninja Multi-Config` generation step when nothing that the generation reads has changed. A full generation that completes writes `CMakeFiles/wefti/generation.v1.bin`. This file records five digests (`build`, `rerun`, `generator`, `cache`, and `filegen`) and a stamp for each file, directory listing, and environment variable that the generation read. It also records the text that the generation printed. The `rerun` digest covers the list of listfiles, which only the Ninja rerun rule and the File API `cmakeFiles` reply use.
 
 A later configure skips the generation only when all digests and all stamps match. It then prints the recorded text again and refreshes the manifest times, so the Ninja rerun rule stays correct. Any difference runs the full generation. A failed generation leaves no record.
 
+If only the `rerun` digest differs, a single-configuration `Ninja` build tree with an unchanged `filegen` digest and no File API query can take a smaller step. Wefti then rewrites only the inputs of the rerun edge in `build.ninja` and leaves every other generated file as it was. `WEFTI_MEASURE_REPLAY=1` reports this case as `rerun-only`.
+
 The skip first occurs on the third configure of a new build tree. The first configure lists the compiler detection modules as rerun inputs, so the second configure always runs the full generation.
 
-Any of these prevents the skip for one configure. They are `--fresh`, `--graphviz`, `WEFTI_SKIP_GENERATION=0`, `WEFTI_REPLAY=0`, a configure without incremental replay, and a failed replay shadow check. Compatibility mode, `WEFTI_ORACLE_MODE=1`, instrumentation queries, `WEFTI_INCREMENTAL_NINJA=1`, and `WEFTI_VERIFY_INCREMENTAL_GEN=1` turn the skip off completely. Set `WEFTI_MEASURE_REPLAY=1` to write the decision and its reason to `CMakeFiles/wefti/f0-result.v1.json`.
+Any of these prevents the skip for one configure. They are `--fresh`, `--graphviz`, `WEFTI_SKIP_GENERATION=0`, `WEFTI_REPLAY=0`, a configure without incremental replay, and a failed replay shadow check. Compatibility mode, `WEFTI_ORACLE_MODE=1`, instrumentation queries, and `WEFTI_VERIFY_INCREMENTAL_GEN=1` turn the skip off completely. Set `WEFTI_MEASURE_REPLAY=1` to write the decision and its reason to `CMakeFiles/wefti/f0-result.v1.json`.
+
+## Ninja fragment cache
+
+When the generation skip does not apply, Wefti can still reuse the `build.ninja` text of each target that did not change. The file `CMakeFiles/wefti/target-cache.v1.bin` holds the rendered text of each target with a key. A configure renders only the targets whose key changed. A missing or damaged cache file only means a full render.
+
+The cache is on by default for an incremental native configure of a single-configuration `Ninja` build, and it works together with the generation skip. Set `WEFTI_INCREMENTAL_NINJA=0` to turn it off, or `WEFTI_INCREMENTAL_NINJA=1` to turn it on when incremental evaluation is off. Set `WEFTI_VERIFY_INCREMENTAL_GEN=1` to render every target a second time and fail on any difference, which is the way to check the cache. `WEFTI_MEASURE_REPLAY=1` writes the number of reused and rebuilt targets to `CMakeFiles/wefti/f3-result.v1.json`. Compatibility mode, `WEFTI_ORACLE_MODE=1`, `WEFTI_NO_INCREMENTAL=1`, and `Ninja Multi-Config` do not use the cache.
+
+## Why a configure ran
+
+Each native configure that finishes generation writes a receipt at `CMakeFiles/wefti/why.v1.json` and moves the receipt of the configure before it to `why.prev.v1.json`. A receipt records how the configure got its result and what it started from.
+
+| Field | Content |
+| --- | --- |
+| `mode` | `noop`, `incremental`, or `full` |
+| `f0Decision` | `noop`, `skip`, `rerun-only`, `filegen-only`, or `full` |
+| `listfiles`, `listfileDigests` | The listfiles that the configure read, each with its length and modification time, or `missing` |
+| `cacheDigest`, `cacheEntries` | One digest of the cache and a short digest for each cache entry. The receipt never holds a cache value. |
+| `envVars`, `envDigest` | The values of `CC`, `CXX`, `CFLAGS`, `CXXFLAGS`, `CPPFLAGS`, `LDFLAGS`, `CMAKE_TOOLCHAIN_FILE`, `CMAKE_PREFIX_PATH`, `CMAKE_GENERATOR`, `CMAKE_BUILD_TYPE`, and `CMAKE_MAKE_PROGRAM`, and one digest of them |
+| `argv` | The command line |
+
+Run `wefti explain --why-rebuilt -B build` to compare the two receipts and see what changed between the last two configures. A write error leaves no receipt and never fails the configure, and compatibility mode writes none.
+
+Run `wefti watch` to configure again each time a CMake input file changes. It reads the `listfiles` of the receipt to know which files to watch.
+
+```sh
+wefti watch -B build --build
+```
+
+The command checks the files every 300 ms, waits 200 ms for a save to settle, and runs the configure, and with `--build` or `--test` the build and `ctest`. It keeps watching after a failed configure. It never watches `CMakeCache.txt` or the build directory. Press Ctrl-C to stop. The [tooling guide](TOOLING.md#configure-again-on-every-save-with-wefti-watch) lists every option.
 
 ## Drift checks
 
@@ -185,7 +231,7 @@ Every native configure that finishes generation writes a receipt at `CMakeFiles/
 
 Later native configures compare the current values with the receipt and print one warning for each change, with the command that fixes it. The receipt updates only on a fresh configure or when `enable_language()` identifies a compiler again. So if you replace a compiler in place, the warning stays until you configure fresh. A failed configure, `-N`, or an unfinished generation leaves the receipt as it was. If a cache cleanup removed it before a failed run, Wefti puts it back.
 
-Large compilers are not hashed again on every configure. Wefti saves their digests in `CMakeFiles/wefti/drift-digests-v1.json` and reuses one only while the file is unchanged.
+Large compilers are not hashed again on every configure. Wefti saves their digests in `CMakeFiles/wefti/drift-digests-v1.json`. It reuses a digest only while the length, modification time, change time, device, and inode of the file all stay the same, and it saves one only after the file has been stable for 2 seconds.
 
 You can check for drift at any time. This runs no compiler and no project script.
 

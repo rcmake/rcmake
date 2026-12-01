@@ -39,9 +39,20 @@ describe('package.json', () => {
     assert.equal(manifest.engines.vscode, '^1.85.0');
     assert.equal(manifest.main, './dist/extension.js');
     assert.equal(manifest.dependencies, undefined, 'the bundle has no runtime dependencies');
-    for (const file of ['LICENSE-MIT', 'LICENSE-APACHE', 'README.md', '.vscodeignore']) {
+    for (const file of ['LICENSE-MIT', 'LICENSE-APACHE', 'README.md', '.vscodeignore', 'icon.png']) {
       assert.ok(existsSync(join(root, file)), file);
     }
+  });
+
+  test('the extension icon is a square PNG that the package includes', () => {
+    assert.equal(manifest.icon, 'icon.png');
+    const icon = readFileSync(join(root, manifest.icon));
+    assert.deepEqual([...icon.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 'PNG signature');
+    const width = icon.readUInt32BE(16);
+    assert.equal(width, icon.readUInt32BE(20), 'square');
+    assert.ok(width >= 128, 'the marketplace needs at least 128 pixels');
+    const ignore = readFileSync(join(root, '.vscodeignore'), 'utf8').split('\n');
+    assert.ok(ignore.includes('!icon.png'));
   });
 
   test('activation events', () => {

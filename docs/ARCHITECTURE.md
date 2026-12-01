@@ -52,7 +52,7 @@ Some generator expressions, such as `$<TARGET_PROPERTY:...>`, need facts that on
 
 ## Workspace crate map
 
-The "Depends on" column lists workspace crates only. See [ADR-001 through ADR-062](ADR.md) for the design decisions.
+The "Depends on" column lists workspace crates only. See [ADR-001 through ADR-067](ADR.md) for the design decisions.
 
 ### Foundation and language
 

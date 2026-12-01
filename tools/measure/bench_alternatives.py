@@ -23,6 +23,12 @@ Example:
     source env/env.sh
     python3 tools/measure/bench_alternatives.py --targets 100,500 --runs 5 \\
         --out-json /tmp/bench-alt.json --out-md /tmp/bench-alt.md
+
+The JSON report feeds the peer comparison of the public dashboard. Pass it to
+`build_dashboard_json.py --peer-benchmarks`, or save it as `peer-benchmarks.json`
+in the receipts directory of `assemble_release_receipts.py`. The report records
+the release commit and the SHA-256 digest of the Wefti executable, so the
+release identity checks apply to it.
 """
 
 from __future__ import annotations
@@ -31,6 +37,7 @@ import argparse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import hashlib
 import json
 import math
 import os
@@ -1148,6 +1155,18 @@ def git_commit() -> str | None:
     return result.stdout.strip() or None
 
 
+def file_sha256(path: Path) -> str | None:
+    """Return the SHA-256 digest of a file, or None when the file is unreadable."""
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as stream:
+            for block in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(block)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
 def load_average() -> float | None:
     try:
         return round(os.getloadavg()[0], 2)
@@ -1224,6 +1243,7 @@ def run_benchmark(args: argparse.Namespace, log: Callable[[str], None]) -> dict[
         "schema": SCHEMA,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "commit": git_commit(),
+        "binary_sha256": file_sha256(executables["wefti"].resolve()) if "wefti" in executables else None,
         "host": {"system": platform.system(), "release": platform.release(), "machine": platform.machine(),
                  "cpu_count": os.cpu_count(), "load_average_start": load_at_start,
                  "load_average_end": load_average()},

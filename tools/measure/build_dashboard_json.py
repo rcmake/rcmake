@@ -11,6 +11,9 @@ bench_configure.py and bench_eval.py.
 Use a large_projects_local.py or ecosystem workflow result.json directory for
 --large-projects-dir (L1 configure, L2 dry-run, L3 build, and L4 test/install).
 Use a bench_giants.py JSON report for --giants-benchmark.
+Use a bench_alternatives.py JSON report for the optional --peer-benchmarks. The
+dashboard then shows how Wefti compares with other build tools. Without the
+option, the snapshot keeps any peerBenchmarks that its base already holds.
 Use downloaded 64-shard workflow artifacts with shard.json and results.jsonl
 for --vcpkg-dir.
 For --fuzz-dir, supply JSON files with iterations and failures per run.
@@ -780,6 +783,137 @@ def merge_giants_bench(section, path, identity=(None, None, False)):
     }
 
 
+PEER_REPORT_SCHEMA = "wefti.bench-alternatives.v1"
+PEER_SCENARIOS = (
+    ("cold_configure", "cold configure"),
+    ("warm_configure", "warm configure"),
+    ("incremental_reconfigure", "incremental reconfigure"),
+)
+
+
+def peer_median(summary):
+    """Return the median of one bench_alternatives timing summary, or None when absent."""
+    if not isinstance(summary, dict):
+        return None
+    return optional_number(summary.get("median_ms"), positive=True)
+
+
+def peer_tool_status(tool, results):
+    if not tool.get("available"):
+        return "unavailable"
+    return "error" if any(row.get("status") != "ok" for row in results) else "ok"
+
+
+def peer_rows(sizes, peers):
+    """Build one chart row for each peer, target count, and scenario that both tools measured."""
+    rows = []
+    for size in sizes:
+        by_tool = {row["tool"]: row for row in size["results"]}
+        wefti = by_tool["wefti"]
+        if wefti.get("status") != "ok":
+            continue
+        targets = count(size["targets"])
+        for tool_id, peer in peers.items():
+            result = by_tool.get(tool_id)
+            if result is None or result.get("status") != "ok":
+                continue
+            for key, scenario in PEER_SCENARIOS:
+                wefti_ms, peer_ms = peer_median(wefti.get(key)), peer_median(result.get(key))
+                if wefti_ms is None or peer_ms is None:
+                    continue
+                row = {
+                    "name": f"{targets} targets, {scenario}",
+                    "scenario": scenario,
+                    "targets": targets,
+                    "peer": str(peer["label"]),
+                    "peerId": tool_id,
+                    "weftiMs": wefti_ms,
+                    "peerMs": peer_ms,
+                    "speedup": optional_number(peer_ms / wefti_ms, positive=True),
+                }
+                if key == "cold_configure":
+                    row["weftiPeakRssMiB"] = optional_number(wefti.get("peak_rss_mib"), positive=True)
+                    row["peerPeakRssMiB"] = optional_number(result.get("peak_rss_mib"), positive=True)
+                rows.append(row)
+    return rows
+
+
+def peer_footprint(tools):
+    rows = []
+    for tool in tools:
+        footprint = tool.get("footprint")
+        if not tool.get("available") or not isinstance(footprint, dict):
+            continue
+        install = optional_number(footprint.get("total_install_mib"), positive=True)
+        if install is None:
+            continue
+        rows.append({
+            "name": str(tool["label"]),
+            "binaryMiB": optional_number(footprint.get("binary_mib"), positive=True),
+            "installMiB": install,
+        })
+    return rows
+
+
+def merge_peer_benchmarks(section, path, identity=(None, None, False)):
+    """Store a bench_alternatives.py report as the peerBenchmarks of the benchmark track."""
+    report = read_report(path, identity)
+    if report.get("schema") != PEER_REPORT_SCHEMA:
+        raise ValueError(f"Peer benchmark report must use schema {PEER_REPORT_SCHEMA}.")
+    tools, sizes = report.get("tools"), report.get("sizes")
+    if not isinstance(tools, list) or not isinstance(sizes, list) or not sizes:
+        raise ValueError("Peer benchmark report must include tools and sizes lists.")
+    run_count = count(report.get("runs"))
+    if run_count < 1:
+        raise ValueError("Peer benchmark report must record a positive run count.")
+    by_id = {tool["tool"]: tool for tool in tools}
+    if not by_id.get("wefti", {}).get("available"):
+        raise ValueError("Peer benchmark report must include a measured Wefti executable.")
+    peers = {tool_id: tool for tool_id, tool in by_id.items() if tool_id != "wefti" and tool.get("available")}
+    rows = peer_rows(sizes, peers)
+    footprint = peer_footprint(tools)
+    if not rows and not footprint:
+        raise ValueError("Peer benchmark report has no measured peer tool.")
+    host = report.get("host") or {}
+    results = {tool_id: [row for size in sizes for row in size["results"] if row["tool"] == tool_id]
+               for tool_id in by_id}
+    targets = [count(size["targets"]) for size in sizes]
+    digest = next(iter(report_identity_values(report, REPORT_DIGEST_KEYS)), None)
+    snapshot = {
+        "label": "Wefti and other build tools",
+        "schema": PEER_REPORT_SCHEMA,
+        "generatedAt": report.get("generated_at"),
+        "releaseCommit": report.get("commit"),
+        "host": {
+            "system": host.get("system"),
+            "release": host.get("release"),
+            "machine": host.get("machine"),
+            "cpuCount": host.get("cpu_count"),
+        },
+        "targets": targets,
+        "runCount": run_count,
+        "leafEdit": report.get("leaf_edit"),
+        "reproducer": "python3 tools/measure/bench_alternatives.py "
+                      f"--targets {','.join(str(value) for value in targets)} --runs {run_count}",
+        "tools": [
+            {
+                "id": tool_id,
+                "label": str(tool["label"]),
+                "version": tool.get("version"),
+                "status": peer_tool_status(tool, results[tool_id]),
+                "cmakeCompatible": bool(tool.get("cmake_compatible")),
+                "warmBasis": tool.get("warm_label"),
+            }
+            for tool_id, tool in by_id.items()
+        ],
+        "runs": rows,
+        "footprint": footprint,
+    }
+    if digest is not None:
+        snapshot["binarySha256"] = digest
+    section["peerBenchmarks"] = snapshot
+
+
 def report_paths(directory, pattern):
     paths = sorted(path for path in directory.rglob(pattern) if not path.name.startswith("._"))
     if not paths:
@@ -1307,6 +1441,8 @@ def main(argv=None):
         parser.add_argument(f"--{name}", type=Path)
     parser.add_argument("--giants-benchmark", "--giants-bench", dest="giants_bench", type=Path)
     parser.add_argument("--unseen-holdout", "--holdout", dest="unseen_holdout", type=Path)
+    parser.add_argument("--peer-benchmarks", type=Path,
+                        help="Optional bench_alternatives.py JSON report for the peer tool comparison.")
     parser.add_argument("--differential-fuzz", type=Path, action="append", default=[])
     parser.add_argument("--bench", type=Path, action="append", default=[])
     args = parser.parse_args(argv)
@@ -1332,6 +1468,8 @@ def main(argv=None):
         merge_benchmarks(section["benchmarks"], args.bench, identity)
         if args.giants_bench:
             merge_giants_bench(section, args.giants_bench, identity)
+        if args.peer_benchmarks:
+            merge_peer_benchmarks(section, args.peer_benchmarks, identity)
         merge_soundness(section, args, identity)
         if args.conan:
             merge_conan(section, read_report(args.conan, identity))

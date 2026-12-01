@@ -31,14 +31,14 @@ steps:
 
 ## Get faster configures
 
-The probe cache keeps the results of compiler checks, so a new build tree can configure faster. With `cache: true`, the action turns it on for you. Only native mode uses it, and the name you call decides the mode.
+The probe cache keeps the results of compiler checks, so a new build tree can configure faster. With `cache: true`, the action turns it on for you by setting `WEFTI_PROBE_CACHE=on`. The name you call decides the mode, and the mode decides what else Wefti does.
 
-| Command | Mode | Probe cache |
-| --- | --- | --- |
-| `wefti` | Native | Used |
-| `cmake`, `ctest`, `cpack`, `ccmake` | CMake compatibility | Not used |
+| Command | Mode | Probe cache | Other speed features |
+| --- | --- | --- | --- |
+| `wefti` | Native | Used | Incremental replay, no-op configure, Ninja generation skip, and Ninja fragment cache |
+| `cmake`, `ctest`, `cpack`, `ccmake` | CMake compatibility | Used when `WEFTI_PROBE_CACHE` is `on` | None |
 
-So configure with `wefti` to get the benefit.
+A `cmake` call keeps the output and files of CMake 4.5.1 and gains only the saved probes. Configure with `wefti` to get the other speed features as well.
 
 ```yaml
   - uses: wefti/wefti/actions/setup-wefti@v0.3.1
@@ -46,7 +46,7 @@ So configure with `wefti` to get the benefit.
   - run: cmake --build build
 ```
 
-If your scripts call only `cmake`, set `cache: "false"`, because there are no probe results to keep.
+If you do not want any saved state, set `cache: "false"`.
 
 ## Cache
 
