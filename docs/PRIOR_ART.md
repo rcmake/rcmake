@@ -76,7 +76,7 @@ All 41 workspace crates use `MIT OR Apache-2.0`. All crates except `wefti-winpro
 
 | Crate | Purpose |
 | --- | --- |
-| `wefti-api` | In-process configure, workspace index, provenance, and `explain` queries |
+| `wefti-api` | In-process configure, workspace index, provenance, `explain` queries, and `unused` and `graph` analysis |
 | `wefti-archive` | Create, list, extract, and validate archives and portable cache tarballs |
 | `wefti-base` | Shared byte strings, lists, versions, hashes, lexical paths, and limits |
 | `wefti-build` | In-process build-graph execution for probes and build fallback |
@@ -102,7 +102,7 @@ All 41 workspace crates use `MIT OR Apache-2.0`. All crates except `wefti-winpro
 | `wefti-host` | `Host` trait with `NativeHost` and `PureHost` backends |
 | `wefti-instrument` | Instrumentation API v1 queries, snippets, hooks, and traces |
 | `wefti-json` | JsonCpp-compatible JSON parser and writers |
-| `wefti-language-tools` | `.wefti.toml` loader, lossless formatter (`fmt`), and 8-rule static linter (`lint`) |
+| `wefti-language-tools` | `.wefti.toml` loader, lossless formatter (`fmt`), and 12-rule static linter with autofix (`lint`) |
 | `wefti-lsp` | Language Server Protocol server for CMake listfiles |
 | `wefti-model` | Arena-based project state, targets, properties, and cache |
 | `wefti-presets` | CMake Presets schema v13 loader and resolver |

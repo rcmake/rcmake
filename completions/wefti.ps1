@@ -66,6 +66,9 @@ Register-ArgumentCompleter -Native -CommandName wefti -ScriptBlock {
     $configs = @('Debug', 'Release', 'RelWithDebInfo', 'MinSizeRel')
     $langs = @('C', 'CXX', 'CUDA', 'HIP', 'Fortran', 'OBJC', 'OBJCXX', 'Swift', 'ASM')
     $diffSections = @('targets', 'compile', 'link', 'toolchain', 'packages', 'cache')
+    $unusedGroups = @('packages', 'links', 'vars')
+    $graphFormats = @('tree', 'dot', 'mermaid', 'json')
+    $presetKinds = @('configure', 'build', 'test', 'package', 'workflow')
     $generators = @(
         'Ninja',
         'Ninja Multi-Config',
@@ -123,6 +126,9 @@ Register-ArgumentCompleter -Native -CommandName wefti -ScriptBlock {
             @{ Name = '-B'; Tip = 'Read CMakeCache.txt from this build directory' }
             @{ Name = '--target'; Tip = 'Look up a target or alias (or consumer target in eval mode)' }
             @{ Name = '--var'; Tip = 'Look up a variable' }
+            @{ Name = '--targets'; Tip = 'List project targets with type and source directory' }
+            @{ Name = '--all'; Tip = 'Include imported, utility, and synthetic targets' }
+            @{ Name = '-S'; Tip = 'Source directory for --targets' }
             @{ Name = '--config'; Tip = 'Select a target configuration' }
             @{ Name = '--filter'; Tip = 'Select an exact target value or compiler flag' }
             @{ Name = '--flag'; Tip = 'Show where a compile or link flag comes from' }
@@ -153,6 +159,35 @@ Register-ArgumentCompleter -Native -CommandName wefti -ScriptBlock {
         return & $matchOptions $explainOpts $wordToComplete
     }
 
+    # Subcommand: wefti preset
+    if ($first -eq 'preset' -and $inSubcommand) {
+        if ($elements.Count -eq 2 -or ($elements.Count -eq 3 -and -not [string]::IsNullOrEmpty($wordToComplete))) {
+            return & $matchOptions @(
+                @{ Name = 'show'; Tip = 'Show a resolved preset' }
+                @{ Name = '-h'; Tip = 'Show preset help' }
+                @{ Name = '--help'; Tip = 'Show preset help' }
+            ) $wordToComplete
+        }
+        if ($wordToComplete -like '--kind=*') {
+            return & $matchValues $presetKinds '--kind=' $wordToComplete.Substring(7)
+        }
+        if ($prev -eq '--kind') {
+            return & $matchValues $presetKinds '' $wordToComplete
+        }
+        if ($prev -eq '-S') {
+            return
+        }
+        $presetOpts = @(
+            @{ Name = '--kind'; Tip = 'Select one preset category' }
+            @{ Name = '-S'; Tip = 'Read presets from this source directory' }
+            @{ Name = '--json'; Tip = 'Write one JSON report to stdout' }
+            @{ Name = '--show-secrets'; Tip = 'Show sensitive environment and cache values' }
+            @{ Name = '-h'; Tip = 'Show preset help' }
+            @{ Name = '--help'; Tip = 'Show preset help' }
+        )
+        return & $matchOptions $presetOpts $wordToComplete
+    }
+
     # Subcommand: wefti diff-config
     if ($first -eq 'diff-config' -and $inSubcommand) {
         if ($wordToComplete -like '--only=*') {
@@ -181,6 +216,9 @@ Register-ArgumentCompleter -Native -CommandName wefti -ScriptBlock {
             @{ Name = '--only'; Tip = 'Compare only comma-separated sections' }
             @{ Name = '--cache'; Tip = 'Cache entries to compare (key, all, none)' }
             @{ Name = '--no-normalize'; Tip = 'Keep absolute paths without normalization' }
+            @{ Name = '--portable'; Tip = 'Replace build, source, and home roots (default)' }
+            @{ Name = '--raw-paths'; Tip = 'Keep absolute paths (same as --no-normalize)' }
+            @{ Name = '--save'; Tip = 'Save a portable snapshot of one build directory' }
             @{ Name = '--prepare'; Tip = 'Create File API query files in each directory' }
             @{ Name = '--json'; Tip = 'Write one JSON report to stdout' }
             @{ Name = '--color=auto'; Tip = 'Use terminal color automatically' }
@@ -208,6 +246,10 @@ Register-ArgumentCompleter -Native -CommandName wefti -ScriptBlock {
     # Subcommand: wefti lint
     if ($first -eq 'lint' -and $inSubcommand) {
         $lintOpts = @(
+            @{ Name = '--fix'; Tip = 'Apply safe automatic fixes in place' }
+            @{ Name = '--unsafe-fixes'; Tip = 'Also apply fixes that can change behavior' }
+            @{ Name = '--dry-run'; Tip = 'Count the fixes without writing files' }
+            @{ Name = '--diff'; Tip = 'Print the fixes as a unified diff' }
             @{ Name = '--sarif'; Tip = 'Emit SARIF 2.1.0 JSON to stdout' }
             @{ Name = '--list-rules'; Tip = 'List all built-in lint rules and default severities' }
             @{ Name = '--deny-warnings'; Tip = 'Exit with status 1 on warning findings' }
@@ -215,6 +257,79 @@ Register-ArgumentCompleter -Native -CommandName wefti -ScriptBlock {
             @{ Name = '--help'; Tip = 'Show lint help' }
         )
         return & $matchOptions $lintOpts $wordToComplete
+    }
+
+    # Subcommand: wefti unused
+    if ($first -eq 'unused' -and $inSubcommand) {
+        if ($wordToComplete -like '--only=*') {
+            return & $matchCsvValues $unusedGroups '--only=' $wordToComplete.Substring(7)
+        }
+        if ($wordToComplete -like '--color=*') {
+            return & $matchValues @('auto', 'always', 'never') '--color=' $wordToComplete.Substring(8)
+        }
+        if ($prev -eq '--only') {
+            return & $matchCsvValues $unusedGroups '' $wordToComplete
+        }
+        # Return nothing so that PowerShell completes a path.
+        if ($prev -in @('-B', '-S')) {
+            return
+        }
+        $unusedOpts = @(
+            @{ Name = '-B'; Tip = 'Read CMakeCache.txt from this build directory' }
+            @{ Name = '-S'; Tip = 'Source directory when there is no cache' }
+            @{ Name = '--only'; Tip = 'Report only these comma-separated groups' }
+            @{ Name = '--include-optional'; Tip = 'Also report optional packages that were not found' }
+            @{ Name = '--json'; Tip = 'Write one JSON report to stdout' }
+            @{ Name = '--sarif'; Tip = 'Write a SARIF 2.1.0 log to stdout' }
+            @{ Name = '--deny'; Tip = 'Exit with status 1 when there are findings' }
+            @{ Name = '--color=auto'; Tip = 'Use terminal color automatically' }
+            @{ Name = '--color=always'; Tip = 'Force terminal color' }
+            @{ Name = '--color=never'; Tip = 'Disable terminal color' }
+            @{ Name = '-h'; Tip = 'Show unused help' }
+            @{ Name = '--help'; Tip = 'Show unused help' }
+        )
+        return & $matchOptions $unusedOpts $wordToComplete
+    }
+
+    # Subcommand: wefti graph
+    if ($first -eq 'graph' -and $inSubcommand) {
+        if ($wordToComplete -like '--format=*') {
+            return & $matchValues $graphFormats '--format=' $wordToComplete.Substring(9)
+        }
+        if ($wordToComplete -like '--config=*') {
+            return & $matchValues $configs '--config=' $wordToComplete.Substring(9)
+        }
+        if ($wordToComplete -like '--color=*') {
+            return & $matchValues @('auto', 'always', 'never') '--color=' $wordToComplete.Substring(8)
+        }
+        switch ($prev) {
+            '--format' { return & $matchValues $graphFormats '' $wordToComplete }
+            '--config' { return & $matchValues $configs '' $wordToComplete }
+        }
+        # Return nothing so that PowerShell completes a path or accepts free text.
+        if ($prev -in @('-B', '-S', '-o', '--target', '--depth')) {
+            return
+        }
+        $graphOpts = @(
+            @{ Name = '-B'; Tip = 'Read CMakeCache.txt from this build directory' }
+            @{ Name = '-S'; Tip = 'Source directory when there is no cache' }
+            @{ Name = '--target'; Tip = 'Show this target and its dependencies' }
+            @{ Name = '--reverse'; Tip = 'Show the targets that depend on --target' }
+            @{ Name = '--format'; Tip = 'Output format: tree, dot, mermaid, or json' }
+            @{ Name = '--config'; Tip = 'Show the dependencies of this configuration' }
+            @{ Name = '--no-external'; Tip = 'Omit IMPORTED targets and external libraries' }
+            @{ Name = '--highlight-public-bloat'; Tip = 'Mark PUBLIC links that could be PRIVATE' }
+            @{ Name = '--check-headers'; Tip = 'Also read public headers to check PUBLIC links' }
+            @{ Name = '--cycles-only'; Tip = 'Show only the targets of dependency cycles' }
+            @{ Name = '--depth'; Tip = 'Show at most N levels of dependencies' }
+            @{ Name = '-o'; Tip = 'Write the output to a file' }
+            @{ Name = '--color=auto'; Tip = 'Use terminal color automatically' }
+            @{ Name = '--color=always'; Tip = 'Force terminal color' }
+            @{ Name = '--color=never'; Tip = 'Disable terminal color' }
+            @{ Name = '-h'; Tip = 'Show graph help' }
+            @{ Name = '--help'; Tip = 'Show graph help' }
+        )
+        return & $matchOptions $graphOpts $wordToComplete
     }
 
     # Subcommand: wefti verify
@@ -521,13 +636,16 @@ Register-ArgumentCompleter -Native -CommandName wefti -ScriptBlock {
 
     $configureOpts = @(
         @{ Name = 'explain'; Tip = 'Explain targets, variables, find_package, or genex' }
+        @{ Name = 'preset'; Tip = 'Show a resolved preset' }
         @{ Name = 'diff-config'; Tip = 'Compare two configured build directories' }
         @{ Name = 'fmt'; Tip = 'Losslessly format CMake listfiles' }
         @{ Name = 'lint'; Tip = 'Run static lint rules on CMake listfiles' }
+        @{ Name = 'unused'; Tip = 'Find unused packages, links, and variables' }
+        @{ Name = 'graph'; Tip = 'Show the target dependency graph' }
         @{ Name = 'verify'; Tip = 'Verify configure parity against CMake 4.5.1' }
         @{ Name = 'doctor'; Tip = 'Inspect tools, probe cache, and build drift' }
         @{ Name = 'cache'; Tip = 'Manage the compiler probe cache' }
-        @{ Name = 'ccmake'; Tip = 'Start the interactive cache editor TUI (Unix)' }
+        @{ Name = 'ccmake'; Tip = 'Start the interactive cache editor TUI' }
         @{ Name = 'ctest'; Tip = 'Run the bundled CTest driver' }
         @{ Name = 'cpack'; Tip = 'Run the bundled CPack driver' }
         @{ Name = 'lsp'; Tip = 'Start the CMake language server over stdio' }
@@ -582,8 +700,8 @@ Register-ArgumentCompleter -Native -CommandName wefti -ScriptBlock {
         @{ Name = '--debug-find'; Tip = 'Enable find command debug output' }
         @{ Name = '--debug-find-pkg='; Tip = 'Limit debug-find to packages' }
         @{ Name = '--debug-find-var='; Tip = 'Limit debug-find to result variables' }
-        @{ Name = '--debugger'; Tip = 'Enable the Debug Adapter Protocol server (Unix)' }
-        @{ Name = '--debugger-pipe='; Tip = 'Unix domain socket path for the debugger' }
+        @{ Name = '--debugger'; Tip = 'Enable the Debug Adapter Protocol server' }
+        @{ Name = '--debugger-pipe='; Tip = 'Socket or named pipe path for the debugger' }
         @{ Name = '--debugger-dap-log='; Tip = 'Write DAP traffic log to file' }
         @{ Name = '--trace'; Tip = 'Enable trace mode' }
         @{ Name = '--trace-expand'; Tip = 'Trace mode with variable expansion' }

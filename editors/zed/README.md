@@ -4,7 +4,7 @@
 This extension adds CMake support from [wefti](https://github.com/wefti/wefti) to the [Zed](https://zed.dev/) editor.
 
 - Syntax highlighting, bracket matching, indentation, and outline for `CMakeLists.txt`, `*.cmake`, and `*.cmake.in` files.
-- Hover, completion, go to definition, diagnostics, quick fixes, and formatting from the `wefti-lsp` language server.
+- Hover with evaluated values and target usage provenance, completion, go to definition, references, rename, diagnostics, lint autofix quick fixes, inactive `if()` branch dimming, `compile_commands.json` refresh on save, and formatting from the `wefti-lsp` language server.
 
 ## Install
 
@@ -55,7 +55,7 @@ All keys are optional.
 | `dimInactiveBranches` | boolean | Dim `if()` branches that do not run. |
 | `syncCompileCommandsOnSave` | boolean | Refresh `compile_commands.json` on save. |
 
-A server that does not support a key ignores it.
+These keys have priority over the [`[lsp]` table](https://github.com/wefti/wefti/blob/main/crates/wefti-lsp/README.md#settings) of `.wefti.toml`.
 
 ## Licence
 

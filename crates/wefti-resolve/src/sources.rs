@@ -138,7 +138,12 @@ pub(crate) fn apply_compile_properties(
     if let Some(value) = source_props.get(b"COMPILE_FLAGS") {
         let entry = BT::new(value.clone(), Backtrace::default());
         let flags = usage.eval_source_compile_flags(target, &entry, &ctx)?;
-        append_compile_flags(&mut group.flags, &flags, Backtrace::default());
+        // CMake appends source-level `COMPILE_FLAGS` even when empty, which emits
+        // an empty `compileCommandFragments` entry and splits the compile group.
+        group.flags.push(BT::new(
+            [b"SHELL:".as_slice(), flags.as_slice()].concat().into(),
+            Backtrace::default(),
+        ));
     }
     for field in SourceUsage::ALL {
         let name = field.property();

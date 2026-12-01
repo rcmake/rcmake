@@ -2261,6 +2261,63 @@ fn posix_link_wildcards_use_double_quotes_and_asm_omits_bogus_color_flag() -> Te
 }
 
 #[test]
+fn empty_source_compile_flags_splits_compile_group_without_leaking_shell_prefix() -> TestResult {
+    let mut model = fixture("Linux");
+    model.generator = Some(wefti_model::GeneratorKind::Ninja);
+    let config = ConfigId::default();
+
+    let mut lib = raw_target("core", TargetKind::StaticLibrary);
+    lib.sources.extend([bt("a.c"), bt("b.c")]);
+    lib.props.set("COMPILE_FLAGS".into(), "".into());
+    model.add_target(lib)?;
+
+    let props = model
+        .dir_mut(DirId::ROOT)
+        .source_props
+        .entry("/project/b.c".into())
+        .or_default();
+    props.set("COMPILE_FLAGS".into(), "".into());
+
+    let host = wefti_host::PureHost::default();
+    host.seed_file(std::path::Path::new("/project/a.c"), b"void a() {}")?;
+    host.seed_file(std::path::Path::new("/project/b.c"), b"void b() {}")?;
+
+    let result = crate::resolve(&model, &host, &[config])?;
+    let c_groups: Vec<_> = result.targets[0]
+        .compile_groups
+        .iter()
+        .filter(|g| g.language == b"C")
+        .collect();
+    assert_eq!(
+        c_groups.len(),
+        2,
+        "empty per-source COMPILE_FLAGS must split the compile group"
+    );
+    assert!(
+        c_groups[0].flags.is_empty(),
+        "empty target COMPILE_FLAGS must not emit an empty fragment: {:?}",
+        c_groups[0].flags
+    );
+    assert_eq!(c_groups[1].flags.len(), 1);
+    assert_eq!(c_groups[1].flags[0].value, "SHELL:");
+    assert!(c_groups[1].flags[0].backtrace.is_empty());
+
+    for step in &result.graphs[0].steps {
+        if let BuildStep::Compile { invocation, .. } = step {
+            assert!(
+                !invocation
+                    .shell
+                    .windows(b"SHELL:".len())
+                    .any(|w| w == b"SHELL:"),
+                "SHELL: sentinel must never appear in compile commands: {}",
+                invocation.shell
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn custom_command_preserves_duplicate_depends() -> TestResult {
     let mut model = fixture("Linux");
     model.generator = Some(wefti_model::GeneratorKind::Ninja);

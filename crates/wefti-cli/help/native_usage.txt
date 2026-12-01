@@ -17,7 +17,8 @@ wefti extensions
   wefti diff-config --save <file> <build-dir> [--prepare] [--cache key|all|none]
   wefti diff-config --prepare <build-dir>...
   wefti fmt [--check] [--diff] [--stdin [--stdin-filepath <path>]] [paths...]
-  wefti lint [--sarif] [--deny-warnings] [--list-rules] [paths...]
+  wefti lint [--fix] [--unsafe-fixes] [--dry-run] [--diff] [--sarif]
+             [--deny-warnings] [--list-rules] [paths...]
   wefti unused [-B <build-dir>] [-S <source-dir>] [--only packages|links|vars]
                [--include-optional] [--json] [--sarif] [--deny]
                [--color=auto|always|never]

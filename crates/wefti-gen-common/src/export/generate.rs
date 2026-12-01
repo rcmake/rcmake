@@ -76,17 +76,25 @@ pub struct FileGenerateContext<'a> {
     pub language: Option<&'a [u8]>,
 }
 
-/// Evaluate and write a batch of `file(GENERATE)` requests.
+/// One evaluated `file(GENERATE)` output ready to be written to disk.
+#[derive(Clone, Debug)]
+pub struct EvaluatedGeneratedFile {
+    /// Zero-based index of the request in the supplied `requests` slice.
+    pub request_index: usize,
+    /// Normalized output path.
+    pub path: PathBuf,
+    /// Content bytes after newline conversion.
+    pub content: Vec<u8>,
+    /// POSIX file mode bits.
+    pub mode: u32,
+}
+
+/// Evaluate a batch of `file(GENERATE)` requests without writing outputs to disk.
 ///
-/// Pass one context for each configuration and enabled language. Use one context
-/// with no language when the project enables no languages. The callback evaluates
-/// an expression in the given request and context with the project's generator
-/// expression engine. The request supplies the directory and target for lookup.
-///
-/// Pass all requests together so the writer can check for duplicate outputs. A
+/// Pass all requests together so the evaluator can check for duplicate outputs. A
 /// single request can reuse a file across contexts if the generated content is
-/// identical. Return paths in sorted order. Keep timestamps for unchanged files.
-pub fn write_generated_files(
+/// identical. Return evaluated files sorted by output path.
+pub fn evaluate_generated_files(
     requests: &[FileGenerateRequest<'_>],
     contexts: &[FileGenerateContext<'_>],
     mut evaluate: impl FnMut(
@@ -95,7 +103,7 @@ pub fn write_generated_files(
         FileGenerateContext<'_>,
     ) -> Result<BString, GenError>,
     host: &dyn Host,
-) -> Result<Vec<PathBuf>, GenError> {
+) -> Result<Vec<EvaluatedGeneratedFile>, GenError> {
     let mut outputs = BTreeMap::new();
     for (request_index, request) in requests.iter().enumerate() {
         let (input, mode) = generate_input(request, host)?;
@@ -141,25 +149,67 @@ pub fn write_generated_files(
         }
     }
 
-    let mut paths = Vec::with_capacity(outputs.len());
-    for (path, (_, content, mode, newline)) in outputs {
+    let mut files = Vec::with_capacity(outputs.len());
+    for (path, (request_index, content, mode, newline)) in outputs {
         let crlf = match newline {
             FileGenerateNewline::Native => cfg!(windows),
             FileGenerateNewline::Lf => false,
             FileGenerateNewline::CrLf => true,
         };
         let content = convert_newlines(&content, crlf);
-        write_output(host, &path, &content)?;
+        files.push(EvaluatedGeneratedFile {
+            request_index,
+            path,
+            content,
+            mode,
+        });
+    }
+    Ok(files)
+}
+
+/// Write evaluated `file(GENERATE)` outputs to disk, preserving timestamps for
+/// unchanged files, and return the written paths in sorted order.
+pub fn commit_generated_files(
+    files: &[EvaluatedGeneratedFile],
+    host: &dyn Host,
+) -> Result<Vec<PathBuf>, GenError> {
+    let mut paths = Vec::with_capacity(files.len());
+    for file in files {
+        write_output(host, &file.path, &file.content)?;
         if !host
-            .metadata(&path, Follow::Yes)
-            .is_ok_and(|metadata| metadata.mode & 0o7777 == mode)
+            .metadata(&file.path, Follow::Yes)
+            .is_ok_and(|metadata| metadata.mode & 0o7777 == file.mode)
         {
-            host.set_permissions(&path, mode)
-                .map_err(|error| write_error(&path, error))?;
+            host.set_permissions(&file.path, file.mode)
+                .map_err(|error| write_error(&file.path, error))?;
         }
-        paths.push(path);
+        paths.push(file.path.clone());
     }
     Ok(paths)
+}
+
+/// Evaluate and write a batch of `file(GENERATE)` requests.
+///
+/// Pass one context for each configuration and enabled language. Use one context
+/// with no language when the project enables no languages. The callback evaluates
+/// an expression in the given request and context with the project's generator
+/// expression engine. The request supplies the directory and target for lookup.
+///
+/// Pass all requests together so the writer can check for duplicate outputs. A
+/// single request can reuse a file across contexts if the generated content is
+/// identical. Return paths in sorted order. Keep timestamps for unchanged files.
+pub fn write_generated_files(
+    requests: &[FileGenerateRequest<'_>],
+    contexts: &[FileGenerateContext<'_>],
+    evaluate: impl FnMut(
+        &[u8],
+        &FileGenerateRequest<'_>,
+        FileGenerateContext<'_>,
+    ) -> Result<BString, GenError>,
+    host: &dyn Host,
+) -> Result<Vec<PathBuf>, GenError> {
+    let files = evaluate_generated_files(requests, contexts, evaluate, host)?;
+    commit_generated_files(&files, host)
 }
 
 fn generate_path(base: &Path, name: &[u8]) -> PathBuf {

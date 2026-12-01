@@ -19,11 +19,14 @@
 
 use std::path::{Path, PathBuf};
 
+use wefti_diag::PolicyStatus;
 use wefti_eval::Interp;
-use wefti_eval::journal::GenerationDomainDigests;
+use wefti_eval::journal::{GenerationDomainDigests, MAX_FILEGEN_REQUESTS};
 use wefti_gen_ninja::RerunManifestInfo;
+use wefti_genex::ConfigId;
 use wefti_host::{Host, ReadRange, WriteMode, path};
 use wefti_model::{GeneratorKind, ProjectModel};
+use wefti_resolve::file_sets::file_generate_policy;
 
 use crate::options::Options;
 use crate::persona::Persona;
@@ -34,7 +37,7 @@ mod observe;
 pub(in crate::generate) mod tests;
 mod trust;
 
-use codec::Sidecar;
+use codec::{FilegenRequestRecord, Sidecar};
 pub(crate) use observe::Observer;
 use observe::{Probe, Stamp, observe};
 use trust::TrustedQueries;
@@ -128,6 +131,7 @@ pub(crate) enum Plan {
 pub(crate) struct Recording {
     generator: GeneratorKind,
     digests: GenerationDomainDigests,
+    filegen_requests: Vec<FilegenRequestRecord>,
     presentation: [u8; 32],
     /// Why the generation is full, for the measurement report.
     reason: &'static str,
@@ -135,9 +139,13 @@ pub(crate) struct Recording {
     measure: bool,
 }
 
-/// A sidecar whose digests and stamps match the current state.
+/// A sidecar whose digests and stamps match the current state (or differ only in
+/// isolated `file(GENERATE ... CONTENT ...)` requests).
 pub(crate) struct Candidate {
     sidecar: Sidecar,
+    new_digests: GenerationDomainDigests,
+    new_filegen_requests: Vec<FilegenRequestRecord>,
+    changed_filegen: Vec<usize>,
     measure: bool,
 }
 
@@ -201,9 +209,11 @@ fn decide(
     if digests.filegen_volatile {
         return Err(("filegen-volatile", None));
     }
+    let filegen_requests = compute_filegen_requests(interp.cx().project()).unwrap_or_default();
     let recording = Box::new(Recording {
         generator,
         digests,
+        filegen_requests,
         presentation: presentation_key(interp),
         reason: "",
         measure: gate.measure,
@@ -213,8 +223,11 @@ fn decide(
     }
     let trusted = TrustedQueries::new(interp.cx().project(), host, bin);
     match matching_sidecar(host, bin, &recording, &trusted) {
-        Ok(sidecar) => Ok(Box::new(Candidate {
+        Ok((sidecar, changed_filegen)) => Ok(Box::new(Candidate {
             sidecar,
+            new_digests: recording.digests,
+            new_filegen_requests: recording.filegen_requests,
+            changed_filegen,
             measure: gate.measure,
         })),
         Err(reason) => Err((reason, Some(recording))),
@@ -265,13 +278,178 @@ fn presentation_key(interp: &mut Interp) -> [u8; 32] {
     codec::sha256(format!("{rich:?}\n{state:?}").as_bytes())
 }
 
+fn push_len_prefixed(buf: &mut Vec<u8>, tag: u8, bytes: &[u8]) {
+    buf.push(tag);
+    buf.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+    buf.extend_from_slice(bytes);
+}
+
+fn holds_target_genex(bytes: &[u8]) -> bool {
+    bytes
+        .windows(b"$<TARGET".len())
+        .any(|window| window == b"$<TARGET")
+}
+
+fn reads_global_property(bytes: &[u8]) -> bool {
+    bytes
+        .windows(b"GLOBAL_PROPERTY".len())
+        .any(|window| window == b"GLOBAL_PROPERTY")
+}
+
+/// Compute per-request `file(GENERATE)` structural and full digests from `model`.
+fn compute_filegen_requests(model: &ProjectModel) -> Option<Vec<FilegenRequestRecord>> {
+    let props = &model.global.props;
+    let count = match props.get(b"_WEFTI_FILE_GENERATE_COUNT") {
+        None => return Some(Vec::new()),
+        Some(raw) => {
+            let parsed = std::str::from_utf8(raw).ok()?.parse::<usize>().ok()?;
+            if parsed > MAX_FILEGEN_REQUESTS {
+                return None;
+            }
+            parsed
+        }
+    };
+    let dirs: Vec<_> = model.dirs().map(|(id, _)| id).collect();
+    let mut records = Vec::with_capacity(count);
+    for request in 0..count {
+        let section = format!("_WEFTI_FILE_GENERATE_{request}");
+        let get = |suffix: &str| props.get(format!("{section}_{suffix}").as_bytes());
+        let dir_raw = get("DIRECTORY")?;
+        let dir_idx = std::str::from_utf8(dir_raw).ok()?.parse::<usize>().ok()?;
+        let &dir_id = dirs.get(dir_idx)?;
+        let argc_raw = get("ARGC")?;
+        let argc = std::str::from_utf8(argc_raw).ok()?.parse::<usize>().ok()?;
+        if argc < 4 {
+            return None;
+        }
+        let mut args = Vec::with_capacity(argc);
+        for arg in 0..argc {
+            args.push(get(&format!("ARG{arg}"))?.as_slice());
+        }
+        let &[b"OUTPUT", output_arg, input_kind, input_arg, ref rest @ ..] = args.as_slice() else {
+            return None;
+        };
+        // Any `$<GLOBAL_PROPERTY:...>` anywhere in the ledger could observe another
+        // request's `_WEFTI_FILE_GENERATE_*` entries, so fall back to full generation.
+        if args.iter().any(|arg| reads_global_property(arg)) {
+            return None;
+        }
+        let policy = file_generate_policy(model, dir_id, request);
+        let policy_bytes: &[u8] = match policy {
+            PolicyStatus::New => b"New",
+            PolicyStatus::Old => b"Old",
+            PolicyStatus::Warn => b"Warn",
+        };
+        let cmp0189 = get("CMP0189").map_or(&[][..], |v| v.as_slice());
+        let mut condition: Option<&[u8]> = None;
+        let mut target: Option<&[u8]> = None;
+        let mut opt_idx = 0;
+        while let Some(&opt) = rest.get(opt_idx) {
+            match opt {
+                b"CONDITION" => {
+                    condition = Some(*rest.get(opt_idx + 1)?);
+                    opt_idx += 2;
+                }
+                b"TARGET" => {
+                    target = Some(*rest.get(opt_idx + 1)?);
+                    opt_idx += 2;
+                }
+                b"NEWLINE_STYLE" => {
+                    let _ = rest.get(opt_idx + 1)?;
+                    opt_idx += 2;
+                }
+                _ => opt_idx += 1,
+            }
+        }
+        let has_target = target.is_some() || args.iter().any(|arg| holds_target_genex(arg));
+        // Only `CONTENT` requests can be re-evaluated in isolation; `INPUT` files are
+        // stamped by `Observer` and their permissions may govern output modes.
+        let partial_eligible =
+            input_kind == b"CONTENT" && !has_target && policy != PolicyStatus::Warn;
+
+        let mut structural_buf = Vec::new();
+        push_len_prefixed(&mut structural_buf, 1, dir_raw);
+        push_len_prefixed(&mut structural_buf, 2, policy_bytes);
+        push_len_prefixed(&mut structural_buf, 3, cmp0189);
+        push_len_prefixed(&mut structural_buf, 4, b"OUTPUT");
+        push_len_prefixed(&mut structural_buf, 5, output_arg);
+        push_len_prefixed(&mut structural_buf, 8, input_kind);
+        if input_kind == b"INPUT" {
+            push_len_prefixed(&mut structural_buf, 9, input_arg);
+        }
+        if let Some(cond) = condition {
+            push_len_prefixed(&mut structural_buf, 6, cond);
+        }
+        if let Some(tgt) = target {
+            push_len_prefixed(&mut structural_buf, 7, tgt);
+        }
+
+        let mut full_buf = Vec::new();
+        push_len_prefixed(&mut full_buf, 1, dir_raw);
+        push_len_prefixed(&mut full_buf, 2, policy_bytes);
+        push_len_prefixed(&mut full_buf, 3, cmp0189);
+        push_len_prefixed(&mut full_buf, 4, argc_raw);
+        for arg in &args {
+            push_len_prefixed(&mut full_buf, 5, arg);
+        }
+        for frame in 0.. {
+            let prefix = format!("FRAME_{frame}");
+            let Some(file) = get(&format!("{prefix}_FILE")) else {
+                break;
+            };
+            push_len_prefixed(&mut full_buf, 6, file);
+            if let Some(line) = get(&format!("{prefix}_LINE")) {
+                push_len_prefixed(&mut full_buf, 7, line);
+            }
+            if let Some(name) = get(&format!("{prefix}_NAME")) {
+                push_len_prefixed(&mut full_buf, 8, name);
+            }
+            if let Some(deferred) = get(&format!("{prefix}_DEFERRED")) {
+                push_len_prefixed(&mut full_buf, 9, deferred);
+            }
+        }
+        records.push(FilegenRequestRecord {
+            structural: codec::sha256(&structural_buf),
+            full: codec::sha256(&full_buf),
+            partial_eligible,
+            outputs: Vec::new(),
+        });
+    }
+    Some(records)
+}
+
+/// Return the indices of `file(GENERATE)` requests that changed in an isolated,
+/// target-independent way, or `None` if a full generation is required.
+fn diff_filegen_requests(
+    old: &[FilegenRequestRecord],
+    new: &[FilegenRequestRecord],
+) -> Option<Vec<usize>> {
+    if old.len() != new.len() {
+        return None;
+    }
+    let mut changed = Vec::new();
+    for (index, (prev, curr)) in old.iter().zip(new.iter()).enumerate() {
+        if prev.full == curr.full {
+            continue;
+        }
+        if prev.structural != curr.structural || !prev.partial_eligible || !curr.partial_eligible {
+            return None;
+        }
+        changed.push(index);
+    }
+    (!changed.is_empty()).then_some(changed)
+}
+
 /// Read the sidecar and compare it with the current state.
+///
+/// Returns the matching sidecar and the sorted list of `file(GENERATE)` request
+/// indices that changed in an isolated way (empty for a full `SkipAll`).
 fn matching_sidecar(
     host: &dyn Host,
     bin: &Path,
     recording: &Recording,
     trusted: &TrustedQueries,
-) -> Result<Sidecar, &'static str> {
+) -> Result<(Sidecar, Vec<usize>), &'static str> {
     let file = bin.join(SIDECAR);
     let data = host
         .read(
@@ -293,13 +471,22 @@ fn matching_sidecar(
         ("digests-build", old.build == new.build),
         ("digests-generator", old.generator == new.generator),
         ("digests-cache", old.cache == new.cache),
-        ("digests-filegen", old.filegen == new.filegen),
-        ("digests", old == new),
     ] {
         if !equal {
             return Err(domain);
         }
     }
+    let changed_filegen = if old.filegen == new.filegen {
+        if old != new {
+            return Err("digests");
+        }
+        Vec::new()
+    } else if !old.filegen_volatile && !new.filegen_volatile && sidecar.output.is_empty() {
+        diff_filegen_requests(&sidecar.filegen_requests, &recording.filegen_requests)
+            .ok_or("digests-filegen")?
+    } else {
+        return Err("digests-filegen");
+    };
     // The sidecar is a file in the build tree. Before any process starts, each
     // program and working directory that it names must come from the live state.
     if !trusted.admits_restat(&sidecar.rerun) {
@@ -320,51 +507,123 @@ fn matching_sidecar(
     {
         return Err("stamps");
     }
-    Ok(sidecar)
+    Ok((sidecar, changed_filegen))
 }
 
-/// Complete a skipped generation: save the cache, refresh the manifest times for
-/// the Ninja rerun rule, update the sidecar, and write the recorded output again.
+/// Complete a skipped generation: update any isolated changed `file(GENERATE)`
+/// outputs, save the cache, refresh the manifest times for the Ninja rerun rule,
+/// update the sidecar, and write the recorded output again.
 ///
 /// # Errors
 ///
-/// Return the state for a full generation if the cache cannot be saved or the
-/// manifest times cannot be refreshed. The sidecar is then removed.
+/// Return the state for a full generation if an isolated `file(GENERATE)` update
+/// cannot proceed safely, the cache cannot be saved, or the manifest times cannot
+/// be refreshed. The sidecar is then removed.
 pub(crate) fn apply(
     interp: &mut Interp,
     host: &dyn Host,
     bin: &Path,
+    configs: &[ConfigId],
     candidate: Candidate,
 ) -> Result<(), Box<Recording>> {
     let Candidate {
         mut sidecar,
+        new_digests,
+        new_filegen_requests,
+        changed_filegen,
         measure: measured,
     } = candidate;
-    let refused = |reason: &'static str, sidecar: Sidecar| {
+    let refused = |reason: &'static str,
+                   generator: GeneratorKind,
+                   digests: GenerationDomainDigests,
+                   filegen_requests: Vec<FilegenRequestRecord>,
+                   presentation: [u8; 32]| {
         invalidate(host, bin);
         measure(host, bin, measured, Some(reason));
         Box::new(Recording {
-            generator: sidecar.generator,
-            digests: sidecar.digests,
-            presentation: sidecar.presentation,
+            generator,
+            digests,
+            filegen_requests,
+            presentation,
             reason,
             measure: measured,
         })
     };
+    let updated_filegen_outputs = if changed_filegen.is_empty() {
+        Vec::new()
+    } else {
+        let mut expected_outputs: Vec<(usize, PathBuf)> = Vec::new();
+        for &idx in &changed_filegen {
+            if let Some(req) = sidecar.filegen_requests.get(idx) {
+                for path in &req.outputs {
+                    expected_outputs.push((idx, path.clone()));
+                }
+            }
+        }
+        expected_outputs.sort_unstable();
+        match super::file_generate::write_subset(
+            interp.cx().project(),
+            configs,
+            host,
+            &changed_filegen,
+            &expected_outputs,
+        ) {
+            Ok(paths) => {
+                sidecar.digests = new_digests.clone();
+                for &idx in &changed_filegen {
+                    if let (Some(dst), Some(src)) = (
+                        sidecar.filegen_requests.get_mut(idx),
+                        new_filegen_requests.get(idx),
+                    ) {
+                        dst.full = src.full;
+                    }
+                }
+                paths
+            }
+            Err(()) => {
+                return Err(refused(
+                    "filegen-subset",
+                    sidecar.generator,
+                    new_digests,
+                    new_filegen_requests,
+                    sidecar.presentation,
+                ));
+            }
+        }
+    };
     // The rerun rule compares the manifests with `CMakeCache.txt`. The save keeps the
     // file when its bytes do not change.
     if crate::cache::save(host, bin, interp.cx().cache()).is_err() {
-        return Err(refused("cache-save", sidecar));
+        return Err(refused(
+            "cache-save",
+            sidecar.generator,
+            new_digests,
+            new_filegen_requests,
+            sidecar.presentation,
+        ));
     }
     if wefti_gen_ninja::refresh_after_skip(host, bin, &sidecar.rerun).is_err() {
-        return Err(refused("refresh", sidecar));
+        return Err(refused(
+            "refresh",
+            sidecar.generator,
+            new_digests,
+            new_filegen_requests,
+            sidecar.presentation,
+        ));
     }
     let reply_dir = bin.join(REPLY_DIR);
     if republish_reply_index(host, &reply_dir, &mut sidecar).is_none() {
-        return Err(refused("reply-index", sidecar));
+        return Err(refused(
+            "reply-index",
+            sidecar.generator,
+            new_digests,
+            new_filegen_requests,
+            sidecar.presentation,
+        ));
     }
-    // The refresh can change the manifest times, and a new reply index replaces the
-    // old one. Stamp these files again.
+    // The refresh can change the manifest times, isolated `file(GENERATE)` updates
+    // rewrite their output files, and a new reply index replaces the old one. Stamp
+    // these files again.
     let manifests: Vec<PathBuf> = sidecar
         .rerun
         .manifests
@@ -373,7 +632,11 @@ pub(crate) fn apply(
         .collect();
     for (probe, stamp) in &mut sidecar.stamps {
         let changed = match probe {
-            Probe::File(file) => manifests.contains(file) || file.parent() == Some(&reply_dir),
+            Probe::File(file) => {
+                manifests.contains(file)
+                    || file.parent() == Some(&reply_dir)
+                    || updated_filegen_outputs.contains(file)
+            }
             Probe::Kind(file, _) => file.parent() == Some(&reply_dir),
             Probe::Listing(dir) => *dir == reply_dir,
             _ => false,
@@ -396,11 +659,12 @@ impl Recording {
     /// Return the sidecar to write for a generation that completed, or `None` if the
     /// observations of `observer` cannot hold all inputs of the generation.
     pub(crate) fn finish(
-        self,
+        mut self,
         host: &dyn Host,
         bin: &Path,
         observer: Observer<'_>,
         rerun: Option<RerunManifestInfo>,
+        filegen_outputs: Vec<(usize, PathBuf)>,
     ) -> Option<Box<Pending>> {
         let log = observer.into_log();
         let dropped = |record: &str| {
@@ -417,6 +681,22 @@ impl Recording {
         if !rerun.output_prefix.is_empty() {
             return dropped("output-prefix");
         }
+        for (request_index, path) in filegen_outputs {
+            if let Some(record) = self.filegen_requests.get_mut(request_index) {
+                record.outputs.push(path);
+            }
+        }
+        for record in &mut self.filegen_requests {
+            record.outputs.sort_unstable();
+            record.outputs.dedup();
+            if record
+                .outputs
+                .iter()
+                .any(|file| log.external_reads.contains(file))
+            {
+                record.partial_eligible = false;
+            }
+        }
         let mut probes = log.probes;
         // A new executable can write other files.
         if !probes.iter().any(|(probe, _)| *probe == Probe::Exe) {
@@ -426,6 +706,7 @@ impl Recording {
             sidecar: Sidecar {
                 generator: self.generator,
                 digests: self.digests,
+                filegen_requests: self.filegen_requests,
                 presentation: self.presentation,
                 rerun,
                 stamps: Vec::new(),

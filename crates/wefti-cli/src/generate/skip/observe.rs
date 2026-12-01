@@ -524,6 +524,9 @@ pub(crate) struct Log {
     /// Each probe, in a fixed order. A [`Probe::File`] of a file that the generation
     /// read and did not change also has the stamp of the file before the first read.
     pub(crate) probes: Vec<(Probe, Option<Stamp>)>,
+    /// Files read by any generation step other than `commit_generated_files`'s own
+    /// copy-if-different check.
+    pub(crate) external_reads: BTreeSet<PathBuf>,
     pub(crate) output: Vec<(Stream, Vec<u8>)>,
     /// Why the observations cannot hold all inputs of the generation.
     pub(crate) volatile: Option<&'static str>,
@@ -561,6 +564,8 @@ struct Seen {
     probes: u8,
     /// Whether the generation changed the file.
     written: bool,
+    /// Whether a step outside `commit_generated_files` read the file content.
+    external_read: bool,
     /// The stamp of the file before the first content read, if no write came first.
     before: Option<Stamp>,
 }
@@ -617,6 +622,7 @@ impl State {
                 Seen {
                     probes: bits,
                     written,
+                    external_read: false,
                     before: None,
                 },
             );
@@ -631,7 +637,11 @@ impl State {
             };
         }
         let mut probes = Vec::with_capacity(self.count);
+        let mut external_reads = BTreeSet::new();
         for (path, seen) in self.paths {
+            if seen.external_read {
+                external_reads.insert(path.clone());
+            }
             let mut left = seen.probes.count_ones();
             let mut path = Some(path);
             for bit in PATH_PROBES {
@@ -680,6 +690,7 @@ impl State {
         );
         Log {
             probes,
+            external_reads,
             output: self.output,
             volatile: None,
         }
@@ -705,6 +716,7 @@ pub(crate) struct Observer<'a> {
     inner: &'a dyn Host,
     build: PathBuf,
     volatile: AtomicBool,
+    in_filegen_commit: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -714,8 +726,15 @@ impl<'a> Observer<'a> {
             inner,
             build: build.to_path_buf(),
             volatile: AtomicBool::new(false),
+            in_filegen_commit: AtomicBool::new(false),
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// Mark whether `commit_generated_files` is currently performing its
+    /// copy-if-different read/write loop.
+    pub(crate) fn set_filegen_commit(&self, active: bool) {
+        self.in_filegen_commit.store(active, Ordering::Release);
     }
 
     /// Return the observations.
@@ -820,13 +839,14 @@ impl<'a> Observer<'a> {
             Class::Ignore => {}
             Class::KindOnly => self.path(file, KIND_FOLLOW),
             Class::Normal => {
+                let external = !self.in_filegen_commit.load(Ordering::Acquire);
                 let mut first = false;
                 self.with_state(|state| {
                     state.add(file, FILE, false);
-                    first = state
-                        .paths
-                        .get(file)
-                        .is_some_and(|seen| !seen.written && seen.before.is_none());
+                    if let Some(seen) = state.paths.get_mut(file) {
+                        seen.external_read |= external;
+                        first = !seen.written && seen.before.is_none();
+                    }
                 });
                 if !first {
                     return;

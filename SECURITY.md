@@ -16,10 +16,11 @@ Include these details in your report.
 
 ## Hardening guarantees
 
-- All 35 workspace crates enforce `#![forbid(unsafe_code)]`.
+- 40 of the 41 workspace crates enforce `#![forbid(unsafe_code)]`. The exception is `wefti-winproc`, which allows `unsafe` only in the audited file `crates/wefti-winproc/src/ffi.rs` (ADR-056).
 - Reachable input paths return errors instead of panicking and enforce explicit limits on recursion depth, variable expansion, loop counts, and file sizes through `wefti_base::Limits`.
 - Archive extraction validates member paths and rejects directory traversal and symlink escapes.
-- `scripts/install.sh` verifies the SHA-256 checksum of every downloaded release archive before installing files.
+- `scripts/install.sh` and `scripts/install.ps1` verify the SHA-256 checksum of every downloaded release archive before installing files.
+- The evaluated language server configures the project in memory. It blocks external processes and keeps file writes in an in-memory overlay. Its only disk write is `compile_commands.json` in the build directory after a save.
 
 ## Debugger transport
 

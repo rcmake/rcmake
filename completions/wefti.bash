@@ -70,6 +70,9 @@ _wefti_completions() {
     local configs="Debug Release RelWithDebInfo MinSizeRel"
     local langs="C CXX CUDA HIP Fortran OBJC OBJCXX Swift ASM"
     local diff_sections="targets compile link toolchain packages cache"
+    local unused_groups="packages links vars"
+    local graph_formats="tree dot mermaid json"
+    local preset_kinds="configure build test package workflow"
     local cpack_gens="TGZ TXZ TZST TBZ2 TZ TAR STGZ ZIP ZIP_DEFLATE ZIP_STORE ZIP_BZ2 ZIP_LZMA ZIP_LZMA2 ZIP_ZSTD 7Z 7Z_STORE 7Z_DEFLATE 7Z_BZ2 7Z_LZMA 7Z_LZMA2 7Z_ZSTD 7Z_PPMD DEB RPM External Bundle DragNDrop productbuild NSIS NSIS64 WIX IFW"
 
     # Handle default Bash COMP_WORDBREAKS splitting of "--flag=value" into "--flag", "=", "value".
@@ -104,7 +107,19 @@ _wefti_completions() {
                 return 0
                 ;;
             --only)
-                _wefti_compgen_csv "$diff_sections" "" "$cur"
+                if [[ "$first" == "unused" ]]; then
+                    _wefti_compgen_csv "$unused_groups" "" "$cur"
+                else
+                    _wefti_compgen_csv "$diff_sections" "" "$cur"
+                fi
+                return 0
+                ;;
+            --format)
+                COMPREPLY=( $(compgen -W "$graph_formats" -- "$cur") )
+                return 0
+                ;;
+            --kind)
+                COMPREPLY=( $(compgen -W "$preset_kinds" -- "$cur") )
                 return 0
                 ;;
             --cache)
@@ -143,7 +158,7 @@ _wefti_completions() {
                 fi
                 return 0
                 ;;
-            --toolchain|--presets-file|--project-file|--trace-source|--trace-redirect|--profiling-output|--graphviz|--sarif-output|--debugger-pipe|--debugger-dap-log|--stdin-filepath|--oracle|--output-junit|--tests-from-file|--exclude-from-file)
+            --toolchain|--presets-file|--project-file|--trace-source|--trace-redirect|--profiling-output|--graphviz|--sarif-output|--debugger-pipe|--debugger-dap-log|--stdin-filepath|--oracle|--output-junit|--tests-from-file|--exclude-from-file|--save)
                 _wefti_compgen_files "$cur"
                 return 0
                 ;;
@@ -194,7 +209,7 @@ _wefti_completions() {
                 ;;
         esac
         case "$prev" in
-            -B|--directory|--include)
+            -B|-S|--directory|--include)
                 _wefti_compgen_dirs "$cur"
                 return 0
                 ;;
@@ -214,11 +229,43 @@ _wefti_completions() {
                 return 0
                 ;;
         esac
-        local explain_opts="-B --target --var --config --filter --flag --define --include --dep --find --call --all-candidates --fresh --eval --eval-property --lang --link-lang --directory --link --command-config --output-config --no-steps --json --verbose --color=auto --color=always --color=never -h --help"
+        local explain_opts="-B -S --target --targets --all --var --config --filter --flag --define --include --dep --find --call --all-candidates --fresh --eval --eval-property --lang --link-lang --directory --link --command-config --output-config --no-steps --json --verbose --color=auto --color=always --color=never -h --help"
         if [[ "$cur" == -* ]]; then
             COMPREPLY=( $(compgen -W "$explain_opts" -- "$cur") )
         elif [[ $COMP_CWORD -eq 2 ]]; then
             COMPREPLY=( $(compgen -W "why-not" -- "$cur") )
+        fi
+        return 0
+    fi
+
+    # Subcommand: wefti preset
+    if [[ "$first" == "preset" && $COMP_CWORD -ge 2 ]]; then
+        if [[ $COMP_CWORD -eq 2 ]]; then
+            if [[ "$cur" == -* ]]; then
+                COMPREPLY=( $(compgen -W "-h --help" -- "$cur") )
+            else
+                COMPREPLY=( $(compgen -W "show" -- "$cur") )
+            fi
+            return 0
+        fi
+        case "$cur" in
+            --kind=*)
+                COMPREPLY=( $(compgen -W "$preset_kinds" -P "--kind=" -- "${cur#--kind=}") )
+                return 0
+                ;;
+        esac
+        case "$prev" in
+            --kind)
+                COMPREPLY=( $(compgen -W "$preset_kinds" -- "$cur") )
+                return 0
+                ;;
+            -S)
+                _wefti_compgen_dirs "$cur"
+                return 0
+                ;;
+        esac
+        if [[ "$cur" == -* ]]; then
+            COMPREPLY=( $(compgen -W "--kind -S --json --show-secrets -h --help" -- "$cur") )
         fi
         return 0
     fi
@@ -242,10 +289,18 @@ _wefti_completions() {
                 COMPREPLY=( $(compgen -W "$configs" -P "--config=" -- "${cur#--config=}") )
                 return 0
                 ;;
+            --save=*)
+                _wefti_compgen_eq_files "--save=" "${cur#--save=}"
+                return 0
+                ;;
         esac
         case "$prev" in
             -S)
                 _wefti_compgen_dirs "$cur"
+                return 0
+                ;;
+            --save)
+                _wefti_compgen_files "$cur"
                 return 0
                 ;;
             --only)
@@ -269,9 +324,9 @@ _wefti_completions() {
                 ;;
         esac
         if [[ "$cur" == -* ]]; then
-            COMPREPLY=( $(compgen -W "--preset -S --config --target --only --cache --no-normalize --prepare --json --color=auto --color=always --color=never -h --help" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--preset -S --config --target --only --cache --save --portable --raw-paths --no-normalize --prepare --json --color=auto --color=always --color=never -h --help" -- "$cur") )
         else
-            _wefti_compgen_dirs "$cur"
+            _wefti_compgen_files "$cur"
         fi
         return 0
     fi
@@ -301,9 +356,80 @@ _wefti_completions() {
     # Subcommand: wefti lint
     if [[ "$first" == "lint" && $COMP_CWORD -ge 2 ]]; then
         if [[ "$cur" == -* ]]; then
-            COMPREPLY=( $(compgen -W "--sarif --list-rules --deny-warnings -h --help" -- "$cur") )
+            COMPREPLY=( $(compgen -W "--fix --unsafe-fixes --dry-run --diff --sarif --list-rules --deny-warnings -h --help" -- "$cur") )
         else
             _wefti_compgen_files "$cur"
+        fi
+        return 0
+    fi
+
+    # Subcommand: wefti unused
+    if [[ "$first" == "unused" && $COMP_CWORD -ge 2 ]]; then
+        case "$cur" in
+            --only=*)
+                _wefti_compgen_csv "$unused_groups" "--only=" "${cur#--only=}"
+                return 0
+                ;;
+            --color=*)
+                COMPREPLY=( $(compgen -W "auto always never" -P "--color=" -- "${cur#--color=}") )
+                return 0
+                ;;
+        esac
+        case "$prev" in
+            -B|-S)
+                _wefti_compgen_dirs "$cur"
+                return 0
+                ;;
+            --only)
+                _wefti_compgen_csv "$unused_groups" "" "$cur"
+                return 0
+                ;;
+        esac
+        if [[ "$cur" == -* ]]; then
+            COMPREPLY=( $(compgen -W "-B -S --only --include-optional --json --sarif --deny --color=auto --color=always --color=never -h --help" -- "$cur") )
+        fi
+        return 0
+    fi
+
+    # Subcommand: wefti graph
+    if [[ "$first" == "graph" && $COMP_CWORD -ge 2 ]]; then
+        case "$cur" in
+            --format=*)
+                COMPREPLY=( $(compgen -W "$graph_formats" -P "--format=" -- "${cur#--format=}") )
+                return 0
+                ;;
+            --config=*)
+                COMPREPLY=( $(compgen -W "$configs" -P "--config=" -- "${cur#--config=}") )
+                return 0
+                ;;
+            --color=*)
+                COMPREPLY=( $(compgen -W "auto always never" -P "--color=" -- "${cur#--color=}") )
+                return 0
+                ;;
+        esac
+        case "$prev" in
+            -B|-S)
+                _wefti_compgen_dirs "$cur"
+                return 0
+                ;;
+            -o)
+                _wefti_compgen_files "$cur"
+                return 0
+                ;;
+            --format)
+                COMPREPLY=( $(compgen -W "$graph_formats" -- "$cur") )
+                return 0
+                ;;
+            --config)
+                COMPREPLY=( $(compgen -W "$configs" -- "$cur") )
+                return 0
+                ;;
+            --target|--depth)
+                return 0
+                ;;
+        esac
+        if [[ "$cur" == -* ]]; then
+            COMPREPLY=( $(compgen -W "-B -S --target --reverse --format --config --no-external --highlight-public-bloat --check-headers --cycles-only --depth -o --color=auto --color=always --color=never -h --help" -- "$cur") )
         fi
         return 0
     fi
@@ -749,7 +875,7 @@ _wefti_completions() {
         if [[ "$cur" == -* ]]; then
             COMPREPLY=( $(compgen -W "$native_opts $cmake_opts" -- "$cur") )
         else
-            COMPREPLY=( $(compgen -W "explain diff-config fmt lint verify doctor cache ccmake ctest cpack lsp" -- "$cur") )
+            COMPREPLY=( $(compgen -W "explain preset diff-config fmt lint unused graph verify doctor cache ccmake ctest cpack lsp" -- "$cur") )
             local d
             while IFS= read -r d; do
                 COMPREPLY+=( "$d" )

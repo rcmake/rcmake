@@ -1,6 +1,6 @@
 # wefti-api
 
-`wefti-api` runs the `wefti` configure engine inside your Rust program. You pass it a project and a `Host`, and it returns the evaluated project model, resolved targets, and diagnostics. From that result, you can ask where a target got a flag or where a variable got its value. The `wefti explain` command, the `wefti-lsp` language server, and the browser playground all use this crate.
+`wefti-api` runs the `wefti` configure engine inside your Rust program. You pass it a project and a `Host`, and it returns the evaluated project model, resolved targets, and diagnostics. From that result, you can ask where a target got a flag or where a variable got its value, find unused packages and links, or build the target dependency graph. The `wefti explain`, `wefti unused`, and `wefti graph` commands, the `wefti-lsp` language server, and the browser playground all use this crate.
 
 ## Add the dependency
 
@@ -159,5 +159,7 @@ When you inspect a build directory that is already configured, pass its saved ca
 | `render_explain_terminal`, `render_explain_json` | Format an `ExplainReport` as terminal text or JSON. |
 | `WorkspaceIndex` | Stores definitions, references, and completions for editors when you set `collect_index(true)`. |
 | `CancelToken` | Stops a running configure from another thread so `run_configure` returns `ApiError::Cancelled`. |
+| `ConfigureResult::unused` | Returns an `UnusedReport` of unused packages, duplicate links, empty `INTERFACE` links, and unused variables, as `wefti unused` does. Format it with `render_unused_terminal`, `render_unused_json` (schema `UNUSED_SCHEMA`), or `render_unused_sarif`. |
+| `ConfigureResult::dependency_graph` | Returns a `DependencyGraph` with cycles and optional `PUBLIC` link bloat data, as `wefti graph` does. Format it with `render_graph_tree`, `render_graph_dot`, `render_graph_mermaid`, or `render_graph_json` (schema `GRAPH_SCHEMA`). |
 
 Run `cargo doc -p wefti-api --open` to read the full API reference.

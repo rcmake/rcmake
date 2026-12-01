@@ -1,6 +1,6 @@
 # wefti language server
 
-`wefti-lsp` is a Language Server Protocol server for `CMakeLists.txt` and `*.cmake` files. It provides hover, completion, go to definition, document symbols, semantic tokens, quick fixes, lossless formatting, and diagnostics covering syntax errors, all 8 static `wefti lint` rules, and bounded in-memory project evaluation.
+`wefti-lsp` is a Language Server Protocol server for `CMakeLists.txt` and `*.cmake` files. It provides hover with target usage provenance, completion, go to definition, workspace references and rename, inactive branch dimming, document symbols, semantic tokens, quick fixes, lossless formatting, `compile_commands.json` sync on save, and diagnostics covering syntax errors, all 12 static `wefti lint` rules, and bounded in-memory project evaluation.
 
 ## Contents
 
@@ -15,6 +15,7 @@
   - [CLion and other JetBrains IDEs](#clion-and-other-jetbrains-ides)
   - [Other editors](#other-editors)
 - [Editor behavior](#editor-behavior)
+- [Settings](#settings)
 
 ## Get the server
 
@@ -127,9 +128,21 @@ Any LSP client can connect to `wefti-lsp` using these settings.
 
 With `eval,stdio`, the server evaluates the project in memory whenever it finds the workspace listfile and the CMake 4.5.1 modules. It reads unsaved edits instead of files on disk, isolates writes in an in-memory overlay, blocks configure from starting external processes, and cancels stale evaluations when new edits arrive. In this mode, the server publishes bounded evaluated diagnostics, and hover can show evaluated variables, targets, and generator expressions across each build configuration in the snapshot. When a result comes from an incomplete configure or an earlier edit, the server marks it as provisional.
 
+The evaluated mode also adds these features:
+
+- **Target usage provenance.** Hover on a target lists its compile options, compile definitions, include directories, and link libraries for each configuration. Each entry shows where it came from, for example `direct, CMakeLists.txt:18` or `via PUBLIC on Foo::Core`.
+- **Inactive branch dimming.** The server marks each `if()` body that did not run in the current configuration. It sends a hint diagnostic with the code `inactive-branch` and the `Unnecessary` tag, and it adds the `inactive` semantic token modifier. Most editors show these ranges as faded text.
+- **`compile_commands.json` sync on save.** About 500 ms after you save a `CMakeLists.txt` or `*.cmake` file, the server writes `<build_dir>/compile_commands.json` for C and C++ language servers such as `clangd`. It writes the file only when the evaluation is valid and the content changed. This file is the only file that the server writes to disk.
+
+The server finds the build directory in this order: the client settings, the `[lsp]` table of `.wefti.toml`, a configure preset, a configured `build`, `out/build/*`, or `cmake-build-*` directory whose cache names the workspace root, and then a private `.wefti-lsp` directory with an empty cache. Save sync runs only when the build directory is configured for this workspace. It also needs one of these conditions: the sync setting is `true`, the cache sets `CMAKE_EXPORT_COMPILE_COMMANDS` to a true value, or `compile_commands.json` already exists. A sync setting of `false` turns it off.
+
 With `stdio` alone, the server uses lexical analysis and static linting. The `eval,stdio` build also falls back to lexical analysis whenever it has no evaluated result for a query. The lexical analyzer follows literal `include()` and `add_subdirectory()` calls from the project root and reads open document text, including unsaved edits, instead of reading from disk. It recognizes literal module search paths along with the `${CMAKE_CURRENT_LIST_DIR}` and `${CMAKE_CURRENT_SOURCE_DIR}` path prefixes. When a file has conditional declarations or multiple path choices, go to definition can return more than one possible definition.
 
-The server runs all 8 static `wefti lint` rules on every synced open document, namely `undefined-variable`, `glob-without-configure-depends`, `single-config-condition`, `unguarded-build-type`, `directory-options`, `obsolete-command`, `old-policy`, and `fragile-if-expansion`. It honors `# wefti-lint: disable=<rule>` one-command directives and resolves the nearest `.wefti.toml` inside the workspace root. When the client supports file watching, the server watches `CMakeLists.txt`, `*.cmake`, `.wefti.toml`, and statically included project files so diagnostics refresh when a shared include or configuration changes. If `.wefti.toml` has a syntax or schema error, the server warns the client and falls back to default settings until you fix the file.
+References, `prepareRename`, and `rename` read listfile syntax across workspace files, so they work with or without an evaluated snapshot. They support targets and aliases, functions and macros (case-insensitive), and normal, cache, and option variables. A rename of a function parameter or of a variable that a function, macro, or block sets locally changes only that scope.
+
+The server reads `*.cmake.in` templates for `configure_file()`. Before it parses a template, it replaces each `@NAME@` placeholder at command position, such as `@PACKAGE_INIT@`, with spaces of the same length. Line and column positions do not change.
+
+The server runs all 12 static `wefti lint` rules on every synced open document, namely `undefined-variable`, `glob-without-configure-depends`, `single-config-condition`, `unguarded-build-type`, `directory-options`, `obsolete-command`, `old-policy`, `fragile-if-expansion`, `legacy-block-end-args`, `deprecated-link-scope`, `redundant-fatal-error`, and `redundant-policy-pin`. When a finding has an autofix, the server offers it as a `quickfix` code action and marks safe fixes as preferred. These are the same edits that `wefti lint --fix` applies. It honors `# wefti-lint: disable=<rule>` one-command directives and resolves the nearest `.wefti.toml` inside the workspace root. When the client supports file watching, the server watches `CMakeLists.txt`, `*.cmake`, `.wefti.toml`, and statically included project files so diagnostics refresh when a shared include or configuration changes. If `.wefti.toml` has a syntax or schema error, the server warns the client and falls back to default settings until you fix the file.
 
 Formatting uses the same lossless formatter in `wefti-language-tools` as `wefti fmt`. It edits only whitespace and optional command identifier case on files that parse cleanly, verifies AST equivalence, protected tokens, and comment attachment before returning edits, and rejects formatted responses above 16 MiB. Project `[fmt]` settings in `.wefti.toml` (`indent_width`, `line_width`, `command_case`, and `end_of_line`) control formatting. When `.wefti.toml` omits `indent_width`, the server uses the editor's `tabSize` and `insertSpaces` formatting options.
 
@@ -138,3 +151,24 @@ Document symbols, completion, navigation, and semantic tokens still work on avai
 If the server loses synchronization with a document, save the file with full text, send a full-text change, or reopen the document. A save notification without document text cannot restore synchronization. The server accepts up to 16 MiB per document and 64 MiB across all open documents.
 
 As a Rust library, `wefti-lsp` has no required features. An application can create `Server` with its own `Host` and attach a `SemanticProvider` to supply results from an evaluated project snapshot. Pass the snapshot version alongside hover text so the server knows when to mark results from an earlier document version as provisional.
+
+## Settings
+
+Put shared project settings in the `[lsp]` table of `.wefti.toml`. Every key is optional.
+
+```toml
+[lsp]
+build_dir = "build/debug"
+preset = "dev"
+dim_inactive_branches = true
+sync_compile_commands = true
+```
+
+| `.wefti.toml` key | Client setting | Type | Server default |
+| --- | --- | --- | --- |
+| `build_dir` | `buildDirectory` | string, absolute or relative to the workspace root | found automatically |
+| `preset` | `configurePreset` | configure preset name | found automatically |
+| `dim_inactive_branches` | `dimInactiveBranches` | boolean | `true` |
+| `sync_compile_commands` | `syncCompileCommandsOnSave` | boolean | on when the cache or the build directory already asks for a compile database |
+
+An editor sends client settings as one flat object in `initializationOptions` or in `workspace/didChangeConfiguration`. The server also accepts the same object under a `wefti` key. A client setting has priority over the matching `.wefti.toml` key. The server ignores a client value with the wrong type, empty text, or text longer than 4096 bytes. An unknown key or a value with the wrong type in the `[lsp]` table is a `.wefti.toml` schema error.

@@ -4,9 +4,9 @@
 This extension adds CMake support from [wefti](https://github.com/wefti/wefti) to Visual Studio Code, Cursor, and Windsurf.
 
 - Syntax highlighting for `CMakeLists.txt`, `*.cmake`, and `*.cmake.in` files.
-- Hover, completion, go to definition, symbols, diagnostics, quick fixes, and formatting from the `wefti-lsp` language server.
+- Hover with evaluated values and target usage provenance, completion, go to definition, references, rename, symbols, diagnostics, lint autofix quick fixes, inactive `if()` branch dimming, and formatting from the `wefti-lsp` language server.
 - Breakpoints and stepping for configure runs and `-P` scripts with the `wefti` debugger.
-- A configure preset picker and a command that refreshes `compile_commands.json`.
+- A configure preset picker, a `compile_commands.json` refresh on save, and a command that refreshes `compile_commands.json`.
 
 ## Install
 
@@ -105,7 +105,7 @@ When an entry has no `preset` and no `buildDirectory`, the extension uses the `w
 | `wefti.dimInactiveBranches` | `true` | Dim `if()` branches that do not run. |
 | `wefti.syncCompileCommandsOnSave` | `true` | Refresh `compile_commands.json` on save. |
 
-The extension sends the last four settings to the language server. A server that does not support a setting ignores it.
+The extension sends the last four settings to the language server. They have priority over the [`[lsp]` table](https://github.com/wefti/wefti/blob/main/crates/wefti-lsp/README.md#settings) of `.wefti.toml`.
 
 ## Commands
 

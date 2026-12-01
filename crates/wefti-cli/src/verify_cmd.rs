@@ -651,6 +651,9 @@ fn build_typed_request(
             first.as_slice(),
             b"fmt"
                 | b"lint"
+                | b"unused"
+                | b"graph"
+                | b"preset"
                 | b"verify"
                 | b"doctor"
                 | b"cache"

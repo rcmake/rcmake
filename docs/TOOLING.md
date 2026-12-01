@@ -262,10 +262,10 @@ Use `--debugger --debugger-pipe=<path>` to start a CMake 4.5.1 Debug Adapter Pro
 
 Run the language server as `wefti-lsp` or `wefti lsp` over stdio. Release binaries include the evaluated mode, which configures the project in memory over unsaved editor buffers. A standalone build needs `cargo build --release -p wefti-lsp --features eval,stdio`. See [crates/wefti-lsp/README.md](../crates/wefti-lsp/README.md) for VS Code, Neovim, Helix, Zed, Emacs, and CLion setup.
 
-- **Syntax features.** Completion, go to definition, document symbols, semantic tokens, lossless formatting through `wefti fmt`, and `.wefti.toml` formatting.
+- **Syntax features.** Completion, go to definition, document symbols, semantic tokens, and lossless formatting with the `wefti fmt` engine and the `[fmt]` settings of `.wefti.toml`.
 - **Lint diagnostics and quick fixes.** All 12 `wefti lint` rules. Each automatic fix is a `quickfix` code action, and `safe` fixes are marked as the preferred action.
 - **Evaluated hover.** Hover shows the evaluated value of a variable or cache variable. On a target, hover lists the resolved usage requirements, with a note for each entry that tells where it comes from (direct or through a transitive link).
-- **Dead-branch dimming.** Diagnostics with `DiagnosticTag.Unnecessary` dim `if()` branches that did not run in the current configuration.
+- **Dead-branch dimming.** Hint diagnostics with the code `inactive-branch` and `DiagnosticTag.Unnecessary`, and the `inactive` semantic token modifier, dim `if()` branches that did not run in the current configuration.
 - **Workspace references and rename.** `textDocument/references`, `textDocument/prepareRename`, and `textDocument/rename` work across workspace files for targets and aliases, functions and macros (ASCII case-insensitive), and normal, cache, and option variables. A rename of a variable that a function, macro, or block declares changes only that scope.
 - **`compile_commands.json` sync on save.** After you save a listfile, the server writes `<build>/compile_commands.json` from the in-memory configure result, so `clangd` and other C and C++ servers see new sources and flags. The server waits 500 ms after the last save and writes only when the evaluation is valid and the content changed.
 - **`.cmake.in` templates.** In `*.cmake.in` files, the server replaces `@NAME@` placeholders at command position (for example `@PACKAGE_INIT@`) with spaces of the same length before it parses. Thus diagnostics and positions stay correct.

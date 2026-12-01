@@ -52,7 +52,7 @@ Because generator expressions such as `$<TARGET_PROPERTY:...>` query transitive 
 
 ## Workspace crate map
 
-The "Depends on" column lists workspace crates only. See [ADR-001 through ADR-057](ADR.md) for the design decisions.
+The "Depends on" column lists workspace crates only. See [ADR-001 through ADR-062](ADR.md) for the design decisions.
 
 ### Foundation and language
 
@@ -104,13 +104,13 @@ The "Depends on" column lists workspace crates only. See [ADR-001 through ADR-05
 | Crate | Responsibility | Depends on |
 | --- | --- | --- |
 | `wefti-buildinfo` | Bounded readers and 6-section comparator for File API replies, `CMakeCache.txt`, `compile_commands.json`, and find traces, never invoking `cmake` (ADR-043) | `base`, `host`, `json` |
-| `wefti-language-tools` | `.wefti.toml` configuration loader, bounded file discovery, lossless formatter (`wefti fmt`), and 8-rule static linter (`wefti lint`) (ADR-044) | `base`, `diag`, `expr`, `host`, `json`, `syntax` |
+| `wefti-language-tools` | `.wefti.toml` configuration loader, bounded file discovery, lossless formatter (`wefti fmt`), and 12-rule static linter with autofix (`wefti lint --fix`) (ADR-044 and ADR-060) | `base`, `diag`, `expr`, `host`, `json`, `syntax` |
 | `wefti-ccmake` | Terminal cache editor (`ccmake`) for macOS, Linux, and Windows (ADR-040 and ADR-049) | `base`, `model` |
 | `wefti-dap` | CMake 4.5.1 `--debugger` Debug Adapter Protocol server over Unix domain sockets and Windows named pipes with bounded frames (ADR-041 and ADR-050) | `base`, `diag`, `eval`, `host`, `json`, `model` |
-| `wefti-cli` | Multi-call `wefti` binary dispatching `cmake`, `ccmake`, `ctest`, `cpack`, `wefti-lsp`, and native subcommands (`explain`, `diff-config`, `fmt`, `lint`, `verify`, `doctor`, `cache`, `preset`) | `api`, `archive`, `base`, `buildinfo`, `ccmake`, `commands`, `cpack`, `ctest`, `dap`, `diag`, `eval`, `gen-common`, `gen-make`, `gen-ninja`, `gen-vs` (Windows or `vs-cross`), `gen-xcode` (macOS or `xcode-cross`), `genex`, `host`, `instrument`, `json`, `language-tools`, `lsp`, `model`, `presets`, `resolve`, `store`, `syntax`, `tool-e` |
+| `wefti-cli` | Multi-call `wefti` binary dispatching `cmake`, `ccmake`, `ctest`, `cpack`, `wefti-lsp`, and native subcommands (`explain`, `diff-config`, `fmt`, `lint`, `unused`, `graph`, `verify`, `doctor`, `cache`, `preset`) | `api`, `archive`, `base`, `buildinfo`, `ccmake`, `commands`, `cpack`, `ctest`, `dap`, `diag`, `eval`, `gen-common`, `gen-make`, `gen-ninja`, `gen-vs` (Windows or `vs-cross`), `gen-xcode` (macOS or `xcode-cross`), `genex`, `host`, `instrument`, `json`, `language-tools`, `lsp`, `model`, `presets`, `resolve`, `store`, `syntax`, `tool-e` |
 | `wefti-shim` | Tiny dependency-free safe-Rust Windows launcher shim forwarding `cmake.exe`, `ctest.exe`, `cpack.exe`, `ccmake.exe`, and `wefti-lsp.exe` to sibling `wefti.exe` (ADR-048) | none |
-| `wefti-api` | In-process `run_configure`, workspace index, provenance, and `explain` queries, compiling to WebAssembly with `--no-default-features` (ADR-023, ADR-024) | `base`, `commands`, `diag`, `eval`, `genex`, `host`, `json`, `model`, `resolve`, `syntax` |
-| `wefti-lsp` | CMake LSP server sharing `wefti-language-tools` formatting and 8 lint rules plus optional `eval` snapshot hover and `stdio` binary | `api` (opt), `base`, `diag`, `genex` (opt), `host`, `json`, `language-tools`, `model` (opt), `resolve` (opt), `syntax` |
+| `wefti-api` | In-process `run_configure`, workspace index, provenance, `explain` queries, and `unused` and `graph` analysis, compiling to WebAssembly with `--no-default-features` (ADR-023, ADR-024, and ADR-061) | `base`, `commands`, `diag`, `eval`, `genex`, `host`, `json`, `model`, `resolve`, `syntax` |
+| `wefti-lsp` | CMake LSP server sharing `wefti-language-tools` formatting, 12 lint rules, and autofix quick fixes, with workspace references and rename, an optional `eval` snapshot for hover provenance, inactive branch dimming, and `compile_commands.json` sync on save, and a `stdio` binary (ADR-060) | `api` (opt), `base`, `diag`, `gen-common` (opt), `genex` (opt), `host`, `json`, `language-tools`, `model` (opt), `presets` (opt), `resolve` (opt), `syntax` |
 | `wefti-wasm` | Browser playground WASI runtime on `PureHost`, built into `site/wasm/` with no `unsafe` and no `wasm-bindgen` | `api`, `base`, `diag`, `gen-common`, `gen-ninja`, `host`, `json`, `model`, `presets`, `resolve` |
 | `wefti-harness` | Isolated differential harness (`wefti-harness`) and sibling `wefti-verify` companion binary, linking no configure or generator engine crate (ADR-045) | `base`, `buildinfo`, `host`, `json`, `presets` |
 | `wefti-fuzz` | Safe-Rust seeded generative fuzzer covering 14 parsers, never linked into `wefti` (ADR-016) | `archive`, `base`, `cps`, `diag`, `expr`, `fortran`, `genex`, `host`, `json`, `presets`, `regex`, `store`, `syntax` |

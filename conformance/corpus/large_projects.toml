@@ -10,8 +10,11 @@ name = "duckdb"
 repository = "duckdb/duckdb"
 version = "v1.3.2"
 commit = "0b83e5d2f68bc02dfefde74b846bd039f078affa"
+# DuckDB 1.3.2 requires its default unity build on Linux GNU ld so libduckdb_static.a
+# resolves EncryptionState for libduckdb_mbedtls.a when linking the shell executable
+# under both CMake 4.5.1 and Wefti.
 configure_args = [
-    "-DBUILD_UNITTESTS=ON", "-DBUILD_SHELL=ON", "-DDISABLE_UNITY=ON",
+    "-DBUILD_UNITTESTS=ON", "-DBUILD_SHELL=ON",
     "-DOVERRIDE_GIT_DESCRIBE=v1.3.2-0-g0b83e5d2f6",
 ]
 l1 = true

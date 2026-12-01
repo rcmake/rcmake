@@ -31,12 +31,17 @@ Use this index to find guides, flag references, architecture notes, and verifica
   - [`wefti explain`](TOOLING.md#provenance-and-inspection-with-wefti-explain) for flags, definitions, includes, dependency paths, `find_package`, and generator expressions
   - [`wefti preset show`](TOOLING.md#inspect-presets-and-unused-definitions) for resolved preset values
   - [`wefti diff-config`](TOOLING.md#build-tree-comparison-with-wefti-diff-config) for build directory, preset, and portable snapshot comparison
-  - [`wefti fmt` and `wefti lint`](TOOLING.md#lossless-formatting-and-static-linting) for lossless formatting, 8 lint rules, and `.wefti.toml`
+  - [`wefti unused`](TOOLING.md#unused-packages-links-and-variables-with-wefti-unused) for unused packages, duplicate links, and unused variables
+  - [`wefti graph`](TOOLING.md#target-dependency-graphs-with-wefti-graph) for target dependency trees, DOT, Mermaid, cycles, and `PUBLIC` link bloat
+  - [`wefti fmt` and `wefti lint`](TOOLING.md#lossless-formatting-and-static-linting) for lossless formatting, 12 lint rules with `--fix`, and `.wefti.toml`
   - [`wefti verify`](TOOLING.md#side-by-side-parity-checks-with-wefti-verify) for isolated parity checks with `wefti-verify`
   - [Multi-configuration compile databases](TOOLING.md#multi-configuration-compile-databases)
   - [`ccmake` and `--debugger` DAP server](TOOLING.md#interactive-cache-editor-and-dap-debugger)
   - [Profiling, hermetic audits, and FetchContent lockfiles](TOOLING.md#profiling-hermetic-audits-fetchcontent-lockfiles-and-diagnostics)
-- [Language server setup](../crates/wefti-lsp/README.md). Editor guides for VS Code, Neovim, Helix, Zed, Emacs, and CLion.
+  - [Install channels and release targets](TOOLING.md#install-channels-and-release-targets) for the six release archives and package managers
+- [Language server setup](../crates/wefti-lsp/README.md). Editor guides for VS Code, Neovim, Helix, Zed, Emacs, and CLion, and the `[lsp]` settings.
+- [VS Code extension](../editors/vscode/README.md) and [Zed extension](../editors/zed/README.md). First-party editor extensions for `wefti-lsp` and the `wefti` debugger.
+- [Package managers](../packaging/README.md). Homebrew, Scoop, WinGet, Nix, and `cargo-binstall`.
 - [Embedded Rust and WebAssembly API](../crates/wefti-api/README.md). Embed configure and `explain` inside your own Rust program.
 
 ## Compatibility and caching
@@ -61,7 +66,7 @@ Use this index to find guides, flag references, architecture notes, and verifica
   - [The `Host` abstraction](ARCHITECTURE.md#the-host-abstraction)
   - [CMake 4.5.1 invariants](ARCHITECTURE.md#cmake-451-invariants)
   - [Native stack use](ARCHITECTURE.md#native-stack-use)
-- [Architecture decision records](ADR.md). 57 ADRs documenting storage, generators, host isolation, replay checkpoints, `ccmake`, DAP, Windows launcher shims, and native tooling.
+- [Architecture decision records](ADR.md). 62 ADRs documenting storage, generators, host isolation, replay checkpoints, `ccmake`, DAP, Windows launcher shims, native tooling, and the `wefti` rename.
 - [Prior art and dependency licence log](PRIOR_ART.md). Vendored CMake 4.5.1 assets, direct Rust dependencies, archive codecs, and Windows libraries.
   - [Vendored third-party assets](PRIOR_ART.md#vendored-third-party-assets)
   - [Direct third-party dependencies](PRIOR_ART.md#direct-third-party-dependencies)

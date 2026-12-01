@@ -70,7 +70,17 @@ download() {
     fi
   fi
   printf 'Download %s.\n' "$name" >&2
-  curl -fsSL --retry 3 --connect-timeout 20 --max-time 600 "$base_url/$name" -o "$work/$name"
+  local attempt
+  for attempt in 1 2 3; do
+    if curl -fsSL --retry 3 --connect-timeout 20 --max-time 300 "$base_url/$name" -o "$work/$name"; then
+      break
+    fi
+    if [[ "$attempt" -eq 3 ]]; then
+      printf 'Download of %s failed.\n' "$name" >&2
+      exit 1
+    fi
+    sleep $((attempt * 5))
+  done
   actual="$(sha256 "$work/$name")"
   if [[ "${actual%% *}" != "$hash" ]]; then
     printf 'SHA-256 mismatch for %s.\n' "$name" >&2

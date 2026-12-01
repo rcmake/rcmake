@@ -71,6 +71,9 @@ _wefti_explain() {
     '-B+[Read CMakeCache.txt from this build directory]:build directory:_directories' \
     '--target=[Look up a target or alias (or consumer target in eval mode)]::target:' \
     '--var[Look up a variable]' \
+    '--targets[List project targets with type and source directory]' \
+    '--all[Include imported, utility, and synthetic targets with --targets]' \
+    '-S+[Source directory for --targets]:source directory:_directories' \
     '--config=[Select a target configuration]:configuration:_wefti_configs' \
     '--filter=[Select an exact target value or compiler flag]:value:' \
     '--flag=[Show where a compile or link flag comes from]:flag:' \
@@ -98,6 +101,17 @@ _wefti_explain() {
     '2:package name:'
 }
 
+_wefti_preset() {
+  _arguments -s -S \
+    '--kind=[Select one preset category]:kind:(configure build test package workflow)' \
+    '-S+[Read presets from this source directory]:source directory:_directories' \
+    '--json[Write one JSON report to standard output]' \
+    '--show-secrets[Show sensitive environment and cache values]' \
+    '(-h --help)'{-h,--help}'[Show preset help]' \
+    '1:action:((show\:"Show a resolved preset"))' \
+    '2:preset name:'
+}
+
 _wefti_diff_config() {
   _arguments -s -S \
     '*--preset=[Use binary directory of a configure preset]:preset:' \
@@ -107,11 +121,14 @@ _wefti_diff_config() {
     '--only=[Compare only these comma-separated sections]:sections:_values -s , section targets compile link toolchain packages cache' \
     '--cache=[Cache entries to compare]:set:(key all none)' \
     '--no-normalize[Keep absolute paths without root normalization]' \
+    '--portable[Replace build, source, and home roots (default)]' \
+    '--raw-paths[Keep absolute paths (same as --no-normalize)]' \
+    '--save=[Save a portable snapshot of one build directory]:snapshot file:_files' \
     '--prepare[Create File API query files in each directory and exit]' \
     '--json[Write one JSON report to standard output]' \
     '--color=[Set terminal color]:mode:(auto always never)' \
     '(-h --help)'{-h,--help}'[Show diff-config help]' \
-    '*:build directory:_directories'
+    '*:build directory or snapshot:_files'
 }
 
 _wefti_fmt() {
@@ -126,11 +143,46 @@ _wefti_fmt() {
 
 _wefti_lint() {
   _arguments -s -S \
-    '--sarif[Emit SARIF 2.1.0 JSON to standard output]' \
+    '(--dry-run --diff)--fix[Apply safe automatic fixes in place]' \
+    '--unsafe-fixes[Also apply fixes that can change behavior]' \
+    '(--fix --diff)--dry-run[Count the fixes without writing files]' \
+    '(--fix --dry-run --sarif)--diff[Print the fixes as a unified diff]' \
+    '(--diff)--sarif[Emit SARIF 2.1.0 JSON to standard output]' \
     '--list-rules[List all built-in lint rules and default severities]' \
     '--deny-warnings[Exit with status 1 on warning findings]' \
     '(-h --help)'{-h,--help}'[Show lint help]' \
     '*:path:_files'
+}
+
+_wefti_unused() {
+  _arguments -s -S \
+    '-B+[Read CMakeCache.txt from this build directory]:build directory:_directories' \
+    '-S+[Source directory when the build directory has no cache]:source directory:_directories' \
+    '--only=[Report only these comma-separated groups]:groups:_values -s , group packages links vars' \
+    '--include-optional[Also report optional packages that were not found]' \
+    '(--sarif)--json[Write one JSON report to standard output]' \
+    '(--json)--sarif[Write a SARIF 2.1.0 log to standard output]' \
+    '--deny[Exit with status 1 when there are findings]' \
+    '--color=-[Set terminal color]:mode:(auto always never)' \
+    '(-h --help)'{-h,--help}'[Show unused help]'
+}
+
+_wefti_graph() {
+  _arguments -s -S \
+    '-B+[Read CMakeCache.txt from this build directory]:build directory:_directories' \
+    '-S+[Source directory when the build directory has no cache]:source directory:_directories' \
+    '--target=[Show this target and its dependencies]:target:' \
+    '--reverse[Show the targets that depend on --target]' \
+    '--format=[Select the output format]:format:(tree dot mermaid json)' \
+    '--config=[Show the dependencies of this configuration]:configuration:_wefti_configs' \
+    '--no-external[Omit IMPORTED targets and external libraries]' \
+    '--highlight-public-bloat[Mark PUBLIC links that could be PRIVATE]' \
+    '--check-headers[Also read public headers to check PUBLIC links]' \
+    '--cycles-only[Show only the targets of dependency cycles]' \
+    '--depth=[Show at most N levels of dependencies]:levels:' \
+    '-o+[Write the output to this file]:output file:_files' \
+    '--color=-[Set terminal color]:mode:(auto always never)' \
+    '(-h --help)'{-h,--help}'[Show graph help]'
 }
 
 _wefti_verify() {
@@ -374,6 +426,12 @@ _wefti() {
         _wefti_explain
         return
         ;;
+      preset)
+        shift words
+        (( CURRENT-- ))
+        _wefti_preset
+        return
+        ;;
       diff-config)
         shift words
         (( CURRENT-- ))
@@ -390,6 +448,18 @@ _wefti() {
         shift words
         (( CURRENT-- ))
         _wefti_lint
+        return
+        ;;
+      unused)
+        shift words
+        (( CURRENT-- ))
+        _wefti_unused
+        return
+        ;;
+      graph)
+        shift words
+        (( CURRENT-- ))
+        _wefti_graph
         return
         ;;
       verify)
@@ -520,8 +590,8 @@ _wefti() {
     '--debug-find[Enable debug output for find commands]' \
     '*--debug-find-pkg=[Limit debug-find to packages]:packages:' \
     '*--debug-find-var=[Limit debug-find to result variables]:variables:' \
-    '--debugger[Enable the Debug Adapter Protocol server (Unix)]' \
-    '--debugger-pipe=[Unix domain socket path for the debugger]:socket path:_files' \
+    '--debugger[Enable the Debug Adapter Protocol server]' \
+    '--debugger-pipe=[Socket or named pipe path for the debugger]:socket path:_files' \
     '--debugger-dap-log=[Write DAP traffic log to file]:log file:_files' \
     '--trace[Put cmake in trace mode]' \
     '--trace-expand[Trace mode with variable expansion]' \
@@ -562,7 +632,7 @@ _wefti() {
     '--help-variable[Print help for one variable]:variable:' \
     '--help-variable-list[List variables with help available]::file:_files' \
     '--help-variables[Print cmake-variables manual]::file:_files' \
-    '1:subcommand or path:((explain\:"Explain targets, variables, find_package, or genex" diff-config\:"Compare two configured build directories" fmt\:"Losslessly format CMake listfiles" lint\:"Run static lint rules on CMake listfiles" verify\:"Verify configure parity against CMake 4.5.1" doctor\:"Inspect tools, probe cache, and build drift" cache\:"Manage the compiler probe cache" ccmake\:"Start the interactive cache editor TUI" ctest\:"Run the bundled CTest driver" cpack\:"Run the bundled CPack driver" lsp\:"Start the CMake language server over stdio"))' \
+    '1:subcommand or path:((explain\:"Explain targets, variables, find_package, or genex" preset\:"Show a resolved preset" diff-config\:"Compare two configured build directories" fmt\:"Losslessly format CMake listfiles" lint\:"Run static lint rules on CMake listfiles" unused\:"Find unused packages, links, and variables" graph\:"Show the target dependency graph" verify\:"Verify configure parity against CMake 4.5.1" doctor\:"Inspect tools, probe cache, and build drift" cache\:"Manage the compiler probe cache" ccmake\:"Start the interactive cache editor TUI" ctest\:"Run the bundled CTest driver" cpack\:"Run the bundled CPack driver" lsp\:"Start the CMake language server over stdio"))' \
     '*:path:_directories'
 }
 

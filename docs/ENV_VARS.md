@@ -24,6 +24,14 @@
 | `WEFTI_PROBE_JOBS` | Request a positive integer number of concurrent probe jobs including the foreground job (`1` runs serially). Defaults to the smaller of 4 and logical CPUs, capped at logical CPUs, 32, and available memory (reserving 2 GiB for configure plus 1 GiB per job, or 1 job if RAM size is unknown). |
 | `WEFTI_NO_INCREMENTAL` | Set to `1` to disable incremental configure replay. |
 | `WEFTI_REPLAY_SETUP` | Set to `0` to disable incremental replay when toolchain files, configure presets, `-C` scripts, or `PreLoad.cmake` are active. By default (`0.2.0` and later), setup checkpoints allow sound replay with those inputs. |
+| `WEFTI_SKIP_GENERATION` | Set to `0` to always run the full Ninja generation. By default, a native warm configure skips the generation when its inputs did not change. See [Ninja generation skip](CACHING.md#ninja-generation-skip). |
+| `WEFTI_REPLAY` | Set to `0` to prevent the Ninja generation skip. |
+| `WEFTI_REPLAY_EXPLAIN` | Set to `1` to print a summary on stderr at the end of an incremental configure. The summary counts the replay units that had to run live (opaque units), with the unit count and live time for each reason. |
+| `WEFTI_REPLAY_SHADOW` | Set to `1` to run each replay unit live and compare its effects with the record. A difference fails the configure with an error that names the unit. Use this mode to check replay soundness. It is slower than a normal configure. |
+| `WEFTI_NO_PLATFORM_QUERIES` | Set to `1` to turn off the reuse of recorded platform tool queries during a native configure. |
+| `WEFTI_NO_PRELUDE_CACHE`, `WEFTI_NO_PRELUDE_REUSE` | Set either variable to `1` to turn off the in-session snapshot of the `project()` setup that `try_compile` checks share when the probe cache is off. |
+| `WEFTI_INCREMENTAL_NINJA` | Set to `1` to turn on the experimental per-target Ninja fragment cache for single-configuration `Ninja` builds. It also turns off the Ninja generation skip. |
+| `WEFTI_VERIFY_INCREMENTAL_GEN` | Set to `1` to turn on the Ninja fragment cache, render every target a second time, and fail when the two `build.ninja` results differ. |
 
 An invalid probe cache mode turns the probe cache off, and an invalid job count falls back to the default, printing a warning in native mode.
 
@@ -101,11 +109,13 @@ The core `wefti` binary never reads `WEFTI_ORACLE_CMAKE` or executes upstream `c
 | Variable | Effect |
 | --- | --- |
 | `WEFTI_CTEST_SCRIPT_DEPTH` | Internal nesting counter passed to child CTest script processes (cap 32). Leave unset for normal runs. |
-| `WEFTI_MEASURE_REPLAY` | Set to `1` to record executed and replayed listfiles in `CMakeFiles/wefti/replay-result.v1.json` after a native configure. |
+| `WEFTI_MEASURE_REPLAY` | Set to `1` to record executed and replayed listfiles in `CMakeFiles/wefti/replay-result.v1.json` after a native configure. It also writes `CMakeFiles/wefti/f0-result.v1.json` with the Ninja generation skip decision and its reason, and `CMakeFiles/wefti/f3-result.v1.json` for the Ninja fragment cache. |
 | `WEFTI_MEASURE_PROBE_INTERVALS` | Set to `1` to log verified speculative probe timing intervals to `CMakeFiles/wefti-probe-intervals.txt`. |
+| `WEFTI_MEASURE_PRELUDE`, `WEFTI_MEASURE_MEMO`, `WEFTI_PROBE_STATS` | Set to `1` to print counters for the `try_compile` setup snapshot, the host file digest memo, or probe admission decisions. |
+| `WEFTI_PROBE_PURITY_LOG` | Write a log of probe purity checks to this path. A relative path resolves from the invocation directory. |
 | `WEFTI_MEASURE_ENTRY`, `WEFTI_MEASURE_ARM`, `WEFTI_MEASURE_CHECKPOINT` | Interruption-test hooks that pause a numbered cache entry publication for up to 60 seconds behind an arm file and checkpoint symlink. |
 | `WEFTI_FUZZ_SCALE` | Multiply random CLI integration test case count (default 1, clamped 1 to 100). |
 | `WEFTI_ARCHIVE_INTEROP_CMAKE`, `WEFTI_CTEST_COMPARISON`, `WEFTI_NINJA_TEST_CMAKE`, `WEFTI_TEST_EXECUTABLE`, `WEFTI_TEST_REFERENCE_CMAKE`, `WEFTI_TEST_REFERENCE_CPACK` | Optional reference executables used only by ignored or optional Rust integration tests. |
 | `WEFTI_TEST_INDEX_LOCK_BUILD`, `WEFTI_VS_TEST_OUTPUT` | Internal test paths for instrumentation index locking and Visual Studio fixture output. |
 
-Internal unit tests also read fixture-scoped variables (`WEFTI_HOST_CONFORMANCE`, `WEFTI_HIDDEN`, `WEFTI_VALUE`, `WEFTI_TEST_UNDECLARED`, `WEFTI_VAR_TEST`, and `WEFTI_M6_*` wrapper logs).
+Internal unit tests also read fixture-scoped variables (`WEFTI_HOST_CONFORMANCE`, `WEFTI_HIDDEN`, `WEFTI_VALUE`, `WEFTI_TEST_UNDECLARED`, `WEFTI_VAR_TEST`, `WEFTI_TEST_EPOCH`, `WEFTI_TEST_UNSET`, `WEFTI_FETCH_LOCK_MODE`, `WEFTI_PROBE_LOG`, `WEFTI_RECEIPT_TEST`, `WEFTI_SHADOW`, `WEFTI_WINPROC_TEST_HELPER`, and `WEFTI_M6_*` wrapper logs). `WEFTI_OPEN_PATH` is an internal variable that passes a file path to a child PowerShell process. Names such as `WEFTI_HERMETIC_ENV` and `WEFTI_HERMETIC_READ` are hermetic diagnostic codes, not environment variables.

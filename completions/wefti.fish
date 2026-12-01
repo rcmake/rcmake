@@ -22,7 +22,7 @@ end
 
 function __wefti_is_configure
     set -l mode (__wefti_first_arg)
-    not contains -- "$mode" explain diff-config fmt lint verify doctor cache ccmake ctest cpack lsp --build --install --open --workflow -E
+    not contains -- "$mode" explain preset diff-config fmt lint unused graph verify doctor cache ccmake ctest cpack lsp --build --install --open --workflow -E
 end
 
 function __wefti_needs_subcommand
@@ -46,6 +46,9 @@ complete -c wefti -n '__wefti_needs_second_token explain' -f -a why-not -d "Expl
 complete -c wefti -n '__wefti_in_mode explain' -s B -r -a '(__fish_complete_directories)' -d "Read CMakeCache.txt from build directory"
 complete -c wefti -n '__wefti_in_mode explain' -l target -d "Look up a target or alias (or consumer target with --eval)"
 complete -c wefti -n '__wefti_in_mode explain' -l var -d "Look up a variable"
+complete -c wefti -n '__wefti_in_mode explain' -l targets -d "List project targets with type and source directory"
+complete -c wefti -n '__wefti_in_mode explain' -l all -d "Include imported, utility, and synthetic targets"
+complete -c wefti -n '__wefti_in_mode explain' -s S -r -a '(__fish_complete_directories)' -d "Source directory for --targets"
 complete -c wefti -n '__wefti_in_mode explain' -l config -x -a "Debug Release RelWithDebInfo MinSizeRel" -d "Select a target configuration"
 complete -c wefti -n '__wefti_in_mode explain' -l filter -x -d "Filter by target value or compiler flag"
 complete -c wefti -n '__wefti_in_mode explain' -l flag -x -d "Show where a compile or link flag comes from"
@@ -70,6 +73,15 @@ complete -c wefti -n '__wefti_in_mode explain' -l verbose -d "Show full values a
 complete -c wefti -n '__wefti_in_mode explain' -l color -x -a "auto always never" -d "Set terminal color mode"
 complete -c wefti -n '__wefti_in_mode explain' -s h -l help -d "Show explain help"
 
+# Subcommand: preset
+complete -c wefti -n __wefti_needs_subcommand -f -a preset -d "Show a resolved preset"
+complete -c wefti -n '__wefti_needs_second_token preset' -f -a show -d "Show a resolved preset"
+complete -c wefti -n '__wefti_in_mode preset' -l kind -x -a "configure build test package workflow" -d "Select one preset category"
+complete -c wefti -n '__wefti_in_mode preset' -s S -r -a '(__fish_complete_directories)' -d "Read presets from source directory"
+complete -c wefti -n '__wefti_in_mode preset' -l json -d "Write JSON report to stdout"
+complete -c wefti -n '__wefti_in_mode preset' -l show-secrets -d "Show sensitive environment and cache values"
+complete -c wefti -n '__wefti_in_mode preset' -s h -l help -d "Show preset help"
+
 # Subcommand: diff-config
 complete -c wefti -n __wefti_needs_subcommand -f -a diff-config -d "Compare two configured build directories"
 complete -c wefti -n '__wefti_in_mode diff-config' -l preset -x -d "Use binary directory of a configure preset"
@@ -79,6 +91,9 @@ complete -c wefti -n '__wefti_in_mode diff-config' -l target -x -d "Compare only
 complete -c wefti -n '__wefti_in_mode diff-config' -l only -x -a "targets compile link toolchain packages cache" -d "Compare only these comma-separated sections"
 complete -c wefti -n '__wefti_in_mode diff-config' -l cache -x -a "key all none" -d "Cache entries to compare"
 complete -c wefti -n '__wefti_in_mode diff-config' -l no-normalize -d "Keep absolute paths without root normalization"
+complete -c wefti -n '__wefti_in_mode diff-config' -l portable -d "Replace build, source, and home roots (default)"
+complete -c wefti -n '__wefti_in_mode diff-config' -l raw-paths -d "Keep absolute paths (same as --no-normalize)"
+complete -c wefti -n '__wefti_in_mode diff-config' -l save -r -F -d "Save a portable snapshot of one build directory"
 complete -c wefti -n '__wefti_in_mode diff-config' -l prepare -d "Create File API query files in each directory"
 complete -c wefti -n '__wefti_in_mode diff-config' -l json -d "Write JSON report to stdout"
 complete -c wefti -n '__wefti_in_mode diff-config' -l color -x -a "auto always never" -d "Set terminal color mode"
@@ -94,10 +109,43 @@ complete -c wefti -n '__wefti_in_mode fmt' -s h -l help -d "Show fmt help"
 
 # Subcommand: lint
 complete -c wefti -n __wefti_needs_subcommand -f -a lint -d "Run static lint rules on CMake listfiles"
+complete -c wefti -n '__wefti_in_mode lint' -l fix -d "Apply safe automatic fixes in place"
+complete -c wefti -n '__wefti_in_mode lint' -l unsafe-fixes -d "Also apply fixes that can change behavior"
+complete -c wefti -n '__wefti_in_mode lint' -l dry-run -d "Count the fixes without writing files"
+complete -c wefti -n '__wefti_in_mode lint' -l diff -d "Print the fixes as a unified diff"
 complete -c wefti -n '__wefti_in_mode lint' -l sarif -d "Emit SARIF 2.1.0 JSON to stdout"
 complete -c wefti -n '__wefti_in_mode lint' -l list-rules -d "List all built-in lint rules and default severities"
 complete -c wefti -n '__wefti_in_mode lint' -l deny-warnings -d "Treat warning findings as failures (exit 1)"
 complete -c wefti -n '__wefti_in_mode lint' -s h -l help -d "Show lint help"
+
+# Subcommand: unused
+complete -c wefti -n __wefti_needs_subcommand -f -a unused -d "Find unused packages, links, and variables"
+complete -c wefti -n '__wefti_in_mode unused' -s B -r -a '(__fish_complete_directories)' -d "Read CMakeCache.txt from build directory"
+complete -c wefti -n '__wefti_in_mode unused' -s S -r -a '(__fish_complete_directories)' -d "Source directory when there is no cache"
+complete -c wefti -n '__wefti_in_mode unused' -l only -x -a "packages links vars" -d "Report only these comma-separated groups"
+complete -c wefti -n '__wefti_in_mode unused' -l include-optional -d "Also report optional packages that were not found"
+complete -c wefti -n '__wefti_in_mode unused' -l json -d "Write JSON report to stdout"
+complete -c wefti -n '__wefti_in_mode unused' -l sarif -d "Write SARIF 2.1.0 log to stdout"
+complete -c wefti -n '__wefti_in_mode unused' -l deny -d "Exit with status 1 when there are findings"
+complete -c wefti -n '__wefti_in_mode unused' -l color -f -a "auto always never" -d "Set terminal color mode (--color=<mode>)"
+complete -c wefti -n '__wefti_in_mode unused' -s h -l help -d "Show unused help"
+
+# Subcommand: graph
+complete -c wefti -n __wefti_needs_subcommand -f -a graph -d "Show the target dependency graph"
+complete -c wefti -n '__wefti_in_mode graph' -s B -r -a '(__fish_complete_directories)' -d "Read CMakeCache.txt from build directory"
+complete -c wefti -n '__wefti_in_mode graph' -s S -r -a '(__fish_complete_directories)' -d "Source directory when there is no cache"
+complete -c wefti -n '__wefti_in_mode graph' -l target -x -d "Show this target and its dependencies"
+complete -c wefti -n '__wefti_in_mode graph' -l reverse -d "Show the targets that depend on --target"
+complete -c wefti -n '__wefti_in_mode graph' -l format -x -a "tree dot mermaid json" -d "Select the output format"
+complete -c wefti -n '__wefti_in_mode graph' -l config -x -a "Debug Release RelWithDebInfo MinSizeRel" -d "Select a configuration"
+complete -c wefti -n '__wefti_in_mode graph' -l no-external -d "Omit IMPORTED targets and external libraries"
+complete -c wefti -n '__wefti_in_mode graph' -l highlight-public-bloat -d "Mark PUBLIC links that could be PRIVATE"
+complete -c wefti -n '__wefti_in_mode graph' -l check-headers -d "Also read public headers to check PUBLIC links"
+complete -c wefti -n '__wefti_in_mode graph' -l cycles-only -d "Show only the targets of dependency cycles"
+complete -c wefti -n '__wefti_in_mode graph' -l depth -x -d "Show at most N levels of dependencies"
+complete -c wefti -n '__wefti_in_mode graph' -s o -r -F -d "Write the output to a file"
+complete -c wefti -n '__wefti_in_mode graph' -l color -f -a "auto always never" -d "Set terminal color mode (--color=<mode>)"
+complete -c wefti -n '__wefti_in_mode graph' -s h -l help -d "Show graph help"
 
 # Subcommand: verify
 complete -c wefti -n __wefti_needs_subcommand -f -a verify -d "Verify configure parity against CMake 4.5.1"
@@ -118,7 +166,7 @@ complete -c wefti -n '__wefti_in_mode cache; and test (__wefti_second_arg) = "im
 complete -c wefti -n '__wefti_in_mode cache' -s h -l help -d "Show cache help"
 
 # Subcommand: ccmake
-complete -c wefti -n __wefti_needs_subcommand -f -a ccmake -d "Start the interactive cache editor TUI (Unix)"
+complete -c wefti -n __wefti_needs_subcommand -f -a ccmake -d "Start the interactive cache editor TUI"
 complete -c wefti -n '__wefti_in_mode ccmake' -s S -r -a '(__fish_complete_directories)' -d "Specify source directory"
 complete -c wefti -n '__wefti_in_mode ccmake' -s B -r -a '(__fish_complete_directories)' -d "Specify build directory"
 complete -c wefti -n '__wefti_in_mode ccmake' -s C -r -F -d "Pre-load initial cache script"
@@ -258,8 +306,8 @@ complete -c wefti -n __wefti_is_configure -l debug-output -d "Enable debug outpu
 complete -c wefti -n __wefti_is_configure -l debug-find -d "Enable find command debug output"
 complete -c wefti -n __wefti_is_configure -l debug-find-pkg -x -d "Limit debug-find to packages"
 complete -c wefti -n __wefti_is_configure -l debug-find-var -x -d "Limit debug-find to result variables"
-complete -c wefti -n __wefti_is_configure -l debugger -d "Enable the Debug Adapter Protocol server (Unix)"
-complete -c wefti -n __wefti_is_configure -l debugger-pipe -r -F -d "Unix domain socket path for the debugger"
+complete -c wefti -n __wefti_is_configure -l debugger -d "Enable the Debug Adapter Protocol server"
+complete -c wefti -n __wefti_is_configure -l debugger-pipe -r -F -d "Socket or named pipe path for the debugger"
 complete -c wefti -n __wefti_is_configure -l debugger-dap-log -r -F -d "Write DAP traffic log to file"
 complete -c wefti -n __wefti_is_configure -l trace -d "Enable trace mode"
 complete -c wefti -n __wefti_is_configure -l trace-expand -d "Enable trace mode with variable expansion"

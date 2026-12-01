@@ -6,20 +6,22 @@
 //! examines each length and count against the bytes that remain, so a damaged file
 //! cannot cause a large allocation.
 
+use std::path::PathBuf;
+
 use wefti_base::BString;
 use wefti_base::hash::HashAlgo;
 use wefti_eval::journal::GenerationDomainDigests;
 use wefti_gen_ninja::RerunManifestInfo;
-use wefti_host::Stream;
+use wefti_host::{Stream, path};
 use wefti_model::GeneratorKind;
 
 use super::observe::{Probe, Stamp};
 
 /// The first bytes of the file.
-const MAGIC: &[u8; 8] = b"RCMKF0\0\n";
+const MAGIC: &[u8; 8] = b"WFTIF0\0\n";
 
 /// The format version.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// The length of the SHA-256 trailer.
 const DIGEST_LEN: usize = 32;
@@ -37,6 +39,21 @@ pub(super) fn list_for<T>(count: usize) -> Vec<T> {
     Vec::with_capacity(count.min(MAX_PREALLOCATED_ITEMS))
 }
 
+/// Per-request `file(GENERATE)` metadata for sound `FileGenerateOnly` skips.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FilegenRequestRecord {
+    /// Digest of structural fields: `DIRECTORY`, `CMP0070`, `CMP0189`, `ARG0`,
+    /// `ARG1`, `CONDITION`, and `TARGET`.
+    pub(super) structural: [u8; 32],
+    /// Digest of all ledger fields for this request plus any `INPUT` file content.
+    pub(super) full: [u8; 32],
+    /// Whether this request can be re-evaluated in isolation without running target
+    /// resolution or rewriting Ninja manifests.
+    pub(super) partial_eligible: bool,
+    /// Sorted output paths produced by this request during the recorded generation.
+    pub(super) outputs: Vec<PathBuf>,
+}
+
 /// The decoded contents of `generation.v1.bin`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Sidecar {
@@ -44,6 +61,8 @@ pub(super) struct Sidecar {
     pub(super) generator: GeneratorKind,
     /// The digests of the configure state that the generation read.
     pub(super) digests: GenerationDomainDigests,
+    /// Per-request `file(GENERATE)` digests and recorded output paths.
+    pub(super) filegen_requests: Vec<FilegenRequestRecord>,
     /// The digest of the diagnostic presentation settings.
     pub(super) presentation: [u8; 32],
     /// The rerun edge data of the generated manifests.
@@ -94,6 +113,16 @@ pub(super) fn encode(sidecar: &Sidecar) -> Option<Vec<u8>> {
         digests.generator_volatile,
     ] {
         out.u8(u8::from(flag));
+    }
+    out.len(sidecar.filegen_requests.len())?;
+    for req in &sidecar.filegen_requests {
+        out.0.extend_from_slice(&req.structural);
+        out.0.extend_from_slice(&req.full);
+        out.u8(u8::from(req.partial_eligible));
+        out.len(req.outputs.len())?;
+        for file in &req.outputs {
+            out.bytes(&path::from_native(file))?;
+        }
     }
     out.0.extend_from_slice(&sidecar.presentation);
     let rerun = &sidecar.rerun;
@@ -153,6 +182,24 @@ pub(super) fn decode(data: &[u8]) -> Result<Sidecar, &'static str> {
         filegen_volatile: input.bool()?,
         generator_volatile: input.bool()?,
     };
+    let req_count = input.count()?;
+    let mut filegen_requests = list_for(req_count);
+    for _ in 0..req_count {
+        let structural = input.digest()?;
+        let full = input.digest()?;
+        let partial_eligible = input.bool()?;
+        let out_count = input.count()?;
+        let mut outputs = list_for(out_count);
+        for _ in 0..out_count {
+            outputs.push(path::to_native(input.bytes()?));
+        }
+        filegen_requests.push(FilegenRequestRecord {
+            structural,
+            full,
+            partial_eligible,
+            outputs,
+        });
+    }
     let presentation = input.digest()?;
     let mut lists = [Vec::new(), Vec::new(), Vec::new()];
     for list in &mut lists {
@@ -190,6 +237,7 @@ pub(super) fn decode(data: &[u8]) -> Result<Sidecar, &'static str> {
     Ok(Sidecar {
         generator,
         digests,
+        filegen_requests,
         presentation,
         rerun,
         stamps,

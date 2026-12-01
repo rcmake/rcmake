@@ -49,7 +49,7 @@ pub use effects::{CacheRecord, CommandRecord, DeferRecord, UnitEffect, WriteKind
 #[cfg(feature = "replay")]
 pub use frame::{EncodeError, EncodeJson, JsonSink, ObjectWriter};
 #[cfg(feature = "replay")]
-pub use generation::{GenerationDomainDigests, GenerationSkipDecision};
+pub use generation::{GenerationDomainDigests, GenerationSkipDecision, MAX_FILEGEN_REQUESTS};
 #[cfg(feature = "replay")]
 pub use inputs::{ReplaySetupInputs, resolve_setup_file};
 #[cfg(feature = "replay")]

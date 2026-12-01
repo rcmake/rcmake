@@ -1,6 +1,6 @@
 # Caching, replay, and drift detection
 
-In native mode, `wefti` accelerates repeated configures and catches stale build trees using three connected mechanisms. Compatibility tools (`cmake`, `ccmake`, `ctest`, `cpack`) and `WEFTI_ORACLE_MODE=1` disable all three and match CMake 4.5.1 directly.
+In native mode, `wefti` accelerates repeated configures and catches stale build trees with four connected mechanisms. Compatibility tools (`cmake`, `ccmake`, `ctest`, `cpack`) and `WEFTI_ORACLE_MODE=1` disable all four and match CMake 4.5.1 directly.
 
 ## Contents
 
@@ -9,6 +9,7 @@ In native mode, `wefti` accelerates repeated configures and catches stale build 
   - [Import](#import)
   - [CI recipe with `actions/cache`](#ci-recipe-with-actionscache)
 - [Incremental configure replay](#incremental-configure-replay)
+- [Ninja generation skip](#ninja-generation-skip)
 - [Drift checks](#drift-checks)
 
 ## Probe cache archives
@@ -127,6 +128,18 @@ When you reconfigure an existing native build tree after editing a file, `wefti`
 Starting in `0.2.0`, incremental replay also works with toolchain files (including `vcpkg`), configure presets, `-C` initial cache scripts, and `PreLoad.cmake`. Setup hooks always execute live on every configure. When each outermost setup span finishes, `wefti` hashes observable interpreter state (effective cache entries, variables, environment reads, and scripted command overrides) into a setup checkpoint and compares it with the previous configure. Any checkpoint mismatch disables replay hits for the rest of that configure while preserving earlier valid hits, and leaf replay invalidates regions if `if(COMMAND ...)` sees a scripted override.
 
 Set `WEFTI_REPLAY_SETUP=0` to disable replay when setup hooks are present, or set `WEFTI_NO_INCREMENTAL=1` to disable replay altogether. See [ENV_VARS.md](ENV_VARS.md#incremental-replay) for every condition that turns replay off.
+
+Two variables help you inspect replay. `WEFTI_REPLAY_EXPLAIN=1` prints a summary on stderr that counts the replay units that ran live, with the live time for each reason. `WEFTI_REPLAY_SHADOW=1` runs each replay unit live and compares the result with the record, and fails the configure if they differ.
+
+## Ninja generation skip
+
+After a warm configure, `wefti` can skip the `Ninja` or `Ninja Multi-Config` generation step when nothing that the generation reads has changed. A full generation that completes writes `CMakeFiles/wefti/generation.v1.bin`. This file records digests of the configure state, the Ninja rerun inputs, and a stamp for each file, directory listing, and environment variable that the generation read. It also records the text that the generation printed.
+
+A later configure skips the generation only when all digests and all stamps match. It then prints the recorded text again and refreshes the manifest times, so the Ninja rerun rule stays correct. Any difference runs the full generation. A failed generation leaves no record.
+
+The skip first occurs on the third configure of a new build tree. The first configure lists the compiler detection modules as rerun inputs, so the second configure always runs the full generation.
+
+These conditions prevent the skip for one configure: `--fresh`, `--graphviz`, `WEFTI_SKIP_GENERATION=0`, `WEFTI_REPLAY=0`, a configure without incremental replay, and a failed replay shadow check. Compatibility mode, `WEFTI_ORACLE_MODE=1`, instrumentation queries, `WEFTI_INCREMENTAL_NINJA=1`, and `WEFTI_VERIFY_INCREMENTAL_GEN=1` turn it off completely. Set `WEFTI_MEASURE_REPLAY=1` to write the decision and its reason to `CMakeFiles/wefti/f0-result.v1.json`.
 
 ## Drift checks
 

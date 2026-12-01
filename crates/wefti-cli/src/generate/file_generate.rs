@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use jiff::{Timestamp, fmt::strtime, tz::TimeZone};
 
@@ -7,8 +9,9 @@ use wefti_diag::{Backtrace, Frame, FrameKind, PolicyStatus, RenderOptions, forma
 use wefti_gen_common::{
     GenError,
     export::{
-        FileGenerateContext, FileGenerateInput, FileGenerateNewline, FileGeneratePermissions,
-        FileGenerateRequest, write_generated_files,
+        EvaluatedGeneratedFile, FileGenerateContext, FileGenerateInput, FileGenerateNewline,
+        FileGeneratePermissions, FileGenerateRequest, commit_generated_files,
+        evaluate_generated_files,
     },
 };
 use wefti_genex::{ConfigId, EvalContext, EvalSite, GenexError, GenexHost, evaluate, parse};
@@ -28,9 +31,26 @@ pub(super) fn write(
     model: &mut ProjectModel,
     result: &GenerationResult,
     host: &dyn Host,
-) -> Result<(), GenError> {
+    observer: Option<&super::skip::Observer<'_>>,
+) -> Result<Vec<(usize, PathBuf)>, GenError> {
     wefti_commands::print_deferred_properties(model, result, host).map_err(GenError::Invalid)?;
-    let generated = generate(model, &result.configs, Some(result), host, false)?;
+    let evaluated = evaluate_requests(
+        model,
+        &result.configs,
+        Some(result),
+        host,
+        false,
+        None,
+        None,
+    )?;
+    if let Some(observer) = observer {
+        observer.set_filegen_commit(true);
+    }
+    let committed = commit_generated_files(&evaluated, host);
+    if let Some(observer) = observer {
+        observer.set_filegen_commit(false);
+    }
+    let generated = committed?;
     for path in generated {
         let bpath = wefti_host::path::from_native(&path);
         let normalized = wefti_base::path_lex::Lexical::new(&bpath).normalize();
@@ -62,21 +82,68 @@ pub(super) fn write(
             ),
         ));
     }
-    Ok(())
+    Ok(evaluated
+        .into_iter()
+        .map(|file| (file.request_index, file.path))
+        .collect())
+}
+
+/// Evaluate and write only `changed` `file(GENERATE)` requests for a sound F0
+/// `FileGenerateOnly` skip.
+///
+/// Returns `Err(())` before touching disk if any changed request uses `TARGET`,
+/// `CMP0070 == Warn`, a target/clock/random/warning genex, fails evaluation, or
+/// resolves to a different set of `(request_index, path)` outputs than recorded.
+pub(super) fn write_subset(
+    model: &ProjectModel,
+    configs: &[ConfigId],
+    host: &dyn Host,
+    changed: &[usize],
+    expected_outputs: &[(usize, PathBuf)],
+) -> Result<Vec<PathBuf>, ()> {
+    if changed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let unsafe_flag = Cell::new(false);
+    let evaluated = evaluate_requests(
+        model,
+        configs,
+        None,
+        host,
+        false,
+        Some(changed),
+        Some(&unsafe_flag),
+    )
+    .map_err(|_| ())?;
+    if unsafe_flag.get() {
+        return Err(());
+    }
+    let mut actual: Vec<(usize, PathBuf)> = Vec::with_capacity(evaluated.len());
+    for file in &evaluated {
+        let &orig_index = changed.get(file.request_index).ok_or(())?;
+        actual.push((orig_index, file.path.clone()));
+    }
+    actual.sort_unstable();
+    if actual != expected_outputs {
+        return Err(());
+    }
+    commit_generated_files(&evaluated, host).map_err(|_| ())
 }
 
 /// Report expression errors when another part of generation has already failed.
 pub(super) fn report_errors(model: &ProjectModel, configs: &[ConfigId], host: &dyn Host) {
-    let _ = generate(model, configs, None, host, true);
+    let _ = evaluate_requests(model, configs, None, host, true, None, None);
 }
 
-fn generate(
+fn evaluate_requests(
     model: &ProjectModel,
     configs: &[ConfigId],
     result: Option<&GenerationResult>,
     host: &dyn Host,
     diagnostics_only: bool,
-) -> Result<Vec<std::path::PathBuf>, GenError> {
+    subset: Option<&[usize]>,
+    unsafe_for_partial: Option<&Cell<bool>>,
+) -> Result<Vec<EvaluatedGeneratedFile>, GenError> {
     let props = &model.global.props;
     let Some(count) = props.get(b"_WEFTI_FILE_GENERATE_COUNT") else {
         return Ok(Vec::new());
@@ -89,7 +156,16 @@ fn generate(
     let cwd = host.initial_cwd();
     let mut requests = Vec::new();
     let mut request_dirs = Vec::new();
-    for request in 0..count {
+    let indices: Vec<usize> = match subset {
+        Some(indices) => {
+            if indices.iter().any(|&idx| idx >= count) {
+                return Err(invalid_record());
+            }
+            indices.to_vec()
+        }
+        None => (0..count).collect(),
+    };
+    for request in indices {
         let section = format!("_WEFTI_FILE_GENERATE_{request}");
         let number = |key: &str| {
             props
@@ -127,6 +203,12 @@ fn generate(
             newline: FileGenerateNewline::Native,
         };
         apply_options(&mut request, options)?;
+        if let Some(flag) = unsafe_for_partial
+            && (request.target.is_some() || policy == PolicyStatus::Warn)
+        {
+            flag.set(true);
+            return Err(invalid_record());
+        }
         if !diagnostics_only && policy == PolicyStatus::Warn {
             if !output.windows(2).any(|part| part == b"$<") {
                 warn_relative_path(model, host, *id, "OUTPUT", output);
@@ -206,6 +288,7 @@ fn generate(
             suppress_warnings: model
                 .definition(*dir, b"CMAKE_SUPPRESS_DEVELOPER_WARNINGS")
                 .is_some_and(|value| truth::is_on(value)),
+            unsafe_for_partial,
         };
         let ctx = EvalContext {
             config: ConfigId(context.configuration.into()),
@@ -294,9 +377,8 @@ fn generate(
         }
         return Ok(Vec::new());
     }
-    let generated = write_generated_files(&requests, &contexts, evaluate, host)
-        .map_err(|error| collision_error(model, request_dir, error))?;
-    Ok(generated)
+    evaluate_generated_files(&requests, &contexts, evaluate, host)
+        .map_err(|error| collision_error(model, request_dir, error))
 }
 
 fn expression_error(error: GenexError, backtrace: &Backtrace, root: &[u8]) -> GenError {

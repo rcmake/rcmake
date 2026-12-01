@@ -20,8 +20,9 @@ mod modules;
 pub(crate) mod provenance;
 mod xcframework;
 pub use generate::{
-    FileGenerateContext, FileGenerateInput, FileGenerateNewline, FileGeneratePermissions,
-    FileGenerateRequest, write_generated_files,
+    EvaluatedGeneratedFile, FileGenerateContext, FileGenerateInput, FileGenerateNewline,
+    FileGeneratePermissions, FileGenerateRequest, commit_generated_files, evaluate_generated_files,
+    write_generated_files,
 };
 pub use modules::{ModuleExportJob, write_module_exports};
 

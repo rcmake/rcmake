@@ -241,7 +241,7 @@ jobs:
           source env/env.sh
           archive="$RUNNER_TEMP/cmake-linux.tar.gz"
           oracle="$RUNNER_TEMP/cmake-$ORACLE_VERSION-linux-x86_64"
-          timeout 120s curl --fail --location --retry 3 --output "$archive" \
+          timeout 180s curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 --output "$archive" \
             "https://github.com/Kitware/CMake/releases/download/v$ORACLE_VERSION/cmake-$ORACLE_VERSION-linux-x86_64.tar.gz"
           timeout 15s sha256sum --check <<< "$ORACLE_LINUX_SHA256  $archive"
           timeout 60s tar -xzf "$archive" -C "$RUNNER_TEMP"
@@ -458,7 +458,7 @@ jobs:
               print(f"- Duration: {shard['duration_seconds']:.1f} seconds", file=output)
           if not scored:
               raise SystemExit("The shard did not score any CMake ports.")
-          if summary["pass"] != len(ports):
+          if summary["pass"] != scored or summary["configure-mismatch"] or summary["cmake-identity-mismatch"]:
               raise SystemExit("One or more ports did not pass the CMake configure comparison.")
           PY
       - uses: actions/upload-artifact@v6
@@ -627,7 +627,7 @@ jobs:
           source env/env.sh
           if [[ "$CORPUS_PROJECT" == rclcpp ]]; then
             ros_package="$RUNNER_TEMP/ros2-apt-source.deb"
-            timeout 90s curl --fail --location --retry 3 --output "$ros_package" \
+            timeout 120s curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 --output "$ros_package" \
               https://github.com/ros-infrastructure/ros-apt-source/releases/download/1.3.0/ros2-apt-source_1.3.0.noble_all.deb
             timeout 15s sha256sum --check <<< "f31d84adf5054c7d60ded0e82c0f776a77ea33af53d08f40b9ad7c94cca55296  $ros_package"
             timeout 60s sudo dpkg -i "$ros_package"
@@ -1021,9 +1021,9 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
           sudo apt-get update
           sudo apt-get install -y gcc g++ clang ninja-build make binutils libzstd1 pkg-config rpm elfutils
-          curl --fail --location --retry 3 --output "$RUNNER_TEMP/appimagetool" \
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 --output "$RUNNER_TEMP/appimagetool" \
             https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
-          curl --fail --location --retry 3 --output "$RUNNER_TEMP/appimage-runtime" \
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 5 --output "$RUNNER_TEMP/appimage-runtime" \
             https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
           sha256sum --check <<EOF
           ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $RUNNER_TEMP/appimagetool

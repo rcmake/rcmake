@@ -27,6 +27,14 @@ mod install_index;
 mod instrument;
 pub(crate) mod skip;
 
+type FilegenOutputs = Vec<(usize, std::path::PathBuf)>;
+
+struct FullGenerationResult {
+    outcome: Outcome,
+    rerun: Option<wefti_gen_ninja::RerunManifestInfo>,
+    filegen_outputs: FilegenOutputs,
+}
+
 pub(crate) enum Outcome {
     Unsupported,
     /// The generation wrote all files. Publish the sidecar, if any, after the cache
@@ -219,7 +227,7 @@ fn generate(
     let recording = match skip::plan(interp, host, bin, kind, gate) {
         skip::Plan::Skip(candidate) => {
             read_generation_variables(interp, kind, persona);
-            match skip::apply(interp, host, bin, *candidate) {
+            match skip::apply(interp, host, bin, &configs, *candidate) {
                 Ok(()) => return Ok(Outcome::Skipped),
                 Err(recording) => Some(recording),
             }
@@ -227,10 +235,11 @@ fn generate(
         skip::Plan::Record(recording) => Some(recording),
         skip::Plan::Off => None,
     };
-    let full = |interp: &mut Interp, host: &dyn Host| {
+    let full = |interp: &mut Interp, host: &dyn Host, observer: Option<&skip::Observer<'_>>| {
         generate_full(
             interp,
             host,
+            observer,
             bin,
             queries,
             persona,
@@ -240,17 +249,24 @@ fn generate(
         )
     };
     let Some(recording) = recording else {
-        return full(interp, host).map(|(outcome, _)| outcome);
+        return full(interp, host, None).map(|done| done.outcome);
     };
     let observer = skip::Observer::new(host, bin);
-    let (outcome, rerun) = full(interp, &observer)?;
-    Ok(match outcome {
-        Outcome::Complete(_) => Outcome::Complete(recording.finish(host, bin, observer, rerun)),
+    let done = full(interp, &observer, Some(&observer))?;
+    Ok(match done.outcome {
+        Outcome::Complete(_) => Outcome::Complete(recording.finish(
+            host,
+            bin,
+            observer,
+            done.rerun,
+            done.filegen_outputs,
+        )),
         outcome => outcome,
     })
 }
 
-/// Run the complete generation. Return the rerun edge data of a Ninja generation.
+/// Run the complete generation. Return the rerun edge data of a Ninja generation
+/// and the `(request_index, path)` outputs written by `file(GENERATE)`.
 #[expect(
     clippy::too_many_arguments,
     reason = "The generation step gets the session state of the configure."
@@ -258,13 +274,14 @@ fn generate(
 fn generate_full(
     interp: &mut Interp,
     host: &dyn Host,
+    observer: Option<&skip::Observer<'_>>,
     bin: &Path,
     queries: &[Query],
     persona: crate::persona::Persona,
     prior_compdb: Option<&common::compile_commands_native::OwnedSnapshot>,
     kind: GeneratorKind,
     configs: Vec<ConfigId>,
-) -> Result<(Outcome, Option<wefti_gen_ninja::RerunManifestInfo>), Failure> {
+) -> Result<FullGenerationResult, Failure> {
     let options = ResolveOptions {
         provenance: false,
         generator_facts: None,
@@ -467,18 +484,25 @@ fn generate_full(
         return Err(err.to_string().into());
     }
     let write_compat_compdb = matches!(compdb_mode, CompileDbMode::CompatOrSingleConfig);
-    write_common(interp, host, bin, &result, kind, write_compat_compdb).map_err(
-        |err| match err {
-            GenError::Invalid(message) if message.starts_with(b"\nCMake Error") => {
-                host.write_out(
-                    Stream::Stderr,
-                    message.strip_prefix(b"\n").unwrap_or(&message),
-                );
-                Failure::Reported
-            }
-            error => Failure::Message(error.to_string()),
-        },
-    )?;
+    let filegen_outputs = write_common(
+        interp,
+        host,
+        observer,
+        bin,
+        &result,
+        kind,
+        write_compat_compdb,
+    )
+    .map_err(|err| match err {
+        GenError::Invalid(message) if message.starts_with(b"\nCMake Error") => {
+            host.write_out(
+                Stream::Stderr,
+                message.strip_prefix(b"\n").unwrap_or(&message),
+            );
+            Failure::Reported
+        }
+        error => Failure::Message(error.to_string()),
+    })?;
     let generated = match kind {
         GeneratorKind::Ninja => {
             generate_ninja_single(&result, host, bin, interp.cx().project(), persona).map(Some)
@@ -507,7 +531,11 @@ fn generate_full(
         GeneratorKind::Xcode | GeneratorKind::VisualStudio(_) => Ok(None),
     };
     match generated {
-        Ok(_) if deferred => Ok((Outcome::DeferredError, None)),
+        Ok(_) if deferred => Ok(FullGenerationResult {
+            outcome: Outcome::DeferredError,
+            rerun: None,
+            filegen_outputs: Vec::new(),
+        }),
         Ok(rerun) => {
             if !queries.is_empty() || interp.cx().var_is_on(b"CTEST_USE_LAUNCHERS") {
                 let project_name = interp.cx().var_or_empty(b"CMAKE_PROJECT_NAME");
@@ -559,9 +587,17 @@ fn generate_full(
                         .map_err(|err| err.to_string())?;
                 }
             }
-            Ok((Outcome::Complete(None), rerun))
+            Ok(FullGenerationResult {
+                outcome: Outcome::Complete(None),
+                rerun,
+                filegen_outputs,
+            })
         }
-        Err(GenError::Unimplemented(_)) => Ok((Outcome::Unsupported, None)),
+        Err(GenError::Unimplemented(_)) => Ok(FullGenerationResult {
+            outcome: Outcome::Unsupported,
+            rerun: None,
+            filegen_outputs: Vec::new(),
+        }),
         Err(err) => Err(err.to_string().into()),
     }
 }
@@ -871,11 +907,12 @@ fn write_instrumentation_content(
 fn write_common(
     interp: &mut Interp,
     host: &dyn Host,
+    observer: Option<&skip::Observer<'_>>,
     bin: &Path,
     result: &GenerationResult,
     generator: GeneratorKind,
     write_compat_compdb: bool,
-) -> Result<(), GenError> {
+) -> Result<Vec<(usize, std::path::PathBuf)>, GenError> {
     let binary_dir = path::from_native_cmake(bin);
     let prefix = interp.cx().var(b"CMAKE_INSTALL_PREFIX");
     let prefix = prefix
@@ -992,7 +1029,7 @@ fn write_common(
             )?;
         }
     }
-    file_generate::write(interp.cx().project(), result, host)
+    file_generate::write(interp.cx().project(), result, host, observer)
 }
 
 fn write_exports(

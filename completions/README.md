@@ -2,7 +2,7 @@
 
 # Shell completions for wefti
 
-These completion scripts cover `wefti` configure options, `--build`, `--install`, `--workflow`, and `-E` subcommands. They also cover native wefti extensions, including `explain`, `--diagnostics`, `--profile`, `--hermetic`, `--fetch-lock`, and `--no-probe-cache`.
+These completion scripts cover `wefti` configure options, `--build`, `--install`, `--workflow`, and `-E` subcommands. They also cover the native `wefti` subcommands `explain`, `diff-config`, `unused`, `graph`, `fmt`, `lint`, `verify`, `doctor`, `cache`, `preset`, and `lsp`, and native options such as `--diagnostics`, `--profile`, `--hermetic`, `--fetch-lock`, and `--no-probe-cache`.
 
 ## Bash
 

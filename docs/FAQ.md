@@ -14,6 +14,7 @@ Direct answers on CMake 4.5.1 parity, native developer tooling, caching, install
 - [Does wefti include a language server, editor extensions, WebAssembly build, and Rust API?](#does-wefti-include-a-language-server-editor-extensions-webassembly-build-and-rust-api)
 - [Does wefti use unsafe Rust or copied CMake C++ code, and what is the licence?](#does-wefti-use-unsafe-rust-or-copied-cmake-c-code-and-what-is-the-licence)
 - [How do I install wefti and alias cmake, ctest, cpack, and ccmake?](#how-do-i-install-wefti-and-alias-cmake-ctest-cpack-and-ccmake)
+- [How do I upgrade from 0.2.x?](#how-do-i-upgrade-from-02x)
 - [What is intentionally different or not implemented in wefti?](#what-is-intentionally-different-or-not-implemented-in-wefti)
 - [How do I check parity on my project or report a bug?](#how-do-i-check-parity-on-my-project-or-report-a-bug)
 
@@ -28,7 +29,7 @@ Yes. `wefti` is an independent reimplementation of CMake 4.5.1 in safe Rust with
 `wefti` chooses its mode from `argv[0]`.
 
 - **Compatibility mode (`cmake`, `ccmake`, `ctest`, `cpack`, or `WEFTI_ORACLE_MODE=1`).** Flags, output, diagnostics, and exit codes match CMake 4.5.1, subject to the [documented limits](#what-is-intentionally-different-or-not-implemented-in-wefti). Native subcommands and flags are rejected, and no native metadata files are written.
-- **Native mode (`wefti`).** Enables the persistent probe cache, parallel probes, sound incremental replay, drift checks, multi-config `compile_commands.json` export, `explain`, `diff-config`, `unused`, `graph`, `fmt`, `lint`, `verify`, `doctor`, `cache`, `--profile`, `--diagnostics=rich`, `--hermetic`, and `--fetch-lock`. Build-time regenerations of a native build directory preserve native mode automatically.
+- **Native mode (`wefti`).** Enables the persistent probe cache, parallel probes, sound incremental replay, the Ninja generation skip, drift checks, multi-config `compile_commands.json` export, `explain`, `diff-config`, `unused`, `graph`, `fmt`, `lint`, `verify`, `doctor`, `cache`, `--profile`, `--diagnostics=rich`, `--hermetic`, and `--fetch-lock`. Build-time regenerations of a native build directory preserve native mode automatically.
 
 ## Which generators, languages, and CMake 4.5.1 interfaces are supported?
 
@@ -52,6 +53,8 @@ To share probes across CI runners without a remote server, run `wefti cache expo
 On a warm native reconfigure, `wefti` re-executes edited directory regions and replays unchanged subtrees from `CMakeFiles/wefti/configure.v1.bin` whenever entry context and recorded inputs match. Starting in `0.2.0`, toolchain files (`vcpkg`), configure presets, `-C` initial cache scripts, and `PreLoad.cmake` no longer disable replay globally. Instead, setup spans run live on every configure and hash observable interpreter state into setup checkpoints so any setup change disables replay hits safely.
 
 Replay turns off for the invocation when `--fresh`, `--debugger`, `--trace*`, `--profile`, `--hermetic`, `WEFTI_PROBE_CACHE=verify`, `WEFTI_NO_INCREMENTAL=1`, or debug flags are active, or when `WEFTI_REPLAY_SETUP=0` is set with setup hooks. See [ENV_VARS.md](ENV_VARS.md#incremental-replay).
+
+With the `Ninja` and `Ninja Multi-Config` generators, a warm configure can also skip the generation step when no generation input changed. The skip first occurs on the third configure of a new build tree. Set `WEFTI_SKIP_GENERATION=0` to always run the full generation. See [CACHING.md](CACHING.md#ninja-generation-skip).
 
 ## What native developer tools does wefti include?
 
@@ -90,6 +93,17 @@ From version 0.3.0, prebuilt releases cover six targets: `aarch64-apple-darwin`,
 - **`cargo-binstall`.** Run `cargo binstall --git https://github.com/wefti/wefti wefti-cli`. This installs only the `wefti` executable. Set `WEFTI_VENDORED_DATA_ROOT` to the `share/cmake-4.5` directory of a release archive before you configure a project.
 - **From source.** Run `git clone https://github.com/wefti/wefti.git && cd wefti && scripts/install.sh --from-source` with Rust 1.99.1 and Python 3.
 - **Uninstall.** Run `scripts/install.sh --uninstall` (or `install.ps1 -Uninstall`). Delete the local cache directory separately if you want to reclaim cache space.
+
+## How do I upgrade from 0.2.x?
+
+Version 0.3.0 renames the project from `rcmake` to `wefti` and keeps no compatibility names for the old one ([ADR-062](ADR.md#adr-062-permanent-project-brand-rename-to-wefti-wefti)). Do these steps once.
+
+1. Uninstall the 0.2.x installation, or install 0.3.0 into a new prefix.
+2. Rename the project configuration file `.rcmake.toml` to `.wefti.toml`.
+3. Change each `RCMAKE_*` environment variable to the same name with the `WEFTI_*` prefix, for example `WEFTI_PROBE_CACHE`.
+4. Install the `wefti` editor extensions, and use the package names `wefti` (Homebrew, Scoop, and Nix) and `Wefti.Wefti` (WinGet).
+
+The native build tree metadata is now in `CMakeFiles/wefti/` and the shared cache is in a `wefti` directory. Thus the first configure after the upgrade cannot reuse the 0.2.x replay records or probe cache entries, and it takes as long as a cold configure. Delete the old cache directory to reclaim disk space.
 
 ## What is intentionally different or not implemented in wefti?
 

@@ -88,6 +88,8 @@ wefti \- native Rust CMake 4.5.1 compatible build system driver
 .B wefti explain \-\-targets
 .RB [ \-B
 .IR build-dir ]
+.RB [ \-S
+.IR source-dir ]
 .RB [ \-\-config
 .IR cfg ]
 .RB [ \-\-all ]
@@ -100,6 +102,7 @@ wefti \- native Rust CMake 4.5.1 compatible build system driver
 .RB [ \-S
 .IR source-dir ]
 .RB [ \-\-json ]
+.RB [ \-\-show-secrets ]
 .br
 .B wefti diff-config
 .I dirA
@@ -130,10 +133,46 @@ wefti \- native Rust CMake 4.5.1 compatible build system driver
 .RI [ paths... ]
 .br
 .B wefti lint
+.RB [ \-\-fix | \-\-dry-run | \-\-diff ]
+.RB [ \-\-unsafe-fixes ]
 .RB [ \-\-sarif ]
 .RB [ \-\-list-rules ]
 .RB [ \-\-deny-warnings ]
 .RI [ paths... ]
+.br
+.B wefti unused
+.RB [ \-B
+.IR build-dir ]
+.RB [ \-S
+.IR source-dir ]
+.RB [ \-\-only
+.IR groups ]
+.RB [ \-\-include-optional ]
+.RB [ \-\-json | \-\-sarif ]
+.RB [ \-\-deny ]
+.RB [ \-\-color=auto|always|never ]
+.br
+.B wefti graph
+.RB [ \-B
+.IR build-dir ]
+.RB [ \-S
+.IR source-dir ]
+.RB [ \-\-target
+.IR name ]
+.RB [ \-\-reverse ]
+.RB [ \-\-format
+.BR tree | dot | mermaid | json ]
+.RB [ \-\-config
+.IR cfg ]
+.RB [ \-\-no-external ]
+.RB [ \-\-highlight-public-bloat ]
+.RB [ \-\-check-headers ]
+.RB [ \-\-cycles-only ]
+.RB [ \-\-depth
+.IR n ]
+.RB [ \-o
+.IR file ]
+.RB [ \-\-color=auto|always|never ]
 .br
 .B wefti verify
 .RB [ \-\-oracle
@@ -223,6 +262,8 @@ the native subcommands
 .BR diff-config ,
 .BR fmt ,
 .BR lint ,
+.BR unused ,
+.BR graph ,
 .BR verify ,
 .BR doctor ,
 .BR cache ),
@@ -481,6 +522,13 @@ to select a configuration,
 to include imported, utility, and synthetic targets, and
 .B \-\-json
 for structured output.
+The command reads
+.B \-B
+.IR build-dir .
+Use
+.B \-S
+.I source-dir
+to name the source directory.
 .SS Preset inspection
 .BI "wefti preset show " name
 shows the resolved preset without configuring the project.
@@ -488,6 +536,14 @@ Use
 .B \-\-kind
 to select a configure, build, test, package, or workflow preset.
 The command hides sensitive environment and cache values by default.
+Use
+.B \-\-show-secrets
+to show these values,
+.B \-S
+.I source-dir
+to read presets from another directory, and
+.B \-\-json
+for structured output.
 .SS Diff-config subcommand
 Use
 .B \-\-save
@@ -544,6 +600,22 @@ Repeat this option to include additional targets.
 Select which cache entries to compare.
 The default is
 .BR key .
+.TP
+.BI \-\-save " file"
+Write a portable snapshot of one build directory (or one
+.BR \-\-preset )
+to
+.I file
+and exit.
+.TP
+.B \-\-portable
+Replace build, source, and home roots.
+This is the default.
+.TP
+.B \-\-raw-paths
+Keep absolute paths.
+This option has the same effect as
+.BR \-\-no-normalize .
 .TP
 .B \-\-no-normalize
 Keep absolute paths instead of normalizing source and build roots.
@@ -647,6 +719,27 @@ and
 files.
 .RS
 .TP
+.B \-\-fix
+Apply safe automatic fixes in place, then report the findings that remain.
+.TP
+.B \-\-unsafe-fixes
+Also apply fixes that can change the configure behavior.
+This option needs
+.BR \-\-fix ,
+.BR \-\-dry-run ,
+or
+.BR \-\-diff .
+.TP
+.B \-\-dry-run
+Count the fixes without writing files.
+Exit with status 1 if there is at least one fix to apply.
+.TP
+.B \-\-diff
+Print the fixes as a unified diff without writing files.
+Exit with status 1 if there is at least one fix to apply.
+This option cannot be combined with
+.BR \-\-sarif .
+.TP
 .B \-\-sarif
 Write a SARIF 2.1.0 JSON report to standard output.
 .TP
@@ -662,24 +755,89 @@ exits with status 1 when any warning is reported.
 .BR \-h ", " \-\-help
 Show linter usage and exit.
 .PP
-The eight built-in rules and their default severities are
-.B undefined-variable
-(warning),
-.B glob-without-configure-depends
-(warning),
-.B single-config-condition
-(warning),
-.B unguarded-build-type
-(warning),
-.B directory-options
-(note),
-.B obsolete-command
-(warning),
-.B old-policy
-(warning),
+The options
+.BR \-\-fix ,
+.BR \-\-dry-run ,
 and
-.B fragile-if-expansion
-(warning).
+.B \-\-diff
+exclude each other.
+Fixes change only the bytes of each edit, so other comments and formatting
+stay the same.
+A
+.I safe
+fix keeps the configure behavior or removes a command or argument that has no
+effect.
+An
+.I unsafe
+fix can change the configure behavior.
+.PP
+The 12 built-in rules are:
+.TP
+.BR undefined-variable " (warning, unsafe fix)"
+A variable reference is unset or possibly misspelled.
+.TP
+.BR glob-without-configure-depends " (warning, safe fix)"
+A
+.B file(GLOB)
+that supplies target sources omits
+.BR CONFIGURE_DEPENDS .
+.TP
+.BR single-config-condition " (warning, no fix)"
+A condition reads
+.B CMAKE_BUILD_TYPE
+without a single-config generator guard.
+.TP
+.BR unguarded-build-type " (warning, unsafe fix)"
+An assignment or
+.B FORCE
+cache write overwrites or masks
+.BR CMAKE_BUILD_TYPE .
+.TP
+.BR directory-options " (note, no fix)"
+A directory-wide legacy command affects all targets in scope.
+.TP
+.BR obsolete-command " (warning, unsafe fix)"
+An obsolete command, or an unsupported
+.B cmake_minimum_required()
+version.
+.TP
+.BR old-policy " (warning, unsafe fix)"
+A policy is set to
+.BR OLD .
+.TP
+.BR fragile-if-expansion " (warning, safe fix)"
+An unquoted variable expansion in
+.B if()
+or
+.B elseif()
+can break the condition when the value is empty or a list.
+.TP
+.BR legacy-block-end-args " (warning, safe fix)"
+A block-closing command such as
+.B endif()
+repeats arguments.
+.TP
+.BR deprecated-link-scope " (warning, safe or unsafe fix)"
+.B target_link_libraries()
+uses
+.B LINK_PUBLIC
+or
+.BR LINK_PRIVATE .
+The fix is safe only when the linted files show that the replacement keeps the
+behavior.
+.TP
+.BR redundant-fatal-error " (note, safe fix)"
+.B cmake_minimum_required()
+has
+.BR FATAL_ERROR ,
+which CMake ignores.
+.TP
+.BR redundant-policy-pin " (note, safe fix)"
+.B cmake_policy(SET)
+sets a policy to
+.B NEW
+when the active policy version already does this.
+.PP
 Configure rules in
 .I \&.wefti.toml
 with top-level
@@ -694,12 +852,169 @@ and
 .BR warning ,
 or
 .BR error ).
+.B wefti fmt
+and
+.B wefti lint
+ignore the
+.B [lsp]
+table of the same file (see
+.BR wefti-lsp ).
 Suppress a rule for a single command with a line comment of the form
 .B "# wefti-lint: disable=<rule>"
 placed immediately before the command, inside its parentheses, or trailing on
 its closing line.
 Unknown or malformed directives report
 .BR invalid-lint-directive .
+.RE
+.SS Unused subcommand
+.TP
+.B wefti unused
+Report packages that the project finds but does not use, and links that CMake
+proves redundant.
+The command configures the project again in memory.
+It does not change the build tree and starts no subprocesses.
+A reference in any project listfile, also in a branch that did not run, keeps
+an item out of the report.
+.RS
+.TP
+.BI \-B " build-dir"
+Read
+.I CMakeCache.txt
+from
+.IR build-dir .
+The default is the current working directory.
+.TP
+.BI \-S " source-dir"
+Evaluate
+.I source-dir
+when the build directory has no
+.IR CMakeCache.txt .
+.TP
+.BI \-\-only " groups"
+Report only these comma-separated groups:
+.BR packages ,
+.BR links ,
+and
+.BR vars .
+The default is
+.BR packages,links .
+The
+.B vars
+group reports project-local variables that no code reads.
+.TP
+.B \-\-include-optional
+Also report optional packages that were not found.
+.TP
+.B \-\-json
+Write one
+.B wefti-unused-v1
+JSON report to standard output.
+.TP
+.B \-\-sarif
+Write a SARIF 2.1.0 log to standard output.
+Cannot be combined with
+.BR \-\-json .
+.TP
+.B \-\-deny
+Exit with status 1 when there are findings.
+.TP
+.BR \-\-color=auto | always | never
+Control terminal color.
+The default is
+.BR auto .
+.TP
+.BR \-h ", " \-\-help
+Show usage and exit.
+.PP
+The finding categories are
+.BR unused_package ,
+.BR optional_not_found ,
+.BR duplicate_link ,
+.BR empty_interface_link ,
+and
+.BR unused_variable .
+.RE
+.SS Graph subcommand
+.TP
+.B wefti graph
+Print the target dependency graph of a configured project.
+The command configures the project again in memory.
+It does not change the build tree.
+.RS
+.TP
+.BI \-B " build-dir"
+Read
+.I CMakeCache.txt
+from
+.IR build-dir .
+The default is the current working directory.
+.TP
+.BI \-S " source-dir"
+Evaluate
+.I source-dir
+when the build directory has no
+.IR CMakeCache.txt .
+.TP
+.BI \-\-target " name"
+Show target
+.I name
+and its dependencies.
+.TP
+.B \-\-reverse
+Show the targets that depend on the target.
+Needs
+.BR \-\-target .
+.TP
+.BR "\-\-format " tree | dot | mermaid | json
+Select a text tree, Graphviz DOT, Mermaid, or
+.B wefti-graph-v1
+JSON output.
+The default is
+.BR tree .
+.TP
+.BI \-\-config " cfg"
+Show the dependencies of configuration
+.IR cfg .
+.TP
+.B \-\-no-external
+Omit
+.B IMPORTED
+targets and external libraries.
+.TP
+.B \-\-highlight-public-bloat
+Mark
+.B PUBLIC
+links that could be
+.BR PRIVATE .
+.TP
+.B \-\-check-headers
+Also read public headers to find
+.B PUBLIC
+links that no public header uses.
+.TP
+.B \-\-cycles-only
+Show only the targets of dependency cycles.
+Each cycle is marked as legal or illegal.
+.TP
+.BI \-\-depth " n"
+Show at most
+.I n
+levels of dependencies.
+.TP
+.BI \-o " file"
+Write the output to
+.I file
+instead of standard output.
+.TP
+.BR \-\-color=auto | always | never
+Control terminal color.
+The default is
+.BR auto .
+.TP
+.BR \-h ", " \-\-help
+Show usage and exit.
+.PP
+The command reads at most 50,000 nodes and 500,000 edges.
 .RE
 .SS Verify subcommand
 .TP
@@ -1251,7 +1566,7 @@ and
 It provides hover, completion, go to definition, document symbols, semantic
 tokens, quick fixes, lossless
 .I \&.wefti.toml
-formatting, all eight static
+formatting, references and rename, all 12 static
 .B wefti lint
 rules (watching
 .I \&.wefti.toml
@@ -1261,6 +1576,40 @@ When built with the
 features, which release archives enable by default, hover and diagnostics also
 reflect evaluated variables, targets, and generator expressions without
 spawning external processes.
+.PP
+The server reads the
+.B [lsp]
+table of
+.IR \&.wefti.toml .
+A client setting has priority over the matching key.
+An unknown key is a configuration error.
+.RS
+.TP
+.B build_dir
+Build directory that the server reads.
+.TP
+.B preset
+Configure preset that the server uses.
+.TP
+.B dim_inactive_branches
+Dim
+.B if()
+branches that did not run.
+The default is
+.BR true .
+.TP
+.B sync_compile_commands
+Write
+.I <build>/compile_commands.json
+after you save a listfile.
+Set to
+.B false
+to disable the write, or
+.B true
+to request it.
+When unset, the server writes the file if it already exists or the cache sets
+.BR CMAKE_EXPORT_COMPILE_COMMANDS .
+.RE
 .SH ENVIRONMENT
 Command-line options take precedence over environment variables.
 Native speed and diagnostic variables apply only in native
@@ -1366,6 +1715,25 @@ presets,
 scripts, or
 .I PreLoad.cmake
 files are present.
+.TP
+.B WEFTI_SKIP_GENERATION
+Set to
+.B 0
+to run the full Ninja generation on each configure.
+By default, native mode can skip the Ninja generation when its inputs did not
+change.
+.TP
+.B WEFTI_REPLAY
+Set to
+.B 0
+to prevent the Ninja generation skip.
+.TP
+.B WEFTI_REPLAY_EXPLAIN
+Set to
+.B 1
+to print a summary on standard error at the end of an incremental configure.
+The summary groups the units that cannot replay by reason, with unit counts and
+run time.
 .TP
 .B WEFTI_OFFLINE
 Set to
@@ -1473,6 +1841,14 @@ no error findings (and with
 .BR \-\-deny-warnings ,
 no warning findings) were reported.
 For
+.BR "wefti unused" ,
+the analysis completed, and without
+.B \-\-deny
+findings do not change the status.
+For
+.BR "wefti graph" ,
+the graph was written.
+For
 .BR "wefti verify" ,
 all applicable sections matched CMake 4.5.1.
 For
@@ -1499,7 +1875,19 @@ For
 .BR "wefti lint" ,
 error findings (or warning findings with
 .BR \-\-deny-warnings )
-were reported.
+were reported, or with
+.B \-\-dry-run
+or
+.BR \-\-diff ,
+there is at least one fix to apply.
+For
+.BR "wefti unused" ,
+the configure failed, or
+.B \-\-deny
+is set and there are findings.
+For
+.BR "wefti graph" ,
+the configure failed, or the target or configuration is unknown.
 For
 .BR "wefti doctor \-B" ,
 the cache or receipt is missing, unreadable, or shows missing tools or
@@ -1513,7 +1901,10 @@ Invalid arguments to native subcommands
 .RB ( explain ,
 .BR diff-config ,
 .BR fmt ,
+.BR "preset show" ,
 .BR lint ,
+.BR unused ,
+.BR graph ,
 .BR verify ,
 .BR doctor ,
 .BR cache ,
@@ -1540,13 +1931,21 @@ next to
 .IR <prefix>/bin/wefti .
 .TP
 .I \&.wefti.toml
-Project formatter and linter configuration file discovered by walking upward to
-the project root.
+Project configuration file for the formatter, the linter, and the language
+server
+.RB ( [fmt] ,
+.BR [lint] ,
+.BR [lint.severity] ,
+and
+.BR [lsp] ),
+discovered by walking upward to the project root.
 .TP
 .I CMakeCache.txt
 Generated build-tree cache read by
 .BR "wefti explain" ,
 .BR "wefti diff-config" ,
+.BR "wefti unused" ,
+.BR "wefti graph" ,
 .BR "wefti doctor" ,
 and incremental reconfigures.
 .TP
@@ -1629,6 +2028,17 @@ CI.
 wefti diff-config build-main build-pr --only compile,link
 wefti fmt --check
 wefti lint --deny-warnings --sarif > wefti-lint.sarif
+.EE
+.PP
+Preview and apply lint fixes, find unused dependencies, and write the target
+graph.
+.PP
+.EX
+wefti lint --diff --unsafe-fixes
+wefti lint --fix
+wefti unused -B build --only packages,links,vars --deny
+wefti graph -B build --target app --format dot -o app.dot
+wefti graph -B build --target zlib --reverse
 .EE
 .PP
 Verify configure parity against CMake 4.5.1, check build-tree drift, and share

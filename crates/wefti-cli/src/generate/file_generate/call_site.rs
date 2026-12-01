@@ -1,5 +1,7 @@
 //! Generator expression host that reports the policies of a `file(GENERATE)` call.
 
+use std::cell::Cell;
+
 use wefti_diag::{
     DiagCategory, Diagnostic, Effect, Location, MessageKind, PolicyId, RenderOptions, render,
 };
@@ -21,22 +23,38 @@ pub(super) struct CallSitePolicies<'a> {
     pub(super) host: &'a dyn Host,
     pub(super) options: &'a RenderOptions,
     pub(super) suppress_warnings: bool,
+    /// When set, any target query, policy warning, clock, or random call sets this
+    /// flag instead of silently proceeding so `FileGenerateOnly` can fall back to
+    /// full generation cleanly.
+    pub(super) unsafe_for_partial: Option<&'a Cell<bool>>,
+}
+
+impl CallSitePolicies<'_> {
+    fn mark_unsafe(&self) {
+        if let Some(flag) = self.unsafe_for_partial {
+            flag.set(true);
+        }
+    }
 }
 
 impl GenexHost for CallSitePolicies<'_> {
     fn find_target(&self, name: &[u8]) -> Option<TargetHandle> {
+        self.mark_unsafe();
         self.inner.find_target(name)
     }
 
     fn find_target_in_context(&self, name: &[u8], ctx: &EvalContext) -> Option<TargetHandle> {
+        self.mark_unsafe();
         self.inner.find_target_in_context(name, ctx)
     }
 
     fn target_name(&self, target: TargetHandle) -> BString {
+        self.mark_unsafe();
         self.inner.target_name(target)
     }
 
     fn alias_property(&self, name: &[u8], property: &[u8], ctx: &EvalContext) -> Option<BString> {
+        self.mark_unsafe();
         self.inner.alias_property(name, property, ctx)
     }
 
@@ -60,6 +78,7 @@ impl GenexHost for CallSitePolicies<'_> {
     }
 
     fn file_set_exists(&self, target: TargetHandle, name: &[u8]) -> bool {
+        self.mark_unsafe();
         self.inner.file_set_exists(target, name)
     }
 
@@ -69,10 +88,14 @@ impl GenexHost for CallSitePolicies<'_> {
         name: &[u8],
         property: &[u8],
     ) -> Option<BString> {
+        self.mark_unsafe();
         self.inner.file_set_property(target, name, property)
     }
 
     fn global_property(&self, name: &[u8]) -> Option<BString> {
+        if name.starts_with(b"_WEFTI_") {
+            self.mark_unsafe();
+        }
         self.inner.global_property(name)
     }
 
@@ -106,11 +129,16 @@ impl GenexHost for CallSitePolicies<'_> {
         target: TargetHandle,
         policy: wefti_diag::PolicyId,
     ) -> Option<wefti_diag::PolicyStatus> {
+        self.mark_unsafe();
         self.inner.target_policy_status(target, policy)
     }
 
     fn policy_warning(&mut self, policy: PolicyId, detail: &[u8], ctx: &EvalContext) {
         if self.suppress_warnings {
+            return;
+        }
+        if let Some(flag) = self.unsafe_for_partial {
+            flag.set(true);
             return;
         }
         let mut body: BString = policy.warning_text().into();
@@ -134,6 +162,7 @@ impl GenexHost for CallSitePolicies<'_> {
     }
 
     fn raw_property(&self, target: TargetHandle, name: &[u8]) -> Option<BString> {
+        self.mark_unsafe();
         self.inner.raw_property(target, name)
     }
 
@@ -143,6 +172,7 @@ impl GenexHost for CallSitePolicies<'_> {
         name: &[u8],
         ctx: &EvalContext,
     ) -> Result<InterfaceView, GenexError> {
+        self.mark_unsafe();
         self.inner.scalar_property(target, name, ctx)
     }
 
@@ -152,6 +182,7 @@ impl GenexHost for CallSitePolicies<'_> {
         name: &[u8],
         ctx: &EvalContext,
     ) -> Result<InterfaceView, GenexError> {
+        self.mark_unsafe();
         self.inner.transitive_property(target, name, ctx)
     }
 
@@ -162,6 +193,7 @@ impl GenexHost for CallSitePolicies<'_> {
         part: ArtifactPart,
         config: &ConfigId,
     ) -> Option<BString> {
+        self.mark_unsafe();
         self.inner.artifact(target, kind, part, config)
     }
 
@@ -172,6 +204,7 @@ impl GenexHost for CallSitePolicies<'_> {
         part: ArtifactPart,
         config: &ConfigId,
     ) -> Result<Option<BString>, GenexError> {
+        self.mark_unsafe();
         self.inner.checked_artifact(target, kind, part, config)
     }
 
@@ -180,6 +213,7 @@ impl GenexHost for CallSitePolicies<'_> {
         target: TargetHandle,
         ctx: &EvalContext,
     ) -> Result<Vec<TargetHandle>, GenexError> {
+        self.mark_unsafe();
         self.inner.link_closure(target, ctx)
     }
 
@@ -197,10 +231,12 @@ impl GenexHost for CallSitePolicies<'_> {
         head: Option<TargetHandle>,
         consumer: &ConfigId,
     ) -> Option<Vec<BString>> {
+        self.mark_unsafe();
         self.inner.imported_config_matches(target, head, consumer)
     }
 
     fn target_policy(&self, target: TargetHandle, policy: &[u8]) -> Option<bool> {
+        self.mark_unsafe();
         self.inner.target_policy(target, policy)
     }
 
@@ -210,6 +246,7 @@ impl GenexHost for CallSitePolicies<'_> {
         config: &ConfigId,
         sources: Option<&[u8]>,
     ) -> Option<BString> {
+        self.mark_unsafe();
         self.inner.target_objects(target, config, sources)
     }
 
@@ -218,6 +255,7 @@ impl GenexHost for CallSitePolicies<'_> {
         target: TargetHandle,
         config: &ConfigId,
     ) -> Option<BString> {
+        self.mark_unsafe();
         self.inner.target_intermediate_directory(target, config)
     }
 
@@ -227,11 +265,13 @@ impl GenexHost for CallSitePolicies<'_> {
         kind: ArtifactKind,
         config: &ConfigId,
     ) -> Option<BString> {
+        self.mark_unsafe();
         self.inner
             .artifact_base_name_without_postfix(target, kind, config)
     }
 
     fn is_device_link(&self, ctx: &EvalContext) -> bool {
+        self.mark_unsafe();
         self.inner.is_device_link(ctx)
     }
 
@@ -240,10 +280,12 @@ impl GenexHost for CallSitePolicies<'_> {
     }
 
     fn timestamp(&self, format: Option<&[u8]>, utc: bool) -> Option<BString> {
+        self.mark_unsafe();
         self.inner.timestamp(format, utc)
     }
 
     fn random_seed(&self) -> Option<u64> {
+        self.mark_unsafe();
         self.inner.random_seed()
     }
 
@@ -333,6 +375,7 @@ mod tests {
             host: &host,
             options: &options,
             suppress_warnings: false,
+            unsafe_for_partial: None,
         };
         let expression = wefti_genex::parse(b"$<TARGET_PDB_FILE_BASE_NAME:app,POSTFIX:INCLUDE>")?;
         let ctx = EvalContext {

@@ -23,7 +23,7 @@ const FILE_GENERATE_PREFIX: &[u8] = b"_WEFTI_FILE_GENERATE_";
 
 /// Most `file(GENERATE)` requests that the digest examines. A ledger with more
 /// requests makes the `file(GENERATE)` domain volatile.
-const MAX_FILEGEN_REQUESTS: usize = 1 << 16;
+pub const MAX_FILEGEN_REQUESTS: usize = 1 << 16;
 
 /// Largest `file(GENERATE)` `INPUT` file that the digest reads.
 const MAX_FILEGEN_INPUT_BYTES: u64 = 16 << 20;
@@ -452,14 +452,11 @@ impl Interp {
         );
         let query = path::to_native(&project.dir(wefti_model::DirId::ROOT).binary_dir)
             .join(".cmake/api/v1/query");
-        let host = self.replay.base_host();
-        let generator_volatile = match host.as_deref() {
-            Some(host) => !hash_query_set(host, &query, &mut generator),
-            None => {
-                generator.u8(6, 1);
-                false
-            }
-        };
+        let base_host = self.replay.base_host();
+        let host: &dyn Host = base_host
+            .as_deref()
+            .unwrap_or_else(|| self.config.host.as_ref());
+        let generator_volatile = !hash_query_set(host, &query, &mut generator);
         let mut filegen = JournalHasher::new(b"f0-filegen");
         let mut names = project.global.props.names();
         names.sort_unstable();
@@ -477,7 +474,7 @@ impl Interp {
             filegen.field(1, &name);
             filegen.opt_bytes(2, value.map(|value| value.as_slice()));
         }
-        let inputs = hash_filegen_inputs(project, host.as_deref(), &mut filegen);
+        let inputs = hash_filegen_inputs(project, Some(host), &mut filegen);
         GenerationDomainDigests {
             build: build_digest(project),
             generator: *generator.finish().as_bytes(),

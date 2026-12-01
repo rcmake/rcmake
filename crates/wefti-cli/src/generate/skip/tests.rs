@@ -333,6 +333,12 @@ fn sample() -> Sidecar {
             filegen_volatile: false,
             generator_volatile: false,
         },
+        filegen_requests: vec![codec::FilegenRequestRecord {
+            structural: [6; 32],
+            full: [7; 32],
+            partial_eligible: true,
+            outputs: vec!["/out/stamp.txt".into()],
+        }],
         presentation: [5; 32],
         rerun: RerunManifestInfo {
             manifests: vec!["build.ninja".into()],
@@ -382,7 +388,7 @@ fn the_sidecar_format_round_trips_and_rejects_damage() -> TestResult {
 
     // A count above the remaining length, with a valid digest.
     let mut body = data.get(..data.len() - 32).ok_or("short")?.to_vec();
-    let header = 8 + 4 + 1 + 4 * 32 + 3 + 32;
+    let header = 8 + 4 + 1 + 4 * 32 + 3;
     body.get_mut(header..header + 4)
         .ok_or("short")?
         .copy_from_slice(&u32::MAX.to_le_bytes());
@@ -1292,5 +1298,237 @@ add_custom_target(hello ALL COMMAND echo hello)
     trust_success(&host, MAKE);
     assert_eq!(trust_decision(&host), "skip");
     assert!(taken(&runs).len() >= 5);
+    Ok(())
+}
+
+#[test]
+fn isolated_file_generate_content_change_skips_full_ninja_generation() -> TestResult {
+    // Mix an unchanged target-dependent file(GENERATE) with a content-only file(GENERATE)
+    // whose configure-time text changes on every run (e.g. an SPDX/SBOM build timestamp).
+    let make_project = |stamp: &str| {
+        format!(
+            r#"{PROJECT}file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/target.txt" CONTENT "$<TARGET_PROPERTY:hello,TYPE>\n")
+file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/stamp.txt" CONTENT "stamp={stamp}\n")
+"#
+        )
+    };
+    let host = host_with(&make_project("v1"))?;
+    settle(&host, &[]);
+    let manifest_before = read(&host, MANIFEST).ok_or("no build.ninja")?;
+    assert_eq!(
+        read(&host, "/work/out/target.txt").as_deref(),
+        Some(b"UTILITY\n".as_slice())
+    );
+    assert_eq!(
+        read(&host, "/work/out/stamp.txt").as_deref(),
+        Some(b"stamp=v1\n".as_slice())
+    );
+
+    // Consecutive content-only changes must each take the F0 skip path and update stamp.txt.
+    for version in ["v2", "v3", "v4"] {
+        host.write(
+            Path::new(SOURCE),
+            make_project(version).as_bytes(),
+            WriteMode::Truncate,
+        )?;
+        success(&host, &[]);
+        assert_eq!(decision(&host), "skip", "version {version}");
+        assert_eq!(
+            read(&host, "/work/out/stamp.txt").as_deref(),
+            Some(format!("stamp={version}\n").as_bytes()),
+            "stamp.txt must reflect {version}"
+        );
+        assert_eq!(
+            read(&host, "/work/out/target.txt").as_deref(),
+            Some(b"UTILITY\n".as_slice())
+        );
+        assert_eq!(
+            read(&host, MANIFEST).as_deref(),
+            Some(manifest_before.as_slice())
+        );
+    }
+
+    // External tampering with the generated file must still force a full generation via stamps.
+    host.write(
+        Path::new("/work/out/stamp.txt"),
+        b"tampered\n",
+        WriteMode::Truncate,
+    )?;
+    host.write(
+        Path::new(SOURCE),
+        make_project("v5").as_bytes(),
+        WriteMode::Truncate,
+    )?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:stamps");
+    assert_eq!(
+        read(&host, "/work/out/stamp.txt").as_deref(),
+        Some(b"stamp=v5\n".as_slice())
+    );
+    Ok(())
+}
+
+#[test]
+fn structural_or_target_file_generate_changes_force_full_generation() -> TestResult {
+    let base = format!(
+        r#"{PROJECT}file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/target.txt" CONTENT "$<TARGET_PROPERTY:hello,TYPE>\n")
+file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/plain.txt" CONTENT "v1\n")
+"#
+    );
+    let host = host_with(&base)?;
+    settle(&host, &[]);
+
+    // 1. Changing a target-dependent request forces full generation.
+    let changed_target = format!(
+        r#"{PROJECT}file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/target.txt" CONTENT "kind=$<TARGET_PROPERTY:hello,TYPE>\n")
+file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/plain.txt" CONTENT "v1\n")
+"#
+    );
+    host.write(
+        Path::new(SOURCE),
+        changed_target.as_bytes(),
+        WriteMode::Truncate,
+    )?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:digests-filegen");
+    assert_eq!(
+        read(&host, "/work/out/target.txt").as_deref(),
+        Some(b"kind=UTILITY\n".as_slice())
+    );
+
+    // 2. Changing OUTPUT path forces full generation.
+    let changed_output = format!(
+        r#"{PROJECT}file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/target.txt" CONTENT "kind=$<TARGET_PROPERTY:hello,TYPE>\n")
+file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/plain2.txt" CONTENT "v1\n")
+"#
+    );
+    host.write(
+        Path::new(SOURCE),
+        changed_output.as_bytes(),
+        WriteMode::Truncate,
+    )?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:digests-filegen");
+    assert_eq!(
+        read(&host, "/work/out/plain2.txt").as_deref(),
+        Some(b"v1\n".as_slice())
+    );
+
+    // 3. Dynamically obfuscated target genex in a plain request is caught by the runtime guard.
+    let obfuscated = format!(
+        r#"{PROJECT}file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/target.txt" CONTENT "kind=$<TARGET_PROPERTY:hello,TYPE>\n")
+file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/plain2.txt" CONTENT "$<$<1:TARGET>_PROPERTY:hello,TYPE>\n")
+"#
+    );
+    host.write(
+        Path::new(SOURCE),
+        obfuscated.as_bytes(),
+        WriteMode::Truncate,
+    )?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:filegen-subset");
+    assert_eq!(
+        read(&host, "/work/out/plain2.txt").as_deref(),
+        Some(b"UTILITY\n".as_slice())
+    );
+    Ok(())
+}
+
+#[test]
+fn chained_file_generate_output_read_as_input_forces_full_generation() -> TestResult {
+    let make_project = |stamp: &str| {
+        format!(
+            r#"{PROJECT}file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/step1.txt" CONTENT "step1={stamp}\n")
+file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/step2.txt" INPUT "${{CMAKE_BINARY_DIR}}/step1.txt")
+"#
+        )
+    };
+    let host = host_with(&make_project("a"))?;
+    host.seed_file(Path::new("/work/out/step1.txt"), b"initial\n")?;
+    settle(&host, &[]);
+    assert_eq!(
+        read(&host, "/work/out/step1.txt").as_deref(),
+        Some(b"step1=a\n".as_slice())
+    );
+
+    // step1.txt was read by step2's INPUT during the recorded full generation, so
+    // step1 must NOT be marked partial_eligible.
+    host.write(
+        Path::new(SOURCE),
+        make_project("b").as_bytes(),
+        WriteMode::Truncate,
+    )?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:digests-filegen");
+    assert_eq!(
+        read(&host, "/work/out/step1.txt").as_deref(),
+        Some(b"step1=b\n".as_slice())
+    );
+    Ok(())
+}
+
+#[test]
+fn global_property_or_recorded_generation_output_blocks_partial_file_generate_skip() -> TestResult {
+    // M2: a request reading GLOBAL_PROPERTY could observe another request's ledger.
+    let make_global_project = |val: &str| {
+        format!(
+            r#"{PROJECT}file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/obs.txt" CONTENT "$<GLOBAL_PROPERTY:_WEFTI_FILE_GENERATE_1_ARG3>\n")
+file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/val.txt" CONTENT "{val}\n")
+"#
+        )
+    };
+    let host = host_with(&make_global_project("one"))?;
+    settle(&host, &[]);
+    assert_eq!(
+        read(&host, "/work/out/obs.txt").as_deref(),
+        Some(b"one\n\n".as_slice())
+    );
+    host.write(
+        Path::new(SOURCE),
+        make_global_project("two").as_bytes(),
+        WriteMode::Truncate,
+    )?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:digests-filegen");
+    assert_eq!(
+        read(&host, "/work/out/obs.txt").as_deref(),
+        Some(b"two\n\n".as_slice())
+    );
+
+    // M1: when the recorded generation printed a warning (e.g. CMP0085), a changed
+    // file(GENERATE) must run a full generation so a resolved warning is not replayed.
+    let make_warn_project = |needle: &str| {
+        format!(
+            r#"cmake_minimum_required(VERSION 3.10)
+project(example LANGUAGES NONE)
+cmake_policy(SET CMP0070 NEW)
+add_custom_target(hello ALL COMMAND echo hello)
+file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/in_list.txt" CONTENT "$<IN_LIST:{needle},a;;b>\n")
+"#
+        )
+    };
+    let host = host_with(&make_warn_project(""))?;
+    let settled = settle(&host, &[]);
+    assert!(
+        settled.stderr.contains("CMP0085"),
+        "expected CMP0085 warning: {}",
+        settled.stderr
+    );
+    host.write(
+        Path::new(SOURCE),
+        make_warn_project("a").as_bytes(),
+        WriteMode::Truncate,
+    )?;
+    let next = success(&host, &[]);
+    assert_eq!(decision(&host), "full:digests-filegen");
+    assert!(
+        !next.stderr.contains("CMP0085"),
+        "resolved CMP0085 warning must not be replayed: {}",
+        next.stderr
+    );
+    assert_eq!(
+        read(&host, "/work/out/in_list.txt").as_deref(),
+        Some(b"1\n".as_slice())
+    );
     Ok(())
 }
