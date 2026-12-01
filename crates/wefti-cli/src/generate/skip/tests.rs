@@ -1301,6 +1301,21 @@ add_custom_target(hello ALL COMMAND echo hello)
     Ok(())
 }
 
+/// Read `file` and normalize CRLF to LF so `file(GENERATE)` native-newline assertions
+/// pass on both Unix and Windows.
+fn read_lf(host: &PureHost, file: &str) -> Option<Vec<u8>> {
+    let bytes = read(host, file)?;
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut iter = bytes.iter().copied().peekable();
+    while let Some(byte) = iter.next() {
+        if byte == b'\r' && iter.peek() == Some(&b'\n') {
+            continue;
+        }
+        out.push(byte);
+    }
+    Some(out)
+}
+
 #[test]
 fn isolated_file_generate_content_change_skips_full_ninja_generation() -> TestResult {
     // Mix an unchanged target-dependent file(GENERATE) with a content-only file(GENERATE)
@@ -1316,11 +1331,11 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/stamp.txt" CONTENT "stamp={stamp}\n"
     settle(&host, &[]);
     let manifest_before = read(&host, MANIFEST).ok_or("no build.ninja")?;
     assert_eq!(
-        read(&host, "/work/out/target.txt").as_deref(),
+        read_lf(&host, "/work/out/target.txt").as_deref(),
         Some(b"UTILITY\n".as_slice())
     );
     assert_eq!(
-        read(&host, "/work/out/stamp.txt").as_deref(),
+        read_lf(&host, "/work/out/stamp.txt").as_deref(),
         Some(b"stamp=v1\n".as_slice())
     );
 
@@ -1334,12 +1349,12 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/stamp.txt" CONTENT "stamp={stamp}\n"
         success(&host, &[]);
         assert_eq!(decision(&host), "skip", "version {version}");
         assert_eq!(
-            read(&host, "/work/out/stamp.txt").as_deref(),
+            read_lf(&host, "/work/out/stamp.txt").as_deref(),
             Some(format!("stamp={version}\n").as_bytes()),
             "stamp.txt must reflect {version}"
         );
         assert_eq!(
-            read(&host, "/work/out/target.txt").as_deref(),
+            read_lf(&host, "/work/out/target.txt").as_deref(),
             Some(b"UTILITY\n".as_slice())
         );
         assert_eq!(
@@ -1362,7 +1377,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/stamp.txt" CONTENT "stamp={stamp}\n"
     success(&host, &[]);
     assert_eq!(decision(&host), "full:stamps");
     assert_eq!(
-        read(&host, "/work/out/stamp.txt").as_deref(),
+        read_lf(&host, "/work/out/stamp.txt").as_deref(),
         Some(b"stamp=v5\n".as_slice())
     );
     Ok(())
@@ -1392,7 +1407,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/plain.txt" CONTENT "v1\n")
     success(&host, &[]);
     assert_eq!(decision(&host), "full:digests-filegen");
     assert_eq!(
-        read(&host, "/work/out/target.txt").as_deref(),
+        read_lf(&host, "/work/out/target.txt").as_deref(),
         Some(b"kind=UTILITY\n".as_slice())
     );
 
@@ -1410,7 +1425,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/plain2.txt" CONTENT "v1\n")
     success(&host, &[]);
     assert_eq!(decision(&host), "full:digests-filegen");
     assert_eq!(
-        read(&host, "/work/out/plain2.txt").as_deref(),
+        read_lf(&host, "/work/out/plain2.txt").as_deref(),
         Some(b"v1\n".as_slice())
     );
 
@@ -1428,7 +1443,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/plain2.txt" CONTENT "$<$<1:TARGET>_P
     success(&host, &[]);
     assert_eq!(decision(&host), "full:filegen-subset");
     assert_eq!(
-        read(&host, "/work/out/plain2.txt").as_deref(),
+        read_lf(&host, "/work/out/plain2.txt").as_deref(),
         Some(b"UTILITY\n".as_slice())
     );
     Ok(())
@@ -1447,7 +1462,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/step2.txt" INPUT "${{CMAKE_BINARY_DI
     host.seed_file(Path::new("/work/out/step1.txt"), b"initial\n")?;
     settle(&host, &[]);
     assert_eq!(
-        read(&host, "/work/out/step1.txt").as_deref(),
+        read_lf(&host, "/work/out/step1.txt").as_deref(),
         Some(b"step1=a\n".as_slice())
     );
 
@@ -1461,7 +1476,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/step2.txt" INPUT "${{CMAKE_BINARY_DI
     success(&host, &[]);
     assert_eq!(decision(&host), "full:digests-filegen");
     assert_eq!(
-        read(&host, "/work/out/step1.txt").as_deref(),
+        read_lf(&host, "/work/out/step1.txt").as_deref(),
         Some(b"step1=b\n".as_slice())
     );
     Ok(())
@@ -1480,7 +1495,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/val.txt" CONTENT "{val}\n")
     let host = host_with(&make_global_project("one"))?;
     settle(&host, &[]);
     assert_eq!(
-        read(&host, "/work/out/obs.txt").as_deref(),
+        read_lf(&host, "/work/out/obs.txt").as_deref(),
         Some(b"one\n\n".as_slice())
     );
     host.write(
@@ -1491,7 +1506,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/val.txt" CONTENT "{val}\n")
     success(&host, &[]);
     assert_eq!(decision(&host), "full:digests-filegen");
     assert_eq!(
-        read(&host, "/work/out/obs.txt").as_deref(),
+        read_lf(&host, "/work/out/obs.txt").as_deref(),
         Some(b"two\n\n".as_slice())
     );
 
@@ -1527,7 +1542,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/in_list.txt" CONTENT "$<IN_LIST:{nee
         next.stderr
     );
     assert_eq!(
-        read(&host, "/work/out/in_list.txt").as_deref(),
+        read_lf(&host, "/work/out/in_list.txt").as_deref(),
         Some(b"1\n".as_slice())
     );
     Ok(())

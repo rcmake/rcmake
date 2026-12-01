@@ -259,7 +259,15 @@ jobs:
           timeout 180s git -C "$RUNNER_TEMP/vcpkg" fetch --depth=1 \
             https://github.com/microsoft/vcpkg.git "$VCPKG_COMMIT"
           timeout 30s git -C "$RUNNER_TEMP/vcpkg" checkout --detach FETCH_HEAD
-          timeout 180s "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          for attempt in 1 2 3; do
+            if timeout 180s "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics; then
+              break
+            fi
+            if [[ "$attempt" -eq 3 ]]; then
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
       - name: Compare port configure results
         run: |
           source env/env.sh
