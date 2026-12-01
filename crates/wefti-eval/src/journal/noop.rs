@@ -1,0 +1,1373 @@
+//! R0: the no-op configure check before evaluation.
+//!
+//! After an incremental configure that succeeds, the journal can encode a no-op
+//! record ([`NOOP_FILE`]). The record holds:
+//!
+//! - a key: the engine identity, the session options, the replay setup inputs, the
+//!   initial cache, and the initial variables,
+//! - a stamp of each host observation of the complete run, also of the replayed
+//!   units, the setup environment, and the setup input files,
+//! - the text that the run wrote to the standard streams,
+//! - the files and directories that the run wrote,
+//! - the generation digests (F0) of the final configure state.
+//!
+//! A later configure with the same key checks each stamp before evaluation
+//! ([`Interp::check_noop_configure`]). When all stamps hold, the configure has the
+//! same result as the recorded one, and [`Interp::apply_noop_hit`] writes the
+//! recorded text and files again.
+//!
+//! A listfile that the run only parsed (it read the file once for each parse) keeps
+//! its metadata and a digest of its parsed commands. When its metadata changed, the
+//! check reads and parses the file again, and compares the command digest. An edit
+//! of a comment or of whitespace between arguments that keeps the line of each
+//! command and argument keeps the digest. A file that the run also read as data
+//! (`file(READ)`, `configure_file()`, and others) needs the same content.
+//!
+//! The record is written only when the configure is a fixed point: its final cache
+//! equals its initial cache. A configure that reads the clock, runs a process, uses
+//! a process receipt, replays a listfile region, or does another host operation
+//! that no stamp can check writes no record.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use wefti_base::Limits;
+use wefti_diag::source::SourceKind;
+use wefti_host::{FileKind, Follow, Host, Metadata, ReadRange, Stream, WriteMode, path};
+
+use super::archive::{ArchiveError, Reader, Writer};
+use super::effects::{CacheRecord, STDERR, STDOUT, UnitEffect, WriteKind};
+use super::generation::GenerationDomainDigests;
+use super::host::{HostFrame, HostLog, RunTrack, RunWrite};
+use super::inputs::ReplaySetupInputs;
+use super::trace::JournalHasher;
+use super::{JournalDigest, JournalStamp, ReplayHost};
+use crate::Interp;
+
+/// The no-op record file, relative to the build directory.
+pub const NOOP_FILE: &str = "CMakeFiles/wefti/noop.v1.bin";
+
+/// First field of the record body.
+const FORMAT: &[u8] = b"wefti-noop.v1";
+
+/// Most stamps in one record.
+const MAX_STAMPS: usize = 1 << 17;
+
+/// Most output chunks in one record.
+const MAX_OUTPUTS: usize = 1 << 16;
+
+/// Most file effects in one record.
+const MAX_WRITES: usize = 1 << 16;
+
+/// A file time this close to the record time can hide a later edit with the same
+/// time on a coarse file system. Such a file needs a content check.
+const RACY_SECS: i64 = 2;
+
+/// Why the last configure wrote no no-op record, or why a check missed.
+pub type NoopReason = &'static str;
+
+/// Exact metadata of a listfile, with the change time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NoopStat {
+    kind: u8,
+    len: u64,
+    mtime: (i64, u32),
+    ctime: Option<(i64, u32)>,
+    mode: u32,
+    dev: u64,
+    ino: u64,
+}
+
+impl NoopStat {
+    fn of(metadata: &Metadata) -> Self {
+        Self {
+            kind: match metadata.kind {
+                FileKind::File => 1,
+                FileKind::Dir => 2,
+                FileKind::Symlink => 3,
+                FileKind::Other => 4,
+            },
+            len: metadata.len,
+            mtime: (metadata.mtime.secs, metadata.mtime.nanos),
+            ctime: metadata.ctime.map(|time| (time.secs, time.nanos)),
+            mode: metadata.mode,
+            dev: metadata.dev,
+            ino: metadata.ino,
+        }
+    }
+
+    /// `true` when a file time is too close to `recorded_at` to prove that the
+    /// content did not change after the stat.
+    fn racy(&self, recorded_at: (i64, u32)) -> bool {
+        let newest = self.ctime.map_or(self.mtime, |ctime| ctime.max(self.mtime));
+        newest.0 >= recorded_at.0.saturating_sub(RACY_SECS)
+    }
+
+    fn write(&self, out: &mut Writer) {
+        out.u8(self.kind);
+        out.varint(self.len);
+        out.i64(self.mtime.0);
+        out.u32(self.mtime.1);
+        match self.ctime {
+            None => out.u8(0),
+            Some((secs, nanos)) => {
+                out.u8(1);
+                out.i64(secs);
+                out.u32(nanos);
+            }
+        }
+        out.u32(self.mode);
+        out.varint(self.dev);
+        out.varint(self.ino);
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, ArchiveError> {
+        Ok(Self {
+            kind: input.u8()?,
+            len: input.varint()?,
+            mtime: (input.i64()?, input.u32()?),
+            ctime: match input.u8()? {
+                0 => None,
+                1 => Some((input.i64()?, input.u32()?)),
+                _ => return Err(ArchiveError::Malformed),
+            },
+            mode: input.u32()?,
+            dev: input.varint()?,
+            ino: input.varint()?,
+        })
+    }
+}
+
+/// One observation that a later configure checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NoopStamp {
+    /// A host observation with its own check.
+    Host(JournalStamp),
+    /// A listfile that the run only parsed.
+    Listfile {
+        path: PathBuf,
+        stat: NoopStat,
+        content: JournalDigest,
+        /// Digest of the parsed commands. `None` when the parse gave warnings or
+        /// failed: then only the same content holds.
+        tokens: Option<JournalDigest>,
+    },
+    /// The entry kind of a path: a path that the run removed at the root level,
+    /// or a path whose metadata the run used only for its kind. `None` marks a
+    /// missing path.
+    Kind {
+        path: PathBuf,
+        follow: bool,
+        kind: Option<u8>,
+    },
+}
+
+fn kind_code(kind: FileKind) -> u8 {
+    match kind {
+        FileKind::File => 1,
+        FileKind::Dir => 2,
+        FileKind::Symlink => 3,
+        FileKind::Other => 4,
+    }
+}
+
+fn write_run_write(out: &mut Writer, write: &RunWrite) {
+    match write {
+        RunWrite::Effect(effect) => {
+            out.u8(1);
+            effect.write(out);
+        }
+        RunWrite::RemoveTree(path) => {
+            out.u8(2);
+            out.str(path);
+        }
+        RunWrite::RemoveFile(path) => {
+            out.u8(3);
+            out.str(path);
+        }
+    }
+}
+
+fn read_run_write(input: &mut Reader<'_>) -> Result<RunWrite, ArchiveError> {
+    match input.u8()? {
+        1 => match UnitEffect::read(input)? {
+            effect @ (UnitEffect::WriteFile { .. } | UnitEffect::MakeDir { .. }) => {
+                Ok(RunWrite::Effect(effect))
+            }
+            _ => Err(ArchiveError::Malformed),
+        },
+        2 => Ok(RunWrite::RemoveTree(input.str()?)),
+        3 => Ok(RunWrite::RemoveFile(input.str()?)),
+        _ => Err(ArchiveError::Malformed),
+    }
+}
+
+impl NoopStamp {
+    fn write(&self, out: &mut Writer) {
+        match self {
+            Self::Host(stamp) => {
+                out.u8(1);
+                stamp.write_v2(out);
+            }
+            Self::Listfile {
+                path: file,
+                stat,
+                content,
+                tokens,
+            } => {
+                out.u8(2);
+                out.str(&path::from_native(file));
+                stat.write(out);
+                out.digest(content.as_bytes());
+                match tokens {
+                    None => out.u8(0),
+                    Some(tokens) => {
+                        out.u8(1);
+                        out.digest(tokens.as_bytes());
+                    }
+                }
+            }
+            Self::Kind {
+                path: file,
+                follow,
+                kind,
+            } => {
+                out.u8(3);
+                out.str(&path::from_native(file));
+                out.bool(*follow);
+                out.u8(kind.unwrap_or(0));
+            }
+        }
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, ArchiveError> {
+        match input.u8()? {
+            1 => Ok(Self::Host(JournalStamp::read_v2(input)?)),
+            2 => Ok(Self::Listfile {
+                path: path::to_native(&input.str()?),
+                stat: NoopStat::read(input)?,
+                content: JournalDigest::from_bytes(input.digest()?),
+                tokens: match input.u8()? {
+                    0 => None,
+                    1 => Some(JournalDigest::from_bytes(input.digest()?)),
+                    _ => return Err(ArchiveError::Malformed),
+                },
+            }),
+            3 => Ok(Self::Kind {
+                path: path::to_native(&input.str()?),
+                follow: input.bool()?,
+                kind: match input.u8()? {
+                    0 => None,
+                    code @ 1..=4 => Some(code),
+                    _ => return Err(ArchiveError::Malformed),
+                },
+            }),
+            _ => Err(ArchiveError::Malformed),
+        }
+    }
+}
+
+/// A decoded no-op record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NoopRecord {
+    key: JournalDigest,
+    recorded_at: (i64, u32),
+    stamps: Vec<NoopStamp>,
+    output: Vec<(u8, Vec<u8>)>,
+    writes: Vec<RunWrite>,
+    generation: Option<GenerationDomainDigests>,
+}
+
+impl NoopRecord {
+    /// Encode the record with the binary archive framing.
+    fn encode(&self) -> Option<Vec<u8>> {
+        let mut out = Writer::default();
+        out.bytes(FORMAT);
+        out.digest(self.key.as_bytes());
+        out.i64(self.recorded_at.0);
+        out.u32(self.recorded_at.1);
+        out.len::<NoopStamp>(self.stamps.len(), MAX_STAMPS);
+        for stamp in &self.stamps {
+            stamp.write(&mut out);
+        }
+        out.len::<(u8, Vec<u8>)>(self.output.len(), MAX_OUTPUTS);
+        for (stream, bytes) in &self.output {
+            out.u8(*stream);
+            out.bytes(bytes);
+        }
+        out.len::<RunWrite>(self.writes.len(), MAX_WRITES);
+        for write in &self.writes {
+            write_run_write(&mut out, write);
+        }
+        match &self.generation {
+            None => out.u8(0),
+            Some(generation) => {
+                out.u8(1);
+                generation.write(&mut out);
+            }
+        }
+        out.finish().ok()
+    }
+
+    /// Decode a record. Return `None` for a damaged or foreign file.
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut input = Reader::open(bytes).ok()?;
+        Self::read(&mut input)
+            .ok()
+            .filter(|_| input.finish().is_ok())
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self, ArchiveError> {
+        if input.bytes()? != FORMAT {
+            return Err(ArchiveError::Malformed);
+        }
+        let key = JournalDigest::from_bytes(input.digest()?);
+        let recorded_at = (input.i64()?, input.u32()?);
+        let stamps = input.list(2, MAX_STAMPS, NoopStamp::read)?;
+        let output = input.list(2, MAX_OUTPUTS, |input| {
+            let stream = input.u8()?;
+            if stream != STDOUT && stream != STDERR {
+                return Err(ArchiveError::Malformed);
+            }
+            Ok((stream, input.bytes()?))
+        })?;
+        let writes = input.list(2, MAX_WRITES, read_run_write)?;
+        let generation = match input.u8()? {
+            0 => None,
+            1 => Some(GenerationDomainDigests::read(input)?),
+            _ => return Err(ArchiveError::Malformed),
+        };
+        Ok(Self {
+            key,
+            recorded_at,
+            stamps,
+            output,
+            writes,
+            generation,
+        })
+    }
+}
+
+/// A no-op check that holds: the configure would give the recorded result.
+#[derive(Clone, Debug)]
+pub struct NoopHit {
+    record: NoopRecord,
+}
+
+impl NoopHit {
+    /// The generation digests (F0) of the recorded configure.
+    #[must_use]
+    pub fn generation(&self) -> Option<&GenerationDomainDigests> {
+        self.record.generation.as_ref()
+    }
+
+    /// The recorded text of the standard streams, in order. `true` marks the
+    /// standard error stream.
+    pub fn output(&self) -> impl Iterator<Item = (bool, &[u8])> {
+        self.record
+            .output
+            .iter()
+            .map(|(stream, bytes)| (*stream == STDERR, bytes.as_slice()))
+    }
+}
+
+/// The result of [`Interp::check_noop_configure`].
+#[derive(Clone, Debug)]
+pub enum NoopCheck {
+    /// Every stamp holds.
+    Hit(Box<NoopHit>),
+    /// The configure must run. The reason names the first failed check.
+    Miss(NoopReason),
+}
+
+/// No-op record state of an incremental configure.
+#[derive(Default)]
+pub(crate) struct NoopState {
+    /// `true` when each incremental configure records a no-op record.
+    pub(crate) requested: bool,
+    /// The host log of the running configure, with its root frame.
+    pub(super) log: Option<Arc<HostLog>>,
+    /// The key of the running configure, without the engine identity.
+    pub(super) key: Option<JournalDigest>,
+    /// The cache digest at the start of the running configure.
+    pub(super) initial_cache: Option<JournalDigest>,
+    /// Parses of each listfile in the running configure.
+    pub(super) parses: BTreeMap<PathBuf, u32>,
+    /// The encoded record of the last configure.
+    pub(super) output: Option<Vec<u8>>,
+    /// Why the last configure wrote no record.
+    pub(super) skipped: Option<NoopReason>,
+}
+
+impl NoopState {
+    /// Note one parse of the listfile `abs` in the running configure.
+    pub(super) fn note_parse(&mut self, abs: &[u8]) {
+        if self.log.is_none() {
+            return;
+        }
+        let count = self.parses.entry(path::to_native(abs)).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+}
+
+/// Digest of all cache entries.
+fn cache_digest(interp: &Interp) -> JournalDigest {
+    let mut entries: Vec<_> = interp.project.cache.iter().collect();
+    entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    let mut hash = JournalHasher::new(b"noop-cache");
+    hash.usize(1, entries.len());
+    for (name, entry) in entries {
+        hash.field(2, name);
+        hash.field(3, CacheRecord::digest_of(entry).as_bytes());
+    }
+    hash.finish()
+}
+
+/// Digest of the parsed commands of a listfile: names, line numbers, and argument
+/// kinds, bytes, and lines. `None` when the parse fails or gives a warning.
+fn token_digest(bytes: &[u8], limits: &Limits) -> Option<JournalDigest> {
+    let mut sources = wefti_diag::SourceMap::default();
+    let id = sources.add("noop".into(), SourceKind::File, Arc::from([]))?;
+    let list =
+        wefti_syntax::parse_list_file_with_warnings(bytes, id, SourceKind::File, limits).ok()?;
+    if !list.warnings.is_empty() {
+        return None;
+    }
+    let mut hash = JournalHasher::new(b"noop-tokens");
+    hash.usize(1, list.commands.len());
+    for command in list.commands.iter() {
+        hash.field(2, &command.name);
+        hash.u32(3, command.line);
+        hash.u32(4, command.close_line);
+        hash.usize(5, command.args.len());
+        for arg in &command.args {
+            hash.u8(
+                6,
+                match arg.kind {
+                    wefti_syntax::ArgKind::Unquoted => 1,
+                    wefti_syntax::ArgKind::Quoted => 2,
+                    wefti_syntax::ArgKind::Bracket => 3,
+                },
+            );
+            hash.field(7, &arg.text);
+            hash.u32(8, arg.line);
+        }
+    }
+    Some(hash.finish())
+}
+
+/// The host that checks stamps: the base host without a query cache or recording.
+fn base_host(interp: &Interp) -> Arc<dyn Host> {
+    interp.session_data::<ReplayHost>().map_or_else(
+        || Arc::clone(&interp.config.host),
+        |host| Arc::clone(&host.0),
+    )
+}
+
+/// The engine identity for the key.
+fn engine_digest(host: &dyn Host) -> Option<JournalDigest> {
+    let program = host.current_exe().ok()?;
+    super::activate::executable_digest(host, &program)
+}
+
+/// The key of a configure that starts now, without the engine identity.
+fn start_key(interp: &Interp, host: &dyn Host, source: &Path, build: &Path) -> JournalDigest {
+    let mut hash = JournalHasher::new(b"noop-key");
+    hash.field(
+        1,
+        super::activate::session_options(interp, source, build).as_bytes(),
+    );
+    hash.field(2, host.initial_cwd().as_os_str().as_encoded_bytes());
+    hash.field(3, &interp.list_file_name);
+    match interp.session_data::<ReplaySetupInputs>() {
+        None => hash.u8(4, 0),
+        Some(inputs) => {
+            hash.u8(4, 1);
+            hash.usize(5, inputs.fields.len());
+            for (label, value) in &inputs.fields {
+                hash.field(5, label.as_bytes());
+                hash.field(5, value);
+            }
+            // A setup file runs before the configure, so no stamp of the run holds it.
+            hash.usize(6, inputs.files.len());
+            for (label, file) in &inputs.files {
+                hash.field(6, label.as_bytes());
+                hash.field(6, file.as_os_str().as_encoded_bytes());
+                match super::trace::file_digest(host, file) {
+                    Ok(digest) => hash.field(6, digest.as_bytes()),
+                    Err(_) => hash.u8(6, 0),
+                }
+            }
+            hash.usize(7, inputs.edits.len());
+            for (name, value) in &inputs.edits {
+                hash.field(7, name);
+                hash.opt_bytes(7, value.as_ref().map(|value| value.as_slice()));
+            }
+        }
+    }
+    hash.field(8, cache_digest(interp).as_bytes());
+    let mut names = interp.vars.visible_names();
+    names.sort_unstable();
+    hash.usize(9, names.len());
+    for name in &names {
+        hash.field(9, name);
+        hash.opt_bytes(9, interp.vars.get(name).map(|value| value.as_slice()));
+    }
+    hash.finish()
+}
+
+fn full_key(start: JournalDigest, engine: JournalDigest) -> JournalDigest {
+    let mut hash = JournalHasher::new(b"noop-full-key");
+    hash.field(1, start.as_bytes());
+    hash.field(2, engine.as_bytes());
+    hash.finish()
+}
+
+/// Apply one recorded host change, as a live run does. A removal of a path that
+/// does not exist changes nothing.
+fn apply_write(host: &dyn Host, write: &RunWrite) -> wefti_host::HostResult<()> {
+    let ignore_missing = |result: wefti_host::HostResult<()>| match result {
+        Err(error) if error.kind == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    };
+    let effect = match write {
+        RunWrite::Effect(effect) => effect,
+        RunWrite::RemoveTree(dir) => {
+            return ignore_missing(host.remove_dir_all(&path::to_native(dir)));
+        }
+        RunWrite::RemoveFile(file) => {
+            return ignore_missing(host.remove_file(&path::to_native(file)));
+        }
+    };
+    match effect {
+        UnitEffect::WriteFile {
+            path: file,
+            kind,
+            mode,
+            bytes,
+            ..
+        } => {
+            let native = path::to_native(file);
+            let same = *kind == WriteKind::IfDifferent
+                && host
+                    .read(
+                        &native,
+                        ReadRange::All {
+                            limit: bytes.len() as u64,
+                        },
+                    )
+                    .is_ok_and(|old| old == *bytes);
+            if !same {
+                if let Some(parent) = native.parent()
+                    && !parent.as_os_str().is_empty()
+                {
+                    host.create_dir_all(parent)?;
+                }
+                host.write(&native, bytes, WriteMode::Truncate)?;
+            }
+            if let Some(mode) = *mode
+                && host.metadata(&native, Follow::Yes)?.mode & 0o7777 != mode
+            {
+                host.set_permissions(&native, mode)?;
+            }
+            Ok(())
+        }
+        UnitEffect::MakeDir { path: dir } => host.create_dir_all(&path::to_native(dir)),
+        _ => Ok(()),
+    }
+}
+
+/// Check one listfile stamp.
+fn listfile_holds(
+    host: &dyn Host,
+    limits: &Limits,
+    recorded_at: (i64, u32),
+    file: &Path,
+    stat: &NoopStat,
+    content: JournalDigest,
+    tokens: Option<JournalDigest>,
+) -> bool {
+    let Ok(metadata) = host.metadata(file, Follow::Yes) else {
+        return false;
+    };
+    if metadata.kind != FileKind::File {
+        return false;
+    }
+    if NoopStat::of(&metadata) == *stat && !stat.racy(recorded_at) {
+        return true;
+    }
+    let Ok(bytes) = host.read(
+        file,
+        ReadRange::All {
+            limit: limits.max_file_read,
+        },
+    ) else {
+        return false;
+    };
+    if JournalDigest::hash(&bytes) == content {
+        return true;
+    }
+    tokens.is_some_and(|tokens| token_digest(&bytes, limits) == Some(tokens))
+}
+
+impl Interp {
+    /// Record a no-op record ([`NOOP_FILE`]) in each later incremental configure.
+    /// The record also turns the unit engine on.
+    pub fn set_noop_record(&mut self, enabled: bool) {
+        self.replay.noop.requested = enabled;
+    }
+
+    /// Take the encoded no-op record of the last incremental configure. `Some`
+    /// only when the configure succeeded, was a fixed point, and did nothing that a
+    /// stamp cannot check. The caller publishes it at [`NOOP_FILE`] after the
+    /// configure completes.
+    pub fn take_noop_record(&mut self) -> Option<Vec<u8>> {
+        self.replay.noop.output.take()
+    }
+
+    /// Why the last incremental configure gave no no-op record, if it gave none.
+    #[must_use]
+    pub fn noop_record_skipped(&self) -> Option<NoopReason> {
+        self.replay.noop.skipped
+    }
+
+    /// Check a no-op record before an incremental configure of `source` into
+    /// `build`. Call it at the point where the configure would start: the key holds
+    /// the cache and the variables at that point.
+    ///
+    /// The check changes nothing. On a hit, the caller gives the hit to
+    /// [`Self::apply_noop_hit`] instead of the configure.
+    pub fn check_noop_configure(&self, source: &Path, build: &Path, bytes: &[u8]) -> NoopCheck {
+        if !self.can_replay() {
+            return NoopCheck::Miss("replay disabled");
+        }
+        let Some(record) = NoopRecord::decode(bytes) else {
+            return NoopCheck::Miss("damaged record");
+        };
+        let host = base_host(self);
+        let Some(engine) = engine_digest(host.as_ref()) else {
+            return NoopCheck::Miss("engine identity");
+        };
+        let key = full_key(start_key(self, host.as_ref(), source, build), engine);
+        if key != record.key {
+            return NoopCheck::Miss("key");
+        }
+        let limits = &self.config.limits;
+        for stamp in &record.stamps {
+            let holds = match stamp {
+                NoopStamp::Host(stamp) => stamp.matches(host.as_ref()),
+                NoopStamp::Listfile {
+                    path: file,
+                    stat,
+                    content,
+                    tokens,
+                } => listfile_holds(
+                    host.as_ref(),
+                    limits,
+                    record.recorded_at,
+                    file,
+                    stat,
+                    *content,
+                    *tokens,
+                ),
+                NoopStamp::Kind {
+                    path: file,
+                    follow,
+                    kind,
+                } => {
+                    let follow = if *follow { Follow::Yes } else { Follow::No };
+                    let current = match host.metadata(file, follow) {
+                        Ok(metadata) => Some(kind_code(metadata.kind)),
+                        Err(error) if error.kind == std::io::ErrorKind::NotFound => None,
+                        Err(_) => return NoopCheck::Miss("stamp"),
+                    };
+                    current == *kind
+                }
+            };
+            if !holds {
+                return NoopCheck::Miss("stamp");
+            }
+        }
+        // A missing or changed output means that the build tree changed: the
+        // configure runs again.
+        for write in &record.writes {
+            let RunWrite::Effect(effect) = write else {
+                continue;
+            };
+            let holds = match effect {
+                UnitEffect::WriteFile {
+                    path: file, bytes, ..
+                } => host
+                    .read(
+                        &path::to_native(file),
+                        ReadRange::All {
+                            limit: bytes.len() as u64,
+                        },
+                    )
+                    .is_ok_and(|current| current == *bytes),
+                UnitEffect::MakeDir { path: dir } => host
+                    .metadata(&path::to_native(dir), Follow::Yes)
+                    .is_ok_and(|metadata| metadata.kind == FileKind::Dir),
+                _ => false,
+            };
+            if !holds {
+                return NoopCheck::Miss("output");
+            }
+        }
+        NoopCheck::Hit(Box::new(NoopHit { record }))
+    }
+
+    /// Replay a no-op hit: write the recorded files as the run did (`file(WRITE)`
+    /// writes again, `configure_file()` writes only a changed file), then write the
+    /// recorded text to the standard streams.
+    ///
+    /// # Errors
+    ///
+    /// Return the first host error of a file write.
+    pub fn apply_noop_hit(&self, hit: &NoopHit) -> wefti_host::HostResult<()> {
+        let host = Arc::clone(&self.config.host);
+        for write in &hit.record.writes {
+            apply_write(host.as_ref(), write)?;
+        }
+        for (stream, bytes) in &hit.record.output {
+            let stream = if *stream == STDERR {
+                Stream::Stderr
+            } else {
+                Stream::Stdout
+            };
+            host.write_out(stream, bytes);
+        }
+        Ok(())
+    }
+
+    /// Mark whether the command that runs now only asks for the entry kinds of
+    /// the paths that it stats.
+    pub(super) fn set_noop_kind_context(&self, kind_only: bool) {
+        if let Some(log) = &self.replay.noop.log {
+            log.set_kind_context(kind_only);
+        }
+    }
+
+    /// Start the no-op record of an incremental configure, before the run.
+    pub(super) fn begin_noop(&mut self, source: &Path, build: &Path) {
+        let noop = &mut self.replay.noop;
+        noop.output = None;
+        noop.skipped = None;
+        noop.log = None;
+        noop.key = None;
+        noop.initial_cache = None;
+        noop.parses.clear();
+        if !noop.requested {
+            return;
+        }
+        let host = base_host(self);
+        let key = start_key(self, host.as_ref(), source, build);
+        let cache = cache_digest(self);
+        self.replay.noop.key = Some(key);
+        self.replay.noop.initial_cache = Some(cache);
+    }
+
+    /// Attach the no-op record to the host log of the unit engine: a root frame
+    /// collects each host observation of the run.
+    pub(super) fn attach_noop(&mut self, log: &Arc<HostLog>) {
+        if self.replay.noop.key.is_some() && log.start_run() {
+            self.replay.noop.log = Some(Arc::clone(log));
+        }
+    }
+
+    /// End the no-op record after the run, and encode it when the run allows it.
+    pub(super) fn finish_noop(
+        &mut self,
+        ok: bool,
+        executable: Option<JournalDigest>,
+        setup_env: &[Vec<u8>],
+        generation: Option<GenerationDomainDigests>,
+    ) {
+        let Some(log) = self.replay.noop.log.take() else {
+            if self.replay.noop.requested {
+                self.replay.noop.skipped = Some("no recording host");
+            }
+            return;
+        };
+        let root = log.finish_run();
+        let parses = std::mem::take(&mut self.replay.noop.parses);
+        let result = root
+            .ok_or("unbalanced host frames")
+            .and_then(|(frame, track)| {
+                self.noop_record(
+                    ok, executable, setup_env, generation, frame, &track, &parses,
+                )
+            });
+        match result {
+            Ok(bytes) => self.replay.noop.output = Some(bytes),
+            Err(reason) => self.replay.noop.skipped = Some(reason),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn noop_record(
+        &self,
+        ok: bool,
+        executable: Option<JournalDigest>,
+        setup_env: &[Vec<u8>],
+        generation: Option<GenerationDomainDigests>,
+        frame: HostFrame,
+        track: &RunTrack,
+        parses: &BTreeMap<PathBuf, u32>,
+    ) -> Result<Vec<u8>, NoopReason> {
+        if !ok {
+            return Err("configure failed");
+        }
+        if let Some(reason) = frame.opaque {
+            return Err(reason);
+        }
+        if self.replay.hits > 0 {
+            return Err("listfile region replay");
+        }
+        if !self.replay.shadow_failures.is_empty() {
+            return Err("shadow failure");
+        }
+        if self
+            .session_data::<Arc<super::ReplayReceipts>>()
+            .is_some_and(|receipts| !receipts.saved().is_empty())
+        {
+            return Err("process receipt");
+        }
+        let start = self.replay.noop.key.ok_or("no key")?;
+        let engine = executable.ok_or("engine identity")?;
+        if self.replay.noop.initial_cache != Some(cache_digest(self)) {
+            return Err("cache changed");
+        }
+        let host = base_host(self);
+        let now = host.now();
+        let limits = &self.config.limits;
+        let replayed: BTreeSet<&PathBuf> = frame.replayed.iter().collect();
+        let mut stamps = Vec::with_capacity(frame.stamps.len().saturating_add(setup_env.len()));
+        for stamp in frame.stamps.values() {
+            if let JournalStamp::Metadata {
+                path: file,
+                follow,
+                stat,
+            } = stamp
+                && !replayed.contains(file)
+                && track.kind_only(file, *follow)
+            {
+                stamps.push(NoopStamp::Kind {
+                    path: file.clone(),
+                    follow: *follow,
+                    kind: Some(kind_code(stat.kind())),
+                });
+                continue;
+            }
+            let listfile = match stamp {
+                JournalStamp::FileHash { path: file, digest } => {
+                    let parsed = parses.get(file).copied().unwrap_or(0);
+                    let only_parsed = parsed > 0
+                        && track.reads.get(file).copied().unwrap_or(0) == parsed
+                        && !replayed.contains(file);
+                    only_parsed.then_some((file, *digest))
+                }
+                _ => None,
+            };
+            let Some((file, content)) = listfile else {
+                stamps.push(NoopStamp::Host(stamp.clone()));
+                continue;
+            };
+            let metadata = host
+                .metadata(file, Follow::Yes)
+                .map_err(|_| "listfile changed")?;
+            let bytes = host
+                .read(
+                    file,
+                    ReadRange::All {
+                        limit: limits.max_file_read,
+                    },
+                )
+                .map_err(|_| "listfile changed")?;
+            if JournalDigest::hash(&bytes) != content {
+                return Err("listfile changed");
+            }
+            stamps.push(NoopStamp::Listfile {
+                path: file.clone(),
+                stat: NoopStat::of(&metadata),
+                content,
+                tokens: token_digest(&bytes, limits),
+            });
+        }
+        for (file, kind) in &frame.removed_kinds {
+            stamps.push(NoopStamp::Kind {
+                path: file.clone(),
+                follow: false,
+                kind: kind.map(kind_code),
+            });
+        }
+        for name in setup_env {
+            stamps.push(NoopStamp::Host(JournalStamp::EnvVar {
+                name: name.clone(),
+                digest: host.env_get(name).map(|value| JournalDigest::hash(&value)),
+            }));
+        }
+        let record = NoopRecord {
+            key: full_key(start, engine),
+            recorded_at: (now.secs, now.nanos),
+            stamps,
+            output: frame.output.clone(),
+            writes: frame.run_writes().collect(),
+            generation,
+        };
+        record.encode().ok_or("record too large")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use wefti_base::{BString, list};
+    use wefti_expr::ExpandedArg;
+    use wefti_host::{Host, PureHost, ReadRange, Stream, WriteMode, path};
+    use wefti_model::CacheType;
+
+    use super::{NoopCheck, NoopReason, NoopRecord};
+    use crate::{CmdError, CmdFlags, CmdResult, Cx, Flow, Interp, InterpConfig, Registry, RunMode};
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// The root of the fixture tree. It has a drive letter on Windows.
+    const ROOT: &str = if cfg!(windows) { "C:/work" } else { "/work" };
+
+    /// `set(NAME VALUE...)` or `set(NAME VALUE CACHE)`.
+    fn set(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
+        let [name, rest @ ..] = args else {
+            return Err(CmdError::status("Missing variable name."));
+        };
+        let words: Vec<&[u8]> = rest.iter().map(|arg| arg.value.as_slice()).collect();
+        if let Some(at) = words.iter().position(|word| *word == b"CACHE") {
+            let value = list::join(words.iter().take(at).copied());
+            cx.write_cache(&name.value, value, CacheType::String, b"");
+            return Ok(Flow::Normal);
+        }
+        cx.set_var(&name.value, list::join(words.iter().copied()));
+        Ok(Flow::Normal)
+    }
+
+    /// `file(READ <path> <var>)` or `file(WRITE <path> <content>...)`.
+    fn file(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
+        let words: Vec<&[u8]> = args.iter().map(|arg| arg.value.as_slice()).collect();
+        let host_error = |error: wefti_host::HostError| CmdError::status(error.to_string());
+        match words.as_slice() {
+            [b"WRITE", file, content @ ..] => {
+                let file = path::to_native(file);
+                if let Some(parent) = file.parent() {
+                    cx.host().create_dir_all(parent).map_err(host_error)?;
+                }
+                cx.host()
+                    .write(&file, &content.concat(), WriteMode::Truncate)
+                    .map_err(host_error)?;
+                Ok(Flow::Normal)
+            }
+            [b"READ", file, var] => {
+                let bytes = cx
+                    .host()
+                    .read(&path::to_native(file), ReadRange::All { limit: 1 << 20 })
+                    .map_err(host_error)?;
+                cx.set_var(var, BString::from(bytes));
+                Ok(Flow::Normal)
+            }
+            _ => Err(CmdError::status("Unsupported form.")),
+        }
+    }
+
+    /// `timestamp(<var>)`: read the clock, as `string(TIMESTAMP)` does.
+    fn timestamp(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
+        let [name] = args else {
+            return Err(CmdError::status("Missing variable name."));
+        };
+        let now = cx.host().now();
+        cx.set_var(&name.value, now.secs.to_string().into());
+        Ok(Flow::Normal)
+    }
+
+    /// `mtime(<path> <var>)`: store the modification time, as `file(TIMESTAMP)`
+    /// does.
+    fn mtime(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
+        let [file, name] = args else {
+            return Err(CmdError::status("Expected <path> <var>."));
+        };
+        let metadata = cx
+            .host()
+            .metadata(&path::to_native(&file.value), wefti_host::Follow::Yes)
+            .map_err(|error| CmdError::status(error.to_string()))?;
+        cx.set_var(&name.value, metadata.mtime.nanos.to_string().into());
+        Ok(Flow::Normal)
+    }
+
+    fn register(registry: &mut Registry) {
+        let flags = CmdFlags { scriptable: true };
+        registry.add("mtime", mtime, flags);
+        registry.add("set", set, flags);
+        registry.add("file", file, flags);
+        registry.add("timestamp", timestamp, flags);
+        registry.mark_replay_commands();
+    }
+
+    /// One configure: the record, the reason for no record, the new text of the
+    /// standard streams, and the interpreter.
+    struct Run {
+        record: Option<Vec<u8>>,
+        skipped: Option<NoopReason>,
+        stdout: Vec<u8>,
+        stderr: Vec<u8>,
+        interp: Interp,
+    }
+
+    struct Fixture {
+        host: Arc<PureHost>,
+        root: PathBuf,
+        /// The cache that [`Self::record`] loaded, for later checks.
+        cache: std::sync::Mutex<Option<wefti_model::Cache>>,
+    }
+
+    impl Fixture {
+        fn new(lists: &str) -> Result<Self, Box<dyn std::error::Error>> {
+            let root = PathBuf::from(ROOT);
+            let host = Arc::new(PureHost::new(root.clone(), root.join("wefti")));
+            host.seed_file(&root.join("wefti"), b"executable identity")?;
+            let fixture = Self {
+                host,
+                root,
+                cache: std::sync::Mutex::new(None),
+            };
+            fixture.file("src/CMakeLists.txt", lists)?;
+            Ok(fixture)
+        }
+
+        /// Write a fixture file. `/work` in `text` becomes [`ROOT`].
+        fn file(&self, name: &str, text: &str) -> TestResult {
+            self.host.seed_file(
+                &self.root.join(name),
+                text.replace("/work", ROOT).as_bytes(),
+            )?;
+            Ok(())
+        }
+
+        fn interp(&self, cache: Option<&wefti_model::Cache>) -> Interp {
+            let mut interp = Interp::new(
+                InterpConfig::new(
+                    self.host.clone(),
+                    RunMode::Configure,
+                    self.root.join("share"),
+                    self.root.join("wefti"),
+                    &self.root,
+                ),
+                register,
+            );
+            interp.set_unit_replay_enabled(true);
+            interp.set_noop_record(true);
+            if let Some(cache) = cache {
+                *interp.cx().cache() = cache.clone();
+            }
+            interp
+        }
+
+        fn configure(&self, cache: Option<&wefti_model::Cache>) -> Run {
+            let mut interp = self.interp(cache);
+            let out = self.host.stream_bytes(Stream::Stdout).len();
+            let err = self.host.stream_bytes(Stream::Stderr).len();
+            let (outcome, _) = interp.configure_incremental(
+                &self.root.join("src"),
+                &self.root.join("build"),
+                &[],
+                None,
+            );
+            assert_eq!(outcome.exit_code, 0);
+            Run {
+                record: interp.take_noop_record(),
+                skipped: interp.noop_record_skipped(),
+                stdout: self.new_bytes(Stream::Stdout, out),
+                stderr: self.new_bytes(Stream::Stderr, err),
+                interp,
+            }
+        }
+
+        fn new_bytes(&self, stream: Stream, from: usize) -> Vec<u8> {
+            self.host
+                .stream_bytes(stream)
+                .get(from..)
+                .unwrap_or_default()
+                .to_vec()
+        }
+
+        fn loaded(&self) -> Option<wefti_model::Cache> {
+            self.cache.lock().ok().and_then(|cache| cache.clone())
+        }
+
+        fn check(&self, record: &[u8]) -> NoopCheck {
+            self.interp(self.loaded().as_ref()).check_noop_configure(
+                &self.root.join("src"),
+                &self.root.join("build"),
+                record,
+            )
+        }
+
+        /// Configure twice, the second time with the cache of the first, as a
+        /// reconfigure loads `CMakeCache.txt`. Return the record of the second run,
+        /// and keep its cache for later checks. Fail when the run gave no record.
+        fn record(&self) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            Ok(self.record_run()?.0)
+        }
+
+        fn record_run(&self) -> Result<(Vec<u8>, Run), Box<dyn std::error::Error>> {
+            let mut first = self.configure(None);
+            let cache = first.interp.cx().cache().clone();
+            let mut run = self.configure(Some(&cache));
+            if let Ok(mut loaded) = self.cache.lock() {
+                *loaded = Some(cache);
+            }
+            let record = run
+                .record
+                .take()
+                .ok_or_else(|| format!("no record: {:?}", run.skipped))?;
+            Ok((record, run))
+        }
+    }
+
+    fn is_hit(check: &NoopCheck) -> bool {
+        matches!(check, NoopCheck::Hit(_))
+    }
+
+    fn miss(check: &NoopCheck) -> Option<NoopReason> {
+        match check {
+            NoopCheck::Hit(_) => None,
+            NoopCheck::Miss(reason) => Some(reason),
+        }
+    }
+
+    const LISTS: &str = "set(G 1)\ninclude(/work/src/a.cmake)\nmessage(STATUS \"G=${G}\")\n";
+    const A: &str = "set(A \"x y\") # note\nmessage(STATUS \"A=${A}\")\n";
+
+    fn fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
+        let fixture = Fixture::new(LISTS)?;
+        fixture.file("src/a.cmake", A)?;
+        Ok(fixture)
+    }
+
+    #[test]
+    fn an_unchanged_tree_hits() -> TestResult {
+        let fixture = fixture()?;
+        let record = fixture.record()?;
+        assert!(is_hit(&fixture.check(&record)));
+        Ok(())
+    }
+
+    #[test]
+    fn the_record_round_trips_and_rejects_damage() -> TestResult {
+        let fixture = fixture()?;
+        let record = fixture.record()?;
+        let decoded = NoopRecord::decode(&record).ok_or("decode failed")?;
+        assert_eq!(decoded.encode().as_deref(), Some(record.as_slice()));
+        let mut damaged = record.clone();
+        if let Some(byte) = damaged.get_mut(20) {
+            *byte ^= 1;
+        }
+        assert_eq!(miss(&fixture.check(&damaged)), Some("damaged record"));
+        assert_eq!(miss(&fixture.check(b"")), Some("damaged record"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_comment_edit_on_the_same_line_hits() -> TestResult {
+        let fixture = fixture()?;
+        let record = fixture.record()?;
+        fixture.file(
+            "src/a.cmake",
+            "set(A  \"x y\")   # another note\nmessage(STATUS \"A=${A}\") # more\n",
+        )?;
+        assert!(is_hit(&fixture.check(&record)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_metadata_read_of_another_command_keeps_the_full_stamp() -> TestResult {
+        let fixture = Fixture::new(
+            "include(/work/src/a.cmake)\nmtime(/work/src/a.cmake M)\nmessage(STATUS \"${M}\")\n",
+        )?;
+        fixture.file("src/a.cmake", A)?;
+        let record = fixture.record()?;
+        assert!(is_hit(&fixture.check(&record)));
+        // The comment edit keeps the commands, but it changes the time that `mtime`
+        // printed.
+        fixture.file(
+            "src/a.cmake",
+            "set(A \"x y\") # other\nmessage(STATUS \"A=${A}\")\n",
+        )?;
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_comment_that_moves_lines_misses() -> TestResult {
+        let fixture = fixture()?;
+        let record = fixture.record()?;
+        fixture.file("src/a.cmake", &format!("# new first line\n{A}"))?;
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    #[test]
+    fn quoted_whitespace_misses() -> TestResult {
+        let fixture = fixture()?;
+        let record = fixture.record()?;
+        fixture.file(
+            "src/a.cmake",
+            "set(A \"x  y\") # note\nmessage(STATUS \"A=${A}\")\n",
+        )?;
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_bracket_argument_edit_misses() -> TestResult {
+        let fixture = Fixture::new("include(/work/src/b.cmake)\n")?;
+        fixture.file("src/b.cmake", "set(B [=[a b]=])\n")?;
+        let record = fixture.record()?;
+        fixture.file("src/b.cmake", "set(B [=[a  b]=])\n")?;
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_listfile_that_is_also_read_as_data_needs_the_same_content() -> TestResult {
+        let fixture = Fixture::new("include(/work/src/a.cmake)\n")?;
+        fixture.file(
+            "src/a.cmake",
+            "file(READ /work/src/a.cmake TEXT) # note\nmessage(STATUS \"read\")\n",
+        )?;
+        let record = fixture.record()?;
+        assert!(is_hit(&fixture.check(&record)));
+        // The same comment edit hits for a listfile that is only parsed.
+        fixture.file(
+            "src/a.cmake",
+            "file(READ /work/src/a.cmake TEXT) # other\nmessage(STATUS \"read\")\n",
+        )?;
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_deleted_output_misses_and_a_hit_writes_it_again() -> TestResult {
+        let fixture = Fixture::new("include(/work/src/w.cmake)\n")?;
+        fixture.file("src/w.cmake", "file(WRITE /work/build/out.txt hello)\n")?;
+        let record = fixture.record()?;
+        let out = fixture.root.join("build/out.txt");
+        let NoopCheck::Hit(hit) = fixture.check(&record) else {
+            return Err("expected a hit".into());
+        };
+        // A hit writes `file(WRITE)` outputs again, as a live run does.
+        fixture.host.write(&out, b"hello", WriteMode::Truncate)?;
+        fixture
+            .interp(fixture.loaded().as_ref())
+            .apply_noop_hit(&hit)?;
+        assert_eq!(
+            fixture
+                .host
+                .read(&out, ReadRange::All { limit: 64 })?
+                .as_slice(),
+            b"hello"
+        );
+        fixture.host.remove_file(&out)?;
+        assert_eq!(miss(&fixture.check(&record)), Some("output"));
+        fixture.file("build/out.txt", "changed")?;
+        assert_eq!(miss(&fixture.check(&record)), Some("output"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_environment_change_misses() -> TestResult {
+        let fixture = Fixture::new("message(STATUS \"E=$ENV{WEFTI_NOOP_TEST}\")\n")?;
+        fixture.host.env_set(b"WEFTI_NOOP_TEST", Some(b"one"));
+        let record = fixture.record()?;
+        assert!(is_hit(&fixture.check(&record)));
+        fixture.host.env_set(b"WEFTI_NOOP_TEST", Some(b"two"));
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        fixture.host.env_set(b"WEFTI_NOOP_TEST", None);
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_clock_read_writes_no_record() -> TestResult {
+        let fixture = Fixture::new("timestamp(NOW)\nmessage(STATUS \"${NOW}\")\n")?;
+        let run = fixture.configure(None);
+        assert!(run.record.is_none());
+        assert_eq!(run.skipped, Some("clock read"));
+        let nested = Fixture::new("include(/work/src/t.cmake)\n")?;
+        nested.file("src/t.cmake", "timestamp(NOW)\n")?;
+        let run = nested.configure(None);
+        assert!(run.record.is_none());
+        assert_eq!(run.skipped, Some("clock read"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_changed_cache_writes_no_record_until_the_fixed_point() -> TestResult {
+        let fixture = Fixture::new("set(C 1 CACHE)\nmessage(STATUS \"C\")\n")?;
+        let first = fixture.configure(None);
+        assert!(first.record.is_none());
+        assert_eq!(first.skipped, Some("cache changed"));
+        let record = fixture.record()?;
+        assert!(is_hit(&fixture.check(&record)));
+        // Another initial cache is another key.
+        let other = fixture.interp(None).check_noop_configure(
+            &fixture.root.join("src"),
+            &fixture.root.join("build"),
+            &record,
+        );
+        assert_eq!(miss(&other), Some("key"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_hit_replays_the_standard_streams_exactly() -> TestResult {
+        let fixture = Fixture::new(
+            "message(STATUS \"to stdout\")\nmessage(\"to stderr\")\ninclude(/work/src/a.cmake)\n",
+        )?;
+        fixture.file("src/a.cmake", A)?;
+        let (record, run) = fixture.record_run()?;
+        assert!(!run.stdout.is_empty());
+        assert!(!run.stderr.is_empty());
+        let NoopCheck::Hit(hit) = fixture.check(&record) else {
+            return Err("expected a hit".into());
+        };
+        let out = fixture.host.stream_bytes(Stream::Stdout).len();
+        let err = fixture.host.stream_bytes(Stream::Stderr).len();
+        fixture
+            .interp(fixture.loaded().as_ref())
+            .apply_noop_hit(&hit)?;
+        assert_eq!(fixture.new_bytes(Stream::Stdout, out), run.stdout);
+        assert_eq!(fixture.new_bytes(Stream::Stderr, err), run.stderr);
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_engine_misses() -> TestResult {
+        let fixture = fixture()?;
+        let record = fixture.record()?;
+        fixture.file("wefti", "another executable")?;
+        assert_eq!(miss(&fixture.check(&record)), Some("key"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_listfile_in_a_searched_place_misses() -> TestResult {
+        let fixture = Fixture::new(
+            "if(EXISTS /work/src/opt.cmake)\ninclude(/work/src/opt.cmake)\nendif()\n",
+        )?;
+        let record = fixture.record()?;
+        fixture.file("src/opt.cmake", "message(STATUS \"opt\")\n")?;
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+}

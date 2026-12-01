@@ -259,8 +259,27 @@ fn capture_startup_exe(host: &dyn Host, path: &Path) -> Option<StartupExeIdentit
     }
 }
 
-fn executable_digest(host: &dyn Host, path: &Path) -> Option<JournalDigest> {
+pub(super) fn executable_digest(host: &dyn Host, path: &Path) -> Option<JournalDigest> {
     executable_digest_pinned(host, path, None)
+}
+
+/// The compile-time build identity of the running engine, when `path` names the
+/// running executable.
+///
+/// The native CLI registers the identity at startup
+/// ([`wefti_base::build_id::build_identity`]). Then no journal reads or hashes the
+/// executable. Without a registered identity (for example in `PureHost` tests), or
+/// for another path, return `None`: the caller hashes the file.
+fn identity_digest(host: &dyn Host, path: &Path) -> Option<JournalDigest> {
+    let identity = wefti_base::build_id::build_identity()?;
+    let current = host.current_exe().ok()?;
+    let same = current == path
+        || host
+            .canonicalize(&current)
+            .ok()
+            .zip(host.canonicalize(path).ok())
+            .is_some_and(|(current, path)| current == path);
+    same.then(|| JournalDigest::from_bytes(identity))
 }
 
 fn executable_digest_pinned(
@@ -268,6 +287,9 @@ fn executable_digest_pinned(
     path: &Path,
     expected: Option<&StartupExeIdentity>,
 ) -> Option<JournalDigest> {
+    if let Some(identity) = identity_digest(host, path) {
+        return Some(identity);
+    }
     let before = host.metadata_fresh(path, Follow::Yes).ok()?;
     let before_id = StartupExeIdentity::from_metadata(&before)?;
     if expected.is_some_and(|exp| *exp != before_id) {
@@ -336,6 +358,70 @@ fn executable_digest_pinned(
         cache.insert(key, digest);
     }
     Some(digest)
+}
+
+/// The key of the configure region of `source` and `build`, with absolute paths.
+fn root_key(interp: &Interp, source: &Path, build: &Path) -> RegionKey {
+    let absolute = |p: &Path| {
+        path::to_native(&crate::util::collapse_full_path(
+            &path::from_native_cmake(p),
+            &path::from_native_cmake(&interp.config.cwd),
+        ))
+    };
+    RegionKey {
+        source_dir: absolute(source),
+        binary_dir: absolute(build),
+        kind: RegionKind::Configure,
+    }
+}
+
+/// The session option digest of a configure of `source` and `build`.
+pub(super) fn session_options(interp: &Interp, source: &Path, build: &Path) -> JournalDigest {
+    options_hasher(interp, &root_key(interp, source, build)).finish()
+}
+
+/// Start the session option digest: the interpreter configuration that every replay
+/// record depends on.
+fn options_hasher(interp: &Interp, root: &RegionKey) -> JournalHasher {
+    let mut h = JournalHasher::new(b"session-options");
+    for p in [
+        &interp.config.cmake_root,
+        &interp.config.cmake_command,
+        &interp.config.cwd,
+        &root.source_dir,
+        &root.binary_dir,
+    ] {
+        h.field(1, p.as_os_str().as_encoded_bytes());
+    }
+    for arg in &interp.config.script_args {
+        h.field(2, arg);
+    }
+    for def in &interp.config.defines {
+        h.field(3, &def.name);
+        h.field(4, def.ty.map_or("", |ty| ty.as_str()).as_bytes());
+        h.field(5, &def.value);
+    }
+    let limits = &interp.config.limits;
+    h.u32(6, limits.max_recursion);
+    h.u32(7, limits.max_recursion_ceiling);
+    h.usize(8, limits.max_value_bytes);
+    h.u64(9, limits.max_file_read);
+    h.u64(10, limits.regex_steps);
+    match limits.wall_budget {
+        None => h.u8(11, 0),
+        Some(dur) => {
+            h.u8(11, 1);
+            h.u64(12, dur.as_secs());
+            h.u32(13, dur.subsec_nanos());
+        }
+    }
+    h.usize(14, limits.max_command_arguments);
+    h.usize(15, limits.max_command_argument_bytes);
+    h.usize(16, limits.max_cache_bytes);
+    h.usize(17, limits.max_live_variable_bytes);
+    h.diag_state(18, &interp.config.diag.initial_state);
+    h.bool(19, interp.config.diag.sarif);
+    h
 }
 
 pub(crate) struct ReplaySession {
@@ -412,6 +498,8 @@ pub(crate) struct ReplayState {
     pub(crate) executable: Option<JournalDigest>,
     /// Base host of the last incremental configure (no query cache, no recording).
     base_host: Option<Arc<dyn Host>>,
+    /// The no-op record (R0) of the incremental configure.
+    pub(crate) noop: super::noop::NoopState,
 }
 
 impl ReplayState {
@@ -446,59 +534,14 @@ impl ReplaySession {
             let (executable, previous) =
                 decode_and_digest(bytes, || executable_digest(host.as_ref(), &program));
             (Some(executable?), None, previous)
+        } else if let Some(identity) = identity_digest(host.as_ref(), &program) {
+            (Some(identity), None, None)
         } else {
             let startup = capture_startup_exe(host.as_ref(), &program);
             (None, startup, None)
         };
-        let absolute = |p: &Path| {
-            path::to_native(&crate::util::collapse_full_path(
-                &path::from_native_cmake(p),
-                &path::from_native_cmake(&interp.config.cwd),
-            ))
-        };
-        let root = RegionKey {
-            source_dir: absolute(source),
-            binary_dir: absolute(build),
-            kind: RegionKind::Configure,
-        };
-        let mut h = JournalHasher::new(b"session-options");
-        for p in [
-            &interp.config.cmake_root,
-            &interp.config.cmake_command,
-            &interp.config.cwd,
-            &root.source_dir,
-            &root.binary_dir,
-        ] {
-            h.field(1, p.as_os_str().as_encoded_bytes());
-        }
-        for arg in &interp.config.script_args {
-            h.field(2, arg);
-        }
-        for def in &interp.config.defines {
-            h.field(3, &def.name);
-            h.field(4, def.ty.map_or("", |ty| ty.as_str()).as_bytes());
-            h.field(5, &def.value);
-        }
-        let limits = &interp.config.limits;
-        h.u32(6, limits.max_recursion);
-        h.u32(7, limits.max_recursion_ceiling);
-        h.usize(8, limits.max_value_bytes);
-        h.u64(9, limits.max_file_read);
-        h.u64(10, limits.regex_steps);
-        match limits.wall_budget {
-            None => h.u8(11, 0),
-            Some(dur) => {
-                h.u8(11, 1);
-                h.u64(12, dur.as_secs());
-                h.u32(13, dur.subsec_nanos());
-            }
-        }
-        h.usize(14, limits.max_command_arguments);
-        h.usize(15, limits.max_command_argument_bytes);
-        h.usize(16, limits.max_cache_bytes);
-        h.usize(17, limits.max_live_variable_bytes);
-        h.diag_state(18, &interp.config.diag.initial_state);
-        h.bool(19, interp.config.diag.sarif);
+        let root = root_key(interp, source, build);
+        let h = options_hasher(interp, &root);
         let previous = previous.filter(|s| {
             s.region.key == root
                 && s.model.nested.len() <= 4096
@@ -726,6 +769,7 @@ impl Interp {
         self.replay.executable = None;
         self.replay.base_host = None;
         let unit_input = self.replay.unit_input.take();
+        self.begin_noop(source, build);
         let started = ReplaySession::start(self, source, build, preloads, cached);
         let (session, setup) = started.map_or((None, None), |(session, setup)| {
             (Some(session), Some(setup))
@@ -765,6 +809,11 @@ impl Interp {
             keys = setup.encoded_keys();
         }
         let record = setup.and_then(|setup| setup.finish(&self.project.cache));
+        let setup_env: Vec<Vec<u8>> = record
+            .as_ref()
+            .map(|record| record.env.iter().map(|(name, _)| name.clone()).collect())
+            .unwrap_or_default();
+        let noop_ok = result.exit_code == 0 && self.can_replay();
         if let Some(record) = &record {
             self.replay.setup_sources = record
                 .sources
@@ -783,11 +832,14 @@ impl Interp {
             _ => (None, None),
         };
         self.replay.executable = executable;
+        let mut generation = None;
         if let (Some(units), Some(executable)) = (units, executable) {
-            let generation = self.compute_generation_digests();
-            self.replay.unit_output = units.finish(Some(generation), executable);
+            let digests = self.compute_generation_digests();
+            generation = Some(digests.clone());
+            self.replay.unit_output = units.finish(Some(digests), executable);
             self.replay.generation_ready = self.replay.unit_output.is_some();
         }
+        self.finish_noop(noop_ok, executable, &setup_env, generation);
         if bytes.is_some() {
             self.replay.setup_keys = keys;
         }
@@ -816,7 +868,11 @@ impl Interp {
             base.env_get(b"WEFTI_REPLAY_EXPLAIN")
                 .is_some_and(|value| value.as_slice() == b"1")
         });
-        let requested = self.replay.unit_enabled || unit_input.is_some() || shadow || explain;
+        let requested = self.replay.unit_enabled
+            || unit_input.is_some()
+            || shadow
+            || explain
+            || self.replay.noop.key.is_some();
         let bytes = unit_input.or_else(|| {
             let file = session.root.binary_dir.join(REPLAY_UNIT_ARCHIVE);
             let limit = MAX_ARCHIVE_BYTES as u64;
@@ -838,6 +894,7 @@ impl Interp {
         options.field(1, session.options.as_bytes());
         options.field(2, base.initial_cwd().as_os_str().as_encoded_bytes());
         let log = Arc::new(HostLog::default());
+        self.attach_noop(&log);
         let mut engine = UnitEngine::new(
             Arc::clone(&base),
             Arc::clone(&log),
@@ -971,6 +1028,7 @@ impl Interp {
     }
 
     pub(crate) fn note_replay_source(&mut self, abs: &[u8], text: &crate::code::SourceText) {
+        self.replay.noop.note_parse(abs);
         if let Some(session) = &mut self.replay.session {
             session.source = (text.bytes.len() <= 1024 * 1024).then(|| (abs.into(), text.digest()));
         }
@@ -982,6 +1040,7 @@ impl Interp {
         abs: &[u8],
         directory: bool,
     ) -> CmdResult {
+        self.set_noop_kind_context(false);
         if let Some(setup) = &mut self.replay.setup {
             setup.note_region();
         }
@@ -1378,6 +1437,7 @@ impl Interp {
     }
 
     pub(crate) fn observe_replay_condition(&mut self, args: &[ExpandedArg]) {
+        self.set_noop_kind_context(false);
         if self.replay.observations.is_none() {
             return;
         }
@@ -1468,6 +1528,7 @@ impl Interp {
         raw_args: &[Argument],
         args: &[ExpandedArg],
     ) {
+        self.set_noop_kind_context(matches!(lower, b"include" | b"add_subdirectory"));
         if self.replay.observations.is_some()
             && !super::leaf::shape::valid_expansion(lower, raw_args, args)
         {

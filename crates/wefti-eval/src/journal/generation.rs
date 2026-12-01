@@ -8,8 +8,12 @@
 use std::io::ErrorKind;
 use std::path::Path;
 
+use wefti_base::BString;
 use wefti_host::{FileKind, Host, ReadRange, path};
-use wefti_model::ProjectModel;
+use wefti_model::{
+    BT, CustomCommand, DirId, Directory, InstallRule, LinkItem, ProjectModel, SourceGroupDef,
+    TargetBinding, TestEntry, UsageProps,
+};
 
 use super::JournalDigest;
 use super::archive::{ArchiveError, Reader, Writer};
@@ -116,6 +120,268 @@ fn sorted_props(hash: &mut JournalHasher, tag: u8, props: &wefti_model::Property
     }
 }
 
+/// Add a list of values with their backtraces.
+fn hash_bt_list(hash: &mut JournalHasher, tag: u8, entries: &[BT<BString>]) {
+    hash.usize(tag, entries.len());
+    for entry in entries {
+        hash.field(tag, &entry.value);
+        hash.backtrace(tag, &entry.backtrace);
+    }
+}
+
+/// Add a byte-string list.
+fn hash_strings<'a>(
+    hash: &mut JournalHasher,
+    tag: u8,
+    items: impl ExactSizeIterator<Item = &'a BString>,
+) {
+    hash.usize(tag, items.len());
+    for item in items {
+        hash.field(tag, item);
+    }
+}
+
+fn hash_usage(hash: &mut JournalHasher, tag: u8, usage: &UsageProps) {
+    let UsageProps {
+        fields,
+        link_libraries,
+        interface_link_libraries,
+    } = usage;
+    hash.usize(tag, fields.len());
+    for (field, entries) in fields {
+        hash.debug_stream(tag, field);
+        hash_bt_list(hash, tag, entries);
+    }
+    for items in [link_libraries, interface_link_libraries] {
+        let Some(items) = items else {
+            hash.u8(tag, 0);
+            continue;
+        };
+        hash.u8(tag, 1);
+        hash.usize(tag, items.len());
+        for item in items {
+            let LinkItem {
+                text,
+                lookup_dir,
+                opens_lookup_scope,
+                closes_lookup_scope,
+                scope,
+            } = item;
+            hash.field(tag, &text.value);
+            hash.backtrace(tag, &text.backtrace);
+            hash.usize(tag, lookup_dir.index());
+            hash.bool(tag, *opens_lookup_scope);
+            hash.bool(tag, *closes_lookup_scope);
+            hash.debug_stream(tag, scope);
+        }
+    }
+}
+
+/// Add the source group tree in depth-first creation order.
+fn hash_source_groups(hash: &mut JournalHasher, tag: u8, groups: &[SourceGroupDef]) {
+    let mut stack: Vec<&[SourceGroupDef]> = vec![groups];
+    while let Some(level) = stack.pop() {
+        let Some((group, rest)) = level.split_first() else {
+            hash.u8(tag, 0);
+            continue;
+        };
+        stack.push(rest);
+        let SourceGroupDef {
+            name,
+            regex,
+            files,
+            children,
+        } = group;
+        hash.u8(tag, 1);
+        hash.field(tag, name);
+        hash.opt_bytes(tag, regex.as_ref().map(|regex| regex.as_slice()));
+        hash_strings(hash, tag, files.iter());
+        stack.push(children);
+    }
+}
+
+fn hash_directory(hash: &mut JournalHasher, project: &ProjectModel, id: DirId, dir: &Directory) {
+    let Directory {
+        parent,
+        children,
+        install_position,
+        source_dir,
+        binary_dir,
+        backtrace,
+        props,
+        usage,
+        define_flags,
+        source_groups,
+        source_props,
+        generated_sources,
+        exclude_from_all,
+        listfiles,
+        final_policies,
+        targets,
+        local_targets,
+        tests,
+        discoveries,
+        vars,
+    } = dir;
+    hash.usize(2, id.index());
+    hash.usize(
+        3,
+        parent.map_or(0, |parent| parent.index().saturating_add(1)),
+    );
+    hash.usize(3, children.len());
+    for child in children {
+        hash.usize(3, child.index());
+    }
+    hash.usize(3, *install_position);
+    hash.field(4, source_dir);
+    hash.field(5, binary_dir);
+    hash.backtrace(6, backtrace);
+    sorted_props(hash, 7, props);
+    hash_usage(hash, 8, usage);
+    hash.field(9, define_flags);
+    hash_source_groups(hash, 10, source_groups);
+    let mut sources: Vec<_> = source_props.iter().collect();
+    sources.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    for (source, props) in sources {
+        hash.field(11, source);
+        sorted_props(hash, 12, props);
+    }
+    hash_strings(hash, 13, generated_sources.iter());
+    hash.bool(14, *exclude_from_all);
+    hash_strings(hash, 15, listfiles.iter());
+    match final_policies {
+        None => hash.u8(16, 0),
+        Some(policies) => hash.field(16, &pack_policies(policies)),
+    }
+    hash.usize(17, targets.len());
+    for target in targets {
+        hash.usize(17, target.index());
+    }
+    hash.usize(18, local_targets.len());
+    for (name, binding) in local_targets {
+        hash.field(18, name);
+        let (kind, target) = match binding {
+            TargetBinding::Target(target) => (1, target),
+            TargetBinding::Alias(target) => (2, target),
+        };
+        hash.u8(18, kind);
+        hash.usize(18, target.index());
+    }
+    hash.usize(19, tests.len());
+    for (name, test) in tests {
+        hash.field(19, name);
+        hash.usize(19, test.index());
+    }
+    hash.usize(20, discoveries.len());
+    for test in discoveries {
+        hash.usize(20, test.index());
+    }
+    // The cached shard digests of the snapshot: equal digests mean equal visible
+    // variables, without a merged map of each directory.
+    hash.field(21, &vars.structural_digest());
+    for rule in project.directory_rules(id) {
+        hash.field(23, rule);
+        if let Some(props) = project.custom_rule(id, rule) {
+            sorted_props(hash, 24, props);
+        }
+    }
+}
+
+fn hash_command(hash: &mut JournalHasher, command: &CustomCommand) {
+    let CustomCommand {
+        dir,
+        kind,
+        backtrace,
+        policies,
+        outputs,
+        byproducts,
+        depends,
+        main_dependency,
+        command_lines,
+        working_directory,
+        comment,
+        depfile,
+        job_pool,
+        implicit_depends,
+        verbatim,
+        uses_terminal,
+        command_expand_lists,
+        job_server_aware,
+        codegen,
+    } = command;
+    hash.usize(30, dir.index());
+    hash.debug_stream(30, kind);
+    hash.backtrace(30, backtrace);
+    hash.field(30, &pack_policies(policies));
+    hash_bt_list(hash, 30, outputs);
+    hash_bt_list(hash, 30, byproducts);
+    hash_bt_list(hash, 30, depends);
+    hash.opt_bytes(30, main_dependency.as_ref().map(|value| value.as_slice()));
+    hash.usize(30, command_lines.len());
+    for line in command_lines {
+        hash_strings(hash, 30, line.iter());
+    }
+    for value in [working_directory, comment, depfile, job_pool] {
+        hash.opt_bytes(30, value.as_ref().map(|value| value.as_slice()));
+    }
+    hash.usize(30, implicit_depends.len());
+    for (language, file) in implicit_depends {
+        hash.field(30, language);
+        hash.field(30, file);
+    }
+    for flag in [
+        verbatim,
+        uses_terminal,
+        command_expand_lists,
+        job_server_aware,
+        codegen,
+    ] {
+        hash.bool(30, *flag);
+    }
+}
+
+fn hash_test(hash: &mut JournalHasher, test: &TestEntry) {
+    let TestEntry {
+        name,
+        dir,
+        backtrace,
+        command,
+        configurations,
+        working_directory,
+        command_expand_lists,
+        old_style,
+        policies,
+        props,
+        build_depends,
+        kind,
+    } = test;
+    hash.field(34, name);
+    hash.usize(34, dir.index());
+    hash.backtrace(34, backtrace);
+    hash_strings(hash, 34, command.iter());
+    hash_strings(hash, 34, configurations.iter());
+    hash.opt_bytes(34, working_directory.as_ref().map(|value| value.as_slice()));
+    hash.bool(34, *command_expand_lists);
+    hash.bool(34, *old_style);
+    hash.field(34, &pack_policies(policies));
+    sorted_props(hash, 34, props);
+    hash_bt_list(hash, 34, build_depends);
+    hash.debug_stream(34, kind);
+}
+
+fn hash_install(hash: &mut JournalHasher, rule: &InstallRule) {
+    let InstallRule {
+        dir,
+        backtrace,
+        kind,
+        options,
+    } = rule;
+    hash.usize(35, dir.index());
+    hash.backtrace(35, backtrace);
+    hash.debug_stream(35, kind);
+    hash.debug_stream(35, options);
+}
+
 pub(super) fn build_digest(project: &ProjectModel) -> [u8; 32] {
     let mut hash = JournalHasher::new(b"f0-build");
     let targets = target_keys(project);
@@ -132,42 +398,7 @@ pub(super) fn build_digest(project: &ProjectModel) -> [u8; 32] {
         }
     }
     for (id, dir) in project.dirs() {
-        hash.usize(2, id.index());
-        hash.debug_stream(3, &(dir.parent, &dir.children, dir.install_position));
-        hash.field(4, &dir.source_dir);
-        hash.field(5, &dir.binary_dir);
-        hash.debug_stream(6, &dir.backtrace);
-        sorted_props(&mut hash, 7, &dir.props);
-        hash.debug_stream(8, &dir.usage);
-        hash.field(9, &dir.define_flags);
-        hash.debug_stream(10, &dir.source_groups);
-        let mut sources: Vec<_> = dir.source_props.iter().collect();
-        sources.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        for (source, props) in sources {
-            hash.field(11, source);
-            sorted_props(&mut hash, 12, props);
-        }
-        hash.debug_stream(13, &dir.generated_sources);
-        hash.bool(14, dir.exclude_from_all);
-        hash.debug_stream(15, &dir.listfiles);
-        match &dir.final_policies {
-            None => hash.u8(16, 0),
-            Some(policies) => hash.field(16, &pack_policies(policies)),
-        }
-        hash.debug_stream(17, &dir.targets);
-        hash.debug_stream(18, &dir.local_targets);
-        hash.debug_stream(19, &dir.tests);
-        hash.debug_stream(20, &dir.discoveries);
-        for (name, value) in dir.vars.iter() {
-            hash.field(21, name);
-            hash.field(22, value);
-        }
-        for rule in project.directory_rules(id) {
-            hash.field(23, rule);
-            if let Some(props) = project.custom_rule(id, rule) {
-                sorted_props(&mut hash, 24, props);
-            }
-        }
+        hash_directory(&mut hash, project, id, dir);
     }
     let global = &project.global;
     let mut names = global.props.names();
@@ -183,7 +414,7 @@ pub(super) fn build_digest(project: &ProjectModel) -> [u8; 32] {
     hash.debug_stream(28, &global.instrumentation);
     for (id, command) in project.commands() {
         hash.usize(29, id.index());
-        hash.debug_stream(30, command);
+        hash_command(&mut hash, command);
     }
     for (_, target) in project.targets() {
         for id in &target.file_sets {
@@ -198,11 +429,14 @@ pub(super) fn build_digest(project: &ProjectModel) -> [u8; 32] {
         for test in dir.tests.values().chain(&dir.discoveries) {
             hash.usize(33, id.index());
             if let Some(entry) = project.test(*test) {
-                hash.debug_stream(34, entry);
+                hash_test(&mut hash, entry);
             }
         }
     }
-    hash.debug_stream(35, &project.installs);
+    hash.usize(35, project.installs.len());
+    for rule in &project.installs {
+        hash_install(&mut hash, rule);
+    }
     hash.debug_stream(36, &project.runtime_dependency_installs);
     hash.debug_stream(37, &project.unnamed_runtime_dependencies);
     hash.debug_stream(38, &project.install_props);

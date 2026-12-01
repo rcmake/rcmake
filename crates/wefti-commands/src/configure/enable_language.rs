@@ -392,6 +392,10 @@ impl Bootstrap {
                 .set(LANGUAGES_IN_PROGRESS.into(), active.clone());
         }
 
+        // One warm-up for all languages of this call: the warm-up runs once per
+        // session, so a `C` first call must also cover a later `CXX`.
+        #[cfg(all(feature = "native", any(unix, windows)))]
+        self.prefetch_languages(cx, &languages);
         let mut states = Vec::with_capacity(languages.len());
         for name in languages {
             check_experimental_language(cx, &name)?;
@@ -619,6 +623,38 @@ impl Bootstrap {
         let body = format!("Running\n '{program}' '-?'\nfailed with:\n {error}");
         cx.issue(MessageKind::Error, Effect::Fatal, None, body.into());
         Err(CmdError::Reported)
+    }
+
+    /// Start the toolchain warm-up for the C-family languages of `languages` that
+    /// still need compiler identification. The warm-up covers the C++ tools when any
+    /// of them is a C++ language. It only fills the probe memo: the identification
+    /// itself, its output, and its order do not change.
+    #[cfg(all(feature = "native", any(unix, windows)))]
+    fn prefetch_languages(&self, cx: &mut Cx<'_>, languages: &[BString]) {
+        if self.in_try_compile
+            || cx
+                .session_data::<std::sync::Arc<super::try_compile::active::ProbeRuntime>>()
+                .is_none()
+        {
+            return;
+        }
+        let pending: Vec<&[u8]> = languages
+            .iter()
+            .map(|lang| lang.as_slice())
+            .filter(|lang| matches!(*lang, b"C" | b"CXX" | b"OBJC" | b"OBJCXX"))
+            .filter(|lang| {
+                let file = cat(&[&self.root_bin, b"/CMake", lang, b"Compiler.cmake"]);
+                !language_enabled(cx, lang) && !exists(cx, &path::to_native(&file))
+            })
+            .collect();
+        let first = pending
+            .iter()
+            .copied()
+            .find(|lang| matches!(*lang, b"CXX" | b"OBJCXX"))
+            .or_else(|| pending.first().copied());
+        if let Some(lang) = first {
+            self.prefetch_toolchain(cx, lang);
+        }
     }
 
     /// Warm the probe memo in the background while the compilers are identified.

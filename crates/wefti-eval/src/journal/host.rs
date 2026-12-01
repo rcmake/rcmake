@@ -14,10 +14,10 @@
 //! creation does not make the frame opaque. The frame records it as a
 //! [`UnitEffect::WriteFile`] or [`UnitEffect::MakeDir`] effect instead.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -82,6 +82,42 @@ enum HostWrite {
     Dir {
         path: Vec<u8>,
     },
+    /// A tree removal at the root level of a run. Only the root frame has it.
+    RemoveTree {
+        path: Vec<u8>,
+    },
+    /// A file removal at the root level of a run. Only the root frame has it.
+    RemoveFile {
+        path: Vec<u8>,
+    },
+}
+
+/// One host change of a whole run, in order, for the no-op record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum RunWrite {
+    /// A file write or a directory creation.
+    Effect(UnitEffect),
+    /// `remove_dir_all` of an absolute path, with `/` separators.
+    RemoveTree(Vec<u8>),
+    /// `remove_file` of an absolute path, with `/` separators.
+    RemoveFile(Vec<u8>),
+}
+
+/// `true` when `path` is `root` or below it (paths with `/` separators).
+fn under(path: &[u8], root: &[u8]) -> bool {
+    path.strip_prefix(root)
+        .is_some_and(|rest| rest.is_empty() || rest.first() == Some(&b'/'))
+}
+
+/// The entry kind that a stamp observed: `Some(None)` for a missing path.
+fn stamp_kind(stamp: &JournalStamp) -> Option<Option<FileKind>> {
+    match stamp {
+        JournalStamp::Missing { .. } => Some(None),
+        JournalStamp::FileHash { .. } | JournalStamp::FileStat { .. } => Some(Some(FileKind::File)),
+        JournalStamp::DirEntries { .. } => Some(Some(FileKind::Dir)),
+        JournalStamp::Metadata { stat, .. } => Some(Some(stat.kind())),
+        _ => None,
+    }
 }
 
 /// A file that the command of the open scope wrote and did not finish yet. For
@@ -139,6 +175,13 @@ pub(super) struct HostFrame {
     /// Bytes of all file writes in `writes`.
     write_bytes: usize,
     scope: Option<OpenScope>,
+    /// Paths of the file stamps that replayed units added. The no-op record checks
+    /// each of these files by content: the replayed unit can have read it as data.
+    pub(super) replayed: BTreeSet<PathBuf>,
+    /// Root frame only: the entry kind that the run saw at each path before it
+    /// removed the path at the root level. `None` marks a missing path. The run
+    /// chose the removal by this kind, so the no-op record checks only the kind.
+    pub(super) removed_kinds: BTreeMap<PathBuf, Option<FileKind>>,
 }
 
 impl HostFrame {
@@ -184,6 +227,7 @@ impl HostFrame {
         if child.scope.is_some() {
             self.opaque("file write scope across a unit end");
         }
+        self.replayed.extend(child.replayed);
         for write in child.writes {
             match write {
                 HostWrite::File {
@@ -193,6 +237,9 @@ impl HostFrame {
                     bytes,
                 } => self.add_file(path, kind, mode, bytes),
                 HostWrite::Dir { path } => self.add_dir(path),
+                HostWrite::RemoveTree { .. } | HostWrite::RemoveFile { .. } => {
+                    self.opaque("root removal in a unit frame");
+                }
             }
         }
     }
@@ -200,6 +247,9 @@ impl HostFrame {
     /// Add stamps of a replayed unit.
     pub(super) fn add_stamps<'a>(&mut self, stamps: impl IntoIterator<Item = &'a JournalStamp>) {
         for stamp in stamps {
+            if let Some(path) = stamp_path(stamp) {
+                self.replayed.insert(path.to_path_buf());
+            }
             self.stamp(stamp.clone());
         }
     }
@@ -223,21 +273,61 @@ impl HostFrame {
 
     /// The file effects of the frame, in order.
     pub(super) fn write_effects(&self) -> impl Iterator<Item = UnitEffect> + '_ {
+        self.run_writes().filter_map(|write| match write {
+            RunWrite::Effect(effect) => Some(effect),
+            RunWrite::RemoveTree(_) | RunWrite::RemoveFile(_) => None,
+        })
+    }
+
+    /// The host changes of the frame, in order, with the root-level removals.
+    pub(super) fn run_writes(&self) -> impl Iterator<Item = RunWrite> + '_ {
         self.writes.iter().map(|write| match write {
             HostWrite::File {
                 path,
                 kind,
                 mode,
                 bytes,
-            } => UnitEffect::WriteFile {
+            } => RunWrite::Effect(UnitEffect::WriteFile {
                 path: path.clone(),
                 digest: JournalDigest::hash(bytes),
                 kind: *kind,
                 mode: *mode,
                 bytes: bytes.clone(),
-            },
-            HostWrite::Dir { path } => UnitEffect::MakeDir { path: path.clone() },
+            }),
+            HostWrite::Dir { path } => RunWrite::Effect(UnitEffect::MakeDir { path: path.clone() }),
+            HostWrite::RemoveTree { path } => RunWrite::RemoveTree(path.clone()),
+            HostWrite::RemoveFile { path } => RunWrite::RemoveFile(path.clone()),
         })
+    }
+
+    /// Record a removal of `path` at the root level of the run. Keep the entry kind
+    /// of the first observation of `path`, and drop the stamps of `path`: the run
+    /// observes the new state after the removal again.
+    fn root_removal(&mut self, path: &Path, tree: bool) {
+        let cmake = wefti_host::path::from_native(path).to_vec();
+        if self.files.keys().any(|file| under(file, &cmake)) {
+            self.opaque("root removal of a written file");
+            return;
+        }
+        self.dirs.retain(|dir| !under(dir, &cmake));
+        let mut kind = None;
+        self.stamps.retain(|_, stamp| {
+            if stamp_path(stamp) != Some(path) {
+                return true;
+            }
+            if kind.is_none() {
+                kind = stamp_kind(stamp);
+            }
+            false
+        });
+        if let Some(kind) = kind {
+            self.removed_kinds.entry(path.to_path_buf()).or_insert(kind);
+        }
+        self.writes.push(if tree {
+            HostWrite::RemoveTree { path: cmake }
+        } else {
+            HostWrite::RemoveFile { path: cmake }
+        });
     }
 
     /// Record a host read. Inside a [`FileWriteScope::IfDifferent`] scope, keep the
@@ -293,7 +383,9 @@ impl HostFrame {
                 HostWrite::File {
                     kind, mode, bytes, ..
                 } => Some((kind, mode, bytes)),
-                HostWrite::Dir { .. } => None,
+                HostWrite::Dir { .. }
+                | HostWrite::RemoveTree { .. }
+                | HostWrite::RemoveFile { .. } => None,
             }
         });
         let added = bytes.len();
@@ -527,6 +619,33 @@ pub(crate) struct HostLog {
     frames: Mutex<Vec<HostFrame>>,
     /// The [`FileWriteScope`] of the built-in command that runs now.
     write_scope: AtomicU8,
+    /// `true` while a root frame collects the whole run for the no-op record.
+    run_on: AtomicBool,
+    /// What the run observed beyond the stamps, while `run_on` is set.
+    run_track: Mutex<RunTrack>,
+    /// `true` while the running command only asks for the entry kind of the
+    /// paths that it stats (`include()`, `add_subdirectory()`, or the engine before
+    /// the first command).
+    kind_context: AtomicBool,
+}
+
+/// What a whole run observed beyond the stamps of its root frame.
+#[derive(Default)]
+pub(super) struct RunTrack {
+    /// Whole-file reads of each absolute path.
+    pub(super) reads: BTreeMap<PathBuf, u32>,
+    /// Metadata queries (path, follow) in a kind-only context.
+    pub(super) kind_queries: BTreeSet<(PathBuf, bool)>,
+    /// Metadata queries (path, follow) in another context.
+    pub(super) full_queries: BTreeSet<(PathBuf, bool)>,
+}
+
+impl RunTrack {
+    /// `true` when the run used only the entry kind of `path` with `follow`.
+    pub(super) fn kind_only(&self, path: &Path, follow: bool) -> bool {
+        let key = (path.to_path_buf(), follow);
+        self.kind_queries.contains(&key) && !self.full_queries.contains(&key)
+    }
 }
 
 /// Restores the previous [`FileWriteScope`] when it is dropped, and ends the scope
@@ -596,6 +715,110 @@ impl HostLog {
         }
     }
 
+    /// Start a root frame that collects each host observation of the run, below
+    /// all unit frames, and start to count whole-file reads. Return `false` when a
+    /// frame is already open.
+    pub(super) fn start_run(&self) -> bool {
+        let mut frames = self.frames();
+        if !frames.is_empty() {
+            return false;
+        }
+        frames.push(HostFrame::default());
+        self.depth.store(frames.len(), Ordering::Release);
+        *self
+            .run_track
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = RunTrack::default();
+        self.kind_context.store(true, Ordering::Release);
+        self.run_on.store(true, Ordering::Release);
+        true
+    }
+
+    /// Mark whether the command that runs now only asks for entry kinds.
+    pub(super) fn set_kind_context(&self, kind_only: bool) {
+        self.kind_context.store(kind_only, Ordering::Release);
+    }
+
+    /// Note a metadata query for the root frame. `kind_only` marks a query that
+    /// asks only for the entry kind.
+    fn note_metadata(&self, path: &Path, follow: Follow, kind_only: bool) {
+        if !self.run_on.load(Ordering::Acquire) || !path.is_absolute() {
+            return;
+        }
+        let key = (path.to_path_buf(), matches!(follow, Follow::Yes));
+        let mut track = self
+            .run_track
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if kind_only || self.kind_context.load(Ordering::Acquire) {
+            track.kind_queries.insert(key);
+        } else {
+            track.full_queries.insert(key);
+        }
+    }
+
+    /// End the root frame of [`Self::start_run`]. Return it with the read counts,
+    /// or `None` when other frames are still open.
+    pub(super) fn finish_run(&self) -> Option<(HostFrame, RunTrack)> {
+        if !self.run_on.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        let track = std::mem::take(
+            &mut *self
+                .run_track
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let mut frames = self.frames();
+        if frames.len() != 1 {
+            return None;
+        }
+        let root = frames.pop()?;
+        self.depth.store(frames.len(), Ordering::Release);
+        Some((root, track))
+    }
+
+    /// `true` when only the root frame of [`Self::start_run`] is open: no unit
+    /// records, and a host change belongs to the run itself.
+    fn root_level(&self) -> bool {
+        self.run_on.load(Ordering::Acquire) && self.depth.load(Ordering::Acquire) == 1
+    }
+
+    /// Record a host change at the root level of the run: a directory creation or a
+    /// removal. A failed change or a relative path makes the root frame opaque.
+    fn root_change(&self, path: &Path, result: &HostResult<()>, change: RootChange) {
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        let mut frames = self.frames();
+        let Some(root) = frames.first_mut() else {
+            return;
+        };
+        if result.is_err() || !path.is_absolute() {
+            root.opaque("host write failed");
+            return;
+        }
+        match change {
+            RootChange::MakeDir => root.add_dir(wefti_host::path::from_native(path).to_vec()),
+            RootChange::RemoveTree => root.root_removal(path, true),
+            RootChange::RemoveFile => root.root_removal(path, false),
+        }
+    }
+
+    /// Count one whole-file read of `path` for the root frame.
+    fn count_read(&self, path: &Path) {
+        if !self.run_on.load(Ordering::Acquire) || !path.is_absolute() {
+            return;
+        }
+        let mut track = self
+            .run_track
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(count) = track.reads.get_mut(path) {
+            *count = count.saturating_add(1);
+        } else {
+            track.reads.insert(path.to_path_buf(), 1);
+        }
+    }
+
     /// Start a frame for a unit that starts to record.
     pub(super) fn push(&self) {
         let mut frames = self.frames();
@@ -646,6 +869,9 @@ impl HostLog {
     /// the limit inside a [`FileWriteScope::IfDifferent`] scope stays aside until
     /// the scope ends.
     fn stamp_read(&self, path: &Path, range: ReadRange, result: &HostResult<Vec<u8>>) {
+        if result.is_ok() {
+            self.count_read(path);
+        }
         if let Err(error) = result
             && error.kind == ErrorKind::FileTooLarge
             && self.active()
@@ -656,6 +882,14 @@ impl HostLog {
         }
         self.stamp(|| read_stamp(path, range, result));
     }
+}
+
+/// A host change that the root frame records at the root level of a run.
+#[derive(Clone, Copy)]
+enum RootChange {
+    MakeDir,
+    RemoveTree,
+    RemoveFile,
 }
 
 /// Host that records the host reads and outputs of active replay units.
@@ -703,6 +937,7 @@ fn read_stamp(path: &Path, range: ReadRange, result: &HostResult<Vec<u8>>) -> Op
 impl Host for RecordingHost {
     fn metadata(&self, p: &Path, follow: Follow) -> HostResult<Metadata> {
         let result = self.inner.metadata(p, follow);
+        self.log.note_metadata(p, follow, false);
         self.log.stamp(|| metadata_stamp(p, follow, &result));
         result
     }
@@ -712,6 +947,7 @@ impl Host for RecordingHost {
             return self.inner.entry_kind(p, follow);
         }
         let result = self.inner.metadata(p, follow);
+        self.log.note_metadata(p, follow, true);
         self.log.stamp(|| metadata_stamp(p, follow, &result));
         result.map(|metadata| metadata.kind)
     }
@@ -722,6 +958,7 @@ impl Host for RecordingHost {
 
     fn metadata_fresh(&self, p: &Path, follow: Follow) -> HostResult<Metadata> {
         let result = self.inner.metadata_fresh(p, follow);
+        self.log.note_metadata(p, follow, false);
         self.log.stamp(|| metadata_stamp(p, follow, &result));
         result
     }
@@ -763,6 +1000,9 @@ impl Host for RecordingHost {
             consume(chunk);
         });
         let digest = JournalDigest::from_bytes(hasher.finalize().into());
+        if result.is_ok() {
+            self.log.count_read(p);
+        }
         self.log.stamp(|| match &result {
             Ok(()) => Some(JournalStamp::FileHash {
                 path: absolute(p)?,
@@ -818,6 +1058,11 @@ impl Host for RecordingHost {
 
     fn create_dir_all(&self, p: &Path) -> HostResult<()> {
         let scope = self.log.write_scope();
+        if scope == FileWriteScope::None && self.log.root_level() {
+            let result = self.inner.create_dir_all(p);
+            self.log.root_change(p, &result, RootChange::MakeDir);
+            return result;
+        }
         if scope == FileWriteScope::None {
             self.log.changed("host write");
             return self.inner.create_dir_all(p);
@@ -835,6 +1080,11 @@ impl Host for RecordingHost {
 
     fn remove_file(&self, p: &Path) -> HostResult<()> {
         let scope = self.log.write_scope();
+        if scope == FileWriteScope::None && self.log.root_level() {
+            let result = self.inner.remove_file(p);
+            self.log.root_change(p, &result, RootChange::RemoveFile);
+            return result;
+        }
         if scope == FileWriteScope::None {
             self.log.changed("host write");
             return self.inner.remove_file(p);
@@ -851,6 +1101,11 @@ impl Host for RecordingHost {
     }
 
     fn remove_dir_all(&self, p: &Path) -> HostResult<()> {
+        if self.log.write_scope() == FileWriteScope::None && self.log.root_level() {
+            let result = self.inner.remove_dir_all(p);
+            self.log.root_change(p, &result, RootChange::RemoveTree);
+            return result;
+        }
         self.log.changed("host write");
         self.inner.remove_dir_all(p)
     }

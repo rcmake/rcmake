@@ -285,13 +285,29 @@ impl VarStack {
 
     /// Find the innermost binding for `name`.
     pub(crate) fn lookup(&self, name: &[u8]) -> Option<&Binding> {
-        #[cfg(feature = "replay")]
-        self.note_read(name, 0, self.scopes.len());
+        self.find(name, 0, self.scopes.len())
+            .map(|(_, binding)| binding)
+    }
+
+    /// Find the innermost binding for `name` in the scopes below `extent`, without the
+    /// innermost `skip` of them, and record the read for the active units.
+    ///
+    /// The search computes the shard index of `name` at most once for all scopes, and
+    /// the read record uses the result of the same search.
+    fn find(&self, name: &[u8], skip: usize, extent: usize) -> Option<(u64, &Binding)> {
+        let window = self.scopes.get(..extent).unwrap_or(&self.scopes);
+        let visible = window.len().saturating_sub(skip);
         let mut shard = None;
-        self.scopes
+        let found = window
             .iter()
+            .take(visible)
             .rev()
-            .find_map(|scope| scope.bindings.get(name, &mut shard))
+            .find_map(|scope| Some((scope.id, scope.bindings.get(name, &mut shard)?)));
+        #[cfg(feature = "replay")]
+        if let Some(track) = self.tracking() {
+            self.note_found(track, name, visible, found);
+        }
+        found
     }
 
     /// Value of the innermost normal binding, if it is [`Binding::Set`].
@@ -306,18 +322,9 @@ impl VarStack {
     }
 
     pub(crate) fn get_from(&self, name: &[u8], parent: bool) -> Option<&BString> {
-        #[cfg(feature = "replay")]
-        self.note_read(name, usize::from(parent), self.scopes.len());
-        let mut shard = None;
-        let binding = self
-            .scopes
-            .iter()
-            .rev()
-            .skip(usize::from(parent))
-            .find_map(|scope| scope.bindings.get(name, &mut shard));
-        match binding {
-            Some(Binding::Set(v)) => Some(v),
-            Some(Binding::Unset) | None => None,
+        match self.find(name, usize::from(parent), self.scopes.len()) {
+            Some((_, Binding::Set(v))) => Some(v),
+            Some((_, Binding::Unset)) | None => None,
         }
     }
 
@@ -667,18 +674,9 @@ impl VarStack {
 
     /// Value of `name` visible from scope `extent - 1` and below.
     pub(crate) fn get_in(&self, extent: usize, name: &[u8]) -> Option<&BString> {
-        #[cfg(feature = "replay")]
-        self.note_read(name, 0, extent.min(self.scopes.len()));
-        let mut shard = None;
-        let binding = self
-            .scopes
-            .iter()
-            .take(extent)
-            .rev()
-            .find_map(|scope| scope.bindings.get(name, &mut shard));
-        match binding {
-            Some(Binding::Set(value)) => Some(value),
-            Some(Binding::Unset) | None => None,
+        match self.find(name, 0, extent.min(self.scopes.len())) {
+            Some((_, Binding::Set(value))) => Some(value),
+            Some((_, Binding::Unset)) | None => None,
         }
     }
 
@@ -837,11 +835,21 @@ impl VarStack {
     /// Record a read of `name` that skips the innermost `skip` scopes and every scope
     /// at or above `extent`.
     fn note_read(&self, name: &[u8], skip: usize, extent: usize) {
-        let Some(mut track) = self.tracking() else {
+        if self.tracking().is_none() {
             return;
-        };
-        let window = self.scopes.get(..extent).unwrap_or(&self.scopes);
-        let visible_len = window.len().saturating_sub(skip);
+        }
+        let _ = self.find(name, skip, extent);
+    }
+
+    /// Record a read of `name` that sees `found` in the innermost `visible_len`
+    /// scopes. Each scope at or above `visible_len` is skipped.
+    fn note_found(
+        &self,
+        mut track: std::cell::RefMut<'_, Vec<UnitVars>>,
+        name: &[u8],
+        visible_len: usize,
+        found: Option<(u64, &Binding)>,
+    ) {
         let min_skipped = self
             .scopes
             .iter()
@@ -849,12 +857,6 @@ impl VarStack {
             .map(|scope| scope.id)
             .min()
             .unwrap_or(u64::MAX);
-        let mut shard = None;
-        let found = window
-            .iter()
-            .take(visible_len)
-            .rev()
-            .find_map(|scope| Some((scope.id, scope.bindings.get(name, &mut shard)?)));
         for unit in track.iter_mut() {
             if unit.opaque.is_some() {
                 continue;

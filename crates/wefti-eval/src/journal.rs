@@ -23,6 +23,8 @@ mod inputs;
 #[cfg(feature = "replay")]
 mod leaf;
 #[cfg(feature = "replay")]
+mod noop;
+#[cfg(feature = "replay")]
 mod reads;
 #[cfg(feature = "replay")]
 mod receipts;
@@ -52,6 +54,8 @@ pub use frame::{EncodeError, EncodeJson, JsonSink, ObjectWriter};
 pub use generation::{GenerationDomainDigests, GenerationSkipDecision, MAX_FILEGEN_REQUESTS};
 #[cfg(feature = "replay")]
 pub use inputs::{ReplaySetupInputs, resolve_setup_file};
+#[cfg(feature = "replay")]
+pub use noop::{NOOP_FILE, NoopCheck, NoopHit, NoopReason};
 #[cfg(feature = "replay")]
 pub use reads::UnitRead;
 #[cfg(feature = "replay")]

@@ -102,17 +102,61 @@ impl JournalHasher {
     }
 
     pub(super) fn debug_stream(&mut self, tag: u8, value: &dyn core::fmt::Debug) {
-        struct StreamDigest(Sha256);
+        /// Collects the many small pieces of a `Debug` rendering into one buffer, so
+        /// that the digest gets few large updates.
+        struct StreamDigest {
+            hash: Sha256,
+            buffer: Vec<u8>,
+        }
         impl core::fmt::Write for StreamDigest {
             fn write_str(&mut self, s: &str) -> core::fmt::Result {
-                self.0.update(s.as_bytes());
+                if self.buffer.len().saturating_add(s.len()) > self.buffer.capacity() {
+                    self.hash.update(&self.buffer);
+                    self.buffer.clear();
+                }
+                if s.len() >= self.buffer.capacity() {
+                    self.hash.update(s.as_bytes());
+                } else {
+                    self.buffer.extend_from_slice(s.as_bytes());
+                }
                 Ok(())
             }
         }
-        let mut sub = StreamDigest(Sha256::new());
+        let mut sub = StreamDigest {
+            hash: Sha256::new(),
+            buffer: Vec::with_capacity(4096),
+        };
         let _ = core::fmt::write(&mut sub, format_args!("{value:?}"));
-        let digest: [u8; 32] = sub.0.finalize().into();
+        sub.hash.update(&sub.buffer);
+        let digest: [u8; 32] = sub.hash.finalize().into();
         self.field(tag, &digest);
+    }
+
+    /// Add each frame of `backtrace` from the innermost to the outermost, without a
+    /// recursive `Debug` rendering of the linked frames.
+    pub(super) fn backtrace(&mut self, tag: u8, backtrace: &wefti_diag::Backtrace) {
+        let mut frames = 0_usize;
+        for frame in backtrace.frames() {
+            let wefti_diag::Frame {
+                file,
+                line,
+                name,
+                kind,
+            } = frame;
+            self.field(tag, file);
+            self.u32(tag, *line);
+            self.opt_bytes(tag, name.as_deref());
+            self.u8(
+                tag,
+                match kind {
+                    wefti_diag::FrameKind::Command => 1,
+                    wefti_diag::FrameKind::Deferred => 2,
+                    wefti_diag::FrameKind::ModuleInclude => 3,
+                },
+            );
+            frames = frames.saturating_add(1);
+        }
+        self.usize(tag, frames);
     }
 
     pub(super) fn layered_policies(
@@ -157,6 +201,16 @@ pub struct JournalFileStat {
 }
 
 impl JournalFileStat {
+    /// The entry kind of the observed path.
+    pub(super) fn kind(&self) -> FileKind {
+        match self.kind {
+            1 => FileKind::File,
+            2 => FileKind::Dir,
+            3 => FileKind::Symlink,
+            _ => FileKind::Other,
+        }
+    }
+
     /// Read the metadata of a regular file. Follow symbolic links.
     pub fn read(host: &dyn Host, path: &Path) -> HostResult<Self> {
         let metadata = host.metadata(path, Follow::Yes)?;

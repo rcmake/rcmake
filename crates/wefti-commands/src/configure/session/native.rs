@@ -1,10 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use wefti_base::BString;
-use wefti_eval::journal::{ConfigureSnapshot, ReplayHost, ReplayReceipts};
+use wefti_eval::journal::{ConfigureSnapshot, NOOP_FILE, NoopCheck, ReplayHost, ReplayReceipts};
 use wefti_eval::{
     FetchLockMode, HermeticMode, Interp, LedgerLevel, ProbeCacheMode, RunOutcome, Services,
 };
@@ -26,13 +26,42 @@ pub(super) struct NativeSession {
     platform_queries: OnceLock<Arc<super::super::platform_queries::PlatformQueries>>,
     build: PathBuf,
     snapshot: PathBuf,
-    pending: Option<Vec<u8>>,
+    /// The configure manifest to publish at `snapshot`.
+    pending: Mutex<Pending>,
     /// The setup key sidecar of a measured configure, published with `pending`.
     setup_keys: Option<Vec<u8>>,
+    /// The no-op record to publish at [`NOOP_FILE`].
+    noop_pending: Mutex<Pending>,
+    /// Whether this session checks and records the no-op record (R0).
+    noop: bool,
+    /// The no-op check result and the record result of a measured configure.
+    noop_report: Option<BString>,
     report: Option<BString>,
     prelude_report: Option<BString>,
     measure: bool,
     measure_prelude: bool,
+}
+
+/// Journal bytes that wait for the end of the session.
+///
+/// After the evaluation, [`NativeSession::release_speculative_jobs`] writes the
+/// bytes to a staged file next to the target and drops them from memory, so that
+/// the generation runs without them. [`NativeSession::finish`] renames the staged
+/// file to the target, or removes it.
+#[derive(Default)]
+enum Pending {
+    /// No bytes.
+    #[default]
+    None,
+    /// The bytes, still in memory.
+    Memory(Vec<u8>),
+    /// The bytes, in a staged file below the build directory.
+    Staged(PathBuf),
+}
+
+/// Return `true` if the environment variable `name` is exactly `value`.
+fn env_is(host: &dyn Host, name: &[u8], value: &[u8]) -> bool {
+    host.env_get(name).is_some_and(|current| current == value)
 }
 
 /// Return `true` if `WEFTI_NO_PLATFORM_QUERIES` is exactly `1` in the host environment.
@@ -82,6 +111,10 @@ impl NativeSession {
         let snapshot = build
             .join("CMakeFiles/wefti")
             .join(ConfigureSnapshot::<()>::FILE_NAME);
+        // R0 runs in shadow mode: it checks and records, and the configure still runs.
+        let noop = (measure || env_is(base.as_ref(), b"WEFTI_NOOP_SHADOW", b"1"))
+            && !env_is(base.as_ref(), b"WEFTI_NO_INCREMENTAL", b"1")
+            && !env_is(base.as_ref(), b"WEFTI_REPLAY", b"0");
         Some(Self {
             base,
             evaluated,
@@ -92,8 +125,11 @@ impl NativeSession {
             platform_queries: OnceLock::new(),
             build: build.to_owned(),
             snapshot,
-            pending: None,
+            pending: Mutex::new(Pending::None),
             setup_keys: None,
+            noop_pending: Mutex::new(Pending::None),
+            noop,
+            noop_report: None,
             report: None,
             prelude_report: None,
             measure,
@@ -194,9 +230,46 @@ impl NativeSession {
     }
 
     /// Drop the queued speculative probe jobs: no later evaluation consumes them.
+    /// Also move the pending journal bytes from memory to staged files, so that the
+    /// generation runs with a smaller peak memory.
     pub(super) fn release_speculative_jobs(&self) {
         if let Some(probe) = &self.probe {
             probe.drop_speculative_pending();
+        }
+        self.spill(&self.pending, &self.snapshot);
+        self.spill(&self.noop_pending, &self.build.join(NOOP_FILE));
+    }
+
+    /// Write in-memory journal bytes to a staged file next to `file`.
+    fn spill(&self, pending: &Mutex<Pending>, file: &Path) {
+        let mut pending = pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Pending::Memory(bytes) = &*pending
+            && let Some(staged) = stage(self.base.as_ref(), &self.build, file, bytes)
+        {
+            *pending = Pending::Staged(staged);
+        }
+    }
+
+    /// Publish journal bytes at `file`. Return `true` when `file` holds them.
+    fn commit(&self, pending: &Mutex<Pending>, file: &Path) -> Option<bool> {
+        let taken = std::mem::take(&mut *pending.lock().unwrap_or_else(PoisonError::into_inner));
+        match taken {
+            Pending::None => None,
+            Pending::Memory(bytes) => Some(publish(self.base.as_ref(), &self.build, file, &bytes)),
+            Pending::Staged(staged) => Some(commit_staged(
+                self.base.as_ref(),
+                &self.build,
+                &staged,
+                file,
+            )),
+        }
+    }
+
+    /// Remove the staged file of `pending`, if it has one.
+    fn discard(&self, pending: &Mutex<Pending>) {
+        let taken = std::mem::take(&mut *pending.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Pending::Staged(staged) = taken {
+            let _ = self.base.remove_file(&staged);
         }
     }
 
@@ -209,16 +282,55 @@ impl NativeSession {
     ) -> RunOutcome {
         if self.replay_enabled(interp) {
             interp.add_session_data(ReplayHost(Arc::clone(&self.base)));
+            let check = self.noop.then(|| self.check_noop(interp, source, build));
+            interp.set_noop_record(self.noop);
             let cached = self.read_snapshot();
             let (outcome, pending) =
                 interp.configure_incremental(source, build, preloads, cached.as_deref());
-            self.pending = pending;
+            self.set_pending(&self.pending, pending);
             self.setup_keys = interp.take_replay_setup_keys();
+            let record = interp.take_noop_record();
+            if let Some(check) = check {
+                let skipped = interp.noop_record_skipped();
+                self.noop_report = Some(noop_report(check, record.is_some(), skipped));
+            }
+            self.set_pending(&self.noop_pending, record);
             outcome
         } else {
-            self.pending = None;
+            self.set_pending(&self.pending, None);
+            self.set_pending(&self.noop_pending, None);
             self.setup_keys = None;
             interp.run_configure(source, build, preloads)
+        }
+    }
+
+    fn set_pending(&self, pending: &Mutex<Pending>, bytes: Option<Vec<u8>>) {
+        self.discard(pending);
+        *pending.lock().unwrap_or_else(PoisonError::into_inner) =
+            bytes.map_or(Pending::None, Pending::Memory);
+    }
+
+    /// Check the no-op record of the previous configure. The check changes nothing:
+    /// in shadow mode, the configure runs after it in all cases.
+    fn check_noop(&self, interp: &Interp, source: &Path, build: &Path) -> &'static str {
+        let file = self.build.join(NOOP_FILE);
+        let Ok(metadata) = self.base.metadata(&file, Follow::No) else {
+            return "none";
+        };
+        if metadata.kind != FileKind::File {
+            return "none";
+        }
+        let Ok(bytes) = self.base.read(
+            &file,
+            ReadRange::All {
+                limit: MAX_NOOP_BYTES,
+            },
+        ) else {
+            return "unreadable";
+        };
+        match interp.check_noop_configure(source, build, &bytes) {
+            NoopCheck::Hit(_) => "hit",
+            NoopCheck::Miss(reason) => reason,
         }
     }
 
@@ -263,10 +375,11 @@ impl NativeSession {
             probe.finish_pool(complete);
         }
         fetch_result?;
-        if complete
-            && let Some(bytes) = self.pending.take()
-            && publish(self.base.as_ref(), &self.build, &self.snapshot, &bytes)
-        {
+        if !complete {
+            self.discard(&self.pending);
+            self.discard(&self.noop_pending);
+        }
+        if complete && self.commit(&self.pending, &self.snapshot) == Some(true) {
             // The sidecar names the keys of the checkpoints of the published manifest.
             // An old sidecar would name the keys of another manifest.
             let sidecar = self.snapshot.with_file_name(SETUP_KEYS_FILE);
@@ -277,6 +390,22 @@ impl NativeSession {
             if !published {
                 remove_published(self.base.as_ref(), &self.build, &sidecar);
             }
+        }
+        if complete && self.noop {
+            let file = self.build.join(NOOP_FILE);
+            // A configure without a new record removes the old one: its key would
+            // not match the cache that this configure saves.
+            if self.commit(&self.noop_pending, &file) != Some(true) {
+                remove_published(self.base.as_ref(), &self.build, &file);
+            }
+        }
+        if complete && let Some(report) = self.noop_report.take() {
+            publish(
+                self.base.as_ref(),
+                &self.build,
+                &self.snapshot.with_file_name("noop-result.v1.json"),
+                &report,
+            );
         }
         if complete
             && let Some(queries) = self.platform_queries.get()
@@ -314,7 +443,27 @@ impl Drop for NativeSession {
         if let Some(probe) = &self.probe {
             probe.finish_pool(false);
         }
+        self.discard(&self.pending);
+        self.discard(&self.noop_pending);
     }
+}
+
+/// Largest no-op record that a session reads.
+const MAX_NOOP_BYTES: u64 = 64 << 20;
+
+/// The R0 shadow report: the check of the previous record, and whether this
+/// configure wrote a new one.
+fn noop_report(check: &str, recorded: bool, skipped: Option<&str>) -> BString {
+    let record = if recorded {
+        Value::String("written".into())
+    } else {
+        Value::String(skipped.unwrap_or("none").into())
+    };
+    write_compact(&Value::Object(BTreeMap::from([
+        ("version".into(), Value::UInt(1)),
+        ("check".into(), Value::String(check.into())),
+        ("record".into(), record),
+    ])))
 }
 
 fn replay_report(interp: &Interp) -> BString {
@@ -356,25 +505,39 @@ const SETUP_KEYS_FILE: &str = "setup-keys.v1.bin";
 /// Write `bytes` to `file` below `build_root` through a new staged file and a rename.
 /// Return `true` when `file` holds `bytes`.
 fn publish(host: &dyn Host, build_root: &Path, file: &Path, bytes: &[u8]) -> bool {
+    stage(host, build_root, file, bytes)
+        .is_some_and(|staged| commit_staged(host, build_root, &staged, file))
+}
+
+/// Write `bytes` to a new private staged file in the directory of `file` below
+/// `build_root`. Return the staged file.
+fn stage(host: &dyn Host, build_root: &Path, file: &Path, bytes: &[u8]) -> Option<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let Some(target) =
-        super::super::platform_queries::verified_cache_path(host, build_root, file, true)
-    else {
-        return false;
-    };
-    let Some(dir) = target.parent() else {
-        return false;
-    };
+    let target = super::super::platform_queries::verified_cache_path(host, build_root, file, true)?;
+    let dir = target.parent()?;
     let suffix = NEXT.fetch_add(1, Ordering::Relaxed);
     let staged = dir.join(format!(".configure-{}-{suffix:x}", host.system().pid));
     if host.write(&staged, bytes, WriteMode::CreateNew).is_err() {
-        return false;
+        return None;
     }
-    if host.set_permissions(&staged, 0o600).is_err() || host.rename(&staged, &target).is_err() {
+    if host.set_permissions(&staged, 0o600).is_err() {
         let _ = host.remove_file(&staged);
-        return false;
+        return None;
     }
-    true
+    Some(staged)
+}
+
+/// Rename a file of [`stage`] to `file` below `build_root`. Remove the staged file
+/// when the rename fails. Return `true` when `file` holds the bytes.
+fn commit_staged(host: &dyn Host, build_root: &Path, staged: &Path, file: &Path) -> bool {
+    let target = super::super::platform_queries::verified_cache_path(host, build_root, file, true);
+    let renamed = target
+        .filter(|target| target.parent() == staged.parent())
+        .is_some_and(|target| host.rename(staged, &target).is_ok());
+    if !renamed {
+        let _ = host.remove_file(staged);
+    }
+    renamed
 }
 
 /// Remove `file` below `build_root`. A symbolic link is removed, not its target.
