@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>neocmakelsp and cmake-language-server Alternative, an Evaluated CMake LSP for VS Code, Neovim, Zed, and Helix</title>
+  <meta name="description" content="wefti-lsp runs your CMake project in memory for real hover values, dimmed dead branches, find_package and preset completion, and compile_commands.json sync.">
+  <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
+  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <link rel="canonical" href="https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <meta property="og:site_name" content="wefti">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="neocmakelsp and cmake-language-server Alternative, an Evaluated CMake LSP for VS Code, Neovim, Zed, and Helix">
+  <meta property="og:description" content="wefti-lsp runs your CMake project in memory for real hover values, dimmed dead branches, find_package and preset completion, and compile_commands.json sync.">
+  <meta property="og:url" content="https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html">
+  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="neocmakelsp and cmake-language-server Alternative, an Evaluated CMake LSP for VS Code, Neovim, Zed, and Helix">
+  <meta name="twitter:description" content="wefti-lsp runs your CMake project in memory for real hover values, dimmed dead branches, find_package and preset completion, and compile_commands.json sync.">
+  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
+  <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "@id": "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html#article",
+          "url": "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html",
+          "headline": "neocmakelsp and cmake-language-server Alternative, an Evaluated CMake LSP for VS Code, Neovim, Zed, and Helix",
+          "description": "wefti-lsp runs your CMake project in memory for real hover values, dimmed dead branches, find_package and preset completion, and compile_commands.json sync.",
+          "datePublished": "2026-12-01",
+          "dateModified": "2026-12-01",
+          "inLanguage": "en",
+          "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html",
+          "author": {
+            "@type": "Organization",
+            "name": "Wefti",
+            "url": "https://github.com/wefti/wefti"
+          },
+          "publisher": {
+            "@id": "https://wefti.github.io/wefti/#organization"
+          },
+          "isPartOf": {
+            "@id": "https://wefti.github.io/wefti/#website"
+          },
+          "mentions": [
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            }
+          ],
+          "speakable": {
+            "@type": "SpeakableSpecification",
+            "cssSelector": [
+              "h1",
+              ".direct-answer"
+            ]
+          },
+          "image": "https://wefti.github.io/wefti/assets/og-card.png"
+        },
+        {
+          "@type": "HowTo",
+          "@id": "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html#how-to",
+          "url": "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html#how-to",
+          "name": "How to set up the wefti-lsp CMake language server",
+          "description": "wefti-lsp runs your CMake project in memory for real hover values, dimmed dead branches, find_package and preset completion, and compile_commands.json sync.",
+          "step": [
+            {
+              "@type": "HowToStep",
+              "name": "Install Wefti",
+              "text": "The installer adds wefti, wefti-lsp, and the CMake data. Make sure wefti-lsp is on your PATH.",
+              "url": "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html#install-wefti"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Connect your editor",
+              "text": "Install the extension for VS Code, Cursor, Windsurf, or Zed, or add the Neovim or Helix setup shown below.",
+              "url": "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html#connect-editor"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Pick a build directory or preset",
+              "text": "Set buildDirectory or configurePreset in the client, or build_dir and preset in the [lsp] table of .wefti.toml.",
+              "url": "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html#pick-build"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Open a CMakeLists.txt file",
+              "text": "Hover over a target to see where each usage requirement comes from. Branches of if() that did not run are dimmed.",
+              "url": "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html#open-project"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Check compile_commands.json",
+              "text": "Save a listfile. After 500 ms the server writes <build>/compile_commands.json, and clangd sees the new sources and flags.",
+              "url": "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html#check-database"
+            }
+          ]
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            {
+              "@type": "ListItem",
+              "position": 1,
+              "name": "Overview",
+              "item": "https://wefti.github.io/wefti/"
+            },
+            {
+              "@type": "ListItem",
+              "position": 2,
+              "name": "neocmakelsp alternative",
+              "item": "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html"
+            }
+          ]
+        },
+        {
+          "@type": "FAQPage",
+          "@id": "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html#faq",
+          "mainEntity": [
+            {
+              "@type": "Question",
+              "name": "What is an alternative to neocmakelsp?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "wefti-lsp is a CMake language server in Rust that also evaluates the project in memory. It gives hover with real values, dimmed dead branches, 12 lint rules with quick fixes, and compile_commands.json sync."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "What is an alternative to cmake-language-server?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "wefti-lsp needs no Python. Run it as wefti-lsp or wefti lsp over standard input and output, and it works in any editor with an LSP client."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Which CMake language server works in VS Code, Neovim, Zed, and Helix?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "wefti-lsp works in all four. VS Code and Zed have first-party extensions. Neovim 0.11 and Helix need a few lines of configuration, and both are in the repository."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Does it complete find_package, target_link_libraries, and CMakePresets.json?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Yes. It completes installed packages in find_package(), targets in target_link_libraries(), and keys, preset names, and macros in preset files. The Zed extension does not attach to CMakePresets.json."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How does the server keep clangd up to date?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "After you save a listfile, wefti-lsp waits 500 ms and writes <build>/compile_commands.json from the in-memory configure result. It needs a configured build directory and the setting must not be false."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Does the language server change my files?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "No, except for formatting and quick fixes that you accept. Formatting uses wefti fmt, which confirms that the syntax tree and comments are unchanged before it writes."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  </script>
+  <script>
+    document.documentElement.classList.add("js");
+    try {
+      const saved = localStorage.getItem("wefti-theme");
+      const fallback = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.dataset.theme = saved === "light" || saved === "dark" ? saved : fallback;
+    } catch (_) {}
+  </script>
+</head>
+<body>
+  <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
+    <symbol id="i-sun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.5"/><path d="M10 2.5v1.5M10 16v1.5M2.5 10H4M16 10h1.5M4.7 4.7l1 1M14.3 14.3l1 1M4.7 15.3l1-1M14.3 5.7l1-1"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 20 20"><path d="M15.5 12.5A6.5 6.5 0 0 1 7.5 4.5a6.5 6.5 0 1 0 8 8z"/></symbol>
+  </svg>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <header class="topbar guide-topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="Wefti home">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="26" height="26">
+        <img class="mark-light" src="./assets/wefti-mark-light.svg" alt="" width="26" height="26">
+        <span>Wefti</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a class="opt-overview" href="./">Overview</a>
+        <a class="opt-bench" href="./benchmarks.html">Benchmarks</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+      </nav>
+      <div class="topbar-actions">
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme" data-test="theme-toggle">
+          <span class="theme-knob" aria-hidden="true"></span>
+          <svg class="i theme-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+          <svg class="i theme-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container guide">
+    <nav class="guide-crumb" aria-label="Breadcrumb">
+      <a href="./">Overview</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">neocmakelsp alternative</span>
+    </nav>
+    <header class="guide-head">
+      <h1>An evaluated alternative to neocmakelsp and cmake-language-server</h1>
+      <p>Most CMake language servers read the text of a file. <code>wefti-lsp</code> also configures the project in memory, so its answers come from what CMake would do.</p>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p><code>wefti-lsp</code> is a CMake language server that evaluates your project with the Wefti engine. It gives hover with the real value and its origin, dims <code>if()</code> branches that did not run, completes installed packages in <code>find_package()</code> and targets in <code>target_link_libraries()</code>, and writes <code>compile_commands.json</code> on save. It works in VS Code, Cursor, Windsurf, Zed, Neovim, Helix, Emacs, Sublime Text, and CLion.</p></div>
+    </header>
+    <noscript>
+      <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
+    </noscript>
+    <section class="guide-section">
+      <h2>What the evaluator adds</h2>
+      <p>A server that reads only text cannot know which <code>if()</code> branch ran or what value a variable has after three <code>include()</code> calls. <code>wefti-lsp</code> configures the project in memory over your unsaved buffers, and it shows what CMake will do, not only what the file contains.</p>
+      <ul>
+        <li>Hover shows the evaluated value of a variable or cache variable. On a target, hover lists the resolved usage requirements and says whether each one is direct or comes from a transitive link.</li>
+        <li>Inactive <code>if()</code> branches get the <code>inactive-branch</code> hint and <code>DiagnosticTag.Unnecessary</code>, so editors dim them.</li>
+        <li>All 12 <code>wefti lint</code> rules run as diagnostics. Each automatic fix is a <code>quickfix</code> code action, and safe fixes are the preferred action.</li>
+        <li>References and rename work across workspace files for targets, aliases, functions, macros, and normal, cache, and option variables.</li>
+        <li>Formatting uses the <code>wefti fmt</code> engine and the <code>[fmt]</code> table of <code>.wefti.toml</code>.</li>
+        <li>After you save a listfile, the server writes <code>&lt;build&gt;/compile_commands.json</code> from the in-memory result. It waits 500 ms after the last save and writes only when the content changed.</li>
+      </ul>
+      <p>The language server also handles <code>*.cmake.in</code> templates. It replaces <code>@NAME@</code> placeholders at command position with spaces of the same length before it parses, so diagnostics and positions stay correct.</p>
+    </section>
+    <section class="guide-section">
+      <h2>Completion for packages, targets, and presets</h2>
+      <ul>
+        <li>Installed packages inside <code>find_package()</code>.</li>
+        <li>Targets inside <code>target_link_libraries()</code>.</li>
+        <li>Keys, preset names, and macros in <code>CMakePresets.json</code> and <code>CMakeUserPresets.json</code>.</li>
+      </ul>
+      <p>The Zed extension attaches the server to CMake files only. Zed opens <code>CMakePresets.json</code> as JSON, so preset completion is not available in Zed.</p>
+    </section>
+    <section class="guide-section">
+      <h2>Editor support</h2>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Wefti LSP setup by editor">
+      <table class="guide-table">
+        <caption>Wefti LSP setup by editor</caption>
+        <thead><tr><th scope="col">Editor</th><th scope="col">Setup</th><th scope="col">Notes</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">VS Code, Cursor, Windsurf</th><td>First-party extension in <code>editors/vscode</code></td><td>Finds <code>wefti-lsp</code> without settings. Adds a preset picker and configure debugging.</td></tr>
+        <tr><th scope="row">Zed</th><td>First-party extension in <code>editors/zed</code></td><td>Finds the server on <code>PATH</code> or downloads the latest release.</td></tr>
+        <tr><th scope="row">Neovim 0.11 and later</th><td><code>vim.lsp.config</code> or <code>editors/neovim/wefti.lua</code></td><td>Also works with nvim-lspconfig.</td></tr>
+        <tr><th scope="row">Helix</th><td><code>editors/helix/languages.toml</code></td><td>Run <code>hx --health cmake</code> to check the server.</td></tr>
+        <tr><th scope="row">Emacs</th><td>Eglot entry for <code>wefti-lsp</code></td><td>Works with <code>cmake-mode</code> and <code>cmake-ts-mode</code>.</td></tr>
+        <tr><th scope="row">Sublime Text</th><td>LSP package client</td><td>Uses the <code>source.cmake</code> scope.</td></tr>
+        <tr><th scope="row">CLion</th><td>LSP4IJ plugin</td><td>Shows results next to the built-in CMake support.</td></tr>
+        </tbody>
+      </table>
+    </div>
+      <p>Turn off other CMake language servers on the same buffers, such as <code>neocmake</code> or <code>cmake</code>, so you do not get duplicate results.</p>
+<pre class="guide-code"><code>-- Neovim 0.11 and later
+vim.lsp.config(&quot;wefti&quot;, {
+  cmd = { &quot;wefti-lsp&quot; },
+  filetypes = { &quot;cmake&quot; },
+  root_markers = { &quot;CMakePresets.json&quot;, &quot;.git&quot; },
+})
+vim.lsp.enable(&quot;wefti&quot;)</code></pre>
+<pre class="guide-code"><code># Helix, in ~/.config/helix/languages.toml
+[language-server.wefti-lsp]
+command = &quot;wefti-lsp&quot;
+
+[[language]]
+name = &quot;cmake&quot;
+language-servers = [&quot;wefti-lsp&quot;]</code></pre>
+    </section>
+    <section class="guide-section" id="how-to">
+      <h2>Set up wefti-lsp in your editor</h2>
+      <p>These steps work in any editor. Only the second step changes.</p>
+      <ol class="guide-steps">
+        <li id="install-wefti"><strong>Install Wefti.</strong> The installer adds <code>wefti</code>, <code>wefti-lsp</code>, and the CMake data. Make sure <code>wefti-lsp</code> is on your <code>PATH</code>.</li>
+        <li id="connect-editor"><strong>Connect your editor.</strong> Install the extension for VS Code, Cursor, Windsurf, or Zed, or add the Neovim or Helix setup shown below.</li>
+        <li id="pick-build"><strong>Pick a build directory or preset.</strong> Set <code>buildDirectory</code> or <code>configurePreset</code> in the client, or <code>build_dir</code> and <code>preset</code> in the <code>[lsp]</code> table of <code>.wefti.toml</code>.</li>
+        <li id="open-project"><strong>Open a CMakeLists.txt file.</strong> Hover over a target to see where each usage requirement comes from. Branches of <code>if()</code> that did not run are dimmed.</li>
+        <li id="check-database"><strong>Check compile_commands.json.</strong> Save a listfile. After 500 ms the server writes <code>&lt;build&gt;/compile_commands.json</code>, and <code>clangd</code> sees the new sources and flags.</li>
+      </ol>
+    </section>
+
+    <section id="faq" class="guide-section">
+      <h2>Frequently asked questions</h2>
+      <div class="faq-list">
+      <details class="faq-item">
+        <summary>What is an alternative to neocmakelsp?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p><code>wefti-lsp</code> is a CMake language server in Rust that also evaluates the project in memory. It gives hover with real values, dimmed dead branches, 12 lint rules with quick fixes, and <code>compile_commands.json</code> sync.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>What is an alternative to cmake-language-server?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p><code>wefti-lsp</code> needs no Python. Run it as <code>wefti-lsp</code> or <code>wefti lsp</code> over standard input and output, and it works in any editor with an LSP client.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Which CMake language server works in VS Code, Neovim, Zed, and Helix?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p><code>wefti-lsp</code> works in all four. VS Code and Zed have first-party extensions. Neovim 0.11 and Helix need a few lines of configuration, and both are in the repository.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Does it complete find_package, target_link_libraries, and CMakePresets.json?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes. It completes installed packages in <code>find_package()</code>, targets in <code>target_link_libraries()</code>, and keys, preset names, and macros in preset files. The Zed extension does not attach to <code>CMakePresets.json</code>.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How does the server keep clangd up to date?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>After you save a listfile, <code>wefti-lsp</code> waits 500 ms and writes <code>&lt;build&gt;/compile_commands.json</code> from the in-memory configure result. It needs a configured build directory and the setting must not be <code>false</code>.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Does the language server change my files?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>No, except for formatting and quick fixes that you accept. Formatting uses <code>wefti fmt</code>, which confirms that the syntax tree and comments are unchanged before it writes.</p></div></div>
+      </details>
+      </div>
+    </section>
+
+    <section class="guide-section related-guides" aria-label="Related guides">
+      <h2>Related guides</h2>
+      <div class="guide-links">
+        <a class="guide-link" href="./cmake-lsp.html"><span>CMake language server</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./cmake-linter-formatter.html"><span>CMake linter and formatter</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./debug-cmake.html"><span>Debug CMake</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./install.html"><span>Install Wefti</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <a class="brand brand-sm" href="./">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="22" height="22">
+        <img class="mark-light" src="./assets/wefti-mark-light.svg" alt="" width="22" height="22">
+        <span>Wefti</span>
+      </a>
+      <nav class="footer-nav" aria-label="Footer">
+        <a href="./">Overview</a>
+        <a href="./benchmarks.html">Benchmarks</a>
+        <a href="./install.html">Install</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+        <a href="https://github.com/wefti/wefti">GitHub</a>
+        <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>
+      </nav>
+      <details class="footer-more">
+        <summary>Guides and feeds</summary>
+        <nav class="footer-more-nav" aria-label="Guides and feeds">
+          <a href="./better-cmake.html">Better CMake</a>
+          <a href="./cmake-replacement.html">Replace CMake</a>
+          <a href="./faster-cmake.html">Faster configure</a>
+          <a href="./best-cmake-alternative.html">CMake alternatives</a>
+          <a href="./cmake-vs-wefti.html">Compare build tools</a>
+          <a href="./cmake-lsp.html">Language server</a>
+          <a href="./cmake-linter-formatter.html">Linter and formatter</a>
+          <a href="./debug-cmake.html">Debug CMake</a>
+          <a href="./cmake-ci-cache.html">CI cache</a>
+          <a href="./migrate-from-cmake.html">Migrate</a>
+          <a href="./cmake-vs-meson.html">CMake vs Meson</a>
+          <a href="./cmake-vs-bazel.html">CMake vs Bazel</a>
+          <a href="./cmake-vs-xmake.html">CMake vs Xmake and Premake</a>
+          <a href="./cmake-format-alternative.html">cmake-format alternative</a>
+          <a href="./cmake-lsp-neocmakelsp-alternative.html">neocmakelsp alternative</a>
+          <a href="./cmake-github-actions.html">GitHub Actions</a>
+          <a href="./python-scikit-build-cmake.html">Python extensions</a>
+          <a href="./cmake-slow-configure.html">Slow configure</a>
+          <a href="./llms.txt">llms.txt</a>
+          <a href="./llms-full.txt">llms-full.txt</a>
+          <a href="./data/facts.json">facts.json</a>
+          <a href="./feed.xml">Atom feed</a>
+        </nav>
+      </details>
+    </div>
+    <div class="container footer-legal">
+      <span>MIT OR Apache-2.0. The bundled CMake 4.5.1 modules, templates, and help use BSD-3-Clause.</span>
+      <span>wefti is an independent project and is not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+  <script type="module" src="./weaver.js"></script>
+</body>
+</html>

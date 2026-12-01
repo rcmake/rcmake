@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CMake vs Meson and Muon in 2026, and How to Get Speed Without Rewriting CMakeLists.txt</title>
+  <meta name="description" content="Compare CMake and Meson on rewrite cost, packages, and tools. See how Wefti runs your existing CMakeLists.txt natively in Rust, with vcpkg and Conan intact.">
+  <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
+  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <link rel="canonical" href="https://wefti.github.io/wefti/cmake-vs-meson.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <meta property="og:site_name" content="wefti">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="CMake vs Meson and Muon in 2026, and How to Get Speed Without Rewriting CMakeLists.txt">
+  <meta property="og:description" content="Compare CMake and Meson on rewrite cost, packages, and tools. See how Wefti runs your existing CMakeLists.txt natively in Rust, with vcpkg and Conan intact.">
+  <meta property="og:url" content="https://wefti.github.io/wefti/cmake-vs-meson.html">
+  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="CMake vs Meson and Muon in 2026, and How to Get Speed Without Rewriting CMakeLists.txt">
+  <meta name="twitter:description" content="Compare CMake and Meson on rewrite cost, packages, and tools. See how Wefti runs your existing CMakeLists.txt natively in Rust, with vcpkg and Conan intact.">
+  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
+  <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "@id": "https://wefti.github.io/wefti/cmake-vs-meson.html#article",
+          "url": "https://wefti.github.io/wefti/cmake-vs-meson.html",
+          "headline": "CMake vs Meson and Muon in 2026, and How to Get Speed Without Rewriting CMakeLists.txt",
+          "description": "Compare CMake and Meson on rewrite cost, packages, and tools. See how Wefti runs your existing CMakeLists.txt natively in Rust, with vcpkg and Conan intact.",
+          "datePublished": "2026-12-01",
+          "dateModified": "2026-12-01",
+          "inLanguage": "en",
+          "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-vs-meson.html",
+          "author": {
+            "@type": "Organization",
+            "name": "Wefti",
+            "url": "https://github.com/wefti/wefti"
+          },
+          "publisher": {
+            "@id": "https://wefti.github.io/wefti/#organization"
+          },
+          "isPartOf": {
+            "@id": "https://wefti.github.io/wefti/#website"
+          },
+          "mentions": [
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            }
+          ],
+          "speakable": {
+            "@type": "SpeakableSpecification",
+            "cssSelector": [
+              "h1",
+              ".direct-answer"
+            ]
+          },
+          "image": "https://wefti.github.io/wefti/assets/og-card.png"
+        },
+        {
+          "@type": "HowTo",
+          "@id": "https://wefti.github.io/wefti/cmake-vs-meson.html#how-to",
+          "url": "https://wefti.github.io/wefti/cmake-vs-meson.html#how-to",
+          "name": "How to try Wefti on a CMake project instead of moving to Meson",
+          "description": "Compare CMake and Meson on rewrite cost, packages, and tools. See how Wefti runs your existing CMakeLists.txt natively in Rust, with vcpkg and Conan intact.",
+          "step": [
+            {
+              "@type": "HowToStep",
+              "name": "Install Wefti",
+              "text": "Use the release installer, Homebrew, Scoop, or Nix. Add --alias-cmake to the installer if you want cmake, ctest, cpack, and ccmake to run Wefti.",
+              "url": "https://wefti.github.io/wefti/cmake-vs-meson.html#install-wefti"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Check parity on a copy",
+              "text": "Run wefti verify with your own CMake 4.5.1 binary. It compares the configure result, codemodel, cache, compile_commands.json, and the Ninja dry run.",
+              "url": "https://wefti.github.io/wefti/cmake-vs-meson.html#check-parity"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Configure with the native command",
+              "text": "Run wefti -S . -B build -G Ninja. Native mode turns on the probe cache and replay.",
+              "url": "https://wefti.github.io/wefti/cmake-vs-meson.html#configure-native"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Build with your usual commands",
+              "text": "Run cmake --build build and ctest --test-dir build. Nothing in the project changes.",
+              "url": "https://wefti.github.io/wefti/cmake-vs-meson.html#build-as-before"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Configure again",
+              "text": "Repeat step 3 with a new build directory and then with the same one. The probe cache and replay act on the repeats.",
+              "url": "https://wefti.github.io/wefti/cmake-vs-meson.html#repeat-configure"
+            }
+          ]
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            {
+              "@type": "ListItem",
+              "position": 1,
+              "name": "Overview",
+              "item": "https://wefti.github.io/wefti/"
+            },
+            {
+              "@type": "ListItem",
+              "position": 2,
+              "name": "CMake vs Meson",
+              "item": "https://wefti.github.io/wefti/cmake-vs-meson.html"
+            }
+          ]
+        },
+        {
+          "@type": "FAQPage",
+          "@id": "https://wefti.github.io/wefti/cmake-vs-meson.html#faq",
+          "mainEntity": [
+            {
+              "@type": "Question",
+              "name": "Is Meson faster than CMake?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Meson has its own setup step, and the v0.3.0 benchmarks of Wefti do not measure it. They compare Wefti with CMake 4.5.1 only. Time your own project before you decide."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Can I switch from CMake to Meson without rewriting the build?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "No. A full move needs meson.build files. Meson can consume some CMake subprojects, but the top-level project still needs Meson files."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "What is Muon?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Muon is an implementation of Meson written in C. It reads meson.build files, so a move from CMake to Muon needs the same rewrite as a move to Meson."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Does Wefti work with vcpkg and Conan?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Yes, through the existing CMake integrations. In v0.3.0, 1,535 / 1,535 vcpkg ports with an observed CMake configure matched, and 2 / 2 Conan scenarios passed."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How do I get a faster configure and keep CMake?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Configure with the native wefti command. The names cmake, ctest, cpack, and ccmake select compatibility mode, which behaves like CMake 4.5.1 and turns off the probe cache and replay."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "When should I choose Meson instead of Wefti?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Choose Meson for a new project with no CMake dependencies, when your team wants to maintain meson.build files. Run wefti verify first if your CMake build graph is complex, because 48 of 74 deterministic sealed holdout repositories passed strict L1 parity in v0.3.0."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  </script>
+  <script>
+    document.documentElement.classList.add("js");
+    try {
+      const saved = localStorage.getItem("wefti-theme");
+      const fallback = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.dataset.theme = saved === "light" || saved === "dark" ? saved : fallback;
+    } catch (_) {}
+  </script>
+</head>
+<body>
+  <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
+    <symbol id="i-sun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.5"/><path d="M10 2.5v1.5M10 16v1.5M2.5 10H4M16 10h1.5M4.7 4.7l1 1M14.3 14.3l1 1M4.7 15.3l1-1M14.3 5.7l1-1"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 20 20"><path d="M15.5 12.5A6.5 6.5 0 0 1 7.5 4.5a6.5 6.5 0 1 0 8 8z"/></symbol>
+  </svg>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <header class="topbar guide-topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="Wefti home">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="26" height="26">
+        <img class="mark-light" src="./assets/wefti-mark-light.svg" alt="" width="26" height="26">
+        <span>Wefti</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a class="opt-overview" href="./">Overview</a>
+        <a class="opt-bench" href="./benchmarks.html">Benchmarks</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+      </nav>
+      <div class="topbar-actions">
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme" data-test="theme-toggle">
+          <span class="theme-knob" aria-hidden="true"></span>
+          <svg class="i theme-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+          <svg class="i theme-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container guide">
+    <nav class="guide-crumb" aria-label="Breadcrumb">
+      <a href="./">Overview</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">CMake vs Meson</span>
+    </nav>
+    <header class="guide-head">
+      <h1>CMake vs Meson, and how to get speed without a rewrite</h1>
+      <p>Teams look at Meson or Muon when CMake configure feels slow. The cost of that move is a new build file in every directory.</p>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Meson and Muon read <code>meson.build</code> files, so a move from CMake means rewriting every build file. Wefti reads your existing <code>CMakeLists.txt</code>, presets, vcpkg, and Conan setup and runs them natively in Rust. In v0.3.0, Wefti configured faster than CMake 4.5.1 in 40 / 40 workloads, from 1.09x to 39.81x, on an Apple M1. Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM, the geometric means were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit. Those benchmarks compare Wefti with CMake only, so they include no Meson numbers.</p></div>
+    </header>
+    <noscript>
+      <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
+    </noscript>
+    <section class="guide-section">
+      <h2>Why teams look at Meson</h2>
+      <p>Meson has a small build language and writes Ninja files, and many teams find its files easy to read. The cost arrives when a project already uses CMake. A move needs a new <code>meson.build</code> file for each directory, new dependency lookups, and new answers for every preset, toolchain file, and IDE setup that the team uses today.</p>
+      <p>Muon is a separate implementation of Meson written in C. It reads the same <code>meson.build</code> files, so a move to Muon needs the same rewrite.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Staying on CMake or moving to Meson">
+      <table class="guide-table">
+        <caption>Staying on CMake or moving to Meson</caption>
+        <thead><tr><th scope="col">Area</th><th scope="col">Wefti 0.3.0</th><th scope="col">CMake 4.5.1</th><th scope="col">Meson</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">Project input</th><td>CMakeLists.txt, presets</td><td>CMakeLists.txt, presets</td><td>meson.build</td></tr>
+        <tr><th scope="row">Rewrite from CMake</th><td>None</td><td>None</td><td>Every build file</td></tr>
+        <tr><th scope="row">Packages</th><td>Existing CMake integrations for vcpkg, Conan, and FetchContent</td><td>CMake toolchains</td><td>Subprojects and Conan MesonToolchain</td></tr>
+        <tr><th scope="row">Output</th><td>Ninja, Makefiles, Xcode, Visual Studio</td><td>Ninja, Makefiles, IDE projects</td><td>Ninja, IDE backends</td></tr>
+        <tr><th scope="row">Developer tools</th><td>wefti-lsp, fmt, lint --fix, explain, graph</td><td>File API, trace, debugger</td><td>Introspection</td></tr>
+        <tr><th scope="row">Configure speed</th><td>Faster than CMake in 40 / 40 workloads</td><td>Baseline</td><td>Not in these benchmarks</td></tr>
+        </tbody>
+      </table>
+    </div>
+      <details class="method">
+        <summary>Sources</summary>
+        <p>Only Wefti and CMake are in the <a href="./benchmarks.html">v0.3.0 benchmarks</a>. The Meson column comes from <a href="https://mesonbuild.com/Dependencies.html">Meson dependencies</a> and <a href="https://docs.conan.io/2/reference/tools/meson/mesontoolchain.html">Conan for Meson</a>.</p>
+      </details>
+    </section>
+    <section class="guide-section">
+      <h2>What Wefti keeps and what it adds</h2>
+      <p>Wefti is a native Rust engine for CMake 4.5.1. Your build files do not change, so a switch is easy to undo.</p>
+      <ul>
+        <li>Your <code>CMakeLists.txt</code> files, <code>CMakePresets.json</code> (schema v13), toolchain files, and <code>find_package()</code> setup stay as they are.</li>
+        <li>vcpkg and Conan keep working through their CMake integrations. In v0.3.0, 1,535 / 1,535 vcpkg ports with an observed CMake configure matched, and 2 / 2 Conan scenarios passed.</li>
+        <li>Wefti writes Ninja, Unix Makefiles, Xcode, and Visual Studio files, and it writes <code>compile_commands.json</code> for <code>clangd</code>.</li>
+        <li>Native mode runs compiler probes in parallel, shares a probe cache, replays unchanged directories, and skips unchanged Ninja generation.</li>
+      </ul>
+      <p>In v0.3.0, Wefti configured faster than CMake 4.5.1 in 40 / 40 workloads, from 1.09x to 39.81x, on an Apple M1. Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM, the geometric means were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit.</p>
+    </section>
+    <section class="guide-section" id="how-to">
+      <h2>Try Wefti on your CMake project</h2>
+      <p>Run these steps on a copy of your project. Your files stay unchanged, so you can go back to CMake at any time.</p>
+      <ol class="guide-steps">
+        <li id="install-wefti"><strong>Install Wefti.</strong> Use the release installer, Homebrew, Scoop, or Nix. Add <code>--alias-cmake</code> to the installer if you want <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> to run Wefti.</li>
+        <li id="check-parity"><strong>Check parity on a copy.</strong> Run <code>wefti verify</code> with your own CMake 4.5.1 binary. It compares the configure result, codemodel, cache, <code>compile_commands.json</code>, and the Ninja dry run.</li>
+        <li id="configure-native"><strong>Configure with the native command.</strong> Run <code>wefti -S . -B build -G Ninja</code>. Native mode turns on the probe cache and replay.</li>
+        <li id="build-as-before"><strong>Build with your usual commands.</strong> Run <code>cmake --build build</code> and <code>ctest --test-dir build</code>. Nothing in the project changes.</li>
+        <li id="repeat-configure"><strong>Configure again.</strong> Repeat step 3 with a new build directory and then with the same one. The probe cache and replay act on the repeats.</li>
+      </ol>
+<pre class="guide-code"><code>wefti verify --oracle /path/to/cmake-4.5.1 -- -S . -G Ninja
+wefti -S . -B build -G Ninja
+cmake --build build
+wefti -S . -B build2 -G Ninja</code></pre>
+    </section>
+    <section class="guide-section">
+      <h2>When Meson is the better choice</h2>
+      <dl class="guide-choices">
+        <dt>Wefti</dt><dd>You want to keep CMake files, presets, vcpkg, and Conan, and you want a faster configure with more tools.</dd>
+        <dt>CMake</dt><dd>You need a generator or behavior outside the tested Wefti scope, such as <code>cmake-gui</code>.</dd>
+        <dt>Meson or Muon</dt><dd>You start a new project, you have no CMake dependencies, and your team wants to maintain <code>meson.build</code> files.</dd>
+      </dl>
+    </section>
+
+    <section id="faq" class="guide-section">
+      <h2>Frequently asked questions</h2>
+      <div class="faq-list">
+      <details class="faq-item">
+        <summary>Is Meson faster than CMake?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Meson has its own setup step, and the v0.3.0 benchmarks of Wefti do not measure it. They compare Wefti with CMake 4.5.1 only. Time your own project before you decide.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Can I switch from CMake to Meson without rewriting the build?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>No. A full move needs <code>meson.build</code> files. Meson can consume some CMake subprojects, but the top-level project still needs Meson files.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>What is Muon?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Muon is an implementation of Meson written in C. It reads <code>meson.build</code> files, so a move from CMake to Muon needs the same rewrite as a move to Meson.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Does Wefti work with vcpkg and Conan?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes, through the existing CMake integrations. In v0.3.0, 1,535 / 1,535 vcpkg ports with an observed CMake configure matched, and 2 / 2 Conan scenarios passed.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How do I get a faster configure and keep CMake?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Configure with the native <code>wefti</code> command. The names <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> select compatibility mode, which behaves like CMake 4.5.1 and turns off the probe cache and replay.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>When should I choose Meson instead of Wefti?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Choose Meson for a new project with no CMake dependencies, when your team wants to maintain <code>meson.build</code> files. Run <code>wefti verify</code> first if your CMake build graph is complex, because 48 of 74 deterministic sealed holdout repositories passed strict L1 parity in v0.3.0.</p></div></div>
+      </details>
+      </div>
+    </section>
+
+    <section class="guide-section related-guides" aria-label="Related guides">
+      <h2>Related guides</h2>
+      <div class="guide-links">
+        <a class="guide-link" href="./best-cmake-alternative.html"><span>Best CMake alternative</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./cmake-vs-wefti.html"><span>Compare build tools</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./migrate-from-cmake.html"><span>Migrate from CMake</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./faster-cmake.html"><span>Faster CMake configure</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <a class="brand brand-sm" href="./">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="22" height="22">
+        <img class="mark-light" src="./assets/wefti-mark-light.svg" alt="" width="22" height="22">
+        <span>Wefti</span>
+      </a>
+      <nav class="footer-nav" aria-label="Footer">
+        <a href="./">Overview</a>
+        <a href="./benchmarks.html">Benchmarks</a>
+        <a href="./install.html">Install</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+        <a href="https://github.com/wefti/wefti">GitHub</a>
+        <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>
+      </nav>
+      <details class="footer-more">
+        <summary>Guides and feeds</summary>
+        <nav class="footer-more-nav" aria-label="Guides and feeds">
+          <a href="./better-cmake.html">Better CMake</a>
+          <a href="./cmake-replacement.html">Replace CMake</a>
+          <a href="./faster-cmake.html">Faster configure</a>
+          <a href="./best-cmake-alternative.html">CMake alternatives</a>
+          <a href="./cmake-vs-wefti.html">Compare build tools</a>
+          <a href="./cmake-lsp.html">Language server</a>
+          <a href="./cmake-linter-formatter.html">Linter and formatter</a>
+          <a href="./debug-cmake.html">Debug CMake</a>
+          <a href="./cmake-ci-cache.html">CI cache</a>
+          <a href="./migrate-from-cmake.html">Migrate</a>
+          <a href="./cmake-vs-meson.html">CMake vs Meson</a>
+          <a href="./cmake-vs-bazel.html">CMake vs Bazel</a>
+          <a href="./cmake-vs-xmake.html">CMake vs Xmake and Premake</a>
+          <a href="./cmake-format-alternative.html">cmake-format alternative</a>
+          <a href="./cmake-lsp-neocmakelsp-alternative.html">neocmakelsp alternative</a>
+          <a href="./cmake-github-actions.html">GitHub Actions</a>
+          <a href="./python-scikit-build-cmake.html">Python extensions</a>
+          <a href="./cmake-slow-configure.html">Slow configure</a>
+          <a href="./llms.txt">llms.txt</a>
+          <a href="./llms-full.txt">llms-full.txt</a>
+          <a href="./data/facts.json">facts.json</a>
+          <a href="./feed.xml">Atom feed</a>
+        </nav>
+      </details>
+    </div>
+    <div class="container footer-legal">
+      <span>MIT OR Apache-2.0. The bundled CMake 4.5.1 modules, templates, and help use BSD-3-Clause.</span>
+      <span>wefti is an independent project and is not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+  <script type="module" src="./weaver.js"></script>
+</body>
+</html>

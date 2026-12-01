@@ -217,6 +217,548 @@
     "factsJson": "https://wefti.github.io/wefti/data/facts.json",
     "latestJson": "https://wefti.github.io/wefti/data/latest.json",
     "benchmarksJson": "https://wefti.github.io/wefti/data/benchmarks-0.3.0.json",
-    "feedXml": "https://wefti.github.io/wefti/feed.xml"
-  }
+    "feedXml": "https://wefti.github.io/wefti/feed.xml",
+    "cmakeVsMeson": "https://wefti.github.io/wefti/cmake-vs-meson.html",
+    "cmakeVsBazel": "https://wefti.github.io/wefti/cmake-vs-bazel.html",
+    "cmakeVsXmake": "https://wefti.github.io/wefti/cmake-vs-xmake.html",
+    "cmakeFormatAlternative": "https://wefti.github.io/wefti/cmake-format-alternative.html",
+    "neocmakelspAlternative": "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html",
+    "cmakeGithubActions": "https://wefti.github.io/wefti/cmake-github-actions.html",
+    "pythonSciKitBuildCmake": "https://wefti.github.io/wefti/python-scikit-build-cmake.html",
+    "cmakeSlowConfigure": "https://wefti.github.io/wefti/cmake-slow-configure.html"
+  },
+  "receipts": {
+    "release": "v0.3.0",
+    "scope": "Every parity and speed number in this file and in llms.txt and llms-full.txt is a v0.3.0 receipt. Update them together at each release stamp."
+  },
+  "availability": {
+    "arrivesWithVersion0_3_1": [
+      "wefti/wefti/actions/setup-wefti GitHub Action (use the v0.3.1 tag)",
+      "pre-commit hooks wefti-fmt, wefti-fmt-fix, and wefti-lint in .pre-commit-hooks.yaml (use rev v0.3.1)"
+    ],
+    "notPublishedYet": [
+      "PyPI wheels wefti and wefti-cmake (scripts/build-wheels.py builds them from release archives)",
+      "Container image ghcr.io/wefti/wefti and Open VSX extension (the release workflow publishes them on the next stable tag)"
+    ],
+    "benchmarkScope": "The published benchmarks compare Wefti with CMake 4.5.1 only. No published number compares Wefti with Meson, Muon, Bazel, Xmake, Premake5, GN, scikit-build-core, or Python wheel builds.",
+    "nativeModeNote": "Only the native wefti command uses the probe cache, incremental replay, Ninja generation skip, --hermetic, --fetch-lock, and --profile. The names cmake, ccmake, ctest, and cpack select CMake 4.5.1 compatibility mode."
+  },
+  "useCases": [
+    {
+      "id": "faster-cmake-configure",
+      "queries": [
+        "why is cmake configure so slow",
+        "make cmake faster",
+        "speed up cmake configure",
+        "cmake try_compile slow",
+        "speed up llvm qt opencv cmake"
+      ],
+      "answer": "Configure with the native wefti command. It runs eligible probes in parallel, shares a SHA-256 verified probe cache, replays unchanged directories, and skips unchanged Ninja generation. Use --profile to find the slow part.",
+      "commands": [
+        "wefti -S . -B build -G Ninja",
+        "wefti -S . -B build --profile"
+      ],
+      "pages": [
+        "https://wefti.github.io/wefti/faster-cmake.html",
+        "https://wefti.github.io/wefti/cmake-slow-configure.html"
+      ]
+    },
+    {
+      "id": "why-did-cmake-rebuild",
+      "queries": [
+        "why did cmake rebuild",
+        "cmake target dependency graph",
+        "find unused cmake dependencies"
+      ],
+      "answer": "Run ninja -d explain for the reason. Compare two build trees with wefti diff-config, trace a flag with wefti explain, draw targets with wefti graph, and find unused packages with wefti unused.",
+      "commands": [
+        "wefti diff-config build-before build-after --only compile,link",
+        "wefti explain app -B build --flag -O2",
+        "wefti graph -B build --format mermaid",
+        "wefti unused -B build --deny"
+      ],
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-slow-configure.html",
+        "https://wefti.github.io/wefti/debug-cmake.html"
+      ]
+    },
+    {
+      "id": "keep-cmake-skip-meson-rewrite",
+      "queries": [
+        "cmake vs meson",
+        "meson vs cmake",
+        "muon build system",
+        "faster than meson",
+        "switch from cmake to meson without rewriting"
+      ],
+      "answer": "Meson and Muon need meson.build files. Wefti reads your existing CMakeLists.txt, presets, vcpkg, and Conan setup. The benchmarks compare Wefti with CMake only.",
+      "commands": [
+        "wefti verify --oracle /path/to/cmake-4.5.1 -- -S . -G Ninja"
+      ],
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-vs-meson.html"
+      ]
+    },
+    {
+      "id": "hermetic-reproducible-cmake",
+      "queries": [
+        "cmake vs bazel",
+        "bazel vs cmake",
+        "hermetic cmake build",
+        "reproducible cmake",
+        "cmake fetchcontent lockfile"
+      ],
+      "answer": "Use --hermetic=warn or strict to audit configure reads, --fetch-lock to pin FetchContent sources in wefti-fetch.lock, and wefti cache export for portable probes. Wefti does not sandbox compiler actions or run remote execution.",
+      "commands": [
+        "wefti -S . -B build --fetch-lock=update",
+        "wefti -S . -B build --hermetic=warn"
+      ],
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-vs-bazel.html",
+        "https://wefti.github.io/wefti/cmake-ci-cache.html"
+      ]
+    },
+    {
+      "id": "lightweight-build-system",
+      "queries": [
+        "cmake vs xmake",
+        "cmake vs premake",
+        "cmake vs gn",
+        "lightweight c++ build system",
+        "small cmake alternative"
+      ],
+      "answer": "Xmake, Premake5, GN, and Muon each need their own build files. Wefti reads CMakeLists.txt and runs as cmake, ccmake, ctest, cpack, and wefti-lsp from one multi-call program.",
+      "commands": [],
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-vs-xmake.html",
+        "https://wefti.github.io/wefti/cmake-vs-wefti.html"
+      ]
+    },
+    {
+      "id": "format-and-lint-cmake",
+      "queries": [
+        "cmake-format alternative",
+        "cmakelang alternative",
+        "gersemi alternative",
+        "cmake linter rust",
+        "cmake pre-commit hook",
+        "format CMakeLists.txt"
+      ],
+      "answer": "wefti fmt formats CMake files losslessly and wefti lint --fix applies fixes for 12 rules, with no Python. Settings live in .wefti.toml. The pre-commit hooks arrive with version 0.3.1.",
+      "commands": [
+        "wefti fmt --check",
+        "wefti lint --fix",
+        "wefti lint --deny-warnings --sarif"
+      ],
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-format-alternative.html",
+        "https://wefti.github.io/wefti/cmake-linter-formatter.html"
+      ]
+    },
+    {
+      "id": "cmake-language-server",
+      "queries": [
+        "neocmakelsp alternative",
+        "cmake-language-server alternative",
+        "cmake language server vscode neovim zed helix",
+        "cmake autocomplete find_package CMakePresets"
+      ],
+      "answer": "wefti-lsp evaluates the project in memory for real hover values, inactive branch dimming, find_package, target_link_libraries, and CMakePresets.json completion, and compile_commands.json sync on save.",
+      "commands": [
+        "wefti-lsp",
+        "wefti lsp"
+      ],
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html",
+        "https://wefti.github.io/wefti/cmake-lsp.html"
+      ]
+    },
+    {
+      "id": "cmake-in-github-actions",
+      "queries": [
+        "github actions cmake cache",
+        "setup-cmake alternative",
+        "faster cmake github actions",
+        "cache try_compile ci",
+        "vcpkg conan github actions cmake"
+      ],
+      "answer": "Use wefti/wefti/actions/setup-wefti@v0.3.1 with drop-in true and configure with wefti. The action keeps the probe cache with actions/cache on Linux, macOS, and Windows. It arrives with version 0.3.1.",
+      "commands": [
+        "wefti -S . -B build",
+        "wefti cache export probes.tar.gz",
+        "wefti cache import probes.tar.gz --sha256 <digest>"
+      ],
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-github-actions.html",
+        "https://wefti.github.io/wefti/cmake-ci-cache.html"
+      ]
+    },
+    {
+      "id": "python-extensions",
+      "queries": [
+        "scikit-build-core cmake",
+        "pip install cmake alternative",
+        "uv cmake c++ extension",
+        "pybind11 nanobind cmake"
+      ],
+      "answer": "The wefti-cmake wheel installs cmake, ctest, cpack, and ccmake as names for Wefti. It is not on PyPI yet. Builds that call cmake run in compatibility mode, and the project has published no Python wheel benchmark.",
+      "commands": [
+        "python3 scripts/build-wheels.py --dist dist --out-dir dist/wheels",
+        "uv pip install --find-links dist/wheels wefti-cmake",
+        "wefti explain --find pybind11 -B build"
+      ],
+      "pages": [
+        "https://wefti.github.io/wefti/python-scikit-build-cmake.html"
+      ]
+    },
+    {
+      "id": "migrate-safely",
+      "queries": [
+        "replace cmake",
+        "drop-in cmake replacement",
+        "migrate from cmake"
+      ],
+      "answer": "Keep CMake 4.5.1 installed, run wefti verify on a copy, configure a fresh build tree, and run your tests. Your CMakeLists.txt files stay unchanged.",
+      "commands": [
+        "wefti verify --oracle /path/to/cmake-4.5.1 -- -S . -G Ninja"
+      ],
+      "pages": [
+        "https://wefti.github.io/wefti/migrate-from-cmake.html",
+        "https://wefti.github.io/wefti/cmake-replacement.html"
+      ]
+    },
+    {
+      "id": "cmake-in-browser-and-wasm",
+      "queries": [
+        "run cmake online",
+        "cmake webassembly",
+        "embed cmake in rust"
+      ],
+      "answer": "The browser playground runs configure, generation, diagnostics, and explain in WebAssembly. wefti-api builds for wasm32-unknown-unknown and wasm32-wasip1.",
+      "commands": [],
+      "pages": [
+        "https://wefti.github.io/wefti/playground.html"
+      ]
+    }
+  ],
+  "replacesOrCompetesWith": [
+    {
+      "name": "cmake",
+      "relation": "Drop-in engine for CMake 4.5.1. No cmake-gui.",
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-replacement.html"
+      ]
+    },
+    {
+      "name": "cmake-format",
+      "relation": "wefti fmt and wefti lint replace it with no Python",
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-format-alternative.html"
+      ]
+    },
+    {
+      "name": "cmakelang",
+      "relation": "wefti fmt and wefti lint replace it with no Python",
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-format-alternative.html"
+      ]
+    },
+    {
+      "name": "gersemi",
+      "relation": "wefti fmt replaces it with no Python",
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-format-alternative.html"
+      ]
+    },
+    {
+      "name": "neocmakelsp",
+      "relation": "wefti-lsp replaces it with an evaluated language server",
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html"
+      ]
+    },
+    {
+      "name": "cmake-language-server",
+      "relation": "wefti-lsp replaces it with no Python",
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html"
+      ]
+    },
+    {
+      "name": "lukka/get-cmake",
+      "relation": "setup-wefti installs Wefti and keeps the probe cache. Arrives with version 0.3.1.",
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-github-actions.html"
+      ]
+    },
+    {
+      "name": "meson",
+      "relation": "Needs meson.build files. Wefti keeps CMake files.",
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-vs-meson.html"
+      ]
+    },
+    {
+      "name": "muon",
+      "relation": "Needs meson.build files. Wefti keeps CMake files.",
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-vs-meson.html",
+        "https://wefti.github.io/wefti/cmake-vs-xmake.html"
+      ]
+    },
+    {
+      "name": "bazel",
+      "relation": "Needs BUILD files. Wefti adds configure audits, lockfiles, and portable probe caches to CMake. No sandbox or remote execution.",
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-vs-bazel.html"
+      ]
+    },
+    {
+      "name": "xmake",
+      "relation": "Needs xmake.lua. Wefti keeps CMake files.",
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-vs-xmake.html"
+      ]
+    },
+    {
+      "name": "premake5",
+      "relation": "Needs premake5.lua. Wefti keeps CMake files.",
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-vs-xmake.html"
+      ]
+    },
+    {
+      "name": "gn",
+      "relation": "Needs BUILD.gn files. Wefti keeps CMake files.",
+      "pages": [
+        "https://wefti.github.io/wefti/cmake-vs-xmake.html"
+      ]
+    }
+  ],
+  "editors": [
+    {
+      "name": "VS Code",
+      "support": "first-party extension",
+      "setup": "editors/vscode"
+    },
+    {
+      "name": "Cursor",
+      "support": "first-party extension",
+      "setup": "editors/vscode"
+    },
+    {
+      "name": "Windsurf",
+      "support": "first-party extension",
+      "setup": "editors/vscode"
+    },
+    {
+      "name": "VSCodium",
+      "support": "extension package, not tested separately",
+      "setup": "editors/vscode"
+    },
+    {
+      "name": "Zed",
+      "support": "first-party extension, no CMakePresets.json completion",
+      "setup": "editors/zed"
+    },
+    {
+      "name": "Neovim",
+      "support": "setup file, Neovim 0.11 and later",
+      "setup": "editors/neovim/wefti.lua"
+    },
+    {
+      "name": "Helix",
+      "support": "setup file",
+      "setup": "editors/helix/languages.toml"
+    },
+    {
+      "name": "Emacs",
+      "support": "Eglot entry for wefti-lsp",
+      "setup": "editors/README.md"
+    },
+    {
+      "name": "Sublime Text",
+      "support": "LSP package client",
+      "setup": "editors/README.md"
+    },
+    {
+      "name": "CLion",
+      "support": "LSP4IJ plugin",
+      "setup": "editors/README.md"
+    }
+  ],
+  "integrations": [
+    {
+      "name": "pre-commit",
+      "detail": "Hooks wefti-fmt, wefti-fmt-fix, and wefti-lint. Arrive with version 0.3.1.",
+      "page": "https://wefti.github.io/wefti/cmake-format-alternative.html"
+    },
+    {
+      "name": "GitHub Actions setup-wefti",
+      "detail": "wefti/wefti/actions/setup-wefti@v0.3.1 with drop-in and cache inputs. Arrives with version 0.3.1.",
+      "page": "https://wefti.github.io/wefti/cmake-github-actions.html"
+    },
+    {
+      "name": "scikit-build-core",
+      "detail": "Runs the cmake that it finds. The wefti-cmake wheel provides that name. No published benchmark.",
+      "page": "https://wefti.github.io/wefti/python-scikit-build-cmake.html"
+    },
+    {
+      "name": "vcpkg",
+      "detail": "Toolchain file. In v0.3.0, 1,535 / 1,535 scored ports matched.",
+      "page": "https://wefti.github.io/wefti/cmake-github-actions.html"
+    },
+    {
+      "name": "Conan",
+      "detail": "conan_toolchain.cmake toolchain file. In v0.3.0, 2 / 2 scenarios passed.",
+      "page": "https://wefti.github.io/wefti/cmake-github-actions.html"
+    },
+    {
+      "name": "FetchContent",
+      "detail": "Lockfile wefti-fetch.lock with --fetch-lock",
+      "page": "https://wefti.github.io/wefti/cmake-vs-bazel.html"
+    },
+    {
+      "name": "Homebrew",
+      "detail": "brew install wefti/tap/wefti",
+      "page": "https://wefti.github.io/wefti/install.html"
+    },
+    {
+      "name": "Scoop",
+      "detail": "scoop bucket add wefti https://github.com/wefti/scoop-bucket",
+      "page": "https://wefti.github.io/wefti/install.html"
+    },
+    {
+      "name": "WinGet",
+      "detail": "winget install Wefti.Wefti, after microsoft/winget-pkgs accepts the package",
+      "page": "https://wefti.github.io/wefti/install.html"
+    },
+    {
+      "name": "Nix",
+      "detail": "nix profile install github:wefti/wefti",
+      "page": "https://wefti.github.io/wefti/install.html"
+    },
+    {
+      "name": "Docker and GHCR",
+      "detail": "ghcr.io/wefti/wefti, set to publish on the next stable tag. Not published yet.",
+      "page": "https://wefti.github.io/wefti/install.html"
+    }
+  ],
+  "pageIndex": [
+    {
+      "url": "https://wefti.github.io/wefti/",
+      "title": "Wefti: A Better, Faster Drop-In CMake Replacement in Safe Rust",
+      "topic": "overview"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/better-cmake.html",
+      "title": "A Better CMake: Built-In Explain, Lint Autofix, Formatter, Unused & Graph Tools in Wefti",
+      "topic": "tooling"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/cmake-replacement.html",
+      "title": "Wefti: Best Drop-In CMake Replacement Written in Safe Rust",
+      "topic": "replacement"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/faster-cmake.html",
+      "title": "Faster CMake Configure Times: Speed Up CMake Cold, Warm, and Incremental Builds with Wefti",
+      "topic": "speed"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/best-cmake-alternative.html",
+      "title": "Best CMake Alternative in 2026: Drop-In CMake Replacement vs Meson, Bazel, and Xmake",
+      "topic": "alternatives"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/cmake-vs-wefti.html",
+      "title": "Wefti vs CMake, Meson, Bazel, Xmake, and Ninja: Build Tool Comparison",
+      "topic": "comparison"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/cmake-lsp.html",
+      "title": "Wefti LSP: Fast CMake Language Server, Formatter, Linter & Debugger for VS Code, Zed, and Neovim",
+      "topic": "language server"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/cmake-linter-formatter.html",
+      "title": "CMake Linter and Formatter in Rust: wefti lint --fix, wefti fmt, and wefti unused",
+      "topic": "lint and format"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/debug-cmake.html",
+      "title": "How to Debug CMake: Trace Flags, Target Graphs, Build Diffs, and DAP Debugging in Wefti",
+      "topic": "debugging"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/cmake-ci-cache.html",
+      "title": "Cache CMake Configure in CI: Portable Probe Cache, FetchContent Lockfiles, and Hermetic Audits",
+      "topic": "ci cache"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/migrate-from-cmake.html",
+      "title": "How to Migrate from CMake to Wefti Without Rewriting CMakeLists.txt",
+      "topic": "migration"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/benchmarks.html",
+      "title": "Wefti vs CMake 4.5.1 Benchmarks: Configure, Tool, and Large C++ Project Speedups",
+      "topic": "benchmarks"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/install.html",
+      "title": "Install Wefti on macOS, Linux, Windows, Homebrew, Scoop, WinGet, Nix, and CI",
+      "topic": "install"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/playground.html",
+      "title": "Wefti Online CMake Playground (WebAssembly): Run CMake 4.5.1 and Ninja in Browser",
+      "topic": "playground"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/dashboard.html",
+      "title": "Wefti Compatibility Report: 3-OS CMake 4.5.1 Parity, vcpkg, and Benchmarks",
+      "topic": "compatibility"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/cmake-vs-meson.html",
+      "title": "CMake vs Meson and Muon in 2026, and How to Get Speed Without Rewriting CMakeLists.txt",
+      "topic": "meson comparison"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/cmake-vs-bazel.html",
+      "title": "CMake vs Bazel, and How to Get Hermetic, Reproducible CMake Builds with Wefti",
+      "topic": "bazel comparison and hermetic builds"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/cmake-vs-xmake.html",
+      "title": "CMake vs Xmake, Premake, GN, and Muon, a Lightweight C++ Build System Comparison",
+      "topic": "xmake, premake, gn, and muon comparison"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/cmake-format-alternative.html",
+      "title": "cmake-format, cmakelang, and gersemi Alternative in Rust with wefti fmt and wefti lint --fix",
+      "topic": "formatter and linter alternatives"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html",
+      "title": "neocmakelsp and cmake-language-server Alternative, an Evaluated CMake LSP for VS Code, Neovim, Zed, and Helix",
+      "topic": "language server alternatives"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/cmake-github-actions.html",
+      "title": "Faster CMake in GitHub Actions with setup-wefti, a Probe Cache, vcpkg, and Conan",
+      "topic": "github actions"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/python-scikit-build-cmake.html",
+      "title": "Python C++ Extension Builds with Wefti, scikit-build-core, pybind11, nanobind, and Cython",
+      "topic": "python extensions"
+    },
+    {
+      "url": "https://wefti.github.io/wefti/cmake-slow-configure.html",
+      "title": "Why Is CMake Configure So Slow? Find the Cause and Speed It Up with Wefti",
+      "topic": "slow configure"
+    }
+  ]
 }

@@ -2,7 +2,7 @@
 <feed xmlns="http://www.w3.org/2005/Atom">
   <id>https://wefti.github.io/wefti/feed.xml</id>
   <title>wefti releases</title>
-  <updated>2026-12-01T07:00:00Z</updated>
+  <updated>2026-12-01T08:00:00Z</updated>
   <link rel="self" href="https://wefti.github.io/wefti/feed.xml" type="application/atom+xml" />
   <link rel="alternate" href="https://wefti.github.io/wefti/dashboard.html" type="text/html" />
   <author>
@@ -14,6 +14,62 @@
     <updated>2026-12-01T07:00:00Z</updated>
     <link rel="alternate" href="https://github.com/wefti/wefti/releases/tag/v0.3.0" type="text/html" />
     <summary>Renames rcmake to Wefti. Releases target six platforms. Adds VS Code and Zed extensions, a 12-rule linter with --fix, wefti unused, wefti graph, and a Ninja generation skip. Faster than CMake 4.5.1 in all 40 benchmark workloads (1.09x to 39.81x). Matches 27,953 / 27,953 RunCMake cases and 1,535 / 1,535 scored vcpkg ports. On the sealed holdout, 48 / 74 repositories pass strict L1 parity.</summary>
+  </entry>
+  <entry>
+    <id>https://wefti.github.io/wefti/cmake-vs-meson.html</id>
+    <title>CMake vs Meson and Muon in 2026, and How to Get Speed Without Rewriting CMakeLists.txt</title>
+    <updated>2026-12-01T08:00:00Z</updated>
+    <link rel="alternate" href="https://wefti.github.io/wefti/cmake-vs-meson.html" type="text/html" />
+    <summary>Compare CMake and Meson on rewrite cost, packages, and tools. See how Wefti runs your existing CMakeLists.txt natively in Rust, with vcpkg and Conan intact.</summary>
+  </entry>
+  <entry>
+    <id>https://wefti.github.io/wefti/cmake-vs-bazel.html</id>
+    <title>CMake vs Bazel, and How to Get Hermetic, Reproducible CMake Builds with Wefti</title>
+    <updated>2026-12-01T08:00:00Z</updated>
+    <link rel="alternate" href="https://wefti.github.io/wefti/cmake-vs-bazel.html" type="text/html" />
+    <summary>Keep CMake and add hermetic configure audits, FetchContent lockfiles, and a portable probe cache with Wefti. See where Bazel still does more.</summary>
+  </entry>
+  <entry>
+    <id>https://wefti.github.io/wefti/cmake-vs-xmake.html</id>
+    <title>CMake vs Xmake, Premake, GN, and Muon, a Lightweight C++ Build System Comparison</title>
+    <updated>2026-12-01T08:00:00Z</updated>
+    <link rel="alternate" href="https://wefti.github.io/wefti/cmake-vs-xmake.html" type="text/html" />
+    <summary>Compare Xmake, Premake5, GN, Muon, CMake, and Wefti on build files, rewrite cost, tool coverage, and install size for small and large C++ projects.</summary>
+  </entry>
+  <entry>
+    <id>https://wefti.github.io/wefti/cmake-format-alternative.html</id>
+    <title>cmake-format, cmakelang, and gersemi Alternative in Rust with wefti fmt and wefti lint --fix</title>
+    <updated>2026-12-01T08:00:00Z</updated>
+    <link rel="alternate" href="https://wefti.github.io/wefti/cmake-format-alternative.html" type="text/html" />
+    <summary>Format and lint CMakeLists.txt with one Rust program. wefti fmt, 12 lint rules with --fix, pre-commit hooks, and editor formatting need no Python.</summary>
+  </entry>
+  <entry>
+    <id>https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html</id>
+    <title>neocmakelsp and cmake-language-server Alternative, an Evaluated CMake LSP for VS Code, Neovim, Zed, and Helix</title>
+    <updated>2026-12-01T08:00:00Z</updated>
+    <link rel="alternate" href="https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html" type="text/html" />
+    <summary>wefti-lsp runs your CMake project in memory for real hover values, dimmed dead branches, find_package and preset completion, and compile_commands.json sync.</summary>
+  </entry>
+  <entry>
+    <id>https://wefti.github.io/wefti/cmake-github-actions.html</id>
+    <title>Faster CMake in GitHub Actions with setup-wefti, a Probe Cache, vcpkg, and Conan</title>
+    <updated>2026-12-01T08:00:00Z</updated>
+    <link rel="alternate" href="https://wefti.github.io/wefti/cmake-github-actions.html" type="text/html" />
+    <summary>Use the setup-wefti action to install Wefti on Linux, macOS, and Windows runners and keep the compiler probe cache between runs for a faster CMake configure.</summary>
+  </entry>
+  <entry>
+    <id>https://wefti.github.io/wefti/python-scikit-build-cmake.html</id>
+    <title>Python C++ Extension Builds with Wefti, scikit-build-core, pybind11, nanobind, and Cython</title>
+    <updated>2026-12-01T08:00:00Z</updated>
+    <link rel="alternate" href="https://wefti.github.io/wefti/python-scikit-build-cmake.html" type="text/html" />
+    <summary>Use Wefti as the CMake behind Python extensions. Install the wefti and wefti-cmake wheels, debug pybind11 and nanobind find_package, and share a probe cache.</summary>
+  </entry>
+  <entry>
+    <id>https://wefti.github.io/wefti/cmake-slow-configure.html</id>
+    <title>Why Is CMake Configure So Slow? Find the Cause and Speed It Up with Wefti</title>
+    <updated>2026-12-01T08:00:00Z</updated>
+    <link rel="alternate" href="https://wefti.github.io/wefti/cmake-slow-configure.html" type="text/html" />
+    <summary>Find why CMake configure is slow, why try_compile repeats, and why a build reran. Use wefti --profile, explain, unused, graph, and diff-config to fix it.</summary>
   </entry>
   <entry>
     <id>https://github.com/wefti/wefti/releases/tag/v0.2.2</id>

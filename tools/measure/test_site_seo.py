@@ -71,7 +71,29 @@ EXPECTED_PAGES = {
     "install.html": "Install Wefti on macOS, Linux, Windows, Homebrew, Scoop, WinGet, Nix, and CI",
     "playground.html": "Wefti Online CMake Playground (WebAssembly): Run CMake 4.5.1 and Ninja in Browser",
     "dashboard.html": "Wefti Compatibility Report: 3-OS CMake 4.5.1 Parity, vcpkg, and Benchmarks",
+    "cmake-vs-meson.html": "CMake vs Meson and Muon in 2026, and How to Get Speed Without Rewriting CMakeLists.txt",
+    "cmake-vs-bazel.html": "CMake vs Bazel, and How to Get Hermetic, Reproducible CMake Builds with Wefti",
+    "cmake-vs-xmake.html": "CMake vs Xmake, Premake, GN, and Muon, a Lightweight C++ Build System Comparison",
+    "cmake-format-alternative.html": "cmake-format, cmakelang, and gersemi Alternative in Rust with wefti fmt and wefti lint --fix",
+    "cmake-lsp-neocmakelsp-alternative.html": "neocmakelsp and cmake-language-server Alternative, an Evaluated CMake LSP for VS Code, Neovim, Zed, and Helix",
+    "cmake-github-actions.html": "Faster CMake in GitHub Actions with setup-wefti, a Probe Cache, vcpkg, and Conan",
+    "python-scikit-build-cmake.html": "Python C++ Extension Builds with Wefti, scikit-build-core, pybind11, nanobind, and Cython",
+    "cmake-slow-configure.html": "Why Is CMake Configure So Slow? Find the Cause and Speed It Up with Wefti",
 }
+
+# Standalone answer pages for search and assistant discovery. The five main pages never link to them
+# outside the collapsed footer menu.
+WAVE_3F_PAGES = (
+    "cmake-vs-meson.html",
+    "cmake-vs-bazel.html",
+    "cmake-vs-xmake.html",
+    "cmake-format-alternative.html",
+    "cmake-lsp-neocmakelsp-alternative.html",
+    "cmake-github-actions.html",
+    "python-scikit-build-cmake.html",
+    "cmake-slow-configure.html",
+)
+MAIN_PAGES = ("index.html", "benchmarks.html", "install.html", "playground.html", "dashboard.html")
 
 EXPECTED_GRAPHS = {
     "index.html": {"WebSite", "Organization", "SoftwareApplication", "FAQPage"},
@@ -89,6 +111,14 @@ EXPECTED_GRAPHS = {
     "install.html": {"HowTo", "BreadcrumbList", "FAQPage"},
     "playground.html": {"WebApplication", "BreadcrumbList", "FAQPage"},
     "dashboard.html": {"Dataset", "BreadcrumbList", "FAQPage"},
+    "cmake-vs-meson.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
+    "cmake-vs-bazel.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
+    "cmake-vs-xmake.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
+    "cmake-format-alternative.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
+    "cmake-lsp-neocmakelsp-alternative.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
+    "cmake-github-actions.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
+    "python-scikit-build-cmake.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
+    "cmake-slow-configure.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
 }
 
 FAQ_COUNTS = {
@@ -107,6 +137,7 @@ FAQ_COUNTS = {
     "benchmarks.html": 5,
     "playground.html": 5,
     "dashboard.html": 4,
+    **{name: 6 for name in WAVE_3F_PAGES},
 }
 
 # The shared footer of every page, in order. The primary row stays short.
@@ -133,6 +164,14 @@ FOOTER_MORE_LINKS = (
     ("./debug-cmake.html", "Debug CMake"),
     ("./cmake-ci-cache.html", "CI cache"),
     ("./migrate-from-cmake.html", "Migrate"),
+    ("./cmake-vs-meson.html", "CMake vs Meson"),
+    ("./cmake-vs-bazel.html", "CMake vs Bazel"),
+    ("./cmake-vs-xmake.html", "CMake vs Xmake and Premake"),
+    ("./cmake-format-alternative.html", "cmake-format alternative"),
+    ("./cmake-lsp-neocmakelsp-alternative.html", "neocmakelsp alternative"),
+    ("./cmake-github-actions.html", "GitHub Actions"),
+    ("./python-scikit-build-cmake.html", "Python extensions"),
+    ("./cmake-slow-configure.html", "Slow configure"),
     ("./llms.txt", "llms.txt"),
     ("./llms-full.txt", "llms-full.txt"),
     ("./data/facts.json", "facts.json"),
@@ -461,11 +500,25 @@ class SiteSeoTests(unittest.TestCase):
             {link.get("rel"): link.get("href") for link in feed.findall("atom:link", ATOM_NS)},
             {"self": f"{SITE_ORIGIN}feed.xml", "alternate": f"{SITE_ORIGIN}dashboard.html"},
         )
-        entries = feed.findall("atom:entry", ATOM_NS)
-        self.assertTrue(entries)
+        all_entries = feed.findall("atom:entry", ATOM_NS)
+        self.assertTrue(all_entries)
         release_prefix = f"{REPO_URL}/releases/tag/"
+        entries = [e for e in all_entries if e.findtext("atom:id", namespaces=ATOM_NS).startswith(release_prefix)]
+        guides = [e for e in all_entries if e not in entries]
+        self.assertEqual(all_entries[0], entries[0])
         releases = [entry.findtext("atom:id", namespaces=ATOM_NS) for entry in entries]
         self.assertEqual(releases[0], f"{release_prefix}v{scorecard['weftiVersion']}")
+        guide_ids = [entry.findtext("atom:id", namespaces=ATOM_NS) for entry in guides]
+        self.assertCountEqual(guide_ids, [f"{SITE_ORIGIN}{name}" for name in WAVE_3F_PAGES])
+        for entry, guide_id in zip(guides, guide_ids):
+            with self.subTest(guide=guide_id):
+                name = guide_id.removeprefix(SITE_ORIGIN)
+                _, page = parse_page(name)
+                self.assertEqual(entry.findtext("atom:title", namespaces=ATOM_NS), page.title)
+                self.assertEqual(entry.find("atom:link[@rel='alternate']", ATOM_NS).get("href"), guide_id)
+                self.assertEqual(entry.findtext("atom:summary", namespaces=ATOM_NS), page.meta_by_name["description"])
+                self.assertLessEqual(datetime.fromisoformat(entry.findtext("atom:updated", namespaces=ATOM_NS)), updated)
+        self.assertEqual(len(guide_ids), len(set(guide_ids)))
         self.assertEqual(len(releases), len(set(releases)))
         for entry, release in zip(entries, releases):
             with self.subTest(release=release):
@@ -690,6 +743,114 @@ class SiteSeoTests(unittest.TestCase):
         self.assertNotIn('class="guide-links"', raw)
         for phrase in ("best drop-in replacement for CMake", "a better CMake?", "Best CMake alternative"):
             self.assertNotIn(phrase, page.main_text)
+
+    def test_wave_3f_pages_answer_their_target_queries(self) -> None:
+        targets = {
+            "cmake-vs-meson.html": ("meson.build", "Muon", "CMakeLists.txt", "vcpkg", "Conan"),
+            "cmake-vs-bazel.html": ("--hermetic", "--fetch-lock", "wefti-fetch.lock", "wefti cache export", "Bazel"),
+            "cmake-vs-xmake.html": ("Xmake", "Premake5", "GN", "Muon", "ctest", "cpack", "ccmake", "wefti-lsp"),
+            "cmake-format-alternative.html": ("wefti fmt", "wefti lint --fix", "12", "pre-commit", "VS Code", "Cursor", "Zed", "Neovim", "Helix"),
+            "cmake-lsp-neocmakelsp-alternative.html": ("find_package()", "target_link_libraries()", "CMakePresets.json", "compile_commands.json", "Neovim", "Helix", "VS Code", "Cursor", "Zed"),
+            "cmake-github-actions.html": ("wefti/wefti/actions/setup-wefti@v0.3.1", "drop-in", "probe cache", "vcpkg", "Conan", "Linux", "macOS", "Windows"),
+            "python-scikit-build-cmake.html": ("scikit-build-core", "pybind11", "nanobind", "Cython", "wefti-cmake", "uv", "not on PyPI"),
+            "cmake-slow-configure.html": ("--profile", "wefti explain", "wefti unused", "wefti graph", "wefti diff-config", "try_compile", "LLVM", "Qt", "OpenCV"),
+        }
+        self.assertEqual(set(targets), set(WAVE_3F_PAGES))
+        for filename, phrases in targets.items():
+            with self.subTest(page=filename):
+                _, page = parse_page(filename)
+                text = page.main_text
+                for phrase in phrases:
+                    self.assertIn(phrase, text, f"{filename} must mention {phrase!r}")
+                self.assertTrue(page.direct_answers)
+
+    def test_wave_3f_prose_has_no_colons_semicolons_or_slashes(self) -> None:
+        for filename in WAVE_3F_PAGES:
+            with self.subTest(page=filename):
+                raw = (SITE_DIR / filename).read_text(encoding="utf-8")
+                _, page = parse_page(filename)
+                prose = raw.split("<main", 1)[1].split("</main>", 1)[0]
+                for pattern in (r"<pre.*?</pre>", r"<code>.*?</code>", r"<svg.*?</svg>", r"<[^>]+>"):
+                    prose = re.sub(pattern, " ", prose, flags=re.S)
+                prose = re.sub(r"https?://\S+", " ", unescape(prose))
+                self.assertNotRegex(prose, r"[;:]", filename)
+                self.assertNotRegex(prose, r"\w/\w", filename)
+                desc = page.meta_by_name["description"]
+                for text in (page.title, desc):
+                    self.assertNotRegex(text, r"[;:]", filename)
+
+    def test_wave_3f_pages_make_no_invented_speed_claims(self) -> None:
+        facts = json.loads((SITE_DIR / "data" / "facts.json").read_text(encoding="utf-8"))
+        allowed = {f"{value:.2f}x" for value in facts["verifiedBenchmarks"].values() if isinstance(value, float)}
+        scorecard = json.loads((SITE_DIR / "data/latest.json").read_text(encoding="utf-8"))
+        for project in scorecard["tracks"]["benchmarksAndGates"]["giantsBenchmark"]["projects"]:
+            for mode in ("cold", "warmProbe", "incrementalLeaf"):
+                allowed.add(f"{project[mode]['speedup']:.2f}x")
+        for filename in WAVE_3F_PAGES:
+            with self.subTest(page=filename):
+                raw = (SITE_DIR / filename).read_text(encoding="utf-8").split("<main", 1)[1].split("</main>", 1)[0]
+                text = unescape(re.sub(r"<[^>]+>", " ", raw))
+                claims = re.findall(r"(?<![\w.])\d+(?:\.\d+)?x\b", text)
+                for claim in claims:
+                    self.assertIn(claim, allowed, f"{filename} has an unverified speedup {claim}")
+
+    def test_wave_3f_pages_stay_out_of_the_main_pages(self) -> None:
+        for filename in MAIN_PAGES:
+            with self.subTest(page=filename):
+                raw = (SITE_DIR / filename).read_text(encoding="utf-8")
+                body = re.sub(r"<footer.*?</footer>", "", raw, flags=re.S)
+                for name in WAVE_3F_PAGES:
+                    self.assertNotIn(name, body, f"{filename} links {name} outside the footer menu")
+                _, page = parse_page(filename)
+                for name in WAVE_3F_PAGES:
+                    self.assertIn(f"./{name}", page.footer_links)
+
+    def test_llms_and_facts_cover_every_page(self) -> None:
+        facts = json.loads((SITE_DIR / "data" / "facts.json").read_text(encoding="utf-8"))
+        llms = (SITE_DIR / "llms.txt").read_text(encoding="utf-8")
+        full = (SITE_DIR / "llms-full.txt").read_text(encoding="utf-8")
+        html_pages = {SITE_ORIGIN if name == "index.html" else f"{SITE_ORIGIN}{name}" for name in EXPECTED_PAGES}
+        self.assertEqual(len(html_pages), 23)
+        self.assertEqual({page["url"] for page in facts["pageIndex"]}, html_pages)
+        titles = {SITE_ORIGIN if n == "index.html" else f"{SITE_ORIGIN}{n}": t for n, t in EXPECTED_PAGES.items()}
+        for page in facts["pageIndex"]:
+            self.assertEqual(page["title"], titles[page["url"]])
+            self.assertTrue(page["topic"])
+        self.assertLessEqual(html_pages - {SITE_ORIGIN}, set(facts["canonicalPages"].values()))
+        for url in html_pages:
+            self.assertIn(f"]({url})", llms)
+            self.assertIn(f"]({url})", full)
+
+        self.assertLessEqual(
+            {"cmake", "cmake-format", "cmakelang", "gersemi", "neocmakelsp", "cmake-language-server",
+             "lukka/get-cmake", "meson", "muon", "bazel", "xmake", "premake5", "gn"},
+            {entry["name"] for entry in facts["replacesOrCompetesWith"]},
+        )
+        self.assertLessEqual(
+            {"VS Code", "Cursor", "Windsurf", "VSCodium", "Zed", "Neovim", "Helix", "Emacs", "Sublime Text", "CLion"},
+            {entry["name"] for entry in facts["editors"]},
+        )
+        self.assertLessEqual(
+            {"pre-commit", "GitHub Actions setup-wefti", "scikit-build-core", "vcpkg", "Conan", "Homebrew", "Scoop", "WinGet", "Nix", "Docker and GHCR"},
+            {entry["name"] for entry in facts["integrations"]},
+        )
+        covered_pages = set()
+        for case in facts["useCases"]:
+            self.assertTrue(case["queries"] and case["answer"], case["id"])
+            for url in case["pages"]:
+                self.assertIn(url, html_pages)
+                covered_pages.add(url)
+        self.assertLessEqual({f"{SITE_ORIGIN}{name}" for name in WAVE_3F_PAGES}, covered_pages)
+        for entry in (*facts["replacesOrCompetesWith"], *facts["integrations"]):
+            for url in entry.get("pages", [entry.get("page")]):
+                self.assertIn(url, html_pages)
+        for query in ("neocmakelsp alternative", "gersemi alternative", "setup-cmake alternative", "cmake vs bazel",
+                      "why is cmake configure so slow", "scikit-build-core cmake", "cmake vs xmake"):
+            self.assertTrue(any(query in case["queries"] for case in facts["useCases"]), query)
+        self.assertEqual(facts["receipts"]["release"], f"v{facts['project']['version']}")
+        for text in (llms, full):
+            for phrase in ("setup-wefti@v0.3.1", "neocmakelsp", "gersemi", "scikit-build-core", "Muon", "Premake5", "GN"):
+                self.assertIn(phrase, text)
 
     def test_headlines_match_titles(self) -> None:
         for filename, title in EXPECTED_PAGES.items():

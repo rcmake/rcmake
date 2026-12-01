@@ -45,6 +45,38 @@
     <lastmod>2026-12-01</lastmod>
   </url>
   <url>
+    <loc>https://wefti.github.io/wefti/cmake-vs-meson.html</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://wefti.github.io/wefti/cmake-vs-bazel.html</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://wefti.github.io/wefti/cmake-vs-xmake.html</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://wefti.github.io/wefti/cmake-format-alternative.html</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://wefti.github.io/wefti/cmake-github-actions.html</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://wefti.github.io/wefti/python-scikit-build-cmake.html</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://wefti.github.io/wefti/cmake-slow-configure.html</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
     <loc>https://wefti.github.io/wefti/benchmarks.html</loc>
     <lastmod>2026-12-01</lastmod>
   </url>
