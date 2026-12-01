@@ -18,10 +18,10 @@ use super::try_compile::plan::{process_environment, process_environment_fingerpr
 /// `"ninja"` with ELF, Mach-O, or PE executable magic) rather than a shell or script
 /// wrapper.
 ///
-/// Format screening keeps script wrappers off the probe-cache path. Soundness against
-/// compiled binaries is enforced by running `--version` live in the exact target working
-/// directory (`cwd`) and binding the binary digest and version in probe identity and
-/// preflight stamps rather than replaying caller-directory observations into child dirs.
+/// Format screening keeps script wrappers off the probe-cache path. A native binary at
+/// an absolute path gives the same `--version` output in each working directory, so one
+/// live run per binary digest and environment serves all directories. The binary digest
+/// and version stay bound in probe identity and preflight stamps.
 pub(super) fn is_native_ninja(host: &dyn Host, path: &Path) -> bool {
     if !path.file_stem().is_some_and(|name| name == "ninja") {
         return false;
@@ -83,6 +83,20 @@ impl VerifiedNinja {
 
 type NinjaKey = (PathBuf, Digest, Digest, PathBuf);
 
+/// Return the facts key of one `ninja --version` run.
+///
+/// A native Ninja binary at an absolute path ignores its working directory for
+/// `--version`: the binary digest and the environment fix the output. Thus the
+/// key keeps `cwd` only for a relative program, which the directory can select.
+fn ninja_key(program: PathBuf, digest: Digest, env: Digest, cwd: &Path) -> NinjaKey {
+    let cwd = if program.is_absolute() {
+        PathBuf::new()
+    } else {
+        cwd.to_path_buf()
+    };
+    (program, digest, env, cwd)
+}
+
 #[derive(Default)]
 pub(super) struct BuildToolFacts {
     ninja: Mutex<BTreeMap<NinjaKey, Option<bool>>>,
@@ -107,7 +121,7 @@ impl BuildToolFacts {
             output,
             version,
         };
-        let key = (program, digest, env, cwd);
+        let key = ninja_key(program, digest, env, &cwd);
         let mut ninja = self.ninja.lock().unwrap_or_else(PoisonError::into_inner);
         ninja.insert(key.clone(), Some(entry.supports_cxx_dyndep()));
         drop(ninja);
@@ -130,9 +144,14 @@ impl BuildToolFacts {
             .verified_ninja
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        // The record of another directory is valid in `cwd`. Rebind it, so that
+        // a journal replay compares with the directory of this request.
         verified
-            .get(&(program.to_path_buf(), digest, env, cwd.to_path_buf()))
-            .cloned()
+            .get(&ninja_key(program.to_path_buf(), digest, env, cwd))
+            .map(|found| VerifiedNinja {
+                cwd: cwd.to_path_buf(),
+                ..found.clone()
+            })
     }
 
     #[cfg(test)]
@@ -227,7 +246,7 @@ impl BuildToolFacts {
         }
         let mut ninja = self.ninja.lock().unwrap_or_else(PoisonError::into_inner);
         *ninja
-            .entry((program, binary, environment, request.cwd.clone()))
+            .entry(ninja_key(program, binary, environment, &request.cwd))
             .or_insert_with(|| query_ninja_cxx_dyndep(host, request))
     }
 }

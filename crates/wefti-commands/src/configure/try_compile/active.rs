@@ -525,11 +525,18 @@ impl ProbeRuntime {
     /// the `wefti` executable, resolved compiler driver / linker / `xcrun` / `SDKSettings.json`,
     /// and walks the SDK search directories in parallel. Single-flight deduplication in
     /// [`TraceMemo`] shares every in-flight hash and walk with foreground discovery.
+    ///
+    /// On Darwin it also starts the Clang driver queries and the include search
+    /// query of each predicted first compile in `languages` (`false` is C,
+    /// `true` is C++). Toolchain discovery and the first compile take these
+    /// results only for an equal driver, driver digest, and environment.
     pub(in crate::configure) fn prefetch_toolchain(
         &self,
+        cx: &Cx<'_>,
         sysroot: Option<PathBuf>,
         compilers: Vec<PathBuf>,
         has_cxx: bool,
+        languages: &[bool],
     ) {
         if self.mode == ProbeCacheMode::Verify
             || self.skip_empty_readonly()
@@ -545,6 +552,11 @@ impl ProbeRuntime {
         let memo = Arc::clone(&self.cache.memo);
         let cancel = Arc::clone(&self.prefetch_cancel);
         let apple_tools = Arc::clone(&self.compiler.apple_tools);
+        let drivers = DriverPrefetch {
+            searches: self.compiler.search_prefetch(),
+            predicted: compiler::predicted_first_searches(cx, languages),
+            environment: live.env_all(),
+        };
         // A failure to start the thread only removes the speedup.
         let worker = std::thread::Builder::new()
             .name("wefti-toolchain-prefetch".into())
@@ -556,6 +568,7 @@ impl ProbeRuntime {
                     compilers,
                     has_cxx,
                     &apple_tools,
+                    &drivers,
                     &cancel,
                 );
             });
@@ -1385,6 +1398,7 @@ mod tests;
 /// Runs file pre-hashing (`clang`, `ld`, `xcrun`, `SDKSettings.json`, explicit compilers)
 /// concurrently with SDK tree walks so both complete while `CMakeDetermine<LANG>Compiler`
 /// compiles its compiler-identification test.
+#[allow(clippy::too_many_arguments)]
 fn prefetch_toolchain(
     live: &Arc<dyn Host>,
     memo: &TraceMemo,
@@ -1392,6 +1406,7 @@ fn prefetch_toolchain(
     compilers: Vec<PathBuf>,
     has_cxx: bool,
     apple_tools: &compiler::AppleToolQueries,
+    drivers: &DriverPrefetch,
     cancel: &AtomicBool,
 ) {
     if cancel.load(Ordering::Relaxed) {
@@ -1409,10 +1424,15 @@ fn prefetch_toolchain(
 
     let known_sdk = sysroot.filter(|sdk| sdk.is_absolute());
     let run_xcrun = live.directory_times_track_names() && live.supports_process_execution();
-    let (resolved_sdk, resolved_tools) = if run_xcrun && !cancel.load(Ordering::Relaxed) {
+    let (resolved_sdk, resolved_tools, resolved_drivers) = if run_xcrun
+        && !cancel.load(Ordering::Relaxed)
+    {
         resolve_apple_prefetch_targets(live.as_ref(), known_sdk.as_deref(), has_cxx, apple_tools)
     } else {
-        (known_sdk, Vec::new())
+        (known_sdk, Vec::new(), [None, None])
+    };
+    let driver_queries = || {
+        drivers.start(live, memo, apple_tools, &resolved_drivers, cancel);
     };
 
     let mut files: Vec<PathBuf> = Vec::with_capacity(resolved_tools.len() + compilers.len() + 6);
@@ -1477,8 +1497,13 @@ fn prefetch_toolchain(
         }
     };
 
-    if resolved_sdk.is_some() && live.directory_times_track_names() {
-        std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
+        // The driver queries are processes, so they overlap the hashes and walks.
+        let driver_worker = std::thread::Builder::new()
+            .name("wefti-driver-prefetch".into())
+            .spawn_scoped(scope, driver_queries)
+            .ok();
+        if resolved_sdk.is_some() && live.directory_times_track_names() {
             let sdk_worker = std::thread::Builder::new()
                 .name("wefti-sdk-prefetch".into())
                 .spawn_scoped(scope, walk_sdk)
@@ -1489,9 +1514,58 @@ fn prefetch_toolchain(
             } else {
                 walk_sdk();
             }
-        });
-    } else {
-        hash_files();
+        } else {
+            hash_files();
+        }
+        if let Some(worker) = driver_worker {
+            let _ = worker.join();
+        } else {
+            driver_queries();
+        }
+    });
+}
+
+/// The driver queries that a toolchain prefetch starts on Darwin.
+struct DriverPrefetch {
+    searches: compiler::SearchPrefetch,
+    /// The predicted search flags of the first compile of each language.
+    predicted: Vec<(bool, Vec<BString>)>,
+    /// The environment when the prefetch started.
+    environment: Vec<(BString, BString)>,
+}
+
+impl DriverPrefetch {
+    /// Start the include search query of each predicted first compile, then
+    /// run the Clang driver queries of each resolved driver.
+    ///
+    /// `drivers` holds the canonical C and C++ drivers that `xcrun --find`
+    /// gives, which are the drivers of Apple toolchain discovery.
+    fn start(
+        &self,
+        live: &Arc<dyn Host>,
+        memo: &TraceMemo,
+        apple_tools: &compiler::AppleToolQueries,
+        drivers: &[Option<PathBuf>; 2],
+        cancel: &AtomicBool,
+    ) {
+        for (cxx, search) in &self.predicted {
+            if let Some(Some(driver)) = drivers.get(usize::from(*cxx))
+                && !cancel.load(Ordering::Relaxed)
+            {
+                self.searches
+                    .start(live, driver, search.clone(), *cxx, &self.environment);
+            }
+        }
+        let mut started: Vec<&PathBuf> = Vec::with_capacity(2);
+        for driver in drivers.iter().flatten() {
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            if !started.contains(&driver) {
+                started.push(driver);
+                apple_tools.prefetch_clang(live.as_ref(), driver, memo);
+            }
+        }
     }
 }
 
@@ -1535,7 +1609,7 @@ fn resolve_apple_prefetch_targets(
     known_sdk: Option<&Path>,
     has_cxx: bool,
     apple_tools: &compiler::AppleToolQueries,
-) -> (Option<PathBuf>, Vec<PathBuf>) {
+) -> (Option<PathBuf>, Vec<PathBuf>, [Option<PathBuf>; 2]) {
     use crate::configure::concurrent::{self, Job};
 
     let mut jobs: Vec<Job<'_, Option<PathBuf>>> = vec![
@@ -1562,13 +1636,14 @@ fn resolve_apple_prefetch_targets(
         Some(sdk) => Some(host.canonicalize(sdk).unwrap_or_else(|_| sdk.to_path_buf())),
         None => results.next().flatten().flatten(),
     };
+    let drivers = [clang.clone(), clangxx.clone()];
     let mut tools = Vec::with_capacity(3);
     for tool in [clang, ld, clangxx].into_iter().flatten() {
         if !tools.contains(&tool) {
             tools.push(tool);
         }
     }
-    (sdk, tools)
+    (sdk, tools, drivers)
 }
 
 /// Return the probable paths of the Apple compiler driver and linker.

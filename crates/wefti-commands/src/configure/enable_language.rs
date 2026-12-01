@@ -653,13 +653,17 @@ impl Bootstrap {
             .find(|lang| matches!(*lang, b"CXX" | b"OBJCXX"))
             .or_else(|| pending.first().copied());
         if let Some(lang) = first {
-            self.prefetch_toolchain(cx, lang);
+            self.prefetch_toolchain(cx, lang, &pending);
         }
     }
 
     /// Warm the probe memo in the background while the compilers are identified.
     #[cfg(all(feature = "native", any(unix, windows)))]
-    fn prefetch_toolchain(&self, cx: &mut Cx<'_>, lang: &[u8]) {
+    ///
+    /// `languages` are the languages that still need identification. The
+    /// prefetch also starts the include search query of the first compile of
+    /// each C or C++ language among them.
+    fn prefetch_toolchain(&self, cx: &mut Cx<'_>, lang: &[u8], languages: &[&[u8]]) {
         if self.in_try_compile || !matches!(lang, b"C" | b"CXX" | b"OBJC" | b"OBJCXX") {
             return;
         }
@@ -690,10 +694,17 @@ impl Bootstrap {
             }
         }
         let has_cxx = matches!(lang, b"CXX" | b"OBJCXX");
-        if let Some(runtime) =
-            cx.session_data::<std::sync::Arc<super::try_compile::active::ProbeRuntime>>()
+        let mut searches = Vec::with_capacity(2);
+        for (name, cxx) in [(b"C".as_slice(), false), (b"CXX", true)] {
+            if languages.contains(&name) {
+                searches.push(cxx);
+            }
+        }
+        if let Some(runtime) = cx
+            .session_data::<std::sync::Arc<super::try_compile::active::ProbeRuntime>>()
+            .cloned()
         {
-            runtime.prefetch_toolchain(sysroot, compilers, has_cxx);
+            runtime.prefetch_toolchain(cx, sysroot, compilers, has_cxx, &searches);
         }
     }
 
@@ -848,7 +859,7 @@ impl Bootstrap {
             let determine = cat(&[b"CMakeDetermine", lang, b"Compiler.cmake"]);
             cx.note_replay_determination();
             #[cfg(all(feature = "native", any(unix, windows)))]
-            self.prefetch_toolchain(cx, lang);
+            self.prefetch_toolchain(cx, lang, &[lang]);
             self.require_module(cx, &String::from_utf8_lossy(&determine))?;
             self.export_compiler_env(cx, lang);
             if !read_list_file(cx, &compiler_file)? {

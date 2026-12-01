@@ -63,10 +63,18 @@ pub(super) fn apple_selection(host: &dyn Host, env: &[(BString, BString)]) -> Op
 type AppleQueryKey = (&'static [&'static str], Digest, Digest);
 type AppleQueryResult = Arc<OnceLock<Option<PathBuf>>>;
 
+/// The driver, its digest, and the digest of the full environment of one set
+/// of Clang driver queries.
+type ClangQueryKey = (PathBuf, Digest, Digest);
+type ClangQueryResult = Arc<OnceLock<Option<Arc<ClangQueries>>>>;
+
 /// Session memo shared by Apple toolchain discovery and prefetch.
 #[derive(Default)]
 pub(in crate::configure::try_compile) struct AppleToolQueries(
     Mutex<BTreeMap<AppleQueryKey, AppleQueryResult>>,
+    /// The Clang driver queries, which a prefetch can start while compiler
+    /// identification runs.
+    Mutex<BTreeMap<ClangQueryKey, ClangQueryResult>>,
 );
 
 impl AppleToolQueries {
@@ -117,6 +125,82 @@ impl AppleToolQueries {
         }
         result
     }
+
+    /// Run the Clang driver queries of `driver` one time for each driver
+    /// digest and environment, and share the result with a running prefetch.
+    ///
+    /// The queries read only the driver binary and the environment. The key
+    /// holds the digest of each, and the digest is read again after the
+    /// queries, so a driver that changes during the queries gives no result.
+    fn clang_queries(
+        &self,
+        host: &dyn Host,
+        driver: &Path,
+        memo: &TraceMemo,
+    ) -> Option<Arc<ClangQueries>> {
+        let env = host.env_all();
+        let digest = memo.file_digest(host, driver).ok()?;
+        let key = (driver.to_path_buf(), digest, full_environment_digest(&env));
+        let slot = {
+            let mut cache = self.1.lock().ok()?;
+            if cache.len() >= 16 && !cache.contains_key(&key) {
+                cache.clear();
+            }
+            Arc::clone(cache.entry(key.clone()).or_default())
+        };
+        let result = slot
+            .get_or_init(|| {
+                let queries = query_all(host, driver, env)?;
+                (memo.file_digest(host, driver).ok() == Some(digest)).then(|| Arc::new(queries))
+            })
+            .clone();
+        if result.is_none()
+            && let Ok(mut cache) = self.1.lock()
+            && cache
+                .get(&key)
+                .is_some_and(|entry| Arc::ptr_eq(entry, &slot))
+        {
+            // A failed query runs again on the next request.
+            cache.remove(&key);
+        }
+        result
+    }
+
+    /// Start the Clang driver queries of `driver` for a later
+    /// [`ToolchainEvidence::discover`]. A changed driver or environment gives
+    /// another key, so an unused result changes nothing.
+    pub(in crate::configure::try_compile) fn prefetch_clang(
+        &self,
+        host: &dyn Host,
+        driver: &Path,
+        memo: &TraceMemo,
+    ) {
+        let _ = self.clang_queries(host, driver, memo);
+    }
+}
+
+/// Hash every environment variable. The Clang driver queries receive the
+/// whole environment, so each variable is part of their key.
+///
+/// POSIX treats a locale variable with an empty value as unset, so such a
+/// variable is not part of the key. Compiler identification restores absent
+/// locale variables as empty values, and a prefetch before it then has the
+/// same key.
+fn full_environment_digest(env: &[(BString, BString)]) -> Digest {
+    let mut sorted: Vec<&(BString, BString)> = env
+        .iter()
+        .filter(|(name, value)| {
+            !(value.is_empty() && super::super::super::plan::is_locale_variable(name))
+        })
+        .collect();
+    sorted.sort_unstable();
+    let mut key = wefti_store::KeyHasher::new(wefti_store::Domain::ProbeV1);
+    key.field(0, b"clang driver query environment");
+    for (name, value) in sorted {
+        key.field(1, name);
+        key.field(2, value);
+    }
+    key.finish()
 }
 
 pub(super) struct ToolchainEvidence {
@@ -272,7 +356,7 @@ impl ToolchainEvidence {
                 {
                     return Some(Arc::clone(&queries.clang));
                 }
-                ClangQueries::run(host, &driver).map(Arc::new)
+                apple_tools.clang_queries(host, &driver, &self.memo)
             },
         );
         for (file, digest) in files.into_iter().zip(digests?) {
@@ -559,11 +643,20 @@ struct ClangQueries {
 impl ClangQueries {
     /// Run the independent driver queries at the same time.
     fn run(host: &dyn Host, driver: &Path) -> Option<Self> {
+        query_all(host, driver, host.env_all())
+    }
+}
+
+/// Run the Clang driver queries of `driver` at the same time in `env`.
+fn query_all(host: &dyn Host, driver: &Path, env: Vec<(BString, BString)>) -> Option<ClangQueries> {
+    let cwd = host.initial_cwd();
+    let (cwd, env) = (&cwd, &env);
+    {
         let outputs = concurrent::run_all(
             ["-print-resource-dir", "-print-target-triple", "-v"]
                 .into_iter()
                 .map(|flag| -> Job<'_, Option<RunOutput>> {
-                    Box::new(move || query(host, driver, &[flag.into()]))
+                    Box::new(move || query_in(host, driver, &[flag.into()], cwd, env.clone()))
                 })
                 .collect(),
         );
@@ -575,7 +668,7 @@ impl ClangQueries {
         else {
             return None;
         };
-        Some(Self {
+        Some(ClangQueries {
             resource: path::to_native(resource.stdout.trim_ascii()),
             triple,
             verbose,

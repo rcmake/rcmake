@@ -9,9 +9,9 @@ use super::{InstallAction, InstallActionKind, definition};
 /// The strip tools of one install lowering session.
 pub(super) struct Tools<'a> {
     host: Option<&'a dyn Host>,
-    /// The `strip -u -r` probe results of this session, for each program and
-    /// working directory. A probe that did not run to an exit is not kept.
-    apple_syntax: BTreeMap<(BString, BString), bool>,
+    /// The `strip -u -r` probe results of this session, for each probe key.
+    /// A probe that did not run to an exit is not kept.
+    apple_syntax: BTreeMap<ProbeKey, bool>,
 }
 
 impl<'a> Tools<'a> {
@@ -58,9 +58,9 @@ impl<'a> Tools<'a> {
     }
 
     /// Return whether `program` uses the Apple `strip` syntax, from the
-    /// session cache when this session already probed it in `binary`.
+    /// session cache when this session already probed an equal key.
     fn uses_apple_syntax(&mut self, host: &dyn Host, program: &BString, binary: &[u8]) -> bool {
-        let key = (program.clone(), BString::from(binary));
+        let key = probe_key(host, program, binary);
         if let Some(&found) = self.apple_syntax.get(&key) {
             return found;
         }
@@ -70,6 +70,25 @@ impl<'a> Tools<'a> {
         self.apple_syntax.insert(key, found);
         found
     }
+}
+
+/// The cache key of one `strip -u -r` probe: the program and, only when the
+/// working directory can change the result, the working directory.
+type ProbeKey = (BString, Option<BString>);
+
+/// Return the probe key of `program` in the working directory `binary`.
+///
+/// `strip -u -r` takes no file operand, so the working directory can change
+/// the result only through program lookup. An absolute program with no
+/// relative `PATH` entry gives the same result in each directory. The
+/// environment is the same for all probes of one session, because each probe
+/// uses `host.env_all()`.
+fn probe_key(host: &dyn Host, program: &BString, binary: &[u8]) -> ProbeKey {
+    let cwd_relevant = !to_native(program).is_absolute()
+        || host.env_get(b"PATH").is_some_and(|path| {
+            std::env::split_paths(to_native(&path).as_os_str()).any(|entry| !entry.is_absolute())
+        });
+    (program.clone(), cwd_relevant.then(|| BString::from(binary)))
 }
 
 /// Run `strip -u -r` and return whether the output is the Apple `strip`
@@ -155,11 +174,45 @@ mod tests {
                 assert!(apple_session.uses_apple_syntax(&apple, &program, b"/build"));
                 assert!(!other_session.uses_apple_syntax(&other, &program, b"/build"));
             }
-            // Another working directory is probed again.
+            // An absolute program is not probed again in another directory.
             assert!(apple_session.uses_apple_syntax(&apple, &program, b"/build/sub"));
         }
-        assert_eq!(apple_runs.load(Ordering::SeqCst), 4);
+        assert_eq!(apple_runs.load(Ordering::SeqCst), 2);
         assert_eq!(other_runs.load(Ordering::SeqCst), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn absolute_strip_probes_once_and_relative_strip_probes_per_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let host = host(true, &runs)?;
+        host.env_set(b"PATH", Some(b"/usr/bin:/bin"));
+        let absolute = BString::from("/usr/bin/strip");
+        let relative = BString::from("strip");
+        let mut session = Tools::new(None);
+        for dir in [&b"/build/a"[..], b"/build/b", b"/build/a"] {
+            assert!(session.uses_apple_syntax(&host, &absolute, dir));
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        for dir in [&b"/build/a"[..], b"/build/b", b"/build/a"] {
+            assert!(session.uses_apple_syntax(&host, &relative, dir));
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn relative_path_entry_keeps_absolute_strip_per_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let runs = Arc::new(AtomicUsize::new(0));
+        let host = host(true, &runs)?;
+        host.env_set(b"PATH", Some(b"/usr/bin:tools"));
+        let absolute = BString::from("/usr/bin/strip");
+        let mut session = Tools::new(None);
+        assert!(session.uses_apple_syntax(&host, &absolute, b"/build/a"));
+        assert!(session.uses_apple_syntax(&host, &absolute, b"/build/b"));
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
         Ok(())
     }
 

@@ -799,3 +799,58 @@ fn an_overlay_above_the_memo_gives_its_own_entry_kinds() -> HostResult<()> {
     );
     Ok(())
 }
+
+/// Host-mediated writes, renames, removes, and link changes in a nested tree
+/// keep every memo answer equal to a fresh base answer.
+///
+/// Each change also runs the test-only check in `Store::retain_unaffected`.
+/// That check proves that the indexed visit holds every group that a visit of
+/// all groups would change, so the two visits give the same cache.
+#[test]
+fn indexed_invalidation_matches_a_full_scan_under_mixed_changes() -> HostResult<()> {
+    let tree = Fixture::new(10)?;
+    let names = [
+        "a", "a/b", "a/b/c", "a/b/c/f", "a/b/g", "a/h", "d", "d/e", "d/e/f", "link", "link/c",
+        "link/c/f", "link/g", "dlink", "dlink/f", "x", "x/y", "x/y/z",
+    ];
+    for file in ["a/b/c/f", "a/b/g", "a/h", "d/e/f"] {
+        tree.seed(file, b"seed")?;
+    }
+    tree.memo.symlink(Path::new("a/b"), &tree.path("link"))?;
+    tree.memo.symlink(&tree.path("d/e"), &tree.path("dlink"))?;
+    let paths: Vec<PathBuf> = names.iter().map(|name| tree.path(name)).collect();
+    // A small linear congruential generator keeps the sequence the same in each run.
+    let mut state: u64 = 0x5eed;
+    let mut next = |bound: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % bound
+    };
+    for _ in 0..120 {
+        warm(&tree.memo, &paths);
+        let pick = |n: u64| {
+            tree.path(
+                names
+                    .get(usize::try_from(n).unwrap_or(0))
+                    .copied()
+                    .unwrap_or("a"),
+            )
+        };
+        let len = names.len() as u64;
+        let (one, two) = (pick(next(len)), pick(next(len)));
+        // Failed changes are part of the test: the cache must stay correct.
+        let _ = match next(8) {
+            0 => tree.memo.write(&one, b"new", WriteMode::Truncate),
+            1 => tree.memo.create_dir_all(&one),
+            2 => tree.memo.remove_file(&one),
+            3 => tree.memo.remove_dir_all(&one),
+            4 => tree.memo.rename(&one, &two),
+            5 => tree.memo.symlink(&two, &one),
+            6 => tree.memo.write(&one.join("n"), b"n", WriteMode::Truncate),
+            _ => tree.memo.set_permissions(&one, 0o755),
+        };
+        tree.assert_matches(&names);
+    }
+    Ok(())
+}

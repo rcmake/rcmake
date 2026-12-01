@@ -30,6 +30,9 @@ pub(super) const MAX_CACHE_ENTRIES: usize = 32_768;
 pub(super) const MAX_CACHE_BYTES: usize = 4 * 1024 * 1024;
 /// One value can use at most this part of the cache.
 const MAX_VALUE_BYTES: usize = MAX_CACHE_BYTES / 4;
+/// The charge for one identity of a group scope: its copy in the scope and
+/// its entry in the invalidation index.
+const INDEX_BYTES_PER_ID: usize = 2 * size_of::<Identity>() + 2 * size_of::<usize>();
 
 /// The time that must separate a directory change from a trusted query.
 ///
@@ -464,6 +467,8 @@ impl Stamp {
 struct GroupScope {
     epoch: u64,
     scope: Option<Scope>,
+    /// The keys of the group in `Store::index`: `Scope::identities`.
+    ids: Box<[Identity]>,
 }
 
 /// The cached queries for one directory spelling.
@@ -591,6 +596,14 @@ pub(super) enum Peek<T> {
 #[derive(Default)]
 pub(super) struct Store {
     groups: HashMap<Arc<OsStr>, Group>,
+    /// The live groups with a scope from the epoch `indexed`, by each identity
+    /// that the scope depends on. A change visits only the groups of its keys.
+    index: HashMap<Identity, HashSet<Arc<OsStr>>>,
+    /// The epoch of `index`. In another epoch, the next change visits all groups.
+    indexed: Option<u64>,
+    /// The groups that became live after the last change of the epoch
+    /// `indexed`. They have no scope from that epoch yet.
+    fresh: HashSet<Arc<OsStr>>,
     /// The records whose metadata describes each object.
     objects: HashMap<Identity, Slots>,
     linked: HashSet<Slot>,
@@ -748,6 +761,9 @@ impl Store {
             // Without a stamp, names from an earlier epoch can never answer
             // again, and a new stamp must not cover them.
             if group.live(epoch) || group.stamp.is_some() {
+                if !group.live(epoch) {
+                    self.fresh.insert(Arc::clone(&key));
+                }
                 if let Some(group) = self.groups.get_mut(dir) {
                     group.born = group.born.map(|first| first.min(born));
                     group.added = epoch;
@@ -772,6 +788,7 @@ impl Store {
                 scope_bytes: 0,
             },
         );
+        self.fresh.insert(Arc::clone(&key));
         key
     }
 
@@ -1004,6 +1021,27 @@ impl Store {
             && let Some(group) = self.groups.remove(dir)
         {
             self.bytes -= Group::cost(dir) + group.scope_bytes;
+            self.unindex(dir, &group);
+        }
+    }
+
+    /// Remove a group that leaves `groups` from `index` and `fresh`.
+    fn unindex(&mut self, dir: &OsStr, group: &Group) {
+        self.fresh.remove(dir);
+        let Some(held) = group
+            .scope
+            .as_deref()
+            .filter(|held| Some(held.epoch) == self.indexed)
+        else {
+            return;
+        };
+        for id in &held.ids {
+            if let Some(dirs) = self.index.get_mut(id) {
+                dirs.remove(dir);
+                if dirs.is_empty() {
+                    self.index.remove(id);
+                }
+            }
         }
     }
 
@@ -1012,6 +1050,7 @@ impl Store {
             return;
         };
         self.bytes -= Group::cost(dir) + group.scope_bytes;
+        self.unindex(dir, &group);
         if let Some(listing) = &group.listing {
             self.entries -= 1;
             self.bytes -= listing.bytes;
@@ -1033,6 +1072,62 @@ impl Store {
         }
     }
 
+    /// Return the groups that a change with the effects `affected` must visit,
+    /// and `true` if they are all groups.
+    ///
+    /// The first change of an epoch visits every group, because each live
+    /// group needs a scope from that epoch. Each later change of the epoch
+    /// visits the groups that became live since the change before it, and the
+    /// indexed groups that share an identity with `affected.keys()`. A group
+    /// that `retain_unaffected` would change is always in one of these sets,
+    /// because `Scope::identities` holds every identity that the predicates
+    /// compare. The other groups stay unchanged, so the result is the same as
+    /// a visit of all groups.
+    fn groups_to_visit(&mut self, affected: &Affected, epoch: u64) -> (Vec<Arc<OsStr>>, bool) {
+        if self.indexed != Some(epoch) {
+            self.index.clear();
+            self.fresh.clear();
+            self.indexed = Some(epoch);
+            return (self.groups.keys().cloned().collect(), true);
+        }
+        let mut visit: HashSet<Arc<OsStr>> = std::mem::take(&mut self.fresh);
+        for key in affected.keys() {
+            if let Some(dirs) = self.index.get(&key) {
+                visit.extend(dirs.iter().cloned());
+            }
+        }
+        (visit.into_iter().collect(), false)
+    }
+
+    /// Check that `visit` holds every group that a visit of all groups would
+    /// change, in the same epoch.
+    #[cfg(test)]
+    fn check_visit(&self, visit: &[Arc<OsStr>], affected: &Affected, epoch: u64) {
+        let visit: HashSet<&Arc<OsStr>> = visit.iter().collect();
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "Each group is checked independently."
+        )]
+        for (dir, group) in &self.groups {
+            if visit.contains(dir) {
+                continue;
+            }
+            // A group that is not live and has a stamp is not changed.
+            if !group.live(epoch) {
+                assert!(group.stamp.is_some(), "unvisited stale group {dir:?}");
+                continue;
+            }
+            let held = group.scope.as_deref().filter(|held| held.epoch == epoch);
+            let Some(scope) = held.and_then(|held| held.scope.as_ref()) else {
+                panic!("unvisited live group without a scope {dir:?}");
+            };
+            assert!(
+                !scope.path_depends_on(affected) && scope.changed_listing(affected).is_none(),
+                "unvisited affected group {dir:?}"
+            );
+        }
+    }
+
     /// Remove only what a change with the effects `affected` can change.
     pub(super) fn retain_unaffected<H: Host + ?Sized>(
         &mut self,
@@ -1044,34 +1139,53 @@ impl Store {
         let mut dropped = Vec::new();
         let mut stale_names = Vec::new();
         let mut stale_listings = Vec::new();
-        #[expect(
-            clippy::iter_over_hash_type,
-            reason = "The order does not change which queries stay correct."
-        )]
-        for (dir, group) in &mut self.groups {
+        let (visit, full) = self.groups_to_visit(affected, epoch);
+        #[cfg(test)]
+        self.check_visit(&visit, affected, epoch);
+        for dir in visit {
+            let Some(group) = self.groups.get_mut(&dir) else {
+                continue;
+            };
             if !group.live(epoch) {
                 // Only a matching stamp can make the group answer again, and
                 // a change to the names in its directory changes that stamp.
                 if group.stamp.is_none() {
-                    dropped.push(Arc::clone(dir));
+                    dropped.push(dir);
                 }
                 continue;
             }
+            let mut new_scope = false;
             if group.scope.as_ref().is_none_or(|held| held.epoch != epoch) {
-                let scope = dirs.locate(base, Path::new(dir));
-                let bytes = size_of::<GroupScope>() + scope.as_ref().map_or(0, Scope::heap_bytes);
+                let scope = dirs.locate(base, Path::new(&*dir));
+                let ids: Box<[Identity]> = scope
+                    .as_ref()
+                    .map(Scope::identities)
+                    .unwrap_or_default()
+                    .into();
+                let bytes = size_of::<GroupScope>()
+                    + scope.as_ref().map_or(0, Scope::heap_bytes)
+                    + ids.len().saturating_mul(INDEX_BYTES_PER_ID);
                 self.bytes = (self.bytes - group.scope_bytes).saturating_add(bytes);
                 group.scope_bytes = bytes;
-                group.scope = Some(Box::new(GroupScope { epoch, scope }));
+                group.scope = Some(Box::new(GroupScope { epoch, scope, ids }));
+                new_scope = true;
+            }
+            if (new_scope || full)
+                && let Some(held) = group.scope.as_deref()
+                && held.scope.is_some()
+            {
+                for id in &held.ids {
+                    self.index.entry(*id).or_default().insert(Arc::clone(&dir));
+                }
             }
             let Some(scope) = group.scope.as_ref().and_then(|held| held.scope.as_ref()) else {
-                dropped.push(Arc::clone(dir));
+                dropped.push(dir);
                 continue;
             };
             if scope.path_depends_on(affected) {
-                dropped.push(Arc::clone(dir));
+                dropped.push(dir);
             } else if let Some(id) = scope.changed_listing(affected) {
-                stale_listings.push(Arc::clone(dir));
+                stale_listings.push(Arc::clone(&dir));
                 stale_names.extend(
                     group
                         .records
@@ -1080,7 +1194,7 @@ impl Store {
                             Path::new(name).is_absolute()
                                 || affected.changes_name(id, name.as_encoded_bytes())
                         })
-                        .map(|name| (Arc::clone(dir), Arc::clone(name))),
+                        .map(|name| (Arc::clone(&dir), Arc::clone(name))),
                 );
                 // A later stamp would not prove anything about the kept results.
                 group.born = None;
@@ -1160,6 +1274,7 @@ impl Store {
         }
         if current.is_some() && group.stamp == current {
             group.checked = epoch;
+            self.fresh.insert(Arc::clone(dir));
         } else {
             self.remove_group(dir);
         }

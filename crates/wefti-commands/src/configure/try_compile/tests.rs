@@ -1468,8 +1468,8 @@ fn ninja_verified_query_keeps_observe_and_speculate_probes_pure() -> TestResult 
     );
     assert_eq!(
         launches.load(Ordering::Relaxed),
-        3,
-        "one live verification per distinct directory (caller + Observe scratch + Speculate scratch)"
+        1,
+        "an absolute native Ninja is verified once for all directories"
     );
     Ok(())
 }

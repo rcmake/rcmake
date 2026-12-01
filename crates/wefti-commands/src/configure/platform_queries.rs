@@ -1012,7 +1012,12 @@ fn query(host: &dyn Host, request: &RunRequest) -> Option<Query> {
         {
             Some("/usr/bin/xcrun")
         }
-        ("xcrun", [flag, tool]) if flag == "--find" && plain_name(tool) => Some("/usr/bin/xcrun"),
+        // `xcrun` accepts `-find` as a spelling of `--find`.
+        ("xcrun", [flag, tool])
+            if matches!(flag.as_slice(), b"--find" | b"-find") && plain_name(tool) =>
+        {
+            Some("/usr/bin/xcrun")
+        }
         ("xcrun", [sdk, name, flag])
             if matches!(sdk.as_slice(), b"-sdk" | b"--sdk")
                 && plain_name(name)
@@ -1483,7 +1488,7 @@ fn compute_live_state_digest(
             }
             stamp_sdk(&mut key, host, &sdk)?;
         }
-        if args.iter().any(|arg| arg == "--find") {
+        if args.iter().any(|arg| arg == "--find" || arg == "-find") {
             let tool = path::to_native(stdout.trim_ascii());
             if !tool.is_absolute() || !is_executable(host, &tool) {
                 return None;
@@ -2780,6 +2785,41 @@ mod tests {
             .snapshot(host.as_ref(), &custom_env)
             .ok_or_else(|| wefti_host::HostError::unsupported("custom snapshot after refresh"))?;
         assert_eq!(custom_snap_after.0.len(), 6);
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn xcrun_single_dash_find_is_a_distinct_admitted_query() -> HostResult<()> {
+        let host = PureHost::default();
+        let xcrun = Path::new("/usr/bin/xcrun");
+        host.seed_file(xcrun, b"xcrun-bin")?;
+        host.set_permissions(xcrun, 0o755)?;
+        let request = |args: &[&str]| RunRequest {
+            pipeline: vec![wefti_host::CommandSpec {
+                program: "xcrun".into(),
+                args: args.iter().map(|&arg| arg.into()).collect(),
+            }],
+            cwd: PathBuf::from("/work"),
+            env: vec![(BString::from("PATH"), BString::from("/usr/bin"))],
+            stdin: Input::Inherit,
+            stdout: Output::Capture,
+            stderr: Output::Capture,
+            timeout: None,
+            tee: false,
+            default_error_mode: false,
+        };
+        let single = query(&host, &request(&["-find", "ld"]))
+            .ok_or_else(|| wefti_host::HostError::unsupported("xcrun -find is admitted"))?;
+        let double = query(&host, &request(&["--find", "ld"]))
+            .ok_or_else(|| wefti_host::HostError::unsupported("xcrun --find is admitted"))?;
+        assert_eq!(single.program, xcrun);
+        assert!(single.fixed_path);
+        // The arguments stay in the key, so each spelling has its own result.
+        assert!(single != double);
+        for rejected in [&["-find", "../ld"][..], &["-find"], &["-f", "ld"]] {
+            assert!(query(&host, &request(rejected)).is_none(), "{rejected:?}");
+        }
         Ok(())
     }
 }

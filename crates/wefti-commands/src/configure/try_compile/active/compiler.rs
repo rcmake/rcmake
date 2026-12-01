@@ -341,6 +341,42 @@ impl EvidenceStats {
 
 pub(super) use toolchain::AppleToolQueries;
 
+/// Predict the search flags of the first compile of each language in
+/// `languages`, where `false` is C and `true` is C++.
+pub(super) fn predicted_first_searches(
+    cx: &Cx<'_>,
+    languages: &[bool],
+) -> Vec<(bool, Vec<BString>)> {
+    languages
+        .iter()
+        .filter_map(|&cxx| search::predicted_first_search(cx, cxx).map(|search| (cxx, search)))
+        .collect()
+}
+
+/// Start include search queries in the session memo before a compile asks
+/// for them. A consumer takes a result only for an equal key.
+#[derive(Clone)]
+pub(super) struct SearchPrefetch(Arc<SearchMemo>);
+
+impl SearchPrefetch {
+    pub(super) fn start(
+        &self,
+        host: &Arc<dyn Host>,
+        driver: &Path,
+        search: Vec<BString>,
+        cxx: bool,
+        environment: &[(BString, BString)],
+    ) {
+        self.0.prefetch(host, driver, search, cxx, environment);
+    }
+}
+
+impl SessionEvidence {
+    pub(super) fn search_prefetch(&self) -> SearchPrefetch {
+        SearchPrefetch(Arc::clone(&self.searches))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct SessionEvidence {
     tools: Mutex<BTreeMap<ToolKey, Arc<ToolchainEvidence>>>,

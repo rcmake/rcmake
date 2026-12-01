@@ -1549,16 +1549,11 @@ fn ninja_wrapper_script_is_not_reused_across_directories_via_build_tool_facts() 
     );
     assert!(!wrapper_sampled);
 
-    // Native ELF binary under admitted env reuses only within the same cwd (build-a once, build-b once).
+    // A native ELF binary at an absolute path under an admitted environment gives the
+    // same `--version` output in each directory, so one live run serves all of them.
     let (native_launches, native_cwds, native_sampled) = run_case(b"\x7fELFninja-binary", None)?;
-    assert_eq!(native_launches, 2);
-    assert_eq!(
-        native_cwds,
-        vec![
-            PathBuf::from("/work/build-a"),
-            PathBuf::from("/work/build-b"),
-        ]
-    );
+    assert_eq!(native_launches, 1);
+    assert_eq!(native_cwds, vec![PathBuf::from("/work/build-a")]);
     assert!(native_sampled);
 
     // Native ELF binary under non-admitted env (LD_PRELOAD) must also stay off the cache path.

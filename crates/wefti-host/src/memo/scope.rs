@@ -30,7 +30,7 @@ const MAX_DIRS: usize = 4096;
 const MAX_DEPTH: u8 = 40;
 
 /// The device and inode of a filesystem object.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct Identity {
     dev: u64,
     ino: u64,
@@ -151,6 +151,25 @@ impl Scope {
                 .any(|identity| affected.changes_object(identity))
     }
 
+    /// Return every identity that `path_depends_on` and `changed_listing`
+    /// compare with a change, sorted and without repeats.
+    ///
+    /// A change can affect the scope only if one of these identities is in
+    /// `Affected::keys`, so an index by these identities finds every affected
+    /// scope.
+    pub(super) fn identities(&self) -> Vec<Identity> {
+        let mut ids = Vec::new();
+        for dir in &self.dirs {
+            dir.add_identities(&mut ids);
+        }
+        ids.extend(self.lookups.iter().map(|lookup| lookup.dir));
+        ids.extend(&self.links);
+        ids.extend(self.object.map(|(identity, _)| identity));
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
     /// Return the final object if the change can change the names in it.
     pub(super) fn changed_listing(&self, affected: &Affected) -> Option<Identity> {
         self.object
@@ -238,6 +257,19 @@ impl Affected {
     /// entries it can change.
     pub(super) fn objects(&self) -> impl Iterator<Item = Identity> + '_ {
         self.changed.iter().chain(&self.listings).copied()
+    }
+
+    /// Return every identity that the change compares with a scope: the
+    /// changed objects, the subtree roots, the directories of the changed
+    /// names, and the changed listings. A scope with none of these identities
+    /// does not depend on the change.
+    pub(super) fn keys(&self) -> impl Iterator<Item = Identity> + '_ {
+        self.changed
+            .iter()
+            .chain(&self.trees)
+            .chain(&self.listings)
+            .copied()
+            .chain(self.names.iter().map(|name| name.dir))
     }
 
     /// Return `true` if the change can change a whole subtree.
