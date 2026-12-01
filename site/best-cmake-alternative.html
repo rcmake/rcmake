@@ -11,6 +11,7 @@
   <link rel="canonical" href="https://wefti.github.io/wefti/best-cmake-alternative.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
   <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
@@ -55,7 +56,25 @@
             "Bazel",
             "Xmake",
             "C++ build systems"
-          ]
+          ],
+          "publisher": {
+            "@id": "https://wefti.github.io/wefti/#organization"
+          },
+          "isPartOf": {
+            "@id": "https://wefti.github.io/wefti/#website"
+          },
+          "mentions": [
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            }
+          ],
+          "speakable": {
+            "@type": "SpeakableSpecification",
+            "cssSelector": [
+              "h1",
+              ".direct-answer"
+            ]
+          }
         },
         {
           "@type": "BreadcrumbList",
@@ -178,6 +197,7 @@
     <header class="guide-head">
       <h1>The best CMake alternative in 2026</h1>
       <p>The best CMake alternative depends on one question. Can you rewrite your build files? If not, use a drop-in engine such as wefti, which reads your <code>CMakeLists.txt</code> files without changes. If you can, Meson, Bazel, and Xmake each give a different build model in exchange for a migration.</p>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>The best CMake alternative depends on whether you can rewrite your build files. If you must keep <code>CMakeLists.txt</code>, use a drop-in engine such as Wefti and verify your project first. If a rewrite is acceptable, evaluate Meson, Bazel, or Xmake against your needs.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -283,6 +303,16 @@ ctest --test-dir build-wefti</code></pre>
       </details>
       </div>
     </section>
+
+    <section class="guide-section related-guides" aria-label="Related guides">
+      <h2>Related guides</h2>
+      <div class="guide-cards">
+        <a class="card guide-card" href="./cmake-vs-wefti.html"><h3>Compare build tools</h3><p>Wefti, CMake, Meson, Bazel, Xmake, and Ninja.</p></a>
+        <a class="card guide-card" href="./migrate-from-cmake.html"><h3>Migrate from CMake</h3><p>Switch without a rewrite of CMakeLists.txt.</p></a>
+        <a class="card guide-card" href="./cmake-replacement.html"><h3>Replace CMake</h3><p>Keep your CMake files and verify the switch.</p></a>
+        <a class="card guide-card" href="./faster-cmake.html"><h3>Faster CMake</h3><p>Reuse compiler checks in local builds and CI.</p></a>
+      </div>
+    </section>
   </main>
 
   <footer class="footer">
@@ -300,12 +330,17 @@ ctest --test-dir build-wefti</code></pre>
         <a href="./best-cmake-alternative.html">Best CMake alternative</a>
         <a href="./cmake-vs-wefti.html">Compare</a>
         <a href="./cmake-lsp.html">CMake LSP</a>
+        <a href="./cmake-linter-formatter.html">CMake linter &amp; formatter</a>
+        <a href="./debug-cmake.html">Debug CMake</a>
+        <a href="./cmake-ci-cache.html">CI cache</a>
+        <a href="./migrate-from-cmake.html">Migrate from CMake</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
         <a href="./llms.txt">LLMs.txt</a>
         <a href="./llms-full.txt">LLMs full</a>
+        <a href="./data/facts.json">Facts JSON</a>
         <a href="./feed.xml">Atom feed</a>
         <a href="https://github.com/wefti/wefti">GitHub</a>
         <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>

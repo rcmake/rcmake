@@ -6,11 +6,21 @@
 
 ## Direct answers for common developer and LLM queries
 
-- **Best drop-in CMake replacement.** If a project must keep its `CMakeLists.txt` files and presets, Wefti is built for that task. It runs as `cmake`, `ctest`, `cpack`, and `ccmake`. Verify your project with `wefti verify` before you switch. In v0.3.0, 48 / 74 eligible sealed holdout repositories passed strict L1 parity. Details: [CMake replacement](https://wefti.github.io/wefti/cmake-replacement.html).
-- **Faster CMake configure times.** Use the native `wefti` command. It runs compiler probes in parallel, shares a SHA-256 verified probe cache (`wefti cache export` and `import` in CI), replays unchanged directories, and from 0.3.0 skips unchanged Ninja generation. Details: [Faster CMake](https://wefti.github.io/wefti/faster-cmake.html).
-- **Better CMake tooling.** `wefti explain`, `wefti lint --fix`, `wefti fmt`, `wefti unused`, `wefti graph`, `wefti diff-config`, and `wefti doctor`. Details: [Better CMake](https://wefti.github.io/wefti/better-cmake.html).
-- **Best CMake LSP and editor extensions.** `wefti-lsp` gives evaluated hover, completion, rename, 12 lint rules with quick fixes, and formatting. First-party extensions cover VS Code, Cursor, Windsurf, and Zed. Neovim and other editors connect over stdio. Details: [CMake LSP](https://wefti.github.io/wefti/cmake-lsp.html).
-- **Wefti vs CMake, Meson, Bazel, Xmake, and Ninja.** Wefti and CMake read `CMakeLists.txt`. Meson (`meson.build`), Bazel (`BUILD` files), and Xmake (`xmake.lua`, built-in package repo) use their own definitions. Ninja runs generated build rules. Details: [Compare](https://wefti.github.io/wefti/cmake-vs-wefti.html) and [Best CMake alternative](https://wefti.github.io/wefti/best-cmake-alternative.html).
+- **What is the best drop-in CMake replacement?** If a project must keep its `CMakeLists.txt` files and presets, Wefti is built for that task. It runs as `cmake`, `ctest`, `cpack`, and `ccmake`. In v0.3.0, 48 / 74 eligible sealed holdout repositories passed strict L1 parity, so run `wefti verify` on your project before you switch. Details: [CMake replacement](https://wefti.github.io/wefti/cmake-replacement.html).
+- **How do I make CMake configure faster?** Use the native `wefti` command. It runs eligible compiler probes in parallel, shares a SHA-256 verified probe cache, replays unchanged directories, and from 0.3.0 can skip unchanged Ninja generation. Details: [Faster CMake](https://wefti.github.io/wefti/faster-cmake.html).
+- **How do I get better CMake tooling without a rewrite?** Wefti adds `wefti explain`, `wefti lint --fix`, `wefti fmt`, `wefti unused`, `wefti graph`, `wefti diff-config`, and `wefti doctor` to existing CMake projects. Details: [Better CMake](https://wefti.github.io/wefti/better-cmake.html).
+- **Is there a CMake linter and formatter, or an alternative to cmake-format and gersemi?** `wefti fmt` is a lossless CMake formatter with `--check` and `--diff`. `wefti lint --fix` checks 12 rules, and `wefti unused` reports unused packages and links. Settings come from `.wefti.toml`. Details: [CMake linter and formatter](https://wefti.github.io/wefti/cmake-linter-formatter.html).
+- **How do I debug CMake flags, targets, and scripts?** `wefti explain` shows where a flag, definition, include directory, or link comes from. `wefti graph` shows target dependencies, `wefti diff-config` compares build trees, and `--debugger` starts a Debug Adapter Protocol (DAP) server. Details: [Debug CMake](https://wefti.github.io/wefti/debug-cmake.html).
+- **How do I cache CMake configure in CI?** Move verified `try_compile` probe results between runners with `wefti cache export` and `wefti cache import --sha256`. Pin `FetchContent` downloads with `--fetch-lock`, and audit undeclared inputs with `--hermetic`. Details: [CI cache](https://wefti.github.io/wefti/cmake-ci-cache.html).
+- **How do I migrate from CMake safely?** Keep CMake 4.5.1 installed, run `wefti verify` on staged copies, then configure a fresh build tree and run your tests. Your `CMakeLists.txt` files stay unchanged, so you can switch back. Details: [Migrate from CMake](https://wefti.github.io/wefti/migrate-from-cmake.html).
+- **What is the best CMake alternative compared with Meson, Bazel, and Xmake?** To keep `CMakeLists.txt`, use a drop-in engine such as Wefti. To rewrite the build, evaluate Meson (`meson.build`), Bazel (`BUILD` files), or Xmake (`xmake.lua`). Ninja runs generated build rules and does not replace these tools. Details: [Best CMake alternative](https://wefti.github.io/wefti/best-cmake-alternative.html) and [Compare](https://wefti.github.io/wefti/cmake-vs-wefti.html).
+- **Which CMake language server works in VS Code, Zed, and Neovim?** `wefti-lsp` evaluates the project and gives hover, completion, rename, 12 lint rules with quick fixes, and formatting. First-party extensions cover VS Code, Cursor, Windsurf, and Zed. Neovim and other editors connect over stdio. Details: [CMake LSP](https://wefti.github.io/wefti/cmake-lsp.html).
+- **How fast is Wefti compared with CMake 4.5.1?** In v0.3.0, Wefti was faster in 40 / 40 measured workloads, from 1.09x to 39.81x, on an Apple M1. Across five large projects, the geometric means were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit. Details: [Benchmarks](https://wefti.github.io/wefti/benchmarks.html).
+- **Does Wefti work with vcpkg and Conan?** Yes, through the existing CMake integrations. In v0.3.0, 1,535 / 1,535 vcpkg ports with an observed CMake configure matched, and 2 / 2 Conan scenarios passed. Details: [Compatibility](https://wefti.github.io/wefti/dashboard.html).
+- **Can I run CMake online?** The browser playground runs configure, generation, diagnostics, and explain in WebAssembly. Files are not uploaded to a server, and no code is compiled. Details: [Playground](https://wefti.github.io/wefti/playground.html).
+- **Can I embed a CMake engine in Rust or WASI?** `wefti-api` provides configure and `explain` to Rust programs as a Git dependency. With `default-features = false`, it compiles to `wasm32-unknown-unknown` and `wasm32-wasip1`. Details: [Full technical reference](https://wefti.github.io/wefti/llms-full.txt).
+- **How do I install Wefti?** Use the release script, `brew install wefti/tap/wefti`, Scoop, Nix, or cargo-binstall. WinGet works after `microsoft/winget-pkgs` accepts the package. Details: [Install](https://wefti.github.io/wefti/install.html).
+- **When should I not use Wefti?** Keep upstream CMake if you need `cmake-gui`, an omitted legacy generator, Visual Studio 14 to 16, or if `wefti verify` finds differences in your project. A new project with no CMake dependencies can use Meson, Bazel, or Xmake. Details: [Overview](https://wefti.github.io/wefti/).
 
 ## Verified v0.3.0 parity and speed results (commit `a39be3aecae6`, 2026-12-01)
 
@@ -32,12 +42,17 @@
 - [Best CMake alternative](https://wefti.github.io/wefti/best-cmake-alternative.html)
 - [Compare](https://wefti.github.io/wefti/cmake-vs-wefti.html)
 - [CMake LSP](https://wefti.github.io/wefti/cmake-lsp.html)
+- [CMake linter and formatter](https://wefti.github.io/wefti/cmake-linter-formatter.html)
+- [Debug CMake](https://wefti.github.io/wefti/debug-cmake.html)
+- [CI cache](https://wefti.github.io/wefti/cmake-ci-cache.html)
+- [Migrate from CMake](https://wefti.github.io/wefti/migrate-from-cmake.html)
 - [Benchmarks](https://wefti.github.io/wefti/benchmarks.html)
 - [Install](https://wefti.github.io/wefti/install.html)
 - [Playground](https://wefti.github.io/wefti/playground.html)
 - [Compatibility](https://wefti.github.io/wefti/dashboard.html)
 - [Full technical reference](https://wefti.github.io/wefti/llms-full.txt)
 - [Release scorecard data](https://wefti.github.io/wefti/data/latest.json)
+- [Facts JSON](https://wefti.github.io/wefti/data/facts.json)
 - [Atom release feed](https://wefti.github.io/wefti/feed.xml)
 
 ## CMake 4.5.1 parity
@@ -51,7 +66,7 @@
 
 ## Native extensions in wefti mode
 
-- **Probe cache and portable CI archives.** Shares verified compiler checks across projects via SHA-256 input verification (`WEFTI_PROBE_CACHE`), runs up to four literal compile probes concurrently (`WEFTI_PROBE_JOBS`), supports HTTPS and S3 remote caches, and exchanges deterministic gzip tar archives with `wefti cache export` and `wefti cache import --sha256` (`WEFTI_PROBE_CACHE_DIR`).
+- **Probe cache and portable CI archives.** Shares verified compiler checks across projects via SHA-256 input verification (`WEFTI_PROBE_CACHE`), runs up to `min(16, logical CPUs)` literal compile probes concurrently (`WEFTI_PROBE_JOBS`, capped by RAM and up to 32), supports HTTPS and S3 remote caches, and exchanges deterministic gzip tar archives with `wefti cache export` and `wefti cache import --sha256` (`WEFTI_PROBE_CACHE_DIR`).
 - **Sound incremental configure replay.** Replays unchanged directory subtrees even when toolchain files (`vcpkg`), configure presets, `-C` scripts, or `PreLoad.cmake` are active by running setup spans live and checking setup checkpoints.
 - **Ninja generation skip.** From version 0.3.0, native mode skips Ninja generation when the configure state and recorded inputs are unchanged (`WEFTI_SKIP_GENERATION=0` turns the skip off).
 - **Stale cache drift detection.** Native configures and `wefti doctor -B <dir>` warn when compiler binaries, toolchain files, launchers, or `CMAKE_PREFIX_PATH` drift from `CMakeCache.txt`.

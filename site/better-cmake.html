@@ -11,6 +11,7 @@
   <link rel="canonical" href="https://wefti.github.io/wefti/better-cmake.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
   <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
@@ -54,7 +55,25 @@
             "CMake developer tooling",
             "CMake linter",
             "CMake formatter"
-          ]
+          ],
+          "publisher": {
+            "@id": "https://wefti.github.io/wefti/#organization"
+          },
+          "isPartOf": {
+            "@id": "https://wefti.github.io/wefti/#website"
+          },
+          "mentions": [
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            }
+          ],
+          "speakable": {
+            "@type": "SpeakableSpecification",
+            "cssSelector": [
+              "h1",
+              ".direct-answer"
+            ]
+          }
         },
         {
           "@type": "HowTo",
@@ -216,6 +235,7 @@
     <header class="guide-head">
       <h1>A better CMake without a rewrite</h1>
       <p>wefti makes CMake easier to inspect and maintain, and your <code>CMakeLists.txt</code> files stay the same. The <code>cmake</code> command keeps CMake 4.5.1 compatibility. The <code>wefti</code> command adds tools that explain where flags come from, fix lint findings, format listfiles, find unused dependencies, and compare build trees.</p>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Wefti adds developer tools to existing CMake projects without a rewrite. The native <code>wefti</code> command provides <code>explain</code>, <code>lint --fix</code>, <code>fmt</code>, <code>unused</code>, <code>graph</code>, <code>diff-config</code>, and <code>doctor</code>. The <code>cmake</code> command name keeps CMake 4.5.1 compatibility mode.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -372,6 +392,16 @@ glob-without-configure-depends = &quot;error&quot;</code></pre>
       </details>
       </div>
     </section>
+
+    <section class="guide-section related-guides" aria-label="Related guides">
+      <h2>Related guides</h2>
+      <div class="guide-cards">
+        <a class="card guide-card" href="./cmake-linter-formatter.html"><h3>CMake linter and formatter</h3><p>Fix lint findings, format listfiles, and find unused dependencies.</p></a>
+        <a class="card guide-card" href="./debug-cmake.html"><h3>Debug CMake</h3><p>Trace flags, graph targets, compare build trees, and set breakpoints.</p></a>
+        <a class="card guide-card" href="./cmake-lsp.html"><h3>CMake language server</h3><p>Set up wefti-lsp in your editor.</p></a>
+        <a class="card guide-card" href="./cmake-ci-cache.html"><h3>Cache configure in CI</h3><p>Move the probe cache between runners and lock FetchContent.</p></a>
+      </div>
+    </section>
   </main>
 
   <footer class="footer">
@@ -389,12 +419,17 @@ glob-without-configure-depends = &quot;error&quot;</code></pre>
         <a href="./best-cmake-alternative.html">Best CMake alternative</a>
         <a href="./cmake-vs-wefti.html">Compare</a>
         <a href="./cmake-lsp.html">CMake LSP</a>
+        <a href="./cmake-linter-formatter.html">CMake linter &amp; formatter</a>
+        <a href="./debug-cmake.html">Debug CMake</a>
+        <a href="./cmake-ci-cache.html">CI cache</a>
+        <a href="./migrate-from-cmake.html">Migrate from CMake</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
         <a href="./llms.txt">LLMs.txt</a>
         <a href="./llms-full.txt">LLMs full</a>
+        <a href="./data/facts.json">Facts JSON</a>
         <a href="./feed.xml">Atom feed</a>
         <a href="https://github.com/wefti/wefti">GitHub</a>
         <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime
+from html import unescape
 from html.parser import HTMLParser
 import json
 from pathlib import Path
@@ -62,6 +63,10 @@ EXPECTED_PAGES = {
     "best-cmake-alternative.html": "Best CMake Alternative in 2026: Drop-In CMake Replacement vs Meson, Bazel, and Xmake",
     "cmake-vs-wefti.html": "Wefti vs CMake, Meson, Bazel, Xmake, and Ninja: Build Tool Comparison",
     "cmake-lsp.html": "Wefti LSP: Fast CMake Language Server, Formatter, Linter & Debugger for VS Code, Zed, and Neovim",
+    "cmake-linter-formatter.html": "CMake Linter and Formatter in Rust: wefti lint --fix, wefti fmt, and wefti unused",
+    "debug-cmake.html": "How to Debug CMake: Trace Flags, Target Graphs, Build Diffs, and DAP Debugging in Wefti",
+    "cmake-ci-cache.html": "Cache CMake Configure in CI: Portable Probe Cache, FetchContent Lockfiles, and Hermetic Audits",
+    "migrate-from-cmake.html": "How to Migrate from CMake to Wefti Without Rewriting CMakeLists.txt",
     "benchmarks.html": "Wefti vs CMake 4.5.1 Benchmarks: Configure, Tool, and Large C++ Project Speedups",
     "install.html": "Install Wefti on macOS, Linux, Windows, Homebrew, Scoop, WinGet, Nix, and CI",
     "playground.html": "Wefti Online CMake Playground (WebAssembly): Run CMake 4.5.1 and Ninja in Browser",
@@ -76,10 +81,14 @@ EXPECTED_GRAPHS = {
     "best-cmake-alternative.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
     "cmake-vs-wefti.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
     "cmake-lsp.html": {"TechArticle", "SoftwareApplication", "HowTo", "BreadcrumbList", "FAQPage"},
-    "benchmarks.html": {"TechArticle", "Dataset", "BreadcrumbList"},
+    "cmake-linter-formatter.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
+    "debug-cmake.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
+    "cmake-ci-cache.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
+    "migrate-from-cmake.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
+    "benchmarks.html": {"TechArticle", "Dataset", "BreadcrumbList", "FAQPage"},
     "install.html": {"HowTo", "BreadcrumbList", "FAQPage"},
-    "playground.html": {"WebApplication", "BreadcrumbList"},
-    "dashboard.html": {"Dataset", "BreadcrumbList"},
+    "playground.html": {"WebApplication", "BreadcrumbList", "FAQPage"},
+    "dashboard.html": {"Dataset", "BreadcrumbList", "FAQPage"},
 }
 
 FAQ_COUNTS = {
@@ -91,6 +100,13 @@ FAQ_COUNTS = {
     "cmake-vs-wefti.html": 6,
     "cmake-lsp.html": 6,
     "install.html": 5,
+    "cmake-linter-formatter.html": 6,
+    "debug-cmake.html": 6,
+    "cmake-ci-cache.html": 6,
+    "migrate-from-cmake.html": 6,
+    "benchmarks.html": 5,
+    "playground.html": 5,
+    "dashboard.html": 4,
 }
 
 # The shared footer of every page, in order.
@@ -102,12 +118,17 @@ FOOTER_LINKS = (
     ("./best-cmake-alternative.html", "Best CMake alternative"),
     ("./cmake-vs-wefti.html", "Compare"),
     ("./cmake-lsp.html", "CMake LSP"),
+    ("./cmake-linter-formatter.html", "CMake linter & formatter"),
+    ("./debug-cmake.html", "Debug CMake"),
+    ("./cmake-ci-cache.html", "CI cache"),
+    ("./migrate-from-cmake.html", "Migrate from CMake"),
     ("./benchmarks.html", "Benchmarks"),
     ("./install.html", "Install"),
     ("./playground.html", "Playground"),
     ("./dashboard.html", "Compatibility"),
     ("./llms.txt", "LLMs.txt"),
     ("./llms-full.txt", "LLMs full"),
+    ("./data/facts.json", "Facts JSON"),
     ("./feed.xml", "Atom feed"),
     (REPO_URL, "GitHub"),
     (f"{REPO_URL}/blob/main/docs/README.md", "Docs"),
@@ -116,13 +137,14 @@ FOOTER_LINKS = (
 EXPECTED_ALTERNATES = {
     f"{SITE_ORIGIN}llms.txt": "text/plain",
     f"{SITE_ORIGIN}llms-full.txt": "text/plain",
+    f"{SITE_ORIGIN}data/facts.json": "application/json",
     f"{SITE_ORIGIN}feed.xml": "application/atom+xml",
 }
 
 EXPECTED_SITEMAP = {
     SITE_ORIGIN: "index.html",
     **{f"{SITE_ORIGIN}{name}": name for name in EXPECTED_PAGES if name != "index.html"},
-    **{f"{SITE_ORIGIN}{name}": name for name in ("llms.txt", "llms-full.txt", "data/latest.json", "feed.xml")},
+    **{f"{SITE_ORIGIN}{name}": name for name in ("llms.txt", "llms-full.txt", "data/latest.json", "data/facts.json", "feed.xml")},
 }
 
 VERIFICATION_FILE = "google2f74e80c9b2d96cd.html"
@@ -171,6 +193,9 @@ class PageSeoParser(HTMLParser):
         self.jsonld_blocks: list[str] = []
         self.noscript_blocks: list[str] = []
         self.faq_items: list[tuple[str, str]] = []
+        self.direct_answers: list[str] = []
+        self._direct_tag = ""
+        self._direct_depth = 0
 
         self._in_title = False
         self._in_jsonld = False
@@ -189,6 +214,11 @@ class PageSeoParser(HTMLParser):
         attr_map = {k.lower(): (v or "") for k, v in attrs}
         t = tag.lower()
 
+        if self._direct_depth:
+            self._direct_depth += t == self._direct_tag
+        elif "direct-answer" in attr_map.get("class", "").split():
+            self._direct_tag, self._direct_depth = t, 1
+            self.direct_answers.append("")
         if attr_map.get("id"):
             self.ids.add(attr_map["id"])
         for attr in ("href", "src"):
@@ -240,6 +270,8 @@ class PageSeoParser(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
+        if self._direct_depth and t == self._direct_tag:
+            self._direct_depth -= 1
         if t == "footer":
             self._in_footer = False
         if t == "main":
@@ -272,6 +304,8 @@ class PageSeoParser(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._in_main and not self._in_jsonld:
             self.main_parts.append(data)
+        if self._direct_depth:
+            self.direct_answers[-1] += data
         if self._in_title:
             self.title_parts.append(data)
         if self._in_jsonld:
@@ -621,7 +655,7 @@ class SiteSeoTests(unittest.TestCase):
                 raw = (SITE_DIR / filename).read_text(encoding="utf-8")
                 navs = re.findall(r'<nav class="footer-nav" aria-label="Footer">(.*?)</nav>', raw, re.DOTALL)
                 self.assertEqual(len(navs), 1)
-                actual = link.findall(navs[0])
+                actual = [(href, site_href, unescape(label)) for href, site_href, label in link.findall(navs[0])]
                 if filename != "404.html":
                     self.assertEqual([(href, label) for href, _, label in actual], list(FOOTER_LINKS))
                     continue
@@ -691,6 +725,74 @@ class SiteSeoTests(unittest.TestCase):
                     if path is not None:
                         self.assertTrue(path.is_file(), url)
 
+    def test_tech_articles_link_the_knowledge_graph(self) -> None:
+        for filename, types in EXPECTED_GRAPHS.items():
+            if "TechArticle" not in types:
+                continue
+            with self.subTest(page=filename):
+                _, page = parse_page(filename)
+                graph = json.loads(page.jsonld_blocks[0])["@graph"]
+                article = next(node for node in graph if node["@type"] == "TechArticle")
+                self.assertEqual(article.get("publisher"), {"@id": f"{SITE_ORIGIN}#organization"})
+                self.assertEqual(article.get("isPartOf"), {"@id": f"{SITE_ORIGIN}#website"})
+                self.assertIn({"@id": f"{SITE_ORIGIN}#software"}, article.get("mentions", []))
+                speakable = article.get("speakable", {})
+                self.assertEqual(speakable.get("@type"), "SpeakableSpecification")
+                self.assertCountEqual(speakable.get("cssSelector", []), ["h1", ".direct-answer"])
+
+    def test_speakable_pages_have_a_direct_answer(self) -> None:
+        for filename in EXPECTED_PAGES:
+            with self.subTest(page=filename):
+                _, page = parse_page(filename)
+                graph = [node for block in page.jsonld_blocks for node in json.loads(block)["@graph"]]
+                if any("speakable" in node for node in graph):
+                    self.assertTrue(page.direct_answers, "speakable page has no .direct-answer element")
+                    for answer in page.direct_answers:
+                        self.assertTrue(normalize_ws(answer))
+
+    def test_facts_json_matches_release_data(self) -> None:
+        def load(name: str) -> dict:
+            return json.loads((SITE_DIR / "data" / name).read_text(encoding="utf-8"))
+
+        facts = load("facts.json")
+        scorecard = load("latest.json")
+        version = scorecard["weftiVersion"]
+        extra = load(f"benchmarks-{version}.json")
+        project, parity, speed = facts["project"], facts["verifiedParity"], facts["verifiedBenchmarks"]
+        tracks = scorecard["tracks"]
+
+        self.assertEqual((project["version"], extra["weftiVersion"]), (version, version))
+        self.assertEqual((project["frozenCommit"], extra["commit"]), (scorecard["commit"], scorecard["commit"]))
+        self.assertEqual(project["targetCmakeVersion"], scorecard["targetCmakeVersion"])
+
+        platforms = tracks["runCmakeOs"]["platforms"]
+        for fact_key, source_key in (
+            ("runcmakeTotalSuitesPassed", "suitesPassed"),
+            ("runcmakeTotalSuites", "suitesTotal"),
+            ("runcmakeTotalCasesPassed", "casesPassed"),
+            ("runcmakeTotalCases", "casesTotal"),
+        ):
+            self.assertEqual(parity[fact_key], sum(p[source_key] for p in platforms), fact_key)
+
+        vcpkg = tracks["vcpkgMatrix"]
+        self.assertEqual(
+            (parity["vcpkgScoredPortsPassed"], parity["vcpkgScoredPortsTotal"]),
+            (vcpkg["portsPassed"], vcpkg["portsTotal"]),
+        )
+        holdout = tracks["unseenHoldout"]
+        self.assertEqual(
+            (parity["sealedHoldoutL1Passed"], parity["sealedHoldoutL1Eligible"], parity["sealedHoldoutL1PassRatePercent"]),
+            (holdout["reposPassed"], holdout["reposTotal"], holdout["passRate"]),
+        )
+
+        speedups = [row["speedup"] for key in ("benchEval", "benchConfigure") for row in extra[key]]
+        speedups += [
+            giant[mode]["speedup"]
+            for giant in tracks["benchmarksAndGates"]["giantsBenchmark"]["projects"]
+            for mode in ("cold", "warmProbe", "incrementalLeaf")
+        ]
+        self.assertEqual(speed["speedupSpan"], f"{min(speedups):.2f}x to {max(speedups):.2f}x")
+
     def test_index_software_application(self) -> None:
         _, page = parse_page("index.html")
         payload = json.loads(page.jsonld_blocks[0])
@@ -723,7 +825,10 @@ class SiteSeoTests(unittest.TestCase):
 
         self.assertTrue(app["isAccessibleForFree"])
         self.assertEqual(app["releaseNotes"], f"{REPO_URL}/releases/tag/v{version}")
-        self.assertEqual(app["sameAs"], REPO_URL)
+        self.assertEqual(
+            app["sameAs"],
+            [REPO_URL, "https://github.com/wefti/homebrew-tap", "https://github.com/wefti/scoop-bucket"],
+        )
         for keyword in ("Wefti", "better CMake", "faster CMake", "CMake replacement", "CMake alternative"):
             self.assertIn(keyword, app["keywords"])
         self.assertEqual(app["alternateName"], ["Wefti", "wefti", "wefti-lsp", "ccmake", "wefti-verify"])

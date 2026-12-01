@@ -11,6 +11,7 @@
   <link rel="canonical" href="https://wefti.github.io/wefti/cmake-lsp.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
   <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
@@ -54,7 +55,25 @@
             "Language Server Protocol",
             "CMake language server",
             "Debug Adapter Protocol"
-          ]
+          ],
+          "publisher": {
+            "@id": "https://wefti.github.io/wefti/#organization"
+          },
+          "isPartOf": {
+            "@id": "https://wefti.github.io/wefti/#website"
+          },
+          "mentions": [
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            }
+          ],
+          "speakable": {
+            "@type": "SpeakableSpecification",
+            "cssSelector": [
+              "h1",
+              ".direct-answer"
+            ]
+          }
         },
         {
           "@type": "SoftwareApplication",
@@ -244,6 +263,7 @@
     <header class="guide-head">
       <h1>wefti-lsp, a CMake language server that evaluates your project</h1>
       <p>wefti-lsp is a Language Server Protocol (LSP) server for <code>CMakeLists.txt</code> and <code>*.cmake</code> files. It evaluates your project in memory with the same CMake 4.5.1 engine that wefti uses to configure. Hover, diagnostics, and dimmed branches show evaluated results. It works in VS Code, Cursor, Zed, Neovim, Helix, Emacs, and other LSP clients.</p>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p><code>wefti-lsp</code> is a CMake language server that evaluates your project in memory. It provides evaluated hover, dimmed inactive branches, completion, rename, 12 lint rules with quick fixes, and formatting. It works with VS Code, Cursor, Windsurf, Zed, Neovim, and other LSP clients.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -424,6 +444,16 @@ language-servers = [&quot;wefti-lsp&quot;]</code></pre>
       </details>
       </div>
     </section>
+
+    <section class="guide-section related-guides" aria-label="Related guides">
+      <h2>Related guides</h2>
+      <div class="guide-cards">
+        <a class="card guide-card" href="./cmake-linter-formatter.html"><h3>CMake linter and formatter</h3><p>Fix lint findings, format listfiles, and find unused dependencies.</p></a>
+        <a class="card guide-card" href="./debug-cmake.html"><h3>Debug CMake</h3><p>Trace flags, graph targets, compare build trees, and set breakpoints.</p></a>
+        <a class="card guide-card" href="./better-cmake.html"><h3>Better CMake</h3><p>Explain, lint, format, and graph your build.</p></a>
+        <a class="card guide-card" href="./install.html"><h3>Install Wefti</h3><p>Packages for macOS, Linux, and Windows.</p></a>
+      </div>
+    </section>
   </main>
 
   <footer class="footer">
@@ -441,12 +471,17 @@ language-servers = [&quot;wefti-lsp&quot;]</code></pre>
         <a href="./best-cmake-alternative.html">Best CMake alternative</a>
         <a href="./cmake-vs-wefti.html">Compare</a>
         <a href="./cmake-lsp.html">CMake LSP</a>
+        <a href="./cmake-linter-formatter.html">CMake linter &amp; formatter</a>
+        <a href="./debug-cmake.html">Debug CMake</a>
+        <a href="./cmake-ci-cache.html">CI cache</a>
+        <a href="./migrate-from-cmake.html">Migrate from CMake</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
         <a href="./llms.txt">LLMs.txt</a>
         <a href="./llms-full.txt">LLMs full</a>
+        <a href="./data/facts.json">Facts JSON</a>
         <a href="./feed.xml">Atom feed</a>
         <a href="https://github.com/wefti/wefti">GitHub</a>
         <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>

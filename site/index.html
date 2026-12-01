@@ -11,6 +11,7 @@
   <link rel="canonical" href="https://wefti.github.io/wefti/">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
   <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
@@ -85,7 +86,7 @@
             "Generates Ninja, Ninja Multi-Config, Unix Makefiles, NMake Makefiles, Xcode, Visual Studio 17 2022, and Visual Studio 18 2026 build trees",
             "Supports policies CMP0000 to CMP0226, Presets v13, File API codemodel v2.12, CPS 0.15.0, SPDX 3.0.1 SBOM, Instrumentation API v1, --debugger over Unix sockets and Windows named pipes, and SARIF 2.1.0",
             "Supports C, C++20 named modules, Objective-C, Fortran, CUDA, HIP, Swift, Qt AUTOGEN, and CPack archives plus productbuild, NSIS, NSIS64, WIX, and IFW",
-            "Caches verified compiler probes across projects, runs up to four literal compile probes in parallel, and moves caches between CI runners with wefti cache export and import",
+            "Caches verified compiler probes across projects, runs up to 16 literal compile probes in parallel by default, and moves caches between CI runners with wefti cache export and import",
             "Replays unchanged directories on incremental configure and skips Ninja generation when its recorded inputs are unchanged",
             "Lints with 12 rules, applies automatic fixes with wefti lint --fix, and formats CMake files with wefti fmt",
             "Reports unused packages and redundant links with wefti unused and draws target graphs with wefti graph",
@@ -98,7 +99,11 @@
           ],
           "keywords": "Wefti, better CMake, faster CMake, CMake replacement, CMake alternative, drop-in CMake, Rust CMake, CMake LSP, CMake formatter, CMake linter, Ninja, ctest, cpack",
           "releaseNotes": "https://github.com/wefti/wefti/releases/tag/v0.3.0",
-          "sameAs": "https://github.com/wefti/wefti",
+          "sameAs": [
+            "https://github.com/wefti/wefti",
+            "https://github.com/wefti/homebrew-tap",
+            "https://github.com/wefti/scoop-bucket"
+          ],
           "dateModified": "2026-12-01",
           "publisher": {
             "@id": "https://wefti.github.io/wefti/#organization"
@@ -129,7 +134,7 @@
               "name": "How do the probe cache, incremental replay, and drift checks work?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "In native mode, wefti caches verified compiler probes across projects after checking SHA-256 input digests, runs up to four literal compile probes in parallel, and shares caches across CI runners via wefti cache export and import. Incremental replay reuses unchanged directory subtrees even with vcpkg toolchains, configure presets, -C scripts, and PreLoad.cmake by validating setup checkpoints. Version 0.3.0 also skips Ninja generation when its recorded inputs are unchanged. Native configures and wefti doctor -B detect stale CMakeCache.txt drift when compilers or toolchains change."
+                "text": "In native mode, wefti caches verified compiler probes across projects after checking SHA-256 input digests, runs up to 16 literal compile probes in parallel by default, and shares caches across CI runners via wefti cache export and import. Incremental replay reuses unchanged directory subtrees even with vcpkg toolchains, configure presets, -C scripts, and PreLoad.cmake by validating setup checkpoints. Version 0.3.0 also skips Ninja generation when its recorded inputs are unchanged. Native configures and wefti doctor -B detect stale CMakeCache.txt drift when compilers or toolchains change."
               }
             },
             {
@@ -644,6 +649,10 @@
           <a class="card guide-card" href="./best-cmake-alternative.html"><h3>Best CMake alternative</h3><p>Choose between drop-in replacement and rewrite.</p></a>
           <a class="card guide-card" href="./cmake-vs-wefti.html"><h3>Compare build tools</h3><p>Compare Wefti with CMake, Meson, Bazel, Xmake, and Ninja.</p></a>
           <a class="card guide-card" href="./cmake-lsp.html"><h3>CMake language server</h3><p>Set up wefti-lsp in VS Code, Zed, and Neovim.</p></a>
+          <a class="card guide-card" href="./cmake-linter-formatter.html"><h3>CMake linter and formatter</h3><p>Fix lint findings, format listfiles, and find unused dependencies.</p></a>
+          <a class="card guide-card" href="./debug-cmake.html"><h3>Debug CMake</h3><p>Trace flags, graph targets, compare build trees, and set breakpoints.</p></a>
+          <a class="card guide-card" href="./cmake-ci-cache.html"><h3>Cache configure in CI</h3><p>Move the probe cache between runners and lock FetchContent.</p></a>
+          <a class="card guide-card" href="./migrate-from-cmake.html"><h3>Migrate from CMake</h3><p>Switch without a rewrite of CMakeLists.txt.</p></a>
           <a class="card guide-card" href="./benchmarks.html"><h3>Read the benchmarks</h3><p>See wall time and peak memory for every measured workload.</p></a>
           <a class="card guide-card" href="./install.html"><h3>Install Wefti</h3><p>Install on macOS, Linux, or Windows, or set up a GitHub Actions job.</p></a>
         </div>
@@ -664,7 +673,7 @@
         </details>
         <details class="faq-item">
           <summary>How do the probe cache, incremental replay, and drift checks work?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p>In native mode, <code>wefti</code> caches verified compiler probes across projects after checking SHA-256 input digests, runs up to four literal compile probes in parallel, and shares caches across CI runners via <code>wefti cache export</code> and <code>import</code>. Incremental replay reuses unchanged directory subtrees even with <code>vcpkg</code> toolchains, configure presets, <code>-C</code> scripts, and <code>PreLoad.cmake</code> by validating setup checkpoints. Version 0.3.0 also skips Ninja generation when its recorded inputs are unchanged. Native configures and <code>wefti doctor -B</code> detect stale <code>CMakeCache.txt</code> drift when compilers or toolchains change.</p></div></div>
+          <div class="faq-answer"><div class="faq-inner"><p>In native mode, <code>wefti</code> caches verified compiler probes across projects after checking SHA-256 input digests, runs up to 16 literal compile probes in parallel by default, and shares caches across CI runners via <code>wefti cache export</code> and <code>import</code>. Incremental replay reuses unchanged directory subtrees even with <code>vcpkg</code> toolchains, configure presets, <code>-C</code> scripts, and <code>PreLoad.cmake</code> by validating setup checkpoints. Version 0.3.0 also skips Ninja generation when its recorded inputs are unchanged. Native configures and <code>wefti doctor -B</code> detect stale <code>CMakeCache.txt</code> drift when compilers or toolchains change.</p></div></div>
         </details>
         <details class="faq-item">
           <summary>What native developer tools come with Wefti 0.3.0?</summary>
@@ -730,12 +739,17 @@
         <a href="./best-cmake-alternative.html">Best CMake alternative</a>
         <a href="./cmake-vs-wefti.html">Compare</a>
         <a href="./cmake-lsp.html">CMake LSP</a>
+        <a href="./cmake-linter-formatter.html">CMake linter &amp; formatter</a>
+        <a href="./debug-cmake.html">Debug CMake</a>
+        <a href="./cmake-ci-cache.html">CI cache</a>
+        <a href="./migrate-from-cmake.html">Migrate from CMake</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
         <a href="./llms.txt">LLMs.txt</a>
         <a href="./llms-full.txt">LLMs full</a>
+        <a href="./data/facts.json">Facts JSON</a>
         <a href="./feed.xml">Atom feed</a>
         <a href="https://github.com/wefti/wefti">GitHub</a>
         <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>

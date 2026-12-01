@@ -11,6 +11,7 @@
   <link rel="canonical" href="https://wefti.github.io/wefti/install.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
   <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
@@ -174,6 +175,7 @@
     <header class="guide-head">
       <h1>Install Wefti</h1>
       <p>The <a href="https://github.com/wefti/wefti/releases/tag/v0.3.0">v0.3.0 release</a> targets macOS, Linux, and Windows on x86_64 and ARM64. Use the native <code>wefti</code> command or install aliases so existing scripts can call <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, and <code>cpack</code>.</p>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Install Wefti with the release script, Homebrew (<code>brew install wefti/tap/wefti</code>), Scoop, or Nix. Prebuilt v0.3.0 binaries cover macOS, Linux, and Windows on x86_64 and ARM64. The release installer can also add <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> aliases.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -373,6 +375,16 @@ jobs:
       </details>
       </div>
     </section>
+
+    <section class="guide-section related-guides" aria-label="Related guides">
+      <h2>Related guides</h2>
+      <div class="guide-cards">
+        <a class="card guide-card" href="./migrate-from-cmake.html"><h3>Migrate from CMake</h3><p>Switch without a rewrite of CMakeLists.txt.</p></a>
+        <a class="card guide-card" href="./cmake-ci-cache.html"><h3>Cache configure in CI</h3><p>Move the probe cache between runners and lock FetchContent.</p></a>
+        <a class="card guide-card" href="./cmake-lsp.html"><h3>CMake language server</h3><p>Set up wefti-lsp in your editor.</p></a>
+        <a class="card guide-card" href="./better-cmake.html"><h3>Better CMake</h3><p>Explain, lint, format, and graph your build.</p></a>
+      </div>
+    </section>
   </main>
 
   <footer class="footer">
@@ -390,12 +402,17 @@ jobs:
         <a href="./best-cmake-alternative.html">Best CMake alternative</a>
         <a href="./cmake-vs-wefti.html">Compare</a>
         <a href="./cmake-lsp.html">CMake LSP</a>
+        <a href="./cmake-linter-formatter.html">CMake linter &amp; formatter</a>
+        <a href="./debug-cmake.html">Debug CMake</a>
+        <a href="./cmake-ci-cache.html">CI cache</a>
+        <a href="./migrate-from-cmake.html">Migrate from CMake</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
         <a href="./llms.txt">LLMs.txt</a>
         <a href="./llms-full.txt">LLMs full</a>
+        <a href="./data/facts.json">Facts JSON</a>
         <a href="./feed.xml">Atom feed</a>
         <a href="https://github.com/wefti/wefti">GitHub</a>
         <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>

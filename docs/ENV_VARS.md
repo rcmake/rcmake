@@ -21,7 +21,7 @@
 | `WEFTI_CACHE_DIR` | Override the shared storage root for the probe cache and FetchContent. Relative paths resolve from the invocation directory, and an empty value uses the OS cache directory. |
 | `WEFTI_PROBE_CACHE_DIR` | Override the probe storage root separately from `WEFTI_CACHE_DIR`. Relative paths resolve from the invocation directory. |
 | `WEFTI_CACHE_MAX_SIZE` | Set the shared store size limit in bytes (default 2 GiB). The Git mirror cache has its own cap. |
-| `WEFTI_PROBE_JOBS` | Request a positive integer number of concurrent probe jobs including the foreground job (`1` runs serially). Defaults to the smaller of 4 and logical CPUs, capped at logical CPUs, 32, and available memory (reserving 2 GiB for configure plus 1 GiB per job, or 1 job if RAM size is unknown). |
+| `WEFTI_PROBE_JOBS` | Request a positive integer number of concurrent probe jobs including the foreground job (`1` runs serially). Defaults to the smaller of 16 and logical CPUs, capped at logical CPUs, 32, and available memory (reserving 2 GiB for configure plus 1 GiB per job, or 1 job if RAM size is unknown). |
 | `WEFTI_NO_INCREMENTAL` | Set to `1` to disable incremental configure replay. |
 | `WEFTI_REPLAY_SETUP` | Set to `0` to disable incremental replay when toolchain files, configure presets, `-C` scripts, or `PreLoad.cmake` are active. By default (`0.2.0` and later), setup checkpoints allow sound replay with those inputs. |
 | `WEFTI_SKIP_GENERATION` | Set to `0` to always run the full Ninja generation. By default, a native warm configure skips the generation when its inputs did not change. See [Ninja generation skip](CACHING.md#ninja-generation-skip). |

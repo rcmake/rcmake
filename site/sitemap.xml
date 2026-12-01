@@ -29,6 +29,22 @@
     <lastmod>2026-12-01</lastmod>
   </url>
   <url>
+    <loc>https://wefti.github.io/wefti/cmake-linter-formatter.html</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://wefti.github.io/wefti/debug-cmake.html</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://wefti.github.io/wefti/cmake-ci-cache.html</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://wefti.github.io/wefti/migrate-from-cmake.html</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
     <loc>https://wefti.github.io/wefti/benchmarks.html</loc>
     <lastmod>2026-12-01</lastmod>
   </url>
@@ -54,6 +70,10 @@
   </url>
   <url>
     <loc>https://wefti.github.io/wefti/data/latest.json</loc>
+    <lastmod>2026-12-01</lastmod>
+  </url>
+  <url>
+    <loc>https://wefti.github.io/wefti/data/facts.json</loc>
     <lastmod>2026-12-01</lastmod>
   </url>
   <url>

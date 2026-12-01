@@ -11,6 +11,7 @@
   <link rel="canonical" href="https://wefti.github.io/wefti/playground.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
   <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
@@ -76,6 +77,52 @@
               "position": 2,
               "name": "Playground",
               "item": "https://wefti.github.io/wefti/playground.html"
+            }
+          ]
+        },
+        {
+          "@type": "FAQPage",
+          "@id": "https://wefti.github.io/wefti/playground.html#faq",
+          "mainEntity": [
+            {
+              "@type": "Question",
+              "name": "Can I run CMake online in a browser?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Yes. The Wefti playground runs a CMake 4.5.1 compatible configure engine in WebAssembly. It generates Ninja or Ninja Multi-Config files and shows targets, diagnostics, and wefti explain results."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Does the playground upload my CMake files to a server?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "No. The wasm32-wasip1 module runs configure on an in-memory PureHost in your browser. A share link stores your edits in the URL fragment, so anyone who has the link can read them."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Does the playground compile C or C++ code?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "No. It runs configure and generation only. It does not run a compiler, a linker, or Ninja. Use a local installation to build your project."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Which examples are built into the playground?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "There are five examples: hello-cpp20, library-export, genex, presets-v13, and policy-block. You can edit the files in each example and run configure again."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Can I test a CMake error in the playground?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Yes. Add an invalid command or a syntax error to an example and select Run. The Diagnostics tab shows the messages from the configure engine."
+              }
             }
           ]
         }
@@ -235,18 +282,79 @@
         <a href="./best-cmake-alternative.html">Best CMake alternative</a>
         <a href="./cmake-vs-wefti.html">Compare</a>
         <a href="./cmake-lsp.html">CMake LSP</a>
+        <a href="./cmake-linter-formatter.html">CMake linter &amp; formatter</a>
+        <a href="./debug-cmake.html">Debug CMake</a>
+        <a href="./cmake-ci-cache.html">CI cache</a>
+        <a href="./migrate-from-cmake.html">Migrate from CMake</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
         <a href="./llms.txt">LLMs.txt</a>
         <a href="./llms-full.txt">LLMs full</a>
+        <a href="./data/facts.json">Facts JSON</a>
         <a href="./feed.xml">Atom feed</a>
         <a href="https://github.com/wefti/wefti">GitHub</a>
         <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>
       </nav>
     </footer>
   </main>
+
+  <aside class="container guide playground-guide" aria-label="Playground guide">
+    <section class="guide-section" id="examples-guide">
+      <h2>Built-in browser examples</h2>
+      <p>The playground runs the Wefti configure engine as a <code>wasm32-wasip1</code> WebAssembly module on <code>PureHost</code>, an in-memory file system. Your files stay in your browser and are not uploaded to a server. It generates build files but does not compile code.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Playground examples">
+      <table class="guide-table">
+        <caption>Playground examples</caption>
+        <thead><tr><th scope="col">Example</th><th scope="col">What it shows</th></tr></thead>
+        <tbody>
+        <tr><th scope="row"><a href="./playground.html?example=hello-cpp20"><code>hello-cpp20</code></a></th><td>A C++20 executable with compile features, warnings, and definitions.</td></tr>
+        <tr><th scope="row"><a href="./playground.html?example=library-export"><code>library-export</code></a></th><td>A static library with a header file set, an install export, and a consumer.</td></tr>
+        <tr><th scope="row"><a href="./playground.html?example=genex"><code>genex</code></a></th><td>Nested generator expressions for build interface, configuration, and compiler.</td></tr>
+        <tr><th scope="row"><a href="./playground.html?example=presets-v13"><code>presets-v13</code></a></th><td>Inherited CMake Presets with Ninja Multi-Config.</td></tr>
+        <tr><th scope="row"><a href="./playground.html?example=policy-block"><code>policy-block</code></a></th><td>Variable and policy scopes with <code>block()</code>.</td></tr>
+        </tbody>
+      </table>
+      </div>
+    </section>
+
+    <section id="faq" class="guide-section">
+      <h2>Frequently asked questions</h2>
+      <div class="faq-list">
+      <details class="faq-item">
+        <summary>Can I run CMake online in a browser?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes. The Wefti playground runs a CMake 4.5.1 compatible configure engine in WebAssembly. It generates Ninja or Ninja Multi-Config files and shows targets, diagnostics, and <code>wefti explain</code> results.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Does the playground upload my CMake files to a server?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>No. The <code>wasm32-wasip1</code> module runs configure on an in-memory <code>PureHost</code> in your browser. A share link stores your edits in the URL fragment, so anyone who has the link can read them.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Does the playground compile C or C++ code?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>No. It runs configure and generation only. It does not run a compiler, a linker, or Ninja. Use a local installation to build your project.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Which examples are built into the playground?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>There are five examples: <code>hello-cpp20</code>, <code>library-export</code>, <code>genex</code>, <code>presets-v13</code>, and <code>policy-block</code>. You can edit the files in each example and run configure again.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Can I test a CMake error in the playground?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes. Add an invalid command or a syntax error to an example and select Run. The Diagnostics tab shows the messages from the configure engine.</p></div></div>
+      </details>
+      </div>
+    </section>
+
+    <section class="guide-section related-guides" aria-label="Related guides">
+      <h2>Related guides</h2>
+      <div class="guide-cards">
+        <a class="card guide-card" href="./debug-cmake.html"><h3>Debug CMake</h3><p>Trace flags, graph targets, compare build trees, and set breakpoints.</p></a>
+        <a class="card guide-card" href="./install.html"><h3>Install Wefti</h3><p>Packages for macOS, Linux, and Windows.</p></a>
+        <a class="card guide-card" href="./migrate-from-cmake.html"><h3>Migrate from CMake</h3><p>Switch without a rewrite of CMakeLists.txt.</p></a>
+        <a class="card guide-card" href="./better-cmake.html"><h3>Better CMake</h3><p>Explain, lint, format, and graph your build.</p></a>
+      </div>
+    </section>
+  </aside>
 
   <script type="module" src="./playground.js"></script>
 </body>

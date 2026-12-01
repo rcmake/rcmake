@@ -81,3 +81,4 @@ Sitemap: https://wefti.github.io/wefti/sitemap.xml
 # https://wefti.github.io/wefti/llms.txt
 # https://wefti.github.io/wefti/llms-full.txt
 # https://wefti.github.io/wefti/feed.xml
+# https://wefti.github.io/wefti/data/facts.json

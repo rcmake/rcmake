@@ -19,6 +19,15 @@
   <a href="https://wefti.github.io/wefti/llms.txt">LLMs.txt</a>
 </p>
 
+<p align="center">
+  Guides:
+  <a href="https://wefti.github.io/wefti/cmake-linter-formatter.html">CMake Linter and Formatter</a> ·
+  <a href="https://wefti.github.io/wefti/debug-cmake.html">Debug CMake</a> ·
+  <a href="https://wefti.github.io/wefti/cmake-ci-cache.html">CI Cache</a> ·
+  <a href="https://wefti.github.io/wefti/migrate-from-cmake.html">Migrate from CMake</a> ·
+  <a href="https://wefti.github.io/wefti/data/facts.json">Facts JSON</a>
+</p>
+
 # Wefti
 
 **Wefti** (`wefti`, pronounced **WEF-tee**, `/ˈwɛfti/`) is a better, faster drop-in replacement for CMake 4.5.1 in safe Rust. It contains no copied or translated CMake C++ source code, and the core engine never calls an upstream `cmake` binary at runtime. One multi-call binary provides `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, and the `wefti-lsp` language server, while an isolated sibling binary (`wefti-verify`) runs explicit side-by-side parity checks when you ask for `wefti verify`. It reads existing `CMakeLists.txt` files, Presets v13, and caches without rewriting your project, writes compatible `Ninja`, `Unix Makefiles`, `NMake Makefiles`, `Xcode`, and `Visual Studio` build trees, works with `vcpkg` and Conan, and adds opt-in native tools (`wefti explain`, `wefti lint --fix`, `wefti fmt`, `wefti unused`, `wefti graph`, `wefti diff-config`, `wefti doctor`, shared probe cache, and incremental configure replay).

@@ -1150,6 +1150,28 @@ body.is-resizing { user-select: none; -webkit-user-select: none; cursor: col-res
   border-radius: var(--r-sm);
   background: var(--accent-soft);
 }
+.direct-answer {
+  margin: 22px 0 0;
+  padding: 16px 20px;
+  border: 1px solid var(--line-2);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: var(--r-md);
+  background: var(--s1);
+  max-width: 76ch;
+}
+.direct-answer p {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+.direct-answer p + p { margin-top: 8px; }
+.playground-guide { padding-bottom: 64px; }
+.related-guides {
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+}
+.related-guides h2 { margin-bottom: 14px; }
 .guide-code, .guide-table-wrap {
   margin: 16px 0 24px;
   overflow: auto;

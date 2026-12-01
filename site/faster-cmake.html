@@ -11,6 +11,7 @@
   <link rel="canonical" href="https://wefti.github.io/wefti/faster-cmake.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
   <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
@@ -48,7 +49,25 @@
             "name": "Wefti",
             "url": "https://github.com/wefti/wefti"
           },
-          "image": "https://wefti.github.io/wefti/assets/og-card.png"
+          "image": "https://wefti.github.io/wefti/assets/og-card.png",
+          "publisher": {
+            "@id": "https://wefti.github.io/wefti/#organization"
+          },
+          "isPartOf": {
+            "@id": "https://wefti.github.io/wefti/#website"
+          },
+          "mentions": [
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            }
+          ],
+          "speakable": {
+            "@type": "SpeakableSpecification",
+            "cssSelector": [
+              "h1",
+              ".direct-answer"
+            ]
+          }
         },
         {
           "@type": "HowTo",
@@ -135,7 +154,7 @@
               "name": "Does Wefti run compiler checks in parallel?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Yes. In native mode, Wefti runs up to four independent literal compile probes at once. Set WEFTI_PROBE_JOBS to change the limit. try_run and execute_process do not run in parallel."
+                "text": "Yes. In native mode, Wefti runs up to 16 independent literal compile probes at once by default, capped by CPU count and available memory. Set WEFTI_PROBE_JOBS to change the limit up to 32. try_run and execute_process do not run in parallel."
               }
             },
             {
@@ -198,6 +217,7 @@
     <header class="guide-head">
       <h1>How to speed up CMake configure</h1>
       <p>Use <code>wefti</code> in native mode to reuse verified compiler checks across build directories. The synthetic warm-probe test ran 7.65x as fast as CMake 4.5.1. Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM, the geometric mean speedups were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit.</p>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>To speed up CMake configure without a rewrite, run the native <code>wefti</code> command. It runs eligible compiler probes in parallel, reuses a SHA-256 verified probe cache, replays unchanged directories, and can skip unchanged Ninja generation. In v0.3.0, the five large-project geometric means were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -205,7 +225,7 @@
     <section class="guide-section">
       <h2>What takes time during configure</h2>
       <p>When you create a build directory, CMake runs compiler and linker checks such as <code>try_compile()</code>. These checks can run in sequence and repeat for each new directory. When CMake configures an existing tree, it can reuse results in <code>CMakeCache.txt</code>, but it still evaluates the directory scripts.</p>
-      <p>The wefti evaluator runs in Rust. In native mode it stores eligible probe results by content and checks recorded inputs with SHA-256, including the compiler binary. It can run up to four independent literal compile probes at once. After a leaf edit, it can replay unchanged directory results. With a <code>vcpkg</code> toolchain or a preset, it still runs setup and checks that setup inputs and state match before using replay.</p>
+      <p>The wefti evaluator runs in Rust. In native mode it stores eligible probe results by content and checks recorded inputs with SHA-256, including the compiler binary. It runs up to 16 independent literal compile probes at once by default, capped by CPU count and available memory. After a leaf edit, it can replay unchanged directory results. With a <code>vcpkg</code> toolchain or a preset, it still runs setup and checks that setup inputs and state match before using replay.</p>
     </section>
 
     <section class="guide-section" id="speed-features">
@@ -306,12 +326,22 @@ wefti -S . -B build -G Ninja</code></pre>
       </details>
       <details class="faq-item">
         <summary>Does Wefti run compiler checks in parallel?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Yes. In native mode, Wefti runs up to four independent literal compile probes at once. Set <code>WEFTI_PROBE_JOBS</code> to change the limit. <code>try_run</code> and <code>execute_process</code> do not run in parallel.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes. In native mode, Wefti runs up to 16 independent literal compile probes at once by default, capped by CPU count and available memory. Set <code>WEFTI_PROBE_JOBS</code> to change the limit up to 32. <code>try_run</code> and <code>execute_process</code> do not run in parallel.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Can Wefti skip Ninja generation when nothing changed?</summary>
         <div class="faq-answer"><div class="faq-inner"><p>Yes. From version 0.3.0, native mode records the inputs of a Ninja generation. A later configure skips generation when the configure state and the recorded files still match. Set <code>WEFTI_SKIP_GENERATION=0</code> to turn the skip off.</p></div></div>
       </details>
+      </div>
+    </section>
+
+    <section class="guide-section related-guides" aria-label="Related guides">
+      <h2>Related guides</h2>
+      <div class="guide-cards">
+        <a class="card guide-card" href="./cmake-ci-cache.html"><h3>Cache configure in CI</h3><p>Move the probe cache between runners and lock FetchContent.</p></a>
+        <a class="card guide-card" href="./benchmarks.html"><h3>Benchmarks</h3><p>Wall time and peak memory for every workload.</p></a>
+        <a class="card guide-card" href="./migrate-from-cmake.html"><h3>Migrate from CMake</h3><p>Switch without a rewrite of CMakeLists.txt.</p></a>
+        <a class="card guide-card" href="./debug-cmake.html"><h3>Debug CMake</h3><p>Trace flags, graph targets, compare build trees, and set breakpoints.</p></a>
       </div>
     </section>
   </main>
@@ -331,12 +361,17 @@ wefti -S . -B build -G Ninja</code></pre>
         <a href="./best-cmake-alternative.html">Best CMake alternative</a>
         <a href="./cmake-vs-wefti.html">Compare</a>
         <a href="./cmake-lsp.html">CMake LSP</a>
+        <a href="./cmake-linter-formatter.html">CMake linter &amp; formatter</a>
+        <a href="./debug-cmake.html">Debug CMake</a>
+        <a href="./cmake-ci-cache.html">CI cache</a>
+        <a href="./migrate-from-cmake.html">Migrate from CMake</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
         <a href="./llms.txt">LLMs.txt</a>
         <a href="./llms-full.txt">LLMs full</a>
+        <a href="./data/facts.json">Facts JSON</a>
         <a href="./feed.xml">Atom feed</a>
         <a href="https://github.com/wefti/wefti">GitHub</a>
         <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>

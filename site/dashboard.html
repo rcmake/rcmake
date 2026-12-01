@@ -11,6 +11,7 @@
   <link rel="canonical" href="https://wefti.github.io/wefti/dashboard.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
   <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
@@ -84,6 +85,44 @@
               "position": 2,
               "name": "Compatibility report",
               "item": "https://wefti.github.io/wefti/dashboard.html"
+            }
+          ]
+        },
+        {
+          "@type": "FAQPage",
+          "@id": "https://wefti.github.io/wefti/dashboard.html#faq",
+          "mainEntity": [
+            {
+              "@type": "Question",
+              "name": "Does Wefti pass the CMake RunCMake tests?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "In v0.3.0, Wefti passed 27,953 / 27,953 RunCMake cases across 1,099 / 1,099 suites on macOS, Linux, and Windows. The FindPkgConfig suite runs only on POSIX systems."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Is Wefti fully compatible with every CMake project?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Do not assume that. On the sealed holdout, 48 / 74 eligible repositories passed strict L1 parity (64.86%). Run wefti verify on your project before you switch."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Which vcpkg ports did the report check?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "The report inspected 2,621 ports across 64 / 64 shards. All 1,535 / 1,535 ports with an observed CMake configure matched. Ports without an observed CMake configure are not part of that score."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Where can I download the raw compatibility data?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Download data/latest.json for the release scorecard and data/facts.json for a compact summary of verified facts. Both files are on the Wefti website."
+              }
             }
           ]
         }
@@ -199,6 +238,46 @@
             <p><a href="./benchmarks.html">See all benchmark results and the test method</a>.</p>
           </section>
         </div>
+        <div class="guide">
+    <section class="guide-section" id="tracks-summary">
+      <h2>Six verified tracks in v0.3.0</h2>
+      <p>All comparisons use CMake 4.5.1 and the frozen Wefti commit <code>a39be3aecae6</code>, recorded on 2026-12-01.</p>
+      <h3>Upstream RunCMake on three operating systems</h3>
+      <p>Wefti passed 27,953 / 27,953 cases across 1,099 / 1,099 suites on macOS arm64, Linux x86_64, and Windows x86_64. RunCMake is the test suite that CMake uses to check its own commands and output.</p>
+      <h3>Large C++ projects</h3>
+      <p>10 / 10 large projects passed strict L1 and L2 parity. L1 compares configure output. L2 compares the commands from a Ninja dry run, which lists build commands without a build.</p>
+      <h3>vcpkg ports</h3>
+      <p>All 1,535 / 1,535 ports with an observed CMake configure matched. The run covered 64 shards and inspected 2,621 ports.</p>
+      <h3>Sealed holdout</h3>
+      <p>The holdout is a set of repositories that developers do not inspect. 48 / 74 eligible repositories passed strict L1 parity (64.86%). The other 26 had differences.</p>
+      <h3>Benchmarks</h3>
+      <p>Wefti was faster in 40 / 40 workloads, from 1.09x to 39.81x. The <a href="./benchmarks.html">benchmark report</a> lists each workload.</p>
+      <h3>Fuzz and WebAssembly checks</h3>
+      <p>14,000,000 seeded random inputs produced 0 failures. 6 / 6 WebAssembly and WASI (WebAssembly System Interface) checks passed.</p>
+    </section>
+
+    <section id="faq" class="guide-section">
+      <h2>Frequently asked questions</h2>
+      <div class="faq-list">
+      <details class="faq-item">
+        <summary>Does Wefti pass the CMake RunCMake tests?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>In v0.3.0, Wefti passed 27,953 / 27,953 RunCMake cases across 1,099 / 1,099 suites on macOS, Linux, and Windows. The <code>FindPkgConfig</code> suite runs only on POSIX systems.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Is Wefti fully compatible with every CMake project?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Do not assume that. On the sealed holdout, 48 / 74 eligible repositories passed strict L1 parity (64.86%). Run <code>wefti verify</code> on your project before you switch.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Which vcpkg ports did the report check?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>The report inspected 2,621 ports across 64 / 64 shards. All 1,535 / 1,535 ports with an observed CMake configure matched. Ports without an observed CMake configure are not part of that score.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Where can I download the raw compatibility data?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Download <code>data/latest.json</code> for the release scorecard and <code>data/facts.json</code> for a compact summary of verified facts. Both files are on the Wefti website.</p></div></div>
+      </details>
+      </div>
+    </section>
+        </div>
       </div>
     </div>
   </main>
@@ -218,12 +297,17 @@
         <a href="./best-cmake-alternative.html">Best CMake alternative</a>
         <a href="./cmake-vs-wefti.html">Compare</a>
         <a href="./cmake-lsp.html">CMake LSP</a>
+        <a href="./cmake-linter-formatter.html">CMake linter &amp; formatter</a>
+        <a href="./debug-cmake.html">Debug CMake</a>
+        <a href="./cmake-ci-cache.html">CI cache</a>
+        <a href="./migrate-from-cmake.html">Migrate from CMake</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
         <a href="./llms.txt">LLMs.txt</a>
         <a href="./llms-full.txt">LLMs full</a>
+        <a href="./data/facts.json">Facts JSON</a>
         <a href="./feed.xml">Atom feed</a>
         <a href="https://github.com/wefti/wefti">GitHub</a>
         <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>

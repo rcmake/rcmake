@@ -11,6 +11,7 @@
   <link rel="canonical" href="https://wefti.github.io/wefti/benchmarks.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
   <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
@@ -48,7 +49,25 @@
             "name": "Wefti",
             "url": "https://github.com/wefti/wefti"
           },
-          "image": "https://wefti.github.io/wefti/assets/og-card.png"
+          "image": "https://wefti.github.io/wefti/assets/og-card.png",
+          "publisher": {
+            "@id": "https://wefti.github.io/wefti/#organization"
+          },
+          "isPartOf": {
+            "@id": "https://wefti.github.io/wefti/#website"
+          },
+          "mentions": [
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            }
+          ],
+          "speakable": {
+            "@type": "SpeakableSpecification",
+            "cssSelector": [
+              "h1",
+              ".direct-answer"
+            ]
+          }
         },
         {
           "@type": "BreadcrumbList",
@@ -98,6 +117,52 @@
             }
           ],
           "dateModified": "2026-12-01"
+        },
+        {
+          "@type": "FAQPage",
+          "@id": "https://wefti.github.io/wefti/benchmarks.html#faq",
+          "mainEntity": [
+            {
+              "@type": "Question",
+              "name": "Is Wefti faster than CMake 4.5.1?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Yes, in the measured workloads. Wefti v0.3.0 was faster in 40 / 40 workloads, with speedups of 1.09x to 39.81x on an Apple M1 with 16 GiB of memory. Your result depends on the project and toolchain."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How fast is Wefti on LLVM, OpenCV, Qt, DuckDB, and Protobuf?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Cold, warm probe cache, and leaf edit speedups were: LLVM 1.19x, 1.70x, and 1.17x. OpenCV 1.91x, 4.38x, and 3.35x. Qt Base 1.15x, 1.51x, and 2.51x. DuckDB 1.60x, 2.29x, and 5.66x. Protobuf 1.09x, 1.88x, and 1.90x."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How does Wefti memory usage compare to CMake?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Peak resident memory was lower with Wefti in 26 of the 40 workloads, equal in 3, and higher in 11. The largest peak was 320.44 MiB for Wefti and 391.27 MiB for CMake, both on LLVM. In the cold 500-target test, Wefti used more memory: 138.40 MiB against 115.20 MiB."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Why is the 500-target warm configure 39.81x faster?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "This test configures an unchanged 500-target build tree again. Wefti took 60.18 ms and CMake took 2395.64 ms. Version 0.3.0 added the Ninja generation skip to native mode, which applies when the recorded inputs are unchanged. The same workload measured 2.65x in v0.2.2. Do not expect this result after an edit."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How do I reproduce the v0.3.0 benchmarks locally?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Check out commit a39be3aecae6 and set up the compiler, Ninja, and CMake 4.5.1 as the build write-up describes. Run source env/env.sh, build with scripts/stage.sh, then run scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants."
+              }
+            }
+          ]
         }
       ]
     }
@@ -149,6 +214,7 @@
     <header class="guide-head">
       <h1>Wefti and CMake 4.5.1 benchmark results</h1>
       <p>Wefti v0.3.0 ran faster than CMake 4.5.1 in all 40 measured workloads, with speedups of 1.09x to 39.81x. The highest result was for <code>configure 500 targets (warm)</code>. Across the five large C++ projects the geometric means were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit.</p>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Wefti v0.3.0 was faster than CMake 4.5.1 in all 40 measured workloads, from 1.09x to 39.81x, on an Apple M1 with 16 GiB of memory. Across five large C++ projects, the geometric means were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit. Results depend on the project, so measure your own build.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -242,6 +308,41 @@ scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane b
     </div>
       <p>See <a href="./faster-cmake.html">how to reuse the probe cache</a> in your own build.</p>
     </section>
+    <section id="faq" class="guide-section">
+      <h2>Frequently asked questions</h2>
+      <div class="faq-list">
+      <details class="faq-item">
+        <summary>Is Wefti faster than CMake 4.5.1?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes, in the measured workloads. Wefti v0.3.0 was faster in 40 / 40 workloads, with speedups of 1.09x to 39.81x on an Apple M1 with 16 GiB of memory. Your result depends on the project and toolchain.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How fast is Wefti on LLVM, OpenCV, Qt, DuckDB, and Protobuf?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Cold, warm probe cache, and leaf edit speedups were: LLVM 1.19x, 1.70x, and 1.17x. OpenCV 1.91x, 4.38x, and 3.35x. Qt Base 1.15x, 1.51x, and 2.51x. DuckDB 1.60x, 2.29x, and 5.66x. Protobuf 1.09x, 1.88x, and 1.90x.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How does Wefti memory usage compare to CMake?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Peak resident memory was lower with Wefti in 26 of the 40 workloads, equal in 3, and higher in 11. The largest peak was 320.44 MiB for Wefti and 391.27 MiB for CMake, both on LLVM. In the cold 500-target test, Wefti used more memory: 138.40 MiB against 115.20 MiB.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Why is the 500-target warm configure 39.81x faster?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>This test configures an unchanged 500-target build tree again. Wefti took 60.18 ms and CMake took 2395.64 ms. Version 0.3.0 added the Ninja generation skip to native mode, which applies when the recorded inputs are unchanged. The same workload measured 2.65x in v0.2.2. Do not expect this result after an edit.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How do I reproduce the v0.3.0 benchmarks locally?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Check out commit <code>a39be3aecae6</code> and set up the compiler, Ninja, and CMake 4.5.1 as the build write-up describes. Run <code>source env/env.sh</code>, build with <code>scripts/stage.sh</code>, then run <code>scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants</code>.</p></div></div>
+      </details>
+      </div>
+    </section>
+
+    <section class="guide-section related-guides" aria-label="Related guides">
+      <h2>Related guides</h2>
+      <div class="guide-cards">
+        <a class="card guide-card" href="./faster-cmake.html"><h3>Faster CMake</h3><p>Reuse compiler checks in local builds and CI.</p></a>
+        <a class="card guide-card" href="./cmake-ci-cache.html"><h3>Cache configure in CI</h3><p>Move the probe cache between runners and lock FetchContent.</p></a>
+        <a class="card guide-card" href="./dashboard.html"><h3>Compatibility report</h3><p>Test results against CMake 4.5.1.</p></a>
+        <a class="card guide-card" href="./migrate-from-cmake.html"><h3>Migrate from CMake</h3><p>Switch without a rewrite of CMakeLists.txt.</p></a>
+      </div>
+    </section>
   </main>
 
   <footer class="footer">
@@ -259,12 +360,17 @@ scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane b
         <a href="./best-cmake-alternative.html">Best CMake alternative</a>
         <a href="./cmake-vs-wefti.html">Compare</a>
         <a href="./cmake-lsp.html">CMake LSP</a>
+        <a href="./cmake-linter-formatter.html">CMake linter &amp; formatter</a>
+        <a href="./debug-cmake.html">Debug CMake</a>
+        <a href="./cmake-ci-cache.html">CI cache</a>
+        <a href="./migrate-from-cmake.html">Migrate from CMake</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
         <a href="./llms.txt">LLMs.txt</a>
         <a href="./llms-full.txt">LLMs full</a>
+        <a href="./data/facts.json">Facts JSON</a>
         <a href="./feed.xml">Atom feed</a>
         <a href="https://github.com/wefti/wefti">GitHub</a>
         <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>

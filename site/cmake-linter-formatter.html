@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CMake Linter and Formatter in Rust: wefti lint --fix, wefti fmt, and wefti unused</title>
+  <meta name="description" content="Format and lint CMake with one Rust binary. wefti fmt verifies the syntax tree before it writes, and wefti lint --fix fixes findings of 12 rules.">
+  <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
+  <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
+  <link rel="canonical" href="https://wefti.github.io/wefti/cmake-linter-formatter.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <meta property="og:site_name" content="wefti">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="CMake Linter and Formatter in Rust: wefti lint --fix, wefti fmt, and wefti unused">
+  <meta property="og:description" content="Format and lint CMake with one Rust binary. wefti fmt verifies the syntax tree before it writes, and wefti lint --fix fixes findings of 12 rules.">
+  <meta property="og:url" content="https://wefti.github.io/wefti/cmake-linter-formatter.html">
+  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="CMake Linter and Formatter in Rust: wefti lint --fix, wefti fmt, and wefti unused">
+  <meta name="twitter:description" content="Format and lint CMake with one Rust binary. wefti fmt verifies the syntax tree before it writes, and wefti lint --fix fixes findings of 12 rules.">
+  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "@id": "https://wefti.github.io/wefti/cmake-linter-formatter.html#article",
+          "url": "https://wefti.github.io/wefti/cmake-linter-formatter.html",
+          "headline": "CMake Linter and Formatter in Rust: wefti lint --fix, wefti fmt, and wefti unused",
+          "description": "Format and lint CMake with one Rust binary. wefti fmt verifies the syntax tree before it writes, and wefti lint --fix fixes findings of 12 rules.",
+          "datePublished": "2026-12-01",
+          "dateModified": "2026-12-01",
+          "inLanguage": "en",
+          "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-linter-formatter.html",
+          "author": {
+            "@type": "Organization",
+            "name": "Wefti",
+            "url": "https://github.com/wefti/wefti"
+          },
+          "publisher": {
+            "@id": "https://wefti.github.io/wefti/#organization"
+          },
+          "isPartOf": {
+            "@id": "https://wefti.github.io/wefti/#website"
+          },
+          "mentions": [
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            }
+          ],
+          "image": "https://wefti.github.io/wefti/assets/og-card.png",
+          "about": [
+            "CMake",
+            "CMake linter",
+            "CMake formatter",
+            "SARIF",
+            "Static analysis"
+          ],
+          "speakable": {
+            "@type": "SpeakableSpecification",
+            "cssSelector": [
+              "h1",
+              ".direct-answer"
+            ]
+          }
+        },
+        {
+          "@type": "HowTo",
+          "@id": "https://wefti.github.io/wefti/cmake-linter-formatter.html#how-to",
+          "url": "https://wefti.github.io/wefti/cmake-linter-formatter.html#how-to",
+          "name": "How to format, lint, and check a CMake project",
+          "description": "Use wefti fmt, wefti lint, and wefti unused to clean the listfiles of a CMake project and keep them clean in CI.",
+          "step": [
+            {
+              "@type": "HowToStep",
+              "name": "Add a .wefti.toml file",
+              "text": "Put .wefti.toml in the project root. Set the [fmt] options and the exclude patterns for vendored code.",
+              "url": "https://wefti.github.io/wefti/cmake-linter-formatter.html#add-config"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Format the listfiles",
+              "text": "Run wefti fmt --diff to preview the changes. Then run wefti fmt to write them.",
+              "url": "https://wefti.github.io/wefti/cmake-linter-formatter.html#run-fmt"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Fix lint findings",
+              "text": "Run wefti lint --diff --unsafe-fixes to review all fixes. Run wefti lint --fix to apply the safe fixes.",
+              "url": "https://wefti.github.io/wefti/cmake-linter-formatter.html#run-lint-fix"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Find unused dependencies",
+              "text": "Configure the project. Then run wefti unused to find unused packages, duplicate links, and unused variables.",
+              "url": "https://wefti.github.io/wefti/cmake-linter-formatter.html#run-unused"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Add the checks to CI",
+              "text": "Run wefti fmt --check, wefti lint --deny-warnings --sarif, and wefti unused --deny --sarif in CI. Upload the SARIF files to code scanning.",
+              "url": "https://wefti.github.io/wefti/cmake-linter-formatter.html#gate-ci"
+            }
+          ]
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            {
+              "@type": "ListItem",
+              "position": 1,
+              "name": "Overview",
+              "item": "https://wefti.github.io/wefti/"
+            },
+            {
+              "@type": "ListItem",
+              "position": 2,
+              "name": "CMake linter and formatter",
+              "item": "https://wefti.github.io/wefti/cmake-linter-formatter.html"
+            }
+          ]
+        },
+        {
+          "@type": "FAQPage",
+          "@id": "https://wefti.github.io/wefti/cmake-linter-formatter.html#faq",
+          "mainEntity": [
+            {
+              "@type": "Question",
+              "name": "Is there a CMake linter that fixes problems automatically?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Yes. wefti lint checks CMakeLists.txt and *.cmake files against 12 rules. wefti lint --fix applies the safe fixes, and --unsafe-fixes also applies fixes that can change configure behavior. Use --diff to review the fixes before you write them."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Which CMake formatter does not change build behavior?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "wefti fmt changes only whitespace and the optional case of ASCII command names. Before it writes a file, a verifier confirms that the syntax tree is equivalent, protected tokens are unchanged, and comments stay attached. If a check fails, the file stays the same."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How do I check CMake formatting in CI?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Run wefti fmt --check. The command exits with code 1 when a file needs formatting and writes no files. Use wefti fmt --diff to print the changes as a unified diff."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How is wefti lint different from cmake-lint and gersemi?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "cmake-lint reports findings without fixes, and gersemi is a formatter only. wefti lint applies safe and unsafe fixes, writes SARIF 2.1.0 for code scanning, and shares one engine with wefti fmt and wefti-lsp. This page does not compare speed."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How do I disable a wefti lint rule?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Add the rule ID to disable in the [lint] table of .wefti.toml to turn it off for the project. To suppress one rule on one command, write # wefti-lint: disable=<rule> on the line before the command. Use [lint.severity] to change a severity."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How do I find unused find_package calls in CMake?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Run wefti unused -B build. It reports packages that find_package() found but the project does not use, duplicate links, and empty INTERFACE links. Add --only vars for unused variables, --deny to fail CI, or --sarif for code scanning."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  </script>
+  <script>
+    document.documentElement.classList.add("js");
+    try {
+      const saved = localStorage.getItem("wefti-theme");
+      const fallback = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.dataset.theme = saved === "light" || saved === "dark" ? saved : fallback;
+    } catch (_) {}
+  </script>
+</head>
+<body>
+  <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
+    <symbol id="i-sun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.5"/><path d="M10 2.5v1.5M10 16v1.5M2.5 10H4M16 10h1.5M4.7 4.7l1 1M14.3 14.3l1 1M4.7 15.3l1-1M14.3 5.7l1-1"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 20 20"><path d="M15.5 12.5A6.5 6.5 0 0 1 7.5 4.5a6.5 6.5 0 1 0 8 8z"/></symbol>
+  </svg>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <header class="topbar guide-topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="wefti home">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="22" height="22">
+        <img class="mark-light" src="./assets/wefti-mark.svg" alt="" width="22" height="22">
+        <span>wefti</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a class="opt-overview" href="./">Overview</a>
+        <a href="./#guides">Guides</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+      </nav>
+      <div class="topbar-actions">
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme" data-test="theme-toggle">
+          <span class="theme-knob" aria-hidden="true"></span>
+          <svg class="i theme-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+          <svg class="i theme-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container guide">
+    <nav class="guide-crumb" aria-label="Breadcrumb">
+      <a href="./">Overview</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">CMake linter and formatter</span>
+    </nav>
+    <header class="guide-head">
+      <h1>CMake linter and formatter</h1>
+      <p>wefti includes a lossless CMake formatter, a linter with automatic fixes, and an unused dependency checker. All three run from the <code>wefti</code> command and read one <code>.wefti.toml</code> file. Your <code>CMakeLists.txt</code> files stay valid for CMake 4.5.1.</p>
+      <div class="direct-answer" role="region" aria-label="Direct answer">
+        <p>Run <code>wefti fmt</code> to format <code>CMakeLists.txt</code> and <code>*.cmake</code> files, and <code>wefti lint --fix</code> to apply safe fixes for the 12 built-in lint rules. Run <code>wefti unused -B build</code> to find unused <code>find_package()</code> calls and duplicate links. In CI, use <code>wefti fmt --check</code>, <code>wefti lint --deny-warnings --sarif</code>, and <code>wefti unused --deny --sarif</code>.</p>
+      </div>
+    </header>
+    <noscript>
+      <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
+    </noscript>
+
+    <section class="guide-section" id="formatter">
+      <h2>How does wefti fmt format CMake files?</h2>
+      <p><code>wefti fmt</code> changes only whitespace and, if you select it, the case of ASCII command names. Before it writes a file, an independent verifier confirms three things: the syntax tree is equivalent, the protected tokens are unchanged, and each comment stays attached to the same code. If one check fails, the file stays as it was.</p>
+      <p>The formatter reads <code>CMakeLists.txt</code> and <code>*.cmake</code> files. Recursive discovery skips <code>.git</code>, <code>CMakeFiles</code>, <code>Testing</code>, nested build trees, AppleDouble <code>._*</code> files, symbolic links, and the <code>exclude</code> patterns of the project. In-place formatting does not overwrite a symbolic link that you give as an operand.</p>
+      <pre class="guide-code"><code>wefti fmt                         # format the project in place
+wefti fmt --check                 # exit 1 if a file needs formatting
+wefti fmt --diff                  # print unified diffs, write nothing
+wefti fmt --stdin --stdin-filepath cmake/deps.cmake &lt; cmake/deps.cmake</code></pre>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti fmt exit codes">
+      <table class="guide-table">
+        <caption>wefti fmt exit codes</caption>
+        <thead><tr><th scope="col">Exit code</th><th scope="col">Meaning</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">0</th><td>All files are formatted, or the formatter wrote them in place</td></tr>
+        <tr><th scope="row">1</th><td>One or more files need formatting (with <code>--check</code> or <code>--diff</code>)</td></tr>
+        <tr><th scope="row">2</th><td>Invalid command line, parse or configuration error, or I/O failure</td></tr>
+        </tbody>
+      </table>
+      </div>
+    </section>
+
+    <section class="guide-section" id="fmt-config">
+      <h2>Which .wefti.toml options control the formatter and linter?</h2>
+      <p><code>wefti fmt</code> and <code>wefti lint</code> read the nearest <code>.wefti.toml</code> file starting at the file's directory and walking up to the project root. The <code>[fmt]</code> table has four keys. An unknown key in any table is a configuration error, so a misspelled key does not fail silently.</p>
+      <pre class="guide-code"><code>exclude = [&quot;third_party/**&quot;, &quot;generated/*.cmake&quot;]
+
+[fmt]
+indent_width = 2        # 1 to 16, default 2
+line_width = 100        # 20 to 1000, default 100
+command_case = &quot;lower&quot;  # &quot;preserve&quot; (default), &quot;lower&quot;, or &quot;upper&quot;
+end_of_line = &quot;lf&quot;      # &quot;preserve&quot; (default), &quot;lf&quot;, or &quot;crlf&quot;
+
+[lint]
+disable = [&quot;directory-options&quot;]
+
+[lint.severity]
+glob-without-configure-depends = &quot;error&quot;
+old-policy = &quot;note&quot;</code></pre>
+      <p>The <code>wefti-lsp</code> language server reads the same file. It formats with the same engine and shows the same lint findings in your editor. <code>wefti fmt</code> and <code>wefti lint</code> ignore the <code>[lsp]</code> table.</p>
+    </section>
+
+    <section class="guide-section" id="lint-rules">
+      <h2>Which rules does wefti lint check?</h2>
+      <p><code>wefti lint</code> checks <code>CMakeLists.txt</code> and <code>*.cmake</code> files against 12 built-in rules. Nine rules are warnings and three are notes by default. Ten rules have an automatic fix. Run <code>wefti lint --list-rules</code> to print the rules with their default severities.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti lint rules">
+      <table class="guide-table">
+        <caption>The 12 wefti lint rules in version 0.3.0</caption>
+        <thead><tr><th scope="col">Rule ID</th><th scope="col">Default severity</th><th scope="col">What it finds</th><th scope="col">Automatic fix</th></tr></thead>
+        <tbody>
+        <tr><th scope="row"><code>undefined-variable</code></th><td>warning</td><td>A variable reference that is unset or probably misspelled</td><td>unsafe: rename to the close match</td></tr>
+        <tr><th scope="row"><code>glob-without-configure-depends</code></th><td>warning</td><td><code>file(GLOB)</code> or <code>file(GLOB_RECURSE)</code> for target sources without <code>CONFIGURE_DEPENDS</code></td><td>safe: add <code>CONFIGURE_DEPENDS</code></td></tr>
+        <tr><th scope="row"><code>single-config-condition</code></th><td>warning</td><td>A condition on <code>CMAKE_BUILD_TYPE</code> without a single-config generator guard</td><td>None</td></tr>
+        <tr><th scope="row"><code>unguarded-build-type</code></th><td>warning</td><td>An unconditional assignment or <code>FORCE</code> cache write that hides <code>CMAKE_BUILD_TYPE</code></td><td>unsafe: remove <code>FORCE</code></td></tr>
+        <tr><th scope="row"><code>directory-options</code></th><td>note</td><td><code>include_directories</code>, <code>link_libraries</code>, or <code>add_definitions</code> that affect all targets in scope</td><td>None</td></tr>
+        <tr><th scope="row"><code>obsolete-command</code></th><td>warning</td><td>Obsolete or removed commands and unsupported <code>cmake_minimum_required</code> versions</td><td>unsafe: replacement command or higher version</td></tr>
+        <tr><th scope="row"><code>old-policy</code></th><td>warning</td><td><code>cmake_policy(SET CMPnnnn OLD)</code></td><td>unsafe: set to <code>NEW</code></td></tr>
+        <tr><th scope="row"><code>fragile-if-expansion</code></th><td>warning</td><td>An unquoted expansion in <code>if()</code> or <code>elseif()</code> that breaks with empty or list values</td><td>safe (when <code>CMP0054</code> is <code>NEW</code> for supported operands): quote the operand</td></tr>
+        <tr><th scope="row"><code>legacy-block-end-args</code></th><td>warning</td><td>Arguments repeated in <code>else()</code>, <code>endif()</code>, <code>endforeach()</code>, <code>endwhile()</code>, <code>endfunction()</code>, or <code>endmacro()</code></td><td>safe: remove the arguments</td></tr>
+        <tr><th scope="row"><code>deprecated-link-scope</code></th><td>warning</td><td><code>LINK_PUBLIC</code> or <code>LINK_PRIVATE</code> in <code>target_link_libraries()</code> (<code>CMP0023</code>)</td><td>safe or unsafe: replace with <code>PUBLIC</code> or <code>PRIVATE</code></td></tr>
+        <tr><th scope="row"><code>redundant-fatal-error</code></th><td>note</td><td><code>FATAL_ERROR</code> in <code>cmake_minimum_required()</code>, which CMake ignores</td><td>safe: remove <code>FATAL_ERROR</code></td></tr>
+        <tr><th scope="row"><code>redundant-policy-pin</code></th><td>note</td><td><code>cmake_policy(SET CMPnnnn NEW)</code> for a policy that the policy version already sets to <code>NEW</code></td><td>safe: remove the command</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p class="guide-callout">The <code>deprecated-link-scope</code> fix is <code>safe</code> only when the linted files create the target, no call uses the plain signature for the target, no argument contains <code>$</code>, and no external include or macro is in scope. In all other cases the fix is <code>unsafe</code>.</p>
+    </section>
+
+    <section class="guide-section" id="autofix">
+      <h2>How do safe and unsafe fixes work?</h2>
+      <p>A <code>safe</code> fix keeps the configure behavior or removes a command that has no effect. An <code>unsafe</code> fix can change the configure behavior. <code>wefti lint --fix</code> applies only safe fixes. Add <code>--unsafe-fixes</code> to also apply unsafe fixes.</p>
+      <p>The linter applies each fix as a byte edit on the concrete syntax tree. Comments and formatting outside each edit stay the same.</p>
+      <pre class="guide-code"><code>wefti lint                        # report findings only
+wefti lint --fix                  # apply safe fixes in place, then report what remains
+wefti lint --fix --unsafe-fixes   # also apply unsafe fixes
+wefti lint --dry-run              # count the fixes, write nothing
+wefti lint --diff --unsafe-fixes  # print all fixes as a unified diff, write nothing
+wefti lint --deny-warnings --sarif &gt; wefti-lint.sarif</code></pre>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti lint flags">
+      <table class="guide-table">
+        <caption>wefti lint flags</caption>
+        <thead><tr><th scope="col">Flag</th><th scope="col">Effect</th><th scope="col">Limits</th></tr></thead>
+        <tbody>
+        <tr><th scope="row"><code>--fix</code></th><td>Write safe fixes, then report the remaining findings</td><td>Cannot combine with <code>--dry-run</code> or <code>--diff</code></td></tr>
+        <tr><th scope="row"><code>--unsafe-fixes</code></th><td>Also apply fixes that can change behavior</td><td>Needs <code>--fix</code>, <code>--dry-run</code>, or <code>--diff</code></td></tr>
+        <tr><th scope="row"><code>--dry-run</code></th><td>Count the fixes without writing files</td><td>Exit 1 when there is a fix to apply</td></tr>
+        <tr><th scope="row"><code>--diff</code></th><td>Print the fixes as a unified diff</td><td>Exit 1 when there is a fix to apply. Cannot combine with <code>--sarif</code></td></tr>
+        <tr><th scope="row"><code>--deny-warnings</code></th><td>Exit 1 on warnings as well as errors</td><td></td></tr>
+        <tr><th scope="row"><code>--sarif</code></th><td>Write SARIF 2.1.0 JSON to standard output</td><td>For GitHub code scanning and other SARIF readers</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>After the fixes, the command prints a summary, for example <code>Fixed 3 findings (3 safe, 0 unsafe) in 2 files; 1 remain.</code></p>
+      <p>To suppress one rule on one command, write <code># wefti-lint: disable=&lt;rule&gt;</code> on the line before the command, inside its parentheses, or at the end of its closing line. An unknown or malformed directive gives an <code>invalid-lint-directive</code> finding.</p>
+    </section>
+
+    <section class="guide-section" id="unused">
+      <h2>How do I find unused find_package calls and links?</h2>
+      <p>Run <code>wefti unused -B build</code>. The command configures the project again in memory and reports what the project declares but does not use. It writes no files to the build tree and starts no subprocesses.</p>
+      <pre class="guide-code"><code>wefti unused -B build
+wefti unused -B build --only vars
+wefti unused -B build --only packages,links,vars --deny
+wefti unused -B build --sarif &gt; wefti-unused.sarif</code></pre>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti unused categories">
+      <table class="guide-table">
+        <caption>wefti unused categories</caption>
+        <thead><tr><th scope="col">Group</th><th scope="col">Category ID</th><th scope="col">What it reports</th></tr></thead>
+        <tbody>
+        <tr><th scope="row"><code>packages</code></th><td><code>unused_package</code></td><td>A package that <code>find_package()</code> found but the project does not use</td></tr>
+        <tr><th scope="row"><code>packages</code></th><td><code>optional_not_found</code></td><td>An optional package that was not found (only with <code>--include-optional</code>)</td></tr>
+        <tr><th scope="row"><code>links</code></th><td><code>duplicate_link</code></td><td>A target that links the same target more than once</td></tr>
+        <tr><th scope="row"><code>links</code></th><td><code>empty_interface_link</code></td><td>A link to an in-tree <code>INTERFACE</code> library that has no usage requirements</td></tr>
+        <tr><th scope="row"><code>vars</code></th><td><code>unused_variable</code></td><td>A project-local variable that no code reads</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>The default groups are <code>packages,links</code>. The command reports a finding only when the recorded evaluation proves it. A reference in any project listfile, also in a branch that did not run, keeps the item out of the report. Use <code>--json</code> for one <code>wefti-unused-v1</code> report or <code>--sarif</code> for a SARIF 2.1.0 log. You cannot combine <code>--json</code> and <code>--sarif</code>.</p>
+      <p>The exit code is 0 when the analysis completes. It is 1 when the configure fails, or when <code>--deny</code> is set and there are findings. It is 2 for invalid arguments or a missing build or source directory.</p>
+    </section>
+
+    <section class="guide-section" id="compare">
+      <h2>How does wefti compare with cmake-format and gersemi?</h2>
+      <p>wefti combines a formatter, a linter with automatic fixes, and configure-aware checks in one native binary. <code>cmake-format</code> and <code>cmake-lint</code> (from the <code>cmakelang</code> package) and <code>gersemi</code> are Python tools that read listfiles without a configure step. The table shows only features. It does not compare speed, because this project has not measured these tools.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti, cmakelang, and gersemi features">
+      <table class="guide-table">
+        <caption>CMake formatter and linter features</caption>
+        <thead><tr><th scope="col">Feature</th><th scope="col">wefti 0.3.0</th><th scope="col">cmake-format and cmake-lint (cmakelang)</th><th scope="col">gersemi</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">Implementation</th><td>Rust, one native binary</td><td>Python package</td><td>Python package</td></tr>
+        <tr><th scope="row">Install</th><td>Release archive, Homebrew, Scoop, Nix, or WinGet (once accepted in winget-pkgs)</td><td><code>pip install cmakelang</code></td><td><code>pip install gersemi</code></td></tr>
+        <tr><th scope="row">Formatter</th><td><code>wefti fmt</code></td><td><code>cmake-format</code></td><td><code>gersemi</code></td></tr>
+        <tr><th scope="row">Formatter options</th><td>Four <code>[fmt]</code> keys</td><td>Many layout options</td><td>Few options</td></tr>
+        <tr><th scope="row">Linter</th><td><code>wefti lint</code>, 12 rules</td><td><code>cmake-lint</code></td><td>No</td></tr>
+        <tr><th scope="row">Automatic lint fixes</th><td><code>--fix</code> and <code>--unsafe-fixes</code></td><td>No</td><td>No linter</td></tr>
+        <tr><th scope="row">SARIF output</th><td><code>wefti lint</code> and <code>wefti unused</code></td><td>No</td><td>No</td></tr>
+        <tr><th scope="row">Configure-aware checks</th><td><code>wefti unused</code> and <code>wefti graph</code></td><td>No</td><td>No</td></tr>
+        <tr><th scope="row">Configuration file</th><td><code>.wefti.toml</code></td><td><code>.cmake-format.py</code>, <code>.yaml</code>, or <code>.json</code></td><td><code>.gersemirc</code></td></tr>
+        <tr><th scope="row">Language server with the same engine</th><td><code>wefti-lsp</code></td><td>No</td><td>No</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>Use <code>cmake-format</code> when you need many layout options. Use <code>gersemi</code> when you want only a formatter with few settings. Use wefti when you want one tool for formatting, lint fixes, unused dependency checks, and SARIF output in CI. Read the upstream documentation of each tool for its current options.</p>
+    </section>
+
+    <section class="guide-section" id="ci">
+      <h2>How do I run the CMake linter and formatter in GitHub Actions?</h2>
+      <p>Run <code>wefti lint --deny-warnings --sarif</code>, <code>wefti unused --deny --sarif</code>, and <code>wefti fmt --check</code> as separate steps. Then upload the SARIF files to GitHub code scanning. The upload steps run also when an earlier step fails, so the findings show on the pull request.</p>
+      <pre class="guide-code"><code>name: cmake-checks
+on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  cmake-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install wefti
+        run: |
+          curl -fsSLO https://raw.githubusercontent.com/wefti/wefti/v0.3.0/scripts/install.sh
+          bash install.sh --version 0.3.0
+          echo &quot;$HOME/.local/bin&quot; &gt;&gt; &quot;$GITHUB_PATH&quot;
+      - name: Lint listfiles
+        run: wefti lint --deny-warnings --sarif &gt; wefti-lint.sarif
+      - name: Find unused packages and links
+        run: |
+          wefti -S . -B build
+          wefti unused -B build --deny --sarif &gt; wefti-unused.sarif
+      - name: Check formatting
+        run: wefti fmt --check
+      - name: Upload lint results
+        if: always() &amp;&amp; hashFiles(&#x27;wefti-lint.sarif&#x27;) != &#x27;&#x27;
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: wefti-lint.sarif
+          category: wefti-lint
+      - name: Upload unused results
+        if: always() &amp;&amp; hashFiles(&#x27;wefti-unused.sarif&#x27;) != &#x27;&#x27;
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: wefti-unused.sarif
+          category: wefti-unused</code></pre>
+      <p>The install script checks the SHA-256 sum of the release archive. For other runners and package managers, read the <a href="./install.html">installation guide</a>. To share compiler checks across CI runners, read the <a href="./cmake-ci-cache.html">CI cache guide</a>.</p>
+    </section>
+
+    <section class="guide-section" id="how-to">
+      <h2>How to format, lint, and check a CMake project</h2>
+      <p>Use wefti fmt, wefti lint, and wefti unused to clean the listfiles of a CMake project and keep them clean in CI.</p>
+      <ol class="guide-steps">
+        <li id="add-config"><strong>Add a .wefti.toml file.</strong> Put .wefti.toml in the project root. Set the [fmt] options and the exclude patterns for vendored code.</li>
+      </ol>
+      <pre class="guide-code"><code>exclude = [&quot;third_party/**&quot;]
+
+[fmt]
+indent_width = 2
+line_width = 100
+command_case = &quot;lower&quot;</code></pre>
+      <ol class="guide-steps" start="2">
+        <li id="run-fmt"><strong>Format the listfiles.</strong> Run wefti fmt --diff to preview the changes. Then run wefti fmt to write them.</li>
+      </ol>
+      <pre class="guide-code"><code>wefti fmt --diff
+wefti fmt</code></pre>
+      <ol class="guide-steps" start="3">
+        <li id="run-lint-fix"><strong>Fix lint findings.</strong> Run wefti lint --diff --unsafe-fixes to review all fixes. Run wefti lint --fix to apply the safe fixes.</li>
+      </ol>
+      <pre class="guide-code"><code>wefti lint --diff --unsafe-fixes
+wefti lint --fix</code></pre>
+      <ol class="guide-steps" start="4">
+        <li id="run-unused"><strong>Find unused dependencies.</strong> Configure the project. Then run wefti unused to find unused packages, duplicate links, and unused variables.</li>
+      </ol>
+      <pre class="guide-code"><code>wefti -S . -B build
+wefti unused -B build --only packages,links,vars</code></pre>
+      <ol class="guide-steps" start="5">
+        <li id="gate-ci"><strong>Add the checks to CI.</strong> Run wefti fmt --check, wefti lint --deny-warnings --sarif, and wefti unused --deny --sarif in CI. Upload the SARIF files to code scanning.</li>
+      </ol>
+      <pre class="guide-code"><code>wefti fmt --check
+wefti lint --deny-warnings --sarif &gt; wefti-lint.sarif
+wefti unused -B build --deny --sarif &gt; wefti-unused.sarif</code></pre>
+    </section>
+
+    <section class="guide-section related-guides" aria-label="Related guides">
+      <h2>Related guides</h2>
+      <div class="guide-cards">
+        <a class="card guide-card" href="./better-cmake.html"><h3>Better CMake</h3><p>Explain, lint, format, and graph your build.</p></a>
+        <a class="card guide-card" href="./cmake-lsp.html"><h3>CMake language server</h3><p>See lint findings and quick fixes in your editor.</p></a>
+        <a class="card guide-card" href="./debug-cmake.html"><h3>Debug CMake</h3><p>Trace flags, diff build trees, and step through configure.</p></a>
+        <a class="card guide-card" href="./cmake-ci-cache.html"><h3>CI cache</h3><p>Share compiler checks across CI runners.</p></a>
+      </div>
+    </section>
+
+    <section id="faq" class="guide-section">
+      <h2>Frequently asked questions</h2>
+      <div class="faq-list">
+      <details class="faq-item">
+        <summary>Is there a CMake linter that fixes problems automatically?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes. wefti lint checks CMakeLists.txt and *.cmake files against 12 rules. wefti lint --fix applies the safe fixes, and --unsafe-fixes also applies fixes that can change configure behavior. Use --diff to review the fixes before you write them.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Which CMake formatter does not change build behavior?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>wefti fmt changes only whitespace and the optional case of ASCII command names. Before it writes a file, a verifier confirms that the syntax tree is equivalent, protected tokens are unchanged, and comments stay attached. If a check fails, the file stays the same.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How do I check CMake formatting in CI?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Run wefti fmt --check. The command exits with code 1 when a file needs formatting and writes no files. Use wefti fmt --diff to print the changes as a unified diff.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How is wefti lint different from cmake-lint and gersemi?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>cmake-lint reports findings without fixes, and gersemi is a formatter only. wefti lint applies safe and unsafe fixes, writes SARIF 2.1.0 for code scanning, and shares one engine with wefti fmt and wefti-lsp. This page does not compare speed.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How do I disable a wefti lint rule?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Add the rule ID to disable in the [lint] table of .wefti.toml to turn it off for the project. To suppress one rule on one command, write # wefti-lint: disable=&lt;rule&gt; on the line before the command. Use [lint.severity] to change a severity.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How do I find unused find_package calls in CMake?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Run wefti unused -B build. It reports packages that find_package() found but the project does not use, duplicate links, and empty INTERFACE links. Add --only vars for unused variables, --deny to fail CI, or --sarif for code scanning.</p></div></div>
+      </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <a class="brand brand-sm" href="./">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="18" height="18">
+        <img class="mark-light" src="./assets/wefti-mark.svg" alt="" width="18" height="18">
+        <span>wefti</span>
+      </a>
+      <nav class="footer-nav" aria-label="Footer">
+        <a href="./">Overview</a>
+        <a href="./better-cmake.html">Better CMake</a>
+        <a href="./cmake-replacement.html">CMake replacement</a>
+        <a href="./faster-cmake.html">Faster CMake</a>
+        <a href="./best-cmake-alternative.html">Best CMake alternative</a>
+        <a href="./cmake-vs-wefti.html">Compare</a>
+        <a href="./cmake-lsp.html">CMake LSP</a>
+        <a href="./cmake-linter-formatter.html">CMake linter &amp; formatter</a>
+        <a href="./debug-cmake.html">Debug CMake</a>
+        <a href="./cmake-ci-cache.html">CI cache</a>
+        <a href="./migrate-from-cmake.html">Migrate from CMake</a>
+        <a href="./benchmarks.html">Benchmarks</a>
+        <a href="./install.html">Install</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+        <a href="./llms.txt">LLMs.txt</a>
+        <a href="./llms-full.txt">LLMs full</a>
+        <a href="./data/facts.json">Facts JSON</a>
+        <a href="./feed.xml">Atom feed</a>
+        <a href="https://github.com/wefti/wefti">GitHub</a>
+        <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>
+      </nav>
+    </div>
+    <div class="container footer-legal">
+      <span>MIT OR Apache-2.0. The bundled CMake 4.5.1 modules, templates, and help use BSD-3-Clause.</span>
+      <span>wefti is an independent project and is not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
