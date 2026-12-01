@@ -299,6 +299,7 @@ pub(crate) fn resolve_link(
     }
     let mut line = LinkLine {
         dir: target.dir,
+        loader_flag: module_loader_flag(model, target, &language),
         naming: &naming,
         no_soname: (kind != LinkKind::StaticArchive && no_soname::enabled(model, target.dir))
             .then_some(paths),
@@ -1064,6 +1065,37 @@ struct LinkLine<'a, 'paths> {
     no_soname: Option<&'a SourcePaths<'paths>>,
     /// Files of the libraries linked by name, without repeats, in link order.
     libraries: Vec<BString>,
+    /// The [`module_loader_flag`] of the step.
+    loader_flag: Option<&'a BString>,
+}
+
+/// The `CMAKE_SHARED_MODULE_LOADER_<LANG>_FLAG` that a module on a platform
+/// without import libraries puts before an executable that it links.
+pub(crate) fn module_loader_flag<'a>(
+    model: &'a ProjectModel,
+    target: &Target,
+    language: &[u8],
+) -> Option<&'a BString> {
+    if target.kind != wefti_model::TargetKind::ModuleLibrary
+        || lower::artifacts::is_dll_platform(model, target.dir)
+    {
+        return None;
+    }
+    let key = [b"CMAKE_SHARED_MODULE_LOADER_", language, b"_FLAG"].concat();
+    lower::definition(model, target.dir, &key).filter(|flag| !flag.is_empty())
+}
+
+/// Whether `dependency` is an executable with `ENABLE_EXPORTS` that has no
+/// import library. Only DLL platforms and AIX make one for an executable
+/// (`cmGeneratorTarget::HasImportLibrary`).
+fn exports_without_import_library(model: &ProjectModel, dir: DirId, dependency: &Target) -> bool {
+    dependency.kind == wefti_model::TargetKind::Executable
+        && dependency
+            .props
+            .get(b"ENABLE_EXPORTS")
+            .is_some_and(|value| truth::is_on(value))
+        && !lower::artifacts::is_dll_platform(model, dir)
+        && lower::definition(model, dir, b"CMAKE_SYSTEM_NAME").is_none_or(|name| name != b"AIX")
 }
 
 fn append_link_item(
@@ -1095,6 +1127,29 @@ fn append_link_item(
     let value = item.text.value.as_slice();
     let (text, role) = match &item.kind {
         ResolvedLinkKind::Library(id) => {
+            // `cmComputeLinkInformation::AddItem`: only a module with a loader
+            // flag puts such an executable on its link line.
+            if let Some(dependency) = model.target(*id)
+                && exports_without_import_library(model, dir, dependency)
+            {
+                let file = if dependency.is_imported() {
+                    lower::compute_artifacts(model, dependency, config).linker_file
+                } else {
+                    resolved.get(id).map_or_else(
+                        || usage.artifact(*id, ArtifactKind::File, ArtifactPart::Full, config),
+                        |facts| facts.artifacts.file.clone(),
+                    )
+                };
+                if let (Some(flag), Some(file)) = (line.loader_flag, file) {
+                    let path = quote(&library_path_spelling(model, dir, &file));
+                    fragments.push(link_fragment(
+                        [flag.as_slice(), &path].concat().into(),
+                        &item.text,
+                        Libraries,
+                    ));
+                }
+                return None;
+            }
             if lower::is_darwin(model, dir)
                 && let Some(dependency) = model.target(*id).filter(|target| !target.is_imported())
                 && let layout @ ide::BundleKind::Framework { .. } = ide::bundle_kind(dependency)
@@ -1677,6 +1732,7 @@ mod tests {
                     naming: &naming,
                     no_soname: None,
                     libraries: Vec::new(),
+                    loader_flag: None,
                 },
                 &ConfigId::default(),
                 &item,
@@ -1873,6 +1929,7 @@ mod tests {
                     naming: &naming,
                     no_soname: None,
                     libraries: Vec::new(),
+                    loader_flag: None,
                 },
                 &config,
                 item,

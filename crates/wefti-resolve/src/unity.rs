@@ -222,12 +222,14 @@ pub(crate) fn source_group(
     Some(props.get(b"UNITY_GROUP").cloned())
 }
 
+/// The unity languages in the order of `cmLocalGenerator::AddUnityBuild`. The
+/// target prepends each unity file, so its sources end with the reverse order.
 const LANGUAGES: &[(&[u8], &[u8])] = &[
-    (b"CUDA", b"cu"),
-    (b"OBJCXX", b"mm"),
-    (b"OBJC", b"m"),
-    (b"CXX", b"cxx"),
     (b"C", b"c"),
+    (b"CXX", b"cxx"),
+    (b"OBJC", b"m"),
+    (b"OBJCXX", b"mm"),
+    (b"CUDA", b"cu"),
 ];
 
 #[derive(Default)]

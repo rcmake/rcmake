@@ -979,13 +979,22 @@ fn compile_arguments_for_arch(
     {
         // `cmNinjaTargetGenerator::ComputeFlagsForObject`: the explicit language
         // flag comes before every other flag so user flags can override it.
-        let [leading, ..] = &mut base_parts;
-        leading.splice(
-            0..0,
-            list::split(options, list::Empty::Drop)
-                .into_iter()
-                .map(|value| quote_option(&value)),
-        );
+        let mut options: Vec<BString> = list::split(options, list::Empty::Drop)
+            .into_iter()
+            .map(|value| quote_option(&value))
+            .collect();
+        let [leading, architectures, _] = &mut base_parts;
+        // CMake appends all compile flags after this option with one space. The
+        // first architecture flag also has a space before it.
+        if leading
+            .iter()
+            .all(|piece| piece.iter().all(u8::is_ascii_whitespace))
+            && !architectures.is_empty()
+            && let Some(last) = options.last_mut()
+        {
+            last.push(b' ');
+        }
+        leading.splice(0..0, options);
     }
     Ok(CompileArguments {
         base_parts,

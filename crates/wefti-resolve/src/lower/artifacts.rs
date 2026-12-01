@@ -1117,12 +1117,50 @@ fn collect_metadata_inner(
 ) -> ConfigureMetadata {
     let mut listfiles = IndexSet::new();
     let mut languages = IndexMap::new();
+    let enabled_languages: Option<IndexSet<BString>> = model
+        .global
+        .props
+        .get(b"ENABLED_LANGUAGES")
+        .map(|value| list::split(value, list::Empty::Drop).into_iter().collect())
+        .filter(|set: &IndexSet<BString>| !set.is_empty());
+    // Only an enabled language has a toolchain. Look up its compiler variable
+    // by name, because a walk of all variables of each directory is slow. The
+    // name order keeps the discovery order of such a walk.
+    let mut compiler_keys: Option<Vec<(BString, BString)>> =
+        enabled_languages.as_ref().map(|enabled| {
+            let mut keys: Vec<_> = enabled
+                .iter()
+                .map(|language| {
+                    let key = [b"CMAKE_", language.as_slice(), b"_COMPILER"].concat();
+                    (BString::from(key), language.clone())
+                })
+                .filter(|(key, language)| compiler_language(key).as_ref() == Some(language))
+                .collect();
+            keys.sort();
+            keys
+        });
     for (dir, directory) in model.dirs() {
         listfiles.extend(directory.listfiles.iter().cloned());
-        for key in directory.vars.keys().chain(directory.props.names().iter()) {
+        if let Some(keys) = &mut compiler_keys {
+            for (key, language) in keys.iter() {
+                if directory.vars.contains_key(key) {
+                    languages.entry(language.clone()).or_insert(dir);
+                }
+            }
+        } else {
+            for key in directory.vars.keys() {
+                if let Some(language) = compiler_language(key) {
+                    languages.entry(language).or_insert(dir);
+                }
+            }
+        }
+        for key in directory.props.names().iter() {
             if let Some(language) = compiler_language(key) {
                 languages.entry(language).or_insert(dir);
             }
+        }
+        if let Some(keys) = &mut compiler_keys {
+            keys.retain(|(_, language)| !languages.contains_key(language));
         }
     }
     if let Some(host) = host {
@@ -1150,12 +1188,6 @@ fn collect_metadata_inner(
             languages.entry(language).or_insert(DirId::ROOT);
         }
     }
-    let enabled_languages: Option<IndexSet<BString>> = model
-        .global
-        .props
-        .get(b"ENABLED_LANGUAGES")
-        .map(|value| list::split(value, list::Empty::Drop).into_iter().collect())
-        .filter(|set: &IndexSet<BString>| !set.is_empty());
     let toolchains = languages
         .into_iter()
         .filter_map(|(language, dir)| {

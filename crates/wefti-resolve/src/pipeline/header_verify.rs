@@ -10,13 +10,13 @@ use wefti_diag::{
 use wefti_genex::ConfigId;
 use wefti_host::{Host, ReadRange, Stream, WriteMode, path};
 use wefti_model::{
-    BT, DirId, FileSetKind, GeneratorKind, LinkItem, ProjectModel, Target, TargetId, TargetKind,
-    TargetOrigin, UsageField, UsageScope,
+    BT, DirId, FileSetKind, LinkItem, ProjectModel, Target, TargetId, TargetKind, TargetOrigin,
+    UsageField, UsageScope,
 };
 
 use super::{ConfigTargets, enabled_languages};
 use crate::{
-    ResolveError, ResolvedTarget,
+    ResolveError,
     cxx_modules::generation_location,
     file_sets::set_files,
     lower::{definition, source_language},
@@ -94,7 +94,6 @@ pub(super) struct Verification {
 }
 
 struct Request {
-    original: TargetId,
     headers: IndexMap<ConfigId, IndexSet<BString>>,
 }
 
@@ -107,10 +106,11 @@ pub(super) fn prepare(
     let enabled = enabled_languages(model);
     let mut usage = UsageResolver::with_source_paths(model, paths);
     let mut prepared = None;
-    let mut aggregates = Vec::new();
-    for side in [Side::Private, Side::Interface] {
-        let mut names = Vec::new();
-        for (id, target) in model.targets() {
+    // `cmGlobalGenerator::AddHeaderSetVerification` handles the targets in
+    // order, and each target creates its private side first.
+    let [mut private_names, mut interface_names] = [Vec::new(), Vec::new()];
+    for (id, target) in model.targets() {
+        for side in [Side::Private, Side::Interface] {
             if target.is_imported()
                 || !side.enabled(target)
                 || !is_on(target, side.settings().0.as_bytes())
@@ -129,7 +129,6 @@ pub(super) fn prepare(
             });
             let name = BString::from(format!("{}{}", target.name, side.suffix()));
             let mut request = Request {
-                original: id,
                 headers: IndexMap::new(),
             };
             for stub in stubs.values() {
@@ -155,17 +154,25 @@ pub(super) fn prepare(
             if has_stubs {
                 updated.targets.insert(id, request);
             }
-            names.push(name);
-        }
-        if let Some(updated) = &mut prepared
-            && !names.is_empty()
-        {
-            let name = BString::from(format!("all{}", side.suffix()));
-            add_aggregate(&mut updated.model, name.clone(), names)?;
-            aggregates.push(name);
+            match side {
+                Side::Private => private_names.push(name),
+                Side::Interface => interface_names.push(name),
+            }
         }
     }
+    // The interface aggregate comes before the private aggregate.
     if let Some(updated) = &mut prepared {
+        let mut aggregates = Vec::new();
+        for (side, names) in [
+            (Side::Interface, interface_names),
+            (Side::Private, private_names),
+        ] {
+            if !names.is_empty() {
+                let name = BString::from(format!("all{}", side.suffix()));
+                add_aggregate(&mut updated.model, name.clone(), names)?;
+                aggregates.push(name);
+            }
+        }
         add_aggregate(
             &mut updated.model,
             "all_verify_header_sets".into(),
@@ -176,51 +183,18 @@ pub(super) fn prepare(
 }
 
 impl Verification {
+    /// Add the verified headers to the sources of each verification target, so
+    /// a custom command that generates a header runs before its stub compiles.
     pub(super) fn add_header_inputs(
         &self,
         config: &ConfigId,
-        resolved: &mut IndexMap<TargetId, ResolvedTarget>,
         inputs: &mut IndexMap<TargetId, TargetInputs>,
     ) {
-        let ninja = matches!(
-            self.model.generator,
-            Some(GeneratorKind::Ninja | GeneratorKind::NinjaMultiConfig)
-        );
-        for (&id, request) in &self.targets {
-            let Some(target) = resolved.get(&id) else {
-                continue;
-            };
-            let mut sources = request.headers.get(config).cloned().unwrap_or_default();
-            let mut dependencies = IndexSet::new();
-            if ninja {
-                let mut pending = target.dependencies.clone();
-                pending.push(request.original);
-                let mut visited = IndexSet::from([id]);
-                while let Some(dep) = pending.pop() {
-                    if !visited.insert(dep) {
-                        continue;
-                    }
-                    let Some(facts) = resolved.get(&dep) else {
-                        continue;
-                    };
-                    if matches!(
-                        facts.metadata.kind,
-                        TargetKind::Utility | TargetKind::GlobalTarget
-                    ) {
-                        dependencies.insert(dep);
-                    } else {
-                        if let Some(input) = inputs.get(&dep) {
-                            sources.extend(input.sources.iter().cloned());
-                        }
-                        pending.extend(&facts.dependencies);
-                    }
-                }
-                if let Some(target) = resolved.get_mut(&id) {
-                    target.dependencies = dependencies.into_iter().collect();
-                }
-            }
-            if let Some(target_inputs) = inputs.get_mut(&id) {
-                target_inputs.sources.extend(sources);
+        for (id, request) in &self.targets {
+            if let (Some(headers), Some(target_inputs)) =
+                (request.headers.get(config), inputs.get_mut(id))
+            {
+                target_inputs.sources.extend(headers.iter().cloned());
             }
         }
     }
@@ -411,6 +385,8 @@ fn verification_target(
         }
         Side::Interface => {}
         Side::Private => {
+            // CMake sets these properties at generate time, so each entry
+            // gets the generate time backtrace.
             for field in [
                 UsageField::CompileDefinitions,
                 UsageField::CompileOptions,
@@ -418,19 +394,23 @@ fn verification_target(
                 UsageField::IncludeDirectories,
             ] {
                 if let Some(entries) = original.usage.fields.get(&field) {
-                    target.usage.fields.insert(field, entries.clone());
+                    let entries = entries
+                        .iter()
+                        .map(|entry| BT::new(entry.value.clone(), backtrace.clone()))
+                        .collect();
+                    target.usage.fields.insert(field, entries);
                 }
             }
-            target
-                .usage
-                .link_libraries
-                .clone_from(&original.usage.link_libraries);
-            if !matches!(
-                model.generator,
-                Some(GeneratorKind::Ninja | GeneratorKind::NinjaMultiConfig)
-            ) {
-                target.utility_deps.push(original_name);
-            }
+            target.usage.link_libraries = original.usage.link_libraries.as_ref().map(|items| {
+                let mut items = items.clone();
+                for item in &mut items {
+                    item.text.backtrace = backtrace.clone();
+                }
+                items
+            });
+            // The headers that the original target generates must exist
+            // before the stubs compile.
+            target.utility_deps.push(original_name);
             for key in [
                 b"COMPILE_FLAGS".as_slice(),
                 b"DEFINE_SYMBOL",

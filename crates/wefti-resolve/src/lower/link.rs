@@ -1750,6 +1750,11 @@ fn link_libraries(
         }
     }
     inputs.extend(runtime.link_stubs.iter().cloned());
+    for path in loader_files(model, target, step, windows) {
+        if !implicit_inputs.contains(&path) {
+            implicit_inputs.push(path);
+        }
+    }
     let (mut arguments, mut rpaths) = if darwin {
         (Vec::new(), Some(rpaths))
     } else {
@@ -2077,6 +2082,32 @@ fn plain_library_names(
     }
     names.retain(|name| !files.contains(name));
     names
+}
+
+/// The executables that a module links with its loader flag. The step depends
+/// on them, but they take no part in the runtime path.
+fn loader_files(
+    model: &ProjectModel,
+    target: &Target,
+    step: &LinkStep,
+    windows: bool,
+) -> Vec<BString> {
+    let Some(flag) = crate::resolve_link::module_loader_flag(model, target, &step.language) else {
+        return Vec::new();
+    };
+    // A flag of two words, as for Swift, puts the path in the last word.
+    let prefix = flag.rsplit(|&byte| byte == b' ').next().unwrap_or_default();
+    if prefix.is_empty() {
+        return Vec::new();
+    }
+    step.fragments
+        .iter()
+        .filter(|fragment| fragment.role == LinkFragmentRole::Libraries)
+        .filter_map(|fragment| link_fragment_args(&fragment.text.value, windows))
+        .flatten()
+        .filter_map(|arg| arg.strip_prefix(prefix).map(BString::from))
+        .filter(|path| !path.is_empty())
+        .collect()
 }
 
 fn is_object_file_path(path: &[u8]) -> bool {

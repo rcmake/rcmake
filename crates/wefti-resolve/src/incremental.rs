@@ -384,11 +384,10 @@ impl DirDigests {
 }
 
 fn vars_digest(dir: &Directory) -> Result<Digest, Fallback> {
+    // The cached shard digests avoid a merge of all variables. Two snapshots
+    // with one digest have the same visible variables.
     let mut sink = DigestSink::new(b"wefti-f3-dir-vars");
-    for (name, value) in dir.vars.iter() {
-        sink.bytes(name);
-        sink.bytes(value);
-    }
+    sink.bytes(&dir.vars.structural_digest());
     sink.finish()
 }
 

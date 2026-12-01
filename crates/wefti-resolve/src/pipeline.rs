@@ -1247,7 +1247,7 @@ fn resolve_config_targets(
         }
     }
     configured.provenance = usage.provenance.take();
-    configured.memos = usage.memo_snapshot();
+    configured.memos = usage.take_memo_snapshot();
     Ok(configured)
 }
 
@@ -1864,19 +1864,24 @@ fn resolve_config(
         config: config.clone(),
         ..EvalContext::default()
     };
-    let std_model = stdlib::providers(model, paths.host, &resolved, config)?;
-    let model = std_model.as_ref().map_or(model, |(model, _)| model);
-    let synth_model = synthetic::providers(model, &resolved, config)?;
-    let model = synth_model.as_ref().map_or(model, |(model, _)| model);
-    let has_overlay = std_model.is_some() || synth_model.is_some();
+    // Each pass copies the model only when it adds a target. A later copy holds
+    // all earlier changes, so keep only the newest copy.
+    let (mut overlay, providers) = stdlib::providers(model, paths.host, &resolved, config)?.unzip();
+    let synth = synthetic::providers(overlay.as_ref().unwrap_or(model), &resolved, config)?;
+    let synthetic_bindings = synth.map(|(changed, bindings)| {
+        overlay = Some(changed);
+        bindings
+    });
+    let has_overlay = overlay.is_some();
+    let model = overlay.as_ref().unwrap_or(model);
     let mut usage = UsageResolver::with_source_paths(model, paths);
     if !has_overlay {
         usage = usage.with_memos(&memos);
     }
     usage.provenance = provenance;
     usage.seed_target_languages(config, &resolved);
-    let providers = std_model.as_ref().map(|(_, bindings)| bindings);
-    let synthetic_bindings = synth_model.as_ref().map(|(_, bindings)| bindings);
+    let providers = providers.as_ref();
+    let synthetic_bindings = synthetic_bindings.as_ref();
     let provider_ids = providers
         .into_iter()
         .flat_map(|bindings| bindings.values().copied())
@@ -1946,7 +1951,7 @@ fn resolve_config(
         synthetic_bindings,
     );
     if let Some(verification) = plan.verification {
-        verification.add_header_inputs(config, &mut resolved, &mut inputs);
+        verification.add_header_inputs(config, &mut inputs);
     }
     for (&id, facts) in &mut resolved {
         if facts.cxx_modules.is_some()
@@ -2011,7 +2016,7 @@ fn resolve_config(
             }
         }
     }
-    let output_memos = (!has_overlay).then(|| usage.memo_snapshot());
+    let output_memos = (!has_overlay).then(|| usage.take_memo_snapshot());
     Ok(ConfigOutput {
         provenance: usage.provenance,
         targets: resolved,

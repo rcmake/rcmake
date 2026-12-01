@@ -144,7 +144,8 @@ pub(crate) fn providers(
     let Some(manifest) = manifest(model, host)? else {
         return Ok(None);
     };
-    let mut overlay = model.clone();
+    // Copy the model only for the first provider.
+    let mut overlay = None::<ProjectModel>;
     let mut usage = UsageResolver::new(model);
     let mut keys = IndexMap::<Key, TargetId>::new();
     let mut bindings = Providers::new();
@@ -228,6 +229,7 @@ pub(crate) fn providers(
                     provider.usage.push(field, value);
                 }
             }
+            let overlay = overlay.get_or_insert_with(|| model.clone());
             let provider = overlay
                 .add_target(provider)
                 .map_err(|error| ResolveError::Message(error.to_string().into()))?;
@@ -247,10 +249,7 @@ pub(crate) fn providers(
         };
         bindings.insert(id, provider);
     }
-    if bindings.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some((overlay, bindings)))
+    Ok(overlay.map(|overlay| (overlay, bindings)))
 }
 
 #[derive(PartialEq, Eq, Hash)]

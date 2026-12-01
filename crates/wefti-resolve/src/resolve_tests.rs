@@ -4,6 +4,7 @@ mod compile_db;
 mod excluded_export;
 mod generation_rules;
 mod ide_unity;
+mod l1_parity;
 mod languages;
 mod link_lines;
 mod model_copies;

@@ -183,6 +183,9 @@ pub(crate) fn compute(
         .map(|target| ((target.id, &target.config), target))
         .collect();
     let link_items = LinkItems::collect(model, configs, &resolved, &graph.nodes, paths, usage)?;
+    // The object libraries that own an object file in the evaluated `SOURCES`
+    // and `INTERFACE_SOURCES` of a target (`GetExternalObjects`).
+    let mut source_objects = IndexMap::<TargetId, IndexSet<TargetId>>::new();
     let mut attached = IndexMap::<TargetId, Vec<wefti_model::CommandId>>::new();
     for (command_id, command) in model.commands() {
         if let CustomCommandKind::Utility(owner)
@@ -257,7 +260,11 @@ pub(crate) fn compute(
                 };
                 if let Ok(collected) = usage.collect_property(id, b"SOURCES", &ctx) {
                     for entry in collected.entries {
-                        if paths.object_owner(&entry.value).is_none() {
+                        if let Some(owner) = paths.object_owner(&entry.value) {
+                            if owner != id {
+                                source_objects.entry(id).or_default().insert(owner);
+                            }
+                        } else {
                             record_name(entry.value, &mut names, &mut generated);
                         }
                     }
@@ -307,7 +314,8 @@ pub(crate) fn compute(
         emitted: Emitted::new(graph.nodes.len()),
     };
     for (node, &id) in graph.nodes.iter().enumerate() {
-        collector.collect_target(node, id, &link_items, usage)?;
+        let objects = source_objects.get(&id);
+        collector.collect_target(node, id, (&link_items, objects), usage)?;
     }
     let initial = collector.initial;
     for (id, owners) in collector.object_utilities {
@@ -411,9 +419,6 @@ struct ConfigLinks {
 #[derive(Default)]
 struct LinkItems {
     implementation: IndexMap<TargetId, Vec<ConfigLinks>>,
-    /// Object libraries named by `$<TARGET_OBJECTS>` in the sources
-    /// (`GetExternalObjects`).
-    external_objects: IndexMap<TargetId, Vec<TargetId>>,
 }
 
 impl LinkItems {
@@ -433,21 +438,6 @@ impl LinkItems {
             if !model.is_in_build_system(target) {
                 continue;
             }
-            let mut external = IndexSet::new();
-            for entry in &target.sources {
-                for source in list::split(&entry.value, list::Empty::Drop) {
-                    if let Some(name) = source
-                        .strip_prefix(b"$<TARGET_OBJECTS:")
-                        .and_then(|name| name.strip_suffix(b">"))
-                        && let Some(owner) = model.find_target(target.dir, name)
-                    {
-                        external.insert(owner);
-                    }
-                }
-            }
-            items
-                .external_objects
-                .insert(id, external.into_iter().collect());
             let mut per_config = Vec::new();
             for config in configs {
                 let link_language = resolved
@@ -727,7 +717,7 @@ impl Collector<'_> {
         &mut self,
         node: usize,
         id: TargetId,
-        link_items: &LinkItems,
+        (link_items, source_objects): (&LinkItems, Option<&IndexSet<TargetId>>),
         usage: &mut UsageResolver<'_>,
     ) -> Result<(), ResolveError> {
         if !self.in_build_system(id) {
@@ -748,7 +738,7 @@ impl Collector<'_> {
                 let dependency = (*dependency, backtrace);
                 self.add_link_depend(node, id, dependency, &links.config, usage)?;
             }
-            for &owner in link_items.external_objects.get(&id).into_iter().flatten() {
+            for &owner in source_objects.into_iter().flatten() {
                 self.add_object_depends(id, owner);
             }
         }

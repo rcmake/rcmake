@@ -221,9 +221,9 @@ impl MemoSnapshot {
             match &mut self.memo {
                 None => self.memo = Some(other_memo),
                 Some(existing) => {
-                    let mut merged = existing.as_ref().clone();
-                    merged.extend(other_memo.iter().map(|(k, v)| (k.clone(), Arc::clone(v))));
-                    *existing = Arc::new(merged);
+                    // Copy the entries only while another owner shares them.
+                    Arc::make_mut(existing)
+                        .extend(other_memo.iter().map(|(k, v)| (k.clone(), Arc::clone(v))));
                 }
             }
         }
@@ -231,13 +231,11 @@ impl MemoSnapshot {
             match &mut self.link_memo {
                 None => self.link_memo = Some(other_links),
                 Some(existing) => {
-                    let mut merged = existing.as_ref().clone();
-                    merged.extend(
+                    Arc::make_mut(existing).extend(
                         other_links
                             .iter()
                             .map(|(&k, (v, f))| (k, (Arc::clone(v), *f))),
                     );
-                    *existing = Arc::new(merged);
                 }
             }
         }
@@ -550,6 +548,7 @@ impl<'a> UsageResolver<'a> {
     }
 
     /// Extract a read-only [`MemoSnapshot`] combining local and shared memos.
+    #[cfg(test)]
     pub(crate) fn memo_snapshot(&self) -> MemoSnapshot {
         let memo = if !self.memo.is_empty() {
             let mut merged = self
@@ -585,6 +584,34 @@ impl<'a> UsageResolver<'a> {
         self.shared_memo = memos.memo.clone();
         self.shared_link_memo = memos.link_memo.clone();
         self
+    }
+
+    /// Move the memos of this session into a snapshot, with the shared memos
+    /// of the session. Use it when the session ends: the entries move, so no
+    /// key is copied, and the session keeps no memo.
+    pub(crate) fn take_memo_snapshot(&mut self) -> MemoSnapshot {
+        fn merge<K: Eq + std::hash::Hash + Clone, V: Clone>(
+            shared: Option<Arc<HashMap<K, V>>>,
+            local: HashMap<K, V>,
+        ) -> Option<Arc<HashMap<K, V>>> {
+            match shared {
+                Some(shared) if local.is_empty() => Some(shared),
+                Some(shared) => {
+                    let mut merged =
+                        Arc::try_unwrap(shared).unwrap_or_else(|shared| (*shared).clone());
+                    merged.extend(local);
+                    Some(Arc::new(merged))
+                }
+                None => (!local.is_empty()).then(|| Arc::new(local)),
+            }
+        }
+        MemoSnapshot {
+            memo: merge(self.shared_memo.take(), std::mem::take(&mut self.memo)),
+            link_memo: merge(
+                self.shared_link_memo.take(),
+                std::mem::take(&mut self.link_memo),
+            ),
+        }
     }
 
     /// Extract the worker's locally learned memos into an owned [`MemoSnapshot`].
@@ -804,11 +831,12 @@ impl<'a> UsageResolver<'a> {
     }
 
     /// Return whether a walk of `name` records the consumer link backtrace of
-    /// each inherited contribution. `SOURCES` and `LINK_OPTIONS` always do, as
-    /// the generated sources and the link step use that backtrace outside the
-    /// File API too.
+    /// each inherited contribution. `SOURCES`, `LINK_OPTIONS`, and
+    /// `LINK_DIRECTORIES` always do, as the generated sources and the link step
+    /// use that backtrace outside the File API too.
     fn tracks_first_links(&self, name: &[u8]) -> bool {
-        self.codemodel_backtraces || matches!(name, b"SOURCES" | b"LINK_OPTIONS")
+        self.codemodel_backtraces
+            || matches!(name, b"SOURCES" | b"LINK_OPTIONS" | b"LINK_DIRECTORIES")
     }
 
     /// Attribute inherited usage to the consumer's first link edge for the File API.
@@ -1077,7 +1105,8 @@ impl<'a> UsageResolver<'a> {
                 // `cmEvaluatedTargetProperty`: an inherited entry has the
                 // backtrace of the consumer link item that brought it.
                 let codemodel_bt = if self.codemodel_backtraces
-                    || (link_step && field == UsageField::LinkOptions)
+                    || (link_step
+                        && matches!(field, UsageField::LinkOptions | UsageField::LinkDirectories))
                 {
                     result.first_link_bt(contrib_idx)
                 } else {

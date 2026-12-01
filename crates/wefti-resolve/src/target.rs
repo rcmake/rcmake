@@ -352,6 +352,11 @@ pub(crate) fn resolve_target<'a>(
                                 flags.push(entry);
                             }
                         }
+                        if let Some(option) =
+                            lower::warning_as_error_option(model, target, &language)
+                        {
+                            flags.push(BT::new(option, Backtrace::default()));
+                        }
                         let mut defines = strip_define_flags(
                             usage
                                 .collect_for_result(

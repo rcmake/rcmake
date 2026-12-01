@@ -1,4 +1,4 @@
-use wefti_base::{BString, list, truth};
+use wefti_base::{BString, list, shell::quote, truth};
 use wefti_diag::{PolicyId, PolicyStatus};
 use wefti_genex::ConfigId;
 use wefti_model::{ProjectModel, Target, TargetKind};
@@ -6,6 +6,44 @@ use wefti_model::{ProjectModel, Target, TargetKind};
 use super::shell::FlagEscape;
 use super::{definition, target_property};
 use crate::ResolveError;
+
+/// The `COMPILE_WARNING_AS_ERROR` options of `target` for one compile group of a
+/// command line generator.
+///
+/// CMake adds them after all target and inherited compile options and before
+/// the source properties. All options form one File API fragment, so a list
+/// with more than one item returns one escaped `SHELL:` entry.
+pub(crate) fn warning_as_error_option(
+    model: &ProjectModel,
+    target: &Target,
+    language: &[u8],
+) -> Option<BString> {
+    if crate::ide::IdeFlavor::from_model(model).is_some() {
+        return None;
+    }
+    let flags = Flags::new(model, target, language);
+    if !flags.warns_as_error() {
+        return None;
+    }
+    let value = flags.option(b"COMPILE_OPTIONS_WARNING_AS_ERROR")?;
+    let mut options = list::split(value, list::Empty::Drop);
+    if options.len() <= 1 {
+        return options.pop();
+    }
+    let windows = super::shell::windows_host(model, target.dir);
+    let mut text = BString::from("SHELL:");
+    for (index, option) in options.iter().enumerate() {
+        if index > 0 {
+            text.push(b' ');
+        }
+        text.extend_from_slice(&if windows {
+            quote(option)
+        } else {
+            super::shell::cmake_posix_quote(option)
+        });
+    }
+    Some(text)
+}
 
 pub(super) struct Flags<'a> {
     model: &'a ProjectModel,
@@ -86,17 +124,21 @@ impl<'a> Flags<'a> {
                 });
             }
         }
-        if self
-            .target
+        // An IDE generator reads the options from the toolchain flags. A
+        // command line generator gets them from `warning_as_error_option`.
+        if crate::ide::IdeFlavor::from_model(self.model).is_some() && self.warns_as_error() {
+            self.extend(&mut flags, b"COMPILE_OPTIONS_WARNING_AS_ERROR");
+        }
+        flags
+    }
+
+    fn warns_as_error(&self) -> bool {
+        self.target
             .props
             .get(b"COMPILE_WARNING_AS_ERROR")
             .is_some_and(|value| truth::is_on(value))
             && !definition(self.model, self.target.dir, b"_WEFTI_NO_WARNING_AS_ERROR")
                 .is_some_and(|value| truth::is_on(value))
-        {
-            self.extend(&mut flags, b"COMPILE_OPTIONS_WARNING_AS_ERROR");
-        }
-        flags
     }
 
     pub(super) fn append_color(&self, flags: &mut Vec<BString>) {
