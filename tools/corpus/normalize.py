@@ -882,37 +882,201 @@ def _sort_dependency_list(deps: list[Any]) -> tuple[list[Any], bool]:
     return ordered, True
 
 
-def _sort_target_entry_dependencies(entry: Any) -> tuple[Any, bool]:
-    if not isinstance(entry, dict):
-        return entry, False
-    entry_changed = False
-    updated = entry
+def _is_index(value: Any, size: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < size
+
+
+def _referenced_backtraces(value: Any) -> list[Any]:
+    """Collect every ``backtrace`` and ``backtraces`` reference in a JSON value."""
+    if isinstance(value, list):
+        return [ref for item in value for ref in _referenced_backtraces(item)]
+    if not isinstance(value, dict):
+        return []
+    refs = []
+    for key, item in value.items():
+        if key == "backtrace":
+            refs.append(item)
+        elif key == "backtraces" and isinstance(item, list):
+            refs.extend(item)
+        else:
+            refs.extend(_referenced_backtraces(item))
+    return refs
+
+
+def _replay_backtrace_adds(
+    nodes: list[Any],
+    seen: set[int],
+    backtraces: list[Any],
+) -> tuple[list[int], list[int]]:
+    """Replay CMake BacktraceData::Add for ``backtraces`` in the given order.
+
+    Add() registers the file and command of a node before it visits the parent
+    of that node. Add() appends the node after the parent. The first result is
+    the node append order. The second result is the file and command
+    registration order.
+    """
+    seen = set(seen)
+    appended: list[int] = []
+    registered: list[int] = []
+    for index in backtraces:
+        chain = []
+        while index is not None and index not in seen:
+            seen.add(index)
+            chain.append(index)
+            index = nodes[index].get("parent")
+        registered.extend(chain)
+        appended.extend(reversed(chain))
+    return appended, registered
+
+
+def _new_table_entries(
+    nodes: list[Any],
+    key: str,
+    known: set[int],
+    registered: list[int],
+) -> list[int]:
+    """Return the ``files`` or ``commands`` indexes that ``registered`` adds."""
+    return list(dict.fromkeys(
+        nodes[index][key]
+        for index in registered
+        if key in nodes[index] and nodes[index][key] not in known
+    ))
+
+
+def _remap_backtrace_refs(value: Any, node_map: dict[int, int]) -> Any:
+    if isinstance(value, list):
+        return [_remap_backtrace_refs(item, node_map) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {}
+    for key, item in value.items():
+        if key == "backtraceGraph":
+            result[key] = item
+        elif key == "backtrace":
+            result[key] = node_map.get(item, item)
+        elif key == "backtraces" and isinstance(item, list):
+            result[key] = [node_map.get(index, index) for index in item]
+        else:
+            result[key] = _remap_backtrace_refs(item, node_map)
+    return result
+
+
+def _renumber_dependency_backtraces(target: dict[str, Any]) -> dict[str, Any]:
+    """Renumber the backtrace nodes that pointer-ordered dependencies[] added.
+
+    CMake emits dependencies[] in pointer order (see _sort_dependency_list), so
+    the nodes, files, and commands that dependencies[] adds to backtraceGraph
+    have the same random order. Call this function before the dependency sort,
+    because it needs the emitted order.
+
+    The function changes the graph only if a replay of the emitted order gives
+    exactly the indexes in the graph. If the replay does not match, the function
+    returns the input, and the difference stays visible. A change is only a
+    relabel: each reference keeps the same file, line, command, and parents.
+
+    orderDependencies[] also has pointer order. This function does not renumber
+    the nodes that only orderDependencies[] adds.
+    """
+    deps = target.get("dependencies")
+    graph = target.get("backtraceGraph")
+    if not isinstance(deps, list) or len(deps) < 2 or not isinstance(graph, dict):
+        return target
+    nodes = graph.get("nodes")
+    tables = {"file": graph.get("files"), "command": graph.get("commands")}
+    if not isinstance(nodes, list) or not all(isinstance(t, list) for t in tables.values()):
+        return target
+    ids = [dep.get("id") if isinstance(dep, dict) else None for dep in deps]
+    if not all(isinstance(i, str) for i in ids) or len(set(ids)) != len(ids) or ids == sorted(ids):
+        return target
+
+    for position, node in enumerate(nodes):
+        if not isinstance(node, dict) or not _is_index(node.get("file"), len(tables["file"])):
+            return target
+        if "command" in node and not _is_index(node["command"], len(tables["command"])):
+            return target
+        # CMake appends a parent before its child.
+        if "parent" in node and not _is_index(node["parent"], position):
+            return target
+    if not all(_is_index(ref, len(nodes)) for ref in _referenced_backtraces(target)):
+        return target
+
+    # Target::Dump adds these backtraces before it adds the dependency backtraces.
+    earlier: set[int] = set()
+    pending = _referenced_backtraces(
+        {key: target[key] for key in ("backtrace", "install", "link", "archive", "launchers") if key in target}
+    )
+    while pending:
+        index = pending.pop()
+        if index not in earlier:
+            earlier.add(index)
+            if "parent" in nodes[index]:
+                pending.append(nodes[index]["parent"])
+    first = len(earlier)
+    if earlier != set(range(first)):
+        return target
+
+    emitted, emitted_registered = _replay_backtrace_adds(
+        nodes, earlier, [dep.get("backtrace") for dep in deps],
+    )
+    if emitted != list(range(first, first + len(emitted))):
+        return target
+    canonical, canonical_registered = _replay_backtrace_adds(
+        nodes, earlier, [dep.get("backtrace") for dep in sorted(deps, key=lambda d: d["id"])],
+    )
+
+    table_maps: dict[str, dict[int, int]] = {}
+    for key, table in tables.items():
+        known = {node[key] for node in nodes[:first] if key in node}
+        start = len(known)
+        before = _new_table_entries(nodes, key, known, emitted_registered)
+        if known != set(range(start)) or before != list(range(start, start + len(before))):
+            return target
+        after = _new_table_entries(nodes, key, known, canonical_registered)
+        table_maps[key] = {old: start + offset for offset, old in enumerate(after)}
+
+    node_map = {old: first + offset for offset, old in enumerate(canonical)}
+    new_nodes: list[Any] = list(nodes)
+    for old, node in enumerate(nodes):
+        updated = dict(node)
+        for key, mapping in table_maps.items():
+            if key in updated:
+                updated[key] = mapping.get(updated[key], updated[key])
+        if "parent" in updated:
+            updated["parent"] = node_map.get(updated["parent"], updated["parent"])
+        new_nodes[node_map.get(old, old)] = updated
+    new_graph = {**graph, "nodes": new_nodes}
+    for key, table_key in (("file", "files"), ("command", "commands")):
+        new_table = list(tables[key])
+        for old, new in table_maps[key].items():
+            new_table[new] = tables[key][old]
+        new_graph[table_key] = new_table
+    return {**_remap_backtrace_refs(target, node_map), "backtraceGraph": new_graph}
+
+
+def _canonicalize_target_dependencies(target: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    # The renumber step must come first, because the sort removes the emitted order.
+    updated = _renumber_dependency_backtraces(target)
+    changed = updated is not target
     for field in ("dependencies", "orderDependencies"):
         if isinstance(updated.get(field), list):
             ordered, did_sort = _sort_dependency_list(updated[field])
             if did_sort:
-                if updated is entry:
-                    updated = dict(entry)
-                updated[field] = ordered
-                entry_changed = True
+                updated = {**updated, field: ordered}
+                changed = True
+    return updated, changed
+
+
+def _sort_target_entry_dependencies(entry: Any) -> tuple[Any, bool]:
+    if not isinstance(entry, dict):
+        return entry, False
+    updated, changed = _canonicalize_target_dependencies(entry)
     child = updated.get("jsonFile")
     if isinstance(child, dict):
-        updated_child = child
-        child_changed = False
-        for field in ("dependencies", "orderDependencies"):
-            if isinstance(updated_child.get(field), list):
-                ordered, did_sort = _sort_dependency_list(updated_child[field])
-                if did_sort:
-                    if updated_child is child:
-                        updated_child = dict(child)
-                    updated_child[field] = ordered
-                    child_changed = True
+        updated_child, child_changed = _canonicalize_target_dependencies(child)
         if child_changed:
-            if updated is entry:
-                updated = dict(entry)
-            updated["jsonFile"] = updated_child
-            entry_changed = True
-    return updated, entry_changed
+            updated = {**updated, "jsonFile": updated_child}
+            changed = True
+    return updated, changed
 
 
 def normalize_codemodel_abstract_target_ties(
@@ -924,8 +1088,9 @@ def normalize_codemodel_abstract_target_ties(
     """Canonicalize equal-name abstractTargets ties and pointer-ordered dependencies.
 
     Remaps matching abstractTargetIndexes and directory installer target
-    references without changing the order of targets with distinct names, and
-    symmetrically sorts each target's ``dependencies`` array by ``id``.
+    references without changing the order of targets with distinct names.
+    Sorts each target's ``dependencies`` and ``orderDependencies`` arrays by
+    ``id``, and renumbers the backtrace nodes that ``dependencies`` added.
     """
     if not isinstance(codemodel, dict) or not isinstance(codemodel.get("configurations"), list):
         return codemodel

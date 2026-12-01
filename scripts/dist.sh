@@ -26,8 +26,11 @@ tools = [bin_dir / (tool + suffix) for tool in tool_names]
 lsp = bin_dir / ("wefti-lsp" + suffix)
 verify_bin = bin_dir / ("wefti-verify" + suffix)
 executables = [*tools, lsp, verify_bin]
+if windows:
+    # The launcher that each Windows tool name copies also ships under its own name.
+    executables.append(bin_dir / "wefti-shim.exe")
 if set(bin_dir.iterdir()) != set(executables) or not all(tool.is_file() for tool in executables):
-    sys.exit("Expected all five CLI entry points, wefti-lsp, and wefti-verify in the extracted package.")
+    sys.exit("Expected all five CLI entry points, wefti-lsp, wefti-verify, and on Windows wefti-shim in the extracted package.")
 
 for notice in (
     "LICENSE-MIT",

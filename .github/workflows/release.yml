@@ -129,7 +129,7 @@ jobs:
           try {
             New-Item -ItemType Directory -Path "$package/bin", "$package/share/wefti/completions", "$package/third_party", 'dist' -Force | Out-Null
             Copy-Item "$binaries/wefti.exe" "$package/bin/wefti.exe"
-            foreach ($tool in 'cmake', 'ctest', 'cpack', 'ccmake', 'wefti-lsp') {
+            foreach ($tool in 'cmake', 'ctest', 'cpack', 'ccmake', 'wefti-lsp', 'wefti-shim') {
               Copy-Item "$binaries/wefti-shim.exe" "$package/bin/$tool.exe"
             }
             Copy-Item "$binaries/wefti-verify.exe" "$package/bin/wefti-verify.exe"
@@ -286,10 +286,79 @@ jobs:
           winget validate --manifest dist/manifests/winget
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  build-wheels:
+    name: Build Python wheels
+    needs: prepare-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *python
+      - uses: actions/download-artifact@v7
+        with:
+          name: release
+          path: dist
+      - name: Repack the verified archives into wheels
+        shell: bash
+        run: |
+          python3 scripts/build-wheels.py --dist dist --checksums dist/SHA256SUMS.txt --out-dir wheels
+          # Each PyPI project has its own trusted publisher, so each needs its own directory.
+          mkdir wheels-wefti wheels-wefti-cmake
+          mv wheels/wefti_cmake-*.whl wheels-wefti-cmake/
+          mv wheels/wefti-*.whl wheels-wefti/
+          shopt -s nullglob
+          engine=(wheels-wefti/*.whl)
+          shim=(wheels-wefti-cmake/*.whl)
+          if [[ ${#engine[@]} -ne 6 || ${#shim[@]} -ne 6 ]]; then
+            printf 'Expected six wheels for each project. Found %s and %s.\n' "${#engine[@]}" "${#shim[@]}" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wheels-wefti
+          path: wheels-wefti/*.whl
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wheels-wefti-cmake
+          path: wheels-wefti-cmake/*.whl
+          if-no-files-found: error
+
+  build-vscode-extension:
+    name: Build the VS Code extension
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *python
+      - *version
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Package the extension
+        working-directory: editors/vscode
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          package_version="$(node -p "require('./package.json').version")"
+          if [[ "$package_version" != "$RELEASE_VERSION" ]]; then
+            printf 'Expected version %s in editors/vscode/package.json. Found %s.\n' "$RELEASE_VERSION" "$package_version" >&2
+            exit 1
+          fi
+          npm ci
+          # vscode:prepublish checks the types and builds the bundle.
+          npm run package -- --out "wefti-$RELEASE_VERSION.vsix"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: vscode-extension
+          path: editors/vscode/wefti-${{ steps.version.outputs.value }}.vsix
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
     if: github.ref_type == 'tag'
-    needs: [prepare-release, validate-winget]
+    needs: [prepare-release, validate-winget, build-vscode-extension]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -299,6 +368,10 @@ jobs:
         with:
           name: release
           path: dist
+      - uses: actions/download-artifact@v7
+        with:
+          name: vscode-extension
+          path: dist
       - name: Attach archives to the GitHub Release
         working-directory: dist
         shell: bash
@@ -307,12 +380,143 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           shopt -s nullglob
-          assets=(*.tar.gz *.zip SHA256SUMS.txt)
+          assets=(*.tar.gz *.zip *.vsix SHA256SUMS.txt)
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
           else
             gh release create "$RELEASE_TAG" "${assets[@]}" --verify-tag --generate-notes
           fi
+
+  publish-pypi:
+    name: Publish wefti to PyPI
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    # PyPI never accepts a file name twice, so the GitHub Release must succeed first.
+    needs: [build-wheels, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: wheels-wefti
+          path: wheels-wefti
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: wheels-wefti
+          # A rerun after a partial upload must finish the upload.
+          skip-existing: true
+
+  publish-pypi-cmake:
+    name: Publish wefti-cmake to PyPI
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    # wefti-cmake depends on the same version of wefti.
+    needs: [build-wheels, publish-pypi]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pypi-cmake
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: wheels-wefti-cmake
+          path: wheels-wefti-cmake
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: wheels-wefti-cmake
+          skip-existing: true
+
+  publish-vscode-extension:
+    name: Publish the VS Code extension to the registries
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') && !contains(github.ref_name, '+')
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - id: download
+        uses: actions/download-artifact@v7
+        with:
+          name: vscode-extension
+          path: vsix
+      - name: Publish to the Visual Studio Marketplace
+        shell: bash
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [[ -z "$VSCE_PAT" ]]; then
+            echo "::notice::VSCE_PAT is not set. The Visual Studio Marketplace did not change."
+            exit 0
+          fi
+          npx --yes @vscode/vsce@4.1.1 publish --skip-duplicate --packagePath vsix/*.vsix
+      - name: Publish to Open VSX
+        # A Marketplace failure must not stop the Open VSX publication.
+        if: ${{ !cancelled() && steps.download.outcome == 'success' }}
+        shell: bash
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [[ -z "$OVSX_PAT" ]]; then
+            echo "::notice::OVSX_PAT is not set. Open VSX did not change."
+            exit 0
+          fi
+          npx --yes ovsx@1.4.0 publish --skip-duplicate vsix/*.vsix
+
+  publish-ghcr:
+    name: Publish the container image
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') && !contains(github.ref_name, '+')
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/wefti/wefti
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@v7
+        with:
+          name: release
+          path: dist
+      - name: Extract the Linux archives into the build context
+        shell: bash
+        run: |
+          for pair in amd64:x86_64 arm64:aarch64; do
+            mkdir -p "context/${pair%:*}"
+            tar -xzf "dist/wefti-${RELEASE_TAG#v}-${pair#*:}-unknown-linux-gnu.tar.gz" \
+              -C "context/${pair%:*}" --strip-components=1
+          done
+      # The smoke test runs the arm64 image on this x86_64 runner.
+      - uses: docker/setup-qemu-action@v4
+      - name: Test the image on each platform
+        shell: bash
+        run: |
+          docker buildx create --use
+          mkdir smoke
+          printf 'include(CMakePrintHelpers)\ncmake_print_variables(CMAKE_ROOT)\n' > smoke/root.cmake
+          for arch in amd64 arm64; do
+            docker buildx build --platform "linux/$arch" --load -t "wefti-smoke:$arch" -f packaging/Dockerfile context
+            docker run --rm --platform "linux/$arch" "wefti-smoke:$arch" --version
+            docker run --rm --platform "linux/$arch" -v "$PWD/smoke:/work:ro" --entrypoint cmake \
+              "wefti-smoke:$arch" -P root.cmake 2>&1 | tee smoke/output.txt
+            grep -F 'CMAKE_ROOT="/usr/local/share/cmake-4.5"' smoke/output.txt
+          done
+      - name: Push the multi-platform image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          version="${RELEASE_TAG#v}"
+          docker buildx build --platform linux/amd64,linux/arm64 --push \
+            -t "$IMAGE:$version" -t "$IMAGE:latest" \
+            --label "org.opencontainers.image.version=$version" \
+            -f packaging/Dockerfile context
 
   publish-manifests:
     name: Publish package manager manifests

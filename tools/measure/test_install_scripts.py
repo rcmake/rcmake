@@ -1295,7 +1295,7 @@ class DistShTests(unittest.TestCase):
         bin_dir = package / "bin"
         for executable in bin_dir.iterdir():
             executable.unlink()
-        for tool in ("wefti", "cmake", "ctest", "cpack", "ccmake", "wefti-lsp", "wefti-verify"):
+        for tool in ("wefti", "cmake", "ctest", "cpack", "ccmake", "wefti-lsp", "wefti-verify", "wefti-shim"):
             (bin_dir / f"{tool}.exe").write_bytes(b"MZ")
         command = [
             "/bin/bash", str(DIST_SH), "--verify-extracted", str(package),
@@ -1306,6 +1306,7 @@ class DistShTests(unittest.TestCase):
 
         for missing, message in (
             ("bin/ccmake.exe", "Expected all five CLI entry points"),
+            ("bin/wefti-shim.exe", "Expected all five CLI entry points"),
             ("third_party/licences/calcifer-macos-acl-MIT.txt", "Missing third_party/licences/calcifer-macos-acl-MIT.txt"),
             ("third_party/licences/encoding_rs-WHATWG-BSD-3-Clause.txt", "Missing third_party/licences/encoding_rs-WHATWG-BSD-3-Clause.txt"),
         ):
