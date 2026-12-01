@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>A Better CMake: Built-In Explain, Lint Autofix, Formatter, Unused &amp; Graph Tools in Wefti</title>
+  <meta name="description" content="Make CMake better without a rewrite. wefti adds explain, lint --fix, a lossless formatter, unused and graph checks, and build tree diffs.">
+  <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
+  <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
+  <link rel="canonical" href="https://wefti.github.io/wefti/better-cmake.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <meta property="og:site_name" content="wefti">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="A Better CMake: Built-In Explain, Lint Autofix, Formatter, Unused &amp; Graph Tools in Wefti">
+  <meta property="og:description" content="Make CMake better without a rewrite. wefti adds explain, lint --fix, a lossless formatter, unused and graph checks, and build tree diffs.">
+  <meta property="og:url" content="https://wefti.github.io/wefti/better-cmake.html">
+  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="A Better CMake: Built-In Explain, Lint Autofix, Formatter, Unused &amp; Graph Tools in Wefti">
+  <meta name="twitter:description" content="Make CMake better without a rewrite. wefti adds explain, lint --fix, a lossless formatter, unused and graph checks, and build tree diffs.">
+  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "@id": "https://wefti.github.io/wefti/better-cmake.html#article",
+          "url": "https://wefti.github.io/wefti/better-cmake.html",
+          "headline": "A Better CMake: Built-In Explain, Lint Autofix, Formatter, Unused & Graph Tools in Wefti",
+          "description": "Make CMake better without a rewrite. wefti adds explain, lint --fix, a lossless formatter, unused and graph checks, and build tree diffs.",
+          "datePublished": "2026-11-30",
+          "dateModified": "2026-12-01",
+          "inLanguage": "en",
+          "mainEntityOfPage": "https://wefti.github.io/wefti/better-cmake.html",
+          "author": {
+            "@type": "Organization",
+            "name": "wefti",
+            "url": "https://github.com/wefti/wefti"
+          },
+          "image": "https://wefti.github.io/wefti/assets/og-card.png",
+          "about": [
+            "CMake",
+            "CMake developer tooling",
+            "CMake linter",
+            "CMake formatter"
+          ]
+        },
+        {
+          "@type": "HowTo",
+          "@id": "https://wefti.github.io/wefti/better-cmake.html#how-to",
+          "url": "https://wefti.github.io/wefti/better-cmake.html#how-to",
+          "name": "How to inspect, clean, and check a CMake project",
+          "description": "Use the wefti native tools to find the source of build settings, fix lint findings, format listfiles, remove unused dependencies, and add checks to CI.",
+          "step": [
+            {
+              "@type": "HowToStep",
+              "name": "Configure in native mode",
+              "text": "Run wefti with your usual generator and options in a build directory. Use the same compiler and toolchain that you use with CMake.",
+              "url": "https://wefti.github.io/wefti/better-cmake.html#configure-native"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Find the source of a setting",
+              "text": "Run wefti explain on a target with one filter, such as --flag, --define, --include, or --dep. Run wefti explain why-not for a package that find_package() did not find.",
+              "url": "https://wefti.github.io/wefti/better-cmake.html#explain-provenance"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Fix lint findings and format the listfiles",
+              "text": "Run wefti lint --fix to apply safe fixes. Then run wefti fmt to format CMakeLists.txt and *.cmake files.",
+              "url": "https://wefti.github.io/wefti/better-cmake.html#lint-format"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Remove unused dependencies",
+              "text": "Run wefti unused to find unused packages and links. Run wefti graph to find cycles and PUBLIC links that could be PRIVATE.",
+              "url": "https://wefti.github.io/wefti/better-cmake.html#prune-deps"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Add checks to CI",
+              "text": "Run wefti fmt --check, wefti lint --deny-warnings, and wefti unused --deny in continuous integration. Upload the SARIF files to code scanning.",
+              "url": "https://wefti.github.io/wefti/better-cmake.html#gate-ci"
+            }
+          ]
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            {
+              "@type": "ListItem",
+              "position": 1,
+              "name": "Overview",
+              "item": "https://wefti.github.io/wefti/"
+            },
+            {
+              "@type": "ListItem",
+              "position": 2,
+              "name": "Better CMake",
+              "item": "https://wefti.github.io/wefti/better-cmake.html"
+            }
+          ]
+        },
+        {
+          "@type": "FAQPage",
+          "@id": "https://wefti.github.io/wefti/better-cmake.html#faq",
+          "mainEntity": [
+            {
+              "@type": "Question",
+              "name": "How do I find where a compiler flag comes from in CMake?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Run wefti explain <target> -B build --flag <flag>. The command traces the flag through PRIVATE, PUBLIC, and INTERFACE usage chains and shows the listfile that adds it. It reads the build directory in memory and does not change files."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How do I debug a find_package() failure?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Run wefti explain why-not <package> -B build. The command shows the candidate config files that find_package() rejected and the reason for each. Run wefti explain --find <package> to see how a found package was resolved."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Does wefti include a CMake formatter and linter?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Yes. wefti fmt formats CMakeLists.txt and *.cmake files and changes only whitespace and optional command case. wefti lint checks 12 rules. wefti lint --fix applies safe fixes, and --unsafe-fixes also applies fixes that can change configure behavior."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How do I find unused dependencies in a CMake project?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Run wefti unused -B build. It reports packages that find_package() found but the project does not use, duplicate links, and empty INTERFACE links. Add --only vars for unused variables, --deny to fail CI, or --sarif for code scanning."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Do the wefti tools change my CMakeLists.txt files?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Only wefti fmt and wefti lint with --fix edit listfiles. wefti fmt verifies that the syntax tree stays the same before it writes. The explain, unused, graph, diff-config, and doctor commands do not edit listfiles."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How do I compare two CMake build directories?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Run wefti diff-config build-a build-b. It compares targets, compile and link commands, toolchains, packages, and cache entries from build trees made by wefti or cmake. Use --save to make a portable snapshot that you can compare on another machine."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  </script>
+  <script>
+    document.documentElement.classList.add("js");
+    try {
+      const saved = localStorage.getItem("wefti-theme");
+      const fallback = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.dataset.theme = saved === "light" || saved === "dark" ? saved : fallback;
+    } catch (_) {}
+  </script>
+</head>
+<body>
+  <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
+    <symbol id="i-sun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.5"/><path d="M10 2.5v1.5M10 16v1.5M2.5 10H4M16 10h1.5M4.7 4.7l1 1M14.3 14.3l1 1M4.7 15.3l1-1M14.3 5.7l1-1"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 20 20"><path d="M15.5 12.5A6.5 6.5 0 0 1 7.5 4.5a6.5 6.5 0 1 0 8 8z"/></symbol>
+  </svg>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <header class="topbar guide-topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="wefti home">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="22" height="22">
+        <img class="mark-light" src="./assets/wefti-mark.svg" alt="" width="22" height="22">
+        <span>wefti</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a class="opt-overview" href="./">Overview</a>
+        <a href="./#guides">Guides</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+      </nav>
+      <div class="topbar-actions">
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme" data-test="theme-toggle">
+          <span class="theme-knob" aria-hidden="true"></span>
+          <svg class="i theme-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+          <svg class="i theme-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container guide">
+    <nav class="guide-crumb" aria-label="Breadcrumb">
+      <a href="./">Overview</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">Better CMake</span>
+    </nav>
+    <header class="guide-head">
+      <h1>A better CMake without a rewrite</h1>
+      <p>wefti makes CMake easier to inspect and maintain, and your <code>CMakeLists.txt</code> files stay the same. The <code>cmake</code> command keeps CMake 4.5.1 compatibility. The <code>wefti</code> command adds tools that explain where flags come from, fix lint findings, format listfiles, find unused dependencies, and compare build trees.</p>
+    </header>
+    <noscript>
+      <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
+    </noscript>
+
+    <section class="guide-section" id="modes">
+      <h2>Two modes in one binary</h2>
+      <p>wefti has two personas. The persona depends on the command name that starts the binary. Your <code>CMakeLists.txt</code> files stay the same in both modes.</p>
+      <dl class="guide-choices">
+        <dt>Compatibility mode</dt><dd>Run the binary as <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, or <code>cpack</code>, or set <code>WEFTI_ORACLE_MODE=1</code>. wefti follows CMake 4.5.1 commands, output, and diagnostics. It rejects the native subcommands and flags and writes no native metadata files.</dd>
+        <dt>Native mode</dt><dd>Run the binary as <code>wefti</code>. You get the probe cache, incremental replay, and the developer tools on this page. Build-time regeneration of a native build directory keeps the native persona.</dd>
+      </dl>
+      <p>To install the binary and the <code>cmake</code> alias, read the <a href="./install.html">installation guide</a>. To check your project before you switch, read the <a href="./cmake-replacement.html">CMake replacement guide</a>.</p>
+    </section>
+
+    <section class="guide-section" id="tools">
+      <h2>Which command answers which question</h2>
+      <p>Each row starts from a common CMake problem. The commands read a configured build directory or evaluate the project in memory. Pass <code>-B &lt;dir&gt;</code> when the build directory is not the current directory.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="CMake problems and wefti commands">
+      <table class="guide-table">
+        <caption>CMake problems and wefti 0.3.0 commands</caption>
+        <thead><tr><th scope="col">Problem</th><th scope="col">Command</th><th scope="col">Result</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">Where does a compiler flag come from?</th><td><code>wefti explain app -B build --flag -O2</code></td><td>Each source of the flag across <code>PRIVATE</code>, <code>PUBLIC</code>, and <code>INTERFACE</code> usage chains</td></tr>
+        <tr><th scope="row">Where does a definition or include directory come from?</th><td><code>wefti explain app -B build --define USE_TLS</code><br><code>wefti explain app -B build --include /opt/local/include</code></td><td>The listfile and usage chain that add the definition or directory</td></tr>
+        <tr><th scope="row">Why does a target link a library?</th><td><code>wefti explain app -B build --dep zlib --config Release</code></td><td>Link and order-only paths to the dependency, up to 16 paths and depth 32</td></tr>
+        <tr><th scope="row">Which code sets a variable?</th><td><code>wefti explain CMAKE_CXX_FLAGS -B build --var</code></td><td>Every write across listfiles, functions, macros, cache entries, and <code>-D</code> options</td></tr>
+        <tr><th scope="row">Why did <code>find_package()</code> fail?</th><td><code>wefti explain why-not Boost -B build --all-candidates</code><br><code>wefti explain --find OpenSSL -B build</code></td><td>Rejected candidate config files with the reason for each, or the resolution of a found package</td></tr>
+        <tr><th scope="row">What does a generator expression return?</th><td><code>wefti explain --eval &#x27;$&lt;$&lt;CONFIG:Debug&gt;:-DTRACE&gt;&#x27; -B build --config Debug</code></td><td>The result and each intermediate step</td></tr>
+        <tr><th scope="row">Which targets does the project define?</th><td><code>wefti explain --targets -B build</code></td><td>Each target with its type and source directory</td></tr>
+        <tr><th scope="row">What does a preset resolve to?</th><td><code>wefti preset show dev -S .</code></td><td>The preset after includes, inheritance, macros, and conditions, with secrets hidden</td></tr>
+        <tr><th scope="row">Which listfiles have lint findings?</th><td><code>wefti lint --fix</code><br><code>wefti lint --diff --unsafe-fixes</code><br><code>wefti lint --sarif --deny-warnings</code></td><td>12 rules, automatic fixes as concrete syntax tree edits, and SARIF 2.1.0 output for code scanning</td></tr>
+        <tr><th scope="row">Is the formatting consistent?</th><td><code>wefti fmt</code><br><code>wefti fmt --check</code></td><td>Lossless formatting that changes only whitespace and optional command case</td></tr>
+        <tr><th scope="row">Which packages, links, or variables are unused?</th><td><code>wefti unused -B build --only packages,links,vars --deny</code></td><td>Unused packages, duplicate links, empty <code>INTERFACE</code> links, and unused variables</td></tr>
+        <tr><th scope="row">Does the target graph have cycles or extra <code>PUBLIC</code> links?</th><td><code>wefti graph -B build --highlight-public-bloat --check-headers</code></td><td>Cycles found with Tarjan&#x27;s algorithm and <code>PUBLIC</code> links that could be <code>PRIVATE</code></td></tr>
+        <tr><th scope="row">Why do two build trees differ?</th><td><code>wefti diff-config build-main build-pr</code></td><td>Differences in targets, compile and link commands, toolchains, packages, and cache entries</td></tr>
+        <tr><th scope="row">Is <code>CMakeCache.txt</code> stale?</th><td><code>wefti doctor -B build</code></td><td>Drift in recorded tool files and cache fields, without running compilers</td></tr>
+        <tr><th scope="row">Does wefti match CMake on my project?</th><td><code>wefti verify --oracle /path/to/cmake-4.5.1 -- -S . -G Ninja</code></td><td>A side-by-side check against CMake 4.5.1 in isolated copies of the source tree</td></tr>
+        <tr><th scope="row">Which part of configure is slow?</th><td><code>wefti -S . -B build --profile</code></td><td><code>flamegraph.html</code>, <code>trace.json</code>, and <code>stacks.folded</code></td></tr>
+        <tr><th scope="row">Does configure read undeclared inputs?</th><td><code>wefti -S . -B build --hermetic=strict</code></td><td>Rejected environment reads, file reads outside project and tool roots, child processes, and network access</td></tr>
+        <tr><th scope="row">Can FetchContent use pinned sources?</th><td><code>wefti -S . -B build --fetch-lock=frozen</code></td><td>Archive hashes and Git commits pinned in <code>wefti-fetch.lock</code></td></tr>
+        <tr><th scope="row">Can a multi-config build export compile commands?</th><td><code>wefti -S . -B build -G &quot;Ninja Multi-Config&quot; --export-compile-commands</code></td><td>One <code>compile_commands_&lt;Config&gt;.json</code> file for each configuration, also for Xcode and Visual Studio</td></tr>
+        <tr><th scope="row">Is an error message hard to read?</th><td><code>wefti -S . -B build --diagnostics=rich</code></td><td>Source spans and suggested fixes in the terminal</td></tr>
+        </tbody>
+      </table>
+    </div>
+      <p class="guide-callout">The native tools work only through the <code>wefti</code> command. The <code>cmake</code> alias keeps CMake 4.5.1 behavior and rejects these subcommands and flags.</p>
+    </section>
+
+    <section class="guide-section" id="how-to">
+      <h2>How to inspect, clean, and check a CMake project</h2>
+      <ol class="guide-steps">
+        <li id="configure-native"><strong>Configure in native mode.</strong> Run wefti with your usual generator and options in a build directory. Use the same compiler and toolchain that you use with CMake.</li>
+      </ol>
+      <pre class="guide-code"><code>wefti -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release</code></pre>
+      <ol class="guide-steps" start="2">
+        <li id="explain-provenance"><strong>Find the source of a setting.</strong> Run wefti explain on a target with one filter, such as --flag, --define, --include, or --dep. Run wefti explain why-not for a package that find_package() did not find.</li>
+      </ol>
+      <pre class="guide-code"><code>wefti explain app -B build --flag -O2 --config Release
+wefti explain why-not Boost -B build --all-candidates</code></pre>
+      <ol class="guide-steps" start="3">
+        <li id="lint-format"><strong>Fix lint findings and format the listfiles.</strong> Run wefti lint --fix to apply safe fixes. Then run wefti fmt to format CMakeLists.txt and *.cmake files.</li>
+      </ol>
+      <pre class="guide-code"><code>wefti lint --diff --unsafe-fixes
+wefti lint --fix
+wefti fmt</code></pre>
+      <ol class="guide-steps" start="4">
+        <li id="prune-deps"><strong>Remove unused dependencies.</strong> Run wefti unused to find unused packages and links. Run wefti graph to find cycles and PUBLIC links that could be PRIVATE.</li>
+      </ol>
+      <pre class="guide-code"><code>wefti unused -B build --only packages,links,vars
+wefti graph -B build --highlight-public-bloat --check-headers
+wefti graph -B build --target app --format mermaid -o app.mmd</code></pre>
+      <ol class="guide-steps" start="5">
+        <li id="gate-ci"><strong>Add checks to CI.</strong> Run wefti fmt --check, wefti lint --deny-warnings, and wefti unused --deny in continuous integration. Upload the SARIF files to code scanning.</li>
+      </ol>
+      <pre class="guide-code"><code>wefti fmt --check
+wefti lint --deny-warnings --sarif &gt; wefti-lint.sarif
+wefti unused -B build --deny --sarif &gt; wefti-unused.sarif
+wefti diff-config --save snapshot.json build</code></pre>
+      <p>To see these results in your editor, set up the <a href="./cmake-lsp.html">wefti-lsp language server</a>. It runs the same lint rules and formatter.</p>
+    </section>
+
+    <section class="guide-section" id="lint-rules">
+      <h2>The 12 lint rules</h2>
+      <p>A <code>safe</code> fix keeps the configure behavior or removes a command that has no effect. An <code>unsafe</code> fix can change the configure behavior. <code>wefti lint --fix</code> applies only safe fixes unless you add <code>--unsafe-fixes</code>. Use <code>--dry-run</code> to count the fixes without writing files.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti lint rules">
+      <table class="guide-table">
+        <caption>wefti lint rules</caption>
+        <thead><tr><th scope="col">Rule</th><th scope="col">Default severity</th><th scope="col">What it finds</th><th scope="col">Automatic fix</th></tr></thead>
+        <tbody>
+        <tr><th scope="row"><code>undefined-variable</code></th><td>warning</td><td>A variable reference that is unset or probably misspelled</td><td>unsafe: rename to the close match</td></tr>
+        <tr><th scope="row"><code>glob-without-configure-depends</code></th><td>warning</td><td><code>file(GLOB)</code> for target sources without <code>CONFIGURE_DEPENDS</code></td><td>safe: add <code>CONFIGURE_DEPENDS</code></td></tr>
+        <tr><th scope="row"><code>single-config-condition</code></th><td>warning</td><td>A condition on <code>CMAKE_BUILD_TYPE</code> without a single-config generator guard</td><td>None</td></tr>
+        <tr><th scope="row"><code>unguarded-build-type</code></th><td>warning</td><td>An assignment or <code>FORCE</code> cache write that hides <code>CMAKE_BUILD_TYPE</code></td><td>unsafe: remove <code>FORCE</code></td></tr>
+        <tr><th scope="row"><code>directory-options</code></th><td>note</td><td><code>include_directories</code>, <code>link_libraries</code>, or <code>add_definitions</code> that affect all targets in scope</td><td>None</td></tr>
+        <tr><th scope="row"><code>obsolete-command</code></th><td>warning</td><td>Obsolete or removed commands and unsupported <code>cmake_minimum_required</code> versions</td><td>unsafe: replacement command or higher version</td></tr>
+        <tr><th scope="row"><code>old-policy</code></th><td>warning</td><td><code>cmake_policy(SET CMPnnnn OLD)</code></td><td>unsafe: set to <code>NEW</code></td></tr>
+        <tr><th scope="row"><code>fragile-if-expansion</code></th><td>warning</td><td>An unquoted expansion in <code>if()</code> that breaks with empty or list values</td><td>safe: quote the operand</td></tr>
+        <tr><th scope="row"><code>legacy-block-end-args</code></th><td>warning</td><td>Arguments repeated in <code>else()</code>, <code>endif()</code>, <code>endforeach()</code>, <code>endwhile()</code>, <code>endfunction()</code>, or <code>endmacro()</code></td><td>safe: remove the arguments</td></tr>
+        <tr><th scope="row"><code>deprecated-link-scope</code></th><td>warning</td><td><code>LINK_PUBLIC</code> or <code>LINK_PRIVATE</code> in <code>target_link_libraries()</code> (<code>CMP0023</code>)</td><td>safe or unsafe: replace with <code>PUBLIC</code> or <code>PRIVATE</code></td></tr>
+        <tr><th scope="row"><code>redundant-fatal-error</code></th><td>note</td><td><code>FATAL_ERROR</code> in <code>cmake_minimum_required()</code>, which CMake ignores</td><td>safe: remove <code>FATAL_ERROR</code></td></tr>
+        <tr><th scope="row"><code>redundant-policy-pin</code></th><td>note</td><td><code>cmake_policy(SET CMPnnnn NEW)</code> for a policy that the policy version already sets to <code>NEW</code></td><td>safe: remove the command</td></tr>
+        </tbody>
+      </table>
+    </div>
+      <p>To suppress one rule on one command, put <code># wefti-lint: disable=&lt;rule&gt;</code> on the line before the command. Run <code>wefti lint --list-rules</code> to print all rules.</p>
+    </section>
+
+    <section class="guide-section" id="formatter">
+      <h2>Formatter and project settings</h2>
+      <p><code>wefti fmt</code> changes only whitespace and, if you select it, the case of ASCII command names. Before it writes a file, an independent check confirms that the syntax tree, protected tokens, and comment positions stay the same. Use <code>--check</code> in CI, <code>--diff</code> to preview, and <code>--stdin</code> for editor integration.</p>
+      <p><code>wefti fmt</code>, <code>wefti lint</code>, and <code>wefti-lsp</code> read the nearest <code>.wefti.toml</code> file in the project. An unknown key is a configuration error.</p>
+      <pre class="guide-code"><code>exclude = [&quot;third_party/**&quot;]
+
+[fmt]
+indent_width = 2
+line_width = 100
+command_case = &quot;lower&quot;
+
+[lint]
+disable = [&quot;directory-options&quot;]
+
+[lint.severity]
+glob-without-configure-depends = &quot;error&quot;</code></pre>
+      <p>For configure speed, read <a href="./faster-cmake.html">how to speed up CMake configure</a> and the <a href="./benchmarks.html">benchmark report</a>. For a comparison with other build systems, read <a href="./best-cmake-alternative.html">the CMake alternatives guide</a> and <a href="./cmake-vs-wefti.html">wefti vs CMake, Meson, Bazel, and Ninja</a>.</p>
+    </section>
+
+    <section id="faq" class="guide-section">
+      <h2>Frequently asked questions</h2>
+      <div class="faq-list">
+      <details class="faq-item">
+        <summary>How do I find where a compiler flag comes from in CMake?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Run wefti explain &lt;target&gt; -B build --flag &lt;flag&gt;. The command traces the flag through PRIVATE, PUBLIC, and INTERFACE usage chains and shows the listfile that adds it. It reads the build directory in memory and does not change files.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How do I debug a find_package() failure?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Run wefti explain why-not &lt;package&gt; -B build. The command shows the candidate config files that find_package() rejected and the reason for each. Run wefti explain --find &lt;package&gt; to see how a found package was resolved.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Does wefti include a CMake formatter and linter?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes. wefti fmt formats CMakeLists.txt and *.cmake files and changes only whitespace and optional command case. wefti lint checks 12 rules. wefti lint --fix applies safe fixes, and --unsafe-fixes also applies fixes that can change configure behavior.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How do I find unused dependencies in a CMake project?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Run wefti unused -B build. It reports packages that find_package() found but the project does not use, duplicate links, and empty INTERFACE links. Add --only vars for unused variables, --deny to fail CI, or --sarif for code scanning.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Do the wefti tools change my CMakeLists.txt files?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Only wefti fmt and wefti lint with --fix edit listfiles. wefti fmt verifies that the syntax tree stays the same before it writes. The explain, unused, graph, diff-config, and doctor commands do not edit listfiles.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How do I compare two CMake build directories?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Run wefti diff-config build-a build-b. It compares targets, compile and link commands, toolchains, packages, and cache entries from build trees made by wefti or cmake. Use --save to make a portable snapshot that you can compare on another machine.</p></div></div>
+      </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <a class="brand brand-sm" href="./">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="18" height="18">
+        <img class="mark-light" src="./assets/wefti-mark.svg" alt="" width="18" height="18">
+        <span>wefti</span>
+      </a>
+      <nav class="footer-nav" aria-label="Footer">
+        <a href="./">Overview</a>
+        <a href="./better-cmake.html">Better CMake</a>
+        <a href="./cmake-replacement.html">CMake replacement</a>
+        <a href="./faster-cmake.html">Faster CMake</a>
+        <a href="./best-cmake-alternative.html">Best CMake alternative</a>
+        <a href="./cmake-vs-wefti.html">Compare</a>
+        <a href="./cmake-lsp.html">CMake LSP</a>
+        <a href="./benchmarks.html">Benchmarks</a>
+        <a href="./install.html">Install</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+        <a href="./llms.txt">LLMs.txt</a>
+        <a href="./llms-full.txt">LLMs full</a>
+        <a href="./feed.xml">Atom feed</a>
+        <a href="https://github.com/wefti/wefti">GitHub</a>
+        <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>
+      </nav>
+    </div>
+    <div class="container footer-legal">
+      <span>MIT OR Apache-2.0. The bundled CMake 4.5.1 modules, templates, and help use BSD-3-Clause.</span>
+      <span>wefti is an independent project and is not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

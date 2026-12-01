@@ -1,0 +1,212 @@
+{
+  "commit": "a39be3aecae60012e22b669af79823b91d59eb87",
+  "binarySha256": "34166a0df92f729b7cc5046def6d8851e9b73a042bbd6cb4c9c96335f8325c61",
+  "weftiVersion": "0.3.0",
+  "targetCmakeVersion": "4.5.1",
+  "hardware": "Apple M1",
+  "memoryGiB": 16.0,
+  "benchEval": [
+    {
+      "name": "-P var-expansion",
+      "speedup": 1.6856408373117884,
+      "weftiMedianMs": 27.23,
+      "weftiPeakRssMiB": 4.2,
+      "cmakeMedianMs": 45.9,
+      "cmakePeakRssMiB": 11.1
+    },
+    {
+      "name": "-P lists",
+      "speedup": 3.40423654015887,
+      "weftiMedianMs": 22.66,
+      "weftiPeakRssMiB": 5.3,
+      "cmakeMedianMs": 77.14,
+      "cmakePeakRssMiB": 12.3
+    },
+    {
+      "name": "-P foreach-while",
+      "speedup": 2.384587422755361,
+      "weftiMedianMs": 27.51,
+      "weftiPeakRssMiB": 4.2,
+      "cmakeMedianMs": 65.6,
+      "cmakePeakRssMiB": 11.7
+    },
+    {
+      "name": "-P regex",
+      "speedup": 2.8676662320730117,
+      "weftiMedianMs": 15.34,
+      "weftiPeakRssMiB": 4.9,
+      "cmakeMedianMs": 43.99,
+      "cmakePeakRssMiB": 11.2
+    },
+    {
+      "name": "-P string-json",
+      "speedup": 2.6263005470342162,
+      "weftiMedianMs": 93.23,
+      "weftiPeakRssMiB": 5.2,
+      "cmakeMedianMs": 244.85,
+      "cmakePeakRssMiB": 12.1
+    },
+    {
+      "name": "-P math",
+      "speedup": 3.736019451198333,
+      "weftiMedianMs": 28.79,
+      "weftiPeakRssMiB": 4.2,
+      "cmakeMedianMs": 107.56,
+      "cmakePeakRssMiB": 11.4
+    },
+    {
+      "name": "-P function-calls",
+      "speedup": 2.2415697674418604,
+      "weftiMedianMs": 34.4,
+      "weftiPeakRssMiB": 4.4,
+      "cmakeMedianMs": 77.11,
+      "cmakePeakRssMiB": 11.0
+    },
+    {
+      "name": "-E tar cf (tar)",
+      "speedup": 11.751665080875359,
+      "weftiMedianMs": 73.57,
+      "weftiPeakRssMiB": 14.8,
+      "cmakeMedianMs": 864.57,
+      "cmakePeakRssMiB": 9.9
+    },
+    {
+      "name": "-E tar czf (tgz)",
+      "speedup": 12.911226765799256,
+      "weftiMedianMs": 67.25,
+      "weftiPeakRssMiB": 5.0,
+      "cmakeMedianMs": 868.28,
+      "cmakePeakRssMiB": 10.3
+    },
+    {
+      "name": "-E tar xf (tar)",
+      "speedup": 1.4412066488815924,
+      "weftiMedianMs": 146.19,
+      "weftiPeakRssMiB": 8.3,
+      "cmakeMedianMs": 210.69,
+      "cmakePeakRssMiB": 10.0
+    },
+    {
+      "name": "-E tar xf (tgz)",
+      "speedup": 1.4876178415646546,
+      "weftiMedianMs": 142.14,
+      "weftiPeakRssMiB": 8.4,
+      "cmakeMedianMs": 211.45,
+      "cmakePeakRssMiB": 10.0
+    },
+    {
+      "name": "-E sha256sum (64 MiB)",
+      "speedup": 5.12212142358688,
+      "weftiMedianMs": 42.99,
+      "weftiPeakRssMiB": 3.2,
+      "cmakeMedianMs": 220.2,
+      "cmakePeakRssMiB": 9.3
+    },
+    {
+      "name": "-E copy_directory",
+      "speedup": 1.4200360445071305,
+      "weftiMedianMs": 255.24,
+      "weftiPeakRssMiB": 3.4,
+      "cmakeMedianMs": 362.45,
+      "cmakePeakRssMiB": 9.4
+    },
+    {
+      "name": "configure 100 targets (cold)",
+      "speedup": 1.187964338781575,
+      "weftiMedianMs": 349.96,
+      "weftiPeakRssMiB": 35.7,
+      "cmakeMedianMs": 415.74,
+      "cmakePeakRssMiB": 35.7
+    },
+    {
+      "name": "configure 100 targets (warm)",
+      "speedup": 3.6359814118167737,
+      "weftiMedianMs": 45.19,
+      "weftiPeakRssMiB": 13.8,
+      "cmakeMedianMs": 164.31,
+      "cmakePeakRssMiB": 22.6
+    },
+    {
+      "name": "configure 500 targets (cold)",
+      "speedup": 2.3782721477247746,
+      "weftiMedianMs": 1137.25,
+      "weftiPeakRssMiB": 138.4,
+      "cmakeMedianMs": 2704.69,
+      "cmakePeakRssMiB": 115.2
+    },
+    {
+      "name": "configure 500 targets (warm)",
+      "speedup": 39.80790960451977,
+      "weftiMedianMs": 60.18,
+      "weftiPeakRssMiB": 19.2,
+      "cmakeMedianMs": 2395.64,
+      "cmakePeakRssMiB": 113.2
+    },
+    {
+      "name": "corpus zlib 1.3.1 (cold)",
+      "speedup": 1.5850908089460944,
+      "weftiMedianMs": 689.91,
+      "weftiPeakRssMiB": 40.7,
+      "cmakeMedianMs": 1093.57,
+      "cmakePeakRssMiB": 35.8
+    },
+    {
+      "name": "corpus fmt 11.2.0 (cold)",
+      "speedup": 1.1342638707424033,
+      "weftiMedianMs": 773.03,
+      "weftiPeakRssMiB": 38.0,
+      "cmakeMedianMs": 876.82,
+      "cmakePeakRssMiB": 38.0
+    },
+    {
+      "name": "corpus nlohmann/json 3.12.0 (cold)",
+      "speedup": 1.3748371439519733,
+      "weftiMedianMs": 391.45,
+      "weftiPeakRssMiB": 37.9,
+      "cmakeMedianMs": 538.18,
+      "cmakePeakRssMiB": 37.9
+    }
+  ],
+  "benchConfigure": [
+    {
+      "name": "synthetic (cold configure)",
+      "speedup": 1.4174934301527005,
+      "weftiMedianMs": 3228.510583998286,
+      "weftiPeakRssMiB": 36.203125,
+      "cmakeMedianMs": 4576.392541996029,
+      "cmakePeakRssMiB": 35.984375
+    },
+    {
+      "name": "synthetic (warm probe-cache configure)",
+      "speedup": 7.64698742048361,
+      "weftiMedianMs": 602.5976250020904,
+      "weftiPeakRssMiB": 35.8125,
+      "cmakeMedianMs": 4608.056458004285,
+      "cmakePeakRssMiB": 36.0625
+    },
+    {
+      "name": "synthetic (incremental-leaf)",
+      "speedup": 1.7990323285255416,
+      "weftiMedianMs": 78.634334000526,
+      "weftiPeakRssMiB": 24.1875,
+      "cmakeMedianMs": 141.46570899902144,
+      "cmakePeakRssMiB": 21.25
+    },
+    {
+      "name": "Local FetchContent (cold FetchContent configure)",
+      "speedup": 1.1593697872072066,
+      "weftiMedianMs": 345.8641249962966,
+      "weftiPeakRssMiB": 27.125,
+      "cmakeMedianMs": 400.9844169995631,
+      "cmakePeakRssMiB": 27.09375
+    },
+    {
+      "name": "Local FetchContent (warm-fetch)",
+      "speedup": 1.7279098833160298,
+      "weftiMedianMs": 175.50404099893058,
+      "weftiPeakRssMiB": 16.796875,
+      "cmakeMedianMs": 303.25516700395383,
+      "cmakePeakRssMiB": 15.640625
+    }
+  ]
+}

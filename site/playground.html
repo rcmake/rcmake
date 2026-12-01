@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>wefti WebAssembly playground for CMake 4.5.1 and Ninja</title>
-  <meta name="description" content="Configure CMake 4.5.1 projects, generate Ninja build files, inspect diagnostics, and run wefti explain locally in your browser with WebAssembly.">
+  <title>Wefti Online CMake Playground (WebAssembly): Run CMake 4.5.1 and Ninja in Browser</title>
+  <meta name="description" content="Try Wefti in your browser. WebAssembly configures CMake 4.5.1 projects, writes Ninja files, shows diagnostics, and explains targets locally.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
@@ -15,16 +15,16 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="wefti WebAssembly playground for CMake 4.5.1 and Ninja">
-  <meta property="og:description" content="Configure CMake 4.5.1 projects, generate Ninja build files, inspect diagnostics, and run wefti explain locally in your browser with WebAssembly.">
+  <meta property="og:title" content="Wefti Online CMake Playground (WebAssembly): Run CMake 4.5.1 and Ninja in Browser">
+  <meta property="og:description" content="Try Wefti in your browser. WebAssembly configures CMake 4.5.1 projects, writes Ninja files, shows diagnostics, and explains targets locally.">
   <meta property="og:url" content="https://wefti.github.io/wefti/playground.html">
   <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="wefti WebAssembly playground for CMake 4.5.1 and Ninja">
-  <meta name="twitter:description" content="Configure CMake 4.5.1 projects, generate Ninja build files, inspect diagnostics, and run wefti explain locally in your browser with WebAssembly.">
+  <meta name="twitter:title" content="Wefti Online CMake Playground (WebAssembly): Run CMake 4.5.1 and Ninja in Browser">
+  <meta name="twitter:description" content="Try Wefti in your browser. WebAssembly configures CMake 4.5.1 projects, writes Ninja files, shows diagnostics, and explains targets locally.">
   <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
@@ -39,13 +39,13 @@
         {
           "@type": "WebApplication",
           "@id": "https://wefti.github.io/wefti/playground.html#app",
-          "name": "wefti WebAssembly playground",
+          "name": "Wefti Online CMake Playground (WebAssembly): Run CMake 4.5.1 and Ninja in Browser",
           "url": "https://wefti.github.io/wefti/playground.html",
-          "description": "Browser workbench that runs the wefti 0.2.2 CMake 4.5.1 configure engine, Ninja and Ninja Multi-Config generation, diagnostics, and wefti explain locally in WebAssembly on PureHost with no server.",
+          "description": "Browser workbench that runs the Wefti CMake 4.5.1 configure engine, Ninja and Ninja Multi-Config generation, diagnostics, and wefti explain locally in WebAssembly on PureHost with no server.",
           "applicationCategory": "DeveloperApplication",
           "operatingSystem": "Any browser with WebAssembly support",
           "browserRequirements": "Requires JavaScript and WebAssembly",
-          "softwareVersion": "0.2.2",
+          "softwareVersion": "0.3.0",
           "license": [
             "https://spdx.org/licenses/MIT.html",
             "https://spdx.org/licenses/Apache-2.0.html"
@@ -58,7 +58,8 @@
           },
           "isPartOf": {
             "@id": "https://wefti.github.io/wefti/#website"
-          }
+          },
+          "dateModified": "2026-12-01"
         },
         {
           "@type": "BreadcrumbList",
@@ -228,9 +229,12 @@
       <span>MIT OR Apache-2.0. The bundled CMake 4.5.1 modules, templates, and help use BSD-3-Clause. Not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
       <nav class="footer-nav" aria-label="Footer">
         <a href="./">Overview</a>
+        <a href="./better-cmake.html">Better CMake</a>
         <a href="./cmake-replacement.html">CMake replacement</a>
         <a href="./faster-cmake.html">Faster CMake</a>
+        <a href="./best-cmake-alternative.html">Best CMake alternative</a>
         <a href="./cmake-vs-wefti.html">Compare</a>
+        <a href="./cmake-lsp.html">CMake LSP</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>

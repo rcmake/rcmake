@@ -2,12 +2,19 @@
 <feed xmlns="http://www.w3.org/2005/Atom">
   <id>https://wefti.github.io/wefti/feed.xml</id>
   <title>wefti releases</title>
-  <updated>2026-11-29T16:30:00Z</updated>
+  <updated>2026-12-01T07:00:00Z</updated>
   <link rel="self" href="https://wefti.github.io/wefti/feed.xml" type="application/atom+xml" />
   <link rel="alternate" href="https://wefti.github.io/wefti/dashboard.html" type="text/html" />
   <author>
     <name>wefti</name>
   </author>
+  <entry>
+    <id>https://github.com/wefti/wefti/releases/tag/v0.3.0</id>
+    <title>wefti v0.3.0</title>
+    <updated>2026-12-01T07:00:00Z</updated>
+    <link rel="alternate" href="https://github.com/wefti/wefti/releases/tag/v0.3.0" type="text/html" />
+    <summary>Renames rcmake to Wefti. Releases target six platforms. Adds VS Code and Zed extensions, a 12-rule linter with --fix, wefti unused, wefti graph, and a Ninja generation skip. Faster than CMake 4.5.1 in all 40 benchmark workloads (1.09x to 39.81x). Matches 27,953 / 27,953 RunCMake cases and 1,535 / 1,535 scored vcpkg ports. On the sealed holdout, 48 / 74 repositories pass strict L1 parity.</summary>
+  </entry>
   <entry>
     <id>https://github.com/wefti/wefti/releases/tag/v0.2.2</id>
     <title>wefti v0.2.2</title>

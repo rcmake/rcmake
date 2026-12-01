@@ -1,7 +1,7 @@
 {
-  "name": "wefti",
-  "short_name": "wefti",
-  "description": "Independent drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, cpack, and wefti-lsp.",
+  "name": "Wefti",
+  "short_name": "Wefti",
+  "description": "Better, faster drop-in CMake 4.5.1 replacement in safe Rust with lint fixes, target graphs, and a CMake language server.",
   "start_url": "./",
   "scope": "./",
   "display": "browser",

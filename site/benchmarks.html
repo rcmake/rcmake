@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>wefti vs CMake 4.5.1 configure and tool benchmarks</title>
-  <meta name="description" content="See all 40 wefti v0.2.2 benchmark results against CMake 4.5.1, with configure and tool timings, speedups, peak memory, and reproduction steps.">
+  <title>Wefti vs CMake 4.5.1 Benchmarks: Configure, Tool, and Large C++ Project Speedups</title>
+  <meta name="description" content="All 40 Wefti v0.3.0 benchmark results against CMake 4.5.1: configure and tool timings, large C++ projects, speedups, memory, and reproduction.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
@@ -15,16 +15,16 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="wefti vs CMake 4.5.1 configure and tool benchmarks">
-  <meta property="og:description" content="See all 40 wefti v0.2.2 benchmark results against CMake 4.5.1, with configure and tool timings, speedups, peak memory, and reproduction steps.">
+  <meta property="og:title" content="Wefti vs CMake 4.5.1 Benchmarks: Configure, Tool, and Large C++ Project Speedups">
+  <meta property="og:description" content="All 40 Wefti v0.3.0 benchmark results against CMake 4.5.1: configure and tool timings, large C++ projects, speedups, memory, and reproduction.">
   <meta property="og:url" content="https://wefti.github.io/wefti/benchmarks.html">
   <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="wefti vs CMake 4.5.1 configure and tool benchmarks">
-  <meta name="twitter:description" content="See all 40 wefti v0.2.2 benchmark results against CMake 4.5.1, with configure and tool timings, speedups, peak memory, and reproduction steps.">
+  <meta name="twitter:title" content="Wefti vs CMake 4.5.1 Benchmarks: Configure, Tool, and Large C++ Project Speedups">
+  <meta name="twitter:description" content="All 40 Wefti v0.3.0 benchmark results against CMake 4.5.1: configure and tool timings, large C++ projects, speedups, memory, and reproduction.">
   <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
@@ -37,15 +37,15 @@
           "@type": "TechArticle",
           "@id": "https://wefti.github.io/wefti/benchmarks.html#article",
           "url": "https://wefti.github.io/wefti/benchmarks.html",
-          "headline": "wefti vs CMake 4.5.1 configure and tool benchmarks",
-          "description": "See all 40 wefti v0.2.2 benchmark results against CMake 4.5.1, with configure and tool timings, speedups, peak memory, and reproduction steps.",
+          "headline": "Wefti vs CMake 4.5.1 Benchmarks: Configure, Tool, and Large C++ Project Speedups",
+          "description": "All 40 Wefti v0.3.0 benchmark results against CMake 4.5.1: configure and tool timings, large C++ projects, speedups, memory, and reproduction.",
           "datePublished": "2026-11-29",
-          "dateModified": "2026-11-29",
+          "dateModified": "2026-12-01",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/benchmarks.html",
           "author": {
             "@type": "Organization",
-            "name": "wefti",
+            "name": "Wefti",
             "url": "https://github.com/wefti/wefti"
           },
           "image": "https://wefti.github.io/wefti/assets/og-card.png"
@@ -70,11 +70,11 @@
         {
           "@type": "Dataset",
           "@id": "https://wefti.github.io/wefti/benchmarks.html#dataset",
-          "name": "wefti v0.2.2 benchmarks against CMake 4.5.1",
+          "name": "Wefti v0.3.0 benchmarks against CMake 4.5.1",
           "description": "Median wall time, speedup, and peak resident memory for 40 matched configure, script, and command workloads on Apple M1.",
           "url": "https://wefti.github.io/wefti/benchmarks.html",
           "datePublished": "2026-11-29",
-          "version": "0.2.2",
+          "version": "0.3.0",
           "license": [
             "https://spdx.org/licenses/MIT.html",
             "https://spdx.org/licenses/Apache-2.0.html"
@@ -82,7 +82,7 @@
           "isAccessibleForFree": true,
           "creator": {
             "@type": "Organization",
-            "name": "wefti",
+            "name": "Wefti",
             "url": "https://github.com/wefti/wefti"
           },
           "distribution": [
@@ -94,9 +94,10 @@
             {
               "@type": "DataDownload",
               "encodingFormat": "application/json",
-              "contentUrl": "https://wefti.github.io/wefti/data/benchmarks-0.2.2.json"
+              "contentUrl": "https://wefti.github.io/wefti/data/benchmarks-0.3.0.json"
             }
-          ]
+          ],
+          "dateModified": "2026-12-01"
         }
       ]
     }
@@ -146,18 +147,18 @@
       <span aria-current="page">Benchmarks</span>
     </nav>
     <header class="guide-head">
-      <h1>wefti and CMake 4.5.1 benchmark results</h1>
-      <p>wefti v0.2.2 ran faster than CMake 4.5.1 in all 40 measured workloads, with speedups of 1.03x to 13.15x. The highest result was for <code>-E tar cf</code>. Across the five large C++ projects the geometric means were 1.25x cold, 1.72x with a warm probe cache, and 1.50x after a leaf edit.</p>
+      <h1>Wefti and CMake 4.5.1 benchmark results</h1>
+      <p>Wefti v0.3.0 ran faster than CMake 4.5.1 in all 40 measured workloads, with speedups of 1.09x to 39.81x. The highest result was for <code>configure 500 targets (warm)</code>. Across the five large C++ projects the geometric means were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit.</p>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
     </noscript>
     <section class="guide-section" id="method">
       <h2>Method and source data</h2>
-      <p>The release benchmark ran on an Apple M1 with 16 GiB of memory against pinned CMake 4.5.1. The frozen wefti source commit is <a href="https://github.com/wefti/wefti/commit/0e9111c5887f644078ad565814cd061505ef4ce0"><code>0e9111c5887f</code></a>. The evaluation and configure lanes used 5 measured runs per case. The large-project lane used 3. Configure runs used Ninja.</p>
-      <p>Speedup is the CMake median time divided by the wefti median time. The tables show median wall time in milliseconds and peak resident set size (RSS) in mebibytes. Values are shown to two decimal places. The largest reported peak across the large-project runs was 377.30 MiB for wefti and 376.91 MiB for CMake.</p>
-      <p>The <a href="./data/latest.json">release scorecard JSON</a> contains the large-project results. The <a href="./data/benchmarks-0.2.2.json">evaluation and configure results JSON</a> contains the other rows, transcribed from the frozen benchmark receipts.</p>
-      <p>Set up the compiler, Ninja, and pinned CMake binary as described in the <a href="https://github.com/wefti/wefti/blob/0e9111c5887f644078ad565814cd061505ef4ce0/docs/BUILD_WRITEUP.md">build and measurement write-up</a>. Run the benchmark lanes with <a href="https://github.com/wefti/wefti/blob/0e9111c5887f644078ad565814cd061505ef4ce0/scripts/reproduce-scorecard.sh"><code>scripts/reproduce-scorecard.sh</code></a> from the frozen source checkout.</p>
+      <p>The release benchmark ran on an Apple M1 with 16 GiB of memory against pinned CMake 4.5.1. The frozen wefti source commit is <a href="https://github.com/wefti/wefti/commit/a39be3aecae60012e22b669af79823b91d59eb87"><code>a39be3aecae6</code></a>. The evaluation and configure lanes used 5 measured runs per case. The large-project lane used 3. Configure runs used Ninja.</p>
+      <p>Speedup is the CMake median time divided by the wefti median time. The tables show median wall time in milliseconds and peak resident set size (RSS) in mebibytes. Values are shown to two decimal places. The largest reported peak across the large-project runs was 320.44 MiB for wefti and 391.27 MiB for CMake, both on LLVM.</p>
+      <p>The <a href="./data/latest.json">release scorecard JSON</a> contains the large-project results. The <a href="./data/benchmarks-0.3.0.json">evaluation and configure results JSON</a> contains the other rows, transcribed from the frozen benchmark receipts.</p>
+      <p>Set up the compiler, Ninja, and pinned CMake binary as described in the <a href="https://github.com/wefti/wefti/blob/a39be3aecae60012e22b669af79823b91d59eb87/docs/BUILD_WRITEUP.md">build and measurement write-up</a>. Run the benchmark lanes with <a href="https://github.com/wefti/wefti/blob/a39be3aecae60012e22b669af79823b91d59eb87/scripts/reproduce-scorecard.sh"><code>scripts/reproduce-scorecard.sh</code></a> from the frozen source checkout.</p>
       <pre class="guide-code"><code>source env/env.sh
 scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants</code></pre>
     </section>
@@ -170,26 +171,26 @@ scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane b
         <caption>Evaluation and tools (bench-eval)</caption>
         <thead><tr><th scope="col">Workload</th><th scope="col">wefti (ms)</th><th scope="col">CMake 4.5.1 (ms)</th><th scope="col">Speedup</th><th scope="col">wefti peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th></tr></thead>
         <tbody>
-        <tr><th scope="row">-P var-expansion</th><td>27.36</td><td>49.74</td><td>1.82x</td><td>4.20</td><td>11.00</td></tr>
-        <tr><th scope="row">-P lists</th><td>21.51</td><td>75.52</td><td>3.51x</td><td>5.40</td><td>12.50</td></tr>
-        <tr><th scope="row">-P foreach-while</th><td>28.98</td><td>72.67</td><td>2.51x</td><td>4.20</td><td>11.60</td></tr>
-        <tr><th scope="row">-P regex</th><td>14.80</td><td>49.01</td><td>3.31x</td><td>5.10</td><td>11.20</td></tr>
-        <tr><th scope="row">-P string-json</th><td>94.36</td><td>268.12</td><td>2.84x</td><td>5.20</td><td>12.20</td></tr>
-        <tr><th scope="row">-P math</th><td>30.04</td><td>113.04</td><td>3.76x</td><td>4.30</td><td>11.30</td></tr>
-        <tr><th scope="row">-P function-calls</th><td>35.44</td><td>86.21</td><td>2.43x</td><td>4.50</td><td>10.90</td></tr>
-        <tr><th scope="row">-E tar cf (tar)</th><td>62.21</td><td>817.80</td><td>13.15x</td><td>14.90</td><td>10.00</td></tr>
-        <tr><th scope="row">-E tar czf (tgz)</th><td>69.63</td><td>854.17</td><td>12.27x</td><td>5.00</td><td>10.30</td></tr>
-        <tr><th scope="row">-E tar xf (tar)</th><td>187.02</td><td>229.62</td><td>1.23x</td><td>7.80</td><td>10.30</td></tr>
-        <tr><th scope="row">-E tar xf (tgz)</th><td>204.85</td><td>211.32</td><td>1.03x</td><td>7.90</td><td>10.40</td></tr>
-        <tr><th scope="row">-E sha256sum (64 MiB)</th><td>42.28</td><td>227.90</td><td>5.39x</td><td>3.30</td><td>9.30</td></tr>
-        <tr><th scope="row">-E copy_directory</th><td>252.92</td><td>328.91</td><td>1.30x</td><td>3.60</td><td>9.40</td></tr>
-        <tr><th scope="row">configure 100 targets (cold)</th><td>429.25</td><td>518.03</td><td>1.21x</td><td>38.90</td><td>36.00</td></tr>
-        <tr><th scope="row">configure 100 targets (warm)</th><td>89.47</td><td>171.48</td><td>1.92x</td><td>24.50</td><td>22.70</td></tr>
-        <tr><th scope="row">configure 500 targets (cold)</th><td>1288.17</td><td>2881.54</td><td>2.24x</td><td>142.20</td><td>116.20</td></tr>
-        <tr><th scope="row">configure 500 targets (warm)</th><td>933.70</td><td>2469.96</td><td>2.65x</td><td>131.60</td><td>114.20</td></tr>
-        <tr><th scope="row">corpus zlib 1.3.1 (cold)</th><td>847.54</td><td>1129.66</td><td>1.33x</td><td>46.60</td><td>35.90</td></tr>
-        <tr><th scope="row">corpus fmt 11.2.0 (cold)</th><td>805.55</td><td>944.92</td><td>1.17x</td><td>42.60</td><td>38.20</td></tr>
-        <tr><th scope="row">corpus nlohmann/json 3.12.0 (cold)</th><td>441.89</td><td>591.61</td><td>1.34x</td><td>38.80</td><td>38.00</td></tr>
+        <tr><th scope="row">-P var-expansion</th><td>27.23</td><td>45.90</td><td>1.69x</td><td>4.20</td><td>11.10</td></tr>
+        <tr><th scope="row">-P lists</th><td>22.66</td><td>77.14</td><td>3.40x</td><td>5.30</td><td>12.30</td></tr>
+        <tr><th scope="row">-P foreach-while</th><td>27.51</td><td>65.60</td><td>2.38x</td><td>4.20</td><td>11.70</td></tr>
+        <tr><th scope="row">-P regex</th><td>15.34</td><td>43.99</td><td>2.87x</td><td>4.90</td><td>11.20</td></tr>
+        <tr><th scope="row">-P string-json</th><td>93.23</td><td>244.85</td><td>2.63x</td><td>5.20</td><td>12.10</td></tr>
+        <tr><th scope="row">-P math</th><td>28.79</td><td>107.56</td><td>3.74x</td><td>4.20</td><td>11.40</td></tr>
+        <tr><th scope="row">-P function-calls</th><td>34.40</td><td>77.11</td><td>2.24x</td><td>4.40</td><td>11.00</td></tr>
+        <tr><th scope="row">-E tar cf (tar)</th><td>73.57</td><td>864.57</td><td>11.75x</td><td>14.80</td><td>9.90</td></tr>
+        <tr><th scope="row">-E tar czf (tgz)</th><td>67.25</td><td>868.28</td><td>12.91x</td><td>5.00</td><td>10.30</td></tr>
+        <tr><th scope="row">-E tar xf (tar)</th><td>146.19</td><td>210.69</td><td>1.44x</td><td>8.30</td><td>10.00</td></tr>
+        <tr><th scope="row">-E tar xf (tgz)</th><td>142.14</td><td>211.45</td><td>1.49x</td><td>8.40</td><td>10.00</td></tr>
+        <tr><th scope="row">-E sha256sum (64 MiB)</th><td>42.99</td><td>220.20</td><td>5.12x</td><td>3.20</td><td>9.30</td></tr>
+        <tr><th scope="row">-E copy_directory</th><td>255.24</td><td>362.45</td><td>1.42x</td><td>3.40</td><td>9.40</td></tr>
+        <tr><th scope="row">configure 100 targets (cold)</th><td>349.96</td><td>415.74</td><td>1.19x</td><td>35.70</td><td>35.70</td></tr>
+        <tr><th scope="row">configure 100 targets (warm)</th><td>45.19</td><td>164.31</td><td>3.64x</td><td>13.80</td><td>22.60</td></tr>
+        <tr><th scope="row">configure 500 targets (cold)</th><td>1137.25</td><td>2704.69</td><td>2.38x</td><td>138.40</td><td>115.20</td></tr>
+        <tr><th scope="row">configure 500 targets (warm)</th><td>60.18</td><td>2395.64</td><td>39.81x</td><td>19.20</td><td>113.20</td></tr>
+        <tr><th scope="row">corpus zlib 1.3.1 (cold)</th><td>689.91</td><td>1093.57</td><td>1.59x</td><td>40.70</td><td>35.80</td></tr>
+        <tr><th scope="row">corpus fmt 11.2.0 (cold)</th><td>773.03</td><td>876.82</td><td>1.13x</td><td>38.00</td><td>38.00</td></tr>
+        <tr><th scope="row">corpus nlohmann/json 3.12.0 (cold)</th><td>391.45</td><td>538.18</td><td>1.37x</td><td>37.90</td><td>37.90</td></tr>
         </tbody>
       </table>
     </div>
@@ -203,11 +204,11 @@ scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane b
         <caption>Configure scenarios (bench-configure)</caption>
         <thead><tr><th scope="col">Workload</th><th scope="col">wefti (ms)</th><th scope="col">CMake 4.5.1 (ms)</th><th scope="col">Speedup</th><th scope="col">wefti peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th></tr></thead>
         <tbody>
-        <tr><th scope="row">synthetic (cold configure)</th><td>2935.59</td><td>3917.22</td><td>1.33x</td><td>40.16</td><td>36.36</td></tr>
-        <tr><th scope="row">synthetic (warm probe-cache configure)</th><td>522.36</td><td>3738.91</td><td>7.16x</td><td>35.80</td><td>35.95</td></tr>
-        <tr><th scope="row">synthetic (incremental-leaf)</th><td>61.46</td><td>137.90</td><td>2.24x</td><td>24.20</td><td>21.20</td></tr>
-        <tr><th scope="row">Local FetchContent (cold FetchContent configure)</th><td>332.29</td><td>418.90</td><td>1.26x</td><td>26.86</td><td>26.86</td></tr>
-        <tr><th scope="row">Local FetchContent (warm-fetch)</th><td>180.35</td><td>312.62</td><td>1.73x</td><td>17.34</td><td>16.36</td></tr>
+        <tr><th scope="row">synthetic (cold configure)</th><td>3228.51</td><td>4576.39</td><td>1.42x</td><td>36.20</td><td>35.98</td></tr>
+        <tr><th scope="row">synthetic (warm probe-cache configure)</th><td>602.60</td><td>4608.06</td><td>7.65x</td><td>35.81</td><td>36.06</td></tr>
+        <tr><th scope="row">synthetic (incremental-leaf)</th><td>78.63</td><td>141.47</td><td>1.80x</td><td>24.19</td><td>21.25</td></tr>
+        <tr><th scope="row">Local FetchContent (cold FetchContent configure)</th><td>345.86</td><td>400.98</td><td>1.16x</td><td>27.12</td><td>27.09</td></tr>
+        <tr><th scope="row">Local FetchContent (warm-fetch)</th><td>175.50</td><td>303.26</td><td>1.73x</td><td>16.80</td><td>15.64</td></tr>
         </tbody>
       </table>
     </div>
@@ -221,21 +222,21 @@ scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane b
         <caption>Large project configure runs (bench-giants)</caption>
         <thead><tr><th scope="col">Workload</th><th scope="col">wefti (ms)</th><th scope="col">CMake 4.5.1 (ms)</th><th scope="col">Speedup</th><th scope="col">wefti peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th></tr></thead>
         <tbody>
-        <tr><th scope="row">DuckDB v1.3.2 (Cold)</th><td>1526.78</td><td>1828.51</td><td>1.20x</td><td>98.67</td><td>71.14</td></tr>
-        <tr><th scope="row">DuckDB v1.3.2 (Warm probe cache)</th><td>1186.69</td><td>1802.78</td><td>1.52x</td><td>91.72</td><td>71.11</td></tr>
-        <tr><th scope="row">DuckDB v1.3.2 (Leaf edit)</th><td>605.21</td><td>904.82</td><td>1.50x</td><td>85.81</td><td>67.31</td></tr>
-        <tr><th scope="row">OpenCV 4.12.0 (Cold)</th><td>17748.85</td><td>25936.95</td><td>1.46x</td><td>179.56</td><td>179.45</td></tr>
-        <tr><th scope="row">OpenCV 4.12.0 (Warm probe cache)</th><td>17717.30</td><td>26030.75</td><td>1.47x</td><td>179.53</td><td>179.52</td></tr>
-        <tr><th scope="row">OpenCV 4.12.0 (Leaf edit)</th><td>1511.07</td><td>3125.56</td><td>2.07x</td><td>179.36</td><td>179.36</td></tr>
-        <tr><th scope="row">Protobuf v36.2 (Cold)</th><td>1247.15</td><td>1526.05</td><td>1.22x</td><td>61.69</td><td>43.73</td></tr>
-        <tr><th scope="row">Protobuf v36.2 (Warm probe cache)</th><td>736.29</td><td>1529.35</td><td>2.08x</td><td>59.88</td><td>43.73</td></tr>
-        <tr><th scope="row">Protobuf v36.2 (Leaf edit)</th><td>240.35</td><td>310.11</td><td>1.29x</td><td>40.38</td><td>24.55</td></tr>
-        <tr><th scope="row">Qt Base v6.8.3 (Cold)</th><td>19254.19</td><td>23268.84</td><td>1.21x</td><td>289.30</td><td>244.05</td></tr>
-        <tr><th scope="row">Qt Base v6.8.3 (Warm probe cache)</th><td>13351.79</td><td>23315.30</td><td>1.75x</td><td>260.52</td><td>254.95</td></tr>
-        <tr><th scope="row">Qt Base v6.8.3 (Leaf edit)</th><td>7723.51</td><td>11146.68</td><td>1.44x</td><td>266.64</td><td>245.50</td></tr>
-        <tr><th scope="row">LLVM llvmorg-20.1.8 (Cold)</th><td>18779.52</td><td>22529.81</td><td>1.20x</td><td>377.30</td><td>376.41</td></tr>
-        <tr><th scope="row">LLVM llvmorg-20.1.8 (Warm probe cache)</th><td>12004.81</td><td>21924.93</td><td>1.83x</td><td>329.25</td><td>376.91</td></tr>
-        <tr><th scope="row">LLVM llvmorg-20.1.8 (Leaf edit)</th><td>4466.56</td><td>5869.92</td><td>1.31x</td><td>356.39</td><td>366.98</td></tr>
+        <tr><th scope="row">DuckDB v1.3.2 (Cold)</th><td>1907.49</td><td>3056.91</td><td>1.60x</td><td>62.69</td><td>66.73</td></tr>
+        <tr><th scope="row">DuckDB v1.3.2 (Warm probe cache)</th><td>1319.06</td><td>3016.26</td><td>2.29x</td><td>55.62</td><td>66.67</td></tr>
+        <tr><th scope="row">DuckDB v1.3.2 (Leaf edit)</th><td>383.86</td><td>2172.21</td><td>5.66x</td><td>49.91</td><td>62.44</td></tr>
+        <tr><th scope="row">OpenCV 4.12.0 (Cold)</th><td>14895.44</td><td>28432.15</td><td>1.91x</td><td>179.39</td><td>179.75</td></tr>
+        <tr><th scope="row">OpenCV 4.12.0 (Warm probe cache)</th><td>7275.57</td><td>31834.31</td><td>4.38x</td><td>179.91</td><td>179.47</td></tr>
+        <tr><th scope="row">OpenCV 4.12.0 (Leaf edit)</th><td>686.45</td><td>2298.96</td><td>3.35x</td><td>179.47</td><td>180.22</td></tr>
+        <tr><th scope="row">Protobuf v36.2 (Cold)</th><td>1136.62</td><td>1237.04</td><td>1.09x</td><td>47.92</td><td>43.75</td></tr>
+        <tr><th scope="row">Protobuf v36.2 (Warm probe cache)</th><td>667.32</td><td>1252.48</td><td>1.88x</td><td>45.45</td><td>43.67</td></tr>
+        <tr><th scope="row">Protobuf v36.2 (Leaf edit)</th><td>115.05</td><td>218.80</td><td>1.90x</td><td>35.77</td><td>23.41</td></tr>
+        <tr><th scope="row">Qt Base v6.8.3 (Cold)</th><td>19072.08</td><td>21990.11</td><td>1.15x</td><td>232.47</td><td>237.92</td></tr>
+        <tr><th scope="row">Qt Base v6.8.3 (Warm probe cache)</th><td>14599.79</td><td>22042.49</td><td>1.51x</td><td>223.48</td><td>237.97</td></tr>
+        <tr><th scope="row">Qt Base v6.8.3 (Leaf edit)</th><td>4273.71</td><td>10745.60</td><td>2.51x</td><td>223.47</td><td>228.16</td></tr>
+        <tr><th scope="row">LLVM llvmorg-20.1.8 (Cold)</th><td>20125.25</td><td>24005.04</td><td>1.19x</td><td>320.44</td><td>391.27</td></tr>
+        <tr><th scope="row">LLVM llvmorg-20.1.8 (Warm probe cache)</th><td>14364.35</td><td>24431.01</td><td>1.70x</td><td>307.39</td><td>390.97</td></tr>
+        <tr><th scope="row">LLVM llvmorg-20.1.8 (Leaf edit)</th><td>5701.01</td><td>6677.73</td><td>1.17x</td><td>292.34</td><td>381.02</td></tr>
         </tbody>
       </table>
     </div>
@@ -252,9 +253,12 @@ scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane b
       </a>
       <nav class="footer-nav" aria-label="Footer">
         <a href="./">Overview</a>
+        <a href="./better-cmake.html">Better CMake</a>
         <a href="./cmake-replacement.html">CMake replacement</a>
         <a href="./faster-cmake.html">Faster CMake</a>
+        <a href="./best-cmake-alternative.html">Best CMake alternative</a>
         <a href="./cmake-vs-wefti.html">Compare</a>
+        <a href="./cmake-lsp.html">CMake LSP</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>

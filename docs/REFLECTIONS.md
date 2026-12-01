@@ -1,4 +1,4 @@
-# My reflections
+# My early reflections
 
 Between the first commit and the tagged v0.2.2 release, 151.2 wall-clock hours passed. The repository ended up at 591 commits, 41 Rust crates, 1,116 Rust files, 562,176 lines of Rust, 80 Python verification scripts totaling 50,562 lines, and 57 Architecture Decision Records. Inside T3 Code, the wefti project spanned 891 threads (116 top-level threads and 775 subagent threads) and 145,038 activity items.
 

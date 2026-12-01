@@ -10,6 +10,9 @@ Allow: /
 User-agent: DuckDuckBot
 Allow: /
 
+User-agent: DuckAssistBot
+Allow: /
+
 User-agent: Applebot
 Allow: /
 
@@ -50,6 +53,27 @@ User-agent: Amazonbot
 Allow: /
 
 User-agent: YouBot
+Allow: /
+
+User-agent: MistralAI-User
+Allow: /
+
+User-agent: Cohere-ai
+Allow: /
+
+User-agent: Bravebot
+Allow: /
+
+User-agent: KagiBot
+Allow: /
+
+User-agent: ExaBot
+Allow: /
+
+User-agent: PhindBot
+Allow: /
+
+User-agent: TavilyBot
 Allow: /
 
 Sitemap: https://wefti.github.io/wefti/sitemap.xml

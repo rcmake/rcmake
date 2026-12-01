@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>wefti vs CMake, Meson, Bazel, and Ninja</title>
-  <meta name="description" content="Compare wefti, CMake, Meson, Bazel, and Ninja by build files, configure performance, caching, package managers, and the work required to switch.">
+  <title>Wefti vs CMake, Meson, Bazel, Xmake, and Ninja: Build Tool Comparison</title>
+  <meta name="description" content="Compare Wefti, CMake, Meson, Bazel, Xmake, and Ninja by project files, caching, package managers, developer tools, and the work needed to switch.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
@@ -15,16 +15,16 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="wefti vs CMake, Meson, Bazel, and Ninja">
-  <meta property="og:description" content="Compare wefti, CMake, Meson, Bazel, and Ninja by build files, configure performance, caching, package managers, and the work required to switch.">
+  <meta property="og:title" content="Wefti vs CMake, Meson, Bazel, Xmake, and Ninja: Build Tool Comparison">
+  <meta property="og:description" content="Compare Wefti, CMake, Meson, Bazel, Xmake, and Ninja by project files, caching, package managers, developer tools, and the work needed to switch.">
   <meta property="og:url" content="https://wefti.github.io/wefti/cmake-vs-wefti.html">
   <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="wefti vs CMake, Meson, Bazel, and Ninja">
-  <meta name="twitter:description" content="Compare wefti, CMake, Meson, Bazel, and Ninja by build files, configure performance, caching, package managers, and the work required to switch.">
+  <meta name="twitter:title" content="Wefti vs CMake, Meson, Bazel, Xmake, and Ninja: Build Tool Comparison">
+  <meta name="twitter:description" content="Compare Wefti, CMake, Meson, Bazel, Xmake, and Ninja by project files, caching, package managers, developer tools, and the work needed to switch.">
   <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
@@ -37,15 +37,15 @@
           "@type": "TechArticle",
           "@id": "https://wefti.github.io/wefti/cmake-vs-wefti.html#article",
           "url": "https://wefti.github.io/wefti/cmake-vs-wefti.html",
-          "headline": "wefti vs CMake, Meson, Bazel, and Ninja",
-          "description": "Compare wefti, CMake, Meson, Bazel, and Ninja by build files, configure performance, caching, package managers, and the work required to switch.",
+          "headline": "Wefti vs CMake, Meson, Bazel, Xmake, and Ninja: Build Tool Comparison",
+          "description": "Compare Wefti, CMake, Meson, Bazel, Xmake, and Ninja by project files, caching, package managers, developer tools, and the work needed to switch.",
           "datePublished": "2026-11-29",
-          "dateModified": "2026-11-29",
+          "dateModified": "2026-12-01",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-vs-wefti.html",
           "author": {
             "@type": "Organization",
-            "name": "wefti",
+            "name": "Wefti",
             "url": "https://github.com/wefti/wefti"
           },
           "image": "https://wefti.github.io/wefti/assets/og-card.png"
@@ -81,18 +81,18 @@
             },
             {
               "@type": "Question",
-              "name": "Does wefti replace Ninja?",
+              "name": "Does Wefti replace Ninja?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "wefti generates build.ninja when you select the Ninja generator. Ninja still runs the generated build rules."
+                "text": "Wefti generates build.ninja when you select the Ninja generator. Ninja still runs the generated build rules."
               }
             },
             {
               "@type": "Question",
-              "name": "Is wefti faster than Meson or Bazel?",
+              "name": "Is Wefti faster than Meson, Bazel, or Xmake?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "The v0.2.2 benchmarks compare wefti with CMake 4.5.1. They do not measure Meson setup or Bazel build analysis."
+                "text": "The v0.3.0 benchmarks compare Wefti with CMake 4.5.1 only. They do not measure Meson setup, Bazel build analysis, or Xmake configure."
               }
             },
             {
@@ -100,7 +100,23 @@
               "name": "Which tool keeps my CMake presets and toolchain files?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "CMake and wefti both read CMake presets and toolchain files. Verify a switch to wefti with the compiler, package manager, and generator you use in production."
+                "text": "CMake and Wefti both read CMake presets and toolchain files. Verify a switch to Wefti with the compiler, package manager, and generator you use in production."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How does Wefti compare to Xmake?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Xmake describes a project in xmake.lua and has its own package repository. Wefti reads CMakeLists.txt files and uses your existing CMake package setup. Choose Xmake if you want to write and maintain Lua build definitions."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Which CMake alternative needs no project rewrite?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Wefti reads the CMake project that you already have. Meson, Bazel, and Xmake need their own project definitions for a full move."
               }
             }
           ]
@@ -153,8 +169,8 @@
       <span aria-current="page">Compare</span>
     </nav>
     <header class="guide-head">
-      <h1>wefti vs CMake, Meson, Bazel, and Ninja</h1>
-      <p>Choose wefti when you want to keep an existing CMake project and try a faster configure engine. Meson and Bazel use their own project definitions. Ninja runs the build rules that wefti, CMake, and other generators write.</p>
+      <h1>Wefti vs CMake, Meson, Bazel, Xmake, and Ninja</h1>
+      <p>Choose Wefti when you want to keep an existing CMake project and try a faster configure engine. Meson, Bazel, and Xmake use their own project definitions. Ninja runs the build rules that Wefti, CMake, and other generators write.</p>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -164,30 +180,32 @@
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="C and C++ build tool comparison">
       <table class="guide-table">
         <caption>C and C++ build tool comparison</caption>
-        <thead><tr><th scope="col">Area</th><th scope="col">wefti 0.2.2</th><th scope="col">CMake 4.5.1</th><th scope="col">Meson</th><th scope="col">Bazel</th><th scope="col">Ninja</th></tr></thead>
+        <thead><tr><th scope="col">Area</th><th scope="col">Wefti 0.3.0</th><th scope="col">CMake 4.5.1</th><th scope="col">Meson</th><th scope="col">Bazel</th><th scope="col">Xmake</th><th scope="col">Ninja</th></tr></thead>
         <tbody>
-        <tr><th scope="row">Project input</th><td>CMakeLists.txt and CMake Presets</td><td>CMakeLists.txt and CMake Presets</td><td>meson.build, with support for some CMake subprojects</td><td>BUILD files and Starlark rules</td><td>Generated build.ninja rules</td></tr>
-        <tr><th scope="row">Configure speed</th><td>Faster in every measured release workload, including configure cases</td><td>Baseline for the wefti benchmarks</td><td>Measures its own setup workflow</td><td>Uses loading and analysis phases</td><td>Runs generated build rules</td></tr>
-        <tr><th scope="row">Caching</th><td>Verified cross-tree compiler probes and incremental configure replay in native mode</td><td>CMakeCache.txt and check results in each build tree</td><td>Compiler checks in its own configure process</td><td>Local and remote build action caching</td><td>Tracks inputs, outputs, and dependencies for incremental builds</td></tr>
-        <tr><th scope="row">Output and execution</th><td>Ninja, Ninja Multi-Config, Unix Makefiles, NMake Makefiles, Xcode, and Visual Studio</td><td>Ninja, Makefiles, IDE projects, and other generators</td><td>Ninja and IDE backends</td><td>Runs actions itself and supports remote execution</td><td>Executes build.ninja</td></tr>
-        <tr><th scope="row">vcpkg and Conan</th><td>Existing CMake integrations with verified release scenarios</td><td>CMake toolchains and package integrations</td><td>Meson dependencies and subprojects, with Conan MesonToolchain support</td><td>External repositories and build rules</td><td>Uses dependencies from the generator</td></tr>
-        <tr><th scope="row">Developer tools</th><td>Language server, fmt, lint, explain, and diff-config</td><td>File API, trace, configure log, and debugger</td><td>Introspection and configure log</td><td>query, cquery, and aquery</td><td>Build graph and command inspection</td></tr>
-        <tr><th scope="row">Safety boundary</th><td>Safe Rust core with an audited Windows process interface. Configure can run project commands.</td><td>Native C++ engine. Configure can run project commands.</td><td>Python implementation. Project definitions can run external commands.</td><td>Sandboxing for supported build actions. Rules and settings control its scope.</td><td>Executes the commands in its build rules.</td></tr>
+        <tr><th scope="row">Project input</th><td>CMakeLists.txt and CMake Presets</td><td>CMakeLists.txt and CMake Presets</td><td>meson.build, with support for some CMake subprojects</td><td>BUILD files and Starlark rules</td><td>xmake.lua</td><td>Generated build.ninja rules</td></tr>
+        <tr><th scope="row">Configure speed</th><td>Faster in every measured v0.3.0 workload, including configure cases</td><td>Baseline for the wefti benchmarks</td><td>Measures its own setup workflow</td><td>Uses loading and analysis phases</td><td>Has its own configure step</td><td>Runs generated build rules</td></tr>
+        <tr><th scope="row">Caching</th><td>Verified cross-tree compiler probes and incremental configure replay in native mode</td><td>CMakeCache.txt and check results in each build tree</td><td>Compiler checks in its own configure process</td><td>Local and remote build action caching</td><td>Local build cache for compiler outputs</td><td>Tracks inputs, outputs, and dependencies for incremental builds</td></tr>
+        <tr><th scope="row">Output and execution</th><td>Ninja, Ninja Multi-Config, Unix Makefiles, NMake Makefiles, Xcode, and Visual Studio</td><td>Ninja, Makefiles, IDE projects, and other generators</td><td>Ninja and IDE backends</td><td>Runs actions itself and supports remote execution</td><td>Builds itself and can generate CMake, Ninja, Makefile, and Visual Studio projects</td><td>Executes build.ninja</td></tr>
+        <tr><th scope="row">vcpkg and Conan</th><td>Existing CMake integrations with verified release scenarios</td><td>CMake toolchains and package integrations</td><td>Meson dependencies and subprojects, with Conan MesonToolchain support</td><td>External repositories and build rules</td><td>Built-in package repo (xmake-repo), with vcpkg and Conan package sources</td><td>Uses dependencies from the generator</td></tr>
+        <tr><th scope="row">Developer tools</th><td>Language server, fmt, lint with fixes, explain, unused, graph, and diff-config</td><td>File API, trace, configure log, and debugger</td><td>Introspection and configure log</td><td>query, cquery, and aquery</td><td>Project information and compile_commands.json generation</td><td>Build graph and command inspection</td></tr>
+        <tr><th scope="row">Safety boundary</th><td>Safe Rust core with an audited Windows process interface. Configure can run project commands.</td><td>Native C++ engine. Configure can run project commands.</td><td>Python implementation. Project definitions can run external commands.</td><td>Sandboxing for supported build actions. Rules and settings control its scope.</td><td>C and Lua implementation. Project scripts can run commands.</td><td>Executes the commands in its build rules.</td></tr>
         </tbody>
       </table>
     </div>
-      <p>Only wefti and CMake appear in the <a href="./benchmarks.html">v0.2.2 benchmark dataset</a>. See the upstream documentation for <a href="https://mesonbuild.com/Dependencies.html">Meson dependencies</a>, <a href="https://docs.conan.io/2/reference/tools/meson/mesontoolchain.html">Conan for Meson</a>, <a href="https://bazel.build/remote/caching">Bazel remote caching</a>, <a href="https://bazel.build/docs/sandboxing">Bazel sandboxing</a>, and the <a href="https://ninja-build.org/manual.html">Ninja manual</a>.</p>
+      <p>Only Wefti and CMake appear in the <a href="./benchmarks.html">v0.3.0 benchmark dataset</a>. See the upstream documentation for <a href="https://mesonbuild.com/Dependencies.html">Meson dependencies</a>, <a href="https://docs.conan.io/2/reference/tools/meson/mesontoolchain.html">Conan for Meson</a>, <a href="https://bazel.build/remote/caching">Bazel remote caching</a>, <a href="https://bazel.build/docs/sandboxing">Bazel sandboxing</a>, the <a href="https://ninja-build.org/manual.html">Ninja manual</a>, and the <a href="https://xmake.io/">Xmake site</a>.</p>
     </section>
 
     <section class="guide-section">
       <h2>Which tool should I pick?</h2>
       <dl class="guide-choices">
-        <dt>wefti</dt><dd>Keep your CMake files and package setup. Use <a href="./cmake-replacement.html">the migration guide</a> to check your existing build and measure configure speed with your toolchain.</dd>
+        <dt>Wefti</dt><dd>Keep your CMake files and package setup. Use <a href="./cmake-replacement.html">the migration guide</a> to check your existing build and measure configure speed with your toolchain.</dd>
         <dt>CMake</dt><dd>Use upstream CMake when your build needs behavior or a generator outside the tested wefti scope.</dd>
         <dt>Meson</dt><dd>Consider Meson for a new native project, or when your team can maintain Meson build definitions and wants its dependency and setup model.</dd>
         <dt>Bazel</dt><dd>Consider Bazel when your team can maintain build rules and wants shared caches or remote execution for build actions across a large repository.</dd>
+        <dt>Xmake</dt><dd>Consider Xmake for a new project if your team wants Lua build definitions and a built-in package repository.</dd>
         <dt>Ninja</dt><dd>Keep Ninja installed if you select the Ninja generator. It reads the generated rules and invokes the compiler and linker.</dd>
       </dl>
+      <p>Read <a href="./best-cmake-alternative.html">best CMake alternative</a> to choose a tool, or <a href="./better-cmake.html">better CMake</a> to see the added Wefti tools.</p>
     </section>
 
     <section id="faq" class="guide-section">
@@ -198,16 +216,24 @@
         <div class="faq-answer"><div class="faq-inner"><p>A full move normally requires Meson or Bazel project definitions. Meson can consume some CMake subprojects. Bazel can call external build systems through rules.</p></div></div>
       </details>
       <details class="faq-item">
-        <summary>Does wefti replace Ninja?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>wefti generates build.ninja when you select the Ninja generator. Ninja still runs the generated build rules.</p></div></div>
+        <summary>Does Wefti replace Ninja?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Wefti generates build.ninja when you select the Ninja generator. Ninja still runs the generated build rules.</p></div></div>
       </details>
       <details class="faq-item">
-        <summary>Is wefti faster than Meson or Bazel?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>The v0.2.2 benchmarks compare wefti with CMake 4.5.1. They do not measure Meson setup or Bazel build analysis.</p></div></div>
+        <summary>Is Wefti faster than Meson, Bazel, or Xmake?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>The v0.3.0 benchmarks compare Wefti with CMake 4.5.1 only. They do not measure Meson setup, Bazel build analysis, or Xmake configure.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Which tool keeps my CMake presets and toolchain files?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>CMake and wefti both read CMake presets and toolchain files. Verify a switch to wefti with the compiler, package manager, and generator you use in production.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>CMake and Wefti both read CMake presets and toolchain files. Verify a switch to Wefti with the compiler, package manager, and generator you use in production.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How does Wefti compare to Xmake?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Xmake describes a project in xmake.lua and has its own package repository. Wefti reads CMakeLists.txt files and uses your existing CMake package setup. Choose Xmake if you want to write and maintain Lua build definitions.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Which CMake alternative needs no project rewrite?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Wefti reads the CMake project that you already have. Meson, Bazel, and Xmake need their own project definitions for a full move.</p></div></div>
       </details>
       </div>
     </section>
@@ -222,9 +248,12 @@
       </a>
       <nav class="footer-nav" aria-label="Footer">
         <a href="./">Overview</a>
+        <a href="./better-cmake.html">Better CMake</a>
         <a href="./cmake-replacement.html">CMake replacement</a>
         <a href="./faster-cmake.html">Faster CMake</a>
+        <a href="./best-cmake-alternative.html">Best CMake alternative</a>
         <a href="./cmake-vs-wefti.html">Compare</a>
+        <a href="./cmake-lsp.html">CMake LSP</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>

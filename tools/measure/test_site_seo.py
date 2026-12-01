@@ -30,6 +30,7 @@ REQUIRED_CRAWLERS = (
     "Googlebot",
     "Bingbot",
     "DuckDuckBot",
+    "DuckAssistBot",
     "Applebot",
     "Applebot-Extended",
     "OAI-SearchBot",
@@ -44,37 +45,73 @@ REQUIRED_CRAWLERS = (
     "Meta-ExternalAgent",
     "Amazonbot",
     "YouBot",
+    "MistralAI-User",
+    "Cohere-ai",
+    "Bravebot",
+    "KagiBot",
+    "ExaBot",
+    "PhindBot",
+    "TavilyBot",
 )
 
 EXPECTED_PAGES = {
-    "index.html": "wefti, a faster drop-in CMake 4.5.1 replacement in safe Rust",
-    "dashboard.html": "wefti compatibility report for CMake 4.5.1 parity and benchmarks",
-    "playground.html": "wefti WebAssembly playground for CMake 4.5.1 and Ninja",
-    "cmake-replacement.html": "wefti, a drop-in CMake replacement written in Rust",
-    "faster-cmake.html": "Faster CMake configure times with wefti in safe Rust",
-    "cmake-vs-wefti.html": "wefti vs CMake, Meson, Bazel, and Ninja",
-    "benchmarks.html": "wefti vs CMake 4.5.1 configure and tool benchmarks",
-    "install.html": "Install wefti on macOS, Linux, Windows, and CI",
+    "index.html": "Wefti: A Better, Faster Drop-In CMake Replacement in Safe Rust",
+    "better-cmake.html": "A Better CMake: Built-In Explain, Lint Autofix, Formatter, Unused & Graph Tools in Wefti",
+    "cmake-replacement.html": "Wefti: Best Drop-In CMake Replacement Written in Safe Rust",
+    "faster-cmake.html": "Faster CMake Configure Times: Speed Up CMake Cold, Warm, and Incremental Builds with Wefti",
+    "best-cmake-alternative.html": "Best CMake Alternative in 2026: Drop-In CMake Replacement vs Meson, Bazel, and Xmake",
+    "cmake-vs-wefti.html": "Wefti vs CMake, Meson, Bazel, Xmake, and Ninja: Build Tool Comparison",
+    "cmake-lsp.html": "Wefti LSP: Fast CMake Language Server, Formatter, Linter & Debugger for VS Code, Zed, and Neovim",
+    "benchmarks.html": "Wefti vs CMake 4.5.1 Benchmarks: Configure, Tool, and Large C++ Project Speedups",
+    "install.html": "Install Wefti on macOS, Linux, Windows, Homebrew, Scoop, WinGet, Nix, and CI",
+    "playground.html": "Wefti Online CMake Playground (WebAssembly): Run CMake 4.5.1 and Ninja in Browser",
+    "dashboard.html": "Wefti Compatibility Report: 3-OS CMake 4.5.1 Parity, vcpkg, and Benchmarks",
 }
 
 EXPECTED_GRAPHS = {
-    "index.html": {"WebSite", "SoftwareApplication", "FAQPage"},
-    "dashboard.html": {"Dataset", "BreadcrumbList"},
-    "playground.html": {"WebApplication", "BreadcrumbList"},
+    "index.html": {"WebSite", "Organization", "SoftwareApplication", "FAQPage"},
+    "better-cmake.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
     "cmake-replacement.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
     "faster-cmake.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
+    "best-cmake-alternative.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
     "cmake-vs-wefti.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
+    "cmake-lsp.html": {"TechArticle", "SoftwareApplication", "HowTo", "BreadcrumbList", "FAQPage"},
     "benchmarks.html": {"TechArticle", "Dataset", "BreadcrumbList"},
     "install.html": {"HowTo", "BreadcrumbList", "FAQPage"},
+    "playground.html": {"WebApplication", "BreadcrumbList"},
+    "dashboard.html": {"Dataset", "BreadcrumbList"},
 }
 
 FAQ_COUNTS = {
-    "index.html": 10,
-    "cmake-replacement.html": 4,
-    "faster-cmake.html": 4,
-    "cmake-vs-wefti.html": 4,
-    "install.html": 3,
+    "index.html": 14,
+    "better-cmake.html": 6,
+    "cmake-replacement.html": 6,
+    "faster-cmake.html": 6,
+    "best-cmake-alternative.html": 6,
+    "cmake-vs-wefti.html": 6,
+    "cmake-lsp.html": 6,
+    "install.html": 5,
 }
+
+# The shared footer of every page, in order.
+FOOTER_LINKS = (
+    ("./", "Overview"),
+    ("./better-cmake.html", "Better CMake"),
+    ("./cmake-replacement.html", "CMake replacement"),
+    ("./faster-cmake.html", "Faster CMake"),
+    ("./best-cmake-alternative.html", "Best CMake alternative"),
+    ("./cmake-vs-wefti.html", "Compare"),
+    ("./cmake-lsp.html", "CMake LSP"),
+    ("./benchmarks.html", "Benchmarks"),
+    ("./install.html", "Install"),
+    ("./playground.html", "Playground"),
+    ("./dashboard.html", "Compatibility"),
+    ("./llms.txt", "LLMs.txt"),
+    ("./llms-full.txt", "LLMs full"),
+    ("./feed.xml", "Atom feed"),
+    (REPO_URL, "GitHub"),
+    (f"{REPO_URL}/blob/main/docs/README.md", "Docs"),
+)
 
 EXPECTED_ALTERNATES = {
     f"{SITE_ORIGIN}llms.txt": "text/plain",
@@ -447,6 +484,10 @@ class SiteSeoTests(unittest.TestCase):
                 "--hermetic",
                 "--fetch-lock",
                 "wefti-lsp",
+                "wefti unused",
+                "wefti graph",
+                "--fix",
+                "Xmake",
                 "WebAssembly",
                 "MIT OR Apache-2.0",
                 "BSD-3-Clause",
@@ -457,15 +498,16 @@ class SiteSeoTests(unittest.TestCase):
 
         for url in EXPECTED_SITEMAP.keys() - {f"{SITE_ORIGIN}llms.txt"}:
             self.assertIn(f"]({url})", llms)
-        for name in EXPECTED_PAGES.keys() - {"index.html", "dashboard.html", "playground.html"}:
-            self.assertIn(f"]({SITE_ORIGIN}{name})", full)
+        for url, path in EXPECTED_SITEMAP.items():
+            if path.endswith(".html"):
+                self.assertIn(f"]({url})", full)
 
     def test_manifest_webmanifest(self) -> None:
         manifest_path = SITE_DIR / "manifest.webmanifest"
         self.assertTrue(manifest_path.is_file(), "Missing site/manifest.webmanifest")
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        self.assertEqual(data.get("name"), "wefti")
-        self.assertEqual(data.get("short_name"), "wefti")
+        self.assertEqual(data.get("name"), "Wefti")
+        self.assertEqual(data.get("short_name"), "Wefti")
         icons = data.get("icons", [])
         self.assertTrue(icons, "manifest.webmanifest must list at least one icon")
         for icon in icons:
@@ -572,6 +614,36 @@ class SiteSeoTests(unittest.TestCase):
                     if fragment and path.name in pages and path.parent == SITE_DIR:
                         self.assertIn(fragment, pages[path.name].ids, f"Missing fragment: {href}")
 
+    def test_footer_matches_shared_contract(self) -> None:
+        link = re.compile(r'<a href="([^"]*)"(?: data-site-href="([^"]*)")?>([^<]*)</a>')
+        for filename in (*EXPECTED_PAGES, "404.html"):
+            with self.subTest(page=filename):
+                raw = (SITE_DIR / filename).read_text(encoding="utf-8")
+                navs = re.findall(r'<nav class="footer-nav" aria-label="Footer">(.*?)</nav>', raw, re.DOTALL)
+                self.assertEqual(len(navs), 1)
+                actual = link.findall(navs[0])
+                if filename != "404.html":
+                    self.assertEqual([(href, label) for href, _, label in actual], list(FOOTER_LINKS))
+                    continue
+                expected = []
+                for href, label in FOOTER_LINKS:
+                    if href.startswith("./"):
+                        target = href[2:] or "index.html"
+                        expected.append((f"/wefti/{target}", target, label))
+                    else:
+                        expected.append((href, "", label))
+                self.assertEqual(actual, expected)
+                for character in (EM_DASH, EN_DASH, *CURLY_QUOTES):
+                    self.assertNotIn(character, raw)
+
+    def test_headlines_match_titles(self) -> None:
+        for filename, title in EXPECTED_PAGES.items():
+            with self.subTest(page=filename):
+                _, page = parse_page(filename)
+                for node in json.loads(page.jsonld_blocks[0])["@graph"]:
+                    if node["@type"] == "TechArticle":
+                        self.assertEqual(node["headline"], title)
+
     def test_all_jsonld_graphs_and_visible_faq_parity(self) -> None:
         for filename, types in EXPECTED_GRAPHS.items():
             with self.subTest(page=filename):
@@ -652,7 +724,16 @@ class SiteSeoTests(unittest.TestCase):
         self.assertTrue(app["isAccessibleForFree"])
         self.assertEqual(app["releaseNotes"], f"{REPO_URL}/releases/tag/v{version}")
         self.assertEqual(app["sameAs"], REPO_URL)
-        self.assertIn("CMake replacement", app["keywords"])
+        for keyword in ("Wefti", "better CMake", "faster CMake", "CMake replacement", "CMake alternative"):
+            self.assertIn(keyword, app["keywords"])
+        self.assertEqual(app["alternateName"], ["Wefti", "wefti", "wefti-lsp", "ccmake", "wefti-verify"])
+
+        organization = by_type["Organization"]
+        self.assertEqual(organization["@id"], f"{SITE_ORIGIN}#organization")
+        self.assertEqual(organization["name"], "Wefti")
+        self.assertEqual(organization["url"], REPO_URL)
+        self.assertEqual(organization["logo"], f"{SITE_ORIGIN}assets/wefti-mark-dark.svg")
+        self.assertEqual(app["publisher"], {"@id": organization["@id"]})
 
     def test_playground_and_dashboard_jsonld(self) -> None:
         _, pg = parse_page("playground.html")
@@ -745,13 +826,12 @@ class SiteSeoTests(unittest.TestCase):
 
     def test_static_home_snapshot_matches_scorecard(self) -> None:
         raw, page = parse_page("index.html")
-        self.assertIn("44 / 80", page.main_text)
-
         scorecard = json.loads((SITE_DIR / "data/latest.json").read_text(encoding="utf-8"))
         tracks = scorecard["tracks"]
         gates = {gate["id"]: gate for gate in tracks["benchmarksAndGates"]["gates"]}
         fuzz, wasi = gates["fuzz"], gates["wasi"]
         core, hold = tracks["coreConformance"], tracks["unseenHoldout"]
+        self.assertIn(f"{hold['reposPassed']} / {hold['reposTotal']}", page.main_text)
         expected = [
             ("gauge-fuzz", "Seeded fuzz inputs", f"{fuzz['passed']:,}", fuzz["status"], "0 panics"),
             ("gauge-wasi", "WASI smoke", f"{wasi['passed']} / {wasi['total']}", wasi["status"], ""),

@@ -1,19 +1,19 @@
 # wefti technical reference
 
-> Technical reference for `wefti` 0.2.2, an independent drop-in reimplementation of CMake 4.5.1 in safe Rust.
+> Technical reference for `wefti` (Wefti, pronounced WEF-tee, `/ˈwɛfti/`) 0.3.0, an independent drop-in reimplementation of CMake 4.5.1 in safe Rust. The benchmark and parity numbers below are verified v0.3.0 results.
 
 The canonical website is https://wefti.github.io/wefti/ and the GitHub repository is https://github.com/wefti/wefti. The browser playground lives at https://wefti.github.io/wefti/playground.html, the compatibility report lives at https://wefti.github.io/wefti/dashboard.html with its machine-readable dataset at https://wefti.github.io/wefti/data/latest.json, and the concise index lives at https://wefti.github.io/wefti/llms.txt.
 
-## Verified v0.2.2 benchmark and parity summary
+## Verified v0.3.0 benchmark and parity summary
 
-The scorecard records the frozen source commit `0e9111c5887f` on 2026-11-29. All comparisons use CMake 4.5.1.
+The scorecard records the frozen source commit `a39be3aecae6` on 2026-12-01. All comparisons use CMake 4.5.1.
 
 - Upstream Tests/RunCMake matched CMake 4.5.1 in 27,953 / 27,953 cases (100.00%) across 1,099 / 1,099 suites on macOS, Linux, and Windows.
 - Strict L1 configure and L2 Ninja dry-run parity passed on 10 / 10 large C++ projects.
-- Across 64 / 64 vcpkg shards, all 1,520 / 1,520 ports with an observed CMake configure matched (100.00%). The run inspected 2,621 ports.
-- wefti ran faster in 40 / 40 benchmark workloads. Speedups ranged from 1.03x to 13.15x.
-- The geometric means across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM were 1.25x cold, 1.72x with a warm probe cache, and 1.50x after a leaf edit.
-- On the sealed set of 240 repositories, 44 / 80 eligible repositories passed strict L1 parity (55.00%). An eligible repository configured with CMake.
+- Across 64 / 64 vcpkg shards, all 1,535 / 1,535 ports with an observed CMake configure matched (100.00%). The run inspected 2,621 ports.
+- wefti ran faster in 40 / 40 benchmark workloads. Speedups ranged from 1.09x to 39.81x.
+- The geometric means across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit.
+- On the sealed set of 240 repositories, 75 configured with CMake 4.5.1, 74 / 75 configured cleanly with Wefti (98.67%), and 48 / 74 deterministic repositories passed strict L1 parity (64.86%, up from 55.00% in v0.2.2; 1 of the 75 was oracle-unstable).
 - The seeded fuzz tests ran 14,000,000 inputs across 14 formats, with 0 failures.
 
 | Platform | Suites passed | Cases passed | Pass rate |
@@ -23,61 +23,65 @@ The scorecard records the frozen source commit `0e9111c5887f` on 2026-11-29. All
 | Windows x86_64 | 366 / 366 | 8,874 / 8,874 | 100.00% |
 | Total | 1,099 / 1,099 | 27,953 / 27,953 | 100.00% |
 
-Linux also passed 496 / 496 cases across 7 / 7 extended suites. Windows ran across six shards. `FindPkgConfig` runs only on POSIX systems.
+Windows ran across six shards. `FindPkgConfig` runs only on POSIX systems.
 
 The release passed 62 / 62 core suites with 10,695 / 10,695 cases, and 35 / 35 policy suites with 1,208 / 1,208 cases. It passed 20 / 20 independent scenarios with 679 / 679 checks. It passed 1,000 / 1,000 differential fuzz cases.
 
-The large-project benchmarks used an Apple M1. Speedup is the CMake median wall time divided by the wefti median wall time. Peak resident set size (RSS) is shown in mebibytes. The largest reported peak was 377.30 MiB for wefti and 376.91 MiB for CMake.
+The large-project benchmarks used an Apple M1. Speedup is the CMake median wall time divided by the wefti median wall time. Peak resident set size (RSS) is shown in mebibytes. The largest reported peak was 320.44 MiB for wefti and 391.27 MiB for CMake, both on LLVM.
 
 | Workload | wefti (ms) | CMake 4.5.1 (ms) | Speedup | wefti peak RSS (MiB) | CMake peak RSS (MiB) |
 | --- | --- | --- | --- | --- | --- |
-| DuckDB v1.3.2 (Cold) | 1526.78 | 1828.51 | 1.20x | 98.67 | 71.14 |
-| DuckDB v1.3.2 (Warm probe cache) | 1186.69 | 1802.78 | 1.52x | 91.72 | 71.11 |
-| DuckDB v1.3.2 (Leaf edit) | 605.21 | 904.82 | 1.50x | 85.81 | 67.31 |
-| OpenCV 4.12.0 (Cold) | 17748.85 | 25936.95 | 1.46x | 179.56 | 179.45 |
-| OpenCV 4.12.0 (Warm probe cache) | 17717.30 | 26030.75 | 1.47x | 179.53 | 179.52 |
-| OpenCV 4.12.0 (Leaf edit) | 1511.07 | 3125.56 | 2.07x | 179.36 | 179.36 |
-| Protobuf v36.2 (Cold) | 1247.15 | 1526.05 | 1.22x | 61.69 | 43.73 |
-| Protobuf v36.2 (Warm probe cache) | 736.29 | 1529.35 | 2.08x | 59.88 | 43.73 |
-| Protobuf v36.2 (Leaf edit) | 240.35 | 310.11 | 1.29x | 40.38 | 24.55 |
-| Qt Base v6.8.3 (Cold) | 19254.19 | 23268.84 | 1.21x | 289.30 | 244.05 |
-| Qt Base v6.8.3 (Warm probe cache) | 13351.79 | 23315.30 | 1.75x | 260.52 | 254.95 |
-| Qt Base v6.8.3 (Leaf edit) | 7723.51 | 11146.68 | 1.44x | 266.64 | 245.50 |
-| LLVM llvmorg-20.1.8 (Cold) | 18779.52 | 22529.81 | 1.20x | 377.30 | 376.41 |
-| LLVM llvmorg-20.1.8 (Warm probe cache) | 12004.81 | 21924.93 | 1.83x | 329.25 | 376.91 |
-| LLVM llvmorg-20.1.8 (Leaf edit) | 4466.56 | 5869.92 | 1.31x | 356.39 | 366.98 |
+| DuckDB v1.3.2 (Cold) | 1907.49 | 3056.91 | 1.60x | 62.69 | 66.73 |
+| DuckDB v1.3.2 (Warm probe cache) | 1319.06 | 3016.26 | 2.29x | 55.62 | 66.67 |
+| DuckDB v1.3.2 (Leaf edit) | 383.86 | 2172.21 | 5.66x | 49.91 | 62.44 |
+| OpenCV 4.12.0 (Cold) | 14895.44 | 28432.15 | 1.91x | 179.39 | 179.75 |
+| OpenCV 4.12.0 (Warm probe cache) | 7275.57 | 31834.31 | 4.38x | 179.91 | 179.47 |
+| OpenCV 4.12.0 (Leaf edit) | 686.45 | 2298.96 | 3.35x | 179.47 | 180.22 |
+| Protobuf v36.2 (Cold) | 1136.62 | 1237.04 | 1.09x | 47.92 | 43.75 |
+| Protobuf v36.2 (Warm probe cache) | 667.32 | 1252.48 | 1.88x | 45.45 | 43.67 |
+| Protobuf v36.2 (Leaf edit) | 115.05 | 218.80 | 1.90x | 35.77 | 23.41 |
+| Qt Base v6.8.3 (Cold) | 19072.08 | 21990.11 | 1.15x | 232.47 | 237.92 |
+| Qt Base v6.8.3 (Warm probe cache) | 14599.79 | 22042.49 | 1.51x | 223.48 | 237.97 |
+| Qt Base v6.8.3 (Leaf edit) | 4273.71 | 10745.60 | 2.51x | 223.47 | 228.16 |
+| LLVM llvmorg-20.1.8 (Cold) | 20125.25 | 24005.04 | 1.19x | 320.44 | 391.27 |
+| LLVM llvmorg-20.1.8 (Warm probe cache) | 14364.35 | 24431.01 | 1.70x | 307.39 | 390.97 |
+| LLVM llvmorg-20.1.8 (Leaf edit) | 5701.01 | 6677.73 | 1.17x | 292.34 | 381.02 |
 
 Selected synthetic and small-project configure runs
 
 | Workload | wefti (ms) | CMake 4.5.1 (ms) | Speedup | wefti peak RSS (MiB) | CMake peak RSS (MiB) |
 | --- | --- | --- | --- | --- | --- |
-| corpus zlib 1.3.1 (cold) | 847.54 | 1129.66 | 1.33x | 46.60 | 35.90 |
-| corpus fmt 11.2.0 (cold) | 805.55 | 944.92 | 1.17x | 42.60 | 38.20 |
-| corpus nlohmann/json 3.12.0 (cold) | 441.89 | 591.61 | 1.34x | 38.80 | 38.00 |
-| configure 100 targets (cold) | 429.25 | 518.03 | 1.21x | 38.90 | 36.00 |
-| configure 100 targets (warm) | 89.47 | 171.48 | 1.92x | 24.50 | 22.70 |
-| configure 500 targets (cold) | 1288.17 | 2881.54 | 2.24x | 142.20 | 116.20 |
-| configure 500 targets (warm) | 933.70 | 2469.96 | 2.65x | 131.60 | 114.20 |
-| synthetic (cold configure) | 2935.59 | 3917.22 | 1.33x | 40.16 | 36.36 |
-| synthetic (warm probe-cache configure) | 522.36 | 3738.91 | 7.16x | 35.80 | 35.95 |
-| synthetic (incremental-leaf) | 61.46 | 137.90 | 2.24x | 24.20 | 21.20 |
-| Local FetchContent (cold FetchContent configure) | 332.29 | 418.90 | 1.26x | 26.86 | 26.86 |
-| Local FetchContent (warm-fetch) | 180.35 | 312.62 | 1.73x | 17.34 | 16.36 |
+| corpus zlib 1.3.1 (cold) | 689.91 | 1093.57 | 1.59x | 40.70 | 35.80 |
+| corpus fmt 11.2.0 (cold) | 773.03 | 876.82 | 1.13x | 38.00 | 38.00 |
+| corpus nlohmann/json 3.12.0 (cold) | 391.45 | 538.18 | 1.37x | 37.90 | 37.90 |
+| configure 100 targets (cold) | 349.96 | 415.74 | 1.19x | 35.70 | 35.70 |
+| configure 100 targets (warm) | 45.19 | 164.31 | 3.64x | 13.80 | 22.60 |
+| configure 500 targets (cold) | 1137.25 | 2704.69 | 2.38x | 138.40 | 115.20 |
+| configure 500 targets (warm) | 60.18 | 2395.64 | 39.81x | 19.20 | 113.20 |
+| synthetic (cold configure) | 3228.51 | 4576.39 | 1.42x | 36.20 | 35.98 |
+| synthetic (warm probe-cache configure) | 602.60 | 4608.06 | 7.65x | 35.81 | 36.06 |
+| synthetic (incremental-leaf) | 78.63 | 141.47 | 1.80x | 24.19 | 21.25 |
+| Local FetchContent (cold FetchContent configure) | 345.86 | 400.98 | 1.16x | 27.12 | 27.09 |
+| Local FetchContent (warm-fetch) | 175.50 | 303.26 | 1.73x | 16.80 | 15.64 |
 
-See the [full benchmark tables](https://wefti.github.io/wefti/benchmarks.html), [release scorecard](https://wefti.github.io/wefti/data/latest.json), and [evaluation and configure results](https://wefti.github.io/wefti/data/benchmarks-0.2.2.json) for all workloads and reproduction steps.
+See the [full benchmark tables](https://wefti.github.io/wefti/benchmarks.html), [release scorecard](https://wefti.github.io/wefti/data/latest.json), and [evaluation and configure results](https://wefti.github.io/wefti/data/benchmarks-0.3.0.json) for all workloads and reproduction steps.
 
-## wefti vs CMake, Meson, Bazel, and Ninja
+## wefti vs CMake, Meson, Bazel, Xmake, and Ninja
 
 - wefti and CMake configure projects from `CMakeLists.txt` and CMake presets. Use wefti to keep those files and measure native configure speed. Use upstream CMake when your project requires an omitted feature.
 - Meson uses `meson.build` and can use some CMake dependencies and subprojects. Bazel uses `BUILD` files and Starlark rules. It supports remote caching and execution for build actions. The wefti scorecard does not compare their speed.
+- Xmake describes projects in `xmake.lua`, has a built-in package repository (`xmake-repo`), and can use vcpkg and Conan packages. It builds projects itself and can generate files for other tools. A move from CMake requires `xmake.lua` definitions. The wefti scorecard does not measure Xmake.
 - Ninja reads generated build rules and runs the build. wefti generates those rules when you select the Ninja generator.
 
 ## Guides
 
 - [Overview](https://wefti.github.io/wefti/)
+- [Better CMake](https://wefti.github.io/wefti/better-cmake.html)
 - [CMake replacement](https://wefti.github.io/wefti/cmake-replacement.html)
 - [Faster CMake](https://wefti.github.io/wefti/faster-cmake.html)
+- [Best CMake alternative](https://wefti.github.io/wefti/best-cmake-alternative.html)
 - [Compare](https://wefti.github.io/wefti/cmake-vs-wefti.html)
+- [CMake LSP](https://wefti.github.io/wefti/cmake-lsp.html)
 - [Benchmarks](https://wefti.github.io/wefti/benchmarks.html)
 - [Install](https://wefti.github.io/wefti/install.html)
 - [Playground](https://wefti.github.io/wefti/playground.html)
@@ -100,7 +104,7 @@ See the [full benchmark tables](https://wefti.github.io/wefti/benchmarks.html), 
 `wefti` selects its operating persona from `argv[0]`.
 
 - **Compatibility mode (`cmake`, `ccmake`, `ctest`, `cpack`).** Flags, output, diagnostics, and exit codes match CMake 4.5.1, subject to Section 8. Native flags and subcommands are rejected, and no native metadata files are written.
-- **Native mode (`wefti`).** Enables the persistent probe cache, parallel probes, sound incremental replay, drift checks, multi-config `compile_commands.json`, `explain`, `diff-config`, `fmt`, `lint`, `verify`, `doctor`, `cache`, `--profile`, `--diagnostics=rich`, `--hermetic`, and `--fetch-lock`. Build-time regenerations of a native build directory preserve the native persona automatically.
+- **Native mode (`wefti`).** Enables the persistent probe cache, parallel probes, sound incremental replay, drift checks, multi-config `compile_commands.json`, `explain`, `diff-config`, `fmt`, `lint`, `unused`, `graph`, `verify`, `doctor`, `cache`, `--profile`, `--diagnostics=rich`, `--hermetic`, and `--fetch-lock`. Build-time regenerations of a native build directory preserve the native persona automatically.
 - **Compatibility override.** Setting `WEFTI_ORACLE_MODE=1` forces compatibility mode even when invoked as `wefti`.
 
 ## 3. CMake 4.5.1 parity scope
@@ -159,6 +163,10 @@ Share probe caches across CI jobs without a remote server using deterministic gz
 
 Warm native reconfigures re-execute edited directory regions and replay unchanged subtrees from `CMakeFiles/wefti/configure.v1.bin` whenever entry context and recorded inputs match. Starting in `0.2.0`, toolchain files (`vcpkg`), configure presets, `-C` initial cache scripts, and `PreLoad.cmake` stay compatible with replay. Setup spans always run live and hash observable interpreter state into setup checkpoints so any setup difference disables replay hits safely for the remainder of that run. Set `WEFTI_REPLAY_SETUP=0` to disable replay when setup hooks exist, or `WEFTI_NO_INCREMENTAL=1` to disable replay completely. Replay also turns off under `--fresh`, `--debugger`, trace, profile, hermetic, verify, and debug flags.
 
+### Ninja generation skip
+
+From version 0.3.0, a completed native Ninja generation records the configure state digests and a stamp of each file, directory, and environment variable that generation read. A later configure skips generation when all of them match, then replays the recorded output and refreshes manifest times for the Ninja rerun rule. `--fresh`, `--graphviz`, `WEFTI_SKIP_GENERATION=0`, and `WEFTI_REPLAY=0` prevent the skip.
+
 ### Stale `CMakeCache.txt` drift detection
 
 Every completed native configure writes `CMakeFiles/wefti/toolchain-inputs-v1.json` recording `CMAKE_TOOLCHAIN_FILE`, ordered cache and environment `CMAKE_PREFIX_PATH` lists, and each enabled language's compiler path, SHA-256 digest, launcher, ID, and version. Warm native configures warn on any changed field and keep warning until a fresh configure or fresh language identification updates the baseline. Run `wefti doctor -B <dir>` to check drift offline without running compilers or project code (exit 0 clean, exit 1 missing files or drift, exit 2 invalid arguments).
@@ -181,7 +189,17 @@ Use `wefti explain --targets` to list project targets. Use `wefti preset show <n
 
 `wefti fmt` edits only whitespace and optional command identifier case on `CMakeLists.txt` and `*.cmake`, independently verifying AST equivalence, protected tokens, and comment attachment before writing, and supports `--check`, `--diff`, `--stdin`, and `--stdin-filepath`.
 
-`wefti lint` runs 8 static rules (`undefined-variable`, `glob-without-configure-depends`, `single-config-condition`, `unguarded-build-type`, `directory-options`, `obsolete-command`, `old-policy`, and `fragile-if-expansion`) with `--sarif`, `--list-rules`, `--deny-warnings`, and `# wefti-lint: disable=<rule>` one-command suppressions. Both commands read `.wefti.toml` (`exclude`, `[fmt]`, `[lint]`, `[lint.severity]`) and share exact formatting and diagnostics with `wefti-lsp`.
+`wefti lint` runs 12 static rules (`undefined-variable`, `glob-without-configure-depends`, `single-config-condition`, `unguarded-build-type`, `directory-options`, `obsolete-command`, `old-policy`, `fragile-if-expansion`, `legacy-block-end-args`, `deprecated-link-scope`, `redundant-fatal-error`, and `redundant-policy-pin`) with `--sarif`, `--list-rules`, `--deny-warnings`, and `# wefti-lint: disable=<rule>` one-command suppressions. Both commands read `.wefti.toml` (`exclude`, `[fmt]`, `[lint]`, `[lint.severity]`) and share exact formatting and diagnostics with `wefti-lsp`.
+
+`wefti lint --fix` applies safe fixes in place. `--unsafe-fixes` also applies fixes that can change configure behavior. `--dry-run` and `--diff` report fixes without writing files. The fixer runs at most 4 passes and writes files atomically.
+
+### Unused packages, links, and variables with `wefti unused`
+
+`wefti unused` configures the project again in memory, writes no files to the build tree, and starts no subprocesses. It reports unused packages, duplicate links, empty `INTERFACE` links, and, with `--only vars`, unused variables. `--include-optional` adds optional packages that were not found. Output is terminal text, `--json` (`wefti-unused-v1`), or `--sarif` (SARIF 2.1.0). `--deny` exits with code 1 when there are findings.
+
+### Target dependency graphs with `wefti graph`
+
+`wefti graph` configures in memory and prints the target graph as `tree`, `dot`, `mermaid`, or `json` (`wefti-graph-v1`). It supports `--target`, `--reverse`, `--cycles-only`, `--depth`, `--no-external`, `--highlight-public-bloat`, and `--check-headers`.
 
 ### Isolated parity verification with `wefti verify`
 
@@ -197,7 +215,7 @@ Use `wefti explain --targets` to list project targets. Use `wefti preset show <n
 
 ## 5. Architecture across 41 crates and the `Host` trait
 
-`wefti` is an acyclic workspace of 41 crates and 57 ADRs in `docs/ADR.md`.
+`wefti` is an acyclic workspace of 41 crates and 62 ADRs in `docs/ADR.md`.
 
 1. **Foundation and language.** `wefti-base`, `wefti-json`, `wefti-diag`, `wefti-host`, `wefti-syntax` (including lossless concrete tokens), `wefti-regex` (independent KWSys dialect), `wefti-expr`, and `wefti-genex`.
 2. **Configure and resolution.** `wefti-model`, `wefti-eval` (with `DebugHook` and setup-checkpoint replay), `wefti-commands`, `wefti-presets`, `wefti-resolve` (transitive usage, RPATH, CUDA, HIP, Swift, Fortran, Qt AUTOGEN, `BuildGraph`), `wefti-build`, `wefti-cxxmodules`, `wefti-fortran`, and `wefti-winproc`.
@@ -208,18 +226,21 @@ All OS access flows through `Arc<dyn wefti_host::Host>` (`NativeHost` using `rus
 
 ## 6. Language server, embedded Rust API, and WebAssembly playground
 
-- **`wefti-lsp` (`wefti lsp`).** Stdio LSP server supporting `-h`, `--help`, `-V`, `--version`, `--stdio`, and `--clientProcessId=<pid>`. Delivers hover with in-memory evaluated values (`--features eval,stdio`), completion, go to definition, symbols, semantic tokens, quick fixes, lossless `.wefti.toml` formatting, and all 8 static lint rules across VS Code, Neovim, Helix, Zed, Emacs, and CLion.
+- **`wefti-lsp` (`wefti lsp`).** Stdio LSP server supporting `-h`, `--help`, `-V`, `--version`, `--stdio`, and `--clientProcessId=<pid>`. Release binaries include the evaluated mode, which configures in memory over unsaved buffers. It delivers hover with evaluated values and target usage provenance, dimmed inactive `if()` branches, completion, go to definition, workspace references and rename, symbols, semantic tokens, quick fixes, lossless CMake formatting configured via `.wefti.toml`, all 12 lint rules, `compile_commands.json` sync on save, and `.cmake.in` template handling across VS Code, Neovim, Helix, Zed, Emacs, and CLion.
+- **VS Code and Zed extensions.** `editors/vscode/` (also Cursor and Windsurf) adds highlighting, formatting, a preset picker, and the debugger. `editors/zed/` adds Tree-sitter highlighting and `wefti-lsp`. Both find the server without configuration. Build the VS Code package from source, and install the Zed extension as a development extension.
 - **`wefti-api`.** Embeds `run_configure`, `WorkspaceIndex`, provenance, and `explain` in Rust programs via Git dependency. With `default-features = false`, compiles to `wasm32-unknown-unknown` and `wasm32-wasip1` with zero C dependencies.
 - **Browser playground.** Hosted at `https://wefti.github.io/wefti/playground.html`, running `site/wasm/wefti_wasm.wasm` (`wasm32-wasip1`, no `unsafe`, no `wasm-bindgen`) locally on `PureHost`.
 
 ## 7. Installation, aliasing, upgrade, and uninstall
 
-Prebuilt releases target `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, and `x86_64-pc-windows-msvc` (Intel Macs build from source with Rust 1.99.1 and Python 3).
+From version 0.3.0, prebuilt releases target `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, and `aarch64-pc-windows-msvc`. Releases up to 0.2.2 have no Intel macOS or Windows ARM64 archive.
 
 - **Linux and macOS.** `curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash` installs `wefti`, `wefti-lsp`, `wefti-verify`, `share/cmake-4.5`, completions, and `wefti(1)` plus `ccmake(1)` into `~/.local` with SHA-256 verification. Pass `--alias-cmake` to symlink `cmake`, `ctest`, `cpack`, and `ccmake`, or `--uninstall` to remove installed files. Verify build provenance with `gh attestation verify wefti-<version>-<target>.tar.gz --repo wefti/wefti`.
 - **Windows.** `irm https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.ps1 | iex` installs `wefti.exe`, `wefti-lsp.exe`, `wefti-verify.exe`, and `share\cmake-4.5` into `%LOCALAPPDATA%\wefti`. Download `install.ps1` to pass `-AliasCmake`, `-Prefix`, `-Version`, `-Archive`, `-Force`, or `-Uninstall`.
 
-- The release workflow builds Homebrew, Scoop, and WinGet manifests from the release checksums.
+- **Package managers.** `brew install wefti/tap/wefti`, `scoop bucket add wefti https://github.com/wefti/scoop-bucket` then `scoop install wefti/wefti`, or `winget install Wefti.Wefti` after `microsoft/winget-pkgs` accepts the package.
+- **Nix.** `nix profile install github:wefti/wefti`, or `nix profile install github:wefti/wefti#wefti-dropin` to also get `cmake`, `ctest`, `cpack`, and `ccmake`.
+- **cargo-binstall.** `cargo binstall --git https://github.com/wefti/wefti wefti-cli` installs only the executable. Set `WEFTI_VENDORED_DATA_ROOT` to the `share/cmake-4.5` directory of a release archive before you configure.
 
 ## 8. Intentional differences, limits, and troubleshooting
 
@@ -227,7 +248,7 @@ Prebuilt releases target `aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aa
 2. **External tools for installers and verify.** CPack installer generators invoke host packaging tools (`pkgbuild` and `productbuild`, `makensis`, `wix`, `binarycreator`), and `wefti verify` requires a user-supplied CMake 4.5.1 binary.
 3. **Omitted legacy generators.** CodeBlocks, CodeLite, Eclipse CDT4, Kate, Sublime Text 2, `MSYS`, `MinGW`, `Borland`, `Watcom`, `Green Hills MULTI`, `FASTBuild`, and Visual Studio 14 to 16 are omitted.
 4. **GPU and Swift CI coverage.** CUDA, HIP, and Swift target lowering are shipped, while standard CI runners lack GPU hardware and full Swift or HIP toolchains.
-5. **Reproducible archives, in-process `try_compile`, `--version`, and `CMAKE_STRIP`.** Archives record uid 0 and gid 0, `try_compile` runs in-process without MSBuild-only or Xcode-only probe attributes, `--version` line 2 prints `wefti 0.2.2`, and `--install --strip` skips CMake false `CMAKE_STRIP` values.
+5. **Reproducible archives, in-process `try_compile`, `--version`, and `CMAKE_STRIP`.** Archives record uid 0 and gid 0, `try_compile` runs in-process without MSBuild-only or Xcode-only probe attributes, `--version` line 2 prints `wefti 0.3.0`, and `--install --strip` skips CMake false `CMAKE_STRIP` values.
 
 Troubleshooting tips cover `type -a cmake` for PATH precedence, `WEFTI_VENDORED_DATA_ROOT` for `CMAKE_ROOT`, invoking `wefti` (not `cmake`) for native flags, `wefti doctor -B <build>` for cache drift, `WEFTI_PROBE_CACHE=verify` for probe checks, and `wefti verify` or `WEFTI_ORACLE_MODE=1` for parity bug triage.
 
@@ -249,4 +270,4 @@ Run `wefti verify --oracle /path/to/cmake-4.5.1 -- -S . -G Ninja` to compare con
 
 ### Can I run CMake in WebAssembly or format and lint CMake files?
 
-Yes. `wefti-api` compiles to `wasm32-unknown-unknown` and `wasm32-wasip1` on `PureHost` and powers `https://wefti.github.io/wefti/playground.html`. Locally and in editors (`wefti-lsp`), `wefti fmt` formats listfiles losslessly and `wefti lint` checks 8 static rules configured in `.wefti.toml`.
+Yes. `wefti-api` compiles to `wasm32-unknown-unknown` and `wasm32-wasip1` on `PureHost` and powers `https://wefti.github.io/wefti/playground.html`. Locally and in editors (`wefti-lsp`), `wefti fmt` formats listfiles losslessly and `wefti lint` checks 12 static rules configured in `.wefti.toml`.

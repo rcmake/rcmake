@@ -20,7 +20,7 @@ Direct answers on CMake 4.5.1 parity, native developer tooling, caching, install
 
 ## Is wefti a drop-in replacement for CMake 4.5.1 in Rust?
 
-Yes. `wefti` is an independent reimplementation of CMake 4.5.1 in safe Rust with no copied or translated CMake C++ code, and the core engine never calls an upstream `cmake` binary at runtime. On Unix, one multi-call binary provides `cmake`, `ccmake`, `ctest`, `cpack`, and `wefti-lsp` through symbolic links that select the tool from `argv[0]`, while Windows packages ship one `wefti.exe` engine beside tiny safe-Rust launcher shims for `cmake.exe`, `ctest.exe`, `cpack.exe`, `ccmake.exe`, and `wefti-lsp.exe`. The isolated sibling binary `wefti-verify` runs explicit side-by-side comparisons when you invoke `wefti verify`.
+Yes. `wefti` (pronounced **WEF-tee**, `/ˈwɛfti/`) is an independent reimplementation of CMake 4.5.1 in safe Rust with no copied or translated CMake C++ code, and the core engine never calls an upstream `cmake` binary at runtime. On Unix, one multi-call binary provides `cmake`, `ccmake`, `ctest`, `cpack`, and `wefti-lsp` through symbolic links that select the tool from `argv[0]`, while Windows packages ship one `wefti.exe` engine beside tiny safe-Rust launcher shims for `cmake.exe`, `ctest.exe`, `cpack.exe`, `ccmake.exe`, and `wefti-lsp.exe`. The isolated sibling binary `wefti-verify` runs explicit side-by-side comparisons when you invoke `wefti verify`.
 
 `wefti` reads existing `CMakeLists.txt` files, Presets v13 (`CMakePresets.json` and `CMakeUserPresets.json`), and `CMakeCache.txt`, then writes compatible build trees. `wefti` is not affiliated with Kitware, and CMake is a trademark of Kitware, Inc.
 

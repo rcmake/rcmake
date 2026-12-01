@@ -8,21 +8,24 @@
 
 <p align="center">
   <a href="https://wefti.github.io/wefti/">Website</a> ·
+  <a href="https://wefti.github.io/wefti/better-cmake.html">Better CMake</a> ·
+  <a href="https://wefti.github.io/wefti/faster-cmake.html">Faster CMake</a> ·
+  <a href="https://wefti.github.io/wefti/cmake-replacement.html">CMake Replacement</a> ·
+  <a href="https://wefti.github.io/wefti/best-cmake-alternative.html">CMake Alternatives</a> ·
+  <a href="https://wefti.github.io/wefti/cmake-lsp.html">CMake LSP</a> ·
   <a href="https://wefti.github.io/wefti/playground.html">Playground</a> ·
   <a href="https://wefti.github.io/wefti/dashboard.html">Compatibility</a> ·
   <a href="docs/README.md">Docs</a> ·
-  <a href="docs/TOOLING.md">Tooling</a> ·
-  <a href="docs/FAQ.md">FAQ</a> ·
   <a href="https://wefti.github.io/wefti/llms.txt">LLMs.txt</a>
 </p>
 
-# wefti
+# Wefti
 
-`wefti` is an independent reimplementation of CMake 4.5.1 in safe Rust. It contains no copied or translated CMake C++ source code, and the core engine never calls an upstream `cmake` binary at runtime. One multi-call binary provides `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, and the `wefti-lsp` language server, while an isolated sibling binary (`wefti-verify`) runs explicit side-by-side parity checks when you ask for `wefti verify`. It reads existing `CMakeLists.txt` files, presets, and caches, writes compatible `Ninja`, `Unix Makefiles`, `NMake Makefiles`, `Xcode`, and `Visual Studio` build trees, and works with `vcpkg` and Conan.
+**Wefti** (`wefti`, pronounced **WEF-tee**, `/ˈwɛfti/`) is a better, faster drop-in replacement for CMake 4.5.1 in safe Rust. It contains no copied or translated CMake C++ source code, and the core engine never calls an upstream `cmake` binary at runtime. One multi-call binary provides `cmake`, `ccmake` on macOS, Linux, and Windows, `ctest`, `cpack`, and the `wefti-lsp` language server, while an isolated sibling binary (`wefti-verify`) runs explicit side-by-side parity checks when you ask for `wefti verify`. It reads existing `CMakeLists.txt` files, Presets v13, and caches without rewriting your project, writes compatible `Ninja`, `Unix Makefiles`, `NMake Makefiles`, `Xcode`, and `Visual Studio` build trees, works with `vcpkg` and Conan, and adds opt-in native tools (`wefti explain`, `wefti lint --fix`, `wefti fmt`, `wefti unused`, `wefti graph`, `wefti diff-config`, `wefti doctor`, shared probe cache, and incremental configure replay).
 
 All 41 `wefti` crates forbid `unsafe` code, with one audited exception: `crates/wefti-winproc/src/ffi.rs` holds the Windows process calls of [ADR-056](docs/ADR.md#adr-056-windows-process-ffi-for-direct-build-instrumentation-wefti-winproc), and each `unsafe` block there has a `SAFETY:` comment. External Rust dependencies such as `rustix` and `memchr` use `unsafe` internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8. Coding models wrote most of the Rust implementation, and differential testing against CMake 4.5.1 plus cross-model review checked its behavior as described in [docs/BUILD_WRITEUP.md](docs/BUILD_WRITEUP.md#timeline-and-multi-agent-division-of-work). `wefti` is not affiliated with Kitware, and CMake is a trademark of Kitware, Inc.
 
-I also documented my perspective throughout building `wefti` in [my reflections](docs/REFLECTIONS.md).
+I also documented some of my early thoughts and experiences building `wefti` in [my early reflections](docs/REFLECTIONS.md).
 
 ## Contents
 
@@ -76,7 +79,7 @@ You can also try `wefti` in the [browser playground](https://wefti.github.io/wef
 
 ## Status
 
-`wefti` is at version `0.2.2`. The table shows the `0.2.2` verification results from release commit <!-- METRIC:release_commit -->`0e9111c5887f`<!-- /METRIC --> on <!-- METRIC:release_date -->`2026-11-29`<!-- /METRIC -->. The script `tools/measure/stamp_metrics.py` updates the table from the verification receipts for each release (recording each CI binary's `tested_binary_sha256` alongside the local macOS arm64 release binary). No value is estimated. The [compatibility report](https://wefti.github.io/wefti/dashboard.html) publishes the same dataset along with per-project giant benchmark timings and memory figures.
+`wefti` is at version `0.3.0`. The table shows the `0.3.0` verification results from release commit <!-- METRIC:release_commit -->`a39be3aecae6`<!-- /METRIC --> on <!-- METRIC:release_date -->`2026-12-01`<!-- /METRIC -->. The script `tools/measure/stamp_metrics.py` updates the table from the verification receipts for each release (recording each CI binary's `tested_binary_sha256` alongside the local macOS arm64 release binary). No value is estimated. The [compatibility report](https://wefti.github.io/wefti/dashboard.html) publishes the same dataset along with per-project giant benchmark timings and memory figures.
 
 | Check | Result |
 | --- | --- |
@@ -87,19 +90,19 @@ You can also try `wefti` in the [browser playground](https://wefti.github.io/wef
 | Independent black-box differential suite (20 scenarios, 679 checks) | <!-- METRIC:independent_scenarios -->20 / 20 scenarios (679 / 679 checks passed)<!-- /METRIC --> |
 | Large C++ projects, L1 configure, cache, File API, and graph-edge parity (10 projects) | <!-- METRIC:large_projects_l1 -->10 / 10 passed<!-- /METRIC --> |
 | Large C++ projects, L2 Ninja dry-run command parity (10 projects) | <!-- METRIC:large_projects_l2 -->10 / 10 passed<!-- /METRIC --> |
-| `vcpkg` ecosystem matrix (64 shards) | <!-- METRIC:vcpkg_matrix -->100.00% (1,520 / 1,520 scored CMake ports across 64 / 64 shards). 2,621 ports inspected<!-- /METRIC --> |
+| `vcpkg` ecosystem matrix (64 shards) | <!-- METRIC:vcpkg_matrix -->100.00% (1,535 / 1,535 scored CMake ports across 64 / 64 shards). 2,621 ports inspected<!-- /METRIC --> |
 | Conan and ecosystem fixtures | <!-- METRIC:conan_ecosystem -->2 / 2 scenarios passed<!-- /METRIC --> |
 | Silent `PATH` swap verification | <!-- METRIC:path_swap_eval -->pass (0 differences)<!-- /METRIC --> |
-| Sealed unseen holdout (240 repositories, strict L1 parity on repositories that configured with CMake) | <!-- METRIC:unseen_holdout -->55.00% (44 / 80 repositories)<!-- /METRIC --> |
-| Cold configure speedup over CMake 4.5.1 (synthetic 500-library C project, empty probe cache, median of 5 runs) | <!-- METRIC:bench_cold_configure -->2.24x<!-- /METRIC --> |
-| New build tree speedup over CMake 4.5.1 (synthetic 24-probe project with shared probe cache) | <!-- METRIC:bench_warm_probe -->7.16x<!-- /METRIC --> |
-| Leaf edit reconfigure (synthetic 64-directory project, p95 wall time of 5 runs) | <!-- METRIC:bench_incremental_leaf_p95 -->66.9 ms<!-- /METRIC --> |
+| Sealed unseen holdout (240 repositories, strict L1 parity on repositories that configured with CMake) | <!-- METRIC:unseen_holdout -->64.86% (48 / 74 repositories)<!-- /METRIC --> |
+| Cold configure speedup over CMake 4.5.1 (synthetic 500-library C project, empty probe cache, median of 5 runs) | <!-- METRIC:bench_cold_configure -->2.38x<!-- /METRIC --> |
+| New build tree speedup over CMake 4.5.1 (synthetic 24-probe project with shared probe cache) | <!-- METRIC:bench_warm_probe -->7.65x<!-- /METRIC --> |
+| Leaf edit reconfigure (synthetic 64-directory project, p95 wall time of 5 runs) | <!-- METRIC:bench_incremental_leaf_p95 -->89.7 ms<!-- /METRIC --> |
 | Seeded generative fuzzing, not coverage-guided (14 targets, 1,000,000 inputs each) | <!-- METRIC:fuzz_failures -->14,000,000 inputs, 0 failures<!-- /METRIC --> |
 | WebAssembly and WASI checks (`wasm32-unknown-unknown` and `wasm32-wasip1`) | <!-- METRIC:wasm_smoke -->6 of 6 checks passed<!-- /METRIC --> |
 
 The upstream CMake 4.5.1 `Tests/RunCMake` directory has 428 suites (subdirectories with a `RunCMakeTest.cmake` driver). L1 parity checks configure diagnostics, `CMakeCache.txt`, File API `codemodel` v2, and Ninja graph edges against CMake 4.5.1. L2 parity compares Ninja dry-run commands (`ninja -n -v`) for the listed targets. Full methodology, RunCMake exclusions, and benchmark rules live in [docs/BUILD_WRITEUP.md](docs/BUILD_WRITEUP.md#the-differential-oracle-method).
 
-The `0.2.2` verification receipts record these results and parity gaps. <!-- METRIC:known_parity_gaps -->RunCMake matched CMake 4.5.1 in 362 of 362 Linux suites (9,373 of 9,373 cases), 371 of 371 macOS suites (9,706 of 9,706 cases), and 366 of 366 Windows suites (8,874 of 8,874 cases across six shards). Linux also passed all 496 extended conformance cases. The `FindPkgConfig` suite runs only on POSIX systems. All 10 large C++ projects passed strict L1 configure parity and L2 Ninja dry-run parity. The 64 vcpkg shards covered 2,621 ports. Wefti matched all 1,520 port results with an observed CMake configure (100.00 percent, zero mismatches). Of the other ports, 433 installed with CMake without an observed CMake configure, and 668 failed with CMake before configure. Wefti completed 1,827 installs. CMake completed 1,812. On the sealed unseen holdout, 44 of the 80 repositories that configured with CMake passed strict L1 parity (55.00 percent, up from 39.24 percent in v0.2.1). The other 36 eligible repositories still had parity differences. Wefti was faster in all 40 benchmark cases. Across five large projects, the geometric mean speedups were 1.25x for cold configure, 1.72x for warm configure with a shared probe cache, and 1.50x after a leaf edit. Peak resident memory was 377.3 MiB for Wefti and 376.9 MiB for CMake.<!-- /METRIC --> Report any other difference from CMake 4.5.1 with the [parity bug form](https://github.com/wefti/wefti/issues/new?template=bug_report.yml).
+The `0.3.0` verification receipts record these results and parity gaps. <!-- METRIC:known_parity_gaps -->RunCMake matched CMake 4.5.1 in 362 of 362 Linux suites (9,373 of 9,373 cases), 371 of 371 macOS suites (9,706 of 9,706 cases), and 366 of 366 Windows suites (8,874 of 8,874 cases across six shards). The FindPkgConfig suite runs only on POSIX systems. All 10 large C++ projects passed strict L1 configure parity and L2 Ninja dry-run parity. The 64 vcpkg shards covered 2,621 ports. Wefti matched all 1,535 port results with an observed CMake configure (100.00 percent, zero mismatches). Of the other ports, 436 installed without an observed CMake configure, and 650 failed with CMake before configure. Wefti completed 1,834 installs; CMake completed 1,827. On the sealed 240-repository unseen holdout, 74 of 75 eligible repositories configured cleanly (98.67 percent configure usability) and 48 of 74 passed strict L1 parity (64.86 percent, up from 55.00 percent in v0.2.2); the other 26 eligible repositories still had L1 parity differences. Wefti was faster than CMake 4.5.1 in all 40 benchmark workloads (1.09x to 39.81x). Across five large projects, the geometric mean speedups were 1.35x for cold configure, 2.17x for warm configure with a shared probe cache, and 2.54x after a leaf edit. Max peak resident memory across the giant benchmarks was 320.4 MiB for Wefti versus 391.3 MiB for CMake.<!-- /METRIC --> Report any other difference from CMake 4.5.1 with the [parity bug form](https://github.com/wefti/wefti/issues/new?template=bug_report.yml).
 
 ## Compatibility and native tools
 
@@ -112,7 +115,7 @@ The `0.2.2` verification receipts record these results and parity gaps. <!-- MET
 
 The Windows port converts console code pages through `encoding_rs` for process output and Ninja's Microsoft Visual C++ (MSVC) include prefix (ADR-055). Windows build instrumentation uses the audited process interface in `wefti-winproc` (ADR-056). On macOS, the file cache checks SDK directories for access control lists with `calcifer-macos-acl` before it reuses a protected directory listing (ADR-057). See [ADR-049 through ADR-057](docs/ADR.md#adr-049-native-windows-ccmake-console-backend).
 
-The `0.2.2` Windows RunCMake profile has 366 suites. `FindPkgConfig` runs only on POSIX because `FindPkgConfig_IMPORTED_TARGET.cmake:80` expects a `lib*.a` archive. This assertion also fails in CMake 4.5.1 with MSVC.
+The `0.3.0` Windows RunCMake profile has 366 suites. `FindPkgConfig` runs only on POSIX because `FindPkgConfig_IMPORTED_TARGET.cmake:80` expects a `lib*.a` archive. This assertion also fails in CMake 4.5.1 with MSVC.
 
 ### Native `wefti` workflow tools
 
@@ -207,6 +210,6 @@ scripts/reproduce-scorecard.sh --dry-run
 
 ## Documentation and licence
 
-Browse the full documentation index in [docs/README.md](docs/README.md), or jump straight to [docs/TOOLING.md](docs/TOOLING.md), [docs/CACHING.md](docs/CACHING.md), [docs/FAQ.md](docs/FAQ.md), [docs/ENV_VARS.md](docs/ENV_VARS.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ADR.md](docs/ADR.md) (61 architecture decision records), [docs/BUILD_WRITEUP.md](docs/BUILD_WRITEUP.md), [docs/REFLECTIONS.md](docs/REFLECTIONS.md), [docs/PRIOR_ART.md](docs/PRIOR_ART.md), [CONTRIBUTING.md](CONTRIBUTING.md), or [SECURITY.md](SECURITY.md).
+Browse the full documentation index in [docs/README.md](docs/README.md), or jump straight to [docs/TOOLING.md](docs/TOOLING.md), [docs/CACHING.md](docs/CACHING.md), [docs/FAQ.md](docs/FAQ.md), [docs/ENV_VARS.md](docs/ENV_VARS.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/ADR.md](docs/ADR.md) (62 architecture decision records), [docs/BUILD_WRITEUP.md](docs/BUILD_WRITEUP.md), [docs/REFLECTIONS.md](docs/REFLECTIONS.md), [docs/PRIOR_ART.md](docs/PRIOR_ART.md), [CONTRIBUTING.md](CONTRIBUTING.md), or [SECURITY.md](SECURITY.md).
 
 The five CMake-derived tables and help files listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) section 1 use `BSD-3-Clause`, and the bundled CMake 4.5.1 `Modules/`, `Templates/`, and rendered `Help/` files under `modules/` stay under `BSD-3-Clause` ([third_party/licences/CMake-BSD-3-Clause.txt](third_party/licences/CMake-BSD-3-Clause.txt)) with all original copyright notices intact. All other Rust and Python code in `crates/` and `tools/` is dual-licensed under either the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)) or the MIT License ([LICENSE-MIT](LICENSE-MIT)), at your option. Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in `wefti` is dual-licensed as above, without any additional terms or conditions.

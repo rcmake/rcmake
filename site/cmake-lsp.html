@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Wefti LSP: Fast CMake Language Server, Formatter, Linter &amp; Debugger for VS Code, Zed, and Neovim</title>
+  <meta name="description" content="Set up wefti-lsp, a CMake language server that evaluates your project: evaluated hover, inactive branch dimming, lint quick fixes, and a DAP debugger.">
+  <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
+  <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
+  <link rel="canonical" href="https://wefti.github.io/wefti/cmake-lsp.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <meta property="og:site_name" content="wefti">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Wefti LSP: Fast CMake Language Server, Formatter, Linter &amp; Debugger for VS Code, Zed, and Neovim">
+  <meta property="og:description" content="Set up wefti-lsp, a CMake language server that evaluates your project: evaluated hover, inactive branch dimming, lint quick fixes, and a DAP debugger.">
+  <meta property="og:url" content="https://wefti.github.io/wefti/cmake-lsp.html">
+  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Wefti LSP: Fast CMake Language Server, Formatter, Linter &amp; Debugger for VS Code, Zed, and Neovim">
+  <meta name="twitter:description" content="Set up wefti-lsp, a CMake language server that evaluates your project: evaluated hover, inactive branch dimming, lint quick fixes, and a DAP debugger.">
+  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        {
+          "@type": "TechArticle",
+          "@id": "https://wefti.github.io/wefti/cmake-lsp.html#article",
+          "url": "https://wefti.github.io/wefti/cmake-lsp.html",
+          "headline": "Wefti LSP: Fast CMake Language Server, Formatter, Linter & Debugger for VS Code, Zed, and Neovim",
+          "description": "Set up wefti-lsp, a CMake language server that evaluates your project: evaluated hover, inactive branch dimming, lint quick fixes, and a DAP debugger.",
+          "datePublished": "2026-11-30",
+          "dateModified": "2026-12-01",
+          "inLanguage": "en",
+          "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-lsp.html",
+          "author": {
+            "@type": "Organization",
+            "name": "wefti",
+            "url": "https://github.com/wefti/wefti"
+          },
+          "image": "https://wefti.github.io/wefti/assets/og-card.png",
+          "about": [
+            "CMake",
+            "Language Server Protocol",
+            "CMake language server",
+            "Debug Adapter Protocol"
+          ]
+        },
+        {
+          "@type": "SoftwareApplication",
+          "@id": "https://wefti.github.io/wefti/cmake-lsp.html#software",
+          "name": "wefti-lsp",
+          "url": "https://wefti.github.io/wefti/cmake-lsp.html",
+          "description": "A Language Server Protocol server for CMakeLists.txt and *.cmake files that evaluates the project in memory with the wefti CMake 4.5.1 engine.",
+          "applicationCategory": "DeveloperApplication",
+          "applicationSubCategory": "Language server",
+          "operatingSystem": "macOS, Linux, Windows",
+          "softwareVersion": "0.3.0",
+          "programmingLanguage": "Rust",
+          "license": [
+            "https://spdx.org/licenses/MIT.html",
+            "https://spdx.org/licenses/Apache-2.0.html"
+          ],
+          "codeRepository": "https://github.com/wefti/wefti",
+          "isAccessibleForFree": true,
+          "featureList": [
+            "Evaluated hover for variables and target usage requirements",
+            "Inactive if() branch dimming with DiagnosticTag.Unnecessary",
+            "12 wefti lint rules with quickfix code actions",
+            "Lossless formatting with wefti fmt",
+            "Workspace references and rename",
+            "compile_commands.json sync on save",
+            "*.cmake.in template support",
+            "Debug Adapter Protocol server through wefti --debugger"
+          ]
+        },
+        {
+          "@type": "HowTo",
+          "@id": "https://wefti.github.io/wefti/cmake-lsp.html#setup",
+          "url": "https://wefti.github.io/wefti/cmake-lsp.html#setup",
+          "name": "Set up wefti-lsp in your editor",
+          "description": "Install wefti-lsp and connect it to VS Code, Cursor, Zed, Neovim, Helix, or Emacs.",
+          "step": [
+            {
+              "@type": "HowToStep",
+              "name": "Install the server",
+              "text": "Install a wefti release. The archives and install scripts put wefti-lsp next to wefti. You can also start the same server as wefti lsp --stdio.",
+              "url": "https://wefti.github.io/wefti/cmake-lsp.html#install-server"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Set up VS Code or Cursor",
+              "text": "Build the extension in editors/vscode and install the .vsix file. The extension finds wefti-lsp without configuration. In Cursor or Windsurf, replace code with the command of your editor.",
+              "url": "https://wefti.github.io/wefti/cmake-lsp.html#setup-vscode"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Set up Zed",
+              "text": "Run zed: install dev extension and select the editors/zed directory. The extension uses lsp.wefti-lsp.binary.path, then wefti-lsp on PATH, then wefti lsp --stdio, and then downloads the latest release.",
+              "url": "https://wefti.github.io/wefti/cmake-lsp.html#setup-zed"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Set up Neovim",
+              "text": "On Neovim 0.11 and later, call vim.lsp.config with the wefti-lsp command and the cmake file type, then call vim.lsp.enable. With nvim-lspconfig, register a custom wefti server.",
+              "url": "https://wefti.github.io/wefti/cmake-lsp.html#setup-neovim"
+            },
+            {
+              "@type": "HowToStep",
+              "name": "Set up Helix or Emacs",
+              "text": "In Helix, add wefti-lsp to languages.toml and run hx --health cmake. In Emacs, add wefti-lsp to eglot-server-programs and run M-x eglot in a CMake buffer.",
+              "url": "https://wefti.github.io/wefti/cmake-lsp.html#setup-helix-emacs"
+            }
+          ]
+        },
+        {
+          "@type": "BreadcrumbList",
+          "itemListElement": [
+            {
+              "@type": "ListItem",
+              "position": 1,
+              "name": "Overview",
+              "item": "https://wefti.github.io/wefti/"
+            },
+            {
+              "@type": "ListItem",
+              "position": 2,
+              "name": "CMake LSP",
+              "item": "https://wefti.github.io/wefti/cmake-lsp.html"
+            }
+          ]
+        },
+        {
+          "@type": "FAQPage",
+          "@id": "https://wefti.github.io/wefti/cmake-lsp.html#faq",
+          "mainEntity": [
+            {
+              "@type": "Question",
+              "name": "How do I set up a CMake language server in VS Code or Cursor?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Build the extension in editors/vscode with npm install and npm run package, then install the .vsix file. The extension finds wefti-lsp without configuration. Set wefti.buildDirectory or wefti.configurePreset to select a build."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How is wefti-lsp different from cmake-language-server and neocmakelsp?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "wefti-lsp evaluates the project in memory with the wefti CMake 4.5.1 engine. Hover shows evaluated variable values and target usage requirements, and the server dims if() branches that did not run. A server that reads only the file text cannot show these results."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How do I use wefti-lsp in Neovim?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "On Neovim 0.11 and later, call vim.lsp.config with cmd set to wefti-lsp and filetypes set to cmake, then call vim.lsp.enable. You can also use wefti lsp --stdio as the command. Disable other CMake language servers on the same buffers."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Can wefti-lsp keep compile_commands.json up to date for clangd?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Yes. After you save a listfile, the server waits 500 ms and writes compile_commands.json from the in-memory configure result. It writes only when the evaluation is valid and the content changed. Set syncCompileCommandsOnSave to false to turn it off."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Does wefti-lsp run commands from my CMake project?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "No. In evaluated mode, the server blocks configure from starting external processes and keeps configure writes in an in-memory overlay. It reads unsaved editor buffers instead of files on disk."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Can I debug CMake scripts with breakpoints?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Yes. wefti --debugger starts a Debug Adapter Protocol (DAP) server for configure runs and -P scripts. Pass --debugger-pipe with a Unix domain socket path on macOS and Linux, or a named pipe on Windows. The VS Code extension adds a wefti debug type."
+              }
+            }
+          ]
+        }
+      ]
+    }
+  </script>
+  <script>
+    document.documentElement.classList.add("js");
+    try {
+      const saved = localStorage.getItem("wefti-theme");
+      const fallback = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.dataset.theme = saved === "light" || saved === "dark" ? saved : fallback;
+    } catch (_) {}
+  </script>
+</head>
+<body>
+  <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
+    <symbol id="i-sun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.5"/><path d="M10 2.5v1.5M10 16v1.5M2.5 10H4M16 10h1.5M4.7 4.7l1 1M14.3 14.3l1 1M4.7 15.3l1-1M14.3 5.7l1-1"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 20 20"><path d="M15.5 12.5A6.5 6.5 0 0 1 7.5 4.5a6.5 6.5 0 1 0 8 8z"/></symbol>
+  </svg>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <header class="topbar guide-topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="./" aria-label="wefti home">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="22" height="22">
+        <img class="mark-light" src="./assets/wefti-mark.svg" alt="" width="22" height="22">
+        <span>wefti</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a class="opt-overview" href="./">Overview</a>
+        <a href="./#guides">Guides</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+      </nav>
+      <div class="topbar-actions">
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme" data-test="theme-toggle">
+          <span class="theme-knob" aria-hidden="true"></span>
+          <svg class="i theme-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+          <svg class="i theme-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="container guide">
+    <nav class="guide-crumb" aria-label="Breadcrumb">
+      <a href="./">Overview</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">CMake LSP</span>
+    </nav>
+    <header class="guide-head">
+      <h1>wefti-lsp, a CMake language server that evaluates your project</h1>
+      <p>wefti-lsp is a Language Server Protocol (LSP) server for <code>CMakeLists.txt</code> and <code>*.cmake</code> files. It evaluates your project in memory with the same CMake 4.5.1 engine that wefti uses to configure. Hover, diagnostics, and dimmed branches show evaluated results. It works in VS Code, Cursor, Zed, Neovim, Helix, Emacs, and other LSP clients.</p>
+    </header>
+    <noscript>
+      <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
+    </noscript>
+
+    <section class="guide-section" id="features">
+      <h2>What the evaluator adds</h2>
+      <p>Most CMake language servers read only the text of a listfile. wefti-lsp also configures the project in memory over your unsaved buffers. Thus it can show what CMake will do, not only what the file contains.</p>
+      <ul>
+        <li><strong>Evaluated hover.</strong> Hover shows the value of a variable or cache variable after evaluation. On a target, hover lists the resolved usage requirements and tells where each entry comes from, directly or through a transitive link.</li>
+        <li><strong>Inactive branch dimming.</strong> Diagnostics with <code>DiagnosticTag.Unnecessary</code> dim <code>if()</code> branches that did not run in the current configuration.</li>
+        <li><strong>Lint diagnostics and quick fixes.</strong> The server runs all 12 <a href="./better-cmake.html#lint-rules">wefti lint rules</a>. Each automatic fix is a <code>quickfix</code> code action, and safe fixes are the preferred action.</li>
+        <li><strong>Lossless formatting.</strong> Formatting uses the <code>wefti fmt</code> engine and the <code>[fmt]</code> table of <code>.wefti.toml</code>.</li>
+        <li><strong>Workspace references and rename.</strong> References and rename work across workspace files for targets, aliases, functions, macros, and normal, cache, and option variables. A rename of a variable that a function, macro, or block declares changes only that scope.</li>
+        <li><strong><code>compile_commands.json</code> sync.</strong> After you save a listfile, the server waits 500 ms and writes <code>&lt;build&gt;/compile_commands.json</code> from the in-memory result. <code>clangd</code> then sees new sources and flags.</li>
+        <li><strong><code>*.cmake.in</code> templates.</strong> The server replaces <code>@NAME@</code> placeholders at command position, such as <code>@PACKAGE_INIT@</code>, with spaces of the same length before it parses. Diagnostics and positions stay correct.</li>
+      </ul>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti-lsp and syntax-only CMake language servers">
+      <table class="guide-table">
+        <caption>wefti-lsp and syntax-only CMake language servers</caption>
+        <thead><tr><th scope="col">Feature</th><th scope="col">wefti-lsp 0.3.0</th><th scope="col">Syntax-only CMake language server</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">Completion, go to definition, document symbols</th><td>Yes, with semantic tokens</td><td>Usually yes</td></tr>
+        <tr><th scope="row">Hover on a variable</th><td>Evaluated value from the in-memory configure</td><td>Command documentation or the literal text</td></tr>
+        <tr><th scope="row">Hover on a target</th><td>Resolved usage requirements with their source</td><td>Not possible without a project evaluator</td></tr>
+        <tr><th scope="row">Inactive <code>if()</code> branches</th><td>Dimmed with <code>DiagnosticTag.Unnecessary</code></td><td>Not possible without a project evaluator</td></tr>
+        <tr><th scope="row">Lint</th><td>12 rules with <code>quickfix</code> code actions</td><td>Varies by server</td></tr>
+        <tr><th scope="row">Formatting</th><td>Lossless <code>wefti fmt</code> with a syntax tree check</td><td>Varies by server, often an external formatter</td></tr>
+        <tr><th scope="row">References and rename</th><td>Across the workspace, with scoped variable rename</td><td>Varies by server</td></tr>
+        <tr><th scope="row"><code>compile_commands.json</code></th><td>Written on save from the evaluated project</td><td>Needs a separate configure run</td></tr>
+        <tr><th scope="row">Debugger</th><td>DAP server through <code>wefti --debugger</code></td><td>Separate tool, such as <code>cmake --debugger</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+      <p class="guide-callout">The evaluated mode needs the bundled CMake 4.5.1 modules. Release archives include them. When the server has no evaluated result, it uses lexical analysis and static lint.</p>
+    </section>
+
+    <section class="guide-section" id="behavior">
+      <h2>How the server evaluates your project</h2>
+      <p>In evaluated mode, the server reads unsaved edits instead of files on disk. It keeps configure writes in an in-memory overlay and blocks configure from starting external processes. When new edits arrive, it cancels the old evaluation. A result from an incomplete configure or an earlier edit is marked as provisional.</p>
+      <p>The server selects a build directory in this order:</p>
+      <ol>
+        <li>The client settings <code>buildDirectory</code> and <code>configurePreset</code>.</li>
+        <li>The <code>[lsp]</code> table of <code>.wefti.toml</code>, with <code>build_dir</code> and <code>preset</code>.</li>
+        <li>A configure preset whose <code>binaryDir</code> contains <code>CMakeCache.txt</code>, or the only visible configure preset.</li>
+        <li>A configured <code>build</code>, <code>out/build/*</code>, or <code>cmake-build-*</code> directory whose cache names the workspace. The newest cache wins.</li>
+        <li><code>&lt;workspace&gt;/.wefti-lsp</code> with an empty cache.</li>
+      </ol>
+      <p>The <code>compile_commands.json</code> sync runs when the build directory belongs to the workspace and the setting is not <code>false</code>. One more condition must be true. The setting is <code>true</code>, the cache sets <code>CMAKE_EXPORT_COMPILE_COMMANDS</code> to a true value, or the file already exists. The server writes only when the evaluation is valid and the content changed.</p>
+    </section>
+
+    <section class="guide-section" id="setup">
+      <h2>Set up wefti-lsp in your editor</h2>
+      <ol class="guide-steps">
+        <li id="install-server"><strong>Install the server.</strong> Install a wefti release. The archives and install scripts put wefti-lsp next to wefti. You can also start the same server as wefti lsp --stdio. See the <a href="./install.html">installation guide</a>.</li>
+      </ol>
+      <pre class="guide-code"><code>wefti-lsp --version</code></pre>
+      <ol class="guide-steps" start="2">
+        <li id="setup-vscode"><strong>Set up VS Code or Cursor.</strong> Build the extension in editors/vscode and install the .vsix file. The extension finds wefti-lsp without configuration. In Cursor or Windsurf, replace code with the command of your editor.</li>
+      </ol>
+      <pre class="guide-code"><code>cd editors/vscode
+npm install
+npm run package
+code --install-extension wefti-0.3.0.vsix</code></pre>
+      <p>Until the extensions are in the Marketplace, Open VSX, and the Zed extension registry, install them from a source checkout. The VS Code extension adds the commands <code>wefti.restartLsp</code>, <code>wefti.selectPreset</code>, and <code>wefti.syncCompileCommands</code>. All settings are optional.</p>
+      <pre class="guide-code"><code>{
+  &quot;wefti.lspPath&quot;: &quot;&quot;,
+  &quot;wefti.executablePath&quot;: &quot;&quot;,
+  &quot;wefti.buildDirectory&quot;: &quot;${workspaceFolder}/build&quot;,
+  &quot;wefti.configurePreset&quot;: &quot;dev&quot;,
+  &quot;wefti.dimInactiveBranches&quot;: true,
+  &quot;wefti.syncCompileCommandsOnSave&quot;: true
+}</code></pre>
+      <p>Other editors can share the same settings through the <code>[lsp]</code> table of <code>.wefti.toml</code>. A client setting has priority over the matching key.</p>
+      <pre class="guide-code"><code>[lsp]
+build_dir = &quot;build/debug&quot;
+preset = &quot;dev&quot;
+dim_inactive_branches = true
+sync_compile_commands = true</code></pre>
+      <ol class="guide-steps" start="3">
+        <li id="setup-zed"><strong>Set up Zed.</strong> Run zed: install dev extension and select the editors/zed directory. The extension uses lsp.wefti-lsp.binary.path, then wefti-lsp on PATH, then wefti lsp --stdio, and then downloads the latest release.</li>
+      </ol>
+      <pre class="guide-code"><code>{
+  &quot;lsp&quot;: {
+    &quot;wefti-lsp&quot;: {
+      &quot;binary&quot;: { &quot;path&quot;: &quot;/absolute/path/to/wefti-lsp&quot; },
+      &quot;settings&quot;: { &quot;configurePreset&quot;: &quot;dev&quot; }
+    }
+  },
+  &quot;languages&quot;: {
+    &quot;CMake&quot;: { &quot;format_on_save&quot;: &quot;on&quot; }
+  }
+}</code></pre>
+      <ol class="guide-steps" start="4">
+        <li id="setup-neovim"><strong>Set up Neovim.</strong> On Neovim 0.11 and later, call vim.lsp.config with the wefti-lsp command and the cmake file type, then call vim.lsp.enable. With nvim-lspconfig, register a custom wefti server.</li>
+      </ol>
+      <pre class="guide-code"><code>vim.lsp.config(&quot;wefti&quot;, {
+  cmd = { &quot;wefti-lsp&quot; },  -- or { &quot;wefti&quot;, &quot;lsp&quot;, &quot;--stdio&quot; }
+  filetypes = { &quot;cmake&quot; },
+  root_markers = { &quot;CMakePresets.json&quot;, &quot;.git&quot; },
+})
+vim.lsp.enable(&quot;wefti&quot;)</code></pre>
+      <pre class="guide-code"><code>local lspconfig = require(&quot;lspconfig&quot;)
+local configs = require(&quot;lspconfig.configs&quot;)
+if not configs.wefti then
+  configs.wefti = {
+    default_config = {
+      cmd = { &quot;wefti-lsp&quot; },
+      filetypes = { &quot;cmake&quot; },
+      root_dir = lspconfig.util.root_pattern(&quot;CMakePresets.json&quot;, &quot;.git&quot;),
+    },
+  }
+end
+lspconfig.wefti.setup({})</code></pre>
+      <ol class="guide-steps" start="5">
+        <li id="setup-helix-emacs"><strong>Set up Helix or Emacs.</strong> In Helix, add wefti-lsp to languages.toml and run hx --health cmake. In Emacs, add wefti-lsp to eglot-server-programs and run M-x eglot in a CMake buffer.</li>
+      </ol>
+      <pre class="guide-code"><code># ~/.config/helix/languages.toml
+[language-server.wefti-lsp]
+command = &quot;wefti-lsp&quot;
+
+[[language]]
+name = &quot;cmake&quot;
+language-servers = [&quot;wefti-lsp&quot;]</code></pre>
+      <pre class="guide-code"><code>(with-eval-after-load &#x27;eglot
+  (add-to-list &#x27;eglot-server-programs
+               &#x27;((cmake-mode cmake-ts-mode) . (&quot;wefti-lsp&quot;))))</code></pre>
+      <p>In CLion and other JetBrains IDEs, install the LSP4IJ plugin and set the server command to the absolute path of <code>wefti-lsp</code>. Any other LSP client can start <code>wefti-lsp</code> over standard input and output. Disable other CMake language servers, such as <code>neocmake</code> or <code>cmake-language-server</code>, on the same buffers to prevent duplicate results.</p>
+    </section>
+
+    <section class="guide-section" id="debugger">
+      <h2>Debug configure runs and scripts</h2>
+      <p>wefti includes a CMake 4.5.1 Debug Adapter Protocol (DAP) server for configure runs and <code>-P</code> scripts. Use a Unix domain socket path on macOS and Linux, or <code>\\.\pipe\&lt;name&gt;</code> on Windows. Add <code>--debugger-dap-log=&lt;file&gt;</code> to record protocol messages. The debugger turns off incremental replay, so breakpoints stop in live execution.</p>
+      <pre class="guide-code"><code>wefti -S . -B build --debugger --debugger-pipe=/tmp/wefti-dap.sock</code></pre>
+      <p>The VS Code extension adds a <code>wefti</code> debug type with <code>configure</code> and <code>script</code> modes. Put this configuration in <code>.vscode/launch.json</code>.</p>
+      <pre class="guide-code"><code>{
+  &quot;version&quot;: &quot;0.2.0&quot;,
+  &quot;configurations&quot;: [
+    {
+      &quot;type&quot;: &quot;wefti&quot;,
+      &quot;request&quot;: &quot;launch&quot;,
+      &quot;name&quot;: &quot;Debug CMake configure&quot;,
+      &quot;mode&quot;: &quot;configure&quot;,
+      &quot;sourceDirectory&quot;: &quot;${workspaceFolder}&quot;,
+      &quot;buildDirectory&quot;: &quot;${workspaceFolder}/build&quot;
+    }
+  ]
+}</code></pre>
+      <p>The language server and the command line share one engine. For the command-line tools, read <a href="./better-cmake.html">the better CMake guide</a>. For compatibility data, read the <a href="./dashboard.html">compatibility report</a>. To try the engine in a browser, open the <a href="./playground.html">playground</a>.</p>
+    </section>
+
+    <section id="faq" class="guide-section">
+      <h2>Frequently asked questions</h2>
+      <div class="faq-list">
+      <details class="faq-item">
+        <summary>How do I set up a CMake language server in VS Code or Cursor?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Build the extension in editors/vscode with npm install and npm run package, then install the .vsix file. The extension finds wefti-lsp without configuration. Set wefti.buildDirectory or wefti.configurePreset to select a build.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How is wefti-lsp different from cmake-language-server and neocmakelsp?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>wefti-lsp evaluates the project in memory with the wefti CMake 4.5.1 engine. Hover shows evaluated variable values and target usage requirements, and the server dims if() branches that did not run. A server that reads only the file text cannot show these results.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>How do I use wefti-lsp in Neovim?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>On Neovim 0.11 and later, call vim.lsp.config with cmd set to wefti-lsp and filetypes set to cmake, then call vim.lsp.enable. You can also use wefti lsp --stdio as the command. Disable other CMake language servers on the same buffers.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Can wefti-lsp keep compile_commands.json up to date for clangd?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes. After you save a listfile, the server waits 500 ms and writes compile_commands.json from the in-memory configure result. It writes only when the evaluation is valid and the content changed. Set syncCompileCommandsOnSave to false to turn it off.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Does wefti-lsp run commands from my CMake project?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>No. In evaluated mode, the server blocks configure from starting external processes and keeps configure writes in an in-memory overlay. It reads unsaved editor buffers instead of files on disk.</p></div></div>
+      </details>
+      <details class="faq-item">
+        <summary>Can I debug CMake scripts with breakpoints?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes. wefti --debugger starts a Debug Adapter Protocol (DAP) server for configure runs and -P scripts. Pass --debugger-pipe with a Unix domain socket path on macOS and Linux, or a named pipe on Windows. The VS Code extension adds a wefti debug type.</p></div></div>
+      </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <a class="brand brand-sm" href="./">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="18" height="18">
+        <img class="mark-light" src="./assets/wefti-mark.svg" alt="" width="18" height="18">
+        <span>wefti</span>
+      </a>
+      <nav class="footer-nav" aria-label="Footer">
+        <a href="./">Overview</a>
+        <a href="./better-cmake.html">Better CMake</a>
+        <a href="./cmake-replacement.html">CMake replacement</a>
+        <a href="./faster-cmake.html">Faster CMake</a>
+        <a href="./best-cmake-alternative.html">Best CMake alternative</a>
+        <a href="./cmake-vs-wefti.html">Compare</a>
+        <a href="./cmake-lsp.html">CMake LSP</a>
+        <a href="./benchmarks.html">Benchmarks</a>
+        <a href="./install.html">Install</a>
+        <a href="./playground.html">Playground</a>
+        <a href="./dashboard.html">Compatibility</a>
+        <a href="./llms.txt">LLMs.txt</a>
+        <a href="./llms-full.txt">LLMs full</a>
+        <a href="./feed.xml">Atom feed</a>
+        <a href="https://github.com/wefti/wefti">GitHub</a>
+        <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>
+      </nav>
+    </div>
+    <div class="container footer-legal">
+      <span>MIT OR Apache-2.0. The bundled CMake 4.5.1 modules, templates, and help use BSD-3-Clause.</span>
+      <span>wefti is an independent project and is not affiliated with Kitware. CMake is a trademark of Kitware, Inc.</span>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

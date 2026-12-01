@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>wefti, a faster drop-in CMake 4.5.1 replacement in safe Rust</title>
-  <meta name="description" content="Faster drop-in CMake 4.5.1 replacement in safe Rust. 100% RunCMake parity on three OSes, 10 / 10 large C++ projects, and faster in all 40 benchmarks.">
+  <title>Wefti: A Better, Faster Drop-In CMake Replacement in Safe Rust</title>
+  <meta name="description" content="Wefti is a better, faster drop-in CMake replacement in safe Rust. Keep your CMakeLists.txt files and add lint fixes, target graphs, and an LSP.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f6f4f0" media="(prefers-color-scheme: light)">
@@ -15,16 +15,16 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="wefti, a faster drop-in CMake 4.5.1 replacement in safe Rust">
-  <meta property="og:description" content="Faster drop-in CMake 4.5.1 replacement in safe Rust. 100% RunCMake parity on three OSes, 10 / 10 large C++ projects, and faster in all 40 benchmarks.">
+  <meta property="og:title" content="Wefti: A Better, Faster Drop-In CMake Replacement in Safe Rust">
+  <meta property="og:description" content="Wefti is a better, faster drop-in CMake replacement in safe Rust. Keep your CMakeLists.txt files and add lint fixes, target graphs, and an LSP.">
   <meta property="og:url" content="https://wefti.github.io/wefti/">
   <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="wefti, a faster drop-in CMake 4.5.1 replacement in safe Rust">
-  <meta name="twitter:description" content="Faster drop-in CMake 4.5.1 replacement in safe Rust. 100% RunCMake parity on three OSes, 10 / 10 large C++ projects, and faster in all 40 benchmarks.">
+  <meta name="twitter:title" content="Wefti: A Better, Faster Drop-In CMake Replacement in Safe Rust">
+  <meta name="twitter:description" content="Wefti is a better, faster drop-in CMake replacement in safe Rust. Keep your CMakeLists.txt files and add lint fixes, target graphs, and an LSP.">
   <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
@@ -38,14 +38,30 @@
           "@id": "https://wefti.github.io/wefti/#website",
           "name": "wefti",
           "url": "https://wefti.github.io/wefti/",
-          "description": "Independent drop-in reimplementation of CMake 4.5.1 in safe Rust.",
-          "inLanguage": "en"
+          "description": "Wefti is a drop-in CMake 4.5.1 replacement in safe Rust.",
+          "inLanguage": "en",
+          "publisher": {
+            "@id": "https://wefti.github.io/wefti/#organization"
+          }
+        },
+        {
+          "@type": "Organization",
+          "@id": "https://wefti.github.io/wefti/#organization",
+          "name": "Wefti",
+          "url": "https://github.com/wefti/wefti",
+          "logo": "https://wefti.github.io/wefti/assets/wefti-mark-dark.svg"
         },
         {
           "@type": "SoftwareApplication",
           "@id": "https://wefti.github.io/wefti/#software",
           "name": "wefti",
-          "alternateName": ["wefti-lsp", "ccmake", "wefti-verify"],
+          "alternateName": [
+            "Wefti",
+            "wefti",
+            "wefti-lsp",
+            "ccmake",
+            "wefti-verify"
+          ],
           "description": "wefti is an independent drop-in reimplementation of CMake 4.5.1 in safe Rust. One binary runs as cmake, ccmake on macOS, Linux, and Windows, ctest, cpack, and wefti-lsp, reading existing CMakeLists.txt files, presets, and caches and writing compatible build trees.",
           "url": "https://wefti.github.io/wefti/",
           "applicationCategory": "DeveloperApplication",
@@ -69,14 +85,24 @@
             "Generates Ninja, Ninja Multi-Config, Unix Makefiles, NMake Makefiles, Xcode, Visual Studio 17 2022, and Visual Studio 18 2026 build trees",
             "Supports policies CMP0000 to CMP0226, Presets v13, File API codemodel v2.12, CPS 0.15.0, SPDX 3.0.1 SBOM, Instrumentation API v1, --debugger over Unix sockets and Windows named pipes, and SARIF 2.1.0",
             "Supports C, C++20 named modules, Objective-C, Fortran, CUDA, HIP, Swift, Qt AUTOGEN, and CPack archives plus productbuild, NSIS, NSIS64, WIX, and IFW",
-            "Caches verified compiler probes across projects with portable CI cache export and import plus sound incremental replay under toolchains and presets",
-            "Includes wefti explain --targets, wefti preset show, wefti diff-config, lossless wefti fmt, 8-rule wefti lint, isolated wefti verify, wefti doctor drift detection, and multi-config compile_commands.json",
+            "Caches verified compiler probes across projects, runs up to four literal compile probes in parallel, and moves caches between CI runners with wefti cache export and import",
+            "Replays unchanged directories on incremental configure and skips Ninja generation when its recorded inputs are unchanged",
+            "Lints with 12 rules, applies automatic fixes with wefti lint --fix, and formats CMake files with wefti fmt",
+            "Reports unused packages and redundant links with wefti unused and draws target graphs with wefti graph",
+            "Traces flags and dependencies with wefti explain, compares builds with wefti diff-config, checks parity with wefti verify, and checks drift with wefti doctor",
+            "Serves an evaluated language server, wefti-lsp, with hover provenance, inactive branch dimming, rename, and compile_commands.json sync",
+            "Includes first-party VS Code, Cursor, Windsurf, and Zed extensions in the repository",
+            "Targets six prebuilt platforms from version 0.3.0 and ships Homebrew, Scoop, WinGet, and Nix packaging",
             "Profiles configures with --profile, audits inputs with --hermetic, and pins dependencies with --fetch-lock",
             "Provides an in-process Rust API in wefti-api and compiles to wasm32-unknown-unknown and wasm32-wasip1"
           ],
-          "keywords": "CMake replacement, faster CMake configure, Rust build tools, CMake probe cache, incremental configure, Ninja",
+          "keywords": "Wefti, better CMake, faster CMake, CMake replacement, CMake alternative, drop-in CMake, Rust CMake, CMake LSP, CMake formatter, CMake linter, Ninja, ctest, cpack",
           "releaseNotes": "https://github.com/wefti/wefti/releases/tag/v0.3.0",
-          "sameAs": "https://github.com/wefti/wefti"
+          "sameAs": "https://github.com/wefti/wefti",
+          "dateModified": "2026-12-01",
+          "publisher": {
+            "@id": "https://wefti.github.io/wefti/#organization"
+          }
         },
         {
           "@type": "FAQPage",
@@ -84,18 +110,18 @@
           "mainEntity": [
             {
               "@type": "Question",
-              "name": "Is wefti a drop-in replacement for CMake 4.5.1?",
+              "name": "Is Wefti a drop-in replacement for CMake 4.5.1?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Yes. A single wefti binary inspects argv[0] to run as cmake, ccmake on macOS, Linux, and Windows, ctest, cpack, or wefti-lsp. It reads existing CMakeLists.txt files, Presets v13, and CMakeCache.txt, then writes compatible build trees. Starting it as cmake, ccmake, ctest, or cpack, or setting WEFTI_ORACLE_MODE=1, selects compatibility mode matching CMake 4.5.1."
+                "text": "Yes. A single wefti (pronounced WEF-tee, /ˈwɛfti/) binary inspects argv[0] to run as cmake, ccmake on macOS, Linux, and Windows, ctest, cpack, or wefti-lsp. It reads existing CMakeLists.txt files, Presets v13, and CMakeCache.txt, then writes compatible build trees. Starting it as cmake, ccmake, ctest, or cpack, or setting WEFTI_ORACLE_MODE=1, selects compatibility mode matching CMake 4.5.1."
               }
             },
             {
               "@type": "Question",
-              "name": "Which generators, languages, and package managers does wefti support?",
+              "name": "Which generators, languages, and package managers does Wefti support?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "wefti generates Ninja, Ninja Multi-Config, Unix Makefiles, NMake Makefiles on Windows, Xcode on macOS, and Visual Studio 17 2022 and Visual Studio 18 2026 on Windows. It supports C, C++ with C++20 and C++23 named modules, Objective-C, Objective-C++, Fortran, CUDA, HIP, Swift, ASM, MASM, NASM, Windows RC, and Qt AUTOGEN. CPack covers archives, DEB, RPM, External, Bundle, DragNDrop, productbuild, NSIS, NSIS64, WIX v3 and v4, and IFW, alongside vcpkg, Conan, and FetchContent."
+                "text": "Wefti generates Ninja, Ninja Multi-Config, Unix Makefiles, NMake Makefiles on Windows, Xcode on macOS, and Visual Studio 17 2022 and Visual Studio 18 2026 on Windows. It supports C, C++ with C++20 and C++23 named modules, Objective-C, Objective-C++, Fortran, CUDA, HIP, Swift, ASM, MASM, NASM, Windows RC, and Qt AUTOGEN. CPack covers archives, DEB, RPM, External, Bundle, DragNDrop, productbuild, NSIS, NSIS64, WIX v3 and v4, and IFW, alongside vcpkg, Conan, and FetchContent."
               }
             },
             {
@@ -103,28 +129,28 @@
               "name": "How do the probe cache, incremental replay, and drift checks work?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "In native mode, wefti caches verified compiler probes across projects after checking SHA-256 input digests, runs up to four literal compile probes in parallel, and shares caches across CI runners via wefti cache export and import. Incremental replay reuses unchanged directory subtrees even with vcpkg toolchains, configure presets, -C scripts, and PreLoad.cmake by validating setup checkpoints. Native configures and wefti doctor -B also detect stale CMakeCache.txt drift when compilers or toolchains change."
+                "text": "In native mode, wefti caches verified compiler probes across projects after checking SHA-256 input digests, runs up to four literal compile probes in parallel, and shares caches across CI runners via wefti cache export and import. Incremental replay reuses unchanged directory subtrees even with vcpkg toolchains, configure presets, -C scripts, and PreLoad.cmake by validating setup checkpoints. Version 0.3.0 also skips Ninja generation when its recorded inputs are unchanged. Native configures and wefti doctor -B detect stale CMakeCache.txt drift when compilers or toolchains change."
               }
             },
             {
               "@type": "Question",
-              "name": "What native developer tools come with wefti 0.2.2?",
+              "name": "What native developer tools come with Wefti 0.3.0?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Opt-in native tools include wefti explain for flags, definitions, includes, dependency paths, find_package rejections, and generator expressions, wefti diff-config to compare any two cmake or wefti build directories, wefti fmt and 8-rule wefti lint configured by .wefti.toml, wefti verify for side-by-side CMake 4.5.1 checks in an isolated companion binary, multi-config compile_commands.json export, --profile flame graphs, --hermetic audits, and --fetch-lock. Use wefti explain --targets to list targets and wefti preset show to inspect a resolved preset. Native configure can suggest a correction for an unused -D variable."
+                "text": "Native tools include wefti explain, wefti diff-config, wefti fmt, wefti lint with 12 rules and --fix, wefti unused, wefti graph, wefti verify, wefti doctor, and the evaluated wefti-lsp language server. Configure adds multi-config compile_commands.json export, --profile flame graphs, --hermetic audits, and --fetch-lock. Use wefti explain --targets to list targets and wefti preset show to inspect a resolved preset."
               }
             },
             {
               "@type": "Question",
-              "name": "How do I install wefti and alias cmake, ctest, cpack, and ccmake?",
+              "name": "How do I install Wefti and alias cmake, ctest, cpack, and ccmake?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "On Linux and macOS, run curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash to install wefti, wefti-lsp, wefti-verify, shell completions, and man pages into ~/.local. Append -s -- --alias-cmake after bash to symlink cmake, ctest, cpack, and ccmake. On Windows, run scripts/install.ps1 with -AliasCmake for aliases, or extract the x86_64-pc-windows-msvc ZIP archive from GitHub Releases. The release workflow builds Homebrew, Scoop, and WinGet manifests from the release checksums. Intel Macs build from source with scripts/install.sh --from-source."
+                "text": "On Linux and macOS, run curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash. Append -s -- --alias-cmake after bash to add the cmake, ctest, cpack, and ccmake aliases. On Windows, run scripts/install.ps1 with -AliasCmake. From version 0.3.0, releases target six platforms: macOS, Linux, and Windows, each on x86_64 and ARM64. Homebrew, Scoop, WinGet, and Nix packaging is also available. See the installation guide."
               }
             },
             {
               "@type": "Question",
-              "name": "What is intentionally different or not implemented in wefti?",
+              "name": "What is intentionally different or not implemented in Wefti?",
               "acceptedAnswer": {
                 "@type": "Answer",
                 "text": "cmake-gui is not included. CPack installer generators invoke native host packagers, and wefti verify requires a user-supplied CMake 4.5.1 binary. Legacy extra generators, older Makefile variants, and Visual Studio 14 to 16 are omitted. Tar and CPack archives record uid 0 and gid 0, and try_compile runs in-process."
@@ -132,34 +158,66 @@
             },
             {
               "@type": "Question",
-              "name": "Does wefti contain any unsafe Rust or copied CMake C++ code?",
+              "name": "Does Wefti contain any unsafe Rust or copied CMake C++ code?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "wefti contains no copied or translated CMake C++ code. The only project file with unsafe Rust is the audited Windows process interface in wefti-winproc/src/ffi.rs. External Rust crates such as rustix and memchr use unsafe internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8. Bundled CMake 4.5.1 Modules/, Templates/, and Help/ files stay under BSD-3-Clause, while Rust and Python code in this repository uses MIT OR Apache-2.0."
+                "text": "Wefti contains no copied or translated CMake C++ code. The only project file with unsafe Rust is the audited Windows process interface in wefti-winproc/src/ffi.rs. External Rust crates such as rustix and memchr use unsafe internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8. Bundled CMake 4.5.1 Modules/, Templates/, and Help/ files stay under BSD-3-Clause, while Rust and Python code in this repository uses MIT OR Apache-2.0."
               }
             },
             {
               "@type": "Question",
-              "name": "Can I run wefti in WebAssembly or use an editor language server?",
+              "name": "Can I run Wefti in WebAssembly or use an editor language server?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Yes. All OS access goes through wefti_host::Host, so wefti-api compiles with --no-default-features to wasm32-unknown-unknown and wasm32-wasip1 on PureHost, powering the zero-server browser playground. For editors, wefti-lsp (or wefti lsp) runs over stdio and provides hover with evaluated values, completion, go to definition, symbols, semantic tokens, quick fixes, lossless formatting, and all 8 static lint rules in VS Code, Neovim, Helix, Zed, Emacs, and CLion."
+                "text": "Yes. wefti-api compiles to wasm32-unknown-unknown and wasm32-wasip1 and powers the browser playground with no server. For editors, wefti-lsp (or wefti lsp) runs over stdio. It provides evaluated hover, completion, go to definition, rename, semantic tokens, quick fixes, formatting, and all 12 lint rules in VS Code, Neovim, Helix, Zed, Emacs, and CLion."
               }
             },
             {
               "@type": "Question",
-              "name": "How much faster is wefti than CMake 4.5.1?",
+              "name": "How much faster is Wefti than CMake 4.5.1?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "In v0.2.2, wefti ran faster in all 40 measured workloads, with speedups of 1.03x to 13.15x. Across five large C++ projects, the geometric mean speedups were 1.25x cold, 1.72x with a warm probe cache, and 1.50x after a leaf edit. See the benchmark tables for exact timings and test conditions."
+                "text": "In v0.3.0, Wefti ran faster in all 40 measured workloads, with speedups of 1.09x to 39.81x. Across five large C++ projects, the geometric mean speedups were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit. See the benchmark tables for exact timings and test conditions."
               }
             },
             {
               "@type": "Question",
-              "name": "How does wefti compare to Meson and Bazel?",
+              "name": "How does Wefti compare to Meson and Bazel?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "wefti reads your existing CMakeLists.txt files. Meson and Bazel use their own build definitions. Ninja runs the build rules that wefti generates. See the comparison guide for details."
+                "text": "Wefti reads your existing CMakeLists.txt files. Meson and Bazel use their own build definitions. Ninja runs the build rules that Wefti generates. See the comparison guide for details."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "What is the best drop-in replacement for CMake?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "The right choice depends on your project. If you must keep your CMakeLists.txt files and presets, Wefti is built for that task: it targets CMake 4.5.1 and installs as cmake, ctest, cpack, and ccmake. Meson, Bazel, and Xmake need their own build definitions. Check your project with wefti verify before you switch, because parity is not complete on every repository: 48 of 74 eligible sealed holdout repositories passed strict L1 parity in v0.3.0."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How is Wefti a better CMake than upstream CMake?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Wefti adds tools that upstream CMake 4.5.1 does not include: wefti explain, wefti lint --fix, wefti fmt, wefti unused, wefti diff-config, a shared compiler probe cache, and a language server. Upstream CMake still has cmake-gui and generators that Wefti omits. See Better CMake."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Does Wefti include a CMake language server, VS Code extension, and Zed extension?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Yes. wefti-lsp ships with Wefti. The repository has a first-party extension for VS Code, Cursor, and Windsurf in editors/vscode/ and one for Zed in editors/zed/. You build the VS Code package from source and install the Zed extension as a development extension. See CMake LSP."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "How do wefti unused, wefti graph, and wefti lint --fix work?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "wefti unused and wefti graph configure the project again in memory and do not change the build tree. unused reports unused packages and redundant links. graph prints a tree, DOT, Mermaid, or JSON target graph and finds cycles. wefti lint --fix applies safe fixes in place. Add --unsafe-fixes for fixes that can change configure behavior, or use --diff to review changes first."
               }
             }
           ]
@@ -271,7 +329,7 @@
     <noscript>
       <div class="container">
         <div class="noscript-banner">
-          <strong>JavaScript is disabled.</strong> Live charts and interactive filters need JavaScript, while the comparison tables, generator matrix, and common questions below stay readable. wefti 0.2.2 supports <code>Ninja</code>, <code>Ninja Multi-Config</code>, <code>Unix Makefiles</code>, <code>NMake Makefiles</code> on Windows, <code>Xcode</code>, <code>Visual Studio 17 2022</code>, and <code>Visual Studio 18 2026</code>. Native mode adds a shared probe cache with portable CI archives, sound incremental replay under toolchains and presets, drift checks, <code>explain --targets</code>, <code>preset show</code>, <code>diff-config</code>, <code>fmt</code>, <code>lint</code>, <code>verify</code>, multi-config <code>compile_commands.json</code>, <code>--profile</code>, <code>--hermetic</code>, <code>--fetch-lock</code>, and <code>wefti-lsp</code>. Read <a href="./llms.txt">llms.txt</a>, <a href="./llms-full.txt">llms-full.txt</a>, or the <a href="https://github.com/wefti/wefti">GitHub repository</a>.
+          <strong>JavaScript is disabled.</strong> Live charts and interactive filters need JavaScript, while the comparison tables, generator matrix, and common questions below stay readable. Wefti supports <code>Ninja</code>, <code>Ninja Multi-Config</code>, <code>Unix Makefiles</code>, <code>NMake Makefiles</code> on Windows, <code>Xcode</code>, <code>Visual Studio 17 2022</code>, and <code>Visual Studio 18 2026</code>. Native mode adds a shared probe cache with portable CI archives, sound incremental replay under toolchains and presets, drift checks, <code>explain --targets</code>, <code>preset show</code>, <code>diff-config</code>, <code>fmt</code>, <code>lint --fix</code>, <code>unused</code>, <code>graph</code>, <code>verify</code>, multi-config <code>compile_commands.json</code>, <code>--profile</code>, <code>--hermetic</code>, <code>--fetch-lock</code>, and <code>wefti-lsp</code>. Read <a href="./llms.txt">llms.txt</a>, <a href="./llms-full.txt">llms-full.txt</a>, or the <a href="https://github.com/wefti/wefti">GitHub repository</a>.
         </div>
       </div>
     </noscript>
@@ -345,10 +403,10 @@
               <figure class="tile" data-status="pass" aria-label="Seeded fuzz inputs. 14,000,000. 0 panics." data-test="gauge-fuzz"><div class="tile-num" data-value>14,000,000</div><figcaption class="tile-label">Seeded fuzz inputs</figcaption><div class="tile-foot"><span class="st st-pass" data-status="pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">pass</span></span><span>0 panics</span></div></figure>
               <figure class="tile" data-status="pass" aria-label="WASI smoke. 6 of 6." data-test="gauge-wasi"><div class="tile-num" data-value>6<span class="tile-total"> / 6</span></div><figcaption class="tile-label">WASI smoke</figcaption><div class="tile-foot"><span class="st st-pass" data-status="pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">pass</span></span><span></span></div></figure>
               <figure class="tile" data-status="pass" aria-label="Core conformance. 62 of 62. at 100%." data-test="gauge-core"><div class="tile-num" data-value>62<span class="tile-total"> / 62</span></div><figcaption class="tile-label">Core conformance</figcaption><div class="tile-foot"><span class="st st-pass" data-status="pass"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span class="visually-hidden">pass</span></span><span>at 100%</span></div></figure>
-              <figure class="tile" data-status="fail" aria-label="Sealed holdout. 44 of 80. L1 strict parity." data-test="gauge-holdout"><div class="tile-num" data-value>44<span class="tile-total"> / 80</span></div><figcaption class="tile-label">Sealed holdout</figcaption><div class="tile-foot"><span class="st st-fail" data-status="fail"><svg class="i" aria-hidden="true"><use href="#i-cross"/></svg><span class="visually-hidden">fail</span></span><span>L1 strict parity</span></div></figure>
+              <figure class="tile" data-status="fail" aria-label="Sealed holdout. 48 of 74. L1 strict parity." data-test="gauge-holdout"><div class="tile-num" data-value>48<span class="tile-total"> / 74</span></div><figcaption class="tile-label">Sealed holdout</figcaption><div class="tile-foot"><span class="st st-fail" data-status="fail"><svg class="i" aria-hidden="true"><use href="#i-cross"/></svg><span class="visually-hidden">fail</span></span><span>L1 strict parity</span></div></figure>
           </div>
         </div>
-        <p>All 10 / 10 large C++ projects passed configure and Ninja dry-run parity. All 1,520 / 1,520 scored vcpkg ports matched CMake configure.</p>
+        <p>All 10 / 10 large C++ projects passed configure and Ninja dry-run parity. All 1,535 / 1,535 scored vcpkg ports matched CMake configure.</p>
         <div class="band-cta" data-reveal>
           <a class="btn btn-soft" href="./dashboard.html" data-test="full-report-link">
             <span>View full compatibility report</span>
@@ -362,8 +420,8 @@
       <div class="container">
         <h2 class="band-title" data-reveal>Speed</h2>
         <div class="card speed-panel" id="speed-panel" data-animate data-reveal data-test="speed-chart">
-          <p><strong>40 / 40 benchmarks faster</strong> with speedups of 1.03x to 13.15x against CMake 4.5.1.</p>
-          <p>Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM, the geometric means were 1.25x cold, 1.72x with a warm probe cache, and 1.50x after a leaf edit.</p>
+          <p><strong>40 / 40 benchmarks faster</strong> with speedups of 1.09x to 39.81x against CMake 4.5.1.</p>
+          <p>Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM, the geometric means were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit.</p>
           <p><a href="./benchmarks.html">See all benchmark results</a></p>
         </div>
       </div>
@@ -466,9 +524,14 @@
                 <td class="cmp-cell dim"><svg class="i" aria-hidden="true"><use href="#i-gap"/></svg><span class="visually-hidden">not available</span></td>
               </tr>
               <tr data-group="wefti-only" data-hl>
-                <td>Lossless formatter and 8-rule static linter</td>
+                <td>Lossless formatter and 12-rule linter with <code>--fix</code></td>
                 <td class="cmp-cell"><code>wefti fmt</code>, <code>wefti lint</code>, <code>.wefti.toml</code>, and LSP</td>
                 <td class="cmp-cell dim"><svg class="i" aria-hidden="true"><use href="#i-gap"/></svg><span class="visually-hidden">not available</span></td>
+              </tr>
+              <tr data-group="wefti-only" data-hl>
+                <td>Unused dependency report and target graph analysis</td>
+                <td class="cmp-cell"><code>wefti unused</code> and <code>wefti graph</code></td>
+                <td class="cmp-cell muted"><code>--graphviz</code> graph output</td>
               </tr>
               <tr data-group="wefti-only">
                 <td>Multi-config <code>compile_commands.json</code> and drift detection</td>
@@ -575,11 +638,14 @@
       <div class="container">
         <h2 class="band-title">Deep dives and guides</h2>
         <div class="guide-cards">
+          <a class="card guide-card" href="./better-cmake.html"><h3>Better CMake</h3><p>Explain, lint, format, and graph your build.</p></a>
           <a class="card guide-card" href="./cmake-replacement.html"><h3>Replace CMake</h3><p>Keep your CMake files and verify the switch on your project.</p></a>
           <a class="card guide-card" href="./faster-cmake.html"><h3>Speed up CMake configure</h3><p>Reuse compiler checks in local builds and CI.</p></a>
-          <a class="card guide-card" href="./cmake-vs-wefti.html"><h3>Compare build tools</h3><p>Compare wefti with CMake, Meson, Bazel, and Ninja.</p></a>
+          <a class="card guide-card" href="./best-cmake-alternative.html"><h3>Best CMake alternative</h3><p>Choose between drop-in replacement and rewrite.</p></a>
+          <a class="card guide-card" href="./cmake-vs-wefti.html"><h3>Compare build tools</h3><p>Compare Wefti with CMake, Meson, Bazel, Xmake, and Ninja.</p></a>
+          <a class="card guide-card" href="./cmake-lsp.html"><h3>CMake language server</h3><p>Set up wefti-lsp in VS Code, Zed, and Neovim.</p></a>
           <a class="card guide-card" href="./benchmarks.html"><h3>Read the benchmarks</h3><p>See wall time and peak memory for every measured workload.</p></a>
-          <a class="card guide-card" href="./install.html"><h3>Install wefti</h3><p>Install on macOS, Linux, or Windows, or set up a GitHub Actions job.</p></a>
+          <a class="card guide-card" href="./install.html"><h3>Install Wefti</h3><p>Install on macOS, Linux, or Windows, or set up a GitHub Actions job.</p></a>
         </div>
       </div>
     </section>
@@ -589,44 +655,60 @@
         <h2 class="band-title" data-reveal>Common questions</h2>
         <div class="faq-list" data-test="faq-list" data-reveal-stagger>
         <details class="faq-item">
-          <summary>Is wefti a drop-in replacement for CMake 4.5.1?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p>Yes. A single <code>wefti</code> binary inspects <code>argv[0]</code> to run as <code>cmake</code>, <code>ccmake</code> on macOS, Linux, and Windows, <code>ctest</code>, <code>cpack</code>, or <code>wefti-lsp</code>. It reads existing <code>CMakeLists.txt</code> files, Presets v13, and <code>CMakeCache.txt</code>, then writes compatible build trees. Starting it as <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, or <code>cpack</code>, or setting <code>WEFTI_ORACLE_MODE=1</code>, selects compatibility mode matching CMake 4.5.1.</p></div></div>
+          <summary>Is Wefti a drop-in replacement for CMake 4.5.1?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p>Yes. A single <code>wefti</code> (pronounced WEF-tee, /ˈwɛfti/) binary inspects <code>argv[0]</code> to run as <code>cmake</code>, <code>ccmake</code> on macOS, Linux, and Windows, <code>ctest</code>, <code>cpack</code>, or <code>wefti-lsp</code>. It reads existing <code>CMakeLists.txt</code> files, Presets v13, and <code>CMakeCache.txt</code>, then writes compatible build trees. Starting it as <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, or <code>cpack</code>, or setting <code>WEFTI_ORACLE_MODE=1</code>, selects compatibility mode matching CMake 4.5.1.</p></div></div>
         </details>
         <details class="faq-item">
-          <summary>Which generators, languages, and package managers does wefti support?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p><code>wefti</code> generates <code>Ninja</code>, <code>Ninja Multi-Config</code>, <code>Unix Makefiles</code>, <code>NMake Makefiles</code> on Windows, <code>Xcode</code> on macOS, and <code>Visual Studio 17 2022</code> and <code>Visual Studio 18 2026</code> on Windows. It supports C, C++ with C++20 and C++23 named modules, Objective-C, Objective-C++, Fortran, CUDA, HIP, Swift, ASM, MASM, NASM, Windows RC, and Qt AUTOGEN. CPack covers archives, <code>DEB</code>, <code>RPM</code>, <code>External</code>, <code>Bundle</code>, <code>DragNDrop</code>, <code>productbuild</code>, <code>NSIS</code>, <code>NSIS64</code>, <code>WIX</code> v3 and v4, and <code>IFW</code>, alongside <code>vcpkg</code>, Conan, and <code>FetchContent</code>.</p></div></div>
+          <summary>Which generators, languages, and package managers does Wefti support?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p>Wefti generates <code>Ninja</code>, <code>Ninja Multi-Config</code>, <code>Unix Makefiles</code>, <code>NMake Makefiles</code> on Windows, <code>Xcode</code> on macOS, and <code>Visual Studio 17 2022</code> and <code>Visual Studio 18 2026</code> on Windows. It supports C, C++ with C++20 and C++23 named modules, Objective-C, Objective-C++, Fortran, CUDA, HIP, Swift, ASM, MASM, NASM, Windows RC, and Qt AUTOGEN. CPack covers archives, <code>DEB</code>, <code>RPM</code>, <code>External</code>, <code>Bundle</code>, <code>DragNDrop</code>, <code>productbuild</code>, <code>NSIS</code>, <code>NSIS64</code>, <code>WIX</code> v3 and v4, and <code>IFW</code>, alongside <code>vcpkg</code>, Conan, and <code>FetchContent</code>.</p></div></div>
         </details>
         <details class="faq-item">
           <summary>How do the probe cache, incremental replay, and drift checks work?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p>In native mode, <code>wefti</code> caches verified compiler probes across projects after checking SHA-256 input digests, runs up to four literal compile probes in parallel, and shares caches across CI runners via <code>wefti cache export</code> and <code>import</code>. Incremental replay reuses unchanged directory subtrees even with <code>vcpkg</code> toolchains, configure presets, <code>-C</code> scripts, and <code>PreLoad.cmake</code> by validating setup checkpoints. Native configures and <code>wefti doctor -B</code> also detect stale <code>CMakeCache.txt</code> drift when compilers or toolchains change.</p></div></div>
+          <div class="faq-answer"><div class="faq-inner"><p>In native mode, <code>wefti</code> caches verified compiler probes across projects after checking SHA-256 input digests, runs up to four literal compile probes in parallel, and shares caches across CI runners via <code>wefti cache export</code> and <code>import</code>. Incremental replay reuses unchanged directory subtrees even with <code>vcpkg</code> toolchains, configure presets, <code>-C</code> scripts, and <code>PreLoad.cmake</code> by validating setup checkpoints. Version 0.3.0 also skips Ninja generation when its recorded inputs are unchanged. Native configures and <code>wefti doctor -B</code> detect stale <code>CMakeCache.txt</code> drift when compilers or toolchains change.</p></div></div>
         </details>
         <details class="faq-item">
-          <summary>What native developer tools come with wefti 0.2.2?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p>Opt-in native tools include <code>wefti explain</code> for flags, definitions, includes, dependency paths, <code>find_package</code> rejections, and generator expressions, <code>wefti diff-config</code> to compare any two <code>cmake</code> or <code>wefti</code> build directories, <code>wefti fmt</code> and 8-rule <code>wefti lint</code> configured by <code>.wefti.toml</code>, <code>wefti verify</code> for side-by-side CMake 4.5.1 checks in an isolated companion binary, multi-config <code>compile_commands.json</code> export, <code>--profile</code> flame graphs, <code>--hermetic</code> audits, and <code>--fetch-lock</code>. Use <code>wefti explain --targets</code> to list targets and <code>wefti preset show</code> to inspect a resolved preset. Native configure can suggest a correction for an unused <code>-D</code> variable.</p></div></div>
+          <summary>What native developer tools come with Wefti 0.3.0?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p>Native tools include <code>wefti explain</code>, <code>wefti diff-config</code>, <code>wefti fmt</code>, <code>wefti lint</code> with 12 rules and <code>--fix</code>, <code>wefti unused</code>, <code>wefti graph</code>, <code>wefti verify</code>, <code>wefti doctor</code>, and the evaluated <code>wefti-lsp</code> language server. Configure adds multi-config <code>compile_commands.json</code> export, <code>--profile</code> flame graphs, <code>--hermetic</code> audits, and <code>--fetch-lock</code>. Use <code>wefti explain --targets</code> to list targets and <code>wefti preset show</code> to inspect a resolved preset.</p></div></div>
         </details>
         <details class="faq-item">
-          <summary>How do I install wefti and alias cmake, ctest, cpack, and ccmake?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p>On Linux and macOS, run <code>curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash</code> to install <code>wefti</code>, <code>wefti-lsp</code>, <code>wefti-verify</code>, shell completions, and man pages into <code>~/.local</code>. Append <code>-s -- --alias-cmake</code> after <code>bash</code> to symlink <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code>. On Windows, run <code>scripts/install.ps1</code> with <code>-AliasCmake</code> for aliases, or extract the <code>x86_64-pc-windows-msvc</code> ZIP archive from GitHub Releases. The release workflow builds Homebrew, Scoop, and WinGet manifests from the release checksums. Intel Macs build from source with <code>scripts/install.sh --from-source</code>.</p></div></div>
+          <summary>How do I install Wefti and alias cmake, ctest, cpack, and ccmake?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p>On Linux and macOS, run <code>curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash</code>. Append <code>-s -- --alias-cmake</code> after <code>bash</code> to add the <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> aliases. On Windows, run <code>scripts/install.ps1</code> with <code>-AliasCmake</code>. From version 0.3.0, releases target six platforms: macOS, Linux, and Windows, each on x86_64 and ARM64. Homebrew, Scoop, WinGet, and Nix packaging is also available. See the <a href="./install.html">installation guide</a>.</p></div></div>
         </details>
         <details class="faq-item">
-          <summary>What is intentionally different or not implemented in wefti?</summary>
+          <summary>What is intentionally different or not implemented in Wefti?</summary>
           <div class="faq-answer"><div class="faq-inner"><p><code>cmake-gui</code> is not included. CPack installer generators invoke native host packagers, and <code>wefti verify</code> requires a user-supplied CMake 4.5.1 binary. Legacy extra generators, older Makefile variants, and Visual Studio 14 to 16 are omitted. Tar and CPack archives record uid 0 and gid 0, and <code>try_compile</code> runs in-process.</p></div></div>
         </details>
         <details class="faq-item">
-          <summary>Does wefti contain any unsafe Rust or copied CMake C++ code?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p><code>wefti</code> contains no copied or translated CMake C++ code. The only project file with <code>unsafe</code> Rust is the audited Windows process interface in <code>wefti-winproc/src/ffi.rs</code>. External Rust crates such as <code>rustix</code> and <code>memchr</code> use <code>unsafe</code> internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8. Bundled CMake 4.5.1 <code>Modules/</code>, <code>Templates/</code>, and <code>Help/</code> files stay under <code>BSD-3-Clause</code>, while Rust and Python code in this repository uses <code>MIT OR Apache-2.0</code>.</p></div></div>
+          <summary>Does Wefti contain any unsafe Rust or copied CMake C++ code?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p>Wefti contains no copied or translated CMake C++ code. The only project file with <code>unsafe</code> Rust is the audited Windows process interface in <code>wefti-winproc/src/ffi.rs</code>. External Rust crates such as <code>rustix</code> and <code>memchr</code> use <code>unsafe</code> internally, and the native binary statically links zstd 1.5.7 and liblzma 5.8. Bundled CMake 4.5.1 <code>Modules/</code>, <code>Templates/</code>, and <code>Help/</code> files stay under <code>BSD-3-Clause</code>, while Rust and Python code in this repository uses <code>MIT OR Apache-2.0</code>.</p></div></div>
         </details>
         <details class="faq-item">
-          <summary>Can I run wefti in WebAssembly or use an editor language server?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p>Yes. All OS access goes through <code>wefti_host::Host</code>, so <code>wefti-api</code> compiles with <code>--no-default-features</code> to <code>wasm32-unknown-unknown</code> and <code>wasm32-wasip1</code> on <code>PureHost</code>, powering the zero-server browser playground. For editors, <code>wefti-lsp</code> (or <code>wefti lsp</code>) runs over stdio and provides hover with evaluated values, completion, go to definition, symbols, semantic tokens, quick fixes, lossless formatting, and all 8 static lint rules in VS Code, Neovim, Helix, Zed, Emacs, and CLion.</p></div></div>
+          <summary>Can I run Wefti in WebAssembly or use an editor language server?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p>Yes. <code>wefti-api</code> compiles to <code>wasm32-unknown-unknown</code> and <code>wasm32-wasip1</code> and powers the browser playground with no server. For editors, <code>wefti-lsp</code> (or <code>wefti lsp</code>) runs over stdio. It provides evaluated hover, completion, go to definition, rename, semantic tokens, quick fixes, formatting, and all 12 lint rules in VS Code, Neovim, Helix, Zed, Emacs, and CLion.</p></div></div>
         </details>
         <details class="faq-item">
-          <summary>How much faster is wefti than CMake 4.5.1?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p>In v0.2.2, wefti ran faster in all 40 measured workloads, with speedups of 1.03x to 13.15x. Across five large C++ projects, the geometric mean speedups were 1.25x cold, 1.72x with a warm probe cache, and 1.50x after a leaf edit. See the <a href="./benchmarks.html">benchmark tables</a> for exact timings and test conditions.</p></div></div>
+          <summary>How much faster is Wefti than CMake 4.5.1?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p>In v0.3.0, Wefti ran faster in all 40 measured workloads, with speedups of 1.09x to 39.81x. Across five large C++ projects, the geometric mean speedups were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit. See the <a href="./benchmarks.html">benchmark tables</a> for exact timings and test conditions.</p></div></div>
         </details>
         <details class="faq-item">
-          <summary>How does wefti compare to Meson and Bazel?</summary>
-          <div class="faq-answer"><div class="faq-inner"><p>wefti reads your existing CMakeLists.txt files. Meson and Bazel use their own build definitions. Ninja runs the build rules that wefti generates. See the <a href="./cmake-vs-wefti.html">comparison guide</a> for details.</p></div></div>
+          <summary>How does Wefti compare to Meson and Bazel?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p>Wefti reads your existing CMakeLists.txt files. Meson and Bazel use their own build definitions. Ninja runs the build rules that Wefti generates. See the <a href="./cmake-vs-wefti.html">comparison guide</a> for details.</p></div></div>
+        </details>
+        <details class="faq-item">
+          <summary>What is the best drop-in replacement for CMake?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p>The right choice depends on your project. If you must keep your <code>CMakeLists.txt</code> files and presets, Wefti is built for that task: it targets CMake 4.5.1 and installs as <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code>. Meson, Bazel, and Xmake need their own build definitions. Check your project with <code>wefti verify</code> before you switch, because parity is not complete on every repository: 48 of 74 eligible sealed holdout repositories passed strict L1 parity in v0.3.0.</p></div></div>
+        </details>
+        <details class="faq-item">
+          <summary>How is Wefti a better CMake than upstream CMake?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p>Wefti adds tools that upstream CMake 4.5.1 does not include: <code>wefti explain</code>, <code>wefti lint --fix</code>, <code>wefti fmt</code>, <code>wefti unused</code>, <code>wefti diff-config</code>, a shared compiler probe cache, and a language server. Upstream CMake still has <code>cmake-gui</code> and generators that Wefti omits. See <a href="./better-cmake.html">Better CMake</a>.</p></div></div>
+        </details>
+        <details class="faq-item">
+          <summary>Does Wefti include a CMake language server, VS Code extension, and Zed extension?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p>Yes. <code>wefti-lsp</code> ships with Wefti. The repository has a first-party extension for VS Code, Cursor, and Windsurf in <code>editors/vscode/</code> and one for Zed in <code>editors/zed/</code>. You build the VS Code package from source and install the Zed extension as a development extension. See <a href="./cmake-lsp.html">CMake LSP</a>.</p></div></div>
+        </details>
+        <details class="faq-item">
+          <summary>How do wefti unused, wefti graph, and wefti lint --fix work?</summary>
+          <div class="faq-answer"><div class="faq-inner"><p><code>wefti unused</code> and <code>wefti graph</code> configure the project again in memory and do not change the build tree. <code>unused</code> reports unused packages and redundant links. <code>graph</code> prints a tree, DOT, Mermaid, or JSON target graph and finds cycles. <code>wefti lint --fix</code> applies safe fixes in place. Add <code>--unsafe-fixes</code> for fixes that can change configure behavior, or use <code>--diff</code> to review changes first.</p></div></div>
         </details>
         </div>
       </div>
@@ -642,9 +724,12 @@
       </a>
       <nav class="footer-nav" aria-label="Footer">
         <a href="./">Overview</a>
+        <a href="./better-cmake.html">Better CMake</a>
         <a href="./cmake-replacement.html">CMake replacement</a>
         <a href="./faster-cmake.html">Faster CMake</a>
+        <a href="./best-cmake-alternative.html">Best CMake alternative</a>
         <a href="./cmake-vs-wefti.html">Compare</a>
+        <a href="./cmake-lsp.html">CMake LSP</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>
