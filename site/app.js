@@ -1,5 +1,7 @@
 /* wefti shared site helpers. Plain ES module, importable in Node. MIT OR Apache-2.0. */
 
+import { countUpScan, initWeaverMotion } from "./motion.js";
+
 const STATUSES = ["pass", "partial", "fail", "pending"];
 const ICON_BY_STATUS = { pass: "i-check", partial: "i-differs", fail: "i-cross", pending: "i-unmeasured" };
 
@@ -116,8 +118,14 @@ function reducedMotion() {
 
 export function initTopbarScroll(doc = document) {
   const bar = doc.querySelector(".topbar");
-  const progress = doc.querySelector(".scroll-progress");
-  if (typeof window === "undefined" || (!bar && !progress)) return;
+  if (typeof window === "undefined" || !bar) return;
+  let progress = doc.querySelector(".scroll-progress");
+  if (!progress && doc.body) {
+    progress = doc.createElement("div");
+    progress.className = "scroll-progress";
+    progress.setAttribute("aria-hidden", "true");
+    doc.body.prepend(progress);
+  }
   let queued = false;
   const sync = () => {
     queued = false;
@@ -436,4 +444,6 @@ if (typeof document !== "undefined") {
   initTopbarScroll(document);
   initReveal(document);
   initSegPills(document);
+  countUpScan(document);
+  initWeaverMotion(document);
 }

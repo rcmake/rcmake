@@ -159,8 +159,9 @@ button { font-family: inherit; }
 /* Scroll progress and floating top bar */
 .scroll-progress {
   position: fixed; inset: 0 0 auto; height: 2px; z-index: 60; pointer-events: none;
-  background: linear-gradient(90deg, transparent, var(--accent));
-  transform-origin: left center; transform: scaleX(var(--p, 0)); opacity: 0.8;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 30%, transparent), var(--accent) 65%, color-mix(in srgb, var(--accent) 70%, var(--ink)));
+  box-shadow: 0 0 12px var(--accent-glow);
+  transform-origin: left center; transform: scaleX(var(--p, 0));
 }
 .topbar {
   position: sticky; top: 0; z-index: 50; height: var(--topbar-h);
@@ -298,10 +299,12 @@ button { font-family: inherit; }
 .chip-link:hover { background: var(--s3); color: var(--ink); }
 
 /* Scroll reveal. Hidden state applies only when JS has armed the observer. */
-@keyframes reveal { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: none; } }
+@keyframes reveal { from { opacity: 0; transform: translate3d(0, 28px, 0) scale(0.97); } to { opacity: 1; transform: none; } }
+@keyframes reveal-child { from { opacity: 0; transform: translate3d(0, 16px, 0) scale(0.96); } to { opacity: 1; transform: none; } }
+@keyframes pop-in { 0% { opacity: 0; transform: scale(0.82); } 60% { opacity: 1; transform: scale(1.04); } 100% { opacity: 1; transform: none; } }
 @keyframes rise { from { opacity: 0; transform: translateY(14px); filter: blur(4px); } to { opacity: 1; transform: none; filter: none; } }
 .reveal-on [data-reveal]:not(.is-revealed) { opacity: 0; }
-.reveal-on [data-reveal].is-revealed { animation: reveal 820ms var(--ease-out) backwards; animation-delay: calc(var(--reveal-i, 0) * 70ms); }
+.reveal-on [data-reveal].is-revealed { animation: reveal 900ms var(--ease-out) backwards; animation-delay: calc(var(--reveal-i, 0) * 80ms); }
 
 /* Hero */
 .hero {
@@ -1525,4 +1528,120 @@ body.is-resizing { user-select: none; -webkit-user-select: none; cursor: col-res
   .js .chart:not(.is-in) .ch-bar { transform: none; }
   .js .chart:not(.is-in) .ch-stem { stroke-dashoffset: 0; }
   .js .chart:not(.is-in) .ch-dot, .js .chart:not(.is-in) :is(.ch-time, .ch-speed, .ch-val) { opacity: 1; transform: none; }
+}
+
+/* Stagger choreography. Children of a revealed block arrive one after another, then their icons draw. */
+:is(.big-stat, .tile, .os-strip, .lang-pills > li):nth-child(2) { --n: 1; }
+:is(.big-stat, .tile, .os-strip, .lang-pills > li):nth-child(3) { --n: 2; }
+:is(.big-stat, .tile, .os-strip, .lang-pills > li):nth-child(4) { --n: 3; }
+.lang-pills > li:nth-child(5) { --n: 4; }
+.lang-pills > li:nth-child(6) { --n: 5; }
+.lang-pills > li:nth-child(7) { --n: 6; }
+.lang-pills > li:nth-child(8) { --n: 7; }
+.lang-pills > li:nth-child(9) { --n: 8; }
+.lang-pills > li:nth-child(n+10) { --n: 9; }
+.reveal-on .is-revealed > .big-stat,
+.reveal-on .verify.is-revealed .tile,
+.reveal-on .verify.is-revealed .os-strip { animation: reveal-child 760ms var(--ease-out) backwards; animation-delay: calc(140ms + var(--n, 0) * 90ms); }
+.reveal-on .is-revealed .lang-pills > li { animation: pop-in 560ms var(--ease-out) backwards; animation-delay: calc(220ms + var(--n, 0) * 45ms); }
+.reveal-on [data-stagger-rows].is-revealed tbody tr { animation: reveal-child 620ms var(--ease-out) backwards; animation-delay: calc(160ms + var(--row-n, 0) * 50ms); }
+.os-strip .bar-fill { --bar-delay: calc(160ms + var(--n, 0) * 150ms); }
+.cmp-cell .i, .os-strip .st .i, .tile-foot .st .i { stroke-dasharray: 17; stroke-dashoffset: 0; transition: stroke-dashoffset 640ms var(--ease-out); }
+.reveal-on [data-stagger-rows]:not(.is-revealed) .cmp-cell .i,
+.js [data-animate]:not(.is-in) .os-strip .st .i,
+.reveal-on .verify:not(.is-revealed) .tile-foot .st .i { stroke-dashoffset: 17; }
+.reveal-on [data-stagger-rows].is-revealed .cmp-cell .i { transition-delay: calc(420ms + var(--row-n, 0) * 50ms); }
+.js [data-animate].is-in .os-strip .st .i { transition-delay: calc(900ms + var(--n, 0) * 150ms); }
+.reveal-on .verify.is-revealed .tile-foot .st .i { transition-delay: calc(560ms + var(--n, 0) * 90ms); }
+
+/* Weaver birds glide in with their section, then drift against the scroll (--py) and lean into it (--pr). */
+.weaver { translate: 0 var(--py, 0px); rotate: var(--pr, 0deg); transform-origin: 50% 88%; }
+@keyframes weaver-glide { 0% { opacity: 0; transform: translate3d(56px, 22px, 0) rotate(12deg) scale(0.8); } 55% { opacity: 1; } 100% { opacity: 1; transform: none; } }
+.reveal-on .is-revealed .weaver:not(.weaver--dropin, .weaver--peek),
+.reveal-on .weaver.is-revealed:not(.weaver--dropin) { animation: weaver-glide 1.2s var(--ease-out) backwards; animation-delay: 200ms; }
+.weaver:hover .wfx-spark { animation-duration: 1.6s; }
+.weaver:hover .wfx-glyph { animation-duration: 2.2s; }
+
+/* Buttons and cards answer the pointer with a short spring. */
+.btn { transition: transform var(--dur-2) var(--ease-spring), background-color var(--dur-1) var(--ease-out), border-color var(--dur-1) var(--ease-out), box-shadow var(--dur-2) var(--ease-out), color var(--dur-1) var(--ease-out); }
+.btn:hover { transform: translateY(-1px); }
+.btn:active { transform: translateY(0) scale(0.97); }
+.lang-pills li:hover { transform: translateY(-2px) scale(1.03); }
+.lang-pills li { transition: background-color var(--dur-1) var(--ease-out), transform var(--dur-2) var(--ease-spring); }
+
+/* Footer. One short row of links. Guides and feeds wait in a small menu in the corner. */
+.footer-nav { gap: 6px 22px; }
+.footer-more { position: relative; margin-left: auto; }
+.footer-more > summary {
+  display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; list-style: none; cursor: pointer;
+  font: 500 13px/18px var(--sans); color: var(--ink-3); transition: color var(--dur-1) var(--ease-out), background-color var(--dur-1) var(--ease-out);
+}
+.footer-more > summary::-webkit-details-marker { display: none; }
+.footer-more > summary::after { content: ""; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(1px) rotate(225deg); transition: transform var(--dur-2) var(--ease-out); }
+.footer-more[open] > summary::after { transform: translateY(-2px) rotate(45deg); }
+.footer-more > summary:hover, .footer-more[open] > summary { color: var(--ink); background: var(--s2); }
+.footer-more-nav {
+  position: absolute; right: 0; bottom: calc(100% + 10px); z-index: 20; display: grid; grid-template-columns: repeat(2, max-content); gap: 2px 6px;
+  padding: 8px; border: 1px solid var(--line-2); border-radius: var(--r-lg); background: var(--s1); box-shadow: var(--shadow-2);
+  transform-origin: bottom right; animation: menu-in 240ms var(--ease-out);
+}
+.footer-more-nav a { padding: 6px 10px; border-radius: 8px; font: 500 13.5px/20px var(--sans); color: var(--ink-2); text-decoration: none; white-space: nowrap; transition: color var(--dur-1) var(--ease-out), background-color var(--dur-1) var(--ease-out); }
+.footer-more-nav a:hover { color: var(--ink); background: var(--s2); }
+@keyframes menu-in { from { opacity: 0; transform: translateY(6px) scale(0.97); } to { opacity: 1; transform: none; } }
+.bench-legal .footer-more { margin-left: 0; }
+
+/* Speed band and benchmark extras */
+.speed-stats { margin: 0 0 36px; }
+.strip-card, .footprint-card { margin-top: 16px; padding: 22px 24px 16px; }
+.strip-title { font: 600 16px/22px var(--sans); color: var(--ink); }
+.ch-speed.is-mem { font-size: 15px; }
+.ch-swatch.is-install { background: var(--accent); opacity: 0.3; }
+.ch-swatch:is(.is-g-tools, .is-g-configure, .is-g-giants) { width: 10px; height: 10px; border-radius: 50%; }
+.ch-swatch.is-g-tools { background: var(--tone-b); }
+.ch-swatch.is-g-configure { background: var(--accent); }
+.ch-swatch.is-g-giants { background: var(--tone-g); }
+.ch-dot.is-tools { fill: var(--tone-b); }
+.ch-dot.is-giants { fill: var(--tone-g); }
+.ch-strip-win { fill: var(--pass-soft); opacity: 0.55; }
+.ch-strip .ch-dot { transition-delay: calc(var(--i, 0) * 24ms + 120ms); }
+.ch-strip-dot.is-hot .ch-dot { transform: scale(1.4); }
+.ch-strip .ch-hit { fill: transparent; }
+.ch-strip .ch-row.is-hot .ch-hit { fill: var(--hatch); }
+.ch-callout { font-size: 13px; font-weight: 650; }
+.ch-fp-install.is-wefti { fill: var(--accent); opacity: 0.3; }
+.ch-fp-binary.is-wefti { fill: var(--accent); }
+.ch-fp-install.is-base { fill: var(--ink-3); opacity: 0.2; }
+.ch-fp-binary.is-base { fill: var(--ink-3); opacity: 0.5; }
+.ch-tip-speed.is-slow { color: var(--partial); }
+.peer-chart + .peer-chart { margin-top: 36px; }
+.one-binary { display: flex; flex-wrap: wrap; align-items: center; gap: 18px 36px; margin-top: 20px; padding: 28px; border: 1px solid var(--line); border-radius: var(--r-xl); background: var(--s1); box-shadow: var(--shadow-1); }
+.one-binary-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.one-binary-tools li { padding: 7px 14px; border-radius: 999px; background: var(--s2); font: 500 14px/18px var(--mono); color: var(--ink); }
+.reveal-on .one-binary.is-revealed li { animation: pop-in 560ms var(--ease-out) backwards; animation-delay: calc(240ms + var(--k, 0) * 60ms); }
+.raw-data h3 { margin: 26px 0 10px; font-size: 15px; color: var(--ink-2); }
+.raw-data[open] > summary { margin-bottom: 4px; }
+.guide .chart-section + .chart-section { margin-top: clamp(48px, 6vw, 72px); }
+
+@media (max-width: 720px) {
+  .footer-more { width: 100%; margin-left: 0; }
+  .footer-more-nav { position: static; margin-top: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); box-shadow: none; animation: none; }
+  .footer-more-nav a { white-space: normal; }
+  .strip-card, .footprint-card { padding: 18px 16px 12px; }
+  .speed-stats { margin-bottom: 28px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .weaver { translate: none; rotate: none; }
+  .footer-more-nav { animation: none; }
+  .btn:hover, .lang-pills li:hover { transform: none; }
+}
+@media (max-width: 760px) {
+  .nav .opt-bench { display: none; }
+}
+@media (max-width: 520px) {
+  .speed-panel { padding: 6px; }
+  .speed-panel .chart { padding: 14px 10px 8px; }
+  .chart-head .seg button { padding: 0 9px; }
+  .footer-more > summary { padding-left: 0; }
+  .footer-more > summary::after { transform: translateY(-2px) rotate(45deg); }
+  .footer-more[open] > summary::after { transform: translateY(1px) rotate(225deg); }
 }

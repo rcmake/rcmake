@@ -193,7 +193,7 @@
       </a>
       <nav class="nav" aria-label="Primary">
         <a class="opt-overview" href="./">Overview</a>
-        <a href="./#guides">Guides</a>
+        <a class="opt-bench" href="./benchmarks.html" aria-current="page">Benchmarks</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
       </nav>
@@ -215,7 +215,7 @@
     </nav>
     <header class="guide-head">
       <h1>Wefti and CMake 4.5.1 benchmark results</h1>
-      <div class="stat-row">
+      <div class="stat-row" data-reveal>
         <figure class="big-stat"><div class="big-num">40 / 40</div><figcaption class="big-cap">Workloads faster</figcaption></figure>
         <figure class="big-stat"><div class="big-num">2.17x</div><figcaption class="big-cap">Large projects, warm cache</figcaption></figure>
         <figure class="big-stat"><div class="big-num">39.81x</div><figcaption class="big-cap">Best case</figcaption></figure>
@@ -225,18 +225,27 @@
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
     </noscript>
-    <section class="guide-section chart-section" id="charts" data-chart-section hidden>
+    <section class="guide-section chart-section" id="giants" data-chart-section data-reveal hidden>
       <div class="section-head">
-        <h2>Speedup on every workload</h2>
-        <figure class="weaver weaver--fast" aria-hidden="true" style="--wd:0s" data-reveal><span class="weaver-body"><img class="mark-dark" src="./assets/mascots/weaver-fast-dark.png" alt="" width="512" height="342" loading="lazy" decoding="async"><img class="mark-light" src="./assets/mascots/weaver-fast-light.png" alt="" width="512" height="342" loading="lazy" decoding="async"></span><svg class="weaver-fx" viewBox="0 0 512 342" aria-hidden="true"><line class="wfx-streak" x1="-70" y1="64" x2="56" y2="64" style="--d:0s"/><line class="wfx-streak" x1="-100" y1="192" x2="30" y2="192" style="--d:0.55s"/><line class="wfx-streak" x1="-50" y1="284" x2="64" y2="284" style="--d:1.1s"/><g transform="translate(300 34)"><path class="wfx-spark" style="--d:0.4s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g></svg></figure>
+        <h2>Five large C++ projects</h2>
+        <figure class="weaver weaver--fast" aria-hidden="true" style="--wd:0s"><span class="weaver-body"><img class="mark-dark" src="./assets/mascots/weaver-fast-dark.png" alt="" width="512" height="342" loading="lazy" decoding="async"><img class="mark-light" src="./assets/mascots/weaver-fast-light.png" alt="" width="512" height="342" loading="lazy" decoding="async"></span><svg class="weaver-fx" viewBox="0 0 512 342" aria-hidden="true"><line class="wfx-streak" x1="-70" y1="64" x2="56" y2="64" style="--d:0s"/><line class="wfx-streak" x1="-100" y1="192" x2="30" y2="192" style="--d:0.55s"/><line class="wfx-streak" x1="-50" y1="284" x2="64" y2="284" style="--d:1.1s"/><g transform="translate(300 34)"><path class="wfx-spark" style="--d:0.4s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g></svg></figure>
       </div>
+      <div class="chart" data-chart="giants" data-test="bench-giants-chart"></div>
+    </section>
+
+    <section class="guide-section chart-section" id="charts" data-chart-section data-reveal hidden>
+      <h2>Every workload</h2>
       <div class="chart" data-chart="workloads" data-test="bench-workloads-chart"></div>
     </section>
 
+    <section class="guide-section chart-section" id="peers" data-chart-section data-reveal hidden>
+      <h2 data-peer-title>Wefti and other build tools</h2>
+      <div class="chart" data-chart="peers" data-test="bench-peers-chart"></div>
+    </section>
 
-    <section class="guide-section">
-      <h2>Evaluation and tools</h2>
-      <p>Scripts, file commands, and cold configure of zlib, fmt, and nlohmann/json.</p>
+    <details class="guide-section method raw-data" id="raw">
+      <summary>Raw benchmark table</summary>
+      <h3>Evaluation and tools</h3>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Evaluation and tools (bench-eval)">
       <table class="guide-table" id="bench-eval">
         <caption>Evaluation and tools (bench-eval)</caption>
@@ -265,11 +274,7 @@
         </tbody>
       </table>
     </div>
-    </section>
-
-    <section class="guide-section">
-      <h2>Probe cache and configure replay</h2>
-      <p>Warm probe runs start a new tree, and leaf edits change one script.</p>
+      <h3>Probe cache and configure replay</h3>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Configure scenarios (bench-configure)">
       <table class="guide-table" id="bench-configure">
         <caption>Configure scenarios (bench-configure)</caption>
@@ -283,12 +288,7 @@
         </tbody>
       </table>
     </div>
-    </section>
-
-    <section class="guide-section">
-      <h2>Large C++ projects</h2>
-      <p>Cold, warm probe cache, and one-file edit on five real projects.</p>
-      <div class="chart chart-block" data-chart="giants" data-chart-section data-test="bench-giants-chart" hidden></div>
+      <h3>Large C++ projects</h3>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Large project configure runs (bench-giants)">
       <table class="guide-table" id="bench-giants">
         <caption>Large project configure runs (bench-giants)</caption>
@@ -312,11 +312,7 @@
         </tbody>
       </table>
     </div>
-    </section>
-    <section class="guide-section chart-section" id="peers" data-chart-section hidden>
-      <h2>Wefti and other build tools</h2>
-      <div class="chart" data-chart="peers" data-test="bench-peers-chart"></div>
-    </section>
+    </details>
 
     <details class="guide-section method" id="method">
       <summary>Methodology</summary>
@@ -357,10 +353,10 @@ scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane b
     <section class="guide-section related-guides" aria-label="Related guides">
       <h2>Related guides</h2>
       <div class="guide-links">
-        <a class="guide-link" href="./faster-cmake.html"><span>Faster CMake</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./faster-cmake.html"><span>Faster configure</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
         <a class="guide-link" href="./cmake-ci-cache.html"><span>Cache configure in CI</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
         <a class="guide-link" href="./dashboard.html"><span>Compatibility report</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
-        <a class="guide-link" href="./migrate-from-cmake.html"><span>Migrate from CMake</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./migrate-from-cmake.html"><span>Migrate</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
       </div>
     </section>
   </main>
@@ -374,27 +370,32 @@ scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane b
       </a>
       <nav class="footer-nav" aria-label="Footer">
         <a href="./">Overview</a>
-        <a href="./better-cmake.html">Better CMake</a>
-        <a href="./cmake-replacement.html">CMake replacement</a>
-        <a href="./faster-cmake.html">Faster CMake</a>
-        <a href="./best-cmake-alternative.html">Best CMake alternative</a>
-        <a href="./cmake-vs-wefti.html">Compare</a>
-        <a href="./cmake-lsp.html">CMake LSP</a>
-        <a href="./cmake-linter-formatter.html">CMake linter &amp; formatter</a>
-        <a href="./debug-cmake.html">Debug CMake</a>
-        <a href="./cmake-ci-cache.html">CI cache</a>
-        <a href="./migrate-from-cmake.html">Migrate from CMake</a>
         <a href="./benchmarks.html">Benchmarks</a>
         <a href="./install.html">Install</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
-        <a href="./llms.txt">LLMs.txt</a>
-        <a href="./llms-full.txt">LLMs full</a>
-        <a href="./data/facts.json">Facts JSON</a>
-        <a href="./feed.xml">Atom feed</a>
         <a href="https://github.com/wefti/wefti">GitHub</a>
         <a href="https://github.com/wefti/wefti/blob/main/docs/README.md">Docs</a>
       </nav>
+      <details class="footer-more">
+        <summary>Guides and feeds</summary>
+        <nav class="footer-more-nav" aria-label="Guides and feeds">
+          <a href="./better-cmake.html">Better CMake</a>
+          <a href="./cmake-replacement.html">Replace CMake</a>
+          <a href="./faster-cmake.html">Faster configure</a>
+          <a href="./best-cmake-alternative.html">CMake alternatives</a>
+          <a href="./cmake-vs-wefti.html">Compare build tools</a>
+          <a href="./cmake-lsp.html">Language server</a>
+          <a href="./cmake-linter-formatter.html">Linter and formatter</a>
+          <a href="./debug-cmake.html">Debug CMake</a>
+          <a href="./cmake-ci-cache.html">CI cache</a>
+          <a href="./migrate-from-cmake.html">Migrate</a>
+          <a href="./llms.txt">llms.txt</a>
+          <a href="./llms-full.txt">llms-full.txt</a>
+          <a href="./data/facts.json">facts.json</a>
+          <a href="./feed.xml">Atom feed</a>
+        </nav>
+      </details>
     </div>
     <div class="container footer-legal">
       <span>MIT OR Apache-2.0. The bundled CMake 4.5.1 modules, templates, and help use BSD-3-Clause.</span>

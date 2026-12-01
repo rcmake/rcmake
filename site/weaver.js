@@ -1,8 +1,8 @@
 /* wefti guide page enhancements. Live benchmark charts and copy buttons on code blocks. MIT OR Apache-2.0. */
 
-import { copyWithFeedback, initRovingGroup, initSegPill, loadLatestData } from "./app.js";
-import { GIANT_SCENARIOS, chartLegendHtml, formatSpeed, geomean, giantChartRows, isMeasured, mountChart, normalizeGiants, pairedBarsSvg, peerChartRows, speedupLollipopSvg, workloadChartRows } from "./charts.js";
-import { prefersReducedMotion } from "./motion.js";
+import { copyWithFeedback, escapeHtml, formatMiB, initRovingGroup, initSegPill, loadLatestData, revealScan } from "./app.js";
+import { GIANT_VIEWS, chartLegendHtml, footprintRows, footprintSvg, giantViewNote, giantViewRows, giantViewSvg, mountChart, normalizeGiants, pairedBarsSvg, peerChartRows, speedupLollipopSvg, workloadChartRows } from "./charts.js";
+import { countUpScan, prefersReducedMotion } from "./motion.js";
 
 const COPY_ICON = '<svg class="i copy-icon" viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="9" rx="2"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7"/></svg>';
 const CHECK_ICON = '<svg class="i check-icon" viewBox="0 0 20 20" aria-hidden="true"><path class="draw-path" pathLength="1" d="M4.5 10.5l3.5 3.5 7.5-8"/></svg>';
@@ -56,20 +56,16 @@ function setNote(root, html) {
 }
 
 function mountGiants(root, giants, reduced) {
-  let scenario = GIANT_SCENARIOS[root.dataset.scenario] ? root.dataset.scenario : "warmProbe";
-  if (!giantChartRows(giants, scenario).length) return false;
+  const views = Object.entries(GIANT_VIEWS).filter(([id]) => giantViewRows(giants, id).length);
+  if (!views.length) return false;
+  let view = views.some(([id]) => id === root.dataset.scenario) ? root.dataset.scenario : views.some(([id]) => id === "warmProbe") ? "warmProbe" : views[0][0];
   root.innerHTML = chartShell({
-    seg: segHtml("Scenario", "data-chart-scenario", Object.entries(GIANT_SCENARIOS).map(([id, s]) => ({ id, label: s.label })), scenario),
+    seg: segHtml("Scenario", "data-chart-scenario", views.map(([id, v]) => ({ id, label: v.label })), view),
     legend: [{ kind: "base", label: "CMake 4.5.1" }, { kind: "wefti", label: "Wefti" }]
   });
-  const syncNote = () => {
-    const key = GIANT_SCENARIOS[scenario].summary;
-    const g = isMeasured(giants?.summary?.[key]) ? giants.summary[key] : geomean(giantChartRows(giants, scenario).map((r) => r.speedup));
-    setNote(root, isMeasured(g) ? `Geometric mean <strong>${formatSpeed(g)}×</strong>` : "");
-  };
-  const chart = mountChart(root, (w) => pairedBarsSvg({ rows: giantChartRows(giants, scenario), width: w, label: `${GIANT_SCENARIOS[scenario].label} configure time on large C++ projects` }), { reduced });
-  syncNote();
-  bindSeg(root, (v) => { scenario = v; syncNote(); chart?.replay(); });
+  const chart = mountChart(root, (w) => giantViewSvg({ giants, view, width: w }), { reduced });
+  setNote(root, giantViewNote(giants, view));
+  bindSeg(root, (v) => { view = v; setNote(root, giantViewNote(giants, view)); chart?.replay(); });
   return true;
 }
 
@@ -94,12 +90,36 @@ function mountWorkloads(root, extra, giants, reduced) {
   return true;
 }
 
-function mountPeers(root, list, reduced) {
+/* Peer build tools. Speed and install size come from peerBenchmarks once a release stamps it.
+   Until then the section shows the one fact the scorecard does record, the size of the single wefti binary. */
+function mountPeers(root, peers, data, reduced) {
+  const list = Array.isArray(peers) ? peers : Array.isArray(peers?.runs) ? peers.runs : [];
   const rows = peerChartRows(list);
-  if (!rows.length) return false;
-  const peers = [...new Set(rows.map((r) => r.baseName))];
-  root.innerHTML = chartShell({ note: false, legend: [{ kind: "base", label: peers.length === 1 ? peers[0] : "Other tool" }, { kind: "wefti", label: "Wefti" }] });
-  mountChart(root, (w) => pairedBarsSvg({ rows, width: w, baseName: peers.length === 1 ? peers[0] : "other tools", label: "Wefti against other build tools" }), { reduced });
+  const sizes = footprintRows(peers);
+  const title = root.closest("[data-chart-section]")?.querySelector("[data-peer-title]");
+  const parts = [];
+  if (rows.length) {
+    const names = [...new Set(rows.map((r) => r.baseName))];
+    parts.push(`<div class="chart peer-chart" data-peer-speed>${chartShell({ note: false, legend: [{ kind: "base", label: names.length === 1 ? names[0] : "Other tool" }, { kind: "wefti", label: "Wefti" }] })}</div>`);
+  }
+  if (sizes.length) {
+    parts.push(`<div class="chart peer-chart" data-peer-size><div class="chart-head"><h3 class="strip-title">Install size</h3></div>${chartLegendHtml([{ kind: "wefti", label: "Binary" }, { kind: "install", label: "Rest of the install" }])}<div class="chart-canvas" data-chart-canvas></div></div>`);
+  }
+  const binary = data && "receipt" in data ? formatMiB(data.receipt?.binarySizeBytes) : null;
+  if (!parts.length) {
+    if (!binary) return false;
+    if (title) title.textContent = "One binary for every command";
+    root.innerHTML = `<div class="one-binary" data-reveal><div class="big-num">${escapeHtml(binary)}</div><ul class="one-binary-tools" aria-label="Commands in the one binary">${["cmake", "ctest", "cpack", "ccmake", "wefti-lsp"].map((t, i) => `<li style="--k:${i}">${t}</li>`).join("")}</ul></div>`;
+    return true;
+  }
+  root.innerHTML = parts.join("");
+  const speedRoot = root.querySelector("[data-peer-speed]");
+  if (speedRoot) {
+    const names = [...new Set(rows.map((r) => r.baseName))];
+    mountChart(speedRoot, (w) => pairedBarsSvg({ rows, width: w, baseName: names.length === 1 ? names[0] : "other tools", label: "Wefti against other build tools" }), { reduced });
+  }
+  const sizeRoot = root.querySelector("[data-peer-size]");
+  if (sizeRoot) mountChart(sizeRoot, (w) => footprintSvg({ rows: sizes, width: w }), { reduced });
   return true;
 }
 
@@ -135,11 +155,15 @@ async function initCharts(doc) {
     try {
       if (root.dataset.chart === "giants") ok = mountGiants(root, giants, reduced);
       else if (root.dataset.chart === "workloads") ok = mountWorkloads(root, extra, giants, reduced);
-      else if (root.dataset.chart === "peers") ok = mountPeers(root, peers, reduced);
+      else if (root.dataset.chart === "peers") ok = mountPeers(root, peers, data, reduced);
     } catch (err) {
       console.error("Failed to render chart:", err);
     }
     holder.hidden = !ok;
+    if (!ok) continue;
+    holder.classList.remove("is-revealed");
+    revealScan(holder.parentElement);
+    countUpScan(root);
   }
 }
 

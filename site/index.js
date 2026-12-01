@@ -1,8 +1,8 @@
 /* wefti home page controller. MIT OR Apache-2.0. */
 
-import { copyWithFeedback, escapeHtml, formatNumber, initRovingGroup, initSegPill, isPreFreezeGate, loadLatestData, normalizeStatus, statusHtml } from "./app.js";
-import { GIANT_SCENARIOS, chartLegendHtml, formatSpeed, geomean, giantChartRows, isMeasured, mountChart, normalizeGiants, osStripsHtml, pairedBarsSvg, speedupBars, statRow, statTile } from "./charts.js";
-import { createMotionController, prefersReducedMotion } from "./motion.js";
+import { copyWithFeedback, escapeHtml, formatNumber, initRovingGroup, initSegPill, isPreFreezeGate, loadLatestData, normalizeStatus, revealScan, statusHtml } from "./app.js";
+import { GIANT_VIEWS, WORKLOAD_GROUP_LABELS, chartLegendHtml, footprintRows, footprintSvg, formatSpeed, giantChartRows, giantViewNote, giantViewRows, giantViewSvg, isMeasured, mountChart, normalizeGiants, osStripsHtml, speedupBars, speedupStripSvg, statRow, statTile, workloadChartRows } from "./charts.js";
+import { countUpScan, createMotionController, prefersReducedMotion } from "./motion.js";
 import { initPipeline } from "./pipeline.js";
 
 const RACE_MODES = {
@@ -215,33 +215,75 @@ function renderGiantsTable(giants) {
   return `<div style="border-top:1px solid var(--line);overflow-x:auto" data-test="home-giants-bench"><table class="runner-table"><thead><tr><th>Project</th><th>Cold</th><th>Warm probe</th><th>Leaf edit</th><th>Peak RSS</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
-function giantsChartHtml(giants, scenario) {
-  const buttons = Object.entries(GIANT_SCENARIOS).map(([id, s]) => `<button type="button" aria-pressed="${id === scenario}" data-scenario="${id}">${escapeHtml(s.label)}</button>`).join("");
-  return `<div class="chart" data-chart-root data-test="speed-giants-chart"><div class="chart-head"><div class="seg" role="group" aria-label="Scenario" data-chart-scenario>${buttons}</div><p class="chart-note" data-chart-note></p></div>${chartLegendHtml([{ kind: "base", label: "CMake 4.5.1" }, { kind: "wefti", label: "Wefti" }])}<div class="chart-canvas" data-chart-canvas>${pairedBarsSvg({ rows: giantChartRows(giants, scenario) })}</div><div class="ch-tip" data-chart-tip hidden></div></div>`;
+function giantsChartHtml(giants, view) {
+  const buttons = Object.entries(GIANT_VIEWS)
+    .filter(([id]) => giantViewRows(giants, id).length)
+    .map(([id, v]) => `<button type="button" aria-pressed="${id === view}" data-scenario="${id}">${escapeHtml(v.label)}</button>`).join("");
+  return `<div class="chart" data-chart-root data-test="speed-giants-chart"><div class="chart-head"><div class="seg" role="group" aria-label="Scenario" data-chart-scenario>${buttons}</div><p class="chart-note" data-chart-note aria-live="polite">${giantViewNote(giants, view)}</p></div>${chartLegendHtml([{ kind: "base", label: "CMake 4.5.1" }, { kind: "wefti", label: "Wefti" }])}<div class="chart-canvas" data-chart-canvas>${giantViewSvg({ giants, view })}</div><div class="ch-tip" data-chart-tip hidden></div></div>`;
 }
 
-function bindGiantsChart(el, giants, scenario) {
+function bindGiantsChart(el, giants, view) {
   const root = typeof el.querySelector === "function" ? el.querySelector("[data-chart-root]") : null;
   if (!root) return;
   const note = root.querySelector("[data-chart-note]");
   const seg = root.querySelector("[data-chart-scenario]");
-  let current = scenario;
-  const syncNote = () => {
-    const key = GIANT_SCENARIOS[current]?.summary;
-    const g = isMeasured(giants?.summary?.[key]) ? giants.summary[key] : geomean(giantChartRows(giants, current).map((r) => r.speedup));
-    if (note) note.innerHTML = isMeasured(g) ? `Geometric mean <strong>${escapeHtml(formatSpeed(g))}\u00d7</strong>` : "";
-  };
-  const chart = mountChart(root, (w) => pairedBarsSvg({ rows: giantChartRows(giants, current), width: w, label: `${GIANT_SCENARIOS[current].label} configure time on five large C++ projects` }), { reduced: prefersReducedMotion() });
-  syncNote();
+  let current = view;
+  const chart = mountChart(root, (w) => giantViewSvg({ giants, view: current, width: w }), { reduced: prefersReducedMotion() });
   if (!seg || !chart) return;
   initSegPill(seg);
   initRovingGroup(seg, "[data-scenario]", (btn) => {
     if (btn.dataset.scenario === current) return;
     current = btn.dataset.scenario;
     seg.querySelectorAll("[data-scenario]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
-    syncNote();
+    if (note) note.innerHTML = giantViewNote(giants, current);
     chart.replay();
   });
+}
+
+async function loadExtra(version) {
+  if (!version || typeof fetch !== "function") return null;
+  try {
+    const res = await fetch(`./data/benchmarks-${encodeURIComponent(version)}.json`, { cache: "no-cache" });
+    const json = res.ok ? await res.json() : null;
+    return json && typeof json === "object" && "benchEval" in json ? json : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/* Show a hidden slot and let it join the scroll reveal from its real position. */
+function unhide(el) {
+  el.hidden = false;
+  el.classList.remove("is-revealed");
+  revealScan(el.parentElement);
+}
+
+/* Every measured workload on one log axis. Only the browser page has the slot, so the Node check never fetches. */
+async function renderStrip(doc, data, giants) {
+  const el = doc.getElementById("speed-strip");
+  if (!el || typeof el.querySelector !== "function") return;
+  const extra = await loadExtra("weftiVersion" in data ? data.weftiVersion : null);
+  const rows = workloadChartRows(extra, giants);
+  if (rows.length < 2) return;
+  const speeds = rows.map((r) => (isMeasured(r.speedup) && r.speedup > 0 ? r.speedup : r.baseMs / r.weftiMs));
+  const faster = speeds.filter((v) => v > 1).length;
+  const groups = Object.entries(WORKLOAD_GROUP_LABELS).filter(([id]) => rows.some((r) => r.group === id)).map(([id, label]) => ({ kind: `g-${id}`, label }));
+  el.innerHTML = `<div class="chart" data-chart-root data-test="speed-strip-chart"><div class="chart-head"><h3 class="strip-title">Faster in ${faster} of ${rows.length} workloads</h3><p class="chart-note">${escapeHtml(formatSpeed(Math.min(...speeds)))}× to <strong>${escapeHtml(formatSpeed(Math.max(...speeds)))}×</strong></p></div>${chartLegendHtml(groups)}<div class="chart-canvas" data-chart-canvas></div><div class="ch-tip" data-chart-tip hidden></div></div>`;
+  unhide(el);
+  mountChart(el.querySelector("[data-chart-root]"), (w) => speedupStripSvg({ rows, width: w }), { reduced: prefersReducedMotion() });
+}
+
+/* Install footprint against other build tools. The slot stays hidden until a release stamps peerBenchmarks.footprint. */
+function renderFootprint(doc, data) {
+  const el = doc.getElementById("home-footprint");
+  if (!el || typeof el.querySelector !== "function") return;
+  const track = data?.tracks?.benchmarksAndGates;
+  const peers = track && "peerBenchmarks" in track ? track.peerBenchmarks : "peerBenchmarks" in data ? data.peerBenchmarks : null;
+  const rows = footprintRows(peers);
+  if (!rows.length) return;
+  el.innerHTML = `<div class="chart" data-chart-root data-test="home-footprint-chart"><div class="chart-head"><h3 class="strip-title">Install size</h3></div>${chartLegendHtml([{ kind: "wefti", label: "Binary" }, { kind: "install", label: "Rest of the install" }])}<div class="chart-canvas" data-chart-canvas></div></div>`;
+  unhide(el);
+  mountChart(el.querySelector("[data-chart-root]"), (w) => footprintSvg({ rows, width: w }), { reduced: prefersReducedMotion() });
 }
 
 function renderSpeed(el, bench, motion, giants = null) {
@@ -252,7 +294,7 @@ function renderSpeed(el, bench, motion, giants = null) {
   const r = b.peakRssMiB || {};
   const table = renderGiantsTable(giants);
   if (table && giantChartRows(giants, "warmProbe").length) {
-    el.innerHTML = `${giantsChartHtml(giants, "warmProbe")}<details class="chart-table"><summary>Show the table</summary>${table}</details>`;
+    el.innerHTML = `${giantsChartHtml(giants, "warmProbe")}<details class="chart-table"><summary>Raw numbers</summary>${table}</details>`;
     bindGiantsChart(el, giants, "warmProbe");
     motion.scan(el);
     return;
@@ -265,6 +307,12 @@ function initCompare(doc) {
   const filter = doc.getElementById("cmp-filter");
   const panel = doc.getElementById("cmp-panel");
   if (!filter || !panel) return;
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      Array.from(panel.querySelectorAll("tbody tr")).filter((row) => row.offsetParent !== null)
+        .forEach((row, i) => row.style.setProperty("--row-n", String(Math.min(i, 12))));
+    });
+  }
   initRovingGroup(filter, "[data-cmp-group]", (btn) => {
     const grp = btn.dataset.cmpGroup;
     filter.querySelectorAll("[data-cmp-group]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.cmpGroup === grp)));
@@ -357,10 +405,13 @@ async function init() {
     syncCmpGate("generators", data?.tracks?.runCmakeOs?.status);
     waffles.innerHTML = osStripsHtml(data?.tracks?.runCmakeOs?.platforms || DEFAULT_PLATFORMS);
     renderSnapshot(gauges, data);
+    countUpScan(gauges);
     const giants = normalizeGiants(data?.tracks?.benchmarksAndGates);
     renderSpeed(speed, data?.tracks?.benchmarksAndGates?.benchmarks, motion, giants);
     race.setData(data?.tracks?.benchmarksAndGates?.benchmarks || null, giants);
+    renderFootprint(document, data);
     motion.scan(document);
+    await renderStrip(document, data, giants);
   } catch (err) {
     console.error("Failed to render home dashboard snapshot:", err);
     if (errEl) { errEl.textContent = "Could not render the compatibility metrics."; errEl.hidden = false; }

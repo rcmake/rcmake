@@ -92,7 +92,7 @@ EXPECTED_GRAPHS = {
 }
 
 FAQ_COUNTS = {
-    "index.html": 14,
+    "index.html": 5,
     "better-cmake.html": 6,
     "cmake-replacement.html": 6,
     "faster-cmake.html": 6,
@@ -109,29 +109,34 @@ FAQ_COUNTS = {
     "dashboard.html": 4,
 }
 
-# The shared footer of every page, in order.
+# The shared footer of every page, in order. The primary row stays short.
 FOOTER_LINKS = (
     ("./", "Overview"),
-    ("./better-cmake.html", "Better CMake"),
-    ("./cmake-replacement.html", "CMake replacement"),
-    ("./faster-cmake.html", "Faster CMake"),
-    ("./best-cmake-alternative.html", "Best CMake alternative"),
-    ("./cmake-vs-wefti.html", "Compare"),
-    ("./cmake-lsp.html", "CMake LSP"),
-    ("./cmake-linter-formatter.html", "CMake linter & formatter"),
-    ("./debug-cmake.html", "Debug CMake"),
-    ("./cmake-ci-cache.html", "CI cache"),
-    ("./migrate-from-cmake.html", "Migrate from CMake"),
     ("./benchmarks.html", "Benchmarks"),
     ("./install.html", "Install"),
     ("./playground.html", "Playground"),
     ("./dashboard.html", "Compatibility"),
-    ("./llms.txt", "LLMs.txt"),
-    ("./llms-full.txt", "LLMs full"),
-    ("./data/facts.json", "Facts JSON"),
-    ("./feed.xml", "Atom feed"),
     (REPO_URL, "GitHub"),
     (f"{REPO_URL}/blob/main/docs/README.md", "Docs"),
+)
+
+# Topic guides and machine-readable feeds sit in a collapsed <details> in the footer.
+# They are real links in the HTML, so crawlers and readers can both follow them.
+FOOTER_MORE_LINKS = (
+    ("./better-cmake.html", "Better CMake"),
+    ("./cmake-replacement.html", "Replace CMake"),
+    ("./faster-cmake.html", "Faster configure"),
+    ("./best-cmake-alternative.html", "CMake alternatives"),
+    ("./cmake-vs-wefti.html", "Compare build tools"),
+    ("./cmake-lsp.html", "Language server"),
+    ("./cmake-linter-formatter.html", "Linter and formatter"),
+    ("./debug-cmake.html", "Debug CMake"),
+    ("./cmake-ci-cache.html", "CI cache"),
+    ("./migrate-from-cmake.html", "Migrate"),
+    ("./llms.txt", "llms.txt"),
+    ("./llms-full.txt", "llms-full.txt"),
+    ("./data/facts.json", "facts.json"),
+    ("./feed.xml", "Atom feed"),
 )
 
 EXPECTED_ALTERNATES = {
@@ -650,25 +655,41 @@ class SiteSeoTests(unittest.TestCase):
 
     def test_footer_matches_shared_contract(self) -> None:
         link = re.compile(r'<a href="([^"]*)"(?: data-site-href="([^"]*)")?>([^<]*)</a>')
+        groups = (
+            (r'<nav class="footer-nav" aria-label="Footer">(.*?)</nav>', FOOTER_LINKS),
+            (
+                r'<details class="footer-more">\s*<summary>Guides and feeds</summary>\s*'
+                r'<nav class="footer-more-nav" aria-label="Guides and feeds">(.*?)</nav>\s*</details>',
+                FOOTER_MORE_LINKS,
+            ),
+        )
         for filename in (*EXPECTED_PAGES, "404.html"):
             with self.subTest(page=filename):
                 raw = (SITE_DIR / filename).read_text(encoding="utf-8")
-                navs = re.findall(r'<nav class="footer-nav" aria-label="Footer">(.*?)</nav>', raw, re.DOTALL)
-                self.assertEqual(len(navs), 1)
-                actual = [(href, site_href, unescape(label)) for href, site_href, label in link.findall(navs[0])]
-                if filename != "404.html":
-                    self.assertEqual([(href, label) for href, _, label in actual], list(FOOTER_LINKS))
-                    continue
-                expected = []
-                for href, label in FOOTER_LINKS:
-                    if href.startswith("./"):
-                        target = href[2:] or "index.html"
-                        expected.append((f"/wefti/{target}", target, label))
-                    else:
-                        expected.append((href, "", label))
-                self.assertEqual(actual, expected)
+                for pattern, links in groups:
+                    navs = re.findall(pattern, raw, re.DOTALL)
+                    self.assertEqual(len(navs), 1, pattern)
+                    actual = [(href, site_href, unescape(label)) for href, site_href, label in link.findall(navs[0])]
+                    if filename != "404.html":
+                        self.assertEqual([(href, label) for href, _, label in actual], list(links))
+                        continue
+                    expected = []
+                    for href, label in links:
+                        if href.startswith("./"):
+                            target = href[2:] or "index.html"
+                            expected.append((f"/wefti/{target}", target, label))
+                        else:
+                            expected.append((href, "", label))
+                    self.assertEqual(actual, expected)
                 for character in (EM_DASH, EN_DASH, *CURLY_QUOTES):
                     self.assertNotIn(character, raw)
+
+    def test_home_page_has_no_keyword_wall(self) -> None:
+        raw, page = parse_page("index.html")
+        self.assertNotIn('id="guides"', raw)
+        self.assertNotIn('class="guide-links"', raw)
+        for phrase in ("best drop-in replacement for CMake", "a better CMake?", "Best CMake alternative"):
+            self.assertNotIn(phrase, page.main_text)
 
     def test_headlines_match_titles(self) -> None:
         for filename, title in EXPECTED_PAGES.items():
