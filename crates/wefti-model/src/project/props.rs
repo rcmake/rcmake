@@ -1,10 +1,10 @@
 use wefti_base::{BString, list};
-use wefti_diag::Backtrace;
+use wefti_diag::{Backtrace, Frame, FrameKind};
 
 use super::{ModelError, ProjectModel, target_properties};
 use crate::{
-    AppendMode, BT, CacheEntry, CacheType, PropOrigin, PropScope, Target, TargetId, UsageField,
-    UsageProps,
+    AppendMode, BT, CacheEntry, CacheType, DirId, PropOrigin, PropScope, Target, TargetId,
+    UsageField, UsageProps,
 };
 
 impl ProjectModel {
@@ -108,6 +108,14 @@ impl ProjectModel {
                 Ok(())
             }
             PropScope::Target(id) => {
+                let owner = self.target(*id).ok_or(ModelError::UnknownObject)?.dir;
+                let owner_trace = (owner != origin.dir
+                    && !target_properties::is_standard_property(name))
+                .then(|| self.directory_backtrace(owner, origin.dir));
+                let origin = PropOrigin {
+                    dir: origin.dir,
+                    backtrace: owner_trace.as_ref().unwrap_or(origin.backtrace),
+                };
                 if target_properties::is_scoped_link(name) {
                     return self.write_link_property(*id, name, value, origin, false);
                 }
@@ -163,6 +171,34 @@ impl ProjectModel {
                 Ok(())
             }
         }
+    }
+
+    /// Backtrace that CMake records for a call that replaces a target property.
+    ///
+    /// `cmTarget::SetProperty` stores the current backtrace of the directory that owns the
+    /// target, not the backtrace of the caller. A directory that is still running is inside
+    /// its `add_subdirectory()` call, so its current backtrace is the creation backtrace of
+    /// the child directory on the path to `caller`. A finished directory has only its
+    /// listfile node. `caller` is the directory that makes the call.
+    fn directory_backtrace(&self, owner: DirId, caller: DirId) -> Backtrace {
+        let mut cursor = caller;
+        while let Some(parent) = self.dir(cursor).parent {
+            if parent == owner {
+                return self.dir(cursor).backtrace.clone();
+            }
+            cursor = parent;
+        }
+        let mut file = self.dir(owner).source_dir.clone();
+        if file.last() != Some(&b'/') {
+            file.push(b'/');
+        }
+        file.extend_from_slice(b"CMakeLists.txt");
+        Backtrace::default().push(Frame {
+            file: file.as_slice().into(),
+            line: 0,
+            name: None,
+            kind: FrameKind::Command,
+        })
     }
 
     /// Append `value` to property `name` on `scope` (`set_property(APPEND)` or

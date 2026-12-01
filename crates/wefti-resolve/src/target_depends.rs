@@ -209,8 +209,7 @@ pub(crate) fn compute(
             continue;
         };
         let commands = attached.get(&id).map_or(&[][..], Vec::as_slice);
-        let utilities = utility_items(model, (id, target), commands, graphs);
-        graph.utilities.insert(id, utilities);
+        let mut utilities = utility_items(model, (id, target), commands, graphs);
         let traced = traced_sources(model, id, target, graphs);
         if !traced.is_empty() {
             graph.traced_sources.insert(id, traced);
@@ -218,9 +217,11 @@ pub(crate) fn compute(
         let dir = model.dir(target.dir);
         let mut names = IndexMap::<BString, BString>::new();
         let mut generated = IndexSet::<BString>::new();
+        let mut candidates = IndexSet::<BString>::new();
         let record_name = |name: BString,
                            names: &mut IndexMap<BString, BString>,
-                           generated: &mut IndexSet<BString>| {
+                           generated: &mut IndexSet<BString>,
+                           candidates: &mut IndexSet<BString>| {
             let resolved_path = if let Some(existing) = names.get(&name) {
                 Some(existing.clone())
             } else if let Some(path) = paths.find(dir, &name) {
@@ -236,6 +237,7 @@ pub(crate) fn compute(
                 ))
                 .normalize()
             });
+            candidates.insert(check_path.clone());
             if paths.is_generated(dir, &check_path) {
                 generated.insert(check_path);
             }
@@ -243,7 +245,7 @@ pub(crate) fn compute(
         for entry in &target.sources {
             for name in list::split(&entry.value, list::Empty::Drop) {
                 if wefti_genex::find_genex(&name).is_none() {
-                    record_name(name, &mut names, &mut generated);
+                    record_name(name, &mut names, &mut generated, &mut candidates);
                 }
             }
         }
@@ -265,7 +267,7 @@ pub(crate) fn compute(
                                 source_objects.entry(id).or_default().insert(owner);
                             }
                         } else {
-                            record_name(entry.value, &mut names, &mut generated);
+                            record_name(entry.value, &mut names, &mut generated, &mut candidates);
                         }
                     }
                 }
@@ -275,6 +277,7 @@ pub(crate) fn compute(
                             &crate::sources::absolute_path(&dir.source_dir, &unit.source.value),
                         )
                         .normalize();
+                        candidates.insert(abs.clone());
                         if paths.is_generated(dir, &abs) {
                             generated.insert(abs);
                         }
@@ -290,6 +293,7 @@ pub(crate) fn compute(
                                 &crate::sources::absolute_path(&dir.source_dir, &file.value),
                             )
                             .normalize();
+                            candidates.insert(abs.clone());
                             if paths.is_generated(dir, &abs) {
                                 generated.insert(abs);
                             }
@@ -298,6 +302,26 @@ pub(crate) fn compute(
                 }
             }
         }
+        // A source that a utility or event command of this directory writes as a byproduct
+        // adds the owner as a utility without a backtrace (`FollowName`).
+        for path in &candidates {
+            let key = (target.dir, crate::lower::build_relative(model, path));
+            if let Some(&owner) = graphs
+                .iter()
+                .find_map(|graph| graph.byproduct_owners.get(&key))
+                .filter(|&&owner| owner != id)
+                && !utilities
+                    .iter()
+                    .any(|item| item.target == owner && !item.cross)
+            {
+                utilities.push(UtilityItem {
+                    target: owner,
+                    cross: false,
+                    backtrace: Backtrace::default(),
+                });
+            }
+        }
+        graph.utilities.insert(id, utilities);
         if !names.is_empty() {
             graph.source_paths.insert(id, names);
         }
@@ -490,16 +514,19 @@ fn utility_items(
     commands: &[wefti_model::CommandId],
     graphs: &[BuildGraph],
 ) -> Vec<UtilityItem> {
-    // `cmTarget::Utilities` is keyed by name and cross flag. The first entry keeps its backtrace.
-    let mut items = IndexMap::<(TargetId, bool), Backtrace>::new();
-    let mut add = |dependency: TargetId, cross: bool, backtrace: &Backtrace| {
-        items
-            .entry((dependency, cross))
-            .or_insert_with(|| backtrace.clone());
+    let mut utilities = Utilities::default();
+    let mut add = |name: &[u8], dependency: TargetId, cross: bool, backtrace: &Backtrace| {
+        utilities.add(name, dependency, cross, backtrace);
+    };
+    let real_name = |dependency: TargetId| {
+        model
+            .target(dependency)
+            .map(|target| target.name.clone())
+            .unwrap_or_default()
     };
     for entry in &target.utility_deps {
         if let Some(dependency) = model.find_target(target.dir, &entry.value) {
-            add(dependency, false, &entry.backtrace);
+            add(&entry.value, dependency, false, &entry.backtrace);
         }
     }
     for &command_id in commands {
@@ -507,7 +534,7 @@ fn utility_items(
             continue;
         };
         for graph in graphs {
-            add_command_utilities(graph, command_id, &command.backtrace, &mut add);
+            add_command_utilities(model, graph, command_id, &command.backtrace, &mut add);
         }
     }
     for graph in graphs {
@@ -531,11 +558,11 @@ fn utility_items(
                     if owner != id =>
                 {
                     // A source that another target's command writes (`FollowName`).
-                    add(owner, false, &Backtrace::default());
+                    add(&real_name(owner), owner, false, &Backtrace::default());
                 }
                 _ => {}
             }
-            add_command_utilities(graph, command_id, &command.backtrace, &mut add);
+            add_command_utilities(model, graph, command_id, &command.backtrace, &mut add);
         }
     }
     if let Some(reuse) = target
@@ -543,38 +570,84 @@ fn utility_items(
         .get(b"PRECOMPILE_HEADERS_REUSE_FROM")
         .and_then(|name| model.find_target(target.dir, name))
     {
-        add(reuse, false, &Backtrace::default());
+        add(&real_name(reuse), reuse, false, &Backtrace::default());
     }
-    items
-        .into_iter()
-        .map(|((target, cross), backtrace)| UtilityItem {
-            target,
-            cross,
-            backtrace,
-        })
-        .collect()
+    utilities.finish()
+}
+
+/// The utilities of one target (`cmTarget::Utilities`).
+///
+/// CMake keeps them in a set that is ordered by the stored name and the cross flag. The
+/// stored name of a program in a command is the name of the target, and the stored name
+/// of a `DEPENDS` entry is the name as written, for example an alias. The first entry of a
+/// name keeps its backtrace. Two names can find one target, and then the first name in the
+/// set order gives the backtrace of the dependency. The items keep the order in which the
+/// target first found them.
+#[derive(Default)]
+struct Utilities {
+    order: IndexSet<(TargetId, bool)>,
+    named: std::collections::BTreeMap<(BString, bool, usize), (TargetId, Backtrace)>,
+    known: IndexSet<(BString, bool)>,
+}
+
+impl Utilities {
+    fn add(&mut self, name: &[u8], dependency: TargetId, cross: bool, backtrace: &Backtrace) {
+        self.order.insert((dependency, cross));
+        if self.known.insert((name.into(), cross)) {
+            let index = self.named.len();
+            self.named
+                .insert((name.into(), cross, index), (dependency, backtrace.clone()));
+        }
+    }
+
+    fn finish(self) -> Vec<UtilityItem> {
+        let mut chosen = IndexMap::<(TargetId, bool), Backtrace>::new();
+        for ((_, cross, _), (dependency, backtrace)) in self.named {
+            chosen.entry((dependency, cross)).or_insert(backtrace);
+        }
+        self.order
+            .into_iter()
+            .map(|(target, cross)| UtilityItem {
+                target,
+                cross,
+                backtrace: chosen.shift_remove(&(target, cross)).unwrap_or_default(),
+            })
+            .collect()
+    }
 }
 
 /// Add the utilities of one command: programs and generator expression targets
 /// first, then relative (`cross = true`) and full-path (`cross = false`)
 /// `DEPENDS` targets without a backtrace (`CheckCustomCommand`).
 fn add_command_utilities(
+    model: &ProjectModel,
     graph: &BuildGraph,
     command: wefti_model::CommandId,
     backtrace: &Backtrace,
-    add: &mut impl FnMut(TargetId, bool, &Backtrace),
+    add: &mut impl FnMut(&[u8], TargetId, bool, &Backtrace),
 ) {
     let Some(utilities) = graph.command_utilities.get(&command) else {
         return;
     };
+    let real_name = |dependency: TargetId| {
+        model
+            .target(dependency)
+            .map(|target| target.name.clone())
+            .unwrap_or_default()
+    };
     for &dependency in &utilities.commands {
-        add(dependency, true, backtrace);
+        add(&real_name(dependency), dependency, true, backtrace);
     }
-    for &dependency in &utilities.depends {
-        add(dependency, true, &Backtrace::default());
+    for (dependency, name) in &utilities.depends {
+        add(name, *dependency, true, &Backtrace::default());
     }
     for &dependency in &utilities.depends_local {
-        add(dependency, false, &Backtrace::default());
+        add(
+            &real_name(dependency),
+            dependency,
+            false,
+            &Backtrace::default(),
+        );
     }
 }
 
@@ -1673,7 +1746,7 @@ mod tests {
             cmd,
             crate::CommandUtilities {
                 commands: IndexSet::from([tool]),
-                depends: IndexSet::from([bare]),
+                depends: IndexSet::from([(bare, "bare".into())]),
                 depends_local: IndexSet::from([tool]),
             },
         );
@@ -2079,6 +2152,188 @@ mod tests {
             rel_flags.is_empty(),
             "CMP0212=NEW relative DEPENDS on tool.exe must remain a plain file dependency: {rel_flags:?}"
         );
+        Ok(())
+    }
+
+    fn line_trace(line: u32) -> Backtrace {
+        use wefti_diag::{Frame, FrameKind};
+
+        Backtrace::default().push(Frame {
+            file: b"/src/CMakeLists.txt".as_slice().into(),
+            line,
+            name: None,
+            kind: FrameKind::Command,
+        })
+    }
+
+    fn one_target_id() -> TargetId {
+        use wefti_diag::PolicyMap;
+        use wefti_model::{DirId, TargetOrigin};
+
+        let mut model = ProjectModel::default();
+        model
+            .add_target(Target::new(
+                "tool".into(),
+                TargetKind::Executable,
+                TargetOrigin::Normal,
+                DirId::ROOT,
+                Backtrace::default(),
+                PolicyMap::default(),
+            ))
+            .expect("fixture target")
+    }
+
+    fn utility_backtrace_lines(items: &[UtilityItem]) -> Vec<(bool, Option<u32>)> {
+        items
+            .iter()
+            .map(|item| (item.cross, item.backtrace.top().map(|frame| frame.line)))
+            .collect()
+    }
+
+    #[test]
+    fn utility_name_order_decides_which_backtrace_a_target_keeps() {
+        let target = one_target_id();
+        // A program is stored by its target name and `DEPENDS` by the name as written.
+        // `"ns::tool"` sorts before `"tool"`, so the `DEPENDS` entry has no backtrace.
+        let mut utilities = Utilities::default();
+        utilities.add(b"tool", target, true, &line_trace(11));
+        utilities.add(b"ns::tool", target, true, &Backtrace::default());
+        assert_eq!(utility_backtrace_lines(&utilities.finish()), [(true, None)]);
+
+        // An uppercase alias prefix sorts before the lowercase name too.
+        let mut utilities = Utilities::default();
+        utilities.add(b"btool", target, true, &line_trace(12));
+        utilities.add(b"A::btool", target, true, &Backtrace::default());
+        assert_eq!(utility_backtrace_lines(&utilities.finish()), [(true, None)]);
+
+        // `"atool"` sorts before `"z::atool"`, so the program entry keeps its backtrace.
+        let mut utilities = Utilities::default();
+        utilities.add(b"z::atool", target, true, &Backtrace::default());
+        utilities.add(b"atool", target, true, &line_trace(8));
+        assert_eq!(
+            utility_backtrace_lines(&utilities.finish()),
+            [(true, Some(8))]
+        );
+    }
+
+    #[test]
+    fn utility_with_one_name_keeps_the_first_backtrace_and_each_cross_flag() {
+        let target = one_target_id();
+        let mut utilities = Utilities::default();
+        utilities.add(b"tool", target, true, &line_trace(2));
+        utilities.add(b"tool", target, true, &line_trace(3));
+        utilities.add(b"tool", target, false, &Backtrace::default());
+        assert_eq!(
+            utility_backtrace_lines(&utilities.finish()),
+            [(true, Some(2)), (false, None)]
+        );
+    }
+
+    #[test]
+    fn utility_and_event_byproducts_add_a_utility_only_in_the_same_directory()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::path::Path;
+
+        use wefti_diag::PolicyMap;
+        use wefti_host::PureHost;
+        use wefti_model::{BT, CustomCommand, DirId, TargetEvent, TargetOrigin};
+
+        let mut model = ProjectModel::default();
+        model.generator = Some(wefti_model::GeneratorKind::Ninja);
+        model.set_root_dirs("/src".into(), "/build".into());
+        let sub = model.add_directory(
+            DirId::ROOT,
+            "/src/sub".into(),
+            "/build/sub".into(),
+            Backtrace::default(),
+        )?;
+        let new_target = |name: &str, kind, dir, sources: &[&str]| {
+            let mut target = Target::new(
+                name.into(),
+                kind,
+                TargetOrigin::Normal,
+                dir,
+                line_trace(1),
+                PolicyMap::default(),
+            );
+            target.sources = sources
+                .iter()
+                .map(|source| BT::new((*source).into(), Backtrace::default()))
+                .collect();
+            target
+        };
+        let utility = model.add_target(new_target("ut", TargetKind::Utility, DirId::ROOT, &[]))?;
+        let events = model.add_target(new_target(
+            "ev",
+            TargetKind::StaticLibrary,
+            DirId::ROOT,
+            &["a.c"],
+        ))?;
+        let owner_of_output =
+            model.add_target(new_target("owner", TargetKind::Utility, DirId::ROOT, &[]))?;
+        let command = |kind, byproduct: &str| {
+            let mut command = CustomCommand::new(
+                DirId::ROOT,
+                kind,
+                Backtrace::default(),
+                PolicyMap::default(),
+            );
+            command.command_lines.push(vec!["true".into()]);
+            command
+                .byproducts
+                .push(BT::new(byproduct.into(), Backtrace::default()));
+            command
+        };
+        model.add_command(command(CustomCommandKind::Utility(utility), "/build/u.c"))?;
+        model.add_command(command(
+            CustomCommandKind::TargetEvent {
+                target: events,
+                event: TargetEvent::PostBuild,
+            },
+            "/build/pb.c",
+        ))?;
+        let mut stamp = command(CustomCommandKind::Output, "/build/bp.c");
+        stamp
+            .outputs
+            .push(BT::new("/build/stamp".into(), Backtrace::default()));
+        model.add_command(stamp)?;
+        let _ = owner_of_output;
+        for path in ["/build/u.c", "/build/pb.c", "/build/bp.c"] {
+            model.mark_generated(DirId::ROOT, path.into());
+            model.mark_generated(sub, path.into());
+        }
+
+        let same_directory = model.add_target(new_target(
+            "same",
+            TargetKind::StaticLibrary,
+            DirId::ROOT,
+            &["/build/u.c", "/build/pb.c", "/build/bp.c"],
+        ))?;
+        let other_directory = model.add_target(new_target(
+            "other",
+            TargetKind::StaticLibrary,
+            sub,
+            &["/build/u.c"],
+        ))?;
+
+        let host = PureHost::default();
+        host.seed_file(Path::new("/src/a.c"), b"int a;\n")?;
+        let resolved = crate::resolve(&model, &host, &[ConfigId::default()])?;
+        let items = |id| {
+            resolved
+                .target_depends
+                .utility_items(id)
+                .iter()
+                .map(|item| (item.target, item.cross, item.backtrace.top().is_some()))
+                .collect::<Vec<_>>()
+        };
+        // The utility byproduct and the event byproduct add their owners without a backtrace.
+        // The byproduct of an `OUTPUT` command adds nothing.
+        assert_eq!(
+            items(same_directory),
+            [(utility, false, false), (events, false, false)]
+        );
+        assert_eq!(items(other_directory), []);
         Ok(())
     }
 }

@@ -9,6 +9,20 @@ pub(super) fn is_scoped_link(name: &[u8]) -> bool {
     matches!(name, b"LINK_LIBRARIES" | b"INTERFACE_LINK_LIBRARIES")
 }
 
+/// Return true for the language standard properties whose origin the model records.
+pub(super) fn is_standard_property(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"C_STANDARD"
+            | b"CXX_STANDARD"
+            | b"CUDA_STANDARD"
+            | b"HIP_STANDARD"
+            | b"OBJC_STANDARD"
+            | b"OBJCXX_STANDARD"
+            | b"SYCL_CXX_STANDARD"
+    )
+}
+
 pub(super) fn is_direct_link(name: &[u8]) -> bool {
     matches!(
         name,
@@ -44,16 +58,7 @@ pub(super) fn set_target_prop(
                 if let Some(entries) = target.direct_link_slot(name) {
                     *entries = value.clone().map(|value| vec![entry(value)]);
                 }
-                if matches!(
-                    name,
-                    b"C_STANDARD"
-                        | b"CXX_STANDARD"
-                        | b"CUDA_STANDARD"
-                        | b"HIP_STANDARD"
-                        | b"OBJC_STANDARD"
-                        | b"OBJCXX_STANDARD"
-                        | b"SYCL_CXX_STANDARD"
-                ) {
+                if is_standard_property(name) {
                     if value.is_some() {
                         target
                             .standard_origins

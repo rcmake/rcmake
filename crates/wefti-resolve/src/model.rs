@@ -6,7 +6,7 @@ use wefti_base::BString;
 use wefti_cxxmodules::{ModmapFormat, ModuleVisibility, TargetDependInfo};
 use wefti_diag::Backtrace;
 use wefti_genex::ConfigId;
-use wefti_model::{BT, CommandId, TargetId, TargetKind, UsageField, UsageScope};
+use wefti_model::{BT, CommandId, DirId, TargetId, TargetKind, UsageField, UsageScope};
 
 use crate::{InstallManifest, ide};
 
@@ -770,9 +770,10 @@ pub struct CommandUtilities {
     /// Executable targets used as a program and targets in generator expressions.
     /// These utilities have the backtrace of the command.
     pub commands: IndexSet<TargetId>,
-    /// Targets named in `DEPENDS` as relative names (`cross = true`).
-    /// These utilities have no backtrace.
-    pub depends: IndexSet<TargetId>,
+    /// Targets named in `DEPENDS` as relative names (`cross = true`), with the name as
+    /// the command wrote it (an alias name stays an alias name). These utilities have
+    /// no backtrace.
+    pub depends: IndexSet<(TargetId, BString)>,
     /// Built targets matched by full-path `DEPENDS` entries whose parent
     /// directory matches the target's build output directory (`cross = false`).
     /// These utilities have no backtrace.
@@ -927,6 +928,9 @@ pub struct BuildGraph {
     pub custom_source_steps: IndexMap<TargetId, IndexSet<usize>>,
     /// Targets that each lowered custom command names.
     pub command_utilities: IndexMap<CommandId, CommandUtilities>,
+    /// Targets that own a byproduct of a utility or build event command, by the directory
+    /// of the command and the build-relative path of the byproduct.
+    pub byproduct_owners: IndexMap<(DirId, BString), TargetId>,
     /// Project target identities in graph order, before synthetic targets.
     pub target_ids: Vec<TargetId>,
     /// Steps that run custom target commands.

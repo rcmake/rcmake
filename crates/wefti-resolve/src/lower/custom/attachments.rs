@@ -49,7 +49,7 @@ pub(super) fn byproduct_owners(
     model: &ProjectModel,
     config: &wefti_genex::ConfigId,
     usage: &mut crate::usage::UsageResolver<'_>,
-) -> Result<IndexMap<BString, TargetId>, crate::ResolveError> {
+) -> Result<IndexMap<(DirId, BString), TargetId>, crate::ResolveError> {
     let mut owners = IndexMap::new();
     for (_, command) in model.commands() {
         let Some(owner) = super::command_target(command) else {
@@ -61,7 +61,7 @@ pub(super) fn byproduct_owners(
         let (_, byproducts) = super::command_outputs(model, command, config, usage)?;
         for path in byproducts {
             owners
-                .entry(super::build_relative(model, &path))
+                .entry((command.dir, super::build_relative(model, &path)))
                 .or_insert(owner);
         }
     }

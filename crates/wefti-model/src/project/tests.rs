@@ -621,3 +621,199 @@ fn source_and_file_set_tracked_properties_follow_all_write_modes() {
             .is_none()
     );
 }
+
+mod cross_directory_replace {
+    use wefti_diag::{Frame, FrameKind};
+
+    use super::*;
+
+    fn call(file: &[u8], line: u32, name: &[u8]) -> Backtrace {
+        Backtrace::default().push(Frame {
+            file: file.into(),
+            line,
+            name: Some(name.into()),
+            kind: FrameKind::Command,
+        })
+    }
+
+    /// Return the (file, line) of the top frame of each entry of `field`.
+    fn tops(model: &ProjectModel, id: crate::TargetId, field: UsageField) -> Vec<(String, u32)> {
+        model
+            .target(id)
+            .map(|target| {
+                target
+                    .usage
+                    .entries(field)
+                    .iter()
+                    .filter_map(|entry| entry.backtrace.top())
+                    .map(|frame| {
+                        (
+                            String::from_utf8_lossy(&frame.file).into_owned(),
+                            frame.line,
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn caller(dir: DirId, bt: &Backtrace) -> PropOrigin<'_> {
+        PropOrigin { dir, backtrace: bt }
+    }
+
+    #[test]
+    fn replacing_a_property_of_a_finished_directory_records_its_listfile_node() {
+        let mut model = ProjectModel::default();
+        let add = call(b"/s/CMakeLists.txt", 3, b"add_subdirectory");
+        let child = model
+            .add_directory(DirId::ROOT, "/s/a".into(), "/b/a".into(), add)
+            .unwrap();
+        let id = model
+            .add_target(target("s", child, TargetOrigin::Normal))
+            .unwrap();
+        let scope = PropScope::Target(id);
+        let set = call(b"/s/CMakeLists.txt", 8, b"set_property");
+        model
+            .set_prop(
+                &scope,
+                b"COMPILE_DEFINITIONS",
+                Some("D".into()),
+                caller(DirId::ROOT, &set),
+            )
+            .unwrap();
+        model
+            .set_prop(
+                &scope,
+                b"LINK_LIBRARIES",
+                Some("x".into()),
+                caller(DirId::ROOT, &set),
+            )
+            .unwrap();
+        let file_only = vec![("/s/a/CMakeLists.txt".to_string(), 0)];
+        assert_eq!(tops(&model, id, UsageField::CompileDefinitions), file_only);
+        let link = model
+            .target(id)
+            .and_then(|t| t.usage.link_libraries.as_ref());
+        let link_top = link
+            .and_then(|items| items.first())
+            .and_then(|item| item.text.backtrace.top())
+            .map(|frame| (frame.line, frame.name.is_none()));
+        assert_eq!(link_top, Some((0, true)));
+    }
+
+    #[test]
+    fn append_and_same_directory_writes_keep_the_caller_backtrace() {
+        let mut model = ProjectModel::default();
+        let add = call(b"/s/CMakeLists.txt", 3, b"add_subdirectory");
+        let child = model
+            .add_directory(DirId::ROOT, "/s/a".into(), "/b/a".into(), add)
+            .unwrap();
+        let id = model
+            .add_target(target("s", child, TargetOrigin::Normal))
+            .unwrap();
+        let scope = PropScope::Target(id);
+        let own = call(b"/s/a/CMakeLists.txt", 2, b"set_property");
+        let outer = call(b"/s/CMakeLists.txt", 9, b"set_property");
+        model
+            .set_prop(
+                &scope,
+                b"COMPILE_DEFINITIONS",
+                Some("A".into()),
+                caller(child, &own),
+            )
+            .unwrap();
+        model
+            .append_prop(
+                &scope,
+                b"COMPILE_DEFINITIONS",
+                b"B",
+                AppendMode::List,
+                caller(DirId::ROOT, &outer),
+            )
+            .unwrap();
+        assert_eq!(
+            tops(&model, id, UsageField::CompileDefinitions),
+            [
+                ("/s/a/CMakeLists.txt".to_string(), 2),
+                ("/s/CMakeLists.txt".to_string(), 9)
+            ]
+        );
+    }
+
+    #[test]
+    fn replacing_a_property_of_a_running_ancestor_records_the_child_creation_backtrace() {
+        let mut model = ProjectModel::default();
+        let in_g = Backtrace::default()
+            .push(Frame {
+                file: b"/s/CMakeLists.txt".as_slice().into(),
+                line: 10,
+                name: Some(b"g".as_slice().into()),
+                kind: FrameKind::Command,
+            })
+            .push(Frame {
+                file: b"/s/CMakeLists.txt".as_slice().into(),
+                line: 8,
+                name: Some(b"add_subdirectory".as_slice().into()),
+                kind: FrameKind::Command,
+            });
+        let b = model
+            .add_directory(DirId::ROOT, "/s/b".into(), "/b/b".into(), in_g.clone())
+            .unwrap();
+        let c_add = call(b"/s/b/CMakeLists.txt", 1, b"add_subdirectory");
+        let c = model
+            .add_directory(b, "/s/b/c".into(), "/b/b/c".into(), c_add)
+            .unwrap();
+        let top = model
+            .add_target(target("top", DirId::ROOT, TargetOrigin::Normal))
+            .unwrap();
+        let set = call(b"/s/b/c/CMakeLists.txt", 1, b"set_target_properties");
+        model
+            .set_prop(
+                &PropScope::Target(top),
+                b"COMPILE_DEFINITIONS",
+                Some("UP".into()),
+                caller(c, &set),
+            )
+            .unwrap();
+        let entries = model
+            .target(top)
+            .map(|target| {
+                target
+                    .usage
+                    .entries(UsageField::CompileDefinitions)
+                    .to_vec()
+            })
+            .unwrap_or_default();
+        assert_eq!(entries.len(), 1);
+        assert!(entries.iter().all(|entry| entry.backtrace.same_call(&in_g)));
+    }
+
+    #[test]
+    fn language_standard_origin_keeps_the_caller_backtrace() {
+        let mut model = ProjectModel::default();
+        let child = model
+            .add_directory(
+                DirId::ROOT,
+                "/s/a".into(),
+                "/b/a".into(),
+                Backtrace::default(),
+            )
+            .unwrap();
+        let id = model
+            .add_target(target("s", child, TargetOrigin::Normal))
+            .unwrap();
+        let set = call(b"/s/CMakeLists.txt", 8, b"set_property");
+        model
+            .set_prop(
+                &PropScope::Target(id),
+                b"C_STANDARD",
+                Some("11".into()),
+                caller(DirId::ROOT, &set),
+            )
+            .unwrap();
+        let line = model
+            .target(id)
+            .and_then(|target| target.standard_origin(b"C_STANDARD").top().map(|f| f.line));
+        assert_eq!(line, Some(8));
+    }
+}

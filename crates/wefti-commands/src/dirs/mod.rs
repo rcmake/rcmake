@@ -308,6 +308,7 @@ fn add_definitions(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
 }
 
 fn remove_definitions(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
+    let bt = cx.backtrace();
     let dir = cx.current_dir_id();
     let directory = cx.project().dir_mut(dir);
     for arg in values(args).filter(|arg| !arg.is_empty()) {
@@ -315,23 +316,21 @@ fn remove_definitions(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
             remove_define_flag(&mut directory.define_flags, arg);
             continue;
         };
+        // CMake rewrites the whole `COMPILE_DEFINITIONS` value for every `-D` argument, even
+        // when no definition matches. All remaining definitions then carry this call's backtrace.
+        // A missing property stays missing.
         if let Some(entries) = directory
             .usage
             .fields
             .get_mut(&UsageField::CompileDefinitions)
         {
-            for entry in entries
-                .iter_mut()
-                .filter(|entry| entry.value.contains(&b';'))
-            {
-                let mut definitions = list::split(&entry.value, list::Empty::Keep);
-                let count = definitions.len();
-                definitions.retain(|definition| definition != value);
-                if definitions.len() != count {
-                    entry.value = list::join(definitions);
-                }
+            let joined = list::join(entries.iter().map(|entry| entry.value.as_slice()));
+            let mut definitions = list::split(&joined, list::Empty::Drop);
+            definitions.retain(|definition| definition != value);
+            entries.clear();
+            if !definitions.is_empty() {
+                entries.push(BT::new(list::join(definitions), bt.clone()));
             }
-            entries.retain(|entry| !entry.value.is_empty() && entry.value != value);
         }
     }
     Ok(Flow::Normal)

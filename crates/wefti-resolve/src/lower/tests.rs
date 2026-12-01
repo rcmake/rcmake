@@ -1371,7 +1371,8 @@ fn custom_commands_attach_to_consumers_in_dependency_order() -> TestResult {
         Default::default(),
         Default::default(),
     );
-    command.depends.push(bt("extra.h"));
+    // A byproduct is not traced (`cmSourceFile` lookup by output kind), so name an output.
+    command.depends.push(bt("generated.c"));
     model.add_command(command)?;
     let graph = lower(&model, &[app, util, program], &config)?;
     let [_, app, utility] = graph.targets.as_slice() else {

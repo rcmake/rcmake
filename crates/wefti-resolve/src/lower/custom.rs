@@ -31,10 +31,16 @@ pub(super) struct Commands<'a> {
     objects: ObjectPaths<'a>,
     config: &'a ConfigId,
     cross: Option<CrossConfiguration<'a>>,
+    /// Steps by every path they write: `OUTPUT` and `BYPRODUCTS`.
     outputs: IndexMap<BString, usize>,
+    /// Steps by the `OUTPUT` paths only. The dependency trace follows these paths and
+    /// no byproduct (`cmSourceFile` lookup by output kind).
+    real_outputs: IndexMap<BString, usize>,
     file_outputs: IndexMap<BString, usize>,
     dir_outputs: IndexMap<DirId, IndexSet<BString>>,
-    pub(super) byproduct_owners: IndexMap<BString, TargetId>,
+    /// Targets that own a byproduct of a utility or build event command, by the directory of
+    /// the command and the build-relative path.
+    pub(super) byproduct_owners: IndexMap<(DirId, BString), TargetId>,
     attachments: attachments::Attachments,
     trace_inputs: Vec<Vec<(BString, Option<BString>)>>,
     pub(super) codegen: IndexSet<usize>,
@@ -73,6 +79,7 @@ pub(crate) fn validate_custom_commands(
         config,
         cross: None,
         outputs: IndexMap::new(),
+        real_outputs: IndexMap::new(),
         file_outputs: IndexMap::new(),
         dir_outputs: IndexMap::new(),
         byproduct_owners: IndexMap::new(),
@@ -140,6 +147,7 @@ impl<'a> Commands<'a> {
             config,
             cross,
             outputs: IndexMap::new(),
+            real_outputs: IndexMap::new(),
             file_outputs: IndexMap::new(),
             dir_outputs: IndexMap::new(),
             byproduct_owners: attachments::byproduct_owners(model, config, usage)?,
@@ -205,12 +213,8 @@ impl<'a> Commands<'a> {
                 commands.outputs.entry(path.clone()).or_insert(index);
                 dir_entry.insert(absolute_path(&model.dir(DirId::ROOT).binary_dir, path));
             }
-            let file_outputs = step.outputs.iter().chain(
-                step.byproducts
-                    .iter()
-                    .filter(|_| model.generator != Some(GeneratorKind::UnixMakefiles)),
-            );
-            for path in file_outputs {
+            for path in &step.outputs {
+                commands.real_outputs.entry(path.clone()).or_insert(index);
                 commands.file_outputs.entry(path.clone()).or_insert(index);
             }
             commands.trace_inputs.push(trace_inputs);
@@ -220,8 +224,14 @@ impl<'a> Commands<'a> {
         command_result(commands, errors)
     }
 
+    /// The step that writes `path` as an `OUTPUT` or as a `BYPRODUCT`.
     pub(super) fn producer(&self, path: &BString) -> Option<usize> {
         self.outputs.get(path).copied()
+    }
+
+    /// The step that writes `path` as an `OUTPUT`. A byproduct has no producer here.
+    pub(super) fn output_producer(&self, path: &BString) -> Option<usize> {
+        self.real_outputs.get(path).copied()
     }
 
     pub(super) fn file_producer(&self, path: &BString) -> Option<usize> {
@@ -340,6 +350,7 @@ impl<'a> Commands<'a> {
                     &mut target_dependencies,
                     (&mut depends_cross, &mut depends_local),
                     &mut trace_map,
+                    command_target(command),
                 ) {
                     depends.push(path);
                 }
@@ -459,7 +470,7 @@ impl<'a> Commands<'a> {
             utilities
                 .commands
                 .extend(artifact_dependencies.iter().map(|(target, _)| *target));
-            utilities.depends.extend(depends_cross.iter().copied());
+            utilities.depends.extend(depends_cross.iter().cloned());
             utilities
                 .depends_local
                 .extend(depends_local.iter().copied());
@@ -564,15 +575,19 @@ impl<'a> Commands<'a> {
         command_config: &ConfigId,
         own_outputs: &[BString],
         dependencies: &mut IndexSet<(TargetId, ConfigId)>,
-        (depends_cross, depends_local): (&mut IndexSet<TargetId>, &mut IndexSet<TargetId>),
+        (depends_cross, depends_local): (
+            &mut IndexSet<(TargetId, BString)>,
+            &mut IndexSet<TargetId>,
+        ),
         trace_map: &mut std::collections::BTreeMap<BString, (BString, Option<BString>)>,
+        own_target: Option<TargetId>,
     ) -> Option<BString> {
         let name = Lexical::new(dep).filename();
+        let is_full = paths.map_or_else(
+            || crate::usage::paths::full_path_for_model(self.model, dir, dep),
+            |paths| crate::usage::paths::full_path_for_host(self.model, dir, paths.host, dep),
+        );
         if !name.is_empty() {
-            let is_full = paths.map_or_else(
-                || crate::usage::paths::full_path_for_model(self.model, dir, dep),
-                |paths| crate::usage::paths::full_path_for_host(self.model, dir, paths.host, dep),
-            );
             let mut found = self.model.find_target(dir, name);
             if found.is_none() && (is_full || cmp0212 != PolicyStatus::New) {
                 let exe_suffix = definition(self.model, dir, b"CMAKE_EXECUTABLE_SUFFIX")
@@ -613,7 +628,7 @@ impl<'a> Commands<'a> {
                     if is_full {
                         depends_local.insert(id);
                     } else {
-                        depends_cross.insert(id);
+                        depends_cross.insert((id, dep.clone()));
                     }
                     // `cmLocalGenerator::GetRealDependency`: an INTERFACE library
                     // has no file on which to depend. Without a build-system
@@ -639,7 +654,19 @@ impl<'a> Commands<'a> {
                 }
             }
         }
-        Some(self.resolve_file_dependency(dir, dep, paths, own_outputs, trace_map))
+        let input = self.resolve_file_dependency(dir, dep, paths, own_outputs, trace_map);
+        // A full path of a byproduct of a utility or event command in this directory names
+        // the owner of the byproduct as a utility. A relative name does not.
+        if is_full
+            && let Some(&owner) = self
+                .byproduct_owners
+                .get(&(dir, input.clone()))
+                .filter(|&&owner| Some(owner) != own_target)
+        {
+            dependencies.insert((owner, command_config.clone()));
+            depends_local.insert(owner);
+        }
+        Some(input)
     }
 
     fn resolve_file_dependency(
@@ -816,8 +843,8 @@ impl<'a> Commands<'a> {
                 let producers: Vec<_> = trace_inputs
                     .iter()
                     .filter_map(|(primary, fallback)| {
-                        self.producer(primary)
-                            .or_else(|| fallback.as_ref().and_then(|alt| self.producer(alt)))
+                        self.output_producer(primary)
+                            .or_else(|| fallback.as_ref().and_then(|alt| self.output_producer(alt)))
                     })
                     .collect();
                 if event.is_some() {
@@ -905,8 +932,8 @@ impl<'a> Commands<'a> {
             .into_iter()
             .flatten()
             .filter_map(move |(primary, fallback)| {
-                self.producer(primary)
-                    .or_else(|| fallback.as_ref().and_then(|alt| self.producer(alt)))
+                self.output_producer(primary)
+                    .or_else(|| fallback.as_ref().and_then(|alt| self.output_producer(alt)))
                     .filter(|&producer| producer != step)
             })
     }

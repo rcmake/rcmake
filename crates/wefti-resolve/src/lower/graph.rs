@@ -478,6 +478,7 @@ pub(crate) fn lower_with_inputs_workers(
         remove_inherited_xcode_rules(&graph, &target_indices, rule_count, &mut ide.custom);
     }
     graph.native_custom_steps = commands.native_steps;
+    graph.byproduct_owners = commands.byproduct_owners.clone();
     graph.command_utilities = commands
         .utilities
         .into_inner()

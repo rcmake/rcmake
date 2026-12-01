@@ -340,6 +340,83 @@ fn autogen_writes_metadata_for_the_generated_sources() -> TestResult {
 }
 
 #[test]
+fn autogen_sources_and_dependencies_have_the_listfile_backtrace_and_list_ui_headers() -> TestResult
+{
+    let (mut model, host, src) = fixture(GeneratorKind::Ninja);
+    model.dir_mut(DirId::ROOT).vars.extend([
+        ("QT_VERSION_MAJOR".into(), "6".into()),
+        ("QT_VERSION_MINOR".into(), "8".into()),
+    ]);
+    let mut app = target("app", TargetKind::Executable, &["main.cpp", "form.ui"]);
+    app.props.set("AUTOMOC".into(), "ON".into());
+    app.props.set("AUTOUIC".into(), "ON".into());
+    app.props.set("AUTOMOC_EXECUTABLE".into(), "moc".into());
+    app.props.set("AUTOUIC_EXECUTABLE".into(), "uic".into());
+    model.add_target(app)?;
+    host.seed_file(&Path::new(&src).join("main.cpp"), b"int main() {}\n")?;
+    host.seed_file(&Path::new(&src).join("form.ui"), b"<ui version=\"4.0\"/>\n")?;
+
+    let output = resolve(&model, &host, &[])?;
+    let resolved = output.resolved_model.as_deref().ok_or("Missing model.")?;
+    let app = resolved
+        .targets()
+        .map(|(_, target)| target)
+        .find(|target| target.name == "app")
+        .ok_or("Missing app.")?;
+    let listfile = |backtrace: &wefti_diag::Backtrace| {
+        backtrace.top().map(|frame| {
+            (
+                frame.line,
+                frame.name.is_none(),
+                frame.file.ends_with(b"/CMakeLists.txt"),
+            )
+        })
+    };
+    // The header of every listed `.ui` file is a generated source of the target.
+    let sources: Vec<_> = app
+        .sources
+        .iter()
+        .map(|source| (source.value.clone(), listfile(&source.backtrace)))
+        .collect();
+    let ui_header = sources
+        .iter()
+        .find(|(path, _)| path.ends_with(b"/include/ui_form.h"))
+        .ok_or("Missing the generated UIC header.")?;
+    assert_eq!(ui_header.1, Some((0, true, true)));
+    let moc = sources
+        .iter()
+        .find(|(path, _)| path.ends_with(b"/mocs_compilation.cpp"))
+        .ok_or("Missing the generated MOC source.")?;
+    assert_eq!(moc.1, Some((0, true, true)));
+    // The sources that the project lists keep their own call.
+    let own = sources
+        .iter()
+        .find(|(path, _)| path == "main.cpp")
+        .ok_or("Missing the listed source.")?;
+    assert_eq!(own.1.map(|(line, ..)| line), Some(8));
+    let autogen = output
+        .targets
+        .iter()
+        .find(|target| target.metadata.name == "app_autogen")
+        .ok_or("Missing AUTOGEN target.")?;
+    let edge = output
+        .target_depends
+        .utility_items(
+            output
+                .targets
+                .iter()
+                .find(|target| target.metadata.name == "app")
+                .ok_or("Missing app.")?
+                .id,
+        )
+        .iter()
+        .find(|item| item.target == autogen.id)
+        .ok_or("Missing the AUTOGEN dependency.")?;
+    assert_eq!(listfile(&edge.backtrace), Some((0, true, true)));
+    Ok(())
+}
+
+#[test]
 fn autogen_and_object_intermediate_directory_strategies_are_independent() -> TestResult {
     for short_autogen in [false, true] {
         let (mut model, host, src) = fixture(GeneratorKind::NinjaMultiConfig);

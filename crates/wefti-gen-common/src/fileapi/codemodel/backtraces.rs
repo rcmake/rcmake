@@ -3,16 +3,27 @@
 use std::collections::HashMap;
 
 use wefti_base::BString;
-use wefti_diag::{Backtrace, Frame};
+use wefti_diag::{Backtrace, Frame, FrameKind};
 use wefti_model::BT;
 
 use super::super::{Members, Object, UInt, Value, array, members, object, relative, strings};
 use super::number;
 
+/// Line field of a `backtraceGraph` node.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum NodeLine {
+    /// File-only node: the reply has no `line` member.
+    None,
+    /// Command at a source line.
+    At(u32),
+    /// Placeholder line (`-1`) that CMake pushes before it runs the deferred calls of a directory.
+    Deferred,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct BacktraceNode {
     file: usize,
-    line: u32,
+    line: NodeLine,
     command: Option<usize>,
     parent: Option<usize>,
 }
@@ -75,8 +86,19 @@ impl<'a> Backtraces<'a> {
         frames: &mut impl Iterator<Item = (u64, &'f Frame)>,
     ) -> Option<usize> {
         let (id, top) = frames.next()?;
-        let key = (top.line != 0 || top.name.as_deref().is_some_and(|name| !name.is_empty()))
-            .then_some(NodeKey::Call(id));
+        let deferred = top.kind == FrameKind::Deferred
+            && top.line == 0
+            && top.name.as_deref().is_none_or(<[u8]>::is_empty);
+        let line = if deferred {
+            NodeLine::Deferred
+        } else if top.line == 0 {
+            NodeLine::None
+        } else {
+            NodeLine::At(top.line)
+        };
+        let key = (line != NodeLine::None
+            || top.name.as_deref().is_some_and(|name| !name.is_empty()))
+        .then_some(NodeKey::Call(id));
         if let Some(&index) = key.as_ref().and_then(|key| self.node_indexes.get(key)) {
             return Some(index);
         }
@@ -88,10 +110,10 @@ impl<'a> Backtraces<'a> {
             .map(|name| intern_slice(&mut self.commands, &mut self.command_indexes, name));
         let parent = if let Some(parent) = self.add_iter(frames) {
             Some(parent)
-        } else if top.line != 0 {
+        } else if line != NodeLine::None {
             let sentinel = BacktraceNode {
                 file,
-                line: 0,
+                line: NodeLine::None,
                 command: None,
                 parent: None,
             };
@@ -101,7 +123,7 @@ impl<'a> Backtraces<'a> {
         };
         let node = BacktraceNode {
             file,
-            line: top.line,
+            line,
             command,
             parent,
         };
@@ -131,8 +153,14 @@ impl<'a> Backtraces<'a> {
     pub(super) fn into_json(self) -> Value {
         let nodes = self.nodes.into_iter().map(|node| {
             let mut body = members([("file", number(node.file))]);
-            if node.line != 0 {
-                body.insert("line".into(), UInt(node.line.into()));
+            match node.line {
+                NodeLine::None => {}
+                NodeLine::At(line) => {
+                    body.insert("line".into(), UInt(line.into()));
+                }
+                NodeLine::Deferred => {
+                    body.insert("line".into(), Value::Int(-1));
+                }
             }
             if let Some(command) = node.command {
                 body.insert("command".into(), number(command));
@@ -181,8 +209,6 @@ fn intern_slice(
 
 #[cfg(test)]
 mod tests {
-    use wefti_diag::{Backtrace, Frame, FrameKind};
-
     use super::*;
 
     fn command_frame(file: &[u8], line: u32, name: &[u8]) -> Frame {
@@ -227,5 +253,48 @@ mod tests {
         assert_eq!(graph.add(&file_only), Some(0));
         assert_eq!(graph.add(&file_only), Some(0));
         assert_eq!(graph.nodes.len(), 3);
+    }
+
+    #[test]
+    fn deferred_call_chain_has_a_minus_one_line_node_under_the_file_node() {
+        let mut graph = Backtraces::new(b"/src");
+        let deferred = Backtrace::default()
+            .push(Frame {
+                file: b"/src/CMakeLists.txt".as_slice().into(),
+                line: 0,
+                name: None,
+                kind: FrameKind::Deferred,
+            })
+            .push(command_frame(
+                b"/src/CMakeLists.txt",
+                8,
+                b"target_compile_options",
+            ));
+        assert_eq!(graph.add(&deferred), Some(2));
+        let json = graph.into_json();
+        let nodes = json
+            .get("nodes")
+            .and_then(Value::as_array)
+            .unwrap_or_default();
+        let lines: Vec<Option<Value>> =
+            nodes.iter().map(|node| node.get("line").cloned()).collect();
+        assert_eq!(
+            lines,
+            vec![None, Some(Value::Int(-1)), Some(Value::UInt(8))]
+        );
+    }
+
+    #[test]
+    fn deferred_frame_with_a_name_stays_an_ordinary_call() {
+        let mut graph = Backtraces::new(b"/src");
+        let frame = Backtrace::default().push(Frame {
+            file: b"/src/CMakeLists.txt".as_slice().into(),
+            line: 0,
+            name: Some(b"fin".as_slice().into()),
+            kind: FrameKind::Deferred,
+        });
+        assert_eq!(graph.add(&frame), Some(0));
+        assert_eq!(graph.nodes.len(), 1);
+        assert_eq!(graph.nodes[0].line, NodeLine::None);
     }
 }

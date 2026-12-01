@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use indexmap::{IndexMap, IndexSet};
 use wefti_base::{BString, list, path_lex::Lexical, truth};
-use wefti_diag::{Diagnostic, PolicyId, PolicyStatus};
+use wefti_diag::{Backtrace, Diagnostic, Frame, FrameKind, PolicyId, PolicyStatus};
 use wefti_genex::ConfigId;
 use wefti_host::path;
 use wefti_model::{
@@ -24,7 +24,7 @@ use crate::ResolveError;
 use crate::lower::{artifacts::short_support_dir, definition, join};
 use crate::sources::{SourcePaths, absolute_path};
 use crate::usage::UsageResolver;
-use source::{GeneratedSource, add_source, mark_configured, mark_source};
+use source::{GeneratedSource, add_source, mark_source};
 
 /// Add autogen inputs, outputs, and utilities to a copy of the project model.
 pub(super) fn prepare(
@@ -84,6 +84,11 @@ pub(super) fn prepare(
         let Some(origin) = model.target(target_plan.id) else {
             continue;
         };
+        // `cmQtAutoGenInitializer` runs when the directory is complete. Everything that it
+        // adds has the current backtrace of the directory: its listfile node.
+        let mut listfile_origin = origin.clone();
+        listfile_origin.backtrace = listfile_backtrace(model, origin.dir);
+        let origin = &listfile_origin;
         let global_moc = variable_on(model, origin.dir, b"CMAKE_GLOBAL_AUTOGEN_TARGET");
         let global_rcc = variable_on(model, origin.dir, b"CMAKE_GLOBAL_AUTORCC_TARGET");
         let folder = utility_folder(model, origin);
@@ -526,8 +531,15 @@ fn add_autogen(
             };
             ui_byproducts.push(join(&include, &header));
         }
+        // Every listed `.ui` file adds its generated header as a source of the target.
         for file in &ui_byproducts {
-            mark_configured(model, plan, origin, file, GeneratedSource::Auxiliary);
+            add_source(
+                model,
+                plan,
+                origin,
+                file.clone(),
+                GeneratedSource::Auxiliary,
+            )?;
         }
     }
 
@@ -771,6 +783,21 @@ fn tool_file_dependencies(
         }
     }
     deps
+}
+
+/// Backtrace of a finished directory: the node of its `CMakeLists.txt` without a line.
+fn listfile_backtrace(model: &ProjectModel, dir: DirId) -> Backtrace {
+    let mut file = model.dir(dir).source_dir.clone();
+    if file.last() != Some(&b'/') {
+        file.push(b'/');
+    }
+    file.extend_from_slice(b"CMakeLists.txt");
+    Backtrace::default().push(Frame {
+        file: file.as_slice().into(),
+        line: 0,
+        name: None,
+        kind: FrameKind::Command,
+    })
 }
 
 fn command(model: &ProjectModel, origin: &Target, kind: CustomCommandKind) -> CustomCommand {

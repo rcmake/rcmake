@@ -767,6 +767,7 @@ fn graph_layout(graph: &BuildGraph, owners: &[Vec<usize>], sink: &mut DigestSink
         custom_main_sources,
         custom_source_steps,
         command_utilities,
+        byproduct_owners,
         target_ids,
         utility_steps,
         pch_details,
@@ -807,6 +808,7 @@ fn graph_layout(graph: &BuildGraph, owners: &[Vec<usize>], sink: &mut DigestSink
     sink.debug(custom_main_sources);
     sink.debug(custom_source_steps);
     sink.debug(command_utilities);
+    sink.debug(byproduct_owners);
     sink.debug(target_ids);
     sink.debug(utility_steps);
     sink.debug(pch_details);

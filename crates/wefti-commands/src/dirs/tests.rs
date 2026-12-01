@@ -576,6 +576,97 @@ fn add_definitions_keeps_non_define_flags_raw_and_inherits_them() -> TestResult 
     Ok(())
 }
 
+/// Collect `(value, line of the top backtrace frame)` for each directory `COMPILE_DEFINITIONS` entry.
+fn definition_entries(interp: &mut Interp) -> Option<Vec<(String, u32)>> {
+    let mut cx = interp.cx();
+    let entries = cx
+        .project()
+        .dir(DirId::ROOT)
+        .usage
+        .fields
+        .get(&UsageField::CompileDefinitions)?;
+    Some(
+        entries
+            .iter()
+            .map(|entry| {
+                (
+                    String::from_utf8_lossy(&entry.value).into_owned(),
+                    entry.backtrace.top().map_or(0, |frame| frame.line),
+                )
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn remove_definitions_rewrites_every_remaining_definition_with_its_own_backtrace() -> TestResult {
+    let (mut interp, host, exit) = source_group_model(
+        b"cmake_minimum_required(VERSION 4.5)
+project(rm NONE)
+add_definitions(-DFOO -DBAR)
+add_definitions(-DKEEP)
+remove_definitions(-DBAR)
+add_definitions(-DLATE)
+remove_definitions(-DNOPE)
+",
+    )?;
+    assert_eq!(exit, 0, "{}", host.stream_bytes(Stream::Stderr));
+    assert_eq!(
+        definition_entries(&mut interp),
+        Some(vec![("FOO;KEEP;LATE".to_string(), 7)])
+    );
+    Ok(())
+}
+
+#[test]
+fn remove_definitions_without_define_flag_keeps_entry_backtraces() -> TestResult {
+    let (mut interp, host, exit) = source_group_model(
+        b"cmake_minimum_required(VERSION 4.5)
+project(rm NONE)
+add_definitions(-DFOO)
+add_definitions(-DKEEP)
+remove_definitions(-O1)
+",
+    )?;
+    assert_eq!(exit, 0, "{}", host.stream_bytes(Stream::Stderr));
+    assert_eq!(
+        definition_entries(&mut interp),
+        Some(vec![("FOO".to_string(), 3), ("KEEP".to_string(), 4)])
+    );
+    Ok(())
+}
+
+#[test]
+fn remove_definitions_does_not_create_a_missing_property() -> TestResult {
+    let (mut interp, host, exit) = source_group_model(
+        b"cmake_minimum_required(VERSION 4.5)
+project(rm NONE)
+remove_definitions(-DONE)
+add_definitions(-DTWO)
+",
+    )?;
+    assert_eq!(exit, 0, "{}", host.stream_bytes(Stream::Stderr));
+    assert_eq!(
+        definition_entries(&mut interp),
+        Some(vec![("TWO".to_string(), 4)])
+    );
+    Ok(())
+}
+
+#[test]
+fn remove_definitions_of_the_last_definition_leaves_an_empty_property() -> TestResult {
+    let (mut interp, host, exit) = source_group_model(
+        b"cmake_minimum_required(VERSION 4.5)
+project(rm NONE)
+add_definitions(-DONE)
+remove_definitions(-DONE)
+",
+    )?;
+    assert_eq!(exit, 0, "{}", host.stream_bytes(Stream::Stderr));
+    assert_eq!(definition_entries(&mut interp), Some(Vec::new()));
+    Ok(())
+}
+
 #[test]
 fn source_groups_keep_creation_order_and_resolve_the_last_explicit_group() -> TestResult {
     let (mut interp, host, exit) = source_group_model(

@@ -49,7 +49,9 @@ impl TargetPlan<'_> {
                     .into_iter()
                     .find(|input| {
                         commands.file_producer(input).is_some()
-                            || commands.byproduct_owners.contains_key(input)
+                            || commands
+                                .byproduct_owners
+                                .contains_key(&(target.dir, input.clone()))
                     })
                     .unwrap_or(direct);
                 if let Some(producer) = commands.file_producer(&input) {
@@ -58,7 +60,7 @@ impl TargetPlan<'_> {
                 }
                 if let Some(&owner) = commands
                     .byproduct_owners
-                    .get(&input)
+                    .get(&(target.dir, input.clone()))
                     .filter(|&&owner| owner != resolved.id)
                 {
                     self.dependencies.insert(owner);
@@ -70,7 +72,16 @@ impl TargetPlan<'_> {
             }
             for base in [&dir.source_dir, &dir.binary_dir] {
                 let input = command_path(model, base, &path);
-                if let Some(step) = commands.producer(&input) {
+                if let Some(&owner) = commands
+                    .byproduct_owners
+                    .get(&(target.dir, input.clone()))
+                    .filter(|&&owner| owner != resolved.id)
+                {
+                    // A source that a utility or event command writes as a byproduct
+                    // adds a target dependency only.
+                    self.dependencies.insert(owner);
+                }
+                if let Some(step) = commands.output_producer(&input) {
                     self.trace_roots.sources.insert(step);
                     commands.add_producers([step], &mut self.steps, &mut self.dependencies)?;
                     if ninja

@@ -1351,12 +1351,21 @@ fn custom_command_outputs_and_byproducts_are_sources_across_directories() -> Tes
         Some("/out/gen/stage-Debug".into())
     );
     assert_eq!(recipe.invocations[0].argv, ["echo", "Debug", "", "a;b"]);
-    for target in &graph.targets {
-        assert!(target.steps.iter().any(|&index| matches!(
-            &graph.steps[index],
-            BuildStep::Custom(step) if step.outputs == ["gen/generated-Debug.cpp"]
-        )));
-    }
+    // The dependency trace follows an output of a custom command, not a byproduct. The
+    // object library owns the command, and `app` only links its objects.
+    let runs_generator = |target: &crate::GraphTarget| {
+        target.steps.iter().any(|&index| {
+            matches!(
+                &graph.steps[index],
+                BuildStep::Custom(step) if step.outputs == ["gen/generated-Debug.cpp"]
+            )
+        })
+    };
+    let [generated_target, app_target] = graph.targets.as_slice() else {
+        return Err("Expected two graph targets.".into());
+    };
+    assert!(runs_generator(generated_target));
+    assert!(!runs_generator(app_target));
     assert!(app.compile_units.is_empty());
     assert_object_input(graph, "app", &generated.compile_units[0].object)?;
     assert_object_input(graph, "app", &"gen/generated-Debug.o".into())
