@@ -8,6 +8,7 @@ pub mod backtrace;
 pub mod category;
 #[allow(missing_docs)]
 pub mod generated_policies;
+mod hints;
 mod history;
 pub mod policy;
 mod policy_warnings;

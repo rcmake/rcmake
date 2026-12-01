@@ -819,6 +819,26 @@ fn dag_allows_diamonds_and_reports_active_property_cycles() -> Result<(), GenexE
 }
 
 #[test]
+fn non_interface_property_evaluates_nested_expressions_against_the_queried_target()
+-> Result<(), GenexError> {
+    let mut host = Host::default();
+    host.set(HEAD, "FOO", "from-head");
+    host.set(OTHER, "FOO", "from-other");
+    host.set(OTHER, "COMPILE_OPTIONS", "$<TARGET_PROPERTY:FOO>");
+    host.set(OTHER, "INTERFACE_COMPILE_OPTIONS", "$<TARGET_PROPERTY:FOO>");
+    let ctx = context();
+    let (value, _) = run(b"$<TARGET_PROPERTY:other,COMPILE_OPTIONS>", &ctx, &mut host)?;
+    assert_eq!(value, "from-other");
+    let (value, _) = run(
+        b"$<TARGET_PROPERTY:other,INTERFACE_COMPILE_OPTIONS>",
+        &ctx,
+        &mut host,
+    )?;
+    assert_eq!(value, "from-head");
+    Ok(())
+}
+
+#[test]
 fn second_pass_detects_a_raw_property_cycle() {
     let mut host = Host::default();
     let expression = "$<GENEX_EVAL:$<TARGET_PROPERTY:head,CODE>>";

@@ -688,3 +688,118 @@ fn fix_preview_crops_cells_and_marks_omitted_lines() -> Result<(), &'static str>
     );
     Ok(())
 }
+
+const PACKAGE_BODY: &str = "Could not find a package configuration file provided by \"Foo\" with any of the following names:\n\n  FooConfig.cmake\n  foo-config.cmake";
+const TARGET_BODY: &str = "Target \"app\" links to:\n\n  fmt::fmt\n\nbut the target was not found.";
+const VISIBILITY_BODY: &str =
+    "INTERFACE library can only be used with the INTERFACE keyword of target_link_libraries";
+const GENERATOR_BODY: &str =
+    "Error: generator : Ninja\nDoes not match the generator used previously: Unix Makefiles";
+
+fn hint_cases() -> [(&'static str, &'static str); 4] {
+    [
+        (
+            PACKAGE_BODY,
+            "  = help: Run 'wefti explain why-not Foo' to see searched paths, or pass -DFoo_DIR=<dir> / -DCMAKE_PREFIX_PATH=<prefix>.\n",
+        ),
+        (
+            TARGET_BODY,
+            "  = help: Run 'wefti explain --targets' to list targets in this build.\n",
+        ),
+        (
+            VISIBILITY_BODY,
+            "  = help: Use INTERFACE for header-only targets, or keep PUBLIC, PRIVATE, and INTERFACE consistent across every target_link_libraries() call on the same target.\n",
+        ),
+        (
+            GENERATOR_BODY,
+            "  = help: Pass --fresh to clear the existing cache, or choose a separate -B build directory.\n",
+        ),
+    ]
+}
+
+#[test]
+fn rich_output_ends_with_actionable_help_for_known_failures() {
+    let options = RichOptions {
+        terminal_width: 4096,
+        ..ascii()
+    };
+    for (body, help) in hint_cases() {
+        let mut diag = diagnostic(Location::None);
+        diag.body = body.into();
+        let text = render_rich(&diag, None, &SourceMap::default(), options).to_string();
+        assert!(text.ends_with(&format!("{help}\n")), "{text}");
+        assert_eq!(text.matches("= help:").count(), 1, "{text}");
+    }
+}
+
+#[test]
+fn rich_output_has_no_help_for_other_failures() {
+    let mut diag = diagnostic(Location::None);
+    diag.body = "Something else failed.".into();
+    let text = render_rich(&diag, None, &SourceMap::default(), ascii()).to_string();
+    assert!(!text.contains("= help"), "{text}");
+}
+
+#[test]
+fn missing_target_hint_keeps_the_typo_suggestion_and_adds_no_duplicate() {
+    let options = RichOptions {
+        terminal_width: 4096,
+        ..ascii()
+    };
+    let mut diag = diagnostic(Location::None);
+    diag.body = TARGET_BODY.into();
+    let suggestion = Annotations {
+        fixes: vec![Fix {
+            message: "Use fmt.".into(),
+            edits: Vec::new(),
+            confidence: Confidence::MaybeIncorrect,
+        }],
+        ..Annotations::default()
+    };
+    let text = render_rich(&diag, Some(&suggestion), &SourceMap::default(), options).to_string();
+    assert!(
+        text.contains("  = help (review required): Use fmt.\n"),
+        "{text}"
+    );
+    assert_eq!(text.matches("wefti explain --targets").count(), 1, "{text}");
+
+    let repeated = Annotations {
+        notes: vec!["Run 'wefti explain --targets' to list targets in this build.".into()],
+        ..Annotations::default()
+    };
+    let text = render_rich(&diag, Some(&repeated), &SourceMap::default(), options).to_string();
+    assert_eq!(text.matches("wefti explain --targets").count(), 1, "{text}");
+}
+
+#[test]
+fn compat_render_is_unchanged_by_hints() {
+    use crate::render::{RenderOptions as CompatOptions, render};
+
+    for (body, _) in hint_cases() {
+        let mut diag = diagnostic(Location::None);
+        diag.body = body.into();
+        let compat = render(&diag, &CompatOptions::default()).to_string();
+        for hint in [
+            "wefti explain",
+            "--fresh",
+            "= help",
+            "Use INTERFACE for header-only",
+        ] {
+            assert!(!compat.contains(hint), "{compat}");
+        }
+        assert!(compat.starts_with("CMake Error:"), "{compat}");
+    }
+}
+
+#[test]
+fn compat_render_keeps_the_exact_cmake_bytes() {
+    use crate::render::{RenderOptions as CompatOptions, render};
+
+    let mut diag = diagnostic(Location::None);
+    diag.body = "Does not match the generator used previously: Unix Makefiles".into();
+    let compat = render(&diag, &CompatOptions::default());
+    assert_eq!(
+        compat.as_slice(),
+        b"CMake Error: Does not match the generator used previously: Unix Makefiles\n"
+    );
+}

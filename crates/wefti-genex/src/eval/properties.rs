@@ -152,8 +152,15 @@ impl Evaluator<'_> {
             }
             DAGEntry::SelfReference | DAGEntry::CyclicReference => return Ok(BString::default()),
         };
+        // Only an INTERFACE_* property keeps the consumer as head. Any other
+        // property evaluates its nested expressions against the queried target.
+        let head = if property.starts_with(b"INTERFACE_") {
+            call.ctx.head.or(Some(target))
+        } else {
+            Some(target)
+        };
         let context = EvalContext {
-            head: call.ctx.head.or(Some(target)),
+            head,
             current: Some(target),
             ..call.ctx.clone()
         };

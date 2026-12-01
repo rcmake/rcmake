@@ -14,5 +14,10 @@ wefti-base.workspace = true
 wefti-host.workspace = true
 wefti-store.workspace = true
 
+[build-dependencies]
+sha2.workspace = true
+tar.workspace = true
+zstd.workspace = true
+
 [lints]
 workspace = true

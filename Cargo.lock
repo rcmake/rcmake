@@ -1075,10 +1075,13 @@ dependencies = [
 name = "wefti-data"
 version = "0.3.0"
 dependencies = [
+ "sha2",
+ "tar",
  "wefti-archive",
  "wefti-base",
  "wefti-host",
  "wefti-store",
+ "zstd",
 ]
 
 [[package]]

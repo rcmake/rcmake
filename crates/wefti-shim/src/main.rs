@@ -35,9 +35,54 @@ fn sibling_engine(exe: &Path) -> Option<PathBuf> {
     Some(exe.parent()?.join(ENGINE_NAME))
 }
 
-/// Find the engine next to `exe`, else in an absolute directory of `path`.
+/// Name of the sidecar file that holds the absolute path of the engine.
+const TARGET_FILE_NAME: &str = "wefti.target";
+
+/// Largest sidecar file that the launcher reads, in bytes.
+const TARGET_FILE_LIMIT: u64 = 32 * 1024;
+
+/// Return the engine path that sidecar `content` names.
 ///
-/// A copy of a launcher, for example in a test tree, has no sibling engine.
+/// The content is one path. Leading and trailing white space does not count.
+/// An empty path, a relative path, and a path with a NUL byte give `None`.
+fn parse_target(content: &[u8]) -> Option<PathBuf> {
+    let text = std::str::from_utf8(content).ok()?.trim();
+    if text.is_empty() || text.contains('\0') {
+        return None;
+    }
+    let path = PathBuf::from(text);
+    path.is_absolute().then_some(path)
+}
+
+/// Read the `wefti.target` sidecar file that is next to `exe`.
+fn read_target_file(exe: &Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let sidecar = exe.parent()?.join(TARGET_FILE_NAME);
+    let file = std::fs::File::open(sidecar).ok()?;
+    let mut content = Vec::new();
+    file.take(TARGET_FILE_LIMIT)
+        .read_to_end(&mut content)
+        .ok()?;
+    Some(content)
+}
+
+/// Find the engine that the `wefti.target` sidecar file names.
+///
+/// `is_engine` rejects a path that is not a file or that is the launcher itself.
+fn sidecar_engine(exe: &Path, is_engine: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let target = parse_target(&read_target_file(exe)?)?;
+    is_engine(&target).then_some(target)
+}
+
+/// Find the engine for `exe`.
+///
+/// The search order is:
+/// 1. the path in a `wefti.target` sidecar file next to `exe`,
+/// 2. an engine next to `exe`,
+/// 3. an engine in an absolute directory of `path`.
+///
+/// A copy of a launcher, for example in a test tree or in
+/// `%LOCALAPPDATA%\wefti\shims`, has no sibling engine.
 /// `is_engine` rejects a candidate that is not a file or that is the
 /// launcher itself, for example through a symbolic link.
 fn find_engine(
@@ -45,6 +90,9 @@ fn find_engine(
     path: Option<&OsStr>,
     is_engine: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
+    if let Some(engine) = sidecar_engine(exe, &is_engine) {
+        return Some(engine);
+    }
     let sibling = sibling_engine(exe)?;
     if is_engine(&sibling) {
         return Some(sibling);
@@ -281,5 +329,135 @@ mod tests {
             PathBuf::from("/install/bin/wefti")
         };
         assert_eq!(sibling_engine(exe), Some(expected));
+    }
+
+    #[cfg(unix)]
+    struct Sandbox(PathBuf);
+
+    #[cfg(unix)]
+    impl Sandbox {
+        fn new(name: &str) -> std::io::Result<Self> {
+            let root =
+                std::env::temp_dir().join(format!("wefti-shim-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root)?;
+            Ok(Self(root))
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn target_file_content_must_be_one_absolute_path() {
+        let absolute = if cfg!(windows) {
+            "C:\\tools\\wefti.exe"
+        } else {
+            "/opt/wefti/bin/wefti"
+        };
+        assert_eq!(
+            parse_target(format!("  {absolute}\r\n").as_bytes()),
+            Some(PathBuf::from(absolute))
+        );
+        for rejected in [
+            b"".as_slice(),
+            b" \r\n\t",
+            b"relative/wefti",
+            b"wefti",
+            b"/opt/wefti\0/bin/wefti",
+            b"/opt/\xff/wefti",
+        ] {
+            assert_eq!(parse_target(rejected), None, "{rejected:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn target_file_beats_the_sibling_engine_and_path() -> std::io::Result<()> {
+        let sandbox = Sandbox::new("sidecar-order")?;
+        let shims = sandbox.0.join("shims");
+        let installed = sandbox.0.join("installed");
+        let on_path = sandbox.0.join("on-path");
+        for dir in [&shims, &installed, &on_path] {
+            std::fs::create_dir_all(dir)?;
+        }
+        let launcher = shims.join("cmake");
+        std::fs::write(&launcher, b"launcher")?;
+        let engine = installed.join(ENGINE_NAME);
+        std::fs::write(&engine, b"engine")?;
+        std::fs::write(on_path.join(ENGINE_NAME), b"path engine")?;
+        std::fs::write(shims.join(ENGINE_NAME), b"sibling engine")?;
+        std::fs::write(
+            shims.join(TARGET_FILE_NAME),
+            format!("{}\n", engine.display()),
+        )?;
+        let path = std::env::join_paths([&on_path]).map_err(std::io::Error::other)?;
+        let is_engine = |candidate: &Path| is_other_file(candidate, &launcher);
+
+        let found = find_engine(&launcher, Some(path.as_os_str()), is_engine);
+        assert_eq!(found, Some(engine.clone()), "the sidecar comes first");
+
+        std::fs::remove_file(&engine)?;
+        let fallback = find_engine(&launcher, Some(path.as_os_str()), is_engine);
+        assert_eq!(
+            fallback,
+            Some(shims.join(ENGINE_NAME)),
+            "a missing target falls back to the sibling"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn invalid_target_files_fall_back_to_path() -> std::io::Result<()> {
+        let sandbox = Sandbox::new("sidecar-invalid")?;
+        let shims = sandbox.0.join("shims");
+        let on_path = sandbox.0.join("on-path");
+        for dir in [&shims, &on_path] {
+            std::fs::create_dir_all(dir)?;
+        }
+        let launcher = shims.join("cmake");
+        std::fs::write(&launcher, b"launcher")?;
+        let engine = on_path.join(ENGINE_NAME);
+        std::fs::write(&engine, b"engine")?;
+        let path = std::env::join_paths([&on_path]).map_err(std::io::Error::other)?;
+        let is_engine = |candidate: &Path| is_other_file(candidate, &launcher);
+
+        let directory = sandbox.0.join("a-directory");
+        std::fs::create_dir_all(&directory)?;
+        let directory_line = directory.display().to_string();
+        for content in [
+            "".to_owned(),
+            "   \n".to_owned(),
+            format!("relative/{ENGINE_NAME}"),
+            "/missing/wefti".to_owned(),
+            "/opt/wefti\0/wefti".to_owned(),
+            directory_line,
+            launcher.display().to_string(),
+        ] {
+            std::fs::write(shims.join(TARGET_FILE_NAME), content.as_bytes())?;
+            assert_eq!(
+                find_engine(&launcher, Some(path.as_os_str()), is_engine),
+                Some(engine.clone()),
+                "{content:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn missing_or_unreadable_target_file_gives_no_sidecar_engine() -> std::io::Result<()> {
+        let sandbox = Sandbox::new("sidecar-missing")?;
+        let launcher = sandbox.0.join("cmake");
+        std::fs::write(&launcher, b"launcher")?;
+        assert_eq!(sidecar_engine(&launcher, |_| true), None);
+        std::fs::create_dir_all(sandbox.0.join(TARGET_FILE_NAME))?;
+        assert_eq!(sidecar_engine(&launcher, |_| true), None);
+        Ok(())
     }
 }

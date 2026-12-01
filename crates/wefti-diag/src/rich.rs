@@ -187,6 +187,9 @@ pub fn render_rich(
             renderer.footer("note", note.as_slice());
         }
     }
+    if let Some(hint) = crate::hints::help_for(diag.body.as_slice(), rule, annotations) {
+        renderer.footer("help", hint.as_slice());
+    }
     if let Some(fix) = &policy_help {
         renderer.fix(fix, lookup);
         renderer.footer(
