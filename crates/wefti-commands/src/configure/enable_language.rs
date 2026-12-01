@@ -758,6 +758,14 @@ impl Bootstrap {
                 {
                     return Ok(());
                 }
+                // A verified result of another build directory replaces the run.
+                if let Some(cross) = super::try_compile::crosstree::for_cx(cx)
+                    && facts
+                        .stored_ninja(&cross, &native, digest, env_digest, &normalized, &cwd)
+                        .is_some()
+                {
+                    return Ok(());
+                }
                 (normalized, Some((facts, native, digest, env_digest)))
             } else {
                 (raw_env, None)
@@ -787,7 +795,11 @@ impl Bootstrap {
                     if let Some((facts, native, digest, env_digest)) = cached_key
                         && program_digest(cx.host(), &native).ok() == Some(digest)
                     {
-                        facts.record_ninja(native, digest, env_digest, cwd, output, version);
+                        let verified =
+                            facts.record_ninja(native, digest, env_digest, cwd, output, version);
+                        if let Some(cross) = super::try_compile::crosstree::for_cx(cx) {
+                            facts.store_ninja(&cross, &verified, &request.env);
+                        }
                     }
                     #[cfg(not(all(feature = "native", any(unix, windows))))]
                     let _ = version;

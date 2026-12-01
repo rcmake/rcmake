@@ -11,6 +11,8 @@ mod build_command;
 #[cfg(all(feature = "native", any(unix, windows)))]
 mod build_tool_facts;
 #[cfg(all(feature = "native", any(unix, windows)))]
+mod compiler_id;
+#[cfg(all(feature = "native", any(unix, windows)))]
 mod concurrent;
 #[cfg(all(feature = "native", any(unix, windows)))]
 mod doctor;

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
-use wefti_store::{TreePolicy, directory_digest};
+use wefti_json::Value;
+use wefti_store::{TreePolicy, directory_digest, path_from_json, path_to_json};
+
+use crate::configure::try_compile::crosstree::{self, CrossTree, FactKey};
 
 /// The framework directory that an Apple link searches by default.
 pub(super) const FRAMEWORK_ROOT: &str = "/Library/Frameworks";
@@ -95,10 +98,32 @@ impl CompilerEvidence {
             let query_env = locale_neutral_environment(env);
             let key = search_key(&self.toolchain.driver, &search, &query_env);
             let mut memo = self.searches.ready.lock().ok()?;
-            let found = if let Some((paths, present)) = memo.get(&key)
-                && availability(self.host.as_ref(), paths)? == *present
+            let session_hit = match memo.get(&key) {
+                Some((paths, present)) => {
+                    (availability(self.host.as_ref(), paths)? == *present).then(|| paths.clone())
+                }
+                None => None,
+            };
+            let fact = session_hit.is_none().then(|| {
+                self.searches.fact_key(
+                    self.host.as_ref(),
+                    &self.toolchain.driver,
+                    &search,
+                    &query_env,
+                    env,
+                )
+            });
+            let fact = fact.flatten();
+            let found = if let Some(paths) = session_hit {
+                paths
+            } else if let Some((paths, present)) = fact
+                .as_ref()
+                .and_then(|fact| self.searches.stored(self.host.as_ref(), fact))
             {
-                paths.clone()
+                if memo.len() < 128 {
+                    memo.insert(key, (paths.clone(), present));
+                }
+                paths
             } else {
                 let prefetched = self.searches.take_pending(&key);
                 let paths = match prefetched {
@@ -114,6 +139,9 @@ impl CompilerEvidence {
                         include_searches(&output.stderr)?
                     }
                 };
+                if let Some(fact) = &fact {
+                    self.store_search(fact, &paths);
+                }
                 if memo.len() < 128 {
                     memo.insert(
                         key,
@@ -408,6 +436,51 @@ fn within(path: &Path, prefix: &Path) -> bool {
 pub(super) struct SearchMemo {
     ready: Mutex<BTreeMap<SearchKey, SearchResult>>,
     pending: Mutex<BTreeMap<SearchKey, PendingSearch>>,
+    /// The cross-tree facts of the session, if they are active.
+    facts: std::sync::OnceLock<CrossTree>,
+}
+
+impl CompilerEvidence {
+    /// Store the search list of one query with the toolchain trace, so that a
+    /// configure in another build directory reuses it while the driver, its
+    /// configuration files, and the SDK stay the same.
+    fn store_search(&self, fact: &FactKey, paths: &[PathBuf]) {
+        let Some(facts) = self.searches.facts.get() else {
+            return;
+        };
+        let Some(present) = availability(self.host.as_ref(), paths) else {
+            return;
+        };
+        let Ok(digest) = self
+            .memo
+            .file_digest(self.host.as_ref(), &self.toolchain.driver)
+        else {
+            return;
+        };
+        let mut trace = self.toolchain.tools.clone();
+        let driver = InputStamp::FileHash {
+            path: self.toolchain.driver.clone(),
+            digest,
+        };
+        if !trace.contains(&driver) {
+            trace.push(driver);
+        }
+        facts.put(fact, trace, search_fact(paths, &present), Vec::new());
+    }
+}
+
+/// Encode a search list and the availability of each directory.
+fn search_fact(paths: &[PathBuf], present: &[bool]) -> Value {
+    Value::object_from([
+        (
+            "paths",
+            Value::array_from(paths.iter().map(|path| path_to_json(path))),
+        ),
+        (
+            "present",
+            Value::array_from(present.iter().map(|&value| Value::Bool(value))),
+        ),
+    ])
 }
 
 type SearchKey = (PathBuf, Vec<BString>, Digest);
@@ -462,6 +535,16 @@ impl SearchMemo {
         {
             return;
         }
+        if let Some(fact) = self.fact_key(host.as_ref(), driver, &args, &query_env, environment)
+            && let Some(found) = self.stored(host.as_ref(), &fact)
+        {
+            if let Ok(mut ready) = self.ready.lock()
+                && ready.len() < 128
+            {
+                ready.insert(key, found);
+            }
+            return;
+        }
         let Ok(mut pending) = self.pending.lock() else {
             return;
         };
@@ -480,6 +563,66 @@ impl SearchMemo {
         if let Ok(worker) = worker {
             pending.insert(key, worker);
         }
+    }
+
+    /// Return the cross-tree facts of the session, if they are active.
+    pub(super) fn crosstree(&self) -> Option<&CrossTree> {
+        self.facts.get()
+    }
+
+    /// Read and store search lists in the cross-tree facts `facts`.
+    pub(super) fn attach_crosstree(&self, facts: &CrossTree) {
+        let _ = self.facts.set(facts.clone());
+    }
+
+    /// Return the cross-tree key of one include search query, if the facts are
+    /// active. On Darwin, the key also holds the Xcode selection, because the
+    /// driver finds its default SDK through it.
+    fn fact_key(
+        &self,
+        host: &dyn Host,
+        driver: &Path,
+        args: &[BString],
+        query_env: &[(BString, BString)],
+        environment: &[(BString, BString)],
+    ) -> Option<FactKey> {
+        let facts = self.facts.get()?;
+        let selection = if host.system().sysname == "Darwin" {
+            toolchain::apple_selection(host, environment)?
+        } else {
+            Digest::hash(b"no Apple selection")
+        };
+        Some(
+            facts
+                .key("include search")
+                .path(driver)
+                .list(args)
+                .digest(crosstree::environment_digest(query_env, true))
+                .digest(selection)
+                .finish(),
+        )
+    }
+
+    /// Return a stored search list whose directories still have the recorded
+    /// availability. The store checks the toolchain trace.
+    fn stored(&self, host: &dyn Host, fact: &FactKey) -> Option<SearchResult> {
+        let body = self.facts.get()?.get(fact)?;
+        let paths = body
+            .get("paths")?
+            .as_array()?
+            .iter()
+            .map(|path| path_from_json(path).ok().filter(|path| path.is_absolute()))
+            .collect::<Option<Vec<_>>>()?;
+        let present = body
+            .get("present")?
+            .as_array()?
+            .iter()
+            .map(|value| match value {
+                Value::Bool(value) => Some(*value),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (paths.len() <= 1024 && availability(host, &paths)? == present).then_some((paths, present))
     }
 
     fn take_pending(&self, key: &SearchKey) -> Option<Vec<PathBuf>> {
@@ -786,5 +929,101 @@ mod tests {
                 assert_eq!(forwarded, vec![BString::from("--sysroot=/custom/sysroot")]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod crosstree_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use wefti_eval::ProbeCacheMode;
+    use wefti_host::{HostError, HostResult};
+
+    use super::*;
+    use crate::configure::try_compile::crosstree::test_support::{darwin_host, program, runtime};
+
+    const DRIVER: &str = "/tools/clang";
+
+    #[test]
+    fn a_stored_search_list_serves_a_new_session_until_a_directory_appears() -> HostResult<()> {
+        let host = darwin_host()?;
+        program(&host, DRIVER, b"clang")?;
+        host.create_dir_all(Path::new("/sdk/usr/include"))?;
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&spawns);
+        host.set_command_handler(move |_, _, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                stderr: b"ignoring nonexistent directory \"/usr/local/include\"\n\
+                          #include <...> search starts here:\n /sdk/usr/include\n\
+                          End of search list.\n"
+                    .to_vec(),
+                ..RunOutput::default()
+            })
+        })?;
+        let live: Arc<dyn Host> = host.clone();
+        let driver = Path::new(DRIVER);
+        let env = host.env_all();
+        let args = search_query_args(Vec::new(), false);
+        let query_env = locale_neutral_environment(&env);
+        let key = search_key(driver, &args, &query_env);
+        let session = |build: &str| -> HostResult<SearchMemo> {
+            let memo = SearchMemo::default();
+            let facts = runtime(&host, build, ProbeCacheMode::ReadWrite)?
+                .crosstree()
+                .ok_or_else(|| HostError::unsupported("no facts"))?;
+            memo.attach_crosstree(&facts);
+            Ok(memo)
+        };
+        // The first session stores the list with the driver stamp.
+        let first = session("/work/b1")?;
+        let fact = first
+            .fact_key(host.as_ref(), driver, &args, &query_env, &env)
+            .ok_or_else(|| HostError::unsupported("no key"))?;
+        let paths = vec![
+            PathBuf::from("/sdk/usr/include"),
+            PathBuf::from("/usr/local/include"),
+        ];
+        let present = availability(host.as_ref(), &paths)
+            .ok_or_else(|| HostError::unsupported("no availability"))?;
+        assert_eq!(present, [true, false]);
+        let trace = vec![InputStamp::FileHash {
+            path: driver.to_path_buf(),
+            digest: wefti_store::file_digest(host.as_ref(), driver)?,
+        }];
+        assert!(first.facts.get().is_some_and(|facts| facts.put(
+            &fact,
+            trace,
+            search_fact(&paths, &present),
+            Vec::new()
+        )));
+        // The prefetch of a new session takes the stored list and starts no query.
+        let second = session("/work/b2")?;
+        second.prefetch(&live, driver, Vec::new(), false, &env);
+        assert_eq!(spawns.load(Ordering::SeqCst), 0);
+        let ready = second
+            .ready
+            .lock()
+            .map_err(|_| HostError::unsupported("poisoned"))?;
+        assert_eq!(
+            ready.get(&key).map(|(paths, _)| paths.clone()),
+            Some(paths.clone())
+        );
+        drop(ready);
+        // A directory that the driver ignored now exists, so the query runs again.
+        host.create_dir_all(Path::new("/usr/local/include"))?;
+        let third = session("/work/b3")?;
+        third.prefetch(&live, driver, Vec::new(), false, &env);
+        assert!(third.take_pending(&key).is_some());
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+        // A changed driver also runs the query again.
+        host.remove_dir_all(Path::new("/usr/local/include"))?;
+        program(&host, DRIVER, b"clang v2")?;
+        let fourth = session("/work/b4")?;
+        fourth.prefetch(&live, driver, Vec::new(), false, &env);
+        assert!(fourth.take_pending(&key).is_some());
+        assert_eq!(spawns.load(Ordering::SeqCst), 2);
+        Ok(())
     }
 }

@@ -375,6 +375,15 @@ impl SessionEvidence {
     pub(super) fn search_prefetch(&self) -> SearchPrefetch {
         SearchPrefetch(Arc::clone(&self.searches))
     }
+
+    /// Read and store the toolchain facts of this session in `facts`.
+    pub(super) fn attach_crosstree(
+        &self,
+        facts: &crate::configure::try_compile::crosstree::CrossTree,
+    ) {
+        self.apple_tools.attach_crosstree(facts);
+        self.searches.attach_crosstree(facts);
+    }
 }
 
 #[derive(Default)]
@@ -455,10 +464,25 @@ impl CompilerEvidence {
                     })
                 })
                 .flatten();
+            let facts = session.searches.crosstree();
+            let fact = facts.and_then(|facts| {
+                ToolchainEvidence::fact_key(facts, family, &program, &sdk, cxx, &env.raw)
+            });
             // Discovery and the platform samples are independent system queries.
             let (toolchain, platform) = crate::configure::concurrent::join(
                 || {
-                    ToolchainEvidence::discover(
+                    if let (Some(facts), Some(fact)) = (facts, &fact)
+                        && let Some(stored) = ToolchainEvidence::stored(
+                            facts,
+                            fact,
+                            family,
+                            &program,
+                            Arc::clone(memo),
+                        )
+                    {
+                        return Some(stored);
+                    }
+                    let found = ToolchainEvidence::discover(
                         host.as_ref(),
                         family,
                         &program,
@@ -467,7 +491,11 @@ impl CompilerEvidence {
                         Arc::clone(memo),
                         previous,
                         &session.apple_tools,
-                    )
+                    )?;
+                    if let (Some(facts), Some(fact)) = (facts, &fact) {
+                        found.store(facts, fact);
+                    }
+                    Some(found)
                 },
                 || platform_snapshot(host.as_ref(), cx, env),
             );

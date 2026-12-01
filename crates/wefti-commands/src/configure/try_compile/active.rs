@@ -213,6 +213,8 @@ pub(in crate::configure) struct ProbeRuntime {
     /// The certifying runs of process receipts. Unit tests certify in the
     /// foreground, so that a receipt exists when the query returns.
     certifier: super::cache::receipts::Certifier,
+    /// The cross-tree facts of this session, once the first use decides them.
+    crosstree: OnceLock<Option<super::crosstree::CrossTree>>,
 }
 
 impl Drop for ProbeRuntime {
@@ -337,6 +339,7 @@ impl ProbeRuntime {
             wrapper: Mutex::default(),
             wrapper_stats: wrapper::WrapperStats::default(),
             certifier: super::cache::receipts::Certifier::new(cfg!(test)),
+            crosstree: OnceLock::new(),
         })
     }
 
@@ -366,6 +369,44 @@ impl ProbeRuntime {
         &self.cache.memo
     }
 
+    /// Return the cross-tree facts of this session, if they are active.
+    ///
+    /// They are active only in the probe cache modes `ReadWrite` and `ReadOnly`,
+    /// outside the oracle mode, and with a known engine identity. A caller with a
+    /// [`Cx`] uses [`super::crosstree::for_cx`], which also checks the command
+    /// observers and the process support of the host.
+    pub(in crate::configure) fn crosstree(&self) -> Option<super::crosstree::CrossTree> {
+        self.crosstree
+            .get_or_init(|| {
+                if !matches!(
+                    self.mode,
+                    ProbeCacheMode::ReadWrite | ProbeCacheMode::ReadOnly
+                ) || !matches!(self.store.mode, StoreMode::ReadWrite | StoreMode::ReadOnly)
+                    || super::crosstree::oracle_mode(self.host.as_ref())
+                    || !self.store.root.is_absolute()
+                {
+                    return None;
+                }
+                let engine =
+                    super::crosstree::engine_identity(self.host.as_ref(), &self.cache.memo)?;
+                Some(super::crosstree::CrossTree::new(
+                    Arc::clone(&self.host),
+                    Arc::clone(&self.cache),
+                    self.store.clone(),
+                    engine,
+                ))
+            })
+            .clone()
+    }
+
+    /// Give the cross-tree facts of the session of `cx` to the toolchain memos,
+    /// so that their background queries also read and store them.
+    pub(in crate::configure) fn arm_crosstree(&self, cx: &Cx<'_>) {
+        if let Some(facts) = super::crosstree::for_cx(cx) {
+            self.compiler.attach_crosstree(&facts);
+        }
+    }
+
     /// Return the certifier of process receipts.
     pub(in crate::configure) fn certifier(&self) -> &super::cache::receipts::Certifier {
         &self.certifier
@@ -387,7 +428,7 @@ impl ProbeRuntime {
     }
 
     /// Return the parent build directory for this configure session.
-    pub(super) fn build_dir(&self) -> &Path {
+    pub(in crate::configure) fn build_dir(&self) -> &Path {
         &self.build
     }
 
@@ -545,6 +586,7 @@ impl ProbeRuntime {
             return;
         }
         self.prefetch_executable();
+        self.arm_crosstree(cx);
         if self.toolchain_prefetch.set(Mutex::new(None)).is_err() {
             return;
         }
@@ -823,6 +865,7 @@ impl PreparedProbe {
                     &env_snapshot,
                 );
             }
+            runtime.arm_crosstree(cx);
             compiler::ProbeCompiler::select(
                 Arc::clone(&runtime.journal_host),
                 cx,

@@ -13,8 +13,12 @@ use wefti_host::{
 };
 use wefti_store::{Digest, InputStamp, Trace, TraceMemo, VerifyOutcome};
 
+use wefti_json::Value;
+use wefti_store::{path_from_json, path_to_json};
+
 use super::wrapper::Wrapper;
 use crate::configure::concurrent::{self, Job};
+use crate::configure::try_compile::crosstree::{self, CrossTree, FactKey, environment_digest};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Family {
@@ -75,6 +79,8 @@ pub(in crate::configure::try_compile) struct AppleToolQueries(
     /// The Clang driver queries, which a prefetch can start while compiler
     /// identification runs.
     Mutex<BTreeMap<ClangQueryKey, ClangQueryResult>>,
+    /// The cross-tree facts of the session, if they are active.
+    OnceLock<CrossTree>,
 );
 
 impl AppleToolQueries {
@@ -112,7 +118,38 @@ impl AppleToolQueries {
             }
             Arc::clone(cache.entry(key).or_default())
         };
-        let result = slot.get_or_init(run).clone();
+        let facts = self.2.get();
+        let fact = facts.map(|facts| {
+            facts
+                .key("xcrun resolve")
+                .list(words)
+                .digest(before)
+                .digest(environment_digest(&env, false))
+                .finish()
+        });
+        let result = slot
+            .get_or_init(|| {
+                if let (Some(facts), Some(fact)) = (facts, &fact)
+                    && let Some(found) = facts
+                        .get(fact)
+                        .and_then(|body| resolved_fact(host, &body, words))
+                {
+                    return Some(found);
+                }
+                let found = run();
+                if let (Some(facts), Some(fact), Some(path)) = (facts, &fact, &found)
+                    && state() == Some(before)
+                {
+                    facts.put(
+                        fact,
+                        Vec::new(),
+                        Value::object_from([("path", path_to_json(path))]),
+                        Vec::new(),
+                    );
+                }
+                found
+            })
+            .clone();
         if result.is_none() || state() != Some(before) {
             if let Ok(mut cache) = self.0.lock()
                 && cache
@@ -141,6 +178,15 @@ impl AppleToolQueries {
         let env = host.env_all();
         let digest = memo.file_digest(host, driver).ok()?;
         let key = (driver.to_path_buf(), digest, full_environment_digest(&env));
+        let facts = self.2.get();
+        let fact = facts.map(|facts| {
+            facts
+                .key("clang driver queries")
+                .path(driver)
+                .digest(digest)
+                .digest(environment_digest(&env, true))
+                .finish()
+        });
         let slot = {
             let mut cache = self.1.lock().ok()?;
             if cache.len() >= 16 && !cache.contains_key(&key) {
@@ -150,8 +196,24 @@ impl AppleToolQueries {
         };
         let result = slot
             .get_or_init(|| {
+                if let (Some(facts), Some(fact)) = (facts, &fact)
+                    && let Some(queries) =
+                        facts.get(fact).and_then(|body| ClangQueries::decode(&body))
+                {
+                    return Some(Arc::new(queries));
+                }
                 let queries = query_all(host, driver, env)?;
-                (memo.file_digest(host, driver).ok() == Some(digest)).then(|| Arc::new(queries))
+                if memo.file_digest(host, driver).ok() != Some(digest) {
+                    return None;
+                }
+                if let (Some(facts), Some(fact), Some(body)) = (facts, &fact, queries.encode()) {
+                    let trace = vec![InputStamp::FileHash {
+                        path: driver.to_path_buf(),
+                        digest,
+                    }];
+                    facts.put(fact, trace, body, Vec::new());
+                }
+                Some(Arc::new(queries))
             })
             .clone();
         if result.is_none()
@@ -169,6 +231,11 @@ impl AppleToolQueries {
     /// Start the Clang driver queries of `driver` for a later
     /// [`ToolchainEvidence::discover`]. A changed driver or environment gives
     /// another key, so an unused result changes nothing.
+    /// Read and store the facts of this memo in the cross-tree facts `facts`.
+    pub(in crate::configure::try_compile) fn attach_crosstree(&self, facts: &CrossTree) {
+        let _ = self.2.set(facts.clone());
+    }
+
     pub(in crate::configure::try_compile) fn prefetch_clang(
         &self,
         host: &dyn Host,
@@ -215,6 +282,9 @@ pub(super) struct ToolchainEvidence {
     pub(super) identities: Vec<(BString, Digest)>,
     memo: Arc<TraceMemo>,
     apple_queries: Option<AppleQueries>,
+    /// `false` if discovery found a tool through a `PATH` search. The trace
+    /// cannot hold a later shadowing program, so the evidence stays in the session.
+    portable: bool,
 }
 
 struct AppleQueries {
@@ -237,7 +307,145 @@ impl ToolchainEvidence {
             identities: Vec::new(),
             memo,
             apple_queries: None,
+            portable: true,
         }
+    }
+
+    /// Return the cross-tree key of the evidence of `program`. Only the Clang
+    /// and GNU families use it. Apple discovery reuses its queries one by one.
+    pub(super) fn fact_key(
+        facts: &CrossTree,
+        family: Family,
+        program: &Path,
+        sdk: &Path,
+        cxx: bool,
+        environment: &[(BString, BString)],
+    ) -> Option<FactKey> {
+        let family: &[u8] = match family {
+            Family::Clang => b"Clang",
+            Family::Gnu => b"GNU",
+            Family::AppleClang | Family::Msvc => return None,
+        };
+        Some(
+            facts
+                .key("toolchain evidence")
+                .bytes(family)
+                .path(program)
+                .path(sdk)
+                .bytes(&[u8::from(cxx)])
+                .digest(environment_digest(environment, true))
+                .finish(),
+        )
+    }
+
+    /// Return the stored evidence of another build directory. The store checks
+    /// each stamp of its trace before the hit.
+    pub(super) fn stored(
+        facts: &CrossTree,
+        key: &FactKey,
+        family: Family,
+        program: &Path,
+        memo: Arc<TraceMemo>,
+    ) -> Option<Self> {
+        let body = facts.get(key)?;
+        let paths = |name: &str| -> Option<Vec<PathBuf>> {
+            body.get(name)?
+                .as_array()?
+                .iter()
+                .map(|path| path_from_json(path).ok().filter(|path| path.is_absolute()))
+                .collect()
+        };
+        let words = |value: &Value| -> Option<Vec<BString>> {
+            value
+                .as_array()?
+                .iter()
+                .map(|word| crosstree::unhex(word, 1 << 16).map(BString::from))
+                .collect()
+        };
+        let driver = path_from_json(body.get("driver")?).ok()?;
+        let tools = body.get("tools")?;
+        let tools: Trace = wefti_json::FromJson::from_json(tools).ok()?;
+        let identities = body
+            .get("identities")?
+            .as_array()?
+            .iter()
+            .map(|pair| {
+                let [name, digest] = pair.as_array()? else {
+                    return None;
+                };
+                Some((
+                    BString::from(crosstree::unhex(name, 1 << 16)?),
+                    Digest::from_hex(digest.as_str()?)?,
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let prefixes = body
+            .get("prefixes")?
+            .as_array()?
+            .iter()
+            .map(words)
+            .collect::<Option<Vec<_>>>()?;
+        let link_trace = match body.get("link_trace")? {
+            Value::Bool(value) => *value,
+            _ => return None,
+        };
+        let evidence = Self {
+            family,
+            driver,
+            sdk: None,
+            sealed: paths("sealed")?,
+            tools,
+            telemetry: words(body.get("telemetry")?)?,
+            prefixes,
+            link_trace,
+            identities,
+            memo,
+            apple_queries: None,
+            portable: true,
+        };
+        // The first stamp is the requested program, as in discovery.
+        (evidence.driver.is_absolute()
+            && !evidence.prefixes.is_empty()
+            && evidence
+                .tools
+                .iter()
+                .any(|stamp| matches!(stamp, InputStamp::FileHash { path, .. } if path == program)))
+        .then_some(evidence)
+    }
+
+    /// Store this evidence in the cross-tree facts. Only portable Clang and GNU
+    /// evidence is stored.
+    pub(super) fn store(&self, facts: &CrossTree, key: &FactKey) {
+        if !self.portable
+            || self.apple_queries.is_some()
+            || self.sdk.is_some()
+            || !matches!(self.family, Family::Clang | Family::Gnu)
+        {
+            return;
+        }
+        let words =
+            |words: &[BString]| Value::array_from(words.iter().map(|word| crosstree::hex(word)));
+        let body = Value::object_from([
+            ("driver", path_to_json(&self.driver)),
+            (
+                "sealed",
+                Value::array_from(self.sealed.iter().map(|path| path_to_json(path))),
+            ),
+            ("tools", wefti_json::ToJson::to_json(&self.tools)),
+            ("telemetry", words(&self.telemetry)),
+            (
+                "prefixes",
+                Value::array_from(self.prefixes.iter().map(|prefix| words(prefix))),
+            ),
+            ("link_trace", Value::Bool(self.link_trace)),
+            (
+                "identities",
+                Value::array_from(self.identities.iter().map(|(name, digest)| {
+                    Value::array_from([crosstree::hex(name), Value::string(digest.to_hex())])
+                })),
+            ),
+        ]);
+        facts.put(key, self.tools.clone(), body, Vec::new());
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -435,7 +643,7 @@ impl ToolchainEvidence {
         if !version.stdout.starts_with(b"clang version ") {
             return None;
         }
-        let linker = program_query(host, &driver, "ld")?;
+        let linker = self.program_query(host, &driver, "ld")?;
         self.stamp(host, &linker, false)?;
         self.link_trace = linker_dependency_file(host, &linker);
         let queries = ClangQueries::run(host, &driver)?;
@@ -517,9 +725,10 @@ impl ToolchainEvidence {
         }
         let frontend = if cxx { "cc1plus" } else { "cc1" };
         for name in [frontend, "as", "collect2"] {
-            self.stamp(host, &program_query(host, &driver, name)?, false)?;
+            let program = self.program_query(host, &driver, name)?;
+            self.stamp(host, &program, false)?;
         }
-        let linker = program_query(host, &driver, "ld")?;
+        let linker = self.program_query(host, &driver, "ld")?;
         self.stamp(host, &linker, false)?;
         self.link_trace = linker_dependency_file(host, &linker);
         let libgcc = query_path(host, &driver, "-print-libgcc-file-name")?;
@@ -581,6 +790,14 @@ impl ToolchainEvidence {
         Some(())
     }
 
+    /// Run [`program_query`] and mark the evidence as not portable if the
+    /// program came from a `PATH` search.
+    fn program_query(&mut self, host: &dyn Host, driver: &Path, name: &str) -> Option<PathBuf> {
+        let (program, searched) = program_query(host, driver, name)?;
+        self.portable &= !searched;
+        Some(program)
+    }
+
     fn stamp(&mut self, host: &dyn Host, path: &Path, optional: bool) -> Option<()> {
         let digest = digest(&self.memo, host, path);
         self.record(host, path, optional, digest)
@@ -640,7 +857,50 @@ struct ClangQueries {
     verbose: RunOutput,
 }
 
+/// Return the stored result of `xcrun <words>` if it still names a canonical
+/// path of the expected kind: a directory for `--show-sdk-path`, else a file.
+fn resolved_fact(host: &dyn Host, body: &Value, words: &[&str]) -> Option<PathBuf> {
+    let path = path_from_json(body.get("path")?).ok()?;
+    let kind = if words.first() == Some(&"--show-sdk-path") {
+        FileKind::Dir
+    } else {
+        FileKind::File
+    };
+    (path.is_absolute()
+        && host.canonicalize_fresh(&path).ok().as_ref() == Some(&path)
+        && host
+            .metadata_fresh(&path, Follow::No)
+            .is_ok_and(|meta| meta.kind == kind))
+    .then_some(path)
+}
+
 impl ClangQueries {
+    /// Encode the queries for the cross-tree facts. Only successful queries are stored.
+    fn encode(&self) -> Option<Value> {
+        if self.triple.results != [ProcessResult::Exited(0)]
+            || self.verbose.results != [ProcessResult::Exited(0)]
+        {
+            return None;
+        }
+        Some(Value::object_from([
+            ("resource", path_to_json(&self.resource)),
+            ("triple", crosstree::encode_output(&self.triple)?),
+            ("verbose", crosstree::encode_output(&self.verbose)?),
+        ]))
+    }
+
+    fn decode(body: &Value) -> Option<Self> {
+        let queries = Self {
+            resource: path_from_json(body.get("resource")?).ok()?,
+            triple: crosstree::decode_output(body.get("triple")?)?,
+            verbose: crosstree::decode_output(body.get("verbose")?)?,
+        };
+        (queries.resource.is_absolute()
+            && queries.triple.results == [ProcessResult::Exited(0)]
+            && queries.verbose.results == [ProcessResult::Exited(0)])
+        .then_some(queries)
+    }
+
     /// Run the independent driver queries at the same time.
     fn run(host: &dyn Host, driver: &Path) -> Option<Self> {
         query_all(host, driver, host.env_all())
@@ -866,10 +1126,12 @@ fn query_path(host: &dyn Host, program: &Path, flag: &str) -> Option<PathBuf> {
     Some(path::to_native(output.stdout.trim_ascii()))
 }
 
-fn program_query(host: &dyn Host, driver: &Path, name: &str) -> Option<PathBuf> {
+/// Return the program that `driver` runs for `name`, and `true` if a `PATH`
+/// search found it.
+fn program_query(host: &dyn Host, driver: &Path, name: &str) -> Option<(PathBuf, bool)> {
     let program = query_path(host, driver, &format!("-print-prog-name={name}"))?;
     if program.is_absolute() {
-        return Some(program);
+        return Some((program, false));
     }
     if program.as_os_str() != name {
         return None;
@@ -881,7 +1143,7 @@ fn program_query(host: &dyn Host, driver: &Path, name: &str) -> Option<PathBuf> 
             && host
                 .metadata(&file, Follow::Yes)
                 .is_ok_and(|stat| stat.kind == FileKind::File && stat.mode & 0o111 != 0))
-        .then_some(file)
+        .then_some((file, true))
     })
 }
 
@@ -1003,5 +1265,200 @@ mod tests {
     #[test]
     fn discovers_a_new_gcc_specs_file() -> HostResult<()> {
         assert_invalidated(Family::Gnu)
+    }
+}
+
+#[cfg(test)]
+mod crosstree_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use wefti_eval::ProbeCacheMode;
+    use wefti_host::{HostError, HostResult, PureHost};
+
+    use super::*;
+    use crate::configure::try_compile::crosstree::test_support::{darwin_host, program, runtime};
+
+    const CLT: &str = "/Library/Developer/CommandLineTools";
+    const CLANG: &str = "/Library/Developer/CommandLineTools/usr/bin/clang";
+
+    /// Count the processes of `host`, and answer the Apple and Clang queries.
+    fn counted(host: &PureHost) -> HostResult<Arc<AtomicUsize>> {
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&spawns);
+        host.set_command_handler(move |host, request, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let [command] = request.pipeline.as_slice() else {
+                return Err(HostError::unsupported("Expected one command."));
+            };
+            let words: Vec<&[u8]> = command.args.iter().map(|word| word.as_ref()).collect();
+            let driver = host.read(
+                &path::to_native(&command.program),
+                wefti_host::ReadRange::All { limit: 64 },
+            )?;
+            let (stdout, stderr): (Vec<u8>, Vec<u8>) = match words.as_slice() {
+                [b"--find", b"clang"] => (format!("{CLANG}\n").into_bytes(), Vec::new()),
+                [b"--version"] => (b"clang version 21.0.0\n".to_vec(), Vec::new()),
+                [b"--help"] => (b"--dependency-file FILE\n".to_vec(), Vec::new()),
+                [b"-print-resource-dir"] => (b"/tools/lib/clang/21\n".to_vec(), Vec::new()),
+                [b"-print-target-triple"] => (b"arm64-apple-darwin27.0.0\n".to_vec(), Vec::new()),
+                [b"-v"] => (Vec::new(), [b"Apple clang ".as_slice(), &driver].concat()),
+                [b"-dumpfullversion"] => (b"14.1.0\n".to_vec(), Vec::new()),
+                [b"-dumpmachine"] => (b"arm64-linux-gnu\n".to_vec(), Vec::new()),
+                [b"-print-sysroot"] => (Vec::new(), Vec::new()),
+                [b"-print-libgcc-file-name"] => (b"/tools/libgcc.a\n".to_vec(), Vec::new()),
+                [b"-print-file-name=specs"] => (b"specs\n".to_vec(), Vec::new()),
+                [flag] if flag.starts_with(b"-print-prog-name=") => {
+                    let name = flag.strip_prefix(b"-print-prog-name=").unwrap_or_default();
+                    ([b"/tools/".as_slice(), name, b"\n"].concat(), Vec::new())
+                }
+                _ => return Err(HostError::unsupported("Unexpected query.")),
+            };
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                stdout,
+                stderr,
+            })
+        })?;
+        Ok(spawns)
+    }
+
+    fn facts(host: &Arc<PureHost>, build: &str) -> HostResult<(CrossTree, Arc<TraceMemo>)> {
+        let runtime = runtime(host, build, ProbeCacheMode::ReadWrite)?;
+        let facts = runtime
+            .crosstree()
+            .ok_or_else(|| HostError::unsupported("no facts"))?;
+        Ok((facts, Arc::clone(runtime.trace_memo())))
+    }
+
+    #[test]
+    fn xcrun_lookups_are_reused_until_the_selection_changes() -> HostResult<()> {
+        let host = darwin_host()?;
+        program(&host, "/usr/bin/xcrun", b"xcrun")?;
+        program(&host, CLANG, b"clang")?;
+        let spawns = counted(&host)?;
+        let resolve = |build: &str| -> HostResult<(Option<PathBuf>, usize)> {
+            let before = spawns.load(Ordering::SeqCst);
+            let queries = AppleToolQueries::default();
+            queries.attach_crosstree(&facts(&host, build)?.0);
+            let found = queries.resolve(host.as_ref(), &["--find", "clang"]);
+            Ok((found, spawns.load(Ordering::SeqCst) - before))
+        };
+        let clang = Some(PathBuf::from(CLANG));
+        assert_eq!(resolve("/work/b1")?, (clang.clone(), 1));
+        assert_eq!(resolve("/work/b2")?, (clang.clone(), 0));
+        // A new developer directory selection is another key.
+        host.create_dir_all(Path::new("/var/db"))?;
+        host.symlink(Path::new(CLT), Path::new("/var/db/xcode_select_link"))?;
+        assert_eq!(resolve("/work/b3")?, (clang.clone(), 1));
+        assert_eq!(resolve("/work/b4")?, (clang, 0));
+        // A removed tool is not reused.
+        host.remove_file(Path::new(CLANG))?;
+        assert_eq!(resolve("/work/b5")?.1, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn clang_driver_queries_are_reused_until_the_driver_changes() -> HostResult<()> {
+        let host = darwin_host()?;
+        program(&host, CLANG, b"clang v1")?;
+        let spawns = counted(&host)?;
+        let run = |build: &str| -> HostResult<(Vec<u8>, usize)> {
+            let before = spawns.load(Ordering::SeqCst);
+            let queries = AppleToolQueries::default();
+            let (facts, memo) = facts(&host, build)?;
+            queries.attach_crosstree(&facts);
+            let found = queries
+                .clang_queries(host.as_ref(), Path::new(CLANG), &memo)
+                .ok_or_else(|| HostError::unsupported("no queries"))?;
+            assert_eq!(found.resource, Path::new("/tools/lib/clang/21"));
+            assert_eq!(found.triple.stdout, b"arm64-apple-darwin27.0.0\n");
+            Ok((
+                found.verbose.stderr.clone(),
+                spawns.load(Ordering::SeqCst) - before,
+            ))
+        };
+        assert_eq!(run("/work/b1")?, (b"Apple clang clang v1".to_vec(), 3));
+        assert_eq!(run("/work/b2")?, (b"Apple clang clang v1".to_vec(), 0));
+        program(&host, CLANG, b"clang v2")?;
+        assert_eq!(run("/work/b3")?, (b"Apple clang clang v2".to_vec(), 3));
+        host.env_set(b"CCC_OVERRIDE_OPTIONS", Some(b"+-v"));
+        assert_eq!(run("/work/b4")?.1, 3);
+        Ok(())
+    }
+
+    fn evidence_round_trip(family: Family, driver: &str, changed: &str) -> HostResult<()> {
+        let host = darwin_host()?;
+        for file in ["clang", "gcc", "ld", "cc1", "as", "collect2", "libgcc.a"] {
+            program(&host, &format!("/tools/{file}"), b"fixture tool")?;
+        }
+        let spawns = counted(&host)?;
+        let program = Path::new(driver);
+        let env = host.env_all();
+        let (first, memo) = facts(&host, "/work/b1")?;
+        let key = ToolchainEvidence::fact_key(&first, family, program, Path::new(""), false, &env)
+            .ok_or_else(|| HostError::unsupported("no key"))?;
+        let discovered = ToolchainEvidence::discover(
+            host.as_ref(),
+            family,
+            program,
+            Path::new(""),
+            false,
+            memo,
+            None,
+            &AppleToolQueries::default(),
+        )
+        .ok_or_else(|| HostError::unsupported("no evidence"))?;
+        discovered.store(&first, &key);
+        let before = spawns.load(Ordering::SeqCst);
+        let (second, memo) = facts(&host, "/work/b2")?;
+        let stored = ToolchainEvidence::stored(&second, &key, family, program, memo)
+            .ok_or_else(|| HostError::unsupported("no stored evidence"))?;
+        assert_eq!(spawns.load(Ordering::SeqCst), before);
+        assert_eq!(stored.tools, discovered.tools);
+        assert_eq!(stored.identities, discovered.identities);
+        assert_eq!(stored.prefixes, discovered.prefixes);
+        assert_eq!(stored.driver, discovered.driver);
+        assert_eq!(stored.link_trace, discovered.link_trace);
+        // A new configuration file that discovery stamped as missing gives a miss.
+        host.seed_file(Path::new(changed), b"-DNEW=1\n")?;
+        let (third, memo) = facts(&host, "/work/b3")?;
+        assert!(ToolchainEvidence::stored(&third, &key, family, program, memo).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn clang_evidence_is_reused_until_a_stamped_file_changes() -> HostResult<()> {
+        evidence_round_trip(Family::Clang, "/tools/clang", "/tools/clang.cfg")
+    }
+
+    #[test]
+    fn gnu_evidence_is_reused_until_a_stamped_file_changes() -> HostResult<()> {
+        evidence_round_trip(Family::Gnu, "/tools/gcc", "/tools/specs")
+    }
+
+    #[test]
+    fn apple_and_path_found_evidence_is_not_stored() -> HostResult<()> {
+        let host = darwin_host()?;
+        let (facts, memo) = facts(&host, "/work/b1")?;
+        let program = Path::new("/usr/bin/cc");
+        assert!(
+            ToolchainEvidence::fact_key(
+                &facts,
+                Family::AppleClang,
+                program,
+                Path::new(""),
+                false,
+                &[]
+            )
+            .is_none()
+        );
+        let mut evidence = ToolchainEvidence::empty(Family::Clang, program, memo);
+        evidence.portable = false;
+        let key =
+            ToolchainEvidence::fact_key(&facts, Family::Clang, program, Path::new(""), false, &[])
+                .ok_or_else(|| HostError::unsupported("no key"))?;
+        evidence.store(&facts, &key);
+        assert!(facts.get(&key).is_none());
+        Ok(())
     }
 }

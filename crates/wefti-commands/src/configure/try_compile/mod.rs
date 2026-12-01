@@ -31,6 +31,8 @@ pub(super) mod cache;
 mod cache_glob;
 mod capture;
 mod child;
+#[cfg(all(feature = "native", any(unix, windows)))]
+pub(in crate::configure) mod crosstree;
 mod ide;
 mod imports;
 #[cfg(all(feature = "native", any(unix, windows)))]

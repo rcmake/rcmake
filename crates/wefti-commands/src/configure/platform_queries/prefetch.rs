@@ -14,9 +14,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use wefti_host::{CommandSpec, Host, Input, Output, RunRequest};
-use wefti_store::Digest;
+use wefti_store::{Digest, TraceMemo};
 
-use super::{ObservedLaunch, PlatformQueries, Query, launch_observed, query};
+use super::{
+    CrossTree, ObservedLaunch, PlatformQueries, Query, launch_observed, program_digest, query,
+    shared,
+};
 
 type Started = (Query, JoinHandle<ObservedLaunch>);
 
@@ -67,6 +70,13 @@ impl PlatformQueries {
             return;
         };
         let env = host.env_all();
+        // The probe runtime does not exist yet, so read the cross-tree facts with a
+        // read-only handle. The module takes such a result only if the facts of its
+        // session are active.
+        let facts = self
+            .3
+            .as_ref()
+            .and_then(|memo| CrossTree::detached_reader(Arc::clone(host), Arc::clone(memo)));
         for (program, args, stderr, receipt) in [
             (
                 "xcode-select",
@@ -114,13 +124,19 @@ impl PlatformQueries {
                 restored
                     .env
                     .sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-                self.start_query(host, &mut pending, restored);
+                self.start_query(host, &mut pending, facts.as_ref(), restored);
             }
-            self.start_query(host, &mut pending, request);
+            self.start_query(host, &mut pending, facts.as_ref(), request);
         }
     }
 
-    fn start_query(&self, host: &Arc<dyn Host>, pending: &mut Vec<Started>, request: RunRequest) {
+    fn start_query(
+        &self,
+        host: &Arc<dyn Host>,
+        pending: &mut Vec<Started>,
+        facts: Option<&CrossTree>,
+        request: RunRequest,
+    ) {
         let Some(key) = query(host.as_ref(), &request).filter(|key| !key.is_absent()) else {
             return;
         };
@@ -133,13 +149,44 @@ impl PlatformQueries {
         let worker = Arc::clone(host);
         let digests = self.3.clone();
         let started = key.clone();
+        let facts = facts.cloned();
         if let Ok(handle) = std::thread::Builder::new()
             .name("wefti-platform-query".into())
-            .spawn(move || launch_observed(digests.as_deref(), worker.as_ref(), &started, &request))
+            .spawn(move || {
+                stored_or_launch(
+                    digests.as_deref(),
+                    worker.as_ref(),
+                    facts.as_ref(),
+                    &started,
+                    &request,
+                )
+            })
         {
             pending.push((key, handle));
         }
     }
+}
+
+/// Return the cross-tree fact of `key`, or run the query.
+fn stored_or_launch(
+    digests: Option<&TraceMemo>,
+    host: &dyn Host,
+    facts: Option<&CrossTree>,
+    key: &Query,
+    request: &RunRequest,
+) -> ObservedLaunch {
+    if let Some(facts) = facts
+        && let Ok(executable) = program_digest(digests, host, &key.program)
+        && let Some((output, state)) = shared::stored(facts, host, key, executable, request)
+    {
+        return ObservedLaunch {
+            output: Ok(output),
+            program_digest: Some(executable),
+            state_digest: Some(state),
+            stored: true,
+        };
+    }
+    launch_observed(digests, host, key, request)
 }
 
 fn known_program(host: &dyn Host, selected: &Path) -> bool {

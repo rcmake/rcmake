@@ -15,6 +15,7 @@ use wefti_host::{
 use wefti_json::{ReadOptions, Value, parse, write_compact};
 use wefti_store::{Digest, Domain, InputStamp, KeyHasher, TraceMemo, file_digest};
 
+use super::try_compile::crosstree::CrossTree;
 use super::try_compile::plan::{
     environment_fingerprint, process_environment, process_environment_fingerprint,
 };
@@ -22,6 +23,7 @@ use super::try_compile::plan::{
 mod adapters;
 mod prefetch;
 mod receipts;
+mod shared;
 
 /// Shortest process bound that can reuse a completed sample. The try-compile
 /// child configure bounds every process at 120 seconds. A system query that
@@ -93,6 +95,8 @@ struct ObservedLaunch {
     output: HostResult<RunOutput>,
     program_digest: Option<Digest>,
     state_digest: Option<Digest>,
+    /// `true` if the result came from the cross-tree facts, not from a process.
+    stored: bool,
 }
 
 #[derive(Clone)]
@@ -118,6 +122,9 @@ pub(super) struct PlatformQueries(
     Option<Vec<PersistedEntry>>,
     /// The session memo for program digests. Try-compile children share it.
     Option<std::sync::Arc<TraceMemo>>,
+    /// The cross-tree facts of the session, after the first admitted query
+    /// found them active.
+    std::sync::OnceLock<CrossTree>,
 );
 
 /// Hash a query program. Use the session memo if one is attached.
@@ -140,6 +147,7 @@ impl PlatformQueries {
             prefetch::Prefetched::default(),
             None,
             memo,
+            std::sync::OnceLock::new(),
         )
     }
 
@@ -209,23 +217,37 @@ impl PlatformQueries {
                 }
             }
             // The queries in one group are independent, so they run at the same time.
-            // A session-start prefetch for the same key replaces the launch.
+            // A session-start prefetch or a cross-tree fact for the same key replaces
+            // the launch.
             let prefetched = &self.1;
+            let facts = self.4.get();
             let launches = crate::configure::concurrent::run_all(
                 ready
                     .iter()
                     .map(
                         |(key, request, executable)| -> crate::configure::concurrent::Job<'_, ObservedLaunch> {
                             Box::new(move || {
-                                take_or_launch(digests, host, prefetched, key, *executable, request)
+                                stored_or_launch(digests, host, prefetched, facts, key, *executable, request)
                             })
                         },
                     )
                     .collect(),
             );
-            for ((key, request, _), launched) in ready.into_iter().zip(launches) {
+            for ((key, request, executable), launched) in ready.into_iter().zip(launches) {
                 if let Some(launched) = launched {
-                    let _ = record(digests, host, &mut memo, key, &request, launched, |_| {});
+                    let stored = launched.stored;
+                    let _ = record(
+                        digests,
+                        host,
+                        &mut memo,
+                        key.clone(),
+                        &request,
+                        launched,
+                        |_| {},
+                    );
+                    if !stored && let Some(facts) = facts {
+                        publish(facts, &memo, &key, executable, &request);
+                    }
                 }
             }
         }
@@ -252,6 +274,11 @@ impl PlatformQueries {
                     .iter()
                     .all(|file| is_missing(host, file))
         });
+        // A try-compile child binds a sample only by its program and `PATH`
+        // misses, so it reuses no sample that exited with another status than 0.
+        snapshot
+            .0
+            .retain(|_, observation| child_reusable(&observation.result));
         Some(snapshot)
     }
 
@@ -395,6 +422,7 @@ impl PlatformQueries {
                 prefetch::Prefetched::default(),
                 Some(entries),
                 None,
+                std::sync::OnceLock::new(),
             )
         })
     }
@@ -495,6 +523,9 @@ pub(super) fn inherit(cx: &Cx<'_>, child: &mut Interp) {
 
 /// Sample a system query when a bundled Darwin module reaches it.
 pub(crate) fn run(cx: &Cx<'_>, request: &RunRequest) -> Option<HostResult<RunOutput>> {
+    if let Some(output) = super::compiler_id::run(cx, request) {
+        return Some(output);
+    }
     let memo_queries = cx.session_data::<std::sync::Arc<PlatformQueries>>()?;
     let host = cx.host();
     let key = query(host, request)?;
@@ -502,15 +533,26 @@ pub(crate) fn run(cx: &Cx<'_>, request: &RunRequest) -> Option<HostResult<RunOut
     let frame = backtrace.top()?;
     let file = path::to_native(&frame.file);
     let canonical = host.canonicalize(&file).ok()?;
-    if ![
-        "Modules/CMakeDetermineSystem.cmake",
-        "Modules/Platform/Darwin-Initialize.cmake",
-        "Modules/Platform/Darwin.cmake",
-    ]
-    .iter()
-    .any(|relative| host.canonicalize(&cx.cmake_root().join(relative)).as_ref() == Ok(&canonical))
+    let bundled = |relative: &str| {
+        host.canonicalize(&cx.cmake_root().join(relative)).as_ref() == Ok(&canonical)
+    };
+    // `xcrun -find <tool>` reads no project state, so a project listfile can
+    // reuse it as well. `ld -v` merges its error stream into its output.
+    if !(key.is_xcrun_find()
+        || (key.is_linker_version() && bundled("Modules/Internal/CMakeDetermineLinkerId.cmake"))
+        || [
+            "Modules/CMakeDetermineSystem.cmake",
+            "Modules/Platform/Darwin-Initialize.cmake",
+            "Modules/Platform/Darwin.cmake",
+        ]
+        .into_iter()
+        .any(bundled))
     {
         return None;
+    }
+    let facts = super::try_compile::crosstree::for_cx(cx);
+    if let Some(facts) = &facts {
+        let _ = memo_queries.4.set(facts.clone());
     }
     if key.is_absent() {
         let observation = absent_observation(request);
@@ -613,7 +655,16 @@ pub(crate) fn run(cx: &Cx<'_>, request: &RunRequest) -> Option<HostResult<RunOut
         }
         return Some(Ok(result.clone()));
     }
-    let launched = take_or_launch(digests, host, &memo_queries.1, &key, executable, request);
+    let launched = stored_or_launch(
+        digests,
+        host,
+        &memo_queries.1,
+        facts.as_ref(),
+        &key,
+        executable,
+        request,
+    );
+    let stored = launched.stored;
     let matches_receipt_executable = launched.program_digest == Some(executable);
     if let Ok(result) = &launched.output
         && request.stderr == Output::Inherit
@@ -621,11 +672,11 @@ pub(crate) fn run(cx: &Cx<'_>, request: &RunRequest) -> Option<HostResult<RunOut
     {
         write_inherited_stderr(cx, &result.stderr);
     }
-    Some(record(
+    let output = record(
         digests,
         host,
         &mut memo,
-        key,
+        key.clone(),
         request,
         launched,
         |result| {
@@ -636,7 +687,88 @@ pub(crate) fn run(cx: &Cx<'_>, request: &RunRequest) -> Option<HostResult<RunOut
                 receipts.record(*digest);
             }
         },
-    ))
+    );
+    if !stored && let Some(facts) = &facts {
+        publish(facts, &memo, &key, executable, request);
+    }
+    Some(output)
+}
+
+/// Store the recorded observation of `key` in the cross-tree facts, if the
+/// session recorded one with a verified live state digest.
+fn publish(
+    facts: &CrossTree,
+    memo: &RecordedQueries,
+    key: &Query,
+    executable: Digest,
+    request: &RunRequest,
+) {
+    if let Some(observation) = memo.0.get(key)
+        && observation.executable == executable
+        && let Some(state) = observation.state_digest
+    {
+        shared::store(facts, key, executable, request, &observation.result, state);
+    }
+}
+
+/// Take a started query or a cross-tree fact for `key`, or run the query.
+///
+/// A fact of the session-start prefetch counts only if `facts` is active for
+/// this session, so that a configure with the cross-tree facts off runs its own
+/// query.
+fn stored_or_launch(
+    digests: Option<&TraceMemo>,
+    host: &dyn Host,
+    prefetched: &prefetch::Prefetched,
+    facts: Option<&CrossTree>,
+    key: &Query,
+    executable: Digest,
+    request: &RunRequest,
+) -> ObservedLaunch {
+    if let Some(observed) = prefetched.take(key, executable)
+        && (facts.is_some() || !observed.stored)
+        && let Some(observed) = verified_prefetch(host, key, request, observed)
+    {
+        return observed;
+    }
+    if let Some(facts) = facts
+        && let Some((output, state)) = shared::stored(facts, host, key, executable, request)
+    {
+        return ObservedLaunch {
+            output: Ok(output),
+            program_digest: Some(executable),
+            state_digest: Some(state),
+            stored: true,
+        };
+    }
+    launch_observed(digests, host, key, request)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+fn take_or_launch(
+    digests: Option<&TraceMemo>,
+    host: &dyn Host,
+    prefetched: &prefetch::Prefetched,
+    key: &Query,
+    executable: Digest,
+    request: &RunRequest,
+) -> ObservedLaunch {
+    stored_or_launch(digests, host, prefetched, None, key, executable, request)
+}
+
+/// Keep a started result only while its platform state is still live.
+fn verified_prefetch(
+    host: &dyn Host,
+    key: &Query,
+    request: &RunRequest,
+    observed: ObservedLaunch,
+) -> Option<ObservedLaunch> {
+    let live = observed
+        .output
+        .as_ref()
+        .ok()
+        .and_then(|result| shared::live_state(host, key, &request.env, result));
+    (observed.state_digest.is_some() && observed.state_digest == live).then_some(observed)
 }
 
 /// Run a read-only `execute_process` query through the native receipt store.
@@ -659,7 +791,7 @@ fn admits_xcrun(
 ) -> bool {
     key.program != Path::new("/usr/bin/xcrun")
         || (sdk_is_standard(host, request)
-            && memo.0.iter().any(|(sample, result)| {
+            && (memo.0.iter().any(|(sample, result)| {
                 sample.program == Path::new("/usr/bin/xcode-select")
                     && sample.env == key.env
                     && host
@@ -668,34 +800,7 @@ fn admits_xcrun(
                             developer == Path::new("/Applications/Xcode.app/Contents/Developer")
                                 || developer == Path::new("/Library/Developer/CommandLineTools")
                         })
-            }))
-}
-
-fn take_or_launch(
-    digests: Option<&TraceMemo>,
-    host: &dyn Host,
-    prefetched: &prefetch::Prefetched,
-    key: &Query,
-    current_program_digest: Digest,
-    request: &RunRequest,
-) -> ObservedLaunch {
-    // A started query ran earlier, so its platform state must still be live, as for a
-    // persisted result.
-    prefetched
-        .take(key, current_program_digest)
-        .filter(|observed| {
-            let live = observed.output.as_ref().ok().and_then(|result| {
-                compute_live_state_digest(
-                    host,
-                    &key.program,
-                    &key.args,
-                    &request.env,
-                    &result.stdout,
-                )
-            });
-            observed.state_digest.is_some() && observed.state_digest == live
-        })
-        .unwrap_or_else(|| launch_observed(digests, host, key, request))
+            }) || (key.is_xcrun_find() && shared::standard_developer_dir(host, &request.env))))
 }
 
 /// Run an admitted query with captured output and no input, capturing its
@@ -727,6 +832,7 @@ fn launch_observed(
         output,
         program_digest,
         state_digest,
+        stored: false,
     }
 }
 
@@ -737,7 +843,7 @@ fn finalize_state_digest(
     before: Option<Digest>,
     result: &RunOutput,
 ) -> Option<Digest> {
-    if result.results.as_slice() != [ProcessResult::Exited(0)] {
+    if !shared::reusable(key, result) {
         return None;
     }
     let before = before?;
@@ -745,8 +851,7 @@ fn finalize_state_digest(
     if before != after {
         return None;
     }
-    let full =
-        compute_live_state_digest(host, &key.program, &key.args, &request.env, &result.stdout)?;
+    let full = shared::live_state(host, key, &request.env, result)?;
     let confirm = compute_input_state_digest(host, &key.program, &key.args, &request.env)?;
     (confirm == before).then_some(full)
 }
@@ -778,10 +883,11 @@ fn record(
         output,
         program_digest: launched_digest,
         state_digest,
+        ..
     } = launched;
     let inherited_error = request.stderr == Output::Inherit;
     if let (Ok(result), Some(executable)) = (&output, launched_digest)
-        && result.results.as_slice() == [ProcessResult::Exited(0)]
+        && shared::reusable(&key, result)
         && result.stdout.len().saturating_add(result.stderr.len()) <= 64 * 1024
         && (!inherited_error || result.stderr.is_empty())
         && memo.0.len() < 64
@@ -865,15 +971,23 @@ impl RecordedQueries {
     ) -> Option<(RunOutput, Vec<InputStamp>)> {
         let request = normalize_child_request(request);
         let key = query(host, &request)?;
-        let observation = self
-            .0
-            .get(&key)
-            .filter(|observation| key.stderr != 1 || observation.result.stderr.is_empty())?;
+        let observation = self.0.get(&key).filter(|observation| {
+            (key.stderr != 1 || observation.result.stderr.is_empty())
+                && child_reusable(&observation.result)
+        })?;
         Some((
             observation.result.clone(),
             query_stamps(&key, observation.executable),
         ))
     }
+}
+
+/// Return `true` if a try-compile child can reuse `result`: a result that the
+/// child stamps fully, which is a successful run or a program that no `PATH`
+/// directory holds. A failed run of `ld -v` or `xcrun --find` has inputs that
+/// the stamps of a child cannot hold.
+fn child_reusable(result: &RunOutput) -> bool {
+    !matches!(result.results.as_slice(), [ProcessResult::Exited(code)] if *code != 0)
 }
 
 fn normalize_child_request(request: &RunRequest) -> std::borrow::Cow<'_, RunRequest> {
@@ -993,10 +1107,26 @@ fn query(host: &dyn Host, request: &RunRequest) -> Option<Query> {
         Output::Inherit => 1,
         Output::Capture => 2,
         Output::Null => 3,
+        Output::SharedWithStdout => 4,
         _ => return None,
     };
     let requested = path::to_native(&command.program);
     let name = requested.file_name()?.to_str()?;
+    // `ld -v` of an Apple linker: the program is an absolute path that the
+    // linker identification module found.
+    if shared::is_linker_version(&requested, &command.args) {
+        if !shared::executable_linker(host, &requested) {
+            return None;
+        }
+        return Some(Query {
+            program: requested,
+            args: command.args.clone(),
+            env: query_env_fingerprint(&request.env),
+            stderr,
+            missing_programs: Vec::new(),
+            fixed_path: true,
+        });
+    }
     // Homebrew installs its launcher under a relocatable prefix, so `brew`
     // has no fixed path. The parent run binds its exit status and output.
     let fixed = match (name, command.args.as_slice()) {
@@ -1361,6 +1491,9 @@ fn stamp_input_state(
     if program == Path::new("/usr/bin/uname") {
         // The kernel fields above are the complete input of an admitted query.
         return Some(());
+    }
+    if shared::is_linker_version(program, args) {
+        return shared::stamp_linker(key, host, program, env);
     }
     if program == Path::new("/usr/bin/sw_vers") {
         let meta = host.metadata(system_version_plist, Follow::Yes).ok()?;
