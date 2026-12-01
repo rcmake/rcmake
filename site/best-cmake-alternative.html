@@ -198,8 +198,7 @@
     </nav>
     <header class="guide-head">
       <h1>The best CMake alternative in 2026</h1>
-      <p>The best CMake alternative depends on one question. Can you rewrite your build files? If not, use a drop-in engine such as wefti, which reads your <code>CMakeLists.txt</code> files without changes. If you can, Meson, Bazel, and Xmake each give a different build model in exchange for a migration.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>The best CMake alternative depends on whether you can rewrite your build files. If you must keep <code>CMakeLists.txt</code>, use a drop-in engine such as Wefti and verify your project first. If a rewrite is acceptable, evaluate Meson, Bazel, or Xmake against your needs.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Keep your <code>CMakeLists.txt</code> files with a drop-in engine such as Wefti, or rewrite them for Meson, Bazel, or Xmake.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -208,32 +207,35 @@
     <section class="guide-section" id="categories">
       <h2>Two kinds of CMake alternative</h2>
       <dl class="guide-choices">
-        <dt>Drop-in CMake engine</dt><dd>A new engine reads your existing <code>CMakeLists.txt</code> files, CMake Presets v13, and toolchain files. Your <code>vcpkg</code> and Conan setup and your Ninja, Makefile, Xcode, or Visual Studio generator stay the same. wefti is in this category. You get faster configure, a shared probe cache, incremental replay, <a href="./cmake-lsp.html">wefti-lsp</a>, and the <a href="./better-cmake.html">explain, fmt, lint --fix, unused, and graph tools</a>.</dd>
-        <dt>Build system with new build files</dt><dd>Meson uses <code>meson.build</code>. Bazel uses <code>BUILD</code> files and Starlark rules. Xmake uses <code>xmake.lua</code>. Buck2 uses Starlark <code>BUCK</code> files. Premake uses <code>premake5.lua</code>. Each one requires you to rewrite the build and maintain the new files.</dd>
+        <dt>Drop-in CMake engine</dt><dd>Reads your existing <code>CMakeLists.txt</code>, presets, and toolchain files. Wefti is one.</dd>
+        <dt>Build system with new build files</dt><dd>Meson, Bazel, Xmake, Buck2, and Premake each need a full rewrite.</dd>
       </dl>
     </section>
 
     <section class="guide-section" id="matrix">
       <h2>Decision matrix</h2>
-      <p>Only wefti and CMake appear in the <a href="./benchmarks.html">wefti benchmark dataset</a>. The other columns describe each tool from its own documentation. They do not compare speed.</p>
+      <p>Speed is measured for Wefti and CMake only.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="CMake alternatives decision matrix">
       <table class="guide-table">
         <caption>CMake alternatives decision matrix</caption>
         <thead><tr><th scope="col">Area</th><th scope="col">wefti 0.3.0</th><th scope="col">CMake 4.5.1</th><th scope="col">Meson</th><th scope="col">Bazel</th><th scope="col">Xmake</th></tr></thead>
         <tbody>
-        <tr><th scope="row">Build files</th><td><code>CMakeLists.txt</code> and CMake Presets</td><td><code>CMakeLists.txt</code> and CMake Presets</td><td><code>meson.build</code></td><td><code>BUILD</code> and <code>MODULE.bazel</code> files in Starlark</td><td><code>xmake.lua</code></td></tr>
-        <tr><th scope="row">Migration effort</th><td>No rewrite. Verify your project first.</td><td>None</td><td>Rewrite the build definitions</td><td>Rewrite as Bazel targets and rules</td><td>Rewrite the build definitions in Lua</td></tr>
-        <tr><th scope="row">Keeps <code>CMakeLists.txt</code></th><td>Yes</td><td>Yes</td><td>No. Can use some CMake subprojects.</td><td>No. Rules can call external build systems.</td><td>No. Package recipes can build CMake packages.</td></tr>
-        <tr><th scope="row">Generators and execution</th><td>Ninja, Ninja Multi-Config, Unix Makefiles, NMake Makefiles, Xcode, Visual Studio 17 2022, and Visual Studio 18 2026</td><td>Ninja, Makefiles, Xcode, Visual Studio, and other generators</td><td>Ninja backend, with Visual Studio and Xcode backends</td><td>Runs build actions itself, locally or with remote execution</td><td>Builds directly and can generate IDE project files</td></tr>
-        <tr><th scope="row">Package managers</th><td>Existing CMake integrations for <code>vcpkg</code>, Conan, and FetchContent</td><td><code>vcpkg</code>, Conan, FetchContent, and <code>find_package()</code></td><td>WrapDB, pkg-config, and Conan MesonToolchain</td><td>Bazel modules and the Bazel Central Registry</td><td>Built-in xrepo, with optional <code>vcpkg</code> and Conan packages</td></tr>
-        <tr><th scope="row">Built-in editor and code tools</th><td>Language server, formatter, linter with fixes, explain, unused, graph, and diff-config</td><td>File API, trace, configure log, and debugger</td><td>Formatter and introspection</td><td>query, cquery, and aquery</td><td>Project file and compile database generators</td></tr>
-        <tr><th scope="row">Measured configure speed</th><td>Faster than CMake 4.5.1 in all 40 v0.3.0 workloads, 1.09x to 39.81x</td><td>Baseline</td><td>Not measured by wefti</td><td>Not measured by wefti</td><td>Not measured by wefti</td></tr>
-        <tr><th scope="row">Best fit</th><td>An existing CMake project that wants faster configure and better tools</td><td>Full upstream scope, including <code>cmake-gui</code></td><td>A new native project with a simple build</td><td>A large repository with shared caches and remote execution</td><td>A Lua build with an integrated package manager</td></tr>
-        <tr><th scope="row">When not to use</th><td>You need <code>cmake-gui</code>, an omitted generator, or your project fails <code>wefti verify</code></td><td>Configure time or missing tools are a problem for you</td><td>You depend on CMake packages, presets, or generators</td><td>Your team cannot maintain BUILD files and rules</td><td>Your team and dependencies depend on CMake</td></tr>
+        <tr><th scope="row">Build files</th><td><code>CMakeLists.txt</code>, presets</td><td><code>CMakeLists.txt</code>, presets</td><td><code>meson.build</code></td><td><code>BUILD</code>, <code>MODULE.bazel</code></td><td><code>xmake.lua</code></td></tr>
+        <tr><th scope="row">Migration effort</th><td>None, verify first</td><td>None</td><td>Full rewrite</td><td>Full rewrite</td><td>Full rewrite in Lua</td></tr>
+        <tr><th scope="row">Keeps <code>CMakeLists.txt</code></th><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td></tr>
+        <tr><th scope="row">Generators and execution</th><td>Ninja, Makefiles, Xcode, Visual Studio</td><td>Ninja, Makefiles, Xcode, Visual Studio, more</td><td>Ninja, Visual Studio, Xcode</td><td>Runs actions, local or remote</td><td>Builds directly, IDE files</td></tr>
+        <tr><th scope="row">Package managers</th><td><code>vcpkg</code>, Conan, FetchContent</td><td><code>vcpkg</code>, Conan, FetchContent</td><td>WrapDB, pkg-config, Conan</td><td>Bazel Central Registry</td><td>xrepo, <code>vcpkg</code>, Conan</td></tr>
+        <tr><th scope="row">Editor and code tools</th><td>LSP, fmt, lint --fix, explain, graph</td><td>File API, trace, debugger</td><td>Formatter, introspection</td><td>query, cquery, aquery</td><td>IDE and compile database files</td></tr>
+        <tr><th scope="row">Configure speed</th><td>1.09x to 39.81x faster</td><td>Baseline</td><td>Not measured</td><td>Not measured</td><td>Not measured</td></tr>
+        <tr><th scope="row">Best fit</th><td>Existing CMake projects</td><td>Full upstream scope</td><td>New native projects</td><td>Large monorepos</td><td>Lua builds with packages</td></tr>
+        <tr><th scope="row">When not to use</th><td>You need <code>cmake-gui</code>, an omitted generator, or <code>wefti verify</code> fails</td><td>Configure time hurts</td><td>You depend on CMake packages</td><td>Your team cannot maintain BUILD files</td><td>Your dependencies need CMake</td></tr>
         </tbody>
       </table>
     </div>
-      <p>See the upstream documentation for <a href="https://mesonbuild.com/Dependencies.html">Meson dependencies</a>, <a href="https://bazel.build/external/module">Bazel modules</a>, <a href="https://bazel.build/remote/caching">Bazel remote caching</a>, and <a href="https://xmake.io/">Xmake</a>.</p>
+      <details class="method">
+        <summary>Sources</summary>
+        <p>The other columns come from <a href="https://mesonbuild.com/Dependencies.html">Meson dependencies</a>, <a href="https://bazel.build/external/module">Bazel modules</a>, <a href="https://bazel.build/remote/caching">Bazel remote caching</a>, and <a href="https://xmake.io/">Xmake</a>.</p>
+      </details>
     </section>
 
     <section class="guide-section" id="choose-wefti">
@@ -242,25 +244,29 @@
         <figure class="weaver weaver--verified" aria-hidden="true" style="--wd:0s" data-reveal><span class="weaver-body"><img class="mark-dark" src="./assets/mascots/weaver-verified-dark.png" alt="" width="512" height="439" loading="lazy" decoding="async"><img class="mark-light" src="./assets/mascots/weaver-verified-light.png" alt="" width="512" height="439" loading="lazy" decoding="async"></span><svg class="weaver-fx" viewBox="0 0 512 439" aria-hidden="true"><circle class="wfx-ring" cx="370" cy="244" r="62"/><circle class="wfx-ring" cx="370" cy="244" r="62" style="--d:1.4s"/><g transform="translate(472 128)"><path class="wfx-spark" style="--d:0.6s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g><g transform="translate(64 116)"><path class="wfx-spark" style="--d:1.9s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g></svg></figure>
       </div>
       <ul>
-        <li>You have a working CMake project and cannot spend months on a build rewrite.</li>
-        <li>You depend on <code>vcpkg</code>, Conan, FetchContent, CMake presets, or toolchain files. In v0.3.0, wefti matched CMake configure results on 1,535 / 1,535 scored <code>vcpkg</code> ports.</li>
-        <li>You use Ninja, Makefiles, Xcode, or Visual Studio and want to keep that generator.</li>
-        <li>Configure time slows your local loop or CI. Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM, the geometric mean speedups were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit. See <a href="./faster-cmake.html">how to speed up CMake configure</a>.</li>
-        <li>You want to know where flags, definitions, and links come from, and you want a formatter, a linter with fixes, and a language server for CMake.</li>
+        <li>You have a working CMake project and no time for a rewrite.</li>
+        <li>You depend on <code>vcpkg</code>, Conan, FetchContent, presets, or toolchain files.</li>
+        <li>You want to keep your Ninja, Makefile, Xcode, or Visual Studio generator.</li>
+        <li>Configure time slows your local loop or CI. See <a href="./faster-cmake.html">faster configure</a>.</li>
+        <li>You want a formatter, a linter with fixes, and a language server for CMake.</li>
       </ul>
-      <p>In v0.3.0, wefti matched CMake 4.5.1 on 27,953 / 27,953 Tests/RunCMake cases across 1,099 suites. It passed 10 / 10 large C++ projects in strict configure and Ninja dry-run parity. The <a href="./dashboard.html">compatibility report</a> has the full data.</p>
-      <p class="guide-callout">On a sealed set of 240 repositories, 74 of 75 eligible repositories configured cleanly (98.67%), and 48 of 74 passed strict configure parity (64.86%). Run <code>wefti verify</code> on your project before you change a production build.</p>
+      <div class="stat-row">
+        <figure class="big-stat"><div class="big-num">27,953 / 27,953</div><figcaption class="big-cap">Tests/RunCMake cases</figcaption></figure>
+        <figure class="big-stat"><div class="big-num">1,535 / 1,535</div><figcaption class="big-cap">vcpkg ports</figcaption></figure>
+        <figure class="big-stat"><div class="big-num">48 / 74</div><figcaption class="big-cap">Sealed repos, strict parity</figcaption></figure>
+      </div>
+      <p class="guide-callout">Run <code>wefti verify</code> on your project before you switch a production build.</p>
     </section>
 
     <section class="guide-section" id="choose-other">
       <h2>When to choose another tool</h2>
       <dl class="guide-choices">
-        <dt>Upstream CMake</dt><dd>Keep CMake 4.5.1 when you need <code>cmake-gui</code>, a generator outside the wefti list, or behavior that fails <code>wefti verify</code> on your project.</dd>
-        <dt>Meson</dt><dd>Choose Meson for a new project when your team wants a smaller build language that is not Turing-complete and a Ninja-first workflow.</dd>
-        <dt>Bazel</dt><dd>Choose Bazel for a large repository that needs remote caching, remote execution, and sandboxed actions. Your team must maintain BUILD files and Starlark rules.</dd>
-        <dt>Xmake</dt><dd>Choose Xmake when you want build files in Lua and a package manager in the same tool.</dd>
-        <dt>Buck2</dt><dd>Consider Buck2 for a large repository with many languages that wants Starlark rules and remote execution.</dd>
-        <dt>Premake</dt><dd>Consider Premake when you want Lua scripts that generate Visual Studio, Xcode, or Makefile projects, and you manage dependencies yourself.</dd>
+        <dt>Upstream CMake</dt><dd>You need <code>cmake-gui</code>, an omitted generator, or <code>wefti verify</code> fails.</dd>
+        <dt>Meson</dt><dd>A new project that wants a small build language and a Ninja-first workflow.</dd>
+        <dt>Bazel</dt><dd>A large repository that needs remote caching, remote execution, and sandboxed actions.</dd>
+        <dt>Xmake</dt><dd>You want Lua build files and a package manager in one tool.</dd>
+        <dt>Buck2</dt><dd>A large repository with many languages, Starlark rules, and remote execution.</dd>
+        <dt>Premake</dt><dd>Lua scripts that generate IDE projects, with dependencies you manage yourself.</dd>
       </dl>
     </section>
 
@@ -269,7 +275,7 @@
         <h2>Try the drop-in path first</h2>
         <figure class="weaver weaver--dropin" aria-hidden="true" style="--wd:-2s" data-reveal><span class="weaver-body"><img class="mark-dark" src="./assets/mascots/weaver-dropin-dark.png" alt="" width="417" height="512" loading="lazy" decoding="async"><img class="mark-light" src="./assets/mascots/weaver-dropin-light.png" alt="" width="417" height="512" loading="lazy" decoding="async"></span><svg class="weaver-fx" viewBox="0 0 417 512" aria-hidden="true"><ellipse class="wfx-shadow" cx="208" cy="502" rx="186" ry="12"/><g transform="translate(58 74)"><path class="wfx-spark" style="--d:0.3s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g><g transform="translate(398 120)"><path class="wfx-spark" style="--d:1.5s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g><g transform="translate(372 238)"><path class="wfx-spark" style="--d:2.4s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g></svg></figure>
       </div>
-      <p>A drop-in engine is the lowest-cost test, because you do not change your build files. If your project passes, you keep CMake and get the wefti speed and tools. If it fails, you still have your CMake build and know which result differs.</p>
+      <p>Your build files do not change, so this test costs little.</p>
       <ol class="guide-steps">
         <li><strong>Install wefti.</strong> Follow the <a href="./install.html">installation guide</a>.</li>
         <li><strong>Compare with CMake 4.5.1.</strong> Run <code>wefti verify</code> with your usual configure arguments.</li>
@@ -279,7 +285,6 @@
 wefti -S . -B build-wefti -G Ninja
 cmake --build build-wefti
 ctest --test-dir build-wefti</code></pre>
-      <p>For the step-by-step switch, read the <a href="./cmake-replacement.html">CMake replacement guide</a>. For a short comparison that includes Ninja, read <a href="./cmake-vs-wefti.html">wefti vs CMake, Meson, Bazel, and Ninja</a>. To try wefti without an install, open the <a href="./playground.html">playground</a>.</p>
     </section>
 
     <section id="faq" class="guide-section">
@@ -314,11 +319,11 @@ ctest --test-dir build-wefti</code></pre>
 
     <section class="guide-section related-guides" aria-label="Related guides">
       <h2>Related guides</h2>
-      <div class="guide-cards">
-        <a class="card guide-card" href="./cmake-vs-wefti.html"><h3>Compare build tools</h3><p>Wefti, CMake, Meson, Bazel, Xmake, and Ninja.</p></a>
-        <a class="card guide-card" href="./migrate-from-cmake.html"><h3>Migrate from CMake</h3><p>Switch without a rewrite of CMakeLists.txt.</p></a>
-        <a class="card guide-card" href="./cmake-replacement.html"><h3>Replace CMake</h3><p>Keep your CMake files and verify the switch.</p></a>
-        <a class="card guide-card" href="./faster-cmake.html"><h3>Faster CMake</h3><p>Reuse compiler checks in local builds and CI.</p></a>
+      <div class="guide-links">
+        <a class="guide-link" href="./cmake-vs-wefti.html"><span>Compare build tools</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./migrate-from-cmake.html"><span>Migrate from CMake</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./cmake-replacement.html"><span>Replace CMake</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./faster-cmake.html"><span>Faster CMake</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
       </div>
     </section>
   </main>

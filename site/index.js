@@ -11,12 +11,10 @@ const RACE_MODES = {
     weftiCmd: '<span class="term-prompt">$ </span>wefti -S . -B build-2 -G Ninja',
     lines: [
       "-- The CXX compiler identification is AppleClang",
-      "-- Detecting CXX compiler ABI info - done",
       "-- Configuring done",
-      "-- Generating done",
-      "-- Build files have been written to: <project>/build-2"
+      "-- Generating done"
     ],
-    caption: "Synthetic configure on a fresh build tree. wefti uses a warm probe cache.",
+    caption: "Synthetic project, fresh build tree, warm probe cache.",
     key: "warmProbeSpeedup",
     kind: "ratio"
   },
@@ -25,8 +23,7 @@ const RACE_MODES = {
     weftiCmd: '<span class="term-out"># edit src/net/CMakeLists.txt</span>\n<span class="term-prompt">$ </span>wefti -S . -B build',
     lines: [
       "-- Configuring done",
-      "-- Generating done",
-      "-- Build files have been written to: <project>/build"
+      "-- Generating done"
     ],
     caption: "",
     key: "incrementalLeafP95Ms",
@@ -37,10 +34,8 @@ const RACE_MODES = {
     weftiCmd: '<span class="term-prompt">$ </span>rm -rf build &amp;&amp; wefti -S . -B build -G Ninja',
     lines: [
       "-- The C compiler identification is AppleClang",
-      "-- Detecting C compiler ABI info - done",
       "-- Configuring done",
-      "-- Generating done",
-      "-- Build files have been written to: <project>/build"
+      "-- Generating done"
     ],
     caption: "",
     key: "coldConfigureSpeedup",
@@ -220,12 +215,6 @@ function renderGiantsTable(giants) {
   return `<div style="border-top:1px solid var(--line);overflow-x:auto" data-test="home-giants-bench"><table class="runner-table"><thead><tr><th>Project</th><th>Cold</th><th>Warm probe</th><th>Leaf edit</th><th>Peak RSS</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
-function speedStat({ label, value, unit, testId }) {
-  if (!isMeasured(value) || value <= 0) return statRow({ label, value: null, testId });
-  const text = unit === "x" ? `${formatSpeed(value)}\u00d7` : `${formatNumber(value)}${unit ? ` ${unit}` : ""}`;
-  return `<figure class="stat-card" aria-label="${escapeHtml(`${label}. ${text}.`)}" data-status="pass" data-test="${escapeHtml(testId)}"><div class="stat-num" data-value>${escapeHtml(text)}</div><figcaption class="stat-label">${escapeHtml(label)}</figcaption></figure>`;
-}
-
 function giantsChartHtml(giants, scenario) {
   const buttons = Object.entries(GIANT_SCENARIOS).map(([id, s]) => `<button type="button" aria-pressed="${id === scenario}" data-scenario="${id}">${escapeHtml(s.label)}</button>`).join("");
   return `<div class="chart" data-chart-root data-test="speed-giants-chart"><div class="chart-head"><div class="seg" role="group" aria-label="Scenario" data-chart-scenario>${buttons}</div><p class="chart-note" data-chart-note></p></div>${chartLegendHtml([{ kind: "base", label: "CMake 4.5.1" }, { kind: "wefti", label: "Wefti" }])}<div class="chart-canvas" data-chart-canvas>${pairedBarsSvg({ rows: giantChartRows(giants, scenario) })}</div><div class="ch-tip" data-chart-tip hidden></div></div>`;
@@ -263,8 +252,7 @@ function renderSpeed(el, bench, motion, giants = null) {
   const r = b.peakRssMiB || {};
   const table = renderGiantsTable(giants);
   if (table && giantChartRows(giants, "warmProbe").length) {
-    const stats = `<div class="speed-stats is-four">${speedStat({ label: "New tree with shared probe cache", value: w.value, unit: "x", testId: "speed-warm" })}${speedStat({ label: "Cold configure on 500 targets", value: c.value, unit: "x", testId: "speed-cold" })}${speedStat({ label: l.label || "Leaf edit reconfigure p95", value: l.value, unit: l.unit || "ms", testId: "speed-leaf" })}${speedStat({ label: r.label || "Peak memory on 500 targets", value: r.value, unit: r.unit || "MiB", testId: "speed-rss" })}</div>`;
-    el.innerHTML = `${giantsChartHtml(giants, "warmProbe")}${stats}<details class="chart-table"><summary>Show the table</summary>${table}</details>`;
+    el.innerHTML = `${giantsChartHtml(giants, "warmProbe")}<details class="chart-table"><summary>Show the table</summary>${table}</details>`;
     bindGiantsChart(el, giants, "warmProbe");
     motion.scan(el);
     return;

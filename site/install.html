@@ -114,7 +114,7 @@
               "name": "Which platforms have prebuilt Wefti binaries?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "From version 0.3.0, releases target six platforms: aarch64-apple-darwin, x86_64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, and aarch64-pc-windows-msvc."
+                "text": "From version 0.3.0, releases cover macOS, Linux, and Windows, each on x86_64 and ARM64. The table on this page lists the six target triples."
               }
             },
             {
@@ -176,8 +176,8 @@
     </nav>
     <header class="guide-head">
       <h1>Install Wefti</h1>
-      <p>The <a href="https://github.com/wefti/wefti/releases/tag/v0.3.0">v0.3.0 release</a> targets macOS, Linux, and Windows on x86_64 and ARM64. Use the native <code>wefti</code> command or install aliases so existing scripts can call <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, and <code>cpack</code>.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Install Wefti with the release script, Homebrew (<code>brew install wefti/tap/wefti</code>), Scoop, or Nix. Prebuilt v0.3.0 binaries cover macOS, Linux, and Windows on x86_64 and ARM64. The release installer can also add <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> aliases.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Run one command on macOS or Linux, or use Homebrew, Scoop, WinGet, or Nix.</p></div>
+      <pre class="guide-code"><code>curl -fsSL https://wefti.github.io/wefti/install.sh | bash</code></pre>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -185,9 +185,9 @@
     <section class="guide-section" id="how-to">
       <h2>Install and check the command</h2>
       <ol class="guide-steps">
-        <li id="choose-package"><strong>Choose a package.</strong> Use the release installer for your operating system or build from source.</li>
-        <li id="check-download"><strong>Verify the download.</strong> Compare the SHA-256 checksum with SHA256SUMS.txt. Use GitHub artifact attestations to check build provenance. See <a href="#verify">download verification</a>.</li>
-        <li id="select-command"><strong>Select the command.</strong> Put the install bin directory on PATH. Use wefti for native mode or add the CMake aliases for existing scripts.</li>
+        <li id="choose-package"><strong>Choose a package.</strong> Use the installer for your system, a package manager, or source.</li>
+        <li id="check-download"><strong>Verify the download.</strong> Check the SHA-256 checksum and the build attestation. See <a href="#verify">verify downloads</a>.</li>
+        <li id="select-command"><strong>Put it on PATH.</strong> Run <code>wefti</code> directly, or add the CMake aliases for existing scripts.</li>
       </ol>
     </section>
 
@@ -207,12 +207,12 @@
         </tbody>
       </table>
     </div>
-      <p>The release workflow cross-compiles the Intel macOS archive and does not run its executables.</p>
+      <p>The Intel macOS build is cross-compiled and not run in CI.</p>
     </section>
 
     <section class="guide-section" id="unix">
       <h2>macOS and Linux</h2>
-      <p>With Bash and Python 3 installed, download the versioned installer. It checks the archive against the release SHA-256 checksum. Omit <code>--alias-cmake</code> if you only want to add the native commands.</p>
+      <p>The installer needs Bash and Python 3. Drop <code>--alias-cmake</code> to keep your own <code>cmake</code>.</p>
       <div class="peek-wrap">
         <figure class="weaver weaver--coding weaver--peek" aria-hidden="true" style="--wd:-3s"><span class="weaver-body"><img class="mark-dark" src="./assets/mascots/weaver-coding-dark.png" alt="" width="512" height="389" loading="lazy" decoding="async"><img class="mark-light" src="./assets/mascots/weaver-coding-light.png" alt="" width="512" height="389" loading="lazy" decoding="async"></span><svg class="weaver-fx" viewBox="0 0 512 389" aria-hidden="true"><text class="wfx-glyph" x="404" y="196" style="--d:0s">{ }</text><text class="wfx-glyph" x="446" y="128" style="--d:1.3s">&lt;/&gt;</text><text class="wfx-glyph" x="352" y="146" style="--d:2.6s">;</text><g transform="translate(66 64)"><path class="wfx-spark" style="--d:0.8s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g></svg></figure>
         <pre class="guide-code"><code>curl -fsSLO https://raw.githubusercontent.com/wefti/wefti/v0.3.0/scripts/install.sh
@@ -224,56 +224,55 @@ cmake --version</code></pre>
 
     <section class="guide-section" id="windows">
       <h2>Windows</h2>
-      <p>Run the PowerShell installer. The final command changes the path for the current session.</p>
+      <p>The third line updates <code>PATH</code> for this session.</p>
       <pre class="guide-code"><code>Invoke-WebRequest &#x27;https://raw.githubusercontent.com/wefti/wefti/v0.3.0/scripts/install.ps1&#x27; -OutFile install.ps1
 .\install.ps1 -Version 0.3.0 -AliasCmake
 $env:Path = &quot;$env:LOCALAPPDATA\wefti\bin;$env:Path&quot;
 cmake --version</code></pre>
-      <p>For a manual install, download and <a href="#verify">verify</a> the <a href="https://github.com/wefti/wefti/releases/download/v0.3.0/wefti-0.3.0-x86_64-pc-windows-msvc.zip">Windows x64 ZIP</a> or the <a href="https://github.com/wefti/wefti/releases/download/v0.3.0/wefti-0.3.0-aarch64-pc-windows-msvc.zip">Windows ARM64 ZIP</a> before you extract it. Run <code>bin\wefti.exe</code> from the extracted directory or add its <code>bin</code> directory to <code>PATH</code>. Pass <code>-Archive</code> to the installer if you want it to install a local ZIP.</p>
+      <p>To install a ZIP by hand, <a href="#verify">verify</a> the <a href="https://github.com/wefti/wefti/releases/download/v0.3.0/wefti-0.3.0-x86_64-pc-windows-msvc.zip">x64 ZIP</a> or <a href="https://github.com/wefti/wefti/releases/download/v0.3.0/wefti-0.3.0-aarch64-pc-windows-msvc.zip">ARM64 ZIP</a> and pass it to the installer.</p>
       <pre class="guide-code"><code>.\install.ps1 -Archive .\wefti-0.3.0-x86_64-pc-windows-msvc.zip -AliasCmake</code></pre>
     </section>
 
     <section class="guide-section" id="package-managers">
       <h2>Homebrew, Scoop, and WinGet</h2>
-      <p>These packages add <code>wefti</code>, <code>wefti-lsp</code>, and <code>wefti-verify</code> to <code>PATH</code>, so they do not conflict with an installed CMake. See the <a href="https://github.com/wefti/wefti/blob/main/packaging/README.md">package manager guide</a>.</p>
+      <p>These add <code>wefti</code>, <code>wefti-lsp</code>, and <code>wefti-verify</code> next to your CMake. See the <a href="https://github.com/wefti/wefti/blob/main/packaging/README.md">packaging guide</a>.</p>
       <h3>Homebrew</h3>
       <pre class="guide-code"><code>brew install wefti/tap/wefti</code></pre>
       <h3>Scoop</h3>
       <pre class="guide-code"><code>scoop bucket add wefti https://github.com/wefti/scoop-bucket
 scoop install wefti/wefti</code></pre>
       <h3>WinGet</h3>
-      <p>Use this command after <code>microsoft/winget-pkgs</code> accepts the package.</p>
+      <p>Works once <code>microsoft/winget-pkgs</code> accepts the package.</p>
       <pre class="guide-code"><code>winget install Wefti.Wefti</code></pre>
     </section>
 
     <section class="guide-section" id="nix">
       <h2>Nix flake</h2>
-      <p>The flake builds Wefti from source. The <code>wefti-dropin</code> package also adds <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code>.</p>
+      <p>Pick one. The flake builds from source, and <code>wefti-dropin</code> also adds the CMake aliases.</p>
       <pre class="guide-code"><code>nix profile install github:wefti/wefti
 nix profile install github:wefti/wefti#wefti-dropin</code></pre>
-      <p>Select one of the two commands.</p>
     </section>
 
     <section class="guide-section" id="binstall">
       <h2>cargo-binstall</h2>
       <pre class="guide-code"><code>cargo binstall --git https://github.com/wefti/wefti wefti-cli</code></pre>
-      <p class="guide-callout">This installs only the <code>wefti</code> executable. Before you configure a project, set <code>WEFTI_VENDORED_DATA_ROOT</code> to the <code>share/cmake-4.5</code> directory of a release archive.</p>
+      <p class="guide-callout">This installs only <code>wefti</code>. Set <code>WEFTI_VENDORED_DATA_ROOT</code> to the <code>share/cmake-4.5</code> directory of a release archive before you configure.</p>
     </section>
 
     <section class="guide-section" id="editors">
       <h2>VS Code and Zed extensions</h2>
-      <p>For VS Code, Cursor, or Windsurf, build and install the extension from the repository. In Cursor or Windsurf, replace <code>code</code> with the editor command.</p>
+      <p>In Cursor or Windsurf, replace <code>code</code> with the editor command.</p>
       <pre class="guide-code"><code>git clone https://github.com/wefti/wefti.git
 cd wefti/editors/vscode
 npm install
 npm run package
 code --install-extension wefti-0.3.0.vsix</code></pre>
-      <p>For Zed, run <code>zed: install dev extension</code> and select <code>editors/zed</code>. See <a href="./cmake-lsp.html">CMake LSP</a> for the language server features.</p>
+      <p>For Zed, run <code>zed: install dev extension</code> and select <code>editors/zed</code>.</p>
     </section>
 
     <section class="guide-section" id="source">
       <h2>Build from source</h2>
-      <p>On macOS or Linux, install Rust 1.99.1 with Rustup, Python 3, and a native build toolchain. Run the source installer from the release checkout.</p>
+      <p>Needs Rust 1.99.1, Python 3, and a native toolchain on macOS or Linux.</p>
       <pre class="guide-code"><code>git clone --branch v0.3.0 https://github.com/wefti/wefti.git
 cd wefti
 rustup toolchain install 1.99.1
@@ -285,18 +284,21 @@ scripts/install.sh --from-source</code></pre>
         <h2>Verify downloads</h2>
         <figure class="weaver weaver--verified" aria-hidden="true" style="--wd:0s" data-reveal><span class="weaver-body"><img class="mark-dark" src="./assets/mascots/weaver-verified-dark.png" alt="" width="512" height="439" loading="lazy" decoding="async"><img class="mark-light" src="./assets/mascots/weaver-verified-light.png" alt="" width="512" height="439" loading="lazy" decoding="async"></span><svg class="weaver-fx" viewBox="0 0 512 439" aria-hidden="true"><circle class="wfx-ring" cx="370" cy="244" r="62"/><circle class="wfx-ring" cx="370" cy="244" r="62" style="--d:1.4s"/><g transform="translate(472 128)"><path class="wfx-spark" style="--d:0.6s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g><g transform="translate(64 116)"><path class="wfx-spark" style="--d:1.9s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g></svg></figure>
       </div>
-      <p>Download the archive for your platform and <a href="https://github.com/wefti/wefti/releases/download/v0.3.0/SHA256SUMS.txt">SHA256SUMS.txt</a> from the same release. On Linux, use the listed checksum and check the GitHub build attestation with the GitHub CLI.</p>
+      <p>Download your archive and <a href="https://github.com/wefti/wefti/releases/download/v0.3.0/SHA256SUMS.txt">SHA256SUMS.txt</a> from the same release.</p>
       <pre class="guide-code"><code>file=wefti-0.3.0-x86_64-unknown-linux-gnu.tar.gz
 grep -F &quot;  $file&quot; SHA256SUMS.txt | sha256sum --check
 gh attestation verify &quot;$file&quot; --repo wefti/wefti</code></pre>
-      <p>On macOS, use <code>shasum -a 256 --check</code> in place of <code>sha256sum --check</code> and set <code>file</code> to the macOS archive. In PowerShell, compare the resulting hash against the entry for the ZIP in <code>SHA256SUMS.txt</code>.</p>
+      <p>On macOS, use <code>shasum -a 256 --check</code>. In PowerShell, compare the hash with <code>SHA256SUMS.txt</code>.</p>
       <pre class="guide-code"><code>Get-FileHash .\wefti-0.3.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 gh attestation verify .\wefti-0.3.0-x86_64-pc-windows-msvc.zip --repo wefti/wefti</code></pre>
     </section>
 
     <section class="guide-section" id="ci">
       <h2>GitHub Actions with a portable probe cache</h2>
-      <p>Save this workflow as <code>.github/workflows/wefti.yml</code> in an existing CMake project. Run it on a protected <code>main</code> branch. The first job exports the probe archive and its digest. The build job imports that artifact from the same run. Both jobs use the same runner image. The native <code>wefti</code> configure command uses the shared cache, and the <code>cmake</code> and <code>ctest</code> aliases keep the existing build and test commands.</p>
+      <p>Save as <code>.github/workflows/wefti.yml</code>. One job exports the probe cache, and the build job imports it.</p>
+      <p>Run it on a protected <code>main</code> branch, with the same runner image for both jobs.</p>
+      <details class="method">
+        <summary>Show the workflow</summary>
       <pre class="guide-code"><code>name: Build with wefti
 on:
   push:
@@ -355,7 +357,7 @@ jobs:
           wefti -S . -B build -G Ninja
           cmake --build build
           ctest --test-dir build --output-on-failure</code></pre>
-      <p>See the <a href="./faster-cmake.html">configure speed guide</a> for cache hit conditions and the <a href="./cmake-replacement.html">replacement guide</a> for side-by-side verification.</p>
+      </details>
     </section>
 
     <section id="faq" class="guide-section">
@@ -375,7 +377,7 @@ jobs:
       </details>
       <details class="faq-item">
         <summary>Which platforms have prebuilt Wefti binaries?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>From version 0.3.0, releases target six platforms: aarch64-apple-darwin, x86_64-apple-darwin, x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc, and aarch64-pc-windows-msvc.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>From version 0.3.0, releases cover macOS, Linux, and Windows, each on x86_64 and ARM64. The table on this page lists the six target triples.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How do I install the Wefti VS Code or Zed extension?</summary>
@@ -386,11 +388,11 @@ jobs:
 
     <section class="guide-section related-guides" aria-label="Related guides">
       <h2>Related guides</h2>
-      <div class="guide-cards">
-        <a class="card guide-card" href="./migrate-from-cmake.html"><h3>Migrate from CMake</h3><p>Switch without a rewrite of CMakeLists.txt.</p></a>
-        <a class="card guide-card" href="./cmake-ci-cache.html"><h3>Cache configure in CI</h3><p>Move the probe cache between runners and lock FetchContent.</p></a>
-        <a class="card guide-card" href="./cmake-lsp.html"><h3>CMake language server</h3><p>Set up wefti-lsp in your editor.</p></a>
-        <a class="card guide-card" href="./better-cmake.html"><h3>Better CMake</h3><p>Explain, lint, format, and graph your build.</p></a>
+      <div class="guide-links">
+        <a class="guide-link" href="./migrate-from-cmake.html"><span>Migrate from CMake</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./cmake-ci-cache.html"><span>Cache configure in CI</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./cmake-lsp.html"><span>CMake language server</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./better-cmake.html"><span>Better CMake</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
       </div>
     </section>
   </main>

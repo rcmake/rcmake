@@ -129,7 +129,7 @@
               "name": "Is Wefti faster than CMake 4.5.1?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Yes, in the measured workloads. Wefti v0.3.0 was faster in 40 / 40 workloads, with speedups of 1.09x to 39.81x on an Apple M1 with 16 GiB of memory. Your result depends on the project and toolchain."
+                "text": "Yes, in all 40 measured workloads, from 1.09x to 39.81x on an Apple M1 with 16 GiB of memory. Your result depends on the project and toolchain."
               }
             },
             {
@@ -137,7 +137,7 @@
               "name": "How fast is Wefti on LLVM, OpenCV, Qt, DuckDB, and Protobuf?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Cold, warm probe cache, and leaf edit speedups were: LLVM 1.19x, 1.70x, and 1.17x. OpenCV 1.91x, 4.38x, and 3.35x. Qt Base 1.15x, 1.51x, and 2.51x. DuckDB 1.60x, 2.29x, and 5.66x. Protobuf 1.09x, 1.88x, and 1.90x."
+                "text": "Cold, warm probe cache, and leaf edit speedups were 1.19x, 1.70x, and 1.17x on LLVM, 1.91x, 4.38x, and 3.35x on OpenCV, 1.15x, 1.51x, and 2.51x on Qt Base, 1.60x, 2.29x, and 5.66x on DuckDB, and 1.09x, 1.88x, and 1.90x on Protobuf."
               }
             },
             {
@@ -145,7 +145,7 @@
               "name": "How does Wefti memory usage compare to CMake?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Peak resident memory was lower with Wefti in 26 of the 40 workloads, equal in 3, and higher in 11. The largest peak was 320.44 MiB for Wefti and 391.27 MiB for CMake, both on LLVM. In the cold 500-target test, Wefti used more memory: 138.40 MiB against 115.20 MiB."
+                "text": "Wefti used less peak memory in 26 of the 40 workloads, the same in 3, and more in 11. The cold 500-target test used 138.40 MiB with Wefti and 115.20 MiB with CMake."
               }
             },
             {
@@ -153,7 +153,7 @@
               "name": "Why is the 500-target warm configure 39.81x faster?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "This test configures an unchanged 500-target build tree again. Wefti took 60.18 ms and CMake took 2395.64 ms. Version 0.3.0 added the Ninja generation skip to native mode, which applies when the recorded inputs are unchanged. The same workload measured 2.65x in v0.2.2. Do not expect this result after an edit."
+                "text": "Version 0.3.0 skips Ninja generation when the recorded inputs did not change, so a repeat configure of this tree took 60.18 ms against 2395.64 ms. Do not expect this result after an edit."
               }
             },
             {
@@ -161,7 +161,7 @@
               "name": "How do I reproduce the v0.3.0 benchmarks locally?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Check out commit a39be3aecae6 and set up the compiler, Ninja, and CMake 4.5.1 as the build write-up describes. Run source env/env.sh, build with scripts/stage.sh, then run scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants."
+                "text": "Check out commit a39be3aecae6, run source env/env.sh and scripts/stage.sh, then run scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants. The Methodology section lists the toolchain setup."
               }
             }
           ]
@@ -215,8 +215,12 @@
     </nav>
     <header class="guide-head">
       <h1>Wefti and CMake 4.5.1 benchmark results</h1>
-      <p>Wefti v0.3.0 ran faster than CMake 4.5.1 in all 40 measured workloads, with speedups of 1.09x to 39.81x. The highest result was for <code>configure 500 targets (warm)</code>. Across the five large C++ projects the geometric means were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Wefti v0.3.0 was faster than CMake 4.5.1 in all 40 measured workloads, from 1.09x to 39.81x, on an Apple M1 with 16 GiB of memory. Across five large C++ projects, the geometric means were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit. Results depend on the project, so measure your own build.</p></div>
+      <div class="stat-row">
+        <figure class="big-stat"><div class="big-num">40 / 40</div><figcaption class="big-cap">Workloads faster</figcaption></figure>
+        <figure class="big-stat"><div class="big-num">2.17x</div><figcaption class="big-cap">Large projects, warm cache</figcaption></figure>
+        <figure class="big-stat"><div class="big-num">39.81x</div><figcaption class="big-cap">Best case</figcaption></figure>
+      </div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Wefti v0.3.0 was faster than CMake 4.5.1 in all 40 measured workloads, from 1.09x to 39.81x.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -229,19 +233,10 @@
       <div class="chart" data-chart="workloads" data-test="bench-workloads-chart"></div>
     </section>
 
-    <section class="guide-section" id="method">
-      <h2>Method and source data</h2>
-      <p>The release benchmark ran on an Apple M1 with 16 GiB of memory against pinned CMake 4.5.1. The frozen wefti source commit is <a href="https://github.com/wefti/wefti/commit/a39be3aecae60012e22b669af79823b91d59eb87"><code>a39be3aecae6</code></a>. The evaluation and configure lanes used 5 measured runs per case. The large-project lane used 3. Configure runs used Ninja.</p>
-      <p>Speedup is the CMake median time divided by the wefti median time. The tables show median wall time in milliseconds and peak resident set size (RSS) in mebibytes. Values are shown to two decimal places. The largest reported peak across the large-project runs was 320.44 MiB for wefti and 391.27 MiB for CMake, both on LLVM.</p>
-      <p>The <a href="./data/latest.json">release scorecard JSON</a> contains the large-project results. The <a href="./data/benchmarks-0.3.0.json">evaluation and configure results JSON</a> contains the other rows, transcribed from the frozen benchmark receipts.</p>
-      <p>Set up the compiler, Ninja, and pinned CMake binary as described in the <a href="https://github.com/wefti/wefti/blob/a39be3aecae60012e22b669af79823b91d59eb87/docs/BUILD_WRITEUP.md">build and measurement write-up</a>. Run the benchmark lanes with <a href="https://github.com/wefti/wefti/blob/a39be3aecae60012e22b669af79823b91d59eb87/scripts/reproduce-scorecard.sh"><code>scripts/reproduce-scorecard.sh</code></a> from the frozen source checkout.</p>
-      <pre class="guide-code"><code>source env/env.sh
-scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants</code></pre>
-    </section>
 
     <section class="guide-section">
       <h2>Evaluation and tools</h2>
-      <p>These workloads cover script evaluation, archive and file commands, synthetic projects, and cold configure for zlib, fmt, and nlohmann/json.</p>
+      <p>Scripts, file commands, and cold configure of zlib, fmt, and nlohmann/json.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Evaluation and tools (bench-eval)">
       <table class="guide-table" id="bench-eval">
         <caption>Evaluation and tools (bench-eval)</caption>
@@ -274,7 +269,7 @@ scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane b
 
     <section class="guide-section">
       <h2>Probe cache and configure replay</h2>
-      <p>Warm-probe runs start from a new build tree. Leaf-edit runs change one directory script in an existing tree. In warm-fetch, wefti reads cached content with the origins hidden and CMake fetches with the origins visible.</p>
+      <p>Warm probe runs start a new tree, and leaf edits change one script.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Configure scenarios (bench-configure)">
       <table class="guide-table" id="bench-configure">
         <caption>Configure scenarios (bench-configure)</caption>
@@ -292,7 +287,7 @@ scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane b
 
     <section class="guide-section">
       <h2>Large C++ projects</h2>
-      <p>Cold runs start with a fresh build tree and an empty probe cache. Warm-probe runs start with a fresh tree and reuse the wefti probe cache. Leaf-edit runs measure reconfigure after a change to one <code>CMakeLists.txt</code> file.</p>
+      <p>Cold, warm probe cache, and one-file edit on five real projects.</p>
       <div class="chart chart-block" data-chart="giants" data-chart-section data-test="bench-giants-chart" hidden></div>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Large project configure runs (bench-giants)">
       <table class="guide-table" id="bench-giants">
@@ -317,46 +312,55 @@ scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane b
         </tbody>
       </table>
     </div>
-      <p>See <a href="./faster-cmake.html">how to reuse the probe cache</a> in your own build.</p>
     </section>
     <section class="guide-section chart-section" id="peers" data-chart-section hidden>
       <h2>Wefti and other build tools</h2>
       <div class="chart" data-chart="peers" data-test="bench-peers-chart"></div>
     </section>
 
+    <details class="guide-section method" id="method">
+      <summary>Methodology</summary>
+      <p>The release benchmark ran on an Apple M1 with 16 GiB of memory against pinned CMake 4.5.1. The frozen wefti source commit is <a href="https://github.com/wefti/wefti/commit/a39be3aecae60012e22b669af79823b91d59eb87"><code>a39be3aecae6</code></a>. The evaluation and configure lanes used 5 measured runs per case. The large-project lane used 3. Configure runs used Ninja. In warm-fetch runs, wefti reads cached content with the origins hidden and CMake fetches with the origins visible.</p>
+      <p>Speedup is the CMake median time divided by the wefti median time. The tables show median wall time in milliseconds and peak resident set size (RSS) in mebibytes. Values are shown to two decimal places. The largest reported peak across the large-project runs was 320.44 MiB for wefti and 391.27 MiB for CMake, both on LLVM.</p>
+      <p>The <a href="./data/latest.json">release scorecard JSON</a> contains the large-project results. The <a href="./data/benchmarks-0.3.0.json">evaluation and configure results JSON</a> contains the other rows, transcribed from the frozen benchmark receipts.</p>
+      <p>Set up the compiler, Ninja, and pinned CMake binary as described in the <a href="https://github.com/wefti/wefti/blob/a39be3aecae60012e22b669af79823b91d59eb87/docs/BUILD_WRITEUP.md">build and measurement write-up</a>. Run the benchmark lanes with <a href="https://github.com/wefti/wefti/blob/a39be3aecae60012e22b669af79823b91d59eb87/scripts/reproduce-scorecard.sh"><code>scripts/reproduce-scorecard.sh</code></a> from the frozen source checkout.</p>
+      <pre class="guide-code"><code>source env/env.sh
+scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants</code></pre>
+    </details>
+
     <section id="faq" class="guide-section">
       <h2>Frequently asked questions</h2>
       <div class="faq-list">
       <details class="faq-item">
         <summary>Is Wefti faster than CMake 4.5.1?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Yes, in the measured workloads. Wefti v0.3.0 was faster in 40 / 40 workloads, with speedups of 1.09x to 39.81x on an Apple M1 with 16 GiB of memory. Your result depends on the project and toolchain.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes, in all 40 measured workloads, from 1.09x to 39.81x on an Apple M1 with 16 GiB of memory. Your result depends on the project and toolchain.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How fast is Wefti on LLVM, OpenCV, Qt, DuckDB, and Protobuf?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Cold, warm probe cache, and leaf edit speedups were: LLVM 1.19x, 1.70x, and 1.17x. OpenCV 1.91x, 4.38x, and 3.35x. Qt Base 1.15x, 1.51x, and 2.51x. DuckDB 1.60x, 2.29x, and 5.66x. Protobuf 1.09x, 1.88x, and 1.90x.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Cold, warm probe cache, and leaf edit speedups were 1.19x, 1.70x, and 1.17x on LLVM, 1.91x, 4.38x, and 3.35x on OpenCV, 1.15x, 1.51x, and 2.51x on Qt Base, 1.60x, 2.29x, and 5.66x on DuckDB, and 1.09x, 1.88x, and 1.90x on Protobuf.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How does Wefti memory usage compare to CMake?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Peak resident memory was lower with Wefti in 26 of the 40 workloads, equal in 3, and higher in 11. The largest peak was 320.44 MiB for Wefti and 391.27 MiB for CMake, both on LLVM. In the cold 500-target test, Wefti used more memory: 138.40 MiB against 115.20 MiB.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Wefti used less peak memory in 26 of the 40 workloads, the same in 3, and more in 11. The cold 500-target test used 138.40 MiB with Wefti and 115.20 MiB with CMake.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Why is the 500-target warm configure 39.81x faster?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>This test configures an unchanged 500-target build tree again. Wefti took 60.18 ms and CMake took 2395.64 ms. Version 0.3.0 added the Ninja generation skip to native mode, which applies when the recorded inputs are unchanged. The same workload measured 2.65x in v0.2.2. Do not expect this result after an edit.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Version 0.3.0 skips Ninja generation when the recorded inputs did not change, so a repeat configure of this tree took 60.18 ms against 2395.64 ms. Do not expect this result after an edit.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How do I reproduce the v0.3.0 benchmarks locally?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Check out commit <code>a39be3aecae6</code> and set up the compiler, Ninja, and CMake 4.5.1 as the build write-up describes. Run <code>source env/env.sh</code>, build with <code>scripts/stage.sh</code>, then run <code>scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants</code>.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Check out commit <code>a39be3aecae6</code>, run <code>source env/env.sh</code> and <code>scripts/stage.sh</code>, then run <code>scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants</code>. The Methodology section lists the toolchain setup.</p></div></div>
       </details>
       </div>
     </section>
 
     <section class="guide-section related-guides" aria-label="Related guides">
       <h2>Related guides</h2>
-      <div class="guide-cards">
-        <a class="card guide-card" href="./faster-cmake.html"><h3>Faster CMake</h3><p>Reuse compiler checks in local builds and CI.</p></a>
-        <a class="card guide-card" href="./cmake-ci-cache.html"><h3>Cache configure in CI</h3><p>Move the probe cache between runners and lock FetchContent.</p></a>
-        <a class="card guide-card" href="./dashboard.html"><h3>Compatibility report</h3><p>Test results against CMake 4.5.1.</p></a>
-        <a class="card guide-card" href="./migrate-from-cmake.html"><h3>Migrate from CMake</h3><p>Switch without a rewrite of CMakeLists.txt.</p></a>
+      <div class="guide-links">
+        <a class="guide-link" href="./faster-cmake.html"><span>Faster CMake</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./cmake-ci-cache.html"><span>Cache configure in CI</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./dashboard.html"><span>Compatibility report</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./migrate-from-cmake.html"><span>Migrate from CMake</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
       </div>
     </section>
   </main>

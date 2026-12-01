@@ -230,10 +230,7 @@
     </nav>
     <header class="guide-head">
       <h1>How to migrate from CMake to Wefti</h1>
-      <p>You can move a CMake project to Wefti without a change to <code>CMakeLists.txt</code>. Install Wefti beside CMake, compare the results on your own project, and switch only when the results match.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer">
-        <p>Install Wefti beside your existing <code>cmake</code>, then run <code>wefti verify --oracle /path/to/cmake-4.5.1 -- -S . -G Ninja</code> to compare configure results on your own project. Your <code>CMakeLists.txt</code> files stay unchanged. In v0.3.0, Wefti matched CMake 4.5.1 on 27,953 / 27,953 RunCMake cases, 1,535 / 1,535 vcpkg ports, and 10 / 10 large projects.</p>
-      </div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Install Wefti beside CMake, run <code>wefti verify</code> on your project, and switch when the results match.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -243,69 +240,76 @@
         <h2>What stays the same</h2>
         <figure class="weaver weaver--dropin" aria-hidden="true" style="--wd:0s" data-reveal><span class="weaver-body"><img class="mark-dark" src="./assets/mascots/weaver-dropin-dark.png" alt="" width="417" height="512" loading="lazy" decoding="async"><img class="mark-light" src="./assets/mascots/weaver-dropin-light.png" alt="" width="417" height="512" loading="lazy" decoding="async"></span><svg class="weaver-fx" viewBox="0 0 417 512" aria-hidden="true"><ellipse class="wfx-shadow" cx="208" cy="502" rx="186" ry="12"/><g transform="translate(58 74)"><path class="wfx-spark" style="--d:0.3s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g><g transform="translate(398 120)"><path class="wfx-spark" style="--d:1.5s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g><g transform="translate(372 238)"><path class="wfx-spark" style="--d:2.4s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g></svg></figure>
       </div>
-      <p>Your project files stay the same. Wefti reads <code>CMakeLists.txt</code>, CMake Presets schema v13, toolchain files, <code>-C</code> initial cache scripts, and <code>CMakeCache.txt</code>, and it bundles the CMake 4.5.1 <code>Modules/</code> directory. It generates build files for Ninja and Ninja Multi-Config on all three OSes, Unix Makefiles on macOS and Linux, Xcode on macOS, and NMake Makefiles, Visual Studio 17 2022, and Visual Studio 18 2026 on Windows.</p>
+      <ul class="lang-pills" aria-label="What stays the same">
+        <li><code>CMakeLists.txt</code></li>
+        <li>Presets v13</li>
+        <li>Toolchain files</li>
+        <li><code>-C</code> cache scripts</li>
+        <li><code>CMakeCache.txt</code></li>
+        <li>CMake 4.5.1 <code>Modules/</code></li>
+        <li>Your generator</li>
+      </ul>
     </section>
 
     <section class="guide-section" id="how-to">
       <h2>Migrate in five steps</h2>
-      <p>Each step can stop without a change to your project. Steps 1 to 3 keep your current CMake as the tool that builds.</p>
+      <p>Steps 1 to 3 keep CMake as your build tool.</p>
       <ol class="guide-steps">
-        <li><strong><a href="#install-side-by-side">Install Wefti beside CMake</a>.</strong> Install Wefti without the CMake aliases. Your system cmake stays first on PATH and does not change.</li>
-        <li><strong><a href="#verify-project">Verify your project</a>.</strong> Run wefti verify with a CMake 4.5.1 binary as the reference. It compares the File API codemodel, CMakeCache.txt, compile_commands.json, and Ninja dry-run output.</li>
-        <li><strong><a href="#audit-differences">Audit build tree differences</a>.</strong> Configure one build tree with CMake and one with Wefti, then run wefti diff-config to compare targets, compile, link, toolchain, packages, and cache.</li>
-        <li><strong><a href="#choose-mode">Choose native or compatibility mode</a>.</strong> Call wefti for native mode. Install with --alias-cmake or set WEFTI_ORACLE_MODE=1 for compatibility mode with CMake 4.5.1 flags, output, and exit codes.</li>
-        <li><strong><a href="#rollback">Keep a rollback path</a>.</strong> To go back, remove the install bin directory from PATH or run the installer with --uninstall, then configure a new build directory with CMake.</li>
+        <li><strong><a href="#install-side-by-side">Install Wefti beside CMake</a>.</strong> Skip the aliases, so your <code>cmake</code> does not change.</li>
+        <li><strong><a href="#verify-project">Verify your project</a>.</strong> Compare configure results with CMake 4.5.1.</li>
+        <li><strong><a href="#audit-differences">Audit build tree differences</a>.</strong> Diff targets, flags, links, and cache.</li>
+        <li><strong><a href="#choose-mode">Choose native or compatibility mode</a>.</strong> Use <code>wefti</code> for speed, or alias <code>cmake</code> for exact output.</li>
+        <li><strong><a href="#rollback">Keep a rollback path</a>.</strong> Remove Wefti from <code>PATH</code> or uninstall it.</li>
       </ol>
     </section>
 
     <section class="guide-section" id="install-side-by-side">
-      <h2>Step 1: Install Wefti beside CMake</h2>
-      <p>Run the installer without <code>--alias-cmake</code>. It puts <code>wefti</code>, <code>wefti-lsp</code>, and <code>wefti-verify</code> in <code>$HOME/.local/bin</code> by default and creates no <code>cmake</code> link, so your system <code>cmake</code> does not change.</p>
-<pre class="guide-code"><code>curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash
+      <h2>1. Install Wefti beside CMake</h2>
+      <p>Without <code>--alias-cmake</code>, your system <code>cmake</code> stays first on <code>PATH</code>.</p>
+<pre class="guide-code"><code>curl -fsSL https://wefti.github.io/wefti/install.sh | bash
 wefti --version
 cmake --version</code></pre>
-      <p>On Windows, run <code>irm https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.ps1 | iex</code>. The <a href="./install.html">installation guide</a> covers Homebrew, Scoop, Nix, and download verification.</p>
+      <p>On Windows, run <code>irm https://wefti.github.io/wefti/install.ps1 | iex</code>.</p>
     </section>
 
     <section class="guide-section" id="verify-project">
-      <h2>Step 2: Verify your project with wefti verify</h2>
-      <p>Run <code>wefti verify</code> with a CMake 4.5.1 binary as the reference. It copies your source tree to a private scratch directory, configures it with both tools, and compares the File API codemodel, <code>CMakeCache.txt</code>, <code>compile_commands.json</code>, and Ninja dry-run output. It never writes to your source or build directory.</p>
+      <h2>2. Verify your project</h2>
+      <p>It runs your project twice in a private copy and never writes to your tree.</p>
 <pre class="guide-code"><code>wefti verify --oracle /path/to/cmake-4.5.1 -- -S . -G Ninja
 wefti verify --json --oracle /path/to/cmake-4.5.1 -- -S . -G Ninja &gt; verify.json</code></pre>
-      <p>Exit code 0 means parity in all applicable sections. Exit code 1 means a difference. Exit code 2 means invalid input, a failure in both tools, or incomplete evidence. Your project code runs twice. The default timeout is 600 seconds, and <code>--timeout</code> changes it. A reference binary other than CMake 4.5.1 can report differences that come from its version.</p>
+      <p>Exit code 0 means parity, 1 means a difference, and 2 means incomplete evidence.</p>
     </section>
 
     <section class="guide-section" id="audit-differences">
-      <h2>Step 3: Audit differences with wefti diff-config</h2>
-      <p>Use <code>wefti diff-config</code> to compare two configured build trees. It reads build trees from <code>cmake</code> or <code>wefti</code> and never runs <code>cmake</code>. Run <code>--prepare</code> first so that both configures write a File API reply, which gives exact compile and link data.</p>
+      <h2>3. Audit build tree differences</h2>
+      <p>Run <code>--prepare</code> first so both trees record exact compile and link data.</p>
 <pre class="guide-code"><code>mkdir -p build-cmake build-wefti
 wefti diff-config --prepare build-cmake build-wefti
 cmake -S . -B build-cmake -G Ninja
 wefti -S . -B build-wefti -G Ninja
 wefti diff-config build-cmake build-wefti</code></pre>
-      <p>The report covers six sections: targets, compile, link, toolchain, packages, and cache. Use <code>--only compile</code> to limit sections and <code>--json</code> for a machine-readable report. Use <code>--save baseline.json build-cmake</code> to compare with a build tree on another machine. Exit code 0 means no difference, 1 means a difference, and 2 means incomplete evidence.</p>
+      <p>Exit codes match <code>wefti verify</code>. Add <code>--json</code> for a machine-readable report.</p>
     </section>
 
     <section class="guide-section" id="choose-mode">
-      <h2>Step 4: Choose native or compatibility mode</h2>
-      <p>Call <code>wefti</code> for native mode, or use the <code>cmake</code> name for compatibility mode. Both modes read the same project files.</p>
+      <h2>4. Choose native or compatibility mode</h2>
       <dl class="guide-choices">
-        <dt>Native mode (<code>wefti</code>)</dt><dd>Adds parallel compiler checks, the SHA-256 verified probe cache, incremental replay, the Ninja generation skip, drift checks, and subcommands such as <code>explain</code>, <code>lint</code>, <code>fmt</code>, and <code>doctor</code>.</dd>
-        <dt>Compatibility mode (<code>cmake</code>, <code>ctest</code>, <code>cpack</code>, <code>ccmake</code>)</dt><dd>Matches CMake 4.5.1 flags, output, diagnostics, and exit codes. Install with <code>--alias-cmake</code> (<code>-AliasCmake</code> on Windows), or set <code>WEFTI_ORACLE_MODE=1</code> for the <code>wefti</code> command.</dd>
+        <dt>Native mode (<code>wefti</code>)</dt><dd>Adds the probe cache, incremental replay, and tools such as <code>explain</code>, <code>lint</code>, and <code>fmt</code>.</dd>
+        <dt>Compatibility mode (<code>cmake</code>, <code>ctest</code>, <code>cpack</code>, <code>ccmake</code>)</dt><dd>Matches CMake 4.5.1 flags, output, and exit codes. Install with <code>--alias-cmake</code> or set <code>WEFTI_ORACLE_MODE=1</code>.</dd>
       </dl>
 <pre class="guide-code"><code>wefti --preset release
 wefti -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=&quot;$VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake&quot;
 WEFTI_ORACLE_MODE=1 wefti -S . -B build-make -G &quot;Unix Makefiles&quot;</code></pre>
-      <p>Incremental replay works with <code>vcpkg</code> toolchain files, configure presets, <code>-C</code> scripts, and <code>PreLoad.cmake</code>. A build-time regeneration of a native build directory keeps native mode. Use compatibility mode for scripts that parse CMake output or check exact exit codes. See <a href="./cmake-ci-cache.html">CI caching</a> to share the probe cache between runners.</p>
+      <p>Use compatibility mode for scripts that parse CMake output or exit codes.</p>
     </section>
 
     <section class="guide-section" id="rollback">
-      <h2>Step 5: Keep a rollback path</h2>
-      <p>To go back to CMake, remove the Wefti install bin directory from PATH, or uninstall Wefti. Your project files need no change. Configure a new build directory with CMake, or pass <code>--fresh</code>, so that no state from the other tool stays in the build tree.</p>
-<pre class="guide-code"><code>curl -fsSL https://raw.githubusercontent.com/wefti/wefti/main/scripts/install.sh | bash -s -- --uninstall
+      <h2>5. Keep a rollback path</h2>
+      <p>Your project files need no change. Configure a fresh build directory after you switch back.</p>
+<pre class="guide-code"><code>curl -fsSL https://wefti.github.io/wefti/install.sh | bash -s -- --uninstall
 cmake --version
 cmake --fresh -S . -B build -G Ninja</code></pre>
-      <p><code>--uninstall</code> removes <code>wefti</code>, <code>wefti-lsp</code>, <code>wefti-verify</code>, the links to <code>wefti</code>, and the bundled data from the install prefix. On Windows, run <code>install.ps1 -Uninstall</code>. Add <code>--prefix</code> (<code>-Prefix</code> on Windows) if you installed to a different directory.</p>
+      <p>On Windows, run <code>install.ps1 -Uninstall</code>. Add <code>--prefix</code> if you installed to another directory.</p>
     </section>
 
     <section class="guide-section" id="parity">
@@ -313,7 +317,7 @@ cmake --fresh -S . -B build -G Ninja</code></pre>
         <h2>Verified v0.3.0 parity and limits</h2>
         <figure class="weaver weaver--verified" aria-hidden="true" style="--wd:-2s" data-reveal><span class="weaver-body"><img class="mark-dark" src="./assets/mascots/weaver-verified-dark.png" alt="" width="512" height="439" loading="lazy" decoding="async"><img class="mark-light" src="./assets/mascots/weaver-verified-light.png" alt="" width="512" height="439" loading="lazy" decoding="async"></span><svg class="weaver-fx" viewBox="0 0 512 439" aria-hidden="true"><circle class="wfx-ring" cx="370" cy="244" r="62"/><circle class="wfx-ring" cx="370" cy="244" r="62" style="--d:1.4s"/><g transform="translate(472 128)"><path class="wfx-spark" style="--d:0.6s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g><g transform="translate(64 116)"><path class="wfx-spark" style="--d:1.9s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g></svg></figure>
       </div>
-      <p>Wefti v0.3.0 matched CMake 4.5.1 on all 27,953 RunCMake cases and on all scored vcpkg ports, large projects, and Conan scenarios. On unseen repositories, strict configure parity was lower, so run <code>wefti verify</code> on your own project first.</p>
+      <p>Strict parity on unseen repositories is lower, so run <code>wefti verify</code> first.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Wefti v0.3.0 parity with CMake 4.5.1">
       <table class="guide-table">
         <caption>Wefti v0.3.0 parity with CMake 4.5.1</caption>
@@ -328,7 +332,7 @@ cmake --fresh -S . -B build -G Ninja</code></pre>
         </tbody>
       </table>
     </div>
-      <p class="guide-callout">Wefti does not include <code>cmake-gui</code>. The terminal <code>ccmake</code> is included. Visual Studio 14 to 16 generators (2015 to 2019), legacy extra generators, and the MinGW and MSYS Makefile generators are not included. Keep upstream CMake for these workflows.</p>
+      <p class="guide-callout">Wefti leaves out <code>cmake-gui</code>, Visual Studio 2015 to 2019, legacy extra generators, and MinGW and MSYS Makefiles. Keep upstream CMake for those.</p>
     </section>
 
     <section id="faq" class="guide-section">
@@ -363,11 +367,11 @@ cmake --fresh -S . -B build -G Ninja</code></pre>
 
     <section class="guide-section related-guides" aria-label="Related guides">
       <h2>Related guides</h2>
-      <div class="guide-cards">
-        <a class="card guide-card" href="./cmake-replacement.html"><h3>Replace CMake</h3><p>What drop-in replacement means for Wefti.</p></a>
-        <a class="card guide-card" href="./cmake-ci-cache.html"><h3>Cache configure in CI</h3><p>Share verified compiler checks between runners.</p></a>
-        <a class="card guide-card" href="./faster-cmake.html"><h3>Speed up CMake configure</h3><p>Parallel checks, replay, and Ninja generation skip.</p></a>
-        <a class="card guide-card" href="./install.html"><h3>Install Wefti</h3><p>Install on macOS, Linux, or Windows.</p></a>
+      <div class="guide-links">
+        <a class="guide-link" href="./cmake-replacement.html"><span>Replace CMake</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./cmake-ci-cache.html"><span>Cache configure in CI</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./faster-cmake.html"><span>Speed up CMake configure</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
+        <a class="guide-link" href="./install.html"><span>Install Wefti</span><svg class="i" viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M11 5l5 5-5 5"/></svg></a>
       </div>
     </section>
   </main>
