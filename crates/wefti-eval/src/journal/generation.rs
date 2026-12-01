@@ -1,7 +1,7 @@
 //! Domain digests of the final configure state for a generation skip (F0).
 //!
 //! After a configure, [`Interp::compute_generation_digests`] digests the state that
-//! the generator reads, split in four domains. The unit archive keeps the digests of
+//! the generator reads, split in five domains. The unit archive keeps the digests of
 //! the configure that it describes. A later configure compares its digests with
 //! them in [`Interp::can_skip_generation`].
 
@@ -49,9 +49,13 @@ const DIRECT_LINK_PROPERTIES: [&[u8]; 2] = [
 /// Domain-split digests of the final configure state for F0 generation skip.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GenerationDomainDigests {
-    /// Targets, directories, global properties (without the `file(GENERATE)`
-    /// ledger), source properties, tests, installs, exports, custom commands.
+    /// Targets, directories (without their listfiles), global properties (without
+    /// the `file(GENERATE)` ledger), source properties, tests, installs, exports,
+    /// custom commands.
     pub build: [u8; 32],
+    /// The listfiles of each directory: the inputs of the rule that runs the
+    /// configure again (`RERUN_CMAKE`) and of the File API `cmakeFiles` reply.
+    pub rerun: [u8; 32],
     /// Generator name, platform, toolset, configurations, toolchain cache entries,
     /// File API query set, and the Wefti executable.
     pub generator: [u8; 32],
@@ -77,6 +81,7 @@ pub struct GenerationDomainDigests {
 impl GenerationDomainDigests {
     pub(super) fn write(&self, out: &mut Writer) {
         out.digest(&self.build);
+        out.digest(&self.rerun);
         out.digest(&self.generator);
         out.digest(&self.cache);
         out.digest(&self.filegen);
@@ -88,6 +93,7 @@ impl GenerationDomainDigests {
     pub(super) fn read(input: &mut Reader<'_>) -> Result<Self, ArchiveError> {
         Ok(Self {
             build: input.digest()?,
+            rerun: input.digest()?,
             generator: input.digest()?,
             cache: input.digest()?,
             filegen: input.digest()?,
@@ -215,7 +221,7 @@ fn hash_directory(hash: &mut JournalHasher, project: &ProjectModel, id: DirId, d
         source_props,
         generated_sources,
         exclude_from_all,
-        listfiles,
+        listfiles: _,
         final_policies,
         targets,
         local_targets,
@@ -248,7 +254,6 @@ fn hash_directory(hash: &mut JournalHasher, project: &ProjectModel, id: DirId, d
     }
     hash_strings(hash, 13, generated_sources.iter());
     hash.bool(14, *exclude_from_all);
-    hash_strings(hash, 15, listfiles.iter());
     match final_policies {
         None => hash.u8(16, 0),
         Some(policies) => hash.field(16, &pack_policies(policies)),
@@ -380,6 +385,16 @@ fn hash_install(hash: &mut JournalHasher, rule: &InstallRule) {
     hash.backtrace(35, backtrace);
     hash.debug_stream(35, kind);
     hash.debug_stream(35, options);
+}
+
+/// Digest of the listfiles of each directory, in directory order.
+pub(super) fn rerun_digest(project: &ProjectModel) -> [u8; 32] {
+    let mut hash = JournalHasher::new(b"f0-rerun");
+    for (id, dir) in project.dirs() {
+        hash.usize(1, id.index());
+        hash_strings(&mut hash, 2, dir.listfiles.iter());
+    }
+    *hash.finish().as_bytes()
 }
 
 pub(super) fn build_digest(project: &ProjectModel) -> [u8; 32] {
@@ -711,6 +726,7 @@ impl Interp {
         let inputs = hash_filegen_inputs(project, Some(host), &mut filegen);
         GenerationDomainDigests {
             build: build_digest(project),
+            rerun: rerun_digest(project),
             generator: *generator.finish().as_bytes(),
             cache: cache_digest(project, |_| true),
             filegen: *filegen.finish().as_bytes(),
@@ -735,7 +751,7 @@ impl Interp {
     /// incremental configure that succeeded with a unit archive, the archive of the
     /// previous configure held generation digests, setup allowed replay, no shadow
     /// check failed, the generator digest holds the whole File API query set, and the
-    /// build, generator, and cache domains equal the previous ones. A changed cache
+    /// build, rerun, generator, and cache domains equal the previous ones. A changed cache
     /// gives [`GenerationSkipDecision::Full`], because the File API cache reply and
     /// the generate-time cache reads depend on it. `FileGenerateOnly` also needs that
     /// no `file(GENERATE)` request references a target generator expression.
@@ -753,6 +769,7 @@ impl Interp {
         let current = self.compute_generation_digests();
         if current.generator_volatile
             || previous.build != current.build
+            || previous.rerun != current.rerun
             || previous.generator != current.generator
             || previous.cache != current.cache
         {

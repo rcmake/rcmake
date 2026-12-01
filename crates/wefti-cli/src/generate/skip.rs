@@ -13,6 +13,12 @@
 //! It then writes the recorded text again and refreshes the manifest times for the
 //! Ninja rerun rule ([`wefti_gen_ninja::refresh_after_skip`]).
 //!
+//! When only the `rerun` domain changed (the directory listfiles), a
+//! single-configuration Ninja build writes the inputs of its rerun edge again
+//! ([`wefti_gen_ninja::rewrite_rerun_inputs`]) with the bytes of a full generation,
+//! and skips the rest of the generation. An active File API query falls back to a
+//! full generation, because the `cmakeFiles` reply lists the listfiles.
+//!
 //! The file is removed before each full generation. It is written only after the
 //! generation completes and `CMakeCache.txt` is saved, so a failed generation leaves
 //! no file.
@@ -24,7 +30,7 @@ use wefti_eval::Interp;
 use wefti_eval::journal::{GenerationDomainDigests, MAX_FILEGEN_REQUESTS};
 use wefti_gen_ninja::RerunManifestInfo;
 use wefti_genex::ConfigId;
-use wefti_host::{Host, ReadRange, WriteMode, path};
+use wefti_host::{Host, ReadRange, Stream, WriteMode, path};
 use wefti_model::{GeneratorKind, ProjectModel};
 use wefti_resolve::file_sets::file_generate_policy;
 
@@ -66,8 +72,10 @@ impl Gate {
     /// configure without incremental evaluation prevent the skip. A full generation
     /// still records a sidecar for the next configure, because these conditions do
     /// not change the generated files. The compatible persona, the oracle mode, the
-    /// Ninja fragment cache (`WEFTI_INCREMENTAL_NINJA=1` and
-    /// `WEFTI_VERIFY_INCREMENTAL_GEN=1`), and instrumentation queries prevent both.
+    /// verification of the Ninja fragment cache (`WEFTI_VERIFY_INCREMENTAL_GEN=1`,
+    /// which must render each step), and instrumentation queries prevent both. The
+    /// fragment cache itself does not: its file is a hint below `CMakeFiles/wefti`,
+    /// which the observer ignores.
     pub(crate) fn new(
         host: &dyn Host,
         opts: &Options,
@@ -80,8 +88,6 @@ impl Gate {
             Some("persona")
         } else if crate::persona::oracle_mode(host) {
             Some("oracle-mode")
-        } else if env_is(b"WEFTI_INCREMENTAL_NINJA", b"1") {
-            Some("incremental-ninja")
         } else if env_is(b"WEFTI_VERIFY_INCREMENTAL_GEN", b"1") {
             Some("verify-incremental")
         } else if instrumented {
@@ -117,6 +123,28 @@ impl Gate {
     }
 }
 
+/// The kind of a skipped generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SkipKind {
+    /// No file changed.
+    All,
+    /// Only isolated `file(GENERATE)` outputs changed.
+    FilegenOnly,
+    /// Only the inputs of the rule that runs the configure again changed.
+    RerunOnly,
+}
+
+impl SkipKind {
+    /// The name of the decision in the configure receipt.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "skip",
+            Self::FilegenOnly => "filegen-only",
+            Self::RerunOnly => "rerun-only",
+        }
+    }
+}
+
 /// What the generation step does.
 pub(crate) enum Plan {
     /// Run the full generation. Record no sidecar.
@@ -140,9 +168,11 @@ pub(crate) struct Recording {
 }
 
 /// A sidecar whose digests and stamps match the current state (or differ only in
-/// isolated `file(GENERATE ... CONTENT ...)` requests).
+/// isolated `file(GENERATE ... CONTENT ...)` requests, or only in the listfiles).
 pub(crate) struct Candidate {
     sidecar: Sidecar,
+    /// Only the `rerun` domain changed: write the rerun edge inputs again.
+    rerun_only: bool,
     new_digests: GenerationDomainDigests,
     new_filegen_requests: Vec<FilegenRequestRecord>,
     changed_filegen: Vec<usize>,
@@ -224,6 +254,7 @@ fn decide(
     let trusted = TrustedQueries::new(interp.cx().project(), host, bin);
     match matching_sidecar(host, bin, &recording, &trusted) {
         Ok((sidecar, changed_filegen)) => Ok(Box::new(Candidate {
+            rerun_only: sidecar.digests.rerun != recording.digests.rerun,
             sidecar,
             new_digests: recording.digests,
             new_filegen_requests: recording.filegen_requests,
@@ -476,8 +507,15 @@ fn matching_sidecar(
             return Err(domain);
         }
     }
+    if old.rerun != new.rerun {
+        rerun_only_allowed(host, bin, &sidecar, recording)?;
+    }
     let changed_filegen = if old.filegen == new.filegen {
-        if old != new {
+        let same_rerun = GenerationDomainDigests {
+            rerun: new.rerun,
+            ..old.clone()
+        };
+        if same_rerun != *new {
             return Err("digests");
         }
         Vec::new()
@@ -510,6 +548,114 @@ fn matching_sidecar(
     Ok((sidecar, changed_filegen))
 }
 
+/// Return why a change of only the `rerun` domain needs a full generation, if it
+/// does: another generator than single-configuration Ninja, a sidecar without the
+/// rerun list data, a `file(GENERATE)` change in the same configure, or an active
+/// File API query (the `cmakeFiles` reply lists the listfiles).
+fn rerun_only_allowed(
+    host: &dyn Host,
+    bin: &Path,
+    sidecar: &Sidecar,
+    recording: &Recording,
+) -> Result<(), &'static str> {
+    if sidecar.generator != GeneratorKind::Ninja || recording.generator != GeneratorKind::Ninja {
+        return Err("digests-rerun");
+    }
+    if sidecar.rerun_patch.is_none() {
+        return Err("digests-rerun");
+    }
+    if sidecar.digests.filegen != recording.digests.filegen {
+        return Err("digests-rerun");
+    }
+    if host
+        .read_dir(&bin.join(QUERY_DIR))
+        .is_ok_and(|entries| !entries.is_empty())
+    {
+        return Err("digests-rerun-fileapi");
+    }
+    Ok(())
+}
+
+/// The File API query directory, relative to the build directory.
+const QUERY_DIR: &str = ".cmake/api/v1/query";
+
+/// Return the listfile list of a generation (`GenerationResult::metadata.listfiles`)
+/// from the directory listfiles of `model` and the configure inputs of the build
+/// graph, with the steps of the resolver: the directory listfiles in order without
+/// repeats, without the missing ones when one exists, and then each configure input
+/// that the list does not hold.
+pub(crate) fn rerun_listfiles(
+    model: &ProjectModel,
+    host: &dyn Host,
+    configure_inputs: &[wefti_base::BString],
+) -> Vec<wefti_base::BString> {
+    let mut seen = std::collections::HashSet::new();
+    let mut listfiles: Vec<wefti_base::BString> = model
+        .dirs()
+        .flat_map(|(_, dir)| dir.listfiles.iter())
+        .filter(|file| seen.insert((*file).clone()))
+        .cloned()
+        .collect();
+    let root = path::to_native(&model.dir(wefti_model::DirId::ROOT).source_dir);
+    let exists = |file: &wefti_base::BString| {
+        let native = path::to_native(file);
+        let full = if native.is_absolute() {
+            native
+        } else {
+            root.join(native)
+        };
+        host.metadata(&full, wefti_host::Follow::Yes).is_ok()
+    };
+    if listfiles.iter().any(exists) {
+        listfiles.retain(exists);
+    }
+    let mut held: std::collections::HashSet<wefti_base::BString> =
+        listfiles.iter().cloned().collect();
+    for input in configure_inputs {
+        if held.insert(input.clone()) {
+            listfiles.push(input.clone());
+        }
+    }
+    listfiles
+}
+
+/// Write the rerun edge inputs again for a skip where only the listfiles changed,
+/// and stamp the entry kind of each new listfile: the edge and the time refresh
+/// depend on it.
+fn apply_rerun_only(
+    interp: &mut Interp,
+    host: &dyn Host,
+    bin: &Path,
+    sidecar: &mut Sidecar,
+) -> Result<(), &'static str> {
+    let patch = sidecar.rerun_patch.as_deref().ok_or("rerun-patch")?;
+    let (listfiles, root) = {
+        let mut cx = interp.cx();
+        let model: &ProjectModel = cx.project();
+        (
+            rerun_listfiles(model, host, patch),
+            path::to_native(&model.dir(wefti_model::DirId::ROOT).source_dir),
+        )
+    };
+    sidecar.rerun = wefti_gen_ninja::rewrite_rerun_inputs(host, bin, &sidecar.rerun, &listfiles)?;
+    for file in &listfiles {
+        let native = path::to_native(file);
+        let files = if native.is_absolute() {
+            vec![native]
+        } else {
+            vec![root.join(&native), bin.join(&native)]
+        };
+        for file in files {
+            let probe = Probe::Kind(file, true);
+            if !sidecar.stamps.iter().any(|(old, _)| *old == probe) {
+                let stamp = observe(host, &probe);
+                sidecar.stamps.push((probe, stamp));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Complete a skipped generation: update any isolated changed `file(GENERATE)`
 /// outputs, save the cache, refresh the manifest times for the Ninja rerun rule,
 /// update the sidecar, and write the recorded output again.
@@ -525,9 +671,10 @@ pub(crate) fn apply(
     bin: &Path,
     configs: &[ConfigId],
     candidate: Candidate,
-) -> Result<(), Box<Recording>> {
+) -> Result<SkipKind, Box<Recording>> {
     let Candidate {
         mut sidecar,
+        rerun_only,
         new_digests,
         new_filegen_requests,
         changed_filegen,
@@ -602,24 +749,60 @@ pub(crate) fn apply(
             sidecar.presentation,
         ));
     }
-    if wefti_gen_ninja::refresh_after_skip(host, bin, &sidecar.rerun).is_err() {
+    if rerun_only {
+        if let Err(reason) = apply_rerun_only(interp, host, bin, &mut sidecar) {
+            return Err(refused(
+                reason,
+                sidecar.generator,
+                new_digests,
+                new_filegen_requests,
+                sidecar.presentation,
+            ));
+        }
+        sidecar.digests = new_digests.clone();
+    }
+    if let Err(reason) = finish_skip(host, bin, &mut sidecar, &updated_filegen_outputs) {
         return Err(refused(
-            "refresh",
+            reason,
             sidecar.generator,
             new_digests,
             new_filegen_requests,
             sidecar.presentation,
         ));
     }
+    for (stream, text) in &sidecar.output {
+        host.write_out(*stream, text);
+    }
+    measure_kind(host, bin, measured, rerun_only);
+    Ok(if rerun_only {
+        SkipKind::RerunOnly
+    } else if changed_filegen.is_empty() {
+        SkipKind::All
+    } else {
+        SkipKind::FilegenOnly
+    })
+}
+
+/// Complete a skip after the generated files are current: refresh the manifest
+/// times for the Ninja rerun rule, write the File API reply index again, stamp the
+/// files that changed again, and write the sidecar. `updated` names the
+/// `file(GENERATE)` outputs that the skip wrote.
+///
+/// # Errors
+///
+/// Return the reason when the manifest times or the reply index cannot be updated.
+fn finish_skip(
+    host: &dyn Host,
+    bin: &Path,
+    sidecar: &mut Sidecar,
+    updated: &[PathBuf],
+) -> Result<(), &'static str> {
+    if wefti_gen_ninja::refresh_after_skip(host, bin, &sidecar.rerun).is_err() {
+        return Err("refresh");
+    }
     let reply_dir = bin.join(REPLY_DIR);
-    if republish_reply_index(host, &reply_dir, &mut sidecar).is_none() {
-        return Err(refused(
-            "reply-index",
-            sidecar.generator,
-            new_digests,
-            new_filegen_requests,
-            sidecar.presentation,
-        ));
+    if republish_reply_index(host, &reply_dir, sidecar).is_none() {
+        return Err("reply-index");
     }
     // The refresh can change the manifest times, isolated `file(GENERATE)` updates
     // rewrite their output files, and a new reply index replaces the old one. Stamp
@@ -635,7 +818,7 @@ pub(crate) fn apply(
             Probe::File(file) => {
                 manifests.contains(file)
                     || file.parent() == Some(&reply_dir)
-                    || updated_filegen_outputs.contains(file)
+                    || updated.contains(file)
             }
             Probe::Kind(file, _) => file.parent() == Some(&reply_dir),
             Probe::Listing(dir) => *dir == reply_dir,
@@ -645,14 +828,94 @@ pub(crate) fn apply(
             *stamp = observe(host, probe);
         }
     }
-    if !write_sidecar(host, bin, &sidecar) {
+    if !write_sidecar(host, bin, sidecar) {
         invalidate(host, bin);
     }
-    for (stream, text) in &sidecar.output {
-        host.write_out(*stream, text);
+    Ok(())
+}
+
+/// Verify the sidecar for a no-op configure (R0). The no-op record of the previous
+/// configure gave `digests`, the digests of the final configure state, and this
+/// configure does not evaluate the listfiles.
+///
+/// The sidecar must hold the same digests, the same presentation settings, and
+/// stamps that all hold. The programs that the skip may run come from the cache,
+/// because no listfile code ran.
+///
+/// # Errors
+///
+/// Return the reason that the generation cannot be skipped.
+pub(crate) fn noop_candidate(
+    interp: &mut Interp,
+    host: &dyn Host,
+    bin: &Path,
+    source: &Path,
+    digests: &GenerationDomainDigests,
+    gate: Gate,
+) -> Result<Box<Candidate>, &'static str> {
+    if let Some(reason) = gate.blocked {
+        return Err(reason);
+    }
+    let Some(generator) = interp.cx().project().generator else {
+        return Err("generator");
+    };
+    if !matches!(
+        generator,
+        GeneratorKind::Ninja | GeneratorKind::NinjaMultiConfig
+    ) {
+        return Err("generator");
+    }
+    if digests.generator_volatile || digests.filegen_volatile {
+        return Err("volatile");
+    }
+    let recording = Recording {
+        generator,
+        digests: digests.clone(),
+        filegen_requests: Vec::new(),
+        presentation: presentation_key(interp),
+        reason: "",
+        measure: gate.measure,
+    };
+    let trusted = TrustedQueries::from_cache(interp.cx().cache(), host, bin, source);
+    let (sidecar, changed_filegen) = matching_sidecar(host, bin, &recording, &trusted)?;
+    if !changed_filegen.is_empty() || sidecar.digests != recording.digests {
+        return Err("digests");
+    }
+    Ok(Box::new(Candidate {
+        sidecar,
+        rerun_only: false,
+        new_digests: recording.digests,
+        new_filegen_requests: Vec::new(),
+        changed_filegen,
+        measure: gate.measure,
+    }))
+}
+
+/// Complete the skipped generation of a no-op configure (R0), as [`apply`] does
+/// without the cache save: the no-op check found the saved cache current. Return
+/// the text that the recorded generation wrote, for the caller to write after the
+/// configure text.
+///
+/// # Errors
+///
+/// Return the reason when the skip cannot complete. The sidecar is then removed.
+pub(crate) fn apply_noop(
+    host: &dyn Host,
+    bin: &Path,
+    candidate: Box<Candidate>,
+) -> Result<Vec<(Stream, Vec<u8>)>, &'static str> {
+    let Candidate {
+        mut sidecar,
+        measure: measured,
+        ..
+    } = *candidate;
+    if let Err(reason) = finish_skip(host, bin, &mut sidecar, &[]) {
+        invalidate(host, bin);
+        measure(host, bin, measured, Some(reason));
+        return Err(reason);
     }
     measure(host, bin, measured, None);
-    Ok(())
+    Ok(sidecar.output)
 }
 
 impl Recording {
@@ -664,6 +927,7 @@ impl Recording {
         bin: &Path,
         observer: Observer<'_>,
         rerun: Option<RerunManifestInfo>,
+        rerun_patch: Option<Vec<wefti_base::BString>>,
         filegen_outputs: Vec<(usize, PathBuf)>,
     ) -> Option<Box<Pending>> {
         let log = observer.into_log();
@@ -709,6 +973,7 @@ impl Recording {
                 filegen_requests: self.filegen_requests,
                 presentation: self.presentation,
                 rerun,
+                rerun_patch,
                 stamps: Vec::new(),
                 output: log.output,
             },
@@ -920,6 +1185,20 @@ fn measure(host: &dyn Host, bin: &Path, enabled: bool, full_reason: Option<&str>
         host,
         bin,
         &format!("{{\"version\":1,\"f0_decision\":\"{decision}\",\"f0_reason\":{reason}}}\n"),
+    );
+}
+
+/// Write the measurement report of a skip: `"skip"`, or `"rerun-only"` for a skip
+/// that wrote the rerun edge inputs again.
+fn measure_kind(host: &dyn Host, bin: &Path, enabled: bool, rerun_only: bool) {
+    if !enabled || !rerun_only {
+        measure(host, bin, enabled, None);
+        return;
+    }
+    write_measure(
+        host,
+        bin,
+        "{\"version\":1,\"f0_decision\":\"rerun-only\",\"f0_reason\":null}\n",
     );
 }
 

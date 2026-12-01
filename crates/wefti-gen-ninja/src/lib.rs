@@ -29,7 +29,7 @@ mod syntax;
 
 pub use build::build_commands;
 pub use fragment_cache::{IncrementalInput, IncrementalOptions, IncrementalReport};
-pub use rerun::{RerunManifestInfo, refresh_after_skip};
+pub use rerun::{RerunManifestInfo, refresh_after_skip, rewrite_rerun_inputs};
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -327,13 +327,17 @@ fn generate_single_with(
     let regenerate = configure_command(result, build_dir, &programs.cmake, &commands, true);
     let custom_inputs = graph.single_custom_inputs();
     let mut report = IncrementalReport::default();
+    // The cache file is a hint: its reads and writes go to the cache host.
+    let cache_host = incremental
+        .and_then(|options| options.cache_host)
+        .unwrap_or(host);
     let session = match incremental.map(|options| options.input) {
         Some(IncrementalInput::Enabled(keys)) => match fragment_cache::Session::prepare(
             &graph,
             input,
             result,
             model,
-            host,
+            (host, cache_host),
             build_dir,
             (&programs.cmake, &module_flag, exports.is_empty()),
             &custom_inputs,
@@ -342,13 +346,13 @@ fn generate_single_with(
             Ok(session) => Some((session, keys)),
             Err(reason) => {
                 report.fallback = Some(reason);
-                fragment_cache::remove_cache(host, build_dir);
+                fragment_cache::remove_cache(cache_host, build_dir);
                 None
             }
         },
         Some(IncrementalInput::Disabled(reason)) => {
             report.fallback = Some(reason);
-            fragment_cache::remove_cache(host, build_dir);
+            fragment_cache::remove_cache(cache_host, build_dir);
             None
         }
         None => None,
@@ -432,12 +436,12 @@ fn generate_single_with(
             if let Err(error) = fragment_cache::compare(&written, &full.0) {
                 // Keep a correct manifest and drop the cache that gave the wrong text.
                 write_always(host, &manifest, &full.0)?;
-                fragment_cache::remove_cache(host, build_dir);
+                fragment_cache::remove_cache(cache_host, build_dir);
                 return Err(error);
             }
             report.verified = true;
         }
-        report.cache_written = session.write(host, build_dir, cache);
+        report.cache_written = session.write(cache_host, build_dir, cache);
     }
     drop(step_cache);
     let written = [graph.node(b"build.ninja")];

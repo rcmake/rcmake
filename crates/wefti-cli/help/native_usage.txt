@@ -9,6 +9,10 @@ wefti extensions
                 [--eval-property <prop>] [--json]
   wefti explain --targets [-B <build-dir>] [-S <source-dir>] [--config <cfg>]
                 [--all] [--json]
+  wefti explain --why-rebuilt [<target>] [-B <build-dir>] [--json]
+                [--color=auto|always|never]
+                               Show why the last configure ran and why Ninja
+                               would rebuild.
   wefti preset show <name> [--kind configure|build|test|package|workflow]
                 [-S <source-dir>] [--json] [--show-secrets]
   wefti diff-config <dir-or-snapshot-A> <dir-or-snapshot-B> [--config <cfg>]
@@ -36,6 +40,13 @@ wefti extensions
   wefti ctest [options]        Run the bundled ctest driver.
   wefti cpack [options]        Run the bundled cpack driver.
   wefti lsp [options]          Start the CMake language server over stdio.
+  wefti watch [-S <source-dir>] [-B <build-dir>] [--preset <name>] [--build]
+              [--test] [--interval <ms>] [--once]
+                               Configure again when a listfile changes.
+  wefti shim enable|disable|status [--dir <path>] [--write-rc]
+                               Make cmake, ctest, cpack, and ccmake run wefti.
+  wefti self-update [--check] [--version <v>] [--force]
+                               Install the latest wefti release.
   --diagnostics=cmake|rich     Select the diagnostic format.
   --profile[=<dir>]            Write flamegraph.html, trace.json, and
                                stacks.folded in <dir>, and keep each run in

@@ -344,6 +344,34 @@ const INTERNAL_BANNER: &str = "
 /// has, for each sorted entry, its `ADVANCED`, `MODIFIED`, and `STRINGS`
 /// property entries, and then the entry itself if it is `INTERNAL`.
 pub(crate) fn save(host: &dyn Host, dir: &Path, cache: &Cache) -> HostResult<()> {
+    let data = render(host, dir, cache);
+    let dest = dir.join("CMakeCache.txt");
+    if let Ok(existing) = host.read(
+        &dest,
+        ReadRange::All {
+            limit: MAX_CACHE_BYTES,
+        },
+    ) && existing == data.as_slice()
+    {
+        return Ok(());
+    }
+    write_rendered(host, dir, &dest, &data)
+}
+
+/// Return `true` if `CMakeCache.txt` in `dir` holds the bytes that [`save`]
+/// writes for `cache`.
+pub(crate) fn is_saved(host: &dyn Host, dir: &Path, cache: &Cache) -> bool {
+    host.read(
+        &dir.join("CMakeCache.txt"),
+        ReadRange::All {
+            limit: MAX_CACHE_BYTES,
+        },
+    )
+    .is_ok_and(|existing| existing == render(host, dir, cache).as_slice())
+}
+
+/// Return the bytes of `CMakeCache.txt` for `cache` in `dir`.
+fn render(host: &dyn Host, dir: &Path, cache: &Cache) -> BString {
     let entries: Vec<_> = sorted(cache)
         .into_iter()
         .filter(|(name, entry)| {
@@ -398,16 +426,11 @@ pub(crate) fn save(host: &dyn Host, dir: &Path, cache: &Cache) -> HostResult<()>
         }
     }
     data.push(b'\n');
-    let dest = dir.join("CMakeCache.txt");
-    if let Ok(existing) = host.read(
-        &dest,
-        ReadRange::All {
-            limit: MAX_CACHE_BYTES,
-        },
-    ) && existing == data.as_slice()
-    {
-        return Ok(());
-    }
+    data
+}
+
+/// Write the rendered cache `data` to `dest` in `dir` through a temporary file.
+fn write_rendered(host: &dyn Host, dir: &Path, dest: &Path, data: &[u8]) -> HostResult<()> {
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     let time = host.now();
     let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
@@ -417,8 +440,8 @@ pub(crate) fn save(host: &dyn Host, dir: &Path, cache: &Cache) -> HostResult<()>
         time.secs,
         time.nanos
     ));
-    host.write(&tmp, &data, WriteMode::CreateNew)?;
-    let result = host.rename(&tmp, &dest);
+    host.write(&tmp, data, WriteMode::CreateNew)?;
+    let result = host.rename(&tmp, dest);
     if result.is_err() {
         let _ = host.remove_file(&tmp);
     }

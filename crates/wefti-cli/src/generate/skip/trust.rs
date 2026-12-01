@@ -124,6 +124,42 @@ impl TrustedQueries {
         }
     }
 
+    /// Collect the tools and directories of a configure that did not evaluate the
+    /// listfiles (R0): the tool variables of `cache`, the build directory `bin`,
+    /// and the source directory `source`. A tool that only a listfile names is not
+    /// trusted, so a skip that runs it falls back to a full configure.
+    pub(super) fn from_cache(
+        cache: &wefti_model::Cache,
+        host: &dyn Host,
+        bin: &Path,
+        source: &Path,
+    ) -> Self {
+        let value = |name: &[u8]| {
+            cache
+                .get(name)
+                .map(|entry| entry.value.clone())
+                .filter(|value| !value.is_empty() && !truth::is_off(value))
+        };
+        let programs = TOOL_VARIABLES
+            .iter()
+            .filter_map(|name| value(name))
+            .collect();
+        let make_program = value(b"CMAKE_MAKE_PROGRAM").or_else(|| {
+            host.env_get(b"CMAKE_MAKE_PROGRAM")
+                .filter(|value| !value.is_empty())
+        });
+        let roots = [bin, source]
+            .into_iter()
+            .filter(|dir| dir.is_absolute())
+            .map(Path::to_path_buf)
+            .collect();
+        Self {
+            programs,
+            make_program,
+            roots,
+        }
+    }
+
     /// Return `true` if `query` runs a live tool in a live directory.
     pub(super) fn admits(&self, query: &Query) -> bool {
         self.programs.contains(query.program()) && self.inside_roots(query.cwd())

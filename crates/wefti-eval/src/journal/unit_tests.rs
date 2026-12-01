@@ -1435,10 +1435,11 @@ fn seal(strings: &[&[u8]], body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The body start of a crafted archive: version 1 and no generation digests.
+/// The body start of a crafted archive: the archive version and no generation
+/// digests.
 fn crafted_header() -> Vec<u8> {
     let mut body = Vec::new();
-    varint(&mut body, 1);
+    varint(&mut body, 2);
     body.push(0);
     body
 }

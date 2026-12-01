@@ -9,6 +9,15 @@
 //!
 //! The build script packs the files into one deterministic `tar.zst` blob. The
 //! blob also holds the attribution notices under `share-notices/`.
+//!
+//! The `wefti` binary registers [`materialize_cmake_root`] at startup, before it
+//! looks for the data root, when it is built with the `embedded-data` feature.
+//!
+//! A standalone install has only the `wefti` binary. `CMAKE_CTEST_COMMAND` and
+//! `CMAKE_CPACK_COMMAND` name `ctest` and `cpack` beside `CMAKE_COMMAND`, as in
+//! CMake, so a build rule or a test that runs them needs these names in the same
+//! directory. `wefti shim enable --dir <bin-dir>` creates them as links to the
+//! `wefti` binary, which then runs the bundled drivers.
 
 #![forbid(unsafe_code)]
 

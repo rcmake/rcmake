@@ -32,6 +32,9 @@ type FilegenOutputs = Vec<(usize, std::path::PathBuf)>;
 struct FullGenerationResult {
     outcome: Outcome,
     rerun: Option<wefti_gen_ninja::RerunManifestInfo>,
+    /// The configure inputs of the build graph, when a rerun-only skip can rebuild
+    /// the listfile list from them ([`skip::rerun_listfiles`]).
+    rerun_patch: Option<Vec<BString>>,
     filegen_outputs: FilegenOutputs,
 }
 
@@ -42,7 +45,7 @@ pub(crate) enum Outcome {
     Complete(Option<Box<skip::Pending>>),
     /// The inputs of the generation did not change, so the generation did not run
     /// ([`skip`]).
-    Skipped,
+    Skipped(skip::SkipKind),
     DeferredError,
 }
 
@@ -228,7 +231,7 @@ fn generate(
         skip::Plan::Skip(candidate) => {
             read_generation_variables(interp, kind, persona);
             match skip::apply(interp, host, bin, &configs, *candidate) {
-                Ok(()) => return Ok(Outcome::Skipped),
+                Ok(kind) => return Ok(Outcome::Skipped(kind)),
                 Err(recording) => Some(recording),
             }
         }
@@ -259,6 +262,7 @@ fn generate(
             bin,
             observer,
             done.rerun,
+            done.rerun_patch,
             done.filegen_outputs,
         )),
         outcome => outcome,
@@ -421,6 +425,20 @@ fn generate_full(
         }
     }
     let deferred = checks::report(interp.cx().project(), &result, kind, resolve_host);
+    // A recorded single-configuration Ninja generation keeps the configure inputs,
+    // so that a later skip can write the rerun edge for new listfiles.
+    let rerun_patch = (observer.is_some() && kind == GeneratorKind::Ninja)
+        .then(|| {
+            let inputs: Vec<BString> = result
+                .graphs
+                .iter()
+                .flat_map(|graph| graph.configure_inputs.iter().cloned())
+                .collect();
+            (skip::rerun_listfiles(interp.cx().project(), host, &inputs)
+                == result.metadata.listfiles)
+                .then_some(inputs)
+        })
+        .flatten();
     // The generators mostly write files. Cached queries would only add to their
     // peak memory and to the cost of each write.
     host.release_cache();
@@ -505,7 +523,17 @@ fn generate_full(
     })?;
     let generated = match kind {
         GeneratorKind::Ninja => {
-            generate_ninja_single(&result, host, bin, interp.cx().project(), persona).map(Some)
+            let incremental = interp.cx().services().speed.incremental;
+            let cache_host = observer.map_or(host, skip::Observer::inner);
+            generate_ninja_single(
+                &result,
+                (host, cache_host),
+                bin,
+                interp.cx().project(),
+                persona,
+                incremental,
+            )
+            .map(Some)
         }
         GeneratorKind::NinjaMultiConfig => {
             wefti_gen_ninja::generate_multi_config_with_manifest_info(
@@ -534,6 +562,7 @@ fn generate_full(
         Ok(_) if deferred => Ok(FullGenerationResult {
             outcome: Outcome::DeferredError,
             rerun: None,
+            rerun_patch: None,
             filegen_outputs: Vec::new(),
         }),
         Ok(rerun) => {
@@ -590,12 +619,14 @@ fn generate_full(
             Ok(FullGenerationResult {
                 outcome: Outcome::Complete(None),
                 rerun,
+                rerun_patch,
                 filegen_outputs,
             })
         }
         Err(GenError::Unimplemented(_)) => Ok(FullGenerationResult {
             outcome: Outcome::Unsupported,
             rerun: None,
+            rerun_patch: None,
             filegen_outputs: Vec::new(),
         }),
         Err(err) => Err(err.to_string().into()),
@@ -615,25 +646,36 @@ fn elapsed_micros(start: wefti_host::FileTime, end: wefti_host::FileTime) -> u64
 }
 
 /// Generate a single-configuration Ninja build, with the per-target fragment
-/// cache of wave F3 when the user opts in.
+/// cache of wave F3.
 ///
-/// The cache is off by default. `WEFTI_INCREMENTAL_NINJA=1` turns it on for
-/// the native persona. `WEFTI_VERIFY_INCREMENTAL_GEN=1` also turns it on, and
-/// renders all steps a second time and fails on a different byte.
-/// `WEFTI_NO_INCREMENTAL=1` and `WEFTI_ORACLE_MODE=1` turn it off.
+/// The cache is on by default in an incremental Native configure (`incremental`
+/// is off for `--fresh` and `WEFTI_NO_INCREMENTAL=1`). `WEFTI_INCREMENTAL_NINJA=0`
+/// turns it off, and `WEFTI_INCREMENTAL_NINJA=1` turns it on without incremental
+/// evaluation. `WEFTI_VERIFY_INCREMENTAL_GEN=1` also turns it on, and renders all
+/// steps a second time and fails on a different byte. The compatible persona,
+/// `WEFTI_NO_INCREMENTAL=1`, and `WEFTI_ORACLE_MODE=1` turn it off.
 /// `WEFTI_MEASURE_REPLAY=1` writes `CMakeFiles/wefti/f3-result.v1.json`.
-/// Without the opt-in and the measurement, the generator does not compute
-/// keys and does not read or write the cache.
+/// Without the cache and the measurement, the generator does not compute keys
+/// and does not read or write the cache.
+///
+/// The cache file goes through `cache_host`, the host below the F0 observer: the
+/// cache is a hint, not an input of the generated files.
 fn generate_ninja_single(
     result: &GenerationResult,
-    host: &dyn Host,
+    (host, cache_host): (&dyn Host, &dyn Host),
     bin: &Path,
     model: &ProjectModel,
     persona: crate::persona::Persona,
+    incremental: bool,
 ) -> Result<wefti_gen_ninja::RerunManifestInfo, GenError> {
     let measure = env_flag(host, b"WEFTI_MEASURE_REPLAY");
     let verify = env_flag(host, b"WEFTI_VERIFY_INCREMENTAL_GEN");
-    let opt_in = env_flag(host, b"WEFTI_INCREMENTAL_NINJA") || verify;
+    let opted_out = host
+        .env_get(b"WEFTI_INCREMENTAL_NINJA")
+        .is_some_and(|value| value == "0");
+    let opt_in = verify
+        || env_flag(host, b"WEFTI_INCREMENTAL_NINJA")
+        || (incremental && !opted_out && persona == crate::persona::Persona::Native);
     if !opt_in && !measure {
         return wefti_gen_ninja::generate_single_config_with_manifest_info(
             result, host, bin, model,
@@ -662,7 +704,11 @@ fn generate_ninja_single(
         host,
         bin,
         model,
-        wefti_gen_ninja::IncrementalOptions { input, verify },
+        wefti_gen_ninja::IncrementalOptions {
+            input,
+            verify,
+            cache_host: Some(cache_host),
+        },
     )?;
     if measure {
         let done = host.now();

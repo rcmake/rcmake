@@ -80,6 +80,7 @@ fn decision(host: &PureHost) -> String {
     };
     match (field("f0_decision").as_deref(), field("f0_reason")) {
         (Some("skip"), _) => "skip".into(),
+        (Some("rerun-only"), _) => "rerun-only".into(),
         (Some(decision), Some(reason)) => format!("{decision}:{reason}"),
         _ => format!("no report: {report}"),
     }
@@ -90,14 +91,23 @@ fn exists(host: &PureHost, file: &str) -> bool {
 }
 
 /// Configure a new build tree twice. The first configure finds the make program, so
-/// its rerun rule lists one more module. The second configure generates the files
-/// that later configures can keep. Return the second run.
+/// the rerun rule of the second configure lists one more module: the second
+/// configure writes only the rerun edge again, or runs the full generation when a
+/// rerun-only update is not possible (Ninja Multi-Config, a File API query, or a
+/// `file(GENERATE)` change). Return the second run.
 fn settle(host: &Arc<PureHost>, extra: &[&str]) -> Run {
     success(host, extra);
     assert_eq!(decision(host), "full:no-sidecar");
     assert!(exists(host, SIDECAR_FILE));
     let run = success(host, extra);
-    assert_eq!(decision(host), "full:digests-build");
+    let second = decision(host);
+    assert!(
+        matches!(
+            second.as_str(),
+            "rerun-only" | "full:digests-rerun" | "full:digests-rerun-fileapi"
+        ),
+        "{second}"
+    );
     run
 }
 
@@ -197,7 +207,7 @@ fn session_options_force_the_full_generation_and_still_record() -> TestResult {
     assert_eq!(decision(&host), "full:fresh");
     assert!(exists(&host, SIDECAR_FILE));
     success(&host, &[]);
-    assert_eq!(decision(&host), "full:digests-build");
+    assert_eq!(decision(&host), "rerun-only");
     success(&host, &[]);
     assert_eq!(decision(&host), "skip");
 
@@ -227,11 +237,22 @@ fn session_options_force_the_full_generation_and_still_record() -> TestResult {
         assert_eq!(decision(&host), "skip", "after {expected}");
     }
 
-    // The fragment cache of the Ninja generator gets no sidecar.
+    // The fragment cache of the Ninja generator keeps the sidecar. A new value of a
+    // variable that the generation read is a changed stamp.
     host.env_set(b"WEFTI_INCREMENTAL_NINJA", Some(b"1"));
     success(&host, &[]);
-    assert_eq!(decision(&host), "full:incremental-ninja");
+    assert_eq!(decision(&host), "full:stamps");
+    assert!(exists(&host, SIDECAR_FILE));
+    success(&host, &[]);
+    assert_eq!(decision(&host), "skip");
+    host.env_set(b"WEFTI_INCREMENTAL_NINJA", None);
+
+    // The verification of the fragment cache renders each step: no skip, no sidecar.
+    host.env_set(b"WEFTI_VERIFY_INCREMENTAL_GEN", Some(b"1"));
+    success(&host, &[]);
+    assert_eq!(decision(&host), "full:verify-incremental");
     assert!(!exists(&host, SIDECAR_FILE));
+    host.env_set(b"WEFTI_VERIFY_INCREMENTAL_GEN", None);
     Ok(())
 }
 
@@ -326,6 +347,7 @@ fn sample() -> Sidecar {
         generator: GeneratorKind::NinjaMultiConfig,
         digests: GenerationDomainDigests {
             build: [1; 32],
+            rerun: [8; 32],
             generator: [2; 32],
             cache: [3; 32],
             filegen: [4; 32],
@@ -346,6 +368,7 @@ fn sample() -> Sidecar {
             programs: vec!["/usr/bin/ninja".into()],
             output_prefix: BString::default(),
         },
+        rerun_patch: Some(vec!["/src/config.h.in".into()]),
         stamps: vec![
             (Probe::Kind("/src/a.c".into(), true), Stamp::Kind(1)),
             (
@@ -388,7 +411,7 @@ fn the_sidecar_format_round_trips_and_rejects_damage() -> TestResult {
 
     // A count above the remaining length, with a valid digest.
     let mut body = data.get(..data.len() - 32).ok_or("short")?.to_vec();
-    let header = 8 + 4 + 1 + 4 * 32 + 3;
+    let header = 8 + 4 + 1 + 5 * 32 + 3;
     body.get_mut(header..header + 4)
         .ok_or("short")?
         .copy_from_slice(&u32::MAX.to_le_bytes());
@@ -1128,6 +1151,7 @@ fn trust_decision(host: &PureHost) -> String {
     };
     match (field("f0_decision").as_deref(), field("f0_reason")) {
         (Some("skip"), _) => "skip".into(),
+        (Some("rerun-only"), _) => "rerun-only".into(),
         (Some(decision), Some(reason)) => format!("{decision}:{reason}"),
         _ => format!("no report: {report}"),
     }
@@ -1545,5 +1569,116 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/in_list.txt" CONTENT "$<IN_LIST:{nee
         read_lf(&host, "/work/out/in_list.txt").as_deref(),
         Some(b"1\n".as_slice())
     );
+    Ok(())
+}
+
+/// Return `build.ninja` after a full generation of the same state.
+fn full_manifest(host: &Arc<PureHost>) -> Option<Vec<u8>> {
+    host.env_set(b"WEFTI_SKIP_GENERATION", Some(b"0"));
+    success(host, &[]);
+    host.env_set(b"WEFTI_SKIP_GENERATION", None);
+    read(host, MANIFEST)
+}
+
+#[test]
+fn a_rerun_only_skip_writes_the_bytes_of_a_full_generation() -> TestResult {
+    let project = format!("{PROJECT}include(\"${{CMAKE_SOURCE_DIR}}/one.cmake\")\n");
+    let host = host_with(&project)?;
+    host.seed_file(Path::new("/work/one.cmake"), b"set(ONE 1)\n")?;
+    settle(&host, &[]);
+    assert_eq!(decision(&host), "rerun-only");
+    let rewritten = read(&host, MANIFEST).ok_or("no build.ninja")?;
+    assert_eq!(full_manifest(&host), Some(rewritten));
+
+    // Add an included listfile that changes no target or cache entry.
+    host.seed_file(Path::new("/work/two.cmake"), b"# no settings\n")?;
+    let mut text = project.clone();
+    text.push_str("include(\"${CMAKE_SOURCE_DIR}/two.cmake\")\n");
+    host.write(Path::new(SOURCE), text.as_bytes(), WriteMode::Truncate)?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "rerun-only");
+    let added = read(&host, MANIFEST).ok_or("no build.ninja")?;
+    assert!(String::from_utf8_lossy(&added).contains("/work/two.cmake"));
+    assert_eq!(full_manifest(&host), Some(added));
+
+    // Remove it again.
+    host.write(Path::new(SOURCE), project.as_bytes(), WriteMode::Truncate)?;
+    success(&host, &[]);
+    assert_eq!(decision(&host), "rerun-only");
+    let removed = read(&host, MANIFEST).ok_or("no build.ninja")?;
+    assert!(!String::from_utf8_lossy(&removed).contains("/work/two.cmake"));
+    assert_eq!(full_manifest(&host), Some(removed));
+
+    // The updated sidecar skips the next configure.
+    success(&host, &[]);
+    assert_eq!(decision(&host), "skip");
+    Ok(())
+}
+
+#[test]
+fn a_file_api_query_makes_a_listfile_change_a_full_generation() -> TestResult {
+    let project = format!("{PROJECT}include(\"${{CMAKE_SOURCE_DIR}}/one.cmake\")\n");
+    let host = host_with(&project)?;
+    host.seed_file(Path::new("/work/one.cmake"), b"set(ONE 1)\n")?;
+    host.seed_file(
+        Path::new("/work/out/.cmake/api/v1/query/cmakeFiles-v1"),
+        b"",
+    )?;
+    settle(&host, &[]);
+    host.seed_file(Path::new("/work/two.cmake"), b"# no settings\n")?;
+    let mut text = project.clone();
+    text.push_str("include(\"${CMAKE_SOURCE_DIR}/two.cmake\")\n");
+    host.write(Path::new(SOURCE), text.as_bytes(), WriteMode::Truncate)?;
+    success(&host, &[]);
+    // The `cmakeFiles` reply lists the listfiles, so it must not stay old.
+    assert_eq!(decision(&host), "full:digests-rerun-fileapi");
+    let reply = host
+        .read_dir(Path::new("/work/out/.cmake/api/v1/reply"))?
+        .into_iter()
+        .filter(|entry| entry.name.starts_with(b"cmakeFiles-v1-"))
+        .map(|entry| entry.name)
+        .next()
+        .ok_or("no cmakeFiles reply")?;
+    let reply = read(
+        &host,
+        &format!(
+            "/work/out/.cmake/api/v1/reply/{}",
+            String::from_utf8_lossy(&reply)
+        ),
+    )
+    .unwrap_or_default();
+    assert!(String::from_utf8_lossy(&reply).contains("two.cmake"));
+    Ok(())
+}
+
+#[test]
+fn the_fragment_cache_and_the_skip_give_the_bytes_of_a_full_generation() -> TestResult {
+    let host = host_with(PROJECT)?;
+    // The render key of the fragment cache holds the build identity of the
+    // running executable.
+    let exe = host.current_exe()?;
+    host.seed_file(&exe, b"wefti executable")?;
+    settle(&host, &[]);
+    // The verification renders each step again and compares the bytes.
+    host.env_set(b"WEFTI_VERIFY_INCREMENTAL_GEN", Some(b"1"));
+    success(&host, &[]);
+    host.env_set(b"WEFTI_VERIFY_INCREMENTAL_GEN", None);
+    let verified = read(&host, MANIFEST).ok_or("no build.ninja")?;
+    assert!(exists(
+        &host,
+        "/work/out/CMakeFiles/wefti/target-cache.v1.bin"
+    ));
+    // The fragment cache is on by default and keeps the skip.
+    success(&host, &[]);
+    success(&host, &[]);
+    assert_eq!(decision(&host), "skip");
+    assert_eq!(read(&host, MANIFEST), Some(verified.clone()));
+    // Without the fragment cache, the full generation writes the same bytes.
+    host.env_set(b"WEFTI_INCREMENTAL_NINJA", Some(b"0"));
+    host.env_set(b"WEFTI_SKIP_GENERATION", Some(b"0"));
+    success(&host, &[]);
+    host.env_set(b"WEFTI_INCREMENTAL_NINJA", None);
+    host.env_set(b"WEFTI_SKIP_GENERATION", None);
+    assert_eq!(read(&host, MANIFEST), Some(verified));
     Ok(())
 }

@@ -21,7 +21,7 @@ use super::observe::{Probe, Stamp};
 const MAGIC: &[u8; 8] = b"WFTIF0\0\n";
 
 /// The format version.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// The length of the SHA-256 trailer.
 const DIGEST_LEN: usize = 32;
@@ -67,6 +67,11 @@ pub(super) struct Sidecar {
     pub(super) presentation: [u8; 32],
     /// The rerun edge data of the generated manifests.
     pub(super) rerun: RerunManifestInfo,
+    /// The configure inputs of the build graph (`BuildGraph::configure_inputs`), in
+    /// order, when the listfile list of the generation is the directory listfiles
+    /// and these inputs only. `None` when a rerun-only update cannot rebuild the
+    /// list: then a listfile change needs a full generation.
+    pub(super) rerun_patch: Option<Vec<BString>>,
     /// Each host observation of the generation, with its state after the generation.
     pub(super) stamps: Vec<(Probe, Stamp)>,
     /// The text that the generation wrote to the standard streams, in order.
@@ -101,6 +106,7 @@ pub(super) fn encode(sidecar: &Sidecar) -> Option<Vec<u8>> {
     let digests = &sidecar.digests;
     for digest in [
         &digests.build,
+        &digests.rerun,
         &digests.generator,
         &digests.cache,
         &digests.filegen,
@@ -133,6 +139,16 @@ pub(super) fn encode(sidecar: &Sidecar) -> Option<Vec<u8>> {
         }
     }
     out.bytes(&rerun.output_prefix)?;
+    match &sidecar.rerun_patch {
+        None => out.u8(0),
+        Some(inputs) => {
+            out.u8(1);
+            out.len(inputs.len())?;
+            for input in inputs {
+                out.bytes(input)?;
+            }
+        }
+    }
     out.len(sidecar.stamps.len())?;
     for (probe, stamp) in &sidecar.stamps {
         probe.encode(&mut out)?;
@@ -175,6 +191,7 @@ pub(super) fn decode(data: &[u8]) -> Result<Sidecar, &'static str> {
     };
     let digests = GenerationDomainDigests {
         build: input.digest()?,
+        rerun: input.digest()?,
         generator: input.digest()?,
         cache: input.digest()?,
         filegen: input.digest()?,
@@ -216,6 +233,16 @@ pub(super) fn decode(data: &[u8]) -> Result<Sidecar, &'static str> {
         programs,
         output_prefix: input.bytes()?.into(),
     };
+    let rerun_patch = if input.bool()? {
+        let count = input.count()?;
+        let mut inputs = list_for(count);
+        for _ in 0..count {
+            inputs.push(BString::from(input.bytes()?));
+        }
+        Some(inputs)
+    } else {
+        None
+    };
     let count = input.count()?;
     let mut stamps = list_for(count);
     for _ in 0..count {
@@ -240,6 +267,7 @@ pub(super) fn decode(data: &[u8]) -> Result<Sidecar, &'static str> {
         filegen_requests,
         presentation,
         rerun,
+        rerun_patch,
         stamps,
         output,
     })

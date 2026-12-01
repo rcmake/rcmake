@@ -229,7 +229,7 @@ _wefti_completions() {
                 return 0
                 ;;
         esac
-        local explain_opts="-B -S --target --targets --all --var --config --filter --flag --define --include --dep --find --call --all-candidates --fresh --eval --eval-property --lang --link-lang --directory --link --command-config --output-config --no-steps --json --verbose --color=auto --color=always --color=never -h --help"
+        local explain_opts="-B -S --target --targets --why-rebuilt --all --var --config --filter --flag --define --include --dep --find --call --all-candidates --fresh --eval --eval-property --lang --link-lang --directory --link --command-config --output-config --no-steps --json --verbose --color=auto --color=always --color=never -h --help"
         if [[ "$cur" == -* ]]; then
             COMPREPLY=( $(compgen -W "$explain_opts" -- "$cur") )
         elif [[ $COMP_CWORD -eq 2 ]]; then
@@ -659,6 +659,44 @@ _wefti_completions() {
         return 0
     fi
 
+    # Subcommand: wefti watch
+    if [[ "$first" == "watch" && $COMP_CWORD -ge 2 ]]; then
+        case "$prev" in
+            -S|-B)
+                _wefti_compgen_dirs "$cur"
+                return 0
+                ;;
+            --preset|--interval)
+                return 0
+                ;;
+        esac
+        COMPREPLY=( $(compgen -W "-S -B --preset --build --test --interval --once -h --help" -- "$cur") )
+        return 0
+    fi
+
+    # Subcommand: wefti shim
+    if [[ "$first" == "shim" && $COMP_CWORD -ge 2 ]]; then
+        if [[ "$prev" == "--dir" ]]; then
+            _wefti_compgen_dirs "$cur"
+            return 0
+        fi
+        if [[ $COMP_CWORD -eq 2 ]]; then
+            COMPREPLY=( $(compgen -W "enable disable status -h --help" -- "$cur") )
+        else
+            COMPREPLY=( $(compgen -W "--dir --write-rc -h --help" -- "$cur") )
+        fi
+        return 0
+    fi
+
+    # Subcommand: wefti self-update
+    if [[ "$first" == "self-update" && $COMP_CWORD -ge 2 ]]; then
+        if [[ "$prev" == "--version" ]]; then
+            return 0
+        fi
+        COMPREPLY=( $(compgen -W "--check --version --force -h --help" -- "$cur") )
+        return 0
+    fi
+
     # Mode: wefti --build
     if [[ "$first" == "--build" && $COMP_CWORD -ge 2 ]]; then
         case "$cur" in
@@ -875,7 +913,7 @@ _wefti_completions() {
         if [[ "$cur" == -* ]]; then
             COMPREPLY=( $(compgen -W "$native_opts $cmake_opts" -- "$cur") )
         else
-            COMPREPLY=( $(compgen -W "explain preset diff-config fmt lint unused graph verify doctor cache ccmake ctest cpack lsp" -- "$cur") )
+            COMPREPLY=( $(compgen -W "explain preset diff-config fmt lint unused graph verify doctor cache ccmake ctest cpack lsp watch shim self-update" -- "$cur") )
             local d
             while IFS= read -r d; do
                 COMPREPLY+=( "$d" )

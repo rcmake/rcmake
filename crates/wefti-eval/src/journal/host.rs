@@ -24,10 +24,10 @@ use std::time::Duration;
 use sha2::{Digest as _, Sha256};
 use wefti_base::BString;
 use wefti_host::{
-    ControlledOutput, CopyOptions, DeadlineUpdate, DirEntry, FileKind, FileLockGuard, FileTime,
-    Follow, GracefulTimeout, Host, HostResult, JobServerPipe, Metadata, ReadRange, ReadSeek,
-    RegistryRoot, RegistryView, RunOutput, RunRequest, ScratchFile, Stream, SystemInfo, TimeZone,
-    WriteMode, WriteScope,
+    CommandSpec, ControlledOutput, CopyOptions, DeadlineUpdate, DirEntry, FileKind, FileLockGuard,
+    FileTime, Follow, GracefulTimeout, Host, HostResult, Input, JobServerPipe, Metadata, Output,
+    ReadRange, ReadSeek, RegistryRoot, RegistryView, RunOutput, RunRequest, ScratchFile, Stream,
+    SystemInfo, TimeZone, WriteMode, WriteScope,
 };
 
 use super::effects::{
@@ -182,6 +182,139 @@ pub(super) struct HostFrame {
     /// removed the path at the root level. `None` marks a missing path. The run
     /// chose the removal by this kind, so the no-op record checks only the kind.
     pub(super) removed_kinds: BTreeMap<PathBuf, Option<FileKind>>,
+    /// The digest of the whole environment, when the frame read it
+    /// ([`environment_digest`]).
+    pub(super) environment: Option<JournalDigest>,
+    /// The version queries that the frame ran ([`RunQuery`]), in order.
+    pub(super) queries: Vec<RunQuery>,
+    /// Why the unit cannot replay although the no-op record can check the
+    /// observation: a unit replays its effects without a check of its own, but the
+    /// no-op record checks each stamp before a whole run.
+    pub(super) unit_opaque: Option<&'static str>,
+}
+
+/// The most version queries that one frame keeps.
+const MAX_QUERIES: usize = 64;
+
+/// A bounded process that a configure ran only for its version text:
+/// `<program> --version` with no input. The no-op record runs the same request
+/// again and compares the result, as a configure that does not skip does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RunQuery {
+    /// The absolute program path.
+    pub(super) program: BString,
+    /// The arguments: `--version`.
+    pub(super) args: Vec<BString>,
+    /// The absolute working directory.
+    pub(super) cwd: PathBuf,
+    /// The names of the child environment in order, each with the digest of its
+    /// value. The record does not keep the values.
+    pub(super) env: Vec<(BString, JournalDigest)>,
+    /// `true` when the request discards the standard error.
+    pub(super) discard_stderr: bool,
+    /// The timeout in milliseconds.
+    pub(super) timeout_ms: u64,
+    /// The capture limit in bytes.
+    pub(super) limit: u64,
+    /// The digest of the results and the output.
+    pub(super) output: JournalDigest,
+}
+
+impl RunQuery {
+    /// Return the query of `request`, or `None` when the request is not a version
+    /// query.
+    fn of(request: &RunRequest, limit: usize, output: &RunOutput) -> Option<Self> {
+        let [stage] = request.pipeline.as_slice() else {
+            return None;
+        };
+        let discard_stderr = match request.stderr {
+            Output::Capture => false,
+            Output::Null => true,
+            _ => return None,
+        };
+        let admitted = stage.args.as_slice() == [BString::from("--version")]
+            && wefti_host::path::to_native(&stage.program).is_absolute()
+            && request.cwd.is_absolute()
+            && matches!(request.stdin, Input::Null)
+            && matches!(request.stdout, Output::Capture)
+            && !request.tee
+            && !request.default_error_mode;
+        if !admitted {
+            return None;
+        }
+        let timeout = request.timeout?;
+        Some(Self {
+            program: stage.program.clone(),
+            args: stage.args.clone(),
+            cwd: request.cwd.clone(),
+            env: request
+                .env
+                .iter()
+                .map(|(name, value)| (name.clone(), JournalDigest::hash(value)))
+                .collect(),
+            discard_stderr,
+            timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            limit: limit as u64,
+            output: run_output_digest(output),
+        })
+    }
+
+    /// Rebuild the request with the values of the live environment `env`. Return
+    /// `None` when a value is missing or has another digest.
+    pub(super) fn request(&self, env: &[(BString, BString)]) -> Option<RunRequest> {
+        let live: BTreeMap<&[u8], &BString> = env
+            .iter()
+            .map(|(name, value)| (name.as_slice(), value))
+            .collect();
+        let mut child = Vec::with_capacity(self.env.len());
+        for (name, digest) in &self.env {
+            let value = live.get(name.as_slice())?;
+            if JournalDigest::hash(value) != *digest {
+                return None;
+            }
+            child.push((name.clone(), (*value).clone()));
+        }
+        Some(RunRequest {
+            pipeline: vec![CommandSpec {
+                program: self.program.clone(),
+                args: self.args.clone(),
+            }],
+            cwd: self.cwd.clone(),
+            env: child,
+            stdin: Input::Null,
+            stdout: Output::Capture,
+            stderr: if self.discard_stderr {
+                Output::Null
+            } else {
+                Output::Capture
+            },
+            timeout: Some(Duration::from_millis(self.timeout_ms)),
+            tee: false,
+            default_error_mode: false,
+        })
+    }
+}
+
+/// The digest of the results and the output of a process.
+pub(super) fn run_output_digest(output: &RunOutput) -> JournalDigest {
+    let mut hash = super::trace::JournalHasher::new(b"run-query-output");
+    hash.field(1, format!("{:?}", output.results).as_bytes());
+    hash.field(2, &output.stdout);
+    hash.field(3, &output.stderr);
+    hash.finish()
+}
+
+/// The digest of a whole environment, independent of the order of the entries.
+pub(super) fn environment_digest(env: &[(BString, BString)]) -> JournalDigest {
+    let mut entries: Vec<&(BString, BString)> = env.iter().collect();
+    entries.sort_unstable();
+    let mut hash = super::trace::JournalHasher::new(b"whole-environment");
+    hash.usize(1, entries.len());
+    for (name, value) in entries {
+        hash.field(2, name);
+        hash.field(3, value);
+    }
+    hash.finish()
 }
 
 impl HostFrame {
@@ -213,10 +346,42 @@ impl HostFrame {
         }
     }
 
+    /// Note a read of the whole environment with this digest.
+    fn environment_read(&mut self, digest: JournalDigest) {
+        match self.environment {
+            Some(existing) if existing != digest => {
+                self.opaque.get_or_insert("conflicting host observations");
+            }
+            _ => self.environment = Some(digest),
+        }
+        self.unit_opaque.get_or_insert("whole environment read");
+    }
+
+    /// Note a version query.
+    fn query(&mut self, query: RunQuery) {
+        if self.queries.len() >= MAX_QUERIES {
+            self.opaque.get_or_insert("too many process queries");
+            return;
+        }
+        if !self.queries.contains(&query) {
+            self.queries.push(query);
+        }
+        self.unit_opaque.get_or_insert("process query");
+    }
+
     /// Add the observations of an ended child frame.
     pub(super) fn absorb(&mut self, child: HostFrame) {
         if let Some(reason) = child.opaque {
             self.opaque.get_or_insert(reason);
+        }
+        if let Some(reason) = child.unit_opaque {
+            self.unit_opaque.get_or_insert(reason);
+        }
+        if let Some(digest) = child.environment {
+            self.environment_read(digest);
+        }
+        for query in child.queries {
+            self.query(query);
         }
         for stamp in child.stamps.into_values() {
             self.stamp(stamp);
@@ -1241,8 +1406,12 @@ impl Host for RecordingHost {
     }
 
     fn env_all(&self) -> Vec<(BString, BString)> {
-        self.log.opaque("whole environment read");
-        self.inner.env_all()
+        let env = self.inner.env_all();
+        if self.log.active() && self.log.write_scope() != FileWriteScope::Replay {
+            let digest = environment_digest(&env);
+            self.log.with_top(|frame| frame.environment_read(digest));
+        }
+        env
     }
 
     fn env_epoch(&self) -> Option<u64> {
@@ -1391,6 +1560,18 @@ impl Host for RecordingHost {
     }
 
     fn run_bounded(&self, req: &RunRequest, limit: usize) -> HostResult<RunOutput> {
+        if self.log.active() && self.log.write_scope() != FileWriteScope::Replay {
+            let output = self.inner.run_bounded(req, limit);
+            match output
+                .as_ref()
+                .ok()
+                .and_then(|output| RunQuery::of(req, limit, output))
+            {
+                Some(query) => self.log.with_top(|frame| frame.query(query)),
+                None => self.log.changed("process"),
+            }
+            return output;
+        }
         self.log.changed("process");
         self.inner.run_bounded(req, limit)
     }

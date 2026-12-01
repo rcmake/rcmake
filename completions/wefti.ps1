@@ -127,6 +127,7 @@ Register-ArgumentCompleter -Native -CommandName wefti -ScriptBlock {
             @{ Name = '--target'; Tip = 'Look up a target or alias (or consumer target in eval mode)' }
             @{ Name = '--var'; Tip = 'Look up a variable' }
             @{ Name = '--targets'; Tip = 'List project targets with type and source directory' }
+            @{ Name = '--why-rebuilt'; Tip = 'Show why the last configure ran and why Ninja would rebuild' }
             @{ Name = '--all'; Tip = 'Include imported, utility, and synthetic targets' }
             @{ Name = '-S'; Tip = 'Source directory for --targets' }
             @{ Name = '--config'; Tip = 'Select a target configuration' }
@@ -510,6 +511,48 @@ Register-ArgumentCompleter -Native -CommandName wefti -ScriptBlock {
         return & $matchOptions $lspOpts $wordToComplete
     }
 
+    # Subcommand: wefti watch
+    if ($first -eq 'watch' -and $inSubcommand) {
+        $watchOpts = @(
+            @{ Name = '-S'; Tip = 'Project source directory' }
+            @{ Name = '-B'; Tip = 'Build directory' }
+            @{ Name = '--preset'; Tip = 'Configure with this configure preset' }
+            @{ Name = '--build'; Tip = 'Build after each successful configure' }
+            @{ Name = '--test'; Tip = 'Run ctest after each successful build or configure' }
+            @{ Name = '--interval'; Tip = 'Time between checks in milliseconds' }
+            @{ Name = '--once'; Tip = 'Run the steps one time and exit' }
+            @{ Name = '-h'; Tip = 'Show watch help' }
+            @{ Name = '--help'; Tip = 'Show watch help' }
+        )
+        return & $matchOptions $watchOpts $wordToComplete
+    }
+
+    # Subcommand: wefti shim
+    if ($first -eq 'shim' -and $inSubcommand) {
+        $shimOpts = @(
+            @{ Name = 'enable'; Tip = 'Create the shim links' }
+            @{ Name = 'disable'; Tip = 'Remove the shim links' }
+            @{ Name = 'status'; Tip = 'Show the shim state' }
+            @{ Name = '--dir'; Tip = 'Use this shim directory' }
+            @{ Name = '--write-rc'; Tip = 'Add the PATH block to the shell startup file' }
+            @{ Name = '-h'; Tip = 'Show shim help' }
+            @{ Name = '--help'; Tip = 'Show shim help' }
+        )
+        return & $matchOptions $shimOpts $wordToComplete
+    }
+
+    # Subcommand: wefti self-update
+    if ($first -eq 'self-update' -and $inSubcommand) {
+        $updateOpts = @(
+            @{ Name = '--check'; Tip = 'Show the current and the latest version' }
+            @{ Name = '--version'; Tip = 'Install this release' }
+            @{ Name = '--force'; Tip = 'Install again when the version is the same' }
+            @{ Name = '-h'; Tip = 'Show self-update help' }
+            @{ Name = '--help'; Tip = 'Show self-update help' }
+        )
+        return & $matchOptions $updateOpts $wordToComplete
+    }
+
     # Mode: wefti --build
     if ($first -eq '--build' -and $inSubcommand) {
         if ($wordToComplete -like '--resolve-package-references=*') {
@@ -649,6 +692,9 @@ Register-ArgumentCompleter -Native -CommandName wefti -ScriptBlock {
         @{ Name = 'ctest'; Tip = 'Run the bundled CTest driver' }
         @{ Name = 'cpack'; Tip = 'Run the bundled CPack driver' }
         @{ Name = 'lsp'; Tip = 'Start the CMake language server over stdio' }
+        @{ Name = 'watch'; Tip = 'Configure again when a listfile changes' }
+        @{ Name = 'shim'; Tip = 'Make cmake, ctest, cpack, and ccmake run Wefti' }
+        @{ Name = 'self-update'; Tip = 'Install the latest Wefti release' }
         @{ Name = '--diagnostics=cmake'; Tip = 'Use CMake diagnostic format' }
         @{ Name = '--diagnostics=rich'; Tip = 'Use rich terminal diagnostics' }
         @{ Name = '--profile'; Tip = 'Write configure profile to <build>/wefti-profile' }

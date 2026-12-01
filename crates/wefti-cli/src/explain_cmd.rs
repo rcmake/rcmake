@@ -28,12 +28,14 @@ Usage: wefti explain <name> [-B <build-dir>] [--target | --var]
        wefti explain --find <package> | why-not <package> [options]
        wefti explain --eval <expression> [options]
        wefti explain --targets [-B <build-dir>] [-S <source-dir>] [--config <cfg>] [--all] [--json]
+       wefti explain --why-rebuilt [<target>] [-B <build-dir>] [--json]
 
 Show where a target gets its build settings or where a variable gets its value.
 
   -B <build-dir>   Read CMakeCache.txt from this directory. Default: current directory.
   --target         Look up a target or alias.
   --targets        List project targets with their type and relative source directory.
+  --why-rebuilt    Show why the last configure ran and why Ninja would rebuild.
   --var            Look up a variable.
   --config <cfg>   Select a target configuration. Implies --target (except with --targets).
   --filter <val>   Select an exact target value or compiler flag. Implies --target.
@@ -47,7 +49,8 @@ Show where a target gets its build settings or where a variable gets its value.
   --json           Write one JSON report to standard output.
   --verbose        Show full values and call stacks in terminal output.
   --color=<mode>   Set terminal color. Default: auto.
-  -h, --help       Show this help. Use with --find, --eval, or --targets for their help.
+  -h, --help       Show this help. Use with --find, --eval, --targets, or
+                   --why-rebuilt for their help.
 
 The filter options --filter, --flag, --define, --include, and --dep exclude each other.
 
@@ -58,6 +61,7 @@ Examples
   wefti explain app --dep zlib
   wefti explain CMAKE_CXX_FLAGS --json
   wefti explain --targets -B build
+  wefti explain --why-rebuilt -B build
 
 Exit status
   0  Found the item. A target selection can be empty.
@@ -74,6 +78,7 @@ mod args;
 mod eval;
 mod find;
 mod targets;
+mod why;
 
 use args::{Color, Invocation, Kind, Options, parse};
 
@@ -81,6 +86,9 @@ use args::{Color, Invocation, Kind, Options, parse};
 ///
 /// Pass the executable name separately so module discovery can use it.
 pub(crate) fn run(argv0: Option<&BString>, args: &[BString], host: Arc<dyn Host>) -> i32 {
+    if why::wants(args) {
+        return why::run(args, &host);
+    }
     let options = match parse(args) {
         Ok(Invocation::Help) => {
             host.write_out(Stream::Stdout, HELP.as_bytes());

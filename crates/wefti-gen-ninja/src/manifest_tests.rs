@@ -463,6 +463,7 @@ fn incremental_generation_returns_the_same_rerun_information() -> TestResult {
         IncrementalOptions {
             input: IncrementalInput::Disabled("test"),
             verify: false,
+            cache_host: None,
         },
     )?;
     assert_eq!(report.fallback, Some("test"));

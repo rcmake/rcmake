@@ -1069,6 +1069,7 @@ impl Interp {
         let hit = if let Some((record, state, checked)) = candidate
             && state.restore(self, &plan.writes)
         {
+            self.note_region_stamps(checked.inputs());
             Some(
                 checked
                     .replay_into(&mut self.cx())

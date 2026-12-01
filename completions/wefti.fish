@@ -22,7 +22,7 @@ end
 
 function __wefti_is_configure
     set -l mode (__wefti_first_arg)
-    not contains -- "$mode" explain preset diff-config fmt lint unused graph verify doctor cache ccmake ctest cpack lsp --build --install --open --workflow -E
+    not contains -- "$mode" explain preset diff-config fmt lint unused graph verify doctor cache ccmake ctest cpack lsp watch shim self-update --build --install --open --workflow -E
 end
 
 function __wefti_needs_subcommand
@@ -47,6 +47,7 @@ complete -c wefti -n '__wefti_in_mode explain' -s B -r -a '(__fish_complete_dire
 complete -c wefti -n '__wefti_in_mode explain' -l target -d "Look up a target or alias (or consumer target with --eval)"
 complete -c wefti -n '__wefti_in_mode explain' -l var -d "Look up a variable"
 complete -c wefti -n '__wefti_in_mode explain' -l targets -d "List project targets with type and source directory"
+complete -c wefti -n '__wefti_in_mode explain' -l why-rebuilt -d "Show why the last configure ran and why Ninja would rebuild"
 complete -c wefti -n '__wefti_in_mode explain' -l all -d "Include imported, utility, and synthetic targets"
 complete -c wefti -n '__wefti_in_mode explain' -s S -r -a '(__fish_complete_directories)' -d "Source directory for --targets"
 complete -c wefti -n '__wefti_in_mode explain' -l config -x -a "Debug Release RelWithDebInfo MinSizeRel" -d "Select a target configuration"
@@ -230,6 +231,31 @@ complete -c wefti -n '__wefti_in_mode lsp' -l stdio -d "Communicate over stdio"
 complete -c wefti -n '__wefti_in_mode lsp' -l clientProcessId -x -d "Parent client process ID"
 complete -c wefti -n '__wefti_in_mode lsp' -s h -l help -d "Print language server help"
 complete -c wefti -n '__wefti_in_mode lsp' -s V -l version -d "Print language server version"
+
+# Subcommand: watch
+complete -c wefti -n __wefti_needs_subcommand -f -a watch -d "Configure again when a listfile changes"
+complete -c wefti -n '__wefti_in_mode watch' -s S -r -a '(__fish_complete_directories)' -d "Project source directory"
+complete -c wefti -n '__wefti_in_mode watch' -s B -r -a '(__fish_complete_directories)' -d "Build directory"
+complete -c wefti -n '__wefti_in_mode watch' -l preset -x -d "Configure with this configure preset"
+complete -c wefti -n '__wefti_in_mode watch' -l build -d "Build after each successful configure"
+complete -c wefti -n '__wefti_in_mode watch' -l test -d "Run ctest after each successful build or configure"
+complete -c wefti -n '__wefti_in_mode watch' -l interval -x -d "Time between checks in milliseconds"
+complete -c wefti -n '__wefti_in_mode watch' -l once -d "Run the steps one time and exit"
+complete -c wefti -n '__wefti_in_mode watch' -s h -l help -d "Show watch help"
+
+# Subcommand: shim
+complete -c wefti -n __wefti_needs_subcommand -f -a shim -d "Make cmake, ctest, cpack, and ccmake run Wefti"
+complete -c wefti -n '__wefti_needs_second_token shim' -f -a "enable disable status"
+complete -c wefti -n '__wefti_in_mode shim' -l dir -r -a '(__fish_complete_directories)' -d "Use this shim directory"
+complete -c wefti -n '__wefti_in_mode shim' -l write-rc -d "Add the PATH block to the shell startup file"
+complete -c wefti -n '__wefti_in_mode shim' -s h -l help -d "Show shim help"
+
+# Subcommand: self-update
+complete -c wefti -n __wefti_needs_subcommand -f -a self-update -d "Install the latest Wefti release"
+complete -c wefti -n '__wefti_in_mode self-update' -l check -d "Show the current and the latest version"
+complete -c wefti -n '__wefti_in_mode self-update' -l version -x -d "Install this release"
+complete -c wefti -n '__wefti_in_mode self-update' -l force -d "Install again when the version is the same"
+complete -c wefti -n '__wefti_in_mode self-update' -s h -l help -d "Show self-update help"
 
 # Mode: --build
 complete -c wefti -n __wefti_needs_subcommand -l build -r -a '(__fish_complete_directories)' -d "Build a CMake-generated project tree"

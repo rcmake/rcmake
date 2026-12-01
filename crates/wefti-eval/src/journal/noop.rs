@@ -24,22 +24,40 @@
 //! (`file(READ)`, `configure_file()`, and others) needs the same content.
 //!
 //! The record is written only when the configure is a fixed point: its final cache
-//! equals its initial cache. A configure that reads the clock, runs a process, uses
-//! a process receipt, replays a listfile region, or does another host operation
-//! that no stamp can check writes no record.
+//! equals its initial cache. A configure that reads the clock, runs a process,
+//! replays a listfile region, or does another host operation that no stamp can
+//! check writes no record.
+//!
+//! A listfile region or a unit that replays gives its host stamps to the root
+//! frame. A replayed unit also gives its file writes and its text, as a unit that
+//! runs does. The record checks these stamps, and checks each file that a replay
+//! stamped by content: the replay can have read the file as data.
+//!
+//! A process receipt replaces a system query with a result that is a function of
+//! the host system fields, of files that the receipt check reads through the
+//! recording host, and of the query arguments. The key holds the system fields,
+//! and the root frame holds the file stamps, so a receipt does not stop the
+//! record. A process that runs live makes the root frame opaque, except a
+//! version query (`<program> --version` with no input): the check runs the same
+//! request again and compares the result, and it runs only the make program of
+//! the cache. A read of the whole environment gives a digest of the whole
+//! environment. A unit with a version query or a whole environment read does not
+//! replay, because a unit replay checks no process result.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use wefti_base::Limits;
+use wefti_base::{BString, Limits};
 use wefti_diag::source::SourceKind;
 use wefti_host::{FileKind, Follow, Host, Metadata, ReadRange, Stream, WriteMode, path};
 
 use super::archive::{ArchiveError, Reader, Writer};
 use super::effects::{CacheRecord, STDERR, STDOUT, UnitEffect, WriteKind};
 use super::generation::GenerationDomainDigests;
-use super::host::{HostFrame, HostLog, RunTrack, RunWrite};
+use super::host::{
+    HostFrame, HostLog, RunQuery, RunTrack, RunWrite, environment_digest, run_output_digest,
+};
 use super::inputs::ReplaySetupInputs;
 use super::trace::JournalHasher;
 use super::{JournalDigest, JournalStamp, ReplayHost};
@@ -49,7 +67,7 @@ use crate::Interp;
 pub const NOOP_FILE: &str = "CMakeFiles/wefti/noop.v1.bin";
 
 /// First field of the record body.
-const FORMAT: &[u8] = b"wefti-noop.v1";
+const FORMAT: &[u8] = b"wefti-noop.v2";
 
 /// Most stamps in one record.
 const MAX_STAMPS: usize = 1 << 17;
@@ -161,6 +179,66 @@ enum NoopStamp {
         follow: bool,
         kind: Option<u8>,
     },
+    /// The whole environment ([`environment_digest`]).
+    Environment(JournalDigest),
+    /// A version query that the check runs again ([`RunQuery`]). The program must
+    /// be the make program of the cache.
+    Query(RunQuery),
+}
+
+fn write_query(out: &mut Writer, query: &RunQuery) {
+    out.bytes(&query.program);
+    out.varint(query.args.len() as u64);
+    for arg in &query.args {
+        out.bytes(arg);
+    }
+    out.str(&path::from_native(&query.cwd));
+    out.varint(query.env.len() as u64);
+    for (name, digest) in &query.env {
+        out.bytes(name);
+        out.digest(digest.as_bytes());
+    }
+    out.bool(query.discard_stderr);
+    out.varint(query.timeout_ms);
+    out.varint(query.limit);
+    out.digest(query.output.as_bytes());
+}
+
+/// Most arguments and environment entries of one query.
+const MAX_QUERY_ITEMS: u64 = 1 << 14;
+
+fn read_query(input: &mut Reader<'_>) -> Result<RunQuery, ArchiveError> {
+    let program = BString::from(input.bytes()?);
+    let count = input.varint()?;
+    if count > MAX_QUERY_ITEMS {
+        return Err(ArchiveError::Malformed);
+    }
+    let mut args = Vec::new();
+    for _ in 0..count {
+        args.push(BString::from(input.bytes()?));
+    }
+    let cwd = path::to_native(&input.str()?);
+    let count = input.varint()?;
+    if count > MAX_QUERY_ITEMS {
+        return Err(ArchiveError::Malformed);
+    }
+    let mut env = Vec::new();
+    for _ in 0..count {
+        env.push((
+            BString::from(input.bytes()?),
+            JournalDigest::from_bytes(input.digest()?),
+        ));
+    }
+    Ok(RunQuery {
+        program,
+        args,
+        cwd,
+        env,
+        discard_stderr: input.bool()?,
+        timeout_ms: input.varint()?,
+        limit: input.varint()?,
+        output: JournalDigest::from_bytes(input.digest()?),
+    })
 }
 
 fn kind_code(kind: FileKind) -> u8 {
@@ -238,6 +316,14 @@ impl NoopStamp {
                 out.bool(*follow);
                 out.u8(kind.unwrap_or(0));
             }
+            Self::Environment(digest) => {
+                out.u8(4);
+                out.digest(digest.as_bytes());
+            }
+            Self::Query(query) => {
+                out.u8(5);
+                write_query(out, query);
+            }
         }
     }
 
@@ -263,6 +349,10 @@ impl NoopStamp {
                     _ => return Err(ArchiveError::Malformed),
                 },
             }),
+            4 => Ok(Self::Environment(JournalDigest::from_bytes(
+                input.digest()?,
+            ))),
+            5 => Ok(Self::Query(read_query(input)?)),
             _ => Err(ArchiveError::Malformed),
         }
     }
@@ -480,6 +570,16 @@ fn start_key(interp: &Interp, host: &dyn Host, source: &Path, build: &Path) -> J
     );
     hash.field(2, host.initial_cwd().as_os_str().as_encoded_bytes());
     hash.field(3, &interp.list_file_name);
+    // A process receipt gives a result from these fields.
+    let system = host.system();
+    for field in [
+        &system.sysname,
+        &system.release,
+        &system.version,
+        &system.machine,
+    ] {
+        hash.field(10, field);
+    }
     match interp.session_data::<ReplaySetupInputs>() {
         None => hash.u8(4, 0),
         Some(inputs) => {
@@ -654,8 +754,16 @@ impl Interp {
             return NoopCheck::Miss("key");
         }
         let limits = &self.config.limits;
-        for stamp in &record.stamps {
+        // A query runs a process, so the check runs the queries after each other
+        // stamp holds.
+        let (queries, stamps): (Vec<&NoopStamp>, Vec<&NoopStamp>) = record
+            .stamps
+            .iter()
+            .partition(|stamp| matches!(stamp, NoopStamp::Query(_)));
+        for stamp in stamps.into_iter().chain(queries) {
             let holds = match stamp {
+                NoopStamp::Environment(digest) => environment_digest(&host.env_all()) == *digest,
+                NoopStamp::Query(query) => self.noop_query_holds(host.as_ref(), query),
                 NoopStamp::Host(stamp) => stamp.matches(host.as_ref()),
                 NoopStamp::Listfile {
                     path: file,
@@ -718,6 +826,26 @@ impl Interp {
         NoopCheck::Hit(Box::new(NoopHit { record }))
     }
 
+    /// Run a recorded version query again, and compare its result. The program
+    /// must be the make program of the cache: the record is a file in the build
+    /// tree, so it cannot choose a program to run.
+    fn noop_query_holds(&self, host: &dyn Host, query: &RunQuery) -> bool {
+        let trusted = self
+            .project
+            .cache
+            .get(b"CMAKE_MAKE_PROGRAM")
+            .is_some_and(|entry| entry.value == query.program);
+        if !trusted || !host.supports_process_execution() {
+            return false;
+        }
+        let Some(request) = query.request(&host.env_all()) else {
+            return false;
+        };
+        let limit = usize::try_from(query.limit).unwrap_or(usize::MAX);
+        host.run_bounded(&request, limit)
+            .is_ok_and(|output| run_output_digest(&output) == query.output)
+    }
+
     /// Replay a no-op hit: write the recorded files as the run did (`file(WRITE)`
     /// writes again, `configure_file()` writes only a changed file), then write the
     /// recorded text to the standard streams.
@@ -726,10 +854,31 @@ impl Interp {
     ///
     /// Return the first host error of a file write.
     pub fn apply_noop_hit(&self, hit: &NoopHit) -> wefti_host::HostResult<()> {
+        self.apply_noop_writes(hit)?;
+        self.write_noop_output(hit);
+        Ok(())
+    }
+
+    /// Write the recorded files of a no-op hit, as the first part of
+    /// [`Self::apply_noop_hit`]. Each write gives the bytes that the configure
+    /// would write, so a caller that stops after this call and runs the configure
+    /// gets the same files.
+    ///
+    /// # Errors
+    ///
+    /// Return the first host error of a file write.
+    pub fn apply_noop_writes(&self, hit: &NoopHit) -> wefti_host::HostResult<()> {
         let host = Arc::clone(&self.config.host);
         for write in &hit.record.writes {
             apply_write(host.as_ref(), write)?;
         }
+        Ok(())
+    }
+
+    /// Write the recorded text of a no-op hit to the standard streams, as the last
+    /// part of [`Self::apply_noop_hit`].
+    pub fn write_noop_output(&self, hit: &NoopHit) {
+        let host = Arc::clone(&self.config.host);
         for (stream, bytes) in &hit.record.output {
             let stream = if *stream == STDERR {
                 Stream::Stderr
@@ -738,7 +887,21 @@ impl Interp {
             };
             host.write_out(stream, bytes);
         }
-        Ok(())
+    }
+
+    /// Give the host inputs of a listfile region hit to the no-op record. The region
+    /// check reads them below the recording host, so the root frame does not hold
+    /// them otherwise.
+    pub(super) fn note_region_stamps(&self, inputs: &[super::trace::JournalInput]) {
+        let Some(log) = &self.replay.noop.log else {
+            return;
+        };
+        log.with_top(|frame| {
+            frame.add_stamps(inputs.iter().filter_map(|input| match input {
+                super::trace::JournalInput::Host(stamp) => Some(stamp),
+                super::trace::JournalInput::State { .. } => None,
+            }));
+        });
     }
 
     /// Mark whether the command that runs now only asks for the entry kinds of
@@ -822,17 +985,8 @@ impl Interp {
         if let Some(reason) = frame.opaque {
             return Err(reason);
         }
-        if self.replay.hits > 0 {
-            return Err("listfile region replay");
-        }
         if !self.replay.shadow_failures.is_empty() {
             return Err("shadow failure");
-        }
-        if self
-            .session_data::<Arc<super::ReplayReceipts>>()
-            .is_some_and(|receipts| !receipts.saved().is_empty())
-        {
-            return Err("process receipt");
         }
         let start = self.replay.noop.key.ok_or("no key")?;
         let engine = executable.ok_or("engine identity")?;
@@ -902,6 +1056,10 @@ impl Interp {
                 kind: kind.map(kind_code),
             });
         }
+        if let Some(digest) = frame.environment {
+            stamps.push(NoopStamp::Environment(digest));
+        }
+        stamps.extend(frame.queries.iter().cloned().map(NoopStamp::Query));
         for name in setup_env {
             stamps.push(NoopStamp::Host(JournalStamp::EnvVar {
                 name: name.clone(),
@@ -1004,8 +1162,47 @@ mod tests {
         Ok(Flow::Normal)
     }
 
+    /// `envcount(<var>)`: read the whole environment and store its size.
+    fn envcount(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
+        let [name] = args else {
+            return Err(CmdError::status("Missing variable name."));
+        };
+        let count = cx.host().env_all().len();
+        cx.set_var(&name.value, count.to_string().into());
+        Ok(Flow::Normal)
+    }
+
+    /// `version(<program> <var>)`: run `<program> --version` and store its output.
+    fn version(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
+        let [program, name] = args else {
+            return Err(CmdError::status("Expected <program> <var>."));
+        };
+        let request = wefti_host::RunRequest {
+            pipeline: vec![wefti_host::CommandSpec {
+                program: program.value.clone(),
+                args: vec!["--version".into()],
+            }],
+            cwd: cx.host().initial_cwd(),
+            env: cx.host().env_all(),
+            stdin: wefti_host::Input::Null,
+            stdout: wefti_host::Output::Capture,
+            stderr: wefti_host::Output::Capture,
+            timeout: Some(std::time::Duration::from_secs(5)),
+            tee: false,
+            default_error_mode: false,
+        };
+        let output = cx
+            .host()
+            .run_bounded(&request, 4096)
+            .map_err(|error| CmdError::status(error.to_string()))?;
+        cx.set_var(&name.value, BString::from(output.stdout));
+        Ok(Flow::Normal)
+    }
+
     fn register(registry: &mut Registry) {
         let flags = CmdFlags { scriptable: true };
+        registry.add("envcount", envcount, flags);
+        registry.add("version", version, flags);
         registry.add("mtime", mtime, flags);
         registry.add("set", set, flags);
         registry.add("file", file, flags);
@@ -1073,23 +1270,34 @@ mod tests {
         }
 
         fn configure(&self, cache: Option<&wefti_model::Cache>) -> Run {
+            self.configure_with(cache, None).0
+        }
+
+        /// Configure with the replay manifest of an earlier configure, so that the
+        /// units of that configure can replay. Return the new manifest too.
+        fn configure_with(
+            &self,
+            cache: Option<&wefti_model::Cache>,
+            manifest: Option<&[u8]>,
+        ) -> (Run, Option<Vec<u8>>) {
             let mut interp = self.interp(cache);
             let out = self.host.stream_bytes(Stream::Stdout).len();
             let err = self.host.stream_bytes(Stream::Stderr).len();
-            let (outcome, _) = interp.configure_incremental(
+            let (outcome, manifest) = interp.configure_incremental(
                 &self.root.join("src"),
                 &self.root.join("build"),
                 &[],
-                None,
+                manifest,
             );
             assert_eq!(outcome.exit_code, 0);
-            Run {
+            let run = Run {
                 record: interp.take_noop_record(),
                 skipped: interp.noop_record_skipped(),
                 stdout: self.new_bytes(Stream::Stdout, out),
                 stderr: self.new_bytes(Stream::Stderr, err),
                 interp,
-            }
+            };
+            (run, manifest)
         }
 
         fn new_bytes(&self, stream: Stream, from: usize) -> Vec<u8> {
@@ -1368,6 +1576,190 @@ mod tests {
         let record = fixture.record()?;
         fixture.file("src/opt.cmake", "message(STATUS \"opt\")\n")?;
         assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    /// Configure three times with the manifest of each earlier configure, so that
+    /// the last two configures replay listfiles. Return the record and the run of the
+    /// last configure.
+    fn record_with_replay(fixture: &Fixture) -> Result<(Vec<u8>, Run), Box<dyn std::error::Error>> {
+        let (mut first, manifest) = fixture.configure_with(None, None);
+        let cache = first.interp.cx().cache().clone();
+        let (_, manifest) = fixture.configure_with(Some(&cache), manifest.as_deref());
+        let (mut run, _) = fixture.configure_with(Some(&cache), manifest.as_deref());
+        if let Ok(mut loaded) = fixture.cache.lock() {
+            *loaded = Some(cache);
+        }
+        let record = run
+            .record
+            .take()
+            .ok_or_else(|| format!("no record: {:?}", run.skipped))?;
+        Ok((record, run))
+    }
+
+    /// A listfile without text output, so that the whole configure can replay.
+    const QUIET: &str = "set(A one)\nset(B \"$ENV{WEFTI_NOOP_DATA}\")\n";
+
+    fn quiet_fixture() -> Result<Fixture, Box<dyn std::error::Error>> {
+        let fixture = Fixture::new(QUIET)?;
+        fixture.host.env_set(b"WEFTI_NOOP_DATA", Some(b"one"));
+        Ok(fixture)
+    }
+
+    #[test]
+    fn a_configure_with_replay_hits_still_records() -> TestResult {
+        let fixture = quiet_fixture()?;
+        let (record, run) = record_with_replay(&fixture)?;
+        assert!(run.interp.replay_hits() > 0, "expected replay hits");
+        assert!(is_hit(&fixture.check(&record)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_semantic_edit_of_a_replayed_listfile_misses() -> TestResult {
+        let fixture = quiet_fixture()?;
+        let (record, run) = record_with_replay(&fixture)?;
+        assert!(run.interp.replay_hits() > 0, "expected replay hits");
+        fixture.file("src/CMakeLists.txt", &QUIET.replace("one", "three"))?;
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_comment_edit_of_a_replayed_listfile_needs_the_same_content() -> TestResult {
+        // A replay can have read its file as data, so the record checks the file by
+        // content.
+        let fixture = quiet_fixture()?;
+        let (record, run) = record_with_replay(&fixture)?;
+        assert!(run.interp.replay_hits() > 0, "expected replay hits");
+        fixture.file("src/CMakeLists.txt", &format!("{QUIET}# note\n"))?;
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    #[test]
+    fn an_input_of_a_replayed_region_misses_when_it_changes() -> TestResult {
+        // The region check reads the variable below the recording host. The record
+        // still holds it.
+        let fixture = quiet_fixture()?;
+        let (record, run) = record_with_replay(&fixture)?;
+        assert!(run.interp.replay_hits() > 0, "expected replay hits");
+        fixture.host.env_set(b"WEFTI_NOOP_DATA", Some(b"two"));
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_system_misses() -> TestResult {
+        // A process receipt gives a result from the system fields.
+        let fixture = fixture()?;
+        let record = fixture.record()?;
+        let mut system = fixture.host.system();
+        system.release = "999.0".into();
+        fixture.host.set_system(system)?;
+        assert_eq!(miss(&fixture.check(&record)), Some("key"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_top_level_file_write_is_an_effect_of_the_record() -> TestResult {
+        let fixture = Fixture::new("file(WRITE /work/build/out.txt hello)\n")?;
+        let (record, _) = fixture.record_run()?;
+        let NoopCheck::Hit(hit) = fixture.check(&record) else {
+            return Err("expected a hit".into());
+        };
+        fixture
+            .host
+            .remove_file(&fixture.root.join("build/out.txt"))?;
+        assert_eq!(miss(&fixture.check(&record)), Some("output"));
+        fixture
+            .interp(fixture.loaded().as_ref())
+            .apply_noop_hit(&hit)?;
+        assert_eq!(
+            fixture.host.read(
+                &fixture.root.join("build/out.txt"),
+                ReadRange::All { limit: 64 }
+            )?,
+            b"hello"
+        );
+        assert!(is_hit(&fixture.check(&record)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_whole_environment_read_misses_when_any_variable_changes() -> TestResult {
+        let fixture = Fixture::new("envcount(N)\nset(M \"${N}\")\n")?;
+        fixture.host.env_set(b"WEFTI_NOOP_ANY", Some(b"one"));
+        let record = fixture.record()?;
+        assert!(is_hit(&fixture.check(&record)));
+        fixture.host.env_set(b"WEFTI_NOOP_OTHER", Some(b"new"));
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        fixture.host.env_set(b"WEFTI_NOOP_OTHER", None);
+        assert!(is_hit(&fixture.check(&record)));
+        fixture.host.env_set(b"WEFTI_NOOP_ANY", Some(b"two"));
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    /// A fixture whose listfile runs `<make program> --version`. The handler gives
+    /// the text of `version`.
+    fn version_fixture(
+        program: &str,
+        version: &'static std::sync::Mutex<&'static str>,
+    ) -> Result<Fixture, Box<dyn std::error::Error>> {
+        let fixture = Fixture::new(&format!(
+            "set(CMAKE_MAKE_PROGRAM /work/tools/ninja CACHE)\nversion({program} V)\n"
+        ))?;
+        fixture.host.set_command_handler(move |_, _, _| {
+            let text = version.lock().map(|text| *text).unwrap_or_default();
+            Ok(wefti_host::RunOutput {
+                stdout: text.as_bytes().to_vec(),
+                results: vec![wefti_host::ProcessResult::Exited(0)],
+                ..wefti_host::RunOutput::default()
+            })
+        })?;
+        Ok(fixture)
+    }
+
+    #[test]
+    fn a_version_query_runs_again_and_misses_on_new_text() -> TestResult {
+        static VERSION: std::sync::Mutex<&str> = std::sync::Mutex::new("1.12.1\n");
+        let fixture = version_fixture("/work/tools/ninja", &VERSION)?;
+        let record = fixture.record()?;
+        assert!(is_hit(&fixture.check(&record)));
+        *VERSION.lock().map_err(|_| "poisoned")? = "1.13.0\n";
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_query_of_another_program_does_not_hit() -> TestResult {
+        // The record is a file in the build tree: the check runs only the make
+        // program of the cache.
+        static VERSION: std::sync::Mutex<&str> = std::sync::Mutex::new("1.0\n");
+        let fixture = version_fixture("/work/tools/other", &VERSION)?;
+        let record = fixture.record()?;
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_process_that_is_not_a_version_query_writes_no_record() -> TestResult {
+        let fixture = Fixture::new("version(/work/tools/ninja V)\n")?;
+        // Without a handler, the run fails: the configure stops with an error. A
+        // run that the record cannot check makes the root frame opaque.
+        fixture
+            .host
+            .set_command_handler(|_, _, _| Err(wefti_host::HostError::unsupported("no process")))?;
+        let mut interp = fixture.interp(None);
+        let (outcome, _) = interp.configure_incremental(
+            &fixture.root.join("src"),
+            &fixture.root.join("build"),
+            &[],
+            None,
+        );
+        assert_ne!(outcome.exit_code, 0);
+        assert!(interp.take_noop_record().is_none());
         Ok(())
     }
 }

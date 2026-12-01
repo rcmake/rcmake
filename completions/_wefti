@@ -72,6 +72,7 @@ _wefti_explain() {
     '--target=[Look up a target or alias (or consumer target in eval mode)]::target:' \
     '--var[Look up a variable]' \
     '--targets[List project targets with type and source directory]' \
+    '--why-rebuilt[Show why the last configure ran and why Ninja would rebuild]' \
     '--all[Include imported, utility, and synthetic targets with --targets]' \
     '-S+[Source directory for --targets]:source directory:_directories' \
     '--config=[Select a target configuration]:configuration:_wefti_configs' \
@@ -327,6 +328,34 @@ _wefti_cpack() {
     '(-h --help)'{-h,--help}'[Print CPack usage]'
 }
 
+_wefti_watch() {
+  _arguments -s -S \
+    '-S+[Project source directory]:source directory:_directories' \
+    '-B+[Build directory]:build directory:_directories' \
+    '--preset=[Configure with this configure preset]:preset:' \
+    '--build[Build after each successful configure]' \
+    '--test[Run ctest after each successful build or configure]' \
+    '--interval=[Time between checks in milliseconds]:milliseconds:' \
+    '--once[Run the steps one time and exit]' \
+    '(-h --help)'{-h,--help}'[Show watch help]'
+}
+
+_wefti_shim() {
+  _arguments -s -S \
+    '1:action:((enable\:"Create the shim links" disable\:"Remove the shim links" status\:"Show the shim state"))' \
+    '--dir=[Use this shim directory]:directory:_directories' \
+    '--write-rc[Add the PATH block to the shell startup file]' \
+    '(-h --help)'{-h,--help}'[Show shim help]'
+}
+
+_wefti_self_update() {
+  _arguments -s -S \
+    '--check[Show the current and the latest version]' \
+    '--version=[Install this release]:version:' \
+    '--force[Install again when the version is the same]' \
+    '(-h --help)'{-h,--help}'[Show self-update help]'
+}
+
 _wefti_lsp() {
   _arguments -s -S \
     '--stdio[Communicate over standard input and standard output]' \
@@ -504,6 +533,24 @@ _wefti() {
         _wefti_lsp
         return
         ;;
+      watch)
+        shift words
+        (( CURRENT-- ))
+        _wefti_watch
+        return
+        ;;
+      shim)
+        shift words
+        (( CURRENT-- ))
+        _wefti_shim
+        return
+        ;;
+      self-update)
+        shift words
+        (( CURRENT-- ))
+        _wefti_self_update
+        return
+        ;;
       --build)
         shift words
         (( CURRENT-- ))
@@ -632,7 +679,7 @@ _wefti() {
     '--help-variable[Print help for one variable]:variable:' \
     '--help-variable-list[List variables with help available]::file:_files' \
     '--help-variables[Print cmake-variables manual]::file:_files' \
-    '1:subcommand or path:((explain\:"Explain targets, variables, find_package, or genex" preset\:"Show a resolved preset" diff-config\:"Compare two configured build directories" fmt\:"Losslessly format CMake listfiles" lint\:"Run static lint rules on CMake listfiles" unused\:"Find unused packages, links, and variables" graph\:"Show the target dependency graph" verify\:"Verify configure parity against CMake 4.5.1" doctor\:"Inspect tools, probe cache, and build drift" cache\:"Manage the compiler probe cache" ccmake\:"Start the interactive cache editor TUI" ctest\:"Run the bundled CTest driver" cpack\:"Run the bundled CPack driver" lsp\:"Start the CMake language server over stdio"))' \
+    '1:subcommand or path:((explain\:"Explain targets, variables, find_package, or genex" preset\:"Show a resolved preset" diff-config\:"Compare two configured build directories" fmt\:"Losslessly format CMake listfiles" lint\:"Run static lint rules on CMake listfiles" unused\:"Find unused packages, links, and variables" graph\:"Show the target dependency graph" verify\:"Verify configure parity against CMake 4.5.1" doctor\:"Inspect tools, probe cache, and build drift" cache\:"Manage the compiler probe cache" ccmake\:"Start the interactive cache editor TUI" ctest\:"Run the bundled CTest driver" cpack\:"Run the bundled CPack driver" lsp\:"Start the CMake language server over stdio" watch\:"Configure again when a listfile changes" shim\:"Make cmake, ctest, cpack, and ccmake run Wefti" self-update\:"Install the latest Wefti release"))' \
     '*:path:_directories'
 }
 

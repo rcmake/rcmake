@@ -25,8 +25,11 @@ mod cache_setup;
 mod diagnostics;
 pub(crate) mod find_hints;
 mod graphviz;
+#[cfg(test)]
+mod noop_tests;
 mod preloads;
 mod profiling;
+pub(crate) mod receipt;
 mod restart;
 pub(crate) mod speed;
 #[cfg(test)]
@@ -126,7 +129,18 @@ struct ConfigureSession<'a> {
 struct Configured {
     queries: Vec<Query>,
     sample: bool,
+    /// A no-op configure (R0) that held: the listfiles and the generation did not run.
+    noop: Option<NoopConfigure>,
 }
+
+/// A no-op configure (R0) that held.
+struct NoopConfigure {
+    /// The text that the skipped generation wrote, to write again.
+    generation_output: Vec<(Stream, Vec<u8>)>,
+}
+
+/// Largest no-op record that a configure reads.
+const MAX_NOOP_BYTES: u64 = 64 << 20;
 
 /// Retained state from a completed interactive `ccmake` configure phase.
 ///
@@ -690,10 +704,19 @@ impl<'a> ConfigureSession<'a> {
         if let Some(old) = saved.get(GENERATOR)
             && old.value != generator
         {
-            return Err(Exit::Message(format!(
+            let mut message = format!(
                 "Error: generator : {generator}\nDoes not match the generator used previously: {}\nEither remove the CMakeCache.txt file and CMakeFiles directory or choose a different binary directory.",
                 old.value
-            )));
+            );
+            let rich =
+                resolve_diag_style(self.opts.persona, self.opts.extensions.diagnostics, host)
+                    == DiagStyle::Rich;
+            if self.opts.persona == Persona::Native && !crate::persona::oracle_mode(host) && rich {
+                message.push_str(&format!(
+                    "\nHint: run wefti --fresh -G \"{generator}\" to start a new cache in this build directory, or pass a new -B <build-dir>."
+                ));
+            }
+            return Err(Exit::Message(message));
         }
         if let Some(old) = saved.get(HOME_DIR) {
             let old_src = path::to_native(&old.value);
@@ -914,6 +937,22 @@ impl<'a> ConfigureSession<'a> {
                 path::from_native_cmake(&host.initial_cwd().join(path::to_native(&entry.value)));
         }
         self.add_setup_files(interp, &preloads);
+        if preloads.exit_code == 0
+            && let Some(noop) = self.try_noop(interp, host)
+        {
+            if self.show_status() {
+                let elapsed = host.monotonic().saturating_sub(start);
+                options::out(
+                    host,
+                    &format!("-- Configuring done ({:.1}s)\n", elapsed.as_secs_f64()),
+                );
+            }
+            return Ok(Configured {
+                queries: Vec::new(),
+                sample: false,
+                noop: Some(noop),
+            });
+        }
         let result = self.profiling.measure(host, ProfilePhase::Eval, || {
             self.profiling.measure_listfile(
                 host,
@@ -985,7 +1024,142 @@ impl<'a> ConfigureSession<'a> {
             self.list_cache(interp);
             return Err(Exit::Code(exit_code));
         }
-        Ok(Configured { queries, sample })
+        Ok(Configured {
+            queries,
+            sample,
+            noop: None,
+        })
+    }
+
+    /// Return `true` if this configure may use the no-op record (R0).
+    ///
+    /// R0 needs the Native persona, incremental evaluation, and no option that
+    /// observes the evaluation or the generation: the oracle mode, `--fresh`,
+    /// `--graphviz`, `-L`, `-N`, `--sarif-output`, SARIF export, `--debugger`,
+    /// `--trace`, `--profile`, instrumentation, `WEFTI_NOOP=0`, `WEFTI_REPLAY=0`, and
+    /// `WEFTI_NO_INCREMENTAL=1` turn it off. A command-line variable that the project
+    /// never reads also turns it off when the unused variable warning is on: only a
+    /// run of the listfiles knows which variables they read.
+    fn noop_allowed(&self, interp: &mut Interp, host: &dyn Host) -> bool {
+        let env_is = |name: &[u8], value: &[u8]| host.env_get(name).is_some_and(|v| v == value);
+        let opts = &self.opts;
+        let selected = opts.persona == Persona::Native
+            && !crate::persona::oracle_mode(host)
+            && interp.cx().services().speed.incremental
+            && !env_is(b"WEFTI_NOOP", b"0")
+            && !env_is(b"WEFTI_REPLAY", b"0")
+            && !env_is(b"WEFTI_NO_INCREMENTAL", b"1")
+            && !opts.fresh
+            && !opts.view
+            && opts.graphviz.is_none()
+            && opts.list_cache.is_none()
+            && opts.sarif.is_none()
+            && !opts.debugger
+            && opts.trace.is_none()
+            && opts.profile_output.is_none()
+            && !self.profiling.active()
+            && !host
+                .env_get(b"CTEST_USE_INSTRUMENTATION")
+                .is_some_and(|value| is_on(&value));
+        if !selected {
+            return false;
+        }
+        let (sarif, unused_off) = {
+            let mut cx = interp.cx();
+            let sarif = cx
+                .cache()
+                .get(b"CMAKE_EXPORT_SARIF")
+                .is_some_and(|entry| is_on(&entry.value));
+            let unused_off = cx.diag_state().get(wefti_diag::DiagCategory::UnusedCli)
+                == wefti_diag::DiagAction::Ignore;
+            (sarif, unused_off)
+        };
+        !sarif
+            && (unused_off || interp.unread_variables().next().is_none())
+            && wefti_instrument::query::read_queries(host, &self.bin)
+                .is_ok_and(|queries| queries.is_empty())
+    }
+
+    /// Check the no-op record (R0) before the listfiles run.
+    ///
+    /// On a hit whose generation sidecar (F0) also holds, write the recorded files,
+    /// complete the skipped generation, write the recorded configure text, and
+    /// return the text of the skipped generation. Neither the listfiles nor the
+    /// generation run, and `CMakeCache.txt` already holds the cache. On a miss,
+    /// return `None`: the normal configure runs, and it writes the same files.
+    fn try_noop(&self, interp: &mut Interp, host: &dyn Host) -> Option<NoopConfigure> {
+        if !self.noop_allowed(interp, host) {
+            return None;
+        }
+        let file = self.bin.join(wefti_eval::journal::NOOP_FILE);
+        let bytes = self
+            .host
+            .read(
+                &file,
+                wefti_host::ReadRange::All {
+                    limit: MAX_NOOP_BYTES,
+                },
+            )
+            .ok()?;
+        let wefti_eval::journal::NoopCheck::Hit(hit) =
+            interp.check_noop_configure(&self.src, &self.bin, &bytes)
+        else {
+            return None;
+        };
+        let digests = hit.generation()?.clone();
+        if !cache::is_saved(host, &self.bin, interp.cx().cache()) {
+            return None;
+        }
+        // The configure writes these files before the generation reads them.
+        interp.apply_noop_writes(&hit).ok()?;
+        let gate = crate::generate::skip::Gate::new(host, &self.opts, true, false);
+        let candidate = crate::generate::skip::noop_candidate(
+            interp, host, &self.bin, &self.src, &digests, gate,
+        )
+        .ok()?;
+        let generation_output =
+            crate::generate::skip::apply_noop(host, &self.bin, candidate).ok()?;
+        interp.write_noop_output(&hit);
+        if host
+            .env_get(b"WEFTI_MEASURE_REPLAY")
+            .is_some_and(|value| value == "1")
+        {
+            let report = self.bin.join("CMakeFiles/wefti/noop-result.v1.json");
+            let _ = host.write(
+                &report,
+                b"{\"check\":\"hit\",\"record\":\"kept\",\"version\":1}",
+                WriteMode::TruncateRegular,
+            );
+        }
+        Some(NoopConfigure { generation_output })
+    }
+
+    /// Write the configure receipt (`why.v1.json`) of a Native configure.
+    fn write_receipt(
+        &self,
+        interp: &mut Interp,
+        host: &dyn Host,
+        mode: receipt::Mode,
+        f0: &'static str,
+    ) {
+        if self.opts.persona != Persona::Native || crate::persona::oracle_mode(host) {
+            return;
+        }
+        let listfiles = (mode != receipt::Mode::Noop)
+            .then(|| receipt::project_listfiles(interp.cx().project()));
+        let mut cx = interp.cx();
+        receipt::write(
+            host,
+            &receipt::Facts {
+                argv: self.argv,
+                source: &self.src,
+                binary: &self.bin,
+                cache: cx.cache(),
+                listfiles,
+                mode,
+                f0,
+            },
+        );
     }
 
     fn generate(
@@ -996,7 +1170,37 @@ impl<'a> ConfigureSession<'a> {
     ) -> Result<(), Exit> {
         let phase_host = self.phase_host(interp);
         let host = phase_host.as_ref();
-        let Configured { queries, sample } = configured;
+        let Configured {
+            queries,
+            sample,
+            noop,
+        } = configured;
+        if let Some(noop) = noop {
+            let show_status = self.show_status();
+            let start = host.monotonic();
+            for (stream, text) in &noop.generation_output {
+                host.write_out(*stream, text);
+            }
+            if show_status {
+                let elapsed = host.monotonic().saturating_sub(start);
+                options::out(
+                    host,
+                    &format!("-- Generating done ({:.1}s)\n", elapsed.as_secs_f64()),
+                );
+            }
+            self.drift.generated(interp.cx().cache());
+            self.write_receipt(interp, host, receipt::Mode::Noop, "noop");
+            if show_status {
+                options::out(
+                    host,
+                    &format!(
+                        "-- Build files have been written to: {}\n",
+                        path::from_native_cmake(&self.bin)
+                    ),
+                );
+            }
+            return Ok(());
+        }
         if let Some(graph) = &self.opts.graphviz {
             write_graphviz(Arc::clone(&phase_host), graph, interp)?;
         }
@@ -1057,7 +1261,11 @@ impl<'a> ConfigureSession<'a> {
                 &format!("-- Generating done ({:.1}s)\n", elapsed.as_secs_f64()),
             );
         }
-        let generated = matches!(outcome, Outcome::Complete(_) | Outcome::Skipped);
+        let generated = matches!(outcome, Outcome::Complete(_) | Outcome::Skipped(_));
+        let f0_decision = match &outcome {
+            Outcome::Skipped(kind) => kind.as_str(),
+            _ => "full",
+        };
         let allow_unused_hints = self.opts.persona == Persona::Native
             && !crate::persona::oracle_mode(host)
             && !self.opts.view
@@ -1089,6 +1297,12 @@ impl<'a> ConfigureSession<'a> {
         }
         if generated {
             self.drift.generated(interp.cx().cache());
+            let mode = if interp.cx().services().speed.incremental {
+                receipt::Mode::Incremental
+            } else {
+                receipt::Mode::Full
+            };
+            self.write_receipt(interp, host, mode, f0_decision);
         }
         if generated && !queries.is_empty() {
             wefti_instrument::hooks::run_hook(

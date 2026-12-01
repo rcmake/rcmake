@@ -34,7 +34,8 @@ pub(super) struct NativeSession {
     noop_pending: Mutex<Pending>,
     /// Whether this session checks and records the no-op record (R0).
     noop: bool,
-    /// The no-op check result and the record result of a measured configure.
+    /// The no-op check result and the record result of a measured configure
+    /// (`WEFTI_MEASURE_REPLAY=1`).
     noop_report: Option<BString>,
     report: Option<BString>,
     prelude_report: Option<BString>,
@@ -111,8 +112,11 @@ impl NativeSession {
         let snapshot = build
             .join("CMakeFiles/wefti")
             .join(ConfigureSnapshot::<()>::FILE_NAME);
-        // R0 runs in shadow mode: it checks and records, and the configure still runs.
-        let noop = (measure || env_is(base.as_ref(), b"WEFTI_NOOP_SHADOW", b"1"))
+        // Each incremental configure records the no-op record (R0). The caller checks
+        // the record before the configure and skips the configure on a hit. The
+        // oracle mode and `WEFTI_NOOP=0` turn the record off.
+        let noop = !env_is(base.as_ref(), b"WEFTI_NOOP", b"0")
+            && !env_is(base.as_ref(), b"WEFTI_ORACLE_MODE", b"1")
             && !env_is(base.as_ref(), b"WEFTI_NO_INCREMENTAL", b"1")
             && !env_is(base.as_ref(), b"WEFTI_REPLAY", b"0");
         Some(Self {
@@ -282,7 +286,10 @@ impl NativeSession {
     ) -> RunOutcome {
         if self.replay_enabled(interp) {
             interp.add_session_data(ReplayHost(Arc::clone(&self.base)));
-            let check = self.noop.then(|| self.check_noop(interp, source, build));
+            // The measurement reports the check of the previous record. The caller
+            // already skipped the configure on a hit, so this check gives a miss
+            // reason in the normal case.
+            let check = (self.noop && self.measure).then(|| self.check_noop(interp, source, build));
             interp.set_noop_record(self.noop);
             let cached = self.read_snapshot();
             let (outcome, pending) =
@@ -310,8 +317,8 @@ impl NativeSession {
             bytes.map_or(Pending::None, Pending::Memory);
     }
 
-    /// Check the no-op record of the previous configure. The check changes nothing:
-    /// in shadow mode, the configure runs after it in all cases.
+    /// Check the no-op record of the previous configure for the measurement. The
+    /// check changes nothing: the configure runs after it in all cases.
     fn check_noop(&self, interp: &Interp, source: &Path, build: &Path) -> &'static str {
         let file = self.build.join(NOOP_FILE);
         let Ok(metadata) = self.base.metadata(&file, Follow::No) else {
@@ -451,7 +458,7 @@ impl Drop for NativeSession {
 /// Largest no-op record that a session reads.
 const MAX_NOOP_BYTES: u64 = 64 << 20;
 
-/// The R0 shadow report: the check of the previous record, and whether this
+/// The R0 measurement report: the check of the previous record, and whether this
 /// configure wrote a new one.
 fn noop_report(check: &str, recorded: bool, skipped: Option<&str>) -> BString {
     let record = if recorded {

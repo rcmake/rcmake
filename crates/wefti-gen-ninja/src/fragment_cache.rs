@@ -61,13 +61,27 @@ pub enum IncrementalInput<'k> {
 }
 
 /// The settings of an incremental single-configuration generation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct IncrementalOptions<'k> {
     /// The keys, or the reason that incremental generation is off.
     pub input: IncrementalInput<'k>,
     /// Render all steps a second time and compare the bytes with the
     /// incremental result (`WEFTI_VERIFY_INCREMENTAL_GEN=1`).
     pub verify: bool,
+    /// The host for the cache file only, or `None` for the generation host. A
+    /// caller that observes the generation host passes the host below it: the
+    /// cache is a hint, not an input of the generated files.
+    pub cache_host: Option<&'k dyn Host>,
+}
+
+impl std::fmt::Debug for IncrementalOptions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IncrementalOptions")
+            .field("input", &self.input)
+            .field("verify", &self.verify)
+            .field("cache_host", &self.cache_host.is_some())
+            .finish()
+    }
 }
 
 /// The measurement of one incremental generation.
@@ -448,7 +462,7 @@ impl Session {
         input: &BuildGraph,
         result: &GenerationResult,
         model: Option<&ProjectModel>,
-        host: &dyn Host,
+        (host, cache_host): (&dyn Host, &dyn Host),
         build_dir: &Path,
         (cmake, modmap_flag, exports_empty): (&[u8], &[u8], bool),
         custom_inputs: &std::collections::BTreeMap<usize, Vec<BString>>,
@@ -456,7 +470,7 @@ impl Session {
     ) -> Result<Self, &'static str> {
         graph_admission(input, result, model, host, build_dir, exports_empty, keys)?;
         let render = render_key(graph, keys, host, cmake, modmap_flag, custom_inputs)?;
-        let (previous, miss) = match read_cache(host, build_dir) {
+        let (previous, miss) = match read_cache(cache_host, build_dir) {
             None => (None, Some("no-cache")),
             Some(cached)
                 if cached.render == render && cached.step_total == keys.steps.len() as u64 =>
@@ -913,6 +927,7 @@ mod tests {
             IncrementalOptions {
                 input: IncrementalInput::Enabled(&keys),
                 verify,
+                cache_host: None,
             },
         )?;
         let incremental = Outputs {
@@ -1176,6 +1191,7 @@ mod tests {
             IncrementalOptions {
                 input: IncrementalInput::Enabled(&keys),
                 verify: true,
+                cache_host: None,
             },
         );
         let Err(error) = generated else {
@@ -1273,6 +1289,7 @@ mod tests {
             IncrementalOptions {
                 input: IncrementalInput::Disabled("disabled"),
                 verify: true,
+                cache_host: None,
             },
         )?;
         assert_eq!(report.fallback, Some("disabled"));

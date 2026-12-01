@@ -738,6 +738,11 @@ impl<'a> Observer<'a> {
     }
 
     /// Return the observations.
+    /// The host below the observer. A read or write through it is not observed.
+    pub(crate) fn inner(&self) -> &'a dyn Host {
+        self.inner
+    }
+
     pub(crate) fn into_log(self) -> Log {
         self.state
             .into_inner()

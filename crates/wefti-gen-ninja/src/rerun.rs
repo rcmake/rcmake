@@ -198,3 +198,235 @@ fn refresh_manifest_outputs(
         }
     }
 }
+
+/// The largest `build.ninja` that [`rewrite_rerun_inputs`] reads.
+const MAX_MANIFEST_BYTES: u64 = 1 << 31;
+
+/// Write the `RERUN_CMAKE` edge of a single-configuration `build.ninja` again for
+/// a configure that changed only its listfiles.
+///
+/// `listfiles` is the new configure listfile list of the generation
+/// (`GenerationResult::metadata.listfiles`). The function writes the implicit
+/// inputs of the rerun edge, and the phony edge that lets a listfile be missing,
+/// with the bytes that a full generation writes. Each other byte of the manifest
+/// stays. Return the new rerun edge data.
+///
+/// # Errors
+///
+/// Return the reason when the manifest does not have the layout that a
+/// single-configuration generation of `info` writes, or when the host cannot read
+/// or write it. Run a full generation then.
+pub fn rewrite_rerun_inputs(
+    host: &dyn Host,
+    build_dir: &Path,
+    info: &RerunManifestInfo,
+    listfiles: &[BString],
+) -> Result<RerunManifestInfo, &'static str> {
+    if !info.output_prefix.is_empty() {
+        return Err("output-prefix");
+    }
+    if info.manifests.first().map(|first| first.as_slice()) != Some(b"build.ninja".as_slice())
+        || info
+            .manifests
+            .iter()
+            .any(|manifest| manifest.starts_with(b"CMakeFiles/impl-"))
+    {
+        return Err("manifests");
+    }
+    let manifest = build_dir.join("build.ninja");
+    let text = host
+        .read_regular(&manifest, MAX_MANIFEST_BYTES)
+        .map_err(|_| "manifest-read")?;
+    let commands = crate::commands::Commands::new(host);
+    let build_root = commands.path(&path::from_native(build_dir));
+    let node = |value: &[u8]| {
+        let value = commands.path(value);
+        commands
+            .beneath(&value, &build_root)
+            .map_or_else(|| value.clone(), BString::from)
+    };
+    let stamp = node(STAMP.as_bytes());
+    let script = node(SCRIPT.as_bytes());
+    let cache = node(b"CMakeCache.txt");
+
+    let lines: Vec<&[u8]> = text.split_inclusive(|byte| *byte == b'\n').collect();
+    let mut rerun_lines = lines.iter().enumerate().filter(|(_, line)| {
+        line.starts_with(b"build ") && line.windows(13).any(|part| part == b": RERUN_CMAKE")
+    });
+    let (rerun_index, rerun_line) = rerun_lines.next().ok_or("rerun-edge")?;
+    if rerun_lines.next().is_some() {
+        return Err("rerun-edge");
+    }
+    let rerun_inputs = [Vec::new(), vec![stamp.clone()]]
+        .into_iter()
+        .find(|inputs| render_rerun(&info.manifests, inputs, &info.inputs) == **rerun_line)
+        .ok_or("rerun-edge")?;
+    let bindings = lines
+        .iter()
+        .skip(rerun_index + 1)
+        .take_while(|line| line.starts_with(b"  "))
+        .count();
+    let phony_index = rerun_index + 1 + bindings;
+    let phony_line = lines
+        .get(phony_index)
+        .copied()
+        .filter(|line| line.starts_with(b"build ") && line.ends_with(b": phony\n"))
+        .ok_or("phony-edge")?;
+    let targets: std::collections::HashSet<Vec<u8>> = lines
+        .iter()
+        .enumerate()
+        .filter(|(index, line)| {
+            *index != rerun_index && *index != phony_index && line.starts_with(b"build ")
+        })
+        .flat_map(|(_, line)| outputs_of(line))
+        .collect();
+    let has_target = |file: &BString| targets.contains(&escaped(file));
+    let missing_ok = |inputs: &[BString]| -> Vec<BString> {
+        inputs
+            .iter()
+            .filter(|input| **input != stamp && !has_target(input))
+            .cloned()
+            .collect()
+    };
+    let old_missing = missing_ok(&info.inputs);
+    if old_missing.is_empty() || render_phony(&old_missing) != phony_line {
+        return Err("phony-edge");
+    }
+
+    // The same steps as `emit_regeneration`.
+    let exists = |file: &BString| {
+        let native = path::to_native(file);
+        let full = if native.is_absolute() {
+            native
+        } else {
+            build_dir.join(native)
+        };
+        host.metadata(&full, Follow::Yes).is_ok()
+    };
+    let prune_missing = listfiles.iter().any(exists);
+    let mut seen = std::collections::HashSet::new();
+    let mut inputs: Vec<BString> = listfiles
+        .iter()
+        .filter(|file| !prune_missing || exists(file))
+        .map(|file| node(file))
+        .filter(|file| !info.manifests.contains(file) && seen.insert(file.clone()))
+        .collect();
+    let has_cache = host
+        .metadata(&build_dir.join("CMakeCache.txt"), Follow::Yes)
+        .is_ok();
+    if has_cache && !info.manifests.contains(&cache) && seen.insert(cache.clone()) {
+        inputs.push(cache);
+    }
+    if !rerun_inputs.is_empty() && !info.manifests.contains(&script) && seen.insert(script.clone())
+    {
+        inputs.push(script);
+    }
+    let new_missing = missing_ok(&inputs);
+
+    let mut out = Vec::with_capacity(text.len().saturating_add(4096));
+    for line in lines.iter().take(rerun_index) {
+        out.extend_from_slice(line);
+    }
+    out.extend_from_slice(&render_rerun(&info.manifests, &rerun_inputs, &inputs));
+    for line in lines.iter().skip(rerun_index + 1).take(bindings) {
+        out.extend_from_slice(line);
+    }
+    if !new_missing.is_empty() {
+        out.extend_from_slice(&render_phony(&new_missing));
+    }
+    for line in lines.iter().skip(phony_index + 1) {
+        out.extend_from_slice(line);
+    }
+    if out != text {
+        crate::write_always(host, &manifest, &out).map_err(|_| "manifest-write")?;
+    }
+    Ok(RerunManifestInfo {
+        inputs,
+        ..info.clone()
+    })
+}
+
+/// The `RERUN_CMAKE` edge line of [`emit_regeneration`](crate::regenerate).
+fn render_rerun(outputs: &[BString], inputs: &[BString], implicit: &[BString]) -> Vec<u8> {
+    let mut ninja = crate::syntax::Ninja::from_bytes(Vec::new());
+    ninja.edge(
+        b"RERUN_CMAKE",
+        crate::syntax::Edge {
+            outputs,
+            inputs,
+            implicit_inputs: implicit,
+            ..crate::syntax::Edge::default()
+        },
+    );
+    ninja.0
+}
+
+/// The phony edge line for the listfiles that can be missing.
+fn render_phony(outputs: &[BString]) -> Vec<u8> {
+    let mut ninja = crate::syntax::Ninja::from_bytes(Vec::new());
+    ninja.edge(
+        b"phony",
+        crate::syntax::Edge {
+            outputs,
+            ..crate::syntax::Edge::default()
+        },
+    );
+    ninja.0
+}
+
+/// The escaped form of a Ninja path, as a manifest holds it.
+fn escaped(file: &[u8]) -> Vec<u8> {
+    let mut ninja = crate::syntax::Ninja::from_bytes(Vec::new());
+    ninja.edge(
+        b"",
+        crate::syntax::Edge {
+            outputs: &[BString::from(file)],
+            ..crate::syntax::Edge::default()
+        },
+    );
+    // `build <path>: \n`
+    ninja
+        .0
+        .strip_prefix(b"build ")
+        .and_then(|rest| rest.strip_suffix(b": \n"))
+        .map_or_else(Vec::new, <[u8]>::to_vec)
+}
+
+/// The escaped outputs (explicit and implicit) of a `build` line.
+fn outputs_of(line: &[u8]) -> Vec<Vec<u8>> {
+    let body = line.strip_prefix(b"build ").unwrap_or_default();
+    let mut outputs = Vec::new();
+    let mut token = Vec::new();
+    let mut bytes = body.iter().copied();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'$' => {
+                token.push(byte);
+                match bytes.next() {
+                    Some(b'{') => {
+                        token.push(b'{');
+                        for inner in bytes.by_ref() {
+                            token.push(inner);
+                            if inner == b'}' {
+                                break;
+                            }
+                        }
+                    }
+                    Some(next) => token.push(next),
+                    None => break,
+                }
+            }
+            b' ' | b':' | b'\n' => {
+                if !token.is_empty() && token != b"|" {
+                    outputs.push(std::mem::take(&mut token));
+                }
+                token.clear();
+                if byte != b' ' {
+                    break;
+                }
+            }
+            _ => token.push(byte),
+        }
+    }
+    outputs
+}

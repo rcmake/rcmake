@@ -57,7 +57,7 @@ use super::{EntryContext, JournalDigest, JournalStamp, PropertyOrigin, UnitBound
 use crate::{Command, Interp, UserCommand, UserCommandKind};
 
 /// Version of the unit archive layout.
-const ARCHIVE_VERSION: u32 = 1;
+const ARCHIVE_VERSION: u32 = 2;
 
 /// Most active nested units.
 const MAX_DEPTH: usize = 64;
@@ -1253,7 +1253,7 @@ impl Interp {
         args: &[ExpandedArg],
     ) -> UnitBuiltinScope {
         let Some(units) = self.units().filter(|units| units.active()) else {
-            return UnitBuiltinScope::default();
+            return self.noop_root_write_scope(lower, args);
         };
         self.note_unit_command(lower);
         if !self.registry.unit_safe(lower) {
@@ -1342,6 +1342,33 @@ impl Interp {
     }
 
     /// End the scopes that [`Self::unit_check_builtin`] opened.
+    /// Open the file write scope of a built-in command that runs outside each unit,
+    /// for the root frame of the no-op record. The root frame then holds the write
+    /// as an effect, as a unit frame does, and a no-op hit writes it again.
+    fn noop_root_write_scope(&self, lower: &[u8], args: &[ExpandedArg]) -> UnitBuiltinScope {
+        let Some(log) = self.replay.noop.log.as_ref() else {
+            return UnitBuiltinScope::default();
+        };
+        if self.units().is_some_and(|units| units.paused.get() > 0) {
+            return UnitBuiltinScope::default();
+        }
+        let first = args.first().map(|arg| arg.value.as_slice());
+        let kind = match (lower, first) {
+            (b"configure_file", _) | (b"file", Some(b"CONFIGURE")) => FileWriteScope::IfDifferent,
+            (b"file", Some(b"WRITE" | b"APPEND")) => FileWriteScope::Always,
+            (b"file", Some(b"MAKE_DIRECTORY")) => FileWriteScope::MakeDir,
+            _ => return UnitBuiltinScope::default(),
+        };
+        if lower == b"configure_file" && self.unit_configures_in_place(args) {
+            return UnitBuiltinScope::default();
+        }
+        UnitBuiltinScope {
+            cache: false,
+            write: Some(log.begin_write_scope(kind)),
+            listfile: None,
+        }
+    }
+
     pub(crate) fn unit_builtin_done(&self, scope: UnitBuiltinScope) {
         let UnitBuiltinScope {
             cache,
@@ -2094,7 +2121,7 @@ impl Interp {
         if let Some(reason) = vars.opaque {
             frame.opaque.get_or_insert(reason.into());
         }
-        if let Some(reason) = host.opaque {
+        if let Some(reason) = host.opaque.or(host.unit_opaque) {
             frame.opaque.get_or_insert(reason.into());
         }
         if self.project.mutations() != frame.model_mutations {
