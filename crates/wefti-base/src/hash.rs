@@ -148,6 +148,33 @@ impl IncrementalHasher {
     }
 }
 
+/// Lightweight streaming SHA-256 hasher returning raw 32-byte digests.
+#[derive(Clone, Debug, Default)]
+pub struct Sha256Hasher {
+    inner: sha2::Sha256,
+}
+
+impl Sha256Hasher {
+    /// Create a new SHA-256 hasher.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            inner: sha2::Sha256::new(),
+        }
+    }
+
+    /// Feed bytes into the hasher.
+    pub fn update(&mut self, data: &[u8]) {
+        self.inner.update(data);
+    }
+
+    /// Finalize and return the 32-byte SHA-256 digest.
+    #[must_use]
+    pub fn finalize_bytes(self) -> [u8; 32] {
+        self.inner.finalize().into()
+    }
+}
+
 mod wefti_base_internal {
     pub(super) fn hex_encode(bytes: &[u8]) -> String {
         const HEX: &[u8; 16] = b"0123456789abcdef";

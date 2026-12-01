@@ -1,8 +1,22 @@
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use wefti_base::BString;
 
 use crate::{FileKind, Follow, Host, path::to_native};
+
+type EmbeddedRootResolver = fn(&dyn Host) -> Option<PathBuf>;
+
+static EMBEDDED_ROOT: OnceLock<EmbeddedRootResolver> = OnceLock::new();
+
+/// Register a fallback resolver that materializes embedded `share/cmake-4.5`
+/// data when no environment override, sibling `share/`, or checkout root exists.
+///
+/// Only the native CLI binary registers this callback; in-memory `PureHost`,
+/// WebAssembly, and library API callers leave it unset.
+pub fn register_embedded_root(resolver: EmbeddedRootResolver) {
+    let _ = EMBEDDED_ROOT.set(resolver);
+}
 
 /// Find the CMake executable and its data directory.
 ///
@@ -59,8 +73,14 @@ pub fn discover_cmake_root(host: &dyn Host, argv0: Option<&BString>) -> (PathBuf
                 .map(|root| (path.clone(), Some(root)))
         })
     };
+    let embedded = || {
+        let resolver = EMBEDDED_ROOT.get()?;
+        let root = resolver(host)?;
+        valid_root(host, &root).then(|| (fallback(), Some(root)))
+    };
     installed
         .or_else(checkout)
+        .or_else(embedded)
         .unwrap_or_else(|| (fallback(), None))
 }
 

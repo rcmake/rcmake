@@ -33,10 +33,13 @@ mod probe_cache;
 mod profile;
 mod resource;
 mod sarif;
+mod self_update_cmd;
+mod shim_cmd;
 mod stamp_check;
 mod system_information;
 mod unused_cmd;
 mod verify_cmd;
+mod watch_cmd;
 mod workflow;
 
 #[cfg(test)]
@@ -324,8 +327,11 @@ fn run_cmake(
             b"graph" => return graph_cmd::run(argv.first(), args, host),
             b"lint" => return lint_cmd::run(argv.first(), args, host),
             b"preset" => return preset_cmd::run(args, host.as_ref()),
+            b"self-update" => return self_update_cmd::run(argv.first(), args, host.as_ref()),
+            b"shim" => return shim_cmd::run(argv.first(), args, host.as_ref()),
             b"unused" => return unused_cmd::run(argv.first(), args, host),
             b"verify" => return verify_cmd::run(argv.first(), args, host),
+            b"watch" => return watch_cmd::run(argv.first(), args, host),
             b"ctest" | b"cpack" | b"ccmake" => {
                 let (tool_name, tool) = match command.as_slice() {
                     b"ctest" => ("ctest", Tool::Ctest),

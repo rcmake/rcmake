@@ -37,6 +37,7 @@ wefti-ccmake.workspace = true
 wefti-cpack.workspace = true
 wefti-ctest.workspace = true
 wefti-dap.workspace = true
+wefti-data = { workspace = true, optional = true }
 wefti-diag.workspace = true
 wefti-eval.workspace = true
 wefti-gen-common.workspace = true
@@ -69,6 +70,9 @@ wefti-gen-xcode.workspace = true
 wefti-gen-xcode = { workspace = true, optional = true }
 
 [features]
+# Embed zstd-compressed CMake 4.5.1 Modules, Templates, and Help inside the binary
+# so standalone single-file installs work with no sibling share/ directory.
+embedded-data = ["dep:wefti-data"]
 # Make the Visual Studio generators available on every host (structural tests only,
 # ADR-015). The release binary never enables this feature.
 vs-cross = ["dep:wefti-gen-vs", "wefti-model/vs-cross"]

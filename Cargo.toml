@@ -34,6 +34,7 @@ members = [
     "crates/wefti-cpack",
     "crates/wefti-ccmake",
     "crates/wefti-dap",
+    "crates/wefti-data",
     "crates/wefti-tool-e",
     "crates/wefti-gen-xcode",
     "crates/wefti-gen-vs",
@@ -115,6 +116,7 @@ wefti-instrument = { path = "crates/wefti-instrument" }
 wefti-cpack = { path = "crates/wefti-cpack" }
 wefti-ccmake = { path = "crates/wefti-ccmake" }
 wefti-dap = { path = "crates/wefti-dap" }
+wefti-data = { path = "crates/wefti-data" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -148,7 +150,10 @@ debug = "line-tables-only"
 debug = false
 
 [profile.release]
-opt-level = 3
+# Optimize cold CLI, command-setup, archive, LSP, TUI, and IDE generator crates for
+# binary size while keeping CPU-hot lexer, parser, evaluator, genex, and Ninja crates
+# at opt-level = 3. This cuts binary size sharply while keeping configure hot loops fast.
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
@@ -156,98 +161,47 @@ strip = "symbols"
 debug = false
 incremental = false
 
-[profile.release.package.bzip2]
-opt-level = "z"
+[profile.release.package.bstr]
+opt-level = 3
 
-[profile.release.package.flate2]
-opt-level = "z"
+[profile.release.package.hashbrown]
+opt-level = 3
 
-[profile.release.package.jiff]
-opt-level = "z"
+[profile.release.package.indexmap]
+opt-level = 3
 
-[profile.release.package.libbz2-rs-sys]
-opt-level = "z"
+[profile.release.package.memchr]
+opt-level = 3
 
-[profile.release.package.liblzma]
-opt-level = "z"
+[profile.release.package.wefti-base]
+opt-level = 3
 
-[profile.release.package.liblzma-sys]
-opt-level = "z"
+[profile.release.package.wefti-eval]
+opt-level = 3
 
-[profile.release.package.lzma-rust2]
-opt-level = "z"
+[profile.release.package.wefti-expr]
+opt-level = 3
 
-[profile.release.package.md-5]
-opt-level = "z"
+[profile.release.package.wefti-gen-ninja]
+opt-level = 3
 
-[profile.release.package.miniz_oxide]
-opt-level = "z"
+[profile.release.package.wefti-genex]
+opt-level = 3
 
-[profile.release.package.ppmd-turbo]
-opt-level = "z"
+[profile.release.package.wefti-json]
+opt-level = 3
 
-[profile.release.package.wefti-archive]
-opt-level = "z"
+[profile.release.package.wefti-model]
+opt-level = 3
 
-[profile.release.package.wefti-buildinfo]
-opt-level = "z"
+[profile.release.package.wefti-regex]
+opt-level = 3
 
-[profile.release.package.wefti-cpack]
-opt-level = "z"
+[profile.release.package.wefti-resolve]
+opt-level = "s"
 
-[profile.release.package.wefti-ccmake]
-opt-level = "z"
-
-[profile.release.package.wefti-ctest]
-opt-level = "z"
-
-[profile.release.package.wefti-cxxmodules]
-opt-level = "z"
-
-[profile.release.package.wefti-dap]
-opt-level = "z"
-
-[profile.release.package.wefti-fortran]
-opt-level = "z"
-
-[profile.release.package.wefti-gen-vs]
-opt-level = "z"
-
-[profile.release.package.wefti-gen-xcode]
-opt-level = "z"
-
-[profile.release.package.wefti-language-tools]
-opt-level = "z"
-
-[profile.release.package.wefti-lsp]
-opt-level = "z"
-
-[profile.release.package.wefti-shim]
-opt-level = "z"
-
-[profile.release.package.wefti-tool-e]
-opt-level = "z"
-
-[profile.release.package.sevenz-rust2]
-opt-level = "z"
-
-[profile.release.package.sha1]
-opt-level = "z"
-
-[profile.release.package.sha3]
-opt-level = "z"
-
-[profile.release.package.similar]
-opt-level = "z"
-
-[profile.release.package.tar]
-opt-level = "z"
-
-[profile.release.package.zip]
-opt-level = "z"
-
-[profile.release.package.zstd-sys]
-opt-level = "z"
+[profile.release.package.wefti-syntax]
+opt-level = 3
 
 [profile.size-probe]
 inherits = "release"

@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use wefti_base::BString;
 use wefti_host::{Host, NativeHost, Stream};
 
+include!(concat!(env!("OUT_DIR"), "/build_identity.rs"));
+
 const SHIM_TOOL_FLAG_PREFIX: &str = "--wefti-internal-shim-tool=";
 const SHIM_ARGV0_FLAG: &str = "--wefti-internal-shim-argv0";
 
@@ -224,6 +226,9 @@ fn run_lsp(program: &'static str, lsp_args: Vec<BString>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    wefti_base::build_id::register_build_identity(WEFTI_BUILD_IDENTITY);
+    #[cfg(feature = "embedded-data")]
+    wefti_host::register_embedded_root(wefti_data::materialize_cmake_root);
     let parsed = parse_invocation(std::env::args_os().collect());
     let oracle_mode = std::env::var_os("WEFTI_ORACLE_MODE").as_deref() == Some(OsStr::new("1"));
     let lsp_dir_exists = parsed.shim_tool.is_none()

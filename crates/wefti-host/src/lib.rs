@@ -30,7 +30,7 @@ pub use jiff::tz::TimeZone;
 #[doc(hidden)]
 pub use wefti_base::BString;
 
-pub use cmake_root::discover_cmake_root;
+pub use cmake_root::{discover_cmake_root, register_embedded_root};
 pub use error::{HostError, HostResult};
 pub use memo::{MemoHost, MemoStats};
 #[cfg(any(unix, windows))]

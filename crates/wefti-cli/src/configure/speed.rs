@@ -7,8 +7,57 @@ use crate::options::{CacheEdit, Options};
 use crate::persona::Persona;
 
 pub(crate) fn settings(host: &dyn Host, opts: &Options, profiled: bool) -> (SpeedOptions, bool) {
-    if opts.persona != Persona::Native || opts.view {
+    if opts.view {
         return (SpeedOptions::default(), false);
+    }
+    if opts.persona != Persona::Native {
+        // Keep Compat mode free of side effects by default so oracle and RunCMake suites
+        // match CMake 4.5.1 byte for byte. When a CI or drop-in user explicitly sets
+        // WEFTI_PROBE_CACHE (outside oracle mode), honor that opt-in for shared probe hits.
+        let oracle_mode = host
+            .env_get(b"WEFTI_ORACLE_MODE")
+            .is_some_and(|value| value == b"1");
+        if oracle_mode || host.env_get(b"WEFTI_PROBE_CACHE").is_none() {
+            return (SpeedOptions::default(), false);
+        }
+        let no_probe_cache = env_mode(
+            host,
+            "WEFTI_NO_PROBE_CACHE",
+            false,
+            true,
+            |value| match value {
+                b"0" => Some(false),
+                b"1" => Some(true),
+                _ => None,
+            },
+        );
+        if no_probe_cache || opts.extensions.no_probe_cache {
+            return (SpeedOptions::default(), false);
+        }
+        let probe_cache = env_mode(
+            host,
+            "WEFTI_PROBE_CACHE",
+            ProbeCacheMode::Off,
+            ProbeCacheMode::Off,
+            |value| match value {
+                b"off" | b"0" => Some(ProbeCacheMode::Off),
+                b"on" | b"1" | b"readwrite" => Some(ProbeCacheMode::ReadWrite),
+                b"readonly" => Some(ProbeCacheMode::ReadOnly),
+                b"verify" => Some(ProbeCacheMode::Verify),
+                _ => None,
+            },
+        );
+        if probe_cache == ProbeCacheMode::Off {
+            return (SpeedOptions::default(), false);
+        }
+        return (
+            SpeedOptions {
+                probe_cache,
+                probe_jobs: jobs(host, "WEFTI_PROBE_JOBS"),
+                ..SpeedOptions::default()
+            },
+            true,
+        );
     }
 
     let env = |key: &[u8]| host.env_get(key);

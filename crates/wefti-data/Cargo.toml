@@ -1,0 +1,18 @@
+[package]
+name = "wefti-data"
+description = "Embedded zstd-compressed CMake 4.5.1 Modules, Templates, and Help archive for single-binary Wefti."
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+wefti-archive.workspace = true
+wefti-base.workspace = true
+wefti-host.workspace = true
+wefti-store.workspace = true
+
+[lints]
+workspace = true

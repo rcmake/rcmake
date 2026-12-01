@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod binfmt;
+pub mod build_id;
 pub mod cmdline;
 pub mod codepage;
 pub mod curl;
@@ -20,6 +21,7 @@ pub mod permissions;
 pub mod qt_resource;
 pub mod secret;
 pub mod shell;
+pub mod sort;
 mod source_date_epoch;
 pub mod suggest;
 pub mod truth;

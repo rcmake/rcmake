@@ -958,6 +958,7 @@ dependencies = [
  "wefti-cpack",
  "wefti-ctest",
  "wefti-dap",
+ "wefti-data",
  "wefti-diag",
  "wefti-eval",
  "wefti-gen-common",
@@ -1068,6 +1069,16 @@ dependencies = [
  "wefti-host",
  "wefti-json",
  "wefti-model",
+]
+
+[[package]]
+name = "wefti-data"
+version = "0.3.0"
+dependencies = [
+ "wefti-archive",
+ "wefti-base",
+ "wefti-host",
+ "wefti-store",
 ]
 
 [[package]]
