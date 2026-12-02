@@ -380,7 +380,8 @@ fn read_cached_dir(cx: &mut Cx<'_>, dir: &Path, list_frameworks: bool) -> DirSlo
         dev: meta.dev,
         ino: meta.ino,
     };
-    let now_secs = cx.host().now().secs;
+    // The time decides only whether the listing cache answers, never the listing.
+    let now_secs = cx.host().now_for_cache().secs;
     let is_windows = cx.host().system().sysname.eq_ignore_ascii_case(b"Windows");
     let mtime_stable = now_secs.saturating_sub(meta.mtime.secs) >= FIND_DIR_CACHE_MIN_AGE_SECS;
     let ctime_stable = if is_windows {

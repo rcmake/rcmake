@@ -807,19 +807,16 @@ fn finish_skip(
     // The refresh can change the manifest times, isolated `file(GENERATE)` updates
     // rewrite their output files, and a new reply index replaces the old one. Stamp
     // these files again.
-    let manifests: Vec<PathBuf> = sidecar
+    let mut restamp: std::collections::HashSet<PathBuf> = sidecar
         .rerun
         .manifests
         .iter()
         .map(|node| node_path(bin, node))
         .collect();
+    restamp.extend(updated.iter().cloned());
     for (probe, stamp) in &mut sidecar.stamps {
         let changed = match probe {
-            Probe::File(file) => {
-                manifests.contains(file)
-                    || file.parent() == Some(&reply_dir)
-                    || updated.contains(file)
-            }
+            Probe::File(file) => restamp.contains(file) || file.parent() == Some(&reply_dir),
             Probe::Kind(file, _) => file.parent() == Some(&reply_dir),
             Probe::Listing(dir) => *dir == reply_dir,
             _ => false,

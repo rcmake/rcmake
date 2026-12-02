@@ -1,11 +1,12 @@
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use jiff::{Timestamp, fmt::strtime, tz::TimeZone};
+use jiff::tz::TimeZone;
 use wefti_base::{ByteSlice, hash::HashAlgo};
 use wefti_eval::{CmdError, CmdResult, Cx, CxEnv};
 use wefti_expr::configure::{ConfigureOptions, configure as expand_template};
 use wefti_genex::{RandomState, bind_thread_random, shared_random_generate};
+use wefti_host::timestamp::format_cmake_timestamp;
 
 use super::{append, check_size, decimal_prefix, set};
 
@@ -162,16 +163,7 @@ pub(super) fn timestamp(cx: &mut Cx<'_>, args: &[&[u8]]) -> CmdResult {
             ));
         }
     };
-    let format = if format.is_empty() {
-        if utc {
-            b"%Y-%m-%dT%H:%M:%SZ".as_slice()
-        } else {
-            b"%Y-%m-%dT%H:%M:%S".as_slice()
-        }
-    } else {
-        format
-    };
-    let (secs, nanos) = if let Some(epoch) = cx
+    let formatted = if let Some(epoch) = cx
         .host()
         .env_get(b"SOURCE_DATE_EPOCH")
         .filter(|epoch| !epoch.is_empty())
@@ -182,53 +174,19 @@ pub(super) fn timestamp(cx: &mut Cx<'_>, args: &[&[u8]]) -> CmdResult {
         if secs == -1 {
             return set(cx, out, "");
         }
-        (secs, 0)
+        let zone = if utc {
+            TimeZone::UTC
+        } else {
+            cx.host().time_zone()
+        };
+        format_cmake_timestamp(secs, 0, zone, utc, format)
     } else {
-        let now = cx.host().now();
-        (now.secs, now.nanos as i32)
+        // The configure depends on the clock only through the text, so a host
+        // that records the configure checks the text again ([`Host::format_now`]).
+        cx.host().format_now(format, utc)
     };
-    let Ok(time) = Timestamp::new(secs, nanos) else {
-        return set(cx, out, "");
-    };
-    let zone = if utc {
-        TimeZone::UTC
-    } else {
-        cx.host().time_zone()
-    };
-    let zoned = time.to_zoned(zone);
-    let mut output = Vec::new();
-    let mut bytes = format.iter().copied();
-    while let Some(byte) = bytes.next() {
-        if byte != b'%' {
-            append(cx, &mut output, &[byte])?;
-            continue;
-        }
-        match bytes.next() {
-            Some(b'%') | None => append(cx, &mut output, b"%")?,
-            Some(b'f') => append(cx, &mut output, format!("{:06}", nanos / 1000).as_bytes())?,
-            Some(b's') => append(cx, &mut output, secs.to_string().as_bytes())?,
-            Some(b'Z') if utc => append(cx, &mut output, b"GMT")?,
-            Some(b'Z') => append(
-                cx,
-                &mut output,
-                zoned
-                    .time_zone()
-                    .to_offset_info(time)
-                    .abbreviation()
-                    .as_bytes(),
-            )?,
-            Some(
-                spec @ (b'd' | b'H' | b'I' | b'j' | b'm' | b'b' | b'B' | b'M' | b'S' | b'U' | b'V'
-                | b'w' | b'a' | b'A' | b'y' | b'Y' | b'z'),
-            ) => {
-                let Ok(formatted) = strtime::format([b'%', spec], &zoned) else {
-                    return set(cx, out, "");
-                };
-                append(cx, &mut output, formatted.as_bytes())?;
-            }
-            Some(spec) => append(cx, &mut output, &[b'%', spec])?,
-        }
-    }
+    let output = formatted.unwrap_or_default();
+    check_size(cx, output.len())?;
     set(cx, out, output)
 }
 

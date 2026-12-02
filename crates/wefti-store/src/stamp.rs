@@ -465,7 +465,8 @@ impl InputStamp {
     ) -> HostResult<Self> {
         let metadata = host.metadata_fresh(&path, Follow::Yes)?;
         let digest = hash_file(host, &path, &metadata)?;
-        if crate::gc::older_than(host.now(), metadata.mtime, timestamp_resolution) {
+        // The time chooses only the stamp kind that a later check uses.
+        if crate::gc::older_than(host.now_for_cache(), metadata.mtime, timestamp_resolution) {
             Ok(Self::FileStat {
                 path,
                 stat: FastStat::from(&metadata),

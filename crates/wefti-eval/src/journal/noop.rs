@@ -26,12 +26,16 @@
 //! The record is written only when the configure is a fixed point: its final cache
 //! equals its initial cache. A configure that reads the clock, runs a process,
 //! replays a listfile region, or does another host operation that no stamp can
-//! check writes no record.
+//! check writes no record. A clock read that gives only formatted text
+//! (`string(TIMESTAMP)`) is not such a read: the check formats the clock again and
+//! compares the text.
 //!
 //! A listfile region or a unit that replays gives its host stamps to the root
 //! frame. A replayed unit also gives its file writes and its text, as a unit that
 //! runs does. The record checks these stamps, and checks each file that a replay
-//! stamped by content: the replay can have read the file as data.
+//! stamped by content: the replay can have read the file as data. When the run
+//! also parsed the file, the record keeps the metadata from before that read, so
+//! the check reads the file only when the metadata changed.
 //!
 //! A process receipt replaces a system query with a result that is a function of
 //! the host system fields, of files that the receipt check reads through the
@@ -56,7 +60,8 @@ use super::archive::{ArchiveError, Reader, Writer};
 use super::effects::{CacheRecord, STDERR, STDOUT, UnitEffect, WriteKind};
 use super::generation::GenerationDomainDigests;
 use super::host::{
-    HostFrame, HostLog, RunQuery, RunTrack, RunWrite, environment_digest, run_output_digest,
+    FormattedTime, HostFrame, HostLog, RunQuery, RunTrack, RunWrite, environment_digest,
+    run_output_digest,
 };
 use super::inputs::ReplaySetupInputs;
 use super::trace::JournalHasher;
@@ -81,6 +86,11 @@ const MAX_WRITES: usize = 1 << 16;
 /// A file time this close to the record time can hide a later edit with the same
 /// time on a coarse file system. Such a file needs a content check.
 const RACY_SECS: i64 = 2;
+
+/// A nanosecond file time this close to the record time can hide a later edit in
+/// the same clock tick. The file system clock ticks at most every 16 ms (Windows),
+/// and can lag the wall clock by one tick (Linux): the margin covers both.
+const RACY_FINE_NANOS: i64 = 100_000_000;
 
 /// Why the last configure wrote no no-op record, or why a check missed.
 pub type NoopReason = &'static str;
@@ -116,10 +126,22 @@ impl NoopStat {
     }
 
     /// `true` when a file time is too close to `recorded_at` to prove that the
-    /// content did not change after the stat.
+    /// content did not change after the stat. Each stat of the record occurred
+    /// after `recorded_at`.
+    ///
+    /// A later edit gets a later file time, except in the same clock tick. A file
+    /// time with zero nanoseconds can come from a file system that keeps whole
+    /// seconds: then each time in the last [`RACY_SECS`] is racy. Else each time in
+    /// the last [`RACY_FINE_NANOS`] is racy. A time after `recorded_at` is always
+    /// racy.
     fn racy(&self, recorded_at: (i64, u32)) -> bool {
         let newest = self.ctime.map_or(self.mtime, |ctime| ctime.max(self.mtime));
-        newest.0 >= recorded_at.0.saturating_sub(RACY_SECS)
+        let coarse = self.mtime.1 == 0 || self.ctime.is_some_and(|time| time.1 == 0);
+        if coarse || recorded_at.1 == 0 {
+            return newest.0 >= recorded_at.0.saturating_sub(RACY_SECS);
+        }
+        nanos_since_epoch(newest)
+            >= nanos_since_epoch(recorded_at).saturating_sub(i128::from(RACY_FINE_NANOS))
     }
 
     fn write(&self, out: &mut Writer) {
@@ -157,6 +179,20 @@ impl NoopStat {
     }
 }
 
+/// A file time as nanoseconds since the epoch.
+fn nanos_since_epoch((secs, nanos): (i64, u32)) -> i128 {
+    i128::from(secs) * 1_000_000_000 + i128::from(nanos)
+}
+
+/// A listfile as the run parsed it: the metadata before the read, the content
+/// digest, and the command digest ([`token_digest`]).
+pub(super) struct ParsedListfile {
+    /// `None` when the run could not stat the file before the read.
+    stat: Option<NoopStat>,
+    content: JournalDigest,
+    tokens: Option<JournalDigest>,
+}
+
 /// One observation that a later configure checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum NoopStamp {
@@ -184,6 +220,9 @@ enum NoopStamp {
     /// A version query that the check runs again ([`RunQuery`]). The program must
     /// be the make program of the cache.
     Query(RunQuery),
+    /// A formatted clock read ([`FormattedTime`]). The check formats the clock
+    /// again, and compares the text.
+    FormattedTime(FormattedTime),
 }
 
 fn write_query(out: &mut Writer, query: &RunQuery) {
@@ -324,6 +363,18 @@ impl NoopStamp {
                 out.u8(5);
                 write_query(out, query);
             }
+            Self::FormattedTime(time) => {
+                out.u8(6);
+                out.bytes(&time.format);
+                out.bool(time.utc);
+                match &time.formatted {
+                    None => out.u8(0),
+                    Some(text) => {
+                        out.u8(1);
+                        out.bytes(text);
+                    }
+                }
+            }
         }
     }
 
@@ -353,6 +404,15 @@ impl NoopStamp {
                 input.digest()?,
             ))),
             5 => Ok(Self::Query(read_query(input)?)),
+            6 => Ok(Self::FormattedTime(FormattedTime {
+                format: BString::from(input.bytes()?),
+                utc: input.bool()?,
+                formatted: match input.u8()? {
+                    0 => None,
+                    1 => Some(BString::from(input.bytes()?)),
+                    _ => return Err(ArchiveError::Malformed),
+                },
+            })),
             _ => Err(ArchiveError::Malformed),
         }
     }
@@ -484,6 +544,14 @@ pub(crate) struct NoopState {
     pub(super) initial_cache: Option<JournalDigest>,
     /// Parses of each listfile in the running configure.
     pub(super) parses: BTreeMap<PathBuf, u32>,
+    /// The first parse of each listfile in the running configure. The record
+    /// takes the listfile stamp from it, without a second read and parse.
+    pub(super) parsed: BTreeMap<PathBuf, ParsedListfile>,
+    /// The metadata of the listfile that the run reads now, from before the read:
+    /// the absolute path and the metadata.
+    pending: Option<(Vec<u8>, NoopStat)>,
+    /// The time when the running configure started ([`NoopRecord::recorded_at`]).
+    started_at: Option<(i64, u32)>,
     /// The encoded record of the last configure.
     pub(super) output: Option<Vec<u8>>,
     /// Why the last configure wrote no record.
@@ -498,6 +566,56 @@ impl NoopState {
         }
         let count = self.parses.entry(path::to_native(abs)).or_insert(0);
         *count = count.saturating_add(1);
+    }
+}
+
+impl Interp {
+    /// Stat the listfile `abs` before the run reads it to parse it, for the no-op
+    /// record. The stat goes to the base host: it is not a host observation of the
+    /// run.
+    pub(crate) fn note_noop_listfile_read(&mut self, abs: &[u8]) {
+        self.replay.noop.pending = None;
+        if self.replay.noop.log.is_none() {
+            return;
+        }
+        let Some(host) = self.replay.base_host() else {
+            return;
+        };
+        if let Ok(metadata) = host.metadata_fresh(&path::to_native(abs), Follow::Yes) {
+            self.replay.noop.pending = Some((abs.to_vec(), NoopStat::of(&metadata)));
+        }
+    }
+
+    /// Keep the first parse of the listfile `abs` for the no-op record: the
+    /// metadata from [`Self::note_noop_listfile_read`], the content digest, and
+    /// the digest of `commands`. `commands` is `None` when the parse failed or gave
+    /// a warning.
+    pub(crate) fn note_noop_listfile_parse(
+        &mut self,
+        abs: &[u8],
+        text: &crate::code::SourceText,
+        commands: Option<&[wefti_syntax::CommandInvocation]>,
+    ) {
+        let noop = &mut self.replay.noop;
+        let pending = noop.pending.take();
+        if noop.log.is_none() {
+            return;
+        }
+        let file = path::to_native(abs);
+        if noop.parsed.contains_key(&file) {
+            return;
+        }
+        let stat = pending
+            .filter(|(read, _)| read.as_slice() == abs)
+            .map(|(_, stat)| stat);
+        noop.parsed.insert(
+            file,
+            ParsedListfile {
+                stat,
+                content: text.digest(),
+                tokens: commands.map(commands_digest),
+            },
+        );
     }
 }
 
@@ -524,9 +642,14 @@ fn token_digest(bytes: &[u8], limits: &Limits) -> Option<JournalDigest> {
     if !list.warnings.is_empty() {
         return None;
     }
+    Some(commands_digest(&list.commands))
+}
+
+/// Digest of parsed commands, for [`token_digest`].
+fn commands_digest(commands: &[wefti_syntax::CommandInvocation]) -> JournalDigest {
     let mut hash = JournalHasher::new(b"noop-tokens");
-    hash.usize(1, list.commands.len());
-    for command in list.commands.iter() {
+    hash.usize(1, commands.len());
+    for command in commands {
         hash.field(2, &command.name);
         hash.u32(3, command.line);
         hash.u32(4, command.close_line);
@@ -544,7 +667,7 @@ fn token_digest(bytes: &[u8], limits: &Limits) -> Option<JournalDigest> {
             hash.u32(8, arg.line);
         }
     }
-    Some(hash.finish())
+    hash.finish()
 }
 
 /// The host that checks stamps: the base host without a query cache or recording.
@@ -673,7 +796,18 @@ fn apply_write(host: &dyn Host, write: &RunWrite) -> wefti_host::HostResult<()> 
             }
             Ok(())
         }
-        UnitEffect::MakeDir { path: dir } => host.create_dir_all(&path::to_native(dir)),
+        UnitEffect::MakeDir { path: dir } => {
+            let native = path::to_native(dir);
+            // An existing directory needs no change, and a caching host then needs
+            // no invalidation.
+            if host
+                .metadata(&native, Follow::Yes)
+                .is_ok_and(|metadata| metadata.kind == FileKind::Dir)
+            {
+                return Ok(());
+            }
+            host.create_dir_all(&native)
+        }
         _ => Ok(()),
     }
 }
@@ -764,6 +898,9 @@ impl Interp {
             let holds = match stamp {
                 NoopStamp::Environment(digest) => environment_digest(&host.env_all()) == *digest,
                 NoopStamp::Query(query) => self.noop_query_holds(host.as_ref(), query),
+                NoopStamp::FormattedTime(time) => {
+                    host.format_now(&time.format, time.utc) == time.formatted
+                }
                 NoopStamp::Host(stamp) => stamp.matches(host.as_ref()),
                 NoopStamp::Listfile {
                     path: file,
@@ -921,14 +1058,21 @@ impl Interp {
         noop.key = None;
         noop.initial_cache = None;
         noop.parses.clear();
+        noop.parsed.clear();
+        noop.pending = None;
+        noop.started_at = None;
         if !noop.requested {
             return;
         }
         let host = base_host(self);
+        // Each stat of the record occurs after this time ([`NoopStat::racy`]). The
+        // time decides only which files the check reads, never a result.
+        let now = host.now_for_cache();
         let key = start_key(self, host.as_ref(), source, build);
         let cache = cache_digest(self);
         self.replay.noop.key = Some(key);
         self.replay.noop.initial_cache = Some(cache);
+        self.replay.noop.started_at = Some((now.secs, now.nanos));
     }
 
     /// Attach the no-op record to the host log of the unit engine: a root frame
@@ -955,11 +1099,19 @@ impl Interp {
         };
         let root = log.finish_run();
         let parses = std::mem::take(&mut self.replay.noop.parses);
+        let parsed = std::mem::take(&mut self.replay.noop.parsed);
+        self.replay.noop.pending = None;
         let result = root
             .ok_or("unbalanced host frames")
             .and_then(|(frame, track)| {
                 self.noop_record(
-                    ok, executable, setup_env, generation, frame, &track, &parses,
+                    ok,
+                    executable,
+                    setup_env,
+                    generation,
+                    frame,
+                    &track,
+                    (&parses, &parsed),
                 )
             });
         match result {
@@ -977,7 +1129,7 @@ impl Interp {
         generation: Option<GenerationDomainDigests>,
         frame: HostFrame,
         track: &RunTrack,
-        parses: &BTreeMap<PathBuf, u32>,
+        (parses, parsed): (&BTreeMap<PathBuf, u32>, &BTreeMap<PathBuf, ParsedListfile>),
     ) -> Result<Vec<u8>, NoopReason> {
         if !ok {
             return Err("configure failed");
@@ -994,7 +1146,7 @@ impl Interp {
             return Err("cache changed");
         }
         let host = base_host(self);
-        let now = host.now();
+        let recorded_at = self.replay.noop.started_at.ok_or("no start time")?;
         let limits = &self.config.limits;
         let replayed: BTreeSet<&PathBuf> = frame.replayed.iter().collect();
         let mut stamps = Vec::with_capacity(frame.stamps.len().saturating_add(setup_env.len()));
@@ -1014,20 +1166,37 @@ impl Interp {
                 });
                 continue;
             }
-            let listfile = match stamp {
-                JournalStamp::FileHash { path: file, digest } => {
-                    let parsed = parses.get(file).copied().unwrap_or(0);
-                    let only_parsed = parsed > 0
-                        && track.reads.get(file).copied().unwrap_or(0) == parsed
-                        && !replayed.contains(file);
-                    only_parsed.then_some((file, *digest))
-                }
-                _ => None,
-            };
-            let Some((file, content)) = listfile else {
+            let JournalStamp::FileHash { path: file, digest } = stamp else {
                 stamps.push(NoopStamp::Host(stamp.clone()));
                 continue;
             };
+            let content = *digest;
+            let parsed_count = parses.get(file).copied().unwrap_or(0);
+            let only_parsed = parsed_count > 0
+                && track.reads.get(file).copied().unwrap_or(0) == parsed_count
+                && !replayed.contains(file);
+            // The parse kept the metadata from before its read: the stamp needs no
+            // second read and parse. A file that the run also read as data, or that
+            // a replay stamped, needs the same content: it keeps no command digest.
+            if let Some(ParsedListfile {
+                stat: Some(stat),
+                content: parsed_content,
+                tokens,
+            }) = parsed.get(file)
+                && *parsed_content == content
+            {
+                stamps.push(NoopStamp::Listfile {
+                    path: file.clone(),
+                    stat: stat.clone(),
+                    content,
+                    tokens: if only_parsed { *tokens } else { None },
+                });
+                continue;
+            }
+            if !only_parsed {
+                stamps.push(NoopStamp::Host(stamp.clone()));
+                continue;
+            }
             let metadata = host
                 .metadata(file, Follow::Yes)
                 .map_err(|_| "listfile changed")?;
@@ -1060,6 +1229,7 @@ impl Interp {
             stamps.push(NoopStamp::Environment(digest));
         }
         stamps.extend(frame.queries.iter().cloned().map(NoopStamp::Query));
+        stamps.extend(frame.times.iter().cloned().map(NoopStamp::FormattedTime));
         for name in setup_env {
             stamps.push(NoopStamp::Host(JournalStamp::EnvVar {
                 name: name.clone(),
@@ -1068,7 +1238,7 @@ impl Interp {
         }
         let record = NoopRecord {
             key: full_key(start, engine),
-            recorded_at: (now.secs, now.nanos),
+            recorded_at,
             stamps,
             output: frame.output.clone(),
             writes: frame.run_writes().collect(),
@@ -1148,6 +1318,19 @@ mod tests {
         Ok(Flow::Normal)
     }
 
+    /// `format(<var> <format>)`: format the UTC clock, as `string(TIMESTAMP)` does.
+    fn format(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
+        let [name, format] = args else {
+            return Err(CmdError::status("Expected <var> <format>."));
+        };
+        let text = cx
+            .host()
+            .format_now(&format.value, true)
+            .unwrap_or_default();
+        cx.set_var(&name.value, text);
+        Ok(Flow::Normal)
+    }
+
     /// `mtime(<path> <var>)`: store the modification time, as `file(TIMESTAMP)`
     /// does.
     fn mtime(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
@@ -1207,6 +1390,7 @@ mod tests {
         registry.add("set", set, flags);
         registry.add("file", file, flags);
         registry.add("timestamp", timestamp, flags);
+        registry.add("format", format, flags);
         registry.mark_replay_commands();
     }
 
@@ -1398,6 +1582,29 @@ mod tests {
     }
 
     #[test]
+    fn a_listfile_that_the_run_also_read_as_data_needs_the_same_content() -> TestResult {
+        let fixture = Fixture::new(
+            "include(/work/src/a.cmake)\nfile(READ /work/src/a.cmake T)\nmessage(STATUS \"${T}\")\n",
+        )?;
+        fixture.file("src/a.cmake", A)?;
+        let record = fixture.record()?;
+        let decoded = NoopRecord::decode(&record).ok_or("decode failed")?;
+        assert!(decoded.stamps.iter().any(|stamp| matches!(
+            stamp,
+            super::NoopStamp::Listfile { path, tokens: None, .. } if path.ends_with("a.cmake")
+        )));
+        assert!(is_hit(&fixture.check(&record)));
+        // The comment edit keeps the commands, but it changes the text that
+        // `file(READ)` gave.
+        fixture.file(
+            "src/a.cmake",
+            "set(A  \"x y\")   # another note\nmessage(STATUS \"A=${A}\") # more\n",
+        )?;
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    #[test]
     fn a_metadata_read_of_another_command_keeps_the_full_stamp() -> TestResult {
         let fixture = Fixture::new(
             "include(/work/src/a.cmake)\nmtime(/work/src/a.cmake M)\nmessage(STATUS \"${M}\")\n",
@@ -1516,6 +1723,71 @@ mod tests {
         let run = nested.configure(None);
         assert!(run.record.is_none());
         assert_eq!(run.skipped, Some("clock read"));
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_file_time_near_the_record_time_is_racy() {
+        let stat = |mtime: (i64, u32), ctime: (i64, u32)| super::NoopStat {
+            kind: 1,
+            len: 1,
+            mtime,
+            ctime: Some(ctime),
+            mode: 0o644,
+            dev: 1,
+            ino: 1,
+        };
+        let recorded_at = (1_000, 500_000_000);
+        // Nanosecond times: only the last 100 ms, or a later time, is racy.
+        assert!(!stat((900, 1), (900, 1)).racy(recorded_at));
+        assert!(!stat((1_000, 300_000_000), (1_000, 399_999_999)).racy(recorded_at));
+        assert!(stat((1_000, 300_000_000), (1_000, 400_000_000)).racy(recorded_at));
+        assert!(stat((1_000, 600_000_000), (1_000, 600_000_000)).racy(recorded_at));
+        assert!(stat((1_001, 1), (1_001, 1)).racy(recorded_at));
+        // Whole-second times: the last two seconds are racy.
+        assert!(stat((998, 0), (998, 0)).racy(recorded_at));
+        assert!(stat((990, 5), (998, 0)).racy(recorded_at));
+        assert!(!stat((997, 0), (997, 0)).racy(recorded_at));
+        assert!(stat((999, 5), (999, 5)).racy((1_000, 0)));
+    }
+
+    #[test]
+    fn a_listfile_that_the_run_rewrote_after_its_parse_misses() -> TestResult {
+        let fixture = Fixture::new(
+            "include(/work/src/a.cmake)\nfile(WRITE /work/src/a.cmake \"set(A 2)\")\n",
+        )?;
+        fixture.file("src/a.cmake", "set(A 1)\n")?;
+        let mut first = fixture.configure(None);
+        let cache = first.interp.cx().cache().clone();
+        fixture.file("src/a.cmake", "set(A 1)\n")?;
+        let run = fixture.configure(Some(&cache));
+        if let Ok(mut loaded) = fixture.cache.lock() {
+            *loaded = Some(cache);
+        }
+        let record = run
+            .record
+            .ok_or_else(|| format!("no record: {:?}", run.skipped))?;
+        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_formatted_clock_read_holds_while_its_text_holds() -> TestResult {
+        let year = Fixture::new("format(Y \"%Y\")\nmessage(STATUS \"${Y}\")\n")?;
+        let record = year.record()?;
+        assert!(is_hit(&year.check(&record)));
+        year.host.sleep(std::time::Duration::from_secs(1));
+        assert!(is_hit(&year.check(&record)));
+        year.host
+            .sleep(std::time::Duration::from_secs(400 * 24 * 3600));
+        assert_eq!(miss(&year.check(&record)), Some("stamp"));
+
+        let second = Fixture::new("include(/work/src/t.cmake)\n")?;
+        second.file("src/t.cmake", "format(S \"%Y-%m-%d %H:%M:%S\")\n")?;
+        let record = second.record()?;
+        assert!(is_hit(&second.check(&record)));
+        second.host.sleep(std::time::Duration::from_secs(1));
+        assert_eq!(miss(&second.check(&record)), Some("stamp"));
         Ok(())
     }
 

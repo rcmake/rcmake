@@ -112,35 +112,154 @@ pub fn refresh_after_skip(
             node,
         ))?));
     }
-    let mut old = Vec::new();
+    // Each manifest with its time before and after the refresh.
+    let mut manifests = Vec::with_capacity(info.manifests.len());
     for node in &info.manifests {
         let time = mtime(&manifest_path(build_dir, &info.output_prefix, node))?;
-        if newest.is_some_and(|newest| time < newest) {
-            old.push(node.clone());
-        }
+        manifests.push((node, time, time));
     }
-    if !old.is_empty() {
-        refresh_manifest_outputs(
-            host,
-            build_dir,
-            &info.output_prefix,
-            &old,
-            &[],
-            &info.inputs,
-        );
-        // The refresh ignores host errors, so examine the result.
-        for node in &old {
-            let file = manifest_path(build_dir, &info.output_prefix, node);
-            if newest.is_some_and(|newest| mtime(&file).is_ok_and(|time| time < newest)) {
+    if let Some(newest) = newest
+        && manifests.iter().any(|(_, time, _)| *time < newest)
+    {
+        // As `refresh_manifest_outputs`, with the input times of the scan above.
+        let target = host.now().max(newest);
+        let old: Vec<(usize, PathBuf)> = manifests
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, before, _))| *before < newest)
+            .map(|(index, (node, _, _))| {
+                (index, manifest_path(build_dir, &info.output_prefix, node))
+            })
+            .collect();
+        let files: Vec<&Path> = old.iter().map(|(_, file)| file.as_path()).collect();
+        let _ = host.set_times_each(&files, None, Some(target));
+        for (index, file) in &old {
+            let Some((_, before, after)) = manifests.get_mut(*index) else {
+                continue;
+            };
+            // The host can ignore the request, so examine the result.
+            *after = mtime(file).unwrap_or(*before);
+            if *after < newest {
                 return Err(GenError::Write {
-                    path: path::from_native(&file),
+                    path: path::from_native(file),
                     message: "cannot set the modification time".into(),
                 });
             }
         }
     }
-    info.restat(host, build_dir);
+    if !log_records_manifests(host, build_dir, info, &manifests) {
+        info.restat(host, build_dir);
+    }
     Ok(())
+}
+
+/// The largest `.ninja_log` that [`log_records_manifests`] reads.
+const MAX_LOG_BYTES: u64 = 64 << 20;
+
+/// Make `.ninja_log` record the current time of each manifest without a
+/// `<make program> -t restat` run, if possible. Return `true` when the log records
+/// each time now, or when no `restat` run would occur.
+///
+/// `manifests` holds each manifest node with its time before and after the
+/// refresh. The log of a supported format (versions 5 to 7) keeps the time of
+/// each output as nanoseconds. For each manifest, the last log entry decides:
+///
+/// - no entry: `restat` changes nothing (it updates only logged outputs),
+/// - the time after the refresh: the log is current,
+/// - the time before the refresh: the refresh changed the time, so append a copy
+///   of the entry with the new time, as `restat` sets it,
+/// - another time: return `false`, so that `restat` runs.
+///
+/// A copy of the entry keeps its command hash, so Ninja reads it as the same
+/// entry. Ninja uses the last entry of an output.
+fn log_records_manifests(
+    host: &dyn Host,
+    build_dir: &Path,
+    info: &RerunManifestInfo,
+    manifests: &[(&BString, FileTime, FileTime)],
+) -> bool {
+    let log = build_dir.join(".ninja_log");
+    if info.programs.is_empty()
+        || !info.output_prefix.is_empty()
+        || !host.supports_process_execution()
+    {
+        return true;
+    }
+    let text = match host.read_regular(&log, MAX_LOG_BYTES) {
+        Ok(text) => text,
+        Err(error) => return error.kind == std::io::ErrorKind::NotFound,
+    };
+    let mut lines = text.split(|byte| *byte == b'\n');
+    let supported = lines
+        .next()
+        .and_then(|header| header.strip_prefix(b"# ninja log v"))
+        .is_some_and(|version| matches!(version, b"5" | b"6" | b"7"));
+    if !supported {
+        return false;
+    }
+    let mut last: Vec<Option<[&[u8]; 5]>> = vec![None; manifests.len()];
+    for line in lines {
+        let mut fields = line.split(|byte| *byte == b'\t');
+        let entry = [(); 5].map(|()| fields.next().unwrap_or_default());
+        if fields.next().is_some() {
+            continue;
+        }
+        let [_, _, _, output, _] = entry;
+        for ((node, _, _), slot) in manifests.iter().zip(&mut last) {
+            if output == node.as_slice() {
+                *slot = Some(entry);
+            }
+        }
+    }
+    let mut append = Vec::new();
+    for ((node, before, after), entry) in manifests.iter().zip(&last) {
+        let Some([start, end, logged, _, hash]) = entry else {
+            if !is_plain_node(node) {
+                return false;
+            }
+            continue;
+        };
+        let logged = std::str::from_utf8(logged)
+            .ok()
+            .and_then(|time| time.parse::<i128>().ok());
+        if logged == Some(ninja_time(*after)) {
+            continue;
+        }
+        if before == after || logged != Some(ninja_time(*before)) {
+            return false;
+        }
+        for field in [*start, b"\t", *end, b"\t"] {
+            append.extend_from_slice(field);
+        }
+        append.extend_from_slice(ninja_time(*after).to_string().as_bytes());
+        for field in [b"\t", node.as_slice(), b"\t", *hash, b"\n"] {
+            append.extend_from_slice(field);
+        }
+    }
+    if append.is_empty() {
+        return true;
+    }
+    if !text.ends_with(b"\n") {
+        return false;
+    }
+    host.write(&log, &append, wefti_host::WriteMode::AppendRegular)
+        .is_ok()
+}
+
+/// The time that Ninja keeps in `.ninja_log`: nanoseconds since the epoch.
+fn ninja_time(time: FileTime) -> i128 {
+    i128::from(time.secs) * 1_000_000_000 + i128::from(time.nanos)
+}
+
+/// `true` when Ninja logs the node path with the same bytes: a relative path
+/// with no empty, `.`, or `..` component and no backslash.
+fn is_plain_node(node: &[u8]) -> bool {
+    !node.is_empty()
+        && !node.starts_with(b"/")
+        && !node.contains(&b'\\')
+        && node
+            .split(|byte| *byte == b'/')
+            .all(|part| !part.is_empty() && part != b"." && part != b"..")
 }
 
 /// Return the file of a Ninja node path.

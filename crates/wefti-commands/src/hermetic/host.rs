@@ -305,6 +305,10 @@ impl Host for HermeticHost {
         self.inner.time_zone()
     }
 
+    fn format_now(&self, format: &[u8], utc: bool) -> Option<wefti_base::BString> {
+        self.inner.format_now(format, utc)
+    }
+
     fn current_exe(&self) -> HostResult<PathBuf> {
         self.inner.current_exe()
     }

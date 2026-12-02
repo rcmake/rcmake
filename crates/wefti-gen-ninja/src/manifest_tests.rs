@@ -395,20 +395,39 @@ fn settle(
     Ok(time)
 }
 
-/// Run `refresh_after_skip`, and return the outputs of its one `restat` run.
+/// Run `refresh_after_skip`, and return the outputs of its `restat` run, or
+/// `None` when it ran no `restat`.
 fn refresh(
     host: &PureHost,
     requests: &Requests,
     info: &RerunManifestInfo,
-) -> Result<Vec<BString>, Box<dyn std::error::Error>> {
+) -> Result<Option<Vec<BString>>, Box<dyn std::error::Error>> {
     requests.lock().map_err(|_| "lock")?.clear();
     refresh_after_skip(host, Path::new(BUILD), info)?;
     let seen = requests.lock().map_err(|_| "lock")?.clone();
-    let [(program, args)] = seen.as_slice() else {
-        panic!("one restat run expected: {seen:?}");
-    };
-    assert_eq!(program, "/tools/ninja");
-    Ok(args.get(4..).unwrap_or_default().to_vec())
+    match seen.as_slice() {
+        [] => Ok(None),
+        [(program, args)] => {
+            assert_eq!(program, "/tools/ninja");
+            Ok(Some(args.get(4..).unwrap_or_default().to_vec()))
+        }
+        _ => panic!("at most one restat run expected: {seen:?}"),
+    }
+}
+
+/// The time that Ninja logs for `time`: nanoseconds since the epoch.
+fn ninja_time(time: FileTime) -> i128 {
+    i128::from(time.secs) * 1_000_000_000 + i128::from(time.nanos)
+}
+
+/// Write a `.ninja_log` with one entry for each of `outputs` at `time`.
+fn seed_log(host: &PureHost, outputs: &[BString], time: FileTime) -> TestResult {
+    let mut log = String::from("# ninja log v7\n0\t5\t1\tobj/a.o\tabc\n");
+    for output in outputs {
+        log.push_str(&format!("1\t9\t{}\t{output}\t1f2e\n", ninja_time(time)));
+    }
+    host.seed_file(&Path::new(BUILD).join(".ninja_log"), log.as_bytes())?;
+    Ok(())
 }
 
 #[test]
@@ -434,16 +453,47 @@ fn single_config_skip_refreshes_only_old_manifests() -> TestResult {
         "build build.ninja generated.cmake: RERUN_CMAKE | /work/src/CMakeLists.txt CMakeCache.txt\n"
     ));
 
+    // A log without an entry of a manifest: `restat` would change nothing.
     let old = settle(&host, &info)?;
-    assert_eq!(refresh(&host, &requests, &info)?, info.manifests);
+    assert_eq!(refresh(&host, &requests, &info)?, None);
     assert_eq!(mtime(&host, "build.ninja"), old);
     assert_eq!(mtime(&host, "generated.cmake"), old);
 
+    // A log with another time: `restat` records the times.
+    seed_log(&host, &info.manifests, at(&host, -150))?;
+    assert_eq!(
+        refresh(&host, &requests, &info)?,
+        Some(info.manifests.clone())
+    );
+
+    // A log with the current times: nothing to record.
+    seed_log(&host, &info.manifests, old)?;
+    assert_eq!(refresh(&host, &requests, &info)?, None);
+
+    // A refresh of a logged time appends the new time without `restat`.
     let edited = at(&host, 30);
     set_mtime(&host, LISTFILE, edited)?;
-    assert_eq!(refresh(&host, &requests, &info)?, info.manifests);
-    assert!(mtime(&host, "build.ninja") >= edited);
+    assert_eq!(refresh(&host, &requests, &info)?, None);
+    let new = mtime(&host, "build.ninja");
+    assert!(new >= edited);
     assert!(mtime(&host, "generated.cmake") >= edited);
+    let log = String::from_utf8(read(&host, ".ninja_log"))?;
+    let time = ninja_time(new);
+    assert!(
+        log.ends_with(&format!(
+            "1\t9\t{time}\tbuild.ninja\t1f2e\n1\t9\t{time}\tgenerated.cmake\t1f2e\n"
+        )),
+        "{log}"
+    );
+    // The log is current now.
+    assert_eq!(refresh(&host, &requests, &info)?, None);
+
+    // An unknown log format runs `restat`.
+    host.seed_file(&Path::new(BUILD).join(".ninja_log"), b"# ninja log v4\n")?;
+    assert_eq!(
+        refresh(&host, &requests, &info)?,
+        Some(info.manifests.clone())
+    );
     Ok(())
 }
 
@@ -488,8 +538,12 @@ fn multi_config_skip_refreshes_each_old_manifest() -> TestResult {
 
     let edited = at(&host, 30);
     settle(&host, &info)?;
+    seed_log(&host, &info.manifests, at(&host, -150))?;
     set_mtime(&host, "CMakeCache.txt", edited)?;
-    assert_eq!(refresh(&host, &requests, &info)?, info.manifests);
+    assert_eq!(
+        refresh(&host, &requests, &info)?,
+        Some(info.manifests.clone())
+    );
     for file in MULTI_MANIFESTS {
         assert!(mtime(&host, file) >= edited, "{file}");
     }

@@ -1307,7 +1307,8 @@ pub(super) fn reap_scratch(host: &dyn Host, root: &Path) {
         let claim = dir.with_extension("claim");
         match host.metadata(&claim, Follow::No) {
             Ok(meta) if meta.kind == FileKind::File => {
-                let age = host.now().secs.saturating_sub(meta.mtime.secs);
+                // The age decides only whether a stale claim is reclaimed.
+                let age = host.now_for_cache().secs.saturating_sub(meta.mtime.secs);
                 if age < 2 * SPECULATIVE_TIMEOUT.as_secs() as i64 {
                     continue;
                 }

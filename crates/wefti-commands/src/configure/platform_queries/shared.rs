@@ -307,18 +307,19 @@ fn fact_key(
 }
 
 /// The environment part of the fact key of `key`. A fixed system program ignores
-/// the locale and the exported compiler variables (see
-/// [`super::is_compiler_export`]).
+/// the locale, the exported compiler variables (see
+/// [`super::is_compiler_export`]), and the flag variables. A Homebrew launcher
+/// ignores the compiler and flag variables.
 fn fact_environment_digest(key: &Query, env: &[(BString, BString)]) -> Digest {
-    if !key.fixed_path {
+    if !key.fixed_path && !key.homebrew {
         return crosstree::environment_digest(env, true);
     }
     let filtered: Vec<_> = env
         .iter()
-        .filter(|(name, _)| !super::is_compiler_export(name))
+        .filter(|(name, _)| !super::is_compiler_export(name) && !super::is_build_flag(name))
         .cloned()
         .collect();
-    crosstree::environment_digest(&filtered, false)
+    crosstree::environment_digest(&filtered, key.homebrew)
 }
 
 /// Return the stored result of `key` from another build directory, with its

@@ -508,6 +508,10 @@ impl Host for ReportHost {
         self.base.time_zone()
     }
 
+    fn format_now(&self, format: &[u8], utc: bool) -> Option<wefti_base::BString> {
+        self.base.format_now(format, utc)
+    }
+
     fn current_exe(&self) -> HostResult<PathBuf> {
         Ok(self.exe.clone())
     }

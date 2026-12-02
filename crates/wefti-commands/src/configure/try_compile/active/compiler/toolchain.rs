@@ -184,7 +184,7 @@ impl AppleToolQueries {
                 .key("clang driver queries")
                 .path(driver)
                 .digest(digest)
-                .digest(environment_digest(&env, true))
+                .digest(environment_digest(&env, false))
                 .finish()
         });
         let slot = {
@@ -246,19 +246,19 @@ impl AppleToolQueries {
     }
 }
 
-/// Hash every environment variable. The Clang driver queries receive the
-/// whole environment, so each variable is part of their key.
+/// Hash every environment variable except the locale variables. The Clang
+/// driver queries receive the whole environment, so each other variable is part
+/// of their key.
 ///
-/// POSIX treats a locale variable with an empty value as unset, so such a
-/// variable is not part of the key. Compiler identification restores absent
-/// locale variables as empty values, and a prefetch before it then has the
-/// same key.
+/// LLVM has no message translations: the queries print a path, a target triple,
+/// and version text that do not depend on the locale. Compiler identification
+/// sets the C locale for its ABI probe (`CMakeDetermineCompilerABI.cmake`), and
+/// restores absent locale variables as empty values. The probe then has the key
+/// of the session-start prefetch.
 fn full_environment_digest(env: &[(BString, BString)]) -> Digest {
     let mut sorted: Vec<&(BString, BString)> = env
         .iter()
-        .filter(|(name, value)| {
-            !(value.is_empty() && super::super::super::plan::is_locale_variable(name))
-        })
+        .filter(|(name, _)| !super::super::super::plan::is_locale_variable(name))
         .collect();
     sorted.sort_unstable();
     let mut key = wefti_store::KeyHasher::new(wefti_store::Domain::ProbeV1);

@@ -854,3 +854,34 @@ fn indexed_invalidation_matches_a_full_scan_under_mixed_changes() -> HostResult<
     }
     Ok(())
 }
+
+#[test]
+fn a_batch_of_time_changes_leaves_no_stale_metadata() -> HostResult<()> {
+    for count in [BATCH_CHANGE_PATHS - 1, BATCH_CHANGE_PATHS + 1] {
+        let base = PureHost::default();
+        let files: Vec<PathBuf> = (0..count)
+            .map(|index| PathBuf::from(format!("/work/out/{index}.cmake")))
+            .collect();
+        for file in &files {
+            base.seed_file(file, b"x")?;
+        }
+        let memo = MemoHost::new(base);
+        let other = Path::new("/work/out/0.cmake");
+        for file in &files {
+            memo.metadata(file, Follow::Yes)?;
+        }
+        let time = FileTime {
+            secs: 2_000_000_000,
+            nanos: 7,
+        };
+        let paths: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+        let results = memo.set_times_each(&paths, None, Some(time));
+        assert_eq!(results.len(), count);
+        assert!(results.iter().all(Result::is_ok));
+        for file in &files {
+            assert_eq!(memo.metadata(file, Follow::Yes)?.mtime, time, "{count}");
+        }
+        assert_eq!(memo.metadata(other, Follow::Yes)?.mtime, time);
+    }
+    Ok(())
+}

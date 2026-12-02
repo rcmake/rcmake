@@ -625,6 +625,24 @@ pub trait Host: Send + Sync {
         mtime: Option<FileTime>,
     ) -> HostResult<()>;
 
+    /// Set the same access and/or modification timestamps on each of `paths`, as
+    /// [`Host::set_times`] does for one path. Return one result for each path, in
+    /// order.
+    ///
+    /// The default calls [`Host::set_times`] for each path. A caching host can
+    /// invalidate its state one time for the whole batch.
+    fn set_times_each(
+        &self,
+        paths: &[&Path],
+        atime: Option<FileTime>,
+        mtime: Option<FileTime>,
+    ) -> Vec<HostResult<()>> {
+        paths
+            .iter()
+            .map(|path| self.set_times(path, atime, mtime))
+            .collect()
+    }
+
     /// Set access and modification times on the entry at `path`.
     ///
     /// Set the times on the link itself if the final path component is a symbolic link.
@@ -908,6 +926,22 @@ pub trait Host: Send + Sync {
     /// The default does nothing. Wrapper hosts using `forward_host!(..., services)`
     /// forward it.
     fn note_clock_content(&self) {}
+
+    /// Format the current wall-clock time as `string(TIMESTAMP)` does, with
+    /// [`timestamp::format_cmake_timestamp`]. `utc` formats in UTC, else in the
+    /// local time zone. Return `None` if the time cannot be represented.
+    ///
+    /// The result depends on the clock only through the formatted text. A host that
+    /// records the inputs of a configure can thus check the text again later, in
+    /// place of the exact time: a `%Y` format gives the same text for a year.
+    ///
+    /// The default reads [`Host::now`] and [`Host::time_zone`]. Wrapper hosts using
+    /// `forward_host!(..., services)` forward it.
+    fn format_now(&self, format: &[u8], utc: bool) -> Option<BString> {
+        let now = self.now();
+        let zone = if utc { TimeZone::UTC } else { self.time_zone() };
+        timestamp::format_cmake_timestamp(now.secs, now.nanos, zone, utc, format)
+    }
 
     /// Monotonic elapsed duration since host creation.
     fn monotonic(&self) -> Duration;

@@ -15,7 +15,7 @@
 //! [`UnitEffect::WriteFile`] or [`UnitEffect::MakeDir`] effect instead.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Cursor, ErrorKind, Read as _, Seek as _, SeekFrom};
+use std::io::{ErrorKind, Read as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use sha2::{Digest as _, Sha256};
 use wefti_base::BString;
+use wefti_base::hash::Sha256Hasher;
 use wefti_host::{
     CommandSpec, ControlledOutput, CopyOptions, DeadlineUpdate, DirEntry, FileKind, FileLockGuard,
     FileTime, Follow, GracefulTimeout, Host, HostResult, Input, JobServerPipe, Metadata, Output,
@@ -45,6 +46,12 @@ const MAX_OUTPUT: usize = 16 << 20;
 /// Largest file that a partial read stamps by a whole-file digest. A partial read
 /// of a larger file makes the frame opaque.
 const MAX_SLICE_STAMP_BYTES: u64 = 16 << 20;
+
+/// The opaque reason of a streamed read that did not end in the frame that opened it.
+const STREAM_ACROSS_END: &str = "streamed host read across a unit end";
+
+/// The buffer size that completes the digest of a stream that its reader left.
+const STREAM_DRAIN_BYTES: usize = 64 << 10;
 
 /// The file write scope of the built-in command that runs now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,14 +198,41 @@ pub(super) struct HostFrame {
     pub(super) environment: Option<JournalDigest>,
     /// The version queries that the frame ran ([`RunQuery`]), in order.
     pub(super) queries: Vec<RunQuery>,
+    /// The formatted clock reads of the frame ([`FormattedTime`]), in order.
+    pub(super) times: Vec<FormattedTime>,
     /// Why the unit cannot replay although the no-op record can check the
     /// observation: a unit replays its effects without a check of its own, but the
     /// no-op record checks each stamp before a whole run.
     pub(super) unit_opaque: Option<&'static str>,
+    /// The identity of the frame, for the streamed reads that it opened.
+    id: u64,
+    /// Streamed reads that the frame opened and that did not end yet. A frame that
+    /// ends with an open stream is opaque: the rest of the stream is not stamped.
+    open_streams: usize,
 }
 
 /// The most version queries that one frame keeps.
 const MAX_QUERIES: usize = 64;
+
+/// The most formatted clock reads that one frame keeps.
+const MAX_TIMES: usize = 64;
+
+/// A read of the wall clock that gave only formatted text
+/// ([`Host::format_now`], `string(TIMESTAMP)`).
+///
+/// The no-op record formats the clock again with the same format, and compares the
+/// text: a `%Y` format holds for a year, and a `%S` format holds for at most one
+/// second. A unit replay checks no clock, so a unit with a formatted clock read does
+/// not replay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct FormattedTime {
+    /// The format argument, as the command gave it.
+    pub(super) format: BString,
+    /// `true` for a UTC time, else a local time.
+    pub(super) utc: bool,
+    /// The formatted text, or `None` when the time could not be represented.
+    pub(super) formatted: Option<BString>,
+}
 
 /// A bounded process that a configure ran only for its version text:
 /// `<program> --version` with no input. The no-op record runs the same request
@@ -361,6 +395,18 @@ impl HostFrame {
         self.unit_opaque.get_or_insert("whole environment read");
     }
 
+    /// Note a formatted clock read.
+    fn formatted_time(&mut self, time: FormattedTime) {
+        if self.times.len() >= MAX_TIMES {
+            self.opaque.get_or_insert("too many clock reads");
+            return;
+        }
+        if !self.times.contains(&time) {
+            self.times.push(time);
+        }
+        self.unit_opaque.get_or_insert("clock read");
+    }
+
     /// Note a version query.
     fn query(&mut self, query: RunQuery) {
         if self.queries.len() >= MAX_QUERIES {
@@ -386,6 +432,9 @@ impl HostFrame {
         }
         for query in child.queries {
             self.query(query);
+        }
+        for time in child.times {
+            self.formatted_time(time);
         }
         for stamp in child.stamps.into_values() {
             self.stamp(stamp);
@@ -783,6 +832,8 @@ impl HostFrame {
 #[derive(Default)]
 pub(crate) struct HostLog {
     depth: AtomicUsize,
+    /// The identity of the last frame that started.
+    last_frame: AtomicU64,
     /// Incremented by each host change, so that a verified stamp memo can expire.
     epoch: AtomicU64,
     frames: Mutex<Vec<HostFrame>>,
@@ -897,7 +948,7 @@ impl HostLog {
         if !frames.is_empty() {
             return false;
         }
-        frames.push(HostFrame::default());
+        frames.push(self.new_frame());
         self.depth.store(frames.len(), Ordering::Release);
         *self
             .run_track
@@ -995,17 +1046,78 @@ impl HostLog {
 
     /// Start a frame for a unit that starts to record.
     pub(super) fn push(&self) {
+        let frame = self.new_frame();
         let mut frames = self.frames();
-        frames.push(HostFrame::default());
+        frames.push(frame);
         self.depth.store(frames.len(), Ordering::Release);
+    }
+
+    fn new_frame(&self) -> HostFrame {
+        HostFrame {
+            id: self
+                .last_frame
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1),
+            ..HostFrame::default()
+        }
     }
 
     /// End the innermost frame and return it.
     pub(super) fn pop(&self) -> HostFrame {
         let mut frames = self.frames();
-        let frame = frames.pop().unwrap_or_default();
+        let mut frame = frames.pop().unwrap_or_default();
         self.depth.store(frames.len(), Ordering::Release);
+        if frame.open_streams > 0 {
+            frame.opaque.get_or_insert(STREAM_ACROSS_END);
+        }
         frame
+    }
+
+    /// Note a streamed read that starts in the innermost frame. Return the identity
+    /// of that frame, or `None` when no frame records.
+    fn open_stream(&self) -> Option<u64> {
+        if !self.records() {
+            return None;
+        }
+        let mut frames = self.frames();
+        let frame = frames.last_mut()?;
+        frame.open_streams = frame.open_streams.saturating_add(1);
+        Some(frame.id)
+    }
+
+    /// End a streamed read that started in the frame `id`. The innermost frame gets
+    /// `stamp`, or becomes opaque when `stamp` is `None`. When another frame is the
+    /// innermost frame now, the stream crossed a frame boundary: the innermost frame
+    /// becomes opaque, and the frame `id` stays opaque by its open stream.
+    fn close_stream(&self, id: u64, stamp: Option<JournalStamp>) {
+        let mut frames = self.frames();
+        let Some(frame) = frames.last_mut() else {
+            return;
+        };
+        if frame.id != id {
+            frame.opaque.get_or_insert(STREAM_ACROSS_END);
+            return;
+        }
+        frame.open_streams = frame.open_streams.saturating_sub(1);
+        match stamp {
+            Some(stamp) => frame.observe(stamp),
+            None => {
+                frame.opaque.get_or_insert("streamed host read");
+            }
+        }
+    }
+
+    /// End a streamed read of the frame `id` that gave no byte, without a stamp.
+    fn close_stream_unused(&self, id: u64) {
+        let mut frames = self.frames();
+        let Some(frame) = frames.last_mut() else {
+            return;
+        };
+        if frame.id == id {
+            frame.open_streams = frame.open_streams.saturating_sub(1);
+        } else {
+            frame.opaque.get_or_insert(STREAM_ACROSS_END);
+        }
     }
 
     /// Run `f` on the innermost frame, if a unit records.
@@ -1143,45 +1255,167 @@ impl RecordingHost {
         result
     }
 
-    /// Prepare a streamed read while a unit records. Read the whole stream into
-    /// memory, stamp its digest, and give the bytes back through a cursor. A stream
-    /// above [`MAX_SLICE_STAMP_BYTES`] makes the frame opaque and goes back to its
-    /// start unread.
+    /// Prepare a streamed read while a unit records. The reader hashes the bytes
+    /// as they pass, so a stream of any size uses no buffer. The frame gets the
+    /// whole-file digest when the stream ends ([`StampedStream`]).
+    ///
+    /// `len` is the size of the opened file, when the host knows it. A file above
+    /// [`MAX_SLICE_STAMP_BYTES`] makes the frame opaque, so it needs no hashing.
     fn stamp_stream<'a>(
-        &self,
+        &'a self,
         path: &Path,
-        mut reader: Box<dyn ReadSeek + 'a>,
-    ) -> HostResult<Box<dyn ReadSeek + 'a>> {
-        if !self.log.records() {
-            return Ok(reader);
+        reader: Box<dyn ReadSeek + 'a>,
+        len: Option<u64>,
+    ) -> Box<dyn ReadSeek + 'a> {
+        let Some(frame) = self.log.open_stream() else {
+            return reader;
+        };
+        Box::new(StampedStream {
+            inner: reader,
+            log: &self.log,
+            path: path.to_path_buf(),
+            frame,
+            hasher: Some(Sha256Hasher::new()),
+            position: 0,
+            whole: len.is_none_or(|len| len <= MAX_SLICE_STAMP_BYTES),
+            touched: false,
+        })
+    }
+
+    /// Stamp a streamed open that failed.
+    fn stamp_open_error(&self, path: &Path, error: &wefti_host::HostError) {
+        if self.log.records() {
+            self.log.stamp(|| missing_or_opaque(path, error));
         }
-        let mut bytes = Vec::new();
-        let read = (&mut reader)
-            .take(MAX_SLICE_STAMP_BYTES.saturating_add(1))
-            .read_to_end(&mut bytes);
-        if let Err(error) = read {
-            self.log.opaque("streamed host read");
-            return Err(wefti_host::HostError::from_io(
-                error,
-                Some(path.to_path_buf()),
-            ));
+    }
+}
+
+/// A streamed read of a recording unit.
+///
+/// The reader hashes each byte that it gives, from the start of the file to its end.
+/// When the stream ends, the frame that opened it gets a whole-file digest stamp.
+/// The stream ends when a read gives no more bytes, or when the reader drops: then
+/// the reader reads and hashes the rest of the file, because the bytes that it gave
+/// are the start of that content.
+///
+/// A seek to another position, a read error, or a file above
+/// [`MAX_SLICE_STAMP_BYTES`] makes the frame opaque. A reader that drops before it
+/// gives a byte observed no content, and adds no stamp.
+struct StampedStream<'a> {
+    inner: Box<dyn ReadSeek + 'a>,
+    log: &'a HostLog,
+    path: PathBuf,
+    /// The frame that opened the stream.
+    frame: u64,
+    /// The digest of the bytes from the start to `position`. `None` after the
+    /// stream ended.
+    hasher: Option<Sha256Hasher>,
+    position: u64,
+    /// `false` after a seek or an error: the hashed bytes are not the whole file.
+    whole: bool,
+    /// `true` after the reader got a byte, an error, or a new position.
+    touched: bool,
+}
+
+impl StampedStream<'_> {
+    /// Hash the bytes that a read gave. A stream that is not whole needs no more
+    /// hashing: its frame becomes opaque.
+    fn hashed(&mut self, bytes: &[u8]) {
+        self.position = self.position.saturating_add(bytes.len() as u64);
+        if self.position > MAX_SLICE_STAMP_BYTES {
+            self.whole = false;
         }
-        if bytes.len() as u64 > MAX_SLICE_STAMP_BYTES {
-            self.log.opaque("streamed host read");
-            reader
-                .seek(SeekFrom::Start(0))
-                .map_err(|error| wefti_host::HostError::from_io(error, Some(path.to_path_buf())))?;
-            return Ok(reader);
+        if self.whole
+            && let Some(hasher) = &mut self.hasher
+        {
+            hasher.update(bytes);
         }
-        self.log.count_read(path);
-        let digest = JournalDigest::hash(&bytes);
-        self.log.stamp(|| {
-            Some(JournalStamp::FileHash {
-                path: absolute(path)?,
-                digest,
+    }
+
+    /// End the stream: give the frame the digest, or make it opaque.
+    fn finish(&mut self) {
+        let Some(hasher) = self.hasher.take() else {
+            return;
+        };
+        let stamp = if self.whole {
+            self.log.count_read(&self.path);
+            absolute(&self.path).map(|path| JournalStamp::FileHash {
+                path,
+                digest: JournalDigest::from_bytes(hasher.finalize_bytes()),
             })
-        });
-        Ok(Box::new(Cursor::new(bytes)))
+        } else {
+            None
+        };
+        self.log.close_stream(self.frame, stamp);
+    }
+}
+
+impl std::io::Read for StampedStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let result = self.inner.read(buf);
+        match &result {
+            Ok(0) if !buf.is_empty() => self.finish(),
+            Ok(len) => {
+                self.touched |= *len > 0;
+                if self.hasher.is_none() {
+                    // A read after the end gave bytes: the file grew.
+                    if *len > 0 {
+                        self.log.opaque("streamed host read");
+                    }
+                } else if let Some(bytes) = buf.get(..*len) {
+                    self.hashed(bytes);
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => {
+                self.whole = false;
+                self.touched = true;
+            }
+        }
+        result
+    }
+}
+
+impl std::io::Seek for StampedStream<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        let result = self.inner.seek(pos);
+        if !matches!(&result, Ok(position) if *position == self.position) {
+            // The reader moved, or learned the size: the next bytes are not the
+            // next part of the hashed content.
+            self.whole = false;
+            self.touched = true;
+            if let Ok(position) = &result {
+                self.position = *position;
+            }
+        }
+        result
+    }
+}
+
+impl Drop for StampedStream<'_> {
+    fn drop(&mut self) {
+        if self.hasher.is_none() {
+            return;
+        }
+        if !self.touched {
+            // The reader observed no content.
+            self.hasher = None;
+            self.log.close_stream_unused(self.frame);
+            return;
+        }
+        let mut buffer = vec![0; STREAM_DRAIN_BYTES];
+        while self.whole && self.hasher.is_some() {
+            match self.inner.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(len) => match buffer.get(..len) {
+                    Some(bytes) => self.hashed(bytes),
+                    None => self.whole = false,
+                },
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(_) => self.whole = false,
+            }
+        }
+        self.finish();
     }
 }
 
@@ -1539,13 +1773,26 @@ impl Host for RecordingHost {
         &self,
         path: &Path,
     ) -> HostResult<(Box<dyn ReadSeek + '_>, Option<Metadata>)> {
-        let (reader, metadata) = self.inner.open_read_with_metadata(path)?;
-        Ok((self.stamp_stream(path, reader)?, metadata))
+        match self.inner.open_read_with_metadata(path) {
+            Ok((reader, metadata)) => {
+                let len = metadata.as_ref().map(|metadata| metadata.len);
+                Ok((self.stamp_stream(path, reader, len), metadata))
+            }
+            Err(error) => {
+                self.stamp_open_error(path, &error);
+                Err(error)
+            }
+        }
     }
 
     fn open_read(&self, path: &Path) -> HostResult<Box<dyn ReadSeek + '_>> {
-        let reader = self.inner.open_read(path)?;
-        self.stamp_stream(path, reader)
+        match self.inner.open_read(path) {
+            Ok(reader) => Ok(self.stamp_stream(path, reader, None)),
+            Err(error) => {
+                self.stamp_open_error(path, &error);
+                Err(error)
+            }
+        }
     }
 
     fn scratch_file(&self) -> HostResult<Box<dyn ScratchFile + '_>> {
@@ -1739,6 +1986,19 @@ impl Host for RecordingHost {
         self.inner.now_for_cache()
     }
 
+    fn format_now(&self, format: &[u8], utc: bool) -> Option<BString> {
+        let formatted = self.inner.format_now(format, utc);
+        if self.log.records() {
+            let time = FormattedTime {
+                format: BString::from(format),
+                utc,
+                formatted: formatted.clone(),
+            };
+            self.log.with_top(|frame| frame.formatted_time(time));
+        }
+        formatted
+    }
+
     fn note_clock_content(&self) {
         self.inner.note_clock_content();
     }
@@ -1775,6 +2035,8 @@ impl Host for RecordingHost {
 
 #[cfg(test)]
 mod tests {
+
+    use std::io::Seek as _;
 
     use wefti_host::PureHost;
 
@@ -1884,6 +2146,123 @@ mod tests {
     }
 
     #[test]
+    fn streamed_read_hashes_in_chunks_and_misses_after_an_edit() -> TestResult {
+        let path = Path::new("/data/big.bin");
+        let bytes: Vec<u8> = (0..(3 << 20) + 17)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let host = recording(path, &bytes)?;
+        let mut reader = host.open_read(path)?;
+        let mut chunk = vec![0; 4096];
+        let mut total = 0;
+        loop {
+            let len = reader.read(&mut chunk)?;
+            if len == 0 {
+                break;
+            }
+            total += len;
+        }
+        drop(reader);
+        assert_eq!(total, bytes.len());
+        let frame = host.log.pop();
+        assert_eq!(frame.opaque, None);
+        assert!(whole_file_stamp(&frame, path, &bytes));
+        let stamp = frame
+            .stamps
+            .values()
+            .find(|stamp| matches!(stamp, JournalStamp::FileHash { .. }))
+            .cloned()
+            .ok_or("no file stamp")?;
+        assert!(stamp.matches(host.inner.as_ref()));
+        host.inner
+            .write(path, b"changed", WriteMode::TruncateRegular)?;
+        assert!(!stamp.matches(host.inner.as_ref()));
+        Ok(())
+    }
+
+    #[test]
+    fn dropped_partial_stream_stamps_the_whole_file() -> TestResult {
+        let path = Path::new("/tools/cc");
+        let bytes = b"compiler bytes and more";
+        let host = recording(path, bytes)?;
+        let mut reader = host.open_read(path)?;
+        let mut head = [0; 4];
+        reader.read_exact(&mut head)?;
+        drop(reader);
+        assert_eq!(&head, b"comp");
+        let frame = host.log.pop();
+        assert_eq!(frame.opaque, None);
+        assert!(whole_file_stamp(&frame, path, bytes));
+        Ok(())
+    }
+
+    #[test]
+    fn unread_stream_adds_no_stamp() -> TestResult {
+        let path = Path::new("/tools/cc");
+        let host = recording(path, b"compiler bytes")?;
+        let (reader, _) = host.open_read_with_metadata(path)?;
+        drop(reader);
+        let frame = host.log.pop();
+        assert_eq!(frame.opaque, None);
+        assert!(frame.stamps.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn stream_seek_makes_the_frame_opaque() -> TestResult {
+        let path = Path::new("/data/file");
+        let host = recording(path, b"0123456789")?;
+        let mut reader = host.open_read(path)?;
+        reader.seek(SeekFrom::End(0))?;
+        drop(reader);
+        assert_eq!(host.log.pop().opaque, Some("streamed host read"));
+        Ok(())
+    }
+
+    #[test]
+    fn stream_across_a_frame_end_makes_both_frames_opaque() -> TestResult {
+        let path = Path::new("/data/file");
+        let host = recording(path, b"0123456789")?;
+        let mut reader = host.open_read(path)?;
+        host.log.push();
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all)?;
+        drop(reader);
+        assert_eq!(host.log.pop().opaque, Some(STREAM_ACROSS_END));
+        assert_eq!(host.log.pop().opaque, Some(STREAM_ACROSS_END));
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_stream_makes_the_frame_opaque() -> TestResult {
+        let path = Path::new("/tools/clang");
+        let len = usize::try_from(MAX_SLICE_STAMP_BYTES)? + 1;
+        let host = recording(path, &vec![7; len])?;
+        let mut reader = host.open_read(path)?;
+        let mut all = Vec::new();
+        reader.read_to_end(&mut all)?;
+        drop(reader);
+        assert_eq!(all.len(), len);
+        let frame = host.log.pop();
+        assert_eq!(frame.opaque, Some("streamed host read"));
+        assert!(frame.stamps.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn missing_stream_stamps_the_missing_path() -> TestResult {
+        let host = recording(Path::new("/data/file"), b"x")?;
+        let path = Path::new("/data/absent");
+        assert!(host.open_read(path).is_err());
+        let frame = host.log.pop();
+        assert_eq!(frame.opaque, None);
+        assert!(frame.stamps.values().any(
+            |stamp| matches!(stamp, JournalStamp::Missing { path: stamped } if stamped == path)
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn cache_clock_read_does_not_make_the_frame_opaque() -> TestResult {
         let host = recording(Path::new("/data/file"), b"x")?;
         let _ = host.now_for_cache();
@@ -1891,6 +2270,25 @@ mod tests {
         let host = recording(Path::new("/data/file"), b"x")?;
         let _ = host.now();
         assert_eq!(host.log.pop().opaque, Some("clock read"));
+        Ok(())
+    }
+
+    #[test]
+    fn formatted_clock_read_is_checkable_but_stops_a_unit_replay() -> TestResult {
+        let host = recording(Path::new("/data/file"), b"x")?;
+        let year = host.format_now(b"%Y", true);
+        assert!(year.is_some());
+        let frame = host.log.pop();
+        assert_eq!(frame.opaque, None);
+        assert_eq!(frame.unit_opaque, Some("clock read"));
+        assert_eq!(
+            frame.times,
+            [FormattedTime {
+                format: BString::from("%Y"),
+                utc: true,
+                formatted: year,
+            }]
+        );
         Ok(())
     }
 }

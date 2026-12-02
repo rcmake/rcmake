@@ -60,6 +60,7 @@ impl Interp {
         }
         let native = wefti_host::path::to_native(abs);
         let limit = self.config.limits.max_file_read;
+        self.note_noop_listfile_read(abs);
         let Ok(data) = self.config.host.read(&native, ReadRange::All { limit }) else {
             if self.hermetic.is_none() && !self.is_regular_file(abs) {
                 return None;
@@ -102,10 +103,18 @@ impl Interp {
         } else {
             let parsed = ParsedSource::parse(data, id, kind, &self.config.limits);
             if let (Some(cache), Some(key)) = (&self.parse_cache, cache_key) {
-                cache.insert(key, text, parsed.clone());
+                cache.insert(key, text.clone(), parsed.clone());
             }
             parsed
         };
+        if kind == SourceKind::File {
+            let commands = code
+                .as_ref()
+                .ok()
+                .filter(|_| warnings.is_empty())
+                .map(|code| &*code.cmds);
+            self.note_noop_listfile_parse(path, &text, commands);
+        }
         for mut warning in warnings.iter().cloned() {
             let line = match &warning.location {
                 Location::FileLine { line, .. } => *line,

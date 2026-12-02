@@ -44,6 +44,10 @@ struct Query {
     /// `true` for fixed-path native Apple system tools (`/usr/bin/*`, `/usr/sbin/*`),
     /// `false` for PATH-selected launchers such as `brew --prefix`.
     fixed_path: bool,
+    /// `true` for a Homebrew launcher ([`prefetch::is_homebrew_launcher`]). The
+    /// launcher passes only a fixed list of variables to Homebrew, so the compiler
+    /// and flag variables are not part of the key ([`launcher_env_fingerprint`]).
+    homebrew: bool,
 }
 
 impl Query {
@@ -53,6 +57,17 @@ impl Query {
     /// process. A `Missing` stamp for each candidate binds that result.
     fn is_absent(&self) -> bool {
         self.program.as_os_str().is_empty()
+    }
+
+    /// The environment digest that this query has in `env`.
+    fn env_in(&self, env: &[(BString, BString)]) -> Digest {
+        if self.fixed_path {
+            query_env_fingerprint(env)
+        } else if self.homebrew {
+            launcher_env_fingerprint(env)
+        } else {
+            environment_fingerprint(env)
+        }
     }
 }
 
@@ -166,19 +181,10 @@ impl PlatformQueries {
         let Ok(mut memo) = self.0.lock() else {
             return;
         };
-        let fixed_digest = query_env_fingerprint(env);
-        let full_digest = environment_fingerprint(env);
         let pending: Vec<_> = memo
             .0
             .iter()
-            .filter(|(query, _)| {
-                let expected = if query.fixed_path {
-                    fixed_digest
-                } else {
-                    full_digest
-                };
-                query.env != expected
-            })
+            .filter(|(query, _)| query.env != query.env_in(env))
             .map(|(_, observation)| RunRequest {
                 env: env.to_vec(),
                 ..observation.request.clone()
@@ -259,16 +265,9 @@ impl PlatformQueries {
         host: &dyn Host,
         env: &[(BString, BString)],
     ) -> Option<RecordedQueries> {
-        let fixed_digest = query_env_fingerprint(env);
-        let full_digest = environment_fingerprint(env);
         let mut snapshot = self.0.lock().ok()?.clone();
         snapshot.0.retain(|query, _| {
-            let expected_env = if query.fixed_path {
-                fixed_digest
-            } else {
-                full_digest
-            };
-            query.env == expected_env
+            query.env == query.env_in(env)
                 && query
                     .missing_programs
                     .iter()
@@ -1125,6 +1124,7 @@ fn query(host: &dyn Host, request: &RunRequest) -> Option<Query> {
             stderr,
             missing_programs: Vec::new(),
             fixed_path: true,
+            homebrew: false,
         });
     }
     // Homebrew installs its launcher under a relocatable prefix, so `brew`
@@ -1180,19 +1180,18 @@ fn query(host: &dyn Host, request: &RunRequest) -> Option<Query> {
         let value = &request.env.iter().find(|(key, _)| key == "PATH")?.1;
         search_query_path(host, name, fixed, value).ok()?
     };
-    let env = if fixed_path {
-        query_env_fingerprint(&request.env)
-    } else {
-        environment_fingerprint(&request.env)
-    };
-    Some(Query {
+    let homebrew = !fixed_path && prefetch::is_homebrew_launcher(host, &selected);
+    let mut key = Query {
         program: selected,
         args: command.args.clone(),
-        env,
+        env: Digest::hash(b""),
         stderr,
         missing_programs,
         fixed_path,
-    })
+        homebrew,
+    };
+    key.env = key.env_in(&request.env);
+    Some(key)
 }
 
 fn is_locale_env_var(key: &[u8]) -> bool {
@@ -1216,10 +1215,38 @@ pub(super) fn is_compiler_export(key: &[u8]) -> bool {
     )
 }
 
+/// Return `true` for a compiler flag variable (`CFLAGS`, `LDFLAGS`, and others).
+/// The platform query programs do not read these variables.
+fn is_build_flag(key: &[u8]) -> bool {
+    matches!(
+        key,
+        b"CFLAGS" | b"CXXFLAGS" | b"CPPFLAGS" | b"OBJCFLAGS" | b"OBJCXXFLAGS" | b"LDFLAGS"
+    )
+}
+
+/// The environment key of a Homebrew launcher query.
+///
+/// The launcher (`bin/brew`) runs Homebrew with `env -i` and a fixed list of
+/// variables: `HOME`, `PATH`, the proxy variables, the `HOMEBREW_*` variables,
+/// and some others. The compiler and flag variables are not in the list, so they
+/// cannot change the result. A try-compile child under policy `CMP0132` OLD has
+/// `CC` and `CXX`, and it then reuses the sample of its parent. The launcher reads
+/// the locale variables itself, so they stay in the key.
+fn launcher_env_fingerprint(env: &[(BString, BString)]) -> Digest {
+    let filtered: Vec<_> = env
+        .iter()
+        .filter(|(key, _)| !is_compiler_export(key) && !is_build_flag(key))
+        .cloned()
+        .collect();
+    environment_fingerprint(&filtered)
+}
+
 fn query_env_fingerprint(env: &[(BString, BString)]) -> Digest {
     let filtered: Vec<_> = env
         .iter()
-        .filter(|(key, _)| !is_locale_env_var(key) && !is_compiler_export(key))
+        .filter(|(key, _)| {
+            !is_locale_env_var(key) && !is_compiler_export(key) && !is_build_flag(key)
+        })
         .cloned()
         .collect();
     // Certified system queries do not use shell or job metadata. Use the same
@@ -2956,6 +2983,67 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    #[test]
+    fn homebrew_launcher_key_ignores_compiler_and_flag_variables() -> HostResult<()> {
+        let host = PureHost::default();
+        for brew in ["/opt/homebrew/bin/brew", "/tmp/other/bin/brew"] {
+            host.seed_file(Path::new(brew), b"brew")?;
+            host.set_permissions(Path::new(brew), 0o755)?;
+        }
+        let request = |path: &str, extra: &[(&str, &str)]| {
+            let mut env = vec![
+                (BString::from("PATH"), BString::from(path)),
+                (BString::from("LANG"), BString::from("en_US.UTF-8")),
+            ];
+            env.retain(|(name, _)| !extra.iter().any(|(other, _)| name == other));
+            env.extend(
+                extra
+                    .iter()
+                    .map(|(name, value)| (BString::from(*name), BString::from(*value))),
+            );
+            RunRequest {
+                pipeline: vec![wefti_host::CommandSpec {
+                    program: "brew".into(),
+                    args: vec!["--prefix".into()],
+                }],
+                cwd: PathBuf::from("/work"),
+                env,
+                stdin: Input::Inherit,
+                stdout: Output::Capture,
+                stderr: Output::Inherit,
+                timeout: None,
+                tee: false,
+                default_error_mode: false,
+            }
+        };
+        let key = |path: &str, extra: &[(&str, &str)]| {
+            query(&host, &request(path, extra))
+                .ok_or_else(|| wefti_host::HostError::unsupported("brew is admitted"))
+        };
+        let exports = [
+            ("CC", "/usr/bin/cc"),
+            ("CXX", "/usr/bin/c++"),
+            ("CFLAGS", "-O2"),
+        ];
+        let homebrew = key("/opt/homebrew/bin", &[])?;
+        assert!(homebrew.homebrew);
+        assert_eq!(homebrew.env, key("/opt/homebrew/bin", &exports)?.env);
+        // The launcher reads the locale, and passes `HOMEBREW_*` variables on.
+        assert_ne!(
+            homebrew.env,
+            key("/opt/homebrew/bin", &[("LANG", "C")])?.env
+        );
+        assert_ne!(
+            homebrew.env,
+            key("/opt/homebrew/bin", &[("HOMEBREW_PREFIX", "/x")])?.env
+        );
+        // Another `brew` keeps each variable in its key.
+        let other = key("/tmp/other/bin", &[])?;
+        assert!(!other.homebrew);
+        assert_ne!(other.env, key("/tmp/other/bin", &exports)?.env);
+        Ok(())
+    }
+
     #[test]
     fn xcrun_single_dash_find_is_a_distinct_admitted_query() -> HostResult<()> {
         let host = PureHost::default();

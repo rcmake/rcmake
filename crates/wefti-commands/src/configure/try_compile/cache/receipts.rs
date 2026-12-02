@@ -173,7 +173,8 @@ pub(in crate::configure) fn stage_dir(
     kind: &str,
 ) -> PathBuf {
     let writable = config.mode == StoreMode::ReadWrite;
-    let time = host.now();
+    // The time only makes the directory name unique.
+    let time = host.now_for_cache();
     stage_parent(host, &config.root, writable).join(format!(
         "receipt-{kind}{}-{}-{}-{}",
         host.system().pid,

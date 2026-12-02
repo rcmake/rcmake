@@ -47,6 +47,10 @@ const MAX_COMPOSED_DEPTH: u8 = 64;
 /// The marker for a directory that is too large to list.
 const NEVER_LIST: u8 = u8::MAX;
 
+/// Fewest paths in a [`Host::set_times_each`] batch that make one change of unknown
+/// effect, in place of one change for each path.
+const BATCH_CHANGE_PATHS: usize = 32;
+
 /// Return the identity of a regular file, which an in-place write keeps.
 fn regular_file(metadata: &Metadata) -> Option<Identity> {
     (metadata.kind == FileKind::File)
@@ -1184,6 +1188,27 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
     ) -> HostResult<()> {
         let _change = self.begin_change_for(&[p]);
         self.base.set_times(p, atime, mtime)
+    }
+
+    fn set_times_each(
+        &self,
+        paths: &[&Path],
+        atime: Option<FileTime>,
+        mtime: Option<FileTime>,
+    ) -> Vec<HostResult<()>> {
+        if paths.len() < BATCH_CHANGE_PATHS {
+            return paths
+                .iter()
+                .map(|path| self.set_times(path, atime, mtime))
+                .collect();
+        }
+        // The effects of each path cost one resolution, so a large batch is one
+        // change that drops the cached state, as `clear` does.
+        let _change = self.begin_change(Effect::Unknown);
+        paths
+            .iter()
+            .map(|path| self.base.set_times(path, atime, mtime))
+            .collect()
     }
 
     fn set_symlink_times(

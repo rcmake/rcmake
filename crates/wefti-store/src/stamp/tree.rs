@@ -18,7 +18,12 @@ pub(super) struct CancelCheck<'a> {
 
 impl CancelCheck<'_> {
     pub(super) fn is_cancelled(&self) -> bool {
-        self.flag.load(Ordering::Relaxed) && self.waiters.load(Ordering::Acquire) == 0
+        self.flag.load(Ordering::Relaxed) && !self.has_waiters()
+    }
+
+    /// `true` while a foreground probe waits for the walk.
+    pub(super) fn has_waiters(&self) -> bool {
+        self.waiters.load(Ordering::Acquire) > 0
     }
 }
 
@@ -611,6 +616,13 @@ fn prefetch_sdk_graph(
             if frontier.is_empty() || cancelled() {
                 break;
             }
+            // A probe that waits for the walk needs it now: the cores that the
+            // background count keeps free are then idle.
+            let workers = if cancel.is_some_and(CancelCheck::has_waiters) {
+                workers.max(FOREGROUND_WORKERS)
+            } else {
+                workers
+            };
             // This thread also lists, so it needs one helper less.
             let wanted = if frontier.len() <= 2 {
                 0

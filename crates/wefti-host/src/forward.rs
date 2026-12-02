@@ -116,6 +116,7 @@ macro_rules! forward_host {
         $crate::forward_host!(@method $base, now() -> $crate::FileTime);
         $crate::forward_host!(@method $base, now_for_cache() -> $crate::FileTime);
         $crate::forward_host!(@method $base, note_clock_content());
+        $crate::forward_host!(@method $base, format_now(format: &[u8], utc: bool) -> Option<$crate::BString>);
         $crate::forward_host!(@method $base, monotonic() -> ::core::time::Duration);
         $crate::forward_host!(@method $base, sleep(duration: ::core::time::Duration));
         $crate::forward_host!(@method $base, time_zone() -> $crate::TimeZone);

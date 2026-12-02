@@ -189,16 +189,27 @@ fn stored_or_launch(
     launch_observed(digests, host, key, request)
 }
 
+const HOMEBREW_LAUNCHERS: &[&str] = &[
+    "/opt/homebrew/bin/brew",
+    "/usr/local/bin/brew",
+    "/usr/local/Homebrew/bin/brew",
+];
+const HOMEBREW_SCRIPTS: &[&str] = &[
+    "/opt/homebrew/Library/Homebrew/brew.sh",
+    "/usr/local/Homebrew/Library/Homebrew/brew.sh",
+];
+
+/// Return `true` when `selected` is a Homebrew launcher at a standard prefix that
+/// resolves to a launcher or to the Homebrew script.
+pub(super) fn is_homebrew_launcher(host: &dyn Host, selected: &Path) -> bool {
+    let contains = |paths: &[&str], path: &Path| paths.iter().any(|&item| path == Path::new(item));
+    contains(HOMEBREW_LAUNCHERS, selected)
+        && host.canonicalize(selected).is_ok_and(|canonical| {
+            contains(HOMEBREW_LAUNCHERS, &canonical) || contains(HOMEBREW_SCRIPTS, &canonical)
+        })
+}
+
 fn known_program(host: &dyn Host, selected: &Path) -> bool {
-    const HOMEBREW_LAUNCHERS: &[&str] = &[
-        "/opt/homebrew/bin/brew",
-        "/usr/local/bin/brew",
-        "/usr/local/Homebrew/bin/brew",
-    ];
-    const HOMEBREW_SCRIPTS: &[&str] = &[
-        "/opt/homebrew/Library/Homebrew/brew.sh",
-        "/usr/local/Homebrew/Library/Homebrew/brew.sh",
-    ];
     const SYSTEM_PROGRAMS: &[&str] = &[
         "/usr/bin/xcode-select",
         "/usr/sbin/sysctl",

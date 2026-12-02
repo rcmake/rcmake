@@ -208,6 +208,18 @@ mod disabled {
         pub(crate) fn note_replay_source(&mut self, _abs: &[u8], _text: &SourceText) {}
 
         #[inline(always)]
+        pub(crate) fn note_noop_listfile_read(&mut self, _abs: &[u8]) {}
+
+        #[inline(always)]
+        pub(crate) fn note_noop_listfile_parse(
+            &mut self,
+            _abs: &[u8],
+            _text: &SourceText,
+            _commands: Option<&[wefti_syntax::CommandInvocation]>,
+        ) {
+        }
+
+        #[inline(always)]
         pub(crate) fn run_listfile_body(
             &mut self,
             code: &Code,
