@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/brand/wefti-wordmark-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="assets/brand/wefti-wordmark-light.svg">
-    <img alt="Wefti" src="assets/brand/wefti-wordmark-light.svg" width="260">
+    <img alt="Wefti" src="assets/brand/wefti-wordmark-light.svg" width="380">
   </picture>
 </p>
 
