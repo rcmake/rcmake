@@ -14,7 +14,7 @@
 //! A later configure with the same key checks each stamp before evaluation
 //! ([`Interp::check_noop_configure`]). When all stamps hold, the configure has the
 //! same result as the recorded one, and [`Interp::apply_noop_hit`] writes the
-//! recorded text and files again.
+//! the recorded text again and restores files when necessary.
 //!
 //! A listfile that the run only parsed (it read the file once for each parse) keeps
 //! its metadata and a digest of its parsed commands. When its metadata changed, the
@@ -51,6 +51,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use wefti_base::{BString, Limits};
 use wefti_diag::source::SourceKind;
@@ -60,7 +61,7 @@ use wefti_host::{
 };
 
 use super::archive::{ArchiveError, Reader, Writer};
-use super::effects::{CacheRecord, STDERR, STDOUT, UnitEffect, WriteKind};
+use super::effects::{CacheRecord, STDERR, STDOUT, UnitEffect};
 use super::generation::GenerationDomainDigests;
 use super::host::{
     FormattedTime, HostFrame, HostLog, RunTrack, VERSION_OUTPUT_LIMIT, VERSION_TIMEOUT,
@@ -702,89 +703,104 @@ fn write_is_confined(host: &dyn Host, build: &Path, canonical: &Path, effect: &U
     {
         return false;
     }
-    for ancestor in file.ancestors().take_while(|ancestor| *ancestor != build) {
-        match host.canonicalize_fresh(ancestor) {
-            Ok(resolved) if resolved != canonical && resolved.starts_with(canonical) => {
-                let expected = if ancestor == file {
-                    kind
-                } else {
-                    FileKind::Dir
-                };
-                if !host
-                    .metadata_fresh(ancestor, Follow::Yes)
-                    .is_ok_and(|metadata| {
-                        metadata.kind == expected
-                            && (expected != FileKind::File || metadata.nlink <= 1)
-                    })
-                {
-                    return false;
-                }
-            }
-            Ok(_) => return false,
-            Err(error) if error.kind == std::io::ErrorKind::NotFound => {
-                // A dangling symlink does not have a canonical path.
-                if !host
-                    .metadata_fresh(ancestor, Follow::No)
-                    .is_err_and(|error| error.kind == std::io::ErrorKind::NotFound)
-                {
-                    return false;
-                }
-            }
-            Err(_) => return false,
+    let mut entry = canonical.to_path_buf();
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        entry.push(part);
+        let expected = if parts.peek().is_none() {
+            kind
+        } else {
+            FileKind::Dir
+        };
+        match host.metadata_fresh(&entry, Follow::No) {
+            Ok(metadata)
+                if metadata.kind == expected
+                    && (expected != FileKind::File || metadata.nlink <= 1) => {}
+            Err(error) if error.kind == std::io::ErrorKind::NotFound => return true,
+            _ => return false,
         }
     }
     true
 }
 
 /// Apply one recorded host change.
-fn apply_write(host: &dyn Host, effect: &UnitEffect) -> wefti_host::HostResult<()> {
+fn apply_write(host: &dyn Host, file: &Path, effect: &UnitEffect) -> wefti_host::HostResult<()> {
     match effect {
-        UnitEffect::WriteFile {
-            path: file,
-            kind,
-            mode,
-            bytes,
-            ..
-        } => {
-            let native = path::to_native(file);
-            let same = *kind == WriteKind::IfDifferent
-                && host
-                    .read(
-                        &native,
-                        ReadRange::All {
-                            limit: bytes.len() as u64,
-                        },
-                    )
-                    .is_ok_and(|old| old == *bytes);
-            if !same {
-                if let Some(parent) = native.parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    host.create_dir_all(parent)?;
+        UnitEffect::WriteFile { mode, bytes, .. } => {
+            let current_mode = match host.metadata_fresh(file, Follow::No) {
+                Ok(metadata) if metadata.kind == FileKind::File && metadata.nlink <= 1 => {
+                    Some(metadata.mode & 0o7777)
                 }
-                host.write(&native, bytes, WriteMode::Truncate)?;
-            }
-            if let Some(mode) = *mode
-                && host.metadata(&native, Follow::Yes)?.mode & 0o7777 != mode
+                Err(error) if error.kind == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error),
+                Ok(_) => return Err(HostError::unsupported("Invalid no-op write target")),
+            };
+            if current_mode.is_some()
+                && host
+                    .read_regular(file, bytes.len() as u64)
+                    .is_ok_and(|old| old == *bytes)
             {
-                host.set_permissions(&native, mode)?;
+                if let Some(mode) = *mode
+                    && current_mode != Some(mode)
+                {
+                    host.set_permissions(file, mode)?;
+                }
+                return Ok(());
             }
-            Ok(())
+            replace_write(host, file, bytes, mode.or(current_mode))
         }
-        UnitEffect::MakeDir { path: dir } => {
-            let native = path::to_native(dir);
+        UnitEffect::MakeDir { .. } => {
             // An existing directory needs no change, and a caching host then needs
             // no invalidation.
             if host
-                .metadata(&native, Follow::Yes)
+                .metadata_fresh(file, Follow::No)
                 .is_ok_and(|metadata| metadata.kind == FileKind::Dir)
             {
                 return Ok(());
             }
-            host.create_dir_all(&native)
+            host.create_dir_all(file)
         }
         _ => Ok(()),
     }
+}
+
+/// Write to an exclusive temporary file before replacing the destination.
+fn replace_write(
+    host: &dyn Host,
+    file: &Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+) -> wefti_host::HostResult<()> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let parent = file
+        .parent()
+        .ok_or_else(|| HostError::unsupported("No-op write needs a parent directory"))?;
+    host.create_dir_all(parent)?;
+    let pid = host.system().pid;
+    let stamp = host.monotonic().as_nanos();
+    for _ in 0..16 {
+        let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let temp = parent.join(format!(".wefti-noop-{pid}-{stamp}-{id}.tmp"));
+        match host.write(&temp, b"", WriteMode::CreateNew) {
+            Ok(()) => {}
+            Err(error) if error.kind == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+        let result = (|| {
+            let initial_mode = host.metadata_fresh(&temp, Follow::No)?.mode & 0o7777;
+            host.set_permissions(&temp, 0o600)?;
+            host.write(&temp, bytes, WriteMode::TruncateRegular)?;
+            host.set_permissions(&temp, mode.unwrap_or(initial_mode))?;
+            host.rename(&temp, file)
+        })();
+        if result.is_err() {
+            let _ = host.remove_file(&temp);
+        }
+        return result;
+    }
+    Err(HostError::unsupported(
+        "Cannot create a no-op temporary file",
+    ))
 }
 
 /// Check one listfile stamp.
@@ -850,6 +866,21 @@ impl Interp {
     /// The check changes nothing. On a hit, the caller gives the hit to
     /// [`Self::apply_noop_hit`] instead of the configure.
     pub fn check_noop_configure(&self, source: &Path, build: &Path, bytes: &[u8]) -> NoopCheck {
+        match self.check_noop_configure_stamps(source, build, bytes) {
+            NoopCheck::Hit(hit) if !self.noop_queries_hold(&hit) => NoopCheck::Miss("stamp"),
+            result => result,
+        }
+    }
+
+    /// Check a no-op record without running its recorded version query.
+    ///
+    /// Check other required artifacts before calling [`Self::noop_queries_hold`].
+    pub fn check_noop_configure_stamps(
+        &self,
+        source: &Path,
+        build: &Path,
+        bytes: &[u8],
+    ) -> NoopCheck {
         if !self.can_replay() {
             return NoopCheck::Miss("replay disabled");
         }
@@ -878,16 +909,10 @@ impl Interp {
             return NoopCheck::Miss("package redirects");
         }
         let limits = &self.config.limits;
-        // A query runs a process, so the check runs the queries after each other
-        // stamp holds.
-        let (queries, stamps): (Vec<&NoopStamp>, Vec<&NoopStamp>) = record
-            .stamps
-            .iter()
-            .partition(|stamp| matches!(stamp, NoopStamp::Query(_)));
-        for stamp in stamps.into_iter().chain(queries) {
+        for stamp in &record.stamps {
             let holds = match stamp {
                 NoopStamp::Environment(digest) => environment_digest(&host.env_all()) == *digest,
-                NoopStamp::Query(query) => self.noop_query_holds(host.as_ref(), build, *query),
+                NoopStamp::Query(_) => continue,
                 NoopStamp::FormattedTime(time) => {
                     host.format_now(&time.format, time.utc) == time.formatted
                 }
@@ -933,15 +958,10 @@ impl Interp {
                 UnitEffect::WriteFile {
                     path: file, bytes, ..
                 } => host
-                    .read(
-                        &path::to_native(file),
-                        ReadRange::All {
-                            limit: bytes.len() as u64,
-                        },
-                    )
+                    .read_regular(&path::to_native(file), bytes.len() as u64)
                     .is_ok_and(|current| current == *bytes),
                 UnitEffect::MakeDir { path: dir } => host
-                    .metadata(&path::to_native(dir), Follow::Yes)
+                    .metadata_fresh(&path::to_native(dir), Follow::No)
                     .is_ok_and(|metadata| metadata.kind == FileKind::Dir),
                 _ => false,
             };
@@ -954,6 +974,16 @@ impl Interp {
             build: build.to_path_buf(),
             canonical_build,
         }))
+    }
+
+    /// Run the recorded version query, if any, and check its result.
+    #[must_use]
+    pub fn noop_queries_hold(&self, hit: &NoopHit) -> bool {
+        let host = base_host(self);
+        hit.record.stamps.iter().all(|stamp| match stamp {
+            NoopStamp::Query(query) => self.noop_query_holds(host.as_ref(), &hit.build, *query),
+            _ => true,
+        })
     }
 
     /// Run a recorded version query again, and compare its result. The program
@@ -992,8 +1022,7 @@ impl Interp {
             .is_ok_and(|output| run_output_digest(&output) == expected)
     }
 
-    /// Replay a no-op hit: write the recorded files as the run did (`file(WRITE)`
-    /// writes again, `configure_file()` writes only a changed file), then write the
+    /// Replay a no-op hit. Apply the recorded file effects, then write the
     /// recorded text to the standard streams.
     ///
     /// # Errors
@@ -1030,7 +1059,16 @@ impl Interp {
                     "No-op write outside the build directory",
                 ));
             }
-            apply_write(host.as_ref(), effect)?;
+            let file = match effect {
+                UnitEffect::WriteFile { path, .. } | UnitEffect::MakeDir { path } => {
+                    path::to_native(path)
+                }
+                _ => continue,
+            };
+            let relative = file
+                .strip_prefix(&hit.build)
+                .map_err(|_| HostError::unsupported("No-op write outside the build directory"))?;
+            apply_write(host.as_ref(), &hit.canonical_build.join(relative), effect)?;
         }
         Ok(())
     }
@@ -1739,8 +1777,8 @@ mod tests {
         let NoopCheck::Hit(hit) = fixture.check(&record) else {
             return Err("expected a hit".into());
         };
-        // A hit writes `file(WRITE)` outputs again, as a live run does.
-        fixture.host.write(&out, b"hello", WriteMode::Truncate)?;
+        let before = fixture.host.metadata(&out, wefti_host::Follow::No)?.mtime;
+        fixture.host.sleep(std::time::Duration::from_secs(1));
         fixture
             .interp(fixture.loaded().as_ref())
             .apply_noop_hit(&hit)?;
@@ -1750,6 +1788,10 @@ mod tests {
                 .read(&out, ReadRange::All { limit: 64 })?
                 .as_slice(),
             b"hello"
+        );
+        assert_eq!(
+            fixture.host.metadata(&out, wefti_host::Follow::No)?.mtime,
+            before
         );
         fixture.host.remove_file(&out)?;
         assert_eq!(miss(&fixture.check(&record)), Some("output"));

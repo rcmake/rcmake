@@ -1,1 +1,2 @@
 crates/wefti-cli/help/* text eol=lf
+modules/cmake-4.5/** -text

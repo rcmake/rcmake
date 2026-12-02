@@ -5,7 +5,7 @@
 ## Contents
 
 - [Motivation, scope, and implementation rules](#motivation-scope-and-implementation-rules)
-- [Architecture across 41 crates and one Host trait](#architecture-across-41-crates-and-one-host-trait)
+- [Architecture across 42 crates and one Host trait](#architecture-across-42-crates-and-one-host-trait)
 - [Timeline and multi-agent division of work](#timeline-and-multi-agent-division-of-work)
 - [The differential oracle method](#the-differential-oracle-method)
 - [Hard bugs differential testing exposed](#hard-bugs-differential-testing-exposed)
@@ -33,9 +33,9 @@ Rust code in `crates/` and Python tools in `tools/` use `MIT OR Apache-2.0`. Fiv
 
 Three rules enforce the boundary. First, no CMake C++ code is copied or translated into Rust. Second, the `wefti` engine never runs an upstream `cmake` binary at runtime, and only `wefti-harness` (including the isolated `wefti-verify` companion) and `tools/` read `WEFTI_ORACLE_CMAKE`. Third, [`tools/measure/licence_scan.py`](../tools/measure/licence_scan.py) checks dependency licences, checks the `unsafe` boundary in `crates/`, rejects oracle references outside `wefti-harness`, and checks Git hygiene on every gate. We do not call the codebase clean-room in the strict legal sense because coding models wrote most of the Rust code and their training data probably includes public CMake sources. Upstream C++ symbol names cited below only label behavior confirmed by live CMake 4.5.1 probes.
 
-## Architecture across 41 crates and one `Host` trait
+## Architecture across 42 crates and one `Host` trait
 
-The workspace holds 41 acyclic Rust crates and 61 Architecture Decision Records in [`docs/ADR.md`](ADR.md). [ARCHITECTURE.md](ARCHITECTURE.md) maps every crate and dependency. Five design choices carry most of the engine.
+The workspace holds 42 acyclic Rust crates and 67 Architecture Decision Records in [`docs/ADR.md`](ADR.md). [ARCHITECTURE.md](ARCHITECTURE.md) maps every crate and dependency. Five design choices carry most of the engine.
 
 1. **Byte strings end to end.** `wefti-base` stores raw `BString` values, list splitting (`;` with `\;` escapes and bracket awareness), CMake truthiness, lexical paths, and `Limits`. `wefti-syntax` preserves raw bytes, spans, and a lossless concrete token stream (`0..src.len()`) for `fmt`, `lint`, and `lsp`.
 2. **An independent KWSys regex engine.** `wefti-regex` implements CMake's regex dialect (no non-greedy quantifiers, distinct anchor rules, `CMAKE_MATCH_<n>` side effects) in pure Rust with a step budget.

@@ -845,15 +845,60 @@ def _outside(paths: set[Path], roots: Sequence[Path]) -> list[Path]:
     return sorted(path for path in paths if not any(path.is_relative_to(root) for root in roots))
 
 
-def wefti_data_dir(binary: Path) -> tuple[Path, bool]:
-    """Return the CMake data directory and whether it is beside the binary."""
+@dataclass(frozen=True)
+class WeftiData:
+    """CMake data in the install prefix, in the executable, or in the checkout."""
+
+    directory: Path | None
+    in_prefix: bool = False
+
+    @property
+    def override(self) -> Path | None:
+        return None if self.in_prefix else self.directory
+
+
+def wefti_runs_standalone(binary: Path) -> bool:
+    """Check that Wefti can find its CMake data away from the checkout."""
+    with tempfile.TemporaryDirectory(prefix="wefti-bench-doctor-") as temporary:
+        isolated = Path(temporary).resolve()
+        name = "wefti.exe" if binary.suffix.lower() == ".exe" else "wefti"
+        probe = isolated / "sandbox" / "prefix" / "bin" / name
+        probe.parent.mkdir(parents=True)
+        try:
+            shutil.copy2(binary, probe)
+        except OSError:
+            return False
+        env = {
+            key: os.environ[key]
+            for key in ("PATH", "SYSTEMROOT", "WINDIR")
+            if key in os.environ
+        }
+        for key in ("HOME", "USERPROFILE", "LOCALAPPDATA", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
+                    "XDG_DATA_HOME", "WEFTI_CACHE_DIR", "TMPDIR", "TEMP", "TMP"):
+            directory = isolated / key.lower()
+            directory.mkdir()
+            env[key] = str(directory)
+        result = run_process([probe, "doctor"], isolated, 60, env, use_tempfiles=True)
+        if result.returncode != 0:
+            return False
+        for line in result.stdout.splitlines():
+            if line.startswith("CMAKE_ROOT: "):
+                root = Path(line.removeprefix("CMAKE_ROOT: ").strip())
+                return root.is_absolute() and root.resolve().is_relative_to(isolated)
+        return False
+
+
+def wefti_data(binary: Path) -> WeftiData:
+    """Find the data needed to run this Wefti executable."""
     beside = binary.parent.parent / "share" / "cmake-4.5"
-    if (beside / CMAKE_DATA_MARKER).is_file():
-        return beside, True
+    if beside.is_dir():
+        return WeftiData(beside, in_prefix=True)
+    if wefti_runs_standalone(binary):
+        return WeftiData(None)
     for root in checkout_roots():
         candidate = root / "modules" / "cmake-4.5"
         if (candidate / CMAKE_DATA_MARKER).is_file():
-            return candidate, False
+            return WeftiData(candidate)
     raise ValueError("Cannot find the CMake data directory of Wefti.")
 
 
@@ -871,7 +916,7 @@ def _footprint(binary_bytes: int, binary_how: str, parts: Sequence[tuple[str, in
     }
 
 
-def measure_footprint(tool_id: str, executable: Path) -> dict[str, object]:
+def measure_footprint(tool_id: str, executable: Path, data: WeftiData | None = None) -> dict[str, object]:
     """Measure the executable size and the installed size of one tool."""
     binary = executable.resolve()
 
@@ -879,22 +924,28 @@ def measure_footprint(tool_id: str, executable: Path) -> dict[str, object]:
         return str(path), tree_bytes(path)
 
     if tool_id == "wefti":
-        data, beside = wefti_data_dir(binary)
+        data = data if data is not None else wefti_data(binary)
         prefix = binary.parent.parent
-        siblings = [binary.parent / name for name in ("wefti-lsp", "wefti-verify")]
+        suffix = binary.suffix if binary.suffix.lower() == ".exe" else ""
+        siblings = [binary.with_name(name + suffix) for name in ("wefti-lsp", "wefti-verify")]
         parts = [part(binary), *(part(path) for path in siblings if path.is_file() and not path.is_symlink())]
-        parts.append(part(data))
-        if beside:
+        if data.directory is not None:
+            parts.append(part(data.directory))
+        if data.in_prefix:
             extras = ("share/doc/wefti", "share/wefti", "share/man/man1/wefti.1", "share/man/man1/ccmake.1",
                       "share/bash-completion/completions/wefti", "share/zsh/site-functions/_wefti",
                       "share/fish/vendor_completions.d/wefti.fish")
             parts.extend(part(prefix / name) for name in extras if (prefix / name).exists())
-        source = "the installed prefix" if beside else "the checkout (a build tree, not an installed package)"
-        return _footprint(
-            binary.stat().st_size, "the wefti executable", parts,
-            f"wefti, the wefti-lsp and wefti-verify files beside it, and the CMake data directory of {source}. "
-            "The data is not embedded in the executable.",
-        )
+            description = "wefti, non-symlink companion binaries beside it, and the prefix data/docs/completions"
+        elif data.directory is None:
+            description = "wefti with embedded CMake data"
+            if len(parts) > 1:
+                description += " and non-symlink companion binaries beside it"
+        else:
+            description = (
+                "wefti, non-symlink companion binaries beside it, and the CMake data directory of the checkout"
+            )
+        return _footprint(binary.stat().st_size, "the wefti executable", parts, description)
 
     root = package_root(binary)
     interpreter = script_interpreter(binary)
@@ -1204,14 +1255,18 @@ def run_benchmark(args: argparse.Namespace, log: Callable[[str], None]) -> dict[
                              "Another name selects compatibility mode, which has no probe cache.")
         executables[spec.tool_id] = path
         data_roots[spec.tool_id] = None
+        data = None
         version_env = dict(base_env)
         if spec.tool_id == "wefti":
-            data, beside = wefti_data_dir(path.resolve())
-            data_roots["wefti"] = None if beside else data
+            data = wefti_data(path.resolve())
+            data_roots["wefti"] = data.override
+            version_env.pop("WEFTI_VENDORED_DATA_ROOT", None)
+            if data.override is not None:
+                version_env["WEFTI_VENDORED_DATA_ROOT"] = str(data.override)
         version = run_process([str(path), *spec.version_args], ROOT, 60, version_env, use_tempfiles=True)
         entry["path"] = str(path)
         entry["version"] = parse_version(spec.tool_id, f"{version.stdout}\n{version.stderr}")
-        entry["footprint"] = measure_footprint(spec.tool_id, path)
+        entry["footprint"] = measure_footprint(spec.tool_id, path, data)
         log(f"{spec.label}: {entry['version']} at {path}")
 
     load_at_start = load_average()

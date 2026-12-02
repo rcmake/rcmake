@@ -1921,8 +1921,21 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+    macro_rules! fixture_path {
+        ($path:literal) => {
+            Path::new(if cfg!(windows) {
+                concat!("C:", $path)
+            } else {
+                $path
+            })
+        };
+    }
+
     fn recording(path: &Path, bytes: &[u8]) -> Result<RecordingHost, Box<dyn std::error::Error>> {
-        let inner = PureHost::default();
+        let inner = PureHost::new(
+            fixture_path!("/work").into(),
+            fixture_path!("/tools/wefti").into(),
+        );
         inner.seed_file(path, bytes)?;
         let log = Arc::new(HostLog::default());
         log.push();
@@ -1941,7 +1954,7 @@ mod tests {
 
     #[test]
     fn partial_read_stamps_the_whole_file() -> TestResult {
-        let path = Path::new("/tools/ninja");
+        let path = fixture_path!("/tools/ninja");
         let bytes = b"\xcf\xfa\xed\xfe rest of the binary";
         let host = recording(path, bytes)?;
         let head = host.read(
@@ -1968,7 +1981,7 @@ mod tests {
 
     #[test]
     fn partial_read_past_the_end_matches_the_host() -> TestResult {
-        let path = Path::new("/data/short");
+        let path = fixture_path!("/data/short");
         let host = recording(path, b"abc")?;
         let part = host.read(
             path,
@@ -1986,8 +1999,8 @@ mod tests {
 
     #[test]
     fn partial_read_of_a_missing_file_stamps_the_absence() -> TestResult {
-        let host = recording(Path::new("/data/other"), b"x")?;
-        let path = Path::new("/data/missing");
+        let host = recording(fixture_path!("/data/other"), b"x")?;
+        let path = fixture_path!("/data/missing");
         assert!(
             host.read(
                 path,
@@ -2008,7 +2021,7 @@ mod tests {
 
     #[test]
     fn streamed_read_stamps_the_whole_file() -> TestResult {
-        let path = Path::new("/tools/cc");
+        let path = fixture_path!("/tools/cc");
         let bytes = b"compiler bytes";
         let host = recording(path, bytes)?;
         let (mut reader, _) = host.open_read_with_metadata(path)?;
@@ -2024,7 +2037,7 @@ mod tests {
 
     #[test]
     fn streamed_read_hashes_in_chunks_and_misses_after_an_edit() -> TestResult {
-        let path = Path::new("/data/big.bin");
+        let path = fixture_path!("/data/big.bin");
         let bytes: Vec<u8> = (0..(3 << 20) + 17)
             .map(|index| (index % 251) as u8)
             .collect();
@@ -2059,7 +2072,7 @@ mod tests {
 
     #[test]
     fn dropped_partial_stream_stamps_the_whole_file() -> TestResult {
-        let path = Path::new("/tools/cc");
+        let path = fixture_path!("/tools/cc");
         let bytes = b"compiler bytes and more";
         let host = recording(path, bytes)?;
         let mut reader = host.open_read(path)?;
@@ -2075,7 +2088,7 @@ mod tests {
 
     #[test]
     fn unread_stream_adds_no_stamp() -> TestResult {
-        let path = Path::new("/tools/cc");
+        let path = fixture_path!("/tools/cc");
         let host = recording(path, b"compiler bytes")?;
         let (reader, _) = host.open_read_with_metadata(path)?;
         drop(reader);
@@ -2087,7 +2100,7 @@ mod tests {
 
     #[test]
     fn stream_seek_makes_the_frame_opaque() -> TestResult {
-        let path = Path::new("/data/file");
+        let path = fixture_path!("/data/file");
         let host = recording(path, b"0123456789")?;
         let mut reader = host.open_read(path)?;
         reader.seek(SeekFrom::End(0))?;
@@ -2098,7 +2111,7 @@ mod tests {
 
     #[test]
     fn stream_across_a_frame_end_makes_both_frames_opaque() -> TestResult {
-        let path = Path::new("/data/file");
+        let path = fixture_path!("/data/file");
         let host = recording(path, b"0123456789")?;
         let mut reader = host.open_read(path)?;
         host.log.push();
@@ -2112,7 +2125,7 @@ mod tests {
 
     #[test]
     fn oversized_stream_makes_the_frame_opaque() -> TestResult {
-        let path = Path::new("/tools/clang");
+        let path = fixture_path!("/tools/clang");
         let len = usize::try_from(MAX_SLICE_STAMP_BYTES)? + 1;
         let host = recording(path, &vec![7; len])?;
         let mut reader = host.open_read(path)?;
@@ -2128,8 +2141,8 @@ mod tests {
 
     #[test]
     fn missing_stream_stamps_the_missing_path() -> TestResult {
-        let host = recording(Path::new("/data/file"), b"x")?;
-        let path = Path::new("/data/absent");
+        let host = recording(fixture_path!("/data/file"), b"x")?;
+        let path = fixture_path!("/data/absent");
         assert!(host.open_read(path).is_err());
         let frame = host.log.pop();
         assert_eq!(frame.opaque, None);
@@ -2141,10 +2154,10 @@ mod tests {
 
     #[test]
     fn cache_clock_read_does_not_make_the_frame_opaque() -> TestResult {
-        let host = recording(Path::new("/data/file"), b"x")?;
+        let host = recording(fixture_path!("/data/file"), b"x")?;
         let _ = host.now_for_cache();
         assert_eq!(host.log.pop().opaque, None);
-        let host = recording(Path::new("/data/file"), b"x")?;
+        let host = recording(fixture_path!("/data/file"), b"x")?;
         let _ = host.now();
         assert_eq!(host.log.pop().opaque, Some("clock read"));
         Ok(())
@@ -2152,7 +2165,7 @@ mod tests {
 
     #[test]
     fn formatted_clock_read_is_checkable_but_stops_a_unit_replay() -> TestResult {
-        let host = recording(Path::new("/data/file"), b"x")?;
+        let host = recording(fixture_path!("/data/file"), b"x")?;
         let year = host.format_now(b"%Y", true);
         assert!(year.is_some());
         let frame = host.log.pop();

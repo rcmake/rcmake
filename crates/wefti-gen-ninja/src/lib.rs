@@ -29,7 +29,10 @@ mod syntax;
 
 pub use build::build_commands;
 pub use fragment_cache::{IncrementalInput, IncrementalOptions, IncrementalReport};
-pub use rerun::{RerunManifestInfo, refresh_after_skip, rewrite_rerun_inputs};
+pub use rerun::{
+    RerunManifestInfo, is_relative_manifest_node, refresh_after_skip, rewrite_rerun_inputs,
+    validate_skip_manifests,
+};
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};

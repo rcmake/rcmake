@@ -216,6 +216,19 @@ pub fn load(source_dir: &Path, host: &dyn Host) -> Result<Presets, PresetsError>
     graph::load(source_dir, host, None, None)
 }
 
+/// Return the preset files below an absolute source directory for a file watcher.
+///
+/// Search both root preset files and their include chains. Skip missing files,
+/// invalid includes, and cycles. Call `admit` on the path and its resolved path
+/// before reading each file.
+pub fn watched_files(
+    source_dir: &Path,
+    host: &dyn Host,
+    admit: impl Fn(&Path) -> bool,
+) -> BTreeSet<PathBuf> {
+    graph::watched_files(source_dir, host, admit)
+}
+
 /// Load an explicit preset file and its includes through the host.
 ///
 /// A relative file path is interpreted relative to the host's initial directory.

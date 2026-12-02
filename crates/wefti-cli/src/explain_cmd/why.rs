@@ -656,6 +656,21 @@ mod tests {
     }
 
     #[test]
+    fn the_report_hides_raw_definitions_in_a_receipt_with_fingerprints() -> TestResult {
+        let before = r#"{"argv":["wefti","-DOLD=old-secret"],"argFingerprints":{"-DOLD":"old"}}"#;
+        let after = r#"{"argv":["wefti","-D","NEW=new-secret"],"argFingerprints":{"-DNEW":"new"}}"#;
+        let host = host(after, Some(before))?;
+        let dyn_host: Arc<dyn Host> = host.clone();
+        assert_eq!(run(&args(&["--why-rebuilt", "-B", "out"]), &dyn_host), 0);
+        let report = stdout(&host);
+        assert!(report.contains("removed  -DOLD"), "{report}");
+        assert!(report.contains("added    -DNEW"), "{report}");
+        assert!(!report.contains("old-secret"), "{report}");
+        assert!(!report.contains("new-secret"), "{report}");
+        Ok(())
+    }
+
+    #[test]
     fn a_no_op_configure_says_that_nothing_changed() -> TestResult {
         let noop = CURRENT
             .replace("\"incremental\"", "\"noop\"")
@@ -690,12 +705,12 @@ mod tests {
             b"PATH",
             ninja.parent().and_then(Path::to_str).map(str::as_bytes),
         );
-        host.set_command_handler(|_, request, _| {
+        host.set_command_handler(move |_, request, _| {
             let command = request
                 .pipeline
                 .first()
                 .ok_or_else(|| wefti_host::HostError::unsupported("Missing command."))?;
-            assert_eq!(command.program, wefti_host::path::from_native(ninja));
+            assert_eq!(wefti_host::path::to_native(&command.program), ninja);
             assert!(command.args.iter().any(|arg| arg == "explain"));
             assert_eq!(
                 command.args.last().map(|arg| arg.as_slice()),

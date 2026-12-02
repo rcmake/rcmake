@@ -256,7 +256,7 @@ nix profile install github:wefti/wefti#wefti-dropin</code></pre>
     <section class="guide-section" id="binstall">
       <h2>cargo-binstall</h2>
       <pre class="guide-code"><code>cargo binstall --git https://github.com/wefti/wefti wefti-cli</code></pre>
-      <p class="guide-callout">This installs only <code>wefti</code>. Set <code>WEFTI_VENDORED_DATA_ROOT</code> to the <code>share/cmake-4.5</code> directory of a release archive before you configure.</p>
+      <p class="guide-callout">Wefti 0.3.1 release binaries embed <code>share/cmake-4.5</code>. On first run, Wefti unpacks the data into its cache directory. If you build from source without <code>--features wefti-cli/embedded-data</code>, set <code>WEFTI_VENDORED_DATA_ROOT</code> to the data directory if Wefti cannot find it.</p>
     </section>
 
     <section class="guide-section" id="editors">

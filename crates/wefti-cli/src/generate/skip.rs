@@ -252,7 +252,10 @@ fn decide(
         return Err((reason, Some(recording)));
     }
     let trusted = TrustedQueries::new(interp.cx().project(), host, bin);
-    match matching_sidecar(host, bin, &recording, &trusted) {
+    match matching_sidecar(host, bin, &recording, &trusted).and_then(|(sidecar, changed)| {
+        check_queries(host, &sidecar)?;
+        Ok((sidecar, changed))
+    }) {
         Ok((sidecar, changed_filegen)) => Ok(Box::new(Candidate {
             rerun_only: sidecar.digests.rerun != recording.digests.rerun,
             sidecar,
@@ -491,6 +494,7 @@ fn matching_sidecar(
         )
         .map_err(|_| "no-sidecar")?;
     let sidecar = codec::decode(&data)?;
+    wefti_gen_ninja::validate_skip_manifests(host, bin, &sidecar.rerun).map_err(|_| "stamps")?;
     if sidecar.generator != recording.generator {
         return Err("generator-changed");
     }
@@ -536,16 +540,27 @@ fn matching_sidecar(
     }) {
         return Err("query-untrusted");
     }
-    // A cached query could give an old answer for a file that changed on disk.
+    // A cached observation could describe a file that changed on disk.
     host.release_cache();
     if sidecar
         .stamps
         .iter()
-        .any(|(probe, stamp)| observe(host, probe) != *stamp)
+        .any(|(probe, stamp)| !matches!(probe, Probe::Query(_)) && observe(host, probe) != *stamp)
     {
         return Err("stamps");
     }
     Ok((sidecar, changed_filegen))
+}
+
+fn check_queries(host: &dyn Host, sidecar: &Sidecar) -> Result<(), &'static str> {
+    if sidecar
+        .stamps
+        .iter()
+        .any(|(probe, stamp)| matches!(probe, Probe::Query(_)) && observe(host, probe) != *stamp)
+    {
+        return Err("stamps");
+    }
+    Ok(())
 }
 
 /// Return why a change of only the `rerun` domain needs a full generation, if it
@@ -836,7 +851,7 @@ fn finish_skip(
 /// configure does not evaluate the listfiles.
 ///
 /// The sidecar must hold the same digests, the same presentation settings, and
-/// stamps that all hold. The programs that the skip may run come from the cache,
+/// non-process stamps that all hold. The programs that the skip may run come from the cache,
 /// because no listfile code ran.
 ///
 /// # Errors
@@ -886,6 +901,14 @@ pub(crate) fn noop_candidate(
         changed_filegen,
         measure: gate.measure,
     }))
+}
+
+/// Verify the process stamps of a validated no-op candidate.
+pub(crate) fn check_noop_queries(
+    host: &dyn Host,
+    candidate: &Candidate,
+) -> Result<(), &'static str> {
+    check_queries(host, &candidate.sidecar)
 }
 
 /// Complete the skipped generation of a no-op configure (R0), as [`apply`] does

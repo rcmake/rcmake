@@ -347,9 +347,9 @@ Use `wefti explain --targets` to list project targets. Use `wefti preset show <n
 - **Hermetic checks (`--hermetic=warn` or `strict`).** Audits undeclared environment, file, process, and network access with `WEFTI_HERMETIC_ALLOW_*` allowlists.
 - **FetchContent lockfiles (`--fetch-lock=off`, `auto`, `update`, `frozen`).** Pins archive hashes and Git commits in `wefti-fetch.lock`, with native prefetch for declared pinned sources and `WEFTI_FETCH_OFFLINE=1` for offline builds.
 
-## 5. Architecture across 41 crates and the `Host` trait
+## 5. Architecture across 42 crates and the `Host` trait
 
-`wefti` is an acyclic workspace of 41 crates and 62 ADRs in `docs/ADR.md`.
+`wefti` is an acyclic workspace of 42 crates and 67 ADRs in `docs/ADR.md`.
 
 1. **Foundation and language.** `wefti-base`, `wefti-json`, `wefti-diag`, `wefti-host`, `wefti-syntax` (including lossless concrete tokens), `wefti-regex` (independent KWSys dialect), `wefti-expr`, and `wefti-genex`.
 2. **Configure and resolution.** `wefti-model`, `wefti-eval` (with `DebugHook` and setup-checkpoint replay), `wefti-commands`, `wefti-presets`, `wefti-resolve` (transitive usage, RPATH, CUDA, HIP, Swift, Fortran, Qt AUTOGEN, `BuildGraph`), `wefti-build`, `wefti-cxxmodules`, `wefti-fortran`, and `wefti-winproc`.
@@ -374,7 +374,7 @@ From version 0.3.0, prebuilt releases target `aarch64-apple-darwin`, `x86_64-app
 
 - **Package managers.** `brew install wefti/tap/wefti`, `scoop bucket add wefti https://github.com/wefti/scoop-bucket` then `scoop install wefti/wefti`, or `winget install Wefti.Wefti` after `microsoft/winget-pkgs` accepts the package.
 - **Nix.** `nix profile install github:wefti/wefti`, or `nix profile install github:wefti/wefti#wefti-dropin` to also get `cmake`, `ctest`, `cpack`, and `ccmake`.
-- **cargo-binstall.** `cargo binstall --git https://github.com/wefti/wefti wefti-cli` installs only the executable. Set `WEFTI_VENDORED_DATA_ROOT` to the `share/cmake-4.5` directory of a release archive before you configure.
+- **cargo-binstall.** Run `cargo binstall --git https://github.com/wefti/wefti wefti-cli`. Wefti 0.3.1 release binaries embed `share/cmake-4.5`. On first run, Wefti unpacks the data into its cache directory. If you build from source without `--features wefti-cli/embedded-data`, set `WEFTI_VENDORED_DATA_ROOT` to the data directory if Wefti cannot find it.
 
 ## 8. Intentional differences, limits, and troubleshooting
 

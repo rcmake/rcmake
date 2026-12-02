@@ -50,7 +50,7 @@ Configure the project, then run the steps again each time a CMake input file cha
   --once           Run the steps one time and exit.
   -h, --help       Show this help.
 
-Watched files are CMakeLists.txt, *.cmake, CMakePresets.json, and CMakeUserPresets.json.
+Watched files include CMakeLists.txt, *.cmake, and preset files in the source directory.
 Wefti never watches CMakeCache.txt or the build directory.
 If a configure fails, Wefti keeps watching and runs again when you save a fix.
 Press Ctrl-C to stop.
@@ -323,10 +323,7 @@ fn is_watchable(plan: &Plan, file: &Path) -> bool {
 }
 
 fn is_input_name(name: &[u8]) -> bool {
-    matches!(
-        name,
-        b"CMakeLists.txt" | b"CMakePresets.json" | b"CMakeUserPresets.json"
-    ) || name.ends_with(b".cmake")
+    name == b"CMakeLists.txt" || name.ends_with(b".cmake")
 }
 
 /// Files that a discovery found.
@@ -366,7 +363,13 @@ fn read_trace(host: &dyn Host, plan: &Plan) -> Option<Vec<PathBuf>> {
 
 /// Find the files to watch now.
 fn discover(host: &dyn Host, plan: &Plan) -> Discovery {
-    let mut files = BTreeSet::new();
+    let excluded: Vec<_> = std::iter::once(plan.build.as_path())
+        .chain(plan.cmake_root.as_deref())
+        .filter_map(|dir| host.canonicalize_fresh(dir).ok())
+        .collect();
+    let mut files = wefti_presets::watched_files(&plan.source, host, |file| {
+        is_watchable(plan, file) && !excluded.iter().any(|dir| is_under(file, dir))
+    });
     let mut truncated = false;
     match read_trace(host, plan) {
         Some(listed) => {
@@ -376,12 +379,6 @@ fn discover(host: &dyn Host, plan: &Plan) -> Discovery {
                         truncated = true;
                         break;
                     }
-                    files.insert(file);
-                }
-            }
-            for name in ["CMakePresets.json", "CMakeUserPresets.json"] {
-                let file = plan.source.join(name);
-                if files.len() < MAX_FILES && stamp(host, &file).is_some() {
                     files.insert(file);
                 }
             }
@@ -723,6 +720,7 @@ fn watch(host: &dyn Host, plan: &Plan, limits: Limits) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::driver_tests::fixture_path;
     use std::sync::Mutex;
     use wefti_host::{HostResult, PureHost, RunOutput};
 
@@ -731,11 +729,14 @@ mod tests {
 
     fn host() -> Arc<PureHost> {
         let host = Arc::new(PureHost::new(
-            PathBuf::from("/work"),
-            PathBuf::from("/usr/bin/wefti"),
+            PathBuf::from(fixture_path!("/work")),
+            PathBuf::from(fixture_path!("/usr/bin/wefti")),
         ));
-        host.seed_file(Path::new("/work/CMakeLists.txt"), b"project(x)\n")
-            .unwrap();
+        host.seed_file(
+            Path::new(fixture_path!("/work/CMakeLists.txt")),
+            b"project(x)\n",
+        )
+        .unwrap();
         host
     }
 
@@ -804,7 +805,14 @@ mod tests {
         assert_eq!(run(None, &argv(&["--interval", "0"]), host.clone()), 2);
         assert_eq!(run(None, &argv(&["--interval", "fast"]), host.clone()), 2);
         assert_eq!(run(None, &argv(&["--frobnicate"]), host.clone()), 2);
-        assert_eq!(run(None, &argv(&["-S", "/nowhere"]), host.clone()), 2);
+        assert_eq!(
+            run(
+                None,
+                &argv(&["-S", fixture_path!("/nowhere")]),
+                host.clone()
+            ),
+            2
+        );
         assert!(stderr(&host).contains("does not exist"));
     }
 
@@ -834,21 +842,21 @@ mod tests {
     fn discovery_walks_the_source_tree_and_skips_generated_and_hidden_files() {
         let host = host();
         for (file, body) in [
-            ("/work/cmake/mod.cmake", "a"),
-            ("/work/sub/CMakeLists.txt", "b"),
-            ("/work/CMakePresets.json", "{}"),
-            ("/work/CMakeUserPresets.json", "{}"),
-            ("/work/notes.txt", "n"),
-            ("/work/build/CMakeCache.txt", "c"),
-            ("/work/build/generated.cmake", "g"),
-            ("/work/build/CMakeLists.txt", "g"),
-            ("/work/out2/CMakeCache.txt", "c"),
-            ("/work/out2/CMakeLists.txt", "g"),
-            ("/work/.git/config.cmake", "g"),
-            ("/work/target/debug/x.cmake", "g"),
-            ("/work/node_modules/pkg/CMakeLists.txt", "g"),
-            ("/work/sub/._CMakeLists.txt", "apple"),
-            ("/work/._junk.cmake", "apple"),
+            (fixture_path!("/work/cmake/mod.cmake"), "a"),
+            (fixture_path!("/work/sub/CMakeLists.txt"), "b"),
+            (fixture_path!("/work/CMakePresets.json"), "{}"),
+            (fixture_path!("/work/CMakeUserPresets.json"), "{}"),
+            (fixture_path!("/work/notes.txt"), "n"),
+            (fixture_path!("/work/build/CMakeCache.txt"), "c"),
+            (fixture_path!("/work/build/generated.cmake"), "g"),
+            (fixture_path!("/work/build/CMakeLists.txt"), "g"),
+            (fixture_path!("/work/out2/CMakeCache.txt"), "c"),
+            (fixture_path!("/work/out2/CMakeLists.txt"), "g"),
+            (fixture_path!("/work/.git/config.cmake"), "g"),
+            (fixture_path!("/work/target/debug/x.cmake"), "g"),
+            (fixture_path!("/work/node_modules/pkg/CMakeLists.txt"), "g"),
+            (fixture_path!("/work/sub/._CMakeLists.txt"), "apple"),
+            (fixture_path!("/work/._junk.cmake"), "apple"),
         ] {
             write(&host, file, body.as_bytes());
         }
@@ -858,11 +866,11 @@ mod tests {
         assert_eq!(
             paths(&found),
             [
-                "/work/CMakeLists.txt",
-                "/work/CMakePresets.json",
-                "/work/CMakeUserPresets.json",
-                "/work/cmake/mod.cmake",
-                "/work/sub/CMakeLists.txt",
+                fixture_path!("/work/CMakeLists.txt"),
+                fixture_path!("/work/CMakePresets.json"),
+                fixture_path!("/work/CMakeUserPresets.json"),
+                fixture_path!("/work/cmake/mod.cmake"),
+                fixture_path!("/work/sub/CMakeLists.txt"),
             ]
         );
     }
@@ -870,29 +878,40 @@ mod tests {
     #[test]
     fn discovery_uses_the_trace_and_drops_cmake_root_and_build_files() {
         let host = host();
-        write(&host, "/work/cmake/a.cmake", b"a");
-        write(&host, "/work/unlisted.cmake", b"u");
-        write(&host, "/work/CMakeUserPresets.json", b"{}");
-        write(&host, "/ext/shared.cmake", b"s");
-        write(&host, "/cmake-root/Modules/Foo.cmake", b"m");
-        write(&host, "/work/build/CMakeFiles/gen.cmake", b"g");
-        write(&host, "/work/build/CMakeCache.txt", b"c");
+        write(&host, fixture_path!("/work/cmake/a.cmake"), b"a");
+        write(&host, fixture_path!("/work/unlisted.cmake"), b"u");
+        write(&host, fixture_path!("/work/CMakeUserPresets.json"), b"{}");
+        write(&host, fixture_path!("/ext/shared.cmake"), b"s");
+        write(&host, fixture_path!("/cmake-root/Modules/Foo.cmake"), b"m");
         write(
             &host,
-            "/work/build/CMakeFiles/wefti/why.v1.json",
-            br#"{"listfiles":["CMakeLists.txt","/work/cmake/a.cmake",{"path":"/ext/shared.cmake"},
-            "/cmake-root/Modules/Foo.cmake","/work/build/CMakeFiles/gen.cmake","/work/build/CMakeCache.txt"]}"#,
+            fixture_path!("/work/build/CMakeFiles/gen.cmake"),
+            b"g",
+        );
+        write(&host, fixture_path!("/work/build/CMakeCache.txt"), b"c");
+        write(
+            &host,
+            fixture_path!("/work/build/CMakeFiles/wefti/why.v1.json"),
+            format!(
+                r#"{{"listfiles":["CMakeLists.txt","{}",{{"path":"{}"}},"{}","{}","{}"]}}"#,
+                fixture_path!("/work/cmake/a.cmake"),
+                fixture_path!("/ext/shared.cmake"),
+                fixture_path!("/cmake-root/Modules/Foo.cmake"),
+                fixture_path!("/work/build/CMakeFiles/gen.cmake"),
+                fixture_path!("/work/build/CMakeCache.txt"),
+            )
+            .as_bytes(),
         );
         let mut plan = plan(&host, &[]);
-        plan.cmake_root = Some(PathBuf::from("/cmake-root"));
+        plan.cmake_root = Some(PathBuf::from(fixture_path!("/cmake-root")));
         let found = discover(host.as_ref(), &plan);
         assert_eq!(
             paths(&found),
             [
-                "/ext/shared.cmake",
-                "/work/CMakeLists.txt",
-                "/work/CMakeUserPresets.json",
-                "/work/cmake/a.cmake",
+                fixture_path!("/ext/shared.cmake"),
+                fixture_path!("/work/CMakeLists.txt"),
+                fixture_path!("/work/CMakeUserPresets.json"),
+                fixture_path!("/work/cmake/a.cmake"),
             ]
         );
     }
@@ -902,18 +921,22 @@ mod tests {
         let host = host();
         write(
             &host,
-            "/work/build/CMakeFiles/wefti/why.v1.json",
+            fixture_path!("/work/build/CMakeFiles/wefti/why.v1.json"),
             b"{not json",
         );
         let found = discover(host.as_ref(), &plan(&host, &[]));
-        assert_eq!(paths(&found), ["/work/CMakeLists.txt"]);
+        assert_eq!(paths(&found), [fixture_path!("/work/CMakeLists.txt")]);
     }
 
     #[test]
     fn the_walk_stops_at_the_file_limit() {
         let host = host();
         for index in 0..MAX_FILES {
-            write(&host, &format!("/work/m/f{index}.cmake"), b"x");
+            write(
+                &host,
+                &format!("{}/m/f{index}.cmake", fixture_path!("/work")),
+                b"x",
+            );
         }
         let found = discover(host.as_ref(), &plan(&host, &[]));
         assert!(found.truncated);
@@ -930,27 +953,27 @@ mod tests {
             })
         };
         let old: Snapshot = [
-            (PathBuf::from("/a"), stamp(1)),
-            (PathBuf::from("/b"), stamp(1)),
-            (PathBuf::from("/c"), stamp(1)),
-            (PathBuf::from("/gone"), None),
+            (PathBuf::from(fixture_path!("/a")), stamp(1)),
+            (PathBuf::from(fixture_path!("/b")), stamp(1)),
+            (PathBuf::from(fixture_path!("/c")), stamp(1)),
+            (PathBuf::from(fixture_path!("/gone")), None),
         ]
         .into();
         let new: Snapshot = [
-            (PathBuf::from("/a"), stamp(1)),
-            (PathBuf::from("/b"), stamp(2)),
-            (PathBuf::from("/c"), None),
-            (PathBuf::from("/d"), stamp(1)),
-            (PathBuf::from("/gone"), None),
+            (PathBuf::from(fixture_path!("/a")), stamp(1)),
+            (PathBuf::from(fixture_path!("/b")), stamp(2)),
+            (PathBuf::from(fixture_path!("/c")), None),
+            (PathBuf::from(fixture_path!("/d")), stamp(1)),
+            (PathBuf::from(fixture_path!("/gone")), None),
         ]
         .into();
         let changed: Vec<_> = changed_paths(&old, &new).into_iter().collect();
         assert_eq!(
             changed,
             [
-                PathBuf::from("/b"),
-                PathBuf::from("/c"),
-                PathBuf::from("/d")
+                PathBuf::from(fixture_path!("/b")),
+                PathBuf::from(fixture_path!("/c")),
+                PathBuf::from(fixture_path!("/d"))
             ]
         );
     }
@@ -960,15 +983,22 @@ mod tests {
         let host = host();
         let log = script(&host, Box::new(|_, _, _| 0));
         assert_eq!(run(None, &argv(&["--once"]), host.clone()), 0);
+        let build = Path::new(fixture_path!("/work")).join("build");
         assert_eq!(
             calls(&log),
-            [["-S", "/work", "-B", "/work/build"]
-                .map(String::from)
-                .to_vec()]
+            [vec![
+                "-S",
+                fixture_path!("/work"),
+                "-B",
+                &build.to_string_lossy()
+            ]]
         );
         let text = stdout(&host);
         assert!(
-            text.contains("[watch] Watching 1 files in /work."),
+            text.contains(&format!(
+                "[watch] Watching 1 files in {}.",
+                fixture_path!("/work")
+            )),
             "{text}"
         );
         assert!(text.contains(" start -> configured in "), "{text}");
@@ -979,13 +1009,14 @@ mod tests {
     fn once_with_build_and_test_runs_the_three_steps_in_order() {
         let host = host();
         let log = script(&host, Box::new(|_, _, _| 0));
+        let source = Path::new(fixture_path!("/work"));
         let code = run(
             None,
             &argv(&[
                 "-S",
-                "/work",
+                fixture_path!("/work"),
                 "-B",
-                "/work/out",
+                fixture_path!("/work/out"),
                 "--build",
                 "--test",
                 "--once",
@@ -993,14 +1024,17 @@ mod tests {
             host.clone(),
         );
         assert_eq!(code, 0, "{}", stderr(&host));
+        let source: PathBuf = source.components().collect();
+        let build = source.join("out");
+        let source = source.to_string_lossy();
+        let build = build.to_string_lossy();
         assert_eq!(
             calls(&log),
             [
-                vec!["-S", "/work", "-B", "/work/out"],
-                vec!["--build", "/work/out"],
-                vec!["ctest", "--test-dir", "/work/out", "--output-on-failure"],
+                vec!["-S", &source, "-B", &build],
+                vec!["--build", &build],
+                vec!["ctest", "--test-dir", &build, "--output-on-failure"],
             ]
-            .map(|args| args.into_iter().map(String::from).collect::<Vec<_>>())
         );
         assert!(stdout(&host).contains("configured in"), "{}", stdout(&host));
         assert!(stdout(&host).contains("built in"));
@@ -1025,7 +1059,7 @@ mod tests {
         let host = host();
         write(
             &host,
-            "/work/CMakePresets.json",
+            fixture_path!("/work/CMakePresets.json"),
             br#"{"version":6,"configurePresets":[{"name":"dev","generator":"Ninja","binaryDir":"${sourceDir}/out"}]}"#,
         );
         let log = script(&host, Box::new(|_, _, _| 0));
@@ -1037,15 +1071,16 @@ mod tests {
         assert_eq!(code, 0, "{}", stderr(&host));
         assert_eq!(
             calls(&log),
-            [vec!["--preset", "dev"], vec!["--build", "/work/out"]]
-                .map(|args| args.into_iter().map(String::from).collect::<Vec<_>>())
+            [
+                vec!["--preset", "dev"],
+                vec!["--build", fixture_path!("/work/out")]
+            ]
+            .map(|args| args.into_iter().map(String::from).collect::<Vec<_>>())
         );
     }
 
     #[test]
-    fn a_preset_edit_changes_the_next_build_and_test_directory() {
-        use crate::driver_tests::fixture_path;
-
+    fn an_included_preset_edit_changes_the_next_build_and_test_directory() {
         let root = Path::new(fixture_path!("/work"));
         let host = Arc::new(PureHost::new(root.into(), root.join("wefti")));
         write(
@@ -1053,13 +1088,28 @@ mod tests {
             fixture_path!("/work/CMakeLists.txt"),
             b"project(x)\n",
         );
+        write(
+            &host,
+            fixture_path!("/work/CMakePresets.json"),
+            br#"{"version":6,"include":["presets/entry.json"]}"#,
+        );
+        write(
+            &host,
+            fixture_path!("/work/presets/entry.json"),
+            br#"{"version":6,"include":["nested/dev.json"]}"#,
+        );
+        write(
+            &host,
+            fixture_path!("/work/out/CMakeFiles/wefti/why.v1.json"),
+            br#"{"listfiles":["CMakeLists.txt"]}"#,
+        );
         let set_preset = |host: &PureHost, binary: &str| {
             let preset = format!(
                 r#"{{"version":6,"configurePresets":[{{"name":"dev","generator":"Ninja","binaryDir":"${{sourceDir}}/{binary}"}}]}}"#,
             );
             write(
                 host,
-                fixture_path!("/work/CMakePresets.json"),
+                fixture_path!("/work/presets/nested/dev.json"),
                 preset.as_bytes(),
             );
         };
@@ -1094,11 +1144,65 @@ mod tests {
     }
 
     #[test]
+    fn preset_discovery_tolerates_cycles_and_missing_files_and_stays_in_the_source() {
+        let host = host();
+        write(&host, fixture_path!("/external.json"), br#"{"version":13}"#);
+        write(
+            &host,
+            fixture_path!("/work/build/generated.json"),
+            br#"{"version":13}"#,
+        );
+        write(
+            &host,
+            fixture_path!("/work/CMakePresets.json"),
+            br#"{"version":13,"include":["missing.json","presets/entry.json","../external.json","external-link.json","build/generated.json"]}"#,
+        );
+        write(
+            &host,
+            fixture_path!("/work/presets/entry.json"),
+            br#"{"version":13,"include":["../CMakePresets.json","$penv{WATCH_PRESET}"]}"#,
+        );
+        host.env_set(b"WATCH_PRESET", Some(b"local.json"));
+        write(
+            &host,
+            fixture_path!("/work/presets/local.json"),
+            br#"{"version":13}"#,
+        );
+        host.symlink(
+            Path::new(fixture_path!("/external.json")),
+            Path::new(fixture_path!("/work/external-link.json")),
+        )
+        .unwrap();
+        let plan = plan(&host, &[]);
+        let found = discover(host.as_ref(), &plan);
+        assert_eq!(
+            paths(&found),
+            [
+                fixture_path!("/work/CMakeLists.txt"),
+                fixture_path!("/work/CMakePresets.json"),
+                fixture_path!("/work/presets/entry.json"),
+                fixture_path!("/work/presets/local.json"),
+            ]
+        );
+        let baseline = stamp_all(host.as_ref(), found.files.iter());
+        write(
+            &host,
+            fixture_path!("/work/missing.json"),
+            br#"{"version":13}"#,
+        );
+        let (_, changed) = poll(host.as_ref(), &plan, &baseline);
+        assert_eq!(
+            changed,
+            BTreeSet::from([PathBuf::from(fixture_path!("/work/missing.json"))])
+        );
+    }
+
+    #[test]
     fn an_unknown_preset_is_an_error_before_any_run() {
         let host = host();
         write(
             &host,
-            "/work/CMakePresets.json",
+            fixture_path!("/work/CMakePresets.json"),
             br#"{"version":6,"configurePresets":[{"name":"dev","generator":"Ninja","binaryDir":"out"}]}"#,
         );
         let log = script(&host, Box::new(|_, _, _| 0));
@@ -1118,7 +1222,11 @@ mod tests {
             Box::new(|host, index, _| {
                 if index == 1 {
                     host.sleep(Duration::from_secs(1));
-                    write(host, "/work/CMakeLists.txt", b"project(x LANGUAGES C)\n");
+                    write(
+                        host,
+                        fixture_path!("/work/CMakeLists.txt"),
+                        b"project(x LANGUAGES C)\n",
+                    );
                 }
                 0
             }),
@@ -1164,9 +1272,13 @@ mod tests {
             &host,
             Box::new(|host, _, _| {
                 host.sleep(Duration::from_secs(1));
-                write(host, "/work/build/CMakeCache.txt", b"cache");
-                write(host, "/work/build/build.ninja", b"ninja");
-                write(host, "/work/build/CMakeFiles/gen.cmake", b"gen");
+                write(host, fixture_path!("/work/build/CMakeCache.txt"), b"cache");
+                write(host, fixture_path!("/work/build/build.ninja"), b"ninja");
+                write(
+                    host,
+                    fixture_path!("/work/build/CMakeFiles/gen.cmake"),
+                    b"gen",
+                );
                 0
             }),
         );
@@ -1185,11 +1297,15 @@ mod tests {
     #[test]
     fn a_failed_configure_keeps_the_watch_set_so_a_fix_runs_again() {
         let host = host();
-        write(&host, "/ext/mod.cmake", b"set(A 1)\n");
+        write(&host, fixture_path!("/ext/mod.cmake"), b"set(A 1)\n");
         write(
             &host,
-            "/work/build/CMakeFiles/wefti/why.v1.json",
-            br#"{"listfiles":["/work/CMakeLists.txt","/ext/mod.cmake"]}"#,
+            fixture_path!("/work/build/CMakeFiles/wefti/why.v1.json"),
+            format!(
+                r#"{{"listfiles":["CMakeLists.txt","{}"]}}"#,
+                fixture_path!("/ext/mod.cmake"),
+            )
+            .as_bytes(),
         );
         let log = script(
             &host,
@@ -1198,15 +1314,21 @@ mod tests {
                 match index {
                     // The first run is good. It edits the top file, which starts run two.
                     1 => {
-                        write(host, "/work/CMakeLists.txt", b"project(x BROKEN\n");
+                        write(
+                            host,
+                            fixture_path!("/work/CMakeLists.txt"),
+                            b"project(x BROKEN\n",
+                        );
                         0
                     }
                     // Run two fails. The failed configure also loses the trace file,
                     // and the user fixes the module while it runs.
                     2 => {
-                        host.remove_file(Path::new("/work/build/CMakeFiles/wefti/why.v1.json"))
-                            .unwrap();
-                        write(host, "/ext/mod.cmake", b"set(A 22)\n");
+                        host.remove_file(Path::new(fixture_path!(
+                            "/work/build/CMakeFiles/wefti/why.v1.json"
+                        )))
+                        .unwrap();
+                        write(host, fixture_path!("/ext/mod.cmake"), b"set(A 22)\n");
                         1
                     }
                     _ => 0,
@@ -1228,7 +1350,10 @@ mod tests {
         assert!(text.contains("configure failed with exit code 1"), "{text}");
         assert!(text.contains("Fix the problem and save."), "{text}");
         assert!(
-            text.contains("changed /ext/mod.cmake -> configured"),
+            text.contains(&format!(
+                "changed {} -> configured",
+                fixture_path!("/ext/mod.cmake")
+            )),
             "{text}"
         );
     }
@@ -1236,23 +1361,27 @@ mod tests {
     #[test]
     fn the_baseline_after_a_good_configure_replaces_the_set_and_after_a_failure_extends_it() {
         let host = host();
-        write(&host, "/work/old.cmake", b"o");
+        write(&host, fixture_path!("/work/old.cmake"), b"o");
         let plan = plan(&host, &[]);
         let before = stamp_all(
             host.as_ref(),
             [
-                PathBuf::from("/work/old.cmake"),
-                PathBuf::from("/work/gone.cmake"),
+                PathBuf::from(fixture_path!("/work/old.cmake")),
+                PathBuf::from(fixture_path!("/work/gone.cmake")),
             ]
             .iter(),
         );
-        write(&host, "/work/new.cmake", b"n");
+        write(&host, fixture_path!("/work/new.cmake"), b"n");
 
         let good = next_baseline(host.as_ref(), &plan, &before, true);
         let good: Vec<_> = good.keys().map(|file| show(file)).collect();
         assert_eq!(
             good,
-            ["/work/CMakeLists.txt", "/work/new.cmake", "/work/old.cmake"]
+            [
+                fixture_path!("/work/CMakeLists.txt"),
+                fixture_path!("/work/new.cmake"),
+                fixture_path!("/work/old.cmake")
+            ]
         );
 
         let bad = next_baseline(host.as_ref(), &plan, &before, false);
@@ -1260,10 +1389,10 @@ mod tests {
         assert_eq!(
             bad,
             [
-                "/work/CMakeLists.txt",
-                "/work/gone.cmake",
-                "/work/new.cmake",
-                "/work/old.cmake"
+                fixture_path!("/work/CMakeLists.txt"),
+                fixture_path!("/work/gone.cmake"),
+                fixture_path!("/work/new.cmake"),
+                fixture_path!("/work/old.cmake")
             ]
         );
     }
@@ -1274,7 +1403,7 @@ mod tests {
         let plan = plan(&host, &[]);
         let changed: BTreeSet<PathBuf> = ["a", "b", "c", "d", "e"]
             .iter()
-            .map(|name| PathBuf::from(format!("/work/{name}.cmake")))
+            .map(|name| PathBuf::from(format!("{}/{name}.cmake", fixture_path!("/work"))))
             .collect();
         assert_eq!(
             change_label(&plan, &changed),

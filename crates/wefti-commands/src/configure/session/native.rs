@@ -335,7 +335,7 @@ impl NativeSession {
         ) else {
             return "unreadable";
         };
-        match interp.check_noop_configure(source, build, &bytes) {
+        match interp.check_noop_configure_stamps(source, build, &bytes) {
             NoopCheck::Hit(_) => "hit",
             NoopCheck::Miss(reason) => reason,
         }

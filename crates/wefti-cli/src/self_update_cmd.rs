@@ -674,6 +674,14 @@ fn exists(host: &dyn Host, file: &Path) -> bool {
     host.metadata(file, Follow::No).is_ok()
 }
 
+fn checked_exists(host: &dyn Host, file: &Path) -> wefti_host::HostResult<bool> {
+    match host.metadata_fresh(file, Follow::No) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 fn kind_of(host: &dyn Host, file: &Path) -> Option<FileKind> {
     host.metadata(file, Follow::No).ok().map(|meta| meta.kind)
 }
@@ -845,8 +853,12 @@ fn stage_inner(
 }
 
 fn prepare_staging(host: &dyn Host, staging: &Path) -> Result<(), String> {
-    if exists(host, staging) {
-        if exists(host, &staging.join("backup")) {
+    let check = |file: &Path| {
+        checked_exists(host, file).map_err(|error| format!("Cannot check {}. {error}", show(file)))
+    };
+    if check(staging)? {
+        let backup = staging.join("backup");
+        if check(&backup)? {
             return Err(format!(
                 "An earlier update stopped early. Its backups are in {}. Restore or remove that directory, then run the update again.",
                 show(staging)

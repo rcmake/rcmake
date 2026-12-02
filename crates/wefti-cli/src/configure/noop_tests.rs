@@ -2,12 +2,15 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use wefti_base::BString;
 
 use crate::driver_tests::{fixture_path, replay_project_host};
 use wefti_host::{
-    Follow, Host, HostError, ProcessResult, PureHost, ReadRange, RunOutput, Stream, WriteMode,
+    Follow, Host, HostError, HostResult, ProcessResult, PureHost, ReadRange, RunOutput, RunRequest,
+    Stream, WriteMode,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -17,6 +20,8 @@ const NOOP: &str = fixture_path!("/work/out/CMakeFiles/wefti/noop.v1.bin");
 const RECEIPT: &str = fixture_path!("/work/out/CMakeFiles/wefti/why.v1.json");
 const MANIFEST: &str = fixture_path!("/work/out/build.ninja");
 const CACHE: &str = fixture_path!("/work/out/CMakeCache.txt");
+const GENERATED: &str = fixture_path!("/work/out/generated.txt");
+const SIDECAR: &str = fixture_path!("/work/out/CMakeFiles/wefti/generation.v1.bin");
 
 const PROJECT: &str = r#"cmake_minimum_required(VERSION 4.5)
 project(example LANGUAGES NONE)
@@ -38,26 +43,39 @@ fn host() -> Result<Arc<PureHost>, Box<dyn std::error::Error>> {
     host.seed_file(Path::new(SOURCE), PROJECT.as_bytes())?;
     host.seed_file(Path::new(fixture_path!("/work/data/a.txt")), b"a\n")?;
     host.env_set(b"WEFTI_MEASURE_REPLAY", Some(b"1"));
+    host.env_set(b"R0_TEST_ENV", Some(b"1"));
     // The key of the record holds the digest of the running executable.
     let exe = host.current_exe()?;
     host.seed_file(&exe, b"wefti executable")?;
     // Ninja answers `--version`, as a real Ninja does. Each other run succeeds.
-    host.set_command_handler(|_, request, _| {
-        let Some(command) = request.pipeline.first() else {
-            return Err(HostError::unsupported("Missing command."));
-        };
-        let stdout = if command.args.as_slice() == [BString::from("--version")] {
+    host.set_command_handler(|_, request, _| version_output(request))?;
+    Ok(host)
+}
+
+fn is_version(request: &RunRequest) -> bool {
+    request
+        .pipeline
+        .first()
+        .is_some_and(|command| command.args.as_slice() == [BString::from("--version")])
+}
+
+fn is_noop_version(request: &RunRequest) -> bool {
+    is_version(request) && !request.env.iter().any(|(name, _)| name == b"R0_TEST_ENV")
+}
+
+fn version_output(request: &RunRequest) -> HostResult<RunOutput> {
+    if request.pipeline.is_empty() {
+        return Err(HostError::unsupported("Missing command."));
+    }
+    Ok(RunOutput {
+        stdout: if is_version(request) {
             b"1.12.1\n".to_vec()
         } else {
             Vec::new()
-        };
-        Ok(RunOutput {
-            stdout,
-            results: vec![ProcessResult::Exited(0)],
-            ..RunOutput::default()
-        })
-    })?;
-    Ok(host)
+        },
+        results: vec![ProcessResult::Exited(0)],
+        ..RunOutput::default()
+    })
 }
 
 fn configure_as(host: &Arc<PureHost>, program: &str, extra: &[&str]) -> Run {
@@ -145,6 +163,9 @@ fn an_unchanged_tree_skips_the_listfiles_and_the_generation() -> TestResult {
     let reference = settle(&host)?;
     let manifest = read(&host, MANIFEST).ok_or("no build.ninja")?;
     let cache = read(&host, CACHE).ok_or("no cache")?;
+    let generated = Path::new(GENERATED);
+    let before = host.metadata(generated, Follow::No)?.mtime;
+    host.sleep(Duration::from_secs(1));
     let hit = success(&host, &[]);
     assert_eq!(mode(&host), "noop");
     assert_eq!(hit.stdout, reference.stdout);
@@ -157,9 +178,10 @@ fn an_unchanged_tree_skips_the_listfiles_and_the_generation() -> TestResult {
     assert_eq!(read(&host, MANIFEST), Some(manifest));
     assert_eq!(read(&host, CACHE), Some(cache));
     assert_eq!(
-        read(&host, fixture_path!("/work/out/generated.txt")).as_deref(),
+        read(&host, GENERATED).as_deref(),
         Some(b"count=1\n".as_slice())
     );
+    assert_eq!(host.metadata(generated, Follow::No)?.mtime, before);
     // The record stays, so the next configure hits again.
     assert!(exists(&host, NOOP));
     success(&host, &[]);
@@ -223,44 +245,66 @@ fn a_deleted_manifest_misses_and_is_written_again() -> TestResult {
 }
 
 #[test]
-fn a_damaged_f0_sidecar_does_not_apply_r0_writes() -> TestResult {
+fn the_saved_cache_and_sidecar_are_checked_before_the_noop_version_query() -> TestResult {
     let host = host()?;
     settle(&host)?;
-    let original = read(&host, fixture_path!("/work/out/generated.txt")).ok_or("no output")?;
-    let untouched = Path::new(fixture_path!("/work/out/untouched.txt"));
-    host.seed_file(untouched, &original)?;
-    let before = host.metadata(untouched, Follow::Yes)?.mtime;
-    let mut record = read(&host, NOOP).ok_or("no R0 record")?;
-    let body_len = record.len().checked_sub(32).ok_or("short record")?;
-    let (body, trailer) = record.split_at_mut(body_len);
-    let old = b"generated.txt";
-    let pos = body
-        .windows(old.len())
-        .position(|part| part == old)
-        .ok_or("no output path")?;
-    body.get_mut(pos..pos + old.len())
-        .ok_or("short path")?
-        .copy_from_slice(b"untouched.txt");
-    let mut hash = wefti_base::hash::Sha256Hasher::new();
-    hash.update(body);
-    trailer.copy_from_slice(&hash.finalize_bytes());
-    host.write(Path::new(NOOP), &record, WriteMode::Truncate)?;
-    host.sleep(std::time::Duration::from_secs(1));
+    let queries = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&queries);
+    host.set_command_handler(move |_, request, _| {
+        if is_noop_version(request) {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+        version_output(request)
+    })?;
     success(&host, &[]);
     assert_eq!(mode(&host), "noop");
-    assert_ne!(host.metadata(untouched, Follow::Yes)?.mtime, before);
-    host.set_times(untouched, None, Some(before))?;
-    host.write(
-        Path::new(fixture_path!(
-            "/work/out/CMakeFiles/wefti/generation.v1.bin"
-        )),
-        b"damaged",
-        WriteMode::Truncate,
-    )?;
-    host.sleep(std::time::Duration::from_secs(1));
+    assert_eq!(queries.swap(0, Ordering::Relaxed), 1);
+
+    host.write(Path::new(SIDECAR), b"damaged", WriteMode::Truncate)?;
     success(&host, &[]);
     assert_ne!(mode(&host), "noop");
-    assert_eq!(host.metadata(untouched, Follow::Yes)?.mtime, before);
+    assert_eq!(queries.swap(0, Ordering::Relaxed), 0);
+    assert!(exists(&host, NOOP));
+
+    append(&host, CACHE, "# edited\n")?;
+    success(&host, &[]);
+    assert_ne!(mode(&host), "noop");
+    assert_eq!(queries.load(Ordering::Relaxed), 0);
+    Ok(())
+}
+
+#[test]
+fn noop_restores_a_generated_listfile_before_refreshing_the_manifest() -> TestResult {
+    let host = host()?;
+    append(
+        &host,
+        SOURCE,
+        r##"file(WRITE "${CMAKE_BINARY_DIR}/generated.cmake" "# generated\n")
+include("${CMAKE_BINARY_DIR}/generated.cmake")
+"##,
+    )?;
+    settle(&host)?;
+    let generated = Path::new(fixture_path!("/work/out/generated.cmake"));
+    let before = host.metadata(generated, Follow::No)?;
+    let queries = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&queries);
+    host.set_command_handler(move |host, request, _| {
+        if is_noop_version(request) {
+            count.fetch_add(1, Ordering::Relaxed);
+            host.sleep(Duration::from_secs(1));
+            host.write(generated, b"# changed\n", WriteMode::Truncate)?;
+            host.sleep(Duration::from_secs(1));
+        }
+        version_output(request)
+    })?;
+    success(&host, &[]);
+    assert_eq!(mode(&host), "noop");
+    assert_eq!(queries.load(Ordering::Relaxed), 1);
+    let after = host.metadata(generated, Follow::No)?;
+    assert_eq!(host.read_regular(generated, 40)?, b"# generated\n");
+    assert_ne!(after.ino, before.ino);
+    assert!(after.mtime > before.mtime);
+    assert!(host.metadata(Path::new(MANIFEST), Follow::No)?.mtime >= after.mtime);
     Ok(())
 }
 

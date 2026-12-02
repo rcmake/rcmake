@@ -430,6 +430,25 @@ fn the_sidecar_format_round_trips_and_rejects_damage() -> TestResult {
 }
 
 #[test]
+fn the_sidecar_rejects_manifest_nodes_with_escape_paths() -> TestResult {
+    for node in [
+        "/outside/build.ninja",
+        "../build.ninja",
+        "CMakeFiles/../build.ninja",
+        "C:/outside/build.ninja",
+        "C:build.ninja",
+        r"\server\share\build.ninja",
+        r"CMakeFiles\..\build.ninja",
+    ] {
+        let mut sidecar = sample();
+        sidecar.rerun.manifests.push(node.into());
+        let data = codec::encode(&sidecar).ok_or("cannot encode")?;
+        assert_eq!(codec::decode(&data), Err("manifest-path"), "{node}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_damaged_sidecar_forces_the_full_generation() -> TestResult {
     let host = host_with(PROJECT)?;
     success(&host, &[]);
@@ -1707,7 +1726,8 @@ fn a_rerun_only_skip_writes_the_bytes_of_a_full_generation() -> TestResult {
     success(&host, &[]);
     assert_eq!(decision(&host), "rerun-only");
     let added = read(&host, MANIFEST).ok_or("no build.ninja")?;
-    assert!(String::from_utf8_lossy(&added).contains(fixture_path!("/work/two.cmake")));
+    let escaped = fixture_path!("/work/two.cmake").replace(':', "$:");
+    assert!(String::from_utf8_lossy(&added).contains(&escaped));
     assert_eq!(full_manifest(&host), Some(added));
 
     // Remove it again.
@@ -1715,7 +1735,7 @@ fn a_rerun_only_skip_writes_the_bytes_of_a_full_generation() -> TestResult {
     success(&host, &[]);
     assert_eq!(decision(&host), "rerun-only");
     let removed = read(&host, MANIFEST).ok_or("no build.ninja")?;
-    assert!(!String::from_utf8_lossy(&removed).contains(fixture_path!("/work/two.cmake")));
+    assert!(!String::from_utf8_lossy(&removed).contains(&escaped));
     assert_eq!(full_manifest(&host), Some(removed));
 
     // The updated sidecar skips the next configure.

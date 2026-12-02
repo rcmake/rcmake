@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use wefti_base::BString;
 use wefti_gen_common::GenError;
 use wefti_gen_common::glob::{SCRIPT, STAMP};
-use wefti_host::{FileTime, Follow, Host, WriteMode, path};
+use wefti_host::{FileKind, FileTime, Follow, Host, WriteMode, path};
 
 use crate::restat;
 
@@ -82,11 +82,7 @@ pub fn refresh_after_skip(
     build_dir: &Path,
     info: &RerunManifestInfo,
 ) -> Result<(), GenError> {
-    if info.manifests.is_empty() {
-        return Err(GenError::Invalid(
-            "The Ninja rerun information has no manifest.".into(),
-        ));
-    }
+    let mut manifests = skip_manifests(host, build_dir, info)?;
     let mtime = |file: &Path| -> Result<FileTime, GenError> {
         host.metadata(file, Follow::Yes)
             .map(|metadata| metadata.mtime)
@@ -112,36 +108,22 @@ pub fn refresh_after_skip(
             node,
         ))?));
     }
-    // Each manifest with its time before and after the refresh.
-    let mut manifests = Vec::with_capacity(info.manifests.len());
-    for node in &info.manifests {
-        let time = mtime(&manifest_path(build_dir, &info.output_prefix, node))?;
-        manifests.push((node, time, time));
-    }
     if let Some(newest) = newest
         && manifests.iter().any(|(_, time, _)| *time < newest)
     {
         // As `refresh_manifest_outputs`, with the input times of the scan above.
         let target = host.now().max(newest);
-        let old: Vec<(usize, PathBuf)> = manifests
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, before, _))| *before < newest)
-            .map(|(index, (node, _, _))| {
-                (index, manifest_path(build_dir, &info.output_prefix, node))
-            })
-            .collect();
-        let files: Vec<&Path> = old.iter().map(|(_, file)| file.as_path()).collect();
-        let _ = host.set_times_each(&files, None, Some(target));
-        for (index, file) in &old {
-            let Some((_, before, after)) = manifests.get_mut(*index) else {
+        for (node, before, after) in &mut manifests {
+            if *before >= newest {
                 continue;
-            };
+            }
+            let file = confined_manifest(host, build_dir, &info.output_prefix, node)?;
+            let _ = host.set_symlink_times(&file, None, Some(target));
             // The host can ignore the request, so examine the result.
-            *after = mtime(file).unwrap_or(*before);
+            *after = manifest_time(host, &file)?;
             if *after < newest {
                 return Err(GenError::Write {
-                    path: path::from_native(file),
+                    path: path::from_native(&file),
                     message: "cannot set the modification time".into(),
                 });
             }
@@ -151,6 +133,97 @@ pub fn refresh_after_skip(
         info.restat(host, build_dir);
     }
     Ok(())
+}
+
+/// Check whether a manifest node uses a relative path on all supported hosts.
+#[must_use]
+pub fn is_relative_manifest_node(node: &[u8]) -> bool {
+    is_plain_node(node)
+        && !node.contains(&b':')
+        && !node.contains(&0)
+        && node
+            .split(|byte| *byte == b'/')
+            .all(|part| !part.ends_with(b".") && !part.ends_with(b" "))
+}
+
+/// Check the manifest paths and their file types without changing the build tree.
+///
+/// # Errors
+///
+/// Return an error if a manifest is missing or can refer to a file outside the build directory.
+pub fn validate_skip_manifests(
+    host: &dyn Host,
+    build_dir: &Path,
+    info: &RerunManifestInfo,
+) -> Result<(), GenError> {
+    skip_manifests(host, build_dir, info).map(|_| ())
+}
+
+type ManifestTimes<'a> = Vec<(&'a BString, FileTime, FileTime)>;
+
+fn skip_manifests<'a>(
+    host: &dyn Host,
+    build_dir: &Path,
+    info: &'a RerunManifestInfo,
+) -> Result<ManifestTimes<'a>, GenError> {
+    if info.manifests.is_empty() {
+        return Err(GenError::Invalid(
+            "The Ninja rerun information has no manifest.".into(),
+        ));
+    }
+    info.manifests
+        .iter()
+        .map(|node| {
+            let file = confined_manifest(host, build_dir, &info.output_prefix, node)?;
+            let time = manifest_time(host, &file)?;
+            Ok((node, time, time))
+        })
+        .collect()
+}
+
+fn confined_manifest(
+    host: &dyn Host,
+    build_dir: &Path,
+    prefix: &[u8],
+    node: &[u8],
+) -> Result<PathBuf, GenError> {
+    let invalid = || {
+        GenError::Invalid(format!("Invalid Ninja rerun manifest {}.", BString::from(node)).into())
+    };
+    if !is_relative_manifest_node(node) {
+        return Err(invalid());
+    }
+    let file = manifest_path(build_dir, prefix, node);
+    let relative = file.strip_prefix(build_dir).map_err(|_| invalid())?;
+    let mut parent = build_dir.to_path_buf();
+    let mut parts = relative.components().peekable();
+    while let Some(part) = parts.next() {
+        parent.push(part);
+        if parts.peek().is_some()
+            && !host
+                .metadata_fresh(&parent, Follow::No)
+                .is_ok_and(|meta| meta.kind == FileKind::Dir)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(file)
+}
+
+fn manifest_time(host: &dyn Host, file: &Path) -> Result<FileTime, GenError> {
+    host.metadata_fresh(file, Follow::No)
+        .ok()
+        .filter(|meta| meta.kind == FileKind::File && meta.nlink <= 1)
+        .map(|meta| meta.mtime)
+        .ok_or_else(|| {
+            GenError::Invalid(
+                format!(
+                    "Cannot read the Ninja rerun manifest {}.",
+                    path::from_native(file)
+                )
+                .into(),
+            )
+        })
 }
 
 /// The largest `.ninja_log` that [`log_records_manifests`] reads.

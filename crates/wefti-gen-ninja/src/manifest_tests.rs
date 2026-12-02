@@ -608,6 +608,53 @@ fn skip_refresh_fails_when_a_rerun_file_is_missing() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn skip_refresh_refuses_manifest_paths_that_can_reach_files_outside_the_build() -> TestResult {
+    let root = Path::new(if cfg!(windows) { "C:/work" } else { "/work" });
+    let (host, requests) = recording_host();
+    let build = root.join("build");
+    let manifest = build.join("build.ninja");
+    let cache = build.join("CMakeCache.txt");
+    let outside_dir = root.join("outside");
+    let outside = outside_dir.join("build.ninja");
+    let old_time = at(&host, -100);
+    for file in [&outside, &manifest] {
+        host.seed_file(file, b"")?;
+        host.set_times(file, None, Some(old_time))?;
+    }
+    host.seed_file(&build.join(".ninja_log"), b"# ninja log v7\n")?;
+    host.seed_file(&cache, b"")?;
+    host.set_times(&cache, None, Some(at(&host, 100)))?;
+    host.symlink(&outside, &build.join("link.ninja"))?;
+    host.symlink(&outside_dir, &build.join("link-dir"))?;
+    host.hard_link(&outside, &build.join("hard.ninja"))?;
+    let absolute = wefti_host::path::from_native_cmake(&outside);
+    for node in [
+        std::str::from_utf8(&absolute)?,
+        "../outside/build.ninja",
+        "C:build.ninja",
+        "link.ninja",
+        "link-dir/build.ninja",
+        "hard.ninja",
+    ] {
+        let info = RerunManifestInfo {
+            manifests: strings(&["build.ninja", node]),
+            inputs: strings(&["CMakeCache.txt"]),
+            programs: strings(&[if cfg!(windows) {
+                "C:/tools/ninja.exe"
+            } else {
+                "/tools/ninja"
+            }]),
+            output_prefix: BString::default(),
+        };
+        assert!(refresh_after_skip(&host, &build, &info).is_err(), "{node}");
+        assert_eq!(host.metadata(&outside, Follow::No)?.mtime, old_time);
+        assert_eq!(host.metadata(&manifest, Follow::No)?.mtime, old_time);
+    }
+    assert!(requests.lock().map_err(|_| "lock")?.is_empty());
+    Ok(())
+}
+
 /// Fail if the build directory has a temporary file of the `.ninja_log` rewrite.
 fn assert_no_temp_files(host: &PureHost) -> TestResult {
     for entry in host.read_dir(Path::new(BUILD))? {

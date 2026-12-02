@@ -1108,7 +1108,7 @@ impl<'a> ConfigureSession<'a> {
             )
             .ok()?;
         let wefti_eval::journal::NoopCheck::Hit(hit) =
-            interp.check_noop_configure(&self.src, &self.bin, &bytes)
+            interp.check_noop_configure_stamps(&self.src, &self.bin, &bytes)
         else {
             return None;
         };
@@ -1122,9 +1122,14 @@ impl<'a> ConfigureSession<'a> {
             interp, host, &self.bin, &self.src, &digests, gate,
         )
         .ok()?;
+        if !interp.noop_queries_hold(&hit) {
+            return None;
+        }
+        crate::generate::skip::check_noop_queries(host, &candidate).ok()?;
+        interp.apply_noop_writes(&hit).ok()?;
         let generation_output =
             crate::generate::skip::apply_noop(host, &self.bin, candidate).ok()?;
-        interp.apply_noop_hit(&hit).ok()?;
+        interp.write_noop_output(&hit);
         if host
             .env_get(b"WEFTI_MEASURE_REPLAY")
             .is_some_and(|value| value == "1")

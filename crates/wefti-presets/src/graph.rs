@@ -295,26 +295,7 @@ fn load_graph(
     entry: Option<&Path>,
     limits: GraphLimits,
 ) -> Result<Presets, PresetsError> {
-    let mut graph = FileGraph {
-        host,
-        values: values.map(|values| {
-            values
-                .iter()
-                .map(|(path, value)| (normalize(&source_dir.join(path)), value))
-                .collect()
-        }),
-        env: EnvSnapshot::from_host(host),
-        file_paths: BTreeMap::new(),
-        reachable: BTreeMap::new(),
-        presets: Presets {
-            source_dir: source_dir.to_path_buf(),
-            host_system: host.system().sysname,
-            ..Presets::default()
-        },
-        count: 0,
-        bytes_left: Cell::new(limits.total_bytes),
-        merge_budget: limits.merge_bytes,
-    };
+    let mut graph = FileGraph::new(host, source_dir, values, limits);
     let project = graph.presets.source_dir.join(PROJECT);
     let user = graph.presets.source_dir.join(USER);
     let roots = if let Some(entry) = entry {
@@ -348,7 +329,123 @@ fn load_graph(
     Ok(graph.presets)
 }
 
-impl FileGraph<'_> {
+pub(crate) fn watched_files(
+    source: &Path,
+    host: &dyn Host,
+    admit: impl Fn(&Path) -> bool,
+) -> BTreeSet<PathBuf> {
+    let Ok(canonical) = host.canonicalize_fresh(source) else {
+        return BTreeSet::new();
+    };
+    let mut graph = FileGraph::new(host, source, None, GraphLimits::default());
+    let mut files = BTreeSet::new();
+    for root in [PROJECT, USER] {
+        graph.watch(&source.join(root), &canonical, &admit, &mut files, 0);
+    }
+    files
+}
+
+impl<'a> FileGraph<'a> {
+    fn new(
+        host: &'a dyn Host,
+        source_dir: &Path,
+        values: Option<&'a BTreeMap<PathBuf, Value>>,
+        limits: GraphLimits,
+    ) -> Self {
+        Self {
+            host,
+            values: values.map(|values| {
+                values
+                    .iter()
+                    .map(|(path, value)| (normalize(&source_dir.join(path)), value))
+                    .collect()
+            }),
+            env: EnvSnapshot::from_host(host),
+            file_paths: BTreeMap::new(),
+            reachable: BTreeMap::new(),
+            presets: Presets {
+                source_dir: source_dir.to_path_buf(),
+                host_system: host.system().sysname,
+                ..Presets::default()
+            },
+            count: 0,
+            bytes_left: Cell::new(limits.total_bytes),
+            merge_budget: limits.merge_bytes,
+        }
+    }
+
+    fn include_path(&self, file: &Path, include: &Field) -> Result<PathBuf, PresetsError> {
+        let text = expand::include_path(&self.presets, include, &self.env)
+            .map_err(|_| include.invalid("Invalid \"include\" field"))?;
+        let dir = file.parent().unwrap_or(&self.presets.source_dir);
+        let native = path::to_native(text.as_slice());
+        Ok(if native.has_root() {
+            normalize(&native)
+        } else {
+            normalize(&dir.join(native))
+        })
+    }
+
+    fn watch(
+        &mut self,
+        file: &Path,
+        source: &Path,
+        admit: &impl Fn(&Path) -> bool,
+        files: &mut BTreeSet<PathBuf>,
+        depth: usize,
+    ) {
+        if depth >= schema::MAX_DEPTH
+            || self.file_paths.len() >= MAX_FILES
+            || !file.starts_with(&self.presets.source_dir)
+            || !admit(file)
+        {
+            return;
+        }
+        let canonical = self.host.canonicalize_fresh(file);
+        let identity = canonical.as_deref().unwrap_or(file);
+        if self.file_paths.contains_key(identity) {
+            return;
+        }
+        self.file_paths
+            .insert(identity.to_path_buf(), file.to_path_buf());
+        let Ok(canonical) = canonical else {
+            return;
+        };
+        if !canonical.starts_with(source)
+            || !admit(&canonical)
+            || !self
+                .host
+                .metadata_fresh(&canonical, Follow::No)
+                .is_ok_and(|meta| meta.kind == FileKind::File)
+        {
+            return;
+        }
+        files.insert(file.to_path_buf());
+        let Ok(Some(document)) = self.read(file) else {
+            return;
+        };
+        let Ok(root) = read_root(file, document) else {
+            return;
+        };
+        let Ok(mut reader) = Reader::object(&root, "root object") else {
+            return;
+        };
+        let Ok(Some(includes)) = reader.take("include", 4, 13) else {
+            return;
+        };
+        let Ok(includes) = schema::array(&includes) else {
+            return;
+        };
+        for include in includes {
+            if self.file_paths.len() >= MAX_FILES {
+                break;
+            }
+            if let Ok(included) = self.include_path(file, &include) {
+                self.watch(&self.host_path(&included), source, admit, files, depth + 1);
+            }
+        }
+    }
+
     fn read(&self, path: &Path) -> Result<Option<Document>, PresetsError> {
         if let Some(values) = &self.values {
             return values
@@ -516,15 +613,7 @@ impl FileGraph<'_> {
             for include in schema::array(includes)
                 .map_err(|_| includes.invalid("Invalid \"include\" field"))?
             {
-                let text = expand::include_path(&self.presets, &include, &self.env)
-                    .map_err(|_| include.invalid("Invalid \"include\" field"))?;
-                let dir = path.parent().unwrap_or(&self.presets.source_dir);
-                let include_native = path::to_native(text.as_slice());
-                let included = if include_native.has_root() {
-                    normalize(&include_native)
-                } else {
-                    normalize(&dir.join(include_native))
-                };
+                let included = self.include_path(path, &include)?;
                 let included = self.visit(&included, None, None, depth + 1)?;
                 reachable.extend(self.reachable.get(&included).into_iter().flatten().cloned());
             }

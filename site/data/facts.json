@@ -20,7 +20,7 @@
       "language": "Rust",
       "copiedCmakeCpp": false,
       "invokesUpstreamCmakeAtRuntime": false,
-      "unsafeCodePolicy": "forbid across all 41 crates with one audited Windows process FFI file (crates/wefti-winproc/src/ffi.rs, ADR-056)"
+      "unsafeCodePolicy": "forbid across all 42 crates with one audited Windows process FFI file (crates/wefti-winproc/src/ffi.rs, ADR-056)"
     },
     "affiliation": "Independent project; not affiliated with Kitware. CMake is a trademark of Kitware, Inc."
   },

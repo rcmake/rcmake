@@ -4,6 +4,26 @@ use wefti_archive::{ArchiveFormat, CreateOptions, create_archive};
 use wefti_host::{HostResult, PureHost, ReadRange, RunOutput};
 
 use super::*;
+use crate::driver_tests::fixture_path;
+
+#[test]
+fn a_backup_marker_metadata_error_stops_staging_cleanup() -> HostResult<()> {
+    use std::io::ErrorKind;
+
+    let staging = Path::new(fixture_path!("/work/staging"));
+    let host = PureHost::new(
+        PathBuf::from(fixture_path!("/work")),
+        PathBuf::from(fixture_path!("/work/wefti")),
+    );
+    host.seed_file(staging, b"keep")?;
+    let backup = staging.join("backup");
+    let error = checked_exists(&host, &backup).expect_err("metadata must fail");
+    assert_eq!(error.kind, ErrorKind::NotADirectory);
+    let message = prepare_staging(&host, staging).expect_err("staging must stop");
+    assert!(message.starts_with(&format!("Cannot check {}.", show(&backup))));
+    assert_eq!(host.read_regular(staging, 4)?, b"keep");
+    Ok(())
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Os {
@@ -34,16 +54,12 @@ struct Fixture {
     os: Os,
 }
 
-fn text(path: &Path) -> String {
-    show(path)
-}
-
 impl Fixture {
     /// An installed Wefti under `/usr/local` (or `/win/wefti`) and a published release.
     fn new(os: Os, version: &str) -> Self {
         let prefix = match os {
-            Os::Mac => "/usr/local",
-            Os::Windows => "/win/wefti",
+            Os::Mac => fixture_path!("/usr/local"),
+            Os::Windows => fixture_path!("/win/wefti"),
         };
         let engine = match os {
             Os::Mac => format!("{prefix}/bin/wefti"),
@@ -53,7 +69,10 @@ impl Fixture {
     }
 
     fn with_exe(os: Os, version: &str, prefix: &str, exe: &str) -> Self {
-        let host = Arc::new(PureHost::new(PathBuf::from("/work"), PathBuf::from(exe)));
+        let host = Arc::new(PureHost::new(
+            PathBuf::from(fixture_path!("/work")),
+            PathBuf::from(exe),
+        ));
         let mut system = host.system();
         match os {
             Os::Mac => {
@@ -96,62 +115,62 @@ impl Fixture {
         }
     }
 
-    fn put(&self, file: &str, bytes: &[u8]) {
-        self.host.seed_file(Path::new(file), bytes).unwrap();
-        self.host.set_permissions(Path::new(file), 0o755).unwrap();
+    fn put(&self, file: &Path, bytes: &[u8]) {
+        self.host.seed_file(file, bytes).unwrap();
+        self.host.set_permissions(file, 0o755).unwrap();
+    }
+
+    fn curl(&self) -> PathBuf {
+        path::to_native(match self.os {
+            Os::Mac => b"/usr/bin/curl",
+            Os::Windows => b"C:/Windows/System32/curl.exe",
+        })
     }
 
     fn seed_install(&self, exe: &str) {
-        let prefix = text(&self.prefix);
-        self.put(exe, b"old-engine");
+        self.put(Path::new(exe), b"old-engine");
         match self.os {
             Os::Mac => {
-                self.put(&format!("{prefix}/bin/wefti-verify"), b"old-verify");
+                self.put(&self.prefix.join("bin/wefti-verify"), b"old-verify");
             }
             Os::Windows => {
-                self.put(&format!("{prefix}/bin/wefti-verify.exe"), b"old-verify");
-                self.put(&format!("{prefix}/bin/cmake.exe"), b"old-launcher");
-                self.put(&format!("{prefix}/bin/wefti-shim.exe"), b"old-launcher");
+                self.put(&self.prefix.join("bin/wefti-verify.exe"), b"old-verify");
+                self.put(&self.prefix.join("bin/cmake.exe"), b"old-launcher");
+                self.put(&self.prefix.join("bin/wefti-shim.exe"), b"old-launcher");
             }
         }
         self.put(
-            &format!("{prefix}/share/cmake-4.5/Modules/old.cmake"),
+            &self.prefix.join("share/cmake-4.5/Modules/old.cmake"),
             b"old",
         );
         self.put(
-            &format!("{prefix}/share/cmake-4.5/{MARKER_NAME}"),
+            &self.prefix.join("share/cmake-4.5").join(MARKER_NAME),
             b"Managed by wefti.\n",
         );
         self.put(
-            &format!("{prefix}/share/zsh/site-functions/_wefti"),
+            &self.prefix.join("share/zsh/site-functions/_wefti"),
             b"old-comp",
         );
     }
 
     /// Build the release archive and the digest file.
     fn publish(&self, top_dir: &str, digest: Option<&str>) {
-        let root = format!("/fixture/{top_dir}");
-        let engine = self.engine_name();
-        self.put(&format!("{root}/bin/{engine}"), b"new-engine");
+        let fixture = Path::new(fixture_path!("/fixture"));
+        let root = fixture.join(top_dir);
+        let bin = root.join("bin");
+        self.put(&bin.join(self.engine_name()), b"new-engine");
         match self.os {
-            Os::Mac => self.put(&format!("{root}/bin/wefti-verify"), b"new-verify"),
+            Os::Mac => self.put(&bin.join("wefti-verify"), b"new-verify"),
             Os::Windows => {
-                self.put(&format!("{root}/bin/wefti-verify.exe"), b"new-verify");
-                self.put(&format!("{root}/bin/cmake.exe"), b"new-launcher");
-                self.put(&format!("{root}/bin/ctest.exe"), b"new-launcher");
-                self.put(&format!("{root}/bin/cpack.exe"), b"new-launcher");
-                self.put(&format!("{root}/bin/wefti-shim.exe"), b"new-launcher");
+                self.put(&bin.join("wefti-verify.exe"), b"new-verify");
+                for launcher in ["cmake.exe", "ctest.exe", "cpack.exe", "wefti-shim.exe"] {
+                    self.put(&bin.join(launcher), b"new-launcher");
+                }
             }
         }
-        self.put(
-            &format!("{root}/share/cmake-4.5/Modules/CMake.cmake"),
-            b"new",
-        );
-        self.put(
-            &format!("{root}/share/zsh/site-functions/_wefti"),
-            b"new-comp",
-        );
-        let archive = format!("/fixture/{}", self.archive_name);
+        self.put(&root.join("share/cmake-4.5/Modules/CMake.cmake"), b"new");
+        self.put(&root.join("share/zsh/site-functions/_wefti"), b"new-comp");
+        let archive = fixture.join(&self.archive_name);
         let options = CreateOptions {
             format: if self.os == Os::Mac {
                 ArchiveFormat::TarGz
@@ -164,15 +183,15 @@ impl Fixture {
         };
         create_archive(
             self.host.as_ref(),
-            Path::new(&archive),
-            Path::new("/fixture"),
+            &archive,
+            fixture,
             &[PathBuf::from(top_dir)],
             &options,
         )
         .unwrap();
         let bytes = self
             .host
-            .read(Path::new(&archive), ReadRange::All { limit: 1 << 24 })
+            .read(&archive, ReadRange::All { limit: 1 << 24 })
             .unwrap();
         let real = HashAlgo::Sha256.hex_digest(&bytes);
         let mut script = self.script.lock().unwrap();
@@ -188,7 +207,7 @@ impl Fixture {
 
     fn script_handler(&self) {
         let script = Arc::clone(&self.script);
-        let staging = text(&self.prefix.join(STAGING_NAME));
+        let staging = self.prefix.join(STAGING_NAME);
         self.host
             .set_command_handler(move |host, request, _| -> HostResult<RunOutput> {
                 let stage = request.pipeline.first().unwrap();
@@ -235,7 +254,7 @@ impl Fixture {
                         output.results = vec![ProcessResult::Exited(script.archive_exit)];
                     }
                 } else {
-                    let staged = program.starts_with(&staging);
+                    let staged = Path::new(&program).starts_with(&staging);
                     let fails = if staged {
                         script.staged_fails
                     } else {
@@ -252,8 +271,7 @@ impl Fixture {
                 Ok(output)
             })
             .unwrap();
-        self.put("/usr/bin/curl", b"curl");
-        self.host.env_set(b"PATH", Some(b"/usr/bin"));
+        self.put(&self.curl(), b"curl");
     }
 
     fn invoke(&self, args: &[&str]) -> i32 {
@@ -344,28 +362,33 @@ fn versions_compare_by_number_and_a_prerelease_comes_first() {
 fn package_managers_get_a_refusal_with_their_own_command() {
     for (exe, command) in [
         (
-            "/opt/homebrew/Cellar/wefti/0.3.0/bin/wefti",
+            fixture_path!("/opt/homebrew/Cellar/wefti/0.3.0/bin/wefti"),
             "brew upgrade wefti",
         ),
-        ("/usr/local/homebrew/bin/wefti", "brew upgrade wefti"),
         (
-            "/Users/u/scoop/apps/wefti/current/bin/wefti.exe",
+            fixture_path!("/usr/local/homebrew/bin/wefti"),
+            "brew upgrade wefti",
+        ),
+        (
+            fixture_path!("/Users/u/scoop/apps/wefti/current/bin/wefti.exe"),
             "scoop update wefti",
         ),
         (
-            "/Users/u/AppData/Local/Microsoft/WinGet/Packages/Wefti.Wefti_x/wefti.exe",
+            fixture_path!(
+                "/Users/u/AppData/Local/Microsoft/WinGet/Packages/Wefti.Wefti_x/wefti.exe"
+            ),
             "winget upgrade Wefti.Wefti",
         ),
         (
-            "/nix/store/abc-wefti-0.3.0/bin/wefti",
+            fixture_path!("/nix/store/abc-wefti-0.3.0/bin/wefti"),
             "nix profile upgrade wefti",
         ),
         (
-            "/usr/lib/python3/site-packages/wefti/bin/wefti",
+            fixture_path!("/usr/lib/python3/site-packages/wefti/bin/wefti"),
             "pip install -U wefti",
         ),
     ] {
-        let fixture = Fixture::with_exe(Os::Mac, NEWER, "/prefix", exe);
+        let fixture = Fixture::with_exe(Os::Mac, NEWER, fixture_path!("/prefix"), exe);
         assert_eq!(fixture.invoke(&[]), 1, "{exe}");
         let message = fixture.stderr();
         assert!(message.contains(command), "{exe}: {message}");
@@ -383,17 +406,25 @@ fn package_managers_get_a_refusal_with_their_own_command() {
 
 #[test]
 fn a_symlink_into_a_package_manager_directory_is_refused() {
-    let fixture = Fixture::with_exe(Os::Mac, NEWER, "/prefix", "/usr/local/bin/wefti");
-    fixture.put("/opt/homebrew/Cellar/wefti/0.3.0/bin/wefti", b"engine");
+    let fixture = Fixture::with_exe(
+        Os::Mac,
+        NEWER,
+        fixture_path!("/prefix"),
+        fixture_path!("/usr/local/bin/wefti"),
+    );
+    fixture.put(
+        Path::new(fixture_path!("/opt/homebrew/Cellar/wefti/0.3.0/bin/wefti")),
+        b"engine",
+    );
     fixture
         .host
-        .remove_file(Path::new("/usr/local/bin/wefti"))
+        .remove_file(Path::new(fixture_path!("/usr/local/bin/wefti")))
         .unwrap();
     fixture
         .host
         .symlink(
-            Path::new("/opt/homebrew/Cellar/wefti/0.3.0/bin/wefti"),
-            Path::new("/usr/local/bin/wefti"),
+            Path::new(fixture_path!("/opt/homebrew/Cellar/wefti/0.3.0/bin/wefti")),
+            Path::new(fixture_path!("/usr/local/bin/wefti")),
         )
         .unwrap();
     assert_eq!(fixture.invoke(&["--check"]), 1);
@@ -533,10 +564,23 @@ fn the_new_binary_runs_before_and_after_the_swap() {
     let fixture = Fixture::new(Os::Mac, NEWER);
     assert_eq!(fixture.invoke(&[]), 0, "{}", fixture.stderr());
     let programs = fixture.script.lock().unwrap().programs.clone();
-    let runs: Vec<&String> = programs.iter().filter(|p| p.ends_with("/wefti")).collect();
+    let runs: Vec<_> = programs
+        .iter()
+        .map(Path::new)
+        .filter(|p| {
+            p.file_name()
+                .is_some_and(|name| name == fixture.engine_name())
+        })
+        .collect();
     assert_eq!(runs.len(), 2);
-    assert!(runs[0].contains(STAGING_NAME), "{runs:?}");
-    assert_eq!(runs[1], "/usr/local/bin/wefti");
+    assert!(
+        runs[0].starts_with(fixture.prefix.join(STAGING_NAME)),
+        "{runs:?}"
+    );
+    assert_eq!(
+        runs[1],
+        fixture.prefix.join("bin").join(fixture.engine_name())
+    );
 }
 
 #[test]
@@ -614,11 +658,15 @@ fn a_swap_error_restores_the_files_that_already_moved() {
     // A directory where the completion file must go makes the last swap fail.
     fixture
         .host
-        .remove_file(Path::new("/usr/local/share/zsh/site-functions/_wefti"))
+        .remove_file(Path::new(fixture_path!(
+            "/usr/local/share/zsh/site-functions/_wefti"
+        )))
         .unwrap();
     fixture
         .host
-        .create_dir_all(Path::new("/usr/local/share/zsh/site-functions/_wefti/keep"))
+        .create_dir_all(Path::new(fixture_path!(
+            "/usr/local/share/zsh/site-functions/_wefti/keep"
+        )))
         .unwrap();
     assert_eq!(
         fixture.invoke(&[]),
@@ -629,24 +677,31 @@ fn a_swap_error_restores_the_files_that_already_moved() {
         fixture
             .host
             .metadata(
-                Path::new("/usr/local/share/zsh/site-functions/_wefti/keep"),
+                Path::new(fixture_path!(
+                    "/usr/local/share/zsh/site-functions/_wefti/keep"
+                )),
                 Follow::No
             )
             .is_ok()
     );
 
     let fixture = Fixture::new(Os::Mac, NEWER);
-    fixture.put("/usr/local/.wefti-update/new/a", b"staged");
+    fixture.put(
+        Path::new(fixture_path!("/usr/local/.wefti-update/new/a")),
+        b"staged",
+    );
     let items = vec![
         Item {
-            source: PathBuf::from("/usr/local/.wefti-update/new/a"),
-            target: PathBuf::from("/usr/local/bin/wefti"),
-            backup: PathBuf::from("/usr/local/.wefti-update/backup/bin/wefti"),
+            source: PathBuf::from(fixture_path!("/usr/local/.wefti-update/new/a")),
+            target: PathBuf::from(fixture_path!("/usr/local/bin/wefti")),
+            backup: PathBuf::from(fixture_path!("/usr/local/.wefti-update/backup/bin/wefti")),
         },
         Item {
-            source: PathBuf::from("/missing/source"),
-            target: PathBuf::from("/usr/local/bin/wefti-verify"),
-            backup: PathBuf::from("/usr/local/.wefti-update/backup/bin/wefti-verify"),
+            source: PathBuf::from(fixture_path!("/missing/source")),
+            target: PathBuf::from(fixture_path!("/usr/local/bin/wefti-verify")),
+            backup: PathBuf::from(fixture_path!(
+                "/usr/local/.wefti-update/backup/bin/wefti-verify"
+            )),
         },
     ];
     let error = swap_all(fixture.host.as_ref(), &items).err().unwrap();
@@ -755,23 +810,16 @@ fn a_second_update_cannot_run_at_the_same_time() {
 #[test]
 fn an_earlier_update_that_left_backups_is_not_overwritten() {
     let fixture = Fixture::new(Os::Mac, NEWER);
-    fixture.put("/usr/local/.wefti-update/backup/bin/wefti", b"saved");
+    let staging = fixture.prefix.join(STAGING_NAME);
+    let backup = staging.join("backup/bin/wefti");
+    fixture.put(&backup, b"saved");
     assert_eq!(fixture.invoke(&[]), 1);
     assert!(
         fixture
             .stderr()
-            .contains("Its backups are in /usr/local/.wefti-update.")
+            .contains(&format!("Its backups are in {}.", show(&staging)))
     );
-    assert_eq!(
-        fixture
-            .host
-            .read(
-                Path::new("/usr/local/.wefti-update/backup/bin/wefti"),
-                ReadRange::All { limit: 100 }
-            )
-            .unwrap(),
-        b"saved"
-    );
+    assert_eq!(fixture.host.read_regular(&backup, 100).unwrap(), b"saved");
 }
 
 #[test]
@@ -802,13 +850,12 @@ fn network_failures_give_a_plain_message_and_change_nothing() {
 
 #[test]
 fn a_missing_curl_is_reported() {
-    let fixture = Fixture::new(Os::Mac, NEWER);
-    fixture
-        .host
-        .remove_file(Path::new("/usr/bin/curl"))
-        .unwrap();
-    assert_eq!(fixture.invoke(&[]), 1);
-    assert!(fixture.stderr().contains("curl was not found"));
+    for os in [Os::Mac, Os::Windows] {
+        let fixture = Fixture::new(os, NEWER);
+        fixture.host.remove_file(&fixture.curl()).unwrap();
+        assert_eq!(fixture.invoke(&[]), 1);
+        assert!(fixture.stderr().contains("curl was not found"));
+    }
 }
 
 #[test]
@@ -828,7 +875,12 @@ fn an_unknown_platform_is_reported() {
 
 #[test]
 fn the_binary_must_sit_in_a_bin_directory() {
-    let fixture = Fixture::with_exe(Os::Mac, NEWER, "/opt/x", "/opt/x/wefti");
+    let fixture = Fixture::with_exe(
+        Os::Mac,
+        NEWER,
+        fixture_path!("/opt/x"),
+        fixture_path!("/opt/x/wefti"),
+    );
     assert_eq!(fixture.invoke(&[]), 1);
     assert!(fixture.stderr().contains("not in a bin directory"));
     assert_eq!(
@@ -860,12 +912,11 @@ fn windows_updates_the_exe_through_an_old_copy_and_removes_it_after_success() {
 #[test]
 fn windows_updates_only_owned_aliases_and_records_the_new_shim_digest() {
     let fixture = Fixture::new(Os::Windows, NEWER);
-    let prefix = text(&fixture.prefix);
-    fixture.put(&format!("{prefix}/bin/cmake.exe"), b"foreign-cmake");
-    fixture.put(&format!("{prefix}/bin/ctest.exe"), b"previous-shim");
+    fixture.put(&fixture.prefix.join("bin/cmake.exe"), b"foreign-cmake");
+    fixture.put(&fixture.prefix.join("bin/ctest.exe"), b"previous-shim");
     let old_shim = HashAlgo::Sha256.hex_digest(b"previous-shim");
     fixture.put(
-        &format!("{prefix}/{DATA_DIR}/{MARKER_NAME}"),
+        &fixture.prefix.join(DATA_DIR).join(MARKER_NAME),
         format!("Managed by wefti.\nshim_sha256={old_shim}\n").as_bytes(),
     );
     assert_eq!(fixture.invoke(&[]), 0, "{}", fixture.stderr());
@@ -885,14 +936,14 @@ fn windows_updates_only_owned_aliases_and_records_the_new_shim_digest() {
 fn posix_keeps_a_foreign_alias_and_a_wefti_symlink() {
     let fixture = Fixture::new(Os::Mac, NEWER);
     let bin = fixture.prefix.join("bin");
-    fixture.put(&text(&bin.join("cmake")), b"foreign-cmake");
+    fixture.put(&bin.join("cmake"), b"foreign-cmake");
     fixture
         .host
         .symlink(Path::new("wefti"), &bin.join("ctest"))
         .unwrap();
     let package = fixture.prefix.join("package");
     for file in ["cmake", "ctest", "cpack", "wefti"] {
-        fixture.put(&text(&package.join("bin").join(file)), b"replacement");
+        fixture.put(&package.join("bin").join(file), b"replacement");
     }
     let install = locate_install(fixture.host.as_ref()).unwrap();
     let items = plan_items(

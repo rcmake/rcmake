@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 [package]
 name = "zed_wefti"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 publish = false
 license = "MIT OR Apache-2.0"

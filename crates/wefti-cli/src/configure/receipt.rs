@@ -139,15 +139,18 @@ pub(crate) fn read(host: &dyn Host, file: &Path) -> Option<Value> {
             // Recompute this field from the new digests when a new receipt is written.
             fields.remove(b"envDigest".as_slice());
         }
-        if !fields.contains_key(b"argFingerprints".as_slice())
-            && let Some(Value::Array(argv)) = fields.remove(b"argv".as_slice())
-        {
+        if let Some(Value::Array(argv)) = fields.remove(b"argv".as_slice()) {
+            let mut definitions = match fields.remove(b"argFingerprints".as_slice()) {
+                Some(Value::Object(values)) => values,
+                _ => BTreeMap::new(),
+            };
             let argv: Vec<_> = argv
                 .iter()
                 .filter_map(Value::as_bytes)
                 .map(BString::from)
                 .collect();
-            let (argv, definitions) = argument_fields(&argv);
+            let (argv, recovered) = argument_fields(&argv, Some(&definitions));
+            definitions.extend(recovered);
             fields.insert("argv".into(), Value::Array(argv));
             fields.insert("argFingerprints".into(), Value::Object(definitions));
         }
@@ -209,7 +212,7 @@ fn render(host: &dyn Host, facts: &Facts<'_>, listfiles: &BTreeSet<BString>) -> 
             })
             .collect(),
     );
-    let (argv, definitions) = argument_fields(facts.argv);
+    let (argv, definitions) = argument_fields(facts.argv, None);
     Value::Object(BTreeMap::from([
         ("schemaVersion".into(), Value::UInt(1)),
         ("timestampUtc".into(), string(&timestamp)),
@@ -237,7 +240,10 @@ fn fingerprint(value: &[u8]) -> Value {
 }
 
 /// Keep flags and operands, with each cache definition reduced to a key and digest.
-fn argument_fields(argv: &[BString]) -> (Vec<Value>, BTreeMap<BString, Value>) {
+fn argument_fields(
+    argv: &[BString],
+    known: Option<&BTreeMap<BString, Value>>,
+) -> (Vec<Value>, BTreeMap<BString, Value>) {
     let mut args = Vec::new();
     let mut definitions = BTreeMap::<BString, BString>::new();
     let mut argv = argv.iter();
@@ -252,7 +258,12 @@ fn argument_fields(argv: &[BString]) -> (Vec<Value>, BTreeMap<BString, Value>) {
             attached
         };
         let Some(definition) = crate::cache::parse_definition(operand) else {
-            args.push(Value::string("-D"));
+            if !attached.is_empty()
+                && !attached.contains(&b'=')
+                && known.is_some_and(|known| known.contains_key(arg))
+            {
+                args.push(Value::String(arg.clone()));
+            }
             continue;
         };
         let mut name = BString::from("-D");
@@ -325,9 +336,10 @@ mod tests {
     use std::path::Path;
 
     use wefti_host::{Host, PureHost};
+    use wefti_json::Value;
     use wefti_model::{Cache, CacheEntry, CacheType};
 
-    use super::{Facts, Mode, PREVIOUS, RECEIPT, listfiles_of, read, write};
+    use super::{Facts, MAX_BYTES, Mode, PREVIOUS, RECEIPT, listfiles_of, read, write};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -435,6 +447,46 @@ mod tests {
             wefti_host::ReadRange::All { limit: 1 << 20 },
         )?;
         assert!(!String::from_utf8_lossy(&bytes).contains("Debug"));
+        Ok(())
+    }
+
+    #[test]
+    fn rotation_sanitizes_a_receipt_that_already_has_argument_fingerprints() -> TestResult {
+        use crate::driver_tests::fixture_path;
+
+        let source = Path::new(fixture_path!("/work"));
+        let binary = source.join("out");
+        let host = PureHost::new(source.into(), source.join("wefti"));
+        let hybrid = br#"{"argv":["wefti","-DSTABLE","-DTOKEN=attached-secret","-D","KEY:STRING=separate-secret"],"argFingerprints":{"-DSTABLE":"stable","-DTOKEN":"old"}}"#;
+        host.seed_file(&binary.join(RECEIPT), hybrid)?;
+        write(
+            &host,
+            &Facts {
+                argv: &["wefti".into()],
+                source,
+                binary: &binary,
+                cache: &cache("Debug"),
+                listfiles: None,
+                mode: Mode::Full,
+                f0: "full",
+            },
+        );
+        let file = binary.join(PREVIOUS);
+        let bytes = host.read_regular(&file, MAX_BYTES)?;
+        let text = std::str::from_utf8(&bytes)?;
+        assert!(!text.contains("attached-secret"));
+        assert!(!text.contains("separate-secret"));
+        let previous = read(&host, &file).ok_or("no previous receipt")?;
+        let definitions = previous.get("argFingerprints").ok_or("no fingerprints")?;
+        assert_eq!(
+            definitions.get("-DSTABLE").and_then(Value::as_str),
+            Some("stable")
+        );
+        assert!(definitions.get("-DKEY").is_some());
+        assert_ne!(
+            definitions.get("-DTOKEN").and_then(Value::as_str),
+            Some("old")
+        );
         Ok(())
     }
 }

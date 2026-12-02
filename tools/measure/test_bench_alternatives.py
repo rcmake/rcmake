@@ -235,16 +235,75 @@ class FootprintTests(unittest.TestCase):
             script.write_bytes(b"\x7fELF")
             self.assertIsNone(bench.script_interpreter(script))
 
-    def test_wefti_footprint_counts_the_data_directory(self) -> None:
+    def test_wefti_footprint_counts_prefix_data_and_extras(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             prefix = Path(temporary).resolve()
-            (prefix / "bin").mkdir()
-            (prefix / "bin" / "wefti").write_bytes(b"b" * 100)
+            binary = prefix / "bin" / "wefti"
+            binary.parent.mkdir()
+            binary.write_bytes(b"b" * 100)
+            binary.with_name("wefti-verify").write_bytes(b"v" * 25)
+            if os.name != "nt":
+                binary.with_name("wefti-lsp").symlink_to(binary.name)
             data = prefix / "share/cmake-4.5/Modules"
             data.mkdir(parents=True)
             (data / "CMake.cmake").write_bytes(b"d" * 50)
-            footprint = bench.measure_footprint("wefti", prefix / "bin" / "wefti")
+            man = prefix / "share/man/man1/wefti.1"
+            man.parent.mkdir(parents=True)
+            man.write_bytes(b"m" * 10)
+            with mock.patch.object(bench, "run_process") as probe:
+                footprint = bench.measure_footprint("wefti", binary)
+            probe.assert_not_called()
             self.assertEqual(footprint["binary_bytes"], 100)
+            self.assertEqual(footprint["total_install_bytes"], 185)
+            self.assertEqual(footprint["total_install_measurement"],
+                             "wefti, non-symlink companion binaries beside it, and the prefix data/docs/completions")
+
+    def test_a_standalone_wefti_needs_no_checkout_data_in_the_benchmark(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            binary = Path(temporary).resolve() / "wefti"
+            binary.write_bytes(b"b" * 100)
+            args = bench.parse_arguments(["--targets", "3", "--tools", "wefti", "--wefti", str(binary)])
+
+            def run(argv, cwd, timeout, env, **kwargs):
+                self.assertNotIn("WEFTI_VENDORED_DATA_ROOT", env)
+                if argv[1] == "doctor":
+                    self.assertNotEqual(argv[0], binary)
+                    self.assertTrue(Path(argv[0]).is_relative_to(cwd))
+                    self.assertEqual(Path(argv[0]).read_bytes(), binary.read_bytes())
+                    self.assertTrue(Path(env["WEFTI_CACHE_DIR"]).is_relative_to(cwd))
+                    return mock.Mock(returncode=0, stdout=f"CMAKE_ROOT: {cwd / 'cache/data'}\n")
+                return mock.Mock(returncode=0, stdout="wefti 1.0.0\n", stderr="")
+
+            with mock.patch.dict(os.environ, {"WEFTI_VENDORED_DATA_ROOT": "/stale"}), \
+                    mock.patch.object(bench.shutil, "which", return_value="/tools/ninja"), \
+                    mock.patch.object(bench, "find_tool", return_value=binary), \
+                    mock.patch.object(bench, "run_process", side_effect=run) as process, \
+                    mock.patch.object(bench, "checkout_roots") as checkout, \
+                    mock.patch.object(bench, "bench_size") as measure:
+                result = bench.run_benchmark(args, lambda _: None)
+            self.assertEqual(process.call_count, 2)
+            checkout.assert_not_called()
+            self.assertIsNone(measure.call_args.args[1][0].data_root)
+            footprint = result["tools"][0]["footprint"]
+            self.assertEqual(footprint["total_install_bytes"], 100)
+            self.assertEqual(footprint["total_install_measurement"], "wefti with embedded CMake data")
+
+    def test_wefti_footprint_falls_back_to_checkout_data(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            checkout = Path(temporary).resolve()
+            binary = checkout / "target/release/wefti"
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b"b" * 100)
+            data = checkout / "modules/cmake-4.5"
+            marker = data / bench.CMAKE_DATA_MARKER
+            marker.parent.mkdir(parents=True)
+            marker.write_bytes(b"d" * 50)
+            with mock.patch.object(bench, "checkout_roots", return_value=[checkout]), \
+                    mock.patch.object(bench, "run_process",
+                                      return_value=mock.Mock(returncode=0, stdout=f"CMAKE_ROOT: {data}\n")):
+                selected = bench.wefti_data(binary)
+                footprint = bench.measure_footprint("wefti", binary, selected)
+            self.assertEqual(selected.override, data)
             self.assertEqual(footprint["total_install_bytes"], 150)
 
 

@@ -549,10 +549,19 @@ fn write_rc_atomically(host: &dyn Host, file: &Path, content: &[u8]) -> wefti_ho
         host.system().pid,
         NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
     ));
-    host.write(&temp, content, WriteMode::CreateNew)?;
+    let protect_before_write = cfg!(unix) && mode.is_some();
+    let initial = if protect_before_write {
+        b"".as_slice()
+    } else {
+        content
+    };
+    host.write(&temp, initial, WriteMode::CreateNew)?;
     let result = (|| {
         if let Some(mode) = mode {
             host.set_permissions(&temp, mode)?;
+        }
+        if protect_before_write {
+            host.write(&temp, content, WriteMode::Truncate)?;
         }
         host.rename(&temp, file)
     })();
@@ -1250,6 +1259,51 @@ mod tests {
         assert_eq!(invoke(&host, &["disable"]), 0, "{}", stderr(&host));
         assert_eq!(read(&host, "/home/u/.zshrc"), b"export A=1\n");
         assert!(stdout(&host).contains("Removed the PATH block"));
+    }
+
+    #[test]
+    fn an_existing_startup_file_gets_its_permissions_before_content() -> wefti_host::HostResult<()>
+    {
+        use wefti_host::{CopyOptions, DirEntry, FileTime, HostResult, Metadata, forward_host};
+
+        struct PermissionCheck {
+            base: PureHost,
+        }
+
+        impl Host for PermissionCheck {
+            forward_host!(base, env, process, services);
+            forward_host!(@method base, metadata(p: &Path, follow: Follow) -> HostResult<Metadata>);
+            forward_host!(@method base, read(p: &Path, range: ReadRange) -> HostResult<Vec<u8>>);
+            forward_host!(@method base, write(p: &Path, data: &[u8], mode: WriteMode) -> HostResult<()>);
+            forward_host!(@method base, read_dir(p: &Path) -> HostResult<Vec<DirEntry>>);
+            forward_host!(@method base, create_dir_all(p: &Path) -> HostResult<()>);
+            forward_host!(@method base, remove_file(p: &Path) -> HostResult<()>);
+            forward_host!(@method base, remove_dir(p: &Path) -> HostResult<()>);
+            forward_host!(@method base, remove_dir_all(p: &Path) -> HostResult<()>);
+            forward_host!(@method base, rename(from: &Path, to: &Path) -> HostResult<()>);
+            forward_host!(@method base, copy_file(from: &Path, to: &Path, opts: CopyOptions) -> HostResult<()>);
+            forward_host!(@method base, symlink(target: &Path, link: &Path) -> HostResult<()>);
+            forward_host!(@method base, hard_link(src: &Path, dst: &Path) -> HostResult<()>);
+            forward_host!(@method base, read_link(p: &Path) -> HostResult<PathBuf>);
+            forward_host!(@method base, canonicalize(p: &Path) -> HostResult<PathBuf>);
+            forward_host!(@method base, set_times(p: &Path, atime: Option<FileTime>, mtime: Option<FileTime>) -> HostResult<()>);
+
+            fn set_permissions(&self, file: &Path, mode: u32) -> HostResult<()> {
+                assert_eq!(self.base.metadata(file, Follow::No)?.len, 0);
+                assert_eq!(mode, 0o600);
+                self.base.set_permissions(file, mode)
+            }
+        }
+
+        let base = unix_host("/opt/wefti/bin/wefti");
+        let file = Path::new("/home/u/.zshrc");
+        base.seed_file(file, b"export SECRET=private\n")?;
+        base.set_permissions(file, 0o600)?;
+        let host = PermissionCheck { base };
+        write_rc_atomically(&host, file, b"updated\n")?;
+        assert_eq!(host.metadata(file, Follow::No)?.mode & 0o7777, 0o600);
+        assert_eq!(host.base.read_regular(file, 50)?, b"updated\n");
+        Ok(())
     }
 
     #[test]

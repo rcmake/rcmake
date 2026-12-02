@@ -2,7 +2,7 @@
 id = "wefti"
 name = "Wefti (CMake)"
 description = "CMake support from Wefti with highlighting, outline, and the wefti-lsp language server for hover, completion, formatting, and lint fixes."
-version = "0.3.0"
+version = "0.3.1"
 schema_version = 1
 authors = ["wefti contributors"]
 repository = "https://github.com/wefti/wefti"

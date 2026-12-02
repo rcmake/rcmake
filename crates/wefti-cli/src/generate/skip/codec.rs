@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use wefti_base::BString;
 use wefti_base::hash::HashAlgo;
 use wefti_eval::journal::GenerationDomainDigests;
-use wefti_gen_ninja::RerunManifestInfo;
+use wefti_gen_ninja::{RerunManifestInfo, is_relative_manifest_node};
 use wefti_host::{Stream, path};
 use wefti_model::GeneratorKind;
 
@@ -227,6 +227,12 @@ pub(super) fn decode(data: &[u8]) -> Result<Sidecar, &'static str> {
         }
     }
     let [manifests, inputs, programs] = lists;
+    if manifests
+        .iter()
+        .any(|node| !is_relative_manifest_node(node))
+    {
+        return Err("manifest-path");
+    }
     let rerun = RerunManifestInfo {
         manifests,
         inputs,

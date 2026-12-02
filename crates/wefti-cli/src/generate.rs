@@ -1217,9 +1217,15 @@ file(GENERATE OUTPUT includes.txt CONTENT "$<TARGET_PROPERTY:lib,INTERFACE_INCLU
     #[test]
     fn compile_commands_export_only_the_selected_targets() -> Result<(), Box<dyn std::error::Error>>
     {
-        let project = "cmake_minimum_required(VERSION 4.5)\nset(CMAKE_C_COMPILER /tools/cc)\nproject(example LANGUAGES C)\nadd_executable(a a.c)\nadd_executable(b b.c)\n";
+        use crate::driver_tests::fixture_path;
+
+        let compiler = fixture_path!("/tools/cc");
+        let project = format!(
+            "cmake_minimum_required(VERSION 4.5)\nset(CMAKE_C_COMPILER {compiler})\nproject(example LANGUAGES C)\nadd_executable(a a.c)\nadd_executable(b b.c)\n"
+        );
         /// Extra listfile code, configure arguments, and the exported sources.
         type Case<'a> = (&'a str, &'a [&'a str], Option<&'a [&'a str]>);
+        let source_dir = Path::new(fixture_path!("/work"));
         let cases: [Case<'_>; 4] = [
             (
                 "",
@@ -1241,10 +1247,7 @@ file(GENERATE OUTPUT includes.txt CONTENT "$<TARGET_PROPERTY:lib,INTERFACE_INCLU
         for (extra, args, expected) in cases {
             let host = skip::tests::c_host(&format!("{project}{extra}"))?;
             for source in ["a.c", "b.c"] {
-                host.seed_file(
-                    &Path::new("/work").join(source),
-                    b"int main(void) { return 0; }\n",
-                )?;
+                host.seed_file(&source_dir.join(source), b"int main(void) { return 0; }\n")?;
             }
             let argv: Vec<BString> = ["wefti", "-S", ".", "-B", "out", "-G", "Ninja"]
                 .iter()
@@ -1259,27 +1262,31 @@ file(GENERATE OUTPUT includes.txt CONTENT "$<TARGET_PROPERTY:lib,INTERFACE_INCLU
             );
             let database = host
                 .read(
-                    Path::new("/work/out/compile_commands.json"),
+                    Path::new(fixture_path!("/work/out/compile_commands.json")),
                     ReadRange::All { limit: 1 << 20 },
                 )
-                .ok()
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+                .ok();
             let Some(expected) = expected else {
                 assert_eq!(database, None, "{extra}{args:?}");
                 continue;
             };
             let database = database.ok_or("no compile_commands.json")?;
-            for source in ["a", "b"] {
-                let entry = format!(
-                    "\"command\": \"/tools/cc -o CMakeFiles/{source}.dir/{source}.c.o -c /work/{source}.c\""
-                );
-                let file = format!("{source}.c");
-                assert_eq!(
-                    database.contains(&entry),
-                    expected.contains(&file.as_str()),
-                    "{extra}{args:?}\n{database}"
-                );
-            }
+            let entries = wefti_json::parse(&database, &wefti_json::ReadOptions::default())?;
+            let mut sources = entries
+                .as_array()
+                .ok_or("expected a compile command array")?
+                .iter()
+                .map(|entry| {
+                    entry
+                        .get("file")
+                        .and_then(wefti_json::Value::as_str)
+                        .map(Path::new)
+                        .ok_or("missing source file")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            sources.sort_unstable();
+            let expected: Vec<_> = expected.iter().map(|file| source_dir.join(file)).collect();
+            assert_eq!(sources, expected, "{extra}{args:?}");
         }
         Ok(())
     }

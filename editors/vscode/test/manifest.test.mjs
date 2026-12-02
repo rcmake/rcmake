@@ -33,7 +33,7 @@ describe('package.json', () => {
     assert.equal(manifest.name, 'wefti');
     assert.equal(manifest.displayName, 'Wefti (CMake)');
     assert.equal(manifest.publisher, 'wefti');
-    assert.equal(manifest.version, '0.3.0');
+    assert.equal(manifest.version, '0.3.1');
     assert.equal(manifest.license, 'MIT OR Apache-2.0');
     assert.equal(manifest.repository, 'https://github.com/wefti/wefti');
     assert.equal(manifest.engines.vscode, '^1.85.0');

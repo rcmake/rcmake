@@ -159,7 +159,7 @@
 - Scoop, `scoop bucket add wefti https://github.com/wefti/scoop-bucket` then `scoop install wefti/wefti`.
 - WinGet, `winget install Wefti.Wefti` after `microsoft/winget-pkgs` accepts the package.
 - Nix, `nix profile install github:wefti/wefti` or `nix profile install github:wefti/wefti#wefti-dropin`.
-- cargo-binstall, `cargo binstall --git https://github.com/wefti/wefti wefti-cli` (executable only, without the bundled CMake data).
+- cargo-binstall, `cargo binstall --git https://github.com/wefti/wefti wefti-cli`. From version 0.3.1, release binaries unpack the embedded CMake data into the cache directory on first run.
 
 ## Intentional differences and limits
 
@@ -171,5 +171,5 @@
 
 ## Project documentation
 
-- [Documentation index](https://github.com/wefti/wefti/blob/main/docs/README.md) links to [README](https://github.com/wefti/wefti/blob/main/README.md), [TOOLING.md](https://github.com/wefti/wefti/blob/main/docs/TOOLING.md), [CACHING.md](https://github.com/wefti/wefti/blob/main/docs/CACHING.md), [FAQ.md](https://github.com/wefti/wefti/blob/main/docs/FAQ.md), [ENV_VARS.md](https://github.com/wefti/wefti/blob/main/docs/ENV_VARS.md), [ARCHITECTURE.md](https://github.com/wefti/wefti/blob/main/docs/ARCHITECTURE.md), [ADR.md](https://github.com/wefti/wefti/blob/main/docs/ADR.md) (62 ADRs), [BUILD_WRITEUP.md](https://github.com/wefti/wefti/blob/main/docs/BUILD_WRITEUP.md), [PRIOR_ART.md](https://github.com/wefti/wefti/blob/main/docs/PRIOR_ART.md), [wefti-lsp README](https://github.com/wefti/wefti/blob/main/crates/wefti-lsp/README.md), and [wefti-api README](https://github.com/wefti/wefti/blob/main/crates/wefti-api/README.md).
+- [Documentation index](https://github.com/wefti/wefti/blob/main/docs/README.md) links to [README](https://github.com/wefti/wefti/blob/main/README.md), [TOOLING.md](https://github.com/wefti/wefti/blob/main/docs/TOOLING.md), [CACHING.md](https://github.com/wefti/wefti/blob/main/docs/CACHING.md), [FAQ.md](https://github.com/wefti/wefti/blob/main/docs/FAQ.md), [ENV_VARS.md](https://github.com/wefti/wefti/blob/main/docs/ENV_VARS.md), [ARCHITECTURE.md](https://github.com/wefti/wefti/blob/main/docs/ARCHITECTURE.md), [ADR.md](https://github.com/wefti/wefti/blob/main/docs/ADR.md) (67 ADRs), [BUILD_WRITEUP.md](https://github.com/wefti/wefti/blob/main/docs/BUILD_WRITEUP.md), [PRIOR_ART.md](https://github.com/wefti/wefti/blob/main/docs/PRIOR_ART.md), [wefti-lsp README](https://github.com/wefti/wefti/blob/main/crates/wefti-lsp/README.md), and [wefti-api README](https://github.com/wefti/wefti/blob/main/crates/wefti-api/README.md).
 - [GitHub repository](https://github.com/wefti/wefti) hosts source code, prebuilt releases, and parity bug reports.
