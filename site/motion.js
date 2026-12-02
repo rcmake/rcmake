@@ -138,7 +138,7 @@ export function initWeaverMotion(doc = typeof document !== "undefined" ? documen
     tilt += (Math.max(-6, Math.min(6, v * 0.3)) - tilt) * 0.16;
     const vh = window.innerHeight || 1;
     visible.forEach((b) => {
-      const perched = b.classList.contains("weaver--peek") || b.parentElement?.classList.contains("swap-core");
+      const perched = b.matches(".weaver--peek, .engine-bird, .wb-bird, .race-bird") || b.parentElement?.classList.contains("swap-core");
       if (!perched) {
         const r = b.getBoundingClientRect();
         const off = Math.max(-1, Math.min(1, (r.top + r.height / 2 - vh / 2) / vh));
@@ -152,4 +152,19 @@ export function initWeaverMotion(doc = typeof document !== "undefined" ? documen
   birds.forEach((b) => io.observe(b));
   window.addEventListener("scroll", kick, { passive: true });
   window.addEventListener("resize", kick, { passive: true });
+}
+
+/* Click a weaver bird and it hops. The pipeline and workbench call the same class when their tabs change. */
+export function initWeaverReact(doc = typeof document !== "undefined" ? document : null) {
+  if (typeof window === "undefined" || !doc?.addEventListener || prefersReducedMotion()) return;
+  doc.addEventListener("click", (e) => {
+    const bird = e.target?.closest?.(".weaver");
+    if (!bird) return;
+    bird.classList.remove("is-hop");
+    void bird.offsetWidth;
+    bird.classList.add("is-hop");
+  });
+  doc.addEventListener("animationend", (e) => {
+    if (e.animationName === "weaver-hop") e.target?.closest?.(".weaver")?.classList.remove("is-hop");
+  });
 }

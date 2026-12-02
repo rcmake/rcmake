@@ -6,8 +6,8 @@
   <title>Wefti: Best Drop-In CMake Replacement Written in Safe Rust</title>
   <meta name="description" content="Wefti is a drop-in CMake 4.5.1 replacement in safe Rust. Keep CMakeLists.txt files and presets, review verified parity, and test the switch locally.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/cmake-replacement.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "Wefti: Best Drop-In CMake Replacement Written in Safe Rust",
           "description": "Wefti is a drop-in CMake 4.5.1 replacement in safe Rust. Keep CMakeLists.txt files and presets, review verified parity, and test the switch locally.",
           "datePublished": "2026-11-29",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-replacement.html",
           "author": {
@@ -125,7 +125,7 @@
               "name": "Does Wefti work with vcpkg and Conan?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Yes. In v0.3.0, Wefti matched CMake configure results on 1,535 / 1,535 scored vcpkg ports. It also passed 2 / 2 Conan ecosystem scenarios."
+                "text": "Yes. In v0.3.1, Wefti matched CMake configure results on 1,516 / 1,516 scored vcpkg ports. It also passed 2 / 2 Conan ecosystem scenarios."
               }
             },
             {
@@ -196,29 +196,29 @@
     <header class="guide-head">
       <h1>A drop-in CMake replacement in Rust</h1>
       <p>Yes. Wefti is a drop-in replacement for CMake 4.5.1 written in safe Rust. It reads your existing <code>CMakeLists.txt</code> files and generates build files for the same toolchain. One binary provides <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, and <code>cpack</code> entry points.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Wefti is an independent drop-in replacement for CMake 4.5.1, written in safe Rust, that reads existing <code>CMakeLists.txt</code> files and presets. In v0.3.0 it matched 27,953 / 27,953 upstream RunCMake cases, while 48 / 74 eligible sealed holdout repositories passed strict L1 parity. Run <code>wefti verify</code> on your project before you switch.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Wefti is an independent drop-in replacement for CMake 4.5.1, written in safe Rust, that reads existing <code>CMakeLists.txt</code> files and presets. In v0.3.1 it matched 27,952 / 27,953 upstream RunCMake cases, while 51 / 74 eligible sealed holdout repositories passed strict L1 parity. Run <code>wefti verify</code> on your project before you switch.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
     </noscript>
     <section class="guide-section">
-      <h2>Verified compatibility in v0.3.0</h2>
-      <p>The release matches CMake 4.5.1 on 27,953 / 27,953 upstream cases across macOS, Linux, and Windows. The tests cover 1,099 suites. The <a href="./dashboard.html">compatibility report</a> explains the test scope and links to the frozen data.</p>
-      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti v0.3.0 compatibility">
+      <h2>Verified compatibility in v0.3.1</h2>
+      <p>The release matches CMake 4.5.1 on 27,952 / 27,953 upstream cases across macOS, Linux, and Windows. The tests cover 1,099 suites. The <a href="./dashboard.html">compatibility report</a> explains the test scope and links to the frozen data.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti v0.3.1 compatibility">
       <table class="guide-table">
-        <caption>wefti v0.3.0 compatibility</caption>
+        <caption>wefti v0.3.1 compatibility</caption>
         <thead><tr><th scope="col">Area</th><th scope="col">Coverage</th></tr></thead>
         <tbody>
-        <tr><th scope="row">Tests/RunCMake</th><td>27,953 / 27,953 cases (100.00%) across 1,099 / 1,099 suites</td></tr>
+        <tr><th scope="row">Tests/RunCMake</th><td>27,952 / 27,953 cases (99.996%) across 1,098 / 1,099 suites</td></tr>
         <tr><th scope="row">Large C++ projects</th><td>10 / 10 passed strict L1 configure and L2 Ninja dry-run parity</td></tr>
-        <tr><th scope="row">vcpkg</th><td>1,535 / 1,535 ports with an observed CMake configure matched across 64 / 64 shards</td></tr>
+        <tr><th scope="row">vcpkg</th><td>1,516 / 1,516 ports with an observed CMake configure matched across 64 / 64 shards</td></tr>
         <tr><th scope="row">Policies</th><td>161 active policies from CMP0066 to CMP0226. CMP0000 to CMP0065 always use NEW behavior.</td></tr>
         <tr><th scope="row">Presets and File API</th><td>Presets schema v13 and File API codemodel v2.12</td></tr>
         <tr><th scope="row">Generators</th><td>Ninja, Ninja Multi-Config, Unix Makefiles, NMake Makefiles, Xcode, Visual Studio 17 2022, and Visual Studio 18 2026</td></tr>
         </tbody>
       </table>
     </div>
-      <p class="guide-callout">On a sealed set of 240 repositories, 74 of 75 eligible repositories configured cleanly (98.67%), and 48 of 74 passed strict configure parity (64.86%). Verify your own project before changing the build in production. Use upstream CMake if your workflow requires <code>cmake-gui</code> or an omitted generator.</p>
+      <p class="guide-callout">On a sealed set of 240 repositories, 72 of 75 eligible repositories configured cleanly (96.0%), and 51 of 74 passed strict configure parity (68.92%). Verify your own project before changing the build in production. Use upstream CMake if your workflow requires <code>cmake-gui</code> or an omitted generator.</p>
     </section>
 
     <section class="guide-section">
@@ -255,7 +255,7 @@ ctest --test-dir build-wefti</code></pre>
       </details>
       <details class="faq-item">
         <summary>Does Wefti work with vcpkg and Conan?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Yes. In v0.3.0, Wefti matched CMake configure results on 1,535 / 1,535 scored vcpkg ports. It also passed 2 / 2 Conan ecosystem scenarios.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes. In v0.3.1, Wefti matched CMake configure results on 1,516 / 1,516 scored vcpkg ports. It also passed 2 / 2 Conan ecosystem scenarios.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>What does drop-in replacement mean for Wefti?</summary>

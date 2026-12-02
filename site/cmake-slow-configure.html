@@ -6,8 +6,8 @@
   <title>Why Is CMake Configure So Slow? Find the Cause and Speed It Up with Wefti</title>
   <meta name="description" content="Find why CMake configure is slow, why try_compile repeats, and why a build reran. Use wefti --profile, explain, unused, graph, and diff-config to fix it.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/cmake-slow-configure.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "Why Is CMake Configure So Slow? Find the Cause and Speed It Up with Wefti",
           "description": "Find why CMake configure is slow, why try_compile repeats, and why a build reran. Use wefti --profile, explain, unused, graph, and diff-config to fix it.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-slow-configure.html",
           "author": {
@@ -156,7 +156,7 @@
               "name": "How do I speed up CMake for LLVM, Qt, or OpenCV?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Configure with the native wefti command. In v0.3.0, the warm probe cache gave 1.70x on LLVM, 1.51x on Qt Base, and 4.38x on OpenCV. A leaf edit gave 1.17x, 2.51x, and 3.35x."
+                "text": "Configure with the native wefti command. In v0.3.1, the warm probe cache gave 2.34x on LLVM, 1.82x on Qt Base, 4.11x on OpenCV. A leaf edit gave 1.95x on LLVM, 2.32x on Qt Base, 1.03x on OpenCV."
               }
             },
             {
@@ -235,7 +235,7 @@
     <header class="guide-head">
       <h1>Why is CMake configure so slow?</h1>
       <p>A slow configure usually comes from the same few causes. Wefti removes some of them and gives you tools to find the rest.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>CMake configure is slow when it repeats compiler checks in every new build tree, evaluates the whole project after a small edit, or regenerates Ninja files that did not change. The native <code>wefti</code> command shares a verified probe cache, replays unchanged directories, and skips unchanged Ninja generation. In v0.3.0, the geometric mean for five large projects was 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>CMake configure is slow when it repeats compiler checks in every new build tree, evaluates the whole project after a small edit, or regenerates Ninja files that did not change. The native <code>wefti</code> command shares a verified probe cache, replays unchanged directories, and skips unchanged Ninja generation. In v0.3.1, the geometric mean for five large projects was 1.47x cold, 2.61x with a warm probe cache, and 2.04x after a leaf edit.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -253,22 +253,22 @@
     </section>
     <section class="guide-section">
       <h2>Speed on LLVM, Qt, OpenCV, DuckDB, and Protobuf</h2>
-      <p>These are the v0.3.0 results against CMake 4.5.1 on an Apple M1. Each number is the speedup of the median time.</p>
+      <p>These are the v0.3.1 results against CMake 4.5.1 on an Apple M1. Each number is the speedup of the median time.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Wefti speedup over CMake 4.5.1 on five large projects">
       <table class="guide-table">
         <caption>Wefti speedup over CMake 4.5.1 on five large projects</caption>
         <thead><tr><th scope="col">Project</th><th scope="col">Cold</th><th scope="col">Warm probe cache</th><th scope="col">Leaf edit</th></tr></thead>
         <tbody>
-        <tr><th scope="row">DuckDB v1.3.2</th><td>1.60x</td><td>2.29x</td><td>5.66x</td></tr>
-        <tr><th scope="row">OpenCV 4.12.0</th><td>1.91x</td><td>4.38x</td><td>3.35x</td></tr>
-        <tr><th scope="row">Protobuf v36.2</th><td>1.09x</td><td>1.88x</td><td>1.90x</td></tr>
-        <tr><th scope="row">Qt Base v6.8.3</th><td>1.15x</td><td>1.51x</td><td>2.51x</td></tr>
-        <tr><th scope="row">LLVM llvmorg-20.1.8</th><td>1.19x</td><td>1.70x</td><td>1.17x</td></tr>
-        <tr><th scope="row">Geometric mean</th><td>1.35x</td><td>2.17x</td><td>2.54x</td></tr>
+        <tr><th scope="row">DuckDB v1.3.2</th><td>1.45x</td><td>2.82x</td><td>5.52x</td></tr>
+        <tr><th scope="row">OpenCV 4.12.0</th><td>1.81x</td><td>4.11x</td><td>1.03x</td></tr>
+        <tr><th scope="row">Protobuf v36.2</th><td>1.00x</td><td>2.45x</td><td>1.36x</td></tr>
+        <tr><th scope="row">Qt Base v6.8.3</th><td>1.56x</td><td>1.82x</td><td>2.32x</td></tr>
+        <tr><th scope="row">LLVM llvmorg-20.1.8</th><td>1.67x</td><td>2.34x</td><td>1.95x</td></tr>
+        <tr><th scope="row">Geometric mean</th><td>1.47x</td><td>2.61x</td><td>2.04x</td></tr>
         </tbody>
       </table>
     </div>
-      <p>Across all 40 workloads, Wefti was faster than CMake, from 1.09x to 39.81x. A synthetic project with 500 targets and a warm cache reached 39.81x. The full tables are on the <a href="./benchmarks.html">benchmarks page</a>.</p>
+      <p>Across all 40 workloads, Wefti was faster than CMake, from 1.00x to 139.07x. A repeat configure of an unchanged 500-target project took 22.9 ms with Wefti and 3,190.3 ms with CMake. The full tables are on the <a href="./benchmarks.html">benchmarks page</a>.</p>
     </section>
     <section class="guide-section" id="how-to">
       <h2>Find and fix the slow part</h2>
@@ -309,7 +309,7 @@ wefti graph -B build --target zlib --reverse</code></pre>
       </details>
       <details class="faq-item">
         <summary>How do I speed up CMake for LLVM, Qt, or OpenCV?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Configure with the native <code>wefti</code> command. In v0.3.0, the warm probe cache gave 1.70x on LLVM, 1.51x on Qt Base, and 4.38x on OpenCV. A leaf edit gave 1.17x, 2.51x, and 3.35x.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Configure with the native <code>wefti</code> command. In v0.3.1, the warm probe cache gave 2.34x on LLVM, 1.82x on Qt Base, 4.11x on OpenCV. A leaf edit gave 1.95x on LLVM, 2.32x on Qt Base, 1.03x on OpenCV.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How do I find which dependencies my CMake project does not use?</summary>

@@ -1015,10 +1015,9 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(len(peers["footprint"]), 3)
 
     def test_omitting_peer_benchmarks_leaves_the_snapshot_without_them(self):
-        result = self.build()
+        self.base["tracks"]["benchmarksAndGates"].pop("peerBenchmarks", None)
+        result = self.build("--base", self.report("base-without-peers.json", self.base))
         self.assertNotIn("peerBenchmarks", result["tracks"]["benchmarksAndGates"])
-        self.assertNotIn("peerBenchmarks", self.live_base["tracks"]["benchmarksAndGates"])
-        builder.validate(self.live_base, self.schema, self.schema)
 
     def test_omitting_peer_benchmarks_keeps_the_peers_of_the_base(self):
         held = self.peer_snapshot()

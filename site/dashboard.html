@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Wefti Compatibility Report: 3-OS CMake 4.5.1 Parity, vcpkg, and Benchmarks</title>
-  <meta name="description" content="Verified Wefti v0.3.0 results against CMake 4.5.1 on macOS, Linux, and Windows: RunCMake parity, vcpkg ports, benchmarks, and soundness checks.">
+  <meta name="description" content="Verified Wefti v0.3.1 results against CMake 4.5.1. Wefti passed 27,952 of 27,953 RunCMake cases on macOS, Linux, and Windows.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/dashboard.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -17,7 +17,7 @@
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Wefti Compatibility Report: 3-OS CMake 4.5.1 Parity, vcpkg, and Benchmarks">
-  <meta property="og:description" content="Verified Wefti v0.3.0 results against CMake 4.5.1 on macOS, Linux, and Windows: RunCMake parity, vcpkg ports, benchmarks, and soundness checks.">
+  <meta property="og:description" content="Verified Wefti v0.3.1 results against CMake 4.5.1. Wefti passed 27,952 of 27,953 RunCMake cases on macOS, Linux, and Windows.">
   <meta property="og:url" content="https://wefti.github.io/wefti/dashboard.html">
   <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta property="og:image:width" content="1200">
@@ -25,7 +25,7 @@
   <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Wefti Compatibility Report: 3-OS CMake 4.5.1 Parity, vcpkg, and Benchmarks">
-  <meta name="twitter:description" content="Verified Wefti v0.3.0 results against CMake 4.5.1 on macOS, Linux, and Windows: RunCMake parity, vcpkg ports, benchmarks, and soundness checks.">
+  <meta name="twitter:description" content="Verified Wefti v0.3.1 results against CMake 4.5.1. Wefti passed 27,952 of 27,953 RunCMake cases on macOS, Linux, and Windows.">
   <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
@@ -40,7 +40,7 @@
           "@type": "Dataset",
           "@id": "https://wefti.github.io/wefti/dashboard.html#dataset",
           "name": "Wefti Compatibility Report: 3-OS CMake 4.5.1 Parity, vcpkg, and Benchmarks",
-          "description": "Compatibility report for wefti 0.3.0. The dataset compares wefti 0.3.0 with CMake 4.5.1 across Tests/RunCMake on macOS, Linux, and Windows, 62 core suites, 35 policy suites, 10 large C++ projects, a 240-repository blind holdout, 64 vcpkg shards, seeded generative fuzzing, and WebAssembly and WASI checks.",
+          "description": "Compatibility report for wefti 0.3.1. The dataset compares wefti 0.3.1 with CMake 4.5.1 across Tests/RunCMake on macOS, Linux, and Windows, 62 core suites, 35 policy suites, 10 large C++ projects, a 240-repository blind holdout, 64 vcpkg shards, seeded generative fuzzing, and WebAssembly and WASI checks. It also includes the release benchmarks and a separate benchmark of peer build tools.",
           "url": "https://wefti.github.io/wefti/dashboard.html",
           "license": [
             "https://spdx.org/licenses/MIT.html",
@@ -57,7 +57,7 @@
               "@type": "DataDownload",
               "encodingFormat": "application/json",
               "contentUrl": "https://wefti.github.io/wefti/data/latest.json",
-              "description": "Verification receipts for wefti 0.3.0"
+              "description": "Verification receipts for wefti 0.3.1"
             }
           ],
           "variableMeasured": [
@@ -70,7 +70,7 @@
             "Configure wall time and peak RSS compared with CMake 4.5.1",
             "Seeded generative fuzzing across 14 targets and WebAssembly and WASI checks"
           ],
-          "dateModified": "2026-12-01"
+          "dateModified": "2026-12-02"
         },
         {
           "@type": "BreadcrumbList",
@@ -99,7 +99,7 @@
               "name": "Does Wefti pass the CMake RunCMake tests?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "In v0.3.0, Wefti passed 27,953 / 27,953 RunCMake cases across 1,099 / 1,099 suites on macOS, Linux, and Windows. The FindPkgConfig suite runs only on POSIX systems."
+                "text": "In v0.3.1, Wefti passed 27,952 / 27,953 RunCMake cases across 1,098 / 1,099 suites on macOS, Linux, and Windows. The XcodeProject/BundlePostBuild-build case failed on the Xcode 16.4 runner."
               }
             },
             {
@@ -107,7 +107,7 @@
               "name": "Is Wefti fully compatible with every CMake project?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Do not assume that. On the sealed holdout, 48 / 74 eligible repositories passed strict L1 parity (64.86%). Run wefti verify on your project before you switch."
+                "text": "Do not assume that. On the sealed holdout, 51 / 74 eligible repositories passed strict L1 parity (68.92%). Run wefti verify on your project before you switch."
               }
             },
             {
@@ -115,7 +115,7 @@
               "name": "Which vcpkg ports did the report check?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "The report inspected 2,621 ports across 64 / 64 shards. All 1,535 / 1,535 ports with an observed CMake configure matched. Ports without an observed CMake configure are not part of that score."
+                "text": "The report inspected 2,621 ports across 64 / 64 shards. All 1,516 / 1,516 ports with an observed CMake configure matched. Ports without an observed CMake configure are not part of that score."
               }
             },
             {
@@ -142,16 +142,78 @@
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to content</a>
-  <svg hidden class="icon-sprite" aria-hidden="true">
+  <svg hidden class="icon-sprite" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
     <symbol id="i-check" viewBox="0 0 20 20"><path d="M4.5 10.5l3.5 3.5 7.5-8"/></symbol>
     <symbol id="i-cross" viewBox="0 0 20 20"><path d="M6 6l8 8M14 6l-8 8"/></symbol>
     <symbol id="i-differs" viewBox="0 0 20 20"><path d="M4 8.5c2-2 4-2 6 0s4 2 6 0M4 12.5c2-2 4-2 6 0s4 2 6 0"/></symbol>
+    <symbol id="i-gap" viewBox="0 0 20 20"><path d="M6 10h8"/></symbol>
     <symbol id="i-unmeasured" viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5" stroke-dasharray="1.5 2.6"/></symbol>
-    <symbol id="i-lock" viewBox="0 0 20 20"><rect x="4" y="9" width="12" height="8" rx="1.5"/><path d="M7 9V6.5a3 3 0 0 1 6 0V9"/></symbol>
-    <symbol id="i-file" viewBox="0 0 20 20"><path d="M5 2.5h6.5L15 6v11.5H5zM11.5 2.5V6H15"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 20 20"><rect x="7" y="7" width="9" height="9" rx="2"/><path d="M13 7V5.5A1.5 1.5 0 0 0 11.5 4h-6A1.5 1.5 0 0 0 4 5.5v6A1.5 1.5 0 0 0 5.5 13H7"/></symbol>
+    <symbol id="i-replay" viewBox="0 0 20 20"><path d="M4 10a6 6 0 1 0 1.8-4.3M4 4v3.5h3.5"/></symbol>
+    <symbol id="i-play" viewBox="0 0 20 20"><path d="M6.5 4.5v11l9-5.5z"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 20 20"><path d="M4 10h12M11 5l5 5-5 5"/></symbol>
+    <symbol id="i-external" viewBox="0 0 20 20"><path d="M8.5 4.5h-3A1.5 1.5 0 0 0 4 6v8.5A1.5 1.5 0 0 0 5.5 16H14a1.5 1.5 0 0 0 1.5-1.5v-3M11.5 4h4.5v4.5M16 4l-7 7"/></symbol>
     <symbol id="i-sun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.5"/><path d="M10 2.5v1.5M10 16v1.5M2.5 10H4M16 10h1.5M4.7 4.7l1 1M14.3 14.3l1 1M4.7 15.3l1-1M14.3 5.7l1-1"/></symbol>
     <symbol id="i-moon" viewBox="0 0 20 20"><path d="M15.5 12.5A6.5 6.5 0 0 1 7.5 4.5a6.5 6.5 0 1 0 8 8z"/></symbol>
     <symbol id="i-github" viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 20 20"><rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2.25"/><path d="M6.25 8.25L8.75 10l-2.5 1.75M10.75 12.25h3"/></symbol>
+    <symbol id="i-powershell" viewBox="0 0 20 20"><path d="M5 4.25h12.25l-2.25 11.5H2.75z"/><path d="M6.75 8l3 2-3.5 2.25M10.25 12.5h2.75"/></symbol>
+    <symbol id="i-explain" viewBox="0 0 20 20"><circle cx="8.75" cy="8.75" r="5"/><path d="M12.5 12.5l4.25 4.25M6.75 8.75h4M8.75 6.75v4"/></symbol>
+    <symbol id="i-route" viewBox="0 0 20 20"><circle cx="5" cy="5" r="1.75"/><circle cx="15" cy="15" r="1.75"/><path d="M5 6.75v1.75A2.5 2.5 0 0 0 7.5 11h5a2.5 2.5 0 0 1 2.5 2.5v-.25"/></symbol>
+    <symbol id="i-find" viewBox="0 0 20 20"><path d="M10 2.75l6.25 3.5v7.5L10 17.25l-6.25-3.5v-7.5z"/><circle cx="10" cy="10" r="2.25"/><path d="M11.6 11.6l1.65 1.65"/></symbol>
+    <symbol id="i-genex" viewBox="0 0 20 20"><path d="M7.25 4.5L3.5 10l3.75 5.5M12.75 4.5L16.5 10l-3.75 5.5M11 6.5L9 13.5"/></symbol>
+    <symbol id="i-list" viewBox="0 0 20 20"><path d="M7.5 5.5h9M7.5 10h9M7.5 14.5h9"/><path d="M3.75 5.5h.01M3.75 10h.01M3.75 14.5h.01" stroke-width="2.4"/></symbol>
+    <symbol id="i-diff" viewBox="0 0 20 20"><rect x="2.75" y="3.75" width="6" height="12.5" rx="1.75"/><rect x="11.25" y="3.75" width="6" height="12.5" rx="1.75"/><path d="M4.75 8.5h2M13.25 8.5h2M14.25 7.5v2M4.75 12.5h2"/></symbol>
+    <symbol id="i-preset" viewBox="0 0 20 20"><path d="M3.5 6h7.25M14.75 6h1.75M3.5 14h1.75M9.25 14h7.25"/><circle cx="12.75" cy="6" r="2"/><circle cx="7.25" cy="14" r="2"/></symbol>
+    <symbol id="i-doctor" viewBox="0 0 20 20"><path d="M2.5 10.5h3.25l2-5 3.5 9 2-4h4.25"/></symbol>
+    <symbol id="i-verify" viewBox="0 0 20 20"><path d="M10 2.75l5.75 2.25v4.5c0 3.5-2.4 6.3-5.75 7.75-3.35-1.45-5.75-4.25-5.75-7.75V5z"/><path d="M7.4 10l1.85 1.85 3.5-3.7"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 20 20"><path d="M2.5 10s2.75-5 7.5-5 7.5 5 7.5 5-2.75 5-7.5 5-7.5-5-7.5-5z"/><circle cx="10" cy="10" r="2.25"/></symbol>
+    <symbol id="i-lsp" viewBox="0 0 20 20"><path d="M7 4c-1.5 0-2 .75-2 2v1.75c0 1-.5 1.6-1.5 2.25 1 .65 1.5 1.25 1.5 2.25V14c0 1.25.5 2 2 2M13 4c1.5 0 2 .75 2 2v1.75c0 1 .5 1.6 1.5 2.25-1 .65-1.5 1.25-1.5 2.25V14c0 1.25-.5 2-2 2M10 7.25v5.5"/></symbol>
+    <symbol id="i-flame" viewBox="0 0 20 20"><path d="M10 17c-3 0-5-2-5-4.75 0-2.75 2-4 2.75-6.75 1.5 1 2.25 2.5 2.25 4 1-.6 1.5-1.6 1.6-3 2 1.5 3.4 3.5 3.4 5.75C15 15 13 17 10 17z"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 20 20"><path d="M5 17V3.5M5 4.25h9.25l-2 3 2 3H5"/></symbol>
+    <symbol id="i-wand" viewBox="0 0 20 20"><path d="M3.75 16.25l8.5-8.5M10.75 6.25l3 3"/><path d="M14.75 2.75v2.5M13.5 4h2.5M16.5 9v2M15.5 10h2M7.5 3v1.5M6.75 3.75h1.5"/></symbol>
+    <symbol id="i-align" viewBox="0 0 20 20"><path d="M3.5 5h13M6.5 8.5h10M6.5 12h7M3.5 15.5h13"/></symbol>
+    <symbol id="i-graph" viewBox="0 0 20 20"><circle cx="10" cy="4.75" r="2"/><circle cx="4.75" cy="15.25" r="2"/><circle cx="15.25" cy="15.25" r="2"/><path d="M8.9 6.5L5.85 13.5M11.1 6.5l3.05 7M6.75 15.25h6.5"/></symbol>
+    <symbol id="i-unused" viewBox="0 0 20 20"><rect x="3.25" y="3.25" width="13.5" height="13.5" rx="3"/><path d="M7 10h6" stroke-dasharray="1.6 2"/></symbol>
+    <symbol id="i-cache" viewBox="0 0 20 20"><ellipse cx="10" cy="5.25" rx="6" ry="2.25"/><path d="M4 5.25v9.5c0 1.25 2.7 2.25 6 2.25s6-1 6-2.25v-9.5M4 10c0 1.25 2.7 2.25 6 2.25s6-1 6-2.25"/></symbol>
+    <symbol id="i-shim" viewBox="0 0 20 20"><path d="M8.5 11.5l3-3M7.25 8.75L5.5 10.5a2.65 2.65 0 0 0 3.75 3.75l1.75-1.75M12.75 11.25l1.75-1.75a2.65 2.65 0 0 0-3.75-3.75L9 7.5"/></symbol>
+    <symbol id="i-update" viewBox="0 0 20 20"><path d="M10 3.25v9M6.5 8.75L10 12.25l3.5-3.5M3.75 13.75v1.5c0 .85.65 1.5 1.5 1.5h9.5c.85 0 1.5-.65 1.5-1.5v-1.5"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 20 20"><path d="M11.25 2.5L4.5 11h5l-1 6.5L15.5 9h-5z"/></symbol>
+    <symbol id="i-skip" viewBox="0 0 20 20"><path d="M4.5 5l5.25 5-5.25 5M10.25 5l5.25 5-5.25 5"/></symbol>
+    <symbol id="i-hash" viewBox="0 0 20 20"><path d="M8.25 3.5l-1.5 13M13.75 3.5l-1.5 13M4.25 7.5h12.5M3.25 12.5h12.5"/></symbol>
+    <symbol id="i-lanes" viewBox="0 0 20 20"><path d="M3 5.5h8.5M3 10h12M3 14.5h5.5"/><path d="M14.5 4l1.5 1.5-1.5 1.5M17.5 8.5L19 10l-1.5 1.5M11.5 13l1.5 1.5-1.5 1.5" stroke-width="1.35"/></symbol>
+    <symbol id="i-journal" viewBox="0 0 20 20"><path d="M5 3.5h9a1.25 1.25 0 0 1 1.25 1.25V16.5H6.5A1.5 1.5 0 0 1 5 15zM5 15a1.5 1.5 0 0 1 1.5-1.5h8.75M8.25 6.75h4M8.25 9.5h2.5"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 20 20"><path d="M10 3l7 3.75-7 3.75-7-3.75z"/><path d="M3 10.25L10 14l7-3.75M3 13.5l7 3.75 7-3.75"/></symbol>
+    <symbol id="i-cube" viewBox="0 0 20 20"><path d="M10 2.75l6.5 3.75v7L10 17.25 3.5 13.5v-7z"/><path d="M3.5 6.5L10 10.25 16.5 6.5M10 10.25v7"/></symbol>
+    <symbol id="i-module" viewBox="0 0 20 20"><path d="M5.75 3.25h6l3.5 3.5v10H5.75z"/><path d="M11.75 3.25v3.5h3.5M8.25 10.25h4.5M8.25 13.25h4.5"/></symbol>
+    <symbol id="i-memory" viewBox="0 0 20 20"><rect x="5" y="5" width="10" height="10" rx="1.75"/><path d="M8 2.5V5M12 2.5V5M8 15v2.5M12 15v2.5M2.5 8H5M2.5 12H5M15 8h2.5M15 12h2.5"/><rect x="8" y="8" width="4" height="4" rx=".75"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M10 6v4.25l2.75 1.5"/></symbol>
+    <symbol id="i-target" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><circle cx="10" cy="10" r="3.5"/><path d="M10 10h.01" stroke-width="2.6"/></symbol>
+    <symbol id="i-dice" viewBox="0 0 20 20"><rect x="3.25" y="3.25" width="13.5" height="13.5" rx="3"/><path d="M7 7h.01M13 13h.01M10 10h.01M13 7h.01M7 13h.01" stroke-width="2.4"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 20 20"><rect x="3.25" y="3.25" width="5.5" height="5.5" rx="1.25"/><rect x="11.25" y="3.25" width="5.5" height="5.5" rx="1.25"/><rect x="3.25" y="11.25" width="5.5" height="5.5" rx="1.25"/><rect x="11.25" y="11.25" width="5.5" height="5.5" rx="1.25"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 20 20"><rect x="4.5" y="8.75" width="11" height="8.25" rx="2"/><path d="M7 8.75V6.5a3 3 0 0 1 6 0v2.25M10 12v1.75"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 20 20"><path d="M10 17.25v-5M6 12.25h8l-1.5-2.5V5.25h1V3h-7v2.25h1v4.5z"/></symbol>
+    <symbol id="i-json" viewBox="0 0 20 20"><path d="M7.5 3.75c-1.6 0-2 .8-2 2v1.75c0 1-.6 1.85-1.75 2.5 1.15.65 1.75 1.5 1.75 2.5v1.75c0 1.2.4 2 2 2M12.5 3.75c1.6 0 2 .8 2 2v1.75c0 1 .6 1.85 1.75 2.5-1.15.65-1.75 1.5-1.75 2.5v1.75c0 1.2-.4 2-2 2"/></symbol>
+    <symbol id="i-apple" viewBox="0 0 20 20"><path d="M12.4 3c-.1 1.15-.95 2.15-2.05 2.3.1-1.15.95-2.15 2.05-2.3zM10 6.6c.9 0 1.6-.6 2.65-.6 1 0 1.95.55 2.55 1.45-2.15 1.25-1.75 4.4.4 5.25-.5 1.45-1.65 3.3-2.8 3.3-.9 0-1.2-.55-2.4-.55s-1.55.55-2.45.55C6.6 16 4.5 12.9 4.5 10.15c0-2.35 1.55-3.75 3.05-3.75 1 0 1.7.2 2.45.2z"/></symbol>
+    <symbol id="i-linux" viewBox="0 0 20 20"><path d="M10 2.75c-1.9 0-3 1.55-3 3.5 0 1.25-.5 2.1-1.3 3.2C4.8 10.65 4 12.2 4 13.9c0 .85.45 1.35 1.25 1.55M10 2.75c1.9 0 3 1.55 3 3.5 0 1.25.5 2.1 1.3 3.2.9 1.2 1.7 2.75 1.7 4.45 0 .85-.45 1.35-1.25 1.55M6.5 17.25c1-.75 2.2-1.1 3.5-1.1s2.5.35 3.5 1.1M9 8.25l1 .7 1-.7"/><path d="M8.6 6.1h.01M11.4 6.1h.01" stroke-width="2.2"/></symbol>
+    <symbol id="i-windows" viewBox="0 0 20 20"><path d="M3.25 5l5.75-.85v5.35H3.25zM10.75 3.9l6-.9v6.5h-6zM3.25 10.5H9v5.35l-5.75-.85zM10.75 10.5h6V17l-6-.9z"/></symbol>
+    <symbol id="i-brew" viewBox="0 0 20 20"><path d="M4.75 8h8.5v6.5A2.5 2.5 0 0 1 10.75 17H7.25a2.5 2.5 0 0 1-2.5-2.5zM13.25 9.5h1.25a1.75 1.75 0 0 1 0 3.5h-1.25M7 5.75c0-1 .75-1.5 1.5-1.5M10 5.25c0-1.25.75-1.75 1.5-1.75"/></symbol>
+    <symbol id="i-bucket" viewBox="0 0 20 20"><path d="M4.25 7.75h11.5l-1.35 8.1a1.5 1.5 0 0 1-1.5 1.25H7.1a1.5 1.5 0 0 1-1.5-1.25zM6.5 7.75a3.5 3.5 0 0 1 7 0"/></symbol>
+    <symbol id="i-package" viewBox="0 0 20 20"><path d="M10 2.75l6.5 3.5v7.5L10 17.25l-6.5-3.5v-7.5z"/><path d="M3.5 6.25L10 9.75l6.5-3.5M10 9.75v7.5M6.75 4.5l6.5 3.5"/></symbol>
+    <symbol id="i-python" viewBox="0 0 20 20"><path d="M10 2.75c-2.75 0-3 1.25-3 2.5V7h3.25M7 7H5.25C3.9 7 3 8.1 3 10s.9 3 2.25 3H6.5M10 17.25c2.75 0 3-1.25 3-2.5V13H9.75M13 13h1.75C16.1 13 17 11.9 17 10s-.9-3-2.25-3H13.5M7 7v2.5c0 1.1.75 1.5 2 1.5h2c1.25 0 2 .6 2 1.75V13"/><path d="M8.75 4.75h.01M11.25 15.25h.01" stroke-width="2"/></symbol>
+    <symbol id="i-crate" viewBox="0 0 20 20"><path d="M5.5 6.25L7 3.75h6l1.5 2.5"/><rect x="3.25" y="6.25" width="13.5" height="10" rx="1.75"/><path d="M3.25 9.75h13.5M8.25 9.75v2.5h3.5v-2.5"/></symbol>
+    <symbol id="i-action" viewBox="0 0 20 20"><circle cx="10" cy="10" r="7"/><path d="M8.5 7.25v5.5l4.25-2.75z"/></symbol>
+    <symbol id="i-commit" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3"/><path d="M2.75 10H7M13 10h4.25"/></symbol>
+    <symbol id="i-container" viewBox="0 0 20 20"><path d="M2.75 10.5h14.5v2.75A3.75 3.75 0 0 1 13.5 17h-7a3.75 3.75 0 0 1-3.75-3.75z"/><path d="M5.25 10.5V8h3v2.5M8.25 10.5V8h3v2.5M8.25 8V5.5h3V8M11.25 10.5V8h3v2.5"/></symbol>
+    <symbol id="i-nix" viewBox="0 0 20 20"><path d="M10 2.5v15M3.5 6.25l13 7.5M3.5 13.75l13-7.5M8.25 3.5L10 5.25l1.75-1.75M8.25 16.5L10 14.75l1.75 1.75"/></symbol>
+    <symbol id="i-editor" viewBox="0 0 20 20"><rect x="2.75" y="3.75" width="14.5" height="12.5" rx="2.25"/><path d="M2.75 7.25h14.5M8 10l-2 1.75 2 1.75M12 10l2 1.75-2 1.75"/></symbol>
+    <symbol id="i-vscode" viewBox="0 0 20 20"><path d="M13.75 3L17 4.5v11L13.75 17 6 10.75 3.5 12.6 2.75 12V8l.75-.6L6 9.25zM13.75 3v14M6 9.25l7.75 1.5M6 10.75l7.75-1.5"/></symbol>
+    <symbol id="i-zed" viewBox="0 0 20 20"><rect x="2.75" y="2.75" width="14.5" height="14.5" rx="3"/><path d="M6.5 6.75h7l-7 6.5h7"/></symbol>
+    <symbol id="i-neovim" viewBox="0 0 20 20"><path d="M4.75 15.75V4.75l10.5 10.5v-11"/><path d="M4.75 4.75L3 6.5v8l1.75 1.25M15.25 15.25l1.75-1.75v-8l-1.75-1.25"/></symbol>
+    <symbol id="i-source" viewBox="0 0 20 20"><circle cx="5.5" cy="4.75" r="1.75"/><circle cx="5.5" cy="15.25" r="1.75"/><circle cx="14.5" cy="7.25" r="1.75"/><path d="M5.5 6.5v7M14.5 9c0 3-4 3-8.25 5"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 20 20"><path d="M10 2.75c.6 3.6 2.15 5.15 5.75 5.75-3.6.6-5.15 2.15-5.75 5.75-.6-3.6-2.15-5.15-5.75-5.75 3.6-.6 5.15-2.15 5.75-5.75zM15.25 13.5c.25 1.4.85 2 2.25 2.25-1.4.25-2 .85-2.25 2.25-.25-1.4-.85-2-2.25-2.25 1.4-.25 2-.85 2.25-2.25z"/></symbol>
+    <symbol id="i-weave" viewBox="0 0 20 20"><path d="M3 6.5h3.25M8.75 6.5h8.25M3 13.5h8.25M13.75 13.5H17M6.5 3v8.25M6.5 13.75V17M13.5 3v3.25M13.5 8.75V17"/></symbol>
+    <symbol id="i-file" viewBox="0 0 20 20"><path d="M5 2.5h6.5L15 6v11.5H5zM11.5 2.5V6H15"/></symbol>
   </svg>
 
   <div class="scroll-progress" aria-hidden="true"></div>
@@ -185,8 +247,9 @@
       <div class="report-main">
         <header class="report-head">
           <h1>Compatibility report</h1>
+          <figure class="weaver weaver--verified report-bird" aria-hidden="true" style="--wd:-1s" data-weaver-react><span class="weaver-body"><img class="mark-dark" src="./assets/mascots/weaver-verified-dark.png" alt="" width="512" height="439" decoding="async"><img class="mark-light" src="./assets/mascots/weaver-verified-light.png" alt="" width="512" height="439" decoding="async"></span><svg class="weaver-fx" viewBox="0 0 512 439" aria-hidden="true"><circle class="wfx-ring" cx="370" cy="244" r="62"/><circle class="wfx-ring" cx="370" cy="244" r="62" style="--d:1.4s"/><g transform="translate(472 128)"><path class="wfx-spark" style="--d:0.6s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g></svg></figure>
           <div class="report-meta">
-            <span id="report-meta">v0.3.0 · commit a39be3aecae6 · CMake 4.5.1 · 2026-12-01</span>
+            <span id="report-meta">v0.3.1 · commit 91a623cf29b4 · CMake 4.5.1 · 2026-12-02</span>
             <a class="report-json-link" href="./data/latest.json"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg><span>latest.json</span></a>
           </div>
           <nav class="jump-nav jump-nav-left" aria-label="Jump to section">
@@ -207,20 +270,20 @@
         <div id="report" data-test="report-body">
           <section id="summary" class="report-section">
             <h2>Release scorecard</h2>
-            <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti v0.3.0 compared with CMake 4.5.1">
+            <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti v0.3.1 compared with CMake 4.5.1">
               <table class="guide-table">
-                <caption>wefti v0.3.0 compared with CMake 4.5.1</caption>
+                <caption>wefti v0.3.1 compared with CMake 4.5.1</caption>
                 <thead><tr><th scope="col">Track</th><th scope="col">Verified result</th></tr></thead>
                 <tbody>
-                  <tr id="runcmake"><th scope="row">Tests/RunCMake</th><td>27,953 / 27,953 cases (100.00%) across 1,099 / 1,099 suites.</td></tr>
+                  <tr id="runcmake"><th scope="row">Tests/RunCMake</th><td>27,952 / 27,953 cases (99.996%) across 1,098 / 1,099 suites.</td></tr>
                   <tr id="core"><th scope="row">Core suites and policies</th><td>62 / 62 core suites (10,695 / 10,695 cases). 35 / 35 policy suites (1,208 / 1,208 cases) from CMP0066 to CMP0226.</td></tr>
                   <tr><th scope="row">Black-box scenarios</th><td>20 / 20 independent scenarios with 679 / 679 checks.</td></tr>
                   <tr id="projects"><th scope="row">Large C++ projects</th><td>10 / 10 passed strict L1 configure parity and L2 Ninja dry-run parity. duckdb, opencv, vtk, qtbase, llvm-project, pytorch, kcoreaddons, boost, rclcpp, blender.</td></tr>
-                  <tr id="vcpkg"><th scope="row">vcpkg</th><td>64 / 64 shards and 2,621 ports inspected. 1,535 / 1,535 ports with an observed CMake configure matched (100.00%, 0 mismatches). wefti completed 1,834 installs. CMake completed 1,827. Of the other ports, 436 installed without an observed CMake configure, and 650 failed with CMake before configure.</td></tr>
-                  <tr id="holdout"><th scope="row">Sealed holdout</th><td>74 / 75 eligible repositories out of 240 sealed repositories configured cleanly (98.67%). 48 / 74 had strict L1 parity (64.86%, up from 55.00% in v0.2.2).</td></tr>
-                  <tr id="speed"><th scope="row">Benchmarks</th><td>40 / 40 measured workloads ran faster (1.09x to 39.81x). Large-project geometric means were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit.</td></tr>
-                  <tr id="gates"><th scope="row">Soundness and fuzzing</th><td>14,000,000 seeded fuzz inputs across 14 formats, 0 failures. 1,000 / 1,000 differential fuzz cases. 16 / 16 probe cache checks, and 20 / 20 mutation replay checks.</td></tr>
-                  <tr><th scope="row">Platform and tool checks</th><td>6 / 6 WebAssembly and WASI checks, 2 / 2 Conan scenarios, and 6 / 6 completed CI runs.</td></tr>
+                  <tr id="vcpkg"><th scope="row">vcpkg</th><td>64 / 64 shards and 2,621 ports inspected. 1,516 / 1,516 ports with an observed CMake configure matched (100.00%, 0 mismatches). wefti completed 1,819 installs. CMake completed 1,810. Of the other ports, 435 installed without an observed CMake configure, and 670 failed with CMake before configure.</td></tr>
+                  <tr id="holdout"><th scope="row">Sealed holdout</th><td>72 / 75 eligible repositories out of 240 sealed repositories configured cleanly (96.0%). 51 / 74 had strict L1 parity (68.92%, up from 64.86% in v0.3.0).</td></tr>
+                  <tr id="speed"><th scope="row">Benchmarks</th><td>40 / 40 measured workloads ran faster (1.00x to 139.07x). Large-project geometric means were 1.47x cold, 2.61x with a warm probe cache, and 2.04x after a leaf edit.</td></tr>
+                  <tr id="gates"><th scope="row">Soundness and fuzzing</th><td>14,000,000 seeded fuzz inputs across 14 formats, 0 failures. 1,000 / 1,000 differential fuzz cases, 0 mismatches and 0 oracle errors. 16 / 16 probe cache checks, 20 / 20 mutation replay checks, and 1 / 1 determinism check.</td></tr>
+                  <tr><th scope="row">Platform and tool checks</th><td>6 / 6 WebAssembly and WASI checks, 2 / 2 Conan scenarios, 6 / 6 CI and corpus smoke jobs, and 0 differences on the silent PATH swap.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -230,31 +293,31 @@
                 <caption>Tests/RunCMake platform results</caption>
                 <thead><tr><th scope="col">Platform</th><th scope="col">Suites passed</th><th scope="col">Cases passed</th><th scope="col">Pass rate</th></tr></thead>
                 <tbody>
-                  <tr><th scope="row">macOS arm64</th><td>371 / 371</td><td>9,706 / 9,706</td><td>100.00%</td></tr>
+                  <tr><th scope="row">macOS arm64</th><td>370 / 371</td><td>9,705 / 9,706</td><td>99.99%</td></tr>
                   <tr><th scope="row">Linux x86_64</th><td>362 / 362</td><td>9,373 / 9,373</td><td>100.00%</td></tr>
                   <tr><th scope="row">Windows x86_64</th><td>366 / 366</td><td>8,874 / 8,874</td><td>100.00%</td></tr>
-                  <tr><th scope="row">Total</th><td>1,099 / 1,099</td><td>27,953 / 27,953</td><td>100.00%</td></tr>
+                  <tr><th scope="row">Total</th><td>1,098 / 1,099</td><td>27,952 / 27,953</td><td>99.996%</td></tr>
                 </tbody>
               </table>
             </div>
-            <p>Windows ran across six shards. The <code>FindPkgConfig</code> suite runs only on POSIX systems.</p>
+            <p>Windows ran across six shards. The <code>FindPkgConfig</code> suite runs only on POSIX systems. The <code>XcodeProject/BundlePostBuild-build</code> case failed on the Xcode 16.4 runner.</p>
             <p><a href="./benchmarks.html">See all benchmark results and the test method</a>.</p>
           </section>
         </div>
         <div class="guide">
     <section class="guide-section" id="tracks-summary">
-      <h2>Six verified tracks in v0.3.0</h2>
-      <p>All comparisons use CMake 4.5.1 and the frozen Wefti commit <code>a39be3aecae6</code>, recorded on 2026-12-01.</p>
+      <h2>Six verified tracks in v0.3.1</h2>
+      <p>All comparisons use CMake 4.5.1 and the frozen Wefti commit <code>91a623cf29b4</code>, recorded on 2026-12-02.</p>
       <h3>Upstream RunCMake on three operating systems</h3>
-      <p>Wefti passed 27,953 / 27,953 cases across 1,099 / 1,099 suites on macOS arm64, Linux x86_64, and Windows x86_64. RunCMake is the test suite that CMake uses to check its own commands and output.</p>
+      <p>Wefti passed 27,952 / 27,953 cases across 1,098 / 1,099 suites on macOS arm64, Linux x86_64, and Windows x86_64. RunCMake is the test suite that CMake uses to check its own commands and output.</p>
       <h3>Large C++ projects</h3>
       <p>10 / 10 large projects passed strict L1 and L2 parity. L1 compares configure output. L2 compares the commands from a Ninja dry run, which lists build commands without a build.</p>
       <h3>vcpkg ports</h3>
-      <p>All 1,535 / 1,535 ports with an observed CMake configure matched. The run covered 64 shards and inspected 2,621 ports.</p>
+      <p>All 1,516 / 1,516 ports with an observed CMake configure matched. The run covered 64 shards and inspected 2,621 ports.</p>
       <h3>Sealed holdout</h3>
-      <p>The holdout is a set of repositories that developers do not inspect. 48 / 74 eligible repositories passed strict L1 parity (64.86%). The other 26 had differences.</p>
+      <p>The holdout is a set of repositories that developers do not inspect. 51 / 74 eligible repositories passed strict L1 parity (68.92%). The other 23 had differences.</p>
       <h3>Benchmarks</h3>
-      <p>Wefti was faster in 40 / 40 workloads, from 1.09x to 39.81x. The <a href="./benchmarks.html">benchmark report</a> lists each workload.</p>
+      <p>Wefti was faster in 40 / 40 workloads, from 1.00x to 139.07x. The <a href="./benchmarks.html">benchmark report</a> lists each workload and the separate peer results.</p>
       <h3>Fuzz and WebAssembly checks</h3>
       <p>14,000,000 seeded random inputs produced 0 failures. 6 / 6 WebAssembly and WASI (WebAssembly System Interface) checks passed.</p>
     </section>
@@ -264,15 +327,15 @@
       <div class="faq-list">
       <details class="faq-item">
         <summary>Does Wefti pass the CMake RunCMake tests?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>In v0.3.0, Wefti passed 27,953 / 27,953 RunCMake cases across 1,099 / 1,099 suites on macOS, Linux, and Windows. The <code>FindPkgConfig</code> suite runs only on POSIX systems.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>In v0.3.1, Wefti passed 27,952 / 27,953 RunCMake cases across 1,098 / 1,099 suites on macOS, Linux, and Windows. The <code>XcodeProject/BundlePostBuild-build</code> case failed on the Xcode 16.4 runner.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Is Wefti fully compatible with every CMake project?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Do not assume that. On the sealed holdout, 48 / 74 eligible repositories passed strict L1 parity (64.86%). Run <code>wefti verify</code> on your project before you switch.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Do not assume that. On the sealed holdout, 51 / 74 eligible repositories passed strict L1 parity (68.92%). Run <code>wefti verify</code> on your project before you switch.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Which vcpkg ports did the report check?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>The report inspected 2,621 ports across 64 / 64 shards. All 1,535 / 1,535 ports with an observed CMake configure matched. Ports without an observed CMake configure are not part of that score.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>The report inspected 2,621 ports across 64 / 64 shards. All 1,516 / 1,516 ports with an observed CMake configure matched. Ports without an observed CMake configure are not part of that score.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Where can I download the raw compatibility data?</summary>

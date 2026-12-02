@@ -1,6 +1,6 @@
 /* wefti playground workbench controller. Preserves WeftiWasmAdapter contract. MIT OR Apache-2.0. */
 
-import { copyWithFeedback, escapeHtml, initRovingGroup } from "./app.js";
+import { copyWithFeedback, escapeHtml, initRovingGroup, pageLoaderDone, pageLoaderStart, weaveLoaderHtml } from "./app.js";
 import { prefersReducedMotion } from "./motion.js";
 import { PLAYGROUND_EXAMPLES, WeftiWasmAdapter } from "./wasm-adapter.js";
 
@@ -745,7 +745,7 @@ function renderInspector(fade = false) {
     requestAnimationFrame(() => els.body.classList.remove("is-fading"));
   }
   if (state.loadingWasm) {
-    els.body.innerHTML = '<div class="loading-state" data-test="wasm-loading"><span class="dim">Loading the WebAssembly runtime.</span></div>';
+    els.body.innerHTML = `<div class="loading-state" data-test="wasm-loading"><figure class="weaver weaver--coding loading-bird" aria-hidden="true"><span class="weaver-body"><img class="mark-dark" src="./assets/mascots/weaver-coding-dark.png" alt="" width="512" height="389"><img class="mark-light" src="./assets/mascots/weaver-coding-light.png" alt="" width="512" height="389"></span></figure>${weaveLoaderHtml("Loading the WebAssembly runtime", "wefti_wasm.wasm · runs locally in your browser")}</div>`;
     return;
   }
   if (state.runtimeError) {
@@ -1129,10 +1129,12 @@ async function init() {
   initSplit();
 
   state.loadingWasm = true;
+  pageLoaderStart();
   updateModeBadge("loading");
   renderInspector(false);
   const info = await ensureWasmLoaded();
   state.loadingWasm = false;
+  pageLoaderDone();
   updateModeBadge(info.mode);
   els.modeBadge.title = adapter.loadReason;
   if (info.mode !== "wasm") {

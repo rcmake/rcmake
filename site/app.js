@@ -1,6 +1,6 @@
 /* wefti shared site helpers. Plain ES module, importable in Node. MIT OR Apache-2.0. */
 
-import { countUpScan, initWeaverMotion } from "./motion.js";
+import { countUpScan, initWeaverMotion, initWeaverReact } from "./motion.js";
 
 const STATUSES = ["pass", "partial", "fail", "pending"];
 const ICON_BY_STATUS = { pass: "i-check", partial: "i-differs", fail: "i-cross", pending: "i-unmeasured" };
@@ -81,10 +81,67 @@ export function statusHtml(status, text) {
   return `<span class="st st-${s}" data-status="${s}"><svg class="i" aria-hidden="true"><use href="#${ICON_BY_STATUS[s]}"/></svg><span>${escapeHtml(text || s)}</span></span>`;
 }
 
+let loaderCount = 0;
+let loaderTimer = null;
+
+function ensurePageLoader(doc = typeof document !== "undefined" ? document : null) {
+  if (!doc?.body) return null;
+  let el = doc.querySelector(".page-loader");
+  if (!el) {
+    el = doc.createElement("div");
+    el.className = "page-loader";
+    el.setAttribute("aria-hidden", "true");
+    doc.body.prepend(el);
+  }
+  return el;
+}
+
+export function pageLoaderStart(doc = typeof document !== "undefined" ? document : null) {
+  const el = ensurePageLoader(doc);
+  if (!el) return;
+  loaderCount += 1;
+  clearTimeout(loaderTimer);
+  el.classList.remove("is-finishing");
+  el.classList.add("is-active");
+}
+
+export function pageLoaderDone(doc = typeof document !== "undefined" ? document : null) {
+  const el = ensurePageLoader(doc);
+  if (!el) return;
+  loaderCount = Math.max(0, loaderCount - 1);
+  if (loaderCount > 0) return;
+  el.classList.add("is-finishing");
+  clearTimeout(loaderTimer);
+  loaderTimer = setTimeout(() => {
+    if (loaderCount === 0) el.classList.remove("is-active", "is-finishing");
+  }, 300);
+}
+
+export function weaveLoaderHtml(label = "Loading", sub = "") {
+  return `<div class="weave-loader" role="status" aria-live="polite"><svg class="weave-loader-svg" viewBox="0 0 44 44" aria-hidden="true"><line class="wl-thread is-a" x1="8" y1="15" x2="36" y2="15"/><line class="wl-thread is-b" x1="8" y1="29" x2="36" y2="29"/><line class="wl-thread is-c" x1="15" y1="8" x2="15" y2="36"/><line class="wl-thread is-d" x1="29" y1="8" x2="29" y2="36"/><circle class="wl-node n1" cx="15" cy="15" r="2.2"/><circle class="wl-node n2" cx="29" cy="15" r="2.2"/><circle class="wl-node n3" cx="29" cy="29" r="2.2"/><circle class="wl-node n4" cx="15" cy="29" r="2.2"/></svg><span class="weave-loader-label">${escapeHtml(label)}</span>${sub ? `<span class="weave-loader-sub">${escapeHtml(sub)}</span>` : ""}</div>`;
+}
+
 export async function loadLatestData(url = "./data/latest.json") {
-  const res = await fetch(url, { cache: "no-cache" });
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
-  return res.json();
+  pageLoaderStart();
+  try {
+    const res = await fetch(url, { cache: "no-cache" });
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+    return await res.json();
+  } finally {
+    pageLoaderDone();
+  }
+}
+
+export async function loadBenchmarkData(version) {
+  if (!version || typeof fetch !== "function") return null;
+  const release = String(version).replace(/^v/, "");
+  try {
+    const response = await fetch(`./data/benchmarks-${encodeURIComponent(release)}.json`, { cache: "no-cache" });
+    const data = response.ok ? await response.json() : null;
+    return Array.isArray(data?.benchEval) ? data : null;
+  } catch {
+    return null;
+  }
 }
 
 export function initThemeToggle(doc = document) {
@@ -439,6 +496,41 @@ export function snapshotMeta(data) {
   return parts.join(" \u00b7 ");
 }
 
+/* Tab groups marked data-tabset. Every panel stays visible without JS. A URL hash that names a panel opens it. */
+export function initTabsets(doc = typeof document !== "undefined" ? document : null) {
+  if (!doc?.querySelectorAll) return;
+  doc.querySelectorAll("[data-tabset]").forEach((list) => {
+    const tabs = Array.from(list.querySelectorAll("[data-tab]"));
+    const panel = (id) => doc.getElementById(id);
+    const pick = (tab, focus = false) => {
+      tabs.forEach((t) => {
+        const on = t === tab;
+        t.setAttribute("aria-selected", String(on));
+        t.tabIndex = on ? 0 : -1;
+        const p = panel(t.getAttribute("aria-controls"));
+        if (p) p.classList.toggle("is-active", on);
+      });
+      if (focus) tab.focus();
+      const scope = list.closest("section");
+      const bird = scope?.querySelector?.(".weaver");
+      if (bird && !(typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)) {
+        bird.classList.remove("is-hop");
+        void bird.offsetWidth;
+        bird.classList.add("is-hop");
+      }
+    };
+    initRovingGroup(list, "[data-tab]", (t) => pick(t));
+    list.classList.add("tabs-ready");
+    const fromHash = () => {
+      const id = typeof location !== "undefined" ? decodeURIComponent(location.hash.slice(1)) : "";
+      const hit = tabs.find((t) => t.getAttribute("aria-controls") === id);
+      if (hit) pick(hit);
+    };
+    fromHash();
+    if (typeof window !== "undefined") window.addEventListener("hashchange", fromHash);
+  });
+}
+
 if (typeof document !== "undefined") {
   initThemeToggle(document);
   initTopbarScroll(document);
@@ -446,4 +538,6 @@ if (typeof document !== "undefined") {
   initSegPills(document);
   countUpScan(document);
   initWeaverMotion(document);
+  initWeaverReact(document);
+  initTabsets(document);
 }

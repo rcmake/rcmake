@@ -6,8 +6,8 @@
   <title>CMake Linter and Formatter in Rust: wefti lint --fix, wefti fmt, and wefti unused</title>
   <meta name="description" content="Format and lint CMake with one Rust binary. wefti fmt verifies the syntax tree before it writes, and wefti lint --fix fixes findings of 12 rules.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/cmake-linter-formatter.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "CMake Linter and Formatter in Rust: wefti lint --fix, wefti fmt, and wefti unused",
           "description": "Format and lint CMake with one Rust binary. wefti fmt verifies the syntax tree before it writes, and wefti lint --fix fixes findings of 12 rules.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-linter-formatter.html",
           "author": {
@@ -296,7 +296,7 @@ old-policy = &quot;note&quot;</code></pre>
       <p><code>wefti lint</code> checks <code>CMakeLists.txt</code> and <code>*.cmake</code> files against 12 built-in rules. Nine rules are warnings and three are notes by default. Ten rules have an automatic fix. Run <code>wefti lint --list-rules</code> to print the rules with their default severities.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti lint rules">
       <table class="guide-table">
-        <caption>The 12 wefti lint rules in version 0.3.0</caption>
+        <caption>The 12 wefti lint rules in version 0.3.1</caption>
         <thead><tr><th scope="col">Rule ID</th><th scope="col">Default severity</th><th scope="col">What it finds</th><th scope="col">Automatic fix</th></tr></thead>
         <tbody>
         <tr><th scope="row"><code>undefined-variable</code></th><td>warning</td><td>A variable reference that is unset or probably misspelled</td><td>unsafe: rename to the close match</td></tr>
@@ -375,7 +375,7 @@ wefti unused -B build --sarif &gt; wefti-unused.sarif</code></pre>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti, cmakelang, and gersemi features">
       <table class="guide-table">
         <caption>CMake formatter and linter features</caption>
-        <thead><tr><th scope="col">Feature</th><th scope="col">wefti 0.3.0</th><th scope="col">cmake-format and cmake-lint (cmakelang)</th><th scope="col">gersemi</th></tr></thead>
+        <thead><tr><th scope="col">Feature</th><th scope="col">wefti 0.3.1</th><th scope="col">cmake-format and cmake-lint (cmakelang)</th><th scope="col">gersemi</th></tr></thead>
         <tbody>
         <tr><th scope="row">Implementation</th><td>Rust, one native binary</td><td>Python package</td><td>Python package</td></tr>
         <tr><th scope="row">Install</th><td>Release archive, Homebrew, Scoop, Nix, or WinGet (once accepted in winget-pkgs)</td><td><code>pip install cmakelang</code></td><td><code>pip install gersemi</code></td></tr>
@@ -408,8 +408,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install wefti
         run: |
-          curl -fsSLO https://raw.githubusercontent.com/wefti/wefti/v0.3.0/scripts/install.sh
-          bash install.sh --version 0.3.0
+          curl -fsSLO https://raw.githubusercontent.com/wefti/wefti/v0.3.1/scripts/install.sh
+          bash install.sh --version 0.3.1
           echo &quot;$HOME/.local/bin&quot; &gt;&gt; &quot;$GITHUB_PATH&quot;
       - name: Lint listfiles
         run: wefti lint --deny-warnings --sarif &gt; wefti-lint.sarif

@@ -23,7 +23,12 @@ if [[ -n "${HOME:-}" ]]; then
 fi
 export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }${remap_flags[*]}"
 
-cargo build --locked -p wefti-wasm --target wasm32-wasip1 --profile wasm-release --no-default-features
+wasm_size_overrides=()
+for pkg in bstr hashbrown indexmap memchr sha2 wefti-base wefti-commands wefti-eval wefti-expr wefti-gen-common wefti-gen-ninja wefti-genex wefti-host wefti-json wefti-model wefti-regex wefti-resolve wefti-store wefti-syntax; do
+    wasm_size_overrides+=(--config "profile.wasm-release.package.${pkg}.opt-level=\"z\"")
+done
+
+cargo build --locked "${wasm_size_overrides[@]}" -p wefti-wasm --target wasm32-wasip1 --profile wasm-release --no-default-features
 target_dir="${CARGO_TARGET_DIR:-target}"
 binary="$target_dir/wasm32-wasip1/wasm-release/wefti-wasm.wasm"
 artifact=site/wasm/wefti_wasm.wasm

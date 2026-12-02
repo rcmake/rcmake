@@ -485,6 +485,52 @@ export function peerChartRows(list) {
   })).filter((r) => r.label && isMeasured(r.weftiMs) && isMeasured(r.baseMs) && r.weftiMs > 0 && r.baseMs > 0);
 }
 
+/* Repeat configure rows: the warm rows of the configure lane, where nothing changed between two runs. */
+export function noopChartRows(extra) {
+  return (Array.isArray(extra?.benchEval) ? extra.benchEval : [])
+    .filter((r) => /^configure \d+ targets \(warm\)$/.test(String(r?.name || "")))
+    .map((r) => ({ id: r.name, label: String(r.name).replace(/^configure (\d+) targets.*$/, "$1 targets"), sub: "", group: "noop", scenario: "Repeat configure, nothing changed", weftiMs: r.weftiMedianMs, baseMs: r.cmakeMedianMs, speedup: r.speedup, weftiRss: r.weftiPeakRssMiB, baseRss: r.cmakePeakRssMiB }))
+    .filter((r) => isMeasured(r.weftiMs) && isMeasured(r.baseMs) && r.weftiMs > 0 && r.baseMs > 0);
+}
+
+/* Peer scenarios in a stamped peerBenchmarks report. Memory appears when any run records peak RSS for both tools. */
+const PEER_SCENARIOS = [
+  { id: "cold configure", label: "Cold" },
+  { id: "warm configure", label: "Warm" },
+  { id: "incremental reconfigure", label: "Leaf edit" }
+];
+
+function peerRuns(peers) {
+  return Array.isArray(peers?.runs) ? peers.runs : Array.isArray(peers) ? peers : [];
+}
+
+export function peerScenarios(peers) {
+  const runs = peerRuns(peers);
+  const list = PEER_SCENARIOS.filter((s) => peerScenarioRows(peers, s.id).length);
+  if (runs.some((r) => isMeasured(r?.weftiPeakRssMiB) && isMeasured(r?.peerPeakRssMiB))) list.push({ id: "memory", label: "Memory" });
+  return list;
+}
+
+/* One row per peer tool for a scenario, from its run with the most targets. Memory uses the cold runs. */
+export function peerScenarioRows(peers, scenario) {
+  const memory = scenario === "memory";
+  const want = memory ? "cold configure" : scenario;
+  const best = new Map();
+  peerRuns(peers).forEach((r) => {
+    if (String(r?.scenario || "cold configure") !== want) return;
+    const key = String(r?.peerId || r?.peer || "");
+    if (!key) return;
+    const prev = best.get(key);
+    if (!prev || (r?.targets || 0) > (prev?.targets || 0)) best.set(key, r);
+  });
+  return [...best.values()].flatMap((src) => peerChartRows([src]).map((row) => ({
+    ...row,
+    label: row.baseName,
+    sub: isMeasured(src?.targets) ? `${formatNumber(src.targets)} targets` : "",
+    scenario: memory ? "Peak memory, cold configure" : want
+  }))).filter((row) => !memory || (isMeasured(row.weftiRss) && isMeasured(row.baseRss)));
+}
+
 export function geomean(values) {
   const v = (values || []).filter((x) => isMeasured(x) && x > 0);
   if (!v.length) return null;

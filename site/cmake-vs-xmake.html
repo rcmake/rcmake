@@ -6,8 +6,8 @@
   <title>CMake vs Xmake, Premake, GN, and Muon, a Lightweight C++ Build System Comparison</title>
   <meta name="description" content="Compare Xmake, Premake5, GN, Muon, CMake, and Wefti on build files, rewrite cost, tool coverage, and install size for small and large C++ projects.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/cmake-vs-xmake.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "CMake vs Xmake, Premake, GN, and Muon, a Lightweight C++ Build System Comparison",
           "description": "Compare Xmake, Premake5, GN, Muon, CMake, and Wefti on build files, rewrite cost, tool coverage, and install size for small and large C++ projects.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-vs-xmake.html",
           "author": {
@@ -141,7 +141,7 @@
               "name": "Is Wefti faster than Xmake, Premake, GN, or Muon?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "The published benchmarks compare Wefti with CMake 4.5.1 only. In v0.3.0, Wefti was faster than CMake in 40 / 40 workloads, from 1.09x to 39.81x. This page makes no speed claim against the other tools."
+                "text": "For 500 generated targets, the warm configure and leaf-edit medians were 871 ms and 426 ms for Wefti, 4128 ms and 4171 ms for XMake, 1230 ms and 1145 ms for Premake5."
               }
             }
           ]
@@ -207,7 +207,7 @@
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Lightweight C and C++ build tools">
       <table class="guide-table">
         <caption>Lightweight C and C++ build tools</caption>
-        <thead><tr><th scope="col">Area</th><th scope="col">Wefti 0.3.0</th><th scope="col">CMake 4.5.1</th><th scope="col">Xmake</th><th scope="col">Premake5</th><th scope="col">GN</th><th scope="col">Muon</th></tr></thead>
+        <thead><tr><th scope="col">Area</th><th scope="col">Wefti 0.3.1</th><th scope="col">CMake 4.5.1</th><th scope="col">Xmake</th><th scope="col">Premake5</th><th scope="col">GN</th><th scope="col">Muon</th></tr></thead>
         <tbody>
         <tr><th scope="row">Project input</th><td>CMakeLists.txt, presets</td><td>CMakeLists.txt, presets</td><td>xmake.lua</td><td>premake5.lua</td><td>BUILD.gn</td><td>meson.build</td></tr>
         <tr><th scope="row">Rewrite from CMake</th><td>None</td><td>None</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
@@ -226,7 +226,7 @@
     <section class="guide-section">
       <h2>What one program means for Wefti</h2>
       <p>Wefti runs as <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>wefti-lsp</code> from one multi-call program. The program looks at the name you call it by. A native <code>wefti</code> call adds the extra commands, and the other names behave like CMake 4.5.1.</p>
-      <p>The program needs the bundled CMake 4.5.1 data folder next to it. Every install method includes that folder, except <code>cargo binstall</code>, which installs the program alone. The install needs no Python.</p>
+      <p>The v0.3.1 release binary contains the CMake 4.5.1 data. If the install has no data folder, the binary unpacks the embedded data on first use.</p>
       <p>A lighter tool can still be the right pick. Premake5 and GN have a small setup for a closed project. Xmake has its own package repository. None of them reads <code>CMakeLists.txt</code>, so a move from CMake means writing new build files and finding new answers for your packages and tests.</p>
     </section>
     <section class="guide-section">
@@ -266,7 +266,7 @@
       </details>
       <details class="faq-item">
         <summary>Is Wefti faster than Xmake, Premake, GN, or Muon?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>The published benchmarks compare Wefti with CMake 4.5.1 only. In v0.3.0, Wefti was faster than CMake in 40 / 40 workloads, from 1.09x to 39.81x. This page makes no speed claim against the other tools.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>For 500 generated targets, the warm configure and leaf-edit medians were 871 ms and 426 ms for Wefti, 4128 ms and 4171 ms for XMake, 1230 ms and 1145 ms for Premake5.</p></div></div>
       </details>
       </div>
     </section>

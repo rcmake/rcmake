@@ -6,8 +6,8 @@
   <title>How to Debug CMake: Trace Flags, Target Graphs, Build Diffs, and DAP Debugging in Wefti</title>
   <meta name="description" content="Debug CMake with wefti: trace where flags come from, find target cycles, diff build trees, check cache drift, and step through configure in VS Code.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/debug-cmake.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "How to Debug CMake: Trace Flags, Target Graphs, Build Diffs, and DAP Debugging in Wefti",
           "description": "Debug CMake with wefti: trace where flags come from, find target cycles, diff build trees, check cache drift, and step through configure in VS Code.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/debug-cmake.html",
           "author": {
@@ -254,7 +254,7 @@
       <p>Each row starts from a common CMake problem. The <code>explain</code>, <code>graph</code>, <code>unused</code>, <code>diff-config</code>, and <code>doctor</code> commands read a configured build directory or evaluate the project in memory. They do not edit your listfiles.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="CMake debugging questions and wefti commands">
       <table class="guide-table">
-        <caption>CMake debugging questions and wefti 0.3.0 commands</caption>
+        <caption>CMake debugging questions and wefti 0.3.1 commands</caption>
         <thead><tr><th scope="col">Question</th><th scope="col">Command</th><th scope="col">Result</th></tr></thead>
         <tbody>
         <tr><th scope="row">Where does a compiler flag come from?</th><td><code>wefti explain app -B build --flag -O2</code></td><td>Each source of the flag across <code>PRIVATE</code>, <code>PUBLIC</code>, and <code>INTERFACE</code> usage chains</td></tr>
@@ -313,6 +313,7 @@ wefti explain --find OpenSSL -B build --call 2 --fresh</code></pre>
         </tbody>
       </table>
       </div>
+      <p>Run <code>wefti explain --why-rebuilt -B build</code> to see why the last configure ran or reused the previous result. Wefti compares the last two configure records in the build directory.</p>
       <p class="guide-callout">The <code>wefti explain</code> commands answer the same questions without a new configure and without long trace logs. The native subcommands work only through the <code>wefti</code> command.</p>
     </section>
 

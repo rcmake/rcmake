@@ -6,8 +6,8 @@
   <title>Python C++ Extension Builds with Wefti, scikit-build-core, pybind11, nanobind, and Cython</title>
   <meta name="description" content="Use Wefti as the CMake behind Python extensions. Install the wefti and wefti-cmake wheels, debug pybind11 and nanobind find_package, and share a probe cache.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/python-scikit-build-cmake.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "Python C++ Extension Builds with Wefti, scikit-build-core, pybind11, nanobind, and Cython",
           "description": "Use Wefti as the CMake behind Python extensions. Install the wefti and wefti-cmake wheels, debug pybind11 and nanobind find_package, and share a probe cache.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/python-scikit-build-cmake.html",
           "author": {
@@ -84,14 +84,14 @@
           "step": [
             {
               "@type": "HowToStep",
-              "name": "Build the wheels",
+              "name": "Optional local wheel build",
               "text": "Put the release archives and SHA256SUMS.txt in dist/, then run python3 scripts/build-wheels.py --dist dist --out-dir dist/wheels.",
               "url": "https://wefti.github.io/wefti/python-scikit-build-cmake.html#build-wheels"
             },
             {
               "@type": "HowToStep",
               "name": "Install the wheel",
-              "text": "Run pip install --find-links dist/wheels wefti for wefti and wefti-lsp, or wefti-cmake where cmake should run Wefti.",
+              "text": "Run pip install wefti for wefti and wefti-lsp. Run pip install wefti-cmake where cmake must run Wefti.",
               "url": "https://wefti.github.io/wefti/python-scikit-build-cmake.html#install-wheel"
             },
             {
@@ -134,7 +134,7 @@
               "name": "Is there a pip install cmake alternative?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Wefti has a wefti-cmake wheel that installs cmake, ctest, cpack, and ccmake as names for Wefti. It is not on PyPI yet. Build the wheel from a release with scripts/build-wheels.py."
+                "text": "Wefti has a wefti-cmake wheel that installs cmake, ctest, cpack, and ccmake as names for Wefti. Install it with pip install wefti-cmake. You can also build the wheel from release archives with scripts/build-wheels.py."
               }
             },
             {
@@ -166,7 +166,7 @@
               "name": "Can uv install Wefti?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Yes, from a local wheel. Run uv pip install --find-links dist/wheels wefti-cmake after you build the wheels. Wefti is not on PyPI yet."
+                "text": "Yes. Run uv pip install wefti-cmake. To use a local wheel, add --find-links dist/wheels."
               }
             },
             {
@@ -229,14 +229,14 @@
     <header class="guide-head">
       <h1>Python C++ extensions with Wefti and scikit-build-core</h1>
       <p>Python packages with C or C++ code reach CMake through scikit-build-core. Wefti can be the CMake that those builds run, and it makes the CMake side easier to debug.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>The <code>wefti-cmake</code> wheel installs <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> as names for Wefti, so a build that calls <code>cmake</code> runs Wefti in compatibility mode with CMake 4.5.1 behavior. The native <code>wefti</code> command adds the probe cache by default, replay, and tools such as <code>wefti explain</code>. In compatibility mode, <code>WEFTI_PROBE_CACHE=on</code> turns on the probe cache alone. Wefti is not on PyPI yet. <code>scripts/build-wheels.py</code> builds the <code>wefti</code> and <code>wefti-cmake</code> wheels from release archives.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>The <code>wefti-cmake</code> wheel installs <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> as names for Wefti, so a build that calls <code>cmake</code> runs Wefti in compatibility mode with CMake 4.5.1 behavior. The native <code>wefti</code> command adds the probe cache by default, replay, and tools such as <code>wefti explain</code>. In compatibility mode, <code>WEFTI_PROBE_CACHE=on</code> turns on the probe cache alone. Run <code>pip install wefti-cmake</code> to add the CMake commands. <code>scripts/build-wheels.py</code> builds the <code>wefti</code> and <code>wefti-cmake</code> wheels from release archives.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
     </noscript>
     <section class="guide-section">
       <h2>How Wefti fits a Python build</h2>
-      <p>scikit-build-core, pybind11, nanobind, and Cython extensions all end in a CMake project. A wheel build runs <code>cmake</code> to configure and build that project. If the <code>cmake</code> that it finds is Wefti, the configure step follows CMake 4.5.1 rules. In v0.3.0, Wefti matched CMake 4.5.1 in 27,953 / 27,953 upstream RunCMake cases.</p>
+      <p>scikit-build-core, pybind11, nanobind, and Cython extensions all end in a CMake project. A wheel build runs <code>cmake</code> to configure and build that project. If the <code>cmake</code> that it finds is Wefti, the configure step follows CMake 4.5.1 rules. In v0.3.1, Wefti matched CMake 4.5.1 in 27,952 / 27,953 upstream RunCMake cases.</p>
       <p>Compatibility mode is strict on purpose. It turns off replay and the Ninja generation skip, and it keeps the probe cache off until you set <code>WEFTI_PROBE_CACHE=on</code> (version 0.3.1 and later). Setting <code>WEFTI_ORACLE_MODE=1</code> always keeps the cache off. Replay and the skip belong to the native <code>wefti</code> command, so the largest gains come from calling <code>wefti</code> on the C++ side of the project, in CI, and in your own test builds. The project has not published a result for scikit-build-core, pybind11, nanobind, or Cython builds, so measure your own wheel build before you rely on a gain.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Wefti wheels">
       <table class="guide-table">
@@ -248,7 +248,7 @@
         </tbody>
       </table>
     </div>
-      <p><code>uv pip install --find-links dist/wheels wefti-cmake</code> works the same way as <code>pip</code>. Install <code>wefti-cmake</code> only in environments where <code>cmake</code> should run Wefti.</p>
+      <p><code>uv pip install wefti-cmake</code> installs from PyPI. Use <code>--find-links dist/wheels</code> to use locally built wheels. Install <code>wefti-cmake</code> only in environments where <code>cmake</code> should run Wefti.</p>
     </section>
     <section class="guide-section">
       <h2>Share the probe cache between virtualenvs</h2>
@@ -268,8 +268,8 @@ wefti unused -B build</code></pre>
       <h2>Use Wefti in a Python extension project</h2>
       <p>Do these steps in a copy of your project first.</p>
       <ol class="guide-steps">
-        <li id="build-wheels"><strong>Build the wheels.</strong> Put the release archives and <code>SHA256SUMS.txt</code> in <code>dist/</code>, then run <code>python3 scripts/build-wheels.py --dist dist --out-dir dist/wheels</code>.</li>
-        <li id="install-wheel"><strong>Install the wheel.</strong> Run <code>pip install --find-links dist/wheels wefti</code> for <code>wefti</code> and <code>wefti-lsp</code>, or <code>wefti-cmake</code> where <code>cmake</code> should run Wefti.</li>
+        <li id="build-wheels"><strong>Optional. Build the wheels locally.</strong> Put the release archives and <code>SHA256SUMS.txt</code> in <code>dist/</code>, then run <code>python3 scripts/build-wheels.py --dist dist --out-dir dist/wheels</code>.</li>
+        <li id="install-wheel"><strong>Install the wheel.</strong> Run <code>pip install wefti</code> for <code>wefti</code> and <code>wefti-lsp</code>. Run <code>pip install wefti-cmake</code> where <code>cmake</code> must run Wefti.</li>
         <li id="check-package"><strong>Check that find_package works.</strong> Run <code>wefti explain --find pybind11 -B build</code> or <code>wefti explain why-not nanobind -B build --all-candidates</code> when a package is not found.</li>
         <li id="configure-native"><strong>Configure the extension with wefti.</strong> Run <code>wefti -S . -B build</code> for the C++ side of your project, then build with <code>cmake --build build</code>.</li>
       </ol>
@@ -280,7 +280,7 @@ wefti unused -B build</code></pre>
       <div class="faq-list">
       <details class="faq-item">
         <summary>Is there a pip install cmake alternative?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Wefti has a <code>wefti-cmake</code> wheel that installs <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> as names for Wefti. It is not on PyPI yet. Build the wheel from a release with <code>scripts/build-wheels.py</code>.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Wefti has a <code>wefti-cmake</code> wheel that installs <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> as names for Wefti. Install it with <code>pip install wefti-cmake</code>. You can also build the wheel from release archives with <code>scripts/build-wheels.py</code>.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Does Wefti work with scikit-build-core?</summary>
@@ -296,7 +296,7 @@ wefti unused -B build</code></pre>
       </details>
       <details class="faq-item">
         <summary>Can uv install Wefti?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Yes, from a local wheel. Run <code>uv pip install --find-links dist/wheels wefti-cmake</code> after you build the wheels. Wefti is not on PyPI yet.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes. Run <code>uv pip install wefti-cmake</code>. To use a local wheel, add <code>--find-links dist/wheels</code>.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How do I share the cache between virtualenvs?</summary>

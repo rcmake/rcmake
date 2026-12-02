@@ -6,8 +6,8 @@
   <title>Wefti LSP: Fast CMake Language Server, Formatter, Linter &amp; Debugger for VS Code, Zed, and Neovim</title>
   <meta name="description" content="Set up wefti-lsp, a CMake language server that evaluates your project: evaluated hover, inactive branch dimming, lint quick fixes, and a DAP debugger.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/cmake-lsp.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "Wefti LSP: Fast CMake Language Server, Formatter, Linter & Debugger for VS Code, Zed, and Neovim",
           "description": "Set up wefti-lsp, a CMake language server that evaluates your project: evaluated hover, inactive branch dimming, lint quick fixes, and a DAP debugger.",
           "datePublished": "2026-11-30",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-lsp.html",
           "author": {
@@ -90,7 +90,7 @@
           "applicationCategory": "DeveloperApplication",
           "applicationSubCategory": "Language server",
           "operatingSystem": "macOS, Linux, Windows",
-          "softwareVersion": "0.3.0",
+          "softwareVersion": "0.3.1",
           "programmingLanguage": "Rust",
           "license": [
             "https://spdx.org/licenses/MIT.html",
@@ -290,7 +290,7 @@
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti-lsp and syntax-only CMake language servers">
       <table class="guide-table">
         <caption>wefti-lsp and syntax-only CMake language servers</caption>
-        <thead><tr><th scope="col">Feature</th><th scope="col">wefti-lsp 0.3.0</th><th scope="col">Syntax-only CMake language server</th></tr></thead>
+        <thead><tr><th scope="col">Feature</th><th scope="col">wefti-lsp 0.3.1</th><th scope="col">Syntax-only CMake language server</th></tr></thead>
         <tbody>
         <tr><th scope="row">Completion, go to definition, document symbols</th><td>Yes, with semantic tokens</td><td>Usually yes</td></tr>
         <tr><th scope="row">Hover on a variable</th><td>Evaluated value from the in-memory configure</td><td>Command documentation or the literal text</td></tr>
@@ -333,7 +333,7 @@
       <pre class="guide-code"><code>cd editors/vscode
 npm install
 npm run package
-code --install-extension wefti-0.3.0.vsix</code></pre>
+code --install-extension wefti-0.3.1.vsix</code></pre>
       <p>Until the extensions are in the Marketplace, Open VSX, and the Zed extension registry, install them from a source checkout. The VS Code extension adds the commands <code>wefti.restartLsp</code>, <code>wefti.selectPreset</code>, and <code>wefti.syncCompileCommands</code>. All settings are optional.</p>
       <pre class="guide-code"><code>{
   &quot;wefti.lspPath&quot;: &quot;&quot;,

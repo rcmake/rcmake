@@ -6,8 +6,8 @@
   <title>Wefti vs CMake, Meson, Bazel, Xmake, and Ninja: Build Tool Comparison</title>
   <meta name="description" content="Compare Wefti, CMake, Meson, Bazel, Xmake, and Ninja by project files, caching, package managers, developer tools, and the work needed to switch.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/cmake-vs-wefti.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "Wefti vs CMake, Meson, Bazel, Xmake, and Ninja: Build Tool Comparison",
           "description": "Compare Wefti, CMake, Meson, Bazel, Xmake, and Ninja by project files, caching, package managers, developer tools, and the work needed to switch.",
           "datePublished": "2026-11-29",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-vs-wefti.html",
           "author": {
@@ -117,7 +117,7 @@
               "name": "Is Wefti faster than Meson, Bazel, or Xmake?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "The v0.3.0 benchmarks compare Wefti with CMake 4.5.1 only. They do not measure Meson setup, Bazel build analysis, or Xmake configure."
+                "text": "The release suite measures 40 matched workloads with Wefti and CMake 4.5.1. The peer benchmark includes Meson and XMake. It measures Ninja configure and generation."
               }
             },
             {
@@ -208,7 +208,7 @@
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="C and C++ build tool comparison">
       <table class="guide-table">
         <caption>C and C++ build tool comparison</caption>
-        <thead><tr><th scope="col">Area</th><th scope="col">Wefti 0.3.0</th><th scope="col">CMake 4.5.1</th><th scope="col">Meson</th><th scope="col">Bazel</th><th scope="col">Xmake</th><th scope="col">Ninja</th></tr></thead>
+        <thead><tr><th scope="col">Area</th><th scope="col">Wefti 0.3.1</th><th scope="col">CMake 4.5.1</th><th scope="col">Meson</th><th scope="col">Bazel</th><th scope="col">Xmake</th><th scope="col">Ninja</th></tr></thead>
         <tbody>
         <tr><th scope="row">Project input</th><td>CMakeLists.txt, presets</td><td>CMakeLists.txt, presets</td><td>meson.build</td><td>BUILD files, Starlark</td><td>xmake.lua</td><td>build.ninja</td></tr>
         <tr><th scope="row">Configure speed</th><td>Faster in 40 / 40 workloads</td><td>Baseline</td><td>Own setup step</td><td>Loading and analysis</td><td>Own configure step</td><td>No configure step</td></tr>
@@ -222,7 +222,7 @@
     </div>
       <details class="method">
         <summary>Sources</summary>
-        <p>Only Wefti and CMake are in the <a href="./benchmarks.html">v0.3.0 benchmarks</a>. The other columns come from <a href="https://mesonbuild.com/Dependencies.html">Meson dependencies</a>, <a href="https://docs.conan.io/2/reference/tools/meson/mesontoolchain.html">Conan for Meson</a>, <a href="https://bazel.build/remote/caching">Bazel remote caching</a>, <a href="https://bazel.build/docs/sandboxing">Bazel sandboxing</a>, the <a href="https://ninja-build.org/manual.html">Ninja manual</a>, and the <a href="https://xmake.io/">Xmake site</a>.</p>
+        <p><a href="./benchmarks.html#peer-results">The peer benchmark</a> includes Meson and XMake. The other columns come from <a href="https://mesonbuild.com/Dependencies.html">Meson dependencies</a>, <a href="https://docs.conan.io/2/reference/tools/meson/mesontoolchain.html">Conan for Meson</a>, <a href="https://bazel.build/remote/caching">Bazel remote caching</a>, <a href="https://bazel.build/docs/sandboxing">Bazel sandboxing</a>, the <a href="https://ninja-build.org/manual.html">Ninja manual</a>, and the <a href="https://xmake.io/">Xmake site</a>.</p>
       </details>
     </section>
 
@@ -259,7 +259,7 @@
       </details>
       <details class="faq-item">
         <summary>Is Wefti faster than Meson, Bazel, or Xmake?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>The v0.3.0 benchmarks compare Wefti with CMake 4.5.1 only. They do not measure Meson setup, Bazel build analysis, or Xmake configure.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>The release suite measures 40 matched workloads with Wefti and CMake 4.5.1. The peer benchmark includes Meson and XMake. It measures Ninja configure and generation.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Which tool keeps my CMake presets and toolchain files?</summary>

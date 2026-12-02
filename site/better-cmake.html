@@ -6,8 +6,8 @@
   <title>A Better CMake: Built-In Explain, Lint Autofix, Formatter, Unused &amp; Graph Tools in Wefti</title>
   <meta name="description" content="Make CMake better without a rewrite. wefti adds explain, lint --fix, a lossless formatter, unused and graph checks, and build tree diffs.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/better-cmake.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "A Better CMake: Built-In Explain, Lint Autofix, Formatter, Unused & Graph Tools in Wefti",
           "description": "Make CMake better without a rewrite. wefti adds explain, lint --fix, a lossless formatter, unused and graph checks, and build tree diffs.",
           "datePublished": "2026-11-30",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/better-cmake.html",
           "author": {
@@ -259,10 +259,10 @@
 
     <section class="guide-section" id="tools">
       <h2>Which command answers which question</h2>
-      <p>Each row starts from a common CMake problem. The commands read a configured build directory or evaluate the project in memory. Pass <code>-B &lt;dir&gt;</code> when the build directory is not the current directory.</p>
+      <p>Each row starts from a common CMake problem. Most commands read a build directory or evaluate the project in memory. Pass <code>-B &lt;dir&gt;</code> when the build directory is not the current directory.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="CMake problems and wefti commands">
       <table class="guide-table">
-        <caption>CMake problems and wefti 0.3.0 commands</caption>
+        <caption>CMake problems and wefti 0.3.1 commands</caption>
         <thead><tr><th scope="col">Problem</th><th scope="col">Command</th><th scope="col">Result</th></tr></thead>
         <tbody>
         <tr><th scope="row">Where does a compiler flag come from?</th><td><code>wefti explain app -B build --flag -O2</code></td><td>Each source of the flag across <code>PRIVATE</code>, <code>PUBLIC</code>, and <code>INTERFACE</code> usage chains</td></tr>
@@ -280,6 +280,8 @@
         <tr><th scope="row">Why do two build trees differ?</th><td><code>wefti diff-config build-main build-pr</code></td><td>Differences in targets, compile and link commands, toolchains, packages, and cache entries</td></tr>
         <tr><th scope="row">Is <code>CMakeCache.txt</code> stale?</th><td><code>wefti doctor -B build</code></td><td>Drift in recorded tool files and cache fields, without running compilers</td></tr>
         <tr><th scope="row">Does wefti match CMake on my project?</th><td><code>wefti verify --oracle /path/to/cmake-4.5.1 -- -S . -G Ninja</code></td><td>A side-by-side check against CMake 4.5.1 in isolated copies of the source tree</td></tr>
+        <tr><th scope="row">Why did configure run again?</th><td><code>wefti explain --why-rebuilt -B build</code></td><td>Which inputs changed or why Wefti reused the previous result</td></tr>
+        <tr><th scope="row">How can I configure after each save?</th><td><code>wefti watch -B build --build --test</code></td><td>Configure, build, and test when a CMake input changes</td></tr>
         <tr><th scope="row">Which part of configure is slow?</th><td><code>wefti -S . -B build --profile</code></td><td><code>flamegraph.html</code>, <code>trace.json</code>, and <code>stacks.folded</code></td></tr>
         <tr><th scope="row">Does configure read undeclared inputs?</th><td><code>wefti -S . -B build --hermetic=strict</code></td><td>Rejected environment reads, file reads outside project and tool roots, child processes, and network access</td></tr>
         <tr><th scope="row">Can FetchContent use pinned sources?</th><td><code>wefti -S . -B build --fetch-lock=frozen</code></td><td>Archive hashes and Git commits pinned in <code>wefti-fetch.lock</code></td></tr>

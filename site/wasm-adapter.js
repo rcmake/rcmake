@@ -20,7 +20,7 @@
  * Licensed under MIT OR Apache-2.0.
  */
 
-export const WASM_ENGINE_COMMIT = "a39be3ae";
+export const WASM_ENGINE_COMMIT = "91a623cf";
 
 export const PLAYGROUND_EXAMPLES = {
   "hello-cpp20": {

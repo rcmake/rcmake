@@ -62,12 +62,12 @@ irm https://wefti.github.io/wefti/install.ps1 | iex
 
 Later, run `wefti self-update` to move to the newest release.
 
-Check the binary version and environment. This example shows the 0.3.0 output.
+Check the binary version and environment. This example shows the 0.3.1 output.
 
 ```sh
 wefti --version
 # cmake version 4.5.1
-# wefti 0.3.0
+# wefti 0.3.1
 wefti doctor
 ```
 
@@ -91,30 +91,32 @@ You can also try `wefti` in the [browser playground](https://wefti.github.io/wef
 
 ## Status
 
-`wefti` is at version `0.3.0`. The table shows the `0.3.0` verification results from release commit <!-- METRIC:release_commit -->`a39be3aecae6`<!-- /METRIC --> on <!-- METRIC:release_date -->`2026-12-01`<!-- /METRIC -->. The script `tools/measure/stamp_metrics.py` updates the table from the verification receipts for each release (recording each CI binary's `tested_binary_sha256` alongside the local macOS arm64 release binary). No value is estimated. The [compatibility report](https://wefti.github.io/wefti/dashboard.html) publishes the same dataset along with per-project giant benchmark timings and memory figures.
+`wefti` is at version `0.3.1`. The table shows the `0.3.1` verification results from release commit <!-- METRIC:release_commit -->`91a623cf29b4`<!-- /METRIC --> on <!-- METRIC:release_date -->`2026-12-02`<!-- /METRIC -->. The script `tools/measure/stamp_metrics.py` updates the table from the verification receipts for each release (recording each CI binary's `tested_binary_sha256` alongside the local macOS arm64 release binary). No value is estimated. The [compatibility report](https://wefti.github.io/wefti/dashboard.html) publishes the same dataset along with per-project giant benchmark timings and memory figures.
 
 | Check | Result |
 | --- | --- |
 | 3-OS CI (`ubuntu-24.04`, `macos-15`, `windows-2025`) and corpus smoke (6 jobs) | <!-- METRIC:ci_jobs -->6 of 6 jobs green<!-- /METRIC --> |
-| Upstream `Tests/RunCMake`, macOS arm64 (371 of 428 suites) | <!-- METRIC:runcmake_macos -->100.00% (371 / 371 suites, 9,706 / 9,706 cases)<!-- /METRIC --> |
+| Upstream `Tests/RunCMake`, macOS arm64 (371 of 428 suites) | <!-- METRIC:runcmake_macos -->99.99% (370 / 371 suites, 9,705 / 9,706 cases)<!-- /METRIC --> |
 | Upstream `Tests/RunCMake`, Linux (362 of 428 suites) | <!-- METRIC:runcmake_linux -->100.00% (362 / 362 suites, 9,373 / 9,373 cases)<!-- /METRIC --> |
 | Upstream `Tests/RunCMake`, Windows (366 of 366 suites across 6 shards, `FindPkgConfig` on POSIX only) | <!-- METRIC:runcmake_windows -->100.00% (366 / 366 suites, 8,874 / 8,874 cases)<!-- /METRIC --> |
 | Independent black-box differential suite (20 scenarios, 679 checks) | <!-- METRIC:independent_scenarios -->20 / 20 scenarios (679 / 679 checks passed)<!-- /METRIC --> |
 | Large C++ projects, L1 configure, cache, File API, and graph-edge parity (10 projects) | <!-- METRIC:large_projects_l1 -->10 / 10 passed<!-- /METRIC --> |
 | Large C++ projects, L2 Ninja dry-run command parity (10 projects) | <!-- METRIC:large_projects_l2 -->10 / 10 passed<!-- /METRIC --> |
-| `vcpkg` ecosystem matrix (64 shards) | <!-- METRIC:vcpkg_matrix -->100.00% (1,535 / 1,535 scored CMake ports across 64 / 64 shards). 2,621 ports inspected<!-- /METRIC --> |
+| `vcpkg` ecosystem matrix (64 shards) | <!-- METRIC:vcpkg_matrix -->100.00% (1,516 / 1,516 scored CMake ports across 64 / 64 shards). 2,621 ports inspected<!-- /METRIC --> |
 | Conan and ecosystem fixtures | <!-- METRIC:conan_ecosystem -->2 / 2 scenarios passed<!-- /METRIC --> |
 | Silent `PATH` swap verification | <!-- METRIC:path_swap_eval -->pass (0 differences)<!-- /METRIC --> |
-| Sealed unseen holdout (240 repositories, strict L1 parity on repositories that configured with CMake) | <!-- METRIC:unseen_holdout -->64.86% (48 / 74 repositories)<!-- /METRIC --> |
-| Cold configure speedup over CMake 4.5.1 (synthetic 500-library C project, empty probe cache, median of 5 runs) | <!-- METRIC:bench_cold_configure -->2.38x<!-- /METRIC --> |
-| New build tree speedup over CMake 4.5.1 (synthetic 24-probe project with shared probe cache) | <!-- METRIC:bench_warm_probe -->7.65x<!-- /METRIC --> |
-| Leaf edit reconfigure (synthetic 64-directory project, p95 wall time of 5 runs) | <!-- METRIC:bench_incremental_leaf_p95 -->89.7 ms<!-- /METRIC --> |
+| Sealed unseen holdout (240 repositories, strict L1 parity on repositories that configured with CMake) | <!-- METRIC:unseen_holdout -->68.92% (51 / 74 repositories)<!-- /METRIC --> |
+| Cold configure speedup over CMake 4.5.1 (synthetic 500-library C project, empty probe cache, median of 5 runs) | <!-- METRIC:bench_cold_configure -->2.06x<!-- /METRIC --> |
+| New build tree speedup over CMake 4.5.1 (synthetic 24-probe project with shared probe cache) | <!-- METRIC:bench_warm_probe -->8.49x<!-- /METRIC --> |
+| Leaf edit reconfigure (synthetic 64-directory project, p95 wall time of 5 runs) | <!-- METRIC:bench_incremental_leaf_p95 -->79.7 ms<!-- /METRIC --> |
 | Seeded generative fuzzing, not coverage-guided (14 targets, 1,000,000 inputs each) | <!-- METRIC:fuzz_failures -->14,000,000 inputs, 0 failures<!-- /METRIC --> |
 | WebAssembly and WASI checks (`wasm32-unknown-unknown` and `wasm32-wasip1`) | <!-- METRIC:wasm_smoke -->6 of 6 checks passed<!-- /METRIC --> |
 
 The upstream CMake 4.5.1 `Tests/RunCMake` directory has 428 suites (subdirectories with a `RunCMakeTest.cmake` driver). L1 parity checks configure diagnostics, `CMakeCache.txt`, File API `codemodel` v2, and Ninja graph edges against CMake 4.5.1. L2 parity compares Ninja dry-run commands (`ninja -n -v`) for the listed targets. Full methodology, RunCMake exclusions, and benchmark rules live in [docs/BUILD_WRITEUP.md](docs/BUILD_WRITEUP.md#the-differential-oracle-method).
 
-The `0.3.0` verification receipts record these results and parity gaps. <!-- METRIC:known_parity_gaps -->RunCMake matched CMake 4.5.1 in 362 of 362 Linux suites (9,373 of 9,373 cases), 371 of 371 macOS suites (9,706 of 9,706 cases), and 366 of 366 Windows suites (8,874 of 8,874 cases across six shards). The FindPkgConfig suite runs only on POSIX systems. All 10 large C++ projects passed strict L1 configure parity and L2 Ninja dry-run parity. The 64 vcpkg shards covered 2,621 ports. Wefti matched all 1,535 port results with an observed CMake configure (100.00 percent, zero mismatches). Of the other ports, 436 installed without an observed CMake configure, and 650 failed with CMake before configure. Wefti completed 1,834 installs; CMake completed 1,827. On the sealed 240-repository unseen holdout, 74 of 75 eligible repositories configured cleanly (98.67 percent configure usability) and 48 of 74 passed strict L1 parity (64.86 percent, up from 55.00 percent in v0.2.2); the other 26 eligible repositories still had L1 parity differences. Wefti was faster than CMake 4.5.1 in all 40 benchmark workloads (1.09x to 39.81x). Across five large projects, the geometric mean speedups were 1.35x for cold configure, 2.17x for warm configure with a shared probe cache, and 2.54x after a leaf edit. Max peak resident memory across the giant benchmarks was 320.4 MiB for Wefti versus 391.3 MiB for CMake.<!-- /METRIC --> Report any other difference from CMake 4.5.1 with the [parity bug form](https://github.com/wefti/wefti/issues/new?template=bug_report.yml).
+On the macOS runner with Xcode 16.4, the `XcodeProject/BundlePostBuild-build` case failed.
+
+Additional parity gaps in the v0.3.1 scorecard (<!-- METRIC:known_parity_gaps -->none<!-- /METRIC -->). Report any other difference from CMake 4.5.1 with the [parity bug form](https://github.com/wefti/wefti/issues/new?template=bug_report.yml).
 
 ## Compatibility and native tools
 
@@ -127,7 +129,7 @@ The `0.3.0` verification receipts record these results and parity gaps. <!-- MET
 
 The Windows port converts console code pages through `encoding_rs` for process output and Ninja's Microsoft Visual C++ (MSVC) include prefix (ADR-055). Windows build instrumentation uses the audited process interface in `wefti-winproc` (ADR-056). On macOS, the file cache checks SDK directories for access control lists with `calcifer-macos-acl` before it reuses a protected directory listing (ADR-057). See [ADR-049 through ADR-057](docs/ADR.md#adr-049-native-windows-ccmake-console-backend).
 
-The `0.3.0` Windows RunCMake profile has 366 suites. `FindPkgConfig` runs only on POSIX because `FindPkgConfig_IMPORTED_TARGET.cmake:80` expects a `lib*.a` archive. This assertion also fails in CMake 4.5.1 with MSVC.
+The `0.3.1` Windows RunCMake profile has 366 suites. `FindPkgConfig` runs only on POSIX because `FindPkgConfig_IMPORTED_TARGET.cmake:80` expects a `lib*.a` archive. This assertion also fails in CMake 4.5.1 with MSVC.
 
 ### Native `wefti` workflow tools
 
@@ -164,7 +166,7 @@ From version 0.3.0, prebuilt [GitHub Releases](https://github.com/wefti/wefti/re
 - **Package managers.** Run `brew install wefti/tap/wefti`, `scoop install wefti/wefti` (after `scoop bucket add wefti https://github.com/wefti/scoop-bucket`), or `winget install Wefti.Wefti`. The release workflow builds these manifests from the release checksums. See the [package manager guide](packaging/README.md).
 - **Python.** From version 0.3.1, `pip install wefti` installs `wefti` and `wefti-lsp` with the CMake data. `pip install wefti-cmake` adds `cmake`, `ctest`, `cpack`, and `ccmake`, so a `scikit-build-core` build runs Wefti.
 - **GitHub Actions and pre-commit.** From version 0.3.1, `uses: wefti/wefti/actions/setup-wefti@v0.3.1` installs Wefti and caches probes between jobs. The `wefti-fmt`, `wefti-fmt-fix`, and `wefti-lint` hooks of `.pre-commit-hooks.yaml` check CMake files in each commit. See the [editor guide](editors/README.md#pre-commit).
-- **Container.** From version 0.3.1, `docker run --rm -v "$PWD":/work ghcr.io/wefti/wefti:latest -S . -B build` runs `wefti` from a distroless image for `linux/amd64` and `linux/arm64`.
+- **Container.** From version 0.3.1, `docker run --rm -v "$PWD":/work ghcr.io/wefti/wefti:latest -S . -B build` runs `wefti` from a Debian slim image for `linux/amd64` and `linux/arm64`.
 - **Nix.** Run `nix profile install github:wefti/wefti` to build from the root `flake.nix`. Use `github:wefti/wefti#wefti-dropin` to also install `cmake`, `ctest`, `cpack`, and `ccmake`.
 - **`cargo-binstall`.** Run `cargo binstall --git https://github.com/wefti/wefti wefti-cli`. Wefti 0.3.1 release binaries embed `share/cmake-4.5`. On first run, Wefti unpacks the data into its cache directory. If you build from source without `--features wefti-cli/embedded-data`, set `WEFTI_VENDORED_DATA_ROOT` to the data directory if Wefti cannot find it.
 - **Provenance check.** Verify release archive provenance with `gh attestation verify wefti-<version>-<target>.tar.gz --repo wefti/wefti`.
@@ -202,7 +204,7 @@ Set `WEFTI_ORACLE_MODE=1` to force compatibility mode when invoking `wefti`. A `
 - **Omitted legacy generators.** Supported generators are `Ninja`, `Ninja Multi-Config`, `Unix Makefiles`, `NMake Makefiles`, `Xcode`, `Visual Studio 17 2022`, and `Visual Studio 18 2026`. Legacy extra generators (CodeBlocks, CodeLite, Eclipse CDT4, Kate, Sublime Text 2) and older Makefile or Visual Studio 14 to 16 generators are omitted.
 - **GPU and Swift CI coverage.** CUDA, HIP, and Swift target lowering and build-graph generation are implemented, while standard GitHub Actions runners lack GPU hardware and full Swift or HIP toolchains.
 - **Reproducible archives.** `cmake -E tar` and CPack archive generators record uid 0 and gid 0 so archive bytes stay deterministic across machines.
-- **`--version` line 2.** Line 1 prints `<tool> version 4.5.1` and line 2 prints `wefti 0.3.0` so the binary never misattributes itself to Kitware.
+- **`--version` line 2.** Line 1 prints `<tool> version 4.5.1` and line 2 prints `wefti 0.3.1` so the binary never misattributes itself to Kitware.
 - **In-process `try_compile`.** Probes execute through `wefti-build` instead of Ninja, Make, MSBuild, or xcodebuild so probes stay fast and traceable under `JournalHost`. MSBuild-only and Xcode-only attributes (`CMAKE_GENERATOR_TOOLSET`, `CMAKE_XCODE_ATTRIBUTE_*`) do not apply to probes.
 - **`CMAKE_STRIP` install guard.** `cmake --install --strip` writes a strip rule only when `CMAKE_STRIP` is not a CMake false value (`OFF`, `NOTFOUND`, `strip-NOTFOUND`).
 - **Windows ZIP aliases.** Extracting the Windows ZIP archive places `cmake.exe`, `ctest.exe`, `cpack.exe`, and `ccmake.exe` in `bin`, whereas `install.sh` and `install.ps1` create aliases only with `--alias-cmake` or `-AliasCmake`.

@@ -538,7 +538,7 @@ class SiteSeoTests(unittest.TestCase):
         guides = [e for e in all_entries if e not in entries]
         self.assertEqual(all_entries[0], entries[0])
         releases = [entry.findtext("atom:id", namespaces=ATOM_NS) for entry in entries]
-        self.assertEqual(releases[0], f"{release_prefix}v{scorecard['weftiVersion']}")
+        self.assertEqual(releases[0], f"{release_prefix}v{scorecard['weftiVersion'].removeprefix('v')}")
         guide_ids = [entry.findtext("atom:id", namespaces=ATOM_NS) for entry in guides]
         self.assertCountEqual(guide_ids, [f"{SITE_ORIGIN}{name}" for name in GUIDE_PAGES])
         for entry, guide_id in zip(guides, guide_ids):
@@ -783,7 +783,7 @@ class SiteSeoTests(unittest.TestCase):
             "cmake-format-alternative.html": ("wefti fmt", "wefti lint --fix", "12", "pre-commit", "VS Code", "Cursor", "Zed", "Neovim", "Helix"),
             "cmake-lsp-neocmakelsp-alternative.html": ("find_package()", "target_link_libraries()", "CMakePresets.json", "compile_commands.json", "Neovim", "Helix", "VS Code", "Cursor", "Zed"),
             "cmake-github-actions.html": ("wefti/wefti/actions/setup-wefti@v0.3.1", "drop-in", "probe cache", "vcpkg", "Conan", "Linux", "macOS", "Windows"),
-            "python-scikit-build-cmake.html": ("scikit-build-core", "pybind11", "nanobind", "Cython", "wefti-cmake", "uv", "not on PyPI"),
+            "python-scikit-build-cmake.html": ("scikit-build-core", "pybind11", "nanobind", "Cython", "pip install wefti-cmake", "uv", "PyPI"),
             "cmake-slow-configure.html": ("--profile", "wefti explain", "wefti unused", "wefti graph", "wefti diff-config", "try_compile", "LLVM", "Qt", "OpenCV"),
         }
         self.assertEqual(set(targets), set(WAVE_3F_PAGES))
@@ -814,6 +814,10 @@ class SiteSeoTests(unittest.TestCase):
         facts = json.loads((SITE_DIR / "data" / "facts.json").read_text(encoding="utf-8"))
         allowed = {f"{value:.2f}x" for value in facts["verifiedBenchmarks"].values() if isinstance(value, float)}
         scorecard = json.loads((SITE_DIR / "data/latest.json").read_text(encoding="utf-8"))
+        version = scorecard["weftiVersion"].removeprefix("v")
+        benchmarks = json.loads((SITE_DIR / f"data/benchmarks-{version}.json").read_text(encoding="utf-8"))
+        for row in benchmarks["benchEval"] + benchmarks["benchConfigure"]:
+            allowed.add(f"{row['speedup']:.2f}x")
         for project in scorecard["tracks"]["benchmarksAndGates"]["giantsBenchmark"]["projects"]:
             for mode in ("cold", "warmProbe", "incrementalLeaf"):
                 allowed.add(f"{project[mode]['speedup']:.2f}x")
@@ -969,7 +973,7 @@ class SiteSeoTests(unittest.TestCase):
 
         facts = load("facts.json")
         scorecard = load("latest.json")
-        version = scorecard["weftiVersion"]
+        version = scorecard["weftiVersion"].removeprefix("v")
         extra = load(f"benchmarks-{version}.json")
         project, parity, speed = facts["project"], facts["verifiedParity"], facts["verifiedBenchmarks"]
         tracks = scorecard["tracks"]
@@ -977,6 +981,13 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual((project["version"], extra["weftiVersion"]), (version, version))
         self.assertEqual((project["frozenCommit"], extra["commit"]), (scorecard["commit"], scorecard["commit"]))
         self.assertEqual(project["targetCmakeVersion"], scorecard["targetCmakeVersion"])
+        self.assertEqual(facts["receipts"]["commit"], scorecard["commit"])
+        self.assertEqual(facts["receipts"]["binarySha256"], scorecard["binarySha256"])
+        self.assertEqual(project["binarySizeBytes"], scorecard["receipt"]["binarySizeBytes"])
+        self.assertEqual(facts["receipts"]["date"], scorecard["generatedAt"][:10])
+        peers = tracks["benchmarksAndGates"]["peerBenchmarks"]
+        for key in ("targets", "runCount", "leafEdit", "tools", "runs", "footprint"):
+            self.assertEqual(facts["verifiedPeerBenchmarks"][key], peers[key], key)
 
         platforms = tracks["runCmakeOs"]["platforms"]
         for fact_key, source_key in (
@@ -1079,10 +1090,11 @@ class SiteSeoTests(unittest.TestCase):
 
     def test_all_benchmark_rows_match_frozen_data(self) -> None:
         scorecard = json.loads((SITE_DIR / "data/latest.json").read_text(encoding="utf-8"))
-        version = scorecard["weftiVersion"]
+        version = scorecard["weftiVersion"].removeprefix("v")
         path = f"data/benchmarks-{version}.json"
         extra = json.loads((SITE_DIR / path).read_text(encoding="utf-8"))
-        for field in ("commit", "binarySha256", "weftiVersion", "targetCmakeVersion"):
+        self.assertEqual(extra["weftiVersion"], version)
+        for field in ("commit", "binarySha256", "targetCmakeVersion"):
             self.assertEqual(extra[field], scorecard[field])
 
         giants = scorecard["tracks"]["benchmarksAndGates"]["giantsBenchmark"]["projects"]
@@ -1113,13 +1125,13 @@ class SiteSeoTests(unittest.TestCase):
             parser.feed(markup)
             expected = []
             for row in rows:
+                self.assertLess(row["weftiMedianMs"], row["cmakeMedianMs"], row["name"])
                 seen_speedups.append(row["speedup"])
                 expected.append([
                     row["name"], f"{row['weftiMedianMs']:.2f}", f"{row['cmakeMedianMs']:.2f}",
                     f"{row['speedup']:.2f}x", f"{row['weftiPeakRssMiB']:.2f}", f"{row['cmakePeakRssMiB']:.2f}",
                 ])
             self.assertEqual(parser.rows, expected, table)
-        self.assertGreater(min(seen_speedups), 1)
         span = f"{min(seen_speedups):.2f}x to {max(seen_speedups):.2f}x"
         for name in ("benchmarks.html", "index.html", "dashboard.html", "llms.txt", "llms-full.txt"):
             self.assertIn(span, (SITE_DIR / name).read_text(encoding="utf-8"), name)
@@ -1135,12 +1147,15 @@ class SiteSeoTests(unittest.TestCase):
             f"{cases:,} / {total:,}",
             f"{ports['portsPassed']:,} / {ports['portsTotal']:,}",
             f"{tracks['bossFight']['l2Passed']} / {tracks['bossFight']['projectsTotal']}",
-            "100.00%",
         )
         for filename in ("index.html", "dashboard.html", "cmake-replacement.html"):
             _, page = parse_page(filename)
             for fact in expected:
                 self.assertIn(fact, page.main_text, filename)
+        for filename in ("index.html", "dashboard.html"):
+            _, page = parse_page(filename)
+            for platform in platforms:
+                self.assertIn(f"{platform['passRate']:.2f}%", page.main_text, filename)
 
     def test_static_home_snapshot_matches_scorecard(self) -> None:
         raw, page = parse_page("index.html")
@@ -1200,8 +1215,8 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(dataset["isBasedOn"], repo_script)
         self.assertTrue((ROOT / "tools/measure/bench_alternatives.py").is_file())
         for peer in ("Meson", "Muon", "Xmake", "Premake5", "GN"):
-            self.assertIn(peer, dataset["description"])
-            self.assertIn(peer, dataset["keywords"])
+            self.assertIn(peer.lower(), dataset["description"].lower())
+            self.assertIn(peer.lower(), {word.lower() for word in dataset["keywords"]})
         self.assertIn("CMake 4.5.1", dataset["keywords"])
         technique = dataset["measurementTechnique"]
         scripts = re.findall(r"tools/measure/(\w+\.py)", technique)
@@ -1209,7 +1224,8 @@ class SiteSeoTests(unittest.TestCase):
         for script in scripts:
             self.assertTrue((ROOT / "tools/measure" / script).is_file(), script)
         self.assertTrue(dataset["variableMeasured"])
-        self.assertIn("no result for those tools is published yet", dataset["description"])
+        self.assertIn("100 and 500 targets", dataset["description"])
+        self.assertIn("GN, which was unavailable", dataset["description"])
 
     def test_brand_images_are_the_weaver_bird_assets(self) -> None:
         for name in ("og-card.png", "social-preview.png", "wefti-mark-512.png"):
@@ -1236,7 +1252,7 @@ class SiteSeoTests(unittest.TestCase):
             ),
             "cmake-vs-muon.html": (
                 "Muon", "Premake5", "meson.build", "premake5.lua", "CMakeLists.txt", "Meson", "Xmake", "GN",
-                "tools/measure/bench_alternatives.py", "vcpkg", "Conan", "ctest", "cpack", "has not published a Muon or Premake5 result",
+                "tools/measure/bench_alternatives.py", "vcpkg", "Conan", "ctest", "cpack", "500 generated targets",
             ),
         }
         self.assertEqual(set(targets), set(WAVE_5E_PAGES))

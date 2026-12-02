@@ -126,13 +126,13 @@ Differential runs also surfaced five subtle edge cases. `qtbase` parsed `try_com
 
 ### Frozen release scorecard
 
-`tools/measure/stamp_metrics.py` stamps every cell in the "Frozen release binary" column from one frozen-binary verification run. The table shows the `0.3.0` verification results.
+`tools/measure/stamp_metrics.py` stamps every cell in the "Frozen release binary" column from one frozen-binary verification run. The table shows the `0.3.1` verification results.
 
 | Area | Scope | Frozen release binary |
 | --- | --- | --- |
-| Release commit | Git SHA and date | <!-- METRIC:release_commit -->`a39be3aecae6`<!-- /METRIC --> (<!-- METRIC:release_date -->`2026-12-01`<!-- /METRIC -->) |
+| Release commit | Git SHA and date | <!-- METRIC:release_commit -->`91a623cf29b4`<!-- /METRIC --> (<!-- METRIC:release_date -->`2026-12-02`<!-- /METRIC -->) |
 | 3-OS CI and corpus smoke | `ubuntu-24.04`, `macos-15`, `windows-2025` | <!-- METRIC:ci_jobs -->6 of 6 jobs green<!-- /METRIC --> |
-| Upstream `Tests/RunCMake`, macOS arm64 | 371 suites (`all-macos`) | <!-- METRIC:runcmake_macos -->100.00% (371 / 371 suites, 9,706 / 9,706 cases)<!-- /METRIC --> |
+| Upstream `Tests/RunCMake`, macOS arm64 | 371 suites (`all-macos`) | <!-- METRIC:runcmake_macos -->99.99% (370 / 371 suites, 9,705 / 9,706 cases)<!-- /METRIC --> |
 | Upstream `Tests/RunCMake`, Linux | 362 suites (`linux`) | <!-- METRIC:runcmake_linux -->100.00% (362 / 362 suites, 9,373 / 9,373 cases)<!-- /METRIC --> |
 | Upstream `Tests/RunCMake`, Windows | 366 of 366 suites across 6 shards (`FindPkgConfig` on POSIX only) | <!-- METRIC:runcmake_windows -->100.00% (366 / 366 suites, 8,874 / 8,874 cases)<!-- /METRIC --> |
 | Upstream Core-62 conformance | 62 core suites (`core`) | <!-- METRIC:runcmake_core62 -->100.00% (62 / 62 suites at 100%, 10,695 / 10,695 cases)<!-- /METRIC --> |
@@ -140,23 +140,25 @@ Differential runs also surfaced five subtle edge cases. `qtbase` parsed `try_com
 | Independent black-box suite | 20 scenarios, 679 checks | <!-- METRIC:independent_scenarios -->20 / 20 scenarios (679 / 679 checks passed)<!-- /METRIC --> |
 | Large C++ projects (L1) | 10 projects, configure diagnostics, cache, File API, and graph-edge parity | <!-- METRIC:large_projects_l1 -->10 / 10 passed<!-- /METRIC --> |
 | Large C++ projects (L2) | 10 projects, Ninja dry-run command parity for the listed targets | <!-- METRIC:large_projects_l2 -->10 / 10 passed<!-- /METRIC --> |
-| Sealed unseen holdout | 240 repositories, strict L1 parity on repositories that configured with CMake | <!-- METRIC:unseen_holdout -->64.86% (48 / 74 repositories)<!-- /METRIC --> |
-| `vcpkg` ecosystem matrix | 64 shards on Linux | <!-- METRIC:vcpkg_matrix -->100.00% (1,535 / 1,535 scored CMake ports across 64 / 64 shards). 2,621 ports inspected<!-- /METRIC --> |
+| Sealed unseen holdout | 240 repositories, strict L1 parity on repositories that configured with CMake | <!-- METRIC:unseen_holdout -->68.92% (51 / 74 repositories)<!-- /METRIC --> |
+| `vcpkg` ecosystem matrix | 64 shards on Linux | <!-- METRIC:vcpkg_matrix -->100.00% (1,516 / 1,516 scored CMake ports across 64 / 64 shards). 2,621 ports inspected<!-- /METRIC --> |
 | Conan and ecosystem fixtures | `ecosystem_eval.py` | <!-- METRIC:conan_ecosystem -->2 / 2 scenarios passed<!-- /METRIC --> |
 | Silent `PATH` swap | `path_swap_eval.py` | <!-- METRIC:path_swap_eval -->pass (0 differences)<!-- /METRIC --> |
 | Probe-cache soundness | 16 baseline checks (12 invalidation triggers, cache control, concurrent configures, crash and corruption recovery) | <!-- METRIC:probe_cache_soundness -->16 / 16 checks passed<!-- /METRIC --> |
 | Mutation replay soundness | 20 seeded leaf edits, replay equivalence | <!-- METRIC:mutation_replay_soundness -->20 / 20 edits verified<!-- /METRIC --> |
 | Seeded generative fuzzing | 14 targets, 1,000,000 inputs each, not coverage-guided | <!-- METRIC:fuzz_failures -->14,000,000 inputs, 0 failures<!-- /METRIC --> |
 | WebAssembly and WASI checks | `wasm32-unknown-unknown` and `wasm32-wasip1` | <!-- METRIC:wasm_smoke -->6 of 6 checks passed<!-- /METRIC --> |
-| Cold configure | Synthetic C project with 500 static libraries, new build tree, empty probe cache, median of 5 runs, speedup over CMake 4.5.1 | <!-- METRIC:bench_cold_configure -->2.38x<!-- /METRIC --> |
-| New build tree with shared probe cache | Synthetic 24-probe project speedup over a CMake new build tree (CMake has no cache across build trees) | <!-- METRIC:bench_warm_probe -->7.65x<!-- /METRIC --> |
-| Leaf edit reconfigure | Synthetic 64-directory project, p95 wall time of 5 runs | <!-- METRIC:bench_incremental_leaf_p95 -->89.7 ms<!-- /METRIC --> |
-| Peak memory (synthetic 500-library cold configure) | Resident set size (MiB) | <!-- METRIC:bench_peak_rss -->138.4 MiB<!-- /METRIC --> |
-| Release binary size | `wefti` on macOS arm64 | <!-- METRIC:binary_size_macos -->18.60 MiB (19,507,264 bytes)<!-- /METRIC --> |
+| Cold configure | Synthetic C project with 500 static libraries, new build tree, empty probe cache, median of 5 runs, speedup over CMake 4.5.1 | <!-- METRIC:bench_cold_configure -->2.06x<!-- /METRIC --> |
+| New build tree with shared probe cache | Synthetic 24-probe project speedup over a CMake new build tree (CMake has no cache across build trees) | <!-- METRIC:bench_warm_probe -->8.49x<!-- /METRIC --> |
+| Leaf edit reconfigure | Synthetic 64-directory project, p95 wall time of 5 runs | <!-- METRIC:bench_incremental_leaf_p95 -->79.7 ms<!-- /METRIC --> |
+| Peak memory (synthetic 500-library cold configure) | Resident set size (MiB) | <!-- METRIC:bench_peak_rss -->143.3 MiB<!-- /METRIC --> |
+| Release binary size | `wefti` on macOS arm64 | <!-- METRIC:binary_size_macos -->18.39 MiB (19,286,032 bytes)<!-- /METRIC --> |
 
 Per-project giant benchmark speedups and peak memory across `duckdb`, `opencv`, `protobuf`, `qtbase`, and `llvm-project` appear on the [compatibility report](https://wefti.github.io/wefti/dashboard.html#speed). Benchmark runs record N, generator, flags, CPU, RAM, OS, and power source with warm OS file caches. Cold configure clears inherited `WEFTI_*` variables and starts with an empty private probe store (`--probe-jobs 1` isolates serial probes), while `--leaf-edit compile-definition` measures a leaf edit that alters target flags.
 
-The `0.3.0` verification receipts record these results and parity gaps. <!-- METRIC:known_parity_gaps -->RunCMake matched CMake 4.5.1 in 362 of 362 Linux suites (9,373 of 9,373 cases), 371 of 371 macOS suites (9,706 of 9,706 cases), and 366 of 366 Windows suites (8,874 of 8,874 cases across six shards). The FindPkgConfig suite runs only on POSIX systems. All 10 large C++ projects passed strict L1 configure parity and L2 Ninja dry-run parity. The 64 vcpkg shards covered 2,621 ports. Wefti matched all 1,535 port results with an observed CMake configure (100.00 percent, zero mismatches). Of the other ports, 436 installed without an observed CMake configure, and 650 failed with CMake before configure. Wefti completed 1,834 installs; CMake completed 1,827. On the sealed 240-repository unseen holdout, 74 of 75 eligible repositories configured cleanly (98.67 percent configure usability) and 48 of 74 passed strict L1 parity (64.86 percent, up from 55.00 percent in v0.2.2); the other 26 eligible repositories still had L1 parity differences. Wefti was faster than CMake 4.5.1 in all 40 benchmark workloads (1.09x to 39.81x). Across five large projects, the geometric mean speedups were 1.35x for cold configure, 2.17x for warm configure with a shared probe cache, and 2.54x after a leaf edit. Max peak resident memory across the giant benchmarks was 320.4 MiB for Wefti versus 391.3 MiB for CMake.<!-- /METRIC -->
+On the macOS runner with Xcode 16.4, the `XcodeProject/BundlePostBuild-build` case failed.
+
+Additional parity gaps in the v0.3.1 scorecard (<!-- METRIC:known_parity_gaps -->none<!-- /METRIC -->).
 
 ### What `wefti` does not support
 
@@ -165,7 +167,7 @@ The `0.3.0` verification receipts record these results and parity gaps. <!-- MET
 - **Legacy and niche generators.** Legacy extra generators (`CodeBlocks`, `CodeLite`, `Eclipse CDT4`, `Kate`, `Sublime Text 2`), older Makefile variants, `Green Hills MULTI`, `FASTBuild`, and Visual Studio 14 to 16 are omitted.
 - **GPU and Swift CI runner hardware.** CUDA, HIP, and Swift lowering and build-graph generation are implemented, while standard CI runners lack GPU hardware and full Swift or HIP toolchains.
 - **Reproducible `tar` ownership.** `cmake -E tar` and CPack archives write uid 0 and gid 0.
-- **`--version` line 2.** Line 1 prints `<tool> version 4.5.1` and line 2 prints `wefti 0.3.0`.
+- **`--version` line 2.** Line 1 prints `<tool> version 4.5.1` and line 2 prints `wefti 0.3.1`.
 - **In-process `try_compile`.** Probes execute via `wefti-build` instead of Ninja, Make, MSBuild, or xcodebuild, so MSBuild-only and Xcode-only attributes (`CMAKE_GENERATOR_TOOLSET`, `CMAKE_XCODE_ATTRIBUTE_*`) do not affect probes.
 - **Large-project option subsets and Windows ZIP aliases.** The 10 large projects configure reduced option sets for CI limits, and manual Windows ZIP extraction places `cmake.exe`, `ctest.exe`, `cpack.exe`, and `ccmake.exe` directly in `bin`.
 

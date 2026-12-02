@@ -568,10 +568,12 @@ async function init(doc) {
   const root = doc.getElementById("report");
   if (!root) return;
   const motion = createMotionController(doc);
+  root.classList.add("is-hydrating");
   let data;
   try {
     data = await loadLatestData();
   } catch (err) {
+    root.classList.remove("is-hydrating");
     console.error("Failed to load data/latest.json:", err);
     root.insertAdjacentHTML("afterbegin", '<p class="load-error">Could not load the live report. The release scorecard is below.</p>');
     return;
@@ -579,6 +581,8 @@ async function init(doc) {
   try {
     doc.getElementById("report-meta").textContent = snapshotMeta(data);
     root.innerHTML = renderReport(data);
+    root.classList.remove("is-hydrating");
+    root.classList.add("is-hydrated");
     buildRail(doc, data);
     wireProjectFilter(doc);
     wireShards(doc, data?.tracks?.vcpkgMatrix?.shards || []);
@@ -592,6 +596,7 @@ async function init(doc) {
       window.addEventListener("hashchange", () => scrollToHash(doc));
     }
   } catch (err) {
+    root.classList.remove("is-hydrating");
     console.error("Failed to render compatibility report:", err);
     root.insertAdjacentHTML("afterbegin", '<p class="load-error">Could not render the interactive report.</p>');
   }

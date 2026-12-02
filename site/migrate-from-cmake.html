@@ -6,8 +6,8 @@
   <title>How to Migrate from CMake to Wefti Without Rewriting CMakeLists.txt</title>
   <meta name="description" content="Migrate from CMake to Wefti in five steps: install beside cmake, run wefti verify and diff-config, choose a mode, and keep a clean rollback path.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/migrate-from-cmake.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "How to Migrate from CMake to Wefti Without Rewriting CMakeLists.txt",
           "description": "Migrate from CMake to Wefti in five steps: install beside cmake, run wefti verify and diff-config, choose a mode, and keep a clean rollback path.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/migrate-from-cmake.html",
           "author": {
@@ -164,7 +164,7 @@
               "name": "Does Wefti work with vcpkg, Conan, and CMake presets?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Yes. In v0.3.0, Wefti matched CMake 4.5.1 configure results on 1,535 / 1,535 scored vcpkg ports and passed 2 / 2 Conan scenarios. It reads CMake Presets schema v13."
+                "text": "Yes. In v0.3.1, Wefti matched CMake 4.5.1 configure results on 1,516 / 1,516 scored vcpkg ports and passed 2 / 2 Conan scenarios. It reads CMake Presets schema v13."
               }
             },
             {
@@ -318,21 +318,21 @@ cmake --fresh -S . -B build -G Ninja</code></pre>
 
     <section class="guide-section" id="parity">
       <div class="section-head">
-        <h2>Verified v0.3.0 parity and limits</h2>
+        <h2>Verified v0.3.1 parity and limits</h2>
         <figure class="weaver weaver--verified" aria-hidden="true" style="--wd:-2s" data-reveal><span class="weaver-body"><img class="mark-dark" src="./assets/mascots/weaver-verified-dark.png" alt="" width="512" height="439" loading="lazy" decoding="async"><img class="mark-light" src="./assets/mascots/weaver-verified-light.png" alt="" width="512" height="439" loading="lazy" decoding="async"></span><svg class="weaver-fx" viewBox="0 0 512 439" aria-hidden="true"><circle class="wfx-ring" cx="370" cy="244" r="62"/><circle class="wfx-ring" cx="370" cy="244" r="62" style="--d:1.4s"/><g transform="translate(472 128)"><path class="wfx-spark" style="--d:0.6s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g><g transform="translate(64 116)"><path class="wfx-spark" style="--d:1.9s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g></svg></figure>
       </div>
       <p>Strict parity on unseen repositories is lower, so run <code>wefti verify</code> first.</p>
-      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Wefti v0.3.0 parity with CMake 4.5.1">
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Wefti v0.3.1 parity with CMake 4.5.1">
       <table class="guide-table">
-        <caption>Wefti v0.3.0 parity with CMake 4.5.1</caption>
+        <caption>Wefti v0.3.1 parity with CMake 4.5.1</caption>
         <thead><tr><th scope="col">Test set</th><th scope="col">Result</th></tr></thead>
         <tbody>
-        <tr><th scope="row">Tests/RunCMake</th><td>27,953 / 27,953 cases across 1,099 / 1,099 suites on macOS, Linux, and Windows</td></tr>
-        <tr><th scope="row">vcpkg</th><td>1,535 / 1,535 scored ports across 64 / 64 shards</td></tr>
+        <tr><th scope="row">Tests/RunCMake</th><td>27,952 / 27,953 cases across 1,098 / 1,099 suites on macOS, Linux, and Windows</td></tr>
+        <tr><th scope="row">vcpkg</th><td>1,516 / 1,516 scored ports across 64 / 64 shards</td></tr>
         <tr><th scope="row">Large C++ projects</th><td>10 / 10 passed strict L1 configure and L2 Ninja dry-run parity</td></tr>
         <tr><th scope="row">Conan</th><td>2 / 2 scenarios</td></tr>
-        <tr><th scope="row">Sealed holdout, configure usability</th><td>74 / 75 eligible repositories (98.67%)</td></tr>
-        <tr><th scope="row">Sealed holdout, strict L1 parity</th><td>48 / 74 repositories (64.86%)</td></tr>
+        <tr><th scope="row">Sealed holdout, configure usability</th><td>72 / 75 eligible repositories (96.0%)</td></tr>
+        <tr><th scope="row">Sealed holdout, strict L1 parity</th><td>51 / 74 repositories (68.92%)</td></tr>
         </tbody>
       </table>
     </div>
@@ -356,7 +356,7 @@ cmake --fresh -S . -B build -G Ninja</code></pre>
       </details>
       <details class="faq-item">
         <summary>Does Wefti work with vcpkg, Conan, and CMake presets?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Yes. In v0.3.0, Wefti matched CMake 4.5.1 configure results on 1,535 / 1,535 scored vcpkg ports and passed 2 / 2 Conan scenarios. It reads CMake Presets schema v13.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes. In v0.3.1, Wefti matched CMake 4.5.1 configure results on 1,516 / 1,516 scored vcpkg ports and passed 2 / 2 Conan scenarios. It reads CMake Presets schema v13.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How do I roll back from Wefti to CMake?</summary>

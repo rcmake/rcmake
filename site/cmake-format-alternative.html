@@ -6,8 +6,8 @@
   <title>cmake-format, cmakelang, and gersemi Alternative in Rust with wefti fmt and wefti lint --fix</title>
   <meta name="description" content="Format and lint CMakeLists.txt with one Rust program. wefti fmt, 12 lint rules with --fix, pre-commit hooks, and editor formatting need no Python.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/cmake-format-alternative.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "cmake-format, cmakelang, and gersemi Alternative in Rust with wefti fmt and wefti lint --fix",
           "description": "Format and lint CMakeLists.txt with one Rust program. wefti fmt, 12 lint rules with --fix, pre-commit hooks, and editor formatting need no Python.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-format-alternative.html",
           "author": {
@@ -164,7 +164,7 @@
               "name": "How do I add a CMake pre-commit hook?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Add the wefti-fmt and wefti-lint hooks from https://github.com/wefti/wefti to .pre-commit-config.yaml. The hooks arrive with version 0.3.1, so the v0.3.1 tag works after that release. Install Wefti first, because the hooks run the wefti on your PATH."
+                "text": "Add the wefti-fmt and wefti-lint hooks from https://github.com/wefti/wefti to .pre-commit-config.yaml. Set rev to v0.3.1. Install Wefti first, because the hooks run the wefti on your PATH."
               }
             },
             {
@@ -341,7 +341,7 @@ wefti lint --deny-warnings --sarif &gt; wefti-lint.sarif</code></pre>
       </details>
       <details class="faq-item">
         <summary>How do I add a CMake pre-commit hook?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Add the <code>wefti-fmt</code> and <code>wefti-lint</code> hooks from <code>https://github.com/wefti/wefti</code> to <code>.pre-commit-config.yaml</code>. The hooks arrive with version 0.3.1, so the <code>v0.3.1</code> tag works after that release. Install Wefti first, because the hooks run the <code>wefti</code> on your <code>PATH</code>.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Add the <code>wefti-fmt</code> and <code>wefti-lint</code> hooks from <code>https://github.com/wefti/wefti</code> to <code>.pre-commit-config.yaml</code>. Set <code>rev</code> to <code>v0.3.1</code>. Install Wefti first, because the hooks run the <code>wefti</code> on your <code>PATH</code>.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How do I format CMakeLists.txt in VS Code, Neovim, Zed, or Helix?</summary>

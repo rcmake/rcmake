@@ -6,8 +6,8 @@
   <title>CMake in Rust, a Native Memory-Safe Single-Binary CMake Replacement with Wefti</title>
   <meta name="description" content="Wefti is CMake 4.5.1 rewritten in Rust. One binary runs cmake, ctest, and cpack on your CMakeLists.txt, and its own code forbids unsafe except in one file.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/rust-cmake.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "CMake in Rust, a Native Memory-Safe Single-Binary CMake Replacement with Wefti",
           "description": "Wefti is CMake 4.5.1 rewritten in Rust. One binary runs cmake, ctest, and cpack on your CMakeLists.txt, and its own code forbids unsafe except in one file.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/rust-cmake.html",
           "author": {
@@ -141,7 +141,7 @@
               "name": "Is a Rust CMake faster?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "The language alone is not the reason. In v0.3.0, Wefti configured faster than CMake 4.5.1 in 40 / 40 workloads, from 1.09x to 39.81x, on an Apple M1. The gains come from parallel compiler probes, a verified probe cache, replay of unchanged directories, and a Ninja generation skip."
+                "text": "The language alone is not the reason. In v0.3.1, Wefti configured faster than CMake 4.5.1 in 40 / 40 workloads, from 1.00x to 139.07x, on an Apple M1. The gains come from parallel compiler probes, a verified probe cache, replay of unchanged directories, and a Ninja generation skip."
               }
             }
           ]
@@ -196,7 +196,7 @@
     <header class="guide-head">
       <h1>CMake in Rust, and what to expect from a native Rust replacement</h1>
       <p>A Rust CMake is a build tool that reads your <code>CMakeLists.txt</code> and runs without upstream CMake. Wefti is one. This page lists what is Rust, what is not, and what you can check yourself.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Wefti is CMake 4.5.1 rewritten as new Rust code, with no copied or translated CMake C++ source. One binary runs as <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, <code>ccmake</code>, and <code>wefti-lsp</code>, and it reads your existing <code>CMakeLists.txt</code> files, presets, and caches. Every crate forbids unsafe code except one audited Windows process file, and the engine never runs an upstream <code>cmake</code>. In v0.3.0, Wefti configured faster than CMake 4.5.1 in 40 / 40 workloads, from 1.09x to 39.81x, on an Apple M1.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Wefti is CMake 4.5.1 rewritten as new Rust code, with no copied or translated CMake C++ source. One binary runs as <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, <code>ccmake</code>, and <code>wefti-lsp</code>, and it reads your existing <code>CMakeLists.txt</code> files, presets, and caches. Every crate forbids unsafe code except one audited Windows process file, and the engine never runs an upstream <code>cmake</code>. In v0.3.1, Wefti configured faster than CMake 4.5.1 in 40 / 40 workloads, from 1.00x to 139.07x, on an Apple M1.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -209,7 +209,7 @@
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Upstream CMake and Wefti">
       <table class="guide-table">
         <caption>Upstream CMake and Wefti</caption>
-        <thead><tr><th scope="col">Area</th><th scope="col">CMake 4.5.1</th><th scope="col">Wefti 0.3.0</th></tr></thead>
+        <thead><tr><th scope="col">Area</th><th scope="col">CMake 4.5.1</th><th scope="col">Wefti 0.3.1</th></tr></thead>
         <tbody>
         <tr><th scope="row">Written in</th><td>C++</td><td>Rust</td></tr>
         <tr><th scope="row">Programs</th><td>Separate cmake, ctest, cpack, and ccmake programs</td><td>One multi-call program</td></tr>
@@ -222,7 +222,7 @@
     </div>
       <details class="method">
         <summary>Sources</summary>
-        <p>The Wefti column comes from the <a href="./llms-full.txt">full technical reference</a> and the <a href="./benchmarks.html">v0.3.0 benchmarks</a>. The architecture records are in <a href="https://github.com/wefti/wefti/blob/main/docs/ADR.md"><code>docs/ADR.md</code></a>.</p>
+        <p>The Wefti column comes from the <a href="./llms-full.txt">full technical reference</a> and the <a href="./benchmarks.html">v0.3.1 benchmarks</a>. The architecture records are in <a href="https://github.com/wefti/wefti/blob/main/docs/ADR.md"><code>docs/ADR.md</code></a>.</p>
       </details>
     </section>
 
@@ -230,7 +230,7 @@
       <h2>Where memory safety stops</h2>
       <p>Rust checks memory use at compile time, and Wefti turns that check up. Workspace lints forbid unsafe code in every crate. The one exception is the Windows process interface in <code>wefti-winproc</code>, which ADR-056 describes, and a license scan rejects unsafe code anywhere else. Lints also reject <code>unwrap</code>, <code>expect</code>, and <code>panic</code> in engine code, and limits cap recursion, expansion, and file size for the files, caches, and presets that Wefti reads.</p>
       <p>Two limits are worth knowing. Some Rust libraries that Wefti uses, such as <code>rustix</code> and <code>memchr</code>, use unsafe code inside. The native program also links the <code>zstd</code> and <code>liblzma</code> C libraries for archives. So the claim is that Wefti's own code is safe Rust apart from one audited file, and not that no C or unsafe code runs in the process.</p>
-      <p>In v0.3.0, the seeded fuzz tests ran 14,000,000 inputs across 14 formats and found 0 failures.</p>
+      <p>In v0.3.1, the seeded fuzz tests ran 14,000,000 inputs across 14 formats and found 0 failures.</p>
     </section>
 
     <section class="guide-section">
@@ -260,7 +260,7 @@ cmake --build build</code></pre>
 
     <section class="guide-section">
       <h2>When to keep upstream CMake</h2>
-      <p>Keep upstream CMake if you need <code>cmake-gui</code>, an omitted legacy generator, or Visual Studio 14 to 16. Run <code>wefti verify</code> on a copy of your project first, because 48 of 74 deterministic sealed holdout repositories passed strict L1 parity in v0.3.0.</p>
+      <p>Keep upstream CMake if you need <code>cmake-gui</code>, an omitted legacy generator, or Visual Studio 14 to 16. Run <code>wefti verify</code> on a copy of your project first, because 51 of 74 deterministic sealed holdout repositories passed strict L1 parity in v0.3.1.</p>
     </section>
 
     <section id="faq" class="guide-section">
@@ -288,7 +288,7 @@ cmake --build build</code></pre>
       </details>
       <details class="faq-item">
         <summary>Is a Rust CMake faster?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>The language alone is not the reason. In v0.3.0, Wefti configured faster than CMake 4.5.1 in 40 / 40 workloads, from 1.09x to 39.81x, on an Apple M1. The gains come from parallel compiler probes, a verified probe cache, replay of unchanged directories, and a Ninja generation skip.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>The language alone is not the reason. In v0.3.1, Wefti configured faster than CMake 4.5.1 in 40 / 40 workloads, from 1.00x to 139.07x, on an Apple M1. The gains come from parallel compiler probes, a verified probe cache, replay of unchanged directories, and a Ninja generation skip.</p></div></div>
       </details>
       </div>
     </section>

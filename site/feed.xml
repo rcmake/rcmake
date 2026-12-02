@@ -2,12 +2,19 @@
 <feed xmlns="http://www.w3.org/2005/Atom">
   <id>https://wefti.github.io/wefti/feed.xml</id>
   <title>wefti releases</title>
-  <updated>2026-12-01T08:00:00Z</updated>
+  <updated>2026-12-02T22:44:29Z</updated>
   <link rel="self" href="https://wefti.github.io/wefti/feed.xml" type="application/atom+xml" />
   <link rel="alternate" href="https://wefti.github.io/wefti/dashboard.html" type="text/html" />
   <author>
     <name>wefti</name>
   </author>
+  <entry>
+    <id>https://github.com/wefti/wefti/releases/tag/v0.3.1</id>
+    <title>wefti v0.3.1</title>
+    <updated>2026-12-02T22:44:29Z</updated>
+    <link rel="alternate" href="https://github.com/wefti/wefti/releases/tag/v0.3.1" type="text/html" />
+    <summary>Adds no-op configure, rebuild explanations, watch, shims, and self-update. Wefti ran faster than CMake 4.5.1 in all 40 release benchmark workloads (1.00x to 139.07x). Wefti passed 27,952 / 27,953 RunCMake cases and matched 1,516 / 1,516 scored vcpkg ports. On the sealed holdout, 51 / 74 eligible repositories passed strict L1 parity.</summary>
+  </entry>
   <entry>
     <id>https://github.com/wefti/wefti/releases/tag/v0.3.0</id>
     <title>wefti v0.3.0</title>

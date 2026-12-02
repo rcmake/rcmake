@@ -6,8 +6,8 @@
   <title>Faster CMake in GitHub Actions with setup-wefti, a Probe Cache, vcpkg, and Conan</title>
   <meta name="description" content="Use the setup-wefti action to install Wefti on Linux, macOS, and Windows runners and keep the compiler probe cache between runs for a faster CMake configure.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/cmake-github-actions.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "Faster CMake in GitHub Actions with setup-wefti, a Probe Cache, vcpkg, and Conan",
           "description": "Use the setup-wefti action to install Wefti on Linux, macOS, and Windows runners and keep the compiler probe cache between runs for a faster CMake configure.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-github-actions.html",
           "author": {
@@ -142,7 +142,7 @@
               "name": "How do I make CMake faster in GitHub Actions?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Use setup-wefti, configure with wefti -S . -B build, and set cache-key-suffix to a hash of your CMake files. In v0.3.0, the geometric mean for five large projects was 2.17x with a warm probe cache."
+                "text": "Use setup-wefti, configure with wefti -S . -B build, and set cache-key-suffix to a hash of your CMake files. In v0.3.1, the geometric mean for five large projects was 2.61x with a warm probe cache."
               }
             },
             {
@@ -174,7 +174,7 @@
               "name": "Which version tag do I use for the action?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "The action and the pre-commit hooks arrive with version 0.3.1, so the v0.3.1 tag works after that release. Until then, download scripts/install.sh from the v0.3.0 tag and run it with --version 0.3.0 --alias-cmake."
+                "text": "Use wefti/wefti/actions/setup-wefti@v0.3.1 for GitHub Actions and rev v0.3.1 for pre-commit."
               }
             }
           ]
@@ -292,7 +292,7 @@
           conan profile detect
           conan install . --output-folder=build --build=missing
           wefti -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE=build/conan_toolchain.cmake</code></pre>
-      <p>In v0.3.0, 1,535 / 1,535 vcpkg ports with an observed CMake configure matched, and 2 / 2 Conan scenarios passed.</p>
+      <p>In v0.3.1, 1,516 / 1,516 vcpkg ports with an observed CMake configure matched, and 2 / 2 Conan scenarios passed.</p>
     </section>
     <section class="guide-section" id="how-to">
       <h2>Move an existing workflow to setup-wefti</h2>
@@ -314,7 +314,7 @@
       </details>
       <details class="faq-item">
         <summary>How do I make CMake faster in GitHub Actions?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Use <code>setup-wefti</code>, configure with <code>wefti -S . -B build</code>, and set <code>cache-key-suffix</code> to a hash of your CMake files. In v0.3.0, the geometric mean for five large projects was 2.17x with a warm probe cache.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Use <code>setup-wefti</code>, configure with <code>wefti -S . -B build</code>, and set <code>cache-key-suffix</code> to a hash of your CMake files. In v0.3.1, the geometric mean for five large projects was 2.61x with a warm probe cache.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How do I cache try_compile results in CI?</summary>
@@ -330,7 +330,7 @@
       </details>
       <details class="faq-item">
         <summary>Which version tag do I use for the action?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>The action and the pre-commit hooks arrive with version 0.3.1, so the <code>v0.3.1</code> tag works after that release. Until then, download <code>scripts/install.sh</code> from the <code>v0.3.0</code> tag and run it with <code>--version 0.3.0 --alias-cmake</code>.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Use <code>wefti/wefti/actions/setup-wefti@v0.3.1</code> for GitHub Actions and <code>rev v0.3.1</code> for pre-commit.</p></div></div>
       </details>
       </div>
     </section>

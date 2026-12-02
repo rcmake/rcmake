@@ -6,8 +6,8 @@
   <title>Cache CMake Configure in CI: Portable Probe Cache, FetchContent Lockfiles, and Hermetic Audits</title>
   <meta name="description" content="Cache CMake configure in CI with Wefti: SHA-256 verified probe archives, an optional HTTPS remote cache, FetchContent lockfiles, and hermetic audits.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/cmake-ci-cache.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "Cache CMake Configure in CI: Portable Probe Cache, FetchContent Lockfiles, and Hermetic Audits",
           "description": "Cache CMake configure in CI with Wefti: SHA-256 verified probe archives, an optional HTTPS remote cache, FetchContent lockfiles, and hermetic audits.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-ci-cache.html",
           "author": {
@@ -236,7 +236,7 @@
       <h1>How to cache CMake configure in CI</h1>
       <p>Every new CI runner repeats the same compiler checks. Wefti stores verified check results, moves them between runners in one archive, pins FetchContent sources, and audits what configure reads.</p>
       <div class="direct-answer" role="region" aria-label="Direct answer">
-        <p>Configure with the native <code>wefti</code> command and set <code>WEFTI_PROBE_CACHE_DIR</code> to keep SHA-256 verified compiler checks. Move them between runners with <code>wefti cache export probes.tar.gz</code> and <code>wefti cache import probes.tar.gz --sha256 &lt;digest&gt;</code>. In v0.3.0, the synthetic warm-probe configure ran 7.65x as fast as CMake 4.5.1, and the geometric mean for five large projects was 2.17x.</p>
+        <p>Configure with the native <code>wefti</code> command and set <code>WEFTI_PROBE_CACHE_DIR</code> to keep SHA-256 verified compiler checks. Move them between runners with <code>wefti cache export probes.tar.gz</code> and <code>wefti cache import probes.tar.gz --sha256 &lt;digest&gt;</code>. In v0.3.1, the synthetic warm-probe configure ran 8.49x as fast as CMake 4.5.1, and the geometric mean for five large projects was 2.61x.</p>
       </div>
     </header>
     <noscript>
@@ -311,8 +311,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build
-          curl -fsSLO https://raw.githubusercontent.com/wefti/wefti/v0.3.0/scripts/install.sh
-          bash install.sh --version 0.3.0 --alias-cmake
+          curl -fsSLO https://raw.githubusercontent.com/wefti/wefti/v0.3.1/scripts/install.sh
+          bash install.sh --version 0.3.1 --alias-cmake
           echo &quot;$HOME/.local/bin&quot; &gt;&gt; &quot;$GITHUB_PATH&quot;
       - name: Configure and export verified probes
         run: |
@@ -336,8 +336,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build
-          curl -fsSLO https://raw.githubusercontent.com/wefti/wefti/v0.3.0/scripts/install.sh
-          bash install.sh --version 0.3.0 --alias-cmake
+          curl -fsSLO https://raw.githubusercontent.com/wefti/wefti/v0.3.1/scripts/install.sh
+          bash install.sh --version 0.3.1 --alias-cmake
           echo &quot;$HOME/.local/bin&quot; &gt;&gt; &quot;$GITHUB_PATH&quot;
       - uses: actions/download-artifact@v4
         with:
@@ -377,7 +377,7 @@ jobs:
 git add wefti-fetch.lock
 
 WEFTI_FETCH_OFFLINE=1 wefti -S . -B build -G Ninja --fetch-lock=frozen</code></pre>
-      <p><code>WEFTI_FETCH_OFFLINE=1</code> blocks FetchContent and ExternalProject network transfers and keeps local and cached sources. <code>WEFTI_FETCH_LOCK_FILE</code> changes the lockfile path. In the v0.3.0 local FetchContent warm-fetch benchmark, Wefti read cached content with the origins hidden and ran 1.73x as fast as CMake 4.5.1, which fetched with the origins visible (175.50 ms and 303.26 ms).</p>
+      <p><code>WEFTI_FETCH_OFFLINE=1</code> blocks FetchContent and ExternalProject network transfers and keeps local and cached sources. <code>WEFTI_FETCH_LOCK_FILE</code> changes the lockfile path. In the v0.3.1 local FetchContent warm-fetch benchmark, Wefti read cached content with the origins hidden and ran 1.69x as fast as CMake 4.5.1, which fetched with the origins visible (178.79 ms and 302.21 ms).</p>
     </section>
 
     <section class="guide-section" id="hermetic">
@@ -396,25 +396,25 @@ wefti --fresh -S . -B build -G Ninja</code></pre>
     </section>
 
     <section class="guide-section" id="results">
-      <h2>Verified v0.3.0 results</h2>
-      <p>The synthetic warm-probe configure ran 7.65x as fast as CMake 4.5.1. Across five large projects, the warm probe cache geometric mean was 2.17x, with OpenCV at 4.38x. All runs used an Apple M1 with 16 GiB of memory. The <a href="./benchmarks.html">complete benchmark report</a> lists every workload.</p>
-      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Warm probe cache configure speedups in v0.3.0">
+      <h2>Verified v0.3.1 results</h2>
+      <p>The synthetic warm-probe configure ran 8.49x as fast as CMake 4.5.1. Across five large projects, the warm probe cache geometric mean was 2.61x, with OpenCV at 4.11x. All runs used an Apple M1 with 16 GiB of memory. The <a href="./benchmarks.html">complete benchmark report</a> lists every workload.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Warm probe cache configure speedups in v0.3.1">
       <table class="guide-table">
-        <caption>Warm probe cache configure speedups in v0.3.0</caption>
+        <caption>Warm probe cache configure speedups in v0.3.1</caption>
         <thead><tr><th scope="col">Workload</th><th scope="col">Speedup</th></tr></thead>
         <tbody>
-        <tr><th scope="row">Synthetic warm-probe configure</th><td>7.65x (602.60 ms and 4608.06 ms)</td></tr>
-        <tr><th scope="row">OpenCV</th><td>4.38x</td></tr>
-        <tr><th scope="row">DuckDB</th><td>2.29x</td></tr>
-        <tr><th scope="row">Protobuf</th><td>1.88x</td></tr>
-        <tr><th scope="row">LLVM</th><td>1.70x</td></tr>
-        <tr><th scope="row">Qt Base</th><td>1.51x</td></tr>
-        <tr><th scope="row">Geometric mean of the five large projects</th><td>2.17x</td></tr>
-        <tr><th scope="row">Local FetchContent warm-fetch</th><td>1.73x</td></tr>
+        <tr><th scope="row">Synthetic warm-probe configure</th><td>8.49x (511.47 ms and 4344.48 ms)</td></tr>
+        <tr><th scope="row">OpenCV</th><td>4.11x</td></tr>
+        <tr><th scope="row">DuckDB</th><td>2.82x</td></tr>
+        <tr><th scope="row">Protobuf</th><td>2.45x</td></tr>
+        <tr><th scope="row">LLVM</th><td>2.34x</td></tr>
+        <tr><th scope="row">Qt Base</th><td>1.82x</td></tr>
+        <tr><th scope="row">Geometric mean of the five large projects</th><td>2.61x</td></tr>
+        <tr><th scope="row">Local FetchContent warm-fetch</th><td>1.69x</td></tr>
         </tbody>
       </table>
     </div>
-      <p class="guide-callout">Probe cache gates passed 16 / 16 checks in v0.3.0. A warm-probe run starts from a new build tree with a filled probe cache. Your speedup depends on how many compiler checks your project runs.</p>
+      <p class="guide-callout">Probe cache gates passed 16 / 16 checks in v0.3.1. A warm-probe run starts from a new build tree with a filled probe cache. Your speedup depends on how many compiler checks your project runs.</p>
     </section>
 
     <section id="faq" class="guide-section">

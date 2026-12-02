@@ -6,8 +6,8 @@
   <title>CMake vs Meson and Muon in 2026, and How to Get Speed Without Rewriting CMakeLists.txt</title>
   <meta name="description" content="Compare CMake and Meson on rewrite cost, packages, and tools. See how Wefti runs your existing CMakeLists.txt natively in Rust, with vcpkg and Conan intact.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#0c0f12" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f5f1e8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/cmake-vs-meson.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -43,7 +43,7 @@
           "headline": "CMake vs Meson and Muon in 2026, and How to Get Speed Without Rewriting CMakeLists.txt",
           "description": "Compare CMake and Meson on rewrite cost, packages, and tools. See how Wefti runs your existing CMakeLists.txt natively in Rust, with vcpkg and Conan intact.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-01",
+          "dateModified": "2026-12-02",
           "inLanguage": "en",
           "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-vs-meson.html",
           "author": {
@@ -140,7 +140,7 @@
               "name": "Is Meson faster than CMake?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Meson has its own setup step, and the v0.3.0 benchmarks of Wefti do not measure it. They compare Wefti with CMake 4.5.1 only. Time your own project before you decide."
+                "text": "For 500 generated targets, the warm configure and leaf-edit medians were 871 ms and 426 ms for Wefti, 1378 ms and 699 ms for CMake, 2104 ms and 1064 ms for Meson."
               }
             },
             {
@@ -164,7 +164,7 @@
               "name": "Does Wefti work with vcpkg and Conan?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Yes, through the existing CMake integrations. In v0.3.0, 1,535 / 1,535 vcpkg ports with an observed CMake configure matched, and 2 / 2 Conan scenarios passed."
+                "text": "Yes, through the existing CMake integrations. In v0.3.1, 1,516 / 1,516 vcpkg ports with an observed CMake configure matched, and 2 / 2 Conan scenarios passed."
               }
             },
             {
@@ -180,7 +180,7 @@
               "name": "When should I choose Meson instead of Wefti?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Choose Meson for a new project with no CMake dependencies, when your team wants to maintain meson.build files. Run wefti verify first if your CMake build graph is complex, because 48 of 74 deterministic sealed holdout repositories passed strict L1 parity in v0.3.0."
+                "text": "Choose Meson for a new project with no CMake dependencies, when your team wants to maintain meson.build files. Run wefti verify first if your CMake build graph is complex, because 51 of 74 deterministic sealed holdout repositories passed strict L1 parity in v0.3.1."
               }
             }
           ]
@@ -235,7 +235,7 @@
     <header class="guide-head">
       <h1>CMake vs Meson, and how to get speed without a rewrite</h1>
       <p>Teams look at Meson or Muon when CMake configure feels slow. The cost of that move is a new build file in every directory.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Meson and Muon read <code>meson.build</code> files, so a move from CMake means rewriting every build file. Wefti reads your existing <code>CMakeLists.txt</code>, presets, vcpkg, and Conan setup and runs them natively in Rust. In v0.3.0, Wefti configured faster than CMake 4.5.1 in 40 / 40 workloads, from 1.09x to 39.81x, on an Apple M1. Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM, the geometric means were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit. Those benchmarks compare Wefti with CMake only, so they include no Meson numbers.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Meson and Muon read <code>meson.build</code> files, so a move from CMake means rewriting every build file. Wefti reads your existing <code>CMakeLists.txt</code>, presets, vcpkg, and Conan setup and runs them natively in Rust. In v0.3.1, Wefti configured faster than CMake 4.5.1 in 40 / 40 workloads, from 1.00x to 139.07x, on an Apple M1. Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM, the geometric means were 1.47x cold, 2.61x with a warm probe cache, and 2.04x after a leaf edit. The separate peer benchmark also measures Meson and Muon.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -247,7 +247,7 @@
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Staying on CMake or moving to Meson">
       <table class="guide-table">
         <caption>Staying on CMake or moving to Meson</caption>
-        <thead><tr><th scope="col">Area</th><th scope="col">Wefti 0.3.0</th><th scope="col">CMake 4.5.1</th><th scope="col">Meson</th></tr></thead>
+        <thead><tr><th scope="col">Area</th><th scope="col">Wefti 0.3.1</th><th scope="col">CMake 4.5.1</th><th scope="col">Meson</th></tr></thead>
         <tbody>
         <tr><th scope="row">Project input</th><td>CMakeLists.txt, presets</td><td>CMakeLists.txt, presets</td><td>meson.build</td></tr>
         <tr><th scope="row">Rewrite from CMake</th><td>None</td><td>None</td><td>Every build file</td></tr>
@@ -260,7 +260,7 @@
     </div>
       <details class="method">
         <summary>Sources</summary>
-        <p>Only Wefti and CMake are in the <a href="./benchmarks.html">v0.3.0 benchmarks</a>. The Meson column comes from <a href="https://mesonbuild.com/Dependencies.html">Meson dependencies</a> and <a href="https://docs.conan.io/2/reference/tools/meson/mesontoolchain.html">Conan for Meson</a>.</p>
+        <p><a href="./benchmarks.html#peer-results">The peer benchmark</a> includes Meson setup times. The Meson column comes from <a href="https://mesonbuild.com/Dependencies.html">Meson dependencies</a> and <a href="https://docs.conan.io/2/reference/tools/meson/mesontoolchain.html">Conan for Meson</a>.</p>
       </details>
     </section>
     <section class="guide-section">
@@ -268,11 +268,11 @@
       <p>Wefti is a native Rust engine for CMake 4.5.1. Your build files do not change, so a switch is easy to undo.</p>
       <ul>
         <li>Your <code>CMakeLists.txt</code> files, <code>CMakePresets.json</code> (schema v13), toolchain files, and <code>find_package()</code> setup stay as they are.</li>
-        <li>vcpkg and Conan keep working through their CMake integrations. In v0.3.0, 1,535 / 1,535 vcpkg ports with an observed CMake configure matched, and 2 / 2 Conan scenarios passed.</li>
+        <li>vcpkg and Conan keep working through their CMake integrations. In v0.3.1, 1,516 / 1,516 vcpkg ports with an observed CMake configure matched, and 2 / 2 Conan scenarios passed.</li>
         <li>Wefti writes Ninja, Unix Makefiles, Xcode, and Visual Studio files, and it writes <code>compile_commands.json</code> for <code>clangd</code>.</li>
         <li>Native mode runs compiler probes in parallel, shares a probe cache, replays unchanged directories, and skips unchanged Ninja generation.</li>
       </ul>
-      <p>In v0.3.0, Wefti configured faster than CMake 4.5.1 in 40 / 40 workloads, from 1.09x to 39.81x, on an Apple M1. Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM, the geometric means were 1.35x cold, 2.17x with a warm probe cache, and 2.54x after a leaf edit.</p>
+      <p>In v0.3.1, Wefti configured faster than CMake 4.5.1 in 40 / 40 workloads, from 1.00x to 139.07x, on an Apple M1. Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM, the geometric means were 1.47x cold, 2.61x with a warm probe cache, and 2.04x after a leaf edit.</p>
     </section>
     <section class="guide-section" id="how-to">
       <h2>Try Wefti on your CMake project</h2>
@@ -303,7 +303,7 @@ wefti -S . -B build2 -G Ninja</code></pre>
       <div class="faq-list">
       <details class="faq-item">
         <summary>Is Meson faster than CMake?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Meson has its own setup step, and the v0.3.0 benchmarks of Wefti do not measure it. They compare Wefti with CMake 4.5.1 only. Time your own project before you decide.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>For 500 generated targets, the warm configure and leaf-edit medians were 871 ms and 426 ms for Wefti, 1378 ms and 699 ms for CMake, 2104 ms and 1064 ms for Meson.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Can I switch from CMake to Meson without rewriting the build?</summary>
@@ -315,7 +315,7 @@ wefti -S . -B build2 -G Ninja</code></pre>
       </details>
       <details class="faq-item">
         <summary>Does Wefti work with vcpkg and Conan?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Yes, through the existing CMake integrations. In v0.3.0, 1,535 / 1,535 vcpkg ports with an observed CMake configure matched, and 2 / 2 Conan scenarios passed.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes, through the existing CMake integrations. In v0.3.1, 1,516 / 1,516 vcpkg ports with an observed CMake configure matched, and 2 / 2 Conan scenarios passed.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How do I get a faster configure and keep CMake?</summary>
@@ -323,7 +323,7 @@ wefti -S . -B build2 -G Ninja</code></pre>
       </details>
       <details class="faq-item">
         <summary>When should I choose Meson instead of Wefti?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Choose Meson for a new project with no CMake dependencies, when your team wants to maintain <code>meson.build</code> files. Run <code>wefti verify</code> first if your CMake build graph is complex, because 48 of 74 deterministic sealed holdout repositories passed strict L1 parity in v0.3.0.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Choose Meson for a new project with no CMake dependencies, when your team wants to maintain <code>meson.build</code> files. Run <code>wefti verify</code> first if your CMake build graph is complex, because 51 of 74 deterministic sealed holdout repositories passed strict L1 parity in v0.3.1.</p></div></div>
       </details>
       </div>
     </section>
