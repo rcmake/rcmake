@@ -34,8 +34,8 @@ The name you call decides the mode. `wefti` runs in native mode unless `WEFTI_OR
 | `WEFTI_REPLAY_SHADOW` | Set to `1` to run each replay unit live and compare its effects with the record. A difference fails the configure with an error that names the unit. Use this mode to check replay soundness. It is slower than a normal configure. |
 | `WEFTI_NO_PLATFORM_QUERIES` | Set to `1` to turn off the reuse of recorded platform tool queries during a native configure. |
 | `WEFTI_NO_PRELUDE_CACHE`, `WEFTI_NO_PRELUDE_REUSE` | Set either variable to `1` to turn off the in-session snapshot of the `project()` setup that `try_compile` checks share when the probe cache is off. |
-| `WEFTI_INCREMENTAL_NINJA` | Set to `0` to turn off the per-target Ninja fragment cache. The cache is on by default for an incremental native configure of a single-configuration `Ninja` build, and it works together with the Ninja generation skip. Set to `1` to turn it on even when incremental evaluation is off. Any other value uses the default. |
-| `WEFTI_VERIFY_INCREMENTAL_GEN` | Set to `1` to turn on the Ninja fragment cache, render every target a second time, and fail when the two `build.ninja` results differ. It also prevents the Ninja generation skip. |
+| `WEFTI_INCREMENTAL_NINJA` | Set to `1` to enable the per-target fragment cache for a native configure of a single-configuration `Ninja` build. The cache is off by default. Set to `0` to keep it off even with `WEFTI_VERIFY_INCREMENTAL_GEN=1`. |
+| `WEFTI_VERIFY_INCREMENTAL_GEN` | Set to `1` to prevent the Ninja generation skip and enable the fragment cache unless `WEFTI_INCREMENTAL_NINJA=0`. Verification compares the cache output with a full render and fails if the two `build.ninja` results differ. |
 
 An invalid probe cache mode turns the probe cache off. An invalid job count uses the default. In native mode, Wefti prints a warning for either one.
 

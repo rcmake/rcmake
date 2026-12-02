@@ -1218,9 +1218,13 @@ fn recording_host_with(project: &str) -> Result<(Arc<PureHost>, Runs), Box<dyn s
 }
 
 fn trust_success(host: &Arc<PureHost>, extra: &[&str]) -> Run {
+    trust_success_at(host, TRUST_SRC, extra)
+}
+
+fn trust_success_at(host: &Arc<PureHost>, source: &str, extra: &[&str]) -> Run {
     let stdout = host.stream_bytes(Stream::Stdout).len();
     let stderr = host.stream_bytes(Stream::Stderr).len();
-    let argv: Vec<BString> = ["wefti", "-S", TRUST_SRC, "-B", TRUST_BIN, "-G", "Ninja"]
+    let argv: Vec<BString> = ["wefti", "-S", source, "-B", TRUST_BIN, "-G", "Ninja"]
         .iter()
         .chain(extra)
         .map(|arg| BString::from(*arg))
@@ -1381,6 +1385,68 @@ fn a_sidecar_restat_runs_only_the_live_make_program() -> TestResult {
                 && cwd == Path::new(TRUST_BIN)),
         "{ran:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn strip_query_at_the_initial_working_directory_keeps_the_skip() -> TestResult {
+    use super::observe::Query;
+
+    let source = fixture_path!("/work/src");
+    let listfile = Path::new(source).join("CMakeLists.txt");
+    let strip = fixture_path!("/usr/bin/strip");
+    let project = format!("{PROJECT}set(CMAKE_STRIP \"{strip}\" CACHE FILEPATH \"\")\n");
+    let (host, runs) = recording_host_with(&project)?;
+    host.seed_file(&listfile, project.as_bytes())?;
+    let cwd = host.initial_cwd();
+    assert!(!cwd.starts_with(source));
+    assert!(!cwd.starts_with(TRUST_BIN));
+    trust_success_at(&host, source, MAKE);
+    trust_success_at(&host, source, MAKE);
+
+    let probe = |dir: &Path| {
+        Probe::Query(Box::new(
+            Query::for_test(
+                strip,
+                &["-u", "-r"],
+                Some(std::time::Duration::from_secs(5)),
+                4096,
+            )
+            .in_dir(&dir.to_string_lossy()),
+        ))
+    };
+    let trusted = probe(&cwd);
+    let stamp = observe(&*host, &trusted);
+    tamper(&host, |sidecar| {
+        sidecar.stamps.push((trusted, stamp.clone()))
+    })?;
+    taken(&runs);
+    host.write(&listfile, b"# admit strip\n", WriteMode::Append)?;
+    trust_success_at(&host, source, MAKE);
+    assert_eq!(trust_decision(&host), "skip");
+    assert!(taken(&runs).contains(&(strip.into(), cwd.clone())));
+
+    for (index, dir) in [
+        cwd.join("sub"),
+        Path::new(fixture_path!("/elsewhere")).to_path_buf(),
+        cwd.join("."),
+        cwd.join("sub/.."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        tamper(&host, |sidecar| {
+            sidecar.stamps.push((probe(&dir), stamp.clone()))
+        })?;
+        host.write(
+            &listfile,
+            format!("# reject query {index}\n").as_bytes(),
+            WriteMode::Append,
+        )?;
+        trust_success_at(&host, source, MAKE);
+        assert_eq!(trust_decision(&host), "full:query-untrusted", "{dir:?}");
+        assert!(taken(&runs).iter().all(|(program, _)| program != strip));
+    }
     Ok(())
 }
 
@@ -1787,31 +1853,34 @@ fn a_file_api_query_makes_a_listfile_change_a_full_generation() -> TestResult {
 #[test]
 fn the_fragment_cache_and_the_skip_give_the_bytes_of_a_full_generation() -> TestResult {
     let host = host_with(PROJECT)?;
+    let cache = fixture_path!("/work/out/CMakeFiles/wefti/target-cache.v1.bin");
     // The render key of the fragment cache holds the build identity of the
     // running executable.
     let exe = host.current_exe()?;
     host.seed_file(&exe, b"wefti executable")?;
     settle(&host, &[]);
+    assert!(!exists(&host, cache));
+
+    host.env_set(b"WEFTI_INCREMENTAL_NINJA", Some(b"1"));
+    success(&host, &[]);
+    assert!(exists(&host, cache));
+    success(&host, &[]);
+    assert_eq!(decision(&host), "skip");
+    let skipped = read(&host, MANIFEST).ok_or("no build.ninja")?;
+    host.env_set(b"WEFTI_INCREMENTAL_NINJA", None);
+    host.remove_file(Path::new(cache))?;
+
     // The verification renders each step again and compares the bytes.
     host.env_set(b"WEFTI_VERIFY_INCREMENTAL_GEN", Some(b"1"));
     success(&host, &[]);
-    host.env_set(b"WEFTI_VERIFY_INCREMENTAL_GEN", None);
-    let verified = read(&host, MANIFEST).ok_or("no build.ninja")?;
-    assert!(exists(
-        &host,
-        fixture_path!("/work/out/CMakeFiles/wefti/target-cache.v1.bin")
-    ));
-    // The fragment cache is on by default and keeps the skip.
-    success(&host, &[]);
-    success(&host, &[]);
-    assert_eq!(decision(&host), "skip");
-    assert_eq!(read(&host, MANIFEST), Some(verified.clone()));
-    // Without the fragment cache, the full generation writes the same bytes.
+    assert!(exists(&host, cache));
+    assert_eq!(read(&host, MANIFEST).as_deref(), Some(skipped.as_slice()));
+    host.remove_file(Path::new(cache))?;
+
+    // An explicit opt-out takes precedence over verification.
     host.env_set(b"WEFTI_INCREMENTAL_NINJA", Some(b"0"));
-    host.env_set(b"WEFTI_SKIP_GENERATION", Some(b"0"));
     success(&host, &[]);
-    host.env_set(b"WEFTI_INCREMENTAL_NINJA", None);
-    host.env_set(b"WEFTI_SKIP_GENERATION", None);
-    assert_eq!(read(&host, MANIFEST), Some(verified));
+    assert!(!exists(&host, cache));
+    assert_eq!(read(&host, MANIFEST), Some(skipped));
     Ok(())
 }

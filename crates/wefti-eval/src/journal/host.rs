@@ -1,7 +1,7 @@
 //! Host wrapper that records the host reads and outputs of active replay units.
 //!
 //! During an incremental configure, the interpreter host is a [`RecordingHost`]. When
-//! no unit records, each operation goes to the inner host after one atomic load. When
+//! no frame records, each operation goes directly to the inner host. When
 //! a unit records, each read adds a [`JournalStamp`] to the innermost unit frame, and
 //! each output adds its bytes. An operation that changes the host, starts a process,
 //! reads the clock, or reads state that no stamp can verify makes the frame opaque.
@@ -164,11 +164,13 @@ pub(super) struct HostFrame {
     /// observation: a unit replays its effects without a check of its own, but the
     /// no-op record checks each stamp before a whole run.
     pub(super) unit_opaque: Option<&'static str>,
-    /// The identity of the frame, for the streamed reads that it opened.
-    id: u64,
+    /// Shared with streams so they can stop hashing when this frame stops recording.
+    streams_live: Option<Arc<AtomicBool>>,
     /// Streamed reads that the frame opened and that did not end yet. A frame that
     /// ends with an open stream is opaque: the rest of the stream is not stamped.
     open_streams: usize,
+    /// Whether this frame collects the whole run for the no-op record.
+    run_root: bool,
 }
 
 /// The most version queries that one frame keeps.
@@ -261,14 +263,17 @@ pub(super) fn environment_digest(env: &[(BString, BString)]) -> JournalDigest {
 
 impl HostFrame {
     fn stamp(&mut self, stamp: JournalStamp) {
+        if self.opaque.is_some() {
+            return;
+        }
         let key = stamp.observation_key();
         match self.stamps.get(&key) {
             Some(existing) if *existing != stamp => {
-                self.opaque.get_or_insert("conflicting host observations");
+                self.mark_opaque("conflicting host observations");
             }
             Some(_) => {}
             None if self.stamps.len() >= MAX_STAMPS => {
-                self.opaque.get_or_insert("too many host observations");
+                self.mark_opaque("too many host observations");
             }
             None => {
                 self.stamps.insert(key, stamp);
@@ -277,9 +282,12 @@ impl HostFrame {
     }
 
     fn output(&mut self, stream: u8, bytes: &[u8]) {
+        if self.opaque.is_some() {
+            return;
+        }
         self.output_bytes = self.output_bytes.saturating_add(bytes.len());
         if self.output_bytes > MAX_OUTPUT {
-            self.opaque.get_or_insert("too much output");
+            self.mark_opaque("too much output");
             return;
         }
         match self.output.last_mut() {
@@ -290,9 +298,12 @@ impl HostFrame {
 
     /// Note a read of the whole environment with this digest.
     fn environment_read(&mut self, digest: JournalDigest) {
+        if self.opaque.is_some() {
+            return;
+        }
         match self.environment {
             Some(existing) if existing != digest => {
-                self.opaque.get_or_insert("conflicting host observations");
+                self.mark_opaque("conflicting host observations");
             }
             _ => self.environment = Some(digest),
         }
@@ -301,8 +312,11 @@ impl HostFrame {
 
     /// Note a formatted clock read.
     fn formatted_time(&mut self, time: FormattedTime) {
+        if self.opaque.is_some() {
+            return;
+        }
         if self.times.len() >= MAX_TIMES {
-            self.opaque.get_or_insert("too many clock reads");
+            self.mark_opaque("too many clock reads");
             return;
         }
         if !self.times.contains(&time) {
@@ -313,8 +327,11 @@ impl HostFrame {
 
     /// Note a version query.
     fn query(&mut self, query: RunQuery) {
+        if self.opaque.is_some() {
+            return;
+        }
         if self.queries.len() >= MAX_QUERIES {
-            self.opaque.get_or_insert("too many process queries");
+            self.mark_opaque("too many process queries");
             return;
         }
         if !self.queries.contains(&query) {
@@ -325,8 +342,12 @@ impl HostFrame {
 
     /// Add the observations of an ended child frame.
     pub(super) fn absorb(&mut self, child: HostFrame) {
+        if self.opaque.is_some() {
+            return;
+        }
         if let Some(reason) = child.opaque {
-            self.opaque.get_or_insert(reason);
+            self.mark_opaque(reason);
+            return;
         }
         if let Some(reason) = child.unit_opaque {
             self.unit_opaque.get_or_insert(reason);
@@ -347,7 +368,10 @@ impl HostFrame {
             self.output(stream, &bytes);
         }
         if child.scope.is_some() {
-            self.opaque("file write scope across a unit end");
+            self.mark_opaque("file write scope across a unit end");
+        }
+        if self.opaque.is_some() {
+            return;
         }
         self.replayed.extend(child.replayed);
         for write in child.writes {
@@ -365,16 +389,25 @@ impl HostFrame {
 
     /// Add stamps of a replayed unit.
     pub(super) fn add_stamps<'a>(&mut self, stamps: impl IntoIterator<Item = &'a JournalStamp>) {
+        if self.opaque.is_some() {
+            return;
+        }
         for stamp in stamps {
             if let Some(path) = stamp_path(stamp) {
                 self.replayed.insert(path.to_path_buf());
             }
             self.stamp(stamp.clone());
+            if self.opaque.is_some() {
+                return;
+            }
         }
     }
 
     /// Add the file effects of a replayed unit.
     pub(super) fn add_writes<'a>(&mut self, effects: impl IntoIterator<Item = &'a UnitEffect>) {
+        if self.opaque.is_some() {
+            return;
+        }
         for effect in effects {
             match effect {
                 UnitEffect::WriteFile {
@@ -386,6 +419,9 @@ impl HostFrame {
                 } => self.add_file(path.clone(), *kind, *mode, bytes.clone()),
                 UnitEffect::MakeDir { path } => self.add_dir(path.clone()),
                 _ => {}
+            }
+            if self.opaque.is_some() {
+                return;
             }
         }
     }
@@ -412,10 +448,13 @@ impl HostFrame {
     /// Record a host read. Inside a [`FileWriteScope::IfDifferent`] scope, keep the
     /// stamp aside until the scope ends.
     fn observe(&mut self, stamp: JournalStamp) {
+        if self.opaque.is_some() {
+            return;
+        }
         match &mut self.scope {
             Some(scope) if scope.kind == FileWriteScope::IfDifferent => {
                 if scope.stamps.len() >= MAX_STAMPS {
-                    self.opaque.get_or_insert("too many host observations");
+                    self.mark_opaque("too many host observations");
                 } else {
                     scope.stamps.push(stamp);
                 }
@@ -424,12 +463,38 @@ impl HostFrame {
         }
     }
 
-    fn opaque(&mut self, reason: &'static str) {
+    fn mark_opaque(&mut self, reason: &'static str) {
+        if self.opaque.is_some() {
+            return;
+        }
         self.opaque.get_or_insert(reason);
+        self.stop_streams();
+        self.stamps = BTreeMap::new();
+        self.output = Vec::new();
+        self.output_bytes = 0;
+        self.writes = Vec::new();
+        self.files = BTreeMap::new();
+        self.dirs = BTreeSet::new();
+        self.write_bytes = 0;
+        self.replayed = BTreeSet::new();
+        self.queries = Vec::new();
+        self.times = Vec::new();
+        self.environment = None;
+        self.scope = None;
+    }
+
+    fn stop_streams(&mut self) {
+        self.open_streams = 0;
+        if let Some(streams_live) = self.streams_live.take() {
+            streams_live.store(false, Ordering::Release);
+        }
     }
 
     /// Add a directory creation once for each path.
     fn add_dir(&mut self, path: Vec<u8>) {
+        if self.opaque.is_some() {
+            return;
+        }
         if !self.dirs.contains(&path) {
             self.dirs.insert(path.clone());
             self.writes.push(HostWrite::Dir { path });
@@ -446,7 +511,7 @@ impl HostFrame {
             return;
         }
         if bytes.len() > MAX_WRITE_FILE_BYTES {
-            self.opaque("file write above the replay budget");
+            self.mark_opaque("file write above the replay budget");
             return;
         }
         let earlier = self.files.remove(&path).and_then(|index| {
@@ -489,6 +554,9 @@ impl HostFrame {
 
     /// Append to a file that the unit wrote before.
     fn append_file(&mut self, path: &[u8], data: &[u8]) {
+        if self.opaque.is_some() {
+            return;
+        }
         let entry = self
             .files
             .get(path)
@@ -497,11 +565,11 @@ impl HostFrame {
                 _ => None,
             });
         let Some((kind, bytes)) = entry else {
-            self.opaque("append to a file that the unit did not write");
+            self.mark_opaque("append to a file that the unit did not write");
             return;
         };
         if bytes.len().saturating_add(data.len()) > MAX_WRITE_FILE_BYTES {
-            self.opaque("file write above the replay budget");
+            self.mark_opaque("file write above the replay budget");
             return;
         }
         *kind = WriteKind::Always;
@@ -515,17 +583,16 @@ impl HostFrame {
             .saturating_sub(removed)
             .saturating_add(added);
         if self.write_bytes > MAX_WRITE_TOTAL_BYTES {
-            self.opaque("file writes above the replay budget");
-            self.writes.clear();
-            self.files.clear();
-            self.dirs.clear();
-            self.write_bytes = 0;
+            self.mark_opaque("file writes above the replay budget");
         }
     }
 
     fn begin_scope(&mut self, kind: FileWriteScope) {
+        if self.opaque.is_some() {
+            return;
+        }
         if self.scope.is_some() {
-            self.opaque("nested file write scope");
+            self.mark_opaque("nested file write scope");
             return;
         }
         self.scope = Some(OpenScope {
@@ -539,6 +606,9 @@ impl HostFrame {
     /// End the open scope: record its finished files, and keep each stamp that does
     /// not observe one of them.
     fn end_scope(&mut self) {
+        if self.opaque.is_some() {
+            return;
+        }
         let Some(scope) = self.scope.take() else {
             return;
         };
@@ -565,7 +635,7 @@ impl HostFrame {
             .iter()
             .any(|path| !written.iter().any(|file| file == path))
         {
-            self.opaque("unverifiable host read");
+            self.mark_opaque("unverifiable host read");
         }
     }
 
@@ -573,15 +643,18 @@ impl HostFrame {
     /// Inside a [`FileWriteScope::IfDifferent`] scope, this is the compare check of
     /// an output that is longer than the new content, if the command then writes it.
     fn read_too_large(&mut self, path: &Path) {
+        if self.opaque.is_some() {
+            return;
+        }
         match &mut self.scope {
             Some(scope) if scope.kind == FileWriteScope::IfDifferent && path.is_absolute() => {
                 if scope.too_large.len() >= MAX_STAMPS {
-                    self.opaque.get_or_insert("too many host observations");
+                    self.mark_opaque("too many host observations");
                 } else {
                     scope.too_large.push(path.to_path_buf());
                 }
             }
-            _ => self.opaque("unverifiable host read"),
+            _ => self.mark_opaque("unverifiable host read"),
         }
     }
 
@@ -595,6 +668,9 @@ impl HostFrame {
 
     /// A file write inside a scope succeeded.
     fn file_written(&mut self, path: &Path, data: &[u8], mode: WriteMode) {
+        if self.opaque.is_some() {
+            return;
+        }
         let kind = self
             .scope
             .as_ref()
@@ -602,16 +678,13 @@ impl HostFrame {
         if !matches!(kind, FileWriteScope::IfDifferent | FileWriteScope::Always)
             || !path.is_absolute()
         {
-            self.opaque("host write");
+            self.mark_opaque("host write");
             return;
         }
         match mode {
             WriteMode::Truncate | WriteMode::CreateNew => {
                 if data.len() > MAX_WRITE_FILE_BYTES {
-                    self.opaque("file write above the replay budget");
-                    if let Some(scope) = &mut self.scope {
-                        scope.pending.retain(|file| file.path != path);
-                    }
+                    self.mark_opaque("file write above the replay budget");
                     return;
                 }
                 match self.pending(path) {
@@ -630,24 +703,27 @@ impl HostFrame {
             WriteMode::Append => {
                 if let Some(file) = self.pending(path) {
                     if file.bytes.len().saturating_add(data.len()) > MAX_WRITE_FILE_BYTES {
-                        self.opaque("file write above the replay budget");
+                        self.mark_opaque("file write above the replay budget");
                     } else {
                         file.bytes.extend_from_slice(data);
                     }
                 } else if kind == FileWriteScope::Always {
                     self.append_file(&wefti_host::path::from_native(path), data);
                 } else {
-                    self.opaque("host write");
+                    self.mark_opaque("host write");
                 }
             }
-            WriteMode::TruncateRegular | WriteMode::AppendRegular => self.opaque("host write"),
+            WriteMode::TruncateRegular | WriteMode::AppendRegular => self.mark_opaque("host write"),
         }
     }
 
     /// A directory creation inside a scope succeeded.
     fn dir_created(&mut self, path: &Path) {
+        if self.opaque.is_some() {
+            return;
+        }
         if self.scope.is_none() || !path.is_absolute() {
-            self.opaque("host write");
+            self.mark_opaque("host write");
             return;
         }
         self.add_dir(wefti_host::path::from_native(path).to_vec());
@@ -655,16 +731,22 @@ impl HostFrame {
 
     /// A permission change inside a scope succeeded.
     fn permissions_set(&mut self, path: &Path, mode: u32) {
+        if self.opaque.is_some() {
+            return;
+        }
         match self.pending(path) {
             Some(file) => file.mode = Some(mode & 0o7777),
-            None => self.opaque("host write"),
+            None => self.mark_opaque("host write"),
         }
     }
 
     /// A rename inside a scope succeeded.
     fn renamed(&mut self, from: &Path, to: &Path) {
+        if self.opaque.is_some() {
+            return;
+        }
         if !to.is_absolute() || self.pending(from).is_none() {
-            self.opaque("host write");
+            self.mark_opaque("host write");
             return;
         }
         if let Some(scope) = &mut self.scope {
@@ -677,8 +759,11 @@ impl HostFrame {
 
     /// A file removal inside a scope succeeded.
     fn removed(&mut self, path: &Path) {
+        if self.opaque.is_some() {
+            return;
+        }
         if self.pending(path).is_none() {
-            self.opaque("host write");
+            self.mark_opaque("host write");
             return;
         }
         if let Some(scope) = &mut self.scope {
@@ -691,8 +776,8 @@ impl HostFrame {
 #[derive(Default)]
 pub(crate) struct HostLog {
     depth: AtomicUsize,
-    /// The identity of the last frame that started.
-    last_frame: AtomicU64,
+    /// Whether the innermost frame exists and can record.
+    top_live: AtomicBool,
     /// Incremented by each host change, so that a verified stamp memo can expire.
     epoch: AtomicU64,
     frames: Mutex<Vec<HostFrame>>,
@@ -762,11 +847,11 @@ impl HostLog {
 
     /// Whether a host read now adds a stamp to a recording unit.
     fn records(&self) -> bool {
-        self.active() && self.write_scope() != FileWriteScope::Replay
+        self.top_live() && self.write_scope() != FileWriteScope::Replay
     }
 
-    fn active(&self) -> bool {
-        self.depth.load(Ordering::Acquire) > 0
+    fn top_live(&self) -> bool {
+        self.top_live.load(Ordering::Acquire)
     }
 
     /// The number of host changes so far.
@@ -818,8 +903,10 @@ impl HostLog {
         if !frames.is_empty() {
             return false;
         }
-        frames.push(self.new_frame());
-        self.depth.store(frames.len(), Ordering::Release);
+        frames.push(HostFrame {
+            run_root: true,
+            ..HostFrame::default()
+        });
         *self
             .run_track
             .lock()
@@ -829,11 +916,15 @@ impl HostLog {
         };
         self.kind_context.store(true, Ordering::Release);
         self.run_on.store(true, Ordering::Release);
+        self.update_stack(&frames);
         true
     }
 
     /// End the engine setup phase before a listfile can make host changes.
     pub(super) fn end_root_setup(&self) {
+        if !self.run_on.load(Ordering::Acquire) {
+            return;
+        }
         self.run_track
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -866,11 +957,14 @@ impl HostLog {
         if !self.run_on.load(Ordering::Acquire) || !path.is_absolute() {
             return;
         }
-        let key = (path.to_path_buf(), matches!(follow, Follow::Yes));
         let mut track = self
             .run_track
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if !self.run_on.load(Ordering::Acquire) {
+            return;
+        }
+        let key = (path.to_path_buf(), matches!(follow, Follow::Yes));
         if kind_only || self.kind_context.load(Ordering::Acquire) {
             track.kind_queries.insert(key);
         } else {
@@ -881,22 +975,25 @@ impl HostLog {
     /// End the root frame of [`Self::start_run`]. Return it with the read counts,
     /// or `None` when other frames are still open.
     pub(super) fn finish_run(&self) -> Option<(HostFrame, RunTrack)> {
-        if !self.run_on.swap(false, Ordering::AcqRel) {
+        let mut frames = self.frames();
+        if !matches!(frames.as_slice(), [root] if root.run_root) {
+            self.stop_run_tracking();
             return None;
         }
-        let track = std::mem::take(
+        let root = self.pop_frame(&mut frames);
+        Some((root, self.stop_run_tracking()))
+    }
+
+    fn stop_run_tracking(&self) -> RunTrack {
+        if !self.run_on.swap(false, Ordering::AcqRel) {
+            return RunTrack::default();
+        }
+        std::mem::take(
             &mut *self
                 .run_track
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
-        );
-        let mut frames = self.frames();
-        if frames.len() != 1 {
-            return None;
-        }
-        let root = frames.pop()?;
-        self.depth.store(frames.len(), Ordering::Release);
-        Some((root, track))
+        )
     }
 
     /// `true` when only the root frame of [`Self::start_run`] is open: no unit
@@ -909,14 +1006,18 @@ impl HostLog {
     fn root_dir(&self, path: &Path, result: &HostResult<()>) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
         let mut frames = self.frames();
-        let Some(root) = frames.first_mut() else {
-            return;
-        };
-        if result.is_err() || !path.is_absolute() {
-            root.opaque("host write failed");
-            return;
+        if let Some(root) = frames.first_mut()
+            && root.run_root
+            && root.opaque.is_none()
+        {
+            if result.is_err() || !path.is_absolute() {
+                root.mark_opaque("host write failed");
+                self.stop_run_tracking();
+                self.update_stack(&frames);
+            } else {
+                root.add_dir(wefti_host::path::from_native(path).to_vec());
+            }
         }
-        root.add_dir(wefti_host::path::from_native(path).to_vec());
     }
 
     /// Count one whole-file read of `path` for the root frame.
@@ -928,6 +1029,9 @@ impl HostLog {
             .run_track
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if !self.run_on.load(Ordering::Acquire) {
+            return;
+        }
         if let Some(count) = track.reads.get_mut(path) {
             *count = count.saturating_add(1);
         } else {
@@ -937,94 +1041,96 @@ impl HostLog {
 
     /// Start a frame for a unit that starts to record.
     pub(super) fn push(&self) {
-        let frame = self.new_frame();
         let mut frames = self.frames();
-        frames.push(frame);
-        self.depth.store(frames.len(), Ordering::Release);
+        frames.push(HostFrame::default());
+        self.update_stack(&frames);
     }
 
-    fn new_frame(&self) -> HostFrame {
-        HostFrame {
-            id: self
-                .last_frame
-                .fetch_add(1, Ordering::AcqRel)
-                .wrapping_add(1),
-            ..HostFrame::default()
-        }
+    fn update_stack(&self, frames: &[HostFrame]) {
+        self.depth.store(frames.len(), Ordering::Release);
+        self.top_live.store(
+            frames.last().is_some_and(|frame| frame.opaque.is_none()),
+            Ordering::Release,
+        );
     }
 
     /// End the innermost frame and return it.
     pub(super) fn pop(&self) -> HostFrame {
-        let mut frames = self.frames();
+        self.pop_frame(&mut self.frames())
+    }
+
+    fn pop_frame(&self, frames: &mut Vec<HostFrame>) -> HostFrame {
         let mut frame = frames.pop().unwrap_or_default();
-        self.depth.store(frames.len(), Ordering::Release);
         if frame.open_streams > 0 {
-            frame.opaque.get_or_insert(STREAM_ACROSS_END);
+            frame.mark_opaque(STREAM_ACROSS_END);
+            if frame.run_root {
+                self.stop_run_tracking();
+            }
         }
+        frame.stop_streams();
+        self.update_stack(frames);
         frame
     }
 
     /// Note a streamed read that starts in the innermost frame. Return the identity
     /// of that frame, or `None` when no frame records.
-    fn open_stream(&self) -> Option<u64> {
+    fn open_stream(&self) -> Option<Arc<AtomicBool>> {
         if !self.records() {
             return None;
         }
         let mut frames = self.frames();
         let frame = frames.last_mut()?;
+        if frame.opaque.is_some() {
+            return None;
+        }
         frame.open_streams = frame.open_streams.saturating_add(1);
-        Some(frame.id)
+        Some(Arc::clone(
+            frame
+                .streams_live
+                .get_or_insert_with(|| Arc::new(AtomicBool::new(true))),
+        ))
     }
 
-    /// End a streamed read that started in the frame `id`. The innermost frame gets
-    /// `stamp`, or becomes opaque when `stamp` is `None`. When another frame is the
-    /// innermost frame now, the stream crossed a frame boundary: the innermost frame
-    /// becomes opaque, and the frame `id` stays opaque by its open stream.
-    fn close_stream(&self, id: u64, stamp: Option<JournalStamp>) {
-        let mut frames = self.frames();
-        let Some(frame) = frames.last_mut() else {
-            return;
-        };
-        if frame.id != id {
-            frame.opaque.get_or_insert(STREAM_ACROSS_END);
-            return;
-        }
-        frame.open_streams = frame.open_streams.saturating_sub(1);
-        match stamp {
-            Some(stamp) => frame.observe(stamp),
-            None => {
-                frame.opaque.get_or_insert("streamed host read");
+    /// Record a stream observation if its frame is still live. If a child is
+    /// open, mark it opaque. The open stream makes its own frame opaque at pop.
+    fn with_stream_frame(&self, owner: &Arc<AtomicBool>, f: impl FnOnce(&mut HostFrame)) {
+        self.with_top(|frame| {
+            if !owner.load(Ordering::Acquire) {
+                return;
             }
-        }
-    }
-
-    /// End a streamed read of the frame `id` that gave no byte, without a stamp.
-    fn close_stream_unused(&self, id: u64) {
-        let mut frames = self.frames();
-        let Some(frame) = frames.last_mut() else {
-            return;
-        };
-        if frame.id == id {
-            frame.open_streams = frame.open_streams.saturating_sub(1);
-        } else {
-            frame.opaque.get_or_insert(STREAM_ACROSS_END);
-        }
+            if frame
+                .streams_live
+                .as_ref()
+                .is_some_and(|token| Arc::ptr_eq(token, owner))
+            {
+                f(frame);
+            } else {
+                frame.mark_opaque(STREAM_ACROSS_END);
+            }
+        });
     }
 
     /// Run `f` on the innermost frame, if a unit records.
     pub(super) fn with_top(&self, f: impl FnOnce(&mut HostFrame)) {
-        if !self.active() {
+        if !self.top_live() {
             return;
         }
-        if let Some(frame) = self.frames().last_mut() {
+        let mut frames = self.frames();
+        if let Some(frame) = frames.last_mut()
+            && frame.opaque.is_none()
+        {
             f(frame);
+            if frame.opaque.is_some() {
+                self.top_live.store(false, Ordering::Release);
+                if frame.run_root {
+                    self.stop_run_tracking();
+                }
+            }
         }
     }
 
     fn opaque(&self, reason: &'static str) {
-        self.with_top(|frame| {
-            frame.opaque.get_or_insert(reason);
-        });
+        self.with_top(|frame| frame.mark_opaque(reason));
     }
 
     fn changed(&self, reason: &'static str) {
@@ -1033,7 +1139,7 @@ impl HostLog {
     }
 
     fn stamp(&self, stamp: impl FnOnce() -> Option<JournalStamp>) {
-        if !self.active() || self.write_scope() == FileWriteScope::Replay {
+        if !self.records() {
             return;
         }
         match stamp() {
@@ -1051,7 +1157,7 @@ impl HostLog {
         }
         if let Err(error) = result
             && error.kind == ErrorKind::FileTooLarge
-            && self.active()
+            && self.top_live()
             && self.write_scope() == FileWriteScope::IfDifferent
         {
             self.with_top(|frame| frame.read_too_large(path));
@@ -1150,14 +1256,14 @@ impl RecordingHost {
         reader: Box<dyn ReadSeek + 'a>,
         len: Option<u64>,
     ) -> Box<dyn ReadSeek + 'a> {
-        let Some(frame) = self.log.open_stream() else {
+        let Some(owner) = self.log.open_stream() else {
             return reader;
         };
         Box::new(StampedStream {
             inner: reader,
             log: &self.log,
             path: path.to_path_buf(),
-            frame,
+            owner,
             hasher: Some(Sha256Hasher::new()),
             position: 0,
             whole: len.is_none_or(|len| len <= MAX_SLICE_STAMP_BYTES),
@@ -1189,7 +1295,7 @@ struct StampedStream<'a> {
     log: &'a HostLog,
     path: PathBuf,
     /// The frame that opened the stream.
-    frame: u64,
+    owner: Arc<AtomicBool>,
     /// The digest of the bytes from the start to `position`. `None` after the
     /// stream ended.
     hasher: Option<Sha256Hasher>,
@@ -1229,13 +1335,22 @@ impl StampedStream<'_> {
         } else {
             None
         };
-        self.log.close_stream(self.frame, stamp);
+        self.log.with_stream_frame(&self.owner, |frame| {
+            frame.open_streams = frame.open_streams.saturating_sub(1);
+            match stamp {
+                Some(stamp) => frame.observe(stamp),
+                None => frame.mark_opaque("streamed host read"),
+            }
+        });
     }
 }
 
 impl std::io::Read for StampedStream<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let result = self.inner.read(buf);
+        if !self.owner.load(Ordering::Acquire) {
+            return result;
+        }
         match &result {
             Ok(0) if !buf.is_empty() => self.finish(),
             Ok(len) => {
@@ -1243,7 +1358,9 @@ impl std::io::Read for StampedStream<'_> {
                 if self.hasher.is_none() {
                     // A read after the end gave bytes: the file grew.
                     if *len > 0 {
-                        self.log.opaque("streamed host read");
+                        self.log.with_stream_frame(&self.owner, |frame| {
+                            frame.mark_opaque("streamed host read");
+                        });
                     }
                 } else if let Some(bytes) = buf.get(..*len) {
                     self.hashed(bytes);
@@ -1277,17 +1394,19 @@ impl std::io::Seek for StampedStream<'_> {
 
 impl Drop for StampedStream<'_> {
     fn drop(&mut self) {
-        if self.hasher.is_none() {
+        if self.hasher.is_none() || !self.owner.load(Ordering::Acquire) {
             return;
         }
         if !self.touched {
             // The reader observed no content.
             self.hasher = None;
-            self.log.close_stream_unused(self.frame);
+            self.log.with_stream_frame(&self.owner, |frame| {
+                frame.open_streams = frame.open_streams.saturating_sub(1);
+            });
             return;
         }
         let mut buffer = vec![0; STREAM_DRAIN_BYTES];
-        while self.whole && self.hasher.is_some() {
+        while self.whole && self.owner.load(Ordering::Acquire) {
             match self.inner.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(len) => match buffer.get(..len) {
@@ -1298,7 +1417,9 @@ impl Drop for StampedStream<'_> {
                 Err(_) => self.whole = false,
             }
         }
-        self.finish();
+        if self.owner.load(Ordering::Acquire) {
+            self.finish();
+        }
     }
 }
 
@@ -1321,7 +1442,7 @@ impl Host for RecordingHost {
     }
 
     fn entry_kind(&self, p: &Path, follow: Follow) -> HostResult<FileKind> {
-        if !self.log.active() {
+        if !self.log.top_live() {
             return self.inner.entry_kind(p, follow);
         }
         let result = self.inner.metadata(p, follow);
@@ -1381,8 +1502,12 @@ impl Host for RecordingHost {
     }
 
     fn read_chunks(&self, p: &Path, consume: &mut dyn FnMut(&[u8])) -> HostResult<()> {
-        if !self.log.active() {
-            return self.inner.read_chunks(p, consume);
+        if !self.log.records() {
+            let result = self.inner.read_chunks(p, consume);
+            if result.is_ok() {
+                self.log.count_read(p);
+            }
+            return result;
         }
         let mut hasher = Sha256::new();
         let result = self.inner.read_chunks(p, &mut |chunk| {
@@ -1626,7 +1751,7 @@ impl Host for RecordingHost {
 
     fn env_all(&self) -> Vec<(BString, BString)> {
         let env = self.inner.env_all();
-        if self.log.active() && self.log.write_scope() != FileWriteScope::Replay {
+        if self.log.records() {
             let digest = environment_digest(&env);
             self.log.with_top(|frame| frame.environment_read(digest));
         }
@@ -1792,7 +1917,7 @@ impl Host for RecordingHost {
     }
 
     fn run_bounded(&self, req: &RunRequest, limit: usize) -> HostResult<RunOutput> {
-        if self.log.active() && self.log.write_scope() != FileWriteScope::Replay {
+        if self.log.records() {
             let output = self.inner.run_bounded(req, limit);
             match output
                 .as_ref()
@@ -1932,16 +2057,23 @@ mod tests {
     }
 
     fn recording(path: &Path, bytes: &[u8]) -> Result<RecordingHost, Box<dyn std::error::Error>> {
+        let host = recording_host(path, bytes)?;
+        host.log.push();
+        Ok(host)
+    }
+
+    fn recording_host(
+        path: &Path,
+        bytes: &[u8],
+    ) -> Result<RecordingHost, Box<dyn std::error::Error>> {
         let inner = PureHost::new(
             fixture_path!("/work").into(),
             fixture_path!("/tools/wefti").into(),
         );
         inner.seed_file(path, bytes)?;
-        let log = Arc::new(HostLog::default());
-        log.push();
         Ok(RecordingHost {
             inner: Arc::new(inner),
-            log,
+            log: Arc::new(HostLog::default()),
         })
     }
 
@@ -1950,6 +2082,162 @@ mod tests {
             matches!(stamp, JournalStamp::FileHash { path: stamped, digest }
                 if stamped == path && *digest == JournalDigest::hash(bytes))
         })
+    }
+
+    #[test]
+    fn opaque_root_stops_recording_and_releases_observations() -> TestResult {
+        let path = fixture_path!("/work/input");
+        let build = fixture_path!("/work/build");
+        let host = recording_host(path, b"input")?;
+        assert!(host.log.start_run(build));
+        host.create_dir_all(build)?;
+        {
+            let _scope = host.log.begin_write_scope(FileWriteScope::Always);
+            host.write(&build.join("before"), b"result", WriteMode::Truncate)?;
+        }
+        let range = ReadRange::All { limit: 16 };
+        host.read(path, range)?;
+        host.metadata(path, Follow::Yes)?;
+        host.log.set_kind_context(false);
+        host.metadata(path, Follow::No)?;
+        host.write_out(Stream::Stdout, b"before\n");
+        assert!(host.log.records());
+
+        let request = RunRequest {
+            pipeline: vec![wefti_host::CommandSpec {
+                program: wefti_host::path::from_native(fixture_path!("/tools/cc")),
+                args: Vec::new(),
+            }],
+            cwd: build.to_path_buf(),
+            env: Vec::new(),
+            stdin: Input::Null,
+            stdout: Output::Capture,
+            stderr: Output::Capture,
+            timeout: None,
+            tee: false,
+            default_error_mode: false,
+        };
+        assert!(host.run(&request, &mut |_, _| {}).is_err());
+        assert!(!host.log.records());
+        assert!(!host.log.run_on.load(Ordering::Acquire));
+        let epoch = host.log.epoch();
+        host.read(path, range)?;
+        host.read_dir(build)?;
+        host.metadata(path, Follow::Yes)?;
+        host.write_out(Stream::Stdout, b"after\n");
+        {
+            let _scope = host.log.begin_write_scope(FileWriteScope::Always);
+            host.write(&build.join("output"), b"result", WriteMode::Truncate)?;
+        }
+        assert_eq!(host.log.epoch(), epoch + 1);
+        {
+            let track = host
+                .log
+                .run_track
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            assert!(track.reads.is_empty());
+            assert!(track.kind_queries.is_empty());
+            assert!(track.full_queries.is_empty());
+            assert!(track.setup_redirects.is_none());
+        }
+        let (root, _) = host.log.finish_run().ok_or("missing root frame")?;
+        assert_eq!(root.opaque, Some("process"));
+        assert!(root.stamps.is_empty());
+        assert_eq!(root.output.capacity(), 0);
+        assert_eq!(root.writes.capacity(), 0);
+        assert!(root.dirs.is_empty());
+        assert!(root.files.is_empty());
+        assert!(root.scope.is_none());
+        assert_eq!(root.output_bytes, 0);
+        assert_eq!(root.write_bytes, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn child_records_above_an_opaque_root() -> TestResult {
+        let path = fixture_path!("/work/input");
+        let output = fixture_path!("/work/output");
+        let host = recording_host(path, b"input")?;
+        assert!(host.log.start_run(fixture_path!("/work/build")));
+        host.log.push();
+        host.log.changed("process");
+        let failed = host.log.pop();
+        assert!(host.log.records());
+        host.log.with_top(|root| root.absorb(failed));
+        assert!(!host.log.run_on.load(Ordering::Acquire));
+        host.log.push();
+        assert!(host.log.records());
+        host.read(path, ReadRange::All { limit: 16 })?;
+        host.write_out(Stream::Stderr, b"child\n");
+        {
+            let _scope = host.log.begin_write_scope(FileWriteScope::Always);
+            host.write(output, b"result", WriteMode::Truncate)?;
+        }
+        let child = host.log.pop();
+        assert_eq!(child.opaque, None);
+        assert!(whole_file_stamp(&child, path, b"input"));
+        assert_eq!(child.output, vec![(STDERR, b"child\n".to_vec())]);
+        assert!(matches!(
+            child.write_effects().collect::<Vec<_>>().as_slice(),
+            [UnitEffect::WriteFile { path, bytes, .. }]
+                if path.as_slice() == wefti_host::path::from_native(output) && bytes == b"result"
+        ));
+        assert!(!host.log.records());
+        host.log.with_top(|root| root.absorb(child));
+        host.log.opaque("host write");
+        let (root, _) = host.log.finish_run().ok_or("missing root frame")?;
+        assert_eq!(root.opaque, Some("process"));
+        assert!(root.stamps.is_empty());
+        assert!(root.output.is_empty());
+        assert!(root.writes.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn stream_of_an_opaque_frame_does_not_drain_or_mark_a_child_opaque() -> TestResult {
+        struct CountedRead<'a> {
+            inner: std::io::Cursor<&'static [u8]>,
+            bytes: &'a std::cell::Cell<usize>,
+        }
+
+        impl std::io::Read for CountedRead<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let len = self.inner.read(buf)?;
+                self.bytes.set(self.bytes.get() + len);
+                Ok(len)
+            }
+        }
+
+        impl std::io::Seek for CountedRead<'_> {
+            fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+                self.inner.seek(pos)
+            }
+        }
+
+        let path = fixture_path!("/work/input");
+        let host = recording(path, b"input")?;
+        let bytes = std::cell::Cell::new(0);
+        let mut reader = host.stamp_stream(
+            path,
+            Box::new(CountedRead {
+                inner: std::io::Cursor::new(b"input"),
+                bytes: &bytes,
+            }),
+            None,
+        );
+        let mut first = [0; 1];
+        reader.read_exact(&mut first)?;
+        host.log.opaque("process");
+        host.log.push();
+        reader.read_exact(&mut first)?;
+        drop(reader);
+        assert_eq!(bytes.get(), 2);
+        let child = host.log.pop();
+        assert_eq!(child.opaque, None);
+        assert!(child.stamps.is_empty());
+        assert_eq!(host.log.pop().opaque, Some("process"));
+        Ok(())
     }
 
     #[test]

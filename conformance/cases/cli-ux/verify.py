@@ -136,8 +136,13 @@ def check_replay(native, root, env):
         build = root / f"replay-{style}"
         command = [native, "-S", source, "-B", build, "-G", "Ninja", f"--diagnostics={style}"]
         measure_env = env | {"WEFTI_MEASURE_REPLAY": "1"}
-        for _ in range(3):
-            result = subprocess.run(command, cwd=root, env=measure_env,
+        # Cold configure populates the configure journal and R0 no-op record.
+        subprocess.run(command, cwd=root, env=measure_env,
+                       capture_output=True, check=True, timeout=30)
+        # With R0 disabled, directory-level region replay must replay leaf/ and preserve warnings.
+        region_env = measure_env | {"WEFTI_NOOP": "0"}
+        for _ in range(2):
+            result = subprocess.run(command, cwd=root, env=region_env,
                                     capture_output=True, check=True, timeout=30)
         report = json.loads(build.joinpath("CMakeFiles/wefti/replay-result.v1.json").read_bytes())
         assert leaf.as_posix() in report["replayed"], report
@@ -146,6 +151,21 @@ def check_replay(native, root, env):
             assert b"message(WARNING [[Live warning]])" in result.stderr, result
             assert b'Unknown target property "C_STANDRD"' in result.stderr, result
             assert b'Unknown target property "CXX_STANDARD"' not in result.stderr, result
+        # Refresh the R0 record, then verify an unchanged configure hits R0 and preserves warnings.
+        subprocess.run(command, cwd=root, env=measure_env,
+                       capture_output=True, check=True, timeout=30)
+        noop_report = build / "CMakeFiles/wefti/noop-result.v1.json"
+        noop_report.unlink(missing_ok=True)
+        noop_result = subprocess.run(command, cwd=root, env=measure_env,
+                                     capture_output=True, check=True, timeout=30)
+        why = json.loads(build.joinpath("CMakeFiles/wefti/why.v1.json").read_bytes())
+        noop = json.loads(noop_report.read_bytes()) if noop_report.is_file() else {}
+        assert why.get("mode") == "noop" and noop.get("check") == "hit", (why, noop)
+        assert b"Live warning" in noop_result.stderr, noop_result
+        if style == "rich":
+            assert b"message(WARNING [[Live warning]])" in noop_result.stderr, noop_result
+            assert b'Unknown target property "C_STANDRD"' in noop_result.stderr, noop_result
+            assert b'Unknown target property "CXX_STANDARD"' not in noop_result.stderr, noop_result
 
 
 

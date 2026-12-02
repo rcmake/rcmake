@@ -523,7 +523,6 @@ fn generate_full(
     })?;
     let generated = match kind {
         GeneratorKind::Ninja => {
-            let incremental = interp.cx().services().speed.incremental;
             let cache_host = observer.map_or(host, skip::Observer::inner);
             generate_ninja_single(
                 &result,
@@ -531,7 +530,6 @@ fn generate_full(
                 bin,
                 interp.cx().project(),
                 persona,
-                incremental,
             )
             .map(Some)
         }
@@ -648,12 +646,11 @@ fn elapsed_micros(start: wefti_host::FileTime, end: wefti_host::FileTime) -> u64
 /// Generate a single-configuration Ninja build, with the per-target fragment
 /// cache of wave F3.
 ///
-/// The cache is on by default in an incremental Native configure (`incremental`
-/// is off for `--fresh` and `WEFTI_NO_INCREMENTAL=1`). `WEFTI_INCREMENTAL_NINJA=0`
-/// turns it off, and `WEFTI_INCREMENTAL_NINJA=1` turns it on without incremental
-/// evaluation. `WEFTI_VERIFY_INCREMENTAL_GEN=1` also turns it on, and renders all
-/// steps a second time and fails on a different byte. The compatible persona,
-/// `WEFTI_NO_INCREMENTAL=1`, and `WEFTI_ORACLE_MODE=1` turn it off.
+/// Set `WEFTI_INCREMENTAL_NINJA=1` to enable the cache. Set
+/// `WEFTI_VERIFY_INCREMENTAL_GEN=1` to enable the cache and compare the generated
+/// bytes with a full render. `WEFTI_INCREMENTAL_NINJA=0` overrides verification.
+/// The compatible persona, `WEFTI_NO_INCREMENTAL=1`, and `WEFTI_ORACLE_MODE=1`
+/// disable the cache.
 /// `WEFTI_MEASURE_REPLAY=1` writes `CMakeFiles/wefti/f3-result.v1.json`.
 /// Without the cache and the measurement, the generator does not compute keys
 /// and does not read or write the cache.
@@ -666,16 +663,12 @@ fn generate_ninja_single(
     bin: &Path,
     model: &ProjectModel,
     persona: crate::persona::Persona,
-    incremental: bool,
 ) -> Result<wefti_gen_ninja::RerunManifestInfo, GenError> {
     let measure = env_flag(host, b"WEFTI_MEASURE_REPLAY");
     let verify = env_flag(host, b"WEFTI_VERIFY_INCREMENTAL_GEN");
-    let opted_out = host
-        .env_get(b"WEFTI_INCREMENTAL_NINJA")
-        .is_some_and(|value| value == "0");
-    let opt_in = verify
-        || env_flag(host, b"WEFTI_INCREMENTAL_NINJA")
-        || (incremental && !opted_out && persona == crate::persona::Persona::Native);
+    let setting = host.env_get(b"WEFTI_INCREMENTAL_NINJA");
+    let opted_out = setting.as_ref().is_some_and(|value| value == "0");
+    let opt_in = !opted_out && (verify || setting.is_some_and(|value| value == "1"));
     if !opt_in && !measure {
         return wefti_gen_ninja::generate_single_config_with_manifest_info(
             result, host, bin, model,

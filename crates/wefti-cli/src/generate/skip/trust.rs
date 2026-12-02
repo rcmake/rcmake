@@ -4,12 +4,12 @@
 //! change, but not a deliberate one. Thus a skip runs no program and uses no
 //! working directory only because the sidecar names it. Each query process
 //! ([`Query`]) and the Ninja `restat` run must use a program that the live
-//! configure state names, and a working directory below the live build or
-//! source directory. Otherwise the skip is refused before any process starts,
-//! and a full generation runs.
+//! configure state names. A query must use the live build or source directory,
+//! a directory below either one, or the exact initial working directory.
+//! Otherwise, a full generation runs.
 
 use std::collections::BTreeSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use wefti_base::{BString, list, truth};
 use wefti_gen_ninja::RerunManifestInfo;
@@ -42,6 +42,8 @@ pub(super) struct TrustedQueries {
     make_program: Option<BString>,
     /// The live build directory and the live source directory.
     roots: Vec<PathBuf>,
+    /// The initial working directory, when it is an absolute path.
+    initial_cwd: Option<PathBuf>,
 }
 
 impl TrustedQueries {
@@ -121,6 +123,7 @@ impl TrustedQueries {
             programs,
             make_program,
             roots,
+            initial_cwd: initial_cwd(host),
         }
     }
 
@@ -157,6 +160,7 @@ impl TrustedQueries {
             programs,
             make_program,
             roots,
+            initial_cwd: initial_cwd(host),
         }
     }
 
@@ -173,15 +177,27 @@ impl TrustedQueries {
             .is_none_or(|program| self.make_program.as_ref() == Some(program))
     }
 
-    /// Return `true` if `dir` is a live root or below one, with no `.` or `..`
-    /// component that could leave it.
+    /// Return `true` if `dir` is within a live root or is the initial working directory.
     fn inside_roots(&self, dir: &Path) -> bool {
-        dir.is_absolute()
-            && !dir
-                .components()
-                .any(|part| matches!(part, Component::CurDir | Component::ParentDir))
-            && self.roots.iter().any(|root| dir.starts_with(root))
+        absolute_without_dot_components(dir)
+            && (self.initial_cwd.as_deref() == Some(dir)
+                || self.roots.iter().any(|root| dir.starts_with(root)))
     }
+}
+
+fn initial_cwd(host: &dyn Host) -> Option<PathBuf> {
+    let dir = host.initial_cwd();
+    absolute_without_dot_components(&dir).then_some(dir)
+}
+
+fn absolute_without_dot_components(dir: &Path) -> bool {
+    // Path::components omits interior `.` components.
+    dir.is_absolute()
+        && !dir
+            .as_os_str()
+            .as_encoded_bytes()
+            .split(|&byte| byte == b'/' || (cfg!(windows) && byte == b'\\'))
+            .any(|part| matches!(part, b"." | b".."))
 }
 
 /// The value of the variable `name` in the directory `dir`: its definition, or
