@@ -9,10 +9,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-wefti-archive.workspace = true
+tar.workspace = true
 wefti-base.workspace = true
 wefti-host.workspace = true
 wefti-store.workspace = true
+zstd.workspace = true
 
 [build-dependencies]
 sha2.workspace = true

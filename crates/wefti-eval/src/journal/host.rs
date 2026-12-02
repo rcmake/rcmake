@@ -15,7 +15,7 @@
 //! [`UnitEffect::WriteFile`] or [`UnitEffect::MakeDir`] effect instead.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::ErrorKind;
+use std::io::{Cursor, ErrorKind, Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -41,6 +41,10 @@ const MAX_STAMPS: usize = 1 << 16;
 
 /// Most output bytes in one frame. A frame with more output is opaque.
 const MAX_OUTPUT: usize = 16 << 20;
+
+/// Largest file that a partial read stamps by a whole-file digest. A partial read
+/// of a larger file makes the frame opaque.
+const MAX_SLICE_STAMP_BYTES: u64 = 16 << 20;
 
 /// The file write scope of the built-in command that runs now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -835,6 +839,11 @@ impl HostLog {
         self.frames.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whether a host read now adds a stamp to a recording unit.
+    fn records(&self) -> bool {
+        self.active() && self.write_scope() != FileWriteScope::Replay
+    }
+
     fn active(&self) -> bool {
         self.depth.load(Ordering::Acquire) > 0
     }
@@ -1099,6 +1108,93 @@ fn read_stamp(path: &Path, range: ReadRange, result: &HostResult<Vec<u8>>) -> Op
     }
 }
 
+impl RecordingHost {
+    /// Read a part of a file while a unit records. The journal has no partial-read
+    /// stamp, so stamp the digest of the whole file. The partial result must be the
+    /// same part of the whole content, else the file changed between the reads and
+    /// the frame is opaque.
+    fn read_slice(
+        &self,
+        p: &Path,
+        offset: u64,
+        len: Option<u64>,
+        read: impl Fn(ReadRange) -> HostResult<Vec<u8>>,
+    ) -> HostResult<Vec<u8>> {
+        let whole = read(ReadRange::All {
+            limit: MAX_SLICE_STAMP_BYTES,
+        });
+        let result = read(ReadRange::Slice { offset, len });
+        match (&whole, &result) {
+            (Ok(content), Ok(part)) if slice_of(content, offset, len) == Some(part.as_slice()) => {
+                self.log.stamp_read(
+                    p,
+                    ReadRange::All {
+                        limit: MAX_SLICE_STAMP_BYTES,
+                    },
+                    &whole,
+                );
+            }
+            (Err(error), Err(_)) if error.kind == ErrorKind::NotFound => {
+                self.log
+                    .stamp_read(p, ReadRange::Slice { offset, len }, &result);
+            }
+            _ => self.log.opaque("unverifiable host read"),
+        }
+        result
+    }
+
+    /// Prepare a streamed read while a unit records. Read the whole stream into
+    /// memory, stamp its digest, and give the bytes back through a cursor. A stream
+    /// above [`MAX_SLICE_STAMP_BYTES`] makes the frame opaque and goes back to its
+    /// start unread.
+    fn stamp_stream<'a>(
+        &self,
+        path: &Path,
+        mut reader: Box<dyn ReadSeek + 'a>,
+    ) -> HostResult<Box<dyn ReadSeek + 'a>> {
+        if !self.log.records() {
+            return Ok(reader);
+        }
+        let mut bytes = Vec::new();
+        let read = (&mut reader)
+            .take(MAX_SLICE_STAMP_BYTES.saturating_add(1))
+            .read_to_end(&mut bytes);
+        if let Err(error) = read {
+            self.log.opaque("streamed host read");
+            return Err(wefti_host::HostError::from_io(
+                error,
+                Some(path.to_path_buf()),
+            ));
+        }
+        if bytes.len() as u64 > MAX_SLICE_STAMP_BYTES {
+            self.log.opaque("streamed host read");
+            reader
+                .seek(SeekFrom::Start(0))
+                .map_err(|error| wefti_host::HostError::from_io(error, Some(path.to_path_buf())))?;
+            return Ok(reader);
+        }
+        self.log.count_read(path);
+        let digest = JournalDigest::hash(&bytes);
+        self.log.stamp(|| {
+            Some(JournalStamp::FileHash {
+                path: absolute(path)?,
+                digest,
+            })
+        });
+        Ok(Box::new(Cursor::new(bytes)))
+    }
+}
+
+/// The part of `content` that a [`ReadRange::Slice`] read returns.
+fn slice_of(content: &[u8], offset: u64, len: Option<u64>) -> Option<&[u8]> {
+    let start = usize::try_from(offset).ok()?.min(content.len());
+    let rest = content.get(start..)?;
+    let take = len.map_or(rest.len(), |len| {
+        usize::try_from(len).map_or(rest.len(), |len| len.min(rest.len()))
+    });
+    rest.get(..take)
+}
+
 impl Host for RecordingHost {
     fn metadata(&self, p: &Path, follow: Follow) -> HostResult<Metadata> {
         let result = self.inner.metadata(p, follow);
@@ -1138,12 +1234,24 @@ impl Host for RecordingHost {
     }
 
     fn read(&self, p: &Path, range: ReadRange) -> HostResult<Vec<u8>> {
+        if let ReadRange::Slice { offset, len } = range
+            && self.log.records()
+        {
+            return self.read_slice(p, offset, len, |range| self.inner.read(p, range));
+        }
         let result = self.inner.read(p, range);
         self.log.stamp_read(p, range, &result);
         result
     }
 
     fn read_with_origin(&self, p: &Path, range: ReadRange, origin: &Path) -> HostResult<Vec<u8>> {
+        if let ReadRange::Slice { offset, len } = range
+            && self.log.records()
+        {
+            return self.read_slice(p, offset, len, |range| {
+                self.inner.read_with_origin(p, range, origin)
+            });
+        }
         let result = self.inner.read_with_origin(p, range, origin);
         self.log.stamp_read(p, range, &result);
         result
@@ -1431,13 +1539,13 @@ impl Host for RecordingHost {
         &self,
         path: &Path,
     ) -> HostResult<(Box<dyn ReadSeek + '_>, Option<Metadata>)> {
-        self.log.opaque("streamed host read");
-        self.inner.open_read_with_metadata(path)
+        let (reader, metadata) = self.inner.open_read_with_metadata(path)?;
+        Ok((self.stamp_stream(path, reader)?, metadata))
     }
 
     fn open_read(&self, path: &Path) -> HostResult<Box<dyn ReadSeek + '_>> {
-        self.log.opaque("streamed host read");
-        self.inner.open_read(path)
+        let reader = self.inner.open_read(path)?;
+        self.stamp_stream(path, reader)
     }
 
     fn scratch_file(&self) -> HostResult<Box<dyn ScratchFile + '_>> {
@@ -1627,6 +1735,10 @@ impl Host for RecordingHost {
         self.inner.now()
     }
 
+    fn now_for_cache(&self) -> FileTime {
+        self.inner.now_for_cache()
+    }
+
     fn note_clock_content(&self) {
         self.inner.note_clock_content();
     }
@@ -1658,5 +1770,127 @@ impl Host for RecordingHost {
 
     fn effective_uid(&self) -> Option<u32> {
         self.inner.effective_uid()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+
+    use wefti_host::PureHost;
+
+    use super::*;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn recording(path: &Path, bytes: &[u8]) -> Result<RecordingHost, Box<dyn std::error::Error>> {
+        let inner = PureHost::default();
+        inner.seed_file(path, bytes)?;
+        let log = Arc::new(HostLog::default());
+        log.push();
+        Ok(RecordingHost {
+            inner: Arc::new(inner),
+            log,
+        })
+    }
+
+    fn whole_file_stamp(frame: &HostFrame, path: &Path, bytes: &[u8]) -> bool {
+        frame.stamps.values().any(|stamp| {
+            matches!(stamp, JournalStamp::FileHash { path: stamped, digest }
+                if stamped == path && *digest == JournalDigest::hash(bytes))
+        })
+    }
+
+    #[test]
+    fn partial_read_stamps_the_whole_file() -> TestResult {
+        let path = Path::new("/tools/ninja");
+        let bytes = b"\xcf\xfa\xed\xfe rest of the binary";
+        let host = recording(path, bytes)?;
+        let head = host.read(
+            path,
+            ReadRange::Slice {
+                offset: 0,
+                len: Some(4),
+            },
+        )?;
+        assert_eq!(head, b"\xcf\xfa\xed\xfe");
+        let tail = host.read(
+            path,
+            ReadRange::Slice {
+                offset: 5,
+                len: None,
+            },
+        )?;
+        assert_eq!(tail, b"rest of the binary");
+        let frame = host.log.pop();
+        assert_eq!(frame.opaque, None);
+        assert!(whole_file_stamp(&frame, path, bytes));
+        Ok(())
+    }
+
+    #[test]
+    fn partial_read_past_the_end_matches_the_host() -> TestResult {
+        let path = Path::new("/data/short");
+        let host = recording(path, b"abc")?;
+        let part = host.read(
+            path,
+            ReadRange::Slice {
+                offset: 10,
+                len: Some(4),
+            },
+        )?;
+        assert!(part.is_empty());
+        let frame = host.log.pop();
+        assert_eq!(frame.opaque, None);
+        assert!(whole_file_stamp(&frame, path, b"abc"));
+        Ok(())
+    }
+
+    #[test]
+    fn partial_read_of_a_missing_file_stamps_the_absence() -> TestResult {
+        let host = recording(Path::new("/data/other"), b"x")?;
+        let path = Path::new("/data/missing");
+        assert!(
+            host.read(
+                path,
+                ReadRange::Slice {
+                    offset: 0,
+                    len: Some(4)
+                }
+            )
+            .is_err()
+        );
+        let frame = host.log.pop();
+        assert_eq!(frame.opaque, None);
+        assert!(frame.stamps.values().any(
+            |stamp| matches!(stamp, JournalStamp::Missing { path: stamped } if stamped == path)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn streamed_read_stamps_the_whole_file() -> TestResult {
+        let path = Path::new("/tools/cc");
+        let bytes = b"compiler bytes";
+        let host = recording(path, bytes)?;
+        let (mut reader, _) = host.open_read_with_metadata(path)?;
+        let mut read = Vec::new();
+        reader.read_to_end(&mut read)?;
+        drop(reader);
+        assert_eq!(read, bytes);
+        let frame = host.log.pop();
+        assert_eq!(frame.opaque, None);
+        assert!(whole_file_stamp(&frame, path, bytes));
+        Ok(())
+    }
+
+    #[test]
+    fn cache_clock_read_does_not_make_the_frame_opaque() -> TestResult {
+        let host = recording(Path::new("/data/file"), b"x")?;
+        let _ = host.now_for_cache();
+        assert_eq!(host.log.pop().opaque, None);
+        let host = recording(Path::new("/data/file"), b"x")?;
+        let _ = host.now();
+        assert_eq!(host.log.pop().opaque, Some("clock read"));
+        Ok(())
     }
 }

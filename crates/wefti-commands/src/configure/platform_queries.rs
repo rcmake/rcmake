@@ -1202,10 +1202,24 @@ fn is_locale_env_var(key: &[u8]) -> bool {
     )
 }
 
+/// Return `true` for a compiler variable that `project()` exports to the
+/// environment under policy `CMP0132` OLD (`CC`, `CXX`, and others).
+///
+/// The fixed system programs of the platform queries (`sw_vers`, `sysctl`,
+/// `uname`, `xcode-select`, `xcrun`, and `ld -v`) do not read these variables.
+/// Thus a try-compile child, whose environment has them, can reuse the samples of
+/// its parent.
+pub(super) fn is_compiler_export(key: &[u8]) -> bool {
+    matches!(
+        key,
+        b"CC" | b"CXX" | b"OBJC" | b"OBJCXX" | b"CUDACXX" | b"HIPCXX" | b"FC" | b"ASM" | b"ISPC"
+    )
+}
+
 fn query_env_fingerprint(env: &[(BString, BString)]) -> Digest {
     let filtered: Vec<_> = env
         .iter()
-        .filter(|(key, _)| !is_locale_env_var(key))
+        .filter(|(key, _)| !is_locale_env_var(key) && !is_compiler_export(key))
         .cloned()
         .collect();
     // Certified system queries do not use shell or job metadata. Use the same
@@ -1738,6 +1752,26 @@ mod tests {
     use wefti_host::{CommandSpec, PureHost};
 
     use super::*;
+
+    #[test]
+    fn fixed_query_key_ignores_exported_compilers_only() {
+        let base: Vec<(BString, BString)> = vec![
+            ("PATH".into(), "/usr/bin".into()),
+            ("HOME".into(), "/h".into()),
+        ];
+        let mut child = base.clone();
+        child.push(("CC".into(), "/usr/bin/cc".into()));
+        child.push(("CXX".into(), "/usr/bin/c++".into()));
+        assert_eq!(query_env_fingerprint(&base), query_env_fingerprint(&child));
+        let mut sdk = base.clone();
+        sdk.push(("SDKROOT".into(), "/sdk".into()));
+        assert_ne!(query_env_fingerprint(&base), query_env_fingerprint(&sdk));
+        // A query without a fixed path, such as `brew --prefix`, keeps them.
+        assert_ne!(
+            environment_fingerprint(&base),
+            environment_fingerprint(&child)
+        );
+    }
 
     #[test]
     fn rejects_mutating_arguments_and_path_shadows() -> HostResult<()> {

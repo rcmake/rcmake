@@ -5,7 +5,9 @@
 //! When no `WEFTI_VENDORED_DATA_ROOT`, sibling `share/cmake-4.5`, or checkout
 //! `modules/cmake-4.5` exists, [`materialize_cmake_root`] unpacks the embedded
 //! CMake 4.5.1 `Modules/`, `Templates/`, and `Help/` archive once into the user's
-//! private cache directory keyed by its content hash.
+//! private cache directory keyed by its content hash. The unpack decompresses the
+//! archive in memory and writes the files with several threads, because file
+//! creation is the main cost of a cold unpack.
 //!
 //! The build script packs the files into one deterministic `tar.zst` blob. The
 //! blob also holds the attribution notices under `share-notices/`.
@@ -21,12 +23,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::io::{ErrorKind, Read as _};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use wefti_archive::ExtractOptions;
 use wefti_host::{FileKind, Follow, Host, ReadRange, WriteMode};
 use wefti_store::{StoreConfig, StoreMode, canonical_path, ensure_private_dir};
 
@@ -40,6 +42,13 @@ const SENTINEL: &str = "Modules/CMakeDetermineSystem.cmake";
 
 /// Name of the marker file. It holds [`EMBEDDED_HASH_HEX`] after a full unpack.
 const COMPLETE_MARKER: &str = ".complete";
+
+/// Largest unpacked archive size. The real archive is about 9 MiB.
+const MAX_UNPACKED_BYTES: u64 = 64 << 20;
+
+/// Threads that write the unpacked files. File creation is the main cost of a
+/// cold unpack, and four writers cut it by more than half on APFS.
+const WRITERS: usize = 4;
 
 /// Time to wait for the unpack lock of another process.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(120);
@@ -107,9 +116,7 @@ pub fn materialize_into(host: &dyn Host, cache_root: &Path) -> Option<PathBuf> {
 
     let pid = std::process::id();
     let staging = canonical_root.join(format!(".{name}.tmp-{pid}"));
-    let blob_path = canonical_root.join(format!(".{name}.tmp-{pid}.tar.zst"));
-    let outcome = unpack(host, &staging, &blob_path, &target);
-    let _ = host.remove_file(&blob_path);
+    let outcome = unpack(host, &staging, &target);
     if outcome.is_none() {
         let _ = host.remove_dir_all(&staging);
         return None;
@@ -118,22 +125,11 @@ pub fn materialize_into(host: &dyn Host, cache_root: &Path) -> Option<PathBuf> {
 }
 
 /// Unpack into `staging` and move it to `target`.
-fn unpack(host: &dyn Host, staging: &Path, blob_path: &Path, target: &Path) -> Option<()> {
+fn unpack(host: &dyn Host, staging: &Path, target: &Path) -> Option<()> {
     if host.metadata_fresh(staging, Follow::No).is_ok() {
         host.remove_dir_all(staging).ok()?;
     }
-    host.write(blob_path, EMBEDDED_BLOB, WriteMode::Truncate)
-        .ok()?;
-    let options = ExtractOptions {
-        destination: staging.to_path_buf(),
-        ..ExtractOptions::default()
-    };
-    wefti_archive::extract_archive(
-        host,
-        blob_path,
-        options.with_confined_links().without_names(),
-    )
-    .ok()?;
+    write_entries(host, staging, &read_entries()?)?;
     host.write(
         &staging.join(COMPLETE_MARKER),
         EMBEDDED_HASH_HEX.as_bytes(),
@@ -145,6 +141,91 @@ fn unpack(host: &dyn Host, staging: &Path, blob_path: &Path, target: &Path) -> O
     }
 
     swap_into_place(host, staging, target, true)
+}
+
+/// One regular file of the embedded archive.
+struct Entry {
+    path: PathBuf,
+    executable: bool,
+    bytes: Vec<u8>,
+}
+
+/// Decompress the embedded archive in memory and return its regular files.
+///
+/// Return `None` for an entry that is not a regular file or whose path is not a
+/// plain relative path. The build script writes only such entries.
+fn read_entries() -> Option<Vec<Entry>> {
+    let mut tar = Vec::new();
+    zstd::stream::Decoder::new(EMBEDDED_BLOB)
+        .ok()?
+        .take(MAX_UNPACKED_BYTES.saturating_add(1))
+        .read_to_end(&mut tar)
+        .ok()?;
+    if tar.len() as u64 > MAX_UNPACKED_BYTES {
+        return None;
+    }
+    let mut archive = tar::Archive::new(tar.as_slice());
+    let mut entries = Vec::new();
+    for entry in archive.entries().ok()? {
+        let mut entry = entry.ok()?;
+        if entry.header().entry_type() != tar::EntryType::Regular {
+            return None;
+        }
+        let path = entry.path().ok()?.into_owned();
+        if path.as_os_str().is_empty()
+            || !path
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+        {
+            return None;
+        }
+        let executable = entry.header().mode().ok()? & 0o111 != 0;
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).ok()?;
+        entries.push(Entry {
+            path,
+            executable,
+            bytes,
+        });
+    }
+    Some(entries)
+}
+
+/// Create the directories of `entries` below `root`, then write the files with
+/// [`WRITERS`] threads.
+fn write_entries(host: &dyn Host, root: &Path, entries: &[Entry]) -> Option<()> {
+    let dirs: BTreeSet<&Path> = entries
+        .iter()
+        .filter_map(|entry| entry.path.parent())
+        .collect();
+    host.create_dir_all(root).ok()?;
+    for dir in dirs {
+        host.create_dir_all(&root.join(dir)).ok()?;
+    }
+    let write = |entry: &Entry| -> Option<()> {
+        let path = root.join(&entry.path);
+        host.write(&path, &entry.bytes, WriteMode::CreateNew).ok()?;
+        if entry.executable {
+            host.set_permissions(&path, 0o755).ok()?;
+        }
+        Some(())
+    };
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..WRITERS)
+            .map(|worker| {
+                scope.spawn(move || {
+                    entries
+                        .iter()
+                        .skip(worker)
+                        .step_by(WRITERS)
+                        .try_for_each(write)
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .try_for_each(|worker| worker.join().ok().flatten())
+    })
 }
 
 /// Move `staging` to `target` without replacing a complete directory.

@@ -150,9 +150,9 @@ debug = "line-tables-only"
 debug = false
 
 [profile.release]
-# Optimize cold CLI, command-setup, archive, LSP, TUI, and IDE generator crates for
-# binary size while keeping CPU-hot lexer, parser, evaluator, genex, and Ninja crates
-# at opt-level = 3. This cuts binary size sharply while keeping configure hot loops fast.
+# Optimize cold CLI, archive, LSP, TUI, and IDE generator crates for binary size.
+# Keep the CPU-hot crates at opt-level = 3: lexer, parser, evaluator, genex, Ninja,
+# configure commands, host, store, resolve, generator common code, and SHA-256.
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
@@ -173,7 +173,13 @@ opt-level = 3
 [profile.release.package.memchr]
 opt-level = 3
 
+[profile.release.package.sha2]
+opt-level = 3
+
 [profile.release.package.wefti-base]
+opt-level = 3
+
+[profile.release.package.wefti-commands]
 opt-level = 3
 
 [profile.release.package.wefti-eval]
@@ -182,10 +188,16 @@ opt-level = 3
 [profile.release.package.wefti-expr]
 opt-level = 3
 
+[profile.release.package.wefti-gen-common]
+opt-level = 3
+
 [profile.release.package.wefti-gen-ninja]
 opt-level = 3
 
 [profile.release.package.wefti-genex]
+opt-level = 3
+
+[profile.release.package.wefti-host]
 opt-level = 3
 
 [profile.release.package.wefti-json]
@@ -198,7 +210,10 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.wefti-resolve]
-opt-level = "s"
+opt-level = 3
+
+[profile.release.package.wefti-store]
+opt-level = 3
 
 [profile.release.package.wefti-syntax]
 opt-level = 3

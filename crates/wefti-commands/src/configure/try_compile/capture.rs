@@ -1136,6 +1136,10 @@ impl Host for CapturingHost {
         self.parent.now()
     }
 
+    fn now_for_cache(&self) -> FileTime {
+        self.parent.now_for_cache()
+    }
+
     fn note_clock_content(&self) {
         self.parent.note_clock_content();
     }

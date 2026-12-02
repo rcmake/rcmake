@@ -488,6 +488,10 @@ impl Host for ReportHost {
         self.base.now()
     }
 
+    fn now_for_cache(&self) -> FileTime {
+        self.base.now_for_cache()
+    }
+
     fn note_clock_content(&self) {
         self.base.note_clock_content();
     }

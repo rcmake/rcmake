@@ -160,10 +160,9 @@ fn lost_race_uses_the_winner_and_removes_the_staging_directory() -> HostResult<(
     let root = cache_root(&host)?;
     let target = root.join(data_dir_name());
     let staging = root.join(".staging");
-    let blob = root.join(".blob.tar.zst");
     host.seed_file(&target.join(SENTINEL), b"# winner")?;
     host.seed_file(&target.join(COMPLETE_MARKER), EMBEDDED_HASH_HEX.as_bytes())?;
-    assert_eq!(unpack(&host, &staging, &blob, &target), Some(()));
+    assert_eq!(unpack(&host, &staging, &target), Some(()));
     assert!(host.metadata(&staging, Follow::No).is_err());
     assert_eq!(
         host.read(&target.join(SENTINEL), ReadRange::All { limit: 16 })?,

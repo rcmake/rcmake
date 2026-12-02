@@ -296,6 +296,9 @@ impl ProbeRuntime {
             std::time::Duration::ZERO
         });
         self.cancel_prefetch();
+        if complete && self.mode == ProbeCacheMode::ReadWrite {
+            self.cache.memo.save_persistent_digests(self.host.as_ref());
+        }
         if !complete {
             // Cancel queued store publication FIRST on failure so writes stop immediately
             // before waiting for speculative lookahead workers to join.

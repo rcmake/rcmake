@@ -11,48 +11,56 @@ const SHARDS: usize = 64;
 
 type Bindings = BTreeMap<BString, Binding>;
 
-/// One shard of a [`VarLayer`] together with a lazily cached structural SHA-256 digest.
+/// One shard of a [`VarLayer`], with a lazily cached digest of its set bindings.
 ///
-/// Cloning clears the cached digest so copy-on-write mutation via `Arc::make_mut`
-/// automatically invalidates only the affected shard while all untouched shards share
-/// their memoized digest across directories.
+/// Cloning clears the cached digest, so copy-on-write mutation via `Arc::make_mut`
+/// invalidates only the affected shard. Untouched shards share their digest across
+/// directories.
 #[derive(Debug, Default)]
 struct Shard {
     bindings: Bindings,
-    digest: OnceLock<[u8; 32]>,
+    visible: OnceLock<Option<[u8; 32]>>,
 }
 
 impl Clone for Shard {
     fn clone(&self) -> Self {
         Self {
             bindings: self.bindings.clone(),
-            digest: OnceLock::new(),
+            visible: OnceLock::new(),
         }
     }
 }
 
 impl Shard {
-    fn digest(&self) -> [u8; 32] {
-        *self.digest.get_or_init(|| {
-            let mut hasher = Sha256Hasher::new();
-            hasher.update(&(self.bindings.len() as u64).to_le_bytes());
-            for (name, binding) in &self.bindings {
-                hasher.update(&(name.len() as u64).to_le_bytes());
-                hasher.update(name);
-                match binding {
-                    Binding::Set(value) => {
-                        hasher.update(&[1]);
-                        hasher.update(&(value.len() as u64).to_le_bytes());
-                        hasher.update(value);
-                    }
-                    Binding::Unset => {
-                        hasher.update(&[0]);
-                    }
-                }
-            }
-            hasher.finalize_bytes()
+    /// The digest of the set bindings of the shard, as the only layer that binds
+    /// names of this shard shows them. `None` if no binding is set.
+    fn visible_digest(&self) -> Option<[u8; 32]> {
+        *self.visible.get_or_init(|| {
+            set_digest(
+                self.bindings
+                    .iter()
+                    .filter_map(|(name, binding)| match binding {
+                        Binding::Set(value) => Some((name, value)),
+                        Binding::Unset => None,
+                    }),
+            )
         })
     }
+}
+
+/// Hash `(name, value)` pairs in name order. `None` if there are no pairs.
+fn set_digest<'a>(pairs: impl Iterator<Item = (&'a BString, &'a BString)>) -> Option<[u8; 32]> {
+    let mut hasher = Sha256Hasher::new();
+    let mut count = 0_u64;
+    for (name, value) in pairs {
+        count = count.saturating_add(1);
+        hasher.update(&(name.len() as u64).to_le_bytes());
+        hasher.update(name);
+        hasher.update(&(value.len() as u64).to_le_bytes());
+        hasher.update(value);
+    }
+    hasher.update(&count.to_le_bytes());
+    (count > 0).then(|| hasher.finalize_bytes())
 }
 
 /// A value or an unset marker in one variable scope.
@@ -100,25 +108,12 @@ impl VarLayer {
         let shard = self.shards.get_mut(index)?;
         let entry = Arc::make_mut(shard.get_or_insert_with(Arc::default));
         // Clear any previously computed digest on an unshared shard before mutating.
-        let _ = entry.digest.take();
+        let _ = entry.visible.take();
         if let Some(previous) = entry.bindings.get_mut(name) {
             Some(std::mem::replace(previous, binding))
         } else {
             entry.bindings.insert(name.into(), binding)
         }
-    }
-
-    /// Compute a cached structural SHA-256 digest of this layer across its shared shards.
-    #[must_use]
-    pub fn shard_digest(&self) -> [u8; 32] {
-        let mut hasher = Sha256Hasher::new();
-        for (index, shard) in self.shards.iter().enumerate() {
-            if let Some(shard) = shard {
-                hasher.update(&(index as u8).to_le_bytes());
-                hasher.update(&shard.digest());
-            }
-        }
-        hasher.finalize_bytes()
     }
 
     /// Iterate over this scope's bindings.
@@ -230,20 +225,55 @@ impl VarSnapshot {
         self.iter().count()
     }
 
-    /// Compute a sound structural digest across all layers using cached shard digests.
+    /// Digest of the visible variables.
     ///
-    /// Two snapshots with the same `structural_digest` always expose identical visible
-    /// variables. Because inner shadowed mutations can differ without affecting visible
-    /// outputs, this digest soundly over-approximates visible equality in `O(layers * 64)`
-    /// rather than rebuilding a merged `BTreeMap` of every visible variable.
+    /// The digest depends only on the visible `(name, value)` map, not on the layers
+    /// or the order of the bindings. Example: one layer with `A=1` and two layers with
+    /// `A=0` and then `A=1` give the same digest.
+    ///
+    /// Names in different shards are disjoint, so the digest hashes each shard on its
+    /// own. A shard that only one layer binds uses its cached digest. Only a shard
+    /// that two or more layers bind needs a merge.
     #[must_use]
-    pub fn structural_digest(&self) -> [u8; 32] {
+    pub fn visible_digest(&self) -> [u8; 32] {
         let mut hasher = Sha256Hasher::new();
-        hasher.update(&(self.layers.len() as u64).to_le_bytes());
-        for layer in self.layers.iter() {
-            hasher.update(&layer.shard_digest());
+        hasher.update(b"wefti-visible-vars.v1");
+        for index in 0..SHARDS {
+            let mut bound = self
+                .layers
+                .iter()
+                .filter_map(|layer| layer.shards.get(index).and_then(Option::as_deref));
+            let digest = match (bound.next(), bound.next()) {
+                (None, _) => None,
+                (Some(only), None) => only.visible_digest(),
+                (Some(_), Some(_)) => self.merged_shard_digest(index),
+            };
+            if let Some(digest) = digest {
+                hasher.update(&(index as u64).to_le_bytes());
+                hasher.update(&digest);
+            }
         }
         hasher.finalize_bytes()
+    }
+
+    /// Digest of the visible bindings of shard `index` across all layers.
+    fn merged_shard_digest(&self, index: usize) -> Option<[u8; 32]> {
+        let mut visible: BTreeMap<&BString, &Binding> = BTreeMap::new();
+        for layer in self.layers.iter().rev() {
+            if let Some(shard) = layer.shards.get(index).and_then(Option::as_deref) {
+                for (name, binding) in &shard.bindings {
+                    visible.entry(name).or_insert(binding);
+                }
+            }
+        }
+        set_digest(
+            visible
+                .into_iter()
+                .filter_map(|(name, binding)| match binding {
+                    Binding::Set(value) => Some((name, value)),
+                    Binding::Unset => None,
+                }),
+        )
     }
 
     /// Return whether the view contains no visible variables.
@@ -339,23 +369,43 @@ mod tests {
     }
 
     #[test]
-    fn structural_digest_tracks_mutations_and_shares_clean_shards() {
+    fn visible_digest_tracks_values_not_layers() {
         let mut outer = VarLayer::default();
         outer.set(b"ALPHA", Binding::Set("1".into()));
         outer.set(b"BETA", Binding::Set("2".into()));
         let base = VarSnapshot::from_layers([outer.clone()]);
         let same = VarSnapshot::from_layers([outer.clone()]);
-        assert_eq!(base.structural_digest(), same.structural_digest());
+        assert_eq!(base.visible_digest(), same.visible_digest());
+
+        // The same visible map from other layers and other shadowed bindings.
+        let mut low = VarLayer::default();
+        low.set(b"ALPHA", Binding::Set("old".into()));
+        low.set(b"GAMMA", Binding::Set("hidden".into()));
+        let mut high = VarLayer::default();
+        high.set(b"ALPHA", Binding::Set("1".into()));
+        high.set(b"BETA", Binding::Set("2".into()));
+        high.set(b"GAMMA", Binding::Unset);
+        high.set(b"DELTA", Binding::Unset);
+        let layered = VarSnapshot::from_layers([low, high, VarLayer::default()]);
+        assert_eq!(base.visible_digest(), layered.visible_digest());
 
         let mut edited = outer.clone();
         edited.set(b"ALPHA", Binding::Set("changed".into()));
         let modified = VarSnapshot::from_layers([edited]);
-        assert_ne!(base.structural_digest(), modified.structural_digest());
+        assert_ne!(base.visible_digest(), modified.visible_digest());
 
         let mut unset = outer;
         unset.set(b"BETA", Binding::Unset);
         let removed = VarSnapshot::from_layers([unset]);
-        assert_ne!(base.structural_digest(), removed.structural_digest());
-        assert_ne!(modified.structural_digest(), removed.structural_digest());
+        assert_ne!(base.visible_digest(), removed.visible_digest());
+        assert_ne!(modified.visible_digest(), removed.visible_digest());
+
+        let empty = VarSnapshot::default();
+        let mut only_unset = VarLayer::default();
+        only_unset.set(b"ALPHA", Binding::Unset);
+        assert_eq!(
+            empty.visible_digest(),
+            VarSnapshot::from_layers([only_unset]).visible_digest()
+        );
     }
 }

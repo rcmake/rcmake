@@ -451,6 +451,10 @@ impl Host for BufferedHost<'_> {
         self.inner.now()
     }
 
+    fn now_for_cache(&self) -> wefti_host::FileTime {
+        self.inner.now_for_cache()
+    }
+
     fn note_clock_content(&self) {
         self.inner.note_clock_content();
     }

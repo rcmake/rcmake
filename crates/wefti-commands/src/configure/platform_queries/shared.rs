@@ -302,8 +302,23 @@ fn fact_key(
         .bytes(&[key.stderr])
         .list(&missing)
         .digest(executable)
-        .digest(crosstree::environment_digest(env, !key.fixed_path))
+        .digest(fact_environment_digest(key, env))
         .finish()
+}
+
+/// The environment part of the fact key of `key`. A fixed system program ignores
+/// the locale and the exported compiler variables (see
+/// [`super::is_compiler_export`]).
+fn fact_environment_digest(key: &Query, env: &[(BString, BString)]) -> Digest {
+    if !key.fixed_path {
+        return crosstree::environment_digest(env, true);
+    }
+    let filtered: Vec<_> = env
+        .iter()
+        .filter(|(name, _)| !super::is_compiler_export(name))
+        .cloned()
+        .collect();
+    crosstree::environment_digest(&filtered, false)
 }
 
 /// Return the stored result of `key` from another build directory, with its

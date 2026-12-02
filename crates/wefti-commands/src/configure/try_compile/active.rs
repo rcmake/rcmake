@@ -29,6 +29,10 @@ mod remote;
 mod speculate;
 pub(in crate::configure) mod wrapper;
 
+/// File in the probe cache directory that keeps the digests of immutable
+/// toolchain files for later processes.
+const FILE_DIGESTS: &str = "file-digests-v1.bin";
+
 /// Single-flight session cache for the handle-bound SHA-256 of the running `wefti` binary.
 #[derive(Default)]
 struct ExecutableDigest {
@@ -294,6 +298,13 @@ impl ProbeRuntime {
             cache.memo = Arc::new(TraceMemo::verifying(Arc::clone(&host)));
         } else if let Some(host) = generation {
             cache.memo = Arc::new(TraceMemo::with_generation(host));
+        }
+        if matches!(mode, ProbeCacheMode::ReadWrite | ProbeCacheMode::ReadOnly)
+            && wefti_store::ensure_private_dir(host.as_ref(), &store.root).is_ok()
+        {
+            cache
+                .memo
+                .attach_persistent_digests(host.as_ref(), store.root.join(FILE_DIGESTS));
         }
         let parallel_evidence_link = {
             let hw = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);

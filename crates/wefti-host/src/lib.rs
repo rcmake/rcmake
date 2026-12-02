@@ -883,6 +883,19 @@ pub trait Host: Send + Sync {
     /// Current wall-clock timestamp.
     fn now(&self) -> FileTime;
 
+    /// Current wall-clock timestamp for a caller that uses it only to decide
+    /// whether to keep a result in a cache, never in a result or in output.
+    ///
+    /// Example: a digest memo does not keep the digest of a file that changed in
+    /// the last second. The digest is the same with or without the memo. A host
+    /// that records the inputs of a unit thus does not record this read.
+    ///
+    /// The default calls [`Host::now`]. Wrapper hosts using
+    /// `forward_host!(..., services)` forward it.
+    fn now_for_cache(&self) -> FileTime {
+        self.now()
+    }
+
     /// Report that the caller writes a value of the wall clock into generated content.
     ///
     /// Call it, for example, when `$<STRING:TIMESTAMP>` formats the current time

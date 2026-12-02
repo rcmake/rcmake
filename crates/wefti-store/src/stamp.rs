@@ -1,3 +1,4 @@
+mod persistent;
 #[cfg(test)]
 mod sdk_tests;
 mod tree;
@@ -737,6 +738,8 @@ pub struct TraceMemo {
     ordinary: Mutex<BTreeMap<PathBuf, OrdinaryListing>>,
     sdk_coverage_failures: AtomicU64,
     sdk_graph_hits: AtomicU64,
+    /// Digests of immutable files from earlier processes, if attached.
+    persistent: std::sync::OnceLock<persistent::PersistentDigests>,
 }
 
 struct SdkListing {
@@ -790,6 +793,28 @@ impl TraceMemo {
 
     fn generation(&self, path: &Path) -> Option<u64> {
         self.generation_host.as_ref()?.stable_generation_for(path)
+    }
+
+    /// Attach the persistent digests in `file`, so that this memo reuses the
+    /// digests of immutable files that earlier processes computed.
+    ///
+    /// An entry applies only with the same rules as an in-memory entry: the
+    /// file is immutable for the user, its change time has nanoseconds and is
+    /// older than one second, and its path, identity, and metadata are equal.
+    /// A verifying memo attaches nothing.
+    pub fn attach_persistent_digests(&self, host: &dyn Host, file: PathBuf) {
+        if !self.verify {
+            let _ = self
+                .persistent
+                .set(persistent::PersistentDigests::load(host, file));
+        }
+    }
+
+    /// Save the digests that this process added to the attached file.
+    pub fn save_persistent_digests(&self, host: &dyn Host) {
+        if let Some(persistent) = self.persistent.get() {
+            persistent.save(host);
+        }
     }
 
     fn protected_generation(&self, path: &Path) -> Option<u64> {
@@ -1410,7 +1435,7 @@ impl TraceMemo {
             // Keep files with recent or second-resolution change times out of the
             // memo. Also keep out files that a process of this user can change,
             // because equal metadata does not prove equal bytes.
-            let now = host.now();
+            let now = host.now_for_cache();
             if ctime.nanos == 0
                 || ctime.secs >= now.secs.saturating_sub(1)
                 || !immutable(&metadata, host.effective_uid())
@@ -1427,6 +1452,16 @@ impl TraceMemo {
             let join_inflight = {
                 let mut state = self.files.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(&digest) = state.done.get(&stat) {
+                    return Ok(digest);
+                }
+                if let Some(digest) = self
+                    .persistent
+                    .get()
+                    .and_then(|persistent| persistent.get(path, &stat))
+                {
+                    if state.done.len() < 32_768 {
+                        state.done.insert(stat, digest);
+                    }
                     return Ok(digest);
                 }
                 if let Some(inflight) = state.inflight.get(&stat).cloned() {
@@ -1462,6 +1497,9 @@ impl TraceMemo {
                     )?;
                     if should_cancel() {
                         return Err(HostError::unsupported("File digest prefetch cancelled."));
+                    }
+                    if bound && let Some(persistent) = self.persistent.get() {
+                        persistent.add(path, stat, digest);
                     }
                     guard.complete(digest, bound);
                     return Ok(digest);
@@ -1829,7 +1867,7 @@ fn usable_stamps(
     stamps: tree::DirStamps,
     links_complete: bool,
 ) -> Vec<tree::DirStamp> {
-    let now = host.now();
+    let now = host.now_for_cache();
     let uid = host.effective_uid();
     if links_complete
         && stamps.complete

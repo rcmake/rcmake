@@ -456,6 +456,10 @@ impl Host for JournalHost<'_> {
         self.inner.now()
     }
 
+    fn now_for_cache(&self) -> FileTime {
+        self.inner.now_for_cache()
+    }
+
     fn note_clock_content(&self) {
         self.inner.note_clock_content();
     }

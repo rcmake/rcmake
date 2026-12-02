@@ -281,9 +281,9 @@ fn hash_directory(hash: &mut JournalHasher, project: &ProjectModel, id: DirId, d
     for test in discoveries {
         hash.usize(20, test.index());
     }
-    // The cached shard digests of the snapshot: equal digests mean equal visible
-    // variables, without a merged map of each directory.
-    hash.field(21, &vars.structural_digest());
+    // The digest of the visible variables. It uses cached shard digests, so most
+    // directories need no merged map.
+    hash.field(21, &vars.visible_digest());
     for rule in project.directory_rules(id) {
         hash.field(23, rule);
         if let Some(props) = project.custom_rule(id, rule) {
