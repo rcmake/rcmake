@@ -1250,4 +1250,6 @@ Let the environment turn on the probe cache alone. When Wefti runs as `cmake`, `
 
 `WEFTI_ORACLE_MODE=1` always wins. It gives the stateless default whatever `WEFTI_PROBE_CACHE` says. Incremental replay, the no-op fast path, the generation skip, the fragment cache, FetchContent lock files, and hermetic checks all stay off in compatibility mode. The cache already checks the SHA-256 digest of every input before it reuses a result, so a hit gives the same output that a fresh probe gives.
 
+The opt-in turns on more than the probe results. With `on`, `1`, `readwrite`, or `readonly`, the shared probe cache also brings its cross-tree facts. These facts are the compiler ID process replay, the platform queries, the toolchain evidence, and the digests of unchanged toolchain files in `file-digests-v1.bin`. Wefti checks each fact before it uses it, and no fact changes a file that CMake 4.5.1 writes. The `verify` mode uses no cross-tree facts. The no-op record (R0), the generation skip keys (F0 and F3), `CMakeFiles/wefti/why.v1.json`, and the native diagnostic hints stay off in compatibility mode, also with the opt-in.
+
 Related source files are [speed options](../crates/wefti-cli/src/configure/speed.rs) and [`setup-wefti`](../actions/setup-wefti/action.yml).

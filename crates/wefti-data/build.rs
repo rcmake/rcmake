@@ -4,7 +4,9 @@
 //! into one deterministic `tar.zst` blob for `include_bytes!`.
 //!
 //! The tar header has `mtime=0`, `uid=0`, `gid=0`, and mode `0755` or `0644`.
-//! Entries are in sorted path order. The same input tree gives the same bytes.
+//! Entries are in sorted path order. The same input tree gives the same bytes on
+//! each OS: the mode comes from the file name and content, not from file-system
+//! mode bits, which a Windows checkout does not have.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -74,7 +76,11 @@ fn run() -> BuildResult<()> {
         header.set_mtime(0);
         header.set_uid(0);
         header.set_gid(0);
-        header.set_mode(if is_executable(path)? { 0o755 } else { 0o644 });
+        header.set_mode(if is_executable(path, &bytes) {
+            0o755
+        } else {
+            0o644
+        });
         header.set_entry_type(tar::EntryType::Regular);
         builder.append_data(&mut header, name, bytes.as_slice())?;
     }
@@ -125,13 +131,11 @@ fn collect(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf)>) -> BuildR
     Ok(())
 }
 
-#[cfg(unix)]
-fn is_executable(path: &Path) -> BuildResult<bool> {
-    use std::os::unix::fs::PermissionsExt as _;
-    Ok(std::fs::metadata(path)?.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_executable(_path: &Path) -> BuildResult<bool> {
-    Ok(false)
+/// Return `true` for a script: a file with the `.sh` extension or a file that
+/// starts with a `#!` line.
+///
+/// The rule uses only the name and the content, so each OS gives the same mode.
+/// For example, `Modules/SquishRunTestCase.sh` gets mode `0755` also on Windows.
+fn is_executable(path: &Path, bytes: &[u8]) -> bool {
+    path.extension().is_some_and(|extension| extension == "sh") || bytes.starts_with(b"#!")
 }

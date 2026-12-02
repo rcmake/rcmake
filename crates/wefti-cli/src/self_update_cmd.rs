@@ -6,7 +6,8 @@
 //! release, so it needs no GitHub API. It downloads the archive for this platform
 //! with the system `curl`, checks the SHA-256 digest, extracts the archive into a
 //! private staging directory, runs the new binary, and only then swaps the files.
-//! If a step fails, the old files stay or return to their place.
+//! If a step fails, the command tries to restore the old files. It keeps backups
+//! that it cannot restore.
 
 #![forbid(unsafe_code)]
 
@@ -33,8 +34,8 @@ Usage: wefti self-update [--check] [--version <v>] [--force] [--help]
 
 Update this copy of Wefti to the newest release.
 Wefti downloads the release archive for this platform and checks its SHA-256 digest.
-It then runs the new binary, replaces the installed files, and keeps the old files
-if anything fails.
+It then runs the new binary and replaces the installed files. If a step fails,
+Wefti tries to restore the old files and keeps any backups it cannot restore.
 
   --check          Show the current and the latest version and change nothing.
   --version <v>    Install this release, for example 0.3.1 or v0.3.1.
@@ -47,7 +48,7 @@ If a package manager installed Wefti, use that package manager instead.
 
 Exit status
   0  The install is up to date, or the update finished.
-  1  The update failed. The old files are in place.
+  1  The update failed.
   2  The arguments are not valid.
 ";
 
@@ -636,7 +637,7 @@ fn update(host: &dyn Host, options: &Options) -> Result<(), String> {
         ),
     );
     let lock_path = install.prefix.join(LOCK_NAME);
-    let lock = host
+    let _lock = host
         .lock_file(&lock_path, Some(Duration::ZERO))
         .map_err(|error| {
             if error.kind == std::io::ErrorKind::TimedOut {
@@ -658,8 +659,6 @@ fn update(host: &dyn Host, options: &Options) -> Result<(), String> {
         &staging,
         options.force,
     );
-    drop(lock);
-    let _ = host.remove_file(&lock_path);
     result?;
     out(
         host,
@@ -679,15 +678,15 @@ fn kind_of(host: &dyn Host, file: &Path) -> Option<FileKind> {
     host.metadata(file, Follow::No).ok().map(|meta| meta.kind)
 }
 
-fn remove_any(host: &dyn Host, file: &Path) {
-    match kind_of(host, file) {
-        Some(FileKind::Dir) => {
-            let _ = host.remove_dir_all(file);
-        }
-        Some(_) => {
-            let _ = host.remove_file(file);
-        }
-        None => {}
+fn remove_any(host: &dyn Host, file: &Path) -> wefti_host::HostResult<()> {
+    let result = match host.metadata(file, Follow::No) {
+        Ok(meta) if meta.kind == FileKind::Dir => host.remove_dir_all(file),
+        Ok(_) => host.remove_file(file),
+        Err(error) => Err(error),
+    };
+    match result {
+        Err(error) if error.kind == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
@@ -696,6 +695,22 @@ fn remove_any(host: &dyn Host, file: &Path) {
 struct Failure {
     message: String,
     backups_needed: bool,
+}
+
+impl Failure {
+    fn after_rollback(host: &dyn Host, message: String, placed: &[Placed]) -> Self {
+        if rollback(host, placed) {
+            Self {
+                message: format!("{message} Wefti restored the old files."),
+                backups_needed: false,
+            }
+        } else {
+            Self {
+                message,
+                backups_needed: true,
+            }
+        }
+    }
 }
 
 impl From<String> for Failure {
@@ -722,6 +737,14 @@ fn stage_and_swap(
 ) -> Result<(), String> {
     prepare_staging(host, staging)?;
     let result = stage_inner(host, install, platform, release, curl, staging, force);
+    finish_staging(host, staging, result)
+}
+
+fn finish_staging(
+    host: &dyn Host,
+    staging: &Path,
+    result: Result<(), Failure>,
+) -> Result<(), String> {
     match result {
         Err(failure) if failure.backups_needed => Err(format!(
             "{} Wefti could not restore every file. The old files are in {} and in .old files next to the binaries.",
@@ -806,17 +829,16 @@ fn stage_inner(
     out(host, "The new binary runs and reports the right version.\n");
 
     let items = plan_items(host, install, &package, staging, force)?;
+    // Keep a recovery marker even when Windows places every backup next to its binary.
+    host.create_dir_all(&staging.join("backup"))
+        .map_err(|_| "Cannot create the backup directory.".to_owned())?;
     let placed = swap_all(host, &items)?;
     if let Err(message) = smoke(host, &install.exe, &release.version) {
-        let restored = rollback(host, &placed);
-        return Err(Failure {
-            message: format!("{message} Wefti restored the old files."),
-            backups_needed: !restored,
-        });
+        return Err(Failure::after_rollback(host, message, &placed));
     }
     for item in &placed {
         if let Some(backup) = &item.backup {
-            remove_any(host, backup);
+            let _ = remove_any(host, backup);
         }
     }
     Ok(())
@@ -872,6 +894,13 @@ fn plan_items(
         });
     };
 
+    let old_data = install.prefix.join(DATA_DIR);
+    let old_bin = install.prefix.join("bin");
+    let marker_shim = marker_shim_digest(host, &old_data);
+    let old_shim = install
+        .windows
+        .then(|| file_digest(host, &old_bin.join("wefti-shim.exe")))
+        .flatten();
     let new_bin = package.join("bin");
     let mut names: Vec<_> = host
         .read_dir(&new_bin)
@@ -884,6 +913,18 @@ fn plan_items(
     // The main binary moves last, so every helper is in place first.
     wefti_base::sort::sort_by_key_dyn(&mut names, |name| name == Path::new(install.engine_name));
     for name in names {
+        if is_alias(&name)
+            && (!install.windows
+                || !owned_windows_alias(
+                    host,
+                    &old_bin.join(&name),
+                    marker_shim.as_deref(),
+                    old_shim.as_deref(),
+                ))
+        {
+            // POSIX aliases are symlinks to the engine. Replacing the engine updates them.
+            continue;
+        }
         add(
             &Path::new("bin").join(&name),
             new_bin.join(&name),
@@ -893,12 +934,17 @@ fn plan_items(
 
     let data = Path::new(DATA_DIR);
     let new_data = package.join(data);
-    let old_data = install.prefix.join(data);
     if kind_of(host, &new_data) == Some(FileKind::Dir) && exists(host, &old_data) {
         let marked = kind_of(host, &old_data.join(MARKER_NAME)) == Some(FileKind::File)
             && kind_of(host, &old_data) == Some(FileKind::Dir);
         if marked || force {
-            write_marker(host, package, &new_data, install.windows)?;
+            write_marker(
+                host,
+                package,
+                &new_data,
+                install.windows,
+                marker_shim.as_deref(),
+            )?;
             add(data, new_data, false);
         } else {
             out(
@@ -922,8 +968,54 @@ fn plan_items(
     Ok(items)
 }
 
+fn is_alias(name: &Path) -> bool {
+    name.to_str()
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|name| {
+            matches!(
+                name.strip_suffix(".exe").unwrap_or(&name),
+                "cmake" | "ctest" | "cpack" | "ccmake" | "wefti-lsp"
+            )
+        })
+}
+
+fn file_digest(host: &dyn Host, file: &Path) -> Option<String> {
+    (kind_of(host, file) == Some(FileKind::File))
+        .then(|| path::hash_file(host, file, HashAlgo::Sha256).ok())
+        .flatten()
+}
+
+fn marker_shim_digest(host: &dyn Host, data: &Path) -> Option<String> {
+    let marker = host.read_regular(&data.join(MARKER_NAME), 4096).ok()?;
+    let mut lines = std::str::from_utf8(&marker).ok()?.lines();
+    if lines.next()? != "Managed by wefti." {
+        return None;
+    }
+    lines
+        .find_map(|line| line.strip_prefix("shim_sha256="))
+        .filter(|digest| digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+}
+
+fn owned_windows_alias(
+    host: &dyn Host,
+    file: &Path,
+    marker_shim: Option<&str>,
+    old_shim: Option<&str>,
+) -> bool {
+    file_digest(host, file).is_some_and(|digest| {
+        marker_shim == Some(digest.as_str()) || old_shim == Some(digest.as_str())
+    })
+}
+
 /// Write the ownership marker that the installer writes into managed data.
-fn write_marker(host: &dyn Host, package: &Path, data: &Path, windows: bool) -> Result<(), String> {
+fn write_marker(
+    host: &dyn Host,
+    package: &Path,
+    data: &Path,
+    windows: bool,
+    old_shim: Option<&str>,
+) -> Result<(), String> {
     let verify = package.join("bin").join(if windows {
         "wefti-verify.exe"
     } else {
@@ -935,6 +1027,20 @@ fn write_marker(host: &dyn Host, package: &Path, data: &Path, windows: bool) -> 
             .map_err(|_| "Cannot read wefti-verify in the archive.".to_owned())?;
         text.push_str(&format!("verify_sha256={digest}\n"));
     }
+    if windows {
+        let shim = package.join("bin/wefti-shim.exe");
+        let digest = if kind_of(host, &shim) == Some(FileKind::File) {
+            Some(
+                path::hash_file(host, &shim, HashAlgo::Sha256)
+                    .map_err(|_| "Cannot read wefti-shim.exe in the archive.".to_owned())?,
+            )
+        } else {
+            old_shim.map(str::to_owned)
+        };
+        if let Some(digest) = digest {
+            text.push_str(&format!("shim_sha256={digest}\n"));
+        }
+    }
     host.write(
         &data.join(MARKER_NAME),
         text.as_bytes(),
@@ -943,32 +1049,30 @@ fn write_marker(host: &dyn Host, package: &Path, data: &Path, windows: bool) -> 
     .map_err(|_| "Cannot write the data marker.".to_owned())
 }
 
-/// A swapped path, kept so a failure can undo it.
+/// A path that the update changed, with the information needed to restore it.
 struct Placed {
     target: PathBuf,
     backup: Option<PathBuf>,
+    installed: bool,
 }
 
 /// Move every replacement into place. On failure, undo the moves already done.
 fn swap_all(host: &dyn Host, items: &[Item]) -> Result<Vec<Placed>, Failure> {
     let mut placed = Vec::new();
     for item in items {
-        match swap_item(host, item) {
-            Ok(done) => placed.push(done),
-            Err(message) => {
-                let restored = rollback(host, &placed);
-                return Err(Failure {
-                    message: format!("{message} Wefti restored the old files."),
-                    backups_needed: !restored,
-                });
-            }
+        if let Err(message) = swap_item(host, item, &mut placed) {
+            return Err(Failure::after_rollback(host, message, &placed));
         }
     }
     Ok(placed)
 }
 
-fn swap_item(host: &dyn Host, item: &Item) -> Result<Placed, String> {
-    let had_old = exists(host, &item.target);
+fn swap_item(host: &dyn Host, item: &Item, placed: &mut Vec<Placed>) -> Result<(), String> {
+    let had_old = match host.metadata_fresh(&item.target, Follow::No) {
+        Ok(_) => true,
+        Err(error) if error.kind == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(format!("Cannot inspect {}. {error}", show(&item.target))),
+    };
     if let Some(parent) = item.target.parent() {
         host.create_dir_all(parent)
             .map_err(|_| format!("Cannot create {}.", show(parent)))?;
@@ -978,27 +1082,32 @@ fn swap_item(host: &dyn Host, item: &Item) -> Result<Placed, String> {
             host.create_dir_all(parent)
                 .map_err(|_| format!("Cannot create {}.", show(parent)))?;
         }
-        remove_any(host, &item.backup);
+        remove_any(host, &item.backup)
+            .map_err(|_| format!("Cannot clear {}.", show(&item.backup)))?;
         host.rename(&item.target, &item.backup)
             .map_err(|_| format!("Cannot move {} aside.", show(&item.target)))?;
     }
-    if host.rename(&item.source, &item.target).is_err() {
-        if had_old {
-            let _ = host.rename(&item.backup, &item.target);
-        }
-        return Err(format!("Cannot install {}.", show(&item.target)));
-    }
-    Ok(Placed {
+    placed.push(Placed {
         target: item.target.clone(),
         backup: had_old.then(|| item.backup.clone()),
-    })
+        installed: false,
+    });
+    host.rename(&item.source, &item.target)
+        .map_err(|_| format!("Cannot install {}.", show(&item.target)))?;
+    if let Some(current) = placed.last_mut() {
+        current.installed = true;
+    }
+    Ok(())
 }
 
-/// Put every old file back. Returns `true` when all of them are back.
+/// Restore the old paths and remove newly installed paths.
 fn rollback(host: &dyn Host, placed: &[Placed]) -> bool {
     let mut restored = true;
     for done in placed.iter().rev() {
-        remove_any(host, &done.target);
+        if done.installed && remove_any(host, &done.target).is_err() {
+            restored = false;
+            continue;
+        }
         if let Some(backup) = &done.backup {
             restored &= host.rename(backup, &done.target).is_ok();
         }

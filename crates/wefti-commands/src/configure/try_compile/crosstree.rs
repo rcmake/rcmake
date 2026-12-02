@@ -421,7 +421,7 @@ pub(in crate::configure) fn decode_output(value: &Value) -> Option<RunOutput> {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(in crate::configure) mod test_support {
     //! A Darwin `PureHost` and probe runtimes that share one user probe cache.
 
@@ -488,7 +488,7 @@ pub(in crate::configure) mod test_support {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use wefti_eval::ProbeCacheMode;

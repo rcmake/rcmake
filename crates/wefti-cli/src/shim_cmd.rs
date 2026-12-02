@@ -510,8 +510,56 @@ fn add_block(content: &[u8], block: &str) -> Vec<u8> {
     text
 }
 
-fn read_rc(host: &dyn Host, file: &Path) -> Option<Vec<u8>> {
-    host.read(file, ReadRange::All { limit: RC_LIMIT }).ok()
+fn read_rc(host: &dyn Host, file: &Path) -> wefti_host::HostResult<(PathBuf, Vec<u8>)> {
+    let resolved = match host.metadata_fresh(file, Follow::No) {
+        Ok(meta) if meta.kind == FileKind::Symlink => host.canonicalize_fresh(file)?,
+        Ok(_) => file.to_path_buf(),
+        Err(error) if error.kind == std::io::ErrorKind::NotFound => {
+            return Ok((file.to_path_buf(), Vec::new()));
+        }
+        Err(error) => return Err(error),
+    };
+    match host.read_regular(&resolved, RC_LIMIT) {
+        Ok(bytes) => Ok((resolved, bytes)),
+        Err(error) if error.kind == std::io::ErrorKind::NotFound => Ok((resolved, Vec::new())),
+        Err(error) => Err(error),
+    }
+}
+
+fn write_rc_atomically(host: &dyn Host, file: &Path, content: &[u8]) -> wefti_host::HostResult<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let parent = file.parent().ok_or_else(|| {
+        wefti_host::HostError::unsupported("Startup file needs a parent directory")
+    })?;
+    host.create_dir_all(parent)?;
+    let mode = match host.metadata_fresh(file, Follow::No) {
+        Ok(meta) if meta.kind == FileKind::File => Some(meta.mode & 0o7777),
+        Ok(_) => {
+            return Err(wefti_host::HostError::unsupported(
+                "Startup file must be a regular file",
+            ));
+        }
+        Err(error) if error.kind == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let temp = parent.join(format!(
+        ".wefti-rc.{}-{}.tmp",
+        host.system().pid,
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    host.write(&temp, content, WriteMode::CreateNew)?;
+    let result = (|| {
+        if let Some(mode) = mode {
+            host.set_permissions(&temp, mode)?;
+        }
+        host.rename(&temp, file)
+    })();
+    if result.is_err() {
+        let _ = host.remove_file(&temp);
+    }
+    result
 }
 
 fn write_rc_block(ctx: &Ctx<'_>, shell: ShellKind, command: &str) -> Result<PathBuf, String> {
@@ -527,16 +575,11 @@ fn write_rc_block(ctx: &Ctx<'_>, shell: ShellKind, command: &str) -> Result<Path
         }
         .to_owned()
     })?;
-    let current = read_rc(ctx.host, &file).unwrap_or_default();
+    let (resolved, current) = read_rc(ctx.host, &file)
+        .map_err(|error| format!("Cannot read {}. {error}", show(&file)))?;
     let updated = add_block(&current, command);
-    if let Some(parent) = file.parent() {
-        ctx.host
-            .create_dir_all(parent)
-            .map_err(|_| format!("Cannot create {}.", show(parent)))?;
-    }
-    ctx.host
-        .write(&file, &updated, WriteMode::TruncateRegular)
-        .map_err(|_| format!("Cannot write {}.", show(&file)))?;
+    write_rc_atomically(ctx.host, &resolved, &updated)
+        .map_err(|error| format!("Cannot write {}. {error}", show(&file)))?;
     Ok(file)
 }
 
@@ -774,17 +817,22 @@ fn disable(ctx: &Ctx<'_>) -> i32 {
     }
     if let Some(home) = ctx.home.as_deref() {
         for file in rc_candidates(home) {
-            let Some(content) = read_rc(host, &file) else {
-                continue;
+            let (resolved, content) = match read_rc(host, &file) {
+                Ok(rc) => rc,
+                Err(error) => {
+                    failed = true;
+                    err(
+                        host,
+                        &format!("wefti shim: Cannot read {}. {error}\n", show(&file)),
+                    );
+                    continue;
+                }
             };
             let (updated, changed) = strip_block(&content);
             if !changed {
                 continue;
             }
-            if host
-                .write(&file, &updated, WriteMode::TruncateRegular)
-                .is_ok()
-            {
+            if write_rc_atomically(host, &resolved, &updated).is_ok() {
                 out(
                     host,
                     &format!("Removed the PATH block from {}.\n", show(&file)),
@@ -920,6 +968,7 @@ fn status(ctx: &Ctx<'_>) -> i32 {
 }
 
 #[cfg(test)]
+#[cfg(unix)]
 mod tests {
     use super::*;
     use wefti_host::PureHost;
@@ -1201,6 +1250,28 @@ mod tests {
         assert_eq!(invoke(&host, &["disable"]), 0, "{}", stderr(&host));
         assert_eq!(read(&host, "/home/u/.zshrc"), b"export A=1\n");
         assert!(stdout(&host).contains("Removed the PATH block"));
+    }
+
+    #[test]
+    fn write_rc_leaves_an_oversized_startup_file_untouched() {
+        let host = unix_host("/opt/wefti/bin/wefti");
+        let file = Path::new("/home/u/.zshrc");
+        let bytes = vec![b'#'; RC_LIMIT as usize + 1];
+        host.seed_file(file, &bytes).unwrap();
+        let old = host.metadata(file, Follow::No).unwrap();
+        assert_eq!(invoke(&host, &["enable", "--write-rc"]), 1);
+        assert!(stderr(&host).contains("Cannot read /home/u/.zshrc"));
+        assert_eq!(host.metadata(file, Follow::No).unwrap().ino, old.ino);
+        assert_eq!(
+            host.read(
+                file,
+                ReadRange::All {
+                    limit: RC_LIMIT + 1
+                }
+            )
+            .unwrap(),
+            bytes
+        );
     }
 
     #[test]

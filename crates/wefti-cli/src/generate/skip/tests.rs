@@ -2,6 +2,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use wefti_base::BString;
+
+use crate::driver_tests::{fixture_path, replay_project_host};
 use wefti_eval::journal::GenerationDomainDigests;
 use wefti_gen_ninja::RerunManifestInfo;
 use wefti_host::{Follow, Host, PureHost, ReadRange, Stream, WriteMode};
@@ -13,9 +15,9 @@ use super::{Pending, publish};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const SOURCE: &str = "/work/CMakeLists.txt";
-const SIDECAR_FILE: &str = "/work/out/CMakeFiles/wefti/generation.v1.bin";
-const MANIFEST: &str = "/work/out/build.ninja";
+const SOURCE: &str = fixture_path!("/work/CMakeLists.txt");
+const SIDECAR_FILE: &str = fixture_path!("/work/out/CMakeFiles/wefti/generation.v1.bin");
+const MANIFEST: &str = fixture_path!("/work/out/build.ninja");
 
 const PROJECT: &str = r#"cmake_minimum_required(VERSION 4.5)
 project(example LANGUAGES NONE)
@@ -30,9 +32,9 @@ struct Run {
 }
 
 fn host_with(project: &str) -> Result<Arc<PureHost>, Box<dyn std::error::Error>> {
-    let host = crate::driver_tests::project_host();
+    let host = replay_project_host()?;
     host.seed_file(Path::new(SOURCE), project.as_bytes())?;
-    host.seed_file(Path::new("/work/data.txt"), b"data\n")?;
+    host.seed_file(Path::new(fixture_path!("/work/data.txt")), b"data\n")?;
     host.env_set(b"WEFTI_MEASURE_REPLAY", Some(b"1"));
     Ok(host)
 }
@@ -70,7 +72,11 @@ fn read(host: &PureHost, file: &str) -> Option<Vec<u8>> {
 
 /// Return the decision of the last configure: `skip`, or `full:<reason>`.
 fn decision(host: &PureHost) -> String {
-    let report = read(host, "/work/out/CMakeFiles/wefti/f0-result.v1.json").unwrap_or_default();
+    let report = read(
+        host,
+        fixture_path!("/work/out/CMakeFiles/wefti/f0-result.v1.json"),
+    )
+    .unwrap_or_default();
     let report = String::from_utf8_lossy(&report);
     let field = |name: &str| {
         let start = report.find(&format!("\"{name}\":"))? + name.len() + 3;
@@ -149,8 +155,10 @@ fn warm_configure_skips_the_generation_and_prints_the_live_messages() -> TestRes
         assert_eq!(run.stderr, live.stderr);
     }
     assert!(
-        live.stdout
-            .contains("-- Build files have been written to: /work/out\n"),
+        live.stdout.contains(&format!(
+            "-- Build files have been written to: {}\n",
+            fixture_path!("/work/out")
+        )),
         "{}",
         live.stdout
     );
@@ -170,7 +178,7 @@ fn a_changed_output_or_input_forces_the_full_generation() -> TestResult {
     assert_eq!(decision(&host), "skip");
 
     // An install script that the generation wrote.
-    let script = "/work/out/cmake_install.cmake";
+    let script = fixture_path!("/work/out/cmake_install.cmake");
     let mut text = read(&host, script).ok_or("no install script")?;
     text.extend_from_slice(b"# local edit\n");
     host.write(Path::new(script), &text, WriteMode::Truncate)?;
@@ -329,9 +337,9 @@ fn multi_config_ninja_skips_and_other_generators_record_nothing() -> TestResult 
     success(&host, &["-G", "Ninja Multi-Config"]);
     assert_eq!(decision(&host), "skip");
 
-    let host = crate::driver_tests::project_host();
+    let host = replay_project_host()?;
     host.seed_file(Path::new(SOURCE), PROJECT.as_bytes())?;
-    host.seed_file(Path::new("/work/data.txt"), b"data\n")?;
+    host.seed_file(Path::new(fixture_path!("/work/data.txt")), b"data\n")?;
     host.env_set(b"WEFTI_MEASURE_REPLAY", Some(b"1"));
     let argv: Vec<BString> = ["wefti", "-S", ".", "-B", "out", "-G", "Unix Makefiles"]
         .map(BString::from)
@@ -359,20 +367,20 @@ fn sample() -> Sidecar {
             structural: [6; 32],
             full: [7; 32],
             partial_eligible: true,
-            outputs: vec!["/out/stamp.txt".into()],
+            outputs: vec![fixture_path!("/out/stamp.txt").into()],
         }],
         presentation: [5; 32],
         rerun: RerunManifestInfo {
             manifests: vec!["build.ninja".into()],
             inputs: vec!["/src/CMakeLists.txt".into(), "CMakeCache.txt".into()],
-            programs: vec!["/usr/bin/ninja".into()],
+            programs: vec![fixture_path!("/usr/bin/ninja").into()],
             output_prefix: BString::default(),
         },
         rerun_patch: Some(vec!["/src/config.h.in".into()]),
         stamps: vec![
             (Probe::Kind("/src/a.c".into(), true), Stamp::Kind(1)),
             (
-                Probe::File("/out/build.ninja".into()),
+                Probe::File(fixture_path!("/out/build.ninja").into()),
                 Stamp::File {
                     len: 10,
                     mtime: -5,
@@ -441,7 +449,7 @@ fn a_damaged_sidecar_forces_the_full_generation() -> TestResult {
 pub(in crate::generate) fn c_host(
     project: &str,
 ) -> Result<Arc<PureHost>, Box<dyn std::error::Error>> {
-    let host = crate::driver_tests::project_host();
+    let host = replay_project_host()?;
     for (module, content) in [
         (
             "CMakeDetermineCCompiler.cmake",
@@ -454,11 +462,11 @@ pub(in crate::generate) fn c_host(
         ("CMakeTestCCompiler.cmake", ""),
     ] {
         host.seed_file(
-            &Path::new("/usr/local/share/cmake-4.5/Modules").join(module),
+            &Path::new(fixture_path!("/usr/local/share/cmake-4.5/Modules")).join(module),
             content.as_bytes(),
         )?;
     }
-    host.seed_file(Path::new("/tools/cc"), b"")?;
+    host.seed_file(Path::new(fixture_path!("/tools/cc")), b"")?;
     host.seed_file(Path::new(SOURCE), project.as_bytes())?;
     host.env_set(b"WEFTI_MEASURE_REPLAY", Some(b"1"));
     Ok(host)
@@ -467,16 +475,22 @@ pub(in crate::generate) fn c_host(
 #[test]
 fn a_new_file_for_an_extensionless_source_forces_the_full_generation() -> TestResult {
     let host = c_host(
-        "cmake_minimum_required(VERSION 4.5)\ncmake_policy(SET CMP0115 OLD)\nset(CMAKE_C_COMPILER /tools/cc)\nproject(example LANGUAGES C)\nadd_executable(app main)\nset_property(TARGET app PROPERTY LINKER_LANGUAGE C)\n",
+        &"cmake_minimum_required(VERSION 4.5)\ncmake_policy(SET CMP0115 OLD)\nset(CMAKE_C_COMPILER /tools/cc)\nproject(example LANGUAGES C)\nadd_executable(app main)\nset_property(TARGET app PROPERTY LINKER_LANGUAGE C)\n".replace("/tools/cc", fixture_path!("/tools/cc")),
     )?;
-    host.seed_file(Path::new("/work/main.c"), b"int main(void) { return 0; }\n")?;
+    host.seed_file(
+        Path::new(fixture_path!("/work/main.c")),
+        b"int main(void) { return 0; }\n",
+    )?;
     settle(&host, &[]);
     edit_comment(&host, 1)?;
     success(&host, &[]);
     assert_eq!(decision(&host), "skip");
 
     // The source lookup tries the exact name before it adds an extension.
-    host.seed_file(Path::new("/work/main"), b"int main(void) { return 1; }\n")?;
+    host.seed_file(
+        Path::new(fixture_path!("/work/main")),
+        b"int main(void) { return 1; }\n",
+    )?;
     success(&host, &[]);
     assert_eq!(decision(&host), "full:stamps");
     success(&host, &[]);
@@ -487,10 +501,13 @@ fn a_new_file_for_an_extensionless_source_forces_the_full_generation() -> TestRe
 #[test]
 fn a_skip_publishes_a_new_file_api_reply_index() -> TestResult {
     let host = host_with(PROJECT)?;
-    host.seed_file(Path::new("/work/out/.cmake/api/v1/query/codemodel-v2"), b"")?;
+    host.seed_file(
+        Path::new(fixture_path!("/work/out/.cmake/api/v1/query/codemodel-v2")),
+        b"",
+    )?;
     let indexes = |host: &PureHost| -> Result<Vec<BString>, Box<dyn std::error::Error>> {
         Ok(host
-            .read_dir(Path::new("/work/out/.cmake/api/v1/reply"))?
+            .read_dir(Path::new(fixture_path!("/work/out/.cmake/api/v1/reply")))?
             .into_iter()
             .map(|entry| entry.name)
             .filter(|name| name.starts_with(b"index-"))
@@ -501,7 +518,7 @@ fn a_skip_publishes_a_new_file_api_reply_index() -> TestResult {
     let [old] = before.as_slice() else {
         return Err(format!("{before:?}").into());
     };
-    let reply = Path::new("/work/out/.cmake/api/v1/reply");
+    let reply = Path::new(fixture_path!("/work/out/.cmake/api/v1/reply"));
     let content = read(&host, &reply.join(old.to_string()).to_string_lossy());
 
     edit_comment(&host, 1)?;
@@ -576,7 +593,7 @@ fn a_timestamp_from_source_date_epoch_keeps_the_skip() -> TestResult {
     edit_comment(&host, 1)?;
     success(&host, &[]);
     assert_eq!(decision(&host), "skip");
-    let stamp = read(&host, "/work/out/stamp.txt").ok_or("no stamp.txt")?;
+    let stamp = read(&host, fixture_path!("/work/out/stamp.txt")).ok_or("no stamp.txt")?;
     assert_eq!(stamp, b"2023-11-14T22:13:20".to_vec());
     Ok(())
 }
@@ -615,10 +632,13 @@ fn the_encoder_refuses_a_file_that_the_decoder_would_not_read() {
 
 #[test]
 fn an_input_that_changes_during_the_generation_leaves_no_sidecar() -> TestResult {
-    let host = PureHost::new("/work".into(), "/bin/wefti".into());
-    let input = Path::new("/work/input.txt");
+    let host = PureHost::new(
+        fixture_path!("/work").into(),
+        fixture_path!("/bin/wefti").into(),
+    );
+    let input = Path::new(fixture_path!("/work/input.txt"));
     host.seed_file(input, b"old\n")?;
-    let bin = Path::new("/work/out");
+    let bin = Path::new(fixture_path!("/work/out"));
     let pending = |host: &PureHost| -> Result<Pending, Box<dyn std::error::Error>> {
         let observer = Observer::new(host, bin);
         observer.read(input, ReadRange::All { limit: 1024 })?;
@@ -643,18 +663,27 @@ fn an_input_that_changes_during_the_generation_leaves_no_sidecar() -> TestResult
 
 #[test]
 fn the_observer_records_bounded_calls_and_releases_probes_when_volatile() -> TestResult {
-    let host = PureHost::new("/work".into(), "/bin/wefti".into());
-    let bin = Path::new("/work/out");
-    host.seed_file(Path::new("/work/a.txt"), b"a")?;
+    let host = PureHost::new(
+        fixture_path!("/work").into(),
+        fixture_path!("/bin/wefti").into(),
+    );
+    let bin = Path::new(fixture_path!("/work/out"));
+    host.seed_file(Path::new(fixture_path!("/work/a.txt")), b"a")?;
     let observer = Observer::new(&host, bin);
-    observer.read_dir_bounded(Path::new("/work"), 1)?;
-    drop(observer.open_read_with_metadata(Path::new("/work/a.txt"))?);
-    observer.read(Path::new("/work/a.txt"), ReadRange::All { limit: 16 })?;
-    observer.metadata(Path::new("/work/a.txt"), Follow::Yes)?;
+    observer.read_dir_bounded(Path::new(fixture_path!("/work")), 1)?;
+    drop(observer.open_read_with_metadata(Path::new(fixture_path!("/work/a.txt")))?);
+    observer.read(
+        Path::new(fixture_path!("/work/a.txt")),
+        ReadRange::All { limit: 16 },
+    )?;
+    observer.metadata(Path::new(fixture_path!("/work/a.txt")), Follow::Yes)?;
     // Build tree files that the build tool changes give no probe.
-    let _ = observer.metadata(Path::new("/work/out/CMakeFiles/wefti/x"), Follow::Yes);
     let _ = observer.metadata(
-        Path::new("/work/out/CMakeFiles/cmake.verify_globs"),
+        Path::new(fixture_path!("/work/out/CMakeFiles/wefti/x")),
+        Follow::Yes,
+    );
+    let _ = observer.metadata(
+        Path::new(fixture_path!("/work/out/CMakeFiles/cmake.verify_globs")),
         Follow::Yes,
     );
     let _ = observer.now();
@@ -664,9 +693,9 @@ fn the_observer_records_bounded_calls_and_releases_probes_when_volatile() -> Tes
     assert_eq!(
         probes,
         [
-            &Probe::Listing("/work".into()),
-            &Probe::Kind("/work/a.txt".into(), true),
-            &Probe::File("/work/a.txt".into()),
+            &Probe::Listing(fixture_path!("/work").into()),
+            &Probe::Kind(fixture_path!("/work/a.txt").into(), true),
+            &Probe::File(fixture_path!("/work/a.txt").into()),
         ]
     );
     assert!(matches!(
@@ -675,10 +704,16 @@ fn the_observer_records_bounded_calls_and_releases_probes_when_volatile() -> Tes
     ));
 
     let observer = Observer::new(&host, bin);
-    observer.read(Path::new("/work/a.txt"), ReadRange::All { limit: 16 })?;
+    observer.read(
+        Path::new(fixture_path!("/work/a.txt")),
+        ReadRange::All { limit: 16 },
+    )?;
     observer.note_clock_content();
     observer
-        .read(Path::new("/work/b.txt"), ReadRange::All { limit: 16 })
+        .read(
+            Path::new(fixture_path!("/work/b.txt")),
+            ReadRange::All { limit: 16 },
+        )
         .ok();
     observer.write_out(Stream::Stdout, b"text");
     let log = observer.into_log();
@@ -688,10 +723,10 @@ fn the_observer_records_bounded_calls_and_releases_probes_when_volatile() -> Tes
     let observer = Observer::new(&host, bin);
     let request = wefti_host::RunRequest {
         pipeline: vec![wefti_host::CommandSpec {
-            program: "/bin/true".into(),
+            program: fixture_path!("/bin/true").into(),
             args: Vec::new(),
         }],
-        cwd: "/work".into(),
+        cwd: fixture_path!("/work").into(),
         env: Vec::new(),
         stdin: wefti_host::Input::Null,
         stdout: wefti_host::Output::Capture,
@@ -714,7 +749,10 @@ fn a_query_process_of_the_generation_is_a_stamp_and_not_volatile() -> TestResult
     use std::sync::Mutex;
     use wefti_host::{CommandSpec, Input, Output, ProcessResult, RunOutput, RunRequest};
 
-    let host = PureHost::new("/work".into(), "/bin/wefti".into());
+    let host = PureHost::new(
+        fixture_path!("/work").into(),
+        fixture_path!("/bin/wefti").into(),
+    );
     let syntax = Arc::new(Mutex::new(
         b"fatal error: /usr/bin/strip: no files specified\n".to_vec(),
     ));
@@ -729,10 +767,10 @@ fn a_query_process_of_the_generation_is_a_stamp_and_not_volatile() -> TestResult
                 .clone(),
         })
     })?;
-    let bin = Path::new("/work/out");
+    let bin = Path::new(fixture_path!("/work/out"));
     let strip = RunRequest {
         pipeline: vec![CommandSpec {
-            program: "/usr/bin/strip".into(),
+            program: fixture_path!("/usr/bin/strip").into(),
             args: vec!["-u".into(), "-r".into()],
         }],
         cwd: bin.to_path_buf(),
@@ -770,7 +808,11 @@ fn a_query_process_of_the_generation_is_a_stamp_and_not_volatile() -> TestResult
     let data = read(&host, SIDECAR_FILE).ok_or("no sidecar")?;
     let sidecar = codec::decode(&data)?;
     assert!(sidecar.stamps.contains(&(probe.clone(), stamp.clone())));
-    let report = read(&host, "/work/out/CMakeFiles/wefti/f0-result.v1.json").unwrap_or_default();
+    let report = read(
+        &host,
+        fixture_path!("/work/out/CMakeFiles/wefti/f0-result.v1.json"),
+    )
+    .unwrap_or_default();
     assert!(
         String::from_utf8_lossy(&report).contains("\"f0_record_decision\":\"written\""),
         "{}",
@@ -808,7 +850,10 @@ fn a_query_with_two_outputs_in_one_generation_is_volatile() -> TestResult {
     use std::sync::atomic::{AtomicU64, Ordering};
     use wefti_host::{CommandSpec, Input, Output, ProcessResult, RunOutput, RunRequest};
 
-    let host = PureHost::new("/work".into(), "/bin/wefti".into());
+    let host = PureHost::new(
+        fixture_path!("/work").into(),
+        fixture_path!("/bin/wefti").into(),
+    );
     let runs = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&runs);
     host.set_command_handler(move |_, _, _| {
@@ -823,10 +868,10 @@ fn a_query_with_two_outputs_in_one_generation_is_volatile() -> TestResult {
     })?;
     let query = RunRequest {
         pipeline: vec![CommandSpec {
-            program: "/usr/bin/moc".into(),
+            program: fixture_path!("/usr/bin/moc").into(),
             args: vec!["--version".into()],
         }],
-        cwd: "/work".into(),
+        cwd: fixture_path!("/work").into(),
         env: host.env_all(),
         stdin: Input::Null,
         stdout: Output::Capture,
@@ -835,7 +880,7 @@ fn a_query_with_two_outputs_in_one_generation_is_volatile() -> TestResult {
         tee: false,
         default_error_mode: false,
     };
-    let observer = Observer::new(&host, Path::new("/work/out"));
+    let observer = Observer::new(&host, Path::new(fixture_path!("/work/out")));
     observer.run_bounded(&query, 64)?;
     observer.run_bounded(&query, 64)?;
     assert_eq!(observer.into_log().volatile, Some("query-output"));
@@ -853,37 +898,67 @@ fn query_cases() -> (Vec<Probe>, Vec<Probe>) {
         Probe::Query(Box::new(Query::for_test(program, args, timeout, limit)))
     };
     let allowed = vec![
-        query("/usr/bin/strip", &["-u", "-r"], five, 4096),
+        query(fixture_path!("/usr/bin/strip"), &["-u", "-r"], five, 4096),
         query("/opt/llvm/bin/llvm-strip", &["-u", "-r"], five, 4096),
         query("/opt/homebrew/bin/ninja", &["--version"], five, 4096),
         query("C:\\Tools\\Ninja.EXE", &["--version"], five, 4096),
-        query("/opt/qt/libexec/moc", &["--version"], five, 16 << 20),
-        query("/opt/qt/libexec/rcc", &["-h"], five, 16 << 20),
         query(
-            "/opt/qt/libexec/rcc",
+            fixture_path!("/opt/qt/libexec/moc"),
+            &["--version"],
+            five,
+            16 << 20,
+        ),
+        query(
+            fixture_path!("/opt/qt/libexec/rcc"),
+            &["-h"],
+            five,
+            16 << 20,
+        ),
+        query(
+            fixture_path!("/opt/qt/libexec/rcc"),
             &["--list", "app.qrc"],
             five,
             16 << 20,
         ),
-        query("/usr/bin/rcc-qt5", &["-list", "app.qrc"], five, 16 << 20),
+        query(
+            fixture_path!("/usr/bin/rcc-qt5"),
+            &["-list", "app.qrc"],
+            five,
+            16 << 20,
+        ),
     ];
     let refused = vec![
         // No timeout, or an output limit above 16 MiB.
-        query("/usr/bin/strip", &["-u", "-r"], None, 4096),
-        query("/usr/bin/strip", &["-u", "-r"], five, (16 << 20) + 1),
-        // Another program with the arguments of a query.
-        query("/usr/bin/install_name_tool", &["-u", "-r"], five, 4096),
-        query("/bin/rm", &["--version"], five, 4096),
-        query("/bin/sh", &["-h"], five, 4096),
-        query("/usr/bin/strip", &[], five, 4096),
-        // Other arguments of a query program.
+        query(fixture_path!("/usr/bin/strip"), &["-u", "-r"], None, 4096),
         query(
-            "/usr/bin/strip",
-            &["-u", "-r", "/work/out/lib.a"],
+            fixture_path!("/usr/bin/strip"),
+            &["-u", "-r"],
+            five,
+            (16 << 20) + 1,
+        ),
+        // Another program with the arguments of a query.
+        query(
+            fixture_path!("/usr/bin/install_name_tool"),
+            &["-u", "-r"],
             five,
             4096,
         ),
-        query("/usr/bin/strip", &["/work/out/lib.a"], five, 4096),
+        query(fixture_path!("/bin/rm"), &["--version"], five, 4096),
+        query(fixture_path!("/bin/sh"), &["-h"], five, 4096),
+        query(fixture_path!("/usr/bin/strip"), &[], five, 4096),
+        // Other arguments of a query program.
+        query(
+            fixture_path!("/usr/bin/strip"),
+            &["-u", "-r", fixture_path!("/work/out/lib.a")],
+            five,
+            4096,
+        ),
+        query(
+            fixture_path!("/usr/bin/strip"),
+            &[fixture_path!("/work/out/lib.a")],
+            five,
+            4096,
+        ),
         query("/opt/homebrew/bin/ninja", &["-t", "clean"], five, 4096),
         query("/opt/qt/libexec/rcc", &["--list", "../app.qrc"], five, 4096),
         query("/opt/qt/libexec/rcc", &["--list", "-o"], five, 4096),
@@ -928,7 +1003,10 @@ fn sidecars_hold_only_read_only_queries() -> TestResult {
 fn only_read_only_queries_are_admitted_as_probes() -> TestResult {
     use wefti_host::{CommandSpec, Input, Output, ProcessResult, RunOutput, RunRequest};
 
-    let host = PureHost::new("/work".into(), "/bin/wefti".into());
+    let host = PureHost::new(
+        fixture_path!("/work").into(),
+        fixture_path!("/bin/wefti").into(),
+    );
     host.set_command_handler(|_, _, _| {
         Ok(RunOutput {
             results: vec![ProcessResult::Exited(0)],
@@ -942,7 +1020,7 @@ fn only_read_only_queries_are_admitted_as_probes() -> TestResult {
                     program: program.into(),
                     args: args.iter().map(|arg| BString::from(*arg)).collect(),
                 }],
-                cwd: "/work".into(),
+                cwd: fixture_path!("/work").into(),
                 env: host.env_all(),
                 stdin: Input::Null,
                 stdout: Output::Capture,
@@ -956,18 +1034,28 @@ fn only_read_only_queries_are_admitted_as_probes() -> TestResult {
     };
     let five = Some(std::time::Duration::from_secs(5));
     for (req, limit) in [
-        request("/usr/bin/strip", &["-u", "-r"], five, 4096),
+        request(fixture_path!("/usr/bin/strip"), &["-u", "-r"], five, 4096),
         request("/opt/homebrew/bin/ninja", &["--version"], five, 4096),
-        request("/opt/qt/libexec/moc", &["--version"], five, 16 << 20),
-        request("/opt/qt/libexec/rcc", &["-h"], five, 16 << 20),
         request(
-            "/opt/qt/libexec/rcc",
+            fixture_path!("/opt/qt/libexec/moc"),
+            &["--version"],
+            five,
+            16 << 20,
+        ),
+        request(
+            fixture_path!("/opt/qt/libexec/rcc"),
+            &["-h"],
+            five,
+            16 << 20,
+        ),
+        request(
+            fixture_path!("/opt/qt/libexec/rcc"),
             &["--list", "app.qrc"],
             five,
             16 << 20,
         ),
     ] {
-        let observer = Observer::new(&host, Path::new("/work/out"));
+        let observer = Observer::new(&host, Path::new(fixture_path!("/work/out")));
         observer.run_bounded(&req, limit)?;
         let log = observer.into_log();
         assert_eq!(log.volatile, None, "{req:?}");
@@ -977,17 +1065,22 @@ fn only_read_only_queries_are_admitted_as_probes() -> TestResult {
         );
     }
     for (req, limit) in [
-        request("/usr/bin/strip", &["-u", "-r"], None, 4096),
-        request("/usr/bin/strip", &["-u", "-r"], five, (16 << 20) + 1),
+        request(fixture_path!("/usr/bin/strip"), &["-u", "-r"], None, 4096),
         request(
-            "/usr/bin/install_name_tool",
+            fixture_path!("/usr/bin/strip"),
+            &["-u", "-r"],
+            five,
+            (16 << 20) + 1,
+        ),
+        request(
+            fixture_path!("/usr/bin/install_name_tool"),
             &["-id", "x", "lib.dylib"],
             five,
             4096,
         ),
-        request("/usr/bin/tool", &[], five, 4096),
+        request(fixture_path!("/usr/bin/tool"), &[], five, 4096),
     ] {
-        let observer = Observer::new(&host, Path::new("/work/out"));
+        let observer = Observer::new(&host, Path::new(fixture_path!("/work/out")));
         observer.run_bounded(&req, limit)?;
         assert_eq!(observer.into_log().volatile, Some("process"), "{req:?}");
     }
@@ -999,7 +1092,10 @@ fn a_query_that_changes_during_the_generation_names_its_program() -> TestResult 
     use std::sync::atomic::{AtomicU64, Ordering};
     use wefti_host::{CommandSpec, Input, Output, ProcessResult, RunOutput, RunRequest};
 
-    let host = PureHost::new("/work".into(), "/bin/wefti".into());
+    let host = PureHost::new(
+        fixture_path!("/work").into(),
+        fixture_path!("/bin/wefti").into(),
+    );
     let runs = Arc::new(AtomicU64::new(0));
     let counter = Arc::clone(&runs);
     host.set_command_handler(move |_, _, _| {
@@ -1012,13 +1108,13 @@ fn a_query_that_changes_during_the_generation_names_its_program() -> TestResult 
             stderr: Vec::new(),
         })
     })?;
-    let bin = Path::new("/work/out");
+    let bin = Path::new(fixture_path!("/work/out"));
     let query = RunRequest {
         pipeline: vec![CommandSpec {
             program: "/opt/homebrew/bin/ninja".into(),
             args: vec!["--version".into()],
         }],
-        cwd: "/work".into(),
+        cwd: fixture_path!("/work").into(),
         env: host.env_all(),
         stdin: Input::Null,
         stdout: Output::Capture,
@@ -1044,7 +1140,11 @@ fn a_query_that_changes_during_the_generation_names_its_program() -> TestResult 
         },
     );
     assert!(read(&host, SIDECAR_FILE).is_none());
-    let report = read(&host, "/work/out/CMakeFiles/wefti/f0-result.v1.json").unwrap_or_default();
+    let report = read(
+        &host,
+        fixture_path!("/work/out/CMakeFiles/wefti/f0-result.v1.json"),
+    )
+    .unwrap_or_default();
     let report = String::from_utf8_lossy(&report);
     assert!(
         report.contains("\"f0_record_reason\":\"query-race:/opt/homebrew/bin/ninja\""),
@@ -1058,32 +1158,12 @@ type Runs = Arc<std::sync::Mutex<Vec<(BString, std::path::PathBuf)>>>;
 
 /// The trust-test source and build roots. On Windows, native absolute paths
 /// carry a drive letter, and `TrustedQueries` rejects drive-relative paths.
-const TRUST_SRC: &str = if cfg!(windows) { "C:/work" } else { "/work" };
-const TRUST_BIN: &str = if cfg!(windows) {
-    "C:/work/out"
-} else {
-    "/work/out"
-};
-const TRUST_SOURCE_FILE: &str = if cfg!(windows) {
-    "C:/work/CMakeLists.txt"
-} else {
-    "/work/CMakeLists.txt"
-};
-const TRUST_SIDECAR: &str = if cfg!(windows) {
-    "C:/work/out/CMakeFiles/wefti/generation.v1.bin"
-} else {
-    "/work/out/CMakeFiles/wefti/generation.v1.bin"
-};
-const TRUST_REPORT: &str = if cfg!(windows) {
-    "C:/work/out/CMakeFiles/wefti/f0-result.v1.json"
-} else {
-    "/work/out/CMakeFiles/wefti/f0-result.v1.json"
-};
-const TRUST_NINJA_LOG: &str = if cfg!(windows) {
-    "C:/work/out/.ninja_log"
-} else {
-    "/work/out/.ninja_log"
-};
+const TRUST_SRC: &str = fixture_path!("/work");
+const TRUST_BIN: &str = fixture_path!("/work/out");
+const TRUST_SOURCE_FILE: &str = fixture_path!("/work/CMakeLists.txt");
+const TRUST_SIDECAR: &str = fixture_path!("/work/out/CMakeFiles/wefti/generation.v1.bin");
+const TRUST_REPORT: &str = fixture_path!("/work/out/CMakeFiles/wefti/f0-result.v1.json");
+const TRUST_NINJA_LOG: &str = fixture_path!("/work/out/.ninja_log");
 
 /// Return a host for [`PROJECT`] with the make program `/tools/ninja` and a
 /// command handler that records each process and succeeds.
@@ -1094,12 +1174,12 @@ fn recording_host() -> Result<(Arc<PureHost>, Runs), Box<dyn std::error::Error>>
 fn recording_host_with(project: &str) -> Result<(Arc<PureHost>, Runs), Box<dyn std::error::Error>> {
     use wefti_host::{ProcessResult, RunOutput};
 
-    let host = crate::driver_tests::project_host();
+    let host = replay_project_host()?;
     host.seed_file(Path::new(TRUST_SOURCE_FILE), project.as_bytes())?;
     host.seed_file(Path::new(&format!("{TRUST_SRC}/data.txt")), b"data\n")?;
     host.env_set(b"WEFTI_MEASURE_REPLAY", Some(b"1"));
-    host.seed_file(Path::new("/tools/ninja"), b"ninja")?;
-    host.set_permissions(Path::new("/tools/ninja"), 0o755)?;
+    host.seed_file(Path::new(fixture_path!("/tools/ninja")), b"ninja")?;
+    host.set_permissions(Path::new(fixture_path!("/tools/ninja")), 0o755)?;
     let runs: Runs = Arc::default();
     let record = Arc::clone(&runs);
     host.set_command_handler(move |_, request, _| {
@@ -1164,7 +1244,11 @@ fn trust_edit_comment(host: &PureHost, revision: usize) -> TestResult {
     Ok(())
 }
 
-const MAKE: &[&str] = &["-DCMAKE_MAKE_PROGRAM=/tools/ninja"];
+const MAKE: &[&str] = &[if cfg!(windows) {
+    "-DCMAKE_MAKE_PROGRAM=C:/tools/ninja"
+} else {
+    "-DCMAKE_MAKE_PROGRAM=/tools/ninja"
+}];
 
 /// Replace the sidecar with the result of `edit` on the current one.
 fn tamper(host: &PureHost, edit: impl FnOnce(&mut Sidecar)) -> TestResult {
@@ -1199,7 +1283,7 @@ fn a_sidecar_query_runs_only_a_live_tool_in_a_live_directory() -> TestResult {
     };
 
     // A query of the live make program in the build directory keeps the skip.
-    let trusted = query("/tools/ninja", &["--version"], TRUST_BIN);
+    let trusted = query(fixture_path!("/tools/ninja"), &["--version"], TRUST_BIN);
     let stamp = observe(&*host, &trusted);
     tamper(&host, |sidecar| sidecar.stamps.push((trusted, stamp)))?;
     taken(&runs);
@@ -1209,7 +1293,8 @@ fn a_sidecar_query_runs_only_a_live_tool_in_a_live_directory() -> TestResult {
     // The skip ran the query and the `restat` of the live make program.
     let ran = taken(&runs);
     assert!(
-        ran.iter().any(|(program, _)| program == "/tools/ninja"),
+        ran.iter()
+            .any(|(program, _)| program == fixture_path!("/tools/ninja")),
         "{ran:?}"
     );
 
@@ -1217,10 +1302,14 @@ fn a_sidecar_query_runs_only_a_live_tool_in_a_live_directory() -> TestResult {
     // directory outside the build and source trees, never starts.
     let escape = format!("{TRUST_BIN}/../../etc");
     for (count, probe) in [
-        query("/tmp/evil/strip", &["-u", "-r"], TRUST_BIN),
-        query("/tools/ninja", &["--version"], "/etc"),
-        query("/tools/ninja", &["--version"], &escape),
-        query("/tools/ninja", &["--version"], "work/out"),
+        query(fixture_path!("/tmp/evil/strip"), &["-u", "-r"], TRUST_BIN),
+        query(
+            fixture_path!("/tools/ninja"),
+            &["--version"],
+            fixture_path!("/etc"),
+        ),
+        query(fixture_path!("/tools/ninja"), &["--version"], &escape),
+        query(fixture_path!("/tools/ninja"), &["--version"], "work/out"),
     ]
     .into_iter()
     .enumerate()
@@ -1233,8 +1322,9 @@ fn a_sidecar_query_runs_only_a_live_tool_in_a_live_directory() -> TestResult {
         assert_eq!(trust_decision(&host), "full:query-untrusted");
         let ran = taken(&runs);
         assert!(
-            ran.iter().all(|(program, cwd)| program == "/tools/ninja"
-                && (cwd.starts_with(TRUST_BIN) || cwd == Path::new(TRUST_SRC))),
+            ran.iter()
+                .all(|(program, cwd)| program == fixture_path!("/tools/ninja")
+                    && (cwd.starts_with(TRUST_BIN) || cwd == Path::new(TRUST_SRC))),
             "{ran:?}"
         );
         // The full generation records a sidecar that skips again.
@@ -1253,7 +1343,7 @@ fn a_sidecar_restat_runs_only_the_live_make_program() -> TestResult {
     trust_success(&host, MAKE);
     host.seed_file(Path::new(TRUST_NINJA_LOG), b"# ninja log v6\n")?;
     tamper(&host, |sidecar| {
-        sidecar.rerun.programs = vec!["/tmp/evil/ninja".into()];
+        sidecar.rerun.programs = vec![fixture_path!("/tmp/evil/ninja").into()];
     })?;
     taken(&runs);
     trust_edit_comment(&host, 1)?;
@@ -1261,13 +1351,15 @@ fn a_sidecar_restat_runs_only_the_live_make_program() -> TestResult {
     assert_eq!(trust_decision(&host), "full:restat-untrusted");
     let ran = taken(&runs);
     assert!(
-        ran.iter().all(|(program, _)| program == "/tools/ninja"),
+        ran.iter()
+            .all(|(program, _)| program == fixture_path!("/tools/ninja")),
         "{ran:?}"
     );
     // The full generation runs `restat` with the live make program.
     assert!(
         ran.iter()
-            .any(|(program, cwd)| program == "/tools/ninja" && cwd == Path::new(TRUST_BIN)),
+            .any(|(program, cwd)| program == fixture_path!("/tools/ninja")
+                && cwd == Path::new(TRUST_BIN)),
         "{ran:?}"
     );
     Ok(())
@@ -1287,22 +1379,33 @@ set_property(TARGET Qt6::rcc PROPERTY IMPORTED_LOCATION_RELEASE /opt/qt/libexec/
 set(CMAKE_STRIP /usr/bin/strip CACHE FILEPATH "")
 add_custom_target(hello ALL COMMAND echo hello)
 "#;
-    let (host, runs) = recording_host_with(project)?;
+    let project = project
+        .replace("/opt/qt", fixture_path!("/opt/qt"))
+        .replace("/usr/bin/strip", fixture_path!("/usr/bin/strip"));
+    let (host, runs) = recording_host_with(&project)?;
     trust_success(&host, MAKE);
     trust_success(&host, MAKE);
     let five = Some(std::time::Duration::from_secs(5));
     let res_dir = format!("{TRUST_SRC}/res");
     let sub_dir = format!("{TRUST_BIN}/sub");
     let probes: Vec<Probe> = [
-        ("/opt/qt/libexec/moc", &["--version"][..], TRUST_BIN),
-        ("/opt/qt/libexec/rcc", &["-h"][..], TRUST_BIN),
         (
-            "/opt/qt/libexec/rcc",
+            fixture_path!("/opt/qt/libexec/moc"),
+            &["--version"][..],
+            TRUST_BIN,
+        ),
+        (fixture_path!("/opt/qt/libexec/rcc"), &["-h"][..], TRUST_BIN),
+        (
+            fixture_path!("/opt/qt/libexec/rcc"),
             &["--list", "app.qrc"][..],
             res_dir.as_str(),
         ),
-        ("/usr/bin/strip", &["-u", "-r"][..], sub_dir.as_str()),
-        ("/tools/ninja", &["--version"][..], TRUST_BIN),
+        (
+            fixture_path!("/usr/bin/strip"),
+            &["-u", "-r"][..],
+            sub_dir.as_str(),
+        ),
+        (fixture_path!("/tools/ninja"), &["--version"][..], TRUST_BIN),
     ]
     .into_iter()
     .map(|(program, args, cwd)| {
@@ -1355,11 +1458,11 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/stamp.txt" CONTENT "stamp={stamp}\n"
     settle(&host, &[]);
     let manifest_before = read(&host, MANIFEST).ok_or("no build.ninja")?;
     assert_eq!(
-        read_lf(&host, "/work/out/target.txt").as_deref(),
+        read_lf(&host, fixture_path!("/work/out/target.txt")).as_deref(),
         Some(b"UTILITY\n".as_slice())
     );
     assert_eq!(
-        read_lf(&host, "/work/out/stamp.txt").as_deref(),
+        read_lf(&host, fixture_path!("/work/out/stamp.txt")).as_deref(),
         Some(b"stamp=v1\n".as_slice())
     );
 
@@ -1373,12 +1476,12 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/stamp.txt" CONTENT "stamp={stamp}\n"
         success(&host, &[]);
         assert_eq!(decision(&host), "skip", "version {version}");
         assert_eq!(
-            read_lf(&host, "/work/out/stamp.txt").as_deref(),
+            read_lf(&host, fixture_path!("/work/out/stamp.txt")).as_deref(),
             Some(format!("stamp={version}\n").as_bytes()),
             "stamp.txt must reflect {version}"
         );
         assert_eq!(
-            read_lf(&host, "/work/out/target.txt").as_deref(),
+            read_lf(&host, fixture_path!("/work/out/target.txt")).as_deref(),
             Some(b"UTILITY\n".as_slice())
         );
         assert_eq!(
@@ -1389,7 +1492,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/stamp.txt" CONTENT "stamp={stamp}\n"
 
     // External tampering with the generated file must still force a full generation via stamps.
     host.write(
-        Path::new("/work/out/stamp.txt"),
+        Path::new(fixture_path!("/work/out/stamp.txt")),
         b"tampered\n",
         WriteMode::Truncate,
     )?;
@@ -1401,7 +1504,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/stamp.txt" CONTENT "stamp={stamp}\n"
     success(&host, &[]);
     assert_eq!(decision(&host), "full:stamps");
     assert_eq!(
-        read_lf(&host, "/work/out/stamp.txt").as_deref(),
+        read_lf(&host, fixture_path!("/work/out/stamp.txt")).as_deref(),
         Some(b"stamp=v5\n".as_slice())
     );
     Ok(())
@@ -1431,7 +1534,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/plain.txt" CONTENT "v1\n")
     success(&host, &[]);
     assert_eq!(decision(&host), "full:digests-filegen");
     assert_eq!(
-        read_lf(&host, "/work/out/target.txt").as_deref(),
+        read_lf(&host, fixture_path!("/work/out/target.txt")).as_deref(),
         Some(b"kind=UTILITY\n".as_slice())
     );
 
@@ -1449,7 +1552,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/plain2.txt" CONTENT "v1\n")
     success(&host, &[]);
     assert_eq!(decision(&host), "full:digests-filegen");
     assert_eq!(
-        read_lf(&host, "/work/out/plain2.txt").as_deref(),
+        read_lf(&host, fixture_path!("/work/out/plain2.txt")).as_deref(),
         Some(b"v1\n".as_slice())
     );
 
@@ -1467,7 +1570,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/plain2.txt" CONTENT "$<$<1:TARGET>_P
     success(&host, &[]);
     assert_eq!(decision(&host), "full:filegen-subset");
     assert_eq!(
-        read_lf(&host, "/work/out/plain2.txt").as_deref(),
+        read_lf(&host, fixture_path!("/work/out/plain2.txt")).as_deref(),
         Some(b"UTILITY\n".as_slice())
     );
     Ok(())
@@ -1483,10 +1586,13 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/step2.txt" INPUT "${{CMAKE_BINARY_DI
         )
     };
     let host = host_with(&make_project("a"))?;
-    host.seed_file(Path::new("/work/out/step1.txt"), b"initial\n")?;
+    host.seed_file(
+        Path::new(fixture_path!("/work/out/step1.txt")),
+        b"initial\n",
+    )?;
     settle(&host, &[]);
     assert_eq!(
-        read_lf(&host, "/work/out/step1.txt").as_deref(),
+        read_lf(&host, fixture_path!("/work/out/step1.txt")).as_deref(),
         Some(b"step1=a\n".as_slice())
     );
 
@@ -1500,7 +1606,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/step2.txt" INPUT "${{CMAKE_BINARY_DI
     success(&host, &[]);
     assert_eq!(decision(&host), "full:digests-filegen");
     assert_eq!(
-        read_lf(&host, "/work/out/step1.txt").as_deref(),
+        read_lf(&host, fixture_path!("/work/out/step1.txt")).as_deref(),
         Some(b"step1=b\n".as_slice())
     );
     Ok(())
@@ -1519,7 +1625,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/val.txt" CONTENT "{val}\n")
     let host = host_with(&make_global_project("one"))?;
     settle(&host, &[]);
     assert_eq!(
-        read_lf(&host, "/work/out/obs.txt").as_deref(),
+        read_lf(&host, fixture_path!("/work/out/obs.txt")).as_deref(),
         Some(b"one\n\n".as_slice())
     );
     host.write(
@@ -1530,7 +1636,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/val.txt" CONTENT "{val}\n")
     success(&host, &[]);
     assert_eq!(decision(&host), "full:digests-filegen");
     assert_eq!(
-        read_lf(&host, "/work/out/obs.txt").as_deref(),
+        read_lf(&host, fixture_path!("/work/out/obs.txt")).as_deref(),
         Some(b"two\n\n".as_slice())
     );
 
@@ -1566,7 +1672,7 @@ file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/in_list.txt" CONTENT "$<IN_LIST:{nee
         next.stderr
     );
     assert_eq!(
-        read_lf(&host, "/work/out/in_list.txt").as_deref(),
+        read_lf(&host, fixture_path!("/work/out/in_list.txt")).as_deref(),
         Some(b"1\n".as_slice())
     );
     Ok(())
@@ -1584,21 +1690,24 @@ fn full_manifest(host: &Arc<PureHost>) -> Option<Vec<u8>> {
 fn a_rerun_only_skip_writes_the_bytes_of_a_full_generation() -> TestResult {
     let project = format!("{PROJECT}include(\"${{CMAKE_SOURCE_DIR}}/one.cmake\")\n");
     let host = host_with(&project)?;
-    host.seed_file(Path::new("/work/one.cmake"), b"set(ONE 1)\n")?;
+    host.seed_file(Path::new(fixture_path!("/work/one.cmake")), b"set(ONE 1)\n")?;
     settle(&host, &[]);
     assert_eq!(decision(&host), "rerun-only");
     let rewritten = read(&host, MANIFEST).ok_or("no build.ninja")?;
     assert_eq!(full_manifest(&host), Some(rewritten));
 
     // Add an included listfile that changes no target or cache entry.
-    host.seed_file(Path::new("/work/two.cmake"), b"# no settings\n")?;
+    host.seed_file(
+        Path::new(fixture_path!("/work/two.cmake")),
+        b"# no settings\n",
+    )?;
     let mut text = project.clone();
     text.push_str("include(\"${CMAKE_SOURCE_DIR}/two.cmake\")\n");
     host.write(Path::new(SOURCE), text.as_bytes(), WriteMode::Truncate)?;
     success(&host, &[]);
     assert_eq!(decision(&host), "rerun-only");
     let added = read(&host, MANIFEST).ok_or("no build.ninja")?;
-    assert!(String::from_utf8_lossy(&added).contains("/work/two.cmake"));
+    assert!(String::from_utf8_lossy(&added).contains(fixture_path!("/work/two.cmake")));
     assert_eq!(full_manifest(&host), Some(added));
 
     // Remove it again.
@@ -1606,7 +1715,7 @@ fn a_rerun_only_skip_writes_the_bytes_of_a_full_generation() -> TestResult {
     success(&host, &[]);
     assert_eq!(decision(&host), "rerun-only");
     let removed = read(&host, MANIFEST).ok_or("no build.ninja")?;
-    assert!(!String::from_utf8_lossy(&removed).contains("/work/two.cmake"));
+    assert!(!String::from_utf8_lossy(&removed).contains(fixture_path!("/work/two.cmake")));
     assert_eq!(full_manifest(&host), Some(removed));
 
     // The updated sidecar skips the next configure.
@@ -1619,13 +1728,16 @@ fn a_rerun_only_skip_writes_the_bytes_of_a_full_generation() -> TestResult {
 fn a_file_api_query_makes_a_listfile_change_a_full_generation() -> TestResult {
     let project = format!("{PROJECT}include(\"${{CMAKE_SOURCE_DIR}}/one.cmake\")\n");
     let host = host_with(&project)?;
-    host.seed_file(Path::new("/work/one.cmake"), b"set(ONE 1)\n")?;
+    host.seed_file(Path::new(fixture_path!("/work/one.cmake")), b"set(ONE 1)\n")?;
     host.seed_file(
-        Path::new("/work/out/.cmake/api/v1/query/cmakeFiles-v1"),
+        Path::new(fixture_path!("/work/out/.cmake/api/v1/query/cmakeFiles-v1")),
         b"",
     )?;
     settle(&host, &[]);
-    host.seed_file(Path::new("/work/two.cmake"), b"# no settings\n")?;
+    host.seed_file(
+        Path::new(fixture_path!("/work/two.cmake")),
+        b"# no settings\n",
+    )?;
     let mut text = project.clone();
     text.push_str("include(\"${CMAKE_SOURCE_DIR}/two.cmake\")\n");
     host.write(Path::new(SOURCE), text.as_bytes(), WriteMode::Truncate)?;
@@ -1633,7 +1745,7 @@ fn a_file_api_query_makes_a_listfile_change_a_full_generation() -> TestResult {
     // The `cmakeFiles` reply lists the listfiles, so it must not stay old.
     assert_eq!(decision(&host), "full:digests-rerun-fileapi");
     let reply = host
-        .read_dir(Path::new("/work/out/.cmake/api/v1/reply"))?
+        .read_dir(Path::new(fixture_path!("/work/out/.cmake/api/v1/reply")))?
         .into_iter()
         .filter(|entry| entry.name.starts_with(b"cmakeFiles-v1-"))
         .map(|entry| entry.name)
@@ -1642,7 +1754,8 @@ fn a_file_api_query_makes_a_listfile_change_a_full_generation() -> TestResult {
     let reply = read(
         &host,
         &format!(
-            "/work/out/.cmake/api/v1/reply/{}",
+            "{}/{}",
+            fixture_path!("/work/out/.cmake/api/v1/reply"),
             String::from_utf8_lossy(&reply)
         ),
     )
@@ -1666,7 +1779,7 @@ fn the_fragment_cache_and_the_skip_give_the_bytes_of_a_full_generation() -> Test
     let verified = read(&host, MANIFEST).ok_or("no build.ninja")?;
     assert!(exists(
         &host,
-        "/work/out/CMakeFiles/wefti/target-cache.v1.bin"
+        fixture_path!("/work/out/CMakeFiles/wefti/target-cache.v1.bin")
     ));
     // The fragment cache is on by default and keeps the skip.
     success(&host, &[]);

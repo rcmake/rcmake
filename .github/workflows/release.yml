@@ -389,7 +389,8 @@ jobs:
 
   publish-pypi:
     name: Publish wefti to PyPI
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    # A prerelease or build-metadata tag (v0.3.0-rc.1, v0.3.0+1) must not reach PyPI.
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') && !contains(github.ref_name, '+')
     # PyPI never accepts a file name twice, so the GitHub Release must succeed first.
     needs: [build-wheels, release]
     runs-on: ubuntu-24.04
@@ -410,7 +411,8 @@ jobs:
 
   publish-pypi-cmake:
     name: Publish wefti-cmake to PyPI
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    # A prerelease or build-metadata tag (v0.3.0-rc.1, v0.3.0+1) must not reach PyPI.
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') && !contains(github.ref_name, '+')
     # wefti-cmake depends on the same version of wefti.
     needs: [build-wheels, publish-pypi]
     runs-on: ubuntu-24.04
@@ -497,14 +499,27 @@ jobs:
         shell: bash
         run: |
           docker buildx create --use
-          mkdir smoke
+          mkdir -p smoke/project
           printf 'include(CMakePrintHelpers)\ncmake_print_variables(CMAKE_ROOT)\n' > smoke/root.cmake
+          # A C and C++ project that the image configures with Ninja and builds.
+          printf '%s\n' 'cmake_minimum_required(VERSION 3.20)' 'project(smoke C CXX)' \
+            'add_executable(hello_c main.c)' 'add_executable(hello_cxx main.cpp)' > smoke/project/CMakeLists.txt
+          printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("hello from c"); return 0; }' \
+            > smoke/project/main.c
+          printf '%s\n' '#include <iostream>' 'int main() { std::cout << "hello from c++" << std::endl; }' \
+            > smoke/project/main.cpp
           for arch in amd64 arm64; do
             docker buildx build --platform "linux/$arch" --load -t "wefti-smoke:$arch" -f packaging/Dockerfile context
             docker run --rm --platform "linux/$arch" "wefti-smoke:$arch" --version
             docker run --rm --platform "linux/$arch" -v "$PWD/smoke:/work:ro" --entrypoint cmake \
               "wefti-smoke:$arch" -P root.cmake 2>&1 | tee smoke/output.txt
             grep -F 'CMAKE_ROOT="/usr/local/share/cmake-4.5"' smoke/output.txt
+            # The documented commands, as the runner user, so the runner owns the build tree.
+            run=(docker run --rm --platform "linux/$arch" --user "$(id -u):$(id -g)" -v "$PWD/smoke/project:/work")
+            "${run[@]}" "wefti-smoke:$arch" -S /work -B "/work/build-$arch" -G Ninja
+            "${run[@]}" "wefti-smoke:$arch" --build "/work/build-$arch"
+            "${run[@]}" --entrypoint "/work/build-$arch/hello_c" "wefti-smoke:$arch" | grep -Fx 'hello from c'
+            "${run[@]}" --entrypoint "/work/build-$arch/hello_cxx" "wefti-smoke:$arch" | grep -Fx 'hello from c++'
           done
       - name: Push the multi-platform image
         shell: bash

@@ -111,6 +111,7 @@ impl Fixture {
             Os::Windows => {
                 self.put(&format!("{prefix}/bin/wefti-verify.exe"), b"old-verify");
                 self.put(&format!("{prefix}/bin/cmake.exe"), b"old-launcher");
+                self.put(&format!("{prefix}/bin/wefti-shim.exe"), b"old-launcher");
             }
         }
         self.put(
@@ -137,6 +138,9 @@ impl Fixture {
             Os::Windows => {
                 self.put(&format!("{root}/bin/wefti-verify.exe"), b"new-verify");
                 self.put(&format!("{root}/bin/cmake.exe"), b"new-launcher");
+                self.put(&format!("{root}/bin/ctest.exe"), b"new-launcher");
+                self.put(&format!("{root}/bin/cpack.exe"), b"new-launcher");
+                self.put(&format!("{root}/bin/wefti-shim.exe"), b"new-launcher");
             }
         }
         self.put(
@@ -291,7 +295,6 @@ impl Fixture {
         assert_eq!(self.read("share/zsh/site-functions/_wefti"), b"old-comp");
         assert!(self.gone("share/cmake-4.5/Modules/CMake.cmake"));
         assert!(self.gone(STAGING_NAME));
-        assert!(self.gone(LOCK_NAME));
         assert!(self.gone(&format!("bin/{}.old", self.engine_name())));
     }
 }
@@ -490,6 +493,10 @@ fn an_explicit_version_missing_from_the_digest_file_fails() {
 #[test]
 fn a_verified_update_replaces_every_managed_file() {
     let fixture = Fixture::new(Os::Mac, NEWER);
+    let lock = fixture.prefix.join(LOCK_NAME);
+    let guard = fixture.host.lock_file(&lock, None).unwrap();
+    let lock_inode = fixture.host.metadata(&lock, Follow::No).unwrap().ino;
+    drop(guard);
     assert_eq!(fixture.invoke(&[]), 0, "{}", fixture.stderr());
     assert_eq!(fixture.read("bin/wefti"), b"new-engine");
     assert_eq!(fixture.read("bin/wefti-verify"), b"new-verify");
@@ -504,7 +511,11 @@ fn a_verified_update_replaces_every_managed_file() {
         format!("Managed by wefti.\nverify_sha256={verify}\n")
     );
     assert!(fixture.gone(STAGING_NAME));
-    assert!(fixture.gone(LOCK_NAME));
+    assert_eq!(
+        fixture.host.metadata(&lock, Follow::No).unwrap().ino,
+        lock_inode
+    );
+    assert!(fixture.host.lock_file(&lock, Some(Duration::ZERO)).is_ok());
     let text = fixture.stdout();
     assert!(
         text.contains(&format!("Updated Wefti from {CURRENT_VERSION} to {NEWER}.")),
@@ -647,6 +658,41 @@ fn a_swap_error_restores_the_files_that_already_moved() {
     assert!(!error.backups_needed);
     assert_eq!(fixture.read("bin/wefti"), b"old-engine");
     assert_eq!(fixture.read("bin/wefti-verify"), b"old-verify");
+}
+
+#[test]
+fn a_restore_failure_keeps_the_mid_swap_backup() {
+    let fixture = Fixture::new(Os::Mac, NEWER);
+    let staging = fixture.prefix.join(STAGING_NAME);
+    let target = fixture.prefix.join("bin/wefti-verify");
+    let backup = staging.join("backup/bin/wefti-verify");
+    let item = Item {
+        source: staging.join("missing"),
+        target: target.clone(),
+        backup: backup.clone(),
+    };
+    let mut placed = Vec::new();
+    let result = swap_item(fixture.host.as_ref(), &item, &mut placed);
+    let Err(message) = result else {
+        panic!("the staged replacement is missing");
+    };
+    assert_eq!(placed.len(), 1);
+    fixture.host.create_dir_all(&target).unwrap();
+    let failure = Failure::after_rollback(fixture.host.as_ref(), message, &placed);
+    assert!(failure.backups_needed);
+    let message = finish_staging(fixture.host.as_ref(), &staging, Err(failure)).unwrap_err();
+    assert!(
+        message.contains("could not restore every file"),
+        "{message}"
+    );
+    assert!(!message.contains("restored the old files"), "{message}");
+    assert_eq!(
+        fixture
+            .host
+            .read(&backup, ReadRange::All { limit: 1024 })
+            .unwrap(),
+        b"old-verify"
+    );
 }
 
 #[test]
@@ -809,6 +855,63 @@ fn windows_updates_the_exe_through_an_old_copy_and_removes_it_after_success() {
             .unwrap()
             .ends_with("x86_64-pc-windows-msvc.zip")
     );
+}
+
+#[test]
+fn windows_updates_only_owned_aliases_and_records_the_new_shim_digest() {
+    let fixture = Fixture::new(Os::Windows, NEWER);
+    let prefix = text(&fixture.prefix);
+    fixture.put(&format!("{prefix}/bin/cmake.exe"), b"foreign-cmake");
+    fixture.put(&format!("{prefix}/bin/ctest.exe"), b"previous-shim");
+    let old_shim = HashAlgo::Sha256.hex_digest(b"previous-shim");
+    fixture.put(
+        &format!("{prefix}/{DATA_DIR}/{MARKER_NAME}"),
+        format!("Managed by wefti.\nshim_sha256={old_shim}\n").as_bytes(),
+    );
+    assert_eq!(fixture.invoke(&[]), 0, "{}", fixture.stderr());
+    assert_eq!(fixture.read("bin/cmake.exe"), b"foreign-cmake");
+    assert_eq!(fixture.read("bin/ctest.exe"), b"new-launcher");
+    assert!(fixture.gone("bin/cpack.exe"));
+    let marker = String::from_utf8(fixture.read(&format!("{DATA_DIR}/{MARKER_NAME}"))).unwrap();
+    let shim = HashAlgo::Sha256.hex_digest(b"new-launcher");
+    let verify = HashAlgo::Sha256.hex_digest(b"new-verify");
+    assert_eq!(
+        marker,
+        format!("Managed by wefti.\nverify_sha256={verify}\nshim_sha256={shim}\n")
+    );
+}
+
+#[test]
+fn posix_keeps_a_foreign_alias_and_a_wefti_symlink() {
+    let fixture = Fixture::new(Os::Mac, NEWER);
+    let bin = fixture.prefix.join("bin");
+    fixture.put(&text(&bin.join("cmake")), b"foreign-cmake");
+    fixture
+        .host
+        .symlink(Path::new("wefti"), &bin.join("ctest"))
+        .unwrap();
+    let package = fixture.prefix.join("package");
+    for file in ["cmake", "ctest", "cpack", "wefti"] {
+        fixture.put(&text(&package.join("bin").join(file)), b"replacement");
+    }
+    let install = locate_install(fixture.host.as_ref()).unwrap();
+    let items = plan_items(
+        fixture.host.as_ref(),
+        &install,
+        &package,
+        &fixture.prefix.join(STAGING_NAME),
+        false,
+    )
+    .unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(swap_all(fixture.host.as_ref(), &items).is_ok());
+    assert_eq!(fixture.read("bin/cmake"), b"foreign-cmake");
+    assert_eq!(
+        fixture.host.read_link(&bin.join("ctest")).unwrap(),
+        Path::new("wefti")
+    );
+    assert_eq!(fixture.read("bin/ctest"), b"replacement");
+    assert!(fixture.gone("bin/cpack"));
 }
 
 #[test]

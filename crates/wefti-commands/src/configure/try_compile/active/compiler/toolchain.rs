@@ -1268,7 +1268,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod crosstree_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

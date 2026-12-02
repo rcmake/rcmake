@@ -6,9 +6,8 @@
 //! line. `wefti explain --why-rebuilt` compares the two receipts, and `wefti watch`
 //! reads the `listfiles` array.
 //!
-//! The receipt holds digests of cache values, not the values, so that it does not
-//! copy secrets out of the cache. The writer reads only file metadata, so it stays
-//! fast on large projects.
+//! The receipt stores digests for cache values, command-line definitions, and
+//! environment values. It reads listfile metadata to track listfile changes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -31,7 +30,7 @@ pub(crate) const MAX_BYTES: u64 = 16 << 20;
 /// The most listfiles and cache entries that one receipt names.
 const MAX_ITEMS: usize = 50_000;
 
-/// The environment variables that the receipt records by value.
+/// The environment variables that the receipt fingerprints.
 pub(crate) const ENV_KEYS: &[&str] = &[
     "CC",
     "CXX",
@@ -89,21 +88,24 @@ pub(crate) fn write(host: &dyn Host, facts: &Facts<'_>) {
     let Some(dir) = file.parent() else {
         return;
     };
+    let prior = read(host, &file);
     let listfiles = match &facts.listfiles {
         Some(listfiles) => listfiles.clone(),
-        None => read(host, &file)
-            .map(|value| listfiles_of(&value))
-            .unwrap_or_default(),
+        None => prior.as_ref().map(listfiles_of).unwrap_or_default(),
     };
     let value = render(host, facts, &listfiles);
     if host.create_dir_all(dir).is_err() {
         return;
     }
     let previous = facts.binary.join(PREVIOUS);
-    if host.metadata(&file, Follow::No).is_ok() {
-        let _ = host.rename(&file, &previous);
+    if let Some(prior) = prior {
+        write_file(host, dir, &previous, &prior);
     }
-    let mut bytes = write_compact(&value);
+    write_file(host, dir, &file, &value);
+}
+
+fn write_file(host: &dyn Host, dir: &Path, file: &Path, value: &Value) {
+    let mut bytes = write_compact(value);
     bytes.push(b'\n');
     let now = host.now();
     let temp = dir.join(format!(
@@ -115,7 +117,7 @@ pub(crate) fn write(host: &dyn Host, facts: &Facts<'_>) {
     if host.write(&temp, &bytes, WriteMode::CreateNew).is_err() {
         return;
     }
-    if host.rename(&temp, &file).is_err() {
+    if host.rename(&temp, file).is_err() {
         let _ = host.remove_file(&temp);
     }
 }
@@ -124,7 +126,33 @@ pub(crate) fn write(host: &dyn Host, facts: &Facts<'_>) {
 pub(crate) fn read(host: &dyn Host, file: &Path) -> Option<Value> {
     let bytes = host.read(file, ReadRange::All { limit: MAX_BYTES }).ok()?;
     let budget = ParseBudget::artifact(usize::try_from(MAX_BYTES).ok()?);
-    wefti_json::parse_bounded(&bytes, &ReadOptions::default(), &budget).ok()
+    let mut value = wefti_json::parse_bounded(&bytes, &ReadOptions::default(), &budget).ok()?;
+    if let Value::Object(fields) = &mut value {
+        if let Some(Value::Object(env)) = fields.remove(b"envVars".as_slice()) {
+            let digests = env
+                .into_iter()
+                .filter_map(|(name, value)| Some((name, fingerprint(value.as_bytes()?))))
+                .collect();
+            fields
+                .entry("envDigests".into())
+                .or_insert(Value::Object(digests));
+            // Recompute this field from the new digests when a new receipt is written.
+            fields.remove(b"envDigest".as_slice());
+        }
+        if !fields.contains_key(b"argFingerprints".as_slice())
+            && let Some(Value::Array(argv)) = fields.remove(b"argv".as_slice())
+        {
+            let argv: Vec<_> = argv
+                .iter()
+                .filter_map(Value::as_bytes)
+                .map(BString::from)
+                .collect();
+            let (argv, definitions) = argument_fields(&argv);
+            fields.insert("argv".into(), Value::Array(argv));
+            fields.insert("argFingerprints".into(), Value::Object(definitions));
+        }
+    }
+    Some(value)
 }
 
 /// The `listfiles` array of a receipt.
@@ -170,17 +198,18 @@ fn render(host: &dyn Host, facts: &Facts<'_>, listfiles: &BTreeSet<BString>) -> 
         .map(|file| (file.clone(), string(&file_stamp(host, file))))
         .collect();
     let (cache_digest, cache_entries) = cache_digests(facts.cache);
-    let mut env = BTreeMap::new();
-    let mut env_text = Vec::new();
-    for name in ENV_KEYS {
-        if let Some(value) = host.env_get(name.as_bytes()) {
-            env_text.extend_from_slice(name.as_bytes());
-            env_text.push(b'=');
-            env_text.extend_from_slice(&value);
-            env_text.push(b'\n');
-            env.insert(BString::from(*name), Value::String(value));
-        }
-    }
+    let env = Value::Object(
+        ENV_KEYS
+            .iter()
+            .filter_map(|name| {
+                Some((
+                    BString::from(*name),
+                    fingerprint(&host.env_get(name.as_bytes())?),
+                ))
+            })
+            .collect(),
+    );
+    let (argv, definitions) = argument_fields(facts.argv);
     Value::Object(BTreeMap::from([
         ("schemaVersion".into(), Value::UInt(1)),
         ("timestampUtc".into(), string(&timestamp)),
@@ -196,16 +225,58 @@ fn render(host: &dyn Host, facts: &Facts<'_>, listfiles: &BTreeSet<BString>) -> 
         ("listfileDigests".into(), Value::Object(digests)),
         ("cacheDigest".into(), string(&cache_digest)),
         ("cacheEntries".into(), Value::Object(cache_entries)),
-        (
-            "envDigest".into(),
-            string(&short(&HashAlgo::Sha256.hex_digest(&env_text), 64)),
-        ),
-        ("envVars".into(), Value::Object(env)),
-        (
-            "argv".into(),
-            Value::Array(facts.argv.iter().map(|arg| bytes(arg)).collect()),
-        ),
+        ("envDigest".into(), fingerprint(&write_compact(&env))),
+        ("envDigests".into(), env),
+        ("argv".into(), Value::Array(argv)),
+        ("argFingerprints".into(), Value::Object(definitions)),
     ]))
+}
+
+fn fingerprint(value: &[u8]) -> Value {
+    Value::string(HashAlgo::Sha256.hex_digest(value))
+}
+
+/// Keep flags and operands, with each cache definition reduced to a key and digest.
+fn argument_fields(argv: &[BString]) -> (Vec<Value>, BTreeMap<BString, Value>) {
+    let mut args = Vec::new();
+    let mut definitions = BTreeMap::<BString, BString>::new();
+    let mut argv = argv.iter();
+    while let Some(arg) = argv.next() {
+        let Some(attached) = arg.strip_prefix(b"-D") else {
+            args.push(Value::String(arg.clone()));
+            continue;
+        };
+        let operand = if attached.is_empty() {
+            argv.next().map_or(attached, |arg| arg.as_slice())
+        } else {
+            attached
+        };
+        let Some(definition) = crate::cache::parse_definition(operand) else {
+            args.push(Value::string("-D"));
+            continue;
+        };
+        let mut name = BString::from("-D");
+        name.extend_from_slice(definition.name);
+        let mut value = BString::default();
+        if let Some(ty) = definition.ty {
+            value.extend_from_slice(ty);
+        }
+        value.push(b'=');
+        value.extend_from_slice(definition.value);
+        // Keep argument order and detect changes to repeated definitions.
+        args.push(Value::String(name.clone()));
+        definitions
+            .entry(name)
+            .or_default()
+            .extend_from_slice(HashAlgo::Sha256.hex_digest(&value).as_bytes());
+    }
+    (
+        args,
+        definitions
+            .into_iter()
+            .map(|(name, values)| (name, fingerprint(&values)))
+            .collect(),
+    )
 }
 
 /// The size and modification time of a listfile, or `missing`.
@@ -273,6 +344,60 @@ mod tests {
             },
         );
         cache
+    }
+
+    #[test]
+    fn receipts_hash_defines_and_environment_values_including_legacy_receipts() -> TestResult {
+        use crate::driver_tests::fixture_path;
+        use wefti_host::ReadRange;
+
+        let source = Path::new(fixture_path!("/work"));
+        let binary = source.join("out");
+        let host = PureHost::new(source.into(), source.join("wefti"));
+        let cache = cache("Debug");
+        let legacy = br#"{"argv":["wefti","-DMY_TOKEN=supersecret123"],"envVars":{"CFLAGS":"private-flag"}}"#;
+        host.seed_file(&binary.join(RECEIPT), legacy)?;
+        host.env_set(b"CFLAGS", Some(b"private-flag"));
+        let argv = [
+            "wefti".into(),
+            "-DMY_TOKEN=supersecret123".into(),
+            "-D".into(),
+            "OTHER:STRING=second-secret".into(),
+        ];
+        write(
+            &host,
+            &Facts {
+                argv: &argv,
+                source,
+                binary: &binary,
+                cache: &cache,
+                listfiles: None,
+                mode: Mode::Full,
+                f0: "full",
+            },
+        );
+        for name in [RECEIPT, PREVIOUS] {
+            let path = binary.join(name);
+            let bytes = host.read(&path, ReadRange::All { limit: 1 << 20 })?;
+            let text = std::str::from_utf8(&bytes)?;
+            for secret in ["supersecret123", "private-flag", "second-secret"] {
+                assert!(!text.contains(secret));
+            }
+            let receipt = read(&host, &path).ok_or("no receipt")?;
+            assert!(
+                receipt
+                    .get("argFingerprints")
+                    .and_then(|v| v.get("-DMY_TOKEN"))
+                    .is_some()
+            );
+            assert!(
+                receipt
+                    .get("envDigests")
+                    .and_then(|v| v.get("CFLAGS"))
+                    .is_some()
+            );
+        }
+        Ok(())
     }
 
     #[test]

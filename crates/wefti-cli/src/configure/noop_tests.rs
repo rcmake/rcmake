@@ -4,17 +4,19 @@ use std::path::Path;
 use std::sync::Arc;
 
 use wefti_base::BString;
+
+use crate::driver_tests::{fixture_path, replay_project_host};
 use wefti_host::{
     Follow, Host, HostError, ProcessResult, PureHost, ReadRange, RunOutput, Stream, WriteMode,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const SOURCE: &str = "/work/CMakeLists.txt";
-const NOOP: &str = "/work/out/CMakeFiles/wefti/noop.v1.bin";
-const RECEIPT: &str = "/work/out/CMakeFiles/wefti/why.v1.json";
-const MANIFEST: &str = "/work/out/build.ninja";
-const CACHE: &str = "/work/out/CMakeCache.txt";
+const SOURCE: &str = fixture_path!("/work/CMakeLists.txt");
+const NOOP: &str = fixture_path!("/work/out/CMakeFiles/wefti/noop.v1.bin");
+const RECEIPT: &str = fixture_path!("/work/out/CMakeFiles/wefti/why.v1.json");
+const MANIFEST: &str = fixture_path!("/work/out/build.ninja");
+const CACHE: &str = fixture_path!("/work/out/CMakeCache.txt");
 
 const PROJECT: &str = r#"cmake_minimum_required(VERSION 4.5)
 project(example LANGUAGES NONE)
@@ -32,9 +34,9 @@ struct Run {
 }
 
 fn host() -> Result<Arc<PureHost>, Box<dyn std::error::Error>> {
-    let host = crate::driver_tests::project_host();
+    let host = replay_project_host()?;
     host.seed_file(Path::new(SOURCE), PROJECT.as_bytes())?;
-    host.seed_file(Path::new("/work/data/a.txt"), b"a\n")?;
+    host.seed_file(Path::new(fixture_path!("/work/data/a.txt")), b"a\n")?;
     host.env_set(b"WEFTI_MEASURE_REPLAY", Some(b"1"));
     // The key of the record holds the digest of the running executable.
     let exe = host.current_exe()?;
@@ -114,7 +116,12 @@ fn settle(host: &Arc<PureHost>) -> Result<Run, Box<dyn std::error::Error>> {
             return Ok(run);
         }
     }
-    Err("no no-op record".into())
+    let report = read(
+        host,
+        fixture_path!("/work/out/CMakeFiles/wefti/noop-result.v1.json"),
+    )
+    .unwrap_or_default();
+    Err(format!("no no-op record: {}", String::from_utf8_lossy(&report)).into())
 }
 
 /// Run a normal configure without R0, to compare its output with a no-op configure.
@@ -143,14 +150,14 @@ fn an_unchanged_tree_skips_the_listfiles_and_the_generation() -> TestResult {
     assert_eq!(hit.stdout, reference.stdout);
     assert_eq!(hit.stderr, reference.stderr);
     assert!(hit.stdout.contains("-- inputs=1\n"), "{}", hit.stdout);
-    assert!(
-        hit.stdout
-            .ends_with("-- Build files have been written to: /work/out\n")
-    );
+    assert!(hit.stdout.ends_with(&format!(
+        "-- Build files have been written to: {}\n",
+        fixture_path!("/work/out")
+    )));
     assert_eq!(read(&host, MANIFEST), Some(manifest));
     assert_eq!(read(&host, CACHE), Some(cache));
     assert_eq!(
-        read(&host, "/work/out/generated.txt").as_deref(),
+        read(&host, fixture_path!("/work/out/generated.txt")).as_deref(),
         Some(b"count=1\n".as_slice())
     );
     // The record stays, so the next configure hits again.
@@ -164,12 +171,12 @@ fn an_unchanged_tree_skips_the_listfiles_and_the_generation() -> TestResult {
 fn a_hit_writes_a_deleted_configure_output_again() -> TestResult {
     let host = host()?;
     settle(&host)?;
-    host.remove_file(Path::new("/work/out/generated.txt"))?;
+    host.remove_file(Path::new(fixture_path!("/work/out/generated.txt")))?;
     success(&host, &[]);
     // A deleted output is a changed build tree: the configure runs.
     assert_ne!(mode(&host), "noop");
     assert_eq!(
-        read(&host, "/work/out/generated.txt").as_deref(),
+        read(&host, fixture_path!("/work/out/generated.txt")).as_deref(),
         Some(b"count=1\n".as_slice())
     );
     Ok(())
@@ -216,6 +223,48 @@ fn a_deleted_manifest_misses_and_is_written_again() -> TestResult {
 }
 
 #[test]
+fn a_damaged_f0_sidecar_does_not_apply_r0_writes() -> TestResult {
+    let host = host()?;
+    settle(&host)?;
+    let original = read(&host, fixture_path!("/work/out/generated.txt")).ok_or("no output")?;
+    let untouched = Path::new(fixture_path!("/work/out/untouched.txt"));
+    host.seed_file(untouched, &original)?;
+    let before = host.metadata(untouched, Follow::Yes)?.mtime;
+    let mut record = read(&host, NOOP).ok_or("no R0 record")?;
+    let body_len = record.len().checked_sub(32).ok_or("short record")?;
+    let (body, trailer) = record.split_at_mut(body_len);
+    let old = b"generated.txt";
+    let pos = body
+        .windows(old.len())
+        .position(|part| part == old)
+        .ok_or("no output path")?;
+    body.get_mut(pos..pos + old.len())
+        .ok_or("short path")?
+        .copy_from_slice(b"untouched.txt");
+    let mut hash = wefti_base::hash::Sha256Hasher::new();
+    hash.update(body);
+    trailer.copy_from_slice(&hash.finalize_bytes());
+    host.write(Path::new(NOOP), &record, WriteMode::Truncate)?;
+    host.sleep(std::time::Duration::from_secs(1));
+    success(&host, &[]);
+    assert_eq!(mode(&host), "noop");
+    assert_ne!(host.metadata(untouched, Follow::Yes)?.mtime, before);
+    host.set_times(untouched, None, Some(before))?;
+    host.write(
+        Path::new(fixture_path!(
+            "/work/out/CMakeFiles/wefti/generation.v1.bin"
+        )),
+        b"damaged",
+        WriteMode::Truncate,
+    )?;
+    host.sleep(std::time::Duration::from_secs(1));
+    success(&host, &[]);
+    assert_ne!(mode(&host), "noop");
+    assert_eq!(host.metadata(untouched, Follow::Yes)?.mtime, before);
+    Ok(())
+}
+
+#[test]
 fn an_edited_cache_misses() -> TestResult {
     let host = host()?;
     settle(&host)?;
@@ -236,7 +285,7 @@ fn an_edited_cache_misses() -> TestResult {
 fn a_new_file_for_a_configure_depends_glob_misses() -> TestResult {
     let host = host()?;
     settle(&host)?;
-    host.seed_file(Path::new("/work/data/b.txt"), b"b\n")?;
+    host.seed_file(Path::new(fixture_path!("/work/data/b.txt")), b"b\n")?;
     let run = success(&host, &[]);
     assert_ne!(mode(&host), "noop");
     assert!(run.stdout.contains("-- inputs=2\n"), "{}", run.stdout);
@@ -247,10 +296,13 @@ fn a_new_file_for_a_configure_depends_glob_misses() -> TestResult {
 fn a_new_file_api_query_misses() -> TestResult {
     let host = host()?;
     settle(&host)?;
-    host.seed_file(Path::new("/work/out/.cmake/api/v1/query/codemodel-v2"), b"")?;
+    host.seed_file(
+        Path::new(fixture_path!("/work/out/.cmake/api/v1/query/codemodel-v2")),
+        b"",
+    )?;
     success(&host, &[]);
     assert_ne!(mode(&host), "noop");
-    let replies = host.read_dir(Path::new("/work/out/.cmake/api/v1/reply"))?;
+    let replies = host.read_dir(Path::new(fixture_path!("/work/out/.cmake/api/v1/reply")))?;
     assert!(
         replies
             .iter()
@@ -271,8 +323,11 @@ fn a_new_definition_misses() -> TestResult {
 
 /// The F0 decision of the last configure: `f0_decision` and `f0_reason`.
 fn decision(host: &PureHost) -> String {
-    let value = read(host, "/work/out/CMakeFiles/wefti/f0-result.v1.json")
-        .and_then(|bytes| wefti_json::parse(&bytes, &wefti_json::ReadOptions::default()).ok());
+    let value = read(
+        host,
+        fixture_path!("/work/out/CMakeFiles/wefti/f0-result.v1.json"),
+    )
+    .and_then(|bytes| wefti_json::parse(&bytes, &wefti_json::ReadOptions::default()).ok());
     let field = |name: &str| {
         value
             .as_ref()

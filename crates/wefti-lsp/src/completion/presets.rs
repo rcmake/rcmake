@@ -11,7 +11,7 @@ use std::{
 };
 
 use wefti_host::{FileKind, Follow, Host, ReadRange, path::to_native};
-use wefti_json::Value;
+use wefti_json::{ReadOptions, Value, parse, write_compact};
 use wefti_language_tools::discovery::normalize_lexical;
 
 use crate::{
@@ -115,25 +115,11 @@ fn string_end(bytes: &[u8], start: usize) -> (usize, bool) {
     (bytes.len(), false)
 }
 
-fn unescape(text: &str) -> String {
-    let mut result = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(next) = chars.next() {
-        if next == '\\' {
-            match chars.next() {
-                Some(escaped @ ('"' | '\\' | '/')) => result.push(escaped),
-                Some(other) => result.extend(['\\', other]),
-                None => result.push('\\'),
-            }
-        } else {
-            result.push(next);
-        }
-    }
-    result
-}
-
-fn escape(text: &str) -> String {
-    text.replace('\\', "\\\\").replace('"', "\\\"")
+fn decode_string(token: &[u8]) -> Option<String> {
+    parse(token, &ReadOptions::default())
+        .ok()?
+        .as_str()
+        .map(str::to_owned)
 }
 
 impl Scan {
@@ -192,9 +178,11 @@ impl Scan {
                         break;
                     }
                     // The string under the cursor is not part of the document yet.
-                    let value = (!at_cursor)
-                        .then(|| text.get(start..end).map(unescape))
-                        .flatten();
+                    let value = if closed && !at_cursor {
+                        bytes.get(at..after).and_then(decode_string)
+                    } else {
+                        None
+                    };
                     scan.scalar(&mut stack, value, colon);
                     at = after;
                 }
@@ -761,13 +749,18 @@ struct Site<'a> {
 
 impl Site<'_> {
     fn string(&self, value: &str) -> String {
-        let value = escape(value);
+        let encoded = write_compact(&Value::string(value));
+        let encoded = String::from_utf8_lossy(&encoded);
+        let without_open = encoded.strip_prefix('"').unwrap_or(&encoded);
         if !self.quoted {
-            format!("\"{value}\"")
+            encoded.into_owned()
         } else if self.unclosed {
-            format!("{value}\"")
+            without_open.to_owned()
         } else {
-            value
+            without_open
+                .strip_suffix('"')
+                .unwrap_or(without_open)
+                .to_owned()
         }
     }
 }
@@ -926,4 +919,44 @@ fn complete(
         }
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wefti_host::PureHost;
+
+    #[test]
+    fn completion_decodes_escaped_preset_names_and_escapes_insertions() {
+        let text = r#"{"version":6,"configurePresets":[{"name":"\u0064ev"},{"name":"two\nlines"}],"buildPresets":[{"name":"build","configurePreset":""}]}"#;
+        let offset = text.find(r#"":""}"#).map_or(0, |at| at + 3);
+        let result = completion(
+            &Files {
+                host: &PureHost::default(),
+                open: &BTreeMap::new(),
+            },
+            "file:///work/CMakePresets.json",
+            text,
+            &Lines::new(text),
+            offset,
+            PositionEncoding::Utf8,
+        );
+        assert!(
+            result.as_array().is_some_and(|items| {
+                [("dev", "dev"), ("two\nlines", r"two\nlines")]
+                    .iter()
+                    .all(|(label, insertion)| {
+                        items.iter().any(|item| {
+                            item.get("label").and_then(Value::as_str) == Some(*label)
+                                && item
+                                    .get("textEdit")
+                                    .and_then(|edit| edit.get("newText"))
+                                    .and_then(Value::as_str)
+                                    == Some(*insertion)
+                        })
+                    })
+            }),
+            "{result:?}"
+        );
+    }
 }

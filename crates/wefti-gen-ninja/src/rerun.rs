@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use wefti_base::BString;
 use wefti_gen_common::GenError;
 use wefti_gen_common::glob::{SCRIPT, STAMP};
-use wefti_host::{FileTime, Follow, Host, path};
+use wefti_host::{FileTime, Follow, Host, WriteMode, path};
 
 use crate::restat;
 
@@ -166,12 +166,15 @@ const MAX_LOG_BYTES: u64 = 64 << 20;
 ///
 /// - no entry: `restat` changes nothing (it updates only logged outputs),
 /// - the time after the refresh: the log is current,
-/// - the time before the refresh: the refresh changed the time, so append a copy
+/// - the time before the refresh: the refresh changed the time, so add a copy
 ///   of the entry with the new time, as `restat` sets it,
 /// - another time: return `false`, so that `restat` runs.
 ///
 /// A copy of the entry keeps its command hash, so Ninja reads it as the same
-/// entry. Ninja uses the last entry of an output.
+/// entry. Ninja uses the last entry of an output. The function does not append
+/// to the log in place: it writes the old log and the new entries to a private
+/// temporary file, and renames that file over the log ([`replace_log`]). Thus a
+/// failure cannot leave a partial line or a log without its header.
 fn log_records_manifests(
     host: &dyn Host,
     build_dir: &Path,
@@ -185,6 +188,7 @@ fn log_records_manifests(
     {
         return true;
     }
+    let windows = is_windows_host(host);
     let text = match host.read_regular(&log, MAX_LOG_BYTES) {
         Ok(text) => text,
         Err(error) => return error.kind == std::io::ErrorKind::NotFound,
@@ -222,16 +226,21 @@ fn log_records_manifests(
         let logged = std::str::from_utf8(logged)
             .ok()
             .and_then(|time| time.parse::<i128>().ok());
-        if logged == Some(ninja_time(*after)) {
+        let (Some(old_time), Some(new_time)) =
+            (ninja_time(*before, windows), ninja_time(*after, windows))
+        else {
+            return false;
+        };
+        if logged == Some(new_time) {
             continue;
         }
-        if before == after || logged != Some(ninja_time(*before)) {
+        if before == after || logged != Some(old_time) {
             return false;
         }
         for field in [*start, b"\t", *end, b"\t"] {
             append.extend_from_slice(field);
         }
-        append.extend_from_slice(ninja_time(*after).to_string().as_bytes());
+        append.extend_from_slice(new_time.to_string().as_bytes());
         for field in [b"\t", node.as_slice(), b"\t", *hash, b"\n"] {
             append.extend_from_slice(field);
         }
@@ -242,13 +251,67 @@ fn log_records_manifests(
     if !text.ends_with(b"\n") {
         return false;
     }
-    host.write(&log, &append, wefti_host::WriteMode::AppendRegular)
-        .is_ok()
+    let mut content = text;
+    content.extend_from_slice(&append);
+    replace_log(host, build_dir, &log, &content)
 }
 
-/// The time that Ninja keeps in `.ninja_log`: nanoseconds since the epoch.
-fn ninja_time(time: FileTime) -> i128 {
-    i128::from(time.secs) * 1_000_000_000 + i128::from(time.nanos)
+/// Replace the file `log` with `content` in one step. Return `true` on success.
+///
+/// The function writes `content` to a new private file in `build_dir`, and then
+/// renames that file over `log`. On a failure it removes the temporary file and
+/// returns `false`, and `log` keeps its old content.
+fn replace_log(host: &dyn Host, build_dir: &Path, log: &Path, content: &[u8]) -> bool {
+    let pid = host.system().pid;
+    let stamp = host.monotonic().as_nanos();
+    for attempt in 0..16u32 {
+        let temp = build_dir.join(format!(".ninja_log.wefti-{pid}-{stamp}-{attempt}.tmp"));
+        match host.write(&temp, content, WriteMode::CreateNew) {
+            Ok(()) => {}
+            Err(error) if error.kind == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => {
+                let _ = host.remove_file(&temp);
+                return false;
+            }
+        }
+        if host.rename(&temp, log).is_ok() {
+            return true;
+        }
+        let _ = host.remove_file(&temp);
+        return false;
+    }
+    false
+}
+
+/// `true` when Ninja on `host` uses the Windows file time: a Windows host.
+fn is_windows_host(host: &dyn Host) -> bool {
+    let system = host.system();
+    system.sysname.eq_ignore_ascii_case(b"Windows")
+        || system.sysname.eq_ignore_ascii_case(b"Windows_NT")
+}
+
+/// The seconds from the Unix epoch to the epoch of the Ninja time on Windows.
+///
+/// Ninja on Windows takes the `FILETIME` value (100 ns units since 1601) and
+/// subtracts `12622770400` seconds. The Unix epoch is `11644473600` seconds
+/// after 1601, so the Ninja epoch is `12622770400 - 11644473600` seconds after
+/// the Unix epoch.
+const NINJA_WINDOWS_EPOCH_SECS: i128 = 12_622_770_400 - 11_644_473_600;
+
+/// The time that Ninja keeps in `.ninja_log` for `time`, or `None` on overflow.
+///
+/// On a POSIX host, Ninja keeps nanoseconds since the Unix epoch. On a Windows
+/// host (`windows`), Ninja keeps 100 ns units since [`NINJA_WINDOWS_EPOCH_SECS`].
+fn ninja_time(time: FileTime, windows: bool) -> Option<i128> {
+    let secs = i128::from(time.secs);
+    let nanos = i128::from(time.nanos);
+    if windows {
+        secs.checked_sub(NINJA_WINDOWS_EPOCH_SECS)?
+            .checked_mul(10_000_000)?
+            .checked_add(nanos / 100)
+    } else {
+        secs.checked_mul(1_000_000_000)?.checked_add(nanos)
+    }
 }
 
 /// `true` when Ninja logs the node path with the same bytes: a relative path

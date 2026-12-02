@@ -133,15 +133,16 @@ jobs:
         run: |
           source env/env.sh
           cargo fmt --all -- --check
+      # --keep-going reports the errors of each crate in one run on each OS.
       - name: Run Clippy
         run: |
           source env/env.sh
-          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked --keep-going --workspace --all-targets -- -D warnings
       - name: Run Clippy with cross-platform generators
         if: runner.os == 'Linux'
         run: |
           source env/env.sh
-          cargo clippy --locked -p wefti-cli --features vs-cross,xcode-cross --all-targets -- -D warnings
+          cargo clippy --locked --keep-going -p wefti-cli --features vs-cross,xcode-cross --all-targets -- -D warnings
       - name: Build Rust documentation
         if: runner.os == 'Linux'
         run: |
@@ -152,9 +153,12 @@ jobs:
         run: |
           source env/env.sh
           python3 tools/measure/licence_scan.py --check-hygiene
+      # cargo test has no --keep-going. The build with --keep-going first reports each test target
+      # that does not compile, and --no-fail-fast then runs each test binary.
       - name: Run workspace tests
         run: |
           source env/env.sh
+          cargo build --locked --keep-going --workspace --tests
           cargo test --locked --workspace --no-fail-fast
 
       - name: Stage Wefti

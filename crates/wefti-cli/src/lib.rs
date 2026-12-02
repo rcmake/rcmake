@@ -965,7 +965,10 @@ mod tests {
         );
         assert_eq!(code, 0);
         let out = host.stream_bytes(Stream::Stdout);
-        assert_eq!(out, b"cmake version 4.5.1\nwefti 0.3.0\n");
+        assert_eq!(
+            out,
+            format!("cmake version 4.5.1\nwefti {}\n", env!("CARGO_PKG_VERSION")).as_bytes()
+        );
     }
 
     #[test]

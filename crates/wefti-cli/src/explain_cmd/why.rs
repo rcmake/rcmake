@@ -12,9 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use wefti_base::BString;
-use wefti_host::{
-    CommandSpec, Host, Input, Output, ProcessResult, ReadRange, RunRequest, Stream, path,
-};
+use wefti_host::{CommandSpec, Host, Input, Output, ProcessResult, RunRequest, Stream, path};
 use wefti_json::{Value, write_compact};
 
 use super::args::Color;
@@ -33,7 +31,8 @@ Show why the last configure ran and why Ninja would rebuild a target.
   -h, --help       Show this help.
 
 The configure part compares the receipts that each Native configure writes to
-CMakeFiles/wefti. The build part runs ninja -d explain -n.
+CMakeFiles/wefti. The build part finds Ninja in an absolute directory on PATH
+and runs ninja -d explain -n.
 
 Exit status
   0  The report was written.
@@ -202,6 +201,7 @@ struct Configure {
     listfiles: Changes,
     cache: Changes,
     env: Changes,
+    definitions: Changes,
     argv: Option<(Vec<BString>, Vec<BString>)>,
 }
 
@@ -263,8 +263,12 @@ fn compare(current: &Value, previous: Option<&Value>) -> Configure {
         &string_map(current, "cacheEntries"),
     );
     configure.env = Changes::of(
-        &string_map(previous, "envVars"),
-        &string_map(current, "envVars"),
+        &string_map(previous, "envDigests"),
+        &string_map(current, "envDigests"),
+    );
+    configure.definitions = Changes::of(
+        &string_map(previous, "argFingerprints"),
+        &string_map(current, "argFingerprints"),
     );
     let (old_argv, new_argv) = (string_list(previous, "argv"), string_list(current, "argv"));
     if old_argv != new_argv {
@@ -299,7 +303,10 @@ fn ninja_reasons(host: &dyn Host, build: &Path, target: Option<&BString>) -> Bui
     if !host.supports_process_execution() {
         return Build::Unavailable("this host cannot run processes".into());
     }
-    let program = make_program(host, build).unwrap_or_else(|| "ninja".into());
+    let Some(program) = path::executable_on_absolute_path(host, "ninja") else {
+        return Build::Unavailable("Ninja was not found on PATH".into());
+    };
+    let program = path::from_native(&program);
     let mut args: Vec<BString> = ["-C", "", "-d", "explain", "-n"]
         .iter()
         .map(|arg| BString::from(*arg))
@@ -307,7 +314,9 @@ fn ninja_reasons(host: &dyn Host, build: &Path, target: Option<&BString>) -> Bui
     if let Some(dir) = args.get_mut(1) {
         *dir = path::from_native(build);
     }
-    args.extend(target.cloned());
+    if let Some(target) = target {
+        args.extend([BString::from("--"), target.clone()]);
+    }
     let request = RunRequest {
         pipeline: vec![CommandSpec { program, args }],
         cwd: build.to_path_buf(),
@@ -349,24 +358,6 @@ fn ninja_reasons(host: &dyn Host, build: &Path, target: Option<&BString>) -> Bui
     Build::Reasons { lines, work }
 }
 
-/// The `CMAKE_MAKE_PROGRAM` entry of `CMakeCache.txt`.
-fn make_program(host: &dyn Host, build: &Path) -> Option<BString> {
-    let cache = host
-        .read(
-            &build.join("CMakeCache.txt"),
-            ReadRange::All { limit: 64 << 20 },
-        )
-        .ok()?;
-    cache
-        .split(|byte| *byte == b'\n')
-        .filter_map(|line| line.strip_prefix(b"CMAKE_MAKE_PROGRAM:"))
-        .find_map(|rest| {
-            let (_, value) = rest.split_at(rest.iter().position(|byte| *byte == b'=')? + 1);
-            let value = value.strip_suffix(b"\r").unwrap_or(value);
-            (!value.is_empty()).then(|| BString::from(value))
-        })
-}
-
 fn json(configure: &Configure, build: &Build) -> Value {
     let strings = |items: &[BString]| {
         Value::Array(
@@ -394,7 +385,11 @@ fn json(configure: &Configure, build: &Build) -> Value {
         ("listfiles".into(), changes(&configure.listfiles)),
         ("cacheEntries".into(), changes(&configure.cache)),
         ("envVars".into(), changes(&configure.env)),
-        ("argvChanged".into(), Value::Bool(configure.argv.is_some())),
+        ("cacheDefinitions".into(), changes(&configure.definitions)),
+        (
+            "argvChanged".into(),
+            Value::Bool(configure.argv.is_some() || !configure.definitions.is_empty()),
+        ),
     ]);
     if let Some((old, new)) = &configure.generator {
         fields.insert(
@@ -494,6 +489,11 @@ fn render(configure: &Configure, build: &Build, color: bool) -> String {
     list(&mut out, "Listfiles changed", &configure.listfiles);
     list(&mut out, "Cache entries changed", &configure.cache);
     list(&mut out, "Environment variables changed", &configure.env);
+    list(
+        &mut out,
+        "Command-line definitions changed",
+        &configure.definitions,
+    );
     if let Some((old, new)) = &configure.argv {
         let join = |items: &[BString]| {
             items
@@ -511,6 +511,7 @@ fn render(configure: &Configure, build: &Build, color: bool) -> String {
         && configure.listfiles.is_empty()
         && configure.cache.is_empty()
         && configure.env.is_empty()
+        && configure.definitions.is_empty()
         && configure.argv.is_none();
     if no_change {
         out.push_str("  - No listfile, cache entry, environment variable, or argument changed.\n");
@@ -557,6 +558,7 @@ mod tests {
     use wefti_host::{Host, PureHost, RunOutput, Stream};
 
     use super::{Parsed, parse, run, wants};
+    use crate::driver_tests::fixture_path;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -571,14 +573,17 @@ mod tests {
         current: &str,
         previous: Option<&str>,
     ) -> Result<Arc<PureHost>, Box<dyn std::error::Error>> {
-        let host = Arc::new(PureHost::default());
+        let host = Arc::new(PureHost::new(
+            fixture_path!("/work").into(),
+            fixture_path!("/bin/wefti").into(),
+        ));
         host.seed_file(
-            Path::new("/work/out/CMakeFiles/wefti/why.v1.json"),
+            Path::new(fixture_path!("/work/out/CMakeFiles/wefti/why.v1.json")),
             current.as_bytes(),
         )?;
         if let Some(previous) = previous {
             host.seed_file(
-                Path::new("/work/out/CMakeFiles/wefti/why.prev.v1.json"),
+                Path::new(fixture_path!("/work/out/CMakeFiles/wefti/why.prev.v1.json")),
                 previous.as_bytes(),
             )?;
         }
@@ -629,6 +634,28 @@ mod tests {
     }
 
     #[test]
+    fn the_report_names_changed_definitions_without_printing_old_secrets() -> TestResult {
+        let before = r#"{"argv":["wefti","-DMY_TOKEN=supersecret123","-DSTABLE=abc"],"envVars":{"CFLAGS":"secret-old"}}"#;
+        let after = r#"{"argv":["wefti","-D","MY_TOKEN=second-secret","-DSTABLE=abc"],"envVars":{"CFLAGS":"secret-new"}}"#;
+        let host = host(after, Some(before))?;
+        let dyn_host: Arc<dyn Host> = host.clone();
+        assert_eq!(run(&args(&["--why-rebuilt", "-B", "out"]), &dyn_host), 0);
+        let report = stdout(&host);
+        assert!(report.contains("changed  -DMY_TOKEN"), "{report}");
+        assert!(report.contains("changed  CFLAGS"), "{report}");
+        for text in [
+            "supersecret123",
+            "second-secret",
+            "secret-old",
+            "secret-new",
+            "-DSTABLE",
+        ] {
+            assert!(!report.contains(text), "{report}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn a_no_op_configure_says_that_nothing_changed() -> TestResult {
         let noop = CURRENT
             .replace("\"incremental\"", "\"noop\"")
@@ -647,17 +674,28 @@ mod tests {
     #[test]
     fn the_json_report_holds_the_changes_and_the_ninja_reasons() -> TestResult {
         let host = host(CURRENT, Some(PREVIOUS))?;
-        host.seed_file(Path::new("/work/out/build.ninja"), b"")?;
+        host.seed_file(Path::new(fixture_path!("/work/out/build.ninja")), b"")?;
         host.seed_file(
-            Path::new("/work/out/CMakeCache.txt"),
-            b"CMAKE_MAKE_PROGRAM:FILEPATH=/tools/ninja\n",
+            Path::new(fixture_path!("/work/out/CMakeCache.txt")),
+            b"CMAKE_MAKE_PROGRAM:FILEPATH=/tmp/evil\n",
         )?;
+        let ninja = Path::new(if cfg!(windows) {
+            "C:/tools/ninja.exe"
+        } else {
+            "/tools/ninja"
+        });
+        host.seed_file(ninja, b"ninja")?;
+        host.set_permissions(ninja, 0o755)?;
+        host.env_set(
+            b"PATH",
+            ninja.parent().and_then(Path::to_str).map(str::as_bytes),
+        );
         host.set_command_handler(|_, request, _| {
             let command = request
                 .pipeline
                 .first()
                 .ok_or_else(|| wefti_host::HostError::unsupported("Missing command."))?;
-            assert_eq!(command.program, "/tools/ninja");
+            assert_eq!(command.program, wefti_host::path::from_native(ninja));
             assert!(command.args.iter().any(|arg| arg == "explain"));
             assert_eq!(
                 command.args.last().map(|arg| arg.as_slice()),
@@ -703,7 +741,10 @@ mod tests {
 
     #[test]
     fn a_missing_receipt_is_an_argument_error() {
-        let host = Arc::new(PureHost::default());
+        let host = Arc::new(PureHost::new(
+            fixture_path!("/work").into(),
+            fixture_path!("/bin/wefti").into(),
+        ));
         let dyn_host: Arc<dyn Host> = host.clone();
         assert_eq!(run(&args(&["--why-rebuilt", "-B", "out"]), &dyn_host), 2);
         let text = String::from_utf8_lossy(&host.stream_bytes(Stream::Stderr)).into_owned();
@@ -713,7 +754,7 @@ mod tests {
     #[test]
     fn ninja_that_does_not_start_is_reported() -> TestResult {
         let host = host(CURRENT, None)?;
-        host.seed_file(Path::new("/work/out/build.ninja"), b"")?;
+        host.seed_file(Path::new(fixture_path!("/work/out/build.ninja")), b"")?;
         let dyn_host: Arc<dyn Host> = host.clone();
         assert_eq!(run(&args(&["--why-rebuilt", "-B", "out"]), &dyn_host), 0);
         let text = stdout(&host);

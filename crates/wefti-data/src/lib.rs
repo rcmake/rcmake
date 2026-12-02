@@ -5,7 +5,9 @@
 //! When no `WEFTI_VENDORED_DATA_ROOT`, sibling `share/cmake-4.5`, or checkout
 //! `modules/cmake-4.5` exists, [`materialize_cmake_root`] unpacks the embedded
 //! CMake 4.5.1 `Modules/`, `Templates/`, and `Help/` archive once into the user's
-//! private cache directory keyed by its content hash. The unpack decompresses the
+//! private cache directory keyed by its content hash. When the host has no usable
+//! cache directory (for example, under `env -i` or with a read-only `HOME`), the
+//! unpack uses the private directory `<temp>/wefti-<uid>/cache`. The unpack decompresses the
 //! archive in memory and writes the files with several threads, because file
 //! creation is the main cost of a cold unpack.
 //!
@@ -61,27 +63,76 @@ static MEMO: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
 /// The first call in a process resolves the private cache directory of `host`
 /// and unpacks the archive if needed. A later call with the same cache
 /// directory needs one file check.
+///
+/// The user cache directory of [`StoreConfig::from_host`] comes first. If it is
+/// off or the unpack into it fails, the function tries the private directory
+/// `<temp>/wefti-<uid>/cache` below each temporary directory (`TMPDIR`,
+/// `TEMP`, `TMP`, and then `/tmp` on a POSIX host).
 #[must_use]
 pub fn materialize_cmake_root(host: &dyn Host) -> Option<PathBuf> {
     let config = StoreConfig::from_host(host);
-    if config.mode == StoreMode::Off {
-        return None;
-    }
+    let user_cache = (config.mode != StoreMode::Off).then_some(config.root);
+    user_cache
+        .into_iter()
+        .chain(temp_cache_roots(host))
+        .find_map(|cache_root| materialize_remembered(host, cache_root))
+}
+
+/// Return the data root below `cache_root`, from [`MEMO`] when the last call
+/// used the same cache root.
+fn materialize_remembered(host: &dyn Host, cache_root: PathBuf) -> Option<PathBuf> {
     let remembered = MEMO
         .lock()
         .ok()
         .and_then(|memo| memo.clone())
-        .filter(|(cache_root, _)| *cache_root == config.root)
+        .filter(|(root, _)| *root == cache_root)
         .map(|(_, target)| target)
         .filter(|target| has_sentinel(host, target));
     if remembered.is_some() {
         return remembered;
     }
-    let target = materialize_into(host, &config.root)?;
+    let target = materialize_into(host, &cache_root)?;
     if let Ok(mut memo) = MEMO.lock() {
-        *memo = Some((config.root, target.clone()));
+        *memo = Some((cache_root, target.clone()));
     }
     Some(target)
+}
+
+/// Return the fallback cache roots `<temp>/wefti-<uid>/cache`, in order.
+///
+/// The temporary directories come from `TMPDIR`, `TEMP`, and `TMP`, and then
+/// `/tmp` on a POSIX host. Each one must be an existing absolute directory with
+/// no `..` component. The function does not create a temporary directory.
+/// On a host without POSIX user IDs (Windows), the leaf is `wefti`, because the
+/// temporary directory belongs to one user.
+fn temp_cache_roots(host: &dyn Host) -> Vec<PathBuf> {
+    let windows = host.system().sysname.eq_ignore_ascii_case(b"Windows");
+    let leaf = host
+        .effective_uid()
+        .map_or_else(|| "wefti".to_owned(), |uid| format!("wefti-{uid}"));
+    let mut bases: Vec<PathBuf> = [b"TMPDIR".as_slice(), b"TEMP", b"TMP"]
+        .into_iter()
+        .filter_map(|name| host.env_get(name))
+        .filter(|value| !value.is_empty())
+        .map(|value| wefti_host::path::to_native(&value))
+        .collect();
+    if !windows {
+        bases.push(PathBuf::from("/tmp"));
+    }
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for base in bases {
+        if !base.is_absolute() || base.components().any(|part| part == Component::ParentDir) {
+            continue;
+        }
+        let is_dir = host
+            .metadata(&base, Follow::Yes)
+            .is_ok_and(|metadata| metadata.kind == FileKind::Dir);
+        let root = base.join(&leaf).join("cache");
+        if is_dir && !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    roots
 }
 
 /// Unpack the embedded archive below `cache_root` and return the data root.

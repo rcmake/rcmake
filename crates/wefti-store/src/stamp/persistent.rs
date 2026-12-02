@@ -209,6 +209,15 @@ fn decode(bytes: &[u8]) -> Option<Entries> {
 mod tests {
     use super::*;
 
+    /// An absolute compiler path on the build OS.
+    const ROOT: &str = if cfg!(windows) {
+        "C:/usr/bin/cc"
+    } else {
+        "/usr/bin/cc"
+    };
+    /// An absolute cache directory on the build OS.
+    const CACHE: &str = if cfg!(windows) { "C:/cache" } else { "/cache" };
+
     fn key(ino: u64) -> FileKey {
         (
             FastStat {
@@ -229,10 +238,7 @@ mod tests {
     #[test]
     fn entries_round_trip_and_damage_gives_none() {
         let mut entries = Entries::new();
-        entries.insert(
-            (PathBuf::from("/usr/bin/cc"), key(3)),
-            Digest::from_bytes([9; 32]),
-        );
+        entries.insert((PathBuf::from(ROOT), key(3)), Digest::from_bytes([9; 32]));
         let bytes = encode(&entries);
         assert_eq!(decode(&bytes), Some(entries));
         assert_eq!(
@@ -245,34 +251,26 @@ mod tests {
     #[test]
     fn save_keeps_new_entries_for_the_next_load() -> wefti_host::HostResult<()> {
         let host = wefti_host::PureHost::default();
-        host.create_dir_all(Path::new("/cache"))?;
-        let file = PathBuf::from("/cache/digests");
+        host.create_dir_all(Path::new(CACHE))?;
+        let file = Path::new(CACHE).join("digests");
         let first = PersistentDigests::load(&host, file.clone());
-        assert_eq!(first.get(Path::new("/usr/bin/cc"), &key(3)), None);
-        first.add(
-            Path::new("/usr/bin/cc"),
-            key(3),
-            Digest::from_bytes([1; 32]),
-        );
+        assert_eq!(first.get(Path::new(ROOT), &key(3)), None);
+        first.add(Path::new(ROOT), key(3), Digest::from_bytes([1; 32]));
         first.save(&host);
         let second = PersistentDigests::load(&host, file.clone());
         assert_eq!(
-            second.get(Path::new("/usr/bin/cc"), &key(3)),
+            second.get(Path::new(ROOT), &key(3)),
             Some(Digest::from_bytes([1; 32]))
         );
         // Other identity: no entry.
-        assert_eq!(second.get(Path::new("/usr/bin/cc"), &key(4)), None);
+        assert_eq!(second.get(Path::new(ROOT), &key(4)), None);
         // A new digest of the same path replaces the old entry.
-        second.add(
-            Path::new("/usr/bin/cc"),
-            key(4),
-            Digest::from_bytes([2; 32]),
-        );
+        second.add(Path::new(ROOT), key(4), Digest::from_bytes([2; 32]));
         second.save(&host);
         let third = PersistentDigests::load(&host, file);
-        assert_eq!(third.get(Path::new("/usr/bin/cc"), &key(3)), None);
+        assert_eq!(third.get(Path::new(ROOT), &key(3)), None);
         assert_eq!(
-            third.get(Path::new("/usr/bin/cc"), &key(4)),
+            third.get(Path::new(ROOT), &key(4)),
             Some(Digest::from_bytes([2; 32]))
         );
         Ok(())

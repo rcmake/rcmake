@@ -25,10 +25,10 @@ use sha2::{Digest as _, Sha256};
 use wefti_base::BString;
 use wefti_base::hash::Sha256Hasher;
 use wefti_host::{
-    CommandSpec, ControlledOutput, CopyOptions, DeadlineUpdate, DirEntry, FileKind, FileLockGuard,
-    FileTime, Follow, GracefulTimeout, Host, HostResult, Input, JobServerPipe, Metadata, Output,
-    ReadRange, ReadSeek, RegistryRoot, RegistryView, RunOutput, RunRequest, ScratchFile, Stream,
-    SystemInfo, TimeZone, WriteMode, WriteScope,
+    ControlledOutput, CopyOptions, DeadlineUpdate, DirEntry, FileKind, FileLockGuard, FileTime,
+    Follow, GracefulTimeout, Host, HostResult, Input, JobServerPipe, Metadata, Output, ReadRange,
+    ReadSeek, RegistryRoot, RegistryView, RunOutput, RunRequest, ScratchFile, Stream, SystemInfo,
+    TimeZone, WriteMode, WriteScope,
 };
 
 use super::effects::{
@@ -93,42 +93,6 @@ enum HostWrite {
     Dir {
         path: Vec<u8>,
     },
-    /// A tree removal at the root level of a run. Only the root frame has it.
-    RemoveTree {
-        path: Vec<u8>,
-    },
-    /// A file removal at the root level of a run. Only the root frame has it.
-    RemoveFile {
-        path: Vec<u8>,
-    },
-}
-
-/// One host change of a whole run, in order, for the no-op record.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum RunWrite {
-    /// A file write or a directory creation.
-    Effect(UnitEffect),
-    /// `remove_dir_all` of an absolute path, with `/` separators.
-    RemoveTree(Vec<u8>),
-    /// `remove_file` of an absolute path, with `/` separators.
-    RemoveFile(Vec<u8>),
-}
-
-/// `true` when `path` is `root` or below it (paths with `/` separators).
-fn under(path: &[u8], root: &[u8]) -> bool {
-    path.strip_prefix(root)
-        .is_some_and(|rest| rest.is_empty() || rest.first() == Some(&b'/'))
-}
-
-/// The entry kind that a stamp observed: `Some(None)` for a missing path.
-fn stamp_kind(stamp: &JournalStamp) -> Option<Option<FileKind>> {
-    match stamp {
-        JournalStamp::Missing { .. } => Some(None),
-        JournalStamp::FileHash { .. } | JournalStamp::FileStat { .. } => Some(Some(FileKind::File)),
-        JournalStamp::DirEntries { .. } => Some(Some(FileKind::Dir)),
-        JournalStamp::Metadata { stat, .. } => Some(Some(stat.kind())),
-        _ => None,
-    }
 }
 
 /// A file that the command of the open scope wrote and did not finish yet. For
@@ -189,10 +153,6 @@ pub(super) struct HostFrame {
     /// Paths of the file stamps that replayed units added. The no-op record checks
     /// each of these files by content: the replayed unit can have read it as data.
     pub(super) replayed: BTreeSet<PathBuf>,
-    /// Root frame only: the entry kind that the run saw at each path before it
-    /// removed the path at the root level. `None` marks a missing path. The run
-    /// chose the removal by this kind, so the no-op record checks only the kind.
-    pub(super) removed_kinds: BTreeMap<PathBuf, Option<FileKind>>,
     /// The digest of the whole environment, when the frame read it
     /// ([`environment_digest`]).
     pub(super) environment: Option<JournalDigest>,
@@ -239,96 +199,40 @@ pub(super) struct FormattedTime {
 /// again and compares the result, as a configure that does not skip does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RunQuery {
-    /// The absolute program path.
+    /// The program that ran.
     pub(super) program: BString,
-    /// The arguments: `--version`.
-    pub(super) args: Vec<BString>,
-    /// The absolute working directory.
+    /// The working directory of the live request.
     pub(super) cwd: PathBuf,
-    /// The names of the child environment in order, each with the digest of its
-    /// value. The record does not keep the values.
-    pub(super) env: Vec<(BString, JournalDigest)>,
-    /// `true` when the request discards the standard error.
-    pub(super) discard_stderr: bool,
-    /// The timeout in milliseconds.
-    pub(super) timeout_ms: u64,
-    /// The capture limit in bytes.
-    pub(super) limit: u64,
-    /// The digest of the results and the output.
+    /// The digest of the exit status, standard output, and standard error.
     pub(super) output: JournalDigest,
 }
 
+pub(super) const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const VERSION_OUTPUT_LIMIT: usize = 4096;
+
 impl RunQuery {
-    /// Return the query of `request`, or `None` when the request is not a version
-    /// query.
+    /// Track only the shape of the version query that the no-op check can repeat.
     fn of(request: &RunRequest, limit: usize, output: &RunOutput) -> Option<Self> {
         let [stage] = request.pipeline.as_slice() else {
             return None;
         };
-        let discard_stderr = match request.stderr {
-            Output::Capture => false,
-            Output::Null => true,
-            _ => return None,
-        };
-        let admitted = stage.args.as_slice() == [BString::from("--version")]
-            && wefti_host::path::to_native(&stage.program).is_absolute()
-            && request.cwd.is_absolute()
-            && matches!(request.stdin, Input::Null)
-            && matches!(request.stdout, Output::Capture)
-            && !request.tee
-            && !request.default_error_mode;
-        if !admitted {
+        if stage.args.as_slice() != [BString::from("--version")]
+            || !wefti_host::path::to_native(&stage.program).is_absolute()
+            || !request.cwd.is_absolute()
+            || !matches!(request.stdin, Input::Null)
+            || !matches!(request.stdout, Output::Capture)
+            || !matches!(request.stderr, Output::Capture)
+            || request.tee
+            || request.default_error_mode
+            || request.timeout != Some(VERSION_TIMEOUT)
+            || limit != VERSION_OUTPUT_LIMIT
+        {
             return None;
         }
-        let timeout = request.timeout?;
         Some(Self {
             program: stage.program.clone(),
-            args: stage.args.clone(),
             cwd: request.cwd.clone(),
-            env: request
-                .env
-                .iter()
-                .map(|(name, value)| (name.clone(), JournalDigest::hash(value)))
-                .collect(),
-            discard_stderr,
-            timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
-            limit: limit as u64,
             output: run_output_digest(output),
-        })
-    }
-
-    /// Rebuild the request with the values of the live environment `env`. Return
-    /// `None` when a value is missing or has another digest.
-    pub(super) fn request(&self, env: &[(BString, BString)]) -> Option<RunRequest> {
-        let live: BTreeMap<&[u8], &BString> = env
-            .iter()
-            .map(|(name, value)| (name.as_slice(), value))
-            .collect();
-        let mut child = Vec::with_capacity(self.env.len());
-        for (name, digest) in &self.env {
-            let value = live.get(name.as_slice())?;
-            if JournalDigest::hash(value) != *digest {
-                return None;
-            }
-            child.push((name.clone(), (*value).clone()));
-        }
-        Some(RunRequest {
-            pipeline: vec![CommandSpec {
-                program: self.program.clone(),
-                args: self.args.clone(),
-            }],
-            cwd: self.cwd.clone(),
-            env: child,
-            stdin: Input::Null,
-            stdout: Output::Capture,
-            stderr: if self.discard_stderr {
-                Output::Null
-            } else {
-                Output::Capture
-            },
-            timeout: Some(Duration::from_millis(self.timeout_ms)),
-            tee: false,
-            default_error_mode: false,
         })
     }
 }
@@ -455,9 +359,6 @@ impl HostFrame {
                     bytes,
                 } => self.add_file(path, kind, mode, bytes),
                 HostWrite::Dir { path } => self.add_dir(path),
-                HostWrite::RemoveTree { .. } | HostWrite::RemoveFile { .. } => {
-                    self.opaque("root removal in a unit frame");
-                }
             }
         }
     }
@@ -491,61 +392,21 @@ impl HostFrame {
 
     /// The file effects of the frame, in order.
     pub(super) fn write_effects(&self) -> impl Iterator<Item = UnitEffect> + '_ {
-        self.run_writes().filter_map(|write| match write {
-            RunWrite::Effect(effect) => Some(effect),
-            RunWrite::RemoveTree(_) | RunWrite::RemoveFile(_) => None,
-        })
-    }
-
-    /// The host changes of the frame, in order, with the root-level removals.
-    pub(super) fn run_writes(&self) -> impl Iterator<Item = RunWrite> + '_ {
         self.writes.iter().map(|write| match write {
             HostWrite::File {
                 path,
                 kind,
                 mode,
                 bytes,
-            } => RunWrite::Effect(UnitEffect::WriteFile {
+            } => UnitEffect::WriteFile {
                 path: path.clone(),
                 digest: JournalDigest::hash(bytes),
                 kind: *kind,
                 mode: *mode,
                 bytes: bytes.clone(),
-            }),
-            HostWrite::Dir { path } => RunWrite::Effect(UnitEffect::MakeDir { path: path.clone() }),
-            HostWrite::RemoveTree { path } => RunWrite::RemoveTree(path.clone()),
-            HostWrite::RemoveFile { path } => RunWrite::RemoveFile(path.clone()),
+            },
+            HostWrite::Dir { path } => UnitEffect::MakeDir { path: path.clone() },
         })
-    }
-
-    /// Record a removal of `path` at the root level of the run. Keep the entry kind
-    /// of the first observation of `path`, and drop the stamps of `path`: the run
-    /// observes the new state after the removal again.
-    fn root_removal(&mut self, path: &Path, tree: bool) {
-        let cmake = wefti_host::path::from_native(path).to_vec();
-        if self.files.keys().any(|file| under(file, &cmake)) {
-            self.opaque("root removal of a written file");
-            return;
-        }
-        self.dirs.retain(|dir| !under(dir, &cmake));
-        let mut kind = None;
-        self.stamps.retain(|_, stamp| {
-            if stamp_path(stamp) != Some(path) {
-                return true;
-            }
-            if kind.is_none() {
-                kind = stamp_kind(stamp);
-            }
-            false
-        });
-        if let Some(kind) = kind {
-            self.removed_kinds.entry(path.to_path_buf()).or_insert(kind);
-        }
-        self.writes.push(if tree {
-            HostWrite::RemoveTree { path: cmake }
-        } else {
-            HostWrite::RemoveFile { path: cmake }
-        });
     }
 
     /// Record a host read. Inside a [`FileWriteScope::IfDifferent`] scope, keep the
@@ -601,9 +462,7 @@ impl HostFrame {
                 HostWrite::File {
                     kind, mode, bytes, ..
                 } => Some((kind, mode, bytes)),
-                HostWrite::Dir { .. }
-                | HostWrite::RemoveTree { .. }
-                | HostWrite::RemoveFile { .. } => None,
+                HostWrite::Dir { .. } => None,
             }
         });
         let added = bytes.len();
@@ -849,9 +708,20 @@ pub(crate) struct HostLog {
     kind_context: AtomicBool,
 }
 
+/// Return whether the engine's package redirects directory can be kept as is.
+pub(super) fn empty_redirects(host: &dyn Host, dir: &Path) -> bool {
+    host.metadata_fresh(dir, Follow::No)
+        .is_ok_and(|metadata| metadata.kind == FileKind::Dir)
+        && host
+            .read_dir_bounded(dir, 1)
+            .is_ok_and(|(entries, truncated)| entries.is_empty() && !truncated)
+}
+
 /// What a whole run observed beyond the stamps of its root frame.
 #[derive(Default)]
 pub(super) struct RunTrack {
+    /// The engine checks this directory before the first listfile runs.
+    setup_redirects: Option<PathBuf>,
     /// Whole-file reads of each absolute path.
     pub(super) reads: BTreeMap<PathBuf, u32>,
     /// Metadata queries (path, follow) in a kind-only context.
@@ -943,7 +813,7 @@ impl HostLog {
     /// Start a root frame that collects each host observation of the run, below
     /// all unit frames, and start to count whole-file reads. Return `false` when a
     /// frame is already open.
-    pub(super) fn start_run(&self) -> bool {
+    pub(super) fn start_run(&self, build: &Path) -> bool {
         let mut frames = self.frames();
         if !frames.is_empty() {
             return false;
@@ -953,9 +823,35 @@ impl HostLog {
         *self
             .run_track
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = RunTrack::default();
+            .unwrap_or_else(PoisonError::into_inner) = RunTrack {
+            setup_redirects: Some(build.join("CMakeFiles/pkgRedirects")),
+            ..RunTrack::default()
+        };
         self.kind_context.store(true, Ordering::Release);
         self.run_on.store(true, Ordering::Release);
+        true
+    }
+
+    /// End the engine setup phase before a listfile can make host changes.
+    pub(super) fn end_root_setup(&self) {
+        self.run_track
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .setup_redirects = None;
+    }
+
+    fn is_setup_redirects(&self, path: &Path) -> bool {
+        if !self.root_level() || self.write_scope() != FileWriteScope::None {
+            return false;
+        }
+        let mut track = self
+            .run_track
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if track.setup_redirects.as_deref() != Some(path) {
+            return false;
+        }
+        track.setup_redirects = None;
         true
     }
 
@@ -1009,9 +905,8 @@ impl HostLog {
         self.run_on.load(Ordering::Acquire) && self.depth.load(Ordering::Acquire) == 1
     }
 
-    /// Record a host change at the root level of the run: a directory creation or a
-    /// removal. A failed change or a relative path makes the root frame opaque.
-    fn root_change(&self, path: &Path, result: &HostResult<()>, change: RootChange) {
+    /// Record directory creation at the root level of the run.
+    fn root_dir(&self, path: &Path, result: &HostResult<()>) {
         self.epoch.fetch_add(1, Ordering::AcqRel);
         let mut frames = self.frames();
         let Some(root) = frames.first_mut() else {
@@ -1021,11 +916,7 @@ impl HostLog {
             root.opaque("host write failed");
             return;
         }
-        match change {
-            RootChange::MakeDir => root.add_dir(wefti_host::path::from_native(path).to_vec()),
-            RootChange::RemoveTree => root.root_removal(path, true),
-            RootChange::RemoveFile => root.root_removal(path, false),
-        }
+        root.add_dir(wefti_host::path::from_native(path).to_vec());
     }
 
     /// Count one whole-file read of `path` for the root frame.
@@ -1168,14 +1059,6 @@ impl HostLog {
         }
         self.stamp(|| read_stamp(path, range, result));
     }
-}
-
-/// A host change that the root frame records at the root level of a run.
-#[derive(Clone, Copy)]
-enum RootChange {
-    MakeDir,
-    RemoveTree,
-    RemoveFile,
 }
 
 /// Host that records the host reads and outputs of active replay units.
@@ -1567,7 +1450,7 @@ impl Host for RecordingHost {
         let scope = self.log.write_scope();
         if scope == FileWriteScope::None && self.log.root_level() {
             let result = self.inner.create_dir_all(p);
-            self.log.root_change(p, &result, RootChange::MakeDir);
+            self.log.root_dir(p, &result);
             return result;
         }
         if scope == FileWriteScope::None {
@@ -1587,11 +1470,6 @@ impl Host for RecordingHost {
 
     fn remove_file(&self, p: &Path) -> HostResult<()> {
         let scope = self.log.write_scope();
-        if scope == FileWriteScope::None && self.log.root_level() {
-            let result = self.inner.remove_file(p);
-            self.log.root_change(p, &result, RootChange::RemoveFile);
-            return result;
-        }
         if scope == FileWriteScope::None {
             self.log.changed("host write");
             return self.inner.remove_file(p);
@@ -1608,10 +1486,9 @@ impl Host for RecordingHost {
     }
 
     fn remove_dir_all(&self, p: &Path) -> HostResult<()> {
-        if self.log.write_scope() == FileWriteScope::None && self.log.root_level() {
-            let result = self.inner.remove_dir_all(p);
-            self.log.root_change(p, &result, RootChange::RemoveTree);
-            return result;
+        // Keep an empty engine directory during configure setup.
+        if self.log.is_setup_redirects(p) && empty_redirects(self.inner.as_ref(), p) {
+            return Ok(());
         }
         self.log.changed("host write");
         self.inner.remove_dir_all(p)

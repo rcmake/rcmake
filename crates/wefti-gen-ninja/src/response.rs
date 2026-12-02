@@ -1019,6 +1019,7 @@ mod tests {
         args.iter().map(|arg| arg.to_string()).collect()
     }
 
+    #[cfg(not(windows))]
     fn forced_manifest(step: wefti_resolve::BuildStep) -> Result<String, GenError> {
         let input = BuildGraph {
             steps: vec![step],

@@ -391,7 +391,11 @@ mod tests {
     use wefti_base::BString;
     use wefti_host::{PureHost, Stream};
 
-    const VERSION: &str = "cmake version 4.5.1\nwefti 0.3.0\n";
+    const VERSION: &str = concat!(
+        "cmake version 4.5.1\nwefti ",
+        env!("CARGO_PKG_VERSION"),
+        "\n"
+    );
 
     /// A host with a small reference database in the default `CMAKE_ROOT`.
     fn host_with_reference(entries: &[(&str, &str)]) -> Arc<PureHost> {
@@ -556,7 +560,10 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(
             stdout,
-            BString::from("ctest version 4.5.1\nwefti 0.3.0\n\n\nset text\n")
+            BString::from(format!(
+                "ctest version 4.5.1\nwefti {}\n\n\nset text\n",
+                env!("CARGO_PKG_VERSION")
+            ))
         );
     }
 
@@ -574,7 +581,13 @@ mod tests {
         let (code, stdout, stderr) = invoke(&host, &["ccmake", "--version"]);
         assert_eq!(code, 0);
         assert!(stderr.is_empty());
-        assert_eq!(stdout, BString::from("ccmake version 4.5.1\nwefti 0.3.0\n"));
+        assert_eq!(
+            stdout,
+            BString::from(format!(
+                "ccmake version 4.5.1\nwefti {}\n",
+                env!("CARGO_PKG_VERSION")
+            ))
+        );
 
         let host = host_with_reference(&entries);
         let (code, stdout, stderr) = invoke(&host, &["ccmake", "--version=json-v1"]);

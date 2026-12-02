@@ -15,6 +15,46 @@ pub(crate) fn project_host() -> Arc<PureHost> {
     host
 }
 
+macro_rules! fixture_path {
+    ($path:literal) => {
+        if cfg!(windows) {
+            concat!("C:", $path)
+        } else {
+            $path
+        }
+    };
+}
+
+pub(crate) use fixture_path;
+
+/// Seed a configure fixture with absolute paths on both Windows and POSIX.
+pub(crate) fn replay_project_host() -> wefti_host::HostResult<Arc<PureHost>> {
+    let root = Path::new(fixture_path!("/work"));
+    let exe = Path::new(fixture_path!("/usr/local/bin/cmake"));
+    let host = Arc::new(PureHost::new(root.into(), exe.into()));
+    if cfg!(windows) {
+        let modules = Path::new(fixture_path!("/usr/local/share/cmake-4.5/Modules"));
+        for (name, contents) in [
+            ("CMakeDetermineSystem.cmake", ""),
+            ("CMakeSystemSpecificInitialize.cmake", ""),
+            ("CMakeSystemSpecificInformation.cmake", ""),
+            (
+                "CMakeNinjaFindMake.cmake",
+                "set(CMAKE_MAKE_PROGRAM C:/tools/ninja CACHE FILEPATH \"\")\n",
+            ),
+            (
+                "CMakeUnixFindMake.cmake",
+                "set(CMAKE_MAKE_PROGRAM C:/tools/make CACHE FILEPATH \"\")\n",
+            ),
+        ] {
+            host.seed_file(&modules.join(name), contents.as_bytes())?;
+        }
+    } else {
+        project_modules::seed(&host)?;
+    }
+    Ok(host)
+}
+
 #[test]
 fn configure_reports_a_missing_cmake_root() {
     let host = Arc::new(PureHost::default());

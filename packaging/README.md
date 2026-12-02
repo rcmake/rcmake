@@ -76,13 +76,18 @@ Install `wefti-cmake` only where `cmake` should run Wefti. A Python project that
 
 ### Container image
 
-From version 0.3.1, the `publish-ghcr` job of the release workflow pushes a multi-platform image for `linux/amd64` and `linux/arm64`.
+From version 0.3.1, the `publish-ghcr` job of the release workflow pushes a multi-platform image for `linux/amd64` and `linux/arm64`. The image can configure and build a C or C++ project with Ninja.
 
 ```sh
-docker run --rm -v "$PWD":/work ghcr.io/wefti/wefti:latest -S . -B build -G Ninja
+docker run --rm -v "$PWD":/work ghcr.io/wefti/wefti:latest -S /work -B /work/build -G Ninja
+docker run --rm -v "$PWD":/work ghcr.io/wefti/wefti:latest --build /work/build
 ```
 
-The image has the tags `latest` and the release version, for example `0.3.1`. It uses `gcr.io/distroless/cc-debian13` as its base, because the release binaries need a newer C library than Debian 12 provides. The image has no shell. Its entry point is `wefti`, its working directory is `/work`, and the CMake data lives in `/usr/local/share/cmake-4.5`. The `cmake`, `ctest`, `cpack`, and `ccmake` names are in `/usr/local/bin`, so call them with `--entrypoint`. The job runs `--version` and a `cmake -P` script on each platform before it pushes, and it skips prerelease tags. The [`Dockerfile`](Dockerfile) is in this directory.
+The image has the tags `latest` and the release version, for example `0.3.1`. It uses `debian:trixie-slim` as its base, because the release binaries need a newer C library than Debian 12 provides. It adds Ninja, GCC, G++, and CA certificates. Its entry point is `wefti`, its working directory is `/work`, and the CMake data lives in `/usr/local/share/cmake-4.5`. The `cmake`, `ctest`, `cpack`, and `ccmake` names are in `/usr/local/bin`, so call them with `--entrypoint`.
+
+The container runs as root by default, so root owns the files that it writes in `/work`. On Linux, add `--user "$(id -u):$(id -g)"` after `--rm` to keep your own user as the owner.
+
+Before it pushes, the job runs `--version`, a `cmake -P` script, and a Ninja configure and build of a small C and C++ project on each platform. It skips prerelease tags. The [`Dockerfile`](Dockerfile) is in this directory.
 
 ### Update an installed copy
 

@@ -157,6 +157,7 @@ fn show(path: &Path) -> String {
 }
 
 /// Everything that the loop needs to know about one project.
+#[derive(Clone)]
 struct Plan {
     exe: PathBuf,
     source: PathBuf,
@@ -582,7 +583,21 @@ struct Outcome {
 }
 
 /// Run configure, then build and test if asked. Print one summary line.
-fn run_cycle(host: &dyn Host, plan: &Plan, label: &str) -> Outcome {
+fn run_cycle(host: &dyn Host, plan: &mut Plan, label: &str) -> Outcome {
+    if !plan.build_given
+        && let Some(name) = &plan.preset
+    {
+        match preset_build_dir(host, &plan.source, name) {
+            Ok(build) => plan.build = build,
+            Err(message) => {
+                err(host, &format!("wefti watch: {message}\n"));
+                return Outcome {
+                    code: 1,
+                    configured: false,
+                };
+            }
+        }
+    }
     let mut steps = vec![Step::Configure];
     if plan.build_step {
         steps.push(Step::Build);
@@ -640,7 +655,8 @@ struct Limits {
 }
 
 fn watch(host: &dyn Host, plan: &Plan, limits: Limits) -> i32 {
-    let first = discover(host, plan);
+    let mut plan = plan.clone();
+    let first = discover(host, &plan);
     let mut baseline = stamp_all(host, first.files.iter());
     out(
         host,
@@ -661,8 +677,8 @@ fn watch(host: &dyn Host, plan: &Plan, limits: Limits) -> i32 {
             &format!("wefti watch: Stopped at {MAX_FILES} files. Some files are not watched.\n"),
         );
     }
-    let mut outcome = run_cycle(host, plan, "start");
-    baseline = next_baseline(host, plan, &baseline, outcome.configured);
+    let mut outcome = run_cycle(host, &mut plan, "start");
+    baseline = next_baseline(host, &plan, &baseline, outcome.configured);
     if plan.once {
         return outcome.code;
     }
@@ -673,7 +689,7 @@ fn watch(host: &dyn Host, plan: &Plan, limits: Limits) -> i32 {
             return outcome.code;
         }
         host.sleep(plan.interval);
-        let (mut current, mut changed) = poll(host, plan, &baseline);
+        let (mut current, mut changed) = poll(host, &plan, &baseline);
         if changed.is_empty() {
             idle += 1;
             if limits.idle_polls.is_some_and(|max| idle >= max) {
@@ -684,14 +700,15 @@ fn watch(host: &dyn Host, plan: &Plan, limits: Limits) -> i32 {
         idle = 0;
         for _ in 0..MAX_SETTLE_ROUNDS {
             host.sleep(SETTLE);
-            let (next, more) = poll(host, plan, &current);
+            let (next, more) = poll(host, &plan, &current);
             current = next;
             if more.is_empty() {
                 break;
             }
             changed.extend(more);
         }
-        outcome = run_cycle(host, plan, &change_label(plan, &changed));
+        let label = change_label(&plan, &changed);
+        outcome = run_cycle(host, &mut plan, &label);
         cycles += 1;
         if !outcome.configured {
             out(
@@ -699,7 +716,7 @@ fn watch(host: &dyn Host, plan: &Plan, limits: Limits) -> i32 {
                 "[watch] Fix the problem and save. Wefti runs again after the next change.\n",
             );
         }
-        baseline = next_baseline(host, plan, &current, outcome.configured);
+        baseline = next_baseline(host, &plan, &current, outcome.configured);
     }
 }
 
@@ -1023,6 +1040,57 @@ mod tests {
             [vec!["--preset", "dev"], vec!["--build", "/work/out"]]
                 .map(|args| args.into_iter().map(String::from).collect::<Vec<_>>())
         );
+    }
+
+    #[test]
+    fn a_preset_edit_changes_the_next_build_and_test_directory() {
+        use crate::driver_tests::fixture_path;
+
+        let root = Path::new(fixture_path!("/work"));
+        let host = Arc::new(PureHost::new(root.into(), root.join("wefti")));
+        write(
+            &host,
+            fixture_path!("/work/CMakeLists.txt"),
+            b"project(x)\n",
+        );
+        let set_preset = |host: &PureHost, binary: &str| {
+            let preset = format!(
+                r#"{{"version":6,"configurePresets":[{{"name":"dev","generator":"Ninja","binaryDir":"${{sourceDir}}/{binary}"}}]}}"#,
+            );
+            write(
+                host,
+                fixture_path!("/work/CMakePresets.json"),
+                preset.as_bytes(),
+            );
+        };
+        set_preset(&host, "out");
+        let log = script(
+            &host,
+            Box::new(move |host, index, _| {
+                if index == 1 {
+                    set_preset(host, "new-out");
+                }
+                0
+            }),
+        );
+        let plan = plan(&host, &["--preset", "dev", "--build", "--test"]);
+        let limits = Limits {
+            cycles: Some(2),
+            idle_polls: Some(2),
+        };
+        assert_eq!(watch(host.as_ref(), &plan, limits), 0);
+        let args = calls(&log);
+        let old_path = show(&root.join("out"));
+        let new_path = show(&root.join("new-out"));
+        let expected = [
+            vec!["--preset", "dev"],
+            vec!["--build", &old_path],
+            vec!["ctest", "--test-dir", &old_path, "--output-on-failure"],
+            vec!["--preset", "dev"],
+            vec!["--build", &new_path],
+            vec!["ctest", "--test-dir", &new_path, "--output-on-failure"],
+        ];
+        assert_eq!(args, expected);
     }
 
     #[test]

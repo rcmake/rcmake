@@ -324,7 +324,7 @@ impl BuildToolFacts {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod crosstree_tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

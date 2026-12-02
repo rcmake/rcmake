@@ -592,28 +592,42 @@ endforeach()
     first = cold.index(b"test_second")
     if first >= cold.index(b"test_first"):
         raise ValueError("CTest registration differs from test creation order.")
-    run(command, root, measure, args.timeout)
+    run(command, root, {**measure, "WEFTI_NOOP": "0"}, args.timeout)
     report = json.loads((journal.parent / "replay-result.v1.json").read_bytes())
     if entry.as_posix() not in report["replayed"]:
         raise ValueError("The child directory did not replay.")
     if ctest.read_bytes() != cold:
         raise ValueError("CTest registration changed after replay.")
+    # Refresh the R0 record after the run with R0 disabled.
+    run(command, root, measure, args.timeout)
+    if ctest.read_bytes() != cold:
+        raise ValueError("CTest registration changed while preparing R0.")
+    noop_report = journal.parent / "noop-result.v1.json"
+    noop_report.unlink(missing_ok=True)
+    run(command, root, measure, args.timeout)
+    why = json.loads((journal.parent / "why.v1.json").read_bytes())
+    noop = json.loads(noop_report.read_bytes()) if noop_report.is_file() else {}
+    if why.get("mode") != "noop" or noop.get("check") != "hit":
+        raise ValueError(f"The unchanged configure did not hit R0. {noop}")
+    if ctest.read_bytes() != cold:
+        raise ValueError("CTest registration changed after R0.")
     run(command, root, {**measure, "WEFTI_NO_INCREMENTAL": "1"}, args.timeout)
     if ctest.read_bytes() != cold:
         raise ValueError("CTest registration changed with replay disabled.")
-    print("PASS replay order. The child replayed with the same targets and tests.")
+    print("PASS replay order. Region replay and R0 preserved the targets and tests.")
 
 
-def persona_path(binary: Path, name: str, aliases: Path) -> Path:
-    """Use the staged tool name or create a temporary link to the same binary."""
-    if binary.suffix.lower() == ".exe":
-        name += ".exe"
-    sibling = binary.with_name(name)
-    if sibling.is_file() and sibling.samefile(binary):
-        return executable(sibling)
-    link = aliases / name
-    link.symlink_to(binary)
-    return link
+def persona_paths(binary: Path, aliases: Path) -> tuple[Path, Path]:
+    """Use both personas from one directory so they report the same tool paths."""
+    suffix = ".exe" if binary.suffix.lower() == ".exe" else ""
+    names = (f"cmake{suffix}", f"wefti{suffix}")
+    compat, native = (binary.with_name(name) for name in names)
+    if all(tool.is_file() and tool.samefile(binary) for tool in (compat, native)):
+        return executable(compat), executable(native)
+    compat, native = (aliases / name for name in names)
+    for link in (compat, native):
+        link.symlink_to(binary)
+    return compat, native
 
 
 def is_probe_output(path: Path) -> bool:
@@ -739,8 +753,7 @@ def main() -> int:
         root = Path(directory).resolve()
         aliases = root / "bin"
         aliases.mkdir()
-        compat = persona_path(binary, "cmake", aliases)
-        native = persona_path(binary, "wefti", aliases)
+        compat, native = persona_paths(binary, aliases)
         help_text, _ = run([native, "--help"], root, env, args.timeout)
         enabled = []
         for flag in NATIVE_FLAGS:

@@ -6,18 +6,32 @@ use wefti_host::{HostResult, PureHost, ReadRange, WriteMode};
 
 use super::*;
 
+/// Return the absolute path of the POSIX-style `path` on the build OS.
+fn abs(path: &str) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(format!("C:{path}"))
+    } else {
+        PathBuf::from(path)
+    }
+}
+
 fn host() -> HostResult<PureHost> {
-    let host = PureHost::new(PathBuf::from("/work"), PathBuf::from("/work/wefti"));
+    let host = PureHost::new(abs("/work"), abs("/work/wefti"));
     host.set_effective_uid(Some(1000))?;
     Ok(host)
 }
 
-fn cache_root(host: &PureHost) -> HostResult<PathBuf> {
-    let root = PathBuf::from("/cache");
+/// Create the directory `path` with `mode`, owned by user 1000.
+fn private_dir(host: &PureHost, path: &str, mode: u32) -> HostResult<PathBuf> {
+    let root = abs(path);
     host.create_dir_all(&root)?;
-    host.set_permissions(&root, 0o700)?;
+    host.set_permissions(&root, mode)?;
     host.set_owner(&root, Some(1000))?;
     Ok(root)
+}
+
+fn cache_root(host: &PureHost) -> HostResult<PathBuf> {
+    private_dir(host, "/cache", 0o700)
 }
 
 fn data_dir_name() -> String {
@@ -180,16 +194,19 @@ fn unpacked_files_keep_the_executable_bit() -> HostResult<()> {
     let module = host.metadata(&target.join(SENTINEL), Follow::Yes)?;
     assert_eq!(script.mode & 0o777, 0o755);
     assert_eq!(module.mode & 0o777, 0o644);
+    // The mode comes from the name and the content, so it is the same on each OS:
+    // a `#!` script without `.sh` is executable, and a batch file is not.
+    let shebang = host.metadata(&target.join("Modules/Compiler/XL-Fortran/cpp"), Follow::Yes)?;
+    let batch = host.metadata(&target.join("Modules/SquishRunTestCase.bat"), Follow::Yes)?;
+    assert_eq!(shebang.mode & 0o777, 0o755);
+    assert_eq!(batch.mode & 0o777, 0o644);
     Ok(())
 }
 
 #[test]
 fn shared_cache_directory_is_refused() -> HostResult<()> {
     let host = host()?;
-    let root = PathBuf::from("/shared");
-    host.create_dir_all(&root)?;
-    host.set_permissions(&root, 0o777)?;
-    host.set_owner(&root, Some(1000))?;
+    let root = private_dir(&host, "/shared", 0o777)?;
     assert_eq!(materialize_into(&host, &root), None);
     assert!(
         host.metadata(&root.join(data_dir_name()), Follow::Yes)
@@ -210,11 +227,11 @@ fn another_users_cache_directory_is_refused() -> HostResult<()> {
 #[test]
 fn materialize_cmake_root_uses_the_configured_cache() -> HostResult<()> {
     let host = host()?;
-    host.env_set(b"WEFTI_CACHE_DIR", Some(b"/cache-env"));
-    let root = PathBuf::from("/cache-env");
-    host.create_dir_all(&root)?;
-    host.set_permissions(&root, 0o700)?;
-    host.set_owner(&root, Some(1000))?;
+    let root = private_dir(&host, "/cache-env", 0o700)?;
+    host.env_set(
+        b"WEFTI_CACHE_DIR",
+        Some(wefti_host::path::from_native(&root).as_slice()),
+    );
     let first = materialize_cmake_root(&host);
     assert_eq!(first, Some(root.join(data_dir_name())));
     assert_eq!(materialize_cmake_root(&host), first);
@@ -224,6 +241,59 @@ fn materialize_cmake_root_uses_the_configured_cache() -> HostResult<()> {
 #[test]
 fn materialize_cmake_root_without_a_cache_returns_none() -> HostResult<()> {
     let host = host()?;
+    assert_eq!(materialize_cmake_root(&host), None);
+    Ok(())
+}
+
+#[test]
+fn materialize_cmake_root_without_a_cache_uses_a_private_temp_directory() -> HostResult<()> {
+    let host = host()?;
+    // No `HOME`, `XDG_CACHE_HOME`, `LOCALAPPDATA`, or `WEFTI_CACHE_DIR`, as
+    // under `env -i`. The temporary directory is shared and has the sticky bit.
+    let temp = private_dir(&host, "/scratch-temp", 0o1777)?;
+    host.env_set(
+        b"TMPDIR",
+        Some(wefti_host::path::from_native(&temp).as_slice()),
+    );
+    let cache = temp.join("wefti-1000").join("cache");
+    let target = materialize_cmake_root(&host);
+    assert_eq!(target, Some(cache.join(data_dir_name())));
+    assert!(is_complete(&host, &cache.join(data_dir_name())));
+    for dir in [temp.join("wefti-1000"), cache] {
+        let metadata = host.metadata(&dir, Follow::No)?;
+        assert_eq!(metadata.mode & 0o777, 0o700, "{}", dir.display());
+    }
+    Ok(())
+}
+
+#[test]
+fn materialize_cmake_root_falls_back_when_the_user_cache_is_refused() -> HostResult<()> {
+    let host = host()?;
+    // Other users can write the configured cache directory, so it is refused.
+    let shared_cache = private_dir(&host, "/shared-cache", 0o777)?;
+    host.env_set(
+        b"WEFTI_CACHE_DIR",
+        Some(wefti_host::path::from_native(&shared_cache).as_slice()),
+    );
+    let temp = private_dir(&host, "/scratch-ro", 0o1777)?;
+    host.env_set(
+        b"TMPDIR",
+        Some(wefti_host::path::from_native(&temp).as_slice()),
+    );
+    let target = materialize_cmake_root(&host);
+    assert_eq!(
+        target,
+        Some(temp.join("wefti-1000/cache").join(data_dir_name()))
+    );
+    Ok(())
+}
+
+#[test]
+fn temp_fallback_ignores_relative_and_missing_temp_directories() -> HostResult<()> {
+    let host = host()?;
+    host.env_set(b"TMPDIR", Some(b"relative/tmp"));
+    host.env_set(b"TEMP", Some(b"/missing-temp"));
+    assert_eq!(temp_cache_roots(&host), Vec::<PathBuf>::new());
     assert_eq!(materialize_cmake_root(&host), None);
     Ok(())
 }

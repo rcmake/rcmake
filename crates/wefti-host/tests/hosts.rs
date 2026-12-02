@@ -769,7 +769,9 @@ fn native_timeout_and_output_limit_do_not_hang_on_detached_pipe_holder() {
     );
     req.env
         .push((BString::from("PATH"), inherited_path.clone()));
-    req.timeout = Some(Duration::from_millis(250));
+    // The timeout must let `python3` start and print under a loaded CI runner. The holder
+    // sleeps 10 s, so the elapsed-time check below still detects a hang.
+    req.timeout = Some(Duration::from_millis(1500));
     let start = host.monotonic();
     let result = host.run(&req, &mut |_, _| {}).expect("run");
     let elapsed = host.monotonic() - start;
@@ -779,7 +781,7 @@ fn native_timeout_and_output_limit_do_not_hang_on_detached_pipe_holder() {
     assert_eq!(result.stdout, b"started");
     assert_eq!(result.results, [ProcessResult::TimedOut]);
     assert!(
-        elapsed < Duration::from_secs(3),
+        elapsed < Duration::from_secs(6),
         "timed-out run hung waiting on detached stdout holder ({elapsed:?})"
     );
 

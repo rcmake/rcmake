@@ -49,19 +49,22 @@
 //! replay, because a unit replay checks no process result.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use wefti_base::{BString, Limits};
 use wefti_diag::source::SourceKind;
-use wefti_host::{FileKind, Follow, Host, Metadata, ReadRange, Stream, WriteMode, path};
+use wefti_host::{
+    CommandSpec, FileKind, Follow, Host, HostError, Input, Metadata, Output, ReadRange, RunRequest,
+    Stream, WriteMode, path,
+};
 
 use super::archive::{ArchiveError, Reader, Writer};
 use super::effects::{CacheRecord, STDERR, STDOUT, UnitEffect, WriteKind};
 use super::generation::GenerationDomainDigests;
 use super::host::{
-    FormattedTime, HostFrame, HostLog, RunQuery, RunTrack, RunWrite, environment_digest,
-    run_output_digest,
+    FormattedTime, HostFrame, HostLog, RunTrack, VERSION_OUTPUT_LIMIT, VERSION_TIMEOUT,
+    empty_redirects, environment_digest, run_output_digest,
 };
 use super::inputs::ReplaySetupInputs;
 use super::trace::JournalHasher;
@@ -72,7 +75,7 @@ use crate::Interp;
 pub const NOOP_FILE: &str = "CMakeFiles/wefti/noop.v1.bin";
 
 /// First field of the record body.
-const FORMAT: &[u8] = b"wefti-noop.v2";
+const FORMAT: &[u8] = b"wefti-noop.v3";
 
 /// Most stamps in one record.
 const MAX_STAMPS: usize = 1 << 17;
@@ -207,9 +210,8 @@ enum NoopStamp {
         /// failed: then only the same content holds.
         tokens: Option<JournalDigest>,
     },
-    /// The entry kind of a path: a path that the run removed at the root level,
-    /// or a path whose metadata the run used only for its kind. `None` marks a
-    /// missing path.
+    /// The entry kind of a path whose metadata the run used only for its kind.
+    /// `None` marks a missing path.
     Kind {
         path: PathBuf,
         follow: bool,
@@ -217,67 +219,11 @@ enum NoopStamp {
     },
     /// The whole environment ([`environment_digest`]).
     Environment(JournalDigest),
-    /// A version query that the check runs again ([`RunQuery`]). The program must
-    /// be the make program of the cache.
-    Query(RunQuery),
+    /// The digest of the make program's version response.
+    Query(JournalDigest),
     /// A formatted clock read ([`FormattedTime`]). The check formats the clock
     /// again, and compares the text.
     FormattedTime(FormattedTime),
-}
-
-fn write_query(out: &mut Writer, query: &RunQuery) {
-    out.bytes(&query.program);
-    out.varint(query.args.len() as u64);
-    for arg in &query.args {
-        out.bytes(arg);
-    }
-    out.str(&path::from_native(&query.cwd));
-    out.varint(query.env.len() as u64);
-    for (name, digest) in &query.env {
-        out.bytes(name);
-        out.digest(digest.as_bytes());
-    }
-    out.bool(query.discard_stderr);
-    out.varint(query.timeout_ms);
-    out.varint(query.limit);
-    out.digest(query.output.as_bytes());
-}
-
-/// Most arguments and environment entries of one query.
-const MAX_QUERY_ITEMS: u64 = 1 << 14;
-
-fn read_query(input: &mut Reader<'_>) -> Result<RunQuery, ArchiveError> {
-    let program = BString::from(input.bytes()?);
-    let count = input.varint()?;
-    if count > MAX_QUERY_ITEMS {
-        return Err(ArchiveError::Malformed);
-    }
-    let mut args = Vec::new();
-    for _ in 0..count {
-        args.push(BString::from(input.bytes()?));
-    }
-    let cwd = path::to_native(&input.str()?);
-    let count = input.varint()?;
-    if count > MAX_QUERY_ITEMS {
-        return Err(ArchiveError::Malformed);
-    }
-    let mut env = Vec::new();
-    for _ in 0..count {
-        env.push((
-            BString::from(input.bytes()?),
-            JournalDigest::from_bytes(input.digest()?),
-        ));
-    }
-    Ok(RunQuery {
-        program,
-        args,
-        cwd,
-        env,
-        discard_stderr: input.bool()?,
-        timeout_ms: input.varint()?,
-        limit: input.varint()?,
-        output: JournalDigest::from_bytes(input.digest()?),
-    })
 }
 
 fn kind_code(kind: FileKind) -> u8 {
@@ -289,33 +235,9 @@ fn kind_code(kind: FileKind) -> u8 {
     }
 }
 
-fn write_run_write(out: &mut Writer, write: &RunWrite) {
-    match write {
-        RunWrite::Effect(effect) => {
-            out.u8(1);
-            effect.write(out);
-        }
-        RunWrite::RemoveTree(path) => {
-            out.u8(2);
-            out.str(path);
-        }
-        RunWrite::RemoveFile(path) => {
-            out.u8(3);
-            out.str(path);
-        }
-    }
-}
-
-fn read_run_write(input: &mut Reader<'_>) -> Result<RunWrite, ArchiveError> {
-    match input.u8()? {
-        1 => match UnitEffect::read(input)? {
-            effect @ (UnitEffect::WriteFile { .. } | UnitEffect::MakeDir { .. }) => {
-                Ok(RunWrite::Effect(effect))
-            }
-            _ => Err(ArchiveError::Malformed),
-        },
-        2 => Ok(RunWrite::RemoveTree(input.str()?)),
-        3 => Ok(RunWrite::RemoveFile(input.str()?)),
+fn read_write(input: &mut Reader<'_>) -> Result<UnitEffect, ArchiveError> {
+    match UnitEffect::read(input)? {
+        effect @ (UnitEffect::WriteFile { .. } | UnitEffect::MakeDir { .. }) => Ok(effect),
         _ => Err(ArchiveError::Malformed),
     }
 }
@@ -361,7 +283,7 @@ impl NoopStamp {
             }
             Self::Query(query) => {
                 out.u8(5);
-                write_query(out, query);
+                out.digest(query.as_bytes());
             }
             Self::FormattedTime(time) => {
                 out.u8(6);
@@ -403,7 +325,7 @@ impl NoopStamp {
             4 => Ok(Self::Environment(JournalDigest::from_bytes(
                 input.digest()?,
             ))),
-            5 => Ok(Self::Query(read_query(input)?)),
+            5 => Ok(Self::Query(JournalDigest::from_bytes(input.digest()?))),
             6 => Ok(Self::FormattedTime(FormattedTime {
                 format: BString::from(input.bytes()?),
                 utc: input.bool()?,
@@ -425,7 +347,7 @@ pub(super) struct NoopRecord {
     recorded_at: (i64, u32),
     stamps: Vec<NoopStamp>,
     output: Vec<(u8, Vec<u8>)>,
-    writes: Vec<RunWrite>,
+    writes: Vec<UnitEffect>,
     generation: Option<GenerationDomainDigests>,
 }
 
@@ -446,9 +368,9 @@ impl NoopRecord {
             out.u8(*stream);
             out.bytes(bytes);
         }
-        out.len::<RunWrite>(self.writes.len(), MAX_WRITES);
+        out.len::<UnitEffect>(self.writes.len(), MAX_WRITES);
         for write in &self.writes {
-            write_run_write(&mut out, write);
+            write.write(&mut out);
         }
         match &self.generation {
             None => out.u8(0),
@@ -475,6 +397,14 @@ impl NoopRecord {
         let key = JournalDigest::from_bytes(input.digest()?);
         let recorded_at = (input.i64()?, input.u32()?);
         let stamps = input.list(2, MAX_STAMPS, NoopStamp::read)?;
+        if stamps
+            .iter()
+            .filter(|stamp| matches!(stamp, NoopStamp::Query(_)))
+            .count()
+            > 1
+        {
+            return Err(ArchiveError::Malformed);
+        }
         let output = input.list(2, MAX_OUTPUTS, |input| {
             let stream = input.u8()?;
             if stream != STDOUT && stream != STDERR {
@@ -482,7 +412,7 @@ impl NoopRecord {
             }
             Ok((stream, input.bytes()?))
         })?;
-        let writes = input.list(2, MAX_WRITES, read_run_write)?;
+        let writes = input.list(2, MAX_WRITES, read_write)?;
         let generation = match input.u8()? {
             0 => None,
             1 => Some(GenerationDomainDigests::read(input)?),
@@ -503,6 +433,8 @@ impl NoopRecord {
 #[derive(Clone, Debug)]
 pub struct NoopHit {
     record: NoopRecord,
+    build: PathBuf,
+    canonical_build: PathBuf,
 }
 
 impl NoopHit {
@@ -552,6 +484,8 @@ pub(crate) struct NoopState {
     pending: Option<(Vec<u8>, NoopStat)>,
     /// The time when the running configure started ([`NoopRecord::recorded_at`]).
     started_at: Option<(i64, u32)>,
+    /// The build directory of the running configure.
+    build: PathBuf,
     /// The encoded record of the last configure.
     pub(super) output: Option<Vec<u8>>,
     /// Why the last configure wrote no record.
@@ -561,8 +495,11 @@ pub(crate) struct NoopState {
 impl NoopState {
     /// Note one parse of the listfile `abs` in the running configure.
     pub(super) fn note_parse(&mut self, abs: &[u8]) {
-        if self.log.is_none() {
+        let Some(log) = &self.log else {
             return;
+        };
+        if self.parses.is_empty() {
+            log.end_root_setup();
         }
         let count = self.parses.entry(path::to_native(abs)).or_insert(0);
         *count = count.saturating_add(1);
@@ -747,22 +684,60 @@ fn full_key(start: JournalDigest, engine: JournalDigest) -> JournalDigest {
     hash.finish()
 }
 
-/// Apply one recorded host change, as a live run does. A removal of a path that
-/// does not exist changes nothing.
-fn apply_write(host: &dyn Host, write: &RunWrite) -> wefti_host::HostResult<()> {
-    let ignore_missing = |result: wefti_host::HostResult<()>| match result {
-        Err(error) if error.kind == std::io::ErrorKind::NotFound => Ok(()),
-        other => other,
+/// Check a recorded path and its existing ancestors against the build directory.
+fn write_is_confined(host: &dyn Host, build: &Path, canonical: &Path, effect: &UnitEffect) -> bool {
+    let (file, kind) = match effect {
+        UnitEffect::WriteFile { path, .. } => (path, FileKind::File),
+        UnitEffect::MakeDir { path } => (path, FileKind::Dir),
+        _ => return false,
     };
-    let effect = match write {
-        RunWrite::Effect(effect) => effect,
-        RunWrite::RemoveTree(dir) => {
-            return ignore_missing(host.remove_dir_all(&path::to_native(dir)));
-        }
-        RunWrite::RemoveFile(file) => {
-            return ignore_missing(host.remove_file(&path::to_native(file)));
-        }
+    let file = path::to_native(file);
+    let Ok(relative) = file.strip_prefix(build) else {
+        return false;
     };
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return false;
+    }
+    for ancestor in file.ancestors().take_while(|ancestor| *ancestor != build) {
+        match host.canonicalize_fresh(ancestor) {
+            Ok(resolved) if resolved != canonical && resolved.starts_with(canonical) => {
+                let expected = if ancestor == file {
+                    kind
+                } else {
+                    FileKind::Dir
+                };
+                if !host
+                    .metadata_fresh(ancestor, Follow::Yes)
+                    .is_ok_and(|metadata| {
+                        metadata.kind == expected
+                            && (expected != FileKind::File || metadata.nlink <= 1)
+                    })
+                {
+                    return false;
+                }
+            }
+            Ok(_) => return false,
+            Err(error) if error.kind == std::io::ErrorKind::NotFound => {
+                // A dangling symlink does not have a canonical path.
+                if !host
+                    .metadata_fresh(ancestor, Follow::No)
+                    .is_err_and(|error| error.kind == std::io::ErrorKind::NotFound)
+                {
+                    return false;
+                }
+            }
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// Apply one recorded host change.
+fn apply_write(host: &dyn Host, effect: &UnitEffect) -> wefti_host::HostResult<()> {
     match effect {
         UnitEffect::WriteFile {
             path: file,
@@ -817,18 +792,20 @@ fn listfile_holds(
     host: &dyn Host,
     limits: &Limits,
     recorded_at: (i64, u32),
-    file: &Path,
+    (file, metadata): (&Path, &Metadata),
     stat: &NoopStat,
     content: JournalDigest,
     tokens: Option<JournalDigest>,
 ) -> bool {
-    let Ok(metadata) = host.metadata(file, Follow::Yes) else {
-        return false;
-    };
     if metadata.kind != FileKind::File {
         return false;
     }
-    if NoopStat::of(&metadata) == *stat && !stat.racy(recorded_at) {
+    let current = NoopStat::of(metadata);
+    if stat.ctime.is_some()
+        && current.ctime.is_some()
+        && current == *stat
+        && !stat.racy(recorded_at)
+    {
         return true;
     }
     let Ok(bytes) = host.read(
@@ -887,6 +864,19 @@ impl Interp {
         if key != record.key {
             return NoopCheck::Miss("key");
         }
+        let Ok(canonical_build) = host.canonicalize_fresh(build) else {
+            return NoopCheck::Miss("build directory");
+        };
+        if !record
+            .writes
+            .iter()
+            .all(|effect| write_is_confined(host.as_ref(), build, &canonical_build, effect))
+        {
+            return NoopCheck::Miss("write outside build directory");
+        }
+        if !empty_redirects(host.as_ref(), &build.join("CMakeFiles/pkgRedirects")) {
+            return NoopCheck::Miss("package redirects");
+        }
         let limits = &self.config.limits;
         // A query runs a process, so the check runs the queries after each other
         // stamp holds.
@@ -897,7 +887,7 @@ impl Interp {
         for stamp in stamps.into_iter().chain(queries) {
             let holds = match stamp {
                 NoopStamp::Environment(digest) => environment_digest(&host.env_all()) == *digest,
-                NoopStamp::Query(query) => self.noop_query_holds(host.as_ref(), query),
+                NoopStamp::Query(query) => self.noop_query_holds(host.as_ref(), build, *query),
                 NoopStamp::FormattedTime(time) => {
                     host.format_now(&time.format, time.utc) == time.formatted
                 }
@@ -907,15 +897,17 @@ impl Interp {
                     stat,
                     content,
                     tokens,
-                } => listfile_holds(
-                    host.as_ref(),
-                    limits,
-                    record.recorded_at,
-                    file,
-                    stat,
-                    *content,
-                    *tokens,
-                ),
+                } => host.metadata(file, Follow::Yes).is_ok_and(|metadata| {
+                    listfile_holds(
+                        host.as_ref(),
+                        limits,
+                        record.recorded_at,
+                        (file, &metadata),
+                        stat,
+                        *content,
+                        *tokens,
+                    )
+                }),
                 NoopStamp::Kind {
                     path: file,
                     follow,
@@ -936,10 +928,7 @@ impl Interp {
         }
         // A missing or changed output means that the build tree changed: the
         // configure runs again.
-        for write in &record.writes {
-            let RunWrite::Effect(effect) = write else {
-                continue;
-            };
+        for effect in &record.writes {
             let holds = match effect {
                 UnitEffect::WriteFile {
                     path: file, bytes, ..
@@ -960,27 +949,47 @@ impl Interp {
                 return NoopCheck::Miss("output");
             }
         }
-        NoopCheck::Hit(Box::new(NoopHit { record }))
+        NoopCheck::Hit(Box::new(NoopHit {
+            record,
+            build: build.to_path_buf(),
+            canonical_build,
+        }))
     }
 
     /// Run a recorded version query again, and compare its result. The program
     /// must be the make program of the cache: the record is a file in the build
     /// tree, so it cannot choose a program to run.
-    fn noop_query_holds(&self, host: &dyn Host, query: &RunQuery) -> bool {
-        let trusted = self
-            .project
-            .cache
-            .get(b"CMAKE_MAKE_PROGRAM")
-            .is_some_and(|entry| entry.value == query.program);
-        if !trusted || !host.supports_process_execution() {
-            return false;
-        }
-        let Some(request) = query.request(&host.env_all()) else {
+    fn noop_query_holds(&self, host: &dyn Host, build: &Path, expected: JournalDigest) -> bool {
+        let Some(entry) = self.project.cache.get(b"CMAKE_MAKE_PROGRAM") else {
             return false;
         };
-        let limit = usize::try_from(query.limit).unwrap_or(usize::MAX);
-        host.run_bounded(&request, limit)
-            .is_ok_and(|output| run_output_digest(&output) == query.output)
+        if !path::to_native(&entry.value).is_absolute() || !host.supports_process_execution() {
+            return false;
+        }
+        let env = if cfg!(windows) {
+            host.env_get(b"SystemRoot")
+                .map(|value| (BString::from("SystemRoot"), value))
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let request = RunRequest {
+            pipeline: vec![CommandSpec {
+                program: entry.value.clone(),
+                args: vec!["--version".into()],
+            }],
+            cwd: build.to_path_buf(),
+            env,
+            stdin: Input::Null,
+            stdout: Output::Capture,
+            stderr: Output::Capture,
+            timeout: Some(VERSION_TIMEOUT),
+            tee: false,
+            default_error_mode: false,
+        };
+        host.run_bounded(&request, VERSION_OUTPUT_LIMIT)
+            .is_ok_and(|output| run_output_digest(&output) == expected)
     }
 
     /// Replay a no-op hit: write the recorded files as the run did (`file(WRITE)`
@@ -1005,9 +1014,23 @@ impl Interp {
     ///
     /// Return the first host error of a file write.
     pub fn apply_noop_writes(&self, hit: &NoopHit) -> wefti_host::HostResult<()> {
-        let host = Arc::clone(&self.config.host);
-        for write in &hit.record.writes {
-            apply_write(host.as_ref(), write)?;
+        let host = base_host(self);
+        let confined =
+            |effect| write_is_confined(host.as_ref(), &hit.build, &hit.canonical_build, effect);
+        if host.canonicalize_fresh(&hit.build)? != hit.canonical_build
+            || !hit.record.writes.iter().all(confined)
+        {
+            return Err(HostError::unsupported(
+                "No-op write outside the build directory",
+            ));
+        }
+        for effect in &hit.record.writes {
+            if !confined(effect) {
+                return Err(HostError::unsupported(
+                    "No-op write outside the build directory",
+                ));
+            }
+            apply_write(host.as_ref(), effect)?;
         }
         Ok(())
     }
@@ -1061,6 +1084,7 @@ impl Interp {
         noop.parsed.clear();
         noop.pending = None;
         noop.started_at = None;
+        noop.build = build.to_path_buf();
         if !noop.requested {
             return;
         }
@@ -1078,7 +1102,7 @@ impl Interp {
     /// Attach the no-op record to the host log of the unit engine: a root frame
     /// collects each host observation of the run.
     pub(super) fn attach_noop(&mut self, log: &Arc<HostLog>) {
-        if self.replay.noop.key.is_some() && log.start_run() {
+        if self.replay.noop.key.is_some() && log.start_run(&self.replay.noop.build) {
             self.replay.noop.log = Some(Arc::clone(log));
         }
     }
@@ -1218,17 +1242,26 @@ impl Interp {
                 tokens: token_digest(&bytes, limits),
             });
         }
-        for (file, kind) in &frame.removed_kinds {
-            stamps.push(NoopStamp::Kind {
-                path: file.clone(),
-                follow: false,
-                kind: kind.map(kind_code),
-            });
-        }
         if let Some(digest) = frame.environment {
             stamps.push(NoopStamp::Environment(digest));
         }
-        stamps.extend(frame.queries.iter().cloned().map(NoopStamp::Query));
+        let build = &self.replay.noop.build;
+        match frame.queries.as_slice() {
+            [] => {}
+            [query]
+                if query.cwd == *build
+                    && self
+                        .project
+                        .cache
+                        .get(b"CMAKE_MAKE_PROGRAM")
+                        .is_some_and(|entry| {
+                            path::to_native(&entry.value) == path::to_native(&query.program)
+                        }) =>
+            {
+                stamps.push(NoopStamp::Query(query.output))
+            }
+            _ => return Err("process query"),
+        }
         stamps.extend(frame.times.iter().cloned().map(NoopStamp::FormattedTime));
         for name in setup_env {
             stamps.push(NoopStamp::Host(JournalStamp::EnvVar {
@@ -1236,12 +1269,28 @@ impl Interp {
                 digest: host.env_get(name).map(|value| JournalDigest::hash(&value)),
             }));
         }
+        let canonical = host
+            .canonicalize_fresh(build)
+            .map_err(|_| "build directory")?;
+        if !empty_redirects(host.as_ref(), &build.join("CMakeFiles/pkgRedirects")) {
+            return Err("package redirects");
+        }
+        // The build directory must exist for the check. No replay effect creates it.
+        let writes: Vec<_> = frame.write_effects().filter(|effect| {
+            !matches!(effect, UnitEffect::MakeDir { path: dir } if path::to_native(dir) == *build)
+        }).collect();
+        if !writes
+            .iter()
+            .all(|effect| write_is_confined(host.as_ref(), build, &canonical, effect))
+        {
+            return Err("write outside build directory");
+        }
         let record = NoopRecord {
             key: full_key(start, engine),
             recorded_at,
             stamps,
             output: frame.output.clone(),
-            writes: frame.run_writes().collect(),
+            writes,
             generation,
         };
         record.encode().ok_or("record too large")
@@ -1294,6 +1343,16 @@ mod tests {
                 cx.host()
                     .write(&file, &content.concat(), WriteMode::Truncate)
                     .map_err(host_error)?;
+                Ok(Flow::Normal)
+            }
+            [operation @ (b"REMOVE" | b"REMOVE_RECURSE"), file] => {
+                let file = path::to_native(file);
+                if *operation == b"REMOVE" {
+                    cx.host().remove_file(&file)
+                } else {
+                    cx.host().remove_dir_all(&file)
+                }
+                .map_err(host_error)?;
                 Ok(Flow::Normal)
             }
             [b"READ", file, var] => {
@@ -1365,7 +1424,7 @@ mod tests {
                 program: program.value.clone(),
                 args: vec!["--version".into()],
             }],
-            cwd: cx.host().initial_cwd(),
+            cwd: cx.current_binary_dir(),
             env: cx.host().env_all(),
             stdin: wefti_host::Input::Null,
             stdout: wefti_host::Output::Capture,
@@ -1752,7 +1811,7 @@ mod tests {
     }
 
     #[test]
-    fn a_listfile_that_the_run_rewrote_after_its_parse_misses() -> TestResult {
+    fn an_out_of_build_write_writes_no_record() -> TestResult {
         let fixture = Fixture::new(
             "include(/work/src/a.cmake)\nfile(WRITE /work/src/a.cmake \"set(A 2)\")\n",
         )?;
@@ -1761,13 +1820,156 @@ mod tests {
         let cache = first.interp.cx().cache().clone();
         fixture.file("src/a.cmake", "set(A 1)\n")?;
         let run = fixture.configure(Some(&cache));
-        if let Ok(mut loaded) = fixture.cache.lock() {
-            *loaded = Some(cache);
+        assert!(run.record.is_none());
+        assert_eq!(run.skipped, Some("write outside build directory"));
+        Ok(())
+    }
+
+    #[test]
+    fn top_level_removals_write_no_record() -> TestResult {
+        for (command, input) in [("REMOVE", "old"), ("REMOVE_RECURSE", "old/file")] {
+            let fixture = Fixture::new(&format!("file({command} /work/build/old)\n"))?;
+            fixture.file(&format!("build/{input}"), "old")?;
+            let run = fixture.configure(None);
+            assert!(run.record.is_none());
+            assert_eq!(run.skipped, Some("host write"));
         }
-        let record = run
-            .record
-            .ok_or_else(|| format!("no record: {:?}", run.skipped))?;
-        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_nonempty_package_redirects_directory_misses_and_prevents_recording() -> TestResult {
+        let fixture = Fixture::new("set(X 1)\n")?;
+        let record = fixture.record()?;
+        fixture.file("build/CMakeFiles/pkgRedirects/stale.cmake", "set(X 2)")?;
+        assert_eq!(miss(&fixture.check(&record)), Some("package redirects"));
+        let run = fixture.configure(fixture.loaded().as_ref());
+        assert_eq!(run.skipped, Some("host write"));
+        assert!(run.record.is_none());
+        assert!(is_hit(&fixture.check(&fixture.record()?)));
+        Ok(())
+    }
+
+    #[test]
+    fn tampered_writes_outside_the_build_directory_are_rejected() -> TestResult {
+        let fixture = Fixture::new("file(WRITE /work/build/out.txt hello)\n")?;
+        let encoded = fixture.record()?;
+        let mut record = NoopRecord::decode(&encoded).ok_or("no record")?;
+        let outside = fixture.root.join("outside/out.txt");
+        fixture.file("outside/out.txt", "hello")?;
+        fixture.host.symlink(
+            &fixture.root.join("outside"),
+            &fixture.root.join("build/link"),
+        )?;
+        let before = fixture.host.metadata(&outside, wefti_host::Follow::Yes)?;
+        fixture.host.sleep(std::time::Duration::from_secs(1));
+        for target in [
+            outside.clone(),
+            fixture.root.join("build/link/out.txt"),
+            fixture.root.join("build/../outside/out.txt"),
+        ] {
+            let effect = record.writes.last_mut().ok_or("no writes")?;
+            let super::UnitEffect::WriteFile { path, .. } = effect else {
+                return Err("expected a file write".into());
+            };
+            *path = super::path::from_native(&target).to_vec();
+            let encoded = record.encode().ok_or("cannot encode")?;
+            assert_eq!(
+                miss(&fixture.check(&encoded)),
+                Some("write outside build directory")
+            );
+            assert_eq!(
+                fixture
+                    .host
+                    .metadata(&outside, wefti_host::Follow::Yes)?
+                    .mtime,
+                before.mtime
+            );
+        }
+        let mut record = NoopRecord::decode(&encoded).ok_or("no record")?;
+        record.writes.push(super::UnitEffect::MakeDir {
+            path: super::path::from_native(&fixture.root.join("build/link/new")).to_vec(),
+        });
+        let encoded = record.encode().ok_or("cannot encode")?;
+        assert_eq!(
+            miss(&fixture.check(&encoded)),
+            Some("write outside build directory")
+        );
+        assert!(
+            fixture
+                .host
+                .metadata(&fixture.root.join("outside/new"), wefti_host::Follow::No)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn replay_rechecks_the_paths_before_writing_files_or_output() -> TestResult {
+        let fixture = Fixture::new(
+            "file(WRITE /work/build/first.txt first)\nfile(WRITE /work/build/inside/out.txt hello)\nmessage(STATUS ready)\n",
+        )?;
+        let encoded = fixture.record()?;
+        let NoopCheck::Hit(hit) = fixture.check(&encoded) else {
+            return Err("expected a hit".into());
+        };
+        fixture.file("outside/out.txt", "hello")?;
+        let changed = fixture.root.join("build/inside");
+        fixture.host.remove_dir_all(&changed)?;
+        fixture
+            .host
+            .symlink(&fixture.root.join("outside"), &changed)?;
+        let first = fixture.root.join("build/first.txt");
+        let before = fixture.host.metadata(&first, wefti_host::Follow::Yes)?;
+        let events = fixture.host.events().len();
+        fixture.host.sleep(std::time::Duration::from_secs(1));
+        assert!(
+            fixture
+                .interp(fixture.loaded().as_ref())
+                .apply_noop_hit(&hit)
+                .is_err()
+        );
+        assert_eq!(
+            fixture
+                .host
+                .metadata(&first, wefti_host::Follow::Yes)?
+                .mtime,
+            before.mtime
+        );
+        assert_eq!(fixture.host.events().len(), events);
+        Ok(())
+    }
+
+    #[test]
+    fn a_same_size_same_mtime_edit_without_ctime_misses() -> TestResult {
+        let fixture = Fixture::new("set(X 1)\n")?;
+        let file = fixture.root.join("src/CMakeLists.txt");
+        let mut metadata = fixture.host.metadata(&file, wefti_host::Follow::Yes)?;
+        metadata.ctime = None;
+        let stat = super::NoopStat::of(&metadata);
+        let old = b"set(X 1)\n";
+        let limits = wefti_base::Limits::default();
+        let tokens = super::token_digest(old, &limits);
+        let holds = |metadata: &wefti_host::Metadata| {
+            super::listfile_holds(
+                fixture.host.as_ref(),
+                &limits,
+                (metadata.mtime.secs + 10, 0),
+                (&file, metadata),
+                &stat,
+                super::JournalDigest::hash(old),
+                tokens,
+            )
+        };
+        assert!(holds(&metadata));
+        fixture
+            .host
+            .write(&file, b"set(X 2)\n", WriteMode::Truncate)?;
+        fixture.host.set_times(&file, None, Some(metadata.mtime))?;
+        let mut current = fixture.host.metadata(&file, wefti_host::Follow::Yes)?;
+        current.ctime = None;
+        assert_eq!(super::NoopStat::of(&current), stat);
+        assert!(!holds(&current));
         Ok(())
     }
 
@@ -2005,13 +2207,68 @@ mod tests {
     }
 
     #[test]
+    fn a_record_cannot_supply_version_arguments() -> TestResult {
+        static VERSION: std::sync::Mutex<&str> = std::sync::Mutex::new("1.12.1\n");
+        let fixture = version_fixture("/work/tools/ninja", &VERSION)?;
+        let encoded = fixture.record()?;
+        let record = NoopRecord::decode(&encoded).ok_or("no record")?;
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let called = calls.clone();
+        fixture.host.set_command_handler(move |host, request, _| {
+            use std::sync::atomic::Ordering;
+            called.fetch_add(1, Ordering::Relaxed);
+            let command = request
+                .pipeline
+                .first()
+                .ok_or("no command")
+                .map_err(wefti_host::HostError::unsupported)?;
+            assert_eq!(command.args, [BString::from("--version")]);
+            assert_eq!(request.cwd, host.initial_cwd().join("build"));
+            assert!(request.env.is_empty());
+            assert_eq!(request.timeout, Some(super::VERSION_TIMEOUT));
+            Ok(wefti_host::RunOutput {
+                stdout: b"1.12.1\n".to_vec(),
+                results: vec![wefti_host::ProcessResult::Exited(0)],
+                ..wefti_host::RunOutput::default()
+            })
+        })?;
+        assert!(is_hit(&fixture.check(&encoded)));
+        let response = record
+            .stamps
+            .iter()
+            .find_map(|stamp| match stamp {
+                super::NoopStamp::Query(digest) => Some(digest),
+                _ => None,
+            })
+            .ok_or("no version response")?;
+        let mut tampered = super::Writer::default();
+        tampered.bytes(super::FORMAT);
+        tampered.digest(record.key.as_bytes());
+        tampered.i64(record.recorded_at.0);
+        tampered.u32(record.recorded_at.1);
+        tampered.usize(1);
+        tampered.u8(5);
+        tampered.digest(response.as_bytes());
+        tampered.bytes(b"--custom-argument");
+        tampered.usize(0); // No stream chunks.
+        tampered.usize(0); // No writes.
+        tampered.u8(0); // No generation digests.
+        let tampered = tampered.finish().map_err(|_| "cannot encode")?;
+        assert_eq!(miss(&fixture.check(&tampered)), Some("damaged record"));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[test]
     fn a_version_query_of_another_program_does_not_hit() -> TestResult {
         // The record is a file in the build tree: the check runs only the make
         // program of the cache.
         static VERSION: std::sync::Mutex<&str> = std::sync::Mutex::new("1.0\n");
         let fixture = version_fixture("/work/tools/other", &VERSION)?;
-        let record = fixture.record()?;
-        assert_eq!(miss(&fixture.check(&record)), Some("stamp"));
+        let mut first = fixture.configure(None);
+        let run = fixture.configure(Some(first.interp.cx().cache()));
+        assert!(run.record.is_none());
+        assert_eq!(run.skipped, Some("process query"));
         Ok(())
     }
 

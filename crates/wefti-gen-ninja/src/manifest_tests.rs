@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use wefti_base::BString;
-use wefti_host::{FileTime, Follow, Host, PureHost, ReadRange, RunOutput};
+use wefti_host::{FileTime, Follow, Host, PureHost, ReadRange, RunOutput, SystemInfo};
 use wefti_model::{GeneratorKind, ProjectModel};
 use wefti_resolve::{
     BuildGraph, BuildStep, ConfigureMetadata, GenerationResult, GraphTarget, Invocation, LinkKind,
@@ -485,8 +485,9 @@ fn single_config_skip_refreshes_only_old_manifests() -> TestResult {
         )),
         "{log}"
     );
-    // The log is current now.
+    // The log is current now, and the rewrite left no temporary file.
     assert_eq!(refresh(&host, &requests, &info)?, None);
+    assert_no_temp_files(&host)?;
 
     // An unknown log format runs `restat`.
     host.seed_file(&Path::new(BUILD).join(".ninja_log"), b"# ninja log v4\n")?;
@@ -604,5 +605,130 @@ fn skip_refresh_fails_when_a_rerun_file_is_missing() -> TestResult {
     host.remove_file(Path::new(LISTFILE))?;
     assert!(failure(&info).contains(LISTFILE));
     assert!(requests.lock().map_err(|_| "lock")?.is_empty());
+    Ok(())
+}
+
+/// Fail if the build directory has a temporary file of the `.ninja_log` rewrite.
+fn assert_no_temp_files(host: &PureHost) -> TestResult {
+    for entry in host.read_dir(Path::new(BUILD))? {
+        assert!(!entry.name.ends_with(b".tmp"), "{}", entry.name);
+    }
+    Ok(())
+}
+
+/// Return the rerun data of one manifest with the cache file as its input, on a
+/// host with a `.ninja_log` entry of the manifest at its old time.
+fn logged_manifest(
+    host: &PureHost,
+    log_time: impl Fn(FileTime) -> i128,
+) -> Result<(RerunManifestInfo, FileTime), Box<dyn std::error::Error>> {
+    let info = RerunManifestInfo {
+        manifests: strings(&["build.ninja"]),
+        inputs: strings(&["CMakeCache.txt"]),
+        programs: strings(&["/tools/ninja"]),
+        output_prefix: BString::default(),
+    };
+    host.seed_file(&Path::new(BUILD).join("build.ninja"), b"")?;
+    let old = at(host, -100);
+    set_mtime(host, "CMakeCache.txt", at(host, -200))?;
+    set_mtime(host, "build.ninja", old)?;
+    let log = format!(
+        "# ninja log v6\n1\t9\t{}\tbuild.ninja\t1f2e\n",
+        log_time(old)
+    );
+    host.seed_file(&Path::new(BUILD).join(".ninja_log"), log.as_bytes())?;
+    Ok((info, old))
+}
+
+#[test]
+fn skip_refresh_does_not_create_or_change_a_missing_or_headerless_log() -> TestResult {
+    let (host, requests) = skip_host()?;
+    let (info, _) = logged_manifest(&host, ninja_time)?;
+    let log = Path::new(BUILD).join(".ninja_log");
+
+    // No log: `restat` would change nothing, and no log appears.
+    host.remove_file(&log)?;
+    set_mtime(&host, "CMakeCache.txt", at(&host, 30))?;
+    assert_eq!(refresh(&host, &requests, &info)?, None);
+    assert!(host.metadata(&log, Follow::No).is_err());
+
+    // A log without a header: `restat` runs, and the log keeps its bytes.
+    let headerless = format!("1\t9\t{}\tbuild.ninja\t1f2e\n", ninja_time(at(&host, -100)));
+    host.seed_file(&log, headerless.as_bytes())?;
+    set_mtime(&host, "build.ninja", at(&host, -100))?;
+    set_mtime(&host, "CMakeCache.txt", at(&host, 40))?;
+    assert_eq!(
+        refresh(&host, &requests, &info)?,
+        Some(info.manifests.clone())
+    );
+    assert_eq!(read(&host, ".ninja_log"), headerless.as_bytes());
+    assert_no_temp_files(&host)?;
+    Ok(())
+}
+
+#[test]
+fn skip_refresh_rewrites_the_log_with_its_header_and_old_entries() -> TestResult {
+    let (host, requests) = skip_host()?;
+    let (info, old) = logged_manifest(&host, ninja_time)?;
+    set_mtime(&host, "CMakeCache.txt", at(&host, 30))?;
+    assert_eq!(refresh(&host, &requests, &info)?, None);
+    let new = mtime(&host, "build.ninja");
+    let log = String::from_utf8(read(&host, ".ninja_log"))?;
+    assert_eq!(
+        log,
+        format!(
+            "# ninja log v6\n1\t9\t{}\tbuild.ninja\t1f2e\n1\t9\t{}\tbuild.ninja\t1f2e\n",
+            ninja_time(old),
+            ninja_time(new)
+        )
+    );
+    assert_no_temp_files(&host)?;
+    Ok(())
+}
+
+/// The time that Ninja on Windows logs for `time`: the `FILETIME` value (100 ns
+/// units since 1601) less `12622770400` seconds.
+fn windows_ninja_time(time: FileTime) -> i128 {
+    let filetime =
+        (i128::from(time.secs) + 11_644_473_600) * 10_000_000 + i128::from(time.nanos / 100);
+    filetime - 12_622_770_400 * 10_000_000
+}
+
+#[test]
+fn windows_ninja_time_uses_the_ninja_filetime_epoch() {
+    let unix_epoch = FileTime { secs: 0, nanos: 0 };
+    assert_eq!(windows_ninja_time(unix_epoch), -9_782_968_000_000_000);
+    let time = FileTime {
+        secs: 978_296_800,
+        nanos: 1_234_567_899,
+    };
+    assert_eq!(windows_ninja_time(time), 12_345_678);
+}
+
+#[test]
+fn skip_refresh_logs_windows_file_times_without_restat() -> TestResult {
+    let (host, requests) = skip_host()?;
+    host.set_system(SystemInfo {
+        sysname: "Windows".into(),
+        ..host.system()
+    })?;
+    let (info, old) = logged_manifest(&host, windows_ninja_time)?;
+    set_mtime(&host, "CMakeCache.txt", at(&host, 30))?;
+    assert_eq!(refresh(&host, &requests, &info)?, None);
+    let new = mtime(&host, "build.ninja");
+    let log = String::from_utf8(read(&host, ".ninja_log"))?;
+    assert!(
+        log.ends_with(&format!(
+            "\t{}\tbuild.ninja\t1f2e\n1\t9\t{}\tbuild.ninja\t1f2e\n",
+            windows_ninja_time(old),
+            windows_ninja_time(new)
+        )),
+        "{log}"
+    );
+
+    // A log with POSIX times on a Windows host does not match: `restat` runs.
+    let (info, _) = logged_manifest(&host, ninja_time)?;
+    set_mtime(&host, "CMakeCache.txt", at(&host, 60))?;
+    assert!(refresh(&host, &requests, &info)?.is_some());
     Ok(())
 }

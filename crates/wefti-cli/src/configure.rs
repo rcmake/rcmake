@@ -1113,11 +1113,10 @@ impl<'a> ConfigureSession<'a> {
             return None;
         };
         let digests = hit.generation()?.clone();
+        host.release_cache();
         if !cache::is_saved(host, &self.bin, interp.cx().cache()) {
             return None;
         }
-        // The configure writes these files before the generation reads them.
-        interp.apply_noop_writes(&hit).ok()?;
         let gate = crate::generate::skip::Gate::new(host, &self.opts, true, false);
         let candidate = crate::generate::skip::noop_candidate(
             interp, host, &self.bin, &self.src, &digests, gate,
@@ -1125,7 +1124,7 @@ impl<'a> ConfigureSession<'a> {
         .ok()?;
         let generation_output =
             crate::generate::skip::apply_noop(host, &self.bin, candidate).ok()?;
-        interp.write_noop_output(&hit);
+        interp.apply_noop_hit(&hit).ok()?;
         if host
             .env_get(b"WEFTI_MEASURE_REPLAY")
             .is_some_and(|value| value == "1")

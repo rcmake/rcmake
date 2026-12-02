@@ -724,5 +724,5 @@ fn safe_relative(bytes: &[u8]) -> Option<PathBuf> {
     .then_some(relative)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
