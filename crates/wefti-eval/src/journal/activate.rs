@@ -10,13 +10,12 @@ use sha2::{Digest as _, Sha256};
 use wefti_base::{BString, Limits};
 use wefti_expr::ExpandedArg;
 use wefti_host::{FileKind, Follow, Host, Metadata, Stream, path};
-use wefti_json::{FieldError, FromJson, Value, opt_or_else, req};
 use wefti_model::DirId;
 use wefti_syntax::{ArgKind, Argument};
 
 use super::archive::MAX_ARCHIVE_BYTES;
-use super::codec;
-use super::frame::{EncodeError, EncodeJson, JsonSink, MAX_FRAME_BYTES, encoded_size};
+use super::binary::{self, Reader, Wire, Writer};
+use super::frame::{MAX_FRAME_BYTES, encoded_size};
 use super::generation::GenerationDomainDigests;
 use super::host::{HostLog, RecordingHost};
 use super::leaf::{LocalState, Usage, Writes};
@@ -79,6 +78,7 @@ impl ReplayObservations {
 }
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 pub(super) struct Regions {
     root: Option<LocalState>,
     nested: Vec<(RegionRecord, LocalState)>,
@@ -88,48 +88,53 @@ pub(super) struct Regions {
     pub(super) setup: Option<SetupRecord>,
 }
 
-impl EncodeJson for Regions {
-    fn encode(&self, sink: &mut JsonSink<'_>) -> Result<(), EncodeError> {
+#[cfg(test)]
+struct LegacyRegions<'a>(&'a Regions);
+
+#[cfg(test)]
+impl super::frame::EncodeJson for LegacyRegions<'_> {
+    fn encode(
+        &self,
+        sink: &mut super::frame::JsonSink<'_>,
+    ) -> Result<(), super::frame::EncodeError> {
         sink.object(|obj| {
-            obj.field("nested", |s| self.nested.encode(s))?;
-            if !self.receipts.is_empty() {
-                obj.field("receipts", |s| self.receipts.encode(s))?;
+            obj.field("nested", |s| self.0.nested.encode(s))?;
+            if !self.0.receipts.is_empty() {
+                obj.field("receipts", |s| self.0.receipts.encode(s))?;
             }
-            obj.field("root", |s| self.root.encode(s))?;
-            if let Some(setup) = &self.setup {
+            obj.field("root", |s| self.0.root.encode(s))?;
+            if let Some(setup) = &self.0.setup {
                 obj.field("setup", |s| setup.encode(s))?;
             }
-            if !self.variable_inputs.is_empty() {
-                obj.field("variable_inputs", |s| self.variable_inputs.encode(s))?;
+            if !self.0.variable_inputs.is_empty() {
+                obj.field("variable_inputs", |s| self.0.variable_inputs.encode(s))?;
             }
             Ok(())
         })
     }
 }
 
-impl FromJson for Regions {
-    fn from_json(value: &Value) -> Result<Self, FieldError> {
-        let obj = codec::fields(
-            value,
-            &["root", "nested", "variable_inputs", "receipts", "setup"],
-        )?;
+impl Wire for Regions {
+    fn write<'a>(&'a self, out: &mut Writer<'a>) -> binary::Result<()> {
+        self.root.write(out)?;
+        out.list(&self.nested, MAX_REGIONS)?;
+        out.list(&self.variable_inputs, MAX_REGIONS)?;
+        self.receipts.write(out)?;
+        self.setup.write(out)
+    }
+
+    fn read(input: &mut Reader<'_>) -> binary::Result<Self> {
         Ok(Self {
-            root: req(obj, "root")?,
-            nested: codec::field(obj, "nested", |nested| {
-                codec::from_list(nested, |item| {
-                    let (record, state) = codec::from_pair(item)?;
-                    Ok((
-                        RegionRecord::from_json(record)?,
-                        LocalState::from_json(state)?,
-                    ))
-                })
-            })?,
-            variable_inputs: opt_or_else(obj, "variable_inputs", Vec::new)?,
-            receipts: opt_or_else(obj, "receipts", Vec::new)?,
-            setup: wefti_json::opt(obj, "setup")?,
+            root: Wire::read(input)?,
+            nested: input.list(MAX_REGIONS)?,
+            variable_inputs: input.list(MAX_REGIONS)?,
+            receipts: Wire::read(input)?,
+            setup: Wire::read(input)?,
         })
     }
 }
+
+const MAX_REGIONS: usize = 4096;
 
 type Manifest = ConfigureSnapshot<Regions>;
 
@@ -544,8 +549,8 @@ impl ReplaySession {
         let h = options_hasher(interp, &root);
         let previous = previous.filter(|s| {
             s.region.key == root
-                && s.model.nested.len() <= 4096
-                && s.model.variable_inputs.len() <= 4096
+                && s.model.nested.len() <= MAX_REGIONS
+                && s.model.variable_inputs.len() <= MAX_REGIONS
         });
         let receipts = interp.session_data::<Arc<ReplayReceipts>>().cloned();
         let shared_executable = interp
@@ -614,7 +619,7 @@ impl ReplaySession {
         if record.key.kind == RegionKind::Configure {
             self.root_record = Some(record);
             self.pending.root = Some(state);
-        } else if self.pending.nested.len() < 4096 {
+        } else if self.pending.nested.len() < MAX_REGIONS {
             self.pending.nested.push((record, state));
         } else {
             return;

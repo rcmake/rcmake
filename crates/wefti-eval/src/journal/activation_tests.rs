@@ -637,3 +637,89 @@ fn startup_exe_pinning_and_strict_memo_admission() -> TestResult {
     assert!(ExeMemoKey::from_immutable(f.host.as_ref(), &exe, &immutable_meta).is_none());
     Ok(())
 }
+
+#[test]
+fn binary_manifest_round_trips_500_directories_under_one_megabyte() -> TestResult {
+    use super::super::leaf::codec_tests::snapshot_state;
+
+    let fixture = Fixture::new()?;
+    let key = RegionKey {
+        binary_dir: fixture.root.join("build"),
+        source_dir: fixture.root.join("source"),
+        kind: RegionKind::Configure,
+    };
+    let context = EntryContext {
+        wefti: JournalDigest::hash(b"wefti"),
+        policies: JournalDigest::hash(b"policies"),
+        diag: JournalDigest::hash(b"diag"),
+        flags: JournalDigest::hash(b"flags"),
+        log_level: 2,
+    };
+    let region = RegionState::default().finish(key.clone(), context.clone());
+    let mut nested = Vec::new();
+    for directory in 0..500 {
+        let name = format!("lib_{directory:04}");
+        let child = RegionKey {
+            binary_dir: key.binary_dir.join(&name),
+            source_dir: key.source_dir.join(&name),
+            kind: RegionKind::Subdirectory,
+        };
+        let mut state = RegionState::default();
+        let script = child.source_dir.join("CMakeLists.txt");
+        state.record_input(JournalInput::Host(JournalStamp::FileHash {
+            path: script,
+            digest: JournalDigest::hash(name.as_bytes()),
+        }));
+        let model = snapshot_state(directory, &child.binary_dir, &child.source_dir);
+        nested.push((state.finish(child, context.clone()), model));
+    }
+    let regions = Regions {
+        root: None,
+        nested,
+        variable_inputs: vec![vec!["MODE".into()]],
+        receipts: vec![context.wefti],
+        setup: Some(SetupRecord {
+            sources: vec![(key.source_dir.join("toolchain.cmake"), Some(context.flags))],
+            env: vec![(b"ABSENT".to_vec(), None)],
+            ..SetupRecord::default()
+        }),
+    };
+    let legacy =
+        ConfigureSnapshot::from_region(region.clone(), LegacyRegions(&regions)).encode()?;
+    let snapshot = Manifest::new(region, regions)?;
+    let frame = snapshot.encode()?;
+    assert!(legacy.len() > 5_000_000);
+    assert!(
+        frame.len() < 1_000_000,
+        "The 500-directory frame has {} bytes.",
+        frame.len()
+    );
+    assert_eq!(Manifest::decode(&frame)?, snapshot);
+    assert!(matches!(
+        Manifest::decode(&legacy),
+        Err(super::super::ReplayCodecError::IncompatibleVersion)
+    ));
+    Ok(())
+}
+
+#[test]
+fn configure_replaces_a_legacy_frame_after_running_the_listfile() -> TestResult {
+    let fixture = Fixture::new()?;
+    fixture.script("CMakeLists.txt", b"set(A 1)\n")?;
+    let initial = fixture
+        .run(&mut fixture.interp(), None)
+        .ok_or("Missing initial manifest.")?;
+    let snapshot = Manifest::decode(&initial)?;
+    let legacy =
+        ConfigureSnapshot::from_region(snapshot.region, LegacyRegions(&snapshot.model)).encode()?;
+    let mut rerun = fixture.interp();
+    let replacement = fixture
+        .run(&mut rerun, Some(&legacy))
+        .ok_or("Missing replacement manifest.")?;
+    assert_eq!(rerun.replay_hits(), 0);
+    assert_eq!(rerun.cx().var(b"A"), Some("1".into()));
+    let mut warm = fixture.interp();
+    fixture.run(&mut warm, Some(&replacement));
+    assert_eq!(warm.replay_hits(), 1);
+    Ok(())
+}

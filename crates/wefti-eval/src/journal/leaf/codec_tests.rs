@@ -52,9 +52,13 @@ fn target() -> TargetRecord {
         name: b"lib".to_vec(),
         origin: origin(2),
         props: vec![
-            (b"OUTPUT_NAME".to_vec(), b"out\xff".to_vec()),
-            (b"EMPTY".to_vec(), Vec::new()),
-        ],
+            (
+                b"OUTPUT_NAME".as_slice().into(),
+                b"out\xff".as_slice().into(),
+            ),
+            (b"EMPTY".as_slice().into(), Default::default()),
+        ]
+        .into(),
         usage: usage(),
         sources: vec![value(b"a.c"), value("é.c".as_bytes())],
     }
@@ -95,7 +99,7 @@ fn leaf_records_round_trip() -> TestResult {
         installs: None,
         link_check: Some(origin(4)),
         directory_usage: Some(usage()),
-        used_cli: vec![b"CLI_VAR".to_vec(), b"\xff".to_vec()],
+        used_cli: vec![b"CLI_VAR".to_vec(), b"\xff".to_vec()].into(),
         sources: DirectorySources(b"Ra.c\0A/src/\xff.c\0".as_slice().into()),
     };
     let decoded = round_trip(&full)?;
@@ -109,7 +113,7 @@ fn leaf_records_round_trip() -> TestResult {
         installs: None,
         link_check: None,
         directory_usage: None,
-        used_cli: Vec::new(),
+        used_cli: Default::default(),
         sources: DirectorySources::default(),
     })?;
     Ok(())
@@ -143,4 +147,64 @@ fn usage_digest_covers_values_links_and_scopes() {
         ("COMPILE_OPTIONS".into(), Vec::new()),
     ];
     assert_ne!(base.digest(), changed_origin.digest());
+}
+
+pub(in crate::journal) fn snapshot_state(index: usize, bin: &Path, source: &Path) -> LocalState {
+    let backtrace = Backtrace::default()
+        .push(Frame {
+            file: source
+                .join("CMakeLists.txt")
+                .as_os_str()
+                .as_encoded_bytes()
+                .into(),
+            line: 3,
+            name: Some(b"add_library".as_slice().into()),
+            kind: FrameKind::Command,
+        })
+        .push(Frame {
+            file: b"/work/source/CMakeLists.txt".as_slice().into(),
+            line: 4,
+            name: Some(b"add_subdirectory".as_slice().into()),
+            kind: FrameKind::Command,
+        });
+    let target_origin = PropertyOrigin::new(bin.into(), &backtrace);
+    let mut props: Vec<_> = (0..35)
+        .map(|key| {
+            (
+                format!("TARGET_PROPERTY_{key:02}").as_bytes().into(),
+                b"DEFAULT".as_slice().into(),
+            )
+        })
+        .collect();
+    props.push((
+        b"OUTPUT_NAME".as_slice().into(),
+        format!("out{index:04}").as_bytes().into(),
+    ));
+    let name = format!("test_{index:04}").into_bytes();
+    LocalState {
+        variable_inputs: Some((0, JournalDigest::hash(b"inputs"))),
+        targets: vec![TargetRecord {
+            name: name.clone(),
+            origin: target_origin.clone(),
+            props: props.into(),
+            usage: Usage {
+                fields: vec![(
+                    "COMPILE_DEFINITIONS".into(),
+                    vec![Value(b"DEF=\xff".to_vec(), target_origin.clone()); 6],
+                )],
+                links: Some(Vec::new()),
+                interface_links: None,
+            },
+            sources: vec![Value(b"file.c".to_vec(), target_origin.clone())],
+        }],
+        aliases: vec![(format!("alias{index:04}").into_bytes(), name)],
+        tests: vec![test_record(Some(b"/work/build".to_vec()))],
+        installs: None,
+        link_check: Some(target_origin),
+        directory_usage: Some(usage()),
+        used_cli: (0..203)
+            .map(|name| format!("CMAKE_INITIALIZER_PROPERTY_{name:03}").into_bytes())
+            .collect(),
+        sources: DirectorySources(b"Rfile.c\0".as_slice().into()),
+    }
 }

@@ -8,8 +8,9 @@ use wefti_json::{FromJson, Value};
 use wefti_model::{CacheEntry, CacheType, PropertyMap};
 
 use super::{from_bytes, from_path, round_trip};
+use crate::journal::binary::{Reader, Wire, Writer};
 use crate::journal::frame::{EncodeJson, MAX_FRAME_BYTES, encoded_size, write_json, write_with};
-use crate::journal::region::RegionPayload;
+use crate::journal::region::{CallScope, RegionPayload};
 use crate::journal::{
     CacheValue, ConfigureSnapshot, EntryContext, JournalDigest, JournalEffect, JournalFileStat,
     JournalInput, JournalStamp, OpaqueOperation, OpaqueReason, PropertyEdit, PropertyKey,
@@ -101,8 +102,16 @@ fn context() -> EntryContext {
     }
 }
 
-fn same<T: EncodeJson + FromJson + PartialEq + std::fmt::Debug>(value: T) -> TestResult {
+fn same<T: EncodeJson + FromJson + Wire + PartialEq + std::fmt::Debug>(value: T) -> TestResult {
     assert_eq!(round_trip(&value)?, value);
+    let mut output = Writer::default();
+    let _calls = CallScope::encode();
+    value.write(&mut output)?;
+    let bytes = output.finish();
+    let mut input = Reader::new(&bytes);
+    let _calls = CallScope::decode();
+    assert_eq!(T::read(&mut input)?, value);
+    input.finish()?;
     Ok(())
 }
 
@@ -414,7 +423,7 @@ fn snapshot_round_trips_with_unit_model() -> TestResult {
         state.finish(region_key(RegionKind::Configure), context()),
         (),
     )?;
-    same(snapshot.clone())?;
+    assert_eq!(round_trip(&snapshot)?, snapshot);
     assert_eq!(
         ConfigureSnapshot::<()>::decode(&snapshot.encode()?)?,
         snapshot

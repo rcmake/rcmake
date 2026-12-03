@@ -481,3 +481,104 @@ fn snapshot_encode_enforces_budget_and_utf8_on_public_models()
     );
     Ok(())
 }
+
+#[test]
+fn binary_frames_reject_corruption_and_bad_payload_counts() -> Result<(), Box<dyn std::error::Error>>
+{
+    type Manifest = ConfigureSnapshot<Regions>;
+
+    let (_, key, context) = fixture(RegionKind::Configure);
+    let snapshot = Manifest::new(
+        RegionState::default().finish(key, context),
+        Regions::default(),
+    )?;
+    let frame = snapshot.encode()?;
+    for offset in 0..frame.len() {
+        let truncated = frame.get(..offset).ok_or("Invalid test offset.")?;
+        assert!(Manifest::decode(truncated).is_err());
+    }
+    let mut corrupt = frame;
+    *corrupt.get_mut(FRAME_HEADER).ok_or("Missing payload.")? ^= 1;
+    assert!(matches!(
+        Manifest::decode(&corrupt),
+        Err(ReplayCodecError::Frame)
+    ));
+
+    let without_regions = |version| -> Result<Writer<'_>, ReplayCodecError> {
+        let mut output = Writer::new(start_frame(version));
+        snapshot.region.write(&mut output)?;
+        Ok(output)
+    };
+    let unknown = finish_frame(without_regions(127)?.finish())?;
+    assert!(matches!(
+        Manifest::decode(&unknown),
+        Err(ReplayCodecError::IncompatibleVersion)
+    ));
+
+    for count in [4097, u64::MAX] {
+        let mut output = without_regions(BINARY_VERSION)?;
+        output.tag(0)?; // No root local state.
+        output.varint(count)?; // Too many nested regions.
+        let mut invalid = output.finish();
+        invalid.extend([0; 4097]);
+        let invalid = finish_frame(invalid)?;
+        assert!(matches!(
+            Manifest::decode(&invalid),
+            Err(ReplayCodecError::Payload)
+        ));
+    }
+
+    let mut output = Writer::new(start_frame(BINARY_VERSION));
+    output.varint(1)?; // The first path ID must be zero.
+    let forward_reference = finish_frame(output.finish())?;
+    assert!(matches!(
+        Manifest::decode(&forward_reference),
+        Err(ReplayCodecError::Payload)
+    ));
+    Ok(())
+}
+
+#[test]
+fn binary_frames_keep_backtrace_sharing_and_distinct_equal_frames()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_, key, context) = fixture(RegionKind::Configure);
+    let frame = Frame {
+        file: b"/src/CMakeLists.txt".as_slice().into(),
+        line: 2,
+        name: Some(b"set_property".as_slice().into()),
+        kind: FrameKind::Command,
+    };
+    let shared = Backtrace::default().push(frame.clone());
+    let distinct = Backtrace::default().push(frame);
+    let mut state = RegionState::default();
+    for trace in [&shared, &shared, &distinct] {
+        state.record_effect(JournalEffect::Property {
+            key: PropertyKey {
+                owner: PropertyOwner::Global,
+                name: b"NAME".to_vec(),
+            },
+            edit: PropertyEdit::Set(Some(b"VALUE".to_vec())),
+            origin: PropertyOrigin::new(key.binary_dir.clone(), trace),
+        });
+    }
+    let snapshot = ConfigureSnapshot::new(state.finish(key, context), Regions::default())?;
+    let decoded = ConfigureSnapshot::<Regions>::decode(&snapshot.encode()?)?;
+    assert_eq!(decoded, snapshot);
+    let RegionPayload::Complete { effects, .. } = decoded.region.payload else {
+        return Err("Missing effects.".into());
+    };
+    let traces: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            JournalEffect::Property { origin, .. } => Some(origin.backtrace()),
+            _ => None,
+        })
+        .collect();
+    let [first, second, third] = traces.as_slice() else {
+        return Err("Expected three origins.".into());
+    };
+    let id = |trace: &Backtrace| trace.frame_nodes().next().map(|(id, _)| id);
+    assert_eq!(id(first), id(second));
+    assert_ne!(id(first), id(third));
+    Ok(())
+}

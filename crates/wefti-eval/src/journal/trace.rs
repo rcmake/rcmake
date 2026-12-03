@@ -1282,3 +1282,45 @@ mod tests {
         Ok(())
     }
 }
+
+mod binary_codec {
+    use super::*;
+    use crate::journal::binary::{wire_enum, wire_struct};
+
+    wire_struct!(JournalFileStat {
+        kind,
+        len,
+        mtime_secs,
+        mtime_nanos,
+        mode,
+        dev,
+        ino
+    });
+    wire_struct!(TargetKey { binary_dir, name });
+    wire_struct!(PropertyKey { owner, name });
+
+    wire_enum!(JournalStamp {
+        0 => FileStat { path, stat, digest },
+        1 => FileHash { path, digest },
+        2 => DirEntries { path, digest },
+        3 => Missing { path },
+        4 => Link { path, target },
+        5 => Canonical { path, target },
+        6 => Metadata { path, follow, stat },
+        7 => EnvVar { name, digest },
+        8 => NegativeLookup { root, relative, deepest, listing },
+    });
+    wire_enum!(VariableScope { 0 => Current, 1 => Parent });
+    wire_enum!(PropertyOwner { 0 => Global, 1 => Directory(path), 2 => Target(key) });
+    wire_enum!(StateKey {
+        0 => Variable { scope, name },
+        1 => EffectiveVariable(name),
+        2 => Cache(name),
+        3 => Property(key),
+        4 => Policy(id),
+        5 => Target(key),
+        6 => Command(name),
+        7 => Probe(digest),
+    });
+    wire_enum!(JournalInput { 0 => Host(stamp), 1 => State { key, value } });
+}

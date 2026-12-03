@@ -13,6 +13,7 @@ use wefti_model::{
 };
 use wefti_syntax::{ArgKind, Argument};
 
+use super::binary::{Properties, Strings};
 use super::codec;
 use super::frame::{EncodeError, EncodeJson, JsonSink};
 use super::trace::JournalHasher;
@@ -20,7 +21,7 @@ use super::{JournalDigest, JournalEffect, PropertyOrigin, VariableScope};
 use crate::{Interp, Registry, code::Code};
 
 #[cfg(test)]
-mod codec_tests;
+pub(super) mod codec_tests;
 mod install;
 pub(crate) mod shape;
 
@@ -373,6 +374,7 @@ fn plain_target(name: &[u8]) -> bool {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 pub(super) struct LocalState {
     pub(super) variable_inputs: Option<(usize, JournalDigest)>,
     targets: Vec<TargetRecord>,
@@ -381,7 +383,7 @@ pub(super) struct LocalState {
     installs: Option<install::Installs>,
     link_check: Option<PropertyOrigin>,
     directory_usage: Option<Usage>,
-    used_cli: Vec<Vec<u8>>,
+    used_cli: Strings,
     /// Source registrations that the listfile added to its directory.
     sources: DirectorySources,
 }
@@ -607,7 +609,7 @@ impl LocalState {
         if let Some(usage) = usage {
             interp.project.dir_mut(dir).usage = usage;
         }
-        for name in &self.used_cli {
+        for name in self.used_cli.iter() {
             interp.record_variable_access(name);
         }
         true
@@ -615,6 +617,7 @@ impl LocalState {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 struct TestRecord {
     name: Vec<u8>,
     origin: PropertyOrigin,
@@ -677,10 +680,11 @@ impl TestRecord {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 struct TargetRecord {
     name: Vec<u8>,
     origin: PropertyOrigin,
-    props: Vec<(Vec<u8>, Vec<u8>)>,
+    props: Properties,
     usage: Usage,
     sources: Vec<Value>,
 }
@@ -704,7 +708,12 @@ impl TargetRecord {
             .props
             .names()
             .into_iter()
-            .filter_map(|name| Some((name.to_vec(), target.props.get(&name)?.to_vec())))
+            .filter_map(|name| {
+                Some((
+                    name.as_slice().into(),
+                    target.props.get(&name)?.as_slice().into(),
+                ))
+            })
             .collect();
         Some(Self {
             name: target.name.to_vec(),
@@ -735,11 +744,11 @@ impl TargetRecord {
             policies,
         );
         let mut props = PropertyMap::default();
-        for (key, value) in &self.props {
+        for (key, value) in self.props.iter() {
             if props.get(key).is_some() {
                 return None;
             }
-            props.set(key.as_slice().into(), value.as_slice().into());
+            props.set(key.as_ref().into(), value.as_ref().into());
         }
         target.props = props;
         target.usage = self.usage.restore(bin, dir)?;
@@ -749,6 +758,7 @@ impl TargetRecord {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 pub(super) struct Usage {
     fields: Vec<(String, Vec<Value>)>,
     links: Option<Vec<Link>>,
@@ -810,6 +820,7 @@ impl Usage {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 struct Link(Value, Option<u8>);
 
 fn capture_links(items: Option<&[LinkItem]>, bin: &Path, dir: DirId) -> Option<Option<Vec<Link>>> {
@@ -870,6 +881,7 @@ fn restore_links(items: Option<&[Link]>, bin: &Path, dir: DirId) -> Option<Optio
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 struct Value(Vec<u8>, PropertyOrigin);
 
 impl Value {
@@ -955,7 +967,7 @@ impl FromJson for LocalState {
             installs: req(obj, "installs")?,
             link_check: req(obj, "link_check")?,
             directory_usage: req(obj, "directory_usage")?,
-            used_cli: codec::field(obj, "used_cli", codec::from_bytes_list)?,
+            used_cli: codec::field(obj, "used_cli", codec::from_bytes_list)?.into(),
             sources: DirectorySources(codec::field(obj, "sources", codec::from_bytes)?.into()),
         })
     }
@@ -1012,7 +1024,11 @@ impl EncodeJson for TargetRecord {
         sink.object(|obj| {
             obj.field("name", |s| s.bytes(&self.name))?;
             obj.field("origin", |s| self.origin.encode(s))?;
-            obj.field("props", |s| s.byte_pairs(&self.props))?;
+            obj.field("props", |s| {
+                s.array(&self.props, |s, (name, value)| {
+                    s.pair(|s| s.bytes(name), |s| s.bytes(value))
+                })
+            })?;
             obj.field("sources", |s| self.sources.encode(s))?;
             obj.field("usage", |s| self.usage.encode(s))
         })
@@ -1025,7 +1041,10 @@ impl FromJson for TargetRecord {
         Ok(Self {
             name: codec::field(obj, "name", codec::from_bytes)?,
             origin: req(obj, "origin")?,
-            props: codec::field(obj, "props", codec::from_byte_pairs)?,
+            props: codec::field(obj, "props", codec::from_byte_pairs)?
+                .into_iter()
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect(),
             usage: req(obj, "usage")?,
             sources: req(obj, "sources")?,
         })
@@ -1088,5 +1107,96 @@ impl FromJson for Value {
             codec::from_bytes(text)?,
             PropertyOrigin::from_json(origin)?,
         ))
+    }
+}
+
+mod binary_codec {
+    use super::*;
+    use crate::journal::binary::{Reader, Result, Wire, Writer, wire_struct};
+
+    wire_struct!(TestRecord {
+        name,
+        origin,
+        command,
+        configurations,
+        working_directory,
+        command_expand_lists,
+        old_style,
+        build_depends,
+    });
+    wire_struct!(Usage {
+        fields,
+        links,
+        interface_links
+    });
+
+    impl Wire for LocalState {
+        fn write<'a>(&'a self, out: &mut Writer<'a>) -> Result<()> {
+            self.variable_inputs.write(out)?;
+            self.targets.write(out)?;
+            self.aliases.write(out)?;
+            self.tests.write(out)?;
+            self.installs.write(out)?;
+            self.link_check.write(out)?;
+            self.directory_usage.write(out)?;
+            out.cli_set(&self.used_cli)?;
+            self.sources.0.write(out)
+        }
+
+        fn read(input: &mut Reader<'_>) -> Result<Self> {
+            Ok(Self {
+                variable_inputs: Wire::read(input)?,
+                targets: Wire::read(input)?,
+                aliases: Wire::read(input)?,
+                tests: Wire::read(input)?,
+                installs: Wire::read(input)?,
+                link_check: Wire::read(input)?,
+                directory_usage: Wire::read(input)?,
+                used_cli: input.cli_set()?,
+                sources: DirectorySources(Wire::read(input)?),
+            })
+        }
+    }
+
+    impl Wire for TargetRecord {
+        fn write<'a>(&'a self, out: &mut Writer<'a>) -> Result<()> {
+            self.name.write(out)?;
+            self.origin.write(out)?;
+            out.properties(&self.props)?;
+            self.usage.write(out)?;
+            self.sources.write(out)
+        }
+
+        fn read(input: &mut Reader<'_>) -> Result<Self> {
+            Ok(Self {
+                name: Wire::read(input)?,
+                origin: Wire::read(input)?,
+                props: input.properties()?,
+                usage: Wire::read(input)?,
+                sources: Wire::read(input)?,
+            })
+        }
+    }
+
+    impl Wire for Link {
+        fn write<'a>(&'a self, out: &mut Writer<'a>) -> Result<()> {
+            self.0.write(out)?;
+            self.1.write(out)
+        }
+
+        fn read(input: &mut Reader<'_>) -> Result<Self> {
+            Ok(Self(Wire::read(input)?, Wire::read(input)?))
+        }
+    }
+
+    impl Wire for Value {
+        fn write<'a>(&'a self, out: &mut Writer<'a>) -> Result<()> {
+            self.0.write(out)?;
+            self.1.write(out)
+        }
+
+        fn read(input: &mut Reader<'_>) -> Result<Self> {
+            Ok(Self(Wire::read(input)?, Wire::read(input)?))
+        }
     }
 }

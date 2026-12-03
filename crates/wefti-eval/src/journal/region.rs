@@ -159,7 +159,7 @@ impl CacheValue {
 pub struct PropertyOrigin {
     /// Absolute binary directory of the caller.
     pub binary_dir: PathBuf,
-    frames: Vec<RecordedFrame>,
+    frames: Arc<[RecordedFrame]>,
     calls: CallIds,
 }
 
@@ -182,7 +182,7 @@ type RestoreTable = Mutex<HashMap<u64, Backtrace>>;
 #[derive(Clone, Default)]
 struct CallIds {
     /// One identity per frame, in frame order. Empty when unknown.
-    ids: Vec<u64>,
+    ids: Arc<[u64]>,
     /// Frames already restored from the same manifest.
     table: Option<Arc<RestoreTable>>,
 }
@@ -295,15 +295,15 @@ impl CallIds {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct RecordedFrame {
-    file: Vec<u8>,
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct RecordedFrame {
+    file: Arc<[u8]>,
     line: u32,
-    name: Option<Vec<u8>>,
+    name: Option<Arc<[u8]>>,
     kind: RecordedFrameKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum RecordedFrameKind {
     Command,
     Deferred,
@@ -324,13 +324,13 @@ impl PropertyOrigin {
     /// Capture the caller directory and its current backtrace.
     #[must_use]
     pub fn new(binary_dir: PathBuf, backtrace: &Backtrace) -> Self {
-        let (ids, frames) = backtrace
+        let (ids, frames): (Vec<_>, Vec<_>) = backtrace
             .frame_nodes()
             .map(|(id, frame)| {
                 let frame = RecordedFrame {
-                    file: frame.file.to_vec(),
+                    file: frame.file.clone(),
                     line: frame.line,
-                    name: frame.name.as_deref().map(<[u8]>::to_vec),
+                    name: frame.name.clone(),
                     kind: match frame.kind {
                         FrameKind::Command => RecordedFrameKind::Command,
                         FrameKind::Deferred => RecordedFrameKind::Deferred,
@@ -342,8 +342,11 @@ impl PropertyOrigin {
             .unzip();
         Self {
             binary_dir,
-            frames,
-            calls: CallIds { ids, table: None },
+            frames: frames.into(),
+            calls: CallIds {
+                ids: ids.into(),
+                table: None,
+            },
         }
     }
 
@@ -355,7 +358,7 @@ impl PropertyOrigin {
     pub(super) fn digest(&self) -> JournalDigest {
         let mut hasher = JournalHasher::new(b"property-origin");
         hasher.field(1, self.binary_dir.as_os_str().as_encoded_bytes());
-        for frame in &self.frames {
+        for frame in self.frames.iter() {
             hasher.field(2, &frame.file);
             hasher.field(3, &frame.line.to_le_bytes());
             if let Some(name) = &frame.name {
@@ -436,9 +439,9 @@ impl PropertyOrigin {
 impl RecordedFrame {
     fn to_frame(&self) -> Frame {
         Frame {
-            file: self.file.as_slice().into(),
+            file: self.file.clone(),
             line: self.line,
-            name: self.name.as_deref().map(Into::into),
+            name: self.name.clone(),
             kind: match self.kind {
                 RecordedFrameKind::Command => FrameKind::Command,
                 RecordedFrameKind::Deferred => FrameKind::Deferred,
@@ -862,7 +865,9 @@ impl EncodeJson for PropertyOrigin {
         sink.object(|obj| {
             obj.field("binary_dir", |s| s.path(&self.binary_dir))?;
             obj.field("calls", |s| self.calls.ordinals().encode(s))?;
-            obj.field("frames", |s| self.frames.encode(s))
+            obj.field("frames", |s| {
+                s.array(&self.frames, |s, frame| frame.encode(s))
+            })
         })
     }
 }
@@ -877,7 +882,7 @@ impl FromJson for PropertyOrigin {
         }
         Ok(Self {
             binary_dir: field(obj, "binary_dir", codec::from_path)?,
-            frames,
+            frames: frames.into(),
             calls: CallIds::decoded(calls),
         })
     }
@@ -904,9 +909,9 @@ impl FromJson for RecordedFrame {
             name => Err(unknown_variant(name)),
         })?;
         Ok(Self {
-            file: field(obj, "file", codec::from_bytes)?,
+            file: field(obj, "file", codec::from_bytes)?.into(),
             line: req(obj, "line")?,
-            name: field(obj, "name", codec::from_opt_bytes)?,
+            name: field(obj, "name", codec::from_opt_bytes)?.map(Into::into),
             kind,
         })
     }
@@ -1198,4 +1203,180 @@ mod call_tests {
         }
         Ok(())
     }
+}
+
+/// An origin's identity includes call IDs. Equal frame text can come from
+/// different calls and must retain distinct backtrace nodes after replay.
+#[derive(PartialEq, Eq, Hash)]
+pub(super) struct OriginKey<'a> {
+    binary_dir: &'a std::ffi::OsStr,
+    frames: &'a [RecordedFrame],
+    calls: &'a [u64],
+}
+
+mod binary_codec {
+    use super::*;
+    use crate::journal::ReplayCodecError::Payload;
+    use crate::journal::binary::{Reader, Result, Wire, Writer, intern, wire_enum, wire_struct};
+
+    wire_struct!(RegionKey {
+        binary_dir,
+        source_dir,
+        kind
+    });
+    wire_struct!(EntryContext {
+        wefti,
+        policies,
+        diag,
+        flags,
+        log_level
+    });
+    wire_struct!(OpaqueOperation {
+        reason,
+        command,
+        file,
+        line
+    });
+    wire_struct!(CacheValue {
+        value,
+        ty,
+        help,
+        advanced,
+        props
+    });
+    wire_struct!(RegionRecord {
+        key,
+        context,
+        payload
+    });
+    wire_enum!(RegionKind {
+        0 => Configure,
+        1 => Subdirectory,
+        2 => Include { file },
+        3 => Bootstrap { language },
+    });
+    wire_enum!(OpaqueReason {
+        0 => UnclassifiedCommand,
+        1 => ExecuteProcess,
+        2 => RandomOrTimestamp,
+        3 => ExternalMutation,
+        4 => LimitExceeded,
+    });
+    wire_enum!(RecordedFrameKind { 0 => Command, 1 => Deferred, 2 => ModuleInclude });
+    wire_enum!(PropertyEdit { 0 => Set(value), 1 => AppendList(value), 2 => AppendString(value) });
+    wire_enum!(JournalEffect {
+        0 => SetVar { scope, name, value },
+        1 => SetCache { name, entry },
+        2 => Property { key, edit, origin },
+    });
+
+    impl Wire for RegionPayload {
+        fn write<'a>(&'a self, out: &mut Writer<'a>) -> Result<()> {
+            match self {
+                Self::Complete { inputs, effects } => {
+                    out.tag(0)?;
+                    out.list(inputs, MAX_INPUTS)?;
+                    out.list(effects, MAX_EFFECTS)
+                }
+                Self::Opaque(operation) => {
+                    out.tag(1)?;
+                    operation.write(out)
+                }
+            }
+        }
+
+        fn read(input: &mut Reader<'_>) -> Result<Self> {
+            match u8::read(input)? {
+                0 => Ok(Self::Complete {
+                    inputs: input.list(MAX_INPUTS)?,
+                    effects: input.list(MAX_EFFECTS)?,
+                }),
+                1 => Ok(Self::Opaque(Wire::read(input)?)),
+                _ => Err(Payload),
+            }
+        }
+    }
+
+    impl Wire for PropertyOrigin {
+        fn write<'a>(&'a self, out: &mut Writer<'a>) -> Result<()> {
+            let key = OriginKey {
+                binary_dir: self.binary_dir.as_os_str(),
+                frames: &self.frames,
+                calls: &self.calls.ids,
+            };
+            let (id, new) = intern(&mut out.origins, key)?;
+            out.varint(u64::from(id))?;
+            out.charge(self.binary_dir.as_os_str().len())?;
+            if new {
+                out.charge(size_of::<Self>())?;
+                self.binary_dir.write(out)?;
+                out.list(&self.frames, MAX_BACKTRACE_FRAMES)?;
+                for ordinal in self.calls.ordinals() {
+                    out.varint(ordinal)?;
+                }
+                out.charge(self.frames.len().saturating_mul(size_of::<u64>()))?;
+            }
+            Ok(())
+        }
+
+        fn read(input: &mut Reader<'_>) -> Result<Self> {
+            if let Some(id) = input.reference(input.origins.len())? {
+                let origin = input.origins.get(id).ok_or(Payload)?;
+                input.charge(origin.binary_dir.as_os_str().len())?;
+                return input.origins.get(id).cloned().ok_or(Payload);
+            }
+            input.charge(size_of::<Self>())?;
+            let binary_dir = PathBuf::read(input)?;
+            let frames = input.list(MAX_BACKTRACE_FRAMES)?;
+            input.charge(frames.len().saturating_mul(size_of::<u64>()))?;
+            let calls: Vec<_> = (0..frames.len())
+                .map(|_| match u64::read(input)? {
+                    ordinal if ordinal != 0 && ordinal < DECODED_CALL => Ok(ordinal),
+                    _ => Err(Payload),
+                })
+                .collect::<Result<_>>()?;
+            let origin = Self {
+                binary_dir,
+                frames: frames.into(),
+                calls: CallIds::decoded(calls),
+            };
+            input.charge(origin.binary_dir.as_os_str().len())?;
+            input.origins.push(origin.clone());
+            Ok(origin)
+        }
+    }
+
+    impl Wire for RecordedFrame {
+        fn write<'a>(&'a self, out: &mut Writer<'a>) -> Result<()> {
+            let (id, new) = intern(&mut out.frames, self)?;
+            out.varint(u64::from(id))?;
+            if new {
+                out.charge(size_of::<Self>())?;
+                self.file.write(out)?;
+                self.line.write(out)?;
+                self.name.write(out)?;
+                self.kind.write(out)?;
+            }
+            Ok(())
+        }
+
+        fn read(input: &mut Reader<'_>) -> Result<Self> {
+            if let Some(id) = input.reference(input.frames.len())? {
+                return input.frames.get(id).cloned().ok_or(Payload);
+            }
+            input.charge(size_of::<Self>())?;
+            let frame = Self {
+                file: Wire::read(input)?,
+                line: Wire::read(input)?,
+                name: Wire::read(input)?,
+                kind: Wire::read(input)?,
+            };
+            input.frames.push(frame.clone());
+            Ok(frame)
+        }
+    }
+
+    // The evaluator has a lower default call-depth limit. Leave room for
+    // callers with custom limits while bounding allocation and restore work.
+    const MAX_BACKTRACE_FRAMES: usize = 4096;
 }

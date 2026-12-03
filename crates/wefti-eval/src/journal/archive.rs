@@ -237,7 +237,7 @@ pub(crate) fn varint_len(value: u64) -> usize {
     bits.div_ceil(7).max(1)
 }
 
-fn write_varint(out: &mut Vec<u8>, mut value: u64) {
+pub(super) fn write_varint(out: &mut Vec<u8>, mut value: u64) {
     loop {
         let byte = (value & 0x7f) as u8;
         value >>= 7;
@@ -247,6 +247,23 @@ fn write_varint(out: &mut Vec<u8>, mut value: u64) {
         }
         out.push(byte | 0x80);
     }
+}
+
+/// Read an unsigned LEB128 varint. Reject overlong and overflowing encodings.
+pub(super) fn read_varint(mut next: impl FnMut() -> Option<u8>) -> Option<u64> {
+    let mut value = 0_u64;
+    for shift in (0..64).step_by(7) {
+        let byte = next()?;
+        let low = u64::from(byte & 0x7f);
+        if shift == 63 && low > 1 {
+            return None;
+        }
+        value |= low << shift;
+        if byte & 0x80 == 0 {
+            return (byte != 0 || shift == 0).then_some(value);
+        }
+    }
+    None
 }
 
 /// Reader of one unit archive.
@@ -365,22 +382,7 @@ impl<'a> Reader<'a> {
 
     /// Read an unsigned LEB128 varint. Reject overlong and overflowing encodings.
     pub(crate) fn varint(&mut self) -> Result<u64, ArchiveError> {
-        let mut value = 0_u64;
-        for shift in (0..64).step_by(7) {
-            let byte = self.u8()?;
-            let low = u64::from(byte & 0x7f);
-            if shift == 63 && low > 1 {
-                return Err(ArchiveError::Malformed);
-            }
-            value |= low << shift;
-            if byte & 0x80 == 0 {
-                if byte == 0 && shift > 0 {
-                    return Err(ArchiveError::Malformed);
-                }
-                return Ok(value);
-            }
-        }
-        Err(ArchiveError::Malformed)
+        read_varint(|| self.u8().ok()).ok_or(ArchiveError::Malformed)
     }
 
     /// Read a varint that fits in `u32`.

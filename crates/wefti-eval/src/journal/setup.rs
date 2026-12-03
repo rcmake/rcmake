@@ -1713,3 +1713,49 @@ fn read_sidecar(host: &dyn Host, path: &Path) -> Option<Vec<Vec<DomainKeys>>> {
 #[cfg(test)]
 #[path = "setup_tests.rs"]
 mod tests;
+
+mod binary_codec {
+    use super::*;
+    use crate::journal::ReplayCodecError::Payload;
+    use crate::journal::binary::{Reader, Result, Wire, Writer, wire_enum, wire_struct};
+
+    wire_enum!(CheckpointKind { 0 => Full, 1 => Delta });
+    wire_struct!(Checkpoint { kind, domains });
+
+    impl Wire for SetupRecord {
+        fn write<'a>(&'a self, out: &mut Writer<'a>) -> Result<()> {
+            if self.checkpoints.len() != self.determined.len()
+                || self.env.iter().any(|(name, _)| name.len() > MAX_ENV_NAME)
+            {
+                return Err(Payload);
+            }
+            self.inputs.write(out)?;
+            out.list(&self.cache, MAX_LEDGER)?;
+            self.checkpoints.write(out)?;
+            self.determined.write(out)?;
+            out.list(&self.env, MAX_LEDGER)?;
+            self.sources.write(out)?;
+            self.edits.write(out)?;
+            out.list(&self.cache_final, MAX_LEDGER)
+        }
+
+        fn read(input: &mut Reader<'_>) -> Result<Self> {
+            let record = Self {
+                inputs: Wire::read(input)?,
+                cache: input.list(MAX_LEDGER)?,
+                checkpoints: Wire::read(input)?,
+                determined: Wire::read(input)?,
+                env: input.list(MAX_LEDGER)?,
+                sources: Wire::read(input)?,
+                edits: Wire::read(input)?,
+                cache_final: input.list(MAX_LEDGER)?,
+            };
+            if record.checkpoints.len() != record.determined.len()
+                || record.env.iter().any(|(name, _)| name.len() > MAX_ENV_NAME)
+            {
+                return Err(Payload);
+            }
+            Ok(record)
+        }
+    }
+}

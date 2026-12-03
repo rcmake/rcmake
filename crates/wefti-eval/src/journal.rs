@@ -9,6 +9,8 @@ mod activate;
 #[cfg(feature = "replay")]
 mod archive;
 #[cfg(feature = "replay")]
+mod binary;
+#[cfg(feature = "replay")]
 mod codec;
 #[cfg(feature = "replay")]
 mod effects;

@@ -5,11 +5,13 @@ use wefti_model::{ExportSet, InstallKind, InstallOptions, InstallRule, ProjectMo
 use super::*;
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 pub(super) struct Installs {
     rules: Vec<Rule>,
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 struct Rule {
     targets: Vec<Vec<u8>>,
     export: Option<Vec<u8>>,
@@ -19,6 +21,7 @@ struct Rule {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 struct Property {
     field: Vec<u8>,
     target: Option<Vec<u8>>,
@@ -26,6 +29,7 @@ struct Property {
 }
 
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug, Eq, PartialEq))]
 struct Options {
     destination: Option<Vec<u8>>,
     component: Option<Vec<u8>>,
@@ -489,4 +493,36 @@ mod tests {
         round_trip(&Installs { rules: Vec::new() })?;
         Ok(())
     }
+}
+
+mod binary_codec {
+    use super::*;
+    use crate::journal::binary::wire_struct;
+
+    wire_struct!(Installs { rules });
+    wire_struct!(Rule {
+        targets,
+        export,
+        origin,
+        options,
+        properties
+    });
+    wire_struct!(Property {
+        field,
+        target,
+        value
+    });
+    wire_struct!(Options {
+        destination,
+        component,
+        permissions,
+        configurations,
+        optional,
+        exclude_from_all,
+        rename,
+        includes_destination,
+        build_depends,
+        all_components,
+        export_package_dependencies,
+    });
 }

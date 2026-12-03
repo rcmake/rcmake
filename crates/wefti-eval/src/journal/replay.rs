@@ -8,6 +8,8 @@ use wefti_model::{AppendMode, DirId, ModelError, ProjectModel, PropOrigin, PropS
 
 use crate::Cx;
 
+use super::activate::Regions;
+use super::binary::{Reader, Wire, Writer};
 use super::codec::fields;
 use super::frame::{EncodeError, EncodeJson, JsonSink, MAX_FRAME_BYTES, encoded_size, write_with};
 use super::region::{
@@ -28,8 +30,10 @@ pub struct ConfigureSnapshot<M = ()> {
     pub(super) model: M,
 }
 
-/// Version of the frame encoding. It also names the manifest file.
+/// Schema of the generic JSON snapshot codec.
 const FRAME_SCHEMA: &str = "configure.v1";
+const JSON_VERSION: u8 = 1;
+const BINARY_VERSION: u8 = 2;
 
 const READ_OPTIONS: ReadOptions = ReadOptions {
     allow_comments: false,
@@ -37,10 +41,11 @@ const READ_OPTIONS: ReadOptions = ReadOptions {
 };
 
 impl<M> ConfigureSnapshot<M> {
-    /// Version of the replay records. The frame encoding and its file name still use version 1.
+    /// Version of the replay records.
     pub const SCHEMA: &'static str = "configure.v6";
 
     /// File name for the manifest under `CMakeFiles/wefti`.
+    /// The frame header identifies the active format version.
     pub const FILE_NAME: &'static str = "configure.v1.bin";
 
     /// Create a manifest from a completed whole configure and its portable model.
@@ -67,58 +72,28 @@ impl<M> ConfigureSnapshot<M> {
 }
 
 impl<M: EncodeJson> ConfigureSnapshot<M> {
-    /// Encode this snapshot in a length-checked native-path frame.
+    /// Encode a snapshot with a caller-supplied model in a version 1 JSON frame.
     ///
     /// Streams the manifest directly within the 16 MiB payload budget without building an
     /// intermediate JSON value tree. Returns [`ReplayCodecError::Payload`] if the encoded
     /// payload exceeds the frame limit or contains a JSON string or object key with invalid
     /// UTF-8 bytes (encode arbitrary bytes as numeric arrays, such as `Vec<u8>`).
     pub fn encode(&self) -> Result<Vec<u8>, ReplayCodecError> {
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(FRAME_MAGIC);
-        bytes.push(PATH_ENCODING);
-        let length_field = bytes.len()..FRAME_HEADER;
-        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        let mut bytes = start_frame(JSON_VERSION);
         write_with(&mut bytes, MAX_FRAME_BYTES, |sink| {
             <Self as EncodeJson>::encode(self, sink)
         })
         .ok_or(ReplayCodecError::Payload)?;
-        let len = (bytes.len() - FRAME_HEADER) as u32;
-        bytes
-            .get_mut(length_field)
-            .ok_or(ReplayCodecError::Payload)?
-            .copy_from_slice(&len.to_le_bytes());
-        let checksum = JournalDigest::hash(&bytes);
-        bytes.extend_from_slice(checksum.as_bytes());
-        Ok(bytes)
+        finish_frame(bytes)
     }
 }
 
 impl<M: FromJson> ConfigureSnapshot<M> {
-    /// Decode a snapshot after checking the frame version, platform, and size.
+    /// Decode a snapshot with a caller-supplied model from a version 1 JSON frame.
     ///
     /// Limit host reads to the size returned by `frame_limit` before calling this method.
     pub fn decode(bytes: &[u8]) -> Result<Self, ReplayCodecError> {
-        if bytes.len() > Self::frame_limit() {
-            return Err(ReplayCodecError::Frame);
-        }
-        let (body, checksum) = bytes
-            .split_at_checked(bytes.len().saturating_sub(FRAME_CHECKSUM))
-            .ok_or(ReplayCodecError::Frame)?;
-        if JournalDigest::hash(body).as_bytes() != checksum {
-            return Err(ReplayCodecError::Frame);
-        }
-        let (_, len_and_payload) = body
-            .strip_prefix(FRAME_MAGIC)
-            .and_then(|bytes| bytes.split_first())
-            .filter(|(encoding, _)| **encoding == PATH_ENCODING)
-            .ok_or(ReplayCodecError::Frame)?;
-        let (len, payload) = len_and_payload
-            .split_first_chunk::<4>()
-            .ok_or(ReplayCodecError::Frame)?;
-        if payload.len() > MAX_FRAME_BYTES || u32::from_le_bytes(*len) as usize != payload.len() {
-            return Err(ReplayCodecError::Frame);
-        }
+        let payload = frame_payload(bytes, JSON_VERSION)?;
         let snapshot = parse(payload, &READ_OPTIONS)
             .ok()
             .and_then(|value| Self::from_json(&value).ok())
@@ -165,8 +140,32 @@ impl<M> ConfigureSnapshot<M> {
     }
 }
 
-const FRAME_MAGIC: &[u8] = b"WEFTI-CONFIGURE\0\x01";
-const FRAME_HEADER: usize = FRAME_MAGIC.len() + 5;
+impl ConfigureSnapshot<Regions> {
+    /// Encode the configure replay manifest as typed binary records.
+    pub(super) fn encode(&self) -> Result<Vec<u8>, ReplayCodecError> {
+        if self.schema != Self::SCHEMA {
+            return Err(ReplayCodecError::IncompatibleVersion);
+        }
+        let _calls = CallScope::encode();
+        let mut out = Writer::new(start_frame(BINARY_VERSION));
+        self.region.write(&mut out)?;
+        self.model.write(&mut out)?;
+        finish_frame(out.finish())
+    }
+
+    /// Validate the frame before decoding the typed replay records.
+    pub(super) fn decode(bytes: &[u8]) -> Result<Self, ReplayCodecError> {
+        let mut input = Reader::new(frame_payload(bytes, BINARY_VERSION)?);
+        let _calls = CallScope::decode();
+        let region = RegionRecord::read(&mut input)?;
+        let regions = Regions::read(&mut input)?;
+        input.finish()?;
+        Ok(Self::from_region(region, regions))
+    }
+}
+
+const FRAME_MAGIC: &[u8] = b"WEFTI-CONFIGURE\0";
+pub(super) const FRAME_HEADER: usize = FRAME_MAGIC.len() + 6;
 const FRAME_CHECKSUM: usize = 32;
 const PATH_ENCODING: u8 = if cfg!(windows) {
     1
@@ -176,12 +175,69 @@ const PATH_ENCODING: u8 = if cfg!(windows) {
     3
 };
 
+fn start_frame(version: u8) -> Vec<u8> {
+    let mut bytes = FRAME_MAGIC.to_vec();
+    bytes.extend([version, PATH_ENCODING]);
+    bytes.extend_from_slice(&0_u32.to_le_bytes());
+    bytes
+}
+
+fn finish_frame(mut bytes: Vec<u8>) -> Result<Vec<u8>, ReplayCodecError> {
+    let len = bytes
+        .len()
+        .checked_sub(FRAME_HEADER)
+        .ok_or(ReplayCodecError::Frame)?;
+    if len > MAX_FRAME_BYTES {
+        return Err(ReplayCodecError::Payload);
+    }
+    let len = u32::try_from(len).map_err(|_| ReplayCodecError::Payload)?;
+    bytes
+        .get_mut(FRAME_HEADER - 4..FRAME_HEADER)
+        .ok_or(ReplayCodecError::Frame)?
+        .copy_from_slice(&len.to_le_bytes());
+    let checksum = JournalDigest::hash(&bytes);
+    bytes.extend_from_slice(checksum.as_bytes());
+    Ok(bytes)
+}
+
+fn frame_payload(bytes: &[u8], version: u8) -> Result<&[u8], ReplayCodecError> {
+    if bytes.len() > ConfigureSnapshot::<()>::frame_limit() {
+        return Err(ReplayCodecError::Frame);
+    }
+    let (head, checksum) = bytes
+        .split_at_checked(bytes.len().saturating_sub(FRAME_CHECKSUM))
+        .ok_or(ReplayCodecError::Frame)?;
+    let (tags, body) = head
+        .strip_prefix(FRAME_MAGIC)
+        .and_then(|bytes| bytes.split_first_chunk::<2>())
+        .ok_or(ReplayCodecError::Frame)?;
+    let [actual_version, path_encoding] = *tags;
+    if actual_version != version {
+        return Err(ReplayCodecError::IncompatibleVersion);
+    }
+    if path_encoding != PATH_ENCODING {
+        return Err(ReplayCodecError::Frame);
+    }
+    let (len, payload) = body
+        .split_first_chunk::<4>()
+        .ok_or(ReplayCodecError::Frame)?;
+    if u32::from_le_bytes(*len) as usize != payload.len()
+        || JournalDigest::hash(head).as_bytes() != checksum
+    {
+        return Err(ReplayCodecError::Frame);
+    }
+    Ok(payload)
+}
+
 /// Failure to encode or decode a journal snapshot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ReplayCodecError {
-    /// Unsupported format or incorrect frame length.
+    /// Invalid frame header, length, platform, or checksum.
     #[error("Invalid configure journal frame.")]
     Frame,
+    /// The frame uses an unsupported encoding version.
+    #[error("Unsupported configure journal version.")]
+    IncompatibleVersion,
     /// The payload is invalid or exceeds its byte limit.
     #[error("Invalid or oversized configure journal payload.")]
     Payload,
