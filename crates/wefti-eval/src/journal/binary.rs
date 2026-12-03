@@ -40,6 +40,7 @@ pub(super) type Properties = Arc<[PropertyPair]>;
 struct PropertyTemplate<'a> {
     id: u32,
     props: &'a [PropertyPair],
+    bytes: usize,
 }
 
 #[derive(Default)]
@@ -59,8 +60,28 @@ pub(super) struct Reader<'a> {
     strings: Vec<&'a [u8]>,
     pub(super) origins: Vec<PropertyOrigin>,
     pub(super) frames: Vec<RecordedFrame>,
-    cli_sets: Vec<Strings>,
-    property_sets: Vec<Properties>,
+    cli_sets: Vec<(Strings, usize)>,
+    property_sets: Vec<(Properties, usize)>,
+}
+
+fn cli_set_bytes(names: &[Vec<u8>]) -> usize {
+    names
+        .len()
+        .saturating_mul(size_of::<Vec<u8>>())
+        .saturating_add(
+            names
+                .iter()
+                .fold(0_usize, |acc, name| acc.saturating_add(name.len())),
+        )
+}
+
+fn property_set_bytes(props: &[PropertyPair]) -> usize {
+    props
+        .len()
+        .saturating_mul(size_of::<PropertyPair>())
+        .saturating_add(props.iter().fold(0_usize, |acc, (name, value)| {
+            acc.saturating_add(name.len()).saturating_add(value.len())
+        }))
 }
 
 /// Assign IDs in insertion order. The wire format never depends on hash order.
@@ -160,6 +181,8 @@ impl<'a> Writer<'a> {
         if new {
             self.charge(size_of::<Strings>())?;
             self.list(names, MAX_ITEMS)?;
+        } else {
+            self.charge(cli_set_bytes(names))?;
         }
         Ok(())
     }
@@ -172,17 +195,16 @@ impl<'a> Writer<'a> {
         if let Some(&PropertyTemplate {
             id,
             props: template,
+            bytes,
         }) = self.property_sets.get(&names)
         {
             self.varint(u64::from(id))?;
+            self.charge(bytes)?;
             let changes = props.iter().zip(template).enumerate().filter_map(
                 |(index, ((_, value), (_, default)))| (value != default).then_some((index, value)),
             );
             let count = changes.clone().count();
             self.varint(count as u64)?;
-            if count != 0 {
-                self.charge(props.len().saturating_mul(size_of::<PropertyPair>()))?;
-            }
             for (index, value) in changes {
                 self.varint(index as u64)?;
                 value.write(self)?;
@@ -193,8 +215,9 @@ impl<'a> Writer<'a> {
         self.varint(u64::from(id))?;
         self.charge(size_of::<Properties>())?;
         self.list(props, MAX_ITEMS)?;
+        let bytes = property_set_bytes(props);
         self.property_sets
-            .insert(names, PropertyTemplate { id, props });
+            .insert(names, PropertyTemplate { id, props, bytes });
         Ok(())
     }
 }
@@ -280,11 +303,14 @@ impl<'a> Reader<'a> {
 
     pub(super) fn cli_set(&mut self) -> Result<Strings> {
         if let Some(id) = self.reference(self.cli_sets.len())? {
-            return self.cli_sets.get(id).cloned().ok_or(Payload);
+            let (names, bytes) = self.cli_sets.get(id).cloned().ok_or(Payload)?;
+            self.charge(bytes)?;
+            return Ok(names);
         }
         self.charge(size_of::<Strings>())?;
         let names: Strings = self.list(MAX_ITEMS)?.into();
-        self.cli_sets.push(names.clone());
+        let bytes = cli_set_bytes(&names);
+        self.cli_sets.push((names.clone(), bytes));
         Ok(names)
     }
 
@@ -292,15 +318,16 @@ impl<'a> Reader<'a> {
         let Some(id) = self.reference(self.property_sets.len())? else {
             self.charge(size_of::<Properties>())?;
             let props: Properties = self.list(MAX_ITEMS)?.into();
-            self.property_sets.push(props.clone());
+            let bytes = property_set_bytes(&props);
+            self.property_sets.push((props.clone(), bytes));
             return Ok(props);
         };
-        let template = self.property_sets.get(id).cloned().ok_or(Payload)?;
+        let (template, bytes) = self.property_sets.get(id).cloned().ok_or(Payload)?;
+        self.charge(bytes)?;
         let count = self.count(template.len(), 2)?;
         if count == 0 {
             return Ok(template);
         }
-        self.charge(template.len().saturating_mul(size_of::<PropertyPair>()))?;
         let mut props = template.to_vec();
         let mut next = 0;
         for _ in 0..count {

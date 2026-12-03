@@ -148,6 +148,7 @@ impl ConfigureSnapshot<Regions> {
         }
         let _calls = CallScope::encode();
         let mut out = Writer::new(start_frame(BINARY_VERSION));
+        self.schema.write(&mut out)?;
         self.region.write(&mut out)?;
         self.model.write(&mut out)?;
         finish_frame(out.finish())
@@ -157,10 +158,15 @@ impl ConfigureSnapshot<Regions> {
     pub(super) fn decode(bytes: &[u8]) -> Result<Self, ReplayCodecError> {
         let mut input = Reader::new(frame_payload(bytes, BINARY_VERSION)?);
         let _calls = CallScope::decode();
+        let schema = String::read(&mut input)?;
         let region = RegionRecord::read(&mut input)?;
-        let regions = Regions::read(&mut input)?;
+        let model = Regions::read(&mut input)?;
         input.finish()?;
-        Ok(Self::from_region(region, regions))
+        Ok(Self {
+            schema,
+            region,
+            model,
+        })
     }
 }
 

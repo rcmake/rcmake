@@ -1306,29 +1306,44 @@ mod binary_codec {
             };
             let (id, new) = intern(&mut out.origins, key)?;
             out.varint(u64::from(id))?;
-            out.charge(self.binary_dir.as_os_str().len())?;
+            out.charge(
+                self.binary_dir
+                    .as_os_str()
+                    .len()
+                    .saturating_add(self.frames.len().saturating_mul(size_of::<u64>())),
+            )?;
             if new {
+                let ordinals = self.calls.ordinals();
+                if ordinals.len() != self.frames.len() {
+                    return Err(Payload);
+                }
                 out.charge(size_of::<Self>())?;
                 self.binary_dir.write(out)?;
                 out.list(&self.frames, MAX_BACKTRACE_FRAMES)?;
-                for ordinal in self.calls.ordinals() {
+                for ordinal in ordinals {
                     out.varint(ordinal)?;
                 }
-                out.charge(self.frames.len().saturating_mul(size_of::<u64>()))?;
             }
             Ok(())
         }
 
         fn read(input: &mut Reader<'_>) -> Result<Self> {
             if let Some(id) = input.reference(input.origins.len())? {
-                let origin = input.origins.get(id).ok_or(Payload)?;
-                input.charge(origin.binary_dir.as_os_str().len())?;
-                return input.origins.get(id).cloned().ok_or(Payload);
+                let origin = input.origins.get(id).cloned().ok_or(Payload)?;
+                input.charge(
+                    origin
+                        .binary_dir
+                        .as_os_str()
+                        .len()
+                        .saturating_add(origin.frames.len().saturating_mul(size_of::<u64>())),
+                )?;
+                return Ok(origin);
             }
             input.charge(size_of::<Self>())?;
             let binary_dir = PathBuf::read(input)?;
             let frames = input.list(MAX_BACKTRACE_FRAMES)?;
-            input.charge(frames.len().saturating_mul(size_of::<u64>()))?;
+            let calls_bytes = frames.len().saturating_mul(size_of::<u64>());
+            input.charge(calls_bytes)?;
             let calls: Vec<_> = (0..frames.len())
                 .map(|_| match u64::read(input)? {
                     ordinal if ordinal != 0 && ordinal < DECODED_CALL => Ok(ordinal),

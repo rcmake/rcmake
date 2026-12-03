@@ -506,6 +506,7 @@ fn binary_frames_reject_corruption_and_bad_payload_counts() -> Result<(), Box<dy
 
     let without_regions = |version| -> Result<Writer<'_>, ReplayCodecError> {
         let mut output = Writer::new(start_frame(version));
+        snapshot.schema.write(&mut output)?;
         snapshot.region.write(&mut output)?;
         Ok(output)
     };
@@ -580,5 +581,83 @@ fn binary_frames_keep_backtrace_sharing_and_distinct_equal_frames()
     let id = |trace: &Backtrace| trace.frame_nodes().next().map(|(id, _)| id);
     assert_eq!(id(first), id(second));
     assert_ne!(id(first), id(third));
+    Ok(())
+}
+
+#[test]
+fn binary_frames_charge_zero_change_property_template_references()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::journal::binary::{Properties, PropertyPair, Reader, Writer};
+    use std::sync::Arc;
+
+    // One ~512 KiB property template referenced 300 times exceeds MAX_DECODED_BYTES (128 MiB)
+    // even when every reference has zero property overrides.
+    let pairs: Vec<PropertyPair> = (0..1024_usize)
+        .map(|index| {
+            let name: Arc<[u8]> = format!("PROP_{index:04}").into_bytes().into();
+            let value: Arc<[u8]> = vec![b'x'; 512].into();
+            (name, value)
+        })
+        .collect();
+    let template: Properties = pairs.into();
+
+    let mut writer = Writer::new(Vec::new());
+    writer.properties(&template)?;
+    let mut overflowed = false;
+    for _ in 0..300 {
+        if writer.properties(&template).is_err() {
+            overflowed = true;
+            break;
+        }
+    }
+    assert!(
+        overflowed,
+        "writer must enforce decoded budget on repeated zero-change templates"
+    );
+
+    // Craft a tiny wire payload with 1 template definition followed by 300 zero-change refs
+    // (each ref is just two varint zeros: template id 0, change count 0).
+    let mut crafted = Writer::new(Vec::new());
+    crafted.properties(&template)?;
+    let mut payload = crafted.finish();
+    payload.extend(std::iter::repeat_n(0_u8, 600));
+
+    let mut reader = Reader::new(&payload);
+    let first = reader.properties()?;
+    assert_eq!(first.len(), 1024);
+    let mut reader_overflowed = false;
+    for _ in 0..300 {
+        if reader.properties().is_err() {
+            reader_overflowed = true;
+            break;
+        }
+    }
+    assert!(
+        reader_overflowed,
+        "reader must reject repeated zero-change property templates exceeding decoded budget"
+    );
+    Ok(())
+}
+
+#[test]
+fn binary_frames_preserve_and_check_schema_version() -> Result<(), Box<dyn std::error::Error>> {
+    let (host, key, context) = fixture(RegionKind::Configure);
+    let snapshot = ConfigureSnapshot::new(
+        RegionState::default().finish(key.clone(), context.clone()),
+        Regions::default(),
+    )?;
+    let wrong_schema = "configure.v999".to_owned();
+    let mut out = Writer::new(start_frame(BINARY_VERSION));
+    wrong_schema.write(&mut out)?;
+    snapshot.region.write(&mut out)?;
+    snapshot.model.write(&mut out)?;
+    let bytes = finish_frame(out.finish())?;
+
+    let decoded = ConfigureSnapshot::<Regions>::decode(&bytes)?;
+    assert_eq!(decoded.schema, wrong_schema);
+    let err = verify_configure(&host, &decoded, &key, &context, unavailable)
+        .err()
+        .ok_or("expected schema mismatch")?;
+    assert_eq!(err.reason, ReplayMissReason::Schema);
     Ok(())
 }
