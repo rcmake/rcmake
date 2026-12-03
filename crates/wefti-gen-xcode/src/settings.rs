@@ -264,14 +264,8 @@ fn project_defaults(model: &ProjectModel, root: DirId, bin: &Path, config: &str)
     }
     let deployment = value(b"CMAKE_OSX_DEPLOYMENT_TARGET");
     if !deployment.is_empty() {
-        let platform = match value(b"CMAKE_SYSTEM_NAME").as_str() {
-            "iOS" => "IPHONEOS",
-            "tvOS" => "TVOS",
-            "watchOS" => "WATCHOS",
-            "visionOS" => "XROS",
-            _ => "MACOSX",
-        };
-        settings.insert(format!("{platform}_DEPLOYMENT_TARGET"), deployment.into());
+        let setting = deployment_platform_setting(&sdk);
+        settings.insert(setting.into(), deployment.into());
     }
     if config != "Debug"
         && model
@@ -304,6 +298,25 @@ fn project_defaults(model: &ProjectModel, root: DirId, bin: &Path, config: &str)
         settings.insert("GCC_VERSION".into(), text(toolset).into());
     }
     settings
+}
+
+fn deployment_platform_setting(sdk: &str) -> &'static str {
+    let lower = sdk.to_ascii_lowercase();
+    for (prefix, setting) in [
+        ("appletvos", "TVOS_DEPLOYMENT_TARGET"),
+        ("appletvsimulator", "TVOS_DEPLOYMENT_TARGET"),
+        ("iphoneos", "IPHONEOS_DEPLOYMENT_TARGET"),
+        ("iphonesimulator", "IPHONEOS_DEPLOYMENT_TARGET"),
+        ("watchos", "WATCHOS_DEPLOYMENT_TARGET"),
+        ("watchsimulator", "WATCHOS_DEPLOYMENT_TARGET"),
+        ("xros", "XROS_DEPLOYMENT_TARGET"),
+        ("xrsimulator", "XROS_DEPLOYMENT_TARGET"),
+    ] {
+        if lower.starts_with(prefix) || lower.contains(&format!("/{prefix}")) {
+            return setting;
+        }
+    }
+    "MACOSX_DEPLOYMENT_TARGET"
 }
 
 fn default_swift_version(model: &ProjectModel, root: DirId) -> &'static str {
@@ -1061,7 +1074,30 @@ impl UniqueList {
 
 #[cfg(test)]
 mod tests {
-    use super::xcode_flag;
+    use super::{deployment_platform_setting, xcode_flag};
+
+    #[test]
+    fn deployment_platform_follows_resolved_apple_sdk() {
+        for (sdk, expected) in [
+            ("iphonesimulator", "IPHONEOS_DEPLOYMENT_TARGET"),
+            ("iphoneos", "IPHONEOS_DEPLOYMENT_TARGET"),
+            (
+                "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator18.0.sdk",
+                "IPHONEOS_DEPLOYMENT_TARGET",
+            ),
+            ("xros", "XROS_DEPLOYMENT_TARGET"),
+            (
+                "/Applications/Xcode.app/Contents/Developer/Platforms/XRSimulator.platform/Developer/SDKs/XRSimulator2.0.sdk",
+                "XROS_DEPLOYMENT_TARGET",
+            ),
+            ("appletvsimulator", "TVOS_DEPLOYMENT_TARGET"),
+            ("watchos", "WATCHOS_DEPLOYMENT_TARGET"),
+            ("macosx", "MACOSX_DEPLOYMENT_TARGET"),
+            ("", "MACOSX_DEPLOYMENT_TARGET"),
+        ] {
+            assert_eq!(deployment_platform_setting(sdk), expected, "sdk={sdk}");
+        }
+    }
 
     #[test]
     fn escapes_xcode_flag_quotes_and_backslashes() {

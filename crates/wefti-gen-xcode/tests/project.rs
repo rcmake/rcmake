@@ -195,6 +195,94 @@ fn builds_argument_vectors_in_oracle_order() {
 }
 
 #[test]
+fn bundle_post_build_phases_depend_on_generated_files() -> Result<(), Box<dyn std::error::Error>> {
+    let host = PureHost::default();
+    let source = Path::new("/src");
+    let out = Path::new("/out");
+    let mut model = model(source, out);
+    for file in ["main.c", "settings.plist", "data.txt"] {
+        host.seed_file(&source.join(file), b"")?;
+    }
+    for file in ["settings.plist", "data.txt"] {
+        model
+            .dir_mut(DirId::ROOT)
+            .source_props
+            .entry(from_native(&source.join(file)))
+            .or_default()
+            .set("MACOSX_PACKAGE_LOCATION".into(), "Resources".into());
+    }
+    let targets = [
+        ("app", TargetKind::Executable, Some("MACOSX_BUNDLE")),
+        ("library", TargetKind::SharedLibrary, Some("FRAMEWORK")),
+        ("plugin", TargetKind::ModuleLibrary, Some("BUNDLE")),
+        ("tool", TargetKind::Executable, None),
+    ];
+    for (name, kind, property) in targets {
+        let id = add(
+            &mut model,
+            name,
+            kind,
+            Some("main.c;settings.plist;data.txt"),
+        );
+        if let Some(property) = property {
+            prop(&mut model, id, property, "ON");
+        }
+        let mut command = CustomCommand::new(
+            DirId::ROOT,
+            CustomCommandKind::TargetEvent {
+                target: id,
+                event: TargetEvent::PostBuild,
+            },
+            Default::default(),
+            Default::default(),
+        );
+        command.command_lines.push(vec![
+            "/bin/echo".into(),
+            format!("post-build-{name}").into(),
+        ]);
+        command
+            .byproducts
+            .push(BT::new(format!("{name}.stamp").into(), Default::default()));
+        let command = model.add_command(command)?;
+        model
+            .target_mut(id)
+            .ok_or("missing target")?
+            .event_commands
+            .push(command);
+    }
+
+    for build_system in ["12", "1"] {
+        define(&mut model, "CMAKE_XCODE_BUILD_SYSTEM", build_system);
+        generate(&resolved(&model, &host), &model, &host, out)?;
+        let project = read(&host, &out.join("Demo.xcodeproj/project.pbxproj"));
+        for (name, _, property) in targets {
+            let phase = project
+                .split("\n\t\t};")
+                .find(|object| object.contains(&format!("/bin/echo post-build-{name}")))
+                .ok_or_else(|| format!("Missing post-build phase for {name}"))?;
+            assert!(phase.contains("isa = PBXShellScriptBuildPhase"));
+            assert!(phase.contains(&format!("/out/{name}.stamp")));
+            assert_eq!(phase.contains("alwaysOutOfDate = 1"), build_system == "12");
+            for input in [
+                "${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Resources/DWARF/${PRODUCT_NAME}",
+                "${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Info.plist",
+                "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)",
+                "$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)",
+                "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/settings.plist",
+            ] {
+                assert_eq!(
+                    phase.contains(input),
+                    build_system == "12" && property.is_some(),
+                    "{name}: {input}"
+                );
+            }
+            assert!(!phase.contains("$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/data.txt"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn generates_multiconfig_projects_from_ide_facts() {
     let host = PureHost::default();
     let source = Path::new("/src");

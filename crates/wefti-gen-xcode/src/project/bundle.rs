@@ -79,23 +79,11 @@ impl Project<'_> {
         visibility: &BTreeMap<wefti_base::BString, &str>,
     ) -> bool {
         let key = (Isa::PBXBuildFile.name(), file.id.clone());
-        let entries = &mut self.objects.entries;
-        let attribute = entries
-            .get(&key)
-            .and_then(|build| match build.attrs.get("fileRef") {
-                Some(Value::Ref(file)) => {
-                    entries.get(&(Isa::PBXFileReference.name(), file.id.clone()))
-                }
-                _ => None,
-            })
-            .and_then(|file| match file.attrs.get("path") {
-                Some(Value::Text(path) | Value::QuotedText(path)) => {
-                    visibility.get(path.as_bytes())
-                }
-                _ => None,
-            });
+        let attribute = self
+            .build_file_path(file)
+            .and_then(|path| visibility.get(path.as_bytes()));
         if let Some(attribute) = attribute
-            && let Some(build) = entries.get_mut(&key)
+            && let Some(build) = self.objects.entries.get_mut(&key)
         {
             build.attrs.insert(
                 "settings".into(),
@@ -104,6 +92,20 @@ impl Project<'_> {
             return true;
         }
         false
+    }
+
+    /// Return the source path of a file in a build phase.
+    pub(super) fn build_file_path(&self, file: &Reference) -> Option<&str> {
+        let entries = &self.objects.entries;
+        let build = entries.get(&(Isa::PBXBuildFile.name(), file.id.clone()))?;
+        let Value::Ref(file) = build.attrs.get("fileRef")? else {
+            return None;
+        };
+        let file = entries.get(&(Isa::PBXFileReference.name(), file.id.clone()))?;
+        match file.attrs.get("path")? {
+            Value::Text(path) | Value::QuotedText(path) => Some(path),
+            _ => None,
+        }
     }
 
     pub(super) fn embeds(

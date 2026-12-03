@@ -6,7 +6,7 @@ use crate::text;
 use wefti_base::truth;
 use wefti_gen_common::GenError;
 use wefti_model::{DirId, TargetId};
-use wefti_resolve::ide::IdeCustomPhase;
+use wefti_resolve::ide::{BundleKind, IdeCustomPhase};
 
 use crate::{
     object::{Attrs, Isa, Objects, Reference, Value, attrs, list},
@@ -40,7 +40,8 @@ impl Project<'_> {
         } = target;
         let name = &reference.comment;
         let key = target_key(name);
-        let mut custom = phases::Custom::default();
+        let modern_build_system = self.uses_modern_build_system(raw.dir);
+        let mut custom = phases::Custom::new(modern_build_system);
         let mut dependencies = BTreeSet::new();
         let mut target_settings = Vec::new();
         let mut config_files = Group::default();
@@ -225,12 +226,18 @@ impl Project<'_> {
         }
         if native {
             self.remove_object_inputs(first_target, &mut files.frameworks);
-            if matches!(
-                product.bundle,
-                wefti_resolve::ide::BundleKind::Framework { .. }
-            ) && let Some(ide) = first_target.and_then(|target| target.ide.as_deref())
+            if matches!(product.bundle, BundleKind::Framework { .. })
+                && let Some(ide) = first_target.and_then(|target| target.ide.as_deref())
             {
                 self.framework_headers(raw, ide, &mut files);
+            }
+            if modern_build_system && product.bundle != BundleKind::None {
+                custom.post.add_bundle_inputs(
+                    files
+                        .resources
+                        .iter()
+                        .filter_map(|file| self.build_file_path(file)),
+                );
             }
             build_phases.push(phases::files(
                 &mut self.objects,
@@ -355,16 +362,18 @@ impl Project<'_> {
         tree.finish(&mut self.objects, &format!("{key}/group"), name)
     }
 
+    fn uses_modern_build_system(&self, dir: DirId) -> bool {
+        self.model
+            .definition(dir, b"CMAKE_XCODE_BUILD_SYSTEM")
+            .is_none_or(|value| value != "1")
+    }
+
     pub(super) fn validate_custom_command_owners(
         &self,
         dir: DirId,
         targets: &[TargetEntry<'_>],
     ) -> Result<(), GenError> {
-        if self
-            .model
-            .definition(dir, b"CMAKE_XCODE_BUILD_SYSTEM")
-            .is_some_and(|value| value == "1")
-        {
+        if !self.uses_modern_build_system(dir) {
             return Ok(());
         }
         for config in &self.configs {

@@ -91,6 +91,7 @@ pub(crate) fn build_file(
 pub(crate) struct Script {
     lines: BTreeMap<String, Vec<String>>,
     inputs: ConfigPaths,
+    bundle_inputs: Vec<String>,
     outputs: ConfigPaths,
     depfiles: ConfigPaths,
     comment: Option<String>,
@@ -98,6 +99,24 @@ pub(crate) struct Script {
 }
 
 impl Script {
+    /// Add the generated files that must exist before a bundle post-build phase.
+    pub(crate) fn add_bundle_inputs<'a>(&mut self, resources: impl Iterator<Item = &'a str>) {
+        self.bundle_inputs.extend([
+            "${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Resources/DWARF/${PRODUCT_NAME}",
+            "${DWARF_DSYM_FOLDER_PATH}/${DWARF_DSYM_FILE_NAME}/Contents/Info.plist",
+            "$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)",
+            "$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)",
+        ].map(str::to_owned));
+        self.bundle_inputs.extend(
+            resources
+                .filter_map(|path| Path::new(path).file_name()?.to_str())
+                .filter(|name| name.ends_with(".plist"))
+                .map(|name| {
+                    format!("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/{name}")
+                }),
+        );
+    }
+
     fn push(&mut self, config: &str, cwd: &str, commands: impl IntoIterator<Item = String>) {
         let commands = commands.into_iter().collect::<Vec<_>>();
         if commands.is_empty() {
@@ -171,10 +190,15 @@ impl Script {
         }
         let outputs = phase_paths(&self.outputs, configs);
         let inputs = phase_paths(&self.inputs, configs);
+        let inputs = self.bundle_inputs.iter().chain(
+            inputs
+                .difference(&outputs)
+                .filter(|path| !self.bundle_inputs.contains(path)),
+        );
         let mut fields = attrs([
             ("buildActionMask", "2147483647".into()),
             ("files", list(Vec::<Reference>::new())),
-            ("inputPaths", list(inputs.difference(&outputs).cloned())),
+            ("inputPaths", list(inputs.cloned())),
             ("name", name.into()),
             ("outputPaths", list(outputs)),
             ("runOnlyForDeploymentPostprocessing", "0".into()),
@@ -199,7 +223,6 @@ impl Script {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Custom {
     pub(crate) rules: Script,
     pub(crate) pre: Script,
@@ -208,6 +231,20 @@ pub(crate) struct Custom {
 }
 
 impl Custom {
+    /// Set target event phases to run on every build with the modern build system.
+    pub(crate) fn new(modern_build_system: bool) -> Self {
+        let event = || Script {
+            always: modern_build_system,
+            ..Script::default()
+        };
+        Self {
+            rules: Script::default(),
+            pre: event(),
+            link: event(),
+            post: event(),
+        }
+    }
+
     pub(crate) fn collect<'a>(
         &mut self,
         target: &ResolvedTarget,
@@ -428,6 +465,32 @@ pub(crate) fn utility(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundle_resource_inputs_use_plist_file_names_in_phase_order() {
+        let mut script = Script::default();
+        script.add_bundle_inputs(
+            [
+                "/source/Settings.plist",
+                "/source/Other.PLIST",
+                "/source/Readme.txt",
+                "/source/Assets/Metadata.plist",
+            ]
+            .into_iter(),
+        );
+        let resource_inputs: Vec<_> = script
+            .bundle_inputs
+            .iter()
+            .filter(|path| path.contains("$(UNLOCALIZED_RESOURCES_FOLDER_PATH)"))
+            .collect();
+        assert_eq!(
+            resource_inputs,
+            [
+                "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Settings.plist",
+                "$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/Metadata.plist",
+            ]
+        );
+    }
 
     #[test]
     fn empty_arguments_use_the_command_escaping_mode() {
