@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Faster CMake Configure Times: Speed Up CMake Cold, Warm, and Incremental Builds with Wefti</title>
-  <meta name="description" content="Speed up CMake configure with Wefti: parallel compiler checks, a shared probe cache for CI, incremental replay, and Ninja generation skip.">
+  <title>Speed up CMake configure with Wefti</title>
+  <meta name="description" content="Measure cold configure, warm compiler probes, and incremental configure with Wefti. Compare the v0.3.1 results against CMake 4.5.1.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
@@ -16,16 +16,16 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="Faster CMake Configure Times: Speed Up CMake Cold, Warm, and Incremental Builds with Wefti">
-  <meta property="og:description" content="Speed up CMake configure with Wefti: parallel compiler checks, a shared probe cache for CI, incremental replay, and Ninja generation skip.">
+  <meta property="og:title" content="Speed up CMake configure with Wefti">
+  <meta property="og:description" content="Measure cold configure, warm compiler probes, and incremental configure with Wefti. Compare the v0.3.1 results against CMake 4.5.1.">
   <meta property="og:url" content="https://wefti.github.io/wefti/faster-cmake.html">
   <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Faster CMake Configure Times: Speed Up CMake Cold, Warm, and Incremental Builds with Wefti">
-  <meta name="twitter:description" content="Speed up CMake configure with Wefti: parallel compiler checks, a shared probe cache for CI, incremental replay, and Ninja generation skip.">
+  <meta name="twitter:title" content="Speed up CMake configure with Wefti">
+  <meta name="twitter:description" content="Measure cold configure, warm compiler probes, and incremental configure with Wefti. Compare the v0.3.1 results against CMake 4.5.1.">
   <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
@@ -40,22 +40,21 @@
           "@type": "TechArticle",
           "@id": "https://wefti.github.io/wefti/faster-cmake.html#article",
           "url": "https://wefti.github.io/wefti/faster-cmake.html",
-          "headline": "Faster CMake Configure Times: Speed Up CMake Cold, Warm, and Incremental Builds with Wefti",
-          "description": "Speed up CMake configure with Wefti: parallel compiler checks, a shared probe cache for CI, incremental replay, and Ninja generation skip.",
+          "headline": "Speed up CMake configure with Wefti",
+          "description": "Measure cold configure, warm compiler probes, and incremental configure with Wefti. Compare the v0.3.1 results against CMake 4.5.1.",
           "datePublished": "2026-11-29",
-          "dateModified": "2026-12-02",
+          "dateModified": "2026-12-03",
           "inLanguage": "en",
-          "mainEntityOfPage": "https://wefti.github.io/wefti/faster-cmake.html",
+          "mainEntityOfPage": {
+            "@type": "WebPage",
+            "@id": "https://wefti.github.io/wefti/faster-cmake.html"
+          },
           "author": {
             "@type": "Organization",
             "name": "Wefti",
             "url": "https://github.com/wefti/wefti"
           },
-          "image": [
-            "https://wefti.github.io/wefti/assets/og-card.png",
-            "https://wefti.github.io/wefti/assets/social-preview.png",
-            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
-          ],
+          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
           "publisher": {
             "@id": "https://wefti.github.io/wefti/#organization"
           },
@@ -69,11 +68,14 @@
           ],
           "speakable": {
             "@type": "SpeakableSpecification",
-            "cssSelector": [
-              "h1",
-              ".direct-answer"
-            ]
-          }
+            "cssSelector": ["h1", ".direct-answer"]
+          },
+          "about": [
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            }
+          ],
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
         },
         {
           "@type": "HowTo",
@@ -223,54 +225,18 @@
     <header class="guide-head">
       <h1>How to speed up CMake configure</h1>
       <p>Use <code>wefti</code> in native mode to reuse verified compiler checks across build directories. The synthetic warm-probe test ran 8.49x as fast as CMake 4.5.1. Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM, the geometric mean speedups were 1.47x cold, 2.61x with a warm probe cache, and 2.04x after a leaf edit.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>To speed up CMake configure without a rewrite, run the native <code>wefti</code> command. It runs eligible compiler probes in parallel, reuses a SHA-256 verified probe cache, replays unchanged directories, and can skip unchanged Ninja generation. In v0.3.1, the five large-project geometric means were 1.47x cold, 2.61x with a warm probe cache, and 2.04x after a leaf edit.</p></div>
+      <p>Use the <a href="./cmake-slow-configure.html">slow configure guide</a> to identify the slow step. Compare v0.3.1 measurements in the <a href="./benchmarks.html">benchmark report</a>.</p>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>To speed up configure for an existing CMake project, test the native <code>wefti</code> command in a separate build directory. On an Apple M1, the native <code>wefti</code> command in v0.3.1 configured five large C++ projects 1.47x as fast as CMake 4.5.1 on cold runs. The geometric mean was 2.61x with a warm probe cache and 2.04x after a leaf edit.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
     </noscript>
-    <section class="guide-section">
-      <h2>What takes time during configure</h2>
-      <p>When you create a build directory, CMake runs compiler and linker checks such as <code>try_compile()</code>. These checks can run in sequence and repeat for each new directory. When CMake configures an existing tree, it can reuse results in <code>CMakeCache.txt</code>, but it still evaluates the directory scripts.</p>
-      <p>The wefti evaluator runs in Rust. In native mode it stores eligible probe results by content and checks recorded inputs with SHA-256, including the compiler binary. It runs up to 16 independent literal compile probes at once by default, capped by CPU count and available memory. After a leaf edit, it can replay unchanged directory results. With a <code>vcpkg</code> toolchain or a preset, it still runs setup and checks that setup inputs and state match before using replay.</p>
-    </section>
-
-    <section class="guide-section" id="speed-features">
-      <h2>Four ways Wefti saves configure time</h2>
-      <dl class="guide-choices">
-        <dt>Parallel compiler checks</dt><dd>Up to four independent literal compile probes run at once.</dd>
-        <dt>Shared probe cache</dt><dd>Fresh build trees reuse checks after SHA-256 verification of recorded inputs. <code>wefti cache export</code> and <code>import</code> move the cache between CI runners.</dd>
-        <dt>Incremental replay</dt><dd>A reconfigure replays unchanged directories and evaluates the edited ones again.</dd>
-        <dt>Ninja generation skip</dt><dd>From version 0.3.0, Wefti keeps the existing Ninja files when the recorded generation inputs are unchanged.</dd>
-      </dl>
-      <p>All four apply to the native <code>wefti</code> command.</p>
-    </section>
-
-    <section class="guide-section" id="how-to">
-      <h2>Reuse compiler probes locally and in CI</h2>
-      <ol class="guide-steps">
-        <li id="install-release"><strong>Install Wefti.</strong> Install the same Wefti release on the producer and consumer. Use the same compiler and toolchain paths. See the <a href="./install.html">installation guide</a>.</li>
-        <li id="seed-cache"><strong>Fill the probe cache.</strong> Set WEFTI_PROBE_CACHE_DIR and configure once with wefti to record verified compiler probes.</li>
-        <li id="reuse-cache"><strong>Reuse verified results.</strong> Configure a fresh build tree with the same probe cache. On another runner, import an archive with the SHA-256 digest from a trusted producer.</li>
-      </ol>
-      <pre class="guide-code"><code>export WEFTI_PROBE_CACHE=readwrite
-export WEFTI_PROBE_CACHE_DIR=&quot;$HOME/.cache/wefti-probes&quot;
-wefti -S . -B build-first -G Ninja
-wefti -S . -B build-second -G Ninja
-wefti cache export probes.tar.gz</code></pre>
-      <p>In continuous integration (CI), run this Bash step once the trusted job's artifact is available. The file <code>probes.sha256</code> must contain only the digest from the producer job. The <a href="./install.html#ci">complete workflow</a> shows both jobs.</p>
-      <pre class="guide-code"><code>export WEFTI_PROBE_CACHE=readwrite
-export WEFTI_PROBE_CACHE_DIR=&quot;$RUNNER_TEMP/wefti-probes&quot;
-wefti cache import probes.tar.gz --sha256 &quot;$(cat probes.sha256)&quot;
-wefti -S . -B build -G Ninja</code></pre>
-      <p class="guide-callout">Reuse the same compiler and toolchain paths on both runners. If a recorded input changes, wefti runs the check again.</p>
-    </section>
-
-    <section class="guide-section">
+    <section class="guide-section" id="configure-results">
       <h2>Configure benchmark results</h2>
       <p>The large projects ran 1.00x to 1.81x as fast on cold configure. The synthetic cold test with 500 targets reached 2.06x. The small-project cold results ranged from 1.03x to 1.34x. Each row compares the same workload under the conditions in the <a href="./benchmarks.html">complete benchmark report</a>.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Speedups for large C++ projects">
-      <table class="guide-table">
-        <caption>Speedups for large C++ projects</caption>
+      <table class="guide-table" id="large-configure-results">
+        <caption>Wefti v0.3.1 configure speed on Apple M1 against CMake 4.5.1</caption>
         <thead><tr><th scope="col">Project</th><th scope="col">Cold</th><th scope="col">Warm probe cache</th><th scope="col">Leaf edit</th></tr></thead>
         <tbody>
         <tr><th scope="row">DuckDB</th><td>1.45x</td><td>2.82x</td><td>5.52x</td></tr>
@@ -310,6 +276,50 @@ wefti -S . -B build -G Ninja</code></pre>
       </table>
     </div>
     </section>
+
+    <section class="guide-section">
+      <h2>Measure configure on your project</h2>
+      <p>Use a new build directory for each cold run. On the same machine, run both tools with the same generator and toolchain.</p>
+      <pre class="guide-code"><code>cmake -S . -B build-cmake-check -G Ninja
+wefti -S . -B build-wefti-check -G Ninja</code></pre>
+      <p>Record elapsed configure time for each command. For a leaf-edit test, change one source directory and repeat the commands in their original build directories. Use a separate timed build if you need to measure compile and link time.</p>
+
+      <p>When you create a build directory, CMake runs compiler and linker checks such as <code>try_compile()</code>. These checks can run in sequence and repeat for each new directory. When CMake configures an existing tree, it can reuse results in <code>CMakeCache.txt</code>, but it still evaluates the directory scripts.</p>
+      <p>The wefti evaluator runs in Rust. In native mode it stores eligible probe results by content and checks recorded inputs with SHA-256, including the compiler binary. It runs up to 16 independent literal compile probes at once by default, capped by CPU count and available memory. After a leaf edit, it can replay unchanged directory results. With a <code>vcpkg</code> toolchain or a preset, it still runs setup and checks that setup inputs and state match before using replay.</p>
+    </section>
+
+    <section class="guide-section" id="speed-features">
+      <h2>Four ways Wefti saves configure time</h2>
+      <dl class="guide-choices">
+        <dt>Parallel compiler checks</dt><dd>In v0.3.1, up to 16 independent literal compile probes run at once by default. The limit depends on the processor count and available memory.</dd>
+        <dt>Shared probe cache</dt><dd>Fresh build trees reuse checks after SHA-256 verification of recorded inputs. <code>wefti cache export</code> and <code>import</code> move the cache between CI runners.</dd>
+        <dt>Incremental replay</dt><dd>A reconfigure replays unchanged directories and evaluates the edited ones again.</dd>
+        <dt>Ninja generation skip</dt><dd>From version 0.3.0, Wefti keeps the existing Ninja files when the recorded generation inputs are unchanged.</dd>
+      </dl>
+      <p>All four apply to the native <code>wefti</code> command.</p>
+    </section>
+
+    <section class="guide-section" id="how-to">
+      <h2>Reuse compiler probes locally and in CI</h2>
+      <ol class="guide-steps">
+        <li id="install-release"><strong>Install Wefti.</strong> Install the same Wefti release on the producer and consumer. Use the same compiler and toolchain paths. See the <a href="./install.html">installation guide</a>.</li>
+        <li id="seed-cache"><strong>Fill the probe cache.</strong> Set WEFTI_PROBE_CACHE_DIR and configure once with wefti to record verified compiler probes.</li>
+        <li id="reuse-cache"><strong>Reuse verified results.</strong> Configure a fresh build tree with the same probe cache. On another runner, import an archive with the SHA-256 digest from a trusted producer.</li>
+      </ol>
+      <pre class="guide-code"><code>export WEFTI_PROBE_CACHE=readwrite
+export WEFTI_PROBE_CACHE_DIR=&quot;$HOME/.cache/wefti-probes&quot;
+wefti -S . -B build-first -G Ninja
+wefti -S . -B build-second -G Ninja
+wefti cache export probes.tar.gz</code></pre>
+      <p>In continuous integration (CI), run this Bash step once the trusted job's artifact is available. The file <code>probes.sha256</code> must contain only the digest from the producer job. The <a href="./install.html#ci">complete workflow</a> shows both jobs.</p>
+      <pre class="guide-code"><code>export WEFTI_PROBE_CACHE=readwrite
+export WEFTI_PROBE_CACHE_DIR=&quot;$RUNNER_TEMP/wefti-probes&quot;
+wefti cache import probes.tar.gz --sha256 &quot;$(cat probes.sha256)&quot;
+wefti -S . -B build -G Ninja</code></pre>
+      <p class="guide-callout">Reuse the same compiler and toolchain paths on both runners. If a recorded input changes, wefti runs the check again.</p>
+    </section>
+
+
 
     <section id="faq" class="guide-section">
       <h2>Frequently asked questions</h2>

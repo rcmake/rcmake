@@ -43,19 +43,18 @@
           "headline": "Wefti vs CMake 4.5.1 Benchmarks: Configure, Tool, and Large C++ Project Speedups",
           "description": "All 40 Wefti v0.3.1 benchmark results against CMake 4.5.1, with configure time, memory use, and a separate benchmark of peer build tools.",
           "datePublished": "2026-11-29",
-          "dateModified": "2026-12-02",
+          "dateModified": "2026-12-03",
           "inLanguage": "en",
-          "mainEntityOfPage": "https://wefti.github.io/wefti/benchmarks.html",
+          "mainEntityOfPage": {
+            "@type": "WebPage",
+            "@id": "https://wefti.github.io/wefti/benchmarks.html"
+          },
           "author": {
             "@type": "Organization",
             "name": "Wefti",
             "url": "https://github.com/wefti/wefti"
           },
-          "image": [
-            "https://wefti.github.io/wefti/assets/og-card.png",
-            "https://wefti.github.io/wefti/assets/social-preview.png",
-            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
-          ],
+          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
           "publisher": {
             "@id": "https://wefti.github.io/wefti/#organization"
           },
@@ -69,11 +68,14 @@
           ],
           "speakable": {
             "@type": "SpeakableSpecification",
-            "cssSelector": [
-              "h1",
-              ".direct-answer"
-            ]
-          }
+            "cssSelector": ["h1", ".direct-answer"]
+          },
+          "about": [
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            }
+          ],
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
         },
         {
           "@type": "BreadcrumbList",
@@ -94,20 +96,22 @@
         },
         {
           "@type": "Dataset",
-          "@id": "https://wefti.github.io/wefti/benchmarks.html#dataset",
+          "@id": "https://wefti.github.io/wefti/benchmarks.html#dataset-v0.3.1",
           "name": "Wefti v0.3.1 benchmarks against CMake 4.5.1",
           "description": "Median wall time, speedup, and peak resident memory for 40 matched configure, script, and command workloads on Apple M1. The peer benchmark uses generated Ninja projects with 100 and 500 targets. It reports Wefti, CMake, Meson, Muon, XMake, and Premake5. The harness supports GN, which was unavailable on the test machine.",
           "url": "https://wefti.github.io/wefti/benchmarks.html",
-          "datePublished": "2026-11-29",
+          "datePublished": "2026-12-02",
           "version": "0.3.1",
           "keywords": ["CMake 4.5.1", "Wefti", "configure time", "build system benchmark", "Ninja", "Meson", "Muon", "Xmake", "Premake5", "GN"],
-          "measurementTechnique": "Median of repeated runs on one machine. Wefti and CMake 4.5.1 read the same CMakeLists.txt files. Reproduce the results with tools/measure/bench_eval.py, tools/measure/bench_configure.py, tools/measure/bench_giants.py, and tools/measure/bench_alternatives.py.",
+          "measurementTechnique": "Median wall time in milliseconds and peak resident memory in MiB on Apple M1 with 16 GiB of memory. Large C++ projects used three runs per tool and scenario. Both tools read the same CMake input for the 40 matched workloads. The separate peer tests generated Ninja build files for 100 and 500 targets.",
           "variableMeasured": ["Median wall time in milliseconds", "Speedup against CMake 4.5.1", "Peak resident memory in MiB", "Peer build tool install size in MiB"],
-          "isBasedOn": "https://github.com/wefti/wefti/blob/main/tools/measure/bench_alternatives.py",
-          "license": [
-            "https://spdx.org/licenses/MIT.html",
-            "https://spdx.org/licenses/Apache-2.0.html"
+          "isBasedOn": [
+            "https://github.com/wefti/wefti/blob/91a623cf29b4efc2ab3e24c521801ebfbcc01fbe/tools/measure/bench_eval.py",
+            "https://github.com/wefti/wefti/blob/91a623cf29b4efc2ab3e24c521801ebfbcc01fbe/tools/measure/bench_configure.py",
+            "https://github.com/wefti/wefti/blob/91a623cf29b4efc2ab3e24c521801ebfbcc01fbe/tools/measure/bench_giants.py",
+            "https://github.com/wefti/wefti/blob/91a623cf29b4efc2ab3e24c521801ebfbcc01fbe/tools/measure/bench_alternatives.py"
           ],
+          "license": ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"],
           "isAccessibleForFree": true,
           "creator": {
             "@type": "Organization",
@@ -118,15 +122,16 @@
             {
               "@type": "DataDownload",
               "encodingFormat": "application/json",
-              "contentUrl": "https://wefti.github.io/wefti/data/latest.json"
+              "contentUrl": "https://raw.githubusercontent.com/wefti/wefti/e8e5cde7a8f42203e639755c95abba5e088089df/site/data/benchmarks-0.3.1.json"
             },
             {
               "@type": "DataDownload",
               "encodingFormat": "application/json",
-              "contentUrl": "https://wefti.github.io/wefti/data/benchmarks-0.3.1.json"
+              "contentUrl": "https://raw.githubusercontent.com/wefti/wefti/e8e5cde7a8f42203e639755c95abba5e088089df/site/data/latest.json"
             }
           ],
-          "dateModified": "2026-12-02"
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1",
+          "identifier": "91a623cf29b4efc2ab3e24c521801ebfbcc01fbe"
         },
         {
           "@type": "FAQPage",
@@ -296,11 +301,28 @@
         <figure class="big-stat"><svg class="i stat-icon" aria-hidden="true"><use href="#i-target"/></svg><div class="big-num">2.61x</div><figcaption class="big-cap">Large projects, warm cache</figcaption></figure>
         <figure class="big-stat"><svg class="i stat-icon" aria-hidden="true"><use href="#i-skip"/></svg><div class="big-num">139.07x</div><figcaption class="big-cap">Repeat configure</figcaption></figure>
       </div>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Wefti v0.3.1 was faster than CMake 4.5.1 in all 40 matched workloads, from 1.00x to 139.07x. The peer benchmark uses separate generated projects with 100 and 500 targets.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>On an Apple M1, the native <code>wefti</code> command in v0.3.1 configured five large C++ projects 1.47x as fast as CMake 4.5.1 on cold runs. The geometric mean was 2.61x with a warm probe cache and 2.04x after a leaf edit.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
     </noscript>
+    <section class="guide-section" id="configure-summary">
+      <h2>Configure time on Apple M1</h2>
+      <p>Each large-project result uses three runs per tool and scenario. Protobuf cold configure was close at 1,638.26 ms for Wefti and 1,644.21 ms for CMake. The tests measure configure time and other tool operations. Compile and link time are outside their scope.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Synthetic configure on Apple M1 with Wefti v0.3.1">
+      <table class="guide-table" id="synthetic-configure">
+        <caption>Synthetic configure on Apple M1 with Wefti v0.3.1</caption>
+        <thead><tr><th scope="col">Scenario</th><th scope="col">Wefti median (ms)</th><th scope="col">CMake 4.5.1 median (ms)</th><th scope="col">CMake time / Wefti time</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">Cold</th><td>3,694.5</td><td>4,541.8</td><td>1.23x</td></tr>
+        <tr><th scope="row">New build tree with a warm probe cache</th><td>511.5</td><td>4,344.5</td><td>8.49x</td></tr>
+        <tr><th scope="row">Leaf edit</th><td>71.4</td><td>167.4</td><td>2.35x</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p>Get the <a href="https://raw.githubusercontent.com/wefti/wefti/e8e5cde7a8f42203e639755c95abba5e088089df/site/data/benchmarks-0.3.1.json">frozen timing data</a> and the <a href="#raw">complete static results</a>. Use the <a href="./faster-cmake.html">configure measurement procedure</a> on your project. See the <a href="./dashboard.html">compatibility report</a> for output comparisons.</p>
+    </section>
+
     <section class="guide-section chart-section" id="giants" data-chart-section data-reveal hidden>
       <div class="section-head">
         <h2>Five large C++ projects</h2>
@@ -319,8 +341,8 @@
       <div class="chart" data-chart="peers" data-test="bench-peers-chart"></div>
     </section>
 
-    <details class="guide-section method raw-data" id="raw">
-      <summary>Raw benchmark table</summary>
+    <details class="guide-section method raw-data" id="raw" open>
+      <summary>All 40 workload results</summary>
       <h3>Evaluation and tools</h3>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Evaluation and tools (bench-eval)">
       <table class="guide-table" id="bench-eval">

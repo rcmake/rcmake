@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Wefti: A Better, Faster Drop-In CMake Replacement in Safe Rust</title>
-  <meta name="description" content="Wefti v0.3.1 reads your CMake files and presets. It skips unchanged configures and includes tools to check parity, trace rebuilds, and format CMake files.">
+  <title>Wefti runs existing CMake projects</title>
+  <meta name="description" content="Wefti is an independent Rust implementation of CMake 4.5.1. Configure existing projects, compare release results, and check compatibility.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
@@ -16,16 +16,16 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Wefti: A Better, Faster Drop-In CMake Replacement in Safe Rust">
-  <meta property="og:description" content="Wefti v0.3.1 reads your CMake files and presets. It skips unchanged configures and includes tools to check parity, trace rebuilds, and format CMake files.">
+  <meta property="og:title" content="Wefti runs existing CMake projects">
+  <meta property="og:description" content="Wefti is an independent Rust implementation of CMake 4.5.1. Configure existing projects, compare release results, and check compatibility.">
   <meta property="og:url" content="https://wefti.github.io/wefti/">
   <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Wefti: A Better, Faster Drop-In CMake Replacement in Safe Rust">
-  <meta name="twitter:description" content="Wefti v0.3.1 reads your CMake files and presets. It skips unchanged configures and includes tools to check parity, trace rebuilds, and format CMake files.">
+  <meta name="twitter:title" content="Wefti runs existing CMake projects">
+  <meta name="twitter:description" content="Wefti is an independent Rust implementation of CMake 4.5.1. Configure existing projects, compare release results, and check compatibility.">
   <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
@@ -59,35 +59,21 @@
           "@type": "SoftwareApplication",
           "@id": "https://wefti.github.io/wefti/#software",
           "name": "wefti",
-          "alternateName": [
-            "Wefti",
-            "wefti",
-            "wefti-lsp",
-            "ccmake",
-            "wefti-verify"
-          ],
-          "description": "wefti is an independent drop-in reimplementation of CMake 4.5.1 in safe Rust. One binary runs as cmake, ccmake on macOS, Linux, and Windows, ctest, cpack, and wefti-lsp, reading existing CMakeLists.txt files, presets, and caches and writing compatible build trees.",
+          "alternateName": ["Wefti", "wefti", "wefti-lsp", "ccmake", "wefti-verify"],
+          "description": "Wefti is an independent Rust implementation of CMake 4.5.1. Configure existing projects, compare release results, and check compatibility.",
           "url": "https://wefti.github.io/wefti/",
-          "image": [
-            "https://wefti.github.io/wefti/assets/og-card.png",
-            "https://wefti.github.io/wefti/assets/social-preview.png",
-            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
-          ],
+          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
           "applicationCategory": "DeveloperApplication",
-          "operatingSystem": "macOS, Linux, Windows, WebAssembly",
+          "operatingSystem": "macOS, Linux, Windows",
           "softwareVersion": "0.3.1",
-          "license": [
-            "https://spdx.org/licenses/MIT.html",
-            "https://spdx.org/licenses/Apache-2.0.html"
-          ],
-          "programmingLanguage": "Rust",
-          "codeRepository": "https://github.com/wefti/wefti",
-          "downloadUrl": "https://github.com/wefti/wefti/releases",
+          "license": ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"],
+          "downloadUrl": "https://github.com/wefti/wefti/releases/tag/v0.3.1",
           "isAccessibleForFree": true,
           "offers": {
             "@type": "Offer",
-            "price": "0",
-            "priceCurrency": "USD"
+            "price": 0,
+            "priceCurrency": "USD",
+            "url": "https://wefti.github.io/wefti/install.html"
           },
           "featureList": [
             "One binary runs cmake, ccmake, ctest, cpack, and wefti-lsp with CMake 4.5.1 compatibility",
@@ -105,17 +91,23 @@
             "Profiles configures with --profile, audits inputs with --hermetic, and pins dependencies with --fetch-lock",
             "Provides an in-process Rust API in wefti-api and compiles to wasm32-unknown-unknown and wasm32-wasip1"
           ],
-          "keywords": "Wefti, better CMake, faster CMake, CMake replacement, CMake alternative, drop-in CMake, Rust CMake, CMake LSP, CMake formatter, CMake linter, Ninja, ctest, cpack",
           "releaseNotes": "https://github.com/wefti/wefti/releases/tag/v0.3.1",
-          "sameAs": [
-            "https://github.com/wefti/wefti",
-            "https://github.com/wefti/homebrew-tap",
-            "https://github.com/wefti/scoop-bucket"
-          ],
+          "sameAs": ["https://github.com/wefti/wefti"],
           "dateModified": "2026-12-02",
           "publisher": {
             "@id": "https://wefti.github.io/wefti/#organization"
           }
+        },
+        {
+          "@type": "SoftwareSourceCode",
+          "@id": "https://wefti.github.io/wefti/#source",
+          "name": "wefti source code",
+          "codeRepository": "https://github.com/wefti/wefti",
+          "programmingLanguage": "Rust",
+          "targetProduct": {
+            "@id": "https://wefti.github.io/wefti/#software"
+          },
+          "license": ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"]
         },
         {
           "@type": "FAQPage",
@@ -283,17 +275,18 @@
         <g class="loom-weft"><path style="--k:0" d="M0 120C150 108 180 140 330 120s180-24 360 0 180 22 360 0 150-8 150-8"/><path style="--k:1" d="M0 250C150 262 180 228 330 250s180 26 360 0 180-22 360 0 150 10 150 10"/><path style="--k:2" d="M0 380C150 368 180 400 330 380s180-24 360 0 180 22 360 0 150-8 150-8"/></g>
       </svg>
       <div class="container hero-inner">
-        <h1 class="hero-title">Keep CMakeLists.txt. Outgrow&nbsp;CMake.</h1>
-        <p class="hero-sub">One safe Rust binary with CMake 4.5.1 built in. Faster configures, plus explain, watch, lint, graph, verify, and a language server.</p>
+        <h1 class="hero-title">Wefti runs existing CMake projects</h1>
+        <p class="hero-sub">Wefti is an independent Rust implementation of CMake 4.5.1. It reads existing <code>CMakeLists.txt</code> files and presets. It includes <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code>.</p>
         <div class="hero-actions">
           <a class="btn btn-primary" href="./playground.html" data-test="hero-try-cta">
             <svg class="i" aria-hidden="true"><use href="#i-play"/></svg>
-            <span>Try in browser</span>
+            <span>Try a project</span>
           </a>
           <a class="btn btn-quiet" href="./benchmarks.html" data-test="hero-bench-cta">
-            <span>Benchmarks</span>
+            <span>Compare configure times</span>
             <svg class="i" aria-hidden="true"><use href="#i-arrow-right"/></svg>
           </a>
+          <a class="btn btn-quiet" href="./dashboard.html">Check compatibility</a>
         </div>
 
         <div class="install" data-test="install-terminal">
@@ -319,6 +312,26 @@
             </button>
           </div>
         </div>
+      </div>
+    </section>
+
+    <section class="band" id="release-evidence">
+      <div class="container">
+        <h2 class="band-title">Release results</h2>
+        <p>Wefti v0.3.1 targets CMake 4.5.1. Test your project in a separate build directory before you switch.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Wefti v0.3.1 results against CMake 4.5.1">
+      <table class="guide-table" id="release-summary">
+        <caption>Wefti v0.3.1 results against CMake 4.5.1</caption>
+        <thead><tr><th scope="col">Measure</th><th scope="col">Result</th><th scope="col">Scope</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">RunCMake cases</th><td>27,952 / 27,953</td><td>One <a href="./dashboard.html#xcode-case">Xcode case</a> failed</td></tr>
+        <tr><th scope="row">Strict configure comparison</th><td>51 / 74</td><td>Eligible projects from an independent set</td></tr>
+        <tr><th scope="row">Cold configure</th><td>1.47x</td><td>Geometric mean across five large C++ projects on Apple M1</td></tr>
+        <tr><th scope="row">Configure with warm probe cache</th><td>2.61x</td><td>Same five projects and hardware</td></tr>
+        </tbody>
+      </table>
+      </div>
+        <p>Use the <a href="./cmake-replacement.html">CMake replacement guide</a> to check your build workflow. If you need Cargo or CMake to build another language, see the <a href="./rust-cmake.html">Rust and CMake guide</a>.</p>
       </div>
     </section>
 
@@ -608,13 +621,14 @@
             <button type="button" aria-pressed="false" data-cmp-group="not-in-wefti">Not in wefti</button>
           </div>
         </div>
-        <div class="card table-card" id="cmp-panel" data-filter="highlights" data-reveal data-stagger-rows data-test="cmp-table">
+        <div class="card table-card" id="cmp-panel" data-filter="highlights" data-stagger-rows data-test="cmp-table">
           <table class="cmp-table">
+            <caption>Wefti and CMake 4.5.1 features</caption>
             <thead>
               <tr>
-                <th>Feature</th>
-                <th class="cmp-col">wefti</th>
-                <th class="cmp-col">CMake 4.5.1</th>
+                <th scope="col">Feature</th>
+                <th scope="col" class="cmp-col">wefti</th>
+                <th scope="col" class="cmp-col">CMake 4.5.1</th>
               </tr>
             </thead>
             <tbody id="cmp-body">

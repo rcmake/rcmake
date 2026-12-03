@@ -7,6 +7,8 @@ name: Deploy GitHub Pages
       - 'site/**'
       - 'assets/brand/**'
       - 'scripts/install.*'
+      - 'scripts/submit-indexnow.py'
+      - 'tools/measure/test_site_seo.py'
       - '.github/workflows/pages.yml'
   schedule:
     - cron: '30 6 * * *'
@@ -30,6 +32,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/configure-pages@v5
+      # The installers get short URLs without a second copy in git.
+      - name: Add the installers to the site
+        run: cp scripts/install.sh scripts/install.ps1 site/
       - name: Validate site assets
         run: |
           for f in site/*.js site/wasm/wefti_wasm.js; do
@@ -56,10 +61,7 @@ jobs:
           validate(latest, schema, schema)
           print(f"Validated site assets: wasm={len(wasm)} bytes, schemaVersion={latest['schemaVersion']}")
           PY
-          python3 -m unittest tools/measure/test_site_seo.py
-      # The installers get short URLs without a second copy in git.
-      - name: Add the installers to the site
-        run: cp scripts/install.sh scripts/install.ps1 site/
+          python3 -m unittest discover -s tools/measure -p test_site_seo.py
       - uses: actions/upload-pages-artifact@v4
         with:
           path: site
@@ -71,6 +73,40 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      INDEXNOW_KEY: ${{ vars.INDEXNOW_KEY }}
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+      - uses: actions/checkout@v6
+        if: env.INDEXNOW_KEY != ''
+        with:
+          persist-credentials: false
+      - name: Check the deployed domain
+        if: env.INDEXNOW_KEY != ''
+        id: indexnow
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          if test -s site/CNAME; then
+            domain="$(cat site/CNAME)"
+            test "${PAGE_URL%/}" = "https://$domain"
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "domain=$domain" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore the IndexNow state
+        if: steps.indexnow.outputs.enabled == 'true'
+        uses: actions/cache/restore@v5
+        with:
+          path: .indexnow/state.json
+          key: indexnow-v1-${{ steps.indexnow.outputs.domain }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: indexnow-v1-${{ steps.indexnow.outputs.domain }}-
+      - name: Submit changed pages to IndexNow
+        if: steps.indexnow.outputs.enabled == 'true'
+        run: python3 scripts/submit-indexnow.py --verify-live --state .indexnow/state.json
+      - name: Save acknowledged IndexNow submissions
+        if: always() && steps.indexnow.outputs.enabled == 'true' && hashFiles('.indexnow/state.json') != ''
+        uses: actions/cache/save@v5
+        with:
+          path: .indexnow/state.json
+          key: indexnow-v1-${{ steps.indexnow.outputs.domain }}-${{ github.run_id }}-${{ github.run_attempt }}

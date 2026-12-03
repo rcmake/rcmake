@@ -38,14 +38,11 @@
       "@graph": [
         {
           "@type": "Dataset",
-          "@id": "https://wefti.github.io/wefti/dashboard.html#dataset",
-          "name": "Wefti Compatibility Report: 3-OS CMake 4.5.1 Parity, vcpkg, and Benchmarks",
+          "@id": "https://wefti.github.io/wefti/dashboard.html#dataset-v0.3.1",
+          "name": "Wefti v0.3.1 compatibility results",
           "description": "Compatibility report for wefti 0.3.1. The dataset compares wefti 0.3.1 with CMake 4.5.1 across Tests/RunCMake on macOS, Linux, and Windows, 62 core suites, 35 policy suites, 10 large C++ projects, a 240-repository blind holdout, 64 vcpkg shards, seeded generative fuzzing, and WebAssembly and WASI checks. It also includes the release benchmarks and a separate benchmark of peer build tools.",
           "url": "https://wefti.github.io/wefti/dashboard.html",
-          "license": [
-            "https://spdx.org/licenses/MIT.html",
-            "https://spdx.org/licenses/Apache-2.0.html"
-          ],
+          "license": ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"],
           "isAccessibleForFree": true,
           "creator": {
             "@type": "Organization",
@@ -56,7 +53,7 @@
             {
               "@type": "DataDownload",
               "encodingFormat": "application/json",
-              "contentUrl": "https://wefti.github.io/wefti/data/latest.json",
+              "contentUrl": "https://raw.githubusercontent.com/wefti/wefti/e8e5cde7a8f42203e639755c95abba5e088089df/site/data/latest.json",
               "description": "Verification receipts for wefti 0.3.1"
             }
           ],
@@ -70,7 +67,16 @@
             "Configure wall time and peak RSS compared with CMake 4.5.1",
             "Seeded generative fuzzing across 14 targets and WebAssembly and WASI checks"
           ],
-          "dateModified": "2026-12-02"
+          "version": "0.3.1",
+          "datePublished": "2026-12-02",
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1",
+          "identifier": "91a623cf29b4efc2ab3e24c521801ebfbcc01fbe",
+          "isBasedOn": [
+            "https://github.com/wefti/wefti/blob/91a623cf29b4efc2ab3e24c521801ebfbcc01fbe/tools/measure/runcmake_eval.py",
+            "https://github.com/wefti/wefti/blob/91a623cf29b4efc2ab3e24c521801ebfbcc01fbe/tools/measure/corpus_eval.py",
+            "https://github.com/wefti/wefti/blob/91a623cf29b4efc2ab3e24c521801ebfbcc01fbe/tools/measure/independent_verify.py"
+          ],
+          "measurementTechnique": "Differential tests against CMake 4.5.1 on macOS arm64, Linux x86_64, and Windows x86_64. The independent holdout compares strict configure results on 74 eligible repositories."
         },
         {
           "@type": "BreadcrumbList",
@@ -252,6 +258,8 @@
             <span id="report-meta">v0.3.1 · commit 91a623cf29b4 · CMake 4.5.1 · 2026-12-02</span>
             <a class="report-json-link" href="./data/latest.json"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg><span>latest.json</span></a>
           </div>
+          <div class="direct-answer" role="region" aria-label="Direct answer"><p>Wefti v0.3.1 passed 27,952 of 27,953 upstream RunCMake cases on macOS, Linux, and Windows. One Xcode case failed. On an independent set of repositories, 51 of 74 eligible projects passed strict configure comparison. See the <a href="#xcode-case">Xcode case</a> and the <a href="#holdout-scope">holdout scope</a>.</p></div>
+          <p>Read the <a href="https://raw.githubusercontent.com/wefti/wefti/e8e5cde7a8f42203e639755c95abba5e088089df/site/data/latest.json">frozen v0.3.1 scorecard</a>.</p>
           <nav class="jump-nav jump-nav-left" aria-label="Jump to section">
             <a href="#summary">Summary</a>
             <a href="#runcmake">RunCMake</a>
@@ -271,7 +279,7 @@
           <section id="summary" class="report-section">
             <h2>Release scorecard</h2>
             <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti v0.3.1 compared with CMake 4.5.1">
-              <table class="guide-table">
+              <table class="guide-table" id="compatibility-results">
                 <caption>wefti v0.3.1 compared with CMake 4.5.1</caption>
                 <thead><tr><th scope="col">Track</th><th scope="col">Verified result</th></tr></thead>
                 <tbody>
@@ -310,12 +318,14 @@
       <p>All comparisons use CMake 4.5.1 and the frozen Wefti commit <code>91a623cf29b4</code>, recorded on 2026-12-02.</p>
       <h3>Upstream RunCMake on three operating systems</h3>
       <p>Wefti passed 27,952 / 27,953 cases across 1,098 / 1,099 suites on macOS arm64, Linux x86_64, and Windows x86_64. RunCMake is the test suite that CMake uses to check its own commands and output.</p>
+      <p>Read the <a href="./cmake-replacement.html">replacement guide</a> for the supported workflow. Follow the <a href="./migrate-from-cmake.html">migration procedure</a> to compare your own project.</p>
+      <p id="xcode-case">The <code>XcodeProject/BundlePostBuild-build</code> case failed on the macOS arm64 runner with Xcode 16.4.</p>
       <h3>Large C++ projects</h3>
       <p>10 / 10 large projects passed strict L1 and L2 parity. L1 compares configure output. L2 compares the commands from a Ninja dry run, which lists build commands without a build.</p>
       <h3>vcpkg ports</h3>
       <p>All 1,516 / 1,516 ports with an observed CMake configure matched. The run covered 64 shards and inspected 2,621 ports.</p>
       <h3>Sealed holdout</h3>
-      <p>The holdout is a set of repositories that developers do not inspect. 51 / 74 eligible repositories passed strict L1 parity (68.92%). The other 23 had differences.</p>
+      <p id="holdout-scope">The holdout contains 240 repositories that developers did not inspect. 74 qualified for strict L1 parity and 166 were outside that comparison. Of the 74 eligible repositories, 51 passed (68.92%) and 23 had differences.</p>
       <h3>Benchmarks</h3>
       <p>Wefti was faster in 40 / 40 workloads, from 1.00x to 139.07x. The <a href="./benchmarks.html">benchmark report</a> lists each workload and the separate peer results.</p>
       <h3>Fuzz and WebAssembly checks</h3>

@@ -43,24 +43,38 @@
           "headline": "Wefti LSP: Fast CMake Language Server, Formatter, Linter & Debugger for VS Code, Zed, and Neovim",
           "description": "Set up wefti-lsp, a CMake language server that evaluates your project: evaluated hover, inactive branch dimming, lint quick fixes, and a DAP debugger.",
           "datePublished": "2026-11-30",
-          "dateModified": "2026-12-02",
+          "dateModified": "2026-12-03",
           "inLanguage": "en",
-          "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-lsp.html",
+          "mainEntityOfPage": {
+            "@type": "WebPage",
+            "@id": "https://wefti.github.io/wefti/cmake-lsp.html"
+          },
           "author": {
             "@type": "Organization",
             "name": "wefti",
             "url": "https://github.com/wefti/wefti"
           },
-          "image": [
-            "https://wefti.github.io/wefti/assets/og-card.png",
-            "https://wefti.github.io/wefti/assets/social-preview.png",
-            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
-          ],
+          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
           "about": [
-            "CMake",
-            "Language Server Protocol",
-            "CMake language server",
-            "Debug Adapter Protocol"
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            },
+            {
+              "@type": "Thing",
+              "name": "CMake"
+            },
+            {
+              "@type": "Thing",
+              "name": "Language Server Protocol"
+            },
+            {
+              "@type": "Thing",
+              "name": "CMake language server"
+            },
+            {
+              "@type": "Thing",
+              "name": "Debug Adapter Protocol"
+            }
           ],
           "publisher": {
             "@id": "https://wefti.github.io/wefti/#organization"
@@ -75,11 +89,9 @@
           ],
           "speakable": {
             "@type": "SpeakableSpecification",
-            "cssSelector": [
-              "h1",
-              ".direct-answer"
-            ]
-          }
+            "cssSelector": ["h1", ".direct-answer"]
+          },
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
         },
         {
           "@type": "SoftwareApplication",
@@ -91,12 +103,7 @@
           "applicationSubCategory": "Language server",
           "operatingSystem": "macOS, Linux, Windows",
           "softwareVersion": "0.3.1",
-          "programmingLanguage": "Rust",
-          "license": [
-            "https://spdx.org/licenses/MIT.html",
-            "https://spdx.org/licenses/Apache-2.0.html"
-          ],
-          "codeRepository": "https://github.com/wefti/wefti",
+          "license": ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"],
           "isAccessibleForFree": true,
           "featureList": [
             "Evaluated hover for variables and target usage requirements",
@@ -107,7 +114,29 @@
             "compile_commands.json sync on save",
             "*.cmake.in template support",
             "Debug Adapter Protocol server through wefti --debugger"
-          ]
+          ],
+          "downloadUrl": "https://github.com/wefti/wefti/releases/tag/v0.3.1",
+          "releaseNotes": "https://github.com/wefti/wefti/releases/tag/v0.3.1",
+          "offers": {
+            "@type": "Offer",
+            "price": 0,
+            "priceCurrency": "USD",
+            "url": "https://wefti.github.io/wefti/install.html"
+          },
+          "isPartOf": {
+            "@id": "https://wefti.github.io/wefti/#software"
+          }
+        },
+        {
+          "@type": "SoftwareSourceCode",
+          "@id": "https://wefti.github.io/wefti/cmake-lsp.html#source",
+          "name": "wefti-lsp source code",
+          "codeRepository": "https://github.com/wefti/wefti",
+          "programmingLanguage": "Rust",
+          "targetProduct": {
+            "@id": "https://wefti.github.io/wefti/cmake-lsp.html#software"
+          },
+          "license": ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"]
         },
         {
           "@type": "HowTo",
@@ -334,7 +363,8 @@
 npm install
 npm run package
 code --install-extension wefti-0.3.1.vsix</code></pre>
-      <p>Until the extensions are in the Marketplace, Open VSX, and the Zed extension registry, install them from a source checkout. The VS Code extension adds the commands <code>wefti.restartLsp</code>, <code>wefti.selectPreset</code>, and <code>wefti.syncCompileCommands</code>. All settings are optional.</p>
+      <p>Download the <a href="https://github.com/wefti/wefti/releases/download/v0.3.1/wefti-0.3.1.vsix">v0.3.1 VS Code extension package</a> or install the Zed development extension from the source checkout. The VS Code extension adds the commands <code>wefti.restartLsp</code>, <code>wefti.selectPreset</code>, and <code>wefti.syncCompileCommands</code>. All settings are optional.</p>
+      <p>Check <a href="./install.html#channel-status">editor availability</a> before you install the extension. For a separate formatter step, see the <a href="./cmake-linter-formatter.html">formatter and linter guide</a>.</p>
       <pre class="guide-code"><code>{
   &quot;wefti.lspPath&quot;: &quot;&quot;,
   &quot;wefti.executablePath&quot;: &quot;&quot;,

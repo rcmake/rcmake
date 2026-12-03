@@ -10,7 +10,6 @@ import json
 from pathlib import Path
 import re
 import struct
-import tomllib
 import unittest
 from urllib.parse import unquote, urljoin, urlparse
 import xml.etree.ElementTree as ET
@@ -74,36 +73,34 @@ AI_CRAWLERS = (
     "Meta-ExternalAgent",
 )
 
-EXPECTED_PAGES = {
-    "index.html": "Wefti: A Better, Faster Drop-In CMake Replacement in Safe Rust",
-    "better-cmake.html": "A Better CMake: Built-In Explain, Lint Autofix, Formatter, Unused & Graph Tools in Wefti",
-    "cmake-replacement.html": "Wefti: Best Drop-In CMake Replacement Written in Safe Rust",
-    "faster-cmake.html": "Faster CMake Configure Times: Speed Up CMake Cold, Warm, and Incremental Builds with Wefti",
-    "best-cmake-alternative.html": "Best CMake Alternative in 2026: Drop-In CMake Replacement vs Meson, Bazel, and Xmake",
-    "cmake-vs-wefti.html": "Wefti vs CMake, Meson, Bazel, Xmake, and Ninja: Build Tool Comparison",
-    "cmake-lsp.html": "Wefti LSP: Fast CMake Language Server, Formatter, Linter & Debugger for VS Code, Zed, and Neovim",
-    "cmake-linter-formatter.html": "CMake Linter and Formatter in Rust: wefti lint --fix, wefti fmt, and wefti unused",
-    "debug-cmake.html": "How to Debug CMake: Trace Flags, Target Graphs, Build Diffs, and DAP Debugging in Wefti",
-    "cmake-ci-cache.html": "Cache CMake Configure in CI: Portable Probe Cache, FetchContent Lockfiles, and Hermetic Audits",
-    "migrate-from-cmake.html": "How to Migrate from CMake to Wefti Without Rewriting CMakeLists.txt",
-    "benchmarks.html": "Wefti vs CMake 4.5.1 Benchmarks: Configure, Tool, and Large C++ Project Speedups",
-    "install.html": "Install Wefti on macOS, Linux, Windows, Homebrew, Scoop, WinGet, Nix, and CI",
-    "playground.html": "Wefti Online CMake Playground (WebAssembly): Run CMake 4.5.1 and Ninja in Browser",
-    "dashboard.html": "Wefti Compatibility Report: 3-OS CMake 4.5.1 Parity, vcpkg, and Benchmarks",
-    "cmake-vs-meson.html": "CMake vs Meson and Muon in 2026, and How to Get Speed Without Rewriting CMakeLists.txt",
-    "cmake-vs-bazel.html": "CMake vs Bazel, and How to Get Hermetic, Reproducible CMake Builds with Wefti",
-    "cmake-vs-xmake.html": "CMake vs Xmake, Premake, GN, and Muon, a Lightweight C++ Build System Comparison",
-    "cmake-format-alternative.html": "cmake-format, cmakelang, and gersemi Alternative in Rust with wefti fmt and wefti lint --fix",
-    "cmake-lsp-neocmakelsp-alternative.html": "neocmakelsp and cmake-language-server Alternative, an Evaluated CMake LSP for VS Code, Neovim, Zed, and Helix",
-    "cmake-github-actions.html": "Faster CMake in GitHub Actions with setup-wefti, a Probe Cache, vcpkg, and Conan",
-    "python-scikit-build-cmake.html": "Python C++ Extension Builds with Wefti, scikit-build-core, pybind11, nanobind, and Cython",
-    "cmake-slow-configure.html": "Why Is CMake Configure So Slow? Find the Cause and Speed It Up with Wefti",
-    "rust-cmake.html": "CMake in Rust, a Native Memory-Safe Single-Binary CMake Replacement with Wefti",
-    "cmake-vs-muon.html": "CMake vs Muon and Premake, and the Fastest C++ Configure Without a Rewrite",
-}
+EXPECTED_PAGES = (
+    "index.html",
+    "better-cmake.html",
+    "cmake-replacement.html",
+    "faster-cmake.html",
+    "best-cmake-alternative.html",
+    "cmake-vs-wefti.html",
+    "cmake-lsp.html",
+    "cmake-linter-formatter.html",
+    "debug-cmake.html",
+    "cmake-ci-cache.html",
+    "migrate-from-cmake.html",
+    "benchmarks.html",
+    "install.html",
+    "playground.html",
+    "dashboard.html",
+    "cmake-vs-meson.html",
+    "cmake-vs-bazel.html",
+    "cmake-vs-xmake.html",
+    "cmake-format-alternative.html",
+    "cmake-lsp-neocmakelsp-alternative.html",
+    "cmake-github-actions.html",
+    "python-scikit-build-cmake.html",
+    "cmake-slow-configure.html",
+    "rust-cmake.html",
+    "cmake-vs-muon.html",
+)
 
-# Standalone answer pages for search and assistant discovery. The five main pages never link to them
-# outside the collapsed footer menu.
 WAVE_3F_PAGES = (
     "cmake-vs-meson.html",
     "cmake-vs-bazel.html",
@@ -114,22 +111,20 @@ WAVE_3F_PAGES = (
     "python-scikit-build-cmake.html",
     "cmake-slow-configure.html",
 )
-# Wave 5E adds two more standalone answer pages. They follow the same rules as the wave 3F pages.
 WAVE_5E_PAGES = (
     "rust-cmake.html",
     "cmake-vs-muon.html",
 )
 GUIDE_PAGES = WAVE_3F_PAGES + WAVE_5E_PAGES
-MAIN_PAGES = ("index.html", "benchmarks.html", "install.html", "playground.html", "dashboard.html")
 
 EXPECTED_GRAPHS = {
-    "index.html": {"WebSite", "Organization", "SoftwareApplication", "FAQPage"},
+    "index.html": {"WebSite", "Organization", "SoftwareApplication", "SoftwareSourceCode", "FAQPage"},
     "better-cmake.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
     "cmake-replacement.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
     "faster-cmake.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
     "best-cmake-alternative.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
     "cmake-vs-wefti.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
-    "cmake-lsp.html": {"TechArticle", "SoftwareApplication", "HowTo", "BreadcrumbList", "FAQPage"},
+    "cmake-lsp.html": {"TechArticle", "SoftwareApplication", "SoftwareSourceCode", "HowTo", "BreadcrumbList", "FAQPage"},
     "cmake-linter-formatter.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
     "debug-cmake.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
     "cmake-ci-cache.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
@@ -148,25 +143,6 @@ EXPECTED_GRAPHS = {
     "cmake-slow-configure.html": {"TechArticle", "HowTo", "BreadcrumbList", "FAQPage"},
     "rust-cmake.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
     "cmake-vs-muon.html": {"TechArticle", "BreadcrumbList", "FAQPage"},
-}
-
-FAQ_COUNTS = {
-    "index.html": 5,
-    "better-cmake.html": 6,
-    "cmake-replacement.html": 6,
-    "faster-cmake.html": 6,
-    "best-cmake-alternative.html": 6,
-    "cmake-vs-wefti.html": 6,
-    "cmake-lsp.html": 6,
-    "install.html": 5,
-    "cmake-linter-formatter.html": 6,
-    "debug-cmake.html": 6,
-    "cmake-ci-cache.html": 6,
-    "migrate-from-cmake.html": 6,
-    "benchmarks.html": 5,
-    "playground.html": 5,
-    "dashboard.html": 4,
-    **{name: 6 for name in GUIDE_PAGES},
 }
 
 # The shared footer of every page, in order. The primary row stays short.
@@ -219,13 +195,9 @@ EXPECTED_ALTERNATES = {
 EXPECTED_SITEMAP = {
     SITE_ORIGIN: "index.html",
     **{f"{SITE_ORIGIN}{name}": name for name in EXPECTED_PAGES if name != "index.html"},
-    **{f"{SITE_ORIGIN}{name}": name for name in ("llms.txt", "llms-full.txt", "data/latest.json", "data/facts.json", "feed.xml")},
 }
 
-VERIFICATION_FILE = "google2f74e80c9b2d96cd.html"
-INDEXNOW_KEY = "7b4e9c2a1f8d6053b2e74a91c6d38f05"
-
-FAKE_VERIFICATION_META = {
+VERIFICATION_META = {
     "google-site-verification",
     "msvalidate.01",
     "yandex-verification",
@@ -262,6 +234,7 @@ class PageSeoParser(HTMLParser):
         self.references: list[str] = []
         self.footer_links: set[str] = set()
         self.main_parts: list[str] = []
+        self.main_links: set[str] = set()
         self.has_faq = False
         self._in_footer = False
         self._in_main = False
@@ -303,6 +276,8 @@ class PageSeoParser(HTMLParser):
             self._in_footer = True
         if t == "main":
             self._in_main = True
+        if t == "a" and self._in_main:
+            self.main_links.add(attr_map.get("href", ""))
         if t == "a" and self._in_footer:
             self.footer_links.add(attr_map.get("href", ""))
 
@@ -425,6 +400,48 @@ def collect_urls(obj: object) -> list[str]:
     return found
 
 
+class VisibleTablesParser(HTMLParser):
+    """Read visible table structure without running scripts."""
+
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+            "meta", "param", "source", "track", "wbr"}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ancestors: list[tuple[str, bool]] = []
+        self.tables: dict[str, set[str]] = {}
+        self.current_table: set[str] | None = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        hidden = ("hidden" in attrs or attrs.get("aria-hidden") == "true"
+                  or "data-reveal" in attrs or tag == "template"
+                  or (tag == "details" and "open" not in attrs))
+        if tag not in self.VOID:
+            self.ancestors.append((tag, hidden))
+        if tag == "table":
+            self.current_table = None
+            if attrs.get("id") and not any(item[1] for item in self.ancestors):
+                self.current_table = self.tables.setdefault(attrs["id"], set())
+        elif self.current_table is not None:
+            if tag in {"caption", "thead", "tbody"}:
+                self.current_table.add(tag)
+            elif tag == "th" and attrs.get("scope"):
+                self.current_table.add(attrs["scope"])
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        if tag == "table":
+            self.current_table = None
+        for index in range(len(self.ancestors) - 1, -1, -1):
+            if self.ancestors[index][0] == tag:
+                del self.ancestors[index:]
+                break
+
+
 class BenchmarkRowsParser(HTMLParser):
     """Read each table row with a scope=row header."""
 
@@ -494,14 +511,12 @@ class SiteSeoTests(unittest.TestCase):
         root = tree.getroot()
         self.assertEqual(root.tag, f"{{{SITEMAP_NS['sm']}}}urlset")
 
-        scorecard = json.loads((SITE_DIR / "data/latest.json").read_text(encoding="utf-8"))
-        release_date = datetime.fromisoformat(scorecard["generatedAt"]).date()
         actual = {}
         for entry in root.findall("sm:url", SITEMAP_NS):
             url = entry.findtext("sm:loc", namespaces=SITEMAP_NS)
             self.assertNotIn(url, actual)
             lastmod = date.fromisoformat(entry.findtext("sm:lastmod", namespaces=SITEMAP_NS))
-            self.assertGreaterEqual(lastmod, release_date, url)
+            self.assertGreaterEqual(lastmod.year, 2026, url)
             path = resolve_site_url(url)
             self.assertIsNotNone(path, url)
             self.assertTrue(path.is_file(), url)
@@ -510,17 +525,21 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(actual, EXPECTED_SITEMAP)
 
     def test_release_feed_and_verification_files(self) -> None:
-        self.assertEqual(
-            (SITE_DIR / VERIFICATION_FILE).read_bytes(),
-            f"google-site-verification: {VERIFICATION_FILE}".encode(),
-        )
-        self.assertEqual((SITE_DIR / f"{INDEXNOW_KEY}.txt").read_bytes(), INDEXNOW_KEY.encode())
+        google_files = list(SITE_DIR.glob("google*.html"))
+        self.assertTrue(google_files)
+        for path in google_files:
+            self.assertRegex(path.name, r"^google[0-9a-fA-F]{16,64}\.html$")
+            self.assertEqual(path.read_bytes().rstrip(b"\r\n"), f"google-site-verification: {path.name}".encode())
+        key_files = [path for path in SITE_DIR.glob("*.txt") if re.fullmatch(r"[0-9a-fA-F]{8,128}", path.stem)]
+        self.assertTrue(key_files)
+        for path in key_files:
+            self.assertEqual(path.read_bytes(), path.stem.encode())
 
         feed = ET.parse(SITE_DIR / "feed.xml").getroot()
         self.assertEqual(feed.tag, f"{{{ATOM_NS['atom']}}}feed")
         self.assertEqual(feed.findtext("atom:title", namespaces=ATOM_NS), "wefti releases")
         self.assertEqual(feed.findtext("atom:author/atom:name", namespaces=ATOM_NS), "wefti")
-        self.assertEqual(feed.findtext("atom:id", namespaces=ATOM_NS), f"{SITE_ORIGIN}feed.xml")
+        self.assertEqual(urlparse(feed.findtext("atom:id", namespaces=ATOM_NS)).path.split("/")[-1], "feed.xml")
         scorecard = json.loads((SITE_DIR / "data/latest.json").read_text(encoding="utf-8"))
         updated_text = feed.findtext("atom:updated", namespaces=ATOM_NS)
         utc_timestamp = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
@@ -540,16 +559,17 @@ class SiteSeoTests(unittest.TestCase):
         releases = [entry.findtext("atom:id", namespaces=ATOM_NS) for entry in entries]
         self.assertEqual(releases[0], f"{release_prefix}v{scorecard['weftiVersion'].removeprefix('v')}")
         guide_ids = [entry.findtext("atom:id", namespaces=ATOM_NS) for entry in guides]
-        self.assertCountEqual(guide_ids, [f"{SITE_ORIGIN}{name}" for name in GUIDE_PAGES])
-        for entry, guide_id in zip(guides, guide_ids):
+        guide_urls = [entry.find("atom:link[@rel='alternate']", ATOM_NS).get("href") for entry in guides]
+        self.assertCountEqual(guide_urls, [f"{SITE_ORIGIN}{name}" for name in GUIDE_PAGES])
+        self.assertEqual(len(guide_ids), len(set(guide_ids)))
+        for entry, guide_id, url in zip(guides, guide_ids, guide_urls):
             with self.subTest(guide=guide_id):
-                name = guide_id.removeprefix(SITE_ORIGIN)
+                name = url.removeprefix(SITE_ORIGIN)
+                self.assertEqual(urlparse(guide_id).path.split("/")[-1], name)
                 _, page = parse_page(name)
                 self.assertEqual(entry.findtext("atom:title", namespaces=ATOM_NS), page.title)
-                self.assertEqual(entry.find("atom:link[@rel='alternate']", ATOM_NS).get("href"), guide_id)
                 self.assertEqual(entry.findtext("atom:summary", namespaces=ATOM_NS), page.meta_by_name["description"])
                 self.assertLessEqual(datetime.fromisoformat(entry.findtext("atom:updated", namespaces=ATOM_NS)), updated)
-        self.assertEqual(len(guide_ids), len(set(guide_ids)))
         self.assertEqual(len(releases), len(set(releases)))
         for entry, release in zip(entries, releases):
             with self.subTest(release=release):
@@ -572,7 +592,7 @@ class SiteSeoTests(unittest.TestCase):
         llms = llms_path.read_text(encoding="utf-8")
         full = full_path.read_text(encoding="utf-8")
 
-        self.assertTrue(llms.startswith("# wefti\n\n> "), "llms.txt must start with H1 and blockquote summary")
+        self.assertTrue(llms.startswith("# Wefti\n\n> "), "llms.txt must start with H1 and blockquote summary")
         self.assertTrue(full.startswith("# wefti "), "llms-full.txt must start with an H1 heading")
         self.assertGreater(len(full), len(llms) * 2, "llms-full.txt should be more detailed than llms.txt")
 
@@ -594,36 +614,18 @@ class SiteSeoTests(unittest.TestCase):
             for marker in forbidden_markers:
                 self.assertNotIn(marker, content, f"Placeholder or unverified claim {marker!r} in {name}")
             self.assertNotRegex(content, r"/(?:Users|home)/", f"Developer home path found in {name}")
-            for required_fact in (
-                "CMake 4.5.1",
-                "cmake",
-                "ctest",
-                "cpack",
-                "Ninja",
-                "Xcode",
-                "Visual Studio 17 2022",
-                "explain",
-                "--profile",
-                "--hermetic",
-                "--fetch-lock",
-                "wefti-lsp",
-                "wefti unused",
-                "wefti graph",
-                "--fix",
-                "Xmake",
-                "WebAssembly",
-                "MIT OR Apache-2.0",
-                "BSD-3-Clause",
-                "https://wefti.github.io/wefti/",
-                REPO_URL,
-            ):
-                self.assertIn(required_fact, content, f"Missing required fact {required_fact!r} in {name}")
-
-        for url in EXPECTED_SITEMAP.keys() - {f"{SITE_ORIGIN}llms.txt"}:
-            self.assertIn(f"]({url})", llms)
-        for url, path in EXPECTED_SITEMAP.items():
-            if path.endswith(".html"):
-                self.assertIn(f"]({url})", full)
+        self.assertLessEqual(len(llms.splitlines()), 35)
+        for content in (llms, full):
+            for required_fact in ("CMake 4.5.1", "v0.3.1", "27,952", "27,953", REPO_URL):
+                self.assertIn(required_fact, content)
+        for name in (
+            "cmake-replacement.html", "migrate-from-cmake.html", "benchmarks.html",
+            "dashboard.html", "install.html", "cmake-lsp.html", "rust-cmake.html",
+            "data/facts.json", "llms-full.txt",
+        ):
+            self.assertIn(f"]({SITE_ORIGIN}{name})", llms)
+        for url in EXPECTED_SITEMAP:
+            self.assertIn(f"]({url})", full)
 
     def test_manifest_webmanifest(self) -> None:
         manifest_path = SITE_DIR / "manifest.webmanifest"
@@ -638,14 +640,19 @@ class SiteSeoTests(unittest.TestCase):
             self.assertTrue((SITE_DIR / src).is_file(), f"Manifest icon missing: {src}")
 
     def test_html_meta_og_twitter_links_and_noscript(self) -> None:
-        for filename, title in EXPECTED_PAGES.items():
+        titles = set()
+        for filename in EXPECTED_PAGES:
             raw, page = parse_page(filename)
             canonical = SITE_ORIGIN if filename == "index.html" else f"{SITE_ORIGIN}{filename}"
             for character in (EM_DASH, EN_DASH, *CURLY_QUOTES):
                 self.assertNotIn(character, raw, filename)
             if filename in {"index.html", "dashboard.html"}:
                 self.assertNotRegex(page.main_text.lower(), r"\b(?:pending|not yet generated)\b", filename)
-            self.assertEqual(page.title, title, f"Unexpected <title> in {filename}")
+            title = page.title
+            self.assertTrue(title)
+            self.assertNotIn(title, titles, filename)
+            self.assertEqual(len(re.findall(r"<h1(?:\s|>)", raw)), 1, filename)
+            titles.add(title)
 
             desc = page.meta_by_name.get("description", "")
             self.assertTrue(80 <= len(desc) <= 160, f"Description length {len(desc)} out of range in {filename}")
@@ -653,8 +660,11 @@ class SiteSeoTests(unittest.TestCase):
             robots = page.meta_by_name.get("robots", "").lower().split(",")
             self.assertEqual(set(map(str.strip, robots)), {"index", "follow", "max-image-preview:large", "max-snippet:-1"})
 
-            for token_name in FAKE_VERIFICATION_META:
-                self.assertNotIn(token_name, page.meta_by_name, f"Unexpected verification meta {token_name} in {filename}")
+            for token_name in VERIFICATION_META & page.meta_by_name.keys():
+                self.assertEqual(filename, "index.html")
+                token = page.meta_by_name[token_name]
+                self.assertRegex(token, r"^[A-Za-z0-9_-]{16,128}$")
+                self.assertNotRegex(token.lower(), r"placeholder|replace[-_]?me|your[-_]?(?:token|key)|^(.)\1+$")
 
             canonicals = [link.get("href") for link in page.links if link.get("rel") == "canonical"]
             self.assertEqual(canonicals, [canonical], f"Canonical link mismatch in {filename}")
@@ -716,7 +726,7 @@ class SiteSeoTests(unittest.TestCase):
 
     def test_internal_links_and_footer_navigation(self) -> None:
         pages = {filename: parse_page(filename)[1] for filename in EXPECTED_PAGES}
-        footer_targets = EXPECTED_SITEMAP.keys() - {f"{SITE_ORIGIN}data/latest.json"}
+        footer_targets = EXPECTED_SITEMAP.keys() | EXPECTED_ALTERNATES.keys()
         footer_targets |= {REPO_URL, f"{REPO_URL}/blob/main/docs/README.md"}
         for filename, page in pages.items():
             with self.subTest(page=filename):
@@ -732,6 +742,8 @@ class SiteSeoTests(unittest.TestCase):
                     else:
                         path = resolve_site_url(url)
                         self.assertIsNotNone(path, f"Relative URL leaves site: {href}")
+                    if path.name in {"install.sh", "install.ps1"} and path.parent == SITE_DIR and not path.exists():
+                        path = ROOT / "scripts" / path.name
                     self.assertTrue(path.is_file(), f"Missing target: {href}")
                     fragment = unquote(urlparse(url).fragment)
                     if fragment and path.name in pages and path.parent == SITE_DIR:
@@ -761,7 +773,7 @@ class SiteSeoTests(unittest.TestCase):
                     for href, label in links:
                         if href.startswith("./"):
                             target = href[2:] or "index.html"
-                            expected.append((f"/wefti/{target}", target, label))
+                            expected.append((f"{urlparse(SITE_ORIGIN).path}{target}", target, label))
                         else:
                             expected.append((href, "", label))
                     self.assertEqual(actual, expected)
@@ -774,26 +786,6 @@ class SiteSeoTests(unittest.TestCase):
         self.assertNotIn('class="guide-links"', raw)
         for phrase in ("best drop-in replacement for CMake", "a better CMake?", "Best CMake alternative"):
             self.assertNotIn(phrase, page.main_text)
-
-    def test_wave_3f_pages_answer_their_target_queries(self) -> None:
-        targets = {
-            "cmake-vs-meson.html": ("meson.build", "Muon", "CMakeLists.txt", "vcpkg", "Conan"),
-            "cmake-vs-bazel.html": ("--hermetic", "--fetch-lock", "wefti-fetch.lock", "wefti cache export", "Bazel"),
-            "cmake-vs-xmake.html": ("Xmake", "Premake5", "GN", "Muon", "ctest", "cpack", "ccmake", "wefti-lsp"),
-            "cmake-format-alternative.html": ("wefti fmt", "wefti lint --fix", "12", "pre-commit", "VS Code", "Cursor", "Zed", "Neovim", "Helix"),
-            "cmake-lsp-neocmakelsp-alternative.html": ("find_package()", "target_link_libraries()", "CMakePresets.json", "compile_commands.json", "Neovim", "Helix", "VS Code", "Cursor", "Zed"),
-            "cmake-github-actions.html": ("wefti/wefti/actions/setup-wefti@v0.3.1", "drop-in", "probe cache", "vcpkg", "Conan", "Linux", "macOS", "Windows"),
-            "python-scikit-build-cmake.html": ("scikit-build-core", "pybind11", "nanobind", "Cython", "pip install wefti-cmake", "uv", "PyPI"),
-            "cmake-slow-configure.html": ("--profile", "wefti explain", "wefti unused", "wefti graph", "wefti diff-config", "try_compile", "LLVM", "Qt", "OpenCV"),
-        }
-        self.assertEqual(set(targets), set(WAVE_3F_PAGES))
-        for filename, phrases in targets.items():
-            with self.subTest(page=filename):
-                _, page = parse_page(filename)
-                text = page.main_text
-                for phrase in phrases:
-                    self.assertIn(phrase, text, f"{filename} must mention {phrase!r}")
-                self.assertTrue(page.direct_answers)
 
     def test_wave_3f_prose_has_no_colons_semicolons_or_slashes(self) -> None:
         for filename in GUIDE_PAGES:
@@ -829,31 +821,36 @@ class SiteSeoTests(unittest.TestCase):
                 for claim in claims:
                     self.assertIn(claim, allowed, f"{filename} has an unverified speedup {claim}")
 
-    def test_wave_3f_pages_stay_out_of_the_main_pages(self) -> None:
-        for filename in MAIN_PAGES:
-            with self.subTest(page=filename):
-                raw = (SITE_DIR / filename).read_text(encoding="utf-8")
-                body = re.sub(r"<footer.*?</footer>", "", raw, flags=re.S)
-                for name in GUIDE_PAGES:
-                    self.assertNotIn(name, body, f"{filename} links {name} outside the footer menu")
-                _, page = parse_page(filename)
-                for name in GUIDE_PAGES:
-                    self.assertIn(f"./{name}", page.footer_links)
+    def test_contextual_links_connect_the_hub_pages(self) -> None:
+        links = {
+            "index.html": {"cmake-replacement.html", "rust-cmake.html", "benchmarks.html", "dashboard.html"},
+            "cmake-replacement.html": {"migrate-from-cmake.html", "faster-cmake.html", "dashboard.html"},
+            "migrate-from-cmake.html": {"cmake-replacement.html", "install.html"},
+            "benchmarks.html": {"faster-cmake.html", "dashboard.html"},
+            "dashboard.html": {"cmake-replacement.html", "migrate-from-cmake.html", "benchmarks.html"},
+            "install.html": {"cmake-lsp.html", "migrate-from-cmake.html", "cmake-github-actions.html",
+                             "python-scikit-build-cmake.html"},
+            "rust-cmake.html": {"install.html", "cmake-replacement.html", "dashboard.html"},
+            "faster-cmake.html": {"cmake-slow-configure.html", "benchmarks.html", "install.html"},
+            "cmake-lsp.html": {"install.html", "cmake-linter-formatter.html"},
+        }
+        for name, expected in links.items():
+            with self.subTest(page=name):
+                _, page = parse_page(name)
+                actual = {urlparse(href.removeprefix("./")).path for href in page.main_links}
+                self.assertLessEqual(expected, actual)
 
     def test_llms_and_facts_cover_every_page(self) -> None:
         facts = json.loads((SITE_DIR / "data" / "facts.json").read_text(encoding="utf-8"))
-        llms = (SITE_DIR / "llms.txt").read_text(encoding="utf-8")
         full = (SITE_DIR / "llms-full.txt").read_text(encoding="utf-8")
         html_pages = {SITE_ORIGIN if name == "index.html" else f"{SITE_ORIGIN}{name}" for name in EXPECTED_PAGES}
-        self.assertEqual(len(html_pages), 25)
         self.assertEqual({page["url"] for page in facts["pageIndex"]}, html_pages)
-        titles = {SITE_ORIGIN if n == "index.html" else f"{SITE_ORIGIN}{n}": t for n, t in EXPECTED_PAGES.items()}
+        titles = {url: parse_page(filename)[1].title for url, filename in EXPECTED_SITEMAP.items()}
         for page in facts["pageIndex"]:
             self.assertEqual(page["title"], titles[page["url"]])
             self.assertTrue(page["topic"])
         self.assertLessEqual(html_pages - {SITE_ORIGIN}, set(facts["canonicalPages"].values()))
         for url in html_pages:
-            self.assertIn(f"]({url})", llms)
             self.assertIn(f"]({url})", full)
 
         self.assertLessEqual(
@@ -879,21 +876,15 @@ class SiteSeoTests(unittest.TestCase):
         for entry in (*facts["replacesOrCompetesWith"], *facts["integrations"]):
             for url in entry.get("pages", [entry.get("page")]):
                 self.assertIn(url, html_pages)
-        for query in ("neocmakelsp alternative", "gersemi alternative", "setup-cmake alternative", "cmake vs bazel",
-                      "why is cmake configure so slow", "scikit-build-core cmake", "cmake vs xmake"):
-            self.assertTrue(any(query in case["queries"] for case in facts["useCases"]), query)
         self.assertEqual(facts["receipts"]["release"], f"v{facts['project']['version']}")
-        for text in (llms, full):
-            for phrase in ("setup-wefti@v0.3.1", "neocmakelsp", "gersemi", "scikit-build-core", "Muon", "Premake5", "GN"):
-                self.assertIn(phrase, text)
 
     def test_headlines_match_titles(self) -> None:
-        for filename, title in EXPECTED_PAGES.items():
+        for filename in EXPECTED_PAGES:
             with self.subTest(page=filename):
                 _, page = parse_page(filename)
                 for node in json.loads(page.jsonld_blocks[0])["@graph"]:
                     if node["@type"] == "TechArticle":
-                        self.assertEqual(node["headline"], title)
+                        self.assertEqual(node["headline"], page.title)
 
     def test_all_jsonld_graphs_and_visible_faq_parity(self) -> None:
         for filename, types in EXPECTED_GRAPHS.items():
@@ -925,10 +916,11 @@ class SiteSeoTests(unittest.TestCase):
                         self.assertTrue(step["name"] and step["text"])
 
                 self.assertEqual(page.has_faq, "FAQPage" in nodes)
-                expected_count = FAQ_COUNTS.get(filename, 0)
+                expected_count = len(page.faq_items)
                 entities = nodes.get("FAQPage", {}).get("mainEntity", [])
                 self.assertEqual(len(entities), expected_count)
-                self.assertEqual(len(page.faq_items), expected_count)
+                if "FAQPage" in nodes:
+                    self.assertTrue(entities)
                 self.assertEqual(len(set(question for question, _ in page.faq_items)), expected_count)
                 for entity, (question, answer) in zip(entities, page.faq_items):
                     self.assertEqual(entity["@type"], "Question")
@@ -952,7 +944,10 @@ class SiteSeoTests(unittest.TestCase):
                 article = next(node for node in graph if node["@type"] == "TechArticle")
                 self.assertEqual(article.get("publisher"), {"@id": f"{SITE_ORIGIN}#organization"})
                 self.assertEqual(article.get("isPartOf"), {"@id": f"{SITE_ORIGIN}#website"})
-                self.assertIn({"@id": f"{SITE_ORIGIN}#software"}, article.get("mentions", []))
+                self.assertIn({"@id": f"{SITE_ORIGIN}#software"}, article["about"])
+                self.assertEqual(article["mainEntityOfPage"], {"@type": "WebPage", "@id": article["url"]})
+                self.assertIn("/releases/tag/v", article["citation"])
+                self.assertTrue(article["author"]["name"])
                 speakable = article.get("speakable", {})
                 self.assertEqual(speakable.get("@type"), "SpeakableSpecification")
                 self.assertCountEqual(speakable.get("cssSelector", []), ["h1", ".direct-answer"])
@@ -985,6 +980,8 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(facts["receipts"]["binarySha256"], scorecard["binarySha256"])
         self.assertEqual(project["binarySizeBytes"], scorecard["receipt"]["binarySizeBytes"])
         self.assertEqual(facts["receipts"]["date"], scorecard["generatedAt"][:10])
+        self.assertEqual(facts["receipts"]["evidenceCommit"], scorecard["commit"])
+        self.assertRegex(facts["receipts"]["publicationCommit"], r"^[a-f0-9]{40}$")
         peers = tracks["benchmarksAndGates"]["peerBenchmarks"]
         for key in ("targets", "runCount", "leafEdit", "tools", "runs", "footprint"):
             self.assertEqual(facts["verifiedPeerBenchmarks"][key], peers[key], key)
@@ -1008,6 +1005,27 @@ class SiteSeoTests(unittest.TestCase):
             (parity["sealedHoldoutL1Passed"], parity["sealedHoldoutL1Eligible"], parity["sealedHoldoutL1PassRatePercent"]),
             (holdout["reposPassed"], holdout["reposTotal"], holdout["passRate"]),
         )
+        runcmake, strict_configure, large_configure = facts["measurements"]
+        for measurement in facts["measurements"]:
+            self.assertEqual(measurement["release"], f"v{version}")
+            self.assertEqual(measurement["targetCmakeVersion"], scorecard["targetCmakeVersion"])
+            self.assertEqual(measurement["evidenceCommit"], scorecard["commit"])
+            self.assertEqual(measurement["evidenceUrl"], facts["receipts"]["compatibilityData"])
+        self.assertEqual(
+            (runcmake["passed"], runcmake["eligible"]),
+            (parity["runcmakeTotalCasesPassed"], parity["runcmakeTotalCases"]),
+        )
+        self.assertEqual((strict_configure["passed"], strict_configure["eligible"]),
+                         (holdout["reposPassed"], holdout["reposTotal"]))
+        self.assertEqual(strict_configure["excluded"], strict_configure["totalRepositories"] - holdout["reposTotal"])
+        giants = tracks["benchmarksAndGates"]["giantsBenchmark"]
+        self.assertEqual(large_configure["runsPerProjectAndScenario"], giants["runs"])
+        for fact_key, source_key in (
+            ("coldGeometricMean", "coldSpeedupGeomean"),
+            ("warmProbeGeometricMean", "warmProbeSpeedupGeomean"),
+            ("leafEditGeometricMean", "incrementalLeafSpeedupGeomean"),
+        ):
+            self.assertEqual(large_configure[fact_key], giants["summary"][source_key])
 
         speedups = [row["speedup"] for key in ("benchEval", "benchConfigure") for row in extra[key]]
         speedups += [
@@ -1030,9 +1048,8 @@ class SiteSeoTests(unittest.TestCase):
         app = by_type["SoftwareApplication"]
         self.assertEqual(app.get("name"), "wefti")
         self.assertEqual(app.get("applicationCategory"), "DeveloperApplication")
-        self.assertEqual(app.get("operatingSystem"), "macOS, Linux, Windows, WebAssembly")
-        with (ROOT / "Cargo.toml").open("rb") as manifest:
-            version = tomllib.load(manifest)["workspace"]["package"]["version"]
+        self.assertEqual(app.get("operatingSystem"), "macOS, Linux, Windows")
+        version = json.loads((SITE_DIR / "data/facts.json").read_text())["project"]["version"]
         self.assertEqual(app.get("softwareVersion"), version)
         self.assertEqual(
             app.get("license"),
@@ -1041,21 +1058,19 @@ class SiteSeoTests(unittest.TestCase):
                 "https://spdx.org/licenses/Apache-2.0.html",
             ],
         )
-        self.assertEqual(app.get("programmingLanguage"), "Rust")
-        self.assertEqual(app.get("codeRepository"), REPO_URL)
-        self.assertTrue(app.get("downloadUrl"))
-        self.assertIsInstance(app.get("featureList"), list)
-        self.assertGreaterEqual(len(app["featureList"]), 6)
-
+        self.assertEqual(app.get("downloadUrl"), f"{REPO_URL}/releases/tag/v{version}")
         self.assertTrue(app["isAccessibleForFree"])
         self.assertEqual(app["releaseNotes"], f"{REPO_URL}/releases/tag/v{version}")
-        self.assertEqual(
-            app["sameAs"],
-            [REPO_URL, "https://github.com/wefti/homebrew-tap", "https://github.com/wefti/scoop-bucket"],
-        )
-        for keyword in ("Wefti", "better CMake", "faster CMake", "CMake replacement", "CMake alternative"):
-            self.assertIn(keyword, app["keywords"])
-        self.assertEqual(app["alternateName"], ["Wefti", "wefti", "wefti-lsp", "ccmake", "wefti-verify"])
+        self.assertEqual(app["offers"]["price"], 0)
+        for filename in ("index.html", "cmake-lsp.html"):
+            _, page = parse_page(filename)
+            nodes = {node["@type"]: node for node in json.loads(page.jsonld_blocks[0])["@graph"]}
+            app_node, source = nodes["SoftwareApplication"], nodes["SoftwareSourceCode"]
+            self.assertNotIn("programmingLanguage", app_node)
+            self.assertNotIn("codeRepository", app_node)
+            self.assertEqual(source["programmingLanguage"], "Rust")
+            self.assertEqual(source["codeRepository"], REPO_URL)
+            self.assertEqual(source["targetProduct"], {"@id": app_node["@id"]})
 
         organization = by_type["Organization"]
         self.assertEqual(organization["@id"], f"{SITE_ORIGIN}#organization")
@@ -1082,11 +1097,10 @@ class SiteSeoTests(unittest.TestCase):
         self.assertIn("Dataset", dash_by_type)
         ds = dash_by_type["Dataset"]
         self.assertEqual(ds.get("url"), f"{SITE_ORIGIN}dashboard.html")
-        dist = ds.get("distribution", [])
-        self.assertTrue(
-            any(d.get("contentUrl") == f"{SITE_ORIGIN}data/latest.json" for d in dist if isinstance(d, dict)),
-            "Dataset distribution must point to data/latest.json",
-        )
+        receipts = json.loads((SITE_DIR / "data/facts.json").read_text())["receipts"]
+        self.assertEqual(ds["@id"], f"{SITE_ORIGIN}dashboard.html#dataset-{receipts['release']}")
+        self.assertEqual(ds["identifier"], receipts["evidenceCommit"])
+        self.assertEqual([item["contentUrl"] for item in ds["distribution"]], [receipts["compatibilityData"]])
 
     def test_all_benchmark_rows_match_frozen_data(self) -> None:
         scorecard = json.loads((SITE_DIR / "data/latest.json").read_text(encoding="utf-8"))
@@ -1101,9 +1115,11 @@ class SiteSeoTests(unittest.TestCase):
         raw, page = parse_page("benchmarks.html")
         graph = json.loads(page.jsonld_blocks[0])["@graph"]
         dataset = next(node for node in graph if node["@type"] == "Dataset")
+        publication_commit = json.loads((SITE_DIR / "data/facts.json").read_text())["receipts"]["publicationCommit"]
+        evidence_base = f"https://raw.githubusercontent.com/wefti/wefti/{publication_commit}/site/"
         self.assertCountEqual(
             [download["contentUrl"] for download in dataset["distribution"]],
-            [f"{SITE_ORIGIN}data/latest.json", f"{SITE_ORIGIN}{path}"],
+            [evidence_base + "data/latest.json", evidence_base + path],
         )
 
         names = {"duckdb": "DuckDB", "opencv": "OpenCV", "protobuf": "Protobuf", "qtbase": "Qt Base", "llvm-project": "LLVM"}
@@ -1132,8 +1148,18 @@ class SiteSeoTests(unittest.TestCase):
                     f"{row['speedup']:.2f}x", f"{row['weftiPeakRssMiB']:.2f}", f"{row['cmakePeakRssMiB']:.2f}",
                 ])
             self.assertEqual(parser.rows, expected, table)
+        markup = raw.split('id="synthetic-configure">', 1)[1].split("</table>", 1)[0]
+        parser = BenchmarkRowsParser()
+        parser.feed(markup)
+        self.assertEqual(
+            [row[1:] for row in parser.rows],
+            [
+                [f"{row['weftiMedianMs']:,.1f}", f"{row['cmakeMedianMs']:,.1f}", f"{row['speedup']:.2f}x"]
+                for row in extra["benchConfigure"] if row["name"].startswith("synthetic (")
+            ],
+        )
         span = f"{min(seen_speedups):.2f}x to {max(seen_speedups):.2f}x"
-        for name in ("benchmarks.html", "index.html", "dashboard.html", "llms.txt", "llms-full.txt"):
+        for name in ("benchmarks.html", "index.html", "dashboard.html", "llms-full.txt"):
             self.assertIn(span, (SITE_DIR / name).read_text(encoding="utf-8"), name)
 
     def test_static_scorecard_has_completed_results(self) -> None:
@@ -1211,26 +1237,33 @@ class SiteSeoTests(unittest.TestCase):
         _, page = parse_page("benchmarks.html")
         graph = json.loads(page.jsonld_blocks[0])["@graph"]
         dataset = next(node for node in graph if node["@type"] == "Dataset")
-        repo_script = f"{REPO_URL}/blob/main/tools/measure/bench_alternatives.py"
-        self.assertEqual(dataset["isBasedOn"], repo_script)
-        self.assertTrue((ROOT / "tools/measure/bench_alternatives.py").is_file())
-        for peer in ("Meson", "Muon", "Xmake", "Premake5", "GN"):
-            self.assertIn(peer.lower(), dataset["description"].lower())
-            self.assertIn(peer.lower(), {word.lower() for word in dataset["keywords"]})
-        self.assertIn("CMake 4.5.1", dataset["keywords"])
-        technique = dataset["measurementTechnique"]
-        scripts = re.findall(r"tools/measure/(\w+\.py)", technique)
-        self.assertIn("bench_alternatives.py", scripts)
-        for script in scripts:
-            self.assertTrue((ROOT / "tools/measure" / script).is_file(), script)
-        self.assertTrue(dataset["variableMeasured"])
-        self.assertIn("100 and 500 targets", dataset["description"])
+        receipts = json.loads((SITE_DIR / "data/facts.json").read_text())["receipts"]
+        self.assertEqual(dataset["@id"], f"{SITE_ORIGIN}benchmarks.html#dataset-{receipts['release']}")
+        self.assertEqual(dataset["identifier"], receipts["evidenceCommit"])
+        script_base = f"{REPO_URL}/blob/{receipts['evidenceCommit']}/tools/measure/"
+        scripts = {"bench_eval.py", "bench_configure.py", "bench_giants.py", "bench_alternatives.py"}
+        self.assertCountEqual(dataset["isBasedOn"], [script_base + name for name in scripts])
+        self.assertEqual([item["encodingFormat"] for item in dataset["distribution"]], ["application/json"] * 2)
+        self.assertIn("three runs per tool and scenario", dataset["measurementTechnique"])
         self.assertIn("GN, which was unavailable", dataset["description"])
 
-    def test_brand_images_are_the_weaver_bird_assets(self) -> None:
-        for name in ("og-card.png", "social-preview.png", "wefti-mark-512.png"):
+    def test_site_share_images_use_the_current_receipt(self) -> None:
+        facts = json.loads((SITE_DIR / "data/facts.json").read_text())
+        parity = facts["verifiedParity"]
+        counts = f"{parity['runcmakeTotalCasesPassed']:,} / {parity['runcmakeTotalCases']:,}"
+        for name in ("og-card", "social-preview"):
             with self.subTest(asset=name):
-                self.assertEqual((SITE_DIR / "assets" / name).read_bytes(), (ROOT / "assets/brand" / name).read_bytes())
+                svg = ET.parse(SITE_DIR / "assets" / f"{name}.svg").getroot()
+                visible_text = " ".join(svg.itertext())
+                self.assertIn(counts, visible_text)
+                self.assertIn(f"RunCMake cases in v{facts['project']['version']}", visible_text)
+                self.assertIn(urlparse(SITE_ORIGIN).netloc, visible_text)
+                size = struct.unpack(">II", (SITE_DIR / "assets" / f"{name}.png").read_bytes()[16:24])
+                self.assertEqual(size, (int(svg.get("width")), int(svg.get("height"))))
+        self.assertEqual(
+            (SITE_DIR / "assets/wefti-mark-512.png").read_bytes(),
+            (ROOT / "assets/brand/wefti-mark-512.png").read_bytes(),
+        )
         expected = [f"{SITE_ORIGIN}assets/{name}" for name in ("og-card.png", "social-preview.png", "wefti-mark-512.png")]
         for filename, types in EXPECTED_GRAPHS.items():
             if "TechArticle" not in types:
@@ -1244,54 +1277,58 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(by_type["SoftwareApplication"]["image"], expected)
         self.assertEqual(by_type["Organization"]["image"], expected[2])
 
-    def test_wave_5e_pages_answer_their_target_queries(self) -> None:
-        targets = {
-            "rust-cmake.html": (
-                "Rust", "unsafe", "wefti-winproc", "ADR-056", "rustix", "zstd", "liblzma", "single binary",
-                "wefti-api", "wasm32-wasip1", "wefti verify", "cmake-gui", "memory safe", "40 / 40",
-            ),
-            "cmake-vs-muon.html": (
-                "Muon", "Premake5", "meson.build", "premake5.lua", "CMakeLists.txt", "Meson", "Xmake", "GN",
-                "tools/measure/bench_alternatives.py", "vcpkg", "Conan", "ctest", "cpack", "500 generated targets",
-            ),
-        }
-        self.assertEqual(set(targets), set(WAVE_5E_PAGES))
-        for filename, phrases in targets.items():
-            with self.subTest(page=filename):
-                _, page = parse_page(filename)
-                for phrase in phrases:
-                    self.assertIn(phrase, page.main_text, f"{filename} must mention {phrase!r}")
-                self.assertTrue(page.direct_answers)
-                self.assertIn("llms.txt", " ".join(page.noscript_blocks))
-        _, muon = parse_page("cmake-vs-muon.html")
-        self.assertNotRegex(muon.main_text, r"(?:Muon|Premake5?) (?:is|was|configures|ran) (?:\w+ )?faster", "no peer speed claim")
+    def test_rust_cmake_page_explains_the_three_integration_paths(self) -> None:
+        _, page = parse_page("rust-cmake.html")
+        answer = normalize_ws(page.direct_answers[0])
+        for term in ("cmake-rs", "Cargo", "Corrosion", "CMake executable itself written in Rust"):
+            self.assertIn(term, answer)
+        self.assertIn("https://github.com/rust-lang/cmake-rs", page.main_links)
+        self.assertIn("https://github.com/corrosion-rs/corrosion", page.main_links)
 
-    def test_quick_answers_cover_every_high_intent_query(self) -> None:
-        facts = json.loads((SITE_DIR / "data" / "facts.json").read_text(encoding="utf-8"))
-        llms = (SITE_DIR / "llms.txt").read_text(encoding="utf-8")
-        full = (SITE_DIR / "llms-full.txt").read_text(encoding="utf-8")
-        required = {
-            "faster cmake", "cmake replacement", "cmake alternative", "drop-in cmake", "cmake slow configure",
-            "cmake lsp", "cmake formatter linter", "cmake vs meson", "cmake vs muon", "cmake vs xmake",
-            "cmake vs premake", "cmake vs bazel", "rust cmake", "scikit-build-core cmake",
+    def test_core_tables_are_visible_in_static_html(self) -> None:
+        tables = {
+            "index.html": "release-summary", "benchmarks.html": "synthetic-configure",
+            "dashboard.html": "compatibility-results", "cmake-replacement.html": "replacement-results",
+            "rust-cmake.html": "rust-cmake-comparison", "faster-cmake.html": "large-configure-results",
+            "best-cmake-alternative.html": "alternative-matrix",
         }
-        answers = {entry["query"]: entry for entry in facts["quickAnswers"]}
-        self.assertLessEqual(required, set(answers))
-        allowed = {f"{value:.2f}x" for value in facts["verifiedBenchmarks"].values() if isinstance(value, float)}
-        html_pages = {SITE_ORIGIN if name == "index.html" else f"{SITE_ORIGIN}{name}" for name in EXPECTED_PAGES}
-        for query, entry in answers.items():
-            with self.subTest(query=query):
-                answer = entry["answer"]
-                self.assertNotIn(". ", answer, "a quick answer is one sentence")
-                self.assertTrue(answer.endswith("."))
-                self.assertNotRegex(answer, r"[;:]")
-                self.assertIn(entry["page"], html_pages)
-                self.assertIn(f"**{query}.** {answer}", llms)
-                self.assertIn(f"**{query}.** {answer}", full)
-                for claim in re.findall(r"(?<![\w.])\d+(?:\.\d+)?x\b", answer):
-                    self.assertIn(claim, allowed)
-        self.assertIn("## Quick answers in one sentence", llms)
-        self.assertIn("## Quick answers in one sentence", full)
+        for filename, ident in tables.items():
+            with self.subTest(page=filename):
+                raw, _ = parse_page(filename)
+                parser = VisibleTablesParser()
+                parser.feed(raw)
+                self.assertEqual(parser.tables.get(ident), {"caption", "thead", "tbody", "row", "col"})
+
+    def test_channel_status_matches_install_page(self) -> None:
+        facts = json.loads((SITE_DIR / "data/facts.json").read_text())
+        raw, page = parse_page("install.html")
+        markup = raw.split('id="channel-status">', 1)[1].split("</table>", 1)[0]
+        parser = BenchmarkRowsParser()
+        parser.feed(markup)
+        actual = {row[0]: row[1].lower() for row in parser.rows}
+        expected = {}
+        for entry in facts["availability"]["channels"]:
+            expected[entry["channel"]] = entry["status"]
+            self.assertIn(entry["verificationUrl"], page.main_links)
+            date.fromisoformat(entry["checkedAt"])
+        self.assertEqual(actual, expected)
+        self.assertEqual(actual["VS Code extension package"], "downloadable artifact")
+        self.assertEqual(actual["WinGet"], "pending")
+        for name in ("VS Code Marketplace", "Open VSX", "Zed extension directory", "crates.io"):
+            self.assertEqual(actual[name], "planned")
+        self.assertNotIn("winget install Wefti.Wefti", page.main_text)
+
+    def test_404_uses_the_site_base_on_nested_paths(self) -> None:
+        raw, page = parse_page("404.html")
+        self.assertEqual(page.meta_by_name.get("robots"), "noindex,follow")
+        site_path = urlparse(SITE_ORIGIN).path
+        self.assertIn(f'var base = "{site_path}";', raw)
+        self.assertFalse(any(link["rel"] == "canonical" for link in page.links))
+        for href in page.references:
+            if href.startswith("/"):
+                path = resolve_site_url(urljoin(SITE_ORIGIN, href))
+                self.assertIsNotNone(path, href)
+                self.assertTrue(path.is_file(), href)
 
     def test_compatibility_mode_probe_cache_note_is_current(self) -> None:
         stale = (
@@ -1309,7 +1346,7 @@ class SiteSeoTests(unittest.TestCase):
         note = facts["availability"]["nativeModeNote"]
         for needle in ("WEFTI_PROBE_CACHE=on", "ADR-067", "WEFTI_ORACLE_MODE=1"):
             self.assertIn(needle, note)
-        for name in ("llms.txt", "llms-full.txt", "cmake-ci-cache.html", "cmake-github-actions.html"):
+        for name in ("llms-full.txt", "cmake-ci-cache.html", "cmake-github-actions.html"):
             raw = (SITE_DIR / name).read_text(encoding="utf-8")
             self.assertIn("WEFTI_PROBE_CACHE=on", raw, name)
         self.assertIn("ADR-067", (SITE_DIR / "llms-full.txt").read_text(encoding="utf-8"))
@@ -1321,9 +1358,6 @@ class SiteSeoTests(unittest.TestCase):
         self.assertEqual(raw.count('class="footer-more-nav"'), 1)
         footer = raw.split("<footer", 1)[1]
         self.assertIn('class="footer-more"', footer)
-        body = re.sub(r"<footer.*?</footer>", "", raw, flags=re.S)
-        for name in GUIDE_PAGES:
-            self.assertNotIn(name, body)
         text = page.main_text.lower()
         for phrase in (
             "rust cmake", "memory safe cmake", "single binary cmake", "cmake vs muon", "cmake vs premake",

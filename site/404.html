@@ -9,8 +9,7 @@
   <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
   <script>
     (function () {
-      var p = location.pathname || "/";
-      var base = p === "/wefti" || p.startsWith("/wefti/") ? "/wefti/" : "/";
+      var base = "/wefti/";
       window.__WEFTI_BASE__ = base;
       var head = document.head;
       var addLink = function (attrs) {
@@ -218,8 +217,7 @@
 
   <script>
     (function () {
-      var p = location.pathname || "/";
-      var base = window.__WEFTI_BASE__ || (p === "/wefti" || p.startsWith("/wefti/") ? "/wefti/" : "/");
+      var base = window.__WEFTI_BASE__ || "/wefti/";
       document.querySelectorAll("[data-site-href]").forEach(function (el) {
         el.setAttribute("href", base + el.getAttribute("data-site-href"));
       });

@@ -43,24 +43,38 @@
           "headline": "A Better CMake: Built-In Explain, Lint Autofix, Formatter, Unused & Graph Tools in Wefti",
           "description": "Make CMake better without a rewrite. wefti adds explain, lint --fix, a lossless formatter, unused and graph checks, and build tree diffs.",
           "datePublished": "2026-11-30",
-          "dateModified": "2026-12-02",
+          "dateModified": "2026-12-03",
           "inLanguage": "en",
-          "mainEntityOfPage": "https://wefti.github.io/wefti/better-cmake.html",
+          "mainEntityOfPage": {
+            "@type": "WebPage",
+            "@id": "https://wefti.github.io/wefti/better-cmake.html"
+          },
           "author": {
             "@type": "Organization",
             "name": "wefti",
             "url": "https://github.com/wefti/wefti"
           },
-          "image": [
-            "https://wefti.github.io/wefti/assets/og-card.png",
-            "https://wefti.github.io/wefti/assets/social-preview.png",
-            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
-          ],
+          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
           "about": [
-            "CMake",
-            "CMake developer tooling",
-            "CMake linter",
-            "CMake formatter"
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            },
+            {
+              "@type": "Thing",
+              "name": "CMake"
+            },
+            {
+              "@type": "Thing",
+              "name": "CMake developer tooling"
+            },
+            {
+              "@type": "Thing",
+              "name": "CMake linter"
+            },
+            {
+              "@type": "Thing",
+              "name": "CMake formatter"
+            }
           ],
           "publisher": {
             "@id": "https://wefti.github.io/wefti/#organization"
@@ -75,11 +89,9 @@
           ],
           "speakable": {
             "@type": "SpeakableSpecification",
-            "cssSelector": [
-              "h1",
-              ".direct-answer"
-            ]
-          }
+            "cssSelector": ["h1", ".direct-answer"]
+          },
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
         },
         {
           "@type": "HowTo",

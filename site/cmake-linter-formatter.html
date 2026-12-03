@@ -43,9 +43,12 @@
           "headline": "CMake Linter and Formatter in Rust: wefti lint --fix, wefti fmt, and wefti unused",
           "description": "Format and lint CMake with one Rust binary. wefti fmt verifies the syntax tree before it writes, and wefti lint --fix fixes findings of 12 rules.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-02",
+          "dateModified": "2026-12-03",
           "inLanguage": "en",
-          "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-linter-formatter.html",
+          "mainEntityOfPage": {
+            "@type": "WebPage",
+            "@id": "https://wefti.github.io/wefti/cmake-linter-formatter.html"
+          },
           "author": {
             "@type": "Organization",
             "name": "Wefti",
@@ -62,25 +65,37 @@
               "@id": "https://wefti.github.io/wefti/#software"
             }
           ],
-          "image": [
-            "https://wefti.github.io/wefti/assets/og-card.png",
-            "https://wefti.github.io/wefti/assets/social-preview.png",
-            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
-          ],
+          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
           "about": [
-            "CMake",
-            "CMake linter",
-            "CMake formatter",
-            "SARIF",
-            "Static analysis"
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            },
+            {
+              "@type": "Thing",
+              "name": "CMake"
+            },
+            {
+              "@type": "Thing",
+              "name": "CMake linter"
+            },
+            {
+              "@type": "Thing",
+              "name": "CMake formatter"
+            },
+            {
+              "@type": "Thing",
+              "name": "SARIF"
+            },
+            {
+              "@type": "Thing",
+              "name": "Static analysis"
+            }
           ],
           "speakable": {
             "@type": "SpeakableSpecification",
-            "cssSelector": [
-              "h1",
-              ".direct-answer"
-            ]
-          }
+            "cssSelector": ["h1", ".direct-answer"]
+          },
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
         },
         {
           "@type": "HowTo",

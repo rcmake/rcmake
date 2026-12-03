@@ -43,9 +43,12 @@
           "headline": "How to Debug CMake: Trace Flags, Target Graphs, Build Diffs, and DAP Debugging in Wefti",
           "description": "Debug CMake with wefti: trace where flags come from, find target cycles, diff build trees, check cache drift, and step through configure in VS Code.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-02",
+          "dateModified": "2026-12-03",
           "inLanguage": "en",
-          "mainEntityOfPage": "https://wefti.github.io/wefti/debug-cmake.html",
+          "mainEntityOfPage": {
+            "@type": "WebPage",
+            "@id": "https://wefti.github.io/wefti/debug-cmake.html"
+          },
           "author": {
             "@type": "Organization",
             "name": "Wefti",
@@ -62,24 +65,33 @@
               "@id": "https://wefti.github.io/wefti/#software"
             }
           ],
-          "image": [
-            "https://wefti.github.io/wefti/assets/og-card.png",
-            "https://wefti.github.io/wefti/assets/social-preview.png",
-            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
-          ],
+          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
           "about": [
-            "CMake",
-            "CMake debugging",
-            "Debug Adapter Protocol",
-            "Build configuration"
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            },
+            {
+              "@type": "Thing",
+              "name": "CMake"
+            },
+            {
+              "@type": "Thing",
+              "name": "CMake debugging"
+            },
+            {
+              "@type": "Thing",
+              "name": "Debug Adapter Protocol"
+            },
+            {
+              "@type": "Thing",
+              "name": "Build configuration"
+            }
           ],
           "speakable": {
             "@type": "SpeakableSpecification",
-            "cssSelector": [
-              "h1",
-              ".direct-answer"
-            ]
-          }
+            "cssSelector": ["h1", ".direct-answer"]
+          },
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
         },
         {
           "@type": "HowTo",

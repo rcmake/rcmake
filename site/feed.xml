@@ -2,7 +2,7 @@
 <feed xmlns="http://www.w3.org/2005/Atom">
   <id>https://wefti.github.io/wefti/feed.xml</id>
   <title>wefti releases</title>
-  <updated>2026-12-02T22:44:29Z</updated>
+  <updated>2026-12-03T23:00:00Z</updated>
   <link rel="self" href="https://wefti.github.io/wefti/feed.xml" type="application/atom+xml" />
   <link rel="alternate" href="https://wefti.github.io/wefti/dashboard.html" type="text/html" />
   <author>
@@ -80,10 +80,10 @@
   </entry>
   <entry>
     <id>https://wefti.github.io/wefti/rust-cmake.html</id>
-    <title>CMake in Rust, a Native Memory-Safe Single-Binary CMake Replacement with Wefti</title>
+    <title>Rust and CMake | Wefti, cmake-rs, and Corrosion</title>
     <updated>2026-12-01T08:00:00Z</updated>
     <link rel="alternate" href="https://wefti.github.io/wefti/rust-cmake.html" type="text/html" />
-    <summary>Wefti is CMake 4.5.1 rewritten in Rust. One binary runs cmake, ctest, and cpack on your CMakeLists.txt, and its own code forbids unsafe except in one file.</summary>
+    <summary>Call CMake from Cargo with cmake-rs, build Rust from CMake with Corrosion, or replace the CMake executable with Wefti, a Rust implementation.</summary>
   </entry>
   <entry>
     <id>https://wefti.github.io/wefti/cmake-vs-muon.html</id>

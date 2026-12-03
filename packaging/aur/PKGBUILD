@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+pkgname=wefti-bin
+pkgver=0.3.1
+pkgrel=1
+pkgdesc='Rust implementation of CMake 4.5.1 for existing CMake projects'
+arch=('x86_64' 'aarch64')
+url='https://github.com/wefti/wefti'
+license=('MIT OR Apache-2.0' 'BSD-3-Clause')
+depends=('glibc' 'gcc-libs')
+optdepends=('ninja: Ninja generator' 'make: Unix Makefiles generator')
+provides=("wefti=$pkgver")
+conflicts=('wefti')
+options=('!strip')
+_release="https://github.com/wefti/wefti/releases/download/v$pkgver"
+source_x86_64=("$_release/wefti-$pkgver-x86_64-unknown-linux-gnu.tar.gz")
+source_aarch64=("$_release/wefti-$pkgver-aarch64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=('ab03a9f5105584785b62c1cd73d3281a1ab8a491fa681d9bd34b3fef261dae26')
+sha256sums_aarch64=('ee5efb46646ea91d264ebbfb06d69348f1ca9e3d9aa39e69d96c323901510797')
+
+package() {
+  cd "$srcdir/wefti-$pkgver-$CARCH-unknown-linux-gnu"
+  local private="$pkgdir/usr/lib/wefti" tool
+  local licenses="$pkgdir/usr/share/licenses/$pkgname"
+  install -d "$private" "$pkgdir/usr/bin" "$licenses"
+  cp -a bin share "$private/"
+  for tool in wefti wefti-lsp wefti-verify; do
+    ln -s "../lib/wefti/bin/$tool" "$pkgdir/usr/bin/$tool"
+  done
+  install -m644 LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md "$licenses/"
+  cp -a third_party/licences "$licenses/"
+  install -Dm644 share/man/man1/wefti.1 "$pkgdir/usr/share/man/man1/wefti.1"
+  install -Dm644 share/bash-completion/completions/wefti "$pkgdir/usr/share/bash-completion/completions/wefti"
+  install -Dm644 share/zsh/site-functions/_wefti "$pkgdir/usr/share/zsh/site-functions/_wefti"
+  install -Dm644 share/fish/vendor_completions.d/wefti.fish "$pkgdir/usr/share/fish/vendor_completions.d/wefti.fish"
+}

@@ -49,10 +49,7 @@
           "operatingSystem": "Any browser with WebAssembly support",
           "browserRequirements": "Requires JavaScript and WebAssembly",
           "softwareVersion": "0.3.1",
-          "license": [
-            "https://spdx.org/licenses/MIT.html",
-            "https://spdx.org/licenses/Apache-2.0.html"
-          ],
+          "license": ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"],
           "isAccessibleForFree": true,
           "offers": {
             "@type": "Offer",
@@ -249,6 +246,9 @@
     <noscript>
       <div class="noscript-banner noscript-bench">
         <strong>JavaScript and WebAssembly are required for the live playground.</strong> This page loads <code>wefti_wasm.wasm</code> on <code>PureHost</code> to run CMake 4.5.1 configure, <code>Ninja</code> and <code>Ninja Multi-Config</code> generation, diagnostics, and <code>wefti explain</code> locally in your browser with no server. Enable JavaScript to run it, or read the <a href="./">overview</a>, <a href="./llms.txt">llms.txt</a>, or the <a href="https://github.com/wefti/wefti">GitHub repository</a>.
+        <p>To try the same kind of configure locally, save these lines as <code>CMakeLists.txt</code>. Then run <code>wefti -S . -B build -G Ninja</code>.</p>
+        <pre class="guide-code"><code>cmake_minimum_required(VERSION 4.5)
+project(Smoke NONE)</code></pre>
       </div>
     </noscript>
     <nav class="jump-nav jump-nav-compact" aria-label="Jump to workbench section">

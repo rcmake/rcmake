@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Wefti: Best Drop-In CMake Replacement Written in Safe Rust</title>
-  <meta name="description" content="Wefti is a drop-in CMake 4.5.1 replacement in safe Rust. Keep CMakeLists.txt files and presets, review verified parity, and test the switch locally.">
+  <title>Wefti as a drop-in CMake replacement</title>
+  <meta name="description" content="Wefti reads existing CMakeLists.txt files and presets. Check the CMake 4.5.1 compatibility results and verify your project before you switch.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
@@ -16,16 +16,16 @@
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="Wefti: Best Drop-In CMake Replacement Written in Safe Rust">
-  <meta property="og:description" content="Wefti is a drop-in CMake 4.5.1 replacement in safe Rust. Keep CMakeLists.txt files and presets, review verified parity, and test the switch locally.">
+  <meta property="og:title" content="Wefti as a drop-in CMake replacement">
+  <meta property="og:description" content="Wefti reads existing CMakeLists.txt files and presets. Check the CMake 4.5.1 compatibility results and verify your project before you switch.">
   <meta property="og:url" content="https://wefti.github.io/wefti/cmake-replacement.html">
   <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Wefti: Best Drop-In CMake Replacement Written in Safe Rust">
-  <meta name="twitter:description" content="Wefti is a drop-in CMake 4.5.1 replacement in safe Rust. Keep CMakeLists.txt files and presets, review verified parity, and test the switch locally.">
+  <meta name="twitter:title" content="Wefti as a drop-in CMake replacement">
+  <meta name="twitter:description" content="Wefti reads existing CMakeLists.txt files and presets. Check the CMake 4.5.1 compatibility results and verify your project before you switch.">
   <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
@@ -40,22 +40,21 @@
           "@type": "TechArticle",
           "@id": "https://wefti.github.io/wefti/cmake-replacement.html#article",
           "url": "https://wefti.github.io/wefti/cmake-replacement.html",
-          "headline": "Wefti: Best Drop-In CMake Replacement Written in Safe Rust",
-          "description": "Wefti is a drop-in CMake 4.5.1 replacement in safe Rust. Keep CMakeLists.txt files and presets, review verified parity, and test the switch locally.",
+          "headline": "Wefti as a drop-in CMake replacement",
+          "description": "Wefti reads existing CMakeLists.txt files and presets. Check the CMake 4.5.1 compatibility results and verify your project before you switch.",
           "datePublished": "2026-11-29",
-          "dateModified": "2026-12-02",
+          "dateModified": "2026-12-03",
           "inLanguage": "en",
-          "mainEntityOfPage": "https://wefti.github.io/wefti/cmake-replacement.html",
+          "mainEntityOfPage": {
+            "@type": "WebPage",
+            "@id": "https://wefti.github.io/wefti/cmake-replacement.html"
+          },
           "author": {
             "@type": "Organization",
             "name": "Wefti",
             "url": "https://github.com/wefti/wefti"
           },
-          "image": [
-            "https://wefti.github.io/wefti/assets/og-card.png",
-            "https://wefti.github.io/wefti/assets/social-preview.png",
-            "https://wefti.github.io/wefti/assets/wefti-mark-512.png"
-          ],
+          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
           "publisher": {
             "@id": "https://wefti.github.io/wefti/#organization"
           },
@@ -69,11 +68,14 @@
           ],
           "speakable": {
             "@type": "SpeakableSpecification",
-            "cssSelector": [
-              "h1",
-              ".direct-answer"
-            ]
-          }
+            "cssSelector": ["h1", ".direct-answer"]
+          },
+          "about": [
+            {
+              "@id": "https://wefti.github.io/wefti/#software"
+            }
+          ],
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
         },
         {
           "@type": "BreadcrumbList",
@@ -196,16 +198,17 @@
     <header class="guide-head">
       <h1>A drop-in CMake replacement in Rust</h1>
       <p>Yes. Wefti is a drop-in replacement for CMake 4.5.1 written in safe Rust. It reads your existing <code>CMakeLists.txt</code> files and generates build files for the same toolchain. One binary provides <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, and <code>cpack</code> entry points.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Wefti is an independent drop-in replacement for CMake 4.5.1, written in safe Rust, that reads existing <code>CMakeLists.txt</code> files and presets. In v0.3.1 it matched 27,952 / 27,953 upstream RunCMake cases, while 51 / 74 eligible sealed holdout repositories passed strict L1 parity. Run <code>wefti verify</code> on your project before you switch.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Wefti is an independent drop-in CMake replacement written in Rust. It reads existing <code>CMakeLists.txt</code> files and presets. Wefti v0.3.1 passed 27,952 of 27,953 upstream RunCMake cases on macOS, Linux, and Windows. One Xcode case failed. On an independent set of repositories, 51 of 74 eligible projects passed strict configure comparison.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
     </noscript>
     <section class="guide-section">
       <h2>Verified compatibility in v0.3.1</h2>
-      <p>The release matches CMake 4.5.1 on 27,952 / 27,953 upstream cases across macOS, Linux, and Windows. The tests cover 1,099 suites. The <a href="./dashboard.html">compatibility report</a> explains the test scope and links to the frozen data.</p>
+      <p>The v0.3.1 tests cover 1,099 suites. One <a href="./dashboard.html#xcode-case">Xcode case</a> failed. Use <code>wefti verify</code> to compare your project with CMake 4.5.1. The <a href="./dashboard.html">compatibility report</a> explains the test scope and links to the frozen data.</p>
+      <p>Start with the <a href="./migrate-from-cmake.html">migration procedure</a> to compare two build directories. To compare configuration time, use the <a href="./faster-cmake.html">configure measurement procedure</a>.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="wefti v0.3.1 compatibility">
-      <table class="guide-table">
+      <table class="guide-table" id="replacement-results">
         <caption>wefti v0.3.1 compatibility</caption>
         <thead><tr><th scope="col">Area</th><th scope="col">Coverage</th></tr></thead>
         <tbody>
