@@ -497,24 +497,14 @@ fn link_step_flags(
             );
         } else if language == b"Rust" {
             language_flags.extend(super::rust::target_flags(target));
-        } else if language == b"Swift" && split_swift {
-            let compiler_version = definition(model, target.dir, b"CMAKE_Swift_COMPILER_VERSION")
-                .map_or(b"".as_slice(), |value| value.as_slice());
-            if compiler_version.is_empty()
-                || wefti_base::version::compare(compiler_version, b"5.8").is_ge()
-            {
-                let package = super::swift::swift_package_name(model, target);
-                if !package.is_empty()
-                    && let Some(flag) =
-                        definition(model, target.dir, b"CMAKE_Swift_PACKAGE_NAME_FLAG")
-                            .filter(|value| !value.is_empty())
-                {
-                    language_flags.push(flag.clone());
-                    language_flags.push(super::compile::codemodel_flag_quote(
-                        model, target, &package,
-                    ));
-                }
-            }
+        } else if language == b"Swift"
+            && split_swift
+            && let Some((flag, package)) = super::swift::package_flag(model, target)
+        {
+            language_flags.push(flag);
+            language_flags.push(super::compile::codemodel_flag_quote(
+                model, target, &package,
+            ));
         }
         if text == LanguageFlagText::Codemodel {
             for options in [
@@ -759,6 +749,13 @@ pub(super) fn link(
             );
         } else if language == b"Rust" {
             driver.extend(super::rust::target_flags(target));
+        }
+        if language == b"Swift"
+            && split_swift
+            && kind == LinkKind::Executable
+            && let Some((flag, package)) = super::swift::package_flag(model, target)
+        {
+            driver.extend([flag, quote(&package)]);
         }
         driver.extend(arch);
         join_words(driver)

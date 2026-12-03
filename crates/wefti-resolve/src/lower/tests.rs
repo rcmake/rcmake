@@ -828,6 +828,10 @@ fn compile_flag_order_matches_the_lowering_contract() -> TestResult {
         ("CMAKE_OSX_ARCHITECTURES", "arm64;x86_64"),
         ("CMAKE_OSX_SYSROOT", "/SDK Dir"),
         ("CMAKE_OSX_DEPLOYMENT_TARGET", "12.0"),
+        (
+            "CMAKE_CXX_OSX_DEPLOYMENT_TARGET_FLAG",
+            "-mmacosx-version-min=",
+        ),
         ("CMAKE_CXX_COMPILE_OPTIONS_VISIBILITY", "-fvisibility="),
         (
             "CMAKE_CXX_COMPILE_OPTIONS_VISIBILITY_INLINES_HIDDEN",
@@ -3633,6 +3637,11 @@ fn xcode_omits_apple_architecture_flags_only_from_codemodel_compile_fragments() 
     var(&mut model, "CMAKE_OSX_ARCHITECTURES", "arm64;x86_64");
     var(&mut model, "CMAKE_OSX_SYSROOT", "/SDKs/MacOSX.sdk");
     var(&mut model, "CMAKE_OSX_DEPLOYMENT_TARGET", "13.0");
+    var(
+        &mut model,
+        "CMAKE_C_OSX_DEPLOYMENT_TARGET_FLAG",
+        "-mmacosx-version-min=",
+    );
     let target = raw_target("app", TargetKind::Executable);
     model.add_target(target.clone())?;
     let config = ConfigId::default();

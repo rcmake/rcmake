@@ -1,4 +1,4 @@
-use wefti_base::{BString, list, shell::quote, truth};
+use wefti_base::{BString, ByteSlice, list, shell::quote, truth};
 use wefti_genex::ConfigId;
 use wefti_model::{DirId, ProjectModel, Target};
 
@@ -58,22 +58,7 @@ pub(in crate::lower) fn flags(
     }
     let architectures = architectures(model, target, config, language);
     let selected = |arch: &BString| filter_arch.is_none_or(|selected| arch == selected);
-    let compiler_target = compiler_target(model, target, language);
-    let system = super::system(model, target.dir);
-    let variant = super::variant(model, target.dir);
     let mut flags = Vec::new();
-    let version = definition(model, target.dir, b"CMAKE_OSX_DEPLOYMENT_TARGET")
-        .map_or(b"".as_slice(), |value| value.as_slice());
-    let triple = match (system, variant) {
-        (b"iOS", Some(super::Variant::Catalyst)) => {
-            Some((b"ios".as_slice(), b"-macabi".as_slice()))
-        }
-        (b"visionOS", Some(super::Variant::Simulator)) => {
-            Some((b"xros".as_slice(), b"-simulator".as_slice()))
-        }
-        (b"visionOS", _) => Some((b"xros".as_slice(), b"".as_slice())),
-        _ => None,
-    };
     if matches!(
         language,
         b"C" | b"CXX" | b"OBJC" | b"OBJCXX" | b"ASM" | b"SYCL"
@@ -82,46 +67,6 @@ pub(in crate::lower) fn flags(
             flags.push("-arch".into());
             flags.push(quote(arch));
         }
-    }
-    if language == b"Swift" && compiler_target.is_none() {
-        let swift_platform = match (system, variant) {
-            (b"iOS", Some(super::Variant::Simulator)) => {
-                Some((b"ios".as_slice(), b"-simulator".as_slice()))
-            }
-            (b"iOS", Some(super::Variant::Catalyst)) => {
-                Some((b"ios".as_slice(), b"-macabi".as_slice()))
-            }
-            (b"iOS", None) => Some((b"ios".as_slice(), b"".as_slice())),
-            (b"tvOS", Some(super::Variant::Simulator)) => {
-                Some((b"tvos".as_slice(), b"-simulator".as_slice()))
-            }
-            (b"tvOS", _) => Some((b"tvos".as_slice(), b"".as_slice())),
-            (b"watchOS", Some(super::Variant::Simulator)) => {
-                Some((b"watchos".as_slice(), b"-simulator".as_slice()))
-            }
-            (b"watchOS", _) => Some((b"watchos".as_slice(), b"".as_slice())),
-            (b"visionOS", Some(super::Variant::Simulator)) => {
-                Some((b"xros".as_slice(), b"-simulator".as_slice()))
-            }
-            (b"visionOS", _) => Some((b"xros".as_slice(), b"".as_slice())),
-            _ if !version.is_empty() => Some((b"macosx".as_slice(), b"".as_slice())),
-            _ => None,
-        };
-        if let Some((platform, suffix)) = swift_platform {
-            let arch = selected_arch(model, target, &architectures, filter_arch, system, variant);
-            flags.push("-target".into());
-            flags.push(quote(
-                &[arch, b"-apple-", platform, version, suffix].concat(),
-            ));
-        }
-    } else if let Some((platform, suffix)) = triple
-        && compiler_target.is_none()
-        && !version.is_empty()
-    {
-        let arch = selected_arch(model, target, &architectures, filter_arch, system, variant);
-        flags.push(quote(
-            &[b"--target=", arch, b"-apple-", platform, version, suffix].concat(),
-        ));
     }
     let sysroot = definition(model, target.dir, b"CMAKE_OSX_SYSROOT")
         .filter(|value| !value.is_empty())
@@ -162,52 +107,31 @@ pub(in crate::lower) fn flags(
             flags.push(quote(sdk));
         }
     }
-    if !version.is_empty() && triple.is_none() && language != b"Swift" {
-        let prefix: &[u8] = match (system, variant) {
-            (b"iOS", Some(super::Variant::Simulator)) => b"-mios-simulator-version-min=",
-            (b"iOS", _) => b"-miphoneos-version-min=",
-            (b"tvOS", Some(super::Variant::Simulator)) => b"-mtvos-simulator-version-min=",
-            (b"tvOS", _) => b"-mtvos-version-min=",
-            (b"watchOS", Some(super::Variant::Simulator)) => b"-mwatchos-simulator-version-min=",
-            (b"watchOS", _) => b"-mwatchos-version-min=",
-            _ => b"-mmacosx-version-min=",
-        };
-        flags.push(quote(&[prefix, version].concat()));
+    if let Some(version) = definition(model, target.dir, b"CMAKE_OSX_DEPLOYMENT_TARGET")
+        .filter(|value| !value.is_empty())
+        && let Some(template) = definition(
+            model,
+            target.dir,
+            &[b"CMAKE_", language, b"_OSX_DEPLOYMENT_TARGET_FLAG"].concat(),
+        )
+        .filter(|value| !value.is_empty())
+        && (!version.starts_with(b"--target=")
+            || compiler_target(model, target, language).is_none())
+    {
+        let arch = architectures
+            .iter()
+            .find(|arch| arch.as_slice() == b"arm64")
+            .or_else(|| architectures.first())
+            .map_or(b"arm64".as_slice(), |arch| arch.as_slice());
+        let mut flag = template.replacen(b"<ARCH>", arch, 1);
+        if flag.find(b"<VERSION_MIN>").is_some() {
+            flag = flag.replacen(b"<VERSION_MIN>", version, 1);
+        } else {
+            flag.extend_from_slice(version);
+        }
+        flags.push(crate::lower::shell::raw_flags(model, target.dir, &flag));
     }
     Ok(flags)
-}
-
-fn selected_arch<'a>(
-    model: &'a ProjectModel,
-    target: &Target,
-    architectures: &'a [BString],
-    filter_arch: Option<&'a [u8]>,
-    system: &[u8],
-    variant: Option<super::Variant>,
-) -> &'a [u8] {
-    if let Some(arch) = filter_arch {
-        return arch;
-    }
-    if let Some(arch) = architectures.first() {
-        return arch.as_slice();
-    }
-    if let Some(processor) = definition(model, target.dir, b"CMAKE_SYSTEM_PROCESSOR")
-        .or_else(|| definition(model, target.dir, b"CMAKE_HOST_SYSTEM_PROCESSOR"))
-        .filter(|value| !value.is_empty())
-    {
-        return if processor == b"aarch64" {
-            b"arm64"
-        } else {
-            processor.as_slice()
-        };
-    }
-    if variant.is_none() && matches!(system, b"iOS" | b"tvOS" | b"watchOS" | b"visionOS") {
-        b"arm64"
-    } else if cfg!(target_arch = "x86_64") {
-        b"x86_64"
-    } else {
-        b"arm64"
-    }
 }
 
 pub(crate) fn sdk_map(
@@ -228,4 +152,94 @@ pub(crate) fn sdk_map(
         ));
     }
     Ok(keys.into_iter().zip(values).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wefti_model::{TargetKind, TargetOrigin};
+
+    #[test]
+    fn deployment_flags_follow_the_language_definition() -> Result<(), ResolveError> {
+        let mut model = ProjectModel::default();
+        let mut target = Target::new(
+            "app".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        let config = ConfigId::default();
+        let vision = "--target=<ARCH>-apple-xros<VERSION_MIN>-simulator";
+        for (system, version, archs, template, expected) in [
+            (
+                "Darwin",
+                "14.0",
+                "",
+                Some("-mmacosx-version-min="),
+                Some("-mmacosx-version-min=14.0"),
+            ),
+            (
+                "iOS",
+                "18.0",
+                "arm64",
+                Some("-miphoneos-version-min="),
+                Some("-miphoneos-version-min=18.0"),
+            ),
+            (
+                "iOS",
+                "18.0",
+                "arm64",
+                Some("-mios-simulator-version-min="),
+                Some("-mios-simulator-version-min=18.0"),
+            ),
+            ("iOS", "18.0", "", Some(""), None),
+            ("iOS", "18.0", "", None, None),
+            (
+                "iOS",
+                "18.0",
+                "",
+                Some("-custom=<VERSION_MIN>-sdk"),
+                Some("-custom=18.0-sdk"),
+            ),
+            (
+                "visionOS",
+                "2.0",
+                "",
+                Some(vision),
+                Some("--target=arm64-apple-xros2.0-simulator"),
+            ),
+            (
+                "visionOS",
+                "2.0",
+                "x86_64;arm64",
+                Some(vision),
+                Some("--target=arm64-apple-xros2.0-simulator"),
+            ),
+            (
+                "visionOS",
+                "2.0",
+                "x86_64",
+                Some(vision),
+                Some("--target=x86_64-apple-xros2.0-simulator"),
+            ),
+        ] {
+            let vars = &mut model.dir_mut(DirId::ROOT).vars;
+            vars.insert("CMAKE_SYSTEM_NAME".into(), system.into());
+            vars.insert("CMAKE_OSX_DEPLOYMENT_TARGET".into(), version.into());
+            vars.remove(b"CMAKE_C_OSX_DEPLOYMENT_TARGET_FLAG".as_slice());
+            if let Some(template) = template {
+                vars.insert("CMAKE_C_OSX_DEPLOYMENT_TARGET_FLAG".into(), template.into());
+            }
+            target.props.set("OSX_ARCHITECTURES".into(), archs.into());
+            let mut expected_flags = Vec::new();
+            for arch in archs.split(';').filter(|arch| !arch.is_empty()) {
+                expected_flags.extend([BString::from("-arch"), BString::from(arch)]);
+            }
+            expected_flags.extend(expected.map(BString::from));
+            assert_eq!(flags(&model, &target, &config, b"C", None)?, expected_flags);
+        }
+        Ok(())
+    }
 }

@@ -844,7 +844,7 @@ fn swift_link_rule_expands_swift_placeholders() -> TestResult {
 }
 
 #[test]
-fn swift_ios_static_library_receives_sdk_and_target_triple() -> TestResult {
+fn swift_ios_static_library_receives_sdk_and_explicit_target_triple() -> TestResult {
     let (mut model, host) = fixture()?;
     let root = if cfg!(windows) { "C:/work" } else { "/work" };
     host.seed_file(
@@ -864,6 +864,14 @@ fn swift_ios_static_library_receives_sdk_and_target_triple() -> TestResult {
         "/sdks/iPhoneSimulator.sdk".into(),
     );
     vars.insert("CMAKE_OSX_DEPLOYMENT_TARGET".into(), "17.0".into());
+    vars.insert(
+        "CMAKE_Swift_COMPILER_TARGET".into(),
+        "arm64-apple-ios17.0-simulator".into(),
+    );
+    vars.insert(
+        "CMAKE_Swift_COMPILE_OPTIONS_TARGET".into(),
+        "-target ".into(),
+    );
     vars.insert("CMAKE_Swift_COMPILER".into(), "/usr/bin/swiftc".into());
     vars.insert("CMAKE_Swift_SYSROOT_FLAG".into(), "-sdk".into());
     vars.insert("CMAKE_Swift_LINKER_PREFERENCE".into(), "50".into());
@@ -1166,8 +1174,7 @@ fn swift_one_step_executable_with_exports_uses_export_link_rule() -> TestResult 
 }
 
 #[test]
-fn swift_macos_deployment_target_uses_intel_default_arch_and_preserves_explicit_target()
--> TestResult {
+fn swift_macos_deployment_target_does_not_override_compiler_target() -> TestResult {
     let (mut model, host) = fixture()?;
     let root = if cfg!(windows) { "C:/work" } else { "/work" };
     host.seed_file(Path::new(&format!("{root}/src/main.swift")), b"print(1)\n")?;
@@ -1203,11 +1210,7 @@ fn swift_macos_deployment_target_uses_intel_default_arch_and_preserves_explicit_
             })
         })
         .ok_or("missing link step")?;
-    assert!(
-        link_cmd.contains("-target x86_64-apple-macosx14.0"),
-        "{link_cmd}"
-    );
-    assert!(!link_cmd.contains("arm64-apple-macosx"), "{link_cmd}");
+    assert!(!link_cmd.contains("-target "), "{link_cmd}");
 
     model.dir_mut(DirId::ROOT).vars.insert(
         "CMAKE_Swift_COMPILER_TARGET".into(),
@@ -1215,7 +1218,7 @@ fn swift_macos_deployment_target_uses_intel_default_arch_and_preserves_explicit_
     );
     model.dir_mut(DirId::ROOT).vars.insert(
         "CMAKE_Swift_COMPILE_OPTIONS_TARGET".into(),
-        "-target".into(),
+        "-target ".into(),
     );
     let explicit = resolve(&model, &host, &[])?;
     let explicit_cmd = explicit

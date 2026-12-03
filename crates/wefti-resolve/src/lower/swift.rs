@@ -151,17 +151,8 @@ pub(crate) fn target_flags(
         flags.push(quote(lang_version));
     }
 
-    if model.generator != Some(GeneratorKind::Xcode)
-        && (compiler_version.is_empty() || version::compare(compiler_version, b"5.8").is_ge())
-    {
-        let package = swift_package_name(model, target);
-        if !package.is_empty()
-            && let Some(flag) = definition(model, target.dir, b"CMAKE_Swift_PACKAGE_NAME_FLAG")
-                .filter(|value| !value.is_empty())
-        {
-            flags.push(flag.clone());
-            flags.push(quote(&package));
-        }
+    if let Some((flag, name)) = package_flag(model, target) {
+        flags.extend([flag, quote(&name)]);
     }
 
     // cmLocalGenerator::GetTargetCompileFlags Swift compilation mode
@@ -231,6 +222,19 @@ pub(crate) fn target_flags(
     }
 
     Ok(flags)
+}
+
+pub(super) fn package_flag(model: &ProjectModel, target: &Target) -> Option<(BString, BString)> {
+    if model.generator == Some(GeneratorKind::Xcode)
+        || definition(model, target.dir, b"CMAKE_Swift_COMPILER_VERSION")
+            .is_some_and(|value| !value.is_empty() && version::compare(value, b"5.8").is_lt())
+    {
+        return None;
+    }
+    let flag = definition(model, target.dir, b"CMAKE_Swift_PACKAGE_NAME_FLAG")
+        .filter(|value| !value.is_empty())?;
+    let package = swift_package_name(model, target);
+    (!package.is_empty()).then(|| (flag.clone(), package))
 }
 
 /// Return `Swift_PACKAGE_NAME`, or `PROJECT_NAME` under `CMP0216` `NEW`.
@@ -327,6 +331,7 @@ pub(crate) fn module_path(
         .filter(|value| !value.is_empty())
         .cloned()
         .unwrap_or_else(|| [module_name, b".swiftmodule"].concat().into());
+    // Use the compiler's module triple. The SDK does not select a Swift target.
     if target.policies.policies.get(PolicyId::new(195)) == PolicyStatus::New
         && let Some(triple) =
             definition(model, target.dir, b"CMAKE_Swift_MODULE_TRIPLE").filter(|v| !v.is_empty())
@@ -1189,6 +1194,123 @@ mod tests {
         assert!(map_text.contains("/work/src/a/dup.swift"), "{map_text}");
         assert!(map_text.contains("/work/src/b/dup.swift"), "{map_text}");
         assert!(map_text.contains("\"swift-dependencies\""), "{map_text}");
+        Ok(())
+    }
+
+    #[test]
+    fn apple_simulator_module_and_split_link_use_compiler_settings()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let host = PureHost::default();
+        for file in ["lib.swift", "main.swift"] {
+            host.seed_file(std::path::Path::new(&format!("/work/src/{file}")), b"")?;
+        }
+        for (system, sdk, deployment, explicit, module_triple) in [
+            (
+                "visionOS",
+                "XRSimulator.sdk",
+                "2.0",
+                None,
+                "arm64-apple-macos",
+            ),
+            (
+                "visionOS",
+                "XRSimulator.sdk",
+                "2.0",
+                Some("arm64-apple-xros2.0-simulator"),
+                "arm64-apple-xros-simulator",
+            ),
+            (
+                "iOS",
+                "iPhoneSimulator.sdk",
+                "18.0",
+                Some("arm64-apple-ios18.0-simulator"),
+                "arm64-apple-ios-simulator",
+            ),
+        ] {
+            let mut model = swift_model(PolicyStatus::New);
+            let vars = &mut model.dir_mut(DirId::ROOT).vars;
+            vars.insert("CMAKE_SYSTEM_NAME".into(), system.into());
+            vars.insert("CMAKE_OSX_SYSROOT".into(), format!("/SDKs/{sdk}").into());
+            vars.insert("CMAKE_Swift_SYSROOT_FLAG".into(), "-sdk".into());
+            vars.insert("CMAKE_OSX_DEPLOYMENT_TARGET".into(), deployment.into());
+            vars.insert("CMAKE_Swift_MODULE_TRIPLE".into(), module_triple.into());
+            if let Some(triple) = explicit {
+                vars.insert("CMAKE_Swift_COMPILER_TARGET".into(), triple.into());
+                vars.insert(
+                    "CMAKE_Swift_FLAGS".into(),
+                    format!("-target {triple}").into(),
+                );
+            }
+            let policies = swift_policies(PolicyStatus::New, PolicyStatus::New, PolicyStatus::New);
+            add_swift_target(
+                &mut model,
+                "core",
+                TargetKind::StaticLibrary,
+                &["lib.swift"],
+                policies,
+            )?;
+            let app = add_swift_target(
+                &mut model,
+                "app",
+                TargetKind::Executable,
+                &["main.swift"],
+                policies,
+            )?;
+            model
+                .target_mut(app)
+                .ok_or("missing app")?
+                .props
+                .set("Swift_PACKAGE_NAME".into(), "AppPackage".into());
+
+            let result = resolve(&model, &host, &[ConfigId::default()])?;
+            let graph = result.graphs.first().ok_or("missing graph")?;
+            let (module_idx, module) = graph
+                .swift_actions
+                .iter()
+                .find(|(_, action)| action.kind == SwiftActionKind::Module)
+                .ok_or("missing module")?;
+            assert_eq!(
+                module.outputs,
+                [BString::from(format!(
+                    "core.swiftmodule/{module_triple}.swiftmodule"
+                ))]
+            );
+            let BuildStep::Custom(module_step) = &graph.steps[*module_idx] else {
+                return Err("missing module invocation".into());
+            };
+            let link = graph
+                .steps
+                .iter()
+                .find_map(|step| match step {
+                    BuildStep::Link {
+                        step, invocations, ..
+                    } if step.kind == crate::LinkKind::Executable => invocations.first(),
+                    _ => None,
+                })
+                .ok_or("missing executable link invocation")?;
+            for inv in [&module_step.invocations[0], link] {
+                let argv = inv.argv().to_vec();
+                assert!(
+                    argv.windows(2)
+                        .any(|args| args == ["-sdk", &format!("/SDKs/{sdk}")])
+                );
+                let targets: Vec<_> = argv
+                    .windows(2)
+                    .filter(|args| args[0] == "-target")
+                    .map(|args| args[1].as_slice())
+                    .collect();
+                assert_eq!(
+                    targets,
+                    explicit.map(str::as_bytes).into_iter().collect::<Vec<_>>()
+                );
+            }
+            assert!(
+                link.argv()
+                    .to_vec()
+                    .windows(2)
+                    .any(|args| args == ["-package-name", "AppPackage"])
+            );
+        }
         Ok(())
     }
 
