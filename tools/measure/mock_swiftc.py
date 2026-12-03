@@ -92,10 +92,12 @@ def host_cc() -> str:
 
 
 def target_triples() -> tuple[str, str]:
-    arch = "arm64" if platform.machine() in {"arm64", "aarch64"} else "x86_64"
+    arch = "arm64" if platform.machine().lower() in {"arm64", "aarch64"} else "x86_64"
     if sys.platform == "darwin":
         return f"{arch}-apple-macosx15.0", f"{arch}-apple-macos"
-    return f"{arch}-unknown-linux-gnu", f"{arch}-unknown-linux-gnu"
+    os_triple = "windows-msvc" if os.name == "nt" else "linux-gnu"
+    triple = f"{arch}-unknown-{os_triple}"
+    return triple, triple
 
 
 def _read_bounded_text(path: Path, max_bytes: int, label: str) -> tuple[str, int]:
@@ -107,6 +109,30 @@ def _read_bounded_text(path: Path, max_bytes: int, label: str) -> tuple[str, int
     if len(raw) > max_bytes:
         raise ValueError(f"{label} exceeds {max_bytes} bytes: {path}")
     return raw.decode("utf-8"), len(raw)
+
+
+def response_arguments(content: str) -> list[str]:
+    if os.name != "nt":
+        return shlex.split(content)
+    import ctypes
+    from ctypes import wintypes
+
+    parse = ctypes.windll.shell32.CommandLineToArgvW
+    parse.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+    parse.restype = ctypes.POINTER(wintypes.LPWSTR)
+    free = ctypes.windll.kernel32.LocalFree
+    free.argtypes = [wintypes.HLOCAL]
+    free.restype = wintypes.HLOCAL
+    count = ctypes.c_int()
+    # The first argument has special Windows parsing rules.
+    command = "swiftc " + content.replace("\r", " ").replace("\n", " ")
+    argv = parse(command, ctypes.byref(count))
+    if not argv:
+        raise ctypes.WinError()
+    try:
+        return [argv[index] for index in range(1, count.value)]
+    finally:
+        free(argv)
 
 
 @dataclass
@@ -124,7 +150,7 @@ class _RspBudget:
             raise ValueError(f"Swift response file byte budget exceeded: {path}")
         content, nbytes = _read_bounded_text(path, self.remaining_bytes, "Swift response file")
         self.remaining_bytes -= nbytes
-        tokens = shlex.split(content)
+        tokens = response_arguments(content)
         if len(tokens) > self.remaining_args:
             raise ValueError(f"Swift response file argument budget exceeded: {path}")
         return tokens
@@ -302,7 +328,7 @@ def compile_swift_source_to_object(
     defines: list[str],
     is_executable: bool,
 ) -> None:
-    lines: list[str] = ["#include <stdio.h>"]
+    lines: list[str] = []
     calls: list[str] = []
     expected: int | None = None
     exit_total = False
@@ -343,7 +369,10 @@ def compile_swift_source_to_object(
 
     output_obj.parent.mkdir(parents=True, exist_ok=True)
     c_code = ("\n".join(lines) + "\n").encode("utf-8")
-    cmd = [cc, "-fPIC", "-x", "c", "-c", "-", "-o", str(output_obj)]
+    cmd = [cc]
+    if os.name != "nt":
+        cmd.append("-fPIC")
+    cmd.extend(["-x", "c", "-c", "-", "-o", str(output_obj)])
     for define in defines:
         cmd.append(f"-D{define}")
     subprocess.run(cmd, input=c_code, check=True, timeout=TIMEOUT)
@@ -434,7 +463,8 @@ def link_outputs(cc: str, inv: SwiftInvocation, extra_objects: list[Path]) -> in
     if inv.emit_library and inv.static_lib:
         if inv.output.exists():
             inv.output.unlink()
-        return subprocess.run(["ar", "crs", str(inv.output), *all_inputs], timeout=TIMEOUT).returncode
+        ar = "llvm-ar" if os.name == "nt" else "ar"
+        return subprocess.run([ar, "crs", str(inv.output), *all_inputs], timeout=TIMEOUT).returncode
 
     cmd = [cc]
     if inv.emit_library:
@@ -454,8 +484,6 @@ def run(argv: list[str]) -> int:
     if argv == ["--help"]:
         print(__doc__)
         return 0
-    if os.name != "posix":
-        raise ValueError("The mock Swift toolchain requires POSIX host tools.")
     depth = int(os.environ.get("MOCK_SWIFTC_DEPTH", "0"))
     if depth >= 2:
         raise ValueError(f"Recursive mock swiftc invocation detected (depth={depth}).")
@@ -463,6 +491,8 @@ def run(argv: list[str]) -> int:
     if argv[:1] == ["--install-mock-swift"]:
         if len(argv) != 2:
             raise ValueError("Use --install-mock-swift DIRECTORY.")
+        if os.name != "posix":
+            raise ValueError("Use a native Windows launcher for the mock Swift compiler.")
         install(Path(argv[1]).resolve())
         return 0
 
