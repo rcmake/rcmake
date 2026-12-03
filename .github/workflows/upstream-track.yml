@@ -26,13 +26,10 @@ jobs:
           persist-credentials: false
 
       - name: Check upstream CMake
-        id: track
         env:
           GH_TOKEN: ${{ github.token }}
           PYTHONDONTWRITEBYTECODE: "1"
-        run: |
-          python3 tools/measure/upstream_track.py --out-json upstream.json --out-md upstream.md
-          printf 'issue_required=%s\n' "$(jq -r .issue_required upstream.json)" >> "$GITHUB_OUTPUT"
+        run: python3 tools/measure/upstream_track.py --out-json upstream.json --out-md upstream.md
 
       - uses: actions/upload-artifact@v6
         with:
@@ -43,41 +40,7 @@ jobs:
           if-no-files-found: error
 
       - name: Update the upstream tracking issue
-        if: steps.track.outputs.issue_required == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          marker='<!-- wefti-upstream-cmake-tracker -->'
-          endpoint="repos/$GITHUB_REPOSITORY/issues"
-          issue=$(gh api --paginate --slurp \
-            "$endpoint?state=all&creator=github-actions%5Bbot%5D&per_page=100" |
-            jq -c --arg marker "$marker" '
-              [ .[][] | select(.pull_request == null and ((.body // "") | contains($marker))) ]
-              | min_by(.number)
-            ')
-
-          fingerprint=$(jq -cS '{baseline: .baseline.version, delta: .delta}' upstream.json | sha256sum | cut -d ' ' -f 1)
-          signature="<!-- upstream-delta:$fingerprint -->"
-          if jq -e --arg signature "$signature" '(.body // "") | contains($signature)' \
-            <<< "$issue" > /dev/null; then
-            exit 0
-          fi
-
-          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          body=$(jq -r --arg marker "$marker" --arg signature "$signature" --arg url "$run_url" '
-            $marker, $signature, "",
-            "Upstream changes since the CMake \(.baseline.version) baseline.",
-            "",
-            "- Stable releases: \(.delta.releases | if length > 0 then join(", ") else "None" end)",
-            "- Policies: \(.delta.policies | if length > 0 then join(", ") else "None" end)",
-            "- Modules: \(.delta.modules_added | length) added, \(.delta.modules_changed | length) changed, \(.delta.modules_removed | length) removed",
-            "- New RunCMake suites: \(.delta.runcmake_suites_added | length)",
-            "",
-            "Download the Markdown and JSON reports from the [workflow run](\($url))."
-          ' upstream.json)
-          number=$(jq -r '.number // empty' <<< "$issue")
-          if [[ -z "$number" ]]; then
-            gh api --method POST "$endpoint" -f title="Track upstream CMake changes" -f body="$body" --silent
-          else
-            gh api --method PATCH "$endpoint/$number" -f state=open -f body="$body" --silent
-          fi
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 tools/measure/upstream_track.py --update-issue upstream.json
