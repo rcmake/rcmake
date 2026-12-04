@@ -6,7 +6,7 @@ The canonical website is https://wefti.dev/ and the GitHub repository is https:/
 
 ## Verified v0.4.0 benchmark and parity summary
 
-[Frozen compatibility results](https://raw.githubusercontent.com/wefti/wefti/a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c/site/data/latest.json) and [frozen timing data](https://raw.githubusercontent.com/wefti/wefti/a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c/site/data/benchmarks-0.4.0.json).
+[Frozen compatibility results](https://raw.githubusercontent.com/wefti/wefti/f98ed6c08e8137b35d5572f39bdce8915c55cd62/site/data/latest.json) and [frozen timing data](https://raw.githubusercontent.com/wefti/wefti/f98ed6c08e8137b35d5572f39bdce8915c55cd62/site/data/benchmarks-0.4.0.json).
 
 The scorecard records the frozen source commit `a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c` on 2026-12-04. All comparisons use CMake 4.5.1.
 
