@@ -97,6 +97,22 @@ def codemodel(build, normalize):
 
 
 XCODE_PROJECT_GUID_RE = re.compile(r"^[0-9A-Fa-f]{24}$")
+# `xcodebuild` emits a live NSLog timestamp, PID/TID, and temporary `.xcresult`
+# bundle path on SDK failures even across two consecutive runs of the same
+# upstream CMake binary. Mask only those volatile fields and keep the error
+# body, SDK path, and line ordering intact.
+XCODEBUILD_RESULT_BUNDLE_RE = re.compile(
+    r"(?m)^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} "
+    r"xcodebuild\[\d+:\d+\] "
+    r"Writing error result bundle to [^\r\n]+/ResultBundle_[^\r\n]+\.xcresult$"
+)
+
+
+def normalize_volatile_stderr(text: str) -> str:
+    return XCODEBUILD_RESULT_BUNDLE_RE.sub(
+        "<timestamp> xcodebuild[<pid>:<tid>] Writing error result bundle to <xcodebuild-result-bundle>.xcresult",
+        text,
+    )
 
 
 def capture_l1(build, source, tool_paths, configure, generator="Ninja"):
@@ -123,7 +139,7 @@ def capture_l1(build, source, tool_paths, configure, generator="Ninja"):
     normalize = Normalizer(build, source, replacements)
     artifacts = {
         "exit": configure["returncode"],
-        "stderr": normalize.text(configure["stderr"]).strip(),
+        "stderr": normalize_volatile_stderr(normalize.text(configure["stderr"])).strip(),
     }
     if cache is not None:
         normalized_cache = {}

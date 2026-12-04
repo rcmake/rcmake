@@ -533,6 +533,34 @@ class UnseenEvalOptionsAndReportTest(unittest.TestCase):
             self.assertEqual(cache["app_GUID_CMAKE:INTERNAL"], "FEDCBA9876543210FEDCBA98")
             self.assertEqual(cache["PROJECT_bad_GUID_CMAKE:INTERNAL"], "not-a-guid")
 
+    def test_capture_l1_masks_xcodebuild_result_bundle_metadata_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build, src = root / "build", root / "src"
+            build.mkdir()
+            src.mkdir()
+            (build / "CMakeCache.txt").write_text("", encoding="utf-8")
+            run_a = (
+                "2026-12-03 23:41:05.915 xcodebuild[45495:108114743] Writing error result bundle to "
+                "/var/folders/cp/abc/T/ResultBundle_2026-03-12_11-41-0005\u202fPM.xcresult\n"
+                'xcodebuild: error: SDK "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk" cannot be located.\n'
+            )
+            run_b = (
+                "2026-12-04 01:02:30.107 xcodebuild[24242:109284090] Writing error result bundle to "
+                "/var/folders/cp/abc/T/ResultBundle_2026-04-12_1-02-0030\u202fAM.xcresult\n"
+                'xcodebuild: error: SDK "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk" cannot be located.\n'
+            )
+            other_sdk = run_b.replace("MacOSX.sdk", "iPhoneOS.sdk")
+            art_a, _, _ = unseen_eval.capture_l1(build, src, {}, {"returncode": 0, "stderr": run_a})
+            art_b, _, _ = unseen_eval.capture_l1(build, src, {}, {"returncode": 0, "stderr": run_b})
+            art_c, _, _ = unseen_eval.capture_l1(build, src, {}, {"returncode": 0, "stderr": other_sdk})
+            self.assertEqual(art_a["stderr"], art_b["stderr"])
+            self.assertIn(
+                'xcodebuild: error: SDK "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk" cannot be located.',
+                art_a["stderr"],
+            )
+            self.assertNotEqual(art_a["stderr"], art_c["stderr"])
+
 
 class UnseenEvalDiffSampleTest(unittest.TestCase):
     """Check the sample limits. These tests also run on Windows."""
