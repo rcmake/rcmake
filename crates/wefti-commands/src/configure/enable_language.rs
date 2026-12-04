@@ -595,6 +595,18 @@ impl Bootstrap {
         {
             read_list_file(cx, &file)?;
         }
+        if cx.services().native_persona
+            && matches!(
+                self.generator,
+                GeneratorKind::Ninja | GeneratorKind::NinjaMultiConfig
+            )
+        {
+            let program = cx.var_or_empty(b"CMAKE_MAKE_PROGRAM");
+            let shim = build_ninja_path(cx);
+            if is_off(&program) || path::to_native(&program) == shim {
+                install_build_ninja(cx, &shim)?;
+            }
+        }
         if is_off(&cx.var_or_empty(b"CMAKE_MAKE_PROGRAM")) {
             return Err(system_error(
                 cx,
@@ -1352,6 +1364,100 @@ fn compiler_advice(generator: GeneratorKind, lang: &[u8], env_var: Option<&[u8]>
     ])
 }
 
+fn build_ninja_path(cx: &Cx<'_>) -> std::path::PathBuf {
+    let top = cx.var_or_empty(b"CMAKE_BINARY_DIR");
+    let dir = if top.is_empty() {
+        cx.current_binary_dir()
+    } else {
+        path::to_native(&top)
+    };
+    let windows = cx.host().system().sysname.eq_ignore_ascii_case(b"Windows");
+    dir.join("CMakeFiles/wefti/bin")
+        .join(if windows { "ninja.exe" } else { "ninja" })
+}
+
+fn install_build_ninja(cx: &mut Cx<'_>, shim: &std::path::Path) -> Result<(), CmdError> {
+    repair_build_ninja(cx.host(), shim).map_err(|error| {
+        system_error(
+            cx,
+            &format!("Cannot create the Ninja shim {}. {error}", shim.display()),
+        )
+    })?;
+    let program = path::from_native_cmake(shim);
+    add_cache(
+        cx,
+        b"CMAKE_MAKE_PROGRAM",
+        program,
+        CacheType::Filepath,
+        "Program used to build from Ninja files.",
+    );
+    if cx
+        .var_normal_only(b"CMAKE_MAKE_PROGRAM")
+        .is_some_and(|value| is_off(&value))
+    {
+        cx.unset_var(b"CMAKE_MAKE_PROGRAM");
+    }
+    Ok(())
+}
+
+fn repair_build_ninja(
+    host: &dyn wefti_host::Host,
+    shim: &std::path::Path,
+) -> wefti_host::HostResult<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    let engine = host.canonicalize_fresh(&host.current_exe()?)?;
+    if host
+        .canonicalize_fresh(shim)
+        .is_ok_and(|path| path == engine)
+    {
+        return Ok(());
+    }
+    let windows = host.system().sysname.eq_ignore_ascii_case(b"Windows");
+    if windows
+        && let (Ok(source), Ok(copy)) = (
+            host.metadata_fresh(&engine, Follow::Yes),
+            host.metadata_fresh(shim, Follow::No),
+        )
+        && copy.kind == FileKind::File
+        && (copy.len, copy.mtime) == (source.len, source.mtime)
+    {
+        let algorithm = wefti_base::hash::HashAlgo::Sha256;
+        if path::hash_file(host, &engine, algorithm)? == path::hash_file(host, shim, algorithm)? {
+            return Ok(());
+        }
+    }
+    let dir = shim.parent().ok_or_else(|| {
+        wefti_host::HostError::unsupported("The Ninja shim needs a parent directory.")
+    })?;
+    host.create_dir_all(dir)?;
+    let pending = shim.with_extension(format!(
+        "wefti-{}-{}.tmp",
+        host.system().pid,
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = if windows {
+        host.write(&pending, b"", WriteMode::CreateNew)?;
+        host.copy_file(
+            &engine,
+            &pending,
+            wefti_host::CopyOptions {
+                preserve_permissions: true,
+                preserve_mtime: true,
+            },
+        )
+    } else {
+        host.symlink(&engine, &pending)?;
+        Ok(())
+    }
+    .and_then(|()| host.rename(&pending, shim));
+    if result.is_err() {
+        let _ = host.remove_file(&pending);
+    }
+    result
+}
+
 /// `cmMakefile::AddCacheDefinition` for a value that the bootstrap computes.
 pub(super) fn add_cache(cx: &mut Cx<'_>, name: &[u8], value: BString, ty: CacheType, help: &str) {
     let advanced = cx.cache().get(name).is_some_and(|entry| entry.advanced);
@@ -1890,6 +1996,22 @@ mod identification_tests {
     use wefti_model::CacheType;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[cfg(unix)]
+    #[test]
+    fn repairs_a_dangling_build_ninja_link_and_uses_the_canonical_engine() -> TestResult {
+        let host = PureHost::new("/work".into(), "/global/wefti".into());
+        let engine = Path::new("/new/wefti");
+        host.seed_file(engine, b"new engine")?;
+        host.create_dir_all(Path::new("/global"))?;
+        host.symlink(engine, Path::new("/global/wefti"))?;
+        let shim = Path::new("/work/CMakeFiles/wefti/bin/ninja");
+        host.create_dir_all(Path::new("/work/CMakeFiles/wefti/bin"))?;
+        host.symlink(Path::new("/old/wefti"), shim)?;
+        super::repair_build_ninja(&host, shim)?;
+        assert_eq!(host.read_link(shim)?, engine);
+        Ok(())
+    }
 
     const MODULES: &str = "/share/cmake-4.5/Modules";
     const RECORD: &str = "/work/build/CMakeFiles/4.5.1/CMakeCCompiler.identification-v1.json";

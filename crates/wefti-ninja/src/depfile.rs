@@ -29,18 +29,31 @@ fn parse(bytes: &[u8]) -> Result<Vec<Rule>, NinjaError> {
     let mut bytes = bytes.iter().copied().peekable();
     while let Some(byte) = bytes.next() {
         match byte {
-            b'\\' => match bytes.peek() {
-                Some(b'\n' | b'\r') => {
-                    if bytes.next() == Some(b'\r') && bytes.peek() == Some(&b'\n') {
-                        bytes.next();
+            b'\\' => {
+                let mut count_slashes = 1;
+                while bytes.next_if_eq(&b'\\').is_some() {
+                    count_slashes += 1;
+                }
+                match bytes.peek() {
+                    Some(b' ') if count_slashes % 2 != 0 => {
+                        word.extend(std::iter::repeat_n(b'\\', count_slashes / 2));
+                        word.extend(bytes.next());
                     }
-                    push_word(&mut word, &mut rule, dependencies, &mut count)?;
+                    Some(b'#') => {
+                        word.extend(std::iter::repeat_n(b'\\', count_slashes - 1));
+                        word.extend(bytes.next());
+                    }
+                    Some(b':' | b'\t') if count_slashes == 1 => word.extend(bytes.next()),
+                    Some(b'\n' | b'\r') => {
+                        word.extend(std::iter::repeat_n(b'\\', count_slashes - 1));
+                        if bytes.next() == Some(b'\r') && bytes.peek() == Some(&b'\n') {
+                            bytes.next();
+                        }
+                        push_word(&mut word, &mut rule, dependencies, &mut count)?;
+                    }
+                    _ => word.extend(std::iter::repeat_n(b'\\', count_slashes)),
                 }
-                Some(b' ' | b'\t' | b'#' | b':' | b'\\') => {
-                    word.extend(bytes.next());
-                }
-                _ => word.push(byte),
-            },
+            }
             b'$' if bytes.peek() == Some(&b'$') => {
                 bytes.next();
                 word.push(byte);
@@ -132,19 +145,17 @@ pub(crate) fn read(
     if bytes.is_empty() {
         return Ok(None);
     }
-    let expected = edge.map(|edge| {
-        edge.outputs()
-            .map(|node| graph.path(node))
-            .collect::<HashSet<_>>()
-    });
+    let expected = edge
+        .and_then(|edge| edge.outputs().next())
+        .map(|node| graph.path(node));
     let mut seen = HashSet::new();
     let mut matched = false;
     let mut inputs = Vec::new();
     for rule in parse(&bytes).map_err(|error| invalid(format!("{}: {error}", path.display())))? {
-        if expected.as_ref().is_none_or(|paths| {
+        if expected.is_none_or(|output| {
             rule.outputs
                 .iter()
-                .any(|out| paths.contains(normalize(out, graph.windows).as_str()))
+                .any(|out| normalize(out, graph.windows) == output)
         }) {
             matched = true;
             for input in rule.inputs {
@@ -155,12 +166,37 @@ pub(crate) fn read(
             }
         }
     }
+    if !matched && let Some(output) = expected {
+        return Err(invalid(format!(
+            "depfile {} does not mention output {output}",
+            path.display()
+        )));
+    }
     Ok(matched.then_some(inputs))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_backslashes_in_unc_paths_and_unescaped_words() -> Result<(), NinjaError> {
+        let rules = parse(
+            br"out: \\server\share\header.h a\\b three\\\ slashes two\\ words hash\\#header",
+        )?;
+        assert_eq!(
+            rules[0].inputs,
+            [
+                r"\\server\share\header.h",
+                r"a\\b",
+                r"three\ slashes",
+                r"two\\",
+                "words",
+                r"hash\#header",
+            ]
+        );
+        Ok(())
+    }
 
     #[test]
     fn parses_escapes_continuations_and_multiple_rules() -> Result<(), NinjaError> {

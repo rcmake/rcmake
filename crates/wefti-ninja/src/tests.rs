@@ -4,9 +4,13 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use wefti_host::{Follow, Host, ProcessResult, PureHost, RunOutput, RunRequest, WriteMode};
+#[cfg(unix)]
+use wefti_host::WriteMode;
+use wefti_host::{Follow, Host, ProcessResult, PureHost, RunOutput, RunRequest};
 
-use crate::{BuildOptions, NinjaError, invalid, read_optional, run_build};
+use crate::{BuildOptions, NinjaError, run_build};
+#[cfg(unix)]
+use crate::{invalid, read_optional};
 
 fn sandbox(manifest: &str) -> Result<(PureHost, BuildOptions), NinjaError> {
     let host = PureHost::new("/b".into(), "/wefti".into());
@@ -448,5 +452,282 @@ fn golden_ninja_interop() -> Result<(), NinjaError> {
     if let Some(version) = expected {
         assert!(log.starts_with(format!("# ninja log v{version}\n").as_bytes()));
     }
+    Ok(())
+}
+
+#[test]
+fn persists_dependencies_before_dispatch_and_cleans_interrupted_outputs() -> Result<(), NinjaError>
+{
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (host, mut options) = sandbox(
+        "rule cc\n  command = $out\n  deps = gcc\n  depfile = $out.d\nbuild first: cc\nbuild interrupted: cc first\nbuild last: cc interrupted\ndefault last\n",
+    )?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let observed = stop.clone();
+    options.cancel = Some(Arc::new(move || stop.load(Ordering::Relaxed)));
+    host.set_command_handler(move |host, request, _| {
+        let dir = &request.cwd;
+        match command(request) {
+            "first" => {
+                host.seed_file(&dir.join("first.d"), b"first: header.h\n")?;
+                host.seed_file(&dir.join("header.h"), b"header")?;
+                host.seed_file(&dir.join("first"), b"output")?;
+                Ok(exited(0))
+            }
+            "interrupted" => {
+                let error =
+                    |error: NinjaError| wefti_host::HostError::unsupported(error.to_string());
+                assert!(
+                    crate::build_log::BuildLog::load(host, dir)
+                        .map_err(error)?
+                        .entries
+                        .contains_key("first")
+                );
+                assert!(
+                    crate::deps_log::DepsLog::load(host, dir)
+                        .map_err(error)?
+                        .get("first")
+                        .is_some()
+                );
+                host.seed_file(&dir.join("interrupted.d"), b"interrupted:")?;
+                host.seed_file(&dir.join("interrupted"), b"partial output")?;
+                observed.store(true, Ordering::Relaxed);
+                Ok(RunOutput {
+                    results: vec![ProcessResult::Signaled(2)],
+                    ..RunOutput::default()
+                })
+            }
+            unexpected => panic!("Unexpected command {unexpected}"),
+        }
+    })?;
+    let outcome = run_build(&options, &host)?;
+    assert!(outcome.interrupted);
+    assert_eq!(outcome.edges_built, 1);
+    assert!(
+        host.metadata(Path::new("/b/interrupted"), Follow::No)
+            .is_err()
+    );
+    assert!(
+        host.metadata(Path::new("/b/interrupted.d"), Follow::No)
+            .is_err()
+    );
+    assert!(host.metadata(Path::new("/b/last"), Follow::No).is_err());
+    Ok(())
+}
+
+#[test]
+fn generator_inherits_lock_and_preserves_nested_restat_entries() -> Result<(), NinjaError> {
+    use crate::build_log::{BuildLog, Entry};
+    use crate::tools::run_tool;
+
+    let (host, options) = sandbox(
+        "rule regen\n  command = regen\n  generator = 1\n  restat = 1\nbuild build.ninja | other: regen input\nbuild all: phony\ndefault all\n",
+    )?;
+    let dir = Path::new("/b");
+    let mut log = BuildLog::default();
+    for path in ["build.ninja", "other", "untouched-by-parent"] {
+        log.record(
+            path,
+            Entry {
+                start: 0,
+                end: 0,
+                mtime: -1,
+                hash: 0,
+            },
+        );
+    }
+    log.write(&host, dir)?;
+    host.seed_file(&dir.join("other"), b"other")?;
+    host.seed_file(&dir.join("untouched-by-parent"), b"file")?;
+    host.seed_file(&dir.join("input"), b"new input")?;
+    host.set_command_handler(|host, request, _| {
+        let token = request
+            .env
+            .iter()
+            .find(|(name, _)| name == "WEFTI_NINJA_LOCK_DIR")
+            .map(|(_, value)| value.as_slice());
+        assert_eq!(token, Some(b"/b".as_slice()));
+        host.env_set(b"WEFTI_NINJA_LOCK_DIR", token);
+        let path = request.cwd.join("build.ninja");
+        let data = host.read(&path, wefti_host::ReadRange::All { limit: 4096 })?;
+        host.seed_file(&path, &data)?;
+        host.seed_file(&request.cwd.join("other"), b"regenerated")?;
+        let names = ["build.ninja", "other", "untouched-by-parent"].map(String::from);
+        let result = run_tool(&request.cwd, None, "restat", &names, host);
+        host.env_set(b"WEFTI_NINJA_LOCK_DIR", None);
+        result.map_err(|error| wefti_host::HostError::unsupported(error.to_string()))?;
+        Ok(exited(0))
+    })?;
+    let outcome = run_build(&options, &host)?;
+    assert_eq!((outcome.edges_built, outcome.reloads), (1, 1));
+    let log = BuildLog::load(&host, dir)?;
+    for path in ["build.ninja", "other", "untouched-by-parent"] {
+        assert_eq!(
+            log.entries[path].mtime,
+            crate::dirty::mtime(&host, &dir.join(path), false)?.unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn loads_ready_dyndep_while_another_command_runs() -> Result<(), NinjaError> {
+    let (host, mut options) = sandbox(
+        "rule r\n  command = $out\nbuild long: r\nbuild compiled: r || ready.dd\n  dyndep = ready.dd\ndefault long compiled\n",
+    )?;
+    options.jobs = Some(2);
+    host.seed_file(
+        Path::new("/b/ready.dd"),
+        b"ninja_dyndep_version = 1.0.0\nbuild compiled: dyndep\n",
+    )?;
+    let sync = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    host.set_command_handler(move |host, request, _| {
+        let name = command(request);
+        if name == "long" {
+            let (_guard, wait) = sync
+                .1
+                .wait_timeout_while(sync.0.lock().unwrap(), Duration::from_secs(3), |compiled| {
+                    !*compiled
+                })
+                .unwrap();
+            assert!(
+                !wait.timed_out(),
+                "The dependent command needs a worker while long runs"
+            );
+        } else if name == "compiled" {
+            *sync.0.lock().unwrap() = true;
+            sync.1.notify_all();
+        }
+        host.seed_file(&request.cwd.join(name), b"output")?;
+        Ok(exited(0))
+    })?;
+    assert_eq!(run_build(&options, &host)?.edges_built, 2);
+    Ok(())
+}
+
+#[test]
+fn builds_successfully_after_both_logs_exceed_the_size_limit() -> Result<(), NinjaError> {
+    let (host, options) = sandbox("rule r\n  command = $out\nbuild a: r\n")?;
+    let bytes = vec![b'x'; crate::build_log::MAX_LOG as usize + 1];
+    for path in ["/b/.ninja_log", "/b/.ninja_deps"] {
+        host.seed_file(Path::new(path), &bytes)?;
+    }
+    drop(bytes);
+    host.set_command_handler(|host, request, _| {
+        host.seed_file(&request.cwd.join(command(request)), b"output")?;
+        Ok(exited(0))
+    })?;
+    assert_eq!(run_build(&options, &host)?.edges_built, 1);
+    assert_eq!(run_build(&options, &host)?.edges_built, 0);
+    let stderr = host.stream_bytes(wefti_host::Stream::Stderr);
+    let warnings = String::from_utf8_lossy(stderr.as_slice());
+    assert_eq!(
+        warnings.matches("exceeds the size limit").count(),
+        2,
+        "{warnings}"
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_depfile_that_only_names_a_secondary_output() -> Result<(), NinjaError> {
+    let (host, options) =
+        sandbox("rule cc\n  command = cc\n  depfile = a.d\nbuild a | b: cc\ndefault a\n")?;
+    host.seed_file(Path::new("/b/a.d"), b"b: missing.h\n")?;
+    let error = run_build(&options, &host).expect_err("depfile must name the primary output");
+    assert!(
+        error
+            .to_string()
+            .contains("depfile /b/a.d does not mention output a")
+    );
+    Ok(())
+}
+
+#[test]
+fn gcc_depfile_merges_rules_that_name_only_secondary_or_other_outputs() -> Result<(), NinjaError> {
+    let (host, options) = sandbox(
+        "rule cc\n  command = compile\n  deps = gcc\n  depfile = out.d\nbuild primary | secondary: cc\n",
+    )?;
+    for path in ["first.h", "second.h"] {
+        host.seed_file(&Path::new("/b").join(path), b"header")?;
+    }
+    host.set_command_handler(|host, request, _| {
+        let dir = &request.cwd;
+        host.seed_file(
+            &dir.join("out.d"),
+            b"secondary: first.h\nalternate: second.h first.h\n",
+        )?;
+        for path in ["primary", "secondary"] {
+            host.seed_file(&dir.join(path), b"file")?;
+        }
+        Ok(exited(0))
+    })?;
+    assert_eq!(run_build(&options, &host)?.edges_built, 1);
+    let log = crate::deps_log::DepsLog::load(&host, Path::new("/b"))?;
+    for path in ["primary", "secondary"] {
+        let entry = log
+            .get(path)
+            .ok_or_else(|| crate::invalid("Missing dependency record"))?;
+        assert_eq!(
+            entry
+                .inputs
+                .iter()
+                .map(|&id| log.path(id))
+                .collect::<Vec<_>>(),
+            ["first.h", "second.h"]
+        );
+    }
+    assert_eq!(run_build(&options, &host)?.edges_built, 0);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn drains_large_output_and_keeps_diagnostics_and_dependencies() -> Result<(), NinjaError> {
+    let (host, mut options) =
+        sandbox("rule cc\n  command = compile\n  deps = msvc\nbuild compiled: cc\n")?;
+    options.jobs = Some(256);
+    host.set_command_handler(|host, request, emit| {
+        use wefti_host::{Output, Stream};
+        assert_eq!(request.stdout, Output::Stream);
+        host.seed_file(&request.cwd.join("compiled"), b"output")?;
+        emit(Stream::Stdout, b"start of diagnostics\n");
+        let line = [b'x'; 4096];
+        for _ in 0..60 {
+            emit(Stream::Stdout, &line);
+            emit(Stream::Stdout, b"\n");
+        }
+        emit(Stream::Stdout, b"Note: including fi");
+        emit(Stream::Stdout, b"le: header.h\n");
+        for _ in 0..60 {
+            emit(Stream::Stdout, &line);
+            emit(Stream::Stdout, b"\n");
+        }
+        emit(Stream::Stdout, b"end of diagnostics\n");
+        Ok(exited(0))
+    })?;
+    let outcome = run_build(&options, &host)?;
+    assert_eq!((outcome.edges_built, outcome.failed), (1, 0));
+    let stdout = host.stream_bytes(wefti_host::Stream::Stdout);
+    let stdout = String::from_utf8_lossy(stdout.as_slice());
+    assert!(stdout.contains("start of diagnostics\n"));
+    assert!(stdout.contains("end of diagnostics\n"));
+    assert_eq!(
+        stdout.matches("wefti: command output truncated (").count(),
+        1
+    );
+    let log = crate::deps_log::DepsLog::load(&host, Path::new("/b"))?;
+    let entry = log
+        .get("compiled")
+        .ok_or_else(|| crate::invalid("Missing dependency record"))?;
+    assert_eq!(
+        entry
+            .inputs
+            .iter()
+            .map(|&id| log.path(id))
+            .collect::<Vec<_>>(),
+        ["header.h"]
+    );
     Ok(())
 }

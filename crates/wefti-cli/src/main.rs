@@ -24,6 +24,7 @@ enum ShimTool {
     Cpack,
     Ccmake,
     WeftiLsp,
+    Ninja,
 }
 
 impl ShimTool {
@@ -35,6 +36,7 @@ impl ShimTool {
             "cpack" => Some(Self::Cpack),
             "ccmake" => Some(Self::Ccmake),
             "wefti-lsp" => Some(Self::WeftiLsp),
+            "ninja" => Some(Self::Ninja),
             _ => None,
         }
     }
@@ -46,6 +48,7 @@ impl ShimTool {
             Self::Cpack => Some(wefti_cli::Tool::Cpack),
             Self::Ccmake => Some(wefti_cli::Tool::Ccmake),
             Self::WeftiLsp => None,
+            Self::Ninja => Some(wefti_cli::Tool::Ninja),
         }
     }
 }

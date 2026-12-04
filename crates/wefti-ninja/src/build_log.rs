@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
-use wefti_host::{FileTime, Host};
+use wefti_host::{FileTime, Host, Stream, WriteMode};
 
-use crate::{NinjaError, atomic_write, invalid, read_optional};
+use crate::{NinjaError, atomic_write, read_optional};
 
 pub(crate) const MAX_LOG: u64 = 64 * 1024 * 1024;
 
@@ -22,22 +22,28 @@ pub(crate) struct BuildLog {
     pub(crate) version: u8,
     pub(crate) entries: BTreeMap<String, Entry>,
     pub(crate) changed: bool,
+    size: usize,
+    total: usize,
 }
 
 impl Default for BuildLog {
     fn default() -> Self {
         Self {
-            version: 5,
+            version: 7,
             entries: BTreeMap::new(),
             changed: false,
+            size: 0,
+            total: 0,
         }
     }
 }
 
 impl BuildLog {
     pub(crate) fn load(host: &dyn Host, dir: &Path) -> Result<Self, NinjaError> {
-        Ok(read_optional(host, &dir.join(".ninja_log"), MAX_LOG)?
-            .map_or_else(Self::default, |bytes| Self::parse(&bytes)))
+        let (bytes, reset) = read_log(host, &dir.join(".ninja_log"))?;
+        let mut log = bytes.map_or_else(Self::default, |bytes| Self::parse(&bytes));
+        log.changed |= reset;
+        Ok(log)
     }
 
     fn parse(bytes: &[u8]) -> Self {
@@ -49,8 +55,10 @@ impl BuildLog {
             Some(b"# ninja log v7\n" | b"# ninja log v7\r\n") => 7,
             _ => return log,
         };
+        log.size = bytes.len();
         for bytes in lines {
             let Some(line) = bytes.strip_suffix(b"\n") else {
+                log.changed = true;
                 break;
             };
             let Ok(line) = std::str::from_utf8(line.strip_suffix(b"\r").unwrap_or(line)) else {
@@ -73,6 +81,7 @@ impl BuildLog {
                 mtime.parse(),
                 u64::from_str_radix(hash, 16),
             ) {
+                log.total += 1;
                 log.entries.insert(
                     output.into(),
                     Entry {
@@ -87,24 +96,60 @@ impl BuildLog {
         log
     }
 
+    #[cfg(test)]
     pub(crate) fn record(&mut self, path: &str, entry: Entry) {
-        self.changed = true;
         self.entries.insert(path.into(), entry);
     }
 
-    pub(crate) fn write(&self, host: &dyn Host, dir: &Path) -> Result<(), NinjaError> {
-        let mut text = format!("# ninja log v{}\n", self.version);
+    pub(crate) fn append(
+        &mut self,
+        host: &dyn Host,
+        dir: &Path,
+        entries: &[(&str, Entry)],
+    ) -> Result<(), NinjaError> {
+        let mut pending = String::new();
+        for &(path, entry) in entries {
+            write_entry(&mut pending, path, &entry);
+            self.entries.insert(path.into(), entry);
+        }
+        let over_limit = self.size + pending.len() > MAX_LOG as usize;
+        if over_limit {
+            warn_limit(host, &dir.join(".ninja_log"), "Compacting the log.");
+        }
+        if self.size == 0 || self.changed || over_limit {
+            return self.write(host, dir);
+        }
+        host.write(
+            &dir.join(".ninja_log"),
+            pending.as_bytes(),
+            WriteMode::AppendRegular,
+        )?;
+        self.size += pending.len();
+        self.total += entries.len();
+        Ok(())
+    }
+
+    pub(crate) fn needs_rewrite(&self) -> bool {
+        self.changed || (self.total > 100 && self.total > self.entries.len() * 3)
+    }
+
+    pub(crate) fn write(&mut self, host: &dyn Host, dir: &Path) -> Result<(), NinjaError> {
+        let header = format!("# ninja log v{}\n", self.version);
+        let mut text = header.clone();
         for (path, entry) in &self.entries {
-            let _ = writeln!(
-                text,
-                "{}\t{}\t{}\t{}\t{:x}",
-                entry.start, entry.end, entry.mtime, path, entry.hash
-            );
+            write_entry(&mut text, path, entry);
             if text.len() as u64 > MAX_LOG {
-                return Err(invalid("Ninja build log exceeds the size limit"));
+                warn_reset(host, &dir.join(".ninja_log"));
+                self.entries.clear();
+                text = header;
+                break;
             }
         }
-        atomic_write(host, &dir.join(".ninja_log"), text.as_bytes())
+        atomic_write(host, &dir.join(".ninja_log"), text.as_bytes())?;
+        self.size = text.len();
+        self.total = self.entries.len();
+        self.changed = false;
+        Ok(())
     }
 
     pub(crate) fn command_hash(&self, command: &str, response: &str) -> u64 {
@@ -121,6 +166,42 @@ impl BuildLog {
             murmur_hash(bytes)
         }
     }
+}
+
+fn write_entry(text: &mut String, path: &str, entry: &Entry) {
+    let _ = writeln!(
+        text,
+        "{}\t{}\t{}\t{}\t{:x}",
+        entry.start, entry.end, entry.mtime, path, entry.hash
+    );
+}
+
+pub(crate) fn read_log(
+    host: &dyn Host,
+    path: &Path,
+) -> Result<(Option<Vec<u8>>, bool), NinjaError> {
+    match read_optional(host, path, MAX_LOG) {
+        Err(NinjaError::Host(error)) if error.kind == std::io::ErrorKind::FileTooLarge => {
+            warn_reset(host, path);
+            Ok((None, true))
+        }
+        result => result.map(|bytes| (bytes, false)),
+    }
+}
+
+pub(crate) fn warn_reset(host: &dyn Host, path: &Path) {
+    warn_limit(host, path, "Resetting the log.");
+}
+
+pub(crate) fn warn_limit(host: &dyn Host, path: &Path, action: &str) {
+    host.write_out(
+        Stream::Stderr,
+        format!(
+            "ninja: warning: {} exceeds the size limit. {action}\n",
+            path.display()
+        )
+        .as_bytes(),
+    );
 }
 
 pub(crate) fn timestamp(time: FileTime, windows: bool) -> i64 {

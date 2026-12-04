@@ -11,7 +11,7 @@ use crate::deps_log::DepsLog;
 use crate::graph::{Edge, Manifest, NodeId};
 use crate::{NinjaError, depfile, invalid};
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct Scan {
     times: HashMap<String, Option<i64>>,
     pub(crate) changed: HashSet<NodeId>,
@@ -86,7 +86,7 @@ impl Scan {
             self.set(
                 graph,
                 output,
-                real.max(latest),
+                real.or(latest),
                 changed
                     || (edge.inputs().next().is_none()
                         && edge.order_only.is_empty()
@@ -171,16 +171,16 @@ impl Logs {
     }
 
     pub(crate) fn save(&mut self, host: &dyn Host, graph: &Manifest) -> Result<(), NinjaError> {
-        if self.deps.changed {
+        if self.deps.needs_rewrite() {
             host.create_dir_all(&graph.builddir)?;
             self.deps.write(host, &graph.builddir, |path| {
                 graph
                     .lookup(path)
-                    .and_then(|id| graph.producer(id))
+                    .and_then(|node| graph.producer(node))
                     .is_some()
             })?;
         }
-        if self.build.changed {
+        if self.build.needs_rewrite() {
             host.create_dir_all(&graph.builddir)?;
             self.build.write(host, &graph.builddir)?;
         }

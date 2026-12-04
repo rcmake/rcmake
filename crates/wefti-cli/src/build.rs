@@ -12,6 +12,7 @@ use wefti_presets::{
 };
 
 use crate::options::{split_flag, take_value, unknown_mode_option};
+use crate::persona::Persona;
 use crate::presets::{self, Listing};
 use crate::{CommandExit, cache, resolve_cli_path};
 
@@ -395,7 +396,7 @@ pub(crate) fn run(
             if let Some(flag) = host.env_get(wefti_instrument::IN_CMAKE_BUILD_ENV) {
                 env.insert(wefti_instrument::IN_CMAKE_BUILD_ENV.into(), flag);
             }
-            dispatch(host, dir, &opts, env.into_iter().collect())
+            dispatch(host, dir, &opts, persona, env.into_iter().collect())
         },
     )
 }
@@ -409,6 +410,7 @@ fn dispatch(
     host: &dyn Host,
     dir: &Path,
     opts: &Options,
+    persona: Persona,
     env: Vec<(BString, BString)>,
 ) -> CommandExit {
     if !host
@@ -484,6 +486,18 @@ fn dispatch(
         native_args: &opts.native,
         platform: &platform,
     };
+    let ninja = matches!(kind, GeneratorKind::Ninja | GeneratorKind::NinjaMultiConfig);
+    let unset = wefti_base::truth::is_off(&make_program);
+    let fallback = ninja
+        && persona == Persona::Native
+        && (unset || !executable(host, dir, &make_program, &env));
+    if fallback {
+        host.write_out(
+            Stream::Stderr,
+            b"wefti: ninja not found; using the built-in executor\n",
+        );
+    }
+    let compat_ninja = ninja && persona == Persona::Compat;
     let planned = match kind {
         GeneratorKind::Ninja | GeneratorKind::NinjaMultiConfig => {
             wefti_gen_ninja::build_commands(&request)
@@ -524,7 +538,8 @@ fn dispatch(
     };
     // Run the commands in order. Stop at the first command that fails.
     let mut exit = CommandExit::Code(0);
-    for command in commands {
+    let clean_first = opts.clean_first && commands.len() > 1;
+    for (index, command) in commands.into_iter().enumerate() {
         let Some((program, args)) = command.argv.split_first() else {
             continue;
         };
@@ -537,28 +552,204 @@ fn dispatch(
         } else {
             args
         };
-        exit = run_native(
-            host,
-            &RunRequest {
-                pipeline: vec![CommandSpec {
-                    program: program.clone(),
-                    args: args.to_vec(),
-                }],
-                cwd: path::to_native(&command.working_dir),
-                env: env.clone(),
-                stdin: Input::Inherit,
-                stdout: Output::Capture,
-                stderr: Output::Capture,
-                timeout: None,
-                tee: true,
-                default_error_mode: false,
-            },
-        );
+        let clean = clean_first && index == 0;
+        let compat_error = |kind| {
+            (compat_ninja
+                && matches!(
+                    kind,
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ))
+            .then(|| ninja_spawn_error(host, &request, clean, kind))
+        };
+        exit = if fallback {
+            CommandExit::Code(crate::build_cmd::fallback(
+                &path::to_native(&command.working_dir),
+                args,
+                host,
+                env.clone(),
+            ))
+        } else if compat_ninja && unset {
+            ninja_spawn_error(
+                host,
+                &BuildRequest {
+                    make_program: b"",
+                    ..request
+                },
+                clean,
+                unset_program_error(host, dir, &env),
+            )
+        } else {
+            run_native(
+                host,
+                &RunRequest {
+                    pipeline: vec![CommandSpec {
+                        program: program.clone(),
+                        args: args.to_vec(),
+                    }],
+                    cwd: path::to_native(&command.working_dir),
+                    env: env.clone(),
+                    stdin: Input::Inherit,
+                    stdout: Output::Capture,
+                    stderr: Output::Capture,
+                    timeout: None,
+                    tee: true,
+                    default_error_mode: false,
+                },
+                compat_error,
+            )
+        };
         if exit.code() != 0 {
             return exit;
         }
     }
     exit
+}
+
+fn executable(host: &dyn Host, dir: &Path, program: &BString, env: &[(BString, BString)]) -> bool {
+    let program = path::to_native(program);
+    let windows = host.system().sysname.eq_ignore_ascii_case(b"Windows");
+    let is_executable = |path: &Path| {
+        let regular = |path: &Path| {
+            host.metadata_fresh(path, Follow::Yes).is_ok_and(|meta| {
+                meta.kind == FileKind::File && (windows || meta.mode & 0o111 != 0)
+            })
+        };
+        regular(path)
+            || (windows && path.extension().is_none() && regular(&path.with_extension("exe")))
+    };
+    if program.is_absolute() || program.components().count() > 1 {
+        return is_executable(&dir.join(program));
+    }
+    path_entries(env, windows).is_some_and(|directories| {
+        directories
+            .into_iter()
+            .any(|entry| is_executable(&dir.join(entry).join(&program)))
+    })
+}
+
+fn path_entries(env: &[(BString, BString)], windows: bool) -> Option<Vec<PathBuf>> {
+    let (_, value) = env
+        .iter()
+        .find(|(key, _)| key == "PATH" || (windows && key.eq_ignore_ascii_case(b"PATH")))?;
+    #[cfg(any(unix, windows))]
+    let directories = std::env::split_paths(&path::to_native(value)).collect();
+    #[cfg(not(any(unix, windows)))]
+    let directories = value
+        .as_slice()
+        .split(|&byte| byte == b':')
+        .map(path::to_native)
+        .collect();
+    Some(directories)
+}
+
+fn unset_program_error(
+    host: &dyn Host,
+    dir: &Path,
+    env: &[(BString, BString)],
+) -> std::io::ErrorKind {
+    use std::io::ErrorKind;
+    let windows = host.system().sysname.eq_ignore_ascii_case(b"Windows");
+    if windows {
+        return ErrorKind::NotFound;
+    }
+    // An empty program resolves to each PATH directory itself. The OS reports
+    // permission denied if any directory exists.
+    let directories =
+        path_entries(env, false).unwrap_or_else(|| vec!["/usr/bin".into(), "/bin".into()]);
+    if directories
+        .into_iter()
+        .filter(|path| !path.as_os_str().is_empty())
+        .any(|path| {
+            host.metadata(&dir.join(path), Follow::Yes)
+                .is_ok_and(|meta| meta.kind == FileKind::Dir)
+        })
+    {
+        ErrorKind::PermissionDenied
+    } else {
+        ErrorKind::NotFound
+    }
+}
+
+fn ninja_spawn_error(
+    host: &dyn Host,
+    request: &BuildRequest<'_>,
+    clean_first: bool,
+    kind: std::io::ErrorKind,
+) -> CommandExit {
+    let problem = match kind {
+        std::io::ErrorKind::PermissionDenied => "permission denied",
+        _ => "no such file or directory",
+    };
+    let mut args = vec![String::from_utf8_lossy(request.make_program).into_owned()];
+    if request.verbose {
+        args.push("-v".into());
+    }
+    if let BuildJobs::Count(jobs) = request.jobs {
+        args.extend(["-j".into(), jobs.to_string()]);
+    }
+    if request.generator == GeneratorKind::NinjaMultiConfig
+        && let Some(config) = request.config.filter(|config| !config.is_empty())
+    {
+        args.extend([
+            "-f".into(),
+            format!("build-{}.ninja", String::from_utf8_lossy(config)),
+        ]);
+    }
+    if clean_first {
+        args.push("clean".into());
+    } else {
+        args.extend(
+            request
+                .native_args
+                .iter()
+                .chain(request.targets)
+                .map(ToString::to_string),
+        );
+    }
+    let reason = |command: &str| {
+        if clean_first {
+            "execution of make clean failed.".into()
+        } else {
+            format!("build tool execution failed, command was: {command}")
+        }
+    };
+    if request.verbose {
+        let command = args
+            .iter()
+            .map(|arg| {
+                let escaped = arg.replace('"', r#"\""#);
+                if arg.is_empty() || arg.contains([' ', '\t']) {
+                    format!(r#""{escaped}""#)
+                } else {
+                    escaped
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let which = if clean_first {
+            "Run Clean Command"
+        } else {
+            "Run Build Command(s)"
+        };
+        host.write_out(
+            Stream::Stdout,
+            format!(
+                "Change Dir: '{}'\n\n{which}: {command}\n\nGenerator: {}\n",
+                String::from_utf8_lossy(request.build_dir),
+                reason(&command)
+            )
+            .as_bytes(),
+        );
+    }
+    host.write_out(
+        Stream::Stderr,
+        format!(
+            "{problem}\nCMake Error: Generator: {}\n",
+            reason(&args.join(" "))
+        )
+        .as_bytes(),
+    );
+    CommandExit::Code(1)
 }
 
 /// Return the directory whose `CMakeCache.txt` a build of `requested` uses.
@@ -590,16 +781,22 @@ fn restore_mode(mode: Option<PackageReferences>) -> wefti_gen_vs::build::Restore
     }
 }
 
-fn run_native(host: &dyn Host, request: &RunRequest) -> CommandExit {
+fn run_native(
+    host: &dyn Host,
+    request: &RunRequest,
+    spawn_error: impl Fn(std::io::ErrorKind) -> Option<CommandExit>,
+) -> CommandExit {
     let result = host.run(request, &mut |stream, bytes| host.write_out(stream, bytes));
     match result {
         Ok(output) => match output.results.first() {
             Some(ProcessResult::Exited(code)) => CommandExit::Code(*code),
             Some(ProcessResult::Signaled(signal)) => CommandExit::Signal(*signal),
-            Some(ProcessResult::SpawnFailed(err)) => error(host, &err.to_string()),
+            Some(ProcessResult::SpawnFailed(err)) => {
+                spawn_error(err.kind).unwrap_or_else(|| error(host, &err.to_string()))
+            }
             _ => error(host, "build command did not complete"),
         },
-        Err(err) => error(host, &err.to_string()),
+        Err(err) => spawn_error(err.kind).unwrap_or_else(|| error(host, &err.to_string())),
     }
 }
 

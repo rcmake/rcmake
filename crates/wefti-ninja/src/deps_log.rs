@@ -3,11 +3,11 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use wefti_host::Host;
+use wefti_host::{Host, WriteMode};
 
-use crate::build_log::MAX_LOG;
+use crate::build_log::{MAX_LOG, read_log, warn_limit, warn_reset};
 use crate::graph::MAX_NODES;
-use crate::{NinjaError, atomic_write, invalid, read_optional};
+use crate::{NinjaError, atomic_write, invalid};
 
 const HEADER: &[u8] = b"# ninjadeps\n\x04\0\0\0";
 const DEPS: u32 = 1 << 31;
@@ -25,6 +25,7 @@ pub(crate) struct DepsLog {
     records: BTreeMap<u32, Deps>,
     bytes: Vec<u8>,
     total: usize,
+    persisted: usize,
     pub(crate) changed: bool,
 }
 
@@ -36,6 +37,7 @@ impl Default for DepsLog {
             records: BTreeMap::new(),
             bytes: HEADER.to_vec(),
             total: 0,
+            persisted: 0,
             changed: false,
         }
     }
@@ -43,8 +45,10 @@ impl Default for DepsLog {
 
 impl DepsLog {
     pub(crate) fn load(host: &dyn Host, dir: &Path) -> Result<Self, NinjaError> {
-        Ok(read_optional(host, &dir.join(".ninja_deps"), MAX_LOG)?
-            .map_or_else(Self::default, Self::parse))
+        let (bytes, reset) = read_log(host, &dir.join(".ninja_deps"))?;
+        let mut log = bytes.map_or_else(Self::default, Self::parse);
+        log.changed |= reset;
+        Ok(log)
     }
 
     fn parse(mut bytes: Vec<u8>) -> Self {
@@ -69,6 +73,7 @@ impl DepsLog {
             complete += size + 4;
         }
         log.changed = complete < bytes.len();
+        log.persisted = if log.changed { 0 } else { complete };
         bytes.truncate(complete);
         log.bytes = bytes;
         log
@@ -151,12 +156,67 @@ impl DepsLog {
         Ok(())
     }
 
-    pub(crate) fn record(
+    pub(crate) fn record_edge(
         &mut self,
-        path: &str,
-        mtime: i64,
+        host: &dyn Host,
+        dir: &Path,
+        outputs: &[(&str, i64)],
         inputs: &[String],
     ) -> Result<(), NinjaError> {
+        let path = dir.join(".ninja_deps");
+        let room = |log: &Self| {
+            let (new_paths, size) = inputs
+                .iter()
+                .map(String::as_str)
+                .chain(outputs.iter().map(|&(path, _)| path))
+                .filter(|path| !log.ids.contains_key(*path))
+                .collect::<std::collections::HashSet<_>>()
+                .into_iter()
+                .fold((0, 0usize), |(count, size), path| {
+                    (
+                        count + 1,
+                        size.saturating_add(path.len().next_multiple_of(4) + 8),
+                    )
+                });
+            let records = outputs
+                .len()
+                .saturating_mul(inputs.len().saturating_mul(4) + 16);
+            log.bytes.len().saturating_add(size).saturating_add(records) <= MAX_LOG as usize
+                && log.paths.len() + new_paths <= MAX_NODES
+        };
+        if !room(self) {
+            warn_limit(host, &path, "Compacting the log.");
+            self.recompact(|_| true)?;
+            if !room(self) {
+                warn_reset(host, &path);
+                *self = Self::default();
+            }
+            if !room(self) {
+                return self.write(host, dir, |_| true);
+            }
+        }
+        for &(output, mtime) in outputs {
+            self.record(output, mtime, inputs)?;
+        }
+        if self.persisted == 0 {
+            atomic_write(host, &path, &self.bytes)?;
+        } else if let Some(pending) = self
+            .bytes
+            .get(self.persisted..)
+            .filter(|bytes| !bytes.is_empty())
+        {
+            host.write(&path, pending, WriteMode::AppendRegular)?;
+        }
+        self.persisted = self.bytes.len();
+        self.changed = false;
+        Ok(())
+    }
+
+    pub(crate) fn needs_rewrite(&self) -> bool {
+        self.changed || (self.total > 100 && self.total > self.records.len() * 3)
+    }
+
+    fn record(&mut self, path: &str, mtime: i64, inputs: &[String]) -> Result<(), NinjaError> {
         let size = inputs.len().saturating_mul(4).saturating_add(12);
         if size > MAX_RECORD {
             return Err(invalid("Too many header dependencies for one Ninja output"));
@@ -211,7 +271,10 @@ impl DepsLog {
         if self.total > self.records.len() * 3 {
             self.recompact(keep)?;
         }
-        atomic_write(host, &dir.join(".ninja_deps"), &self.bytes)
+        atomic_write(host, &dir.join(".ninja_deps"), &self.bytes)?;
+        self.persisted = self.bytes.len();
+        self.changed = false;
+        Ok(())
     }
 }
 

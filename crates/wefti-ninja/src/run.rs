@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use wefti_base::BString;
 use wefti_host::{
     CommandSpec, Host, Input, Output, ProcessResult, RunOutput, RunRequest, Stream, WriteMode,
 };
@@ -13,7 +15,7 @@ use crate::build_log::{Entry, timestamp};
 use crate::dirty::{self, Check, Command, DepsMode, DirtyCheck, Logs, Scan};
 use crate::graph::{EdgeId, Manifest, NodeId};
 use crate::plan::{Done, Plan};
-use crate::status::Status;
+use crate::status::{BUFFER_LIMIT, Status};
 use crate::trace::{Sample, Trace};
 use crate::{
     BuildOptions, BuildOutcome, NinjaError, depfile, dyndep, invalid, msvc, parse_manifest,
@@ -23,8 +25,10 @@ use crate::{
 const MAX_RELOADS: usize = 100;
 const MAX_JOBS: usize = 256;
 const MAX_OUTPUT: usize = 32 * 1024 * 1024;
+const OUTPUT_BUDGET: usize = 64 * 1024 * 1024 - BUFFER_LIMIT;
 const TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 const LOCK: &str = ".wefti-ninja.lock";
+const LOCK_ENV: &[u8] = b"WEFTI_NINJA_LOCK_DIR";
 
 /// Run a Ninja build in the specified directory.
 ///
@@ -39,7 +43,26 @@ pub fn run_build(options: &BuildOptions, host: &dyn Host) -> Result<BuildOutcome
     let _guard = if options.dry_run {
         None
     } else {
-        Some(host.lock_file(&dir.join(LOCK), None)?)
+        let retry = options.cancel.as_ref().map(|_| Duration::from_millis(100));
+        loop {
+            if cancelled(options) {
+                report_interrupted(host);
+                return Ok(BuildOutcome {
+                    interrupted: true,
+                    ..BuildOutcome::default()
+                });
+            }
+            match host.lock_file(&dir.join(LOCK), retry) {
+                Ok(guard) => break Some(guard),
+                Err(error) if retry.is_some() && error.kind == std::io::ErrorKind::TimedOut => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+    };
+    let lock_dir = if options.dry_run {
+        None
+    } else {
+        Some(host.canonicalize_fresh(&dir)?)
     };
     let jobs = options
         .jobs
@@ -53,6 +76,7 @@ pub fn run_build(options: &BuildOptions, host: &dyn Host) -> Result<BuildOutcome
         options,
         host,
         jobs,
+        lock_dir: lock_dir.as_deref(),
         origin: host.monotonic(),
         status: Status::new(host, host.monotonic()),
         outcome: BuildOutcome::default(),
@@ -66,17 +90,32 @@ pub fn run_build(options: &BuildOptions, host: &dyn Host) -> Result<BuildOutcome
             profile_result?;
         }
     }
+    session.outcome.interrupted |= session.cancelled();
     result?;
-    if session.outcome.edges_built == 0 && session.outcome.failed == 0 {
+    if session.outcome.interrupted {
+        report_interrupted(host);
+    } else if session.outcome.edges_built == 0 && session.outcome.failed == 0 {
         host.write_out(Stream::Stdout, b"ninja: no work to do.\n");
     }
     Ok(session.outcome)
+}
+
+fn cancelled(options: &BuildOptions) -> bool {
+    options.cancel.as_ref().is_some_and(|cancel| cancel())
+}
+
+fn report_interrupted(host: &dyn Host) {
+    host.write_out(
+        Stream::Stderr,
+        b"ninja: build stopped: interrupted by user.\n",
+    );
 }
 
 struct Session<'a> {
     options: &'a BuildOptions,
     host: &'a dyn Host,
     jobs: usize,
+    lock_dir: Option<&'a Path>,
     origin: Duration,
     status: Status<'a>,
     outcome: BuildOutcome,
@@ -85,7 +124,7 @@ struct Session<'a> {
 
 impl Session<'_> {
     fn build(&mut self, dir: &Path) -> Result<(), NinjaError> {
-        loop {
+        while !self.cancelled() {
             let mut graph = parse_manifest(dir, self.options.manifest.as_deref(), self.host)?;
             let path = graph.dir.join(&graph.file);
             let relative = path.strip_prefix(&graph.dir).ok().and_then(Path::to_str);
@@ -99,7 +138,7 @@ impl Session<'_> {
             let result = self.build_manifest(&mut phase, manifest_node);
             let reload = result.as_ref().is_ok_and(|reload| *reload);
             let result = result.and_then(|_| {
-                if reload || self.outcome.failed != 0 {
+                if reload || self.outcome.failed != 0 || self.cancelled() {
                     return Ok(());
                 }
                 let roots = if self.options.targets.is_empty() {
@@ -129,7 +168,7 @@ impl Session<'_> {
                 }
             }
             result?;
-            if !reload {
+            if !reload || self.cancelled() {
                 return Ok(());
             }
             if self.outcome.reloads == MAX_RELOADS {
@@ -137,6 +176,7 @@ impl Session<'_> {
             }
             self.outcome.reloads += 1;
         }
+        Ok(())
     }
 
     fn build_manifest(
@@ -151,8 +191,13 @@ impl Session<'_> {
         Ok(self.outcome.failed == 0 && !self.options.dry_run && phase.scan.changed.contains(&node))
     }
 
+    fn cancelled(&self) -> bool {
+        self.outcome.interrupted || cancelled(self.options)
+    }
+
     fn stop(&self) -> bool {
-        self.options.keep_going != 0 && self.outcome.failed >= self.options.keep_going
+        self.cancelled()
+            || (self.options.keep_going != 0 && self.outcome.failed >= self.options.keep_going)
     }
 }
 
@@ -187,74 +232,88 @@ impl<'a> Phase<'a> {
 
     fn run(&mut self, session: &mut Session<'_>, mut roots: Vec<NodeId>) -> Result<(), NinjaError> {
         let mut root_set = roots.iter().copied().collect::<HashSet<_>>();
-        for _ in 0..=1024 {
-            let plan = Plan::create(
-                session.host,
-                self.graph,
-                &roots,
-                &self.logs,
-                &mut self.scan,
-                &self.done,
-                &self.loaded,
-            )?;
-            for &node in &plan.validations {
-                if root_set.insert(node) {
-                    roots.push(node);
-                }
-            }
-            session.status.total = session.status.started + self.estimate(session.host, &plan)?;
-            let files = self.pass(session, plan)?;
-            if files.is_empty() {
-                return Ok(());
-            }
-            for file in files {
-                if !session.options.dry_run
-                    || dirty::mtime(
-                        session.host,
-                        &self.graph.dir.join(self.graph.path(file)),
-                        self.graph.windows,
-                    )?
-                    .is_some()
-                {
-                    let required = self.dynamic_edges.get(&file).map_or(&[][..], Vec::as_slice);
-                    dyndep::load(self.graph, file, required, session.host)?;
-                }
-                self.loaded.insert(file);
-            }
-        }
-        Err(invalid("Too many Ninja dyndep planning passes"))
+        let mut jobs = Jobs::new(session.jobs, self.graph.pools.len());
+        let plan = self.plan(session, &mut roots, &mut root_set, &mut jobs)?;
+        self.pass(session, plan, &mut roots, &mut root_set, &mut jobs)
     }
 
-    fn estimate(&self, host: &dyn Host, plan: &Plan) -> Result<usize, NinjaError> {
-        let mut scan = self.scan.clone();
-        let mut count = 0;
-        let check_dirty = DirtyCheck {
-            host,
-            graph: self.graph,
-            log: &self.logs.build,
-        };
-        for &id in &plan.ordered {
-            let Some(task) = plan.tasks.get(&id) else {
-                continue;
-            };
-            let Some(edge) = self.graph.edges.get(id) else {
-                continue;
-            };
-            if task.blocked || task.dyndep.is_some() {
-                continue;
-            }
-            if edge.rule.is_none() {
-                scan.phony(host, self.graph, edge)?;
-                continue;
-            }
-            let command = dirty::command(self.graph, edge, &self.logs.build)?;
-            let check = check_dirty.check(&mut scan, edge, &command, &task.inputs)?;
-            if check.dirty {
-                count += 1;
-                scan.changed.extend(edge.outputs());
+    fn plan(
+        &mut self,
+        session: &mut Session<'_>,
+        roots: &mut Vec<NodeId>,
+        root_set: &mut HashSet<NodeId>,
+        jobs: &mut Jobs,
+    ) -> Result<Plan, NinjaError> {
+        let mut plan = Plan::create(
+            session.host,
+            self.graph,
+            roots,
+            &self.logs,
+            &mut self.scan,
+            &self.done,
+            &self.loaded,
+        )?;
+        for &node in &plan.validations {
+            if root_set.insert(node) {
+                roots.push(node);
             }
         }
-        Ok(count)
+        plan.ready.retain(|id| !jobs.running.contains(id));
+        for pool in &mut jobs.pools {
+            pool.waiting.clear();
+        }
+        session.status.total =
+            session.status.started + self.estimate(session.host, &plan, &jobs.running)?;
+        Ok(plan)
+    }
+
+    fn estimate(
+        &mut self,
+        host: &dyn Host,
+        plan: &Plan,
+        running: &HashSet<EdgeId>,
+    ) -> Result<usize, NinjaError> {
+        // Keep metadata from the estimate, but discard changes that only the estimate predicted.
+        let changed = self.scan.changed.clone();
+        let result = (|| {
+            let mut count = 0;
+            let check_dirty = DirtyCheck {
+                host,
+                graph: self.graph,
+                log: &self.logs.build,
+            };
+            for &id in &plan.ordered {
+                let Some(task) = plan.tasks.get(&id) else {
+                    continue;
+                };
+                let Some(edge) = self.graph.edges.get(id) else {
+                    continue;
+                };
+                if task.blocked || task.dyndep.is_some() {
+                    continue;
+                }
+                if edge.rule.is_none() {
+                    if edge
+                        .inputs()
+                        .any(|input| self.scan.changed.contains(&input))
+                    {
+                        self.scan.changed.extend(edge.outputs());
+                    }
+                    continue;
+                }
+                let command = dirty::command(self.graph, edge, &self.logs.build)?;
+                let check = check_dirty.check(&mut self.scan, edge, &command, &task.inputs)?;
+                if running.contains(&id) {
+                    self.scan.changed.extend(edge.outputs());
+                } else if check.dirty {
+                    count += 1;
+                    self.scan.changed.extend(edge.outputs());
+                }
+            }
+            Ok(count)
+        })();
+        self.scan.changed = changed;
+        result
     }
 
     fn previous(&self, session: &Session<'_>, plan: &Plan, id: EdgeId) -> Option<usize> {
@@ -270,25 +329,91 @@ impl<'a> Phase<'a> {
         &mut self,
         session: &mut Session<'_>,
         mut plan: Plan,
-    ) -> Result<Vec<NodeId>, NinjaError> {
-        let mut jobs = Jobs::new(session.jobs, self.graph.pools.len());
-        let mut dyndep = None;
+        roots: &mut Vec<NodeId>,
+        root_set: &mut HashSet<NodeId>,
+        jobs: &mut Jobs,
+    ) -> Result<(), NinjaError> {
         let mut error = None;
+        let mut generator_running = false;
+        let mut dyndep_passes = 0;
         let host = session.host;
+        let settings = Execution {
+            host,
+            lock_dir: session.lock_dir,
+            env: session.options.env.as_deref(),
+            limit: MAX_OUTPUT.min(OUTPUT_BUDGET / session.jobs),
+        };
         let (send, receive) = mpsc::channel();
         std::thread::scope(|scope| {
             loop {
                 while !session.stop()
                     && error.is_none()
-                    && dyndep.is_none()
+                    && !generator_running
                     && !jobs.slots.is_empty()
                 {
                     let Some(id) = plan.ready.pop_front() else {
                         break;
                     };
-                    let prepared = self.prepare(session, &mut plan, id, &mut jobs);
+                    let prepared = (|| {
+                        // A generator can update the logs through a nested Ninja tool.
+                        let edge = self
+                            .graph
+                            .edges
+                            .get(id)
+                            .ok_or_else(|| invalid("Unknown scheduled edge"))?;
+                        if !self.graph.binding(edge, "generator", false)?.is_empty() {
+                            if !jobs.running.is_empty() {
+                                plan.ready.push_front(id);
+                                return Ok(Ready::Wait);
+                            }
+                            if !session.options.dry_run {
+                                self.logs.save(host, self.graph)?;
+                            }
+                        }
+                        self.prepare(session, &mut plan, id, jobs)
+                    })();
                     match prepared {
-                        Ok(Ready::Dyndep(file)) => dyndep = Some(file),
+                        Ok(Ready::Wait) => break,
+                        Ok(Ready::Dyndep(file)) => {
+                            let next = (|| {
+                                dyndep_passes += 1;
+                                if dyndep_passes > 1024 {
+                                    return Err(invalid("Too many Ninja dyndep planning passes"));
+                                }
+                                let files = std::iter::once(file).chain(
+                                    plan.ready.iter().filter_map(|id| {
+                                        plan.tasks
+                                            .get(id)
+                                            .filter(|task| !task.blocked)
+                                            .and_then(|task| task.dyndep)
+                                    }),
+                                );
+                                for file in files {
+                                    if !self.loaded.insert(file) {
+                                        continue;
+                                    }
+                                    if !session.options.dry_run
+                                        || dirty::mtime(
+                                            host,
+                                            &self.graph.dir.join(self.graph.path(file)),
+                                            self.graph.windows,
+                                        )?
+                                        .is_some()
+                                    {
+                                        let required = self
+                                            .dynamic_edges
+                                            .get(&file)
+                                            .map_or(&[][..], Vec::as_slice);
+                                        dyndep::load(self.graph, file, required, host)?;
+                                    }
+                                }
+                                self.plan(session, roots, root_set, jobs)
+                            })();
+                            match next {
+                                Ok(next) => plan = next,
+                                Err(err) => error = Some(err),
+                            }
+                        }
                         Ok(Ready::Skip) => {}
                         Ok(Ready::Command(job)) => {
                             let sender = send.clone();
@@ -301,63 +426,52 @@ impl<'a> Phase<'a> {
                                 .map(|&(node, _)| dir.join(graph.path(node)))
                                 .collect();
                             let windows = graph.windows;
+                            generator_running = job.command.generator;
                             let spawn =
                                 std::thread::Builder::new().spawn_scoped(scope, move || {
                                     let result =
                                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                                            || execute(host, &dir, windows, outputs, job),
+                                            || settings.execute(&dir, windows, outputs, job),
                                         ))
                                         .ok();
-                                    let _ = sender.send(result);
+                                    let _ = sender.send((id, result));
                                 });
                             if let Err(err) = spawn {
                                 error =
                                     Some(invalid(format!("Cannot start a Ninja worker: {err}")));
                             } else {
-                                jobs.running += 1;
+                                jobs.running.insert(id);
                             }
                         }
                         Err(err) => error = Some(err),
                     }
                 }
-                if jobs.running == 0 {
+                if jobs.running.is_empty() {
                     break;
                 }
-                let Ok(result) = receive.recv() else {
+                let Ok((id, result)) = receive.recv() else {
                     error = Some(invalid("A Ninja worker stopped without returning a result"));
                     break;
                 };
-                jobs.running -= 1;
+                jobs.running.remove(&id);
                 let Some(result) = result else {
                     error = Some(invalid("A Ninja worker stopped unexpectedly"));
                     continue;
                 };
+                if result.job.command.generator {
+                    generator_running = false;
+                    match Logs::load(host, &self.graph.builddir) {
+                        Ok(logs) => self.logs = logs,
+                        Err(err) => {
+                            error.get_or_insert(err);
+                        }
+                    }
+                }
                 jobs.release(&mut plan, result.job.pool, result.job.slot);
                 self.complete(session, &mut plan, result);
             }
         });
-        if let Some(error) = error {
-            Err(error)
-        } else if session.stop() {
-            Ok(Vec::new())
-        } else if let Some(file) = dyndep {
-            let mut ready = vec![file];
-            let mut seen = HashSet::from([file]);
-            for id in plan.ready {
-                if let Some(next) = plan
-                    .tasks
-                    .get(&id)
-                    .filter(|task| !task.blocked)
-                    .and_then(|task| task.dyndep)
-                    && seen.insert(next)
-                {
-                    ready.push(next);
-                }
-            }
-            Ok(ready)
-        } else {
-            Ok(Vec::new())
-        }
+        error.map_or(Ok(()), Err)
     }
 
     fn prepare(
@@ -446,6 +560,30 @@ impl<'a> Phase<'a> {
             state.running += 1;
         }
         session.status.start(&label, console);
+        let logged_mtimes = if command.generator {
+            edge.outputs()
+                .map(|node| {
+                    (
+                        node,
+                        self.logs
+                            .build
+                            .entries
+                            .get(self.graph.path(node))
+                            .map(|entry| entry.mtime),
+                    )
+                })
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        let msvc_sources = if command.deps == DepsMode::Msvc {
+            edge.explicit_in
+                .iter()
+                .map(|&node| self.graph.path(node).to_owned())
+                .collect()
+        } else {
+            Vec::new()
+        };
         Ok(Ready::Command(Box::new(Job {
             id,
             command,
@@ -455,6 +593,8 @@ impl<'a> Phase<'a> {
             pool: edge.pool,
             label,
             previous,
+            logged_mtimes,
+            msvc_sources,
         })))
     }
 
@@ -465,30 +605,27 @@ impl<'a> Phase<'a> {
             start,
             end,
             mtime,
+            mut includes,
         } = completion;
         let id = job.id;
         let command = &job.command;
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        let mut includes = std::collections::BTreeSet::new();
         let mut code = 1;
         let result = result
             .and_then(|output| {
                 stdout = output.stdout;
                 stderr = output.stderr;
-                if command.deps == DepsMode::Msvc {
-                    msvc::filter(
-                        &mut stdout,
-                        &command.msvc_prefix,
-                        self.graph.windows,
-                        &mut includes,
-                    )?;
-                    msvc::filter(
-                        &mut stderr,
-                        &command.msvc_prefix,
-                        self.graph.windows,
-                        &mut includes,
-                    )?;
+                if command.deps == DepsMode::Msvc && self.graph.windows {
+                    let sources = job
+                        .msvc_sources
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>();
+                    let parser =
+                        msvc::Parser::new(&command.msvc_prefix, &self.graph.dir, true, &sources);
+                    parser.filter(&mut stdout, &mut includes)?;
+                    parser.filter(&mut stderr, &mut includes)?;
                 }
                 match output.results.first() {
                     Some(ProcessResult::Exited(0)) => Ok(()),
@@ -498,15 +635,8 @@ impl<'a> Phase<'a> {
                     }
                     Some(ProcessResult::Signaled(value)) => {
                         code = 128 + *value;
-                        if command.depfile.is_some() {
-                            for &(node, before) in &job.check.before {
-                                let path = self.graph.dir.join(self.graph.path(node));
-                                if dirty::mtime(session.host, &path, self.graph.windows)
-                                    .is_ok_and(|time| time != before)
-                                {
-                                    let _ = remove_optional(session.host, &path);
-                                }
-                            }
+                        if *value == 2 {
+                            session.outcome.interrupted = true;
                         }
                         Err(invalid(format!("Command ended with signal {value}")))
                     }
@@ -537,6 +667,16 @@ impl<'a> Phase<'a> {
             }
             Err(error) => {
                 session.outcome.failed += 1;
+                if let Some(depfile) = &command.depfile
+                    && (session.cancelled() || code > 128)
+                {
+                    // A cleared or incomplete depfile cannot describe an output from an older run.
+                    for node in edge.outputs() {
+                        let path = self.graph.dir.join(self.graph.path(node));
+                        let _ = remove_optional(session.host, &path);
+                    }
+                    let _ = remove_optional(session.host, depfile);
+                }
                 for node in edge.outputs() {
                     self.logs.build.changed |= self
                         .logs
@@ -632,12 +772,6 @@ impl<'a> Phase<'a> {
             mtime,
             hash: command.hash,
         };
-        for &(node, time, _) in &times {
-            let path = self.graph.path(node);
-            if command.deps != DepsMode::None {
-                self.logs.deps.record(path, time.unwrap_or(0), &inputs)?;
-            }
-        }
         if command.deps == DepsMode::Gcc
             && let Some(path) = &command.depfile
         {
@@ -646,10 +780,40 @@ impl<'a> Phase<'a> {
         if let Some(path) = &command.rspfile {
             remove_optional(host, path)?;
         }
+        host.create_dir_all(&self.graph.builddir)?;
+        if command.deps != DepsMode::None {
+            let outputs = times
+                .iter()
+                .map(|&(node, time, _)| (self.graph.path(node), time.unwrap_or(0)))
+                .collect::<Vec<_>>();
+            self.logs
+                .deps
+                .record_edge(host, &self.graph.builddir, &outputs, &inputs)?;
+        }
+        let entries = times
+            .iter()
+            .map(|&(node, _, _)| {
+                let path = self.graph.path(node);
+                let mut entry = entry;
+                if command.generator {
+                    let log = &self.logs.build;
+                    entry.hash = log.command_hash(&command.line, &command.rsp_content);
+                    // Preserve a timestamp that the generator's nested restat updated.
+                    if let Some(updated) = log.entries.get(path)
+                        && Some(updated.mtime) != job.logged_mtimes.get(&node).copied().flatten()
+                    {
+                        entry.mtime = updated.mtime;
+                    }
+                }
+                (path, entry)
+            })
+            .collect::<Vec<_>>();
         for (node, time, changed) in times {
-            self.logs.build.record(self.graph.path(node), entry);
             self.scan.set(self.graph, node, time, changed);
         }
+        self.logs
+            .build
+            .append(host, &self.graph.builddir, &entries)?;
         Ok(())
     }
 }
@@ -666,7 +830,7 @@ struct PoolJobs {
 
 struct Jobs {
     slots: VecDeque<usize>,
-    running: usize,
+    running: HashSet<EdgeId>,
     pools: Vec<PoolJobs>,
 }
 
@@ -674,7 +838,7 @@ impl Jobs {
     fn new(jobs: usize, pools: usize) -> Self {
         Self {
             slots: (0..jobs).collect(),
-            running: 0,
+            running: HashSet::new(),
             pools: (0..pools).map(|_| PoolJobs::default()).collect(),
         }
     }
@@ -699,6 +863,7 @@ impl Jobs {
 
 enum Ready {
     Skip,
+    Wait,
     Dyndep(NodeId),
     Command(Box<Job>),
 }
@@ -712,6 +877,8 @@ struct Job {
     pool: Option<usize>,
     label: String,
     previous: Option<usize>,
+    logged_mtimes: HashMap<NodeId, Option<i64>>,
+    msvc_sources: Vec<String>,
 }
 
 struct Completion {
@@ -720,79 +887,277 @@ struct Completion {
     start: Duration,
     end: Duration,
     mtime: i64,
+    includes: BTreeSet<String>,
 }
 
-fn execute(
-    host: &dyn Host,
-    dir: &Path,
-    windows: bool,
-    outputs: Vec<std::path::PathBuf>,
-    job: Box<Job>,
-) -> Completion {
-    let start = host.monotonic();
-    let mut mtime = timestamp(host.now(), windows);
-    let result = (|| {
-        for path in outputs {
-            if let Some(parent) = path.parent() {
-                host.create_dir_all(parent)?;
+#[derive(Clone, Copy)]
+struct Execution<'a> {
+    host: &'a dyn Host,
+    lock_dir: Option<&'a Path>,
+    env: Option<&'a [(BString, BString)]>,
+    limit: usize,
+}
+
+impl Execution<'_> {
+    fn execute(
+        self,
+
+        dir: &Path,
+        windows: bool,
+        outputs: Vec<std::path::PathBuf>,
+        job: Box<Job>,
+    ) -> Completion {
+        let host = self.host;
+        let start = host.monotonic();
+        let mut mtime = timestamp(host.now(), windows);
+        let mut includes = BTreeSet::new();
+        let result = (|| {
+            for path in outputs {
+                if let Some(parent) = path.parent() {
+                    host.create_dir_all(parent)?;
+                }
             }
+            if let Some(path) = &job.command.rspfile {
+                if let Some(parent) = path.parent() {
+                    host.create_dir_all(parent)?;
+                }
+                host.write(
+                    path,
+                    job.command.rsp_content.as_bytes(),
+                    WriteMode::Truncate,
+                )?;
+            }
+            let (spec, raw_args) = if windows {
+                windows_command(&job.command.line)?
+            } else {
+                (
+                    CommandSpec {
+                        program: "/bin/sh".into(),
+                        args: vec!["-c".into(), job.command.line.as_str().into()],
+                    },
+                    "",
+                )
+            };
+            let mut env = self.env.map_or_else(|| host.env_all(), <[_]>::to_vec);
+            if let Some(lock_dir) = self.lock_dir.filter(|_| job.command.generator) {
+                env.retain(|(key, _)| key.as_slice() != LOCK_ENV);
+                env.push((LOCK_ENV.into(), wefti_host::path::from_native(lock_dir)));
+            }
+            let request = RunRequest {
+                pipeline: vec![spec],
+                cwd: dir.into(),
+                env,
+                stdin: if job.console {
+                    Input::Inherit
+                } else {
+                    Input::Null
+                },
+                stdout: if job.console {
+                    Output::Inherit
+                } else if windows {
+                    Output::Capture
+                } else {
+                    Output::Stream
+                },
+                stderr: if job.console {
+                    Output::Inherit
+                } else {
+                    Output::SharedWithStdout
+                },
+                timeout: Some(TIMEOUT),
+                tee: false,
+                default_error_mode: false,
+            };
+            mtime = if job.command.restat || job.command.generator {
+                filesystem_time(host, dir, windows)
+            } else {
+                timestamp(host.now(), windows)
+            };
+            if windows {
+                Ok(host.run_windows_raw_bounded(&request, raw_args.as_bytes(), MAX_OUTPUT)?)
+            } else {
+                let mut buffer = OutputBuffer::new(self.limit);
+                let mut output = if job.command.deps == DepsMode::Msvc && !job.console {
+                    let sources = job
+                        .msvc_sources
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>();
+                    let parser = msvc::Parser::new(&job.command.msvc_prefix, dir, false, &sources);
+                    let mut lines = MsvcLines::default();
+                    let output = host.run_bounded_streaming(&request, 0, &mut |_, chunk| {
+                        lines.push(chunk, &parser, &mut includes, &mut buffer);
+                    })?;
+                    lines.finish(&parser, &mut includes, &mut buffer)?;
+                    output
+                } else {
+                    host.run_bounded_streaming(&request, 0, &mut |_, chunk| buffer.push(chunk))?
+                };
+                output.stdout = buffer.finish();
+                Ok(output)
+            }
+        })();
+        Completion {
+            job,
+            result,
+            start,
+            end: host.monotonic(),
+            mtime,
+            includes,
         }
-        if let Some(path) = &job.command.rspfile {
-            if let Some(parent) = path.parent() {
-                host.create_dir_all(parent)?;
-            }
-            host.write(
-                path,
-                job.command.rsp_content.as_bytes(),
-                WriteMode::Truncate,
-            )?;
-        }
-        let spec = if windows {
-            windows_command(&job.command.line)?
-        } else {
-            CommandSpec {
-                program: "/bin/sh".into(),
-                args: vec!["-c".into(), job.command.line.as_str().into()],
-            }
-        };
-        let request = RunRequest {
-            pipeline: vec![spec],
-            cwd: dir.into(),
-            env: host.env_all(),
-            stdin: if job.console {
-                Input::Inherit
-            } else {
-                Input::Null
-            },
-            stdout: if job.console {
-                Output::Inherit
-            } else {
-                Output::Capture
-            },
-            stderr: if job.console {
-                Output::Inherit
-            } else {
-                Output::SharedWithStdout
-            },
-            timeout: Some(TIMEOUT),
-            tee: false,
-            default_error_mode: false,
-        };
-        mtime = timestamp(host.now(), windows);
-        Ok(host.run_bounded(&request, MAX_OUTPUT)?)
-    })();
-    Completion {
-        job,
-        result,
-        start,
-        end: host.monotonic(),
-        mtime,
     }
 }
 
-fn windows_command(line: &str) -> Result<CommandSpec, NinjaError> {
-    // Host accepts argv. Decode the Windows quoting rules before passing the arguments.
-    let mut chars = line.chars().peekable();
+// Dependency lines must reach the dep log even when the diagnostic buffer fills.
+#[derive(Default)]
+struct MsvcLines {
+    line: Vec<u8>,
+    long_line: bool,
+    seen_include: bool,
+    error: Option<NinjaError>,
+}
+
+impl MsvcLines {
+    fn push(
+        &mut self,
+        chunk: &[u8],
+        parser: &msvc::Parser<'_>,
+        includes: &mut BTreeSet<String>,
+        output: &mut OutputBuffer,
+    ) {
+        for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
+            if self.line.len() + piece.len() > 64 * 1024 {
+                output.push(&self.line);
+                self.line.clear();
+                self.long_line = true;
+            }
+            if self.long_line {
+                output.push(piece);
+            } else {
+                self.line.extend_from_slice(piece);
+            }
+            if piece.ends_with(b"\n") {
+                self.flush_line(parser, includes, output);
+                self.long_line = false;
+            }
+        }
+    }
+
+    fn flush_line(
+        &mut self,
+        parser: &msvc::Parser<'_>,
+        includes: &mut BTreeSet<String>,
+        output: &mut OutputBuffer,
+    ) {
+        if !self.line.is_empty() {
+            match parser.record_line(&self.line, &mut self.seen_include, includes) {
+                Ok(true) => output.push(&self.line),
+                Ok(false) => {}
+                Err(error) => {
+                    self.error.get_or_insert(error);
+                }
+            }
+            self.line.clear();
+        }
+    }
+
+    fn finish(
+        mut self,
+        parser: &msvc::Parser<'_>,
+        includes: &mut BTreeSet<String>,
+        output: &mut OutputBuffer,
+    ) -> Result<(), NinjaError> {
+        self.flush_line(parser, includes, output);
+        self.error.map_or(Ok(()), Err)
+    }
+}
+
+struct OutputBuffer {
+    limit: usize,
+    head: Vec<u8>,
+    tail: VecDeque<u8>,
+    received: usize,
+}
+
+impl OutputBuffer {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            head: Vec::new(),
+            tail: VecDeque::new(),
+            received: 0,
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        self.received = self.received.saturating_add(chunk.len());
+        let split = (self.limit / 2)
+            .saturating_sub(self.head.len())
+            .min(chunk.len());
+        let (head, chunk) = chunk.split_at(split);
+        self.head.extend_from_slice(head);
+        let tail_limit = self.limit - self.limit / 2;
+        let skip = chunk.len().saturating_sub(tail_limit);
+        let chunk = chunk.get(skip..).unwrap_or_default();
+        let evict = (self.tail.len() + chunk.len()).saturating_sub(tail_limit);
+        self.tail.drain(..evict);
+        self.tail.extend(chunk);
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        let omitted = self.received - self.head.len() - self.tail.len();
+        if omitted != 0 {
+            self.head.push(b'\n');
+        }
+        self.head.extend(self.tail);
+        if omitted != 0 {
+            self.head.extend_from_slice(
+                format!("\nwefti: command output truncated ({omitted} bytes omitted)\n").as_bytes(),
+            );
+        }
+        self.head
+    }
+}
+
+fn filesystem_time(host: &dyn Host, dir: &Path, windows: bool) -> i64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("{LOCK}.clock-{}-{sequence}", host.system().pid));
+    if host.write(&path, b"", WriteMode::CreateNew).is_ok() {
+        let time = dirty::mtime(host, &path, windows).ok().flatten();
+        let _ = host.remove_file(&path);
+        if let Some(time) = time {
+            return time;
+        }
+    }
+    timestamp(host.now(), windows)
+}
+
+fn windows_command(line: &str) -> Result<(CommandSpec, &str), NinjaError> {
+    let line = line.trim_start_matches([' ', '\t']);
+    let (program, rest) = if let Some(quoted) = line.strip_prefix('"') {
+        quoted
+            .split_once('"')
+            .ok_or_else(|| invalid("Unterminated Windows executable path"))?
+    } else {
+        line.split_at(line.find([' ', '\t']).unwrap_or(line.len()))
+    };
+    if program.is_empty() {
+        return Err(invalid("Empty Windows command"));
+    }
+    let raw = rest.trim_start_matches([' ', '\t']);
+    Ok((
+        CommandSpec {
+            program: program.into(),
+            args: windows_fallback_args(raw),
+        },
+        raw,
+    ))
+}
+
+fn windows_fallback_args(raw: &str) -> Vec<wefti_base::BString> {
+    // Hosts that cannot pass a raw argument string use the decoded arguments.
+    let mut chars = raw.chars().peekable();
     let mut args = Vec::new();
     while chars.peek().is_some() {
         let mut word = String::new();
@@ -833,19 +1198,44 @@ fn windows_command(line: &str) -> Result<CommandSpec, NinjaError> {
             args.push(wefti_base::BString::from(word));
         }
     }
-    let mut args = args.into_iter();
-    let program = args
-        .next()
-        .ok_or_else(|| invalid("Empty Windows command"))?;
-    Ok(CommandSpec {
-        program,
-        args: args.collect(),
-    })
+    args
 }
 
 pub(crate) fn lock(
     host: &dyn Host,
     dir: &Path,
-) -> Result<Box<dyn wefti_host::FileLockGuard>, NinjaError> {
-    Ok(host.lock_file(&dir.join(LOCK), None)?)
+    allow_inherited: bool,
+) -> Result<Option<Box<dyn wefti_host::FileLockGuard>>, NinjaError> {
+    let matching = allow_inherited
+        && host.env_get(LOCK_ENV).is_some_and(|value| {
+            host.canonicalize_fresh(dir)
+                .is_ok_and(|path| path == wefti_host::path::to_native(&value))
+        });
+    if matching {
+        match host.lock_file(&dir.join(LOCK), Some(Duration::ZERO)) {
+            Ok(guard) => return Ok(Some(guard)),
+            Err(error) if error.kind == std::io::ErrorKind::TimedOut => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(Some(host.lock_file(&dir.join(LOCK), None)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_windows_shell_args_verbatim() -> Result<(), NinjaError> {
+        let raw = r#"/C "cd /D C:\build && "C:\Program Files\CMake\bin\cmake.exe" -E copy a b""#;
+        let command = format!("cmd.exe  {raw}");
+        let (spec, args) = windows_command(&command)?;
+        assert_eq!(spec.program, "cmd.exe");
+        assert_eq!(args, raw);
+        let (spec, args) = windows_command(r#""C:\Program Files\cl.exe" /c a.cpp"#)?;
+        assert_eq!(spec.program, r"C:\Program Files\cl.exe");
+        assert_eq!(args, "/c a.cpp");
+        assert_eq!(spec.args, ["/c", "a.cpp"].map(wefti_base::BString::from));
+        Ok(())
+    }
 }

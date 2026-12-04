@@ -20,6 +20,7 @@ use crate::unused_cmd::option_value;
 
 const HELP: &str = "\
 Usage: wefti shim <enable|disable|status> [--dir <path>] [--write-rc] [--help]
+       wefti shim <install|uninstall> ninja [--dir <path>]
 
 Make cmake, ctest, cpack, and ccmake run Wefti.
 Wefti puts small links in one shim directory. Put that directory early in PATH.
@@ -27,6 +28,8 @@ Wefti puts small links in one shim directory. Put that directory early in PATH.
   enable      Create the shims and print the PATH command.
   disable     Remove only the shims that Wefti created.
   status      Show the shims and the first cmake on PATH.
+  install ninja    Create the optional Ninja shim.
+  uninstall ninja  Remove the optional Ninja shim.
 
 Options
   --dir <path>  Use this shim directory.
@@ -68,6 +71,8 @@ enum Action {
     Enable,
     Disable,
     Status,
+    InstallNinja,
+    UninstallNinja,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -95,6 +100,16 @@ fn parse(args: &[BString]) -> Result<Invocation, String> {
             b"enable" if action.is_none() => action = Some(Action::Enable),
             b"disable" if action.is_none() => action = Some(Action::Disable),
             b"status" if action.is_none() => action = Some(Action::Status),
+            b"install" | b"uninstall" if action.is_none() => {
+                if !rest.next().is_some_and(|tool| tool == "ninja") {
+                    return Err("Specify ninja after install or uninstall.".to_owned());
+                }
+                action = Some(if arg == "install" {
+                    Action::InstallNinja
+                } else {
+                    Action::UninstallNinja
+                });
+            }
             other => {
                 if let Some(value) = option_value(other, &[b"--dir"], &mut rest) {
                     dir = Some(value?);
@@ -107,7 +122,12 @@ fn parse(args: &[BString]) -> Result<Invocation, String> {
             }
         }
     }
-    let action = action.ok_or_else(|| "Choose enable, disable, or status.".to_owned())?;
+    let action = action.ok_or_else(|| {
+        "Choose enable, disable, or status. Use install ninja or uninstall ninja for the Ninja shim.".to_owned()
+    })?;
+    if write_rc && matches!(action, Action::InstallNinja | Action::UninstallNinja) {
+        return Err("Use --write-rc with enable.".to_owned());
+    }
     Ok(Invocation::Run(Options {
         action,
         dir,
@@ -153,6 +173,18 @@ pub(crate) fn run(_argv0: Option<&BString>, args: &[BString], host: &dyn Host) -
         Action::Enable => enable(&ctx, options.write_rc),
         Action::Disable => disable(&ctx),
         Action::Status => status(&ctx),
+        Action::InstallNinja | Action::UninstallNinja => {
+            change_ninja(&ctx, options.action == Action::InstallNinja).map_or_else(
+                |message| {
+                    err(host, &format!("wefti shim: {message}\n"));
+                    1
+                },
+                |message| {
+                    out(host, &message);
+                    0
+                },
+            )
+        }
     }
 }
 
@@ -209,7 +241,11 @@ fn default_dir(host: &dyn Host, windows: bool) -> Option<PathBuf> {
     }
 }
 
-/// File names that a shim directory can own on this platform.
+fn ninja_name(windows: bool) -> &'static str {
+    if windows { "ninja.exe" } else { "ninja" }
+}
+
+/// File names that a shim directory creates during enable.
 fn shim_names(windows: bool) -> Vec<String> {
     let mut names: Vec<String> = TOOLS
         .iter()
@@ -300,7 +336,7 @@ impl Manifest {
             .iter()
             .filter_map(|item| {
                 let file = item.get("file")?.as_str()?.to_owned();
-                if !allowed.contains(&file) {
+                if !allowed.contains(&file) && file != ninja_name(windows) {
                     return None;
                 }
                 Some(Entry {
@@ -661,9 +697,28 @@ fn enable(ctx: &Ctx<'_>, write_rc: bool) -> i32 {
         err(host, &format!("wefti shim: {message}\n"));
         return 1;
     }
+    let mut entries = created.clone();
+    if let Some(entry) = previous.and_then(|manifest| {
+        manifest
+            .entries
+            .into_iter()
+            .find(|entry| entry.file == ninja_name(ctx.windows))
+    }) {
+        if is_owned(ctx, &entry) {
+            match write_ninja_shim(ctx, &engine, true) {
+                Ok(updated) => entries.push(updated),
+                Err(message) => {
+                    err(host, &format!("wefti shim: {message}\n"));
+                    return 1;
+                }
+            }
+        } else {
+            entries.push(entry);
+        }
+    }
     let manifest = Manifest {
         target: engine.clone(),
-        entries: created,
+        entries,
     };
     let json = wefti_json::write_pretty_utf8(&manifest.to_json()).map(|text| {
         let mut bytes = text.to_vec();
@@ -676,7 +731,7 @@ fn enable(ctx: &Ctx<'_>, write_rc: bool) -> i32 {
             .is_ok()
     });
     if !written {
-        for entry in &manifest.entries {
+        for entry in &created {
             let _ = host.remove_file(&ctx.dir.join(&entry.file));
         }
         err(
@@ -693,7 +748,13 @@ fn enable(ctx: &Ctx<'_>, write_rc: bool) -> i32 {
         host,
         &format!(
             "Enabled {} shims in {dir_text}.\nThey run {}.\n",
-            TOOLS.len(),
+            TOOLS.len()
+                + usize::from(
+                    manifest
+                        .entries
+                        .iter()
+                        .any(|entry| entry.file == ninja_name(ctx.windows) && is_owned(ctx, entry))
+                ),
             show(&engine)
         ),
     );
@@ -781,6 +842,159 @@ fn install(
         created.push(entry);
     }
     Ok(())
+}
+
+fn save_manifest(ctx: &Ctx<'_>, manifest: &Manifest) -> Result<(), String> {
+    let file = ctx.dir.join(MANIFEST_NAME);
+    let mut bytes = wefti_json::write_pretty_utf8(&manifest.to_json())
+        .map_err(|error| error.to_string())?
+        .to_vec();
+    bytes.push(b'\n');
+    write_rc_atomically(ctx.host, &file, &bytes).map_err(|error| error.to_string())
+}
+
+fn change_ninja(ctx: &Ctx<'_>, install: bool) -> Result<String, String> {
+    let host = ctx.host;
+    let name = ninja_name(ctx.windows);
+    let file = ctx.dir.join(name);
+    if !install {
+        let Some(mut manifest) = load_manifest(ctx) else {
+            return Ok(format!("No Wefti Ninja shim in {}.\n", show(&ctx.dir)));
+        };
+        let Some(entry) = manifest.entries.iter().find(|entry| entry.file == name) else {
+            return Ok(format!("No Wefti Ninja shim in {}.\n", show(&ctx.dir)));
+        };
+        if exists(host, &file) {
+            if !is_owned(ctx, entry) {
+                return Err(format!("Wefti did not create {}.", show(&file)));
+            }
+            host.remove_file(&file).map_err(|error| error.to_string())?;
+        }
+        manifest.entries.retain(|entry| entry.file != name);
+        if manifest.entries.is_empty() {
+            host.remove_file(&ctx.dir.join(MANIFEST_NAME))
+                .map_err(|error| error.to_string())?;
+            let _ = host.remove_dir(&ctx.dir);
+        } else {
+            save_manifest(ctx, &manifest)?;
+        }
+        return Ok(format!("Removed {}.\n", show(&file)));
+    }
+
+    let engine = stable_engine(host)?;
+    host.create_dir_all(&ctx.dir)
+        .map_err(|error| error.to_string())?;
+    let mut manifest = load_manifest(ctx).unwrap_or_else(|| Manifest {
+        target: engine.clone(),
+        entries: Vec::new(),
+    });
+    warn_existing_ninja(ctx, &engine, &file);
+    if exists(host, &file) {
+        if manifest
+            .entries
+            .iter()
+            .find(|entry| entry.file == name)
+            .is_some_and(|entry| is_owned(ctx, entry))
+        {
+            return Ok(format!(
+                "The Ninja shim is already installed in {}.\n",
+                show(&ctx.dir)
+            ));
+        }
+        return Err(format!("Wefti did not create {}.", show(&file)));
+    }
+    let entry = write_ninja_shim(ctx, &engine, false)?;
+    manifest.entries.retain(|entry| entry.file != name);
+    manifest.entries.push(entry);
+    if let Err(error) = save_manifest(ctx, &manifest) {
+        let _ = host.remove_file(&file);
+        return Err(error);
+    }
+    Ok(format!("Installed {}.\n", show(&file)))
+}
+
+fn warn_existing_ninja(ctx: &Ctx<'_>, engine: &Path, shim: &Path) {
+    let host = ctx.host;
+    let engine = host
+        .canonicalize_fresh(engine)
+        .unwrap_or_else(|_| engine.to_owned());
+    let existing = path_dirs(host)
+        .into_iter()
+        .map(|dir| dir.join(ninja_name(ctx.windows)))
+        .find(|file| {
+            file != shim
+                && host.metadata_fresh(file, Follow::Yes).is_ok_and(|meta| {
+                    meta.kind == FileKind::File && (ctx.windows || meta.mode & 0o111 != 0)
+                })
+                && !host
+                    .canonicalize_fresh(file)
+                    .is_ok_and(|path| path == engine)
+                && !(ctx.windows
+                    && path::hash_file(host, file, HashAlgo::Sha256)
+                        .ok()
+                        .is_some_and(|digest| {
+                            path::hash_file(host, &engine, HashAlgo::Sha256)
+                                .is_ok_and(|actual| actual == digest)
+                        }))
+        });
+    if let Some(file) = existing {
+        err(
+            host,
+            &format!(
+                "wefti shim: Warning: PATH already contains a non-Wefti Ninja at {}. The order of PATH directories selects the Ninja executable.\n",
+                show(&file)
+            ),
+        );
+    }
+}
+
+fn write_ninja_shim(ctx: &Ctx<'_>, engine: &Path, replace: bool) -> Result<Entry, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let host = ctx.host;
+    let name = ninja_name(ctx.windows);
+    let file = ctx.dir.join(name);
+    let temp = file.with_extension(format!(
+        "wefti-{}-{}.tmp",
+        host.system().pid,
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    if ctx.windows {
+        host.write(&temp, b"", WriteMode::CreateNew)
+            .map_err(|error| error.to_string())?;
+    } else {
+        host.symlink(engine, &temp)
+            .map_err(|error| error.to_string())?;
+    }
+    let result = (|| {
+        let (kind, detail) = if ctx.windows {
+            host.copy_file(
+                engine,
+                &temp,
+                CopyOptions {
+                    preserve_permissions: true,
+                    preserve_mtime: false,
+                },
+            )?;
+            (Kind::Copy, path::hash_file(host, &temp, HashAlgo::Sha256)?)
+        } else {
+            (Kind::Link, show(engine))
+        };
+        if replace {
+            host.rename(&temp, &file)?;
+        } else {
+            host.rename_noreplace(&temp, &file)?;
+        }
+        Ok::<_, wefti_host::HostError>(Entry {
+            file: name.into(),
+            kind,
+            detail,
+        })
+    })();
+    if result.is_err() {
+        let _ = host.remove_file(&temp);
+    }
+    result.map_err(|error| error.to_string())
 }
 
 fn disable(ctx: &Ctx<'_>) -> i32 {
@@ -1016,6 +1230,57 @@ mod tests {
         let file = format!("{dir}/cmake");
         host.seed_file(Path::new(&file), b"other").unwrap();
         host.set_permissions(Path::new(&file), 0o755).unwrap();
+    }
+
+    #[test]
+    fn enable_refreshes_an_owned_ninja_link_after_the_engine_moves() {
+        let first = unix_host("/old/bin/wefti");
+        assert_eq!(invoke(&first, &["enable"]), 0);
+        assert_eq!(invoke(&first, &["install", "ninja"]), 0);
+        let moved = unix_host("/new/bin/wefti");
+        for name in ["cmake", "ctest", "cpack", "ccmake", "ninja"] {
+            moved.create_dir_all(Path::new(SHIMS)).unwrap();
+            moved
+                .symlink(Path::new("/old/bin/wefti"), &Path::new(SHIMS).join(name))
+                .unwrap();
+        }
+        let manifest = format!("{SHIMS}/{MANIFEST_NAME}");
+        moved
+            .seed_file(Path::new(&manifest), &read(&first, &manifest))
+            .unwrap();
+        assert_eq!(invoke(&moved, &["enable"]), 0, "{}", stderr(&moved));
+        assert_eq!(
+            moved.read_link(&Path::new(SHIMS).join("ninja")).unwrap(),
+            Path::new("/new/bin/wefti")
+        );
+        assert_eq!(invoke(&moved, &["uninstall", "ninja"]), 0);
+    }
+
+    #[test]
+    fn install_warns_when_path_contains_an_external_ninja() {
+        let host = unix_host("/opt/wefti/bin/wefti");
+        let external = Path::new("/local/bin/ninja");
+        host.seed_file(external, b"external").unwrap();
+        host.set_permissions(external, 0o755).unwrap();
+        host.env_set(b"PATH", Some(b"/local/bin"));
+        assert_eq!(invoke(&host, &["install", "ninja"]), 0);
+        assert!(stderr(&host).contains("a non-Wefti Ninja at /local/bin/ninja"));
+    }
+
+    #[test]
+    fn enabling_shims_keeps_ninja_opt_in_and_disable_removes_it() {
+        let host = unix_host("/opt/wefti/bin/wefti");
+        assert_eq!(invoke(&host, &["enable"]), 0);
+        let ninja = Path::new(SHIMS).join("ninja");
+        assert!(!exists(&host, &ninja));
+        assert_eq!(invoke(&host, &["install", "ninja"]), 0);
+        assert_eq!(invoke(&host, &["enable"]), 0);
+        assert_eq!(
+            host.read_link(&ninja).unwrap(),
+            Path::new("/opt/wefti/bin/wefti")
+        );
+        assert_eq!(invoke(&host, &["disable"]), 0);
+        assert!(!exists(&host, &ninja));
     }
 
     #[test]

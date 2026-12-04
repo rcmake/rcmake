@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use wefti_host::{Host, Stream};
 
+pub(crate) const BUFFER_LIMIT: usize = 32 * 1024 * 1024;
+
 pub(crate) struct Status<'a> {
     host: &'a dyn Host,
     template: String,
@@ -18,6 +20,7 @@ pub(crate) struct Status<'a> {
     console: bool,
     live: bool,
     buffered: Vec<u8>,
+    overflow: bool,
 }
 
 impl<'a> Status<'a> {
@@ -43,6 +46,7 @@ impl<'a> Status<'a> {
             console: false,
             live: false,
             buffered: Vec::new(),
+            overflow: false,
         }
     }
 
@@ -144,7 +148,13 @@ impl<'a> Status<'a> {
 
     fn emit(&mut self, bytes: &[u8]) {
         if self.console {
-            self.buffered.extend_from_slice(bytes);
+            if !self.overflow {
+                let left = BUFFER_LIMIT.saturating_sub(self.buffered.len());
+                if let Some(bytes) = bytes.get(..left.min(bytes.len())) {
+                    self.buffered.extend_from_slice(bytes);
+                }
+                self.overflow = bytes.len() > left;
+            }
         } else {
             if self.live {
                 self.host.write_out(Stream::Stdout, b"\r\x1b[K");
@@ -158,6 +168,9 @@ impl<'a> Status<'a> {
         if !self.buffered.is_empty() {
             let output = std::mem::take(&mut self.buffered);
             self.emit(&output);
+        }
+        if std::mem::take(&mut self.overflow) {
+            self.emit(b"\nninja: warning: The console output buffer reached its size limit.\n");
         }
     }
 

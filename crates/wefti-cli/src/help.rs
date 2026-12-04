@@ -105,7 +105,7 @@ pub(crate) fn run(
     // `cmake` and `ccmake` stop at `--` and `cpack` stops at `-G`. `ctest` reads every argument.
     let exit_option: Option<&[u8]> = match tool {
         Tool::Cmake | Tool::Ccmake => Some(b"--".as_slice()),
-        Tool::Ctest => None,
+        Tool::Ctest | Tool::Ninja => None,
         Tool::Cpack => Some(b"-G".as_slice()),
     };
     let mut args = args.iter().peekable();
@@ -268,6 +268,7 @@ fn tool_usage(tool: Tool) -> &'static [u8] {
         Tool::Ccmake => CCMAKE_USAGE,
         Tool::Ctest => wefti_ctest::USAGE,
         Tool::Cpack => wefti_cpack::USAGE,
+        Tool::Ninja => crate::build_cmd::NINJA_HELP.as_bytes(),
     }
 }
 

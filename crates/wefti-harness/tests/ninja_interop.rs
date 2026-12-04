@@ -7,13 +7,24 @@
 #[cfg(unix)]
 #[test]
 fn golden_cmake_generated_ninja_interop() -> Result<(), Box<dyn std::error::Error>> {
+    golden(false)
+}
+
+#[cfg(unix)]
+#[test]
+fn golden_cmake_generated_wefti_first_ninja_interop() -> Result<(), Box<dyn std::error::Error>> {
+    golden(true)
+}
+
+#[cfg(unix)]
+fn golden(wefti_first: bool) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::ErrorKind;
     use std::path::Path;
     use std::time::Duration;
 
     use wefti_host::{
         CommandSpec, Follow, Host, Input, NativeHost, Output, ProcessResult, ReadRange, RunRequest,
-        WriteMode,
+        Stream, WriteMode,
     };
     use wefti_ninja::{BuildOptions, run_build};
 
@@ -55,6 +66,24 @@ fn golden_cmake_generated_ninja_interop() -> Result<(), Box<dyn std::error::Erro
         return Ok(());
     }
     assert_eq!(version.results, [ProcessResult::Exited(0)]);
+    let version = std::str::from_utf8(&version.stdout)?.trim();
+    let mut parts = version.split('.');
+    let major = parts
+        .next()
+        .and_then(|part| part.parse::<u32>().ok())
+        .unwrap_or(0);
+    let minor = parts
+        .next()
+        .and_then(|part| part.parse::<u32>().ok())
+        .unwrap_or(0);
+    if wefti_first && (major, minor) < (1, 13) {
+        host.write_out(
+            Stream::Stderr,
+            format!("v7 Ninja log verification requires Ninja 1.13 or later. Found {version}.\n")
+                .as_bytes(),
+        );
+        return Ok(());
+    }
 
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
@@ -124,6 +153,32 @@ fn golden_cmake_generated_ninja_interop() -> Result<(), Box<dyn std::error::Erro
         "CMakeFiles/app.dir/main.cpp.o",
         "app",
     ];
+    let options = BuildOptions {
+        dir: build_dir.clone(),
+        jobs: Some(2),
+        ..BuildOptions::default()
+    };
+    if wefti_first {
+        let built = run_build(&options, &host)?;
+        assert_eq!((built.edges_built, built.failed), (4, 0));
+        let log = host.read(
+            &build_dir.join(".ninja_log"),
+            ReadRange::All { limit: 4096 },
+        )?;
+        assert!(log.starts_with(b"# ninja log v7\n"));
+        let proof = run_ninja(&build_dir, &[])?;
+        assert_eq!(proof.results, [ProcessResult::Exited(0)]);
+        assert_eq!(proof.stdout, b"ninja: no work to do.\n");
+        host.write_out(
+            Stream::Stderr,
+            format!(
+                "Wefti-first v7 log accepted by Ninja {version}: {}\n",
+                std::str::from_utf8(&proof.stdout)?.trim()
+            )
+            .as_bytes(),
+        );
+        return Ok(());
+    }
     let initial = run_ninja(&build_dir, &["-j", "2"])?;
     assert_eq!(
         initial.results,
@@ -131,13 +186,6 @@ fn golden_cmake_generated_ninja_interop() -> Result<(), Box<dyn std::error::Erro
         "{}",
         String::from_utf8_lossy(&initial.stdout)
     );
-
-    let options = BuildOptions {
-        dir: build_dir.clone(),
-        jobs: Some(2),
-        keep_going: 1,
-        ..BuildOptions::default()
-    };
     assert_eq!(run_build(&options, &host)?.edges_built, 0);
 
     let before: Vec<_> = objects

@@ -44,10 +44,14 @@ fn apply(
         .next()
         .ok_or_else(|| invalid("Missing Ninja dyndep version"))??;
     let (name, value) = lexer::assignment(&version.text)?;
-    if version.indented
-        || name != "ninja_dyndep_version"
-        || !matches!(value.trim_end(), "1" | "1.0")
-    {
+    let mut parts = value.trim_end().split('.');
+    let supported = parts.next() == Some("1")
+        && parts.next().is_none_or(|minor| minor == "0")
+        && parts.next().is_none_or(|patch| {
+            !patch.is_empty() && patch.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        && parts.next().is_none();
+    if version.indented || name != "ninja_dyndep_version" || !supported {
         return Err(invalid("Expected ninja_dyndep_version = 1"));
     }
     let mut changes = Vec::new();
@@ -158,6 +162,24 @@ mod tests {
     use crate::parse_manifest;
     use std::path::Path;
     use wefti_host::PureHost;
+
+    #[test]
+    fn accepts_version_one_with_minor_zero_and_rejects_newer_minors() -> Result<(), NinjaError> {
+        let host = PureHost::new("/b".into(), "/wefti".into());
+        host.seed_file(Path::new("/b/build.ninja"), b"build all: phony\n")?;
+        let mut graph = parse_manifest(Path::new("/b"), None, &host)?;
+        let node = graph.intern("deps.dd")?;
+        for version in ["1", "1.0", "1.0.0"] {
+            apply(
+                &mut graph,
+                node,
+                &[],
+                &format!("ninja_dyndep_version = {version}\n"),
+            )?;
+        }
+        assert!(apply(&mut graph, node, &[], "ninja_dyndep_version = 1.1\n").is_err());
+        Ok(())
+    }
 
     #[test]
     fn applies_inputs_outputs_and_restat() -> Result<(), NinjaError> {

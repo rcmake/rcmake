@@ -414,7 +414,7 @@ mod tests {
             "include build.ninja\n",
             "build a: phony\nbuild a: phony\n",
             "  pool = console\n",
-            "ninja_required_version = 1.13\n",
+            "ninja_required_version = 1.14\n",
             "x = $!\n",
             "build a: phony |@ v || o\n",
             "x = ${}\n",

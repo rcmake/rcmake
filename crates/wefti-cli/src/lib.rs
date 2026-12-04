@@ -87,6 +87,8 @@ pub enum Tool {
     Ctest,
     /// `cpack`.
     Cpack,
+    /// `ninja`.
+    Ninja,
 }
 
 impl Tool {
@@ -98,6 +100,7 @@ impl Tool {
             Self::Ccmake => "ccmake",
             Self::Ctest => "ctest",
             Self::Cpack => "cpack",
+            Self::Ninja => "ninja",
         }
     }
 }
@@ -115,6 +118,8 @@ pub fn tool_from_argv0(argv0: &OsStr) -> Tool {
         Tool::Cpack
     } else if base.eq_ignore_ascii_case("ccmake") {
         Tool::Ccmake
+    } else if base.eq_ignore_ascii_case("ninja") {
+        Tool::Ninja
     } else {
         Tool::Cmake
     }
@@ -181,6 +186,9 @@ fn run_tool(
     host: Arc<dyn Host>,
 ) -> i32 {
     let rest = argv.get(1..).unwrap_or(&[]);
+    if tool == Tool::Ninja {
+        return build_cmd::ninja(rest, host.as_ref());
+    }
     if tool == Tool::Cmake {
         // `cmake` reads `--version` anywhere before `--`, through `help::run`.
         return run_cmake(argv, rest, persona, shim_handoff, host);
@@ -325,33 +333,34 @@ fn run_cmake(
     if persona == persona::Persona::Native
         && let [command, args @ ..] = rest
     {
-        // `build` and `test` collide with the most common C++ project directories
-        // (`./build`, `./test`). Always treat bare `wefti build` / `wefti test` as
-        // native subcommands; users who want configure on a directory can pass
-        // `./build`, `-B build`, or invoke via `cmake build`.
+        // Native Cargo/uv-style workflow commands (`build`, `test`, `env`, `new`,
+        // `init`, `add`, `remove`, `modernize`, `sbom`, `audit`) collide with common
+        // project directories (`./build`, `./test`, `./env`). Always treat bare
+        // `wefti <cmd>` as the native subcommand; users who want configure on a
+        // directory can pass `./build`, `-B build`, or invoke via `cmake <dir>`.
         match command.as_slice() {
+            b"add" => return add_cmd::run_add(argv.first(), args, host),
+            b"audit" => return audit_cmd::run(argv.first(), args, host),
             b"build" => return build_cmd::run(argv.first(), args, host),
+            b"env" => return env_cmd::run(argv.first(), args, host),
+            b"init" => return new_cmd::run_init(argv.first(), args, host),
+            b"modernize" => return modernize_cmd::run(argv.first(), args, host),
+            b"new" => return new_cmd::run_new(argv.first(), args, host),
+            b"remove" => return add_cmd::run_remove(argv.first(), args, host),
+            b"sbom" => return sbom_cmd::run(argv.first(), args, host),
             b"test" => return test_cmd::run(argv.first(), args, host),
             _ => {}
         }
         if !is_existing_dir_operand(host.as_ref(), command) {
             match command.as_slice() {
-                b"add" => return add_cmd::run_add(argv.first(), args, host),
-                b"audit" => return audit_cmd::run(argv.first(), args, host),
                 b"doctor" => return probe_cache::doctor(argv.first(), args, host.as_ref()),
                 b"cache" => return probe_cache::cache(args, host.as_ref()),
                 b"diff-config" => return diff_config_cmd::run(argv.first(), args, host),
-                b"env" => return env_cmd::run(argv.first(), args, host),
                 b"explain" => return explain_cmd::run(argv.first(), args, host),
                 b"fmt" => return fmt_cmd::run(argv.first(), args, host),
                 b"graph" => return graph_cmd::run(argv.first(), args, host),
-                b"init" => return new_cmd::run_init(argv.first(), args, host),
                 b"lint" => return lint_cmd::run(argv.first(), args, host),
-                b"modernize" => return modernize_cmd::run(argv.first(), args, host),
-                b"new" => return new_cmd::run_new(argv.first(), args, host),
                 b"preset" => return preset_cmd::run(args, host.as_ref()),
-                b"remove" => return add_cmd::run_remove(argv.first(), args, host),
-                b"sbom" => return sbom_cmd::run(argv.first(), args, host),
                 b"self-update" => return self_update_cmd::run(argv.first(), args, host.as_ref()),
                 b"shim" => return shim_cmd::run(argv.first(), args, host.as_ref()),
                 b"unused" => return unused_cmd::run(argv.first(), args, host),

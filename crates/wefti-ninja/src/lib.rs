@@ -9,10 +9,10 @@
 use std::path::PathBuf;
 
 /// Ninja tool version advertised by Wefti's built-in executor.
-pub const NINJA_COMPAT_VERSION: &str = "1.12.1";
+pub const NINJA_COMPAT_VERSION: &str = "1.13.2";
 
 /// Execution options for a Ninja build invocation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct BuildOptions {
     /// Working build directory containing `build.ninja`.
     pub dir: PathBuf,
@@ -30,6 +30,10 @@ pub struct BuildOptions {
     pub verbose: bool,
     /// Optional directory for Chrome Trace and critical-path profile outputs.
     pub profile_dir: Option<PathBuf>,
+    /// Optional check that returns true when the build must stop dispatching work.
+    pub cancel: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Optional process environment. By default, commands inherit the host environment.
+    pub env: Option<Vec<(wefti_base::BString, wefti_base::BString)>>,
 }
 
 impl Default for BuildOptions {
@@ -43,6 +47,8 @@ impl Default for BuildOptions {
             dry_run: false,
             verbose: false,
             profile_dir: None,
+            cancel: None,
+            env: None,
         }
     }
 }
@@ -78,6 +84,8 @@ pub struct BuildOutcome {
     pub failed: usize,
     /// Number of times a generated manifest was reloaded.
     pub reloads: usize,
+    /// Whether an interrupt stopped the build.
+    pub interrupted: bool,
 }
 
 /// Error from parsing, planning, or running a Ninja build.

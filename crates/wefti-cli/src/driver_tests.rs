@@ -488,7 +488,7 @@ fn build_stops_after_a_failed_clean() {
     let host = project_host();
     host.seed_file(
         Path::new("/work/CMakeCache.txt"),
-        b"CMAKE_GENERATOR:INTERNAL=Ninja\n",
+        b"CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_MAKE_PROGRAM:FILEPATH=ninja\n",
     )
     .unwrap();
     host.env_set(b"CMAKE_BUILD_PARALLEL_LEVEL", Some(b"5"));

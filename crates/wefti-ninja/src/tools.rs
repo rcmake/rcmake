@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use wefti_host::{Host, Stream};
 use wefti_json::{Value, write_compact};
@@ -31,12 +31,12 @@ pub fn run_tool(
     let dir = host.initial_cwd().join(dir);
     let mutating = matches!(tool, "clean" | "restat" | "recompact" | "cleandead");
     let _guard = if mutating {
-        Some(run::lock(host, &dir)?)
+        run::lock(host, &dir, matches!(tool, "restat" | "recompact"))?
     } else {
         None
     };
     let mut graph = parse_manifest(&dir, manifest, host)?;
-    if tool == "clean" {
+    if matches!(tool, "clean" | "cleandead" | "recompact") {
         load_clean_dyndeps(host, &mut graph)?;
     }
     let mut text = String::new();
@@ -69,16 +69,28 @@ pub fn run_tool(
         "cleandead" => {
             let mut log = BuildLog::load(host, &graph.builddir)?;
             let mut count = 0;
+            let used = graph
+                .edges
+                .iter()
+                .flat_map(|edge| {
+                    edge.outputs()
+                        .chain(edge.inputs())
+                        .chain(edge.order_only.iter().copied())
+                        .chain(edge.validations.iter().copied())
+                        .chain(edge.dyndep)
+                })
+                .collect::<HashSet<_>>();
+            let canonical_dir = host.canonicalize_fresh(&dir)?;
             let old = std::mem::take(&mut log.entries);
             for (path, entry) in old {
-                if graph
-                    .lookup(&path)
-                    .and_then(|node| graph.producer(node))
-                    .is_some()
-                {
+                if graph.lookup(&path).is_some_and(|node| used.contains(&node)) {
                     log.entries.insert(path, entry);
+                } else if let Some(path) =
+                    contained_output(host, &canonical_dir, &path, graph.windows)?
+                {
+                    count += usize::from(remove_optional(host, &path)?);
                 } else {
-                    count += usize::from(remove_optional(host, &dir.join(path))?);
+                    log.entries.insert(path, entry);
                 }
             }
             host.create_dir_all(&graph.builddir)?;
@@ -110,7 +122,7 @@ pub fn restat_paths(
     paths: &[PathBuf],
 ) -> Result<(), NinjaError> {
     let dir = host.initial_cwd().join(build_dir);
-    let _guard = run::lock(host, &dir)?;
+    let _guard = run::lock(host, &dir, true)?;
     restat(
         host,
         &dir,
@@ -118,6 +130,39 @@ pub fn restat_paths(
         paths,
         host.system().sysname.as_slice() == b"Windows",
     )
+}
+
+fn contained_output(
+    host: &dyn Host,
+    dir: &Path,
+    path: &str,
+    windows: bool,
+) -> Result<Option<PathBuf>, NinjaError> {
+    let raw = if windows {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    };
+    let path = Path::new(&raw);
+    if (windows && raw.contains(':'))
+        || path
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return Ok(None);
+    }
+    let Some(name) = path.file_name() else {
+        return Ok(None);
+    };
+    let Some(parent) = path.parent() else {
+        return Ok(None);
+    };
+    match host.canonicalize_fresh(&dir.join(parent)) {
+        Ok(parent) if parent.starts_with(dir) => Ok(Some(parent.join(name))),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn restat(
@@ -539,6 +584,64 @@ fn inputs(graph: &Manifest, args: &[String], text: &mut String) -> Result<(), Ni
 mod tests {
     use super::*;
     use wefti_host::PureHost;
+
+    #[test]
+    fn cleandead_keeps_live_paths_and_files_outside_the_build_directory() -> Result<(), NinjaError>
+    {
+        let host = PureHost::new("/b".into(), "/wefti".into());
+        let dir = Path::new("/b");
+        host.seed_file(&dir.join("build.ninja"), b"rule cc\n  command = cc\nbuild a.o: cc a.c | implicit.h || scan.dd order.h |@ validate.h\n  dyndep = scan.dd\n")?;
+        host.seed_file(
+            &dir.join("scan.dd"),
+            b"ninja_dyndep_version = 1\nbuild a.o | shared.pcm: dyndep | dynamic.h\n",
+        )?;
+        host.seed_file(Path::new("/outside/another"), b"outside")?;
+        host.symlink(Path::new("/outside"), &dir.join("external"))?;
+        let entry = crate::build_log::Entry {
+            start: 0,
+            end: 0,
+            mtime: 0,
+            hash: 0,
+        };
+        let mut log = BuildLog::default();
+        let live = [
+            "a.o",
+            "a.c",
+            "implicit.h",
+            "order.h",
+            "validate.h",
+            "shared.pcm",
+            "dynamic.h",
+            "scan.dd",
+        ];
+        for path in live.into_iter().chain(["dead.o"]) {
+            if path != "scan.dd" {
+                host.seed_file(&dir.join(path), b"file")?;
+            }
+            log.record(path, entry);
+        }
+        for path in ["/outside/another", "../outside/another", "external/another"] {
+            log.record(path, entry);
+        }
+        log.write(&host, dir)?;
+        assert_eq!(run_tool(dir, None, "cleandead", &[], &host)?, 0);
+        for path in live {
+            assert!(
+                host.metadata(&dir.join(path), wefti_host::Follow::Yes)
+                    .is_ok(),
+                "{path}"
+            );
+        }
+        assert!(
+            host.metadata(Path::new("/outside/another"), wefti_host::Follow::Yes)
+                .is_ok()
+        );
+        assert!(
+            host.metadata(&dir.join("dead.o"), wefti_host::Follow::No)
+                .is_err()
+        );
+        Ok(())
+    }
 
     #[test]
     fn supports_inspection_and_maintenance_tools() -> Result<(), NinjaError> {
