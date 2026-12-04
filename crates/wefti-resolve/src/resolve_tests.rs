@@ -2023,6 +2023,43 @@ fn synthesizes_std_module_target_and_bmi_install_metadata() -> TestResult {
 }
 
 #[test]
+fn xcode_embedded_artifacts_keep_the_platform_suffix_in_build_phases() -> TestResult {
+    let mut model = project();
+    model.generator = Some(wefti_model::GeneratorKind::Xcode);
+    model
+        .global
+        .props
+        .set("CMAKE_OSX_SYSROOT".into(), "iphonesimulator".into());
+    let mut library = target("library", TargetKind::SharedLibrary, &["core.c"]);
+    library.props.set("VERSION".into(), "1.2.3".into());
+    let id = model.add_target(library)?;
+    let host = PureHost::default();
+    host.seed_file(Path::new("/src/core.c"), b"")?;
+    let configs = [ConfigId("Debug".into())];
+    let result = resolve_with_options(
+        &model,
+        &host,
+        &configs,
+        &ResolveOptions {
+            ide: Some(ide::IdeFlavor::Xcode),
+            ..ResolveOptions::default()
+        },
+    )?;
+    let library = result.targets.iter().find(|target| target.id == id);
+    let library = library.ok_or("Missing library.")?;
+    assert_eq!(
+        library.artifacts.file,
+        Some("/out/Debug${EFFECTIVE_PLATFORM_NAME}/liblibrary.1.2.3.dylib".into())
+    );
+    let facts = library
+        .ide
+        .as_deref()
+        .ok_or("Missing Xcode target facts.")?;
+    assert_eq!(facts.naming.dir, "/out/Debug$(EFFECTIVE_PLATFORM_NAME)");
+    Ok(())
+}
+
+#[test]
 fn xcode_ide_facts_keep_raw_settings_and_resolve_apple_artifacts() -> TestResult {
     use ide::{BundleKind, IdeFlavor, IdeLinkItem, IdeSourceKind};
     use wefti_model::GeneratorKind;

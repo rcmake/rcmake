@@ -195,35 +195,35 @@ impl PathNormalizer {
         let mut add_path = |p: &Path, token: &'static [u8]| {
             let fwd = trim_trailing_sep(path::from_native_cmake(p));
             if !fwd.is_empty() {
-                pairs.insert(fwd.clone(), token);
+                pairs.entry(fwd.clone()).or_insert(token);
                 // Handle macOS `/private/var` <-> `/var` and `/private/tmp` <-> `/tmp` aliases.
                 if let Some(stripped) = fwd.strip_prefix(b"/private/") {
                     let mut alias = BString::from("/");
                     alias.extend_from_slice(stripped);
-                    pairs.insert(alias, token);
+                    pairs.entry(alias).or_insert(token);
                 } else if fwd.starts_with(b"/var/") || fwd.starts_with(b"/tmp/") {
                     let mut alias = BString::from("/private");
                     alias.extend_from_slice(&fwd);
-                    pairs.insert(alias, token);
+                    pairs.entry(alias).or_insert(token);
                 }
                 if fwd.contains(&b'/') {
                     let back: Vec<u8> = fwd
                         .iter()
                         .map(|&b| if b == b'/' { b'\\' } else { b })
                         .collect();
-                    pairs.insert(BString::from(back), token);
+                    pairs.entry(BString::from(back)).or_insert(token);
                 }
             }
             if let Ok(canon) = host.canonicalize(p) {
                 let cfwd = trim_trailing_sep(path::from_native_cmake(&canon));
                 if !cfwd.is_empty() {
-                    pairs.insert(cfwd.clone(), token);
+                    pairs.entry(cfwd.clone()).or_insert(token);
                     if cfwd.contains(&b'/') {
                         let back: Vec<u8> = cfwd
                             .iter()
                             .map(|&b| if b == b'/' { b'\\' } else { b })
                             .collect();
-                        pairs.insert(BString::from(back), token);
+                        pairs.entry(BString::from(back)).or_insert(token);
                     }
                 }
             }

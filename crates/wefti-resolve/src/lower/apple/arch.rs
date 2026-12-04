@@ -1,7 +1,8 @@
-use wefti_base::{BString, ByteSlice, list, shell::quote, truth};
+use wefti_base::{BString, ByteSlice, list, path_lex::Lexical, shell::quote, truth};
 use wefti_genex::ConfigId;
-use wefti_model::{DirId, ProjectModel, Target};
+use wefti_model::{DirId, GeneratorKind, ProjectModel, Target};
 
+use super::Variant;
 use crate::ResolveError;
 use crate::lower::{definition, is_darwin, target_property};
 
@@ -86,6 +87,18 @@ pub(in crate::lower) fn flags(
     )
     .map_or(b"-isysroot".as_slice(), |value| value.as_slice());
     let sysroot = sysroot.filter(|value| !value.is_empty() && value.as_slice() != b"/");
+    if language == b"Swift"
+        && model.generator == Some(GeneratorKind::Xcode)
+        && compiler_target(model, target, language).is_none()
+        && let Some(triple) = xcode_swift_target(
+            model,
+            target.dir,
+            filter_arch.or_else(|| architectures.first().map(|arch| arch.as_slice())),
+            sysroot.map(|sdk| sdk.as_slice()),
+        )
+    {
+        flags.extend(["-target".into(), quote(&triple)]);
+    }
     let map = sdk_map(model, target.dir)?;
     if !sysroot_flag.is_empty() {
         let per_arch = architectures
@@ -134,6 +147,74 @@ pub(in crate::lower) fn flags(
     Ok(flags)
 }
 
+fn xcode_swift_target(
+    model: &ProjectModel,
+    dir: DirId,
+    arch: Option<&[u8]>,
+    sysroot: Option<&[u8]>,
+) -> Option<BString> {
+    let sdk = sysroot
+        .map(|path| Lexical::new(path).filename().to_ascii_lowercase())
+        .unwrap_or_default();
+    let system = if sdk.starts_with(b"iphone") {
+        b"iOS"
+    } else if sdk.starts_with(b"appletv") {
+        b"tvOS"
+    } else if sdk.starts_with(b"watch") {
+        b"watchOS"
+    } else if sdk.starts_with(b"xr") {
+        b"visionOS"
+    } else {
+        super::system(model, dir)
+    };
+    let variant = super::variant(model, dir);
+    let version = definition(model, dir, b"CMAKE_OSX_DEPLOYMENT_TARGET")
+        .filter(|value| !value.is_empty())
+        .map(|value| value.as_slice());
+    let platform: &[u8] = match system {
+        b"iOS" => b"ios",
+        b"tvOS" => b"tvos",
+        b"watchOS" => b"watchos",
+        b"visionOS" => b"xros",
+        b"Darwin" if version.is_some() => b"macosx",
+        _ => return None,
+    };
+    let suffix: &[u8] = match variant {
+        Some(Variant::Simulator) => b"-simulator",
+        Some(Variant::Catalyst) => b"-macabi",
+        None => b"",
+    };
+    let arch = arch.unwrap_or_else(|| match (system, variant) {
+        (b"watchOS", None) => b"arm64_32",
+        (b"Darwin", _) | (_, Some(Variant::Simulator | Variant::Catalyst)) => {
+            match definition(model, dir, b"CMAKE_HOST_SYSTEM_PROCESSOR")
+                .map(|value| value.as_slice())
+            {
+                Some(b"x86_64") => b"x86_64",
+                Some(b"arm64" | b"aarch64") => b"arm64",
+                _ if cfg!(target_arch = "x86_64") => b"x86_64",
+                _ => b"arm64",
+            }
+        }
+        _ => b"arm64",
+    });
+    let version = version.unwrap_or_else(|| {
+        if variant != Some(Variant::Catalyst)
+            && let Some(stem) = sdk.strip_suffix(b".sdk")
+            && let Some(start) = stem.iter().position(u8::is_ascii_digit)
+        {
+            stem.get(start..).unwrap_or_default()
+        } else {
+            b""
+        }
+    });
+    Some(
+        [arch, b"-apple-", platform, version, suffix]
+            .concat()
+            .into(),
+    )
+}
+
 pub(crate) fn sdk_map(
     model: &ProjectModel,
     dir: DirId,
@@ -158,6 +239,59 @@ pub(crate) fn sdk_map(
 mod tests {
     use super::*;
     use wefti_model::{TargetKind, TargetOrigin};
+
+    #[test]
+    fn swift_sdk_target_defaults_apply_only_to_xcode() -> Result<(), ResolveError> {
+        let mut model = ProjectModel::default();
+        let mut target = Target::new(
+            "app".into(),
+            TargetKind::Executable,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        let config = ConfigId::default();
+        let vars = &mut model.dir_mut(DirId::ROOT).vars;
+        vars.insert("CMAKE_SYSTEM_NAME".into(), "iOS".into());
+        vars.insert("CMAKE_Swift_SYSROOT_FLAG".into(), "-sdk".into());
+        let sdk = "/SDKs/iPhoneSimulator18.0.sdk";
+        vars.insert("CMAKE_OSX_SYSROOT".into(), sdk.into());
+        target.props.set("OSX_ARCHITECTURES".into(), "arm64".into());
+
+        for (generator, expected) in [
+            (GeneratorKind::Xcode, Some("arm64-apple-ios18.0-simulator")),
+            (GeneratorKind::Ninja, None),
+            (GeneratorKind::UnixMakefiles, None),
+        ] {
+            model.generator = Some(generator);
+            let mut args = Vec::new();
+            if let Some(triple) = expected {
+                args.extend(["-target", triple]);
+            }
+            args.extend(["-sdk", sdk]);
+            assert_eq!(flags(&model, &target, &config, b"Swift", None)?, args);
+        }
+
+        model.generator = Some(GeneratorKind::Xcode);
+        model
+            .dir_mut(DirId::ROOT)
+            .vars
+            .insert("CMAKE_OSX_DEPLOYMENT_TARGET".into(), "17.0".into());
+        assert_eq!(
+            flags(&model, &target, &config, b"Swift", Some(b"x86_64"))?,
+            ["-target", "x86_64-apple-ios17.0-simulator", "-sdk", sdk]
+        );
+        model.dir_mut(DirId::ROOT).vars.insert(
+            "CMAKE_Swift_COMPILER_TARGET".into(),
+            "arm64-apple-ios17.0-simulator".into(),
+        );
+        assert_eq!(
+            flags(&model, &target, &config, b"Swift", None)?,
+            ["-sdk", sdk]
+        );
+        Ok(())
+    }
 
     #[test]
     fn deployment_flags_follow_the_language_definition() -> Result<(), ResolveError> {

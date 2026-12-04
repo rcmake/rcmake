@@ -312,34 +312,10 @@ fn xcode_object_arch<'a>(model: &'a ProjectModel, target: &'a Target) -> &'a [u8
             };
         }
     }
-    let definition = |key| lower::definition(model, DirId::ROOT, key);
-    let embedded_sdk = || {
-        definition(b"CMAKE_OSX_SYSROOT").is_some_and(|sdk| {
-            let sdk = sdk.to_ascii_lowercase();
-            sdk.split(|&byte| byte == b'/').any(|part| {
-                [
-                    b"appletvos".as_slice(),
-                    b"appletvsimulator",
-                    b"iphoneos",
-                    b"iphonesimulator",
-                    b"watchos",
-                    b"watchsimulator",
-                    b"xros",
-                    b"xrsimulator",
-                ]
-                .iter()
-                .any(|prefix| part.starts_with(prefix))
-            })
-        })
-    };
-    if model
-        .global
-        .props
-        .get(b"XCODE_EMIT_EFFECTIVE_PLATFORM_NAME")
-        .map_or_else(embedded_sdk, |value| truth::is_on(value))
-    {
+    if xcode_emits_effective_platform_name(model) {
         return CURRENT;
     }
+    let definition = |key| lower::definition(model, DirId::ROOT, key);
     for key in [
         b"CMAKE_OSX_ARCHITECTURES".as_slice(),
         b"_CMAKE_APPLE_ARCHS_DEFAULT",
@@ -361,6 +337,35 @@ fn xcode_object_arch<'a>(model: &'a ProjectModel, target: &'a Target) -> &'a [u8
         .and_then(|value| value.split(|&byte| byte == b';').next())
         .filter(|arch| !arch.is_empty())
         .unwrap_or(CURRENT)
+}
+
+pub(crate) const XCODE_EFFECTIVE_PLATFORM_SUFFIX: &[u8] = b"${EFFECTIVE_PLATFORM_NAME}";
+
+pub(crate) fn xcode_emits_effective_platform_name(model: &ProjectModel) -> bool {
+    if let Some(value) = model
+        .global
+        .props
+        .get(b"XCODE_EMIT_EFFECTIVE_PLATFORM_NAME")
+    {
+        return truth::is_on(value);
+    }
+    lower::definition(model, DirId::ROOT, b"CMAKE_OSX_SYSROOT").is_some_and(|sdk| {
+        let sdk = sdk.to_ascii_lowercase();
+        sdk.split(|&byte| byte == b'/').any(|part| {
+            [
+                b"appletvos".as_slice(),
+                b"appletvsimulator",
+                b"iphoneos",
+                b"iphonesimulator",
+                b"watchos",
+                b"watchsimulator",
+                b"xros",
+                b"xrsimulator",
+            ]
+            .iter()
+            .any(|prefix| part.starts_with(prefix))
+        })
+    })
 }
 
 pub(crate) fn object_path(

@@ -612,7 +612,8 @@ impl UsageResolver<'_> {
             && !configured
             && !general.is_some_and(|value| value.windows(2).any(|part| part == b"$<"))
         {
-            dir = Lexical::new(&dir).append(&config.0);
+            dir = Lexical::new(&dir)
+                .append(&lower::artifacts::artifact_config_dir(self.model, config));
         }
         let normalized = lower::artifacts::model_path(&dir).normalize();
         Ok(lower::without_trailing_slashes(&normalized).into())

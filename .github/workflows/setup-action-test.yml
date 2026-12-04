@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2025]
-        version: [latest, "v0.3.0"]
+        version: [latest, "v0.3.1"]
     defaults:
       run:
         shell: bash
@@ -80,6 +80,8 @@ jobs:
           printf '%s\n' \
             'cmake_minimum_required(VERSION 3.20)' \
             'project(probe C)' \
+            'include(CheckCSourceCompiles)' \
+            'check_c_source_compiles("int main(void) { return 0; }" HAVE_PROBE_MAIN)' \
             'add_executable(probe main.c)' > CMakeLists.txt
           printf 'int main(void) { return 0; }\n' > main.c
           wefti -S . -B build

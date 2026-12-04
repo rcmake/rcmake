@@ -16,7 +16,9 @@ use wefti_model::{
     BT, DirId, DiscoverySpec, ProjectModel, Target, TargetId, TargetKind, TestEntry, TestKind,
 };
 use wefti_resolve::{
-    GenerationResult, ResolvedTarget, lower::compute_artifacts, usage::UsageResolver,
+    GenerationResult, ResolvedTarget,
+    lower::{compute_artifacts, file_api_object_path},
+    usage::UsageResolver,
 };
 
 use crate::{
@@ -259,12 +261,15 @@ impl<'a> CtestContext<'a> {
                                     && let Some(entry) = targets.get(&(config.0.as_slice(), id))
                                 {
                                     let root = Lexical::new(&model.dir(DirId::ROOT).binary_dir);
-                                    dependencies.extend(
-                                        entry
-                                            .compile_units
-                                            .iter()
-                                            .map(|unit| root.append(&unit.object)),
-                                    );
+                                    dependencies.extend(entry.compile_units.iter().map(|unit| {
+                                        let path = file_api_object_path(
+                                            model,
+                                            target,
+                                            config,
+                                            &unit.object,
+                                        );
+                                        root.append(&path)
+                                    }));
                                 }
                             }
                         } else {

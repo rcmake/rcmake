@@ -39,7 +39,9 @@ TARGET_TYPES = {"EXECUTABLE", "STATIC_LIBRARY", "SHARED_LIBRARY", "MODULE_LIBRAR
 TARGET_NAME = re.compile(r"[A-Za-z0-9_.+-]+")
 DURATION = re.compile(rb"(?m)^(-- (?:Configuring|Generating) done) \([0-9.]+s\)$")
 REPLAY_RECORD = Path("CMakeFiles/wefti/configure.v1.bin")
-REPLAY_MAGIC = b"WEFTI-CONFIGURE\0\x01"
+REPLAY_FRAME_PREFIX = b"WEFTI-CONFIGURE\0"
+REPLAY_MAGIC = REPLAY_FRAME_PREFIX + b"\x01"
+REPLAY_MAGIC_V2 = REPLAY_FRAME_PREFIX + b"\x02"
 REPLAY_LIMIT = 16 * 1024 * 1024
 REPLAY_RESULT = Path("CMakeFiles/wefti/replay-result.v1.json")
 EDIT_GROUPS = (("comment",), ("directory definition",), ("add source", "remove source"),
@@ -342,25 +344,74 @@ def _decode_journal_bytes(value: object) -> bytes | None:
     return None
 
 
+def _read_varint(buf: bytes, pos: int) -> tuple[int, int]:
+    """Decode an unsigned LEB128 varint from `buf` starting at `pos`."""
+    value = 0
+    shift = 0
+    while True:
+        if pos >= len(buf) or shift >= 64:
+            raise ValueError("Truncated varint in binary replay payload.")
+        byte = buf[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        if (byte & 0x80) == 0:
+            return value, pos
+        shift += 7
+
+
+def _read_wire_string(buf: bytes, pos: int, table: list[bytes]) -> tuple[bytes, int]:
+    """Decode an interned string from a version 2 binary replay payload."""
+    ref, pos = _read_varint(buf, pos)
+    if ref < len(table):
+        return table[ref], pos
+    if ref != len(table):
+        raise ValueError("Invalid string reference in binary replay payload.")
+    length, pos = _read_varint(buf, pos)
+    end = pos + length
+    if end > len(buf):
+        raise ValueError("Truncated string in binary replay payload.")
+    data = buf[pos:end]
+    table.append(data)
+    return data, end
+
+
 def require_replay_record(source: Path, build: Path) -> None:
-    """Check the current configure journal frame and its tree identity."""
+    """Check the current configure journal frame (v1 JSON or v2 binary) and its tree identity."""
     path = build / REPLAY_RECORD
     if not path.is_file():
         raise ValueError(f"No configure replay record in {path}.")
-    header_size = len(REPLAY_MAGIC) + 5
+    header_size = len(REPLAY_FRAME_PREFIX) + 6
     limit = header_size + REPLAY_LIMIT + 32
     with path.open("rb") as stream:
         record = stream.read(limit + 1)
-    header = REPLAY_MAGIC + bytes([1 if os.name == "nt" else 2])
-    size = int.from_bytes(record[len(header):header_size], "little")
-    if (len(record) != header_size + size + 32 or size > REPLAY_LIMIT
-            or not record.startswith(header) or hashlib.sha256(record[:-32]).digest() != record[-32:]):
+    if len(record) < header_size + 32 or not record.startswith(REPLAY_FRAME_PREFIX):
         raise ValueError(f"Invalid configure replay record in {path}.")
-    payload = json.loads(record[header_size:-32])
-    region = payload.get("region", {})
-    key = region.get("key", {})
+    version = record[len(REPLAY_FRAME_PREFIX)]
+    path_encoding = record[len(REPLAY_FRAME_PREFIX) + 1]
+    expected_encoding = 1 if os.name == "nt" else 2
+    size = int.from_bytes(record[header_size - 4:header_size], "little")
+    if (version not in (1, 2) or path_encoding != expected_encoding
+            or len(record) != header_size + size + 32 or size > REPLAY_LIMIT
+            or hashlib.sha256(record[:-32]).digest() != record[-32:]):
+        raise ValueError(f"Invalid configure replay record in {path}.")
     paths = [str(p).encode("utf-16-le", errors="surrogatepass") if os.name == "nt" else os.fsencode(p)
              for p in (source, build)]
+    body = record[header_size:-32]
+    if version == 2:
+        table: list[bytes] = []
+        schema, pos = _read_wire_string(body, 0, table)
+        binary_dir, pos = _read_wire_string(body, pos, table)
+        source_dir, pos = _read_wire_string(body, pos, table)
+        if pos >= len(body):
+            raise ValueError(f"Invalid configure replay record in {path}.")
+        kind = body[pos]
+        if (not schema.startswith(b"configure.v") or kind != 0
+                or [source_dir, binary_dir] != paths):
+            raise ValueError(f"Configure replay record does not match the configure in {path}.")
+        return
+    payload = json.loads(body)
+    region = payload.get("region", {})
+    key = region.get("key", {})
     recorded_paths = [_decode_journal_bytes(key.get("source_dir")),
                       _decode_journal_bytes(key.get("binary_dir"))]
     complete = "Complete" in region.get("payload", {})

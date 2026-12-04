@@ -200,6 +200,9 @@ opt-level = 3
 [profile.release.package.wefti-host]
 opt-level = "s"
 
+[profile.release.package.wefti-json]
+opt-level = 3
+
 [profile.release.package.wefti-model]
 opt-level = 3
 

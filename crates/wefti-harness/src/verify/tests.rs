@@ -14,6 +14,39 @@ use wefti_host::{Host, HostError, ProcessResult, PureHost, RunOutput, RunRequest
 use super::protocol::VerifyRequest;
 use super::{execute_request_with_deadline, run};
 
+#[test]
+fn multicall_symlinks_keep_executable_tokens() -> Result<(), HostError> {
+    let host = PureHost::default();
+    let binary = Path::new("/stage/bin/wefti");
+    host.seed_file(binary, b"")?;
+    for name in ["cmake", "ctest", "cpack", "ccmake"] {
+        host.symlink(Path::new("wefti"), &binary.with_file_name(name))?;
+    }
+
+    for entry in ["cmake", "wefti"] {
+        let norm = super::compare::PathNormalizer::for_run(
+            &host,
+            &binary.with_file_name(entry),
+            None,
+            Path::new("/verify/src"),
+            Path::new("/verify/build"),
+            Path::new("/verify/home"),
+            Path::new("/verify/tmp"),
+        );
+        for (name, token) in [
+            ("wefti", "<CMAKE_EXE>"),
+            ("cmake", "<CMAKE_EXE>"),
+            ("ctest", "<CTEST_EXE>"),
+            ("cpack", "<CPACK_EXE>"),
+            ("ccmake", "<CCMAKE_EXE>"),
+        ] {
+            let path = path::from_native_cmake(&binary.with_file_name(name));
+            assert_eq!(norm.normalize(&path), token);
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 struct FakeRunSpec {
     exit_code: i32,

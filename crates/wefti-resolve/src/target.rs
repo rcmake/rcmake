@@ -574,7 +574,15 @@ fn ide_artifacts(
     flavor: ide::IdeFlavor,
 ) -> Result<(ArtifactSet, Box<ide::IdeFacts>), ResolveError> {
     let dir = model.dir(target.dir);
-    let (artifacts, naming) = usage.ide_artifacts(id, &ctx.config)?;
+    let (artifacts, mut naming) = usage.ide_artifacts(id, &ctx.config)?;
+    if flavor == ide::IdeFlavor::Xcode
+        && let Some(prefix) = naming
+            .dir
+            .strip_suffix(ide::XCODE_EFFECTIVE_PLATFORM_SUFFIX)
+    {
+        // Xcode shell phases expand this form of the build setting in paths.
+        naming.dir = [prefix, b"$(EFFECTIVE_PLATFORM_NAME)"].concat().into();
+    }
     let bundle = if flavor == ide::IdeFlavor::Xcode {
         ide::bundle_kind(target)
     } else {

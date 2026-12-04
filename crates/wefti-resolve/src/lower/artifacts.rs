@@ -443,7 +443,7 @@ pub fn compute_artifacts(model: &ProjectModel, target: &Target, config: &ConfigI
         && multi_config(model)
         && configured_dir.is_none_or(|p| !p.windows(2).any(|part| part == b"$<"))
     {
-        dir = join(&dir, &config.0);
+        dir = join(&dir, &artifact_config_dir(model, config));
     }
 
     let name = super::output_name_keys(class, &config.0.to_ascii_uppercase())
@@ -661,6 +661,17 @@ pub(crate) fn model_path(path: &[u8]) -> Lexical<'_> {
     } else {
         Lexical::new(path)
     }
+}
+
+pub(crate) fn artifact_config_dir(model: &ProjectModel, config: &ConfigId) -> BString {
+    let mut dir = config.0.clone();
+    if !dir.is_empty()
+        && model.generator == Some(GeneratorKind::Xcode)
+        && ide::xcode_emits_effective_platform_name(model)
+    {
+        dir.extend_from_slice(ide::XCODE_EFFECTIVE_PLATFORM_SUFFIX);
+    }
+    dir
 }
 
 fn list_path<'a>(parts: impl Iterator<Item = &'a [u8]>) -> BString {

@@ -1,5 +1,5 @@
 use wefti_model::{GeneratorKind, ImportedVisibility, TargetOrigin};
-use wefti_resolve::{ArtifactSet, ResolvedTarget, TargetMetadata};
+use wefti_resolve::{ArtifactSet, CompileUnit, ResolvedTarget, TargetMetadata};
 
 use super::*;
 
@@ -70,6 +70,72 @@ fn resolves_executable_and_command_expressions_by_configuration() {
     assert!(script.contains(r#"_CMAKE_TEST_BUILD_DEPENDS "/build/Debug/tool""#));
     assert!(script.contains(r#"_CMAKE_TEST_BUILD_DEPENDS "/build/Release/tool""#));
     assert!(script.contains(r#"add_test("legacy" "tool" [[-DCOMMAND=$<TARGET_FILE:tool>]]"#));
+}
+
+#[test]
+fn object_library_build_dependencies_keep_ninja_intermediate_directory() {
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/src".into(), "/build".into());
+    let id = model
+        .add_target(Target::new(
+            "objects".into(),
+            TargetKind::ObjectLibrary,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        ))
+        .unwrap();
+    let mut test = test_entry("direct", ["tool"]);
+    test.build_depends
+        .push(BT::new("objects".into(), Default::default()));
+    model.add_test(test).unwrap();
+    let result = GenerationResult {
+        configs: vec![ConfigId::default()],
+        targets: vec![ResolvedTarget {
+            id,
+            config: ConfigId::default(),
+            metadata: TargetMetadata {
+                name: "objects".into(),
+                kind: TargetKind::ObjectLibrary,
+                source_dir: "/src".into(),
+                binary_dir: "/build".into(),
+                backtrace: Default::default(),
+                folder: None,
+                exclude_from_all: false,
+                generator_provided: false,
+            },
+            artifacts: ArtifactSet::default(),
+            compile_groups: Vec::new(),
+            compile_units: vec![CompileUnit {
+                object: "CMakeFiles/objects.dir/source.c.o".into(),
+                ..CompileUnit::default()
+            }],
+            link: None,
+            dependencies: Vec::new(),
+            cxx_modules: None,
+            rust_main_crate_root: None,
+            fortran: None,
+            ide: None,
+        }],
+        ..GenerationResult::default()
+    };
+
+    for (generator, object) in [
+        (GeneratorKind::Ninja, "./source.c.o"),
+        (GeneratorKind::UnixMakefiles, "source.c.o"),
+    ] {
+        model.generator = Some(generator);
+        let script = render_resolved(&model, DirId::ROOT, &result)
+            .unwrap()
+            .to_string();
+        assert!(
+            script.contains(&format!(
+                r#"_CMAKE_TEST_BUILD_DEPENDS "/build/CMakeFiles/objects.dir/{object}""#
+            )),
+            "{script}"
+        );
+    }
 }
 
 #[test]

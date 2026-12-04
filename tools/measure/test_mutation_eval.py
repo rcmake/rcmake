@@ -643,6 +643,37 @@ class TrapsRunnerAndCliTests(unittest.TestCase):
         self.assertIsNone(me._decode_journal_bytes([True]))
         self.assertIsNone(me._decode_journal_bytes([256]))
 
+    def test_require_replay_record_accepts_v2_binary_frame(self):
+        def varint(n: int) -> bytes:
+            out = bytearray()
+            while True:
+                b = n & 0x7F
+                n >>= 7
+                if n:
+                    out.append(b | 0x80)
+                else:
+                    out.append(b)
+                    return bytes(out)
+
+        source = self.root / "src-v2"
+        build = self.root / "bld-v2"
+        (build / me.REPLAY_RECORD).parent.mkdir(parents=True, exist_ok=True)
+        src_b = str(source).encode("utf-16-le") if os.name == "nt" else os.fsencode(source)
+        bld_b = str(build).encode("utf-16-le") if os.name == "nt" else os.fsencode(build)
+        payload = (
+            varint(0) + varint(len(b"configure.v6")) + b"configure.v6"
+            + varint(1) + varint(len(bld_b)) + bld_b
+            + varint(2) + varint(len(src_b)) + src_b
+            + b"\x00"
+        )
+        header = me.REPLAY_MAGIC_V2 + bytes([1 if os.name == "nt" else 2]) + len(payload).to_bytes(4, "little")
+        frame = header + payload
+        frame += hashlib.sha256(frame).digest()
+        (build / me.REPLAY_RECORD).write_bytes(frame)
+        me.require_replay_record(source, build)
+        with self.assertRaises(ValueError):
+            me.require_replay_record(source, self.root / "other-bld")
+
 
 if __name__ == "__main__":
     unittest.main()
