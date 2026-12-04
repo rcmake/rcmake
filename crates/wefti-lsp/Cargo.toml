@@ -11,6 +11,7 @@ repository.workspace = true
 [features]
 default = []
 stdio = []
+catalog-zstd = ["dep:zstd"]
 eval = [
     "dep:wefti-api",
     "dep:wefti-gen-common",
@@ -37,6 +38,12 @@ wefti-model = { workspace = true, optional = true }
 wefti-presets = { workspace = true, optional = true }
 wefti-resolve = { workspace = true, optional = true }
 wefti-syntax.workspace = true
+
+[target.'cfg(any(unix, windows))'.dependencies]
+zstd = { workspace = true, optional = true }
+
+[build-dependencies]
+zstd = { workspace = true, optional = true }
 
 [dev-dependencies]
 wefti-eval.workspace = true

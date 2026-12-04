@@ -1331,6 +1331,7 @@ dependencies = [
  "wefti-presets",
  "wefti-resolve",
  "wefti-syntax",
+ "zstd",
 ]
 
 [[package]]

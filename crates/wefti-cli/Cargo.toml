@@ -50,7 +50,7 @@ wefti-host.workspace = true
 wefti-instrument.workspace = true
 wefti-json.workspace = true
 wefti-language-tools.workspace = true
-wefti-lsp = { workspace = true, features = ["eval", "stdio"] }
+wefti-lsp = { workspace = true, features = ["eval", "stdio", "catalog-zstd"] }
 wefti-model.workspace = true
 wefti-presets.workspace = true
 wefti-resolve.workspace = true
