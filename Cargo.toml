@@ -49,7 +49,7 @@ members = [
 
 [workspace.package]
 publish = false
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
@@ -152,9 +152,10 @@ debug = "line-tables-only"
 debug = false
 
 [profile.release]
-# Optimize cold CLI, archive, LSP, TUI, and IDE generator crates for binary size.
-# Optimize hot crates for speed. This includes the configure commands, the
-# resolver, and the common generator code.
+# Optimize cold CLI, archive, LSP, TUI, store, JSON, and common/IDE generator
+# crates for binary size ("z"), medium-hot crates (commands, resolver, host)
+# for balanced size/speed ("s"), and core inner-loop interpreter/expr/genex/
+# Ninja crates for maximum speed (3).
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
@@ -182,15 +183,12 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.wefti-commands]
-opt-level = 3
+opt-level = "s"
 
 [profile.release.package.wefti-eval]
 opt-level = 3
 
 [profile.release.package.wefti-expr]
-opt-level = 3
-
-[profile.release.package.wefti-gen-common]
 opt-level = 3
 
 [profile.release.package.wefti-gen-ninja]
@@ -200,10 +198,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.wefti-host]
-opt-level = 3
-
-[profile.release.package.wefti-json]
-opt-level = 3
+opt-level = "s"
 
 [profile.release.package.wefti-model]
 opt-level = 3
@@ -212,10 +207,7 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.wefti-resolve]
-opt-level = 3
-
-[profile.release.package.wefti-store]
-opt-level = 3
+opt-level = "s"
 
 [profile.release.package.wefti-syntax]
 opt-level = 3

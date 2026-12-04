@@ -134,7 +134,7 @@ wefti explain --why-rebuilt -B build  # what changed since the last configure
 ```yaml
 repos:
   - repo: https://github.com/wefti/wefti
-    rev: v0.3.1
+    rev: v0.4.0
     hooks:
       - id: wefti-fmt
       - id: wefti-lint

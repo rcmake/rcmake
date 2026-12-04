@@ -34,7 +34,7 @@ describe('package.json', () => {
     assert.equal(manifest.name, 'wefti');
     assert.equal(manifest.displayName, 'Wefti (CMake)');
     assert.equal(manifest.publisher, 'wefti');
-    assert.equal(manifest.version, '0.3.1');
+    assert.equal(manifest.version, '0.4.0');
     const lock = json('package-lock.json');
     assert.equal(lock.version, manifest.version);
     assert.equal(lock.packages[''].version, manifest.version);

@@ -33,7 +33,7 @@ This extension adds CMake support from [wefti](https://github.com/wefti/wefti) t
 3. Install the package. In Cursor or Windsurf, replace `code` with the command of your editor.
 
    ```sh
-   code --install-extension wefti-0.3.1.vsix
+   code --install-extension wefti-0.4.0.vsix
    ```
 
 The extension needs no configuration. It looks for `wefti-lsp` and `wefti` in this order.

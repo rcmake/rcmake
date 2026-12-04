@@ -43,7 +43,7 @@ The extension in [`editors/vscode`](../../editors/vscode/README.md) starts the s
 ```sh
 npm install
 npm run package
-code --install-extension wefti-0.3.1.vsix
+code --install-extension wefti-0.4.0.vsix
 ```
 
 ### Zed

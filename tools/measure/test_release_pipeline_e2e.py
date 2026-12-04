@@ -428,7 +428,7 @@ assert.match(report, /data-test="dash-giants-bench"/);
 assert.match(home, /data-test="home-giants-bench"/);
 for (const html of [report, home]) {
   assert.match(html, /duckdb/);
-  assert.match(html, /5\.00×/);
+  assert.match(html, /5\.00x/);
   assert.match(html, /42 ms/);
   assert.match(html, /118 \/ 160 MiB/);
 }

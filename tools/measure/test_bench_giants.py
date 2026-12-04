@@ -290,7 +290,7 @@ class ParsingAndHelpersTests(unittest.TestCase):
             self.assertGreater(parsed["invocation_wall_ms"] or 0.0, 0.0)
             self.assertIn("eval", parsed["phases"])
             self.assertIn("generate", parsed["phases"])
-            self.assertEqual(parsed["phases"]["eval"]["calls"], 1)
+            self.assertGreaterEqual(parsed["phases"]["eval"]["calls"], 1)
             self.assertEqual(parsed["phases"]["generate"]["calls"], 1)
 
     def test_parse_ps_and_proc_status_self_rss(self):

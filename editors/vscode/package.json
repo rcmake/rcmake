@@ -3,7 +3,7 @@
   "displayName": "Wefti (CMake)",
   "description": "CMake language server, formatter, linter, and debugger from Wefti. Hover shows evaluated values, and completion covers find_package, targets, and CMakePresets.json.",
   "publisher": "wefti",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "icon": "icon.png",
   "license": "MIT OR Apache-2.0",
   "repository": "https://github.com/wefti/wefti",
