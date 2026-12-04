@@ -73,7 +73,7 @@ export function speedupBars({ label, baseline = "", value, unit = "x", status, t
   }
   const st = normalizeStatus(status === "pending" ? "pass" : status);
   const isRatio = unit === "x";
-  const u = isRatio ? "\u00d7" : safeText(unit) ? ` ${safeText(unit)}` : "";
+  const u = isRatio ? "x" : safeText(unit) ? ` ${safeText(unit)}` : "";
   let cmScale = "1";
   let rcScale = "1";
   let spd = `${formatSpeed(value)}${u}`;
@@ -82,17 +82,17 @@ export function speedupBars({ label, baseline = "", value, unit = "x", status, t
   if (isRatio) {
     if (value > 1) {
       rcScale = String(Number(Math.min(1, Math.max(0.02, 1 / value)).toFixed(4)));
-      spd = `${formatSpeed(value)}\u00d7 faster`;
+      spd = `${formatSpeed(value)}x faster`;
       ariaText = `${lbl}. CMake 4.5.1 is the 1.00 times baseline, and wefti is ${formatSpeed(value)} times faster.`;
     } else if (value < 1) {
       const slower = (1 / value).toFixed(2);
       cmScale = String(Number(Math.min(1, Math.max(0.02, value)).toFixed(4)));
       rcScale = "1";
-      spd = `${slower}\u00d7 slower`;
+      spd = `${slower}x slower`;
       rcCls = st === "fail" ? "is-fail" : "is-partial";
       ariaText = `${lbl}. CMake 4.5.1 is the 1.00 times baseline, and wefti is ${slower} times slower.`;
     } else {
-      spd = "1.00\u00d7";
+      spd = "1.00x";
       ariaText = `${lbl}. wefti matches CMake 4.5.1 at 1.00 times.`;
     }
   } else {
@@ -144,21 +144,30 @@ export function statTile({ label, value, total, unit = "", detail = "", status, 
 
 export function osStripsHtml(platforms, { testPrefix = "os-strip" } = {}) {
   return (platforms || []).map((p) => {
+    const hasCases = isMeasured(p.casesPassed) && isMeasured(p.casesTotal) && p.casesTotal > 0;
     const hasCount = isMeasured(p.suitesPassed) && isMeasured(p.suitesTotal) && p.suitesTotal > 0;
-    const pct = isMeasured(p.passRate) ? Math.min(100, Math.max(0, p.passRate)) : hasCount ? (p.suitesPassed / p.suitesTotal) * 100 : null;
+    const pct = isMeasured(p.passRate)
+      ? Math.min(100, Math.max(0, p.passRate))
+      : hasCases ? (p.casesPassed / p.casesTotal) * 100
+      : hasCount ? (p.suitesPassed / p.suitesTotal) * 100
+      : null;
     const st = pct === null ? "pending" : normalizeStatus(p.status);
     const name = String(p.name || "").split(" ")[0];
     const arch = String(p.name || "").split(" ").slice(1).join(" ");
-    const valLabel = hasCount
-      ? (isMeasured(p.passRate) ? `${formatPercent(p.passRate)} \u00b7 ${formatNumber(p.suitesPassed)}/${formatNumber(p.suitesTotal)}` : `${formatNumber(p.suitesPassed)} / ${formatNumber(p.suitesTotal)}`)
-      : formatPercent(pct);
+    const valLabel = hasCases
+      ? (isMeasured(p.passRate) ? `${formatPercent(p.passRate)} \u00b7 ${formatNumber(p.casesPassed)} / ${formatNumber(p.casesTotal)} cases` : `${formatNumber(p.casesPassed)} / ${formatNumber(p.casesTotal)} cases`)
+      : hasCount
+        ? `${formatNumber(p.suitesPassed)} / ${formatNumber(p.suitesTotal)} suites`
+        : formatPercent(pct);
     const value = pct === null
       ? `<span class="dim"><span data-value></span>${escapeHtml(formatNumber(p.suitesTotal) ?? "")} suites</span>`
       : `<span data-value>${escapeHtml(valLabel)}</span>`;
     const bar = pct === null
       ? '<div class="bar-track is-pending" data-loop aria-hidden="true"></div>'
       : `<div class="bar-track" aria-hidden="true"><div class="bar-fill ${st === "fail" ? "is-fail" : st === "partial" ? "is-partial" : "is-pass"}" style="--v:${Number(Math.max(0.01, pct / 100).toFixed(4))}"></div></div>`;
-    const aria = pct === null ? `${p.name}. ${p.suitesTotal} Tests/RunCMake suites pending.` : `${p.name}. ${hasCount ? `${p.suitesPassed} of ${p.suitesTotal}` : formatPercent(pct)} Tests/RunCMake suites pass.`;
+    const aria = pct === null
+      ? `${p.name}. ${p.suitesTotal} Tests/RunCMake suites pending.`
+      : `${p.name}. ${hasCases ? `${formatNumber(p.casesPassed)} of ${formatNumber(p.casesTotal)} Tests/RunCMake cases` : hasCount ? `${p.suitesPassed} of ${p.suitesTotal} Tests/RunCMake suites` : formatPercent(pct)} pass.`;
     return `<figure class="os-strip" data-status="${st}" aria-label="${escapeHtml(aria)}" data-test="${escapeHtml(testPrefix)}-${escapeHtml(p.id)}"><div class="os-head"><span class="os-name">${escapeHtml(name)}<span class="os-arch">${escapeHtml(arch)}</span></span><span class="os-val">${value}${statusIcon(st)}</span></div>${bar}</figure>`;
   }).join("");
 }
@@ -402,7 +411,7 @@ export function giantViewNote(giants, view) {
   }
   const key = GIANT_SCENARIOS[view]?.summary;
   const g = isMeasured(giants?.summary?.[key]) ? giants.summary[key] : geomean(giantChartRows(giants, view).map((r) => r.speedup));
-  return isMeasured(g) ? `Geometric mean <strong>${escapeHtml(formatSpeed(g))}×</strong>` : "";
+  return isMeasured(g) ? `Geometric mean <strong>${escapeHtml(formatSpeed(g))}x</strong>` : "";
 }
 
 export function formatMsShort(ms) {
@@ -547,7 +556,7 @@ function tipAttrs(row, baseName) {
     "data-tip-b-ms": formatMsExact(row.baseMs) || "",
     "data-tip-w-rss": isMeasured(row.weftiRss) ? `${row.weftiRss.toFixed(2)} MiB` : "",
     "data-tip-b-rss": isMeasured(row.baseRss) ? `${row.baseRss.toFixed(2)} MiB` : "",
-    "data-tip-speed": sp === null ? "" : sp >= 1 ? `${sp.toFixed(2)}× faster` : `${(1 / sp).toFixed(2)}× slower`
+    "data-tip-speed": sp === null ? "" : sp >= 1 ? `${sp.toFixed(2)}x faster` : `${(1 / sp).toFixed(2)}x slower`
   };
   return Object.entries(pairs).map(([k, v]) => `${k}="${escapeHtml(v)}"`).join(" ");
 }
@@ -641,7 +650,7 @@ export function pairedBarsSvg({ rows, width = 720, baseName = "CMake 4.5.1", lab
     } else {
       const sp = rowSpeedup(r);
       slow = sp !== null && sp < 1;
-      rightText = sp === null ? "" : sp >= 1 ? `${sp.toFixed(2)}×` : `${(1 / sp).toFixed(2)}× slower`;
+      rightText = sp === null ? "" : sp >= 1 ? `${sp.toFixed(2)}x` : `${(1 / sp).toFixed(2)}x slower`;
       aria = rowAria(r, name);
       tips = tipAttrs(r, name);
     }
@@ -686,7 +695,7 @@ export function speedupLollipopSvg({ rows, width = 720, baseName = "CMake 4.5.1"
   const lmax = Math.log(ticks[ticks.length - 1]);
   const x = (v) => x0 + ((Math.log(v) - lmin) / Math.max(1e-9, lmax - lmin)) * (x1 - x0);
   const xb = x(1);
-  const grid = ticks.map((t) => `<line class="ch-grid${t === 1 ? " is-base" : ""}" x1="${x(t).toFixed(1)}" x2="${x(t).toFixed(1)}" y1="${top - 8}" y2="${H}"/><text class="ch-tick${t === 1 ? " is-base" : ""}" x="${x(t).toFixed(1)}" y="${top - 14}" text-anchor="middle">${t}×</text>`).join("");
+  const grid = ticks.map((t) => `<line class="ch-grid${t === 1 ? " is-base" : ""}" x1="${x(t).toFixed(1)}" x2="${x(t).toFixed(1)}" y1="${top - 8}" y2="${H}"/><text class="ch-tick${t === 1 ? " is-base" : ""}" x="${x(t).toFixed(1)}" y="${top - 14}" text-anchor="middle">${t}x</text>`).join("");
   const body = list.map((r, i) => {
     const cy = top + i * rowH + rowH / 2;
     const cx = x(r.sp);
@@ -696,7 +705,7 @@ export function speedupLollipopSvg({ rows, width = 720, baseName = "CMake 4.5.1"
       + `<text class="ch-label" x="${labelW}" y="${(cy + 4).toFixed(1)}" text-anchor="end">${escapeHtml(clip(r.label, maxChars))}</text>`
       + `<line class="ch-stem${slow ? " is-slow" : ""}" x1="${xb.toFixed(1)}" x2="${cx.toFixed(1)}" y1="${cy}" y2="${cy}" pathLength="1"/>`
       + `<circle class="ch-dot${slow ? " is-slow" : ""}" cx="${cx.toFixed(1)}" cy="${cy}" r="4.5"/>`
-      + `<text class="ch-val" x="${(cx + 9).toFixed(1)}" y="${(cy + 4).toFixed(1)}">${r.sp.toFixed(2)}×</text>`
+      + `<text class="ch-val" x="${(cx + 9).toFixed(1)}" y="${(cy + 4).toFixed(1)}">${r.sp.toFixed(2)}x</text>`
       + "</g>";
   }).join("");
   const faster = list.filter((r) => r.sp > 1).length;
@@ -734,7 +743,7 @@ export function speedupStripSvg({ rows, width = 720, baseName = "CMake 4.5.1" } 
   const axisY = mid + down * lane + r + 14;
   const H = axisY + 28;
   const xb = x(1);
-  const grid = ticks.map((t) => `<line class="ch-grid${t === 1 ? " is-base" : ""}" x1="${x(t).toFixed(1)}" x2="${x(t).toFixed(1)}" y1="${top - 6}" y2="${axisY}"/><text class="ch-tick${t === 1 ? " is-base" : ""}" x="${x(t).toFixed(1)}" y="${axisY + 20}" text-anchor="middle">${t}×</text>`).join("");
+  const grid = ticks.map((t) => `<line class="ch-grid${t === 1 ? " is-base" : ""}" x1="${x(t).toFixed(1)}" x2="${x(t).toFixed(1)}" y1="${top - 6}" y2="${axisY}"/><text class="ch-tick${t === 1 ? " is-base" : ""}" x="${x(t).toFixed(1)}" y="${axisY + 20}" text-anchor="middle">${t}x</text>`).join("");
   const lo = placed[0];
   const hi = placed[placed.length - 1];
   const body = placed.map((p, i) => {
@@ -745,7 +754,7 @@ export function speedupStripSvg({ rows, width = 720, baseName = "CMake 4.5.1" } 
       + `<circle class="ch-dot is-${g}" cx="${p.cx.toFixed(1)}" cy="${cy}" r="${r}"/>`
       + "</g>";
   }).join("");
-  const callout = (p, anchor) => `<text class="ch-val ch-callout" x="${p.cx.toFixed(1)}" y="${top - 12}" text-anchor="${anchor}">${p.row.sp.toFixed(2)}×</text>`;
+  const callout = (p, anchor) => `<text class="ch-val ch-callout" x="${p.cx.toFixed(1)}" y="${top - 12}" text-anchor="${anchor}">${p.row.sp.toFixed(2)}x</text>`;
   const faster = list.filter((row) => row.sp > 1).length;
   return `<svg class="ch-svg ch-strip" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="list" aria-label="${escapeHtml(`Speedup of every workload against ${baseName} on a log scale. Wefti is faster in ${faster} of ${list.length}, from ${lo.row.sp.toFixed(2)} to ${hi.row.sp.toFixed(2)} times.`)}">`
     + `<line class="ch-axis" x1="${padL}" x2="${W - padR}" y1="${axisY}" y2="${axisY}"/>${grid}`

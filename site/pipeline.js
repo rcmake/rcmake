@@ -10,7 +10,7 @@ export const PIPELINE_MODEL = {
       icon: "i-skip",
       label: "No-op check",
       line: "An unchanged build tree skips every listfile.",
-      facts: [["Reads", "one stamp and token digest per input file"], ["Record", "<code>CMakeFiles/wefti/noop.v1.bin</code>"], ["500 targets", "22.9 ms vs 3,190.3 ms (139.07×)"]],
+      facts: [["Reads", "one stamp and token digest per input file"], ["Record", "<code>CMakeFiles/wefti/noop.v1.bin</code>"], ["500 targets", "22.9 ms vs 3,190.3 ms (139.07x)"]],
       term: [
         '<span class="term-prompt">$ </span>wefti explain --why-rebuilt -B build',
         '<span class="bo-hi">Configure</span>',
@@ -32,7 +32,7 @@ export const PIPELINE_MODEL = {
       icon: "i-lanes",
       label: "Parallel probes and replay",
       line: "Up to 16 compile probes run at once. Directories that did not change replay from the journal.",
-      facts: [["Record", "<code>CMakeFiles/wefti/configure.v1.bin</code>"], ["Large projects", '<span data-metric="leaf-geomean">2.04×</span> faster after a leaf edit'], ["64 directories", "79.7 ms p95 after a leaf edit"]],
+      facts: [["Record", "<code>CMakeFiles/wefti/configure.v1.bin</code>"], ["Large projects", '<span data-metric="leaf-geomean">2.04x</span> faster after a leaf edit'], ["64 directories", "79.7 ms p95 after a leaf edit"]],
       race: { label: "DuckDB, one leaf CMakeLists.txt edited", wefti: 557.86, base: 3081.38, speedup: 5.52 }
     },
     {
@@ -62,7 +62,7 @@ function raceHtml(race) {
   const speed = finite(race.speedup) ? race.speedup : race.base / race.wefti;
   const w = Math.max(0.012, Math.min(1, race.wefti / race.base));
   return `<div class="ed-race" role="img" aria-label="${escapeHtml(`${race.label}. Wefti ${fmtMs(race.wefti)}, CMake 4.5.1 ${fmtMs(race.base)}, ${speed.toFixed(2)} times faster.`)}">`
-    + `<div class="ed-race-head"><span>${escapeHtml(race.label)}</span><strong>${escapeHtml(speed.toFixed(2))}×</strong></div>`
+    + `<div class="ed-race-head"><span>${escapeHtml(race.label)}</span><strong>${escapeHtml(speed.toFixed(2))}x</strong></div>`
     + `<div class="ed-lane is-base"><span class="ed-lane-name">CMake 4.5.1</span><span class="ed-lane-track"><span class="ed-lane-fill" style="--v:1"></span></span><span class="ed-lane-ms">${escapeHtml(fmtMs(race.base))}</span></div>`
     + `<div class="ed-lane is-wefti"><span class="ed-lane-name">Wefti</span><span class="ed-lane-track"><span class="ed-lane-fill" style="--v:${w.toFixed(4)}"></span></span><span class="ed-lane-ms">${escapeHtml(fmtMs(race.wefti))}</span></div>`
     + "</div>";
@@ -96,13 +96,13 @@ function applyData(model, { bench, giants, extra } = {}) {
   set("f0", noop);
   if (finite(noop?.weftiMedianMs) && finite(noop?.cmakeMedianMs) && finite(noop?.speedup)) {
     const ms = new Intl.NumberFormat("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-    setFact("r0", "500 targets", `${ms.format(noop.weftiMedianMs)} ms vs ${ms.format(noop.cmakeMedianMs)} ms (${noop.speedup.toFixed(2)}×)`);
+    setFact("r0", "500 targets", `${ms.format(noop.weftiMedianMs)} ms vs ${ms.format(noop.cmakeMedianMs)} ms (${noop.speedup.toFixed(2)}x)`);
   }
   const duck = Array.isArray(giants?.projects) ? giants.projects.find((p) => String(p?.name || "").toLowerCase() === "duckdb") : null;
   if (duck?.incrementalLeaf) set("replay", { weftiMs: duck.incrementalLeaf.weftiMedianMs, baseMs: duck.incrementalLeaf.cmakeMedianMs, speedup: duck.incrementalLeaf.speedup });
   const geo = giants?.summary?.incrementalLeafSpeedupGeomean;
   if (finite(geo)) {
-    setFact("replay", "Large projects", `<span data-metric="leaf-geomean">${geo.toFixed(2)}×</span> faster after a leaf edit`);
+    setFact("replay", "Large projects", `<span data-metric="leaf-geomean">${geo.toFixed(2)}x</span> faster after a leaf edit`);
   }
   const p95 = bench?.incrementalLeafP95Ms?.value;
   if (finite(p95)) {
@@ -114,7 +114,6 @@ export function initPipeline(root, motion) {
   if (!root || typeof root.querySelector !== "function") return null;
   const bar = root.querySelector("[data-pipe-stages]");
   const detail = root.querySelector("[data-pipe-inspector]");
-  const bird = root.querySelector(".engine-bird");
   if (!bar || !detail) return null;
   const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   const buttons = Array.from(bar.querySelectorAll("[data-stage-btn]"));
@@ -124,21 +123,8 @@ export function initPipeline(root, motion) {
   let cycle = null;
   let userTook = false;
 
-  const placeBird = () => {
+  const updateProgress = () => {
     root.style.setProperty("--done", String(order.indexOf(selected) / Math.max(1, order.length - 1)));
-    const btn = buttons.find((b) => b.dataset.stageBtn === selected);
-    if (!bird || !btn) return;
-    const track = bird.parentElement.getBoundingClientRect();
-    const r = btn.getBoundingClientRect();
-    bird.style.setProperty("--bx", `${Math.round(r.left - track.left + r.width / 2)}px`);
-    bird.style.setProperty("--by", `${Math.round(r.top - track.top)}px`);
-  };
-
-  const hop = () => {
-    if (!bird || reduced) return;
-    bird.classList.remove("is-hop");
-    void bird.offsetWidth;
-    bird.classList.add("is-hop");
   };
 
   const select = (id, animate = true) => {
@@ -152,8 +138,7 @@ export function initPipeline(root, motion) {
       b.classList.toggle("is-passed", order.indexOf(b.dataset.stageBtn) < order.indexOf(id));
       if (on && b.id) detail.setAttribute("aria-labelledby", b.id);
     });
-    placeBird();
-    if (changed) hop();
+    updateProgress();
     if (!animate || !changed || reduced) { detail.innerHTML = renderDetail(PIPELINE_MODEL, id); return; }
     detail.classList.add("is-swapping");
     clearTimeout(timer);
@@ -173,14 +158,12 @@ export function initPipeline(root, motion) {
   initRovingGroup(bar, "[data-stage-btn]", (b) => { take(); select(b.dataset.stageBtn); });
   bar.addEventListener("pointerdown", take);
   root.addEventListener("focusin", take);
-  bird?.addEventListener("click", hop);
   select(selected, false);
-  if (typeof window !== "undefined") window.addEventListener("resize", placeBird, { passive: true });
   if (typeof IntersectionObserver !== "undefined") {
     new IntersectionObserver((entries) => {
       const on = entries.some((e) => e.isIntersecting);
       root.classList.toggle("is-running", on);
-      if (on) { placeBird(); start(); } else stop();
+      if (on) { updateProgress(); start(); } else stop();
     }, { threshold: 0.35 }).observe(root);
   } else {
     root.classList.add("is-running");

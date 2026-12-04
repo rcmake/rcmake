@@ -370,17 +370,8 @@ function init(doc) {
   const outEl = doc.getElementById("wb-out");
   const copy = doc.getElementById("wb-copy");
   if (!groups || !list || !panel || !cmdEl || !flagsEl || !outEl) return;
-  const bird = panel.querySelector(".wb-bird");
-  const reduced = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   let group = "explain";
   let current = GROUPS.explain[0];
-
-  const hop = () => {
-    if (!bird || reduced) return;
-    bird.classList.remove("is-hop");
-    void bird.offsetWidth;
-    bird.classList.add("is-hop");
-  };
 
   const show = (item) => {
     current = item;
@@ -404,7 +395,6 @@ function init(doc) {
     panel.classList.remove("is-typing");
     void panel.offsetWidth;
     panel.classList.add("is-typing");
-    hop();
   };
 
   const setGroup = (id) => {

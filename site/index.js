@@ -53,7 +53,8 @@ function initTerminal(doc) {
   const tabs = doc.getElementById("install-tabs");
   const copyBtn = doc.getElementById("term-copy-btn");
   if (!tabs) return;
-  let active = "install";
+  const initialBtn = tabs.querySelector('[data-term-tab][aria-selected="true"]') || tabs.querySelector("[data-term-tab]");
+  let active = initialBtn?.dataset.termTab || "install";
   initRovingGroup(tabs, "[data-term-tab]", (btn) => {
     active = btn.dataset.termTab;
     tabs.querySelectorAll("[data-term-tab]").forEach((b) => {
@@ -64,8 +65,6 @@ function initTerminal(doc) {
       p.hidden = !on;
       if (on) { p.classList.add("is-fading"); requestAnimationFrame(() => p.classList.remove("is-fading")); }
     });
-    const bird = tabs.parentElement?.querySelector?.(".weaver");
-    if (bird && !prefersReducedMotion()) { bird.classList.remove("is-hop"); void bird.offsetWidth; bird.classList.add("is-hop"); }
   });
   copyBtn?.addEventListener("click", () => {
     const panel = doc.getElementById(`panel-${active}`);
@@ -125,13 +124,13 @@ function initRace(doc, motion) {
         const cmScale = isFaster ? "1" : String(Number(Math.min(1, Math.max(0.02, leafSpeedup)).toFixed(4)));
         const rcScale = isFaster ? String(Number(Math.min(1, Math.max(0.02, 1 / leafSpeedup)).toFixed(4))) : "1";
         const rcCls = isFaster ? "is-wefti" : st === "fail" ? "is-fail" : "is-partial";
-        const spdTxt = leafSpeedup > 1 ? `${formatSpeed(leafSpeedup)}\u00d7 faster across 5 C++ giants` : leafSpeedup < 1 ? `${(1 / leafSpeedup).toFixed(2)}\u00d7 slower across 5 C++ giants` : "1.00\u00d7 across 5 C++ giants";
+        const spdTxt = leafSpeedup > 1 ? `${formatSpeed(leafSpeedup)}x faster (5 large C++ repos)` : leafSpeedup < 1 ? `${(1 / leafSpeedup).toFixed(2)}x slower (5 large C++ repos)` : "1.00x (5 large C++ repos)";
         drawLines(isFaster ? "wefti" : "cmake");
         rcBar.parentElement?.style?.setProperty?.("--race-v", rcScale);
         rcBar.parentElement?.style?.setProperty?.("--race-dur", `${Math.max(160, Math.round(800 / Math.max(0.2, leafSpeedup)))}ms`);
         cmBar.innerHTML = `<div class="bar-track"><div class="bar-fill is-cmake" style="--v:${cmScale};--bar-dur:800ms" data-scale="${cmScale}"></div></div><div class="race-bar-meta"><span class="dim">cmake 4.5.1</span><span class="dim" data-value>full reconfigure</span></div>`;
         rcBar.innerHTML = `<div class="bar-track"><div class="bar-fill ${rcCls}" style="--v:${rcScale};--bar-dur:${Math.max(160, Math.round(800 / Math.max(0.2, leafSpeedup)))}ms" data-scale="${rcScale}" data-test="race-fill-wefti"></div></div><div class="race-bar-meta"><span class="muted">wefti</span><span data-value>${escapeHtml(spdTxt)}</span></div>`;
-        caption.textContent = `Geometric mean leaf-edit reconfigure speedup across five real C++ projects. Synthetic 64-directory p95 is ${formatNumber(val)} ms.`;
+        caption.textContent = `Geometric mean leaf-edit reconfigure speedup across five large C++ repos. Synthetic 64-directory p95 is ${formatNumber(val)} ms.`;
       } else {
         drawLines("wefti");
         cmBar.innerHTML = '<div class="race-bar-meta"><span class="dim">cmake 4.5.1</span><span class="dim">full reconfigure</span></div>';
@@ -144,13 +143,13 @@ function initRace(doc, motion) {
     const cmScale = isFaster ? "1" : String(Number(Math.min(1, Math.max(0.02, val)).toFixed(4)));
     const rcScale = isFaster ? String(Number(Math.min(1, Math.max(0.02, 1 / val)).toFixed(4))) : "1";
     const rcCls = isFaster ? "is-wefti" : st === "fail" ? "is-fail" : "is-partial";
-    const rcLabel = val > 1 ? `${formatSpeed(val)}\u00d7 faster` : val < 1 ? `${(1 / val).toFixed(2)}\u00d7 slower` : "1.00\u00d7";
+    const rcLabel = val > 1 ? `${formatSpeed(val)}x faster (synthetic)` : val < 1 ? `${(1 / val).toFixed(2)}x slower` : "1.00x";
     const cmDur = isFaster ? 800 : Math.max(160, Math.round(800 * val));
     const rcDur = isFaster ? Math.max(160, Math.round(800 / val)) : 800;
     drawLines(isFaster ? "wefti" : "cmake");
     rcBar.parentElement?.style?.setProperty?.("--race-v", rcScale);
     rcBar.parentElement?.style?.setProperty?.("--race-dur", `${rcDur}ms`);
-    cmBar.innerHTML = `<div class="bar-track"><div class="bar-fill is-cmake" style="--v:${cmScale};--bar-dur:${cmDur}ms" data-scale="${cmScale}"></div></div><div class="race-bar-meta"><span class="dim">cmake 4.5.1</span><span class="dim" data-value>1.00\u00d7</span></div>`;
+    cmBar.innerHTML = `<div class="bar-track"><div class="bar-fill is-cmake" style="--v:${cmScale};--bar-dur:${cmDur}ms" data-scale="${cmScale}"></div></div><div class="race-bar-meta"><span class="dim">cmake 4.5.1</span><span class="dim" data-value>1.00x</span></div>`;
     rcBar.innerHTML = `<div class="bar-track"><div class="bar-fill ${rcCls}" style="--v:${rcScale};--bar-dur:${rcDur}ms" data-scale="${rcScale}" data-test="race-fill-wefti"></div></div><div class="race-bar-meta"><span class="muted">wefti</span><span data-value>${escapeHtml(rcLabel)}</span></div>`;
     caption.textContent = cfg.caption || m?.baseline || "";
   };
@@ -208,7 +207,7 @@ function renderGiantsTable(giants) {
   if (!giants.projects.some((p) => normalizeStatus(p?.status) !== "pending")) return "";
   const fmtRatio = (v) => {
     if (!formatSpeed(v)) return "-";
-    return v < 1 ? `${(1 / v).toFixed(2)}\u00d7 slower` : `${formatSpeed(v)}\u00d7`;
+    return v < 1 ? `${(1 / v).toFixed(2)}x slower` : `${formatSpeed(v)}x`;
   };
   const fmtRss = (p) => {
     const rc = [p?.cold?.weftiPeakRssMiB, p?.warmProbe?.weftiPeakRssMiB, p?.incrementalLeaf?.weftiPeakRssMiB].filter(isMeasured);
@@ -240,7 +239,7 @@ function speedViews(giants, extra) {
   const nr = noopChartRows(extra);
   if (nr.length) {
     const best = Math.max(...nr.map((r) => r.speedup || r.baseMs / r.weftiMs));
-    views.push({ id: "noop", label: "No-op", rows: nr, metric: "time", note: `Up to <strong>${escapeHtml(formatSpeed(best))}×</strong> on a repeat configure`, svg: (w) => pairedBarsSvg({ rows: nr, width: w, label: "Repeat configure of an unchanged tree" }) });
+    views.push({ id: "noop", label: "No-op", rows: nr, metric: "time", note: `Up to <strong>${escapeHtml(formatSpeed(best))}x</strong> on a repeat configure`, svg: (w) => pairedBarsSvg({ rows: nr, width: w, label: "Repeat configure of an unchanged tree" }) });
   }
   giant("peakRss");
   return views;
@@ -287,7 +286,7 @@ function renderStrip(doc, extra, giants) {
   const speeds = rows.map((r) => (isMeasured(r.speedup) && r.speedup > 0 ? r.speedup : r.baseMs / r.weftiMs));
   const faster = speeds.filter((v) => v > 1).length;
   const groups = Object.entries(WORKLOAD_GROUP_LABELS).filter(([id]) => rows.some((r) => r.group === id)).map(([id, label]) => ({ kind: `g-${id}`, label }));
-  el.innerHTML = `<div class="chart" data-chart-root data-test="speed-strip-chart"><div class="chart-head"><h3 class="strip-title">Faster in ${faster} of ${rows.length} workloads</h3><p class="chart-note">${escapeHtml(formatSpeed(Math.min(...speeds)))}× to <strong>${escapeHtml(formatSpeed(Math.max(...speeds)))}×</strong></p></div>${chartLegendHtml(groups)}<div class="chart-canvas" data-chart-canvas></div><div class="ch-tip" data-chart-tip hidden></div></div>`;
+  el.innerHTML = `<div class="chart" data-chart-root data-test="speed-strip-chart"><div class="chart-head"><h3 class="strip-title">Faster in ${faster} of ${rows.length} workloads</h3><p class="chart-note">${escapeHtml(formatSpeed(Math.min(...speeds)))}x to <strong>${escapeHtml(formatSpeed(Math.max(...speeds)))}x</strong></p></div>${chartLegendHtml(groups)}<div class="chart-canvas" data-chart-canvas></div><div class="ch-tip" data-chart-tip hidden></div></div>`;
   unhide(el);
   mountChart(el.querySelector("[data-chart-root]"), (w) => speedupStripSvg({ rows, width: w }), { reduced: prefersReducedMotion() });
 }
@@ -429,26 +428,12 @@ function initFaq(doc) {
   });
 }
 
-function initHeroDepth(doc) {
-  const glow = doc.querySelector(".hero-glow");
-  if (!glow || typeof window === "undefined" || prefersReducedMotion()) return;
-  let queued = false;
-  const apply = () => {
-    queued = false;
-    const y = Math.min(window.scrollY, 900);
-    glow.style.transform = `translate3d(0, ${(y * 0.18).toFixed(1)}px, 0)`;
-    glow.style.opacity = String(Math.max(0, 1 - y / 900));
-  };
-  window.addEventListener("scroll", () => { if (!queued) { queued = true; requestAnimationFrame(apply); } }, { passive: true });
-}
-
 async function init() {
   const motion = createMotionController(document);
   initTerminal(document);
   const race = initRace(document, motion);
   initCompare(document);
   initFaq(document);
-  initHeroDepth(document);
   const pipeline = initPipeline(document.getElementById("pipeline-widget"), motion);
 
   const [waffles, gauges, speed, errEl] = ["waffle-panel", "gauge-grid", "speed-panel", "home-load-error"].map((id) => document.getElementById(id));
@@ -462,7 +447,7 @@ async function init() {
   } catch (err) {
     hydrating.forEach((el) => el.classList.remove("is-hydrating"));
     console.error("Failed to load data/latest.json:", err);
-    if (errEl) { errEl.textContent = "Could not load data/latest.json. Serve the site over HTTP."; errEl.hidden = false; }
+    if (errEl) { errEl.textContent = "Could not load data/latest.json (mode switching requires HTTP)."; errEl.hidden = false; }
     return;
   }
 

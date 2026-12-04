@@ -1,6 +1,6 @@
 /* wefti shared site helpers. Plain ES module, importable in Node. MIT OR Apache-2.0. */
 
-import { countUpScan, initWeaverMotion, initWeaverReact } from "./motion.js";
+import { countUpScan } from "./motion.js";
 
 const STATUSES = ["pass", "partial", "fail", "pending"];
 const ICON_BY_STATUS = { pass: "i-check", partial: "i-differs", fail: "i-cross", pending: "i-unmeasured" };
@@ -380,9 +380,9 @@ function formatSpeedSummary(metric) {
   const v = metric?.value;
   if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return null;
   if (metric.unit === "x") {
-    if (v > 1) return `${v.toFixed(2)}\u00d7 faster`;
-    if (v < 1) return `${(1 / v).toFixed(2)}\u00d7 slower`;
-    return "1.00\u00d7";
+    if (v > 1) return `${v.toFixed(2)}x faster`;
+    if (v < 1) return `${(1 / v).toFixed(2)}x slower`;
+    return "1.00x";
   }
   return `${v.toFixed(2)}${metric.unit ? ` ${metric.unit}` : ""}`;
 }
@@ -511,13 +511,6 @@ export function initTabsets(doc = typeof document !== "undefined" ? document : n
         if (p) p.classList.toggle("is-active", on);
       });
       if (focus) tab.focus();
-      const scope = list.closest("section");
-      const bird = scope?.querySelector?.(".weaver");
-      if (bird && !(typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches)) {
-        bird.classList.remove("is-hop");
-        void bird.offsetWidth;
-        bird.classList.add("is-hop");
-      }
     };
     initRovingGroup(list, "[data-tab]", (t) => pick(t));
     list.classList.add("tabs-ready");
@@ -537,7 +530,5 @@ if (typeof document !== "undefined") {
   initReveal(document);
   initSegPills(document);
   countUpScan(document);
-  initWeaverMotion(document);
-  initWeaverReact(document);
   initTabsets(document);
 }

@@ -262,7 +262,7 @@ function maxProjectRss(project, key) {
 
 function formatRatioLabel(speedup) {
   if (!formatSpeed(speedup)) return null;
-  return speedup < 1 ? `${(1 / speedup).toFixed(2)}\u00d7 slower` : `${formatSpeed(speedup)}\u00d7`;
+  return speedup < 1 ? `${(1 / speedup).toFixed(2)}x slower` : `${formatSpeed(speedup)}x`;
 }
 
 function formatGiantsPhaseHtml(phase, extra = null) {

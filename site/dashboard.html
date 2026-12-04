@@ -31,9 +31,6 @@
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
   <link rel="stylesheet" href="./styles.css">
   <script type="application/ld+json">
     {
@@ -291,7 +288,7 @@
                   <tr id="projects"><th scope="row">Large C++ projects</th><td>10 / 10 passed strict L1 configure parity and L2 Ninja dry-run parity. duckdb, opencv, vtk, qtbase, llvm-project, pytorch, kcoreaddons, boost, rclcpp, blender.</td></tr>
                   <tr id="vcpkg"><th scope="row">vcpkg</th><td>64 / 64 shards and 2,621 ports inspected. 1,516 / 1,516 ports with an observed CMake configure matched (100.00%, 0 mismatches). wefti completed 1,819 installs. CMake completed 1,810. Of the other ports, 435 installed without an observed CMake configure, and 670 failed with CMake before configure.</td></tr>
                   <tr id="holdout"><th scope="row">Sealed holdout</th><td>72 / 75 eligible repositories out of 240 sealed repositories configured cleanly (96.0%). 51 / 74 had strict L1 parity (68.92%, up from 64.86% in v0.3.0).</td></tr>
-                  <tr id="speed"><th scope="row">Benchmarks</th><td>40 / 40 measured workloads ran faster (1.00x to 139.07x). Large-project geometric means were 1.47x cold, 2.61x with a warm probe cache, and 2.04x after a leaf edit.</td></tr>
+                  <tr id="speed"><th scope="row">Benchmarks</th><td>39 / 40 measured workloads ran faster and 1 tied on Protobuf cold (1.00x to 139.07x). Large-project geometric means were 1.47x cold, 2.61x with a warm probe cache, and 2.04x after a leaf edit.</td></tr>
                   <tr id="gates"><th scope="row">Soundness and fuzzing</th><td>14,000,000 seeded fuzz inputs across 14 formats, 0 failures. 1,000 / 1,000 differential fuzz cases, 0 mismatches and 0 oracle errors. 16 / 16 probe cache checks, 20 / 20 mutation replay checks, and 1 / 1 determinism check.</td></tr>
                   <tr><th scope="row">Platform and tool checks</th><td>6 / 6 WebAssembly and WASI checks, 2 / 2 Conan scenarios, 6 / 6 CI and corpus smoke jobs, and 0 differences on the silent PATH swap.</td></tr>
                 </tbody>
@@ -329,7 +326,7 @@
       <h3>Sealed holdout</h3>
       <p id="holdout-scope">The holdout contains 240 repositories that developers did not inspect. 74 qualified for strict L1 parity and 166 were outside that comparison. Of the 74 eligible repositories, 51 passed (68.92%) and 23 had differences.</p>
       <h3>Benchmarks</h3>
-      <p>Wefti was faster in 40 / 40 workloads, from 1.00x to 139.07x. The <a href="./benchmarks.html">benchmark report</a> lists each workload and the separate peer results.</p>
+      <p>Wefti was faster in 39 / 40 workloads and tied on Protobuf cold, from 1.00x to 139.07x. The <a href="./benchmarks.html">benchmark report</a> lists each workload and the separate peer results.</p>
       <h3>Fuzz and WebAssembly checks</h3>
       <p>14,000,000 seeded random inputs produced 0 failures. 6 / 6 WebAssembly and WASI (WebAssembly System Interface) checks passed.</p>
     </section>

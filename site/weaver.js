@@ -67,7 +67,7 @@ function mountGiants(root, giants, reduced, extra) {
   const nr = noopChartRows(extra);
   if (nr.length) {
     const best = Math.max(...nr.map((r) => r.speedup || r.baseMs / r.weftiMs));
-    views.push({ id: "noop", label: "No-op", note: () => `Up to <strong>${escapeHtml(formatSpeed(best))}×</strong> on a repeat configure`, svg: (w) => pairedBarsSvg({ rows: nr, width: w, label: "Repeat configure of an unchanged tree" }) });
+    views.push({ id: "noop", label: "No-op", note: () => `Up to <strong>${escapeHtml(formatSpeed(best))}x</strong> on a repeat configure`, svg: (w) => pairedBarsSvg({ rows: nr, width: w, label: "Repeat configure of an unchanged tree" }) });
   }
   giant("peakRss");
   if (!views.length) return false;
@@ -89,7 +89,7 @@ function mountWorkloads(root, extra, giants, reduced) {
   const groups = WORKLOAD_GROUPS.filter((g) => g.id === "all" || all.some((r) => r.group === g.id));
   root.innerHTML = chartShell({
     seg: segHtml("Workload group", "data-chart-group", groups, group),
-    legend: [{ kind: "baseline", label: "CMake 4.5.1 at 1×" }, { kind: "dot", label: "Wefti speedup" }]
+    legend: [{ kind: "baseline", label: "CMake 4.5.1 at 1x" }, { kind: "dot", label: "Wefti speedup" }]
   });
   const rows = () => (group === "all" ? all : all.filter((r) => r.group === group));
   const syncNote = () => {
