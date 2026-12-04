@@ -187,6 +187,10 @@ pub struct Services {
     pub step_budget: Option<u64>,
     /// `find_package()` records for native diagnostics. Compatibility personas keep `Off`.
     pub find_trace: crate::FindTraceLevel,
+    /// True when invoked through the native `wefti` persona (never in `cmake`
+    /// compatibility or oracle mode). Enables opt-in native conveniences such as
+    /// provisioning the built-in Ninja shim when `ninja` is not on `PATH`.
+    pub native_persona: bool,
     /// Record per-language compiler identification proofs for native drift tracking.
     /// Compatibility personas keep this `false` so build trees match CMake exactly.
     pub track_compiler_identifications: bool,

@@ -781,6 +781,8 @@ impl<'a> ConfigureSession<'a> {
         let services = Services {
             speed,
             find_trace: find_hints::level(&self.opts, self.host.as_ref()),
+            native_persona: self.opts.persona == Persona::Native
+                && !crate::persona::oracle_mode(host),
             track_compiler_identifications: self.drift.is_enabled(),
             ..Services::default()
         };
