@@ -53,6 +53,14 @@ pub trait ExpandEnv {
             .map(|value| std::borrow::Cow::Owned(value.into()))
     }
 
+    /// Return whether this expansion records normal variable values.
+    fn observes_variables(&self) -> bool {
+        false
+    }
+
+    /// Record the value read for a normal reference at an input byte range.
+    fn observe_variable(&mut self, _range: std::ops::Range<usize>, _value: Option<&[u8]>) {}
+
     /// Look up a cache variable directly (`$CACHE{...}`).
     fn cache_var(&mut self, name: &[u8]) -> Option<BString>;
 

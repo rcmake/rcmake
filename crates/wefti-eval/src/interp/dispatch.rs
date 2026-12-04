@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::{ops::Range, path::Path, sync::Arc};
 
 use wefti_base::suggest::{Threshold, closest};
 use wefti_base::{BString, fold_command_name, truth};
@@ -22,7 +22,97 @@ use crate::{
 };
 
 /// Expansion environment of a command call and the argument bytes already expanded.
-struct CommandExpansion<'a>(&'a mut Interp, usize);
+struct CommandExpansion<'a>(&'a mut Interp, usize, Option<InlayArgument>);
+
+struct InlayArgument {
+    file: Arc<[u8]>,
+    source: Arc<[u8]>,
+    start: usize,
+    offsets: Vec<(usize, usize)>,
+}
+
+impl InlayArgument {
+    fn new(interp: &Interp, arg: &Argument) -> Option<Self> {
+        if interp.inlay_facts.is_none() || interp.trace_expanding || !arg.text.contains(&b'$') {
+            return None;
+        }
+        let file = &interp.bt.top()?.file;
+        let source = interp.sources.get(interp.sources.latest_file(file)?)?;
+        let quoted = arg.kind == ArgKind::Quoted;
+        let start = arg.span.start + usize::from(quoted);
+        let end = arg.span.end.checked_sub(usize::from(quoted))?;
+        let mut raw = source.text.get(start..end)?;
+        let mut offsets = Vec::new();
+        if raw != arg.text.as_slice() {
+            // Map lexer bytes back to raw bytes. A quoted continuation removes both
+            // the backslash and the newline. An escaped backslash consumes a pair.
+            let mut escaped = false;
+            let mut expected = arg.text.iter();
+            while !raw.is_empty() {
+                let offset = end - raw.len();
+                let (byte, len) = match raw {
+                    [b'\r', b'\n', ..] => (b'\n', 2),
+                    [byte, ..] => (*byte, 1),
+                    [] => break,
+                };
+                raw = raw.get(len..)?;
+                if quoted && !escaped && byte == b'\\' {
+                    if let Some(rest) = raw
+                        .strip_prefix(b"\r\n")
+                        .or_else(|| raw.strip_prefix(b"\n"))
+                    {
+                        raw = rest;
+                        continue;
+                    }
+                    escaped = true;
+                } else {
+                    escaped = false;
+                }
+                if expected.next() != Some(&byte) || offsets.len() == 65_536 {
+                    return None;
+                }
+                offsets.push((offset, offset + len));
+            }
+            if expected.next().is_some() {
+                return None;
+            }
+        }
+        Some(Self {
+            file: Arc::clone(file),
+            source: Arc::clone(&source.text),
+            start,
+            offsets,
+        })
+    }
+
+    fn raw_span(&self, span: Range<usize>) -> Option<Range<usize>> {
+        if self.offsets.is_empty() {
+            return Some(self.start + span.start..self.start + span.end);
+        }
+        Some(self.offsets.get(span.start)?.0..self.offsets.get(span.end.checked_sub(1)?)?.1)
+    }
+}
+
+#[derive(Default)]
+struct PolicyAnchor {
+    consumed: usize,
+    expects_version: bool,
+    anchor: Option<usize>,
+}
+
+impl PolicyAnchor {
+    fn advance(&mut self, expanded: &[ExpandedArg], raw_end: usize) {
+        for arg in expanded.iter().skip(self.consumed) {
+            if self.expects_version {
+                self.anchor = Some(raw_end);
+                self.expects_version = false;
+            } else {
+                self.expects_version = arg.value == b"VERSION";
+            }
+        }
+        self.consumed = expanded.len();
+    }
+}
 
 impl ExpandEnv for CommandExpansion<'_> {
     fn var(&mut self, name: &[u8]) -> Option<BString> {
@@ -30,6 +120,25 @@ impl ExpandEnv for CommandExpansion<'_> {
         let value = self.0.var(name);
         self.0.warn_deprecated_variable(name);
         value
+    }
+
+    fn observes_variables(&self) -> bool {
+        self.2.is_some()
+    }
+
+    fn observe_variable(&mut self, range: Range<usize>, value: Option<&[u8]>) {
+        if let Some(arg) = &self.2
+            && let Some(facts) = self.0.inlay_facts.as_deref_mut()
+            && let Some(span) = arg.raw_span(range)
+        {
+            facts.observe(
+                Arc::clone(&arg.file),
+                Arc::clone(&arg.source),
+                span.clone(),
+                span.end,
+                value.map(crate::services::InlayValue::variable),
+            );
+        }
     }
 
     fn cache_var(&mut self, name: &[u8]) -> Option<BString> {
@@ -471,6 +580,15 @@ impl Interp {
         args: &[Argument],
         out: &mut Vec<ExpandedArg>,
     ) -> Result<(), CmdError> {
+        self.expand_with_policy_anchor(args, out, None)
+    }
+
+    fn expand_with_policy_anchor(
+        &mut self,
+        args: &[Argument],
+        out: &mut Vec<ExpandedArg>,
+        mut policy: Option<&mut PolicyAnchor>,
+    ) -> Result<(), CmdError> {
         out.clear();
         // Condition and loop arguments, such as `if(${${name}})`, come here
         // without `exec_command`, so record dynamic references here.
@@ -481,7 +599,12 @@ impl Interp {
         let mut failed = false;
         let mut budget = self.argument_budget();
         let max_literal = wefti_base::Limits::default().max_value_bytes;
+        let mut raw_end = 0;
         for arg in args {
+            if let Some(policy) = policy.as_deref_mut() {
+                policy.advance(out, raw_end);
+                raw_end = arg.span.end;
+            }
             let text = arg.text.as_slice();
             if arg.kind == ArgKind::Bracket {
                 if let Err(e) = budget.take(text.len()) {
@@ -516,9 +639,10 @@ impl Interp {
                 continue;
             }
             let before = out.len();
+            let inlay = InlayArgument::new(self, arg);
             match expand(
                 core::slice::from_ref(arg),
-                &mut CommandExpansion(self, budget.used_bytes),
+                &mut CommandExpansion(self, budget.used_bytes, inlay),
                 out,
             ) {
                 Ok(()) => {
@@ -537,6 +661,9 @@ impl Interp {
                     failed = true;
                 }
             }
+        }
+        if let Some(policy) = policy {
+            policy.advance(out, raw_end);
         }
         if failed {
             Err(CmdError::Reported)
@@ -559,7 +686,7 @@ impl Interp {
         args: &[ExpandedArg],
     ) -> Result<bool, CondError> {
         self.observe_replay_condition(args);
-        (self.frontend.cond)(args, &mut CommandExpansion(self, 0))
+        (self.frontend.cond)(args, &mut CommandExpansion(self, 0, None))
     }
 
     /// `ExpandVariablesInStringImpl` error text for an argument of the command on top of
@@ -646,7 +773,9 @@ impl Interp {
             return self.invoke(lower, command, &[]);
         }
         let mut args = self.take_arg_buf(cmd.args.len());
-        if let Err(err) = self.expand_into_buf(&cmd.args, &mut args) {
+        let mut policy = (self.inlay_facts.is_some() && lower == b"cmake_minimum_required")
+            .then(PolicyAnchor::default);
+        if let Err(err) = self.expand_with_policy_anchor(&cmd.args, &mut args, policy.as_mut()) {
             self.recycle_arg_buf(args);
             return Err(err);
         }
@@ -668,7 +797,15 @@ impl Interp {
             self.recycle_arg_buf(args);
             return Err(CmdError::Reported);
         }
-        let result = self.invoke_observed(lower, command, &args);
+        let result = if let Some(policy) = policy {
+            let saved = self.policy_inlay_anchor;
+            self.policy_inlay_anchor = policy.anchor;
+            let result = self.invoke_observed(lower, command, &args);
+            self.policy_inlay_anchor = saved;
+            result
+        } else {
+            self.invoke_observed(lower, command, &args)
+        };
         self.recycle_arg_buf(args);
         result
     }

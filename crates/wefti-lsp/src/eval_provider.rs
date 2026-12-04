@@ -5,6 +5,7 @@
 mod adapters;
 mod branches;
 mod disk;
+mod inlay;
 mod presentation;
 mod queries;
 
@@ -607,6 +608,7 @@ impl SnapshotProvider {
         let mut services = configured.services.clone();
         services.collect_annotations = true;
         services.track_branches = true;
+        services.track_inlay_facts = true;
         if matches!(services.provenance, wefti_api::LedgerLevel::Off) {
             services.provenance = wefti_api::LedgerLevel::Full { per_name_cap: 16 };
         }

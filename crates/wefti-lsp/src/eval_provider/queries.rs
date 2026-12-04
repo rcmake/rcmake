@@ -1,10 +1,10 @@
 use std::{
-    cell::RefCell,
+    cell::{OnceCell, RefCell},
     collections::{BTreeMap, BTreeSet},
     ops::Range,
 };
 
-use wefti_api::{CompletionKind, ExecutedSymbol, SourceLocation, WorkspaceIndex};
+use wefti_api::{CompletionKind, ExecutedSymbol, SourceLocation, TargetDefinition, WorkspaceIndex};
 use wefti_base::{BString, list};
 use wefti_diag::{SourceId, source::SourceKind};
 use wefti_genex::{ConfigId, EvalContext, GenexHost, UsageTraversal};
@@ -13,16 +13,22 @@ use wefti_host::{
     path::{from_native_cmake, to_native},
 };
 use wefti_json::Value;
-use wefti_model::{DirId, TargetOrigin};
+use wefti_language_tools::explain::{PackageOutcome, PackageTraceSummary};
+use wefti_model::{DirId, Target, TargetOrigin};
 use wefti_resolve::usage::{ObjectPaths, UsageResolver};
 use wefti_syntax::{ArgKind, Argument, CommandInvocation};
 
 use crate::{
     LinkTarget, LinkTargets, PackageHints, Position, PositionEncoding, SemanticContext,
-    SemanticDefinition, SemanticLocation, SemanticResult,
+    SemanticDefinition, SemanticDocument, SemanticLocation, SemanticResult,
+    SemanticTargetDeclaration,
     analysis::Document,
     catalog::escape_markdown,
     expression::{self, Kind as ExprKind},
+    features::{
+        definition::{file_identity, package_file, package_trace},
+        lens,
+    },
     json::{object, uint},
     lexical,
     position::Lines,
@@ -43,6 +49,7 @@ const MAX_HINT_DIRECTORIES: usize = 256;
 const MAX_HOVER_BYTES: usize = 8192;
 
 type HoverText = (String, Option<i64>);
+type TargetSites<'a> = Box<dyn Iterator<Item = (usize, DirId, &'a TargetDefinition)> + 'a>;
 
 impl EvalSemanticProvider {
     /// Get a Markdown hover and the version of the buffer that supplied it.
@@ -236,19 +243,128 @@ impl EvalSemanticProvider {
         }
         if let Some((kind, name)) = query.subject() {
             let mut origins = BTreeSet::new();
+            let trace = OnceCell::new();
             for binding in query.bindings(kind, name) {
                 if let Some(site) = binding.origin()
                     && origins.insert(site)
                     && let Some(location) = query.location(site)
                 {
                     push_location(&mut locations, location);
-                    if locations.len() == MAX_DEFINITIONS {
-                        break;
+                }
+                if let Binding::Target(definition) = binding
+                    && let Some(target) = query.snapshot.result.model.target(definition.id)
+                    && target.is_imported()
+                {
+                    let facts = &query.snapshot.result.facts;
+                    if let Some(real) = facts.target_sites.get(&definition.id)
+                        && origins.insert(real)
+                        && let Some(location) = query.location(real)
+                    {
+                        push_location(&mut locations, location);
                     }
+                    if locations.len() < MAX_DEFINITIONS
+                        && let Some(trace) = trace.get_or_init(|| query.package_trace())
+                        && let Some(config) = query.imported_config(trace, target)
+                        && let Some(config) = package_file(query.host, &to_native(config))
+                        && !locations.iter().any(|location| {
+                            uri::path(&location.uri)
+                                .is_some_and(|path| file_identity(query.host, &path) == config)
+                        })
+                        && let Some(uri) = query.file_uri(&from_native_cmake(&config))
+                    {
+                        push_location(
+                            &mut locations,
+                            SemanticLocation {
+                                uri,
+                                start: Position::default(),
+                                end: Position::default(),
+                            },
+                        );
+                    }
+                }
+                if locations.len() >= MAX_DEFINITIONS {
+                    locations.truncate(MAX_DEFINITIONS);
+                    break;
                 }
             }
         }
         locations
+    }
+
+    pub(super) fn evaluated_declarations(
+        &self,
+        document: &SemanticDocument<'_>,
+    ) -> Option<SemanticResult<Vec<SemanticTargetDeclaration>>> {
+        self.query_target_sites(document, |query, sites| {
+            let mut declarations = BTreeMap::new();
+            for (offset, _, target) in sites {
+                declarations
+                    .entry(offset)
+                    .and_modify(|value| *value = None)
+                    .or_insert(Some(target));
+            }
+            declarations
+                .into_iter()
+                .filter_map(|(offset, target)| {
+                    Some(SemanticTargetDeclaration {
+                        offset,
+                        name: std::str::from_utf8(&target?.name).ok()?.to_owned(),
+                    })
+                })
+                .take(lens::MAX_LENSES.min(query.doc.commands.len()))
+                .collect()
+        })
+    }
+
+    pub(super) fn evaluated_target_explanation(
+        &self,
+        document: &SemanticDocument<'_>,
+        declaration: &SemanticTargetDeclaration,
+    ) -> Option<SemanticResult<String>> {
+        let result = self.query_target_sites(document, |query, sites| {
+            let mut matches = sites.filter(|(offset, _, target)| {
+                *offset == declaration.offset && target.name == declaration.name.as_bytes()
+            });
+            let (_, dir, target) = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            Some(Binding::Target(target).target_hover(&query.snapshot.result, true, dir))
+        })?;
+        Some(SemanticResult {
+            uri: result.uri,
+            version: result.version,
+            value: result.value?,
+        })
+    }
+
+    fn query_target_sites<T>(
+        &self,
+        document: &SemanticDocument<'_>,
+        f: impl FnOnce(&Query<'_>, TargetSites<'_>) -> T,
+    ) -> Option<SemanticResult<T>> {
+        let context = SemanticContext {
+            uri: document.uri,
+            text: document.text,
+            version: document.version,
+            encoding: document.encoding,
+            offset: 0,
+            position: Position::default(),
+        };
+        self.snapshots
+            .query(|snapshot, buffers| {
+                let query = Query::new(self.host(), snapshot, buffers, &context)?;
+                if !query.fresh || query.index.is_provisional() {
+                    return None;
+                }
+                let sites: TargetSites<'_> = query.target_sites();
+                Some(SemanticResult {
+                    uri: document.uri.to_owned(),
+                    version: document.version,
+                    value: f(&query, sites),
+                })
+            })?
+            .current(&self.snapshots)?
     }
 
     /// Get evaluated LSP completion items for the cursor's syntactic context.
@@ -511,6 +627,129 @@ impl<'a> Query<'a> {
             fresh: same_buffer && snapshot.fresh(buffers),
             checked_sources: RefCell::default(),
         })
+    }
+
+    fn target_sites(&self) -> TargetSites<'_> {
+        let facts = &self.snapshot.result.facts;
+        let model = &self.snapshot.result.model;
+        let mut commands = BTreeMap::<u32, Vec<_>>::new();
+        for command in self
+            .doc
+            .commands
+            .iter()
+            .filter(|command| lens::is_target(command))
+        {
+            commands.entry(command.line).or_default().push(command);
+        }
+        let targets = facts.target_sites.iter().filter_map(|(&id, site)| {
+            let target = model.target(id)?;
+            Some((site, target.dir, target.name.as_slice()))
+        });
+        let aliases = facts
+            .aliases
+            .iter()
+            .map(|alias| (&alias.location, alias.dir, alias.name.as_slice()));
+        Box::new(targets.chain(aliases).filter_map(move |(site, dir, name)| {
+            if !self.spellings.contains(&site.path) || !self.source_matches(site) {
+                return None;
+            }
+            let commands = commands.get(&site.line)?;
+            let command = if let Some(range) = site.range {
+                commands
+                    .iter()
+                    .find(|cmd| cmd.span.contains(&(range.start as usize)))?
+            } else if let [command] = commands.as_slice() {
+                command
+            } else {
+                return None;
+            };
+            let argument = command.args.first()?;
+            if self.doc.is_unfinished(command)
+                || (argument.text != name && !argument.text.contains(&b'$'))
+            {
+                return None;
+            }
+            let target = self.index.lookup_target(dir, name)?;
+            Some((command.span.start, dir, target))
+        }))
+    }
+
+    fn package_trace(&self) -> Option<PackageTraceSummary> {
+        let root = self.snapshot.result.model.dir(DirId::ROOT);
+        package_trace(
+            self.host,
+            &to_native(&root.binary_dir),
+            &to_native(&root.source_dir),
+        )
+    }
+
+    fn imported_config<'b>(
+        &self,
+        trace: &'b PackageTraceSummary,
+        target: &Target,
+    ) -> Option<&'b [u8]> {
+        if trace.omitted_calls != 0 {
+            return None;
+        }
+        let identity = |file: &[u8]| file_identity(self.host, &to_native(file));
+        let frames: Vec<_> = target.backtrace.frames().collect();
+        let site = frames
+            .iter()
+            .find(|frame| {
+                frame
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(b"find_package"))
+            })
+            .map(|frame| {
+                let path = to_native(&frame.file);
+                let name = self.buffers.at(self.host, &path).and_then(|buffer| {
+                    let mut commands = buffer.document.commands.iter().filter(|command| {
+                        command.line == frame.line && command.lower == b"find_package"
+                    });
+                    let argument = commands.next()?.args.first()?;
+                    (commands.next().is_none()
+                        && !argument.text.contains(&b'$')
+                        && !argument.text.contains(&b'\\'))
+                    .then_some(argument.text.as_slice())
+                });
+                (identity(&frame.file), u64::from(frame.line), name)
+            });
+        let stack: BTreeSet<_> = frames.iter().map(|frame| identity(&frame.file)).collect();
+        let mut at_site = BTreeMap::new();
+        let mut on_stack = BTreeMap::new();
+        for call in &trace.calls {
+            if call.outcome != PackageOutcome::Found {
+                continue;
+            }
+            let Some(config) = &call.config_file else {
+                continue;
+            };
+            if !to_native(config).is_absolute() {
+                continue;
+            }
+            if let Some((file, line, name)) = &site
+                && (!call
+                    .call_site
+                    .as_ref()
+                    .is_some_and(|call| call.line == *line && identity(&call.file) == *file)
+                    || name.is_some_and(|name| call.name != name))
+            {
+                continue;
+            }
+            let path = identity(config);
+            if stack.contains(&path) {
+                on_stack.insert(path.clone(), config.as_slice());
+            }
+            at_site.insert(path, config.as_slice());
+        }
+        if on_stack.len() == 1 {
+            on_stack.into_values().next()
+        } else if on_stack.is_empty() && site.is_some() && at_site.len() == 1 {
+            at_site.into_values().next()
+        } else {
+            None
+        }
     }
 
     /// List the targets that are visible in the directories that read this file.

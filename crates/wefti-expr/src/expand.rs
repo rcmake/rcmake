@@ -53,7 +53,7 @@ fn expand_into(
             && let Some(name) = simple_var_name(&arg.text)
             && let Some(remaining) = max_value.checked_sub(name.len())
         {
-            if let Some(value) = env.var_ref(name) {
+            if let Some(value) = normal_value(env, name, 0..arg.text.len()) {
                 if value.len() > remaining {
                     return Err(ExpandError::resource_limit(
                         "Variable expansion exceeded the value size limit.",
@@ -118,7 +118,7 @@ fn try_expand_simple_var(
     let name = simple_var_name(src)?;
     let max = Limits::default().max_value_bytes;
     let remaining = max.checked_sub(name.len())?;
-    let value = if let Some(value) = env.var_ref(name) {
+    let value = if let Some(value) = normal_value(env, name, 0..src.len()) {
         if value.len() > remaining {
             return Some(Err(ExpandError::resource_limit(
                 "Variable expansion exceeded the value size limit.",
@@ -130,6 +130,19 @@ fn try_expand_simple_var(
         BString::default()
     };
     Some(Ok(value))
+}
+
+fn normal_value<'a>(
+    env: &'a mut dyn ExpandEnv,
+    name: &[u8],
+    range: std::ops::Range<usize>,
+) -> Option<std::borrow::Cow<'a, [u8]>> {
+    if !env.observes_variables() {
+        return env.var_ref(name);
+    }
+    let value = env.var_ref(name).map(std::borrow::Cow::into_owned);
+    env.observe_variable(range, value.as_deref());
+    value.map(std::borrow::Cow::Owned)
 }
 
 /// Expand variables and escape sequences in a byte string. Keep list separators.
@@ -177,6 +190,7 @@ pub(crate) fn expand(
         source: src,
         remaining: src,
         line,
+        observe: matches!(mode, Mode::ListfileArgument) && env.observes_variables(),
         env,
         mode,
         remaining_bytes: max_bytes,
@@ -191,6 +205,7 @@ struct Scanner<'a, 'env> {
     env: &'env mut dyn ExpandEnv,
     mode: Mode,
     remaining_bytes: usize,
+    observe: bool,
 }
 
 impl<'a> Scanner<'a, '_> {
@@ -246,13 +261,16 @@ impl<'a> Scanner<'a, '_> {
                 b'@' if matches!(self.mode, Mode::Template { .. }) => {
                     if let Some((name, rest)) = delimited_name(rest, b'@') {
                         self.remaining = rest;
-                        self.append_lookup(&mut output, Reference::Normal, name, self.line)?;
+                        self.append_lookup(&mut output, Reference::Normal, name, self.line, None)?;
                     } else {
                         self.literal(&mut output, byte, reference.is_some())?;
                     }
                 }
                 b'$' if !matches!(self.mode, Mode::Template { at_only: true, .. }) => {
                     if let Some((reference, rest)) = self.reference_start(rest)? {
+                        let start = self
+                            .observe
+                            .then(|| self.source.len() - self.remaining.len() - 1);
                         self.remaining = rest;
                         let line = self.line;
                         if depth < MAX_DEPTH
@@ -261,10 +279,10 @@ impl<'a> Scanner<'a, '_> {
                         {
                             self.remaining = rest;
                             self.remaining_bytes -= name.len();
-                            self.append_lookup(&mut output, reference, name, line)?;
+                            self.append_lookup(&mut output, reference, name, line, start)?;
                         } else {
                             let name = self.scan(Some(reference), depth + 1)?;
-                            self.append_lookup(&mut output, reference, &name, line)?;
+                            self.append_lookup(&mut output, reference, &name, line, start)?;
                         }
                     } else {
                         self.append(&mut output, b"$")?;
@@ -373,8 +391,23 @@ impl<'a> Scanner<'a, '_> {
         reference: Reference,
         name: &[u8],
         line: u32,
+        start: Option<usize>,
     ) -> Result<(), ExpandError> {
         let mode = self.mode;
+        if let (Reference::Normal, Some(start)) = (reference, start) {
+            let range = start..self.source.len() - self.remaining.len();
+            let value = self.env.var_ref(name).map(std::borrow::Cow::into_owned);
+            let at_line = (value.is_none() && name == LINE_VAR).then(|| line.to_string());
+            let value = value
+                .as_deref()
+                .or_else(|| at_line.as_deref().map(str::as_bytes));
+            self.env.observe_variable(range, value);
+            if let Some(value) = value {
+                return append_value_bytes(output, value, mode, &mut self.remaining_bytes);
+            }
+            self.env.missing_reference(name);
+            return Ok(());
+        }
         match reference {
             Reference::Normal if name == LINE_VAR => {
                 if let Some(value) = self.env.var_ref(name) {

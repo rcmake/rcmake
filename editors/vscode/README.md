@@ -57,6 +57,14 @@ The language server completes three kinds of input. The package and target lists
 
 The package and target lists are best when the server can see a configured build directory. Select a preset with `Wefti: Select Configure Preset`, or set `wefti.buildDirectory`.
 
+## Inlay hints and code lenses
+
+After the language server evaluates a CMake file, inlay hints can show variable values, link visibility, and the active policy version range. Use the editor's inlay hint setting to control their display.
+
+Select **Explain target** above an `add_library()` or `add_executable()` declaration to open a read-only Markdown tab. The tab shows data from the last saved configure receipt and any target details from the current evaluation. You can also place the cursor on the declaration and run **Wefti: Explain Target**.
+
+A `find_package()` lens shows the version and file that the last recorded configure selected. Select the lens to open that file.
+
 ## Format on save
 
 The extension is the default CMake formatter. To format on save, add this to your settings.
@@ -146,6 +154,7 @@ The command reports what changed between the last two configures. The receipt ho
 | --- | --- |
 | `Wefti: Restart Language Server` | Stops the language server and starts it again. |
 | `Wefti: Select Configure Preset` | Lists the presets of `CMakePresets.json` and `CMakeUserPresets.json`. |
+| `Wefti: Explain Target` | Opens the explanation for the target at the cursor. |
 | `Wefti: Sync compile_commands.json` | Runs `wefti` configure with `CMAKE_EXPORT_COMPILE_COMMANDS=ON`. |
 
 The sync command and the debugger run the code of your project. They are not available in an untrusted workspace.

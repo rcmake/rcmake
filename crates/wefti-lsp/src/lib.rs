@@ -167,6 +167,25 @@ pub struct SemanticResult<T> {
     pub value: T,
 }
 
+/// A label to display at a byte offset in a CMake document.
+pub struct SemanticInlayHint {
+    /// Byte offset of the hint.
+    pub offset: usize,
+    /// Plain text label.
+    pub label: String,
+    /// Add padding after the label for a hint placed before source text.
+    pub before: bool,
+}
+
+/// The evaluated name of a target at its declaration in a document.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SemanticTargetDeclaration {
+    /// Byte offset of the declaration's command name.
+    pub offset: usize,
+    /// Evaluated target name.
+    pub name: String,
+}
+
 /// A hover message from a semantic snapshot.
 pub struct HoverDoc {
     /// Short heading in plain text.
@@ -329,6 +348,32 @@ pub trait SemanticProvider: Send + Sync {
         &self,
         _context: &SemanticContext<'_>,
     ) -> Option<SemanticResult<Vec<SemanticDefinition>>> {
+        None
+    }
+
+    /// Return evaluated hints whose byte offsets are in the requested range.
+    fn inlay_hints(
+        &self,
+        _document: &SemanticDocument<'_>,
+        _range: Range<usize>,
+    ) -> Option<SemanticResult<Vec<SemanticInlayHint>>> {
+        None
+    }
+
+    /// Return target names at declaration sites in the current document.
+    fn target_declarations(
+        &self,
+        _document: &SemanticDocument<'_>,
+    ) -> Option<SemanticResult<Vec<SemanticTargetDeclaration>>> {
+        None
+    }
+
+    /// Return current target details at a verified declaration site.
+    fn target_explanation(
+        &self,
+        _document: &SemanticDocument<'_>,
+        _target: &SemanticTargetDeclaration,
+    ) -> Option<SemanticResult<String>> {
         None
     }
 

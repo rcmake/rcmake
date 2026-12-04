@@ -675,3 +675,258 @@ fn an_editor_only_setting_does_not_reconfigure() {
     assert!(!context.dim_inactive_branches);
     assert_eq!(context.sync_compile_commands, Some(false));
 }
+
+fn hints(server: &mut Server<'_>, uri: &str, line_count: usize) -> Vec<Value> {
+    let position = |line| object(&[("line", Value::Int(line)), ("character", Value::Int(0))]);
+    let result = request(
+        server,
+        "textDocument/inlayHint",
+        object(&[
+            ("textDocument", object(&[("uri", Value::string(uri))])),
+            (
+                "range",
+                object(&[
+                    ("start", position(0)),
+                    ("end", position(i64::try_from(line_count).unwrap())),
+                ]),
+            ),
+        ]),
+    );
+    array(&result).to_vec()
+}
+
+#[test]
+fn inlay_hints_use_execution_values_and_raw_positions() {
+    let body = format!(
+        concat!(
+            "set(CMAKE_POLICY_VERSION_MINIMUM 4.1)\r\n",
+            "set(version 3.20...4.0)\r\n",
+            "set(keyword VERSION)\r\n",
+            "cmake_minimum_required(${{keyword}} ${{version}})\r\n",
+            "set(CMAKE_POLICY_VERSION_MINIMUM 4.5)\r\n",
+            "project(Demo LANGUAGES C)\r\n",
+            "set(V first)\r\n",
+            "set(CACHED cache CACHE STRING \"\")\r\n",
+            "set(EMPTY \"\")\r\n",
+            "set(LONG {}x)\r\n",
+            "message(\"😃 ${{V}}\")\r\nset(V second)\r\nmessage(${{V}})\r\n",
+            "message(\"continued\\\r\n${{CACHED}}\")\r\n",
+            "message(\"${{EMPTY}}\")\r\nmessage(\"${{UNDEFINED}}\")\r\n",
+            "message([[${{V}}]] \\${{V}} \"$ENV{{NO_HINT}}\" \"$CACHE{{CACHED}}\")\r\n",
+            "add_library(plain STATIC plain.c)\r\n",
+            "add_library(explicit STATIC explicit.c)\r\n",
+            "set(visibility PRIVATE)\r\n",
+            "target_link_libraries(plain debug example)\r\ntarget_link_libraries(explicit ${{visibility}} other)\r\n",
+            "function(nested)\r\n",
+            "  set(V local)\r\n",
+            "  message(\"${{V}}\")\r\n",
+            "endfunction()\r\n",
+            "nested()\r\n",
+            "foreach(iter 1 2)\r\n",
+            "  message(\"${{iter}} ${{SEEN}}\")\r\n",
+            "  set(SEEN seen)\r\n",
+            "endforeach()\r\n",
+            "set_source_files_properties(plain.c explicit.c PROPERTIES LANGUAGE C)\r\n",
+            "set_target_properties(plain explicit PROPERTIES LINKER_LANGUAGE C)\r\n",
+            "message(\"${{LONG}}\")\r\n",
+        ),
+        "é".repeat(60)
+    );
+    let host = host(&[
+        ("CMakeLists.txt", &body),
+        ("plain.c", "int plain(void) { return 0; }\n"),
+        ("explicit.c", "int explicit(void) { return 0; }\n"),
+    ]);
+    let executable = host.current_exe().unwrap();
+    let modules = executable
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("share/cmake-4.5/Modules");
+    for (file, content) in [
+        (
+            "CMakeDetermineSystem.cmake",
+            r#"file(WRITE ${CMAKE_PLATFORM_INFO_DIR}/CMakeSystem.cmake "set(CMAKE_SYSTEM_NAME Fake)
+set(CMAKE_SYSTEM_LOADED 1)
+")
+"#,
+        ),
+        (
+            "CMakeUnixFindMake.cmake",
+            r#"set(CMAKE_MAKE_PROGRAM ${CMAKE_SOURCE_DIR}/make CACHE FILEPATH "")
+"#,
+        ),
+        ("CMakeSystemSpecificInitialize.cmake", ""),
+        ("CMakeSystemSpecificInformation.cmake", ""),
+        (
+            "CMakeCInformation.cmake",
+            "set(CMAKE_C_INFORMATION_LOADED 1)\n",
+        ),
+        (
+            "CMakeTestCCompiler.cmake",
+            "set(CMAKE_C_COMPILER_WORKS TRUE)\n",
+        ),
+        (
+            "CMakeDetermineCCompiler.cmake",
+            concat!(
+                "file(WRITE ${CMAKE_PLATFORM_INFO_DIR}/CMakeCCompiler.cmake \"",
+                "set(CMAKE_C_COMPILER ${CMAKE_SOURCE_DIR}/cc)\\n",
+                "set(CMAKE_C_COMPILER_LOADED 1)\\n",
+                "set(CMAKE_C_SOURCE_FILE_EXTENSIONS c)\\n\")\n",
+            ),
+        ),
+    ] {
+        host.seed_file(&modules.join(file), content.as_bytes())
+            .unwrap();
+    }
+    for program in ["cc", "make"] {
+        host.seed_file(&Path::new(ROOT).join(program), b"").unwrap();
+    }
+    let (mut server, provider) = session(&host, None);
+    let uri = file_uri("CMakeLists.txt");
+    open(&mut server, &uri, &body);
+    let count = body.lines().count();
+    assert!(hints(&mut server, &uri, count).is_empty());
+    provider.snapshots().refresh().unwrap();
+    let results = hints(&mut server, &uri, count);
+    let labels: Vec<_> = results
+        .iter()
+        .map(|hint| text(get(hint, "label")))
+        .collect();
+    assert_eq!(
+        labels.get(..9).unwrap(),
+        [
+            "= VERSION",
+            "= 3.20...4.0",
+            "Policies 3.20...4.1",
+            "= first",
+            "= second",
+            "= cache",
+            "= \"\"",
+            "PUBLIC",
+            "= PRIVATE",
+        ],
+        "{results:?}"
+    );
+    assert_eq!(labels.len(), 11);
+    assert_eq!(*labels.get(9).unwrap(), "= local");
+    assert_eq!(labels.get(10).unwrap().chars().count(), 40);
+    assert!(labels.get(10).unwrap().ends_with("..."));
+    let at = get(results.get(3).unwrap(), "position");
+    assert_eq!(number(get(at, "line")), 10);
+    assert_eq!(number(get(at, "character")), 16);
+    let at = get(results.get(5).unwrap(), "position");
+    assert_eq!(number(get(at, "line")), 14);
+    assert_eq!(number(get(at, "character")), 9);
+
+    let _ = server.handle(RpcMessage::notification(
+        "textDocument/didChange",
+        object(&[
+            (
+                "textDocument",
+                object(&[
+                    ("uri", Value::string(uri.as_str())),
+                    ("version", Value::Int(2)),
+                ]),
+            ),
+            (
+                "contentChanges",
+                Value::Array(vec![object(&[("text", Value::string(body.as_str()))])]),
+            ),
+        ]),
+    ));
+    assert!(hints(&mut server, &uri, count).is_empty());
+}
+
+#[test]
+fn imported_target_definitions_include_the_recorded_config() {
+    let body = format!(
+        "{HEADER}find_package(Pkg CONFIG REQUIRED PATHS \"${{CMAKE_CURRENT_LIST_DIR}}/pkg place\" NO_DEFAULT_PATH)\nadd_library(app INTERFACE)\ntarget_link_libraries(app INTERFACE Pkg::Lib)\n"
+    );
+    let trace = format!(
+        r#"{{"schema":"wefti-find-trace-v1","source":"{ROOT}","build":"{ROOT}/build","completed":true,"calls":[
+        {{"name":"Pkg","ordinal":1,"outcome":"found","call":[{{"file":"{ROOT}/CMakeLists.txt","line":3}}],
+            "selected":{{"mode":"config","file":"{ROOT}/pkg place/PkgConfig.cmake"}}}},
+        {{"name":"Pkg","ordinal":2,"outcome":"found","call":[{{"file":"{ROOT}/CMakeLists.txt","line":4}}],
+            "selected":{{"mode":"config","file":"{ROOT}/other/PkgConfig.cmake"}}}}
+    ]}}"#
+    );
+    let host = host(&[
+        ("CMakeLists.txt", &body),
+        (
+            "pkg place/PkgConfig.cmake",
+            "include(\"${CMAKE_CURRENT_LIST_DIR}/PkgTargets.cmake\")\n",
+        ),
+        (
+            "pkg place/PkgTargets.cmake",
+            "# Imported targets\nadd_library(Pkg::Lib INTERFACE IMPORTED)\n",
+        ),
+        ("other/PkgConfig.cmake", "# Another config\n"),
+        ("build/CMakeFiles/wefti/find-trace.v1.json", &trace),
+    ]);
+    let provider = provider(&host, None);
+    let mut server = borrowed(&host, &provider);
+    let uri = file_uri("CMakeLists.txt");
+    open(&mut server, &uri, &body);
+    provider.snapshots().refresh().unwrap();
+    let definition = request(&mut server, "textDocument/definition", at(&uri, 4, 38));
+    let targets = array(&definition);
+    assert_eq!(targets.len(), 2, "{definition:?}");
+    assert_eq!(
+        text(get(targets.first().unwrap(), "uri")),
+        file_uri("pkg%20place/PkgTargets.cmake")
+    );
+    assert_eq!(
+        number(get(
+            get(get(targets.first().unwrap(), "range"), "start"),
+            "line"
+        )),
+        1
+    );
+    assert_eq!(
+        text(get(targets.get(1).unwrap(), "uri")),
+        file_uri("pkg%20place/PkgConfig.cmake")
+    );
+
+    let trace_path = Path::new(ROOT).join("build/CMakeFiles/wefti/find-trace.v1.json");
+    host.write(&trace_path, b"{", WriteMode::Truncate).unwrap();
+    let definition = request(&mut server, "textDocument/definition", at(&uri, 4, 38));
+    assert_eq!(
+        text(get(&definition, "uri")),
+        file_uri("pkg%20place/PkgTargets.cmake")
+    );
+}
+
+#[test]
+fn evaluated_code_lens_names_a_dynamic_target_and_explains_it() {
+    let body = format!(
+        "{HEADER}set(NAME Core)\nadd_library(${{NAME}} INTERFACE)\ntarget_compile_definitions(Core INTERFACE DEMO=1)\n"
+    );
+    let host = host(&[("CMakeLists.txt", &body)]);
+    let provider = provider(&host, None);
+    let mut server = borrowed(&host, &provider);
+    let uri = file_uri("CMakeLists.txt");
+    open(&mut server, &uri, &body);
+    provider.snapshots().refresh().unwrap();
+    let result = request(
+        &mut server,
+        "textDocument/codeLens",
+        object(&[(
+            "textDocument",
+            object(&[("uri", Value::string(uri.as_str()))]),
+        )]),
+    );
+    let [item] = array(&result) else {
+        panic!("Expected one target lens. Got {result:?}.");
+    };
+    let command = get(item, "command");
+    let [arguments] = array(get(command, "arguments")) else {
+        panic!("Expected one command argument.");
+    };
+    assert_eq!(text(get(arguments, "target")), "Core");
+    let result = request(&mut server, "wefti/explainTarget", arguments.clone());
+    let output = text(&result);
+    assert!(output.contains("Current evaluation"), "{output}");
+    assert!(output.contains("DEMO=1"), "{output}");
+}

@@ -27,7 +27,12 @@ fn file_uri(name: &str) -> String {
 
 fn host() -> PureHost {
     let root = Path::new(ROOT);
-    PureHost::new(root.into(), Path::new("/opt/wefti/bin/wefti-lsp").into())
+    let executable = if cfg!(windows) {
+        "C:/opt/wefti/bin/wefti-lsp"
+    } else {
+        "/opt/wefti/bin/wefti-lsp"
+    };
+    PureHost::new(root.into(), Path::new(executable).into())
 }
 
 fn object(fields: &[(&str, Value)]) -> Value {
@@ -347,4 +352,292 @@ fn lint_fixes_become_quick_fixes() {
     assert_eq!(number(get(start, "line")), 0);
     let unsafe_fix = find("Remove FORCE");
     assert_eq!(get(&unsafe_fix, "isPreferred"), &Value::Bool(false));
+}
+
+#[test]
+fn fetchcontent_definitions_use_the_selected_build_and_reject_escaping_links() {
+    let host = host();
+    let root = Path::new(ROOT);
+    let build = root.join("out/dev");
+    host.seed_file(
+        &build.join("_deps/mydep-src/CMakeLists.txt"),
+        b"# Dependency\n",
+    )
+    .unwrap();
+    host.seed_file(&root.join("external/CMakeLists.txt"), b"# Outside _deps\n")
+        .unwrap();
+    host.symlink(&root.join("external"), &build.join("_deps/elsewhere-src"))
+        .unwrap();
+    let mut server = initialized(&host);
+    let _ = server.handle(RpcMessage::notification(
+        "workspace/didChangeConfiguration",
+        object(&[(
+            "settings",
+            object(&[("buildDirectory", Value::string("out/dev"))]),
+        )]),
+    ));
+    let uri = file_uri("CMakeLists.txt");
+    let _ = open(
+        &mut server,
+        &uri,
+        concat!(
+            "FetchContent_Declare(\"MyDep\" SOURCE_DIR alt)\n",
+            "FetchContent_MakeAvailable(Missing MyDep Elsewhere ../bad x/y ${BAD})\n",
+        ),
+    );
+    let definition = |server: &mut Server<'_>, line, character| {
+        request(
+            server,
+            "textDocument/definition",
+            position_params(&uri, line, character, &[]),
+        )
+        .unwrap()
+    };
+    for (line, character) in [(0, 24), (1, 37)] {
+        let target = definition(&mut server, line, character);
+        assert_eq!(
+            text(get(&target, "uri")),
+            file_uri("out/dev/_deps/mydep-src/CMakeLists.txt")
+        );
+    }
+    for character in [28, 44, 51, 57, 62] {
+        assert_eq!(definition(&mut server, 1, character), Value::Null);
+    }
+}
+
+#[test]
+fn bundled_and_custom_module_definitions_follow_module_search_order() {
+    let host = host();
+    let root = Path::new(ROOT);
+    let executable = host.current_exe().unwrap();
+    let modules = executable
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("share/cmake-4.5/Modules");
+    host.seed_file(&modules.join("CMakeDetermineSystem.cmake"), b"")
+        .unwrap();
+    host.seed_file(&modules.join("FindDemo.cmake"), b"")
+        .unwrap();
+    host.seed_file(&modules.join("Demo.cmake"), b"").unwrap();
+    host.seed_file(&root.join("cmake/FindDemo.cmake"), b"")
+        .unwrap();
+    host.seed_file(&root.join("cmake/Demo.cmake"), b"").unwrap();
+    let mut server = initialized(&host);
+    let uri = file_uri("CMakeLists.txt");
+    let _ = open(
+        &mut server,
+        &uri,
+        concat!(
+            "find_package(Demo MODULE)\ninclude(Demo)\n",
+            "set(CMAKE_MODULE_PATH cmake)\nfind_package(Demo MODULE)\ninclude(Demo)\n",
+            "find_package(Demo CONFIG)\n",
+        ),
+    );
+    let definition = |server: &mut Server<'_>, line, character| {
+        request(
+            server,
+            "textDocument/definition",
+            position_params(&uri, line, character, &[]),
+        )
+        .unwrap()
+    };
+    assert!(text(get(&definition(&mut server, 0, 15), "uri")).ends_with("/Modules/FindDemo.cmake"));
+    assert!(text(get(&definition(&mut server, 1, 10), "uri")).ends_with("/Modules/Demo.cmake"));
+    assert_eq!(
+        text(get(&definition(&mut server, 3, 15), "uri")),
+        file_uri("cmake/FindDemo.cmake")
+    );
+    assert_eq!(
+        text(get(&definition(&mut server, 4, 10), "uri")),
+        file_uri("cmake/Demo.cmake")
+    );
+    assert_eq!(definition(&mut server, 5, 15), Value::Null);
+}
+
+#[test]
+fn code_lenses_open_the_recorded_package_and_explain_the_target() {
+    let host = host();
+    let root = Path::new(ROOT);
+    let cache = root.join("build/CMakeCache.txt");
+    host.seed_file(
+        &cache,
+        format!("CMAKE_HOME_DIRECTORY:INTERNAL={ROOT}\n").as_bytes(),
+    )
+    .unwrap();
+    let trace = format!(
+        r#"{{"schema":"wefti-find-trace-v1","source":"{ROOT}","build":"{ROOT}/build","completed":false,"calls":[
+        {{"name":"Demo","ordinal":1,"outcome":"found","version":"1.2","call":[{{"file":"{ROOT}/CMakeLists.txt","line":2}}],
+            "selected":{{"mode":"module","file":"{ROOT}/cmake/FindDemo.cmake"}}}}
+    ]}}"#
+    );
+    let trace_path = root.join("build/CMakeFiles/wefti/find-trace.v1.json");
+    host.seed_file(&trace_path, trace.as_bytes()).unwrap();
+    host.seed_file(&root.join("cmake/FindDemo.cmake"), b"")
+        .unwrap();
+    host.seed_file(
+        &root.join("build/CMakeFiles/wefti/why.v1.json"),
+        br#"{"schemaVersion":1,"mode":"full","f0Decision":"full","generator":"Ninja"}"#,
+    )
+    .unwrap();
+    let mut server = Server::new(&host);
+    let capabilities = wefti_json::Value::object_from([
+        (
+            "workspace",
+            object(&[("codeLens", object(&[("refreshSupport", Value::Bool(true))]))]),
+        ),
+        (
+            "window",
+            object(&[("showDocument", object(&[("support", Value::Bool(true))]))]),
+        ),
+    ]);
+    let response = request(
+        &mut server,
+        "initialize",
+        object(&[
+            ("rootUri", Value::string(root_uri())),
+            ("capabilities", capabilities),
+        ]),
+    )
+    .unwrap();
+    let caps = get(&response, "capabilities");
+    assert_eq!(
+        get(get(caps, "inlayHintProvider"), "resolveProvider"),
+        &Value::Bool(false)
+    );
+    assert_eq!(
+        get(get(caps, "codeLensProvider"), "resolveProvider"),
+        &Value::Bool(false)
+    );
+    assert_eq!(
+        array(get(get(caps, "executeCommandProvider"), "commands")),
+        &[Value::string("wefti.openPackage")]
+    );
+    let _ = server.handle(RpcMessage::notification("initialized", Value::object()));
+    let uri = file_uri("CMakeLists.txt");
+    let _ = open(
+        &mut server,
+        &uri,
+        "add_library(Demo::Core INTERFACE IMPORTED)\nfind_package(Demo MODULE)\n",
+    );
+    let params = object(&[(
+        "textDocument",
+        object(&[("uri", Value::string(uri.as_str()))]),
+    )]);
+    let lenses = request(&mut server, "textDocument/codeLens", params.clone()).unwrap();
+    let [target, package] = array(&lenses) else {
+        panic!("Expected two lenses. Got {lenses:?}.");
+    };
+    let target = get(target, "command");
+    assert_eq!(text(get(target, "title")), "Explain target");
+    assert_eq!(text(get(target, "command")), "wefti.explain");
+    let result = request(
+        &mut server,
+        "wefti/explainTarget",
+        array(get(target, "arguments")).first().unwrap().clone(),
+    )
+    .unwrap();
+    assert!(text(&result).contains("Configure mode"));
+    assert!(text(&result).contains("Ninja"));
+    let result = request(
+        &mut server,
+        "wefti/explainTarget",
+        object(&[
+            ("sourceUri", Value::string(uri.as_str())),
+            (
+                "position",
+                object(&[("line", Value::Int(0)), ("character", Value::Int(15))]),
+            ),
+        ]),
+    )
+    .unwrap();
+    assert!(text(&result).contains("Ninja"));
+    assert!(
+        request(
+            &mut server,
+            "wefti/explainTarget",
+            object(&[
+                ("sourceUri", Value::string(file_uri("closed.cmake"))),
+                ("target", Value::string("Demo::Core")),
+            ])
+        )
+        .is_err()
+    );
+    let package = get(package, "command");
+    assert!(text(get(package, "title")).starts_with("Demo 1.2 · "));
+    let responses = server.handle(RpcMessage::request(
+        RequestId::Int(8),
+        "workspace/executeCommand",
+        object(&[
+            ("command", get(package, "command").clone()),
+            ("arguments", get(package, "arguments").clone()),
+        ]),
+    ));
+    let [
+        RpcMessage::Result { .. },
+        RpcMessage::Call {
+            method,
+            params: show,
+            ..
+        },
+    ] = responses.as_slice()
+    else {
+        panic!("Expected a response and showDocument request. Got {responses:?}.");
+    };
+    assert_eq!(method, "window/showDocument");
+    assert_eq!(text(get(show, "uri")), file_uri("cmake/FindDemo.cmake"));
+    assert_eq!(get(show, "external"), &Value::Bool(false));
+
+    host.seed_file(&root.join("cmake/local.env"), b"PRIVATE=value")
+        .unwrap();
+    let forged = trace.replace("cmake/FindDemo.cmake", "cmake/local.env");
+    host.write(&trace_path, forged.as_bytes(), WriteMode::Truncate)
+        .unwrap();
+    let responses = server.handle(RpcMessage::request(
+        RequestId::Int(9),
+        "workspace/executeCommand",
+        object(&[
+            ("command", Value::string("wefti.openPackage")),
+            (
+                "arguments",
+                Value::Array(vec![object(&[
+                    ("sourceUri", Value::string(uri.as_str())),
+                    ("line", Value::Int(2)),
+                    ("ordinal", Value::Int(1)),
+                    ("selectedUri", Value::string(file_uri("cmake/local.env"))),
+                ])]),
+            ),
+        ]),
+    ));
+    assert!(matches!(
+        responses.as_slice(),
+        [RpcMessage::Result {
+            result: Value::Null,
+            ..
+        }]
+    ));
+    assert_eq!(
+        array(&request(&mut server, "textDocument/codeLens", params.clone()).unwrap()).len(),
+        1
+    );
+
+    host.write(&trace_path, b"{", WriteMode::Truncate).unwrap();
+    let responses = server.handle(RpcMessage::notification(
+        "workspace/didChangeWatchedFiles",
+        object(&[(
+            "changes",
+            Value::Array(vec![object(&[(
+                "uri",
+                Value::string(file_uri("build/CMakeFiles/wefti/find-trace.v1.json")),
+            )])]),
+        )]),
+    ));
+    assert!(responses.iter().any(|message| matches!(message,
+        RpcMessage::Call { method, .. } if method == "workspace/codeLens/refresh"
+    )));
+    assert_eq!(
+        array(&request(&mut server, "textDocument/codeLens", params).unwrap()).len(),
+        1
+    );
 }

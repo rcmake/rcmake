@@ -142,6 +142,11 @@
         "command": "wefti.syncCompileCommands",
         "title": "Sync compile_commands.json",
         "category": "Wefti"
+      },
+      {
+        "command": "wefti.explain",
+        "title": "Explain Target",
+        "category": "Wefti"
       }
     ],
     "breakpoints": [

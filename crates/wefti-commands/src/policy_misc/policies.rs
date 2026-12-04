@@ -264,7 +264,7 @@ fn apply_version(cx: &mut Cx<'_>, raw: &[u8], required: bool) -> CmdResult {
             "Compatibility with CMake < 2.4 is not supported by CMake >= 3.0.  For compatibility with older versions please use any CMake 2.8.x release or lower.",
         ));
     }
-    let mut effective = if let Some(max) = maximum {
+    let maximum_version = if let Some(max) = maximum {
         let version =
             parse_version(max).ok_or_else(|| invalid_version(cx, "policy max version", max))?;
         if version < minimum_version {
@@ -277,27 +277,31 @@ fn apply_version(cx: &mut Cx<'_>, raw: &[u8], required: bool) -> CmdResult {
                 ),
             ));
         }
-        version
+        Some(version)
     } else {
-        minimum_version
+        None
     };
+    let mut effective = maximum_version.as_ref().unwrap_or(&minimum_version);
     let floor_name = b"CMAKE_POLICY_VERSION_MINIMUM";
     let floor = cx.var_or_empty(floor_name);
+    let floor_version;
     if !floor.is_empty() {
-        let version = parse_version(&floor)
+        floor_version = parse_version(&floor)
             .ok_or_else(|| invalid_version(cx, "CMAKE_POLICY_VERSION_MINIMUM", &floor))?;
-        effective = effective.max(version);
+        effective = effective.max(&floor_version);
     }
     // Older install(EXPORT) files set policy version 2.6 in a policy scope.
     let legacy_export = !required
         && (effective.major(), effective.minor(), effective.patch()) == (2, 6, 0)
         && cx.parent_policy(PolicyId::new(66)).is_some();
+    let legacy_version;
     if legacy_export {
-        effective = Version::from_tuple(3, 5, 0);
+        legacy_version = Version::from_tuple(3, 5, 0);
+        effective = &legacy_version;
     }
-    cx.apply_policy_version(&effective)
+    cx.apply_policy_version(effective)
         .map_err(|error| policy_error(cx, error))?;
-    if !legacy_export && effective < Version::from_tuple(3, 10, 0) {
+    if !legacy_export && *effective < Version::from_tuple(3, 10, 0) {
         cx.issue(
             MessageKind::DeprecationWarning,
             Effect::None,
@@ -327,6 +331,9 @@ fn apply_version(cx: &mut Cx<'_>, raw: &[u8], required: bool) -> CmdResult {
             }
         };
         set_policy(cx, policy.id, state)?;
+    }
+    if required {
+        cx.observe_policy_versions(&minimum_version, effective);
     }
     Ok(Flow::Normal)
 }

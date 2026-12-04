@@ -177,6 +177,8 @@ pub struct EvaluationFacts {
     /// A body inside a function or loop counts as run if it ran in any call or
     /// iteration. Code that the evaluator never reached has no entry.
     pub inactive_branches: BTreeMap<BString, Vec<std::ops::Range<u32>>>,
+    /// Observations collected for editor inlay hints, when requested.
+    pub inlay: Option<Arc<wefti_eval::InlayFacts>>,
 }
 
 /// Data produced by one configure session.

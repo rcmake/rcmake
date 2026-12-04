@@ -8,6 +8,11 @@ vim.lsp.config("wefti", {
 	cmd = { "wefti-lsp" },
 	filetypes = { "cmake" },
 	root_markers = { "CMakePresets.json", ".git" },
+	on_attach = function(client, bufnr)
+		if vim.lsp.inlay_hint and client:supports_method("textDocument/inlayHint", bufnr) then
+			vim.lsp.inlay_hint.enable(true, { bufnr = bufnr })
+		end
+	end,
 })
 vim.lsp.enable("wefti")
 

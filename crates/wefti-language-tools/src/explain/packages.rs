@@ -5,9 +5,9 @@ use wefti_base::BString;
 use wefti_host::Host;
 use wefti_json::Value;
 
-use super::{ExplainError, build_dir, read_json, schema, text};
+use super::{ExplainError, build_dir, configure::build_artifact_dirs, read_json, schema, text};
 
-const TRACE: &str = "CMakeFiles/wefti/find-trace.v1.json";
+const TRACE: &str = "find-trace.v1.json";
 
 /// The recorded outcome of a package lookup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +57,10 @@ pub struct PackageExplainSummary {
 /// The package lookups recorded during the last configure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageTraceSummary {
+    /// Build directory recorded in the trace header, when available.
+    pub build: Option<BString>,
+    /// Top-level source directory recorded in the trace header, when available.
+    pub source: Option<BString>,
     /// Whether the configure ran to completion.
     pub completed: bool,
     /// Number of package calls omitted by the trace writer.
@@ -79,7 +83,10 @@ pub fn read_package_summaries(
     host: &dyn Host,
     build: &Path,
 ) -> Result<Option<PackageTraceSummary>, ExplainError> {
-    let path = build_dir(host, build).join(TRACE);
+    let Some((_, artifacts)) = build_artifact_dirs(host, &build_dir(host, build))? else {
+        return Ok(None);
+    };
+    let path = artifacts.join(TRACE);
     let Some(trace) = read_json(host, &path)? else {
         return Ok(None);
     };
@@ -93,7 +100,20 @@ pub fn read_package_summaries(
         .iter()
         .map(|call| summarize(call).ok_or_else(|| schema(&path, "package call")))
         .collect::<Result<Vec<_>, _>>()?;
+    let identity = |field| {
+        trace
+            .get(field)
+            .map(|value| {
+                value
+                    .as_bytes()
+                    .map(BString::from)
+                    .ok_or_else(|| schema(&path, field))
+            })
+            .transpose()
+    };
     Ok(Some(PackageTraceSummary {
+        build: identity("build")?,
+        source: identity("source")?,
         completed: trace
             .get("completed")
             .and_then(Value::as_bool)

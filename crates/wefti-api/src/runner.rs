@@ -101,6 +101,7 @@ impl PreparedConfigure {
             || services.collect_annotations
             || services.track_usage
             || services.track_branches
+            || services.track_inlay_facts
             || prepared.initial_cache.is_some()
             || prepared
                 .defines
@@ -226,6 +227,7 @@ impl PreparedConfigure {
         );
         result.facts.find_traces = find_traces;
         result.facts.usage = interp.take_usage();
+        result.facts.inlay = interp.take_inlay_facts().map(Arc::from);
         if let Some(coverage) = interp.take_branch_coverage() {
             result.facts.inactive_branches = coverage.inactive_by_file();
         }

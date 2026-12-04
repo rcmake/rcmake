@@ -1306,3 +1306,48 @@ fn workspace_checks_resolve_symbolic_links() {
     assert!(server.is_workspace_uri("file:///var/ws/CMakeLists.txt"));
     assert!(!server.is_workspace_uri("file:///private/var/other/CMakeLists.txt"));
 }
+
+#[test]
+fn inlay_ranges_are_validated_in_the_negotiated_encoding() {
+    let host = host();
+    for utf8 in [false, true] {
+        let mut server = initialized(&host, utf8);
+        assert!(server.inlay_hints_refresh().is_none());
+        assert!(server.code_lens_refresh().is_none());
+        let _ = open(&mut server, "message(\"😃\")\n");
+        let call = |start, end| {
+            RpcMessage::request(
+                RequestId::Int(2),
+                "textDocument/inlayHint",
+                object(&[
+                    ("textDocument", object(&[("uri", Value::string(URI))])),
+                    (
+                        "range",
+                        object(&[
+                            (
+                                "start",
+                                object(&[
+                                    ("line", Value::Int(0)),
+                                    ("character", Value::Int(start)),
+                                ]),
+                            ),
+                            (
+                                "end",
+                                object(&[("line", Value::Int(0)), ("character", Value::Int(end))]),
+                            ),
+                        ]),
+                    ),
+                ]),
+            )
+        };
+        let emoji_end = if utf8 { 13 } else { 11 };
+        assert!(array(&result(server.handle(call(9, emoji_end)))).is_empty());
+        assert!(array(&result(server.handle(call(9, 500)))).is_empty());
+        for (start, end) in [(10, emoji_end), (emoji_end, 9)] {
+            assert!(matches!(
+                server.handle(call(start, end)).as_slice(),
+                [RpcMessage::Error { code: -32602, .. }]
+            ));
+        }
+    }
+}

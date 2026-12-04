@@ -480,6 +480,9 @@ impl WorkspaceGraph {
                             .entry(command.span.start)
                             .or_default()
                             .insert(target);
+                        if name == b"find_package" {
+                            continue;
+                        }
                         if name == b"add_subdirectory" {
                             self.walk(
                                 visit,
@@ -512,21 +515,29 @@ impl WorkspaceGraph {
         command: &CommandInvocation,
     ) -> Vec<PathBuf> {
         let is_include = command.lower == "include";
-        if !is_include && command.lower != "add_subdirectory" {
+        let is_package = crate::features::definition::module_package(command);
+        if !is_include && !is_package && command.lower != "add_subdirectory" {
             return Vec::new();
         }
-        let Some((arg, name)) = command
-            .args
-            .first()
-            .and_then(|arg| Some((arg, std::str::from_utf8(&arg.text).ok()?)))
-        else {
+        let Some(arg) = command.args.first() else {
             return Vec::new();
         };
-        let Some(name) = context.literal(name, arg.kind) else {
-            return Vec::new();
+        let name = if is_package {
+            let Some(name) = crate::features::definition::literal_component(&arg.text) else {
+                return Vec::new();
+            };
+            PathBuf::from(format!("Find{name}"))
+        } else {
+            let Some(name) = std::str::from_utf8(&arg.text)
+                .ok()
+                .and_then(|name| context.literal(name, arg.kind))
+            else {
+                return Vec::new();
+            };
+            name
         };
         let mut candidates = Vec::new();
-        if is_include && !name.is_absolute() {
+        if (is_include || is_package) && !name.is_absolute() {
             let in_bundled = self
                 .bundled_modules
                 .as_ref()
@@ -550,18 +561,20 @@ impl WorkspaceGraph {
                 candidates.extend(bundled);
             }
         }
-        let direct = if name.is_absolute() {
-            Some(name)
-        } else {
-            context.source.map(|source| source.join(name))
-        };
-        candidates.extend(direct.map(|path| {
-            if is_include {
-                path
+        if !is_package {
+            let direct = if name.is_absolute() {
+                Some(name)
             } else {
-                path.join("CMakeLists.txt")
-            }
-        }));
+                context.source.map(|source| source.join(name))
+            };
+            candidates.extend(direct.map(|path| {
+                if is_include {
+                    path
+                } else {
+                    path.join("CMakeLists.txt")
+                }
+            }));
+        }
         let mut seen = BTreeSet::new();
         candidates
             .into_iter()
@@ -570,11 +583,13 @@ impl WorkspaceGraph {
                 let path = uri::path(&key)?;
                 (seen.insert(key) && self.exists(visit, &path)).then_some(path)
             })
-            .take(if is_include && (modules.uncertain || modules.unknown) {
-                MAX_ALTERNATIVES
-            } else {
-                1
-            })
+            .take(
+                if (is_include || is_package) && (modules.uncertain || modules.unknown) {
+                    MAX_ALTERNATIVES
+                } else {
+                    1
+                },
+            )
             .collect()
     }
 }

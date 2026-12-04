@@ -7,6 +7,7 @@ import * as vscode from 'vscode';
 import { hostEnvironment, resolveCli } from './binary.ts';
 import { WeftiDebugAdapterDescriptorFactory, WeftiDebugConfigurationProvider } from './debugAdapter.ts';
 import { LspController, type LspState } from './lspClient.ts';
+import { explainQuery, parseExplainQuery, parseTargetArgument, type ExplainTargetRequest } from './explain.ts';
 import { configureArguments } from './pipe.ts';
 import { readConfigurePresets } from './presets.ts';
 import { binarySettings, primaryFolder, serverSettings } from './settings.ts';
@@ -29,6 +30,7 @@ export function activate(context: vscode.ExtensionContext): void {
   status.show();
 
   const debugFactory = new WeftiDebugAdapterDescriptorFactory(debugOutput);
+  const explanationChanged = new vscode.EventEmitter<vscode.Uri>();
 
   context.subscriptions.push(
     output,
@@ -42,6 +44,25 @@ export function activate(context: vscode.ExtensionContext): void {
         void reportMissingBinary(state.reason);
       }
     }),
+    explanationChanged,
+    vscode.workspace.registerTextDocumentContentProvider('wefti-explain', {
+      onDidChange: explanationChanged.event,
+      async provideTextDocumentContent(uri, token) {
+        const request = parseExplainQuery(uri.query);
+        if (!request) {
+          return 'The target explanation link is invalid.';
+        }
+        const open = vscode.workspace.textDocuments.some(
+          (document) => document.languageId === 'cmake' &&
+            (document.uri.toString() === request.sourceUri || document.uri.toString(true) === request.sourceUri),
+        );
+        if (!open) {
+          return 'Open the source CMake document and run Explain Target again.';
+        }
+        return await lsp.explainTarget(request, token) ?? 'The Wefti language server could not provide a target explanation.';
+      },
+    }),
+    vscode.commands.registerCommand('wefti.explain', (argument?: unknown) => showExplanation(argument, explanationChanged)),
     vscode.commands.registerCommand('wefti.restartLsp', () => lsp.restart()),
     vscode.commands.registerCommand('wefti.selectPreset', selectPreset),
     vscode.commands.registerCommand('wefti.syncCompileCommands', () => syncCompileCommands(output)),
@@ -65,6 +86,34 @@ export function activate(context: vscode.ExtensionContext): void {
 
 export function deactivate(): Thenable<void> | undefined {
   return controller?.stop();
+}
+
+async function showExplanation(argument: unknown, changed: vscode.EventEmitter<vscode.Uri>): Promise<void> {
+  const editor = vscode.window.activeTextEditor;
+  let request: ExplainTargetRequest | undefined;
+  if (argument !== undefined) {
+    request = parseTargetArgument(argument);
+  } else if (editor?.document.languageId === 'cmake' && editor.document.uri.scheme === 'file') {
+    const { line, character } = editor.selection.active;
+    request = { sourceUri: editor.document.uri.toString(), position: { line, character } };
+  }
+  if (!request) {
+    await vscode.window.showInformationMessage('Open a CMake document and select a target declaration.');
+    return;
+  }
+  const title = 'target' in request ? request.target : 'Target Explanation';
+  const uri = vscode.Uri.from({
+    scheme: 'wefti-explain',
+    authority: encodeURIComponent(title),
+    path: `/${title.replaceAll('/', '_')}.md`,
+    query: explainQuery(request),
+  });
+  const open = vscode.workspace.textDocuments.find((document) => document.uri.toString() === uri.toString());
+  if (open) {
+    changed.fire(uri);
+  }
+  const document = open ?? await vscode.workspace.openTextDocument(uri);
+  await vscode.window.showTextDocument(document, { preview: false });
 }
 
 function renderStatus(item: vscode.StatusBarItem, state: LspState): void {

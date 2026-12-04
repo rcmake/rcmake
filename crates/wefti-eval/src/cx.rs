@@ -84,6 +84,89 @@ impl Cx<'_> {
         Some((current, remaining))
     }
 
+    /// Record the visibility of a successful link call when inlay tracking is active.
+    ///
+    /// Pass `None` when the call used keywords or added no link item.
+    pub fn observe_link_visibility(&mut self, scope: Option<wefti_model::UsageScope>) {
+        if self.interp.inlay_facts.is_none() {
+            return;
+        }
+        let Some((command, _)) = self.lookahead() else {
+            return;
+        };
+        let Some(argument) = command.args.get(1) else {
+            return;
+        };
+        self.observe_command_inlay(
+            b"target_link_libraries",
+            argument.span.start,
+            scope.map(crate::services::InlayValue::Link),
+        );
+    }
+
+    /// Record the versions used in a successful minimum-version call.
+    pub fn observe_policy_versions(
+        &mut self,
+        minimum: &wefti_base::version::Version,
+        effective: &wefti_base::version::Version,
+    ) {
+        if self.interp.inlay_facts.is_none() {
+            return;
+        }
+        let Some((command, _)) = self.lookahead() else {
+            return;
+        };
+        let anchor = self.interp.policy_inlay_anchor.unwrap_or(command.span.end);
+        self.observe_command_inlay(
+            b"cmake_minimum_required",
+            anchor,
+            Some(crate::services::InlayValue::Policy(
+                minimum.clone(),
+                effective.clone(),
+            )),
+        );
+    }
+
+    fn observe_command_inlay(
+        &mut self,
+        name: &[u8],
+        anchor: usize,
+        value: Option<crate::services::InlayValue>,
+    ) {
+        let Some((command, _)) = self.lookahead() else {
+            return;
+        };
+        let Some(frame) = self.interp.bt.top() else {
+            return;
+        };
+        let Some(source) = self
+            .interp
+            .sources
+            .latest_file(&frame.file)
+            .and_then(|id| self.interp.sources.get(id))
+        else {
+            return;
+        };
+        let span = command.span.clone();
+        if command.lower != name
+            || frame.line != command.line
+            || span.is_empty()
+            || anchor < span.start
+            || anchor > span.end
+            || !source
+                .text
+                .get(span.clone())
+                .is_some_and(|raw| raw.starts_with(&command.name) && raw.ends_with(b")"))
+        {
+            return;
+        }
+        let file = Arc::clone(&frame.file);
+        let bytes = Arc::clone(&source.text);
+        if let Some(facts) = self.interp.inlay_facts.as_deref_mut() {
+            facts.observe(file, bytes, span, anchor, value);
+        }
+    }
+
     /// Read-only view of the innermost active `foreach()` loop, if any.
     #[must_use]
     pub fn foreach_lookahead(&self) -> Option<crate::ForeachLookahead<'_>> {

@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
 use std::io;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use wefti_host::{Host, native::NativeHost};
+use wefti_host::{Follow, Host, native::NativeHost};
 use wefti_json::Value;
 use wefti_lsp::{
     RequestId, RpcMessage, Server,
@@ -20,6 +22,7 @@ enum Event {
     InputError(io::Error),
     EndOfInput,
     SnapshotReady,
+    PackageTraceChanged,
     Log(String),
 }
 
@@ -30,6 +33,7 @@ const DISK_POLL_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Default)]
 struct Shared {
     context: Option<BuildContext>,
+    package_traces: Arc<[PathBuf]>,
     trigger: SaveTrigger,
 }
 
@@ -76,7 +80,7 @@ impl Worker {
         let evaluator = Arc::clone(&provider);
         let shared = Arc::new(Mutex::new(Shared {
             context,
-            trigger: SaveTrigger::default(),
+            ..Shared::default()
         }));
         let state = Arc::clone(&shared);
         let worker_host = Arc::clone(&host);
@@ -85,6 +89,7 @@ impl Worker {
             .stack_size(32 * 1024 * 1024)
             .spawn(move || {
                 wefti_api::stack_guard::with_budget(24 * 1024 * 1024, || {
+                    let mut trace_stamps = BTreeMap::new();
                     loop {
                         let wait = lock(&state)
                             .trigger
@@ -102,6 +107,26 @@ impl Worker {
                             },
                             Err(mpsc::RecvTimeoutError::Timeout) => {
                                 evaluator.snapshots().check_disk_inputs();
+                                let paths = Arc::clone(&lock(&state).package_traces);
+                                let current = paths
+                                    .iter()
+                                    .map(|path| {
+                                        let stamp =
+                                            host.metadata(path, Follow::Yes).ok().map(|file| {
+                                                (
+                                                    file.dev, file.ino, file.len, file.mtime,
+                                                    file.ctime, file.kind,
+                                                )
+                                            });
+                                        (path.clone(), stamp)
+                                    })
+                                    .collect();
+                                if trace_stamps != current {
+                                    trace_stamps = current;
+                                    if events.send(Event::PackageTraceChanged).is_err() {
+                                        break;
+                                    }
+                                }
                             }
                             Err(mpsc::RecvTimeoutError::Disconnected) => return,
                         }
@@ -142,6 +167,10 @@ impl Worker {
 
     fn set_context(&self, context: Option<BuildContext>) {
         lock(&self.shared).context = context;
+    }
+
+    fn watch_package_traces(&self, paths: Vec<PathBuf>) {
+        lock(&self.shared).package_traces = paths.into();
     }
 
     fn note_save(&self) {
@@ -281,8 +310,13 @@ pub(super) fn serve() -> io::Result<ExitCode> {
                         super::send(&mut output, request)?;
                     }
                 }
-                if refresh && let Some(worker) = &worker {
-                    worker.wake();
+                if let Some(worker) = &worker {
+                    if settings_changed || refresh || initialized {
+                        worker.watch_package_traces(server.package_trace_watch_paths());
+                    }
+                    if refresh {
+                        worker.wake();
+                    }
                 }
                 if let Some(code) = server.exit_code() {
                     return Ok(if code == 0 {
@@ -303,7 +337,19 @@ pub(super) fn serve() -> io::Result<ExitCode> {
                 for response in server.refresh_open_diagnostics() {
                     super::send(&mut output, response)?;
                 }
-                if let Some(request) = server.semantic_tokens_refresh() {
+                for request in [
+                    server.semantic_tokens_refresh(),
+                    server.inlay_hints_refresh(),
+                    server.code_lens_refresh(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    super::send(&mut output, request)?;
+                }
+            }
+            Event::PackageTraceChanged => {
+                if let Some(request) = server.code_lens_refresh() {
                     super::send(&mut output, request)?;
                 }
             }

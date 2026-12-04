@@ -44,6 +44,21 @@ pub(super) fn capabilities(encoding: PositionEncoding, register_formatting: bool
                 ("hoverProvider", Value::Bool(true)),
                 ("codeActionProvider", Value::Bool(true)),
                 (
+                    "inlayHintProvider",
+                    object([("resolveProvider", Value::Bool(false))]),
+                ),
+                (
+                    "codeLensProvider",
+                    object([("resolveProvider", Value::Bool(false))]),
+                ),
+                (
+                    "executeCommandProvider",
+                    object([(
+                        "commands",
+                        Value::Array(vec![Value::string("wefti.openPackage")]),
+                    )]),
+                ),
+                (
                     "completionProvider",
                     object([(
                         "triggerCharacters",

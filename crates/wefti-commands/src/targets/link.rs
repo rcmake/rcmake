@@ -77,6 +77,7 @@ pub(super) fn add(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
         ));
     }
     let Some(first) = rest.first() else {
+        cx.observe_link_visibility(None);
         return Ok(Flow::Normal);
     };
     let Keyword {
@@ -274,6 +275,7 @@ pub(super) fn add(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
     let model = cx.project();
     let root = model.dir(DirId::ROOT).source_dir.clone();
     let check_links = !own.is_empty();
+    let has_links = check_links || !interface.is_empty();
     let fields = [
         check_links.then_some(b"LINK_LIBRARIES".as_slice()),
         (!interface.is_empty()).then_some(b"INTERFACE_LINK_LIBRARIES"),
@@ -341,6 +343,7 @@ pub(super) fn add(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
     if check_links {
         schedule_validation(cx);
     }
+    cx.observe_link_visibility((signature == Signature::Plain && has_links).then_some(scope));
     Ok(Flow::Normal)
 }
 

@@ -38,6 +38,7 @@ use crate::{
 mod evaluated_stdio;
 
 mod capabilities;
+mod editor_views;
 mod symbols;
 use capabilities::{FORMATTING_METHOD, capabilities};
 
@@ -272,6 +273,10 @@ pub struct Server<'a> {
     settings: LspSettings,
     settings_changed: bool,
     semantic_refresh: bool,
+    inlay_refresh: bool,
+    lens_refresh: bool,
+    show_document: bool,
+    pending_show_document: Option<RpcMessage>,
     refresh_requests: u64,
     #[cfg(all(feature = "eval", feature = "stdio"))]
     build_context: Option<crate::build_context::BuildContext>,
@@ -309,6 +314,10 @@ impl<'a> Server<'a> {
             settings: LspSettings::default(),
             settings_changed: false,
             semantic_refresh: false,
+            inlay_refresh: false,
+            lens_refresh: false,
+            show_document: false,
+            pending_show_document: None,
             refresh_requests: 0,
             #[cfg(all(feature = "eval", feature = "stdio"))]
             build_context: None,
@@ -372,15 +381,31 @@ impl<'a> Server<'a> {
     ///
     /// Call this method after a new snapshot changes the semantic tokens.
     pub fn semantic_tokens_refresh(&mut self) -> Option<RpcMessage> {
-        if !self.semantic_refresh || self.state != State::Running {
-            return None;
-        }
+        self.refresh_request(self.semantic_refresh, "workspace/semanticTokens/refresh")
+    }
+
+    /// Get a refresh request for inlay hints, if the client supports it.
+    pub fn inlay_hints_refresh(&mut self) -> Option<RpcMessage> {
+        self.refresh_request(self.inlay_refresh, "workspace/inlayHint/refresh")
+    }
+
+    /// Get a refresh request for code lenses, if the client supports it.
+    pub fn code_lens_refresh(&mut self) -> Option<RpcMessage> {
+        self.refresh_request(self.lens_refresh, "workspace/codeLens/refresh")
+    }
+
+    fn refresh_request(&mut self, supported: bool, method: &str) -> Option<RpcMessage> {
+        (supported && self.state == State::Running)
+            .then(|| self.client_request(method, Value::Null))
+    }
+
+    fn client_request(&mut self, method: &str, params: Value) -> RpcMessage {
         self.refresh_requests += 1;
-        Some(RpcMessage::request(
-            RequestId::String(format!("wefti-tokens-refresh-{}", self.refresh_requests)),
-            "workspace/semanticTokens/refresh",
-            Value::Null,
-        ))
+        RpcMessage::request(
+            RequestId::String(format!("wefti-{method}-{}", self.refresh_requests)),
+            method,
+            params,
+        )
     }
 
     /// Add a semantic provider to the server.
@@ -419,6 +444,7 @@ impl<'a> Server<'a> {
                 Err((code, message)) => RpcMessage::error(id, code, message),
             };
             let mut out = vec![response];
+            out.extend(self.pending_show_document.take());
             out.extend(self.drain_pending_warnings());
             out
         } else {
@@ -479,9 +505,19 @@ impl<'a> Server<'a> {
                     .and_then(|document| get(document, "formatting"))
                     .and_then(|formatting| get(formatting, "dynamicRegistration"))
                     == Some(&Value::Bool(true));
-            self.semantic_refresh = workspace
-                .and_then(|caps| get(caps, "semanticTokens"))
-                .and_then(|caps| get(caps, "refreshSupport"))
+            let refresh = |feature| {
+                workspace
+                    .and_then(|caps| get(caps, feature))
+                    .and_then(|caps| get(caps, "refreshSupport"))
+                    == Some(&Value::Bool(true))
+            };
+            self.semantic_refresh = refresh("semanticTokens");
+            self.inlay_refresh = refresh("inlayHint");
+            self.lens_refresh = refresh("codeLens");
+            self.show_document = get(params, "capabilities")
+                .and_then(|caps| get(caps, "window"))
+                .and_then(|caps| get(caps, "showDocument"))
+                .and_then(|caps| get(caps, "support"))
                 == Some(&Value::Bool(true));
             if let Some(settings) =
                 get(params, "initializationOptions").and_then(LspSettings::from_json)
@@ -549,6 +585,10 @@ impl<'a> Server<'a> {
                 ))
             }
             "textDocument/codeAction" => self.code_actions(params),
+            "textDocument/inlayHint" => self.inlay_hints(params),
+            "textDocument/codeLens" => self.code_lenses(params),
+            "workspace/executeCommand" => self.execute_command(params),
+            "wefti/explainTarget" => self.explain_target(params),
             "textDocument/references" | "textDocument/prepareRename" | "textDocument/rename" => {
                 self.symbol_request(method, params)
             }
@@ -612,7 +652,8 @@ impl<'a> Server<'a> {
                     self.encoding,
                 ))
             }
-            "textDocument/codeAction" => Ok(Value::Array(Vec::new())),
+            "textDocument/codeAction" | "textDocument/codeLens" => Ok(Value::Array(Vec::new())),
+            "textDocument/inlayHint" => self.inlay_hints(params),
             "textDocument/documentSymbol"
             | "textDocument/semanticTokens/full"
             | "textDocument/formatting"
@@ -666,13 +707,7 @@ impl<'a> Server<'a> {
     }
 
     fn package_build_dir(&self, uri: &str) -> Option<PathBuf> {
-        #[cfg(all(feature = "eval", feature = "stdio"))]
-        if let Some(context) = &self.build_context {
-            return Some(context.build_dir.clone());
-        }
-        let root = self.root_for_path(&uri::path(uri)?)?;
-        let build = self.settings.build_directory.as_deref().unwrap_or("build");
-        Some(root.join(wefti_host::path::to_native(build.as_bytes())))
+        self.build_paths(uri).map(|(_, build)| build)
     }
 
     fn notification(&mut self, method: &str, params: &Value) -> Option<Vec<RpcMessage>> {
@@ -791,6 +826,21 @@ impl<'a> Server<'a> {
                     .filter_map(|change| get(change, "uri").and_then(string).and_then(uri::path))
                     .collect();
                 self.package_cache.get_mut().clear();
+                let refresh_lenses = self.lens_refresh
+                    && changes.iter().any(|path| {
+                        path.ends_with(features::definition::PACKAGE_TRACE)
+                            || path.file_name().is_some_and(|name| {
+                                matches!(
+                                    name.to_str(),
+                                    Some(
+                                        "CMakeCache.txt"
+                                            | "CMakePresets.json"
+                                            | "CMakeUserPresets.json"
+                                            | ".wefti.toml"
+                                    )
+                                )
+                            })
+                    });
                 let mut affected_uris = BTreeSet::new();
                 for path in changes {
                     self.workspace_cache
@@ -814,6 +864,9 @@ impl<'a> Server<'a> {
                     .map(|uri| self.publish(&uri))
                     .collect();
                 messages.extend(self.reconcile_lint_watches());
+                if refresh_lenses {
+                    messages.extend(self.code_lens_refresh());
+                }
                 messages.extend(self.drain_pending_warnings());
                 if messages.is_empty() {
                     None
@@ -835,6 +888,8 @@ impl<'a> Server<'a> {
                     .filter_map(|uri| self.refresh_diagnostics(uri))
                     .collect();
                 messages.extend(self.semantic_tokens_refresh());
+                messages.extend(self.code_lens_refresh());
+                messages.extend(self.reconcile_lint_watches());
                 messages.extend(self.drain_pending_warnings());
                 Some(messages)
             }
@@ -999,8 +1054,9 @@ impl<'a> Server<'a> {
             .values()
             .flat_map(|deps| deps.consumed_files.iter().cloned())
             .collect();
+        let artifacts = self.package_trace_watch_paths();
         self.lint_watches
-            .reconcile(Vec::new(), paths, self.relative_watch_patterns)
+            .reconcile(artifacts, paths, self.relative_watch_patterns)
     }
 
     fn replace(
@@ -1288,6 +1344,25 @@ impl<'a> Server<'a> {
             .map_or_else(Vec::new, |result| result.value)
     }
 
+    fn inlay_hints(&self, params: &Value) -> Result<Value, (i64, &'static str)> {
+        let uri = document_uri(params).ok_or(INVALID_PARAMS)?;
+        let endpoints = features::inlay::endpoints(params).ok_or(INVALID_PARAMS)?;
+        let Some(doc) = self.documents.get(uri).and_then(OpenDocument::current) else {
+            return Ok(Value::Array(Vec::new()));
+        };
+        let range =
+            features::inlay::byte_range(doc, endpoints, self.encoding).ok_or(INVALID_PARAMS)?;
+        let value = (!doc.presets)
+            .then(|| {
+                self.semantic()?
+                    .inlay_hints(&self.semantic_document(uri, doc), range.clone())
+                    .filter(|result| self.current_result(result, uri, doc.version))
+            })
+            .flatten()
+            .map_or_else(Vec::new, |result| result.value);
+        Ok(features::inlay::render(doc, value, range, self.encoding))
+    }
+
     fn code_actions(&self, params: &Value) -> Result<Value, (i64, &'static str)> {
         let uri = document_uri(params).ok_or(INVALID_PARAMS)?;
         let span = get(params, "range").ok_or(INVALID_PARAMS)?;
@@ -1458,13 +1533,20 @@ impl<'a> Server<'a> {
                 return target;
             }
         }
-        features::definition(
+        if let Some(recorded) = self.recorded_package_definition(doc, context.uri, context.offset) {
+            return recorded;
+        }
+        let lexical = features::definition(
             doc,
             context.uri,
             || self.workspace(context.uri),
             context.offset,
             self.encoding,
-        )
+        );
+        if lexical != Value::Null {
+            return lexical;
+        }
+        self.supplemental_definition(doc, context.uri, context.offset)
     }
 
     fn semantic_location(

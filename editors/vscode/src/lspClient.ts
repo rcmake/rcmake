@@ -11,6 +11,7 @@ import {
   State,
 } from 'vscode-languageclient/node';
 import { hostEnvironment, resolveLsp } from './binary.ts';
+import type { ExplainTargetRequest } from './explain.ts';
 import { binarySettings, serverSettings } from './settings.ts';
 
 export type LspState =
@@ -54,6 +55,23 @@ export class LspController {
     if (this.client?.isRunning()) {
       await this.client.sendNotification(DidChangeConfigurationNotification.type, { settings: serverSettings() });
     }
+  }
+
+  /** Read the explanation from the running language server. */
+  async explainTarget(request: ExplainTargetRequest, token: vscode.CancellationToken): Promise<string | undefined> {
+    const client = this.client;
+    if (!client?.isRunning() || token.isCancellationRequested) {
+      return undefined;
+    }
+    try {
+      const result: unknown = await client.sendRequest('wefti/explainTarget', request, token);
+      if (this.client === client && client.isRunning() && !token.isCancellationRequested && typeof result === 'string') {
+        return result;
+      }
+    } catch {
+      // The server can stop while the request is in progress.
+    }
+    return undefined;
   }
 
   // Starts and stops run one at a time, so two quick requests cannot leave two servers.

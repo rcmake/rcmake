@@ -202,6 +202,160 @@ pub struct Services {
     /// The interpreter records the branch coverage of `if()` blocks when this
     /// flag is `true`, and the journal replay is off for that run.
     pub track_branches: bool,
+    /// Record bounded evaluation facts for language server inlay hints.
+    pub track_inlay_facts: bool,
+}
+
+const MAX_INLAY_SITES: usize = 32_768;
+const MAX_INLAY_VALUE_BYTES: usize = 164;
+
+/// Observations at byte spans in one configure session.
+#[derive(Debug, Default)]
+pub struct InlayFacts {
+    files: BTreeMap<Arc<[u8]>, FileInlayFacts>,
+    sites: usize,
+    omitted: bool,
+}
+
+#[derive(Debug)]
+struct FileInlayFacts {
+    source: Arc<[u8]>,
+    sites: BTreeMap<(usize, usize), Option<InlayFact>>,
+    changed: bool,
+}
+
+/// One inlay site with the same result in every observed execution.
+#[derive(Debug, PartialEq, Eq)]
+pub struct InlayFact {
+    anchor: usize,
+    value: InlayValue,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum InlayValue {
+    Variable {
+        prefix: Vec<u8>,
+        digest: Option<[u8; 32]>,
+    },
+    Link(wefti_model::UsageScope),
+    Policy(wefti_base::version::Version, wefti_base::version::Version),
+}
+
+impl InlayValue {
+    pub(crate) fn variable(value: &[u8]) -> Self {
+        use sha2::{Digest, Sha256};
+
+        Self::Variable {
+            prefix: value.get(..MAX_INLAY_VALUE_BYTES).unwrap_or(value).to_vec(),
+            digest: (value.len() > MAX_INLAY_VALUE_BYTES).then(|| Sha256::digest(value).into()),
+        }
+    }
+}
+
+impl InlayFact {
+    /// Byte offset at which to display the hint.
+    #[must_use]
+    pub const fn anchor(&self) -> usize {
+        self.anchor
+    }
+
+    /// Bounded prefix of the variable's defined value, if this is an expansion.
+    #[must_use]
+    pub fn variable_value(&self) -> Option<&[u8]> {
+        match &self.value {
+            InlayValue::Variable { prefix, .. } => Some(prefix),
+            _ => None,
+        }
+    }
+
+    /// Visibility for this plain link call, if applicable.
+    #[must_use]
+    pub const fn link_scope(&self) -> Option<wefti_model::UsageScope> {
+        match self.value {
+            InlayValue::Link(scope) => Some(scope),
+            _ => None,
+        }
+    }
+
+    /// The required and effective policy versions, if applicable.
+    #[must_use]
+    pub const fn policy_versions(
+        &self,
+    ) -> Option<(&wefti_base::version::Version, &wefti_base::version::Version)> {
+        match &self.value {
+            InlayValue::Policy(minimum, effective) => Some((minimum, effective)),
+            _ => None,
+        }
+    }
+}
+
+impl InlayFacts {
+    /// Read facts for the specified listfile and exact source contents.
+    pub fn for_file(
+        &self,
+        file: &[u8],
+        source: &[u8],
+    ) -> impl Iterator<Item = ((usize, usize), Option<&InlayFact>)> {
+        self.files
+            .get(file)
+            .filter(|file| !file.changed && *file.source == *source)
+            .into_iter()
+            .flat_map(|file| file.sites.iter().map(|(&span, fact)| (span, fact.as_ref())))
+    }
+
+    /// Return whether the site limit caused the evaluator to omit new sites.
+    #[must_use]
+    pub const fn is_truncated(&self) -> bool {
+        self.omitted
+    }
+
+    pub(crate) fn observe(
+        &mut self,
+        file: Arc<[u8]>,
+        source: Arc<[u8]>,
+        span: std::ops::Range<usize>,
+        anchor: usize,
+        value: Option<InlayValue>,
+    ) {
+        let key = (span.start, span.end);
+        if self.sites >= MAX_INLAY_SITES
+            && !self
+                .files
+                .get(&file)
+                .is_some_and(|file| file.sites.contains_key(&key))
+        {
+            self.omitted = true;
+            return;
+        }
+        let file = self.files.entry(file).or_insert_with(|| FileInlayFacts {
+            source: Arc::clone(&source),
+            sites: BTreeMap::new(),
+            changed: false,
+        });
+        if !Arc::ptr_eq(&file.source, &source) && file.source != source {
+            file.changed = true;
+            return;
+        }
+        let fact = value.map(|value| InlayFact { anchor, value });
+        match file.sites.entry(key) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(fact);
+                self.sites += 1;
+            }
+            std::collections::btree_map::Entry::Occupied(mut entry) => {
+                if entry.get() != &fact {
+                    entry.insert(None);
+                }
+            }
+        }
+    }
+}
+
+impl Interp {
+    /// Return the inlay observations and stop recording them.
+    pub fn take_inlay_facts(&mut self) -> Option<Box<InlayFacts>> {
+        self.inlay_facts.take()
+    }
 }
 
 /// Position of a parsed command within a listfile or virtual source.

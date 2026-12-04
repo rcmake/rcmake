@@ -213,70 +213,84 @@ impl<'a> Binding<'a> {
         }
     }
 
+    pub(super) fn target_hover(
+        &self,
+        result: &ConfigureResult,
+        markdown: bool,
+        dir: wefti_model::DirId,
+    ) -> String {
+        let Self::Target(target) = self else {
+            return String::new();
+        };
+        let mut text = format!(
+            "{}\n\n{}",
+            code(&single_line(&target.name), markdown),
+            prose(&self.detail(), markdown),
+        );
+        let explained = match result.explain_in(dir, &ExplainQuery::Target(target.name.clone())) {
+            ExplainReport::Target(report)
+                if report
+                    .configurations
+                    .iter()
+                    .any(|config| !config.entries.is_empty()) =>
+            {
+                Some(report)
+            }
+            _ => None,
+        };
+        if let Some(report) = explained {
+            append_provenance(&mut text, &report, markdown);
+        } else if let Some(real) = result.model.target(target.id) {
+            let groups: [(&str, &[&str]); 2] = [
+                (
+                    "Compile definitions",
+                    &["COMPILE_DEFINITIONS", "INTERFACE_COMPILE_DEFINITIONS"],
+                ),
+                (
+                    "Include directories",
+                    &[
+                        "INCLUDE_DIRECTORIES",
+                        "INTERFACE_INCLUDE_DIRECTORIES",
+                        "INTERFACE_SYSTEM_INCLUDE_DIRECTORIES",
+                    ],
+                ),
+            ];
+            for (label, properties) in groups {
+                let values = real
+                    .usage
+                    .fields
+                    .iter()
+                    .filter(|(field, _)| properties.contains(&field.name()))
+                    .flat_map(|(_, entries)| entries.iter().map(|entry| entry.value.as_slice()));
+                append_list(&mut text, label, values, markdown);
+            }
+            let links = real
+                .usage
+                .link_libraries
+                .iter()
+                .chain(&real.usage.interface_link_libraries)
+                .flatten()
+                .map(|entry| entry.text.value.as_slice());
+            append_list(&mut text, "Link libraries", links, markdown);
+        } else {
+            append_list(
+                &mut text,
+                "Link libraries",
+                target.declared_links.iter().map(|link| link.as_slice()),
+                markdown,
+            );
+        }
+        text
+    }
+
     pub(super) fn hover(&self, result: &ConfigureResult, markdown: bool) -> String {
         let mut text = match self {
             Self::Target(target) => {
-                let mut text = format!(
-                    "{}\n\n{}",
-                    code(&single_line(&target.name), markdown),
-                    prose(&self.detail(), markdown),
-                );
-                let explained = match result.explain(&ExplainQuery::Target(target.name.clone())) {
-                    ExplainReport::Target(report)
-                        if report
-                            .configurations
-                            .iter()
-                            .any(|config| !config.entries.is_empty()) =>
-                    {
-                        Some(report)
-                    }
-                    _ => None,
-                };
-                if let Some(report) = explained {
-                    append_provenance(&mut text, &report, markdown);
-                } else if let Some(real) = result.model.target(target.id) {
-                    let groups: [(&str, &[&str]); 2] = [
-                        (
-                            "Compile definitions",
-                            &["COMPILE_DEFINITIONS", "INTERFACE_COMPILE_DEFINITIONS"],
-                        ),
-                        (
-                            "Include directories",
-                            &[
-                                "INCLUDE_DIRECTORIES",
-                                "INTERFACE_INCLUDE_DIRECTORIES",
-                                "INTERFACE_SYSTEM_INCLUDE_DIRECTORIES",
-                            ],
-                        ),
-                    ];
-                    for (label, properties) in groups {
-                        let values = real
-                            .usage
-                            .fields
-                            .iter()
-                            .filter(|(field, _)| properties.contains(&field.name()))
-                            .flat_map(|(_, entries)| {
-                                entries.iter().map(|entry| entry.value.as_slice())
-                            });
-                        append_list(&mut text, label, values, markdown);
-                    }
-                    let links = real
-                        .usage
-                        .link_libraries
-                        .iter()
-                        .chain(&real.usage.interface_link_libraries)
-                        .flatten()
-                        .map(|entry| entry.text.value.as_slice());
-                    append_list(&mut text, "Link libraries", links, markdown);
-                } else {
-                    append_list(
-                        &mut text,
-                        "Link libraries",
-                        target.declared_links.iter().map(|link| link.as_slice()),
-                        markdown,
-                    );
-                }
-                text
+                let dir = result
+                    .model
+                    .target(target.id)
+                    .map_or(wefti_model::DirId::ROOT, |target| target.dir);
+                self.target_hover(result, markdown, dir)
             }
             Self::Callable(command) => {
                 let mut text = code(&signature(command), markdown);

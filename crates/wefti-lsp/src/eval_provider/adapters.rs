@@ -4,8 +4,8 @@ use wefti_json::Value;
 
 use crate::{
     HoverDoc, LinkTargets, PackageHints, Position, SemanticContext, SemanticDefinition,
-    SemanticDiagnostic, SemanticDocument, SemanticLocation, SemanticProvider, SemanticResult,
-    SemanticUpdate,
+    SemanticDiagnostic, SemanticDocument, SemanticInlayHint, SemanticLocation, SemanticProvider,
+    SemanticResult, SemanticTargetDeclaration, SemanticUpdate,
 };
 
 use super::EvalSemanticProvider;
@@ -55,6 +55,29 @@ impl SemanticProvider for EvalSemanticProvider {
         context: &SemanticContext<'_>,
     ) -> Option<SemanticResult<Vec<SemanticDefinition>>> {
         self.versioned_definitions(context)
+    }
+
+    fn inlay_hints(
+        &self,
+        document: &SemanticDocument<'_>,
+        range: Range<usize>,
+    ) -> Option<SemanticResult<Vec<SemanticInlayHint>>> {
+        self.evaluated_inlay_hints(document, range)
+    }
+
+    fn target_declarations(
+        &self,
+        document: &SemanticDocument<'_>,
+    ) -> Option<SemanticResult<Vec<SemanticTargetDeclaration>>> {
+        self.evaluated_declarations(document)
+    }
+
+    fn target_explanation(
+        &self,
+        document: &SemanticDocument<'_>,
+        target: &SemanticTargetDeclaration,
+    ) -> Option<SemanticResult<String>> {
+        self.evaluated_target_explanation(document, target)
     }
 
     fn inactive_ranges(

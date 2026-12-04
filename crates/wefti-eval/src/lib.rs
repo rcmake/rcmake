@@ -84,8 +84,8 @@ pub use profiler::{CommandProfiler, CommandSample, SampleKind};
 pub use profiler::{EvalPhase, EvalPhaseProfiler, EvalPhaseSpan};
 pub use provenance::{ValuePreview, VarEvent, VarLedger, VarOp, VarWrite};
 pub use services::{
-    CancelToken, FetchLockMode, HermeticMode, LedgerLevel, ProbeCacheMode, Services, Site,
-    SpeedOptions,
+    CancelToken, FetchLockMode, HermeticMode, InlayFact, InlayFacts, LedgerLevel, ProbeCacheMode,
+    Services, Site, SpeedOptions,
 };
 pub use usage_track::{
     LocalVarWrite, MAX_LOCAL_WRITES, MAX_PACKAGE_NAMES, MAX_PACKAGE_RECORDS, MAX_PROJECT_FILES,
@@ -853,6 +853,8 @@ pub struct Interp {
     usage: usage_track::UsageSlot,
     /// Branch coverage for editor dimming (`Services::track_branches`).
     branches: branch_coverage::BranchSlot,
+    inlay_facts: Option<Box<InlayFacts>>,
+    policy_inlay_anchor: Option<usize>,
 }
 
 impl Interp {
@@ -910,6 +912,7 @@ impl Interp {
         project.set_root_dirs(initial_dir.clone(), initial_dir);
         let usage = usage_track::new_slot(config.services.track_usage);
         let branches = branch_coverage::new_slot(config.services.track_branches);
+        let inlay_facts = config.services.track_inlay_facts.then(Box::default);
         let var_ledger = (!matches!(config.services.provenance, LedgerLevel::Off)).then(|| {
             project.set_prop_ledger(Some(Box::default()));
             VarLedger::new(config.services.provenance.clone())
@@ -1002,6 +1005,8 @@ impl Interp {
             debug_call_args: None,
             usage,
             branches,
+            inlay_facts,
+            policy_inlay_anchor: None,
         };
         interp.init_default_vars();
         interp

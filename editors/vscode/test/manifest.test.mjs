@@ -20,6 +20,7 @@ import {
   waitForDebuggerReady,
 } from '../src/pipe.ts';
 import { readConfigurePresets } from '../src/presets.ts';
+import { explainQuery, parseExplainQuery, parseTargetArgument } from '../src/explain.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const json = (path) => JSON.parse(readFileSync(join(root, path), 'utf8'));
@@ -34,6 +35,9 @@ describe('package.json', () => {
     assert.equal(manifest.displayName, 'Wefti (CMake)');
     assert.equal(manifest.publisher, 'wefti');
     assert.equal(manifest.version, '0.3.1');
+    const lock = json('package-lock.json');
+    assert.equal(lock.version, manifest.version);
+    assert.equal(lock.packages[''].version, manifest.version);
     assert.equal(manifest.license, 'MIT OR Apache-2.0');
     assert.equal(manifest.repository, 'https://github.com/wefti/wefti');
     assert.equal(manifest.engines.vscode, '^1.85.0');
@@ -104,11 +108,18 @@ describe('package.json', () => {
 
   test('each contributed command is registered', () => {
     const ids = manifest.contributes.commands.map((command) => command.command);
-    assert.deepEqual(ids, ['wefti.restartLsp', 'wefti.selectPreset', 'wefti.syncCompileCommands']);
+    assert.deepEqual(ids, ['wefti.restartLsp', 'wefti.selectPreset', 'wefti.syncCompileCommands', 'wefti.explain']);
     const source = readFileSync(join(root, 'src/extension.ts'), 'utf8');
     for (const id of ids) {
       assert.ok(source.includes(`registerCommand('${id}'`), id);
     }
+  });
+
+  test('the extension registers the target explanation provider', () => {
+    const command = manifest.contributes.commands.find((entry) => entry.command === 'wefti.explain');
+    assert.deepEqual(command, { command: 'wefti.explain', title: 'Explain Target', category: 'Wefti' });
+    const source = readFileSync(join(root, 'src/extension.ts'), 'utf8');
+    assert.ok(source.includes("registerTextDocumentContentProvider('wefti-explain'"));
   });
 
   test('debugger and breakpoints', () => {
@@ -494,5 +505,32 @@ describe('configure presets', () => {
     const { presets, errors } = readConfigurePresets('/w', (path) => (path.endsWith('CMakePresets.json') ? '{' : undefined));
     assert.deepEqual(presets, []);
     assert.equal(errors.length, 1);
+  });
+});
+
+
+describe('target explanation requests', () => {
+  test('preserves target case, double colons, and URI escapes', () => {
+    const request = { sourceUri: 'file:///work/A%20B/CMakeLists.txt', target: 'Pkg::Core' };
+    const query = explainQuery(request);
+    assert.match(query, /Pkg%3A%3ACore/);
+    assert.deepEqual(parseExplainQuery(query), request);
+    assert.notEqual(query, explainQuery({ ...request, sourceUri: 'file:///other/CMakeLists.txt' }));
+  });
+
+  test('rejects raw queries above the length limit', () => {
+    const request = { sourceUri: 'file:///work/CMakeLists.txt', target: 'Core' };
+    const prefix = explainQuery(request) + '&padding=';
+    const atLimit = prefix + 'x'.repeat(8192 - prefix.length);
+    assert.deepEqual(parseExplainQuery(atLimit), request);
+    assert.equal(parseExplainQuery(atLimit + 'x'), undefined);
+  });
+
+  test('round trips a command palette position and rejects invalid values', () => {
+    const request = { sourceUri: 'file:///work/CMakeLists.txt', position: { line: 0, character: 3 } };
+    assert.deepEqual(parseExplainQuery(explainQuery(request)), request);
+    assert.equal(parseTargetArgument({ sourceUri: 'https://example.test', target: 'x' }), undefined);
+    assert.equal(parseTargetArgument({ sourceUri: request.sourceUri, target: [] }), undefined);
+    assert.equal(parseExplainQuery('sourceUri=file%3A%2Ftest&line=-1&character=2'), undefined);
   });
 });

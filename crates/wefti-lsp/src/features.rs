@@ -1,3 +1,7 @@
+pub(crate) mod definition;
+pub(crate) mod inlay;
+pub(crate) mod lens;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -619,7 +623,8 @@ pub(crate) fn definition(
     encoding: PositionEncoding,
 ) -> Value {
     let path = doc.command_at(offset).filter(|command| {
-        matches!(command.lower.as_slice(), b"include" | b"add_subdirectory")
+        (matches!(command.lower.as_slice(), b"include" | b"add_subdirectory")
+            || definition::module_package(command))
             && command
                 .args
                 .first()
@@ -652,7 +657,7 @@ pub(crate) fn definition(
     )
 }
 
-fn locations(mut values: Vec<Value>) -> Value {
+pub(crate) fn locations(mut values: Vec<Value>) -> Value {
     match values.len() {
         0 => Value::Null,
         1 => values.remove(0),
