@@ -12,7 +12,7 @@ use wefti_host::{FileKind, Follow, Host, HostError, Stream, WriteMode};
 use wefti_presets::{EnvSnapshot, PresetKind};
 
 use crate::cli::{Invocation, Mode};
-use crate::runner::{run_tests, run_tests_with_dashboard};
+use crate::runner::{run_tests, run_tests_with_events};
 
 mod build_and_test;
 mod cli;
@@ -20,6 +20,7 @@ mod dart;
 mod dashboard;
 mod discover;
 mod discovery;
+mod events;
 mod execution;
 mod instrumentation;
 mod jobserver;
@@ -39,6 +40,10 @@ mod timeout;
 
 #[cfg(test)]
 mod tests;
+
+pub use events::{
+    TestEventInfo, TestEventResult, TestEventStatus, TestEvents, has_previous_failures,
+};
 
 /// Options for a CTest run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,6 +180,33 @@ pub fn run(host: Arc<dyn Host>, options: &CtestOptions) -> Result<CtestOutcome, 
 ///
 /// Return the exit code for this CTest invocation or its launcher command.
 pub fn main(argv: &[BString], host: Arc<dyn Host>) -> i32 {
+    run_invocation(argv, host, None, false)
+}
+
+/// Run CTest with optional test events and optional quiet output.
+///
+/// Pass CTest options in `args` without an executable name. The output
+/// switch suppresses the usual progress and summary. Diagnostics and
+/// test artifacts are still available. With a listener, `--rerun-failed`
+/// prefers the configuration's failure log when it exists. Returns the CTest exit code.
+pub fn run_ctest_with_events(
+    args: &[BString],
+    host: Arc<dyn Host>,
+    events: Option<Arc<dyn TestEvents>>,
+    suppress_default_output: bool,
+) -> i32 {
+    let argv: Vec<_> = std::iter::once(BString::from("ctest"))
+        .chain(args.iter().cloned())
+        .collect();
+    run_invocation(&argv, host, events.as_deref(), suppress_default_output)
+}
+
+fn run_invocation(
+    argv: &[BString],
+    host: Arc<dyn Host>,
+    events: Option<&dyn TestEvents>,
+    suppress_default_output: bool,
+) -> i32 {
     let args = argv.get(1..).unwrap_or_default();
     if let Some((flag, launcher)) = args.split_first()
         && flag == "--launch"
@@ -183,7 +215,8 @@ pub fn main(argv: &[BString], host: Arc<dyn Host>) -> i32 {
     }
     match cli::parse(args, host.as_ref()).and_then(|mut invocation| {
         invocation.command = argv.to_vec();
-        dispatch(&host, &mut invocation, args)
+        invocation.options.quiet |= suppress_default_output;
+        dispatch(&host, &mut invocation, args, events)
     }) {
         Ok(code) => code,
         Err(error) => {
@@ -209,6 +242,7 @@ fn dispatch(
     host: &Arc<dyn Host>,
     invocation: &mut Invocation,
     args: &[BString],
+    events: Option<&dyn TestEvents>,
 ) -> Result<i32, String> {
     match &invocation.mode {
         Mode::BuildAndTest(command) => command.run(host.as_ref(), invocation.command.first()),
@@ -261,11 +295,11 @@ fn dispatch(
             let _environment = PresetEnvironment::apply(host.as_ref(), &invocation.environment);
             if invocation.scripts.is_empty() {
                 if let Some(code) = dashboard::run(host, invocation, |invocation, dashboard| {
-                    run_cli_tests(host, invocation, false, Some(dashboard))
+                    run_cli_tests(host, invocation, false, Some(dashboard), events)
                 }) {
                     return Ok(code);
                 }
-                return run_cli_tests(host, invocation, args.is_empty(), None);
+                return run_cli_tests(host, invocation, args.is_empty(), None, events);
             }
             let mut code = 0;
             for script in &invocation.scripts {
@@ -282,6 +316,7 @@ fn run_cli_tests(
     invocation: &Invocation,
     no_args: bool,
     dashboard: Option<dart::Dashboard>,
+    events: Option<&dyn TestEvents>,
 ) -> Result<i32, String> {
     let dir = &invocation.options.test_dir;
     let metadata = host.metadata(dir, Follow::Yes);
@@ -341,13 +376,16 @@ fn run_cli_tests(
             .as_bytes(),
         );
     }
-    match run_tests_with_dashboard(Arc::clone(host), invocation, true, dashboard) {
+    match run_tests_with_events(Arc::clone(host), invocation, true, dashboard, events) {
         Ok(run) => Ok(run.outcome.exit_code),
         Err(error @ CtestError::DependencyCycle(_)) => {
             host.write_out(Stream::Stderr, format!("{error}\n").as_bytes());
             Ok(8)
         }
-        Err(CtestError::Load(_)) => {
+        Err(error @ CtestError::Load(_)) => {
+            if events.is_some() && invocation.options.quiet {
+                host.write_out(Stream::Stderr, format!("{error}\n").as_bytes());
+            }
             let log = dir.join("Testing/Temporary/LastTest.log");
             let _ = junit::write_file(host.as_ref(), &log, b"");
             reporting::failure_summary(host.as_ref(), dir, &invocation.options);

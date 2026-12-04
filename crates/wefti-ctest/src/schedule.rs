@@ -10,6 +10,7 @@ use wefti_host::{CommandSpec, Host, Input, Output, ReadRange, RunRequest, path::
 use wefti_presets::{RepeatMode, TestRepeat};
 
 use crate::cli::Invocation;
+use crate::events::{TestEventInfo, TestEventResult, TestEvents};
 use crate::execution::{self, ResultLine, SkipReason, Status};
 use crate::jobserver::{Event, Tokens};
 use crate::reporting::Report;
@@ -639,6 +640,7 @@ pub(crate) struct RunConfig<'a> {
     /// The program that merges the `.profraw` files of a test.
     pub(crate) coverage_merge: &'a [u8],
     pub(crate) interactive_debugging: bool,
+    pub(crate) events: Option<&'a dyn TestEvents>,
 }
 
 #[allow(
@@ -658,6 +660,14 @@ pub(crate) fn run(
     let coverage_tool = config.coverage_tool;
     let interactive_debugging = config.interactive_debugging;
     let options = &invocation.options;
+    let mut event_info = config.events.map(|events| {
+        let total = plan.tests.len();
+        events.plan(total);
+        plan.tests
+            .iter()
+            .map(|test| TestEventInfo::new(test, total))
+            .collect::<Vec<_>>()
+    });
     report.set_memcheck_arguments(
         memcheck
             .as_deref()
@@ -762,10 +772,23 @@ pub(crate) fn run(
                     }
                     scheduler.ready.ordered.remove(&(rank, id));
                     let test = &plan.tests[id];
+                    let mut started = |request: Option<&RunRequest>| {
+                        if let Some((events, info)) = config.events.zip(event_info.as_mut()) {
+                            let info = &mut info[id];
+                            if let Some(command) =
+                                request.and_then(|request| request.pipeline.first())
+                                && let Some(program) = info.command.first_mut()
+                            {
+                                program.clone_from(&command.program);
+                            }
+                            events.started(info);
+                        }
+                    };
                     runs[id] += 1;
                     let run = scheduler.repetition.numbered_run(id, runs[id]);
                     let refusal = pool.refusal(id);
                     let result = if let Some(refusal) = refusal {
+                        started(None);
                         report.start(test, None, run);
                         let status = match refusal.action {
                             ErrorAction::Fail => {
@@ -788,6 +811,7 @@ pub(crate) fn run(
                             interactive_debugging,
                         ) {
                             Ok(mut request) => {
+                                started(Some(&request));
                                 if let Some(memcheck) = &memcheck {
                                     memcheck.apply(host, &mut request, test.number);
                                 }
@@ -870,6 +894,7 @@ pub(crate) fn run(
                                 }
                             }
                             Err(result) => {
+                                started(None);
                                 report.start(test, None, run);
                                 result
                             }
@@ -954,7 +979,16 @@ pub(crate) fn run(
             if !again && let Some(memcheck) = memcheck.as_deref_mut() {
                 memcheck.finish_test(host, test, requests.get(&id), &mut result);
             }
-            state.record(test, &result, requests.get(&id))?;
+            let recorded = state.record(test, &result, requests.get(&id));
+            let events = config.events.zip(event_info.as_deref());
+            if let Some((events, info)) = events {
+                let info = &info[id];
+                if !result.output.is_empty() {
+                    events.output(info, &result.output);
+                }
+                events.finished(info, &TestEventResult::from(&result));
+            }
+            recorded?;
             let progress = match scheduler.repetition.individual(id) {
                 Some(repeat) if repeat.mode == RepeatMode::UntilFail => runs[id] == repeat.count,
                 _ => runs[id] == 1 || scheduler.repetition.group_of[id].is_some(),
@@ -966,6 +1000,9 @@ pub(crate) fn run(
                 None => {}
             }
             if again {
+                if let Some((events, info)) = events {
+                    events.started(&info[id]);
+                }
                 runs[id] += 1;
                 report.start(
                     test,

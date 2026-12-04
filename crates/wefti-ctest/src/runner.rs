@@ -9,8 +9,8 @@ use wefti_presets::ShowOnly;
 
 use crate::cli::Invocation;
 use crate::{
-    CtestError, CtestOutcome, PresetEnvironment, dart, discovery, execution, instrumentation,
-    junit, reporting, schedule, script, selection,
+    CtestError, CtestOutcome, PresetEnvironment, TestEvents, dart, discovery, events, execution,
+    instrumentation, junit, reporting, schedule, script, selection,
 };
 
 pub(crate) fn run_tests(
@@ -36,6 +36,16 @@ pub(crate) fn run_tests_with_dashboard(
     full_selection: bool,
     dashboard: Option<dart::Dashboard>,
 ) -> Result<TestRunOutcome, CtestError> {
+    run_tests_with_events(host, invocation, full_selection, dashboard, None)
+}
+
+pub(crate) fn run_tests_with_events(
+    host: Arc<dyn Host>,
+    invocation: &Invocation,
+    full_selection: bool,
+    dashboard: Option<dart::Dashboard>,
+    events: Option<&dyn TestEvents>,
+) -> Result<TestRunOutcome, CtestError> {
     let options = &invocation.options;
     let deadline = schedule::stop_deadline(host.as_ref(), invocation.stop_time);
     let dir = host.initial_cwd().join(&options.test_dir);
@@ -53,6 +63,7 @@ pub(crate) fn run_tests_with_dashboard(
         invocation,
         dir,
         full_selection,
+        events,
     };
     let plan = run.plan(show_project, json_only, dashboard.is_some())?;
     let dashboard = DashboardTarget::select(invocation, dashboard.as_ref());
@@ -225,6 +236,7 @@ struct TestRun<'a> {
     invocation: &'a Invocation,
     dir: PathBuf,
     full_selection: bool,
+    events: Option<&'a dyn TestEvents>,
 }
 
 impl TestRun<'_> {
@@ -271,7 +283,22 @@ impl TestRun<'_> {
             }
         }
         let mut plan = if self.full_selection {
-            match selection::plan_with(host, dir, tests, options, &invocation.selection) {
+            let configured;
+            let selection_host = if self.events.is_some()
+                && invocation.selection.rerun_failed
+                && let Some(log) =
+                    events::configured_failure_log(host, dir, options.config.as_ref())?
+            {
+                configured = wefti_host::OverlayHost::from_shared(Arc::clone(self.host));
+                let path = dir.join(events::FAILURE_LOG);
+                configured
+                    .write(&path, &log, wefti_host::WriteMode::Truncate)
+                    .map_err(|source| CtestError::Access { path, source })?;
+                &configured as &dyn Host
+            } else {
+                host
+            };
+            match selection::plan_with(selection_host, dir, tests, options, &invocation.selection) {
                 Err(error @ CtestError::TestList(_)) if dashboard => {
                     if !options.quiet {
                         host.write_out(
@@ -364,6 +391,7 @@ impl TestRun<'_> {
                 coverage_tool,
                 coverage_merge: &configuration.coverage_merge_executable,
                 interactive_debugging,
+                events: self.events,
             },
             memcheck.as_mut(),
         )?;
