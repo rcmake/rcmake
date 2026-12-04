@@ -440,42 +440,48 @@ mod tests {
 
     #[test]
     fn a_receipt_rotates_and_keeps_the_listfiles_of_a_noop() -> TestResult {
+        use crate::driver_tests::fixture_path;
+
+        let source = Path::new(fixture_path!("/work"));
+        let binary = source.join("out");
+        let listfile = source.join("CMakeLists.txt");
+        let listfile_cmake = wefti_host::path::from_native_cmake(&listfile);
         let host = PureHost::default();
-        host.seed_file(Path::new("/work/CMakeLists.txt"), b"project(x)\n")?;
+        host.seed_file(&listfile, b"project(x)\n")?;
         let argv = ["wefti".into()];
         let cache = cache("Debug");
         let mut facts = Facts {
             argv: &argv,
-            source: Path::new("/work"),
-            binary: Path::new("/work/out"),
+            source,
+            binary: &binary,
             cache: &cache,
-            listfiles: Some(["/work/CMakeLists.txt".into()].into()),
+            listfiles: Some([listfile_cmake.clone()].into()),
             listfile_digests: None,
             mode: Mode::Full,
             f0: "full",
         };
         write(&host, &facts);
-        let first = read(&host, &Path::new("/work/out").join(RECEIPT)).ok_or("no receipt")?;
+        let first = read(&host, &binary.join(RECEIPT)).ok_or("no receipt")?;
         assert_eq!(first.get("mode").and_then(|v| v.as_str()), Some("full"));
         facts.listfiles = None;
         facts.mode = Mode::Noop;
         facts.f0 = "noop";
         write(&host, &facts);
-        let second = read(&host, &Path::new("/work/out").join(RECEIPT)).ok_or("no receipt")?;
-        let previous = read(&host, &Path::new("/work/out").join(PREVIOUS)).ok_or("no previous")?;
+        let second = read(&host, &binary.join(RECEIPT)).ok_or("no receipt")?;
+        let previous = read(&host, &binary.join(PREVIOUS)).ok_or("no previous")?;
         assert_eq!(previous, first);
         assert_eq!(listfiles_of(&second), listfiles_of(&first));
         assert_eq!(second.get("mode").and_then(|v| v.as_str()), Some("noop"));
         let digests = second.get("listfileDigests").ok_or("no digests")?;
         assert!(
             digests
-                .get("/work/CMakeLists.txt")
+                .get(listfile_cmake.as_slice())
                 .and_then(Value::as_bytes)
                 .is_some_and(|value| value.len() == 64 && value.iter().all(u8::is_ascii_hexdigit))
         );
         // The receipt holds a digest of each cache value, not the value.
         let bytes = host.read(
-            &Path::new("/work/out").join(RECEIPT),
+            &binary.join(RECEIPT),
             wefti_host::ReadRange::All { limit: 1 << 20 },
         )?;
         assert!(!String::from_utf8_lossy(&bytes).contains("Debug"));

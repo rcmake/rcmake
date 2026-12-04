@@ -635,12 +635,12 @@ fn rejects_depfile_that_only_names_a_secondary_output() -> Result<(), NinjaError
     let (host, options) =
         sandbox("rule cc\n  command = cc\n  depfile = a.d\nbuild a | b: cc\ndefault a\n")?;
     host.seed_file(Path::new("/b/a.d"), b"b: missing.h\n")?;
+    let depfile = options.dir.join("a.d");
     let error = run_build(&options, &host).expect_err("depfile must name the primary output");
-    assert!(
-        error
-            .to_string()
-            .contains("depfile /b/a.d does not mention output a")
-    );
+    assert!(error.to_string().contains(&format!(
+        "depfile {} does not mention output a",
+        depfile.display()
+    )));
     Ok(())
 }
 
