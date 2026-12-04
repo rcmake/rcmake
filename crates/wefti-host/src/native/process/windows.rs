@@ -135,14 +135,12 @@ impl Pipeline {
         input: Stdio,
         stdout: Destination,
         stderr: Option<Destination>,
-        start: Instant,
-        hard_limit: Option<Duration>,
+        deadline: Option<Instant>,
     ) -> HostResult<()> {
-        let limit = earliest_limit(req.timeout, hard_limit);
         let mut next_input = input;
         let mut specs = req.pipeline.iter().peekable();
         while let Some(spec) = specs.next() {
-            if limit.is_some_and(|limit| start.elapsed() >= limit) {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 self.stages.push(Stage {
                     job: None,
                     result: Some(ProcessResult::TimedOut),
@@ -373,21 +371,13 @@ impl Supervisor<'_> {
 
 pub(in crate::native) fn run_pipeline(
     req: &RunRequest,
-    graceful: Option<GracefulTimeout>,
+    _graceful: Option<GracefulTimeout>,
     output_limit: usize,
     on_output: &mut dyn FnMut(Stream, &[u8]),
     hard_limit: Option<Duration>,
     update: Option<&mut crate::DeadlineUpdate<'_>>,
 ) -> HostResult<crate::ControlledOutput> {
-    run_pipeline_with_raw(
-        req,
-        None,
-        graceful,
-        output_limit,
-        on_output,
-        hard_limit,
-        update,
-    )
+    run_pipeline_with_raw(req, None, output_limit, on_output, hard_limit, update)
 }
 
 pub(in crate::native) fn run_pipeline_raw(
@@ -401,7 +391,6 @@ pub(in crate::native) fn run_pipeline_raw(
     run_pipeline_with_raw(
         req,
         Some(raw_args),
-        None,
         output_limit,
         &mut |_, _| {},
         None,
@@ -413,13 +402,14 @@ pub(in crate::native) fn run_pipeline_raw(
 fn run_pipeline_with_raw(
     req: &RunRequest,
     raw_args: Option<&[u8]>,
-    _graceful: Option<GracefulTimeout>,
     output_limit: usize,
     on_output: &mut dyn FnMut(Stream, &[u8]),
     hard_limit: Option<Duration>,
     update: Option<&mut crate::DeadlineUpdate<'_>>,
 ) -> HostResult<crate::ControlledOutput> {
     let start = Instant::now();
+    let deadline =
+        earliest_limit(req.timeout, hard_limit).and_then(|limit| start.checked_add(limit));
     let (input, feed) = input(&req.stdin)?;
     let mut captures = Vec::new();
     let mut stdout = destination(&req.stdout, Stream::Stdout, &mut captures)?;
@@ -433,7 +423,7 @@ fn run_pipeline_with_raw(
         Some(destination(&req.stderr, Stream::Stderr, &mut captures)?)
     };
     let mut pipeline = Pipeline::default();
-    pipeline.spawn(req, raw_args, input, stdout, stderr, start, hard_limit)?;
+    pipeline.spawn(req, raw_args, input, stdout, stderr, deadline)?;
     Supervisor {
         req,
         start,

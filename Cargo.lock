@@ -1203,6 +1203,7 @@ dependencies = [
  "wefti-genex",
  "wefti-host",
  "wefti-model",
+ "wefti-ninja",
  "wefti-resolve",
 ]
 
