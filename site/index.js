@@ -71,6 +71,12 @@ function initTerminal(doc) {
     const panel = doc.getElementById(`panel-${active}`);
     if (panel) copyWithFeedback(copyBtn, Array.from(panel.querySelectorAll("[data-line]"), (el) => el.textContent).join("\n"), "Copy", panel);
   });
+  doc.querySelectorAll("[data-copy-target]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = doc.getElementById(btn.dataset.copyTarget);
+      if (target) copyWithFeedback(btn, Array.from(target.querySelectorAll("[data-line]"), (el) => el.textContent).join("\n"), "Copy", target);
+    });
+  });
 }
 
 function initRace(doc, motion) {

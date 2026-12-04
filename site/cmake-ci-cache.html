@@ -6,8 +6,8 @@
   <title>Cache CMake Configure in CI: Portable Probe Cache, FetchContent Lockfiles, and Hermetic Audits</title>
   <meta name="description" content="Cache CMake configure in CI with Wefti: SHA-256 verified probe archives, an optional HTTPS remote cache, FetchContent lockfiles, and hermetic audits.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0a0b0e" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/cmake-ci-cache.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -31,6 +31,9 @@
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
   <link rel="stylesheet" href="./styles.css">
   <script type="application/ld+json">
     {
@@ -203,22 +206,24 @@
   <svg class="svg-defs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
     <symbol id="i-sun" viewBox="0 0 20 20"><circle cx="10" cy="10" r="3.5"/><path d="M10 2.5v1.5M10 16v1.5M2.5 10H4M16 10h1.5M4.7 4.7l1 1M14.3 14.3l1 1M4.7 15.3l1-1M14.3 5.7l1-1"/></symbol>
     <symbol id="i-moon" viewBox="0 0 20 20"><path d="M15.5 12.5A6.5 6.5 0 0 1 7.5 4.5a6.5 6.5 0 1 0 8 8z"/></symbol>
+    <symbol id="i-github" viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></symbol>
   </svg>
   <a class="skip-link" href="#main-content">Skip to content</a>
-  <header class="topbar guide-topbar">
+  <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="./" aria-label="Wefti home">
-        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="26" height="26">
-        <img class="mark-light" src="./assets/wefti-mark-light.svg" alt="" width="26" height="26">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="22" height="22">
+        <img class="mark-light" src="./assets/wefti-mark-light.svg" alt="" width="22" height="22">
         <span>Wefti</span>
       </a>
       <nav class="nav" aria-label="Primary">
-        <a class="opt-overview" href="./">Overview</a>
         <a class="opt-bench" href="./benchmarks.html">Benchmarks</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
+        <a href="./install.html">Install</a>
       </nav>
       <div class="topbar-actions">
+        <a class="icon-btn" href="https://github.com/wefti/wefti" aria-label="GitHub"><svg class="i i-fill" aria-hidden="true"><use href="#i-github"/></svg></a>
         <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch to light theme" data-test="theme-toggle">
           <span class="theme-knob" aria-hidden="true"></span>
           <svg class="i theme-moon" aria-hidden="true"><use href="#i-moon"/></svg>

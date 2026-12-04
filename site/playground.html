@@ -6,8 +6,8 @@
   <title>Wefti Online CMake Playground (WebAssembly): Run CMake 4.5.1 and Ninja in Browser</title>
   <meta name="description" content="Try Wefti in your browser. WebAssembly configures CMake 4.5.1 projects, writes Ninja files, shows diagnostics, and explains targets locally.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0a0b0e" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/playground.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -31,6 +31,9 @@
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
   <link rel="stylesheet" href="./styles.css">
   <link rel="modulepreload" href="./playground.js">
   <link rel="modulepreload" href="./wasm-adapter.js">
@@ -220,15 +223,15 @@
   <header class="topbar is-solid">
     <div class="topbar-inner">
       <a class="brand" href="./" aria-label="Wefti home">
-        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="26" height="26">
-        <img class="mark-light" src="./assets/wefti-mark-light.svg" alt="" width="26" height="26">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="22" height="22">
+        <img class="mark-light" src="./assets/wefti-mark-light.svg" alt="" width="22" height="22">
         <span>Wefti</span>
       </a>
       <nav class="nav" aria-label="Primary">
-        <a class="opt-overview" href="./">Overview</a>
         <a class="opt-bench" href="./benchmarks.html">Benchmarks</a>
         <a href="./playground.html" aria-current="page">Playground</a>
         <a href="./dashboard.html">Compatibility</a>
+        <a href="./install.html">Install</a>
       </nav>
       <div class="topbar-actions">
         <a class="icon-btn" href="https://github.com/wefti/wefti" aria-label="GitHub"><svg class="i i-fill" aria-hidden="true"><use href="#i-github"/></svg></a>

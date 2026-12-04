@@ -125,13 +125,13 @@ export function initPipeline(root, motion) {
   let userTook = false;
 
   const placeBird = () => {
+    root.style.setProperty("--done", String(order.indexOf(selected) / Math.max(1, order.length - 1)));
     const btn = buttons.find((b) => b.dataset.stageBtn === selected);
     if (!bird || !btn) return;
     const track = bird.parentElement.getBoundingClientRect();
     const r = btn.getBoundingClientRect();
     bird.style.setProperty("--bx", `${Math.round(r.left - track.left + r.width / 2)}px`);
     bird.style.setProperty("--by", `${Math.round(r.top - track.top)}px`);
-    root.style.setProperty("--done", String(order.indexOf(selected) / Math.max(1, order.length - 1)));
   };
 
   const hop = () => {

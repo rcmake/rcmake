@@ -6,8 +6,8 @@
   <title>Wefti Compatibility Report: 3-OS CMake 4.5.1 Parity, vcpkg, and Benchmarks</title>
   <meta name="description" content="Verified Wefti v0.3.1 results against CMake 4.5.1. Wefti passed 27,952 of 27,953 RunCMake cases on macOS, Linux, and Windows.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
-  <meta name="theme-color" content="#111112" media="(prefers-color-scheme: dark)">
-  <meta name="theme-color" content="#f7f7f5" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0a0b0e" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <link rel="canonical" href="https://wefti.github.io/wefti/dashboard.html">
   <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
   <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
@@ -31,6 +31,9 @@
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
   <link rel="stylesheet" href="./styles.css">
   <script type="application/ld+json">
     {
@@ -226,15 +229,15 @@
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="./" aria-label="Wefti home">
-        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="26" height="26">
-        <img class="mark-light" src="./assets/wefti-mark-light.svg" alt="" width="26" height="26">
+        <img class="mark-dark" src="./assets/wefti-mark-dark.svg" alt="" width="22" height="22">
+        <img class="mark-light" src="./assets/wefti-mark-light.svg" alt="" width="22" height="22">
         <span>Wefti</span>
       </a>
       <nav class="nav" aria-label="Primary">
-        <a class="opt-overview" href="./">Overview</a>
         <a class="opt-bench" href="./benchmarks.html">Benchmarks</a>
         <a href="./playground.html">Playground</a>
         <a href="./dashboard.html" aria-current="page">Compatibility</a>
+        <a href="./install.html">Install</a>
       </nav>
       <div class="topbar-actions">
         <a class="icon-btn" href="https://github.com/wefti/wefti" aria-label="GitHub"><svg class="i i-fill" aria-hidden="true"><use href="#i-github"/></svg></a>
@@ -253,7 +256,6 @@
       <div class="report-main">
         <header class="report-head">
           <h1>Compatibility report</h1>
-          <figure class="weaver weaver--verified report-bird" aria-hidden="true" style="--wd:-1s" data-weaver-react><span class="weaver-body"><img class="mark-dark" src="./assets/mascots/weaver-verified-dark.png" alt="" width="512" height="439" decoding="async"><img class="mark-light" src="./assets/mascots/weaver-verified-light.png" alt="" width="512" height="439" decoding="async"></span><svg class="weaver-fx" viewBox="0 0 512 439" aria-hidden="true"><circle class="wfx-ring" cx="370" cy="244" r="62"/><circle class="wfx-ring" cx="370" cy="244" r="62" style="--d:1.4s"/><g transform="translate(472 128)"><path class="wfx-spark" style="--d:0.6s" d="M0-26C2.6-8 8-2.6 26 0C8 2.6 2.6 8 0 26C-2.6 8-8 2.6-26 0C-8-2.6-2.6-8 0-26Z"/></g></svg></figure>
           <div class="report-meta">
             <span id="report-meta">v0.3.1 · commit 91a623cf29b4 · CMake 4.5.1 · 2026-12-02</span>
             <a class="report-json-link" href="./data/latest.json"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg><span>latest.json</span></a>
