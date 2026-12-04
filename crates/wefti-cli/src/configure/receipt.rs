@@ -14,7 +14,7 @@ use std::path::Path;
 
 use wefti_base::BString;
 use wefti_base::hash::HashAlgo;
-use wefti_host::{Follow, Host, ReadRange, WriteMode, path};
+use wefti_host::{Host, ReadRange, WriteMode, path};
 use wefti_json::{ParseBudget, ReadOptions, Value, write_compact};
 use wefti_model::{Cache, CacheType};
 
@@ -75,9 +75,9 @@ pub(crate) struct Facts<'a> {
     /// The listfiles that the configure read. `None` keeps the listfiles of the
     /// previous receipt: a no-op configure read the same files.
     pub(crate) listfiles: Option<BTreeSet<BString>>,
+    pub(crate) listfile_digests: Option<&'a BTreeMap<BString, wefti_eval::journal::JournalDigest>>,
     pub(crate) mode: Mode,
-    /// The generation decision: `noop`, `skip`, `rerun-only`, `filegen-only`, or
-    /// `full`.
+    /// The generation decision, which includes `partial-leaf` when F2 runs.
     pub(crate) f0: &'static str,
 }
 
@@ -93,7 +93,7 @@ pub(crate) fn write(host: &dyn Host, facts: &Facts<'_>) {
         Some(listfiles) => listfiles.clone(),
         None => prior.as_ref().map(listfiles_of).unwrap_or_default(),
     };
-    let value = render(host, facts, &listfiles);
+    let value = render(host, facts, &listfiles, prior.as_ref());
     if host.create_dir_all(dir).is_err() {
         return;
     }
@@ -183,7 +183,12 @@ pub(crate) fn project_listfiles(model: &wefti_model::ProjectModel) -> BTreeSet<B
         .collect()
 }
 
-fn render(host: &dyn Host, facts: &Facts<'_>, listfiles: &BTreeSet<BString>) -> Value {
+fn render(
+    host: &dyn Host,
+    facts: &Facts<'_>,
+    listfiles: &BTreeSet<BString>,
+    prior: Option<&Value>,
+) -> Value {
     let string = |text: &str| Value::String(text.into());
     let bytes = |text: &[u8]| Value::String(text.into());
     let native = |dir: &Path| Value::String(path::from_native_cmake(dir));
@@ -196,10 +201,41 @@ fn render(host: &dyn Host, facts: &Facts<'_>, listfiles: &BTreeSet<BString>) -> 
         .cache
         .get(b"CMAKE_GENERATOR")
         .map_or_else(BString::default, |entry| entry.value.clone());
-    let digests: BTreeMap<BString, Value> = listfiles
-        .iter()
-        .map(|file| (file.clone(), string(&file_stamp(host, file))))
-        .collect();
+    let digests = prior
+        .and_then(|receipt| receipt.get("listfileDigests"))
+        .filter(|digests| {
+            facts.mode == Mode::Noop
+                && digests.as_object().is_some_and(|entries| {
+                    entries.values().all(|value| {
+                        value.as_bytes().is_some_and(|digest| {
+                            digest.len() == 64 && digest.iter().all(u8::is_ascii_hexdigit)
+                        })
+                    })
+                })
+        })
+        .cloned()
+        .unwrap_or_else(|| {
+            Value::Object(
+                listfiles
+                    .iter()
+                    .filter_map(|file| {
+                        let digest = facts
+                            .listfile_digests
+                            .and_then(|digests| digests.get(file))
+                            .copied()
+                            .or_else(|| {
+                                wefti_eval::journal::file_digest(host, &path::to_native(file)).ok()
+                            })?;
+                        let mut hex = String::with_capacity(64);
+                        for byte in digest.as_bytes() {
+                            use std::fmt::Write as _;
+                            let _ = write!(hex, "{byte:02x}");
+                        }
+                        Some((file.clone(), string(&hex)))
+                    })
+                    .collect(),
+            )
+        });
     let (cache_digest, cache_entries) = cache_digests(facts.cache);
     let env = Value::Object(
         ENV_KEYS
@@ -225,7 +261,7 @@ fn render(host: &dyn Host, facts: &Facts<'_>, listfiles: &BTreeSet<BString>) -> 
             "listfiles".into(),
             Value::Array(listfiles.iter().map(|file| bytes(file)).collect()),
         ),
-        ("listfileDigests".into(), Value::Object(digests)),
+        ("listfileDigests".into(), digests),
         ("cacheDigest".into(), string(&cache_digest)),
         ("cacheEntries".into(), Value::Object(cache_entries)),
         ("envDigest".into(), fingerprint(&write_compact(&env))),
@@ -288,17 +324,6 @@ fn argument_fields(
             .map(|(name, values)| (name, fingerprint(&values)))
             .collect(),
     )
-}
-
-/// The size and modification time of a listfile, or `missing`.
-fn file_stamp(host: &dyn Host, file: &[u8]) -> String {
-    match host.metadata(&path::to_native(file), Follow::Yes) {
-        Ok(metadata) => format!(
-            "{}:{}.{:09}",
-            metadata.len, metadata.mtime.secs, metadata.mtime.nanos
-        ),
-        Err(_) => "missing".into(),
-    }
 }
 
 /// The digest of all cache entries, and a short digest of each entry that is not
@@ -384,6 +409,7 @@ mod tests {
                 binary: &binary,
                 cache: &cache,
                 listfiles: None,
+                listfile_digests: None,
                 mode: Mode::Full,
                 f0: "full",
             },
@@ -424,6 +450,7 @@ mod tests {
             binary: Path::new("/work/out"),
             cache: &cache,
             listfiles: Some(["/work/CMakeLists.txt".into()].into()),
+            listfile_digests: None,
             mode: Mode::Full,
             f0: "full",
         };
@@ -440,7 +467,12 @@ mod tests {
         assert_eq!(listfiles_of(&second), listfiles_of(&first));
         assert_eq!(second.get("mode").and_then(|v| v.as_str()), Some("noop"));
         let digests = second.get("listfileDigests").ok_or("no digests")?;
-        assert!(digests.get("/work/CMakeLists.txt").is_some());
+        assert!(
+            digests
+                .get("/work/CMakeLists.txt")
+                .and_then(Value::as_bytes)
+                .is_some_and(|value| value.len() == 64 && value.iter().all(u8::is_ascii_hexdigit))
+        );
         // The receipt holds a digest of each cache value, not the value.
         let bytes = host.read(
             &Path::new("/work/out").join(RECEIPT),
@@ -467,6 +499,7 @@ mod tests {
                 binary: &binary,
                 cache: &cache("Debug"),
                 listfiles: None,
+                listfile_digests: None,
                 mode: Mode::Full,
                 f0: "full",
             },

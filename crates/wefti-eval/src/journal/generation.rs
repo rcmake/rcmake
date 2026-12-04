@@ -398,9 +398,19 @@ pub(super) fn rerun_digest(project: &ProjectModel) -> [u8; 32] {
 }
 
 pub(super) fn build_digest(project: &ProjectModel) -> [u8; 32] {
+    build_layout(project, Some(target_keys(project).digest()))
+}
+
+fn build_layout(project: &ProjectModel, targets: Option<JournalDigest>) -> [u8; 32] {
     let mut hash = JournalHasher::new(b"f0-build");
-    let targets = target_keys(project);
-    hash.field(1, targets.digest().as_bytes());
+    if let Some(targets) = targets {
+        hash.field(1, targets.as_bytes());
+    } else {
+        for (name, binding) in project.global_target_bindings() {
+            hash.field(1, name);
+            hash.debug_stream(1, &binding);
+        }
+    }
     // The target keys hold the joined value of each direct link property, but not the
     // origin of each entry, which the generator reports.
     for (id, target) in project.targets() {
@@ -679,6 +689,17 @@ fn hash_query_set(host: &dyn Host, query: &Path, hash: &mut JournalHasher) -> bo
 }
 
 impl Interp {
+    /// Hash the generation inputs shared by all targets, for partial resolution.
+    ///
+    /// Return `None` if a variable read can run a command callback.
+    #[must_use]
+    pub fn leaf_generation_layout(&self) -> Option<[u8; 32]> {
+        self.hooks
+            .watches
+            .is_empty()
+            .then(|| build_layout(&self.project, None))
+    }
+
     /// Domain-split digests of the final configure state. Compute them after
     /// configure and compare them with [`Self::previous_generation_digests`].
     #[must_use]

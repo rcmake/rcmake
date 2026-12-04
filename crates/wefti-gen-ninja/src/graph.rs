@@ -1651,8 +1651,14 @@ impl<'a> Graph<'a> {
                 for slot in rendered {
                     let (local, spans) = slot?;
                     if let Some((_, recorder)) = parts.as_mut() {
+                        let base = ninja.position();
                         for (index, span, reused) in spans {
-                            recorder.record(index, local.0.get(span).unwrap_or_default(), reused);
+                            recorder.record(
+                                index,
+                                base.saturating_add(span.start),
+                                span.len(),
+                                reused,
+                            );
                         }
                     }
                     ninja.0.extend_from_slice(&local.0);
@@ -1848,7 +1854,7 @@ impl<'a> Graph<'a> {
         custom_inputs: Option<&Vec<BString>>,
         cache: Option<&mut StepCache<'_>>,
     ) -> Result<(), GenError> {
-        let start = ninja.0.len();
+        let start = ninja.position();
         let reused = cache.as_deref().and_then(|cache| cache.reuse().get(index));
         match reused {
             Some(bytes) => ninja.0.extend_from_slice(bytes),
@@ -1864,11 +1870,7 @@ impl<'a> Graph<'a> {
             )?,
         }
         if let Some(cache) = cache {
-            cache.record(
-                index,
-                ninja.0.get(start..).unwrap_or_default(),
-                reused.is_some(),
-            );
+            cache.record(index, start, ninja.position() - start, reused.is_some());
         }
         Ok(())
     }

@@ -122,8 +122,8 @@ impl RemoteStoreClient<'_> {
     /// Restore a portable pack and admit only entries that pass trust and trace checks.
     ///
     /// Use a bounded portable gzip tar decoder for `decode`. It receives the same
-    /// limits as local archive import. A cache miss, a disabled client, or a store
-    /// that cannot publish yields `None`.
+    /// limits as local archive import. A cache miss or disabled client yields `None`.
+    /// The local store must permit writes.
     pub fn pull_pack(
         &mut self,
         store: &Store<'_>,
@@ -131,10 +131,24 @@ impl RemoteStoreClient<'_> {
         build_identity: &str,
         decode: impl FnOnce(&[u8], &ArchiveLimits) -> Result<ProbeBundle, RemoteError>,
     ) -> Result<Option<PackRestore>, RemoteError> {
-        if self.config.mode != RemoteTransportMode::Pack || !store.writable() {
+        if self.config.mode != RemoteTransportMode::Pack || self.disabled() {
             return Ok(None);
         }
+        let not_writable =
+            RemoteError::Failure("The local cache store must be writable to restore a pack.");
+        if !store.writable() {
+            return Err(not_writable);
+        }
         self.attempt(false, |client, deadline| {
+            drop(
+                store
+                    .lock_cache(Duration::ZERO)
+                    .map_err(|error| match error.kind {
+                        std::io::ErrorKind::PermissionDenied
+                        | std::io::ErrorKind::ReadOnlyFilesystem => not_writable,
+                        _ => LOCAL_STORE,
+                    })?,
+            );
             let deadline = if client.config.gha {
                 deadline.min(client.host.monotonic() + gha::RESTORE_TIMEOUT)
             } else {
@@ -286,6 +300,7 @@ impl RemoteStoreClient<'_> {
             budget.charge(&frame).map_err(|_| RESPONSE_LIMIT)?;
             let entry = decode_entry::<Value>(kind, key, &frame, None)?;
             if !payload_valid(kind, &entry)
+                || (kind == CacheEntryKind::Configure && entry.trace.is_empty())
                 || verify_trace(store.host, &entry.trace) != VerifyOutcome::Hit
             {
                 continue;
@@ -407,13 +422,15 @@ impl RemoteStoreClient<'_> {
                     return Err(INVALID_TAG);
                 }
             }
-            if verify_trace(store.host, &entry.trace) == VerifyOutcome::Hit {
+            if (pin.kind != CacheEntryKind::Configure || !entry.trace.is_empty())
+                && verify_trace(store.host, &entry.trace) == VerifyOutcome::Hit
+            {
                 ready.push((pin, frame));
             } else {
                 report.skipped += 1;
             }
         }
-        // No cache writes occur until all members pass the pack checks.
+        // Publish entries only after all members pass the pack checks.
         for (pin, frame) in ready {
             self.check_deadline(deadline)?;
             let locked = store.lock_cache(Duration::ZERO).map_err(|_| LOCAL_STORE)?;

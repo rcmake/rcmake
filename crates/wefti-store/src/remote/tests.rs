@@ -9,7 +9,7 @@ use wefti_host::{HostError, PureHost, RunOutput};
 use wefti_json::{ToJson, Value, object, parse, req};
 
 use super::*;
-use crate::{ArchiveLimits, Domain, STORE_READ_OPTIONS, StoreConfig};
+use crate::{ArchiveLimits, Domain, ProbeBundle, STORE_READ_OPTIONS, StoreConfig, StoreMode};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 const BUILD: &str = "test-build";
@@ -235,6 +235,43 @@ fn signed_without_a_secret_uses_pinned_trust() -> TestResult {
             .map_err(|_| "Request recorder is unavailable.")?
             .is_empty()
     );
+    Ok(())
+}
+
+#[test]
+fn protected_events_keep_all_backends_read_only() -> TestResult {
+    let (host, _) = recorded_host()?;
+    configure_gha(&host);
+    host.env_set(b"WEFTI_CACHE_REMOTE_WRITE", Some(b"1"));
+    for endpoint in [None, Some(b"https://cache.example".as_slice())] {
+        host.env_set(b"WEFTI_CACHE_REMOTE", endpoint);
+        host.env_set(b"GITHUB_EVENT_NAME", Some(b"pull_request"));
+        host.env_set(b"WEFTI_CACHE_REMOTE_EXPORT_CAPTURED_OUTPUT", Some(b"1"));
+        let already_configured = client(&host)?;
+        assert!(already_configured.can_write());
+        for event in [b"pull_request_target".as_slice(), b"workflow_run"] {
+            host.env_set(b"GITHUB_EVENT_NAME", Some(event));
+            let config = RemoteCacheConfig::from_host(&host)?.ok_or("Expected a remote cache.")?;
+            assert_eq!(config.access, RemoteAccess::ReadOnly);
+            assert!(!already_configured.can_write());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn gha_honors_captured_output_opt_out() -> TestResult {
+    let (host, _) = recorded_host()?;
+    configure_gha(&host);
+    let enabled = client(&host)?;
+    assert!(enabled.can_write());
+    for setting in [b"0".as_slice(), b"false", b"off"] {
+        host.env_set(b"WEFTI_CACHE_REMOTE_EXPORT_CAPTURED_OUTPUT", Some(setting));
+        let config = RemoteCacheConfig::from_host(&host)?.ok_or("Expected a remote cache.")?;
+        assert!(!config.export_captured_output);
+        assert!(!enabled.can_write());
+        assert!(!client(&host)?.can_write());
+    }
     Ok(())
 }
 
@@ -555,10 +592,10 @@ fn pinned_pack_only_repairs_a_local_pin() -> TestResult {
     let target = store(&host, "target")?;
     let key = Domain::ConfigureV1.key(b"platform query");
     let blob = source.put_blob(b"fixture blob")?;
+    host.env_set(b"CC", Some(b"cc"));
     let entry = Entry {
-        trace: vec![],
         blobs: vec![blob],
-        payload: "platform query".to_owned(),
+        ..configure_entry("platform query")
     };
     source.put_entry(Domain::ConfigureV1, key, &entry)?;
     let mut client = client(&host)?;
@@ -590,6 +627,78 @@ fn pinned_pack_only_repairs_a_local_pin() -> TestResult {
     assert_eq!(
         target.get_blob(blob)?.as_deref(),
         Some(b"fixture blob".as_slice())
+    );
+    Ok(())
+}
+
+#[test]
+fn pack_restore_requires_a_writable_local_store() -> TestResult {
+    let (host, requests) = recorded_host()?;
+    configure_gha(&host);
+    let mut config = StoreConfig::new(host.initial_cwd().join("target"));
+    config.mode = StoreMode::ReadOnly;
+    let target = Store::new(&host, config)?;
+    let result = client(&host)?.pull_pack(&target, Digest::hash(b"toolchain"), BUILD, |_, _| {
+        Err(RemoteError::Failure("Unexpected pack response."))
+    });
+    assert_eq!(
+        result,
+        Err(RemoteError::Failure(
+            "The local cache store must be writable to restore a pack."
+        ))
+    );
+    assert!(
+        requests
+            .lock()
+            .map_err(|_| "Request recorder failed.")?
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn signed_pack_skips_a_configure_entry_without_input_stamps() -> TestResult {
+    let (host, requests) = recorded_host()?;
+    host.env_set(b"WEFTI_CACHE_REMOTE", Some(b"https://cache.example"));
+    host.env_set(b"WEFTI_CACHE_REMOTE_MODE", Some(b"pack"));
+    host.env_set(b"WEFTI_CACHE_REMOTE_TRUST", Some(b"signed"));
+    host.env_set(b"WEFTI_CACHE_REMOTE_KEY", Some(b"pack-secret"));
+    let source = store(&host, "source")?;
+    let target = store(&host, "target")?;
+    let key = Domain::ConfigureV1.key(b"empty trace");
+    source.put_entry(
+        Domain::ConfigureV1,
+        key,
+        &Entry {
+            trace: Vec::new(),
+            blobs: Vec::new(),
+            payload: String::from("unverified result"),
+        },
+    )?;
+    let (record, frame) = export_entry(&source, CacheEntryKind::Configure, key)?
+        .ok_or("Expected a configure entry.")?;
+    let mut manifest = CacheManifest::default();
+    manifest.tags.insert(
+        key,
+        entry_tag(b"pack-secret", key, record.frame_sha256, &[]),
+    );
+    manifest.insert(record)?;
+    let mut bundle = ProbeBundle {
+        manifest: manifest.to_json()?,
+        ..ProbeBundle::default()
+    };
+    bundle.entries.insert(key, frame);
+    replies(&host, &requests, [reply(PACK_BYTES, b"200")])?;
+    let report = client(&host)?
+        .pull_pack(&target, Digest::hash(b"toolchain"), BUILD, |_, _| {
+            Ok(bundle)
+        })?
+        .ok_or("Expected a pack response.")?;
+    assert_eq!((report.accepted, report.skipped), (0, 1));
+    assert!(
+        target
+            .get_entry::<String>(Domain::ConfigureV1, key)?
+            .is_none()
     );
     Ok(())
 }

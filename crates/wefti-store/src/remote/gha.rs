@@ -27,12 +27,13 @@ pub(super) fn enabled(host: &dyn Host) -> bool {
 }
 
 pub(super) fn can_save(host: &dyn Host) -> bool {
-    !host
-        .env_get(b"GITHUB_EVENT_NAME")
-        .is_some_and(|event| event == "pull_request" || event == "pull_request_target")
-        || host
-            .env_get(b"WEFTI_CACHE_REMOTE_WRITE")
-            .is_some_and(|write| write == "1")
+    let event = host.env_get(b"GITHUB_EVENT_NAME");
+    let write = host.env_get(b"WEFTI_CACHE_REMOTE_WRITE");
+    match event.as_ref().map(|event| event.as_slice()) {
+        Some(b"pull_request_target" | b"workflow_run") => false,
+        Some(b"pull_request") => write.is_some_and(|write| write == "1"),
+        _ => !write.is_some_and(|write| write == "0"),
+    }
 }
 
 pub(super) fn validate_results_url(url: &str) -> Result<(), RemoteError> {

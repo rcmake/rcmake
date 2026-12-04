@@ -7,7 +7,7 @@ use crate::stream::Spill;
 /// Ninja manifest text. The buffer holds the text that is not yet written. A
 /// streaming manifest sends the buffer to a writer at each [`Ninja::spill`] point.
 #[derive(Default)]
-pub(crate) struct Ninja(pub(crate) Vec<u8>, Option<Spill>);
+pub(crate) struct Ninja(pub(crate) Vec<u8>, Option<Spill>, usize);
 
 #[derive(Default)]
 pub(crate) struct Edge<'a> {
@@ -21,7 +21,7 @@ pub(crate) struct Edge<'a> {
 impl Ninja {
     /// Return an in-memory manifest that starts with `bytes`.
     pub(crate) fn from_bytes(bytes: Vec<u8>) -> Self {
-        Self(bytes, None)
+        Self(bytes, None, 0)
     }
 
     /// Return an empty manifest that sends its text through `spill`.
@@ -30,6 +30,7 @@ impl Ninja {
         Self(
             Vec::with_capacity(spill_capacity(spill.threshold())),
             Some(spill),
+            0,
         )
     }
 
@@ -41,8 +42,14 @@ impl Ninja {
             && self.0.len() >= spill.threshold()
         {
             let next = spill.empty_buffer(spill_capacity(spill.threshold()));
+            self.2 = self.2.saturating_add(self.0.len());
             spill.send(std::mem::replace(&mut self.0, next));
         }
+    }
+
+    /// Return the byte offset of the current end of the manifest.
+    pub(crate) fn position(&self) -> usize {
+        self.2.saturating_add(self.0.len())
     }
 
     /// Send the remaining text and close the stream. Return `true` if a chunk was lost.
@@ -113,7 +120,7 @@ impl Ninja {
         }
     }
 
-    fn path(&mut self, value: &[u8]) {
+    pub(crate) fn path(&mut self, value: &[u8]) {
         for &byte in value {
             match byte {
                 b'$' | b' ' | b':' | b'\n' => self.0.extend_from_slice(&[b'$', byte]),

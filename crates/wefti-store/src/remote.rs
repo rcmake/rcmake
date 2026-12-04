@@ -30,10 +30,12 @@ pub use gha::GhaCacheKey;
 pub use pack::{PackRestore, RemoteBackend, RemoteDiagnostic, RemoteTransportMode};
 pub use trust::{RemoteTrust, entry_tag, hmac_sha256, tags_equal};
 
-pub use manifest::{CacheEntryKind, CacheManifest, ManifestEntry, export_blob, export_entry};
+pub use manifest::{
+    CacheEntryKind, CacheManifest, ManifestEntry, decode_entry, export_blob, export_entry,
+};
 
 use manifest::{attach_blobs, sorted_blobs, valid_record};
-pub(crate) use manifest::{decode_blob, decode_entry, read_frame};
+pub(crate) use manifest::{decode_blob, read_frame};
 use trust::signing_key;
 
 const PROBE_BLOB_BYTES: usize = 16 * 1024 * 1024;
@@ -160,7 +162,7 @@ impl RemoteCacheConfig {
             config.session_timeout = gha::RESTORE_TIMEOUT;
             config.export_timeout = gha::SAVE_TIMEOUT;
         }
-        if enabled(b"WEFTI_CACHE_REMOTE_WRITE") || (gha && gha::can_save(host)) {
+        if gha::can_save(host) && (gha || enabled(b"WEFTI_CACHE_REMOTE_WRITE")) {
             config.access = RemoteAccess::ReadWrite;
         }
         config.trust = match env(b"WEFTI_CACHE_REMOTE_TRUST")
@@ -193,8 +195,8 @@ impl RemoteCacheConfig {
                 return Err(INVALID_TIMEOUT);
             }
         }
-        config.export_captured_output =
-            gha || enabled(b"WEFTI_CACHE_REMOTE_EXPORT_CAPTURED_OUTPUT");
+        config.export_captured_output = !captured_output_disabled(host)
+            && (gha || enabled(b"WEFTI_CACHE_REMOTE_EXPORT_CAPTURED_OUTPUT"));
         config.curl_path = env(b"WEFTI_CACHE_REMOTE_CURL").map(|s| path::to_native(&s));
         if gha {
             return Ok(Some(config));
@@ -268,6 +270,11 @@ fn offline(host: &dyn Host) -> bool {
     [b"WEFTI_OFFLINE".as_slice(), b"WEFTI_FETCH_OFFLINE"]
         .iter()
         .any(|key| host.env_get(key).is_some_and(|value| value == "1"))
+}
+
+fn captured_output_disabled(host: &dyn Host) -> bool {
+    host.env_get(b"WEFTI_CACHE_REMOTE_EXPORT_CAPTURED_OUTPUT")
+        .is_some_and(|value| matches!(value.as_slice(), b"0" | b"false" | b"off"))
 }
 
 fn resolve(
@@ -456,6 +463,9 @@ impl<'a> RemoteStoreClient<'a> {
                 return Ok(None);
             };
             let entry: Entry<T> = decode_entry(kind, key, &encoded, pin)?;
+            if kind == CacheEntryKind::Configure && entry.trace.is_empty() {
+                return Ok(None);
+            }
             let manifest = ManifestEntry {
                 kind,
                 key,
@@ -560,7 +570,8 @@ impl<'a> RemoteStoreClient<'a> {
     fn can_write(&self) -> bool {
         self.config.export_captured_output
             && self.config.access == RemoteAccess::ReadWrite
-            && (!self.config.gha || gha::can_save(self.host))
+            && gha::can_save(self.host)
+            && !captured_output_disabled(self.host)
     }
 
     fn attempt<T>(

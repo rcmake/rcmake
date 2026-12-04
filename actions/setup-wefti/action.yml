@@ -1,204 +1,45 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
-# Caller values reach the scripts only through `env:`. Do not put an
-# `inputs.*` expression inside a `run:` block.
 name: Setup Wefti
-description: Install a verified Wefti release, optionally as cmake, ctest, cpack, and ccmake, and keep its probe cache between jobs.
+description: Install Wefti and enable GitHub Actions Cache v2 for configure results.
 author: wefti
-
 branding:
   icon: tool
   color: orange
 
 inputs:
   version:
-    description: "'latest' or an exact release such as '0.3.1' or 'v0.3.1'."
-    required: false
+    description: "'latest' or a release version such as 'v0.4.0'."
     default: latest
-  drop-in:
-    description: "'true' to also install cmake, ctest, cpack, and ccmake aliases for Wefti."
-    required: false
-    default: "true"
-  cache:
-    description: "'true' to keep the Wefti cache between jobs with actions/cache."
-    required: false
-    default: "true"
-  cache-key-suffix:
-    description: "Extra text for the cache key. Letters, digits, '.', '_', and '-' only."
-    required: false
+  sha256:
+    description: "Optional SHA-256 digest for the release archive on this runner."
     default: ""
+  cache:
+    description: "Enable the Wefti cache in subsequent steps."
+    default: "true"
+  cache-trust:
+    description: "Trust policy. Use scoped, pinned, or signed."
+    default: scoped
+  cache-write:
+    description: "Write policy. Use auto, true, or false."
+    default: auto
+  drop-in:
+    description: "Install the cmake, ctest, cpack, and ccmake aliases."
+    default: "true"
   install-prefix:
-    description: "Installation directory. The default is a directory under runner.temp."
-    required: false
+    description: "Installation directory. The default uses the runner tool cache."
+    default: ""
+  cache-key-suffix:
+    description: "Optional suffix to select a separate cache scope."
     default: ""
 
 outputs:
   version:
-    description: The installed Wefti version, without the 'v'.
-    value: ${{ steps.unix.outputs.version || steps.windows.outputs.version }}
+    description: The Wefti version without the v prefix.
   prefix:
-    description: The installation directory. Its 'bin' directory is on PATH.
-    value: ${{ steps.unix.outputs.prefix || steps.windows.outputs.prefix }}
+    description: The installation directory.
   cache-hit:
-    description: "'true' if actions/cache restored an entry with the exact key."
-    value: ${{ steps.cache.outputs.cache-hit == 'true' }}
+    description: Legacy output. The configure step reports the restore result.
 
 runs:
-  using: composite
-  steps:
-    - name: Install Wefti (Linux and macOS)
-      id: unix
-      if: runner.os != 'Windows'
-      shell: bash
-      env:
-        INPUT_VERSION: ${{ inputs.version }}
-        INPUT_DROP_IN: ${{ inputs.drop-in }}
-        INPUT_CACHE: ${{ inputs.cache }}
-        INPUT_CACHE_KEY_SUFFIX: ${{ inputs.cache-key-suffix }}
-        INPUT_INSTALL_PREFIX: ${{ inputs.install-prefix }}
-        ACTION_DIR: ${{ github.action_path }}
-        DEFAULT_PREFIX: ${{ runner.temp }}/wefti
-        CACHE_DIR: ${{ runner.temp }}/wefti-cache
-        # The installer tag that a mirrored copy of this action downloads.
-        INSTALLER_REF: v0.3.1
-      run: |
-        set -euo pipefail
-
-        fail() {
-          printf '::error title=setup-wefti::%s\n' "$1"
-          exit 1
-        }
-
-        version_pattern='^(latest|v?[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.+-]+)?)$'
-        suffix_pattern='^[A-Za-z0-9._-]*$'
-        [[ "$INPUT_VERSION" =~ $version_pattern ]] || fail "Input version must be 'latest' or a version such as 0.3.1."
-        [[ "$INPUT_DROP_IN" == true || "$INPUT_DROP_IN" == false ]] || fail "Input drop-in must be 'true' or 'false'."
-        [[ "$INPUT_CACHE" == true || "$INPUT_CACHE" == false ]] || fail "Input cache must be 'true' or 'false'."
-        [[ "$INPUT_CACHE_KEY_SUFFIX" =~ $suffix_pattern && ${#INPUT_CACHE_KEY_SUFFIX} -le 128 ]] ||
-          fail "Input cache-key-suffix permits only letters, digits, '.', '_', and '-' (128 maximum)."
-        [[ "$INPUT_INSTALL_PREFIX" != *$'\n'* && "$INPUT_INSTALL_PREFIX" != *$'\r'* ]] ||
-          fail "Input install-prefix must be one line."
-
-        prefix="${INPUT_INSTALL_PREFIX:-$DEFAULT_PREFIX}"
-        mkdir -p -- "$prefix"
-        prefix="$(cd -- "$prefix" && pwd -P)"
-
-        installer="$ACTION_DIR/../../scripts/install.sh"
-        if [[ ! -f "$installer" ]]; then
-          installer="$(mktemp "$RUNNER_TEMP/wefti-install.XXXXXX")"
-          curl -fsSL --proto '=https' --retry 3 --connect-timeout 20 --max-time 120 \
-            "https://raw.githubusercontent.com/wefti/wefti/$INSTALLER_REF/scripts/install.sh" \
-            -o "$installer"
-        fi
-
-        # The installer verifies the SHA-256 checksum of the release archive.
-        arguments=(--prefix "$prefix")
-        [[ "$INPUT_VERSION" == latest ]] || arguments+=(--version "$INPUT_VERSION")
-        [[ "$INPUT_DROP_IN" != true ]] || arguments+=(--alias-cmake)
-        bash "$installer" "${arguments[@]}"
-
-        version="$("$prefix/bin/wefti" --version | awk '$1 == "wefti" { found = $2 } END { print found }')"
-        [[ -n "$version" ]] || fail "The installed wefti did not report its version."
-        if [[ "$INPUT_VERSION" != latest && "$version" != "${INPUT_VERSION#v}" ]]; then
-          fail "The installed version does not match input version."
-        fi
-
-        printf '%s\n' "$prefix/bin" >> "$GITHUB_PATH"
-        if [[ "$INPUT_CACHE" == true ]]; then
-          # Wefti refuses a cache directory that group or others can write.
-          mkdir -p -- "$CACHE_DIR"
-          chmod 700 "$CACHE_DIR"
-          printf 'WEFTI_CACHE_DIR=%s\n' "$CACHE_DIR" >> "$GITHUB_ENV"
-          printf 'WEFTI_PROBE_CACHE=on\n' >> "$GITHUB_ENV"
-        fi
-        {
-          printf 'version=%s\n' "$version"
-          printf 'prefix=%s\n' "$prefix"
-          printf 'cache-dir=%s\n' "$CACHE_DIR"
-        } >> "$GITHUB_OUTPUT"
-
-    - name: Install Wefti (Windows)
-      id: windows
-      if: runner.os == 'Windows'
-      shell: pwsh
-      env:
-        INPUT_VERSION: ${{ inputs.version }}
-        INPUT_DROP_IN: ${{ inputs.drop-in }}
-        INPUT_CACHE: ${{ inputs.cache }}
-        INPUT_CACHE_KEY_SUFFIX: ${{ inputs.cache-key-suffix }}
-        INPUT_INSTALL_PREFIX: ${{ inputs.install-prefix }}
-        ACTION_DIR: ${{ github.action_path }}
-        INSTALLER_REF: v0.3.1
-      run: |
-        $ErrorActionPreference = 'Stop'
-        Set-StrictMode -Version Latest
-
-        function Stop-Setup([string]$Message) {
-            Write-Host "::error title=setup-wefti::$Message"
-            exit 1
-        }
-
-        $version = "$env:INPUT_VERSION"
-        $suffix = "$env:INPUT_CACHE_KEY_SUFFIX"
-        $requestedPrefix = "$env:INPUT_INSTALL_PREFIX"
-        if ($version -cnotmatch '\A(latest|v?[0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.+-]+)?)\z') {
-            Stop-Setup "Input version must be 'latest' or a version such as 0.3.1."
-        }
-        if ("$env:INPUT_DROP_IN" -cnotin 'true', 'false') { Stop-Setup "Input drop-in must be 'true' or 'false'." }
-        if ("$env:INPUT_CACHE" -cnotin 'true', 'false') { Stop-Setup "Input cache must be 'true' or 'false'." }
-        if ($suffix -cnotmatch '\A[A-Za-z0-9._-]{0,128}\z') {
-            Stop-Setup "Input cache-key-suffix permits only letters, digits, '.', '_', and '-' (128 maximum)."
-        }
-        if ($requestedPrefix -match '[\r\n]') { Stop-Setup 'Input install-prefix must be one line.' }
-
-        if (-not $requestedPrefix) { $requestedPrefix = Join-Path $env:RUNNER_TEMP 'wefti' }
-        $prefix = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($requestedPrefix)
-
-        $installer = Join-Path $env:ACTION_DIR '..\..\scripts\install.ps1'
-        if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
-            $installer = Join-Path $env:RUNNER_TEMP ('wefti-install-' + [Guid]::NewGuid().ToString('N') + '.ps1')
-            $uri = "https://raw.githubusercontent.com/wefti/wefti/$env:INSTALLER_REF/scripts/install.ps1"
-            Invoke-WebRequest -Uri $uri -OutFile $installer -UseBasicParsing -MaximumRetryCount 3 -TimeoutSec 120
-        }
-
-        # The installer verifies the SHA-256 checksum of the release archive.
-        $arguments = @('-NoProfile', '-NonInteractive', '-File', $installer, '-Prefix', $prefix)
-        if ($version -cne 'latest') { $arguments += @('-Version', $version) }
-        if ($env:INPUT_DROP_IN -ceq 'true') { $arguments += '-AliasCmake' }
-        & (Get-Process -Id $PID).Path @arguments
-        if ($LASTEXITCODE -ne 0) { Stop-Setup 'The Wefti installer failed.' }
-
-        $binDir = Join-Path $prefix 'bin'
-        $report = & (Join-Path $binDir 'wefti.exe') --version
-        $match = $report | Select-String -Pattern '^wefti (\S+)' | Select-Object -First 1
-        if (-not $match) { Stop-Setup 'The installed wefti did not report its version.' }
-        $installed = $match.Matches[0].Groups[1].Value
-        if ($version -cne 'latest' -and $installed -cne ($version -replace '^v', '')) {
-            Stop-Setup 'The installed version does not match input version.'
-        }
-
-        # Wefti accepts a Windows cache directory only inside the user profile.
-        # runner.temp is outside the profile on GitHub-hosted runners.
-        $profileRoot = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { $env:USERPROFILE }
-        $cacheDir = Join-Path $profileRoot 'wefti-actions-cache'
-
-        Add-Content -LiteralPath $env:GITHUB_PATH -Value $binDir -Encoding utf8
-        if ($env:INPUT_CACHE -ceq 'true') {
-            New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
-            Add-Content -LiteralPath $env:GITHUB_ENV -Value "WEFTI_CACHE_DIR=$cacheDir" -Encoding utf8
-            Add-Content -LiteralPath $env:GITHUB_ENV -Value "WEFTI_PROBE_CACHE=on" -Encoding utf8
-        }
-        Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Value @(
-            "version=$installed"
-            "prefix=$prefix"
-            "cache-dir=$cacheDir"
-        )
-
-    - name: Restore and save the Wefti cache
-      id: cache
-      if: inputs.cache == 'true'
-      uses: actions/cache@v4
-      with:
-        path: ${{ steps.unix.outputs.cache-dir || steps.windows.outputs.cache-dir }}
-        key: wefti-cache-${{ runner.os }}-${{ runner.arch }}-${{ steps.unix.outputs.version || steps.windows.outputs.version }}-${{ inputs.cache-key-suffix }}
-        restore-keys: |
-          wefti-cache-${{ runner.os }}-${{ runner.arch }}-${{ steps.unix.outputs.version || steps.windows.outputs.version }}-
+  using: node24
+  main: index.js

@@ -29,9 +29,10 @@ mod syntax;
 
 pub use build::build_commands;
 pub use fragment_cache::{IncrementalInput, IncrementalOptions, IncrementalReport};
+pub use fragment_cache::{LeafCompile, LeafManifest, manifest_digest, splice_leaf_compiles};
 pub use rerun::{
-    RerunManifestInfo, is_relative_manifest_node, refresh_after_skip, rewrite_rerun_inputs,
-    validate_skip_manifests,
+    RerunManifestInfo, is_relative_manifest_node, refresh_after_manifest_replace,
+    refresh_after_skip, rewrite_rerun_inputs, validate_skip_manifests,
 };
 
 use std::collections::{BTreeMap, HashSet};
@@ -452,8 +453,12 @@ fn generate_single_with(
     };
     let manifest = build_dir.join("build.ninja");
     let render_start = profile.map(|_| host.monotonic());
-    let rerun_inputs =
-        stream::write_manifest(host, &manifest, graph.manifest_capacity(), |ninja| {
+    let rerun_inputs = stream::write_manifest_hashed(
+        host,
+        &manifest,
+        graph.manifest_capacity(),
+        step_cache.is_some(),
+        |ninja| {
             let rerun_inputs = render_body(ninja, step_cache.as_mut())?;
             if !graph.clean_files.is_empty() {
                 clean::write_clean_additional_script(host, build_dir, &[&graph])?;
@@ -472,11 +477,12 @@ fn generate_single_with(
                 graph.uses_msvc_deps(),
             )?;
             Ok(rerun_inputs)
-        });
+        },
+    );
     if let Some((profile, start)) = profile.zip(render_start) {
         profile(NinjaPhase::Render, start, host.monotonic());
     }
-    let rerun_inputs = rerun_inputs?;
+    let (rerun_inputs, manifest_digest) = rerun_inputs?;
     if let (Some((session, keys)), Some(cache)) = (&session, &step_cache) {
         report = session.report(input, keys, cache);
         if incremental.is_some_and(|options| options.verify) {
@@ -494,7 +500,8 @@ fn generate_single_with(
             report.verified = true;
         }
         let cache_start = profile.map(|_| host.monotonic());
-        report.cache_written = session.write(cache_host, build_dir, cache);
+        report.cache_written = manifest_digest
+            .is_some_and(|digest| session.write(cache_host, build_dir, cache, digest));
         if let Some((profile, start)) = profile.zip(cache_start) {
             profile(NinjaPhase::FragmentCache, start, host.monotonic());
         }

@@ -82,6 +82,23 @@ pub fn refresh_after_skip(
     build_dir: &Path,
     info: &RerunManifestInfo,
 ) -> Result<(), GenError> {
+    refresh_after_manifest_replace(host, build_dir, info, None)
+}
+
+/// Refresh Ninja rerun outputs and update the log after replacing `build.ninja`.
+///
+/// Supply the modification time from before the replacement so that the existing
+/// log entry can be updated in place of a Ninja subprocess.
+///
+/// # Errors
+///
+/// Returns the same errors as [`refresh_after_skip`].
+pub fn refresh_after_manifest_replace(
+    host: &dyn Host,
+    build_dir: &Path,
+    info: &RerunManifestInfo,
+    previous_build_time: Option<FileTime>,
+) -> Result<(), GenError> {
     let mut manifests = skip_manifests(host, build_dir, info)?;
     let mtime = |file: &Path| -> Result<FileTime, GenError> {
         host.metadata(file, Follow::Yes)
@@ -128,6 +145,13 @@ pub fn refresh_after_skip(
                 });
             }
         }
+    }
+    if let Some(previous) = previous_build_time
+        && let Some((_, before, _)) = manifests
+            .iter_mut()
+            .find(|(node, _, _)| *node == b"build.ninja")
+    {
+        *before = previous;
     }
     if !log_records_manifests(host, build_dir, info, &manifests) {
         info.restat(host, build_dir);
@@ -274,7 +298,10 @@ fn log_records_manifests(
     if !supported {
         return false;
     }
-    let mut last: Vec<Option<[&[u8]; 5]>> = vec![None; manifests.len()];
+    let mut last: std::collections::HashMap<&[u8], Option<[&[u8]; 5]>> = manifests
+        .iter()
+        .map(|(node, _, _)| (node.as_slice(), None))
+        .collect();
     for line in lines {
         let mut fields = line.split(|byte| *byte == b'\t');
         let entry = [(); 5].map(|()| fields.next().unwrap_or_default());
@@ -282,15 +309,13 @@ fn log_records_manifests(
             continue;
         }
         let [_, _, _, output, _] = entry;
-        for ((node, _, _), slot) in manifests.iter().zip(&mut last) {
-            if output == node.as_slice() {
-                *slot = Some(entry);
-            }
+        if let Some(slot) = last.get_mut(output) {
+            *slot = Some(entry);
         }
     }
     let mut append = Vec::new();
-    for ((node, before, after), entry) in manifests.iter().zip(&last) {
-        let Some([start, end, logged, _, hash]) = entry else {
+    for (node, before, after) in manifests {
+        let Some(Some([start, end, logged, _, hash])) = last.get(node.as_slice()) else {
             if !is_plain_node(node) {
                 return false;
             }

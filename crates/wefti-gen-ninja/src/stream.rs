@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+use wefti_base::hash::Sha256Hasher;
 use wefti_gen_common::GenError;
 use wefti_host::Host;
 
@@ -91,6 +92,43 @@ pub(crate) fn write_manifest<T>(
     write_manifest_with(host, target, capacity, spill_threshold(), render)
 }
 
+/// The size and SHA-256 digest of a manifest produced by this writer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ManifestDigest {
+    pub(crate) len: u64,
+    pub(crate) sha256: [u8; 32],
+}
+
+#[derive(Default)]
+struct ManifestHasher {
+    len: u64,
+    hash: Sha256Hasher,
+}
+
+impl ManifestHasher {
+    fn update(&mut self, bytes: &[u8]) {
+        self.len += bytes.len() as u64;
+        self.hash.update(bytes);
+    }
+
+    fn finish(self) -> ManifestDigest {
+        ManifestDigest {
+            len: self.len,
+            sha256: self.hash.finalize_bytes(),
+        }
+    }
+}
+
+pub(crate) fn write_manifest_hashed<T>(
+    host: &dyn Host,
+    target: &Path,
+    capacity: usize,
+    hash: bool,
+    render: impl FnOnce(&mut Ninja) -> Result<T, GenError>,
+) -> Result<(T, Option<ManifestDigest>), GenError> {
+    write_manifest_inner(host, target, capacity, spill_threshold(), hash, render)
+}
+
 #[cfg(test)]
 thread_local! {
     /// The spill threshold of [`write_manifest`] on this thread, for tests.
@@ -116,15 +154,26 @@ pub(crate) fn write_manifest_with<T>(
     threshold: usize,
     render: impl FnOnce(&mut Ninja) -> Result<T, GenError>,
 ) -> Result<T, GenError> {
+    write_manifest_inner(host, target, capacity, threshold, false, render).map(|(value, _)| value)
+}
+
+fn write_manifest_inner<T>(
+    host: &dyn Host,
+    target: &Path,
+    capacity: usize,
+    threshold: usize,
+    hash: bool,
+    render: impl FnOnce(&mut Ninja) -> Result<T, GenError>,
+) -> Result<(T, Option<ManifestDigest>), GenError> {
     #[cfg(not(target_arch = "wasm32"))]
-    match streamed(host, target, threshold, render) {
+    match streamed(host, target, threshold, hash, render) {
         Ok(result) => result,
-        Err(render) => buffered(host, target, capacity, render),
+        Err(render) => buffered(host, target, capacity, hash, render),
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = threshold;
-        buffered(host, target, capacity, render)
+        buffered(host, target, capacity, hash, render)
     }
 }
 
@@ -132,12 +181,18 @@ fn buffered<T>(
     host: &dyn Host,
     target: &Path,
     capacity: usize,
+    hash: bool,
     render: impl FnOnce(&mut Ninja) -> Result<T, GenError>,
-) -> Result<T, GenError> {
+) -> Result<(T, Option<ManifestDigest>), GenError> {
     let mut ninja = Ninja::from_bytes(Vec::with_capacity(capacity));
     let value = render(&mut ninja)?;
     crate::write_always(host, target, &ninja.0)?;
-    Ok(value)
+    let digest = hash.then(|| {
+        let mut hasher = ManifestHasher::default();
+        hasher.update(&ninja.0);
+        hasher.finish()
+    });
+    Ok((value, digest))
 }
 
 /// Render on this thread and write on a writer thread. Return `render` unused when
@@ -147,8 +202,9 @@ fn streamed<T, R>(
     host: &dyn Host,
     target: &Path,
     threshold: usize,
+    hash: bool,
     render: R,
-) -> Result<Result<T, GenError>, R>
+) -> Result<Result<(T, Option<ManifestDigest>), GenError>, R>
 where
     R: FnOnce(&mut Ninja) -> Result<T, GenError>,
 {
@@ -158,11 +214,15 @@ where
         let writer = std::thread::Builder::new()
             .name("wefti-ninja-writer".into())
             .spawn_scoped(scope, move || {
+                let mut hasher = hash.then(ManifestHasher::default);
                 let mut temp = None;
                 let mut written = Ok(());
                 // Read every chunk, also after an error, so that a send never blocks.
                 for chunk in receiver {
                     if written.is_ok() {
+                        if let Some(hasher) = &mut hasher {
+                            hasher.update(&chunk);
+                        }
                         written = match &temp {
                             Some(file) => TempFile::append(file, &chunk),
                             None => {
@@ -173,7 +233,7 @@ where
                     let _ = giver.send(chunk);
                 }
                 // On error, the drop of `temp` removes the file.
-                written.map(|()| temp)
+                written.map(|()| (temp, hasher.map(ManifestHasher::finish)))
             });
         let Ok(writer) = writer else {
             return Err(render);
@@ -208,15 +268,15 @@ fn commit<T>(
     host: &dyn Host,
     target: &Path,
     rendered: Result<T, GenError>,
-    written: wefti_host::HostResult<Option<TempFile<'_>>>,
+    written: wefti_host::HostResult<(Option<TempFile<'_>>, Option<ManifestDigest>)>,
     lost: bool,
-) -> Result<T, GenError> {
+) -> Result<(T, Option<ManifestDigest>), GenError> {
     let failure = |message: String| GenError::Write {
         path: wefti_host::path::from_native(target),
         message: message.into(),
     };
     let value = rendered?;
-    let temp = written.map_err(|error| failure(error.to_string()))?;
+    let (temp, digest) = written.map_err(|error| failure(error.to_string()))?;
     if lost {
         return Err(failure("The manifest stream is incomplete.".into()));
     }
@@ -226,7 +286,7 @@ fn commit<T>(
         None => TempFile::create(host, target, b"").map_err(|error| failure(error.to_string()))?,
     };
     temp.rename_to(target)
-        .map(|()| value)
+        .map(|()| (value, digest))
         .map_err(|error| failure(error.to_string()))
 }
 

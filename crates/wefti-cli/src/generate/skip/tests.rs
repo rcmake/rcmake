@@ -242,12 +242,17 @@ fn session_options_force_the_full_generation_and_still_record() -> TestResult {
         }
         assert!(exists(&host, SIDECAR_FILE), "{expected}");
         success(&host, &[]);
+        if expected == "full:not-incremental" {
+            // Removing the override changes the recorded generation environment.
+            assert_eq!(decision(&host), "full:stamps");
+            success(&host, &[]);
+        }
         assert_eq!(decision(&host), "skip", "after {expected}");
     }
 
     // The fragment cache of the Ninja generator keeps the sidecar. A new value of a
     // variable that the generation read is a changed stamp.
-    host.env_set(b"WEFTI_INCREMENTAL_NINJA", Some(b"1"));
+    host.env_set(b"WEFTI_INCREMENTAL_NINJA", Some(b"0"));
     success(&host, &[]);
     assert_eq!(decision(&host), "full:stamps");
     assert!(exists(&host, SIDECAR_FILE));
@@ -377,6 +382,7 @@ fn sample() -> Sidecar {
             output_prefix: BString::default(),
         },
         rerun_patch: Some(vec!["/src/config.h.in".into()]),
+        leaf: None,
         stamps: vec![
             (Probe::Kind("/src/a.c".into(), true), Stamp::Kind(1)),
             (
@@ -1859,15 +1865,10 @@ fn the_fragment_cache_and_the_skip_give_the_bytes_of_a_full_generation() -> Test
     let exe = host.current_exe()?;
     host.seed_file(&exe, b"wefti executable")?;
     settle(&host, &[]);
-    assert!(!exists(&host, cache));
-
-    host.env_set(b"WEFTI_INCREMENTAL_NINJA", Some(b"1"));
-    success(&host, &[]);
     assert!(exists(&host, cache));
     success(&host, &[]);
     assert_eq!(decision(&host), "skip");
     let skipped = read(&host, MANIFEST).ok_or("no build.ninja")?;
-    host.env_set(b"WEFTI_INCREMENTAL_NINJA", None);
     host.remove_file(Path::new(cache))?;
 
     // The verification renders each step again and compares the bytes.
@@ -1882,5 +1883,240 @@ fn the_fragment_cache_and_the_skip_give_the_bytes_of_a_full_generation() -> Test
     success(&host, &[]);
     assert!(!exists(&host, cache));
     assert_eq!(read(&host, MANIFEST), Some(skipped));
+    Ok(())
+}
+
+#[cfg(not(windows))]
+#[test]
+fn partial_leaf_matches_full_generation() -> TestResult {
+    const ROOT: &str = r#"cmake_minimum_required(VERSION 4.5)
+set(CMAKE_C_COMPILER /tools/cc)
+project(example LANGUAGES C)
+add_subdirectory(leaf)
+add_library(middle STATIC middle.c)
+target_link_libraries(middle PUBLIC leaf)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE middle)
+add_library(observer STATIC observer.c)
+target_compile_definitions(observer PRIVATE "$<TARGET_PROPERTY:leaf,MY_PROP>")
+"#;
+    const LEAF: &str = "add_library(leaf STATIC leaf.c)\n";
+    const LEAF_FILE: &str = "/work/leaf/CMakeLists.txt";
+    const RECEIPT: &str = "/work/out/CMakeFiles/wefti/why.v1.json";
+    const REPORT: &str = "/work/out/CMakeFiles/wefti/f2-result.v1.json";
+    const INSTALL: [&str; 2] = [
+        "/work/out/cmake_install.cmake",
+        "/work/out/leaf/cmake_install.cmake",
+    ];
+    for (before, edit, root_edit, expected) in [
+        (
+            "target_compile_definitions(leaf PRIVATE BAR=0)\n",
+            "target_compile_definitions(leaf PRIVATE BAR=1)\n",
+            "",
+            &["leaf"][..],
+        ),
+        (
+            "target_compile_definitions(leaf PUBLIC BAR=0)\n",
+            "target_compile_definitions(leaf PUBLIC BAR=1)\n",
+            "",
+            &["leaf", "middle", "app"][..],
+        ),
+        (
+            "set_property(TARGET leaf PROPERTY MY_PROP BAR=0)\n",
+            "set_property(TARGET leaf PROPERTY MY_PROP BAR=1)\n",
+            "",
+            &["leaf", "observer"][..],
+        ),
+        ("", "add_library(extra STATIC leaf.c)\n", "", &[][..]),
+        (
+            "",
+            "target_compile_definitions(leaf PRIVATE BAR=1)\n",
+            "# root edit\n",
+            &[][..],
+        ),
+    ] {
+        let host = c_host(ROOT)?;
+        let exe = host.current_exe()?;
+        host.seed_file(&exe, b"wefti executable")?;
+        host.seed_file(Path::new(LEAF_FILE), [LEAF, before].concat().as_bytes())?;
+        for file in ["leaf/leaf.c", "middle.c", "main.c", "observer.c"] {
+            host.seed_file(
+                &Path::new("/work").join(file),
+                b"int main(void) { return 0; }\n",
+            )?;
+        }
+        for _ in 0..3 {
+            success(&host, &[]);
+        }
+        let sidecar = read(&host, SIDECAR_FILE).ok_or("no baseline sidecar")?;
+        assert!(
+            codec::decode(&sidecar)?.leaf.is_some(),
+            "no leaf baseline after {}",
+            decision(&host)
+        );
+        let installed = INSTALL.map(|file| read(&host, file));
+        host.write(
+            Path::new(LEAF_FILE),
+            [LEAF, edit].concat().as_bytes(),
+            WriteMode::Truncate,
+        )?;
+        if !root_edit.is_empty() {
+            host.write(
+                Path::new(SOURCE),
+                [ROOT, root_edit].concat().as_bytes(),
+                WriteMode::Truncate,
+            )?;
+        }
+        // Full verification compares the proposed splice and every install
+        // script before the configure reports success.
+        let verify: &[u8] = if edit.starts_with("set_property") {
+            b"WEFTI_VERIFY_INCREMENTAL_GEN"
+        } else {
+            b"WEFTI_VERIFY_INCREMENTAL"
+        };
+        host.env_set(verify, Some(b"1"));
+        success(&host, &[]);
+        host.env_set(verify, None);
+        let receipt = read(&host, RECEIPT).ok_or("no configure receipt")?;
+        let receipt = wefti_json::parse(&receipt, &wefti_json::ReadOptions::default())?;
+        let f0 = receipt
+            .get("f0Decision")
+            .and_then(wefti_json::Value::as_str);
+        if expected.is_empty() {
+            assert_eq!(f0, Some("full"), "{edit}{root_edit}");
+        } else {
+            assert_eq!(f0, Some("partial-leaf"), "{edit}: {}", decision(&host));
+            let report = read(&host, REPORT).ok_or("no partial generation report")?;
+            let report = wefti_json::parse(&report, &wefti_json::ReadOptions::default())?;
+            let targets: Vec<_> = report
+                .get("targets")
+                .and_then(wefti_json::Value::as_array)
+                .ok_or("no dirty targets")?
+                .iter()
+                .filter_map(wefti_json::Value::as_str)
+                .collect();
+            assert_eq!(targets, expected);
+            assert_eq!(INSTALL.map(|file| read(&host, file)), installed);
+        }
+
+        if !expected.is_empty() {
+            let manifest = Path::new(MANIFEST);
+            let old = host.metadata_fresh(manifest, Follow::No)?.mtime;
+            let nanos = |time: wefti_host::FileTime| {
+                i128::from(time.secs) * 1_000_000_000 + i128::from(time.nanos)
+            };
+            host.seed_file(
+                Path::new(TRUST_NINJA_LOG),
+                format!(
+                    "# ninja log v6\n1\t2\t{}\tbuild.ninja\t123abc\n",
+                    nanos(old)
+                )
+                .as_bytes(),
+            )?;
+            let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let restats = Arc::clone(&calls);
+            host.set_command_handler(move |_, req, _| {
+                if req.pipeline.iter().any(|cmd| {
+                    cmd.args
+                        .windows(2)
+                        .any(|args| args == [b"-t".as_slice(), b"restat".as_slice()])
+                }) {
+                    restats.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(wefti_host::RunOutput {
+                    results: vec![wefti_host::ProcessResult::Exited(0)],
+                    stdout: b"1.12.1\n".to_vec(),
+                    stderr: Vec::new(),
+                })
+            })?;
+            host.write(
+                Path::new(LEAF_FILE),
+                [LEAF, &edit.replace("BAR=1", "BAR=2")].concat().as_bytes(),
+                WriteMode::Truncate,
+            )?;
+            success(&host, &[]);
+            let receipt = read(&host, RECEIPT).ok_or("no configure receipt")?;
+            let receipt = wefti_json::parse(&receipt, &wefti_json::ReadOptions::default())?;
+            assert_eq!(
+                receipt
+                    .get("f0Decision")
+                    .and_then(wefti_json::Value::as_str),
+                Some("partial-leaf"),
+                "second edit: {}",
+                decision(&host),
+            );
+            assert_eq!(INSTALL.map(|file| read(&host, file)), installed);
+            let new = host.metadata_fresh(manifest, Follow::No)?.mtime;
+            let log = read(&host, TRUST_NINJA_LOG).ok_or("no Ninja log")?;
+            assert_ne!(old, new);
+            assert!(
+                log.ends_with(format!("1\t2\t{}\tbuild.ninja\t123abc\n", nanos(new)).as_bytes())
+            );
+            assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+        }
+
+        let verified = read(&host, MANIFEST).ok_or("no verified manifest")?;
+        host.env_set(b"WEFTI_SKIP_GENERATION", Some(b"0"));
+        host.env_set(b"WEFTI_INCREMENTAL_NINJA", Some(b"0"));
+        success(&host, &[]);
+        assert_eq!(read(&host, MANIFEST), Some(verified));
+    }
+    Ok(())
+}
+
+#[test]
+fn readonly_observer_rejects_an_environment_write() {
+    let host = PureHost::default();
+    let observer = Observer::read_only(&host, Path::new(TRUST_BIN));
+    observer.env_set(b"WEFTI_TEST_ENV", Some(b"changed"));
+    assert!(host.env_get(b"WEFTI_TEST_ENV").is_none());
+    assert_eq!(observer.into_log().volatile, Some("partial-side-effect"));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn configured_artifact_property_reference_requires_full_generation() -> TestResult {
+    let host = c_host(
+        r#"cmake_minimum_required(VERSION 4.5)
+set(CMAKE_C_COMPILER /tools/cc)
+project(example LANGUAGES C)
+add_subdirectory(leaf)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE lib)
+target_compile_definitions(app PRIVATE "$<TARGET_PROPERTY:lib,DEBUG_POSTFIX>")
+"#,
+    )?;
+    let exe = host.current_exe()?;
+    host.seed_file(&exe, b"wefti executable")?;
+    host.seed_file(Path::new("/work/leaf/lib.c"), b"int lib;\n")?;
+    host.seed_file(Path::new("/work/main.c"), b"int main(void) { return 0; }\n")?;
+    let leaf = Path::new("/work/leaf/CMakeLists.txt");
+    host.seed_file(
+        leaf,
+        b"add_library(lib STATIC lib.c)\nset_property(TARGET lib PROPERTY DEBUG_POSTFIX _old)\n",
+    )?;
+    for _ in 0..3 {
+        success(&host, &["-DCMAKE_BUILD_TYPE=Debug"]);
+    }
+    let data = read(&host, SIDECAR_FILE).ok_or("no sidecar")?;
+    assert!(codec::decode(&data)?.leaf.is_none());
+    host.write(
+        leaf,
+        b"add_library(lib STATIC lib.c)\nset_property(TARGET lib PROPERTY DEBUG_POSTFIX _new)\n",
+        WriteMode::Truncate,
+    )?;
+    host.env_set(b"WEFTI_VERIFY_INCREMENTAL", Some(b"1"));
+    success(&host, &["-DCMAKE_BUILD_TYPE=Debug"]);
+    assert!(decision(&host).starts_with("full:"));
+    let generated = read(&host, MANIFEST).ok_or("no manifest")?;
+    assert!(
+        generated
+            .windows(b"liblib_new.a".len())
+            .any(|part| part == b"liblib_new.a")
+    );
+    host.env_set(b"WEFTI_INCREMENTAL_NINJA", Some(b"0"));
+    host.env_set(b"WEFTI_SKIP_GENERATION", Some(b"0"));
+    success(&host, &["-DCMAKE_BUILD_TYPE=Debug"]);
+    assert_eq!(read(&host, MANIFEST), Some(generated));
     Ok(())
 }

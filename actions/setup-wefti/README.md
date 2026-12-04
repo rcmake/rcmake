@@ -1,83 +1,26 @@
-# setup-wefti
+# Setup Wefti
 
-This GitHub Action installs a [Wefti](https://github.com/wefti/wefti) release on Linux, macOS, and Windows runners. The installer checks the SHA-256 digest of the release archive.
+This action installs Wefti on Linux, macOS, and Windows. It verifies the release archive against a SHA-256 checksum.
 
 ```yaml
-steps:
-  - uses: actions/checkout@v6
-  - uses: wefti/wefti/actions/setup-wefti@v0.3.1
-  - run: cmake -S . -B build
-  - run: cmake --build build --config Release
-  - run: ctest --test-dir build -C Release --output-on-failure
+- uses: wefti/setup-wefti@v1
 ```
 
-## Inputs
+The same action is available at `wefti/wefti/actions/setup-wefti` in the Wefti repository. Run `wefti -S . -B build` after setup. Your workflow supplies the compiler and build tool.
 
-| Input | Default | Description |
+| Input | Default | Effect |
 | --- | --- | --- |
-| `version` | `latest` | `latest`, or an exact release such as `0.3.1` or `v0.3.1`. Use 0.3.0 or later. |
-| `drop-in` | `true` | `true` also installs `cmake`, `ctest`, `cpack`, and `ccmake` as aliases for Wefti. |
-| `cache` | `true` | `true` sets `WEFTI_CACHE_DIR` and `WEFTI_PROBE_CACHE=on`, and keeps the cache with `actions/cache`. |
-| `cache-key-suffix` | empty | Extra text for the cache key. Use only letters, digits, `.`, `_`, and `-`, up to 128 characters. |
-| `install-prefix` | empty | Installation directory. The default is `<runner.temp>/wefti`. |
+| `version` | `latest` | Install the latest release or an exact version, such as `v0.4.0`. |
+| `sha256` | empty | Use this checksum for the runner's archive. If empty, use the published checksum. |
+| `cache` | `true` | Enable the local probe cache and GitHub Actions Cache v2 for later steps. |
+| `cache-trust` | `scoped` | Use `scoped`, `pinned`, or `signed`. Signed mode uses `WEFTI_CACHE_REMOTE_KEY` from the configure step. |
+| `cache-write` | `auto` | Allow writes on branch builds by default. Set `false` for read-only access or `true` to allow a `pull_request` run to save to its merge ref. |
+| `drop-in` | `true` | Install the `cmake`, `ctest`, `cpack`, and `ccmake` aliases. |
+| `install-prefix` | empty | Use a custom installation directory. The default is under the runner tool cache. |
+| `cache-key-suffix` | empty | Select a separate cache scope. Use at most 128 letters, digits, periods, underscores, or hyphens. |
 
-## Outputs
+The action reports `version` and `prefix`. Wefti restores packs during configure. Use `wefti cache status` after configure to see the result. The legacy `cache-hit` output is always `false`.
 
-| Output | Description |
-| --- | --- |
-| `version` | The installed version, for example `0.3.1`. |
-| `prefix` | The installation directory. Its `bin` directory is on `PATH`. |
-| `cache-hit` | `true` if the restored cache entry has the exact key. |
-
-## Get faster configures
-
-The probe cache keeps the results of compiler checks, so a new build tree can configure faster. With `cache: true`, the action turns it on for you by setting `WEFTI_PROBE_CACHE=on`. The name you call decides the mode, and the mode decides what else Wefti does.
-
-| Command | Mode | Probe cache | Other speed features |
-| --- | --- | --- | --- |
-| `wefti` | Native | Used | Incremental replay, no-op configure, Ninja generation skip, and Ninja fragment cache |
-| `cmake`, `ctest`, `cpack`, `ccmake` | CMake compatibility | Used when `WEFTI_PROBE_CACHE` is `on` | None |
-
-A `cmake` call keeps the output and files of CMake 4.5.1 and gains only the saved probes. Configure with `wefti` to get the other speed features as well.
-
-```yaml
-  - uses: wefti/wefti/actions/setup-wefti@v0.3.1
-  - run: wefti -S . -B build
-  - run: cmake --build build
-```
-
-If you do not want any saved state, set `cache: "false"`.
-
-## Cache
-
-On Linux and macOS, the cache directory is `<runner.temp>/wefti-cache`. On Windows it is `%LOCALAPPDATA%\wefti-actions-cache`, because Wefti accepts a Windows cache directory only inside the user profile.
-
-The cache key has the operating system, the CPU architecture, the Wefti version, and your suffix.
-
-```text
-wefti-cache-<os>-<arch>-<version>-<suffix>
-```
-
-If no entry has that key, the action restores one with the same operating system, architecture, and version.
-
-GitHub never updates a saved cache entry. To save new results, change the suffix. For example, include a hash of your CMake files.
-
-```yaml
-  - uses: wefti/wefti/actions/setup-wefti@v0.3.1
-    with:
-      cache-key-suffix: ${{ hashFiles('**/CMakeLists.txt', 'cmake/**') }}
-```
-
-## Requirements
-
-- Linux and macOS runners need `bash`, `curl`, and `python3`.
-- Windows runners need PowerShell 7 (`pwsh`).
-- Your workflow provides the compiler and the build tool, such as Ninja.
-
-## Use from a mirror
-
-You can copy `action.yml` to its own repository such as `wefti/setup-wefti`. In this repository, the action runs `scripts/install.sh` or `scripts/install.ps1` from the same checkout. A mirror does not have those files, so it downloads them from the `v0.3.1` tag of `wefti/wefti`. Update `INSTALLER_REF` in `action.yml` for each new action release.
-
-## Licence
+Fork pull requests can restore packs that GitHub permits their merge ref to read. The action disables GitHub Actions Cache and withholds its credentials from later steps on `pull_request_target` and `workflow_run`. Keep secrets out of compiler output. Set `cache: "false"` to withhold the cache token on other events.
 
 MIT OR Apache-2.0.

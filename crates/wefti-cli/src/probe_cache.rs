@@ -1,5 +1,8 @@
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::ErrorKind;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use wefti_archive::{PortableLimits, PortableName, read_portable_checked, write_portable};
 use wefti_base::BString;
@@ -8,9 +11,14 @@ use wefti_host::{
     FileKind, Follow, Host, HostError, HostResult, ReadRange, Stream, WriteMode,
     discover_cmake_root, path,
 };
+use wefti_store::remote::{
+    CacheEntryKind, CacheManifest, GhaCacheKey, ManifestEntry, PackRestore, RemoteAccess,
+    RemoteBackend, RemoteCacheConfig, RemoteError, RemoteStoreClient, RemoteTransportMode,
+    decode_entry, export_entry,
+};
 use wefti_store::{
-    ArchiveLimits, Digest, EntryBudget, ImportError, ImportReport, ImportTrust, ProbeBundle, Store,
-    StoreConfig, StoreMode,
+    ArchiveLimits, Digest, Domain, EntryBudget, ImportError, ImportReport, ImportTrust, KeyHasher,
+    ProbeBundle, Store, StoreConfig, StoreMode, ensure_private_dir, verify_private_dir,
 };
 
 use crate::{configure::speed, options::Options, persona::Persona};
@@ -31,14 +39,16 @@ fn open(host: &dyn Host) -> HostResult<Store<'_>> {
     Store::new(host, config)
 }
 
-const CACHE_USAGE: &str =
-    "Usage: wefti cache [status|dir|clear|export <file>|import <file> [--sha256 <hex>]]\n";
+const CACHE_USAGE: &str = "Usage: wefti cache [status|dir|clear|remote|pull|push|export <file>|import <file> [--sha256 <hex>]]\n";
 
 const CACHE_HELP: &str = "\
-Usage: wefti cache [status|dir|clear|export <file>|import <file> [--sha256 <hex>]]
-  status  Show cache size and entry counts (default).
+Usage: wefti cache [status|dir|clear|remote|pull|push|export <file>|import <file> [--sha256 <hex>]]
+  status  Show cache size, entry counts, and remote settings (default).
   dir     Print the cache directory.
   clear   Remove cache entries and blobs.
+  remote  Show remote settings and test the connection.
+  pull    Restore a pack from the remote cache.
+  push    Save a pack to the remote cache.
   export  Write the probe entries to a portable archive.
   import  Read probe entries from a portable archive.
 Put -- before a file name that starts with -.
@@ -53,9 +63,18 @@ Set WEFTI_PROBE_CACHE_DIR to use another probe cache directory. It has priority.
 fn action_help(action: Option<&[u8]>) -> Option<&'static str> {
     Some(match action {
         None => CACHE_HELP,
-        Some(b"status") => "Usage: wefti cache status\nShow cache size and entry counts.\n",
+        Some(b"status") => {
+            "Usage: wefti cache status\nShow cache size, entry counts, and remote settings.\n"
+        }
         Some(b"dir") => "Usage: wefti cache dir\nPrint the cache directory.\n",
         Some(b"clear") => "Usage: wefti cache clear\nRemove cache entries and blobs.\n",
+        Some(b"remote") => {
+            "Usage: wefti cache remote\nShow remote settings and test the connection.\n"
+        }
+        Some(b"pull") => "Usage: wefti cache pull\nRestore a pack and verify its entries.\n",
+        Some(b"push") => {
+            "Usage: wefti cache push\nSave verified probe and configure entries to a remote pack.\n"
+        }
         Some(b"export") => {
             "\
 Usage: wefti cache export [--] <file>
@@ -112,6 +131,16 @@ pub(crate) fn cache(args: &[BString], host: &dyn Host) -> i32 {
         Ok(action) => action,
         Err(reason) => return usage_error(host, "cache", &reason, CACHE_USAGE),
     };
+    if matches!(action, Action::Remote) {
+        return show_remote(host);
+    }
+    if matches!(action, Action::Pull | Action::Push) && is_offline(host) {
+        host.write_out(
+            Stream::Stderr,
+            format!("wefti cache: {OFFLINE}\n").as_bytes(),
+        );
+        return 1;
+    }
     let result = open(host).and_then(|store| {
         let root = store.root();
         if root.as_os_str().is_empty() {
@@ -127,7 +156,16 @@ pub(crate) fn cache(args: &[BString], host: &dyn Host) -> i32 {
                     report.entries_removed, report.blobs_removed, report.bytes_removed
                 ))
             }
-            Action::Status => Ok(format!("Cache directory: {shown}\n{}", inventory(&store)?)),
+            Action::Status => {
+                let mut text = format!("Cache directory: {shown}\n{}", inventory(&store)?);
+                let settings = RemoteCacheConfig::from_host(host);
+                text.push_str(&remote_settings(host, &settings));
+                append_remote_history(host, root, &mut text);
+                Ok(text)
+            }
+            Action::Pull => pull(host, &store),
+            Action::Push => push(host, &store),
+            Action::Remote => Ok(String::new()),
             Action::Export(file) => export(host, &store, file),
             Action::Import { file, sha256 } => import(host, &store, file, sha256),
         })
@@ -155,6 +193,9 @@ enum Action<'a> {
     Status,
     Dir,
     Clear,
+    Remote,
+    Pull,
+    Push,
     Export(&'a [u8]),
     Import {
         file: &'a [u8],
@@ -182,6 +223,9 @@ impl<'a> Action<'a> {
             b"status" => simple(Self::Status),
             b"dir" => simple(Self::Dir),
             b"clear" => simple(Self::Clear),
+            b"remote" => simple(Self::Remote),
+            b"pull" => simple(Self::Pull),
+            b"push" => simple(Self::Push),
             b"export" => {
                 let mut parsed = Operands::default();
                 parsed.parse(rest, false)?;
@@ -516,6 +560,521 @@ fn inventory(store: &Store<'_>) -> HostResult<String> {
     Ok(text)
 }
 
+const OFFLINE: &str = "Remote cache access is disabled by WEFTI_OFFLINE or WEFTI_FETCH_OFFLINE.";
+const NO_REMOTE: &str = "No remote cache is configured.";
+const READ_ONLY: &str = "Remote cache writes are disabled.";
+const LAST_PULL: &str = "remote-pull-v1";
+const LAST_PUSH: &str = "remote-push-v1";
+
+fn is_offline(host: &dyn Host) -> bool {
+    [b"WEFTI_OFFLINE".as_slice(), b"WEFTI_FETCH_OFFLINE"]
+        .iter()
+        .any(|key| host.env_get(key).is_some_and(|value| value == "1"))
+}
+
+fn can_save(config: &RemoteCacheConfig) -> bool {
+    config.access == RemoteAccess::ReadWrite && config.export_captured_output
+}
+
+fn remote_settings(
+    host: &dyn Host,
+    config: &Result<Option<RemoteCacheConfig>, RemoteError>,
+) -> String {
+    let mut output = String::from("remote:\n");
+    match config {
+        Ok(Some(config)) => {
+            let diagnostic = config.diagnostic();
+            let backend = match diagnostic.backend {
+                RemoteBackend::GitHubActions => "gha",
+                backend => backend.as_str(),
+            };
+            let access = if can_save(config) {
+                "read-write"
+            } else {
+                "read-only"
+            };
+            let _ = writeln!(
+                output,
+                "  backend: {}\n  endpoint: {}\n  trust: {}\n  mode: {}\n  access: {access}",
+                backend,
+                diagnostic.endpoint_host,
+                diagnostic.trust.as_str(),
+                diagnostic.mode.as_str(),
+            );
+        }
+        Ok(None) => output.push_str("  backend: off\n"),
+        Err(error) => {
+            let _ = writeln!(output, "  configuration error: {error}");
+        }
+    }
+    let _ = writeln!(
+        output,
+        "  offline: {}",
+        if is_offline(host) { "yes" } else { "no" }
+    );
+    if let Some(notice) = RemoteCacheConfig::detection_notice(host) {
+        let _ = writeln!(output, "  {notice}");
+    }
+    output
+}
+
+fn show_remote(host: &dyn Host) -> i32 {
+    let config = RemoteCacheConfig::from_host(host);
+    host.write_out(Stream::Stdout, remote_settings(host, &config).as_bytes());
+    let result = config.and_then(|config| {
+        let Some(config) = config else {
+            return Ok(None);
+        };
+        let mut client = RemoteStoreClient::new(host, config)?;
+        let pack = PackIdentity::new(host);
+        client.probe_remote(pack.toolchain, &pack.build)
+    });
+    let (code, status) = match result {
+        Ok(Some(_)) => (0, "reachable".to_owned()),
+        Ok(None) if is_offline(host) => (0, OFFLINE.to_owned()),
+        Ok(None) => (0, NO_REMOTE.to_owned()),
+        Err(RemoteError::HttpStatus(401 | 403)) => {
+            (1, "unauthenticated or access denied".to_owned())
+        }
+        Err(error) => (1, format!("error. {error}")),
+    };
+    host.write_out(Stream::Stdout, format!("  probe: {status}\n").as_bytes());
+    code
+}
+
+struct PackIdentity {
+    toolchain: Digest,
+    build: String,
+}
+
+impl PackIdentity {
+    fn new(host: &dyn Host) -> Self {
+        let system = host.system();
+        let mut key = KeyHasher::new(Domain::ConfigureV1);
+        key.field(0, b"remote pack toolchain v1");
+        key.field(1, &system.sysname);
+        key.field(2, &system.machine);
+        for (tag, name) in [(3, b"CMAKE_GENERATOR".as_slice()), (4, b"CC"), (5, b"CXX")] {
+            key.field(tag, &host.env_get(name).unwrap_or_default());
+        }
+        for (tag, name) in [(6, "cc"), (7, "c++")] {
+            if let Some(compiler) = path::executable_on_absolute_path(host, name)
+                && let Ok(digest) = wefti_store::file_digest(host, &compiler)
+            {
+                key.field(tag, digest.as_bytes());
+            }
+        }
+        if let Some(scope) = host.env_get(b"WEFTI_CACHE_REMOTE_SCOPE") {
+            key.field(8, &scope);
+        }
+        let build = wefti_base::build_id::build_identity()
+            .map(Digest::from_bytes)
+            .or_else(|| wefti_store::file_digest(host, &host.current_exe().ok()?).ok())
+            .map_or_else(|| env!("CARGO_PKG_VERSION").to_owned(), Digest::to_hex);
+        Self {
+            toolchain: key.finish(),
+            build,
+        }
+    }
+
+    fn save_key(&self, host: &dyn Host, backend: RemoteBackend) -> Result<String, RemoteError> {
+        let run_id = if backend == RemoteBackend::GitHubActions {
+            host.env_get(b"GITHUB_RUN_ID")
+                .and_then(|id| String::try_from(id).ok())
+                .ok_or(RemoteError::Setting("GITHUB_RUN_ID"))?
+        } else {
+            "lookup".to_owned()
+        };
+        let key = GhaCacheKey::new(self.toolchain, &run_id, &self.build)?;
+        if backend == RemoteBackend::GitHubActions {
+            Ok(key.key().to_owned())
+        } else {
+            Ok(format!(
+                "packs/v1/{}/{}.tar.gz",
+                self.toolchain,
+                key.version()
+            ))
+        }
+    }
+}
+
+fn pack_config(host: &dyn Host) -> Result<RemoteCacheConfig, String> {
+    let mut config = RemoteCacheConfig::from_host(host)
+        .map_err(|error| error.to_string())?
+        .ok_or(NO_REMOTE)?;
+    config.mode = RemoteTransportMode::Pack;
+    Ok(config)
+}
+
+fn pull(host: &dyn Host, store: &Store<'_>) -> Result<String, String> {
+    if host
+        .env_get(b"WEFTI_PROBE_CACHE")
+        .is_some_and(|mode| mode == "readonly")
+    {
+        return Err("The local cache store must be writable to restore a pack.".into());
+    }
+    let config = pack_config(host)?;
+    restore_pack(host, store, config, &PackIdentity::new(host))
+        .map(|report| {
+            report.map_or_else(
+            || "No remote pack was found.\n".into(),
+            |report| format!(
+                "Verified entries in the local cache: {}. Skipped: {}. Downloaded: {} bytes.\n",
+                report.accepted, report.skipped, report.bytes
+            ),
+        )
+        })
+        .map_err(|error| error.to_string())
+}
+
+fn push(host: &dyn Host, store: &Store<'_>) -> Result<String, String> {
+    let config = pack_config(host)?;
+    if !can_save(&config) {
+        return Err(READ_ONLY.into());
+    }
+    let pack = PackIdentity::new(host);
+    let key = pack
+        .save_key(host, config.diagnostic().backend)
+        .map_err(|error| error.to_string())?;
+    let entries = pack_entries(host, store).map_err(|error| error.to_string())?;
+    save_pack(host, store, config, &pack, entries, None)
+        .map(|saved| {
+            saved.map_or_else(
+                || "No eligible remote pack was uploaded.\n".into(),
+                |bytes| format!("Uploaded {bytes} bytes. Key: {key}\n"),
+            )
+        })
+        .map_err(|error| error.to_string())
+}
+
+fn restore_pack(
+    host: &dyn Host,
+    store: &Store<'_>,
+    config: RemoteCacheConfig,
+    pack: &PackIdentity,
+) -> Result<Option<PackRestore>, RemoteError> {
+    let result = RemoteStoreClient::new(host, config)
+        .and_then(|mut client| client.pull_pack(store, pack.toolchain, &pack.build, decode_pack));
+    let record = match result {
+        Ok(Some(report)) => format!(
+            "restored {} {} {}",
+            report.bytes, report.accepted, report.skipped
+        ),
+        Ok(None) => "miss 0 0 0".into(),
+        Err(_) => "error 0 0 0".into(),
+    };
+    record_pack(host, store, LAST_PULL, &record);
+    result
+}
+
+const INVALID_PACK: RemoteError = RemoteError::Failure("Invalid remote pack.");
+
+fn decode_pack(bytes: &[u8], limits: &ArchiveLimits) -> Result<ProbeBundle, RemoteError> {
+    let bundle = read_bundle(bytes, limits).map_err(|_| INVALID_PACK)?;
+    let manifest = CacheManifest::from_json(&bundle.manifest)?;
+    for entry in manifest.entries() {
+        let frame = bundle.entries.get(&entry.key).ok_or(INVALID_PACK)?;
+        if !portable_pack_entry(entry, frame)? {
+            return Err(RemoteError::Failure(
+                "The pack contains a local-only cache entry.",
+            ));
+        }
+    }
+    Ok(bundle)
+}
+
+fn encode_pack(bundle: &ProbeBundle, limits: &ArchiveLimits) -> Result<Vec<u8>, RemoteError> {
+    let mut members = vec![(PortableName::Manifest, bundle.manifest.as_slice())];
+    members.extend(
+        bundle
+            .entries
+            .iter()
+            .map(|(key, frame)| (PortableName::Entry(*key.as_bytes()), frame.as_slice())),
+    );
+    members.extend(
+        bundle
+            .blobs
+            .iter()
+            .map(|(key, frame)| (PortableName::Blob(*key.as_bytes()), frame.as_slice())),
+    );
+    write_portable(&members, &portable_limits(limits)).map_err(|_| {
+        RemoteError::Failure("Could not encode the remote pack within the size limit.")
+    })
+}
+
+fn portable_pack_entry(record: &ManifestEntry, frame: &[u8]) -> Result<bool, RemoteError> {
+    use wefti_json::Value;
+
+    match record.kind {
+        CacheEntryKind::Probe => Ok(true),
+        CacheEntryKind::Fetch => Ok(false),
+        CacheEntryKind::Configure => {
+            let entry = decode_entry::<Value>(record.kind, record.key, frame, Some(record))?;
+            // ConfigureV1 also holds environment snapshots and local process receipts.
+            let Value::Object(fields) = entry.payload else {
+                return Ok(false);
+            };
+            Ok(fields.len() == 3
+                && fields.contains_key(b"body".as_slice())
+                && fields.get(b"schema".as_slice()).and_then(Value::as_bytes)
+                    == Some(b"wefti cross-tree facts v1")
+                && matches!(
+                    fields.get(b"kind".as_slice()).and_then(Value::as_str),
+                    Some(
+                        "compiler id"
+                            | "platform query"
+                            | "ninja --version"
+                            | "include search"
+                            | "xcrun resolve"
+                            | "clang driver queries"
+                            | "toolchain evidence"
+                    )
+                ))
+        }
+    }
+}
+
+// Store publication replaces the file. A hit can change only its timestamp.
+type PackEntries = BTreeMap<(CacheEntryKind, Digest), (u64, u64, u64)>;
+
+fn pack_entries(host: &dyn Host, store: &Store<'_>) -> HostResult<PackEntries> {
+    let mut entries = PackEntries::new();
+    let root = store.root();
+    if let Err(error) = verify_private_dir(host, root) {
+        return if error.kind == ErrorKind::NotFound {
+            Ok(entries)
+        } else {
+            Err(error)
+        };
+    }
+    for (kind, domain) in [
+        (CacheEntryKind::Probe, Domain::ProbeV1),
+        (CacheEntryKind::Configure, Domain::ConfigureV1),
+    ] {
+        let directory = root.join("entries").join(domain.as_str());
+        let Some(shards) = pack_directory(host, &directory, 256)? else {
+            continue;
+        };
+        for shard in shards {
+            if shard.kind != FileKind::Dir
+                || shard.name.len() != 2
+                || !shard
+                    .name
+                    .iter()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            {
+                continue;
+            }
+            let directory = directory.join(path::to_native(&shard.name));
+            let Some(files) = pack_directory(host, &directory, LIMITS.members - 1 - entries.len())?
+            else {
+                continue;
+            };
+            for file in files {
+                if file.kind != FileKind::File || !file.name.starts_with(&shard.name) {
+                    continue;
+                }
+                let Some(key) = file
+                    .name
+                    .strip_suffix(b".entry")
+                    .and_then(|hex| std::str::from_utf8(hex).ok())
+                    .and_then(Digest::from_hex)
+                else {
+                    continue;
+                };
+                if let Ok(meta) =
+                    host.metadata_fresh(&directory.join(path::to_native(&file.name)), Follow::No)
+                    && meta.kind == FileKind::File
+                {
+                    entries.insert((kind, key), (meta.dev, meta.ino, meta.len));
+                }
+            }
+        }
+    }
+    Ok(entries)
+}
+
+fn pack_directory(
+    host: &dyn Host,
+    dir: &Path,
+    limit: usize,
+) -> HostResult<Option<Vec<wefti_host::DirEntry>>> {
+    match verify_private_dir(host, dir) {
+        Ok(_) => {}
+        Err(error) if error.kind == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let (entries, truncated) = host.read_dir_bounded(dir, limit)?;
+    if truncated {
+        return Err(HostError::unsupported(
+            "Too many local cache files for a remote pack.",
+        ));
+    }
+    Ok(Some(entries))
+}
+
+fn save_pack(
+    host: &dyn Host,
+    store: &Store<'_>,
+    mut config: RemoteCacheConfig,
+    pack: &PackIdentity,
+    entries: PackEntries,
+    before: Option<&PackEntries>,
+) -> Result<Option<usize>, RemoteError> {
+    let deadline = host.monotonic().saturating_add(config.export_timeout);
+    let eligible: Vec<_> = entries
+        .into_iter()
+        .take_while(|_| host.monotonic() < deadline)
+        .filter(|&((kind, key), _)| {
+            export_entry(store, kind, key).is_ok_and(|entry| {
+                entry
+                    .is_some_and(|(record, frame)| portable_pack_entry(&record, &frame) == Ok(true))
+            })
+        })
+        .collect();
+    config.export_timeout = deadline.saturating_sub(host.monotonic());
+    if config.export_timeout.is_zero() {
+        record_pack(host, store, LAST_PUSH, "error 0");
+        return Err(RemoteError::Failure("The remote cache time limit expired."));
+    }
+    if before.is_some_and(|before| {
+        eligible
+            .iter()
+            .all(|(key, stamp)| before.get(key) == Some(stamp))
+    }) {
+        return Ok(None);
+    }
+    let keys: Vec<_> = eligible.into_iter().map(|(key, _)| key).collect();
+    let result = RemoteStoreClient::new(host, config).and_then(|mut client| {
+        client.push_pack(store, pack.toolchain, &pack.build, &keys, encode_pack)
+    });
+    let record = match result {
+        Ok(Some(bytes)) => format!("saved {bytes}"),
+        Ok(None) => "skipped 0".into(),
+        Err(_) => "error 0".into(),
+    };
+    record_pack(host, store, LAST_PUSH, &record);
+    result
+}
+
+fn record_pack(host: &dyn Host, store: &Store<'_>, name: &str, value: &str) {
+    if ensure_private_dir(host, store.root()).is_ok() {
+        let _ = replace_file(host, &store.root().join(name), value.as_bytes());
+    }
+}
+
+fn read_remote_record(host: &dyn Host, root: &Path, name: &str) -> Option<String> {
+    String::from_utf8(host.read_regular(&root.join(name), 128).ok()?).ok()
+}
+
+fn append_remote_history(host: &dyn Host, root: &Path, text: &mut String) {
+    if verify_private_dir(host, root).is_err() {
+        return;
+    }
+    if let Some(record) = read_remote_record(host, root, LAST_PULL) {
+        let fields: Vec<_> = record.split_ascii_whitespace().collect();
+        if let [
+            state @ ("restored" | "miss" | "error"),
+            bytes,
+            accepted,
+            skipped,
+        ] = fields.as_slice()
+            && let (Ok(bytes), Ok(accepted), Ok(skipped)) = (
+                bytes.parse::<u64>(),
+                accepted.parse::<u64>(),
+                skipped.parse::<u64>(),
+            )
+        {
+            let _ = writeln!(
+                text,
+                "  last restore: {state}, {bytes} bytes, {accepted} accepted, {skipped} skipped"
+            );
+        }
+    }
+    if let Some(record) = read_remote_record(host, root, LAST_PUSH) {
+        let fields: Vec<_> = record.split_ascii_whitespace().collect();
+        if let [state @ ("saved" | "skipped" | "error"), bytes] = fields.as_slice()
+            && let Ok(bytes) = bytes.parse::<u64>()
+        {
+            let _ = writeln!(text, "  last save: {state}, {bytes} bytes");
+        }
+    }
+    if let Some(record) = read_remote_record(host, root, "remote-objects-v1") {
+        let fields: Vec<_> = record.split_ascii_whitespace().collect();
+        if let [hits, misses, saves] = fields.as_slice()
+            && let (Ok(hits), Ok(misses), Ok(saves)) = (
+                hits.parse::<u64>(),
+                misses.parse::<u64>(),
+                saves.parse::<u64>(),
+            )
+        {
+            let _ = writeln!(
+                text,
+                "  last object session: {hits} hits, {misses} misses, {saves} saves"
+            );
+        }
+    }
+}
+
+/// One pack restore and, after a successful configure with new entries, one save.
+pub(crate) struct ConfigurePack<'a> {
+    store: Store<'a>,
+    config: RemoteCacheConfig,
+    pack: PackIdentity,
+    before: Option<PackEntries>,
+}
+
+impl<'a> ConfigurePack<'a> {
+    pub(crate) fn start(host: &'a dyn Host, mode: ProbeCacheMode) -> Option<Self> {
+        if mode != ProbeCacheMode::ReadWrite
+            || crate::persona::oracle_mode(host)
+            || !host.supports_process_execution()
+        {
+            return None;
+        }
+        let config = RemoteCacheConfig::from_host(host)
+            .ok()
+            .flatten()
+            .filter(|config| config.mode == RemoteTransportMode::Pack)?;
+        let store = open(host)
+            .ok()
+            .filter(|store| !store.root().as_os_str().is_empty())?;
+        static RESTORE_STARTED: AtomicBool = AtomicBool::new(false);
+        if RESTORE_STARTED.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        let pack = PackIdentity::new(host);
+        let _ = restore_pack(host, &store, config.clone(), &pack);
+        let before = can_save(&config)
+            .then(|| pack_entries(host, &store).ok())
+            .flatten();
+        Some(Self {
+            store,
+            config,
+            pack,
+            before,
+        })
+    }
+
+    pub(crate) fn finish(self, host: &dyn Host) {
+        if let Some(before) = self.before
+            && let Ok(after) = pack_entries(host, &self.store)
+            && after
+                .iter()
+                .any(|(key, stamp)| before.get(key) != Some(stamp))
+        {
+            let _ = save_pack(
+                host,
+                &self.store,
+                self.config,
+                &self.pack,
+                after,
+                Some(&before),
+            );
+        }
+    }
+}
+
 const DOCTOR_USAGE: &str = "Usage: wefti doctor [-B <build>]\n";
 
 const DOCTOR_HELP: &str = "\
@@ -553,8 +1112,6 @@ fn doctor_build(args: &[BString]) -> Result<Option<&[u8]>, String> {
 }
 
 pub(crate) fn doctor(argv0: Option<&BString>, args: &[BString], host: &dyn Host) -> i32 {
-    use std::fmt::Write as _;
-
     if asks_for_help(args) {
         host.write_out(Stream::Stdout, DOCTOR_HELP.as_bytes());
         return 0;
@@ -616,6 +1173,10 @@ pub(crate) fn doctor(argv0: Option<&BString>, args: &[BString], host: &dyn Host)
         }
     }
 
+    let remote = RemoteCacheConfig::from_host(host);
+    if !matches!(remote, Ok(None)) || RemoteCacheConfig::detection_notice(host).is_some() {
+        text.push_str(&remote_settings(host, &remote));
+    }
     for tool in ["cc", "c++", "clang", "gcc", "ninja", "make"] {
         let found = path::executable_on_absolute_path(host, tool);
         let location = found
@@ -882,6 +1443,150 @@ mod tests {
         };
         store.put_entry(Domain::ProbeV1, key, &entry)?;
         Ok(key)
+    }
+
+    #[test]
+    fn gha_remote_probe_authenticates_without_printing_the_token() -> HostResult<()> {
+        use wefti_host::{Input, ProcessResult, RunOutput};
+
+        let host = test_host();
+        let curl = host.initial_cwd().join("bin/curl");
+        host.seed_file(&curl, b"curl")?;
+        host.set_permissions(&curl, 0o755)?;
+        host.env_set(b"WEFTI_CACHE_REMOTE_CURL", Some(&path::from_native(&curl)));
+        host.env_set(b"ACTIONS_RUNTIME_TOKEN", Some(b"runner secret"));
+        host.env_set(b"ACTIONS_RESULTS_URL", Some(b"https://results.example/"));
+        let calls = std::sync::Arc::new(AtomicU64::new(0));
+        let seen = calls.clone();
+        host.set_command_handler(move |_, request, _| {
+            seen.fetch_add(1, Ordering::Relaxed);
+            let Input::Bytes(stdin) = &request.stdin else {
+                return Err(HostError::unsupported("Expected curl settings."));
+            };
+            let text = String::from_utf8_lossy(stdin);
+            assert!(text.contains("GetCacheEntryDownloadURL"));
+            assert!(text.contains("Authorization: Bearer runner secret"));
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                stdout: br#"{"ok":false}200"#.to_vec(),
+                ..RunOutput::default()
+            })
+        })?;
+        let (code, out, err) = run(&host, &["remote"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains("backend: gha") && out.contains("probe: reachable"));
+        assert!(!out.contains("runner secret") && !err.contains("runner secret"));
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn configure_pack_saves_only_after_new_entries() -> HostResult<()> {
+        use wefti_host::{ProcessResult, RunOutput};
+
+        let host = test_host();
+        let cache_root = host.initial_cwd().join("cache");
+        let curl = host.initial_cwd().join("bin/curl");
+        host.seed_file(&curl, b"curl")?;
+        host.set_permissions(&curl, 0o755)?;
+        host.env_set(b"WEFTI_CACHE_REMOTE_CURL", Some(&path::from_native(&curl)));
+        host.env_set(
+            b"WEFTI_PROBE_CACHE_DIR",
+            Some(&path::from_native(&cache_root)),
+        );
+        for (name, value) in [
+            ("WEFTI_CACHE_REMOTE", "https://cache.example"),
+            ("WEFTI_CACHE_REMOTE_MODE", "pack"),
+            ("WEFTI_CACHE_REMOTE_WRITE", "1"),
+            ("WEFTI_CACHE_REMOTE_EXPORT_CAPTURED_OUTPUT", "1"),
+        ] {
+            host.env_set(name.as_bytes(), Some(value.as_bytes()));
+        }
+        let calls = std::sync::Arc::new(AtomicU64::new(0));
+        let seen = calls.clone();
+        host.set_command_handler(move |_, request, _| {
+            let cmd = request
+                .pipeline
+                .first()
+                .ok_or_else(|| HostError::unsupported("Expected curl."))?;
+            let upload = cmd.args.iter().any(|arg| arg == "--upload-file");
+            seen.fetch_add(if upload { 10 } else { 1 }, Ordering::Relaxed);
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                stdout: if upload { b"201" } else { b"404" }.to_vec(),
+                ..RunOutput::default()
+            })
+        })?;
+        assert!(ConfigurePack::start(&host, ProbeCacheMode::Off).is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        let pack = ConfigurePack::start(&host, ProbeCacheMode::ReadWrite)
+            .ok_or_else(|| HostError::unsupported("Expected a pack session."))?;
+        assert!(ConfigurePack::start(&host, ProbeCacheMode::ReadWrite).is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert_eq!(pack.before.as_ref(), Some(&PackEntries::new()));
+        pack.store.put_entry(
+            Domain::ConfigureV1,
+            Domain::ConfigureV1.key(b"new fact"),
+            &wefti_store::Entry {
+                trace: vec![wefti_store::InputStamp::EnvVar {
+                    name: b"CC".to_vec(),
+                    digest: None,
+                }],
+                blobs: Vec::new(),
+                payload: wefti_json::Value::object_from([
+                    ("kind", wefti_json::Value::string("toolchain evidence")),
+                    (
+                        "schema",
+                        wefti_json::Value::string("wefti cross-tree facts v1"),
+                    ),
+                    ("body", wefti_json::Value::Null),
+                ]),
+            },
+        )?;
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        pack.finish(&host);
+        assert_eq!(calls.load(Ordering::Relaxed), 11);
+        let (code, summary, err) = run(&host, &["status"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(summary.contains("last restore: miss") && summary.contains("last save: saved"));
+        Ok(())
+    }
+
+    #[test]
+    fn remote_packs_reject_local_only_configure_entries() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let host = test_host();
+        let store = Store::new(&host, StoreConfig::new(host.initial_cwd().join("fixture")))?;
+        let key = Domain::ConfigureV1.key(b"local environment result");
+        store.put_entry(
+            Domain::ConfigureV1,
+            key,
+            &wefti_store::Entry {
+                trace: Vec::new(),
+                blobs: Vec::new(),
+                payload: wefti_json::Value::object_from([(
+                    "env",
+                    wefti_json::Value::string("local"),
+                )]),
+            },
+        )?;
+        let (record, frame) = export_entry(&store, CacheEntryKind::Configure, key)?
+            .ok_or("Expected a local entry.")?;
+        let mut manifest = CacheManifest::default();
+        manifest.insert(record)?;
+        let bundle = ProbeBundle {
+            manifest: manifest.to_json()?,
+            entries: BTreeMap::from([(key, frame)]),
+            ..ProbeBundle::default()
+        };
+        let encoded = encode_pack(&bundle, &LIMITS)?;
+        assert!(matches!(
+            decode_pack(&encoded, &LIMITS),
+            Err(RemoteError::Failure(
+                "The pack contains a local-only cache entry."
+            ))
+        ));
+        Ok(())
     }
 
     #[test]

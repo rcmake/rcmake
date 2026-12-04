@@ -38,6 +38,8 @@ use crate::options::Options;
 use crate::persona::Persona;
 
 mod codec;
+mod leaf;
+pub(super) use leaf::Baseline as LeafBaseline;
 mod observe;
 #[cfg(test)]
 pub(in crate::generate) mod tests;
@@ -57,6 +59,7 @@ const MEASURE_FILE: &str = "CMakeFiles/wefti/f0-result.v1.json";
 /// The session conditions of a generation skip.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Gate {
+    persona: Persona,
     /// Why this session cannot skip the generation.
     blocked: Option<&'static str>,
     /// Whether a full generation of this session records a sidecar.
@@ -88,15 +91,16 @@ impl Gate {
             Some("persona")
         } else if crate::persona::oracle_mode(host) {
             Some("oracle-mode")
-        } else if env_is(b"WEFTI_VERIFY_INCREMENTAL_GEN", b"1") {
-            Some("verify-incremental")
         } else if instrumented {
             Some("instrumentation")
+        } else if env_is(b"WEFTI_VERIFY_INCREMENTAL_GEN", b"1") {
+            Some("verify-incremental")
         } else {
             None
         };
         if excluded.is_some() {
             return Self {
+                persona: opts.persona,
                 blocked: excluded,
                 record: false,
                 measure,
@@ -116,6 +120,7 @@ impl Gate {
             None
         };
         Self {
+            persona: opts.persona,
             blocked,
             record: true,
             measure,
@@ -132,6 +137,8 @@ pub(crate) enum SkipKind {
     FilegenOnly,
     /// Only the inputs of the rule that runs the configure again changed.
     RerunOnly,
+    /// Re-resolved only the targets whose compile actions changed.
+    PartialLeaf,
 }
 
 impl SkipKind {
@@ -141,6 +148,7 @@ impl SkipKind {
             Self::All => "skip",
             Self::FilegenOnly => "filegen-only",
             Self::RerunOnly => "rerun-only",
+            Self::PartialLeaf => "partial-leaf",
         }
     }
 }
@@ -153,6 +161,8 @@ pub(crate) enum Plan {
     Record(Box<Recording>),
     /// Skip the generation with this sidecar, after [`apply`].
     Skip(Box<Candidate>),
+    /// Update compile actions of the affected leaf targets.
+    Partial(Box<Partial>),
 }
 
 /// The configure state of a full generation that records a sidecar.
@@ -200,8 +210,29 @@ pub(crate) fn plan(
     bin: &Path,
     generator: GeneratorKind,
     gate: Gate,
+    configs: &[ConfigId],
 ) -> Plan {
+    let leaf_allowed = generator == GeneratorKind::Ninja
+        && leaf::allowed(host, gate.persona)
+        && leaf::has_leaf(interp.cx().project());
+    let gate = if leaf_allowed && gate.blocked == Some("verify-incremental") {
+        Gate {
+            record: true,
+            ..gate
+        }
+    } else {
+        gate
+    };
     let decision = decide(interp, host, bin, generator, gate);
+    if leaf_allowed
+        && let [config] = configs
+        && let Err(("digests-build" | "verify-incremental", Some(recording))) = &decision
+        && let Some(mut partial) = Partial::prepare(interp, host, bin, config, recording)
+    {
+        partial.recording = decision.err().and_then(|(_, recording)| recording);
+        invalidate(host, bin);
+        return Plan::Partial(Box::new(partial));
+    }
     match &decision {
         Ok(_) => {}
         Err((reason, _)) => {
@@ -216,6 +247,180 @@ pub(crate) fn plan(
             Plan::Record(recording)
         }
         Err((_, None)) => Plan::Off,
+    }
+}
+
+/// The previous Ninja generation and the selected targets of a leaf update.
+pub(crate) struct Partial {
+    sidecar: Sidecar,
+    baseline: LeafBaseline,
+    dirty: Vec<wefti_model::TargetId>,
+    recording: Option<Box<Recording>>,
+    verify: bool,
+}
+
+pub(super) type LeafVerification = leaf::Verify;
+
+impl Partial {
+    fn prepare(
+        interp: &mut Interp,
+        host: &dyn Host,
+        bin: &Path,
+        config: &ConfigId,
+        recording: &Recording,
+    ) -> Option<Self> {
+        let mut sidecar = read_sidecar(host, bin).ok()?;
+        let old = &sidecar.digests;
+        let new = &recording.digests;
+        if sidecar.generator != GeneratorKind::Ninja
+            || sidecar.presentation != recording.presentation
+            || !sidecar.output.is_empty()
+            || !sidecar.filegen_requests.is_empty()
+            || !recording.filegen_requests.is_empty()
+            || old.build == new.build
+            || (GenerationDomainDigests {
+                build: new.build,
+                ..old.clone()
+            }) != *new
+        {
+            return None;
+        }
+        let (baseline, dirty) = sidecar.leaf.take()?.prepare(interp, host, bin, config)?;
+        let trusted = TrustedQueries::new(interp.cx().project(), host, bin);
+        check_stamps(host, &sidecar, &trusted, true).ok()?;
+        check_queries(host, &sidecar).ok()?;
+        let verify = super::env_flag(host, b"WEFTI_VERIFY_INCREMENTAL")
+            || super::env_flag(host, b"WEFTI_VERIFY_INCREMENTAL_GEN");
+        if verify {
+            wefti_gen_ninja::validate_skip_manifests(host, bin, &sidecar.rerun).ok()?;
+        }
+        // Publication authenticates build.ninja and replaces it by rename.
+        // The timestamp refresh validates the other output paths before use.
+        Some(Self {
+            sidecar,
+            baseline,
+            dirty,
+            recording: None,
+            verify,
+        })
+    }
+
+    pub(super) fn apply(
+        self,
+        interp: &mut Interp,
+        host: &dyn Host,
+        bin: &Path,
+        configs: &[ConfigId],
+        phases: crate::profile::PhaseTimer<'_>,
+    ) -> (bool, Option<LeafVerification>, Option<Box<Recording>>) {
+        let Self {
+            mut sidecar,
+            mut baseline,
+            dirty,
+            mut recording,
+            verify,
+        } = self;
+        let [config] = configs else {
+            return (false, None, recording);
+        };
+        if let Some(recording) = &mut recording {
+            recording.reason = "partial-leaf-fallback";
+        }
+        let keep_sources = interp.diag_engine().rich_options().is_some()
+            || interp.cx().services().collect_annotations;
+        interp.release_evaluation_state(keep_sources);
+        // Keep diagnostics from a failed attempt out of the full generation.
+        let observer = Observer::read_only(host, bin);
+        let Some(manifest) = baseline.splice(interp, &observer, bin, config, &dirty, phases) else {
+            return (false, None, recording);
+        };
+        let log = observer.into_log();
+        if !log.output.is_empty() || log.volatile.is_some() {
+            return (false, None, recording);
+        }
+        if let Some(recording) = &recording
+            && recording.measure
+        {
+            let targets = dirty
+                .iter()
+                .filter_map(|&id| {
+                    interp
+                        .cx()
+                        .project()
+                        .target(id)
+                        .map(|target| wefti_json::Value::string(target.name.clone()))
+                })
+                .collect();
+            let value = wefti_json::Value::object_from([
+                ("targets", wefti_json::Value::Array(targets)),
+                ("verify", wefti_json::Value::Bool(verify)),
+            ]);
+            let _ = host.write(
+                &bin.join("CMakeFiles/wefti/f2-result.v1.json"),
+                &wefti_json::write_compact(&value),
+                WriteMode::TruncateRegular,
+            );
+        }
+        if verify {
+            let install = sidecar
+                .stamps
+                .iter()
+                .filter_map(|(probe, _)| match probe {
+                    Probe::File(path)
+                        if path
+                            .file_name()
+                            .is_some_and(|name| name == "cmake_install.cmake") =>
+                    {
+                        Some(path)
+                    }
+                    _ => None,
+                })
+                .map(|file| {
+                    host.read_regular(file, 16 << 20)
+                        .ok()
+                        .map(|bytes| (file.clone(), bytes))
+                })
+                .collect::<Option<Vec<_>>>();
+            return (
+                false,
+                install.map(|install| LeafVerification { manifest, install }),
+                recording,
+            );
+        }
+        let Some(record) = &recording else {
+            return (false, None, recording);
+        };
+        let Ok(previous) = host.metadata_fresh(&bin.join("build.ninja"), wefti_host::Follow::No)
+        else {
+            return (false, None, recording);
+        };
+        if crate::cache::save(host, bin, interp.cx().cache()).is_err()
+            || phases
+                .measure(host, crate::profile::ProfilePhase::NinjaRender, || {
+                    manifest.publish(host, bin)
+                })
+                .is_err()
+        {
+            return (false, None, recording);
+        }
+        sidecar.leaf = Some(baseline);
+        sidecar.digests = record.digests.clone();
+        if phases
+            .measure(host, crate::profile::ProfilePhase::F0Record, || {
+                finish_skip(host, bin, &mut sidecar, &[], Some(previous.mtime))
+            })
+            .is_err()
+        {
+            return (false, None, recording);
+        }
+        if record.measure {
+            let _ = host.write(
+                &bin.join(MEASURE_FILE),
+                b"{\"f0_decision\":\"partial-leaf\",\"f0_reason\":\"none\",\"version\":1}\n",
+                WriteMode::TruncateRegular,
+            );
+        }
+        (true, None, None)
     }
 }
 
@@ -484,17 +689,7 @@ fn matching_sidecar(
     recording: &Recording,
     trusted: &TrustedQueries,
 ) -> Result<(Sidecar, Vec<usize>), &'static str> {
-    let file = bin.join(SIDECAR);
-    let data = host
-        .read(
-            &file,
-            ReadRange::All {
-                limit: codec::MAX_FILE_BYTES,
-            },
-        )
-        .map_err(|_| "no-sidecar")?;
-    let sidecar = codec::decode(&data)?;
-    wefti_gen_ninja::validate_skip_manifests(host, bin, &sidecar.rerun).map_err(|_| "stamps")?;
+    let sidecar = read_sidecar(host, bin)?;
     if sidecar.generator != recording.generator {
         return Err("generator-changed");
     }
@@ -512,6 +707,10 @@ fn matching_sidecar(
         }
     }
     if old.rerun != new.rerun {
+        if sidecar.leaf.is_some() {
+            // A new rerun edge requires a new authenticated fragment index.
+            return Err("digests-rerun");
+        }
         rerun_only_allowed(host, bin, &sidecar, recording)?;
     }
     let changed_filegen = if old.filegen == new.filegen {
@@ -529,6 +728,29 @@ fn matching_sidecar(
     } else {
         return Err("digests-filegen");
     };
+    wefti_gen_ninja::validate_skip_manifests(host, bin, &sidecar.rerun).map_err(|_| "stamps")?;
+    check_stamps(host, &sidecar, trusted, false)?;
+    Ok((sidecar, changed_filegen))
+}
+
+fn read_sidecar(host: &dyn Host, bin: &Path) -> Result<Sidecar, &'static str> {
+    let data = host
+        .read(
+            &bin.join(SIDECAR),
+            ReadRange::All {
+                limit: codec::MAX_FILE_BYTES,
+            },
+        )
+        .map_err(|_| "no-sidecar")?;
+    codec::decode(&data)
+}
+
+fn check_stamps(
+    host: &dyn Host,
+    sidecar: &Sidecar,
+    trusted: &TrustedQueries,
+    partial: bool,
+) -> Result<(), &'static str> {
     // The sidecar is a file in the build tree. Before any process starts, each
     // program and working directory that it names must come from the live state.
     if !trusted.admits_restat(&sidecar.rerun) {
@@ -542,14 +764,22 @@ fn matching_sidecar(
     }
     // A cached observation could describe a file that changed on disk.
     host.release_cache();
-    if sidecar
-        .stamps
-        .iter()
-        .any(|(probe, stamp)| !matches!(probe, Probe::Query(_)) && observe(host, probe) != *stamp)
-    {
+    if sidecar.stamps.iter().any(|(probe, stamp)| match probe {
+        Probe::Query(_) => false,
+        Probe::Env(name)
+            if partial
+                && matches!(
+                    name.as_slice(),
+                    b"WEFTI_VERIFY_INCREMENTAL" | b"WEFTI_VERIFY_INCREMENTAL_GEN"
+                ) =>
+        {
+            false
+        }
+        _ => observe(host, probe) != *stamp,
+    }) {
         return Err("stamps");
     }
-    Ok((sidecar, changed_filegen))
+    Ok(())
 }
 
 fn check_queries(host: &dyn Host, sidecar: &Sidecar) -> Result<(), &'static str> {
@@ -776,7 +1006,7 @@ pub(crate) fn apply(
         }
         sidecar.digests = new_digests.clone();
     }
-    if let Err(reason) = finish_skip(host, bin, &mut sidecar, &updated_filegen_outputs) {
+    if let Err(reason) = finish_skip(host, bin, &mut sidecar, &updated_filegen_outputs, None) {
         return Err(refused(
             reason,
             sidecar.generator,
@@ -811,8 +1041,16 @@ fn finish_skip(
     bin: &Path,
     sidecar: &mut Sidecar,
     updated: &[PathBuf],
+    previous_build_time: Option<wefti_host::FileTime>,
 ) -> Result<(), &'static str> {
-    if wefti_gen_ninja::refresh_after_skip(host, bin, &sidecar.rerun).is_err() {
+    if wefti_gen_ninja::refresh_after_manifest_replace(
+        host,
+        bin,
+        &sidecar.rerun,
+        previous_build_time,
+    )
+    .is_err()
+    {
         return Err("refresh");
     }
     let reply_dir = bin.join(REPLY_DIR);
@@ -929,7 +1167,7 @@ pub(crate) fn apply_noop(
         measure: measured,
         ..
     } = *candidate;
-    if let Err(reason) = finish_skip(host, bin, &mut sidecar, &[]) {
+    if let Err(reason) = finish_skip(host, bin, &mut sidecar, &[], None) {
         invalidate(host, bin);
         measure(host, bin, measured, Some(reason));
         return Err(reason);
@@ -941,13 +1179,16 @@ pub(crate) fn apply_noop(
 impl Recording {
     /// Return the sidecar to write for a generation that completed, or `None` if the
     /// observations of `observer` cannot hold all inputs of the generation.
-    pub(crate) fn finish(
+    pub(super) fn finish(
         mut self,
         host: &dyn Host,
         bin: &Path,
         observer: Observer<'_>,
-        rerun: Option<RerunManifestInfo>,
-        rerun_patch: Option<Vec<wefti_base::BString>>,
+        (rerun, rerun_patch, leaf): (
+            Option<RerunManifestInfo>,
+            Option<Vec<wefti_base::BString>>,
+            Option<LeafBaseline>,
+        ),
         filegen_outputs: Vec<(usize, PathBuf)>,
     ) -> Option<Box<Pending>> {
         let log = observer.into_log();
@@ -994,6 +1235,7 @@ impl Recording {
                 presentation: self.presentation,
                 rerun,
                 rerun_patch,
+                leaf,
                 stamps: Vec::new(),
                 output: log.output,
             },

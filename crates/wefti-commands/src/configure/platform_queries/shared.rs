@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use wefti_base::BString;
 use wefti_host::{FileKind, Follow, Host, Output, ProcessResult, RunOutput, RunRequest, path};
 use wefti_json::Value;
-use wefti_store::{Digest, Domain, InputStamp, KeyHasher};
+use wefti_store::{Digest, Domain, KeyHasher};
 
 use super::{Query, is_executable, stamp_input_state};
 use crate::configure::try_compile::crosstree::{self, CrossTree, FactKey};
@@ -338,7 +338,29 @@ pub(super) fn stored(
     if key.is_absent() {
         return None;
     }
-    let body = facts.get(&fact_key(facts, key, executable, &request.env))?;
+    let trace = super::query_stamps(key, executable);
+    let verified = std::cell::Cell::new(None);
+    facts.get_verified(&fact_key(facts, key, executable, &request.env), |entry| {
+        if entry.trace != trace || !entry.blobs.is_empty() {
+            return false;
+        }
+        let sample = entry
+            .payload
+            .get("body")
+            .and_then(|body| verified_sample(host, key, request, body));
+        let valid = sample.is_some();
+        verified.set(sample);
+        valid
+    })?;
+    verified.into_inner()
+}
+
+fn verified_sample(
+    host: &dyn Host,
+    key: &Query,
+    request: &RunRequest,
+    body: &Value,
+) -> Option<(RunOutput, Digest)> {
     let output = crosstree::decode_output(body.get("output")?)?;
     let state = Digest::from_hex(body.get("state")?.as_str()?)?;
     if !reusable(key, &output)
@@ -374,18 +396,9 @@ pub(super) fn store(
     let Some(output) = crosstree::encode_output(result) else {
         return;
     };
-    let mut trace = vec![InputStamp::FileHash {
-        path: key.program.clone(),
-        digest: executable,
-    }];
-    trace.extend(
-        key.missing_programs
-            .iter()
-            .map(|path| InputStamp::Missing { path: path.clone() }),
-    );
     facts.put(
         &fact_key(facts, key, executable, &request.env),
-        trace,
+        super::query_stamps(key, executable),
         Value::object_from([("output", output), ("state", Value::string(state.to_hex()))]),
         Vec::new(),
     );

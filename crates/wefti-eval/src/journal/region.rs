@@ -202,6 +202,8 @@ impl std::fmt::Debug for CallIds {
 }
 
 thread_local! {
+    /// Consecutive property writes can share the captured frames of one call.
+    static LAST_ORIGIN: RefCell<Option<(Option<u64>, PropertyOrigin)>> = const { RefCell::new(None) };
     /// Ordinals of the call identities in the manifest being encoded.
     static ENCODE_CALLS: RefCell<Option<HashMap<u64, u64>>> = const { RefCell::new(None) };
     /// Restore table of the manifest being decoded.
@@ -324,6 +326,14 @@ impl PropertyOrigin {
     /// Capture the caller directory and its current backtrace.
     #[must_use]
     pub fn new(binary_dir: PathBuf, backtrace: &Backtrace) -> Self {
+        let call = backtrace.frame_nodes().next().map(|(id, _)| id);
+        if let Some(origin) = LAST_ORIGIN.with(|last| {
+            last.borrow().as_ref().and_then(|(id, origin)| {
+                (*id == call && origin.binary_dir == binary_dir).then(|| origin.clone())
+            })
+        }) {
+            return origin;
+        }
         let (ids, frames): (Vec<_>, Vec<_>) = backtrace
             .frame_nodes()
             .map(|(id, frame)| {
@@ -340,14 +350,16 @@ impl PropertyOrigin {
                 (id, frame)
             })
             .unzip();
-        Self {
+        let origin = Self {
             binary_dir,
             frames: frames.into(),
             calls: CallIds {
                 ids: ids.into(),
                 table: None,
             },
-        }
+        };
+        LAST_ORIGIN.with(|last| *last.borrow_mut() = Some((call, origin.clone())));
+        origin
     }
 
     pub(super) fn frame_count(&self) -> usize {

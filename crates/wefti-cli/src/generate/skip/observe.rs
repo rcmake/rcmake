@@ -371,7 +371,7 @@ impl Probe {
     pub(super) fn encode(&self, out: &mut Writer) -> Option<()> {
         let path = |out: &mut Writer, tag: u8, path: &Path| {
             out.u8(tag);
-            out.bytes(&path_bytes(path))
+            out.path(&path_bytes(path))
         };
         match self {
             Self::Kind(file, yes) => {
@@ -403,12 +403,12 @@ impl Probe {
             }
             Self::Query(query) => {
                 out.u8(11);
-                out.bytes(&query.program)?;
+                out.path(&query.program)?;
                 out.len(query.args.len())?;
                 for arg in &query.args {
                     out.bytes(arg)?;
                 }
-                out.bytes(&path_bytes(&query.cwd))?;
+                out.path(&path_bytes(&query.cwd))?;
                 out.u8(query.stderr);
                 match query.timeout {
                     None => out.u8(0),
@@ -425,7 +425,7 @@ impl Probe {
 
     pub(super) fn decode(input: &mut Reader<'_>) -> Result<Self, &'static str> {
         let tag = input.u8()?;
-        let mut path = || input.bytes().map(path::to_native);
+        let mut path = || input.path().map(|bytes| path::to_native(&bytes));
         Ok(match tag {
             1 => {
                 let file = path()?;
@@ -441,13 +441,13 @@ impl Probe {
             9 => Self::Cwd,
             10 => Self::Terminal(input.bool()?),
             11 => {
-                let program = input.bytes()?.into();
+                let program = input.path()?;
                 let count = input.count()?;
                 let mut args = super::codec::list_for(count);
                 for _ in 0..count {
                     args.push(input.bytes()?.into());
                 }
-                let cwd = path::to_native(input.bytes()?);
+                let cwd = path::to_native(&input.path()?);
                 let stderr = input.u8()?;
                 if stderr > 2 {
                     return Err("sidecar-corrupt");
@@ -497,8 +497,13 @@ impl Stamp {
                 out.u32(*mode);
             }
             Self::Bytes(bytes) => {
-                out.u8(3);
-                out.bytes(bytes)?;
+                if let Ok(digest) = <&[u8; 32]>::try_from(bytes.as_slice()) {
+                    out.u8(4);
+                    out.digest(digest);
+                } else {
+                    out.u8(3);
+                    out.bytes(bytes)?;
+                }
             }
         }
         Some(())
@@ -515,6 +520,7 @@ impl Stamp {
                 mode: input.u32()?,
             },
             3 => Self::Bytes(input.bytes()?.to_vec()),
+            4 => Self::Bytes(input.digest()?.to_vec()),
             _ => return Err("sidecar-corrupt"),
         })
     }
@@ -719,6 +725,7 @@ pub(crate) struct Observer<'a> {
     build: PathBuf,
     volatile: AtomicBool,
     in_filegen_commit: AtomicBool,
+    read_only: bool,
     state: Mutex<State>,
 }
 
@@ -729,7 +736,27 @@ impl<'a> Observer<'a> {
             build: build.to_path_buf(),
             volatile: AtomicBool::new(false),
             in_filegen_commit: AtomicBool::new(false),
+            read_only: false,
             state: Mutex::new(State::default()),
+        }
+    }
+
+    /// Capture diagnostics and refuse changes during speculative resolution.
+    pub(super) fn read_only(inner: &'a dyn Host, build: &Path) -> Self {
+        Self {
+            read_only: true,
+            ..Self::new(inner, build)
+        }
+    }
+
+    fn allow_write(&self) -> HostResult<()> {
+        if self.read_only {
+            self.mark_volatile("partial-side-effect");
+            Err(wefti_host::HostError::unsupported(
+                "Partial resolution requires a read-only host.",
+            ))
+        } else {
+            Ok(())
         }
     }
 
@@ -980,6 +1007,7 @@ impl Host for Observer<'_> {
     }
 
     fn write(&self, p: &Path, data: &[u8], mode: WriteMode) -> HostResult<()> {
+        self.allow_write()?;
         self.note_write(p);
         self.inner.write(p, data, mode)
     }
@@ -996,37 +1024,44 @@ impl Host for Observer<'_> {
     }
 
     fn create_dir_all(&self, p: &Path) -> HostResult<()> {
+        self.allow_write()?;
         self.kind(p, Follow::Yes);
         self.inner.create_dir_all(p)
     }
 
     fn create_private_dir(&self, p: &Path) -> HostResult<()> {
+        self.allow_write()?;
         self.kind(p, Follow::Yes);
         self.inner.create_private_dir(p)
     }
 
     fn remove_file(&self, p: &Path) -> HostResult<()> {
+        self.allow_write()?;
         self.note_write(p);
         self.inner.remove_file(p)
     }
 
     fn remove_dir(&self, p: &Path) -> HostResult<()> {
+        self.allow_write()?;
         self.kind(p, Follow::No);
         self.inner.remove_dir(p)
     }
 
     fn remove_dir_all(&self, p: &Path) -> HostResult<()> {
+        self.allow_write()?;
         self.kind(p, Follow::No);
         self.inner.remove_dir_all(p)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> HostResult<()> {
+        self.allow_write()?;
         self.note_write(from);
         self.note_write(to);
         self.inner.rename(from, to)
     }
 
     fn rename_noreplace(&self, from: &Path, to: &Path) -> HostResult<()> {
+        self.allow_write()?;
         self.note_write(from);
         self.note_write(to);
         self.inner.rename_noreplace(from, to)
@@ -1037,22 +1072,26 @@ impl Host for Observer<'_> {
         path: &Path,
         timeout: Option<Duration>,
     ) -> HostResult<Box<dyn FileLockGuard>> {
+        self.allow_write()?;
         self.inner.lock_file(path, timeout)
     }
 
     fn copy_file(&self, from: &Path, to: &Path, opts: CopyOptions) -> HostResult<()> {
+        self.allow_write()?;
         self.note_read(from);
         self.note_write(to);
         self.inner.copy_file(from, to, opts)
     }
 
     fn symlink(&self, target: &Path, link: &Path) -> HostResult<()> {
+        self.allow_write()?;
         self.kind(link, Follow::No);
         self.other(link, LINK);
         self.inner.symlink(target, link)
     }
 
     fn hard_link(&self, src: &Path, dst: &Path) -> HostResult<()> {
+        self.allow_write()?;
         self.note_read(src);
         self.note_write(dst);
         self.inner.hard_link(src, dst)
@@ -1079,6 +1118,7 @@ impl Host for Observer<'_> {
     }
 
     fn set_permissions(&self, p: &Path, mode: u32) -> HostResult<()> {
+        self.allow_write()?;
         self.note_write(p);
         self.inner.set_permissions(p, mode)
     }
@@ -1089,6 +1129,7 @@ impl Host for Observer<'_> {
         atime: Option<FileTime>,
         mtime: Option<FileTime>,
     ) -> HostResult<()> {
+        self.allow_write()?;
         self.note_write(p);
         self.inner.set_times(p, atime, mtime)
     }
@@ -1099,6 +1140,7 @@ impl Host for Observer<'_> {
         atime: Option<FileTime>,
         mtime: Option<FileTime>,
     ) -> HostResult<()> {
+        self.allow_write()?;
         self.kind(path, Follow::No);
         self.inner.set_symlink_times(path, atime, mtime)
     }
@@ -1113,8 +1155,10 @@ impl Host for Observer<'_> {
     }
 
     fn env_set(&self, key: &[u8], value: Option<&[u8]>) {
-        self.mark_volatile("environment");
-        self.inner.env_set(key, value);
+        if self.allow_write().is_ok() {
+            self.mark_volatile("environment");
+            self.inner.env_set(key, value);
+        }
     }
 
     fn env_all(&self) -> Vec<(BString, BString)> {
@@ -1149,10 +1193,12 @@ impl Host for Observer<'_> {
     }
 
     fn scratch_file(&self) -> HostResult<Box<dyn ScratchFile + '_>> {
+        self.allow_write()?;
         self.inner.scratch_file()
     }
 
     fn scratch_file_in(&self, dir: &Path) -> HostResult<Box<dyn ScratchFile + '_>> {
+        self.allow_write()?;
         self.inner.scratch_file_in(dir)
     }
 
@@ -1163,6 +1209,7 @@ impl Host for Observer<'_> {
         input: &mut dyn std::io::Read,
         len: u64,
     ) -> HostResult<()> {
+        self.allow_write()?;
         self.note_write(path);
         self.inner.write_from(path, mode, input, len)
     }
@@ -1220,6 +1267,7 @@ impl Host for Observer<'_> {
         req: &RunRequest,
         on_output: &mut dyn FnMut(Stream, &[u8]),
     ) -> HostResult<RunOutput> {
+        self.allow_write()?;
         self.process(req);
         self.inner.run(req, on_output)
     }
@@ -1230,6 +1278,7 @@ impl Host for Observer<'_> {
         scope: WriteScope<'_>,
         on_output: &mut dyn FnMut(Stream, &[u8]),
     ) -> HostResult<RunOutput> {
+        self.allow_write()?;
         self.process(req);
         self.inner.run_confined(req, scope, on_output)
     }
@@ -1240,6 +1289,7 @@ impl Host for Observer<'_> {
         limit: usize,
         scope: WriteScope<'_>,
     ) -> HostResult<RunOutput> {
+        self.allow_write()?;
         self.process(req);
         self.inner.run_bounded_confined(req, limit, scope)
     }
@@ -1250,6 +1300,7 @@ impl Host for Observer<'_> {
         timeout: GracefulTimeout,
         on_output: &mut dyn FnMut(Stream, &[u8]),
     ) -> HostResult<RunOutput> {
+        self.allow_write()?;
         self.process(req);
         self.inner.run_with_timeout_signal(req, timeout, on_output)
     }
@@ -1261,11 +1312,13 @@ impl Host for Observer<'_> {
         hard_limit: Option<Duration>,
         update: &mut DeadlineUpdate<'_>,
     ) -> HostResult<ControlledOutput> {
+        self.allow_write()?;
         self.process(req);
         self.inner.run_controlled(req, graceful, hard_limit, update)
     }
 
     fn run_bounded(&self, req: &RunRequest, limit: usize) -> HostResult<RunOutput> {
+        self.allow_write()?;
         self.bounded(req, limit)
     }
 
@@ -1275,6 +1328,7 @@ impl Host for Observer<'_> {
         limit: usize,
         on_output: &mut dyn FnMut(Stream, &[u8]),
     ) -> HostResult<RunOutput> {
+        self.allow_write()?;
         self.process(req);
         self.inner.run_bounded_streaming(req, limit, on_output)
     }
@@ -1286,6 +1340,7 @@ impl Host for Observer<'_> {
         scope: WriteScope<'_>,
         on_output: &mut dyn FnMut(Stream, &[u8]),
     ) -> HostResult<RunOutput> {
+        self.allow_write()?;
         self.process(req);
         self.inner
             .run_bounded_confined_streaming(req, limit, scope, on_output)
@@ -1303,10 +1358,13 @@ impl Host for Observer<'_> {
                 _ => state.output.push((stream, bytes.to_vec())),
             }
         });
-        self.inner.write_out(stream, bytes);
+        if !self.read_only {
+            self.inner.write_out(stream, bytes);
+        }
     }
 
     fn read_stdin(&self, limit: u64) -> HostResult<Vec<u8>> {
+        self.allow_write()?;
         self.mark_volatile("stdin");
         self.inner.read_stdin(limit)
     }

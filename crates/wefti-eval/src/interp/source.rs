@@ -78,14 +78,39 @@ impl Interp {
         self.parse_source(abs, &data, SourceKind::File)
     }
 
+    fn is_directory_listfile(&self, path: &[u8]) -> bool {
+        let directory = &self.project.dir(self.current_dir_id()).source_dir;
+        let Some(relative) = path.strip_prefix(directory.as_slice()) else {
+            return false;
+        };
+        let name = if directory.ends_with(b"/") {
+            Some(relative)
+        } else {
+            relative.strip_prefix(b"/")
+        };
+        name.is_some_and(|name| {
+            name == self.list_file_name || name == crate::DEFAULT_LIST_FILE_NAME.as_bytes()
+        })
+    }
+
     pub(crate) fn parse_source(
         &mut self,
         path: &[u8],
         data: &[u8],
         kind: SourceKind,
     ) -> Option<Code> {
-        let cache_key = (self.parse_cache.is_some() && data.len() <= MAX_CACHE_FILE_BYTES)
-            .then(|| SharedParseCache::key(data, LimitsKey::new(kind, &self.config.limits)));
+        let directory_file = self.parse_cache.is_some()
+            && self.config.mode == crate::RunMode::Configure
+            && kind == SourceKind::File
+            && !self.debug_attached
+            && !self.has_debugger()
+            && !self.config.services.collect_annotations
+            && self.branches.is_none()
+            && matches!(self.config.services.provenance, crate::LedgerLevel::Off)
+            && self.is_directory_listfile(path);
+        let cache_key =
+            (self.parse_cache.is_some() && !directory_file && data.len() <= MAX_CACHE_FILE_BYTES)
+                .then(|| SharedParseCache::key(data, LimitsKey::new(kind, &self.config.limits)));
         let hit = cache_key.and_then(|key| self.parse_cache.as_ref()?.get(key, data));
         let text = hit.as_ref().map_or_else(
             || SourceText::new(Arc::from(data)),

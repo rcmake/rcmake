@@ -13,22 +13,24 @@
 //!
 //! The keys are conservative. A change that cannot change a step output can
 //! still change a key. Then the generator renders the step again, and the
-//! output stays correct. The derived `Debug` text of each record is the hash
-//! input, so a new field of a record is part of the key automatically.
-//! Structs that the key splits into parts are destructured without `..`, so
-//! a new field of such a struct stops the build until a key covers it.
+//! output stays correct. The keys encode common target and step inputs directly.
+//! Other records use their `Debug` representation.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use wefti_base::BString;
-use wefti_base::hash::{HashAlgo, IncrementalHasher};
+use wefti_base::hash::Sha256Hasher;
 use wefti_model::{DirId, Directory, GeneratorKind, ProjectModel, TargetId};
 
 use crate::{BuildGraph, BuildStep, GenerationResult};
 
+mod fingerprint;
+/// Admission and dirty-target selection for single-config Ninja leaf updates.
+pub mod leaf;
+
 /// The version of the key layout. A change of a key input increments it.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// A SHA-256 digest.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -114,7 +116,8 @@ pub struct IncrementalKeys {
 /// Each value has a length frame, so two different value sequences never give
 /// the same hash input.
 pub struct DigestSink {
-    hasher: IncrementalHasher,
+    hasher: Sha256Hasher,
+    debug_buffer: Vec<u8>,
 }
 
 impl fmt::Debug for DigestSink {
@@ -128,7 +131,8 @@ impl DigestSink {
     #[must_use]
     pub fn new(domain: &[u8]) -> Self {
         let mut sink = Self {
-            hasher: HashAlgo::Sha256.hasher(),
+            hasher: Sha256Hasher::new(),
+            debug_buffer: Vec::new(),
         };
         sink.bytes(domain);
         sink
@@ -159,10 +163,13 @@ impl DigestSink {
     pub fn debug(&mut self, value: &dyn fmt::Debug) {
         let mut writer = DebugWriter {
             hasher: &mut self.hasher,
+            buffer: &mut self.debug_buffer,
             written: 0,
         };
         let _ = fmt::write(&mut writer, format_args!("{value:?}"));
         let written = writer.written;
+        self.hasher.update(&self.debug_buffer);
+        self.debug_buffer.clear();
         self.u64(written);
     }
 
@@ -170,43 +177,30 @@ impl DigestSink {
     ///
     /// # Errors
     ///
-    /// Returns [`Fallback::Digest`] if the hasher gives text that is not a
-    /// 64-digit hexadecimal digest.
+    /// The raw SHA-256 implementation always returns a 32-byte digest.
     pub fn finish(self) -> Result<Digest, Fallback> {
-        let hex = self.hasher.finish_hex();
-        let bytes = hex.as_bytes();
-        if bytes.len() != 64 {
-            return Err(Fallback::Digest);
-        }
-        let mut out = [0_u8; 32];
-        let (pairs, _) = bytes.as_chunks::<2>();
-        for (slot, &[high, low]) in out.iter_mut().zip(pairs) {
-            let (Some(high), Some(low)) = (nibble(high), nibble(low)) else {
-                return Err(Fallback::Digest);
-            };
-            *slot = (high << 4) | low;
-        }
-        Ok(Digest(out))
-    }
-}
-
-fn nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
+        Ok(Digest(self.hasher.finalize_bytes()))
     }
 }
 
 struct DebugWriter<'h> {
-    hasher: &'h mut IncrementalHasher,
+    hasher: &'h mut Sha256Hasher,
+    buffer: &'h mut Vec<u8>,
     written: u64,
 }
 
 impl fmt::Write for DebugWriter<'_> {
     fn write_str(&mut self, text: &str) -> fmt::Result {
-        self.hasher.update(text.as_bytes());
+        const BUFFER_BYTES: usize = 4096;
+        if self.buffer.len().saturating_add(text.len()) > BUFFER_BYTES {
+            self.hasher.update(self.buffer);
+            self.buffer.clear();
+        }
+        if text.len() >= BUFFER_BYTES {
+            self.hasher.update(text.as_bytes());
+        } else {
+            self.buffer.extend_from_slice(text.as_bytes());
+        }
         self.written = self.written.saturating_add(text.len() as u64);
         Ok(())
     }
@@ -420,9 +414,9 @@ fn directory_digest(dir: &Directory, vars: &Digest) -> Result<Digest, Fallback> 
     sink.debug(install_position);
     sink.debug(source_dir);
     sink.debug(binary_dir);
-    sink.debug(backtrace);
-    sink.debug(props);
-    sink.debug(usage);
+    sink.backtrace(backtrace);
+    sink.properties(props, None, |_| false);
+    sink.usage(usage, &[]);
     sink.debug(define_flags);
     sink.debug(source_groups);
     sink.debug(source_props);
@@ -447,7 +441,18 @@ fn own_digest(
 ) -> Result<Digest, Fallback> {
     let target = graph.targets.get(index).ok_or(Fallback::InvalidGraph)?;
     let mut sink = DigestSink::new(b"wefti-f3-target");
-    sink.debug(target);
+    let crate::GraphTarget {
+        name,
+        steps,
+        depends,
+        in_all,
+    } = target;
+    sink.bytes(name);
+    sink.flag(*in_all);
+    sink.u64(depends.len() as u64);
+    for &dep in depends {
+        sink.u64(dep as u64);
+    }
     match graph
         .target_ids
         .get(index)
@@ -455,8 +460,8 @@ fn own_digest(
     {
         Some((id, record)) => {
             sink.flag(true);
-            sink.debug(&id);
-            sink.debug(record);
+            sink.u64(id.index() as u64);
+            sink.target(record, &[], |_| false);
             for &set in &record.file_sets {
                 sink.debug(&model.file_set(set));
             }
@@ -464,11 +469,12 @@ fn own_digest(
         }
         None => sink.flag(false),
     }
-    for &step in &target.steps {
+    sink.u64(steps.len() as u64);
+    for &step in steps {
         let payload = graph.steps.get(step).ok_or(Fallback::InvalidGraph)?;
         sink.u64(step as u64);
-        sink.debug(payload);
-        sink.debug(&graph.compile_db_commands.get(&step));
+        sink.build_step(payload);
+        sink.optional_string(graph.compile_db_commands.get(&step));
     }
     sink.finish()
 }
@@ -866,7 +872,7 @@ fn model_layout(model: &ProjectModel, graph: &BuildGraph, sink: &mut DigestSink)
             continue;
         }
         sink.debug(&id);
-        sink.debug(record);
+        sink.target(record, &[], |_| false);
         for &set in &record.file_sets {
             sink.debug(&model.file_set(set));
         }

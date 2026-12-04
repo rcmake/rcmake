@@ -87,6 +87,10 @@ impl PlatformQueries {
     }
 
     fn prefetch_matching(&self, host: &Arc<dyn Host>, warm_replay: bool, sdk_only: bool) {
+        if super::remote_objects_configured(host.as_ref()) {
+            // The session checks remote facts when the requesting module runs.
+            return;
+        }
         let cwd = host.initial_cwd();
         let Ok(mut pending) = self.1.0.lock() else {
             return;

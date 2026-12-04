@@ -10,7 +10,7 @@ use sha2::{Digest as _, Sha256};
 use wefti_base::{BString, Limits};
 use wefti_expr::ExpandedArg;
 use wefti_host::{FileKind, Follow, Host, Metadata, Stream, path};
-use wefti_model::DirId;
+use wefti_model::{DirId, ProjectModel};
 use wefti_syntax::{ArgKind, Argument};
 
 use super::archive::MAX_ARCHIVE_BYTES;
@@ -465,6 +465,7 @@ pub(crate) struct ReplayState {
     pub(crate) hits: u64,
     pub(crate) replayed_listfiles: BTreeSet<PathBuf>,
     pub(crate) executed_listfiles: Option<BTreeSet<PathBuf>>,
+    pub(crate) listfile_digests: Option<BTreeMap<BString, JournalDigest>>,
     pub(crate) observations: Option<ReplayObservations>,
     pub(crate) setup: Option<SetupSession>,
     setup_miss: Option<String>,
@@ -1015,6 +1016,21 @@ impl Interp {
             .map(PathBuf::as_path)
     }
 
+    /// Keep the journal's listfile content digests for the configure receipt.
+    pub fn track_listfile_digests(&mut self) {
+        self.replay.listfile_digests = Some(BTreeMap::new());
+    }
+
+    /// Return the content digests recorded during live and replayed evaluation.
+    pub fn listfile_digests(&self) -> Option<&BTreeMap<BString, JournalDigest>> {
+        self.replay.listfile_digests.as_ref()
+    }
+
+    /// Return the project and listfile digests for the configure receipt.
+    pub fn receipt_inputs(&self) -> (&ProjectModel, Option<&BTreeMap<BString, JournalDigest>>) {
+        (&self.project, self.listfile_digests())
+    }
+
     pub(super) fn can_replay(&self) -> bool {
         self.config.mode == RunMode::Configure
             && !self.fatal
@@ -1037,6 +1053,9 @@ impl Interp {
 
     pub(crate) fn note_replay_source(&mut self, abs: &[u8], text: &crate::code::SourceText) {
         self.replay.noop.note_parse(abs);
+        if let Some(digests) = &mut self.replay.listfile_digests {
+            digests.insert(abs.into(), text.digest());
+        }
         if let Some(session) = &mut self.replay.session {
             session.source = (text.bytes.len() <= 1024 * 1024).then(|| (abs.into(), text.digest()));
         }
@@ -1395,7 +1414,10 @@ impl Interp {
                 .as_ref()
                 .is_some_and(|reads| reads.borrow().is_some())
         {
-            observations.cli_reads.borrow_mut().insert(name.into());
+            let mut cli_reads = observations.cli_reads.borrow_mut();
+            if !cli_reads.contains(name) {
+                cli_reads.insert(name.into());
+            }
         }
     }
 
@@ -1412,13 +1434,33 @@ impl Interp {
     fn variable_binding_digest(&self, name: &[u8]) -> JournalDigest {
         use crate::Binding;
 
+        let binding = self.vars.lookup(name);
+        let cached = self.project.cache.get(name);
+        let missing = |slot: &'static OnceLock<JournalDigest>, tag| {
+            *slot.get_or_init(|| {
+                let mut hash = JournalHasher::new(b"variable-binding");
+                hash.field(tag, b"");
+                hash.finish()
+            })
+        };
+        // Most target initializer variables are absent. Reuse their digest
+        // while keeping the normal and cache lookup that tracks each read.
+        if cached.is_none() {
+            static MISSING: OnceLock<JournalDigest> = OnceLock::new();
+            static UNSET: OnceLock<JournalDigest> = OnceLock::new();
+            match binding {
+                Some(Binding::Unset) => return missing(&UNSET, 2),
+                None => return missing(&MISSING, 3),
+                Some(Binding::Set(_)) => {}
+            }
+        }
         let mut hash = JournalHasher::new(b"variable-binding");
-        match self.vars.lookup(name) {
+        match binding {
             Some(Binding::Set(value)) => hash.field(1, value),
             Some(Binding::Unset) => hash.field(2, b""),
             None => hash.field(3, b""),
         }
-        if let Some(entry) = self.project.cache.get(name) {
+        if let Some(entry) = cached {
             hash.field(4, &entry.value);
         }
         hash.finish()

@@ -21,23 +21,23 @@ use std::ops::Range;
 use std::path::Path;
 
 use wefti_base::BString;
-use wefti_base::hash::HashAlgo;
+use wefti_base::hash::Sha256Hasher;
 use wefti_gen_common::GenError;
 use wefti_host::{Follow, Host, path};
 use wefti_model::ProjectModel;
 use wefti_resolve::incremental::{Digest, DigestSink, IncrementalKeys};
-use wefti_resolve::{BuildGraph, BuildStep, GenerationResult};
+use wefti_resolve::{BuildGraph, BuildStep, GenerationResult, Invocation};
 
-use crate::graph::Graph;
+use crate::{graph::Graph, stream::ManifestDigest};
 
 /// The cache file, relative to the build directory.
 pub(crate) const CACHE_PATH: &str = "CMakeFiles/wefti/target-cache.v1.bin";
 /// The first bytes of a cache file.
-const MAGIC: &[u8; 8] = b"RCMKF3\x00\x02";
+const MAGIC: &[u8; 8] = b"RCMKF3\x00\x03";
 /// The largest cache file that a read accepts, and that a write makes.
 pub(crate) const MAX_CACHE_BYTES: u64 = 128 << 20;
-/// The largest step text that one cache file records.
-const MAX_BODY_BYTES: u64 = 96 << 20;
+/// The largest manifest that can supply reusable step text.
+const MAX_MANIFEST_BYTES: u64 = 128 << 20;
 /// The size of the SHA-256 trailer that authenticates a cache record.
 const TRAILER_BYTES: usize = 32;
 /// The largest number of targets in a cache file.
@@ -46,8 +46,8 @@ const MAX_TARGETS: u64 = 1 << 20;
 const MAX_ENTRIES: u64 = 1 << 24;
 /// The largest target name in a cache file.
 const MAX_NAME: u64 = 1 << 16;
-/// The size of one encoded step entry: index, key, and length.
-const ENTRY_BYTES: u64 = 4 + 32 + 4;
+/// The size of one encoded step entry: index, key, offset, and length.
+const ENTRY_BYTES: u64 = 4 + 32 + 4 + 4;
 /// The smallest size of one encoded target: name length and key.
 const TARGET_BYTES: u64 = 4 + 32;
 
@@ -106,6 +106,7 @@ pub struct IncrementalReport {
 }
 
 /// One decoded step entry.
+#[derive(PartialEq, Eq)]
 struct Entry {
     step: usize,
     key: Digest,
@@ -118,7 +119,7 @@ struct Decoded {
     step_total: u64,
     targets: Vec<(BString, [u8; 32])>,
     entries: Vec<Entry>,
-    bytes: Vec<u8>,
+    manifest: ManifestDigest,
 }
 
 /// A bounded reader of cache bytes. Each read checks the remaining length.
@@ -157,7 +158,7 @@ impl<'b> Reader<'b> {
 /// Decode a cache file. Return `None` for a file that is not a complete cache.
 ///
 /// A SHA-256 trailer covers all bytes before it: the magic, the render key,
-/// the step count, the targets, the entry table, and the step text. The
+/// the manifest digest and length, the step count, the targets, and the entry table. The
 /// decoder checks the trailer before it reads a field, so a damaged or
 /// truncated file gives `None`. Each count is also checked against the bytes
 /// that remain before the decoder allocates for it, so a small file cannot
@@ -165,7 +166,7 @@ impl<'b> Reader<'b> {
 fn decode(bytes: Vec<u8>) -> Option<Decoded> {
     let record_end = bytes.len().checked_sub(TRAILER_BYTES)?;
     let (record, trailer) = bytes.split_at_checked(record_end)?;
-    if record_digest(&[record])? != *trailer {
+    if !record.starts_with(MAGIC) || digest(record) != *trailer {
         return None;
     }
     let mut reader = Reader {
@@ -177,6 +178,13 @@ fn decode(bytes: Vec<u8>) -> Option<Decoded> {
     }
     let render = Digest(reader.digest()?);
     let step_total = reader.u64()?;
+    let manifest = ManifestDigest {
+        len: reader.u64()?,
+        sha256: reader.digest()?,
+    };
+    if manifest.len > MAX_MANIFEST_BYTES {
+        return None;
+    }
     let target_count = u64::from(reader.u32()?);
     if target_count > MAX_TARGETS || target_count.saturating_mul(TARGET_BYTES) > reader.remaining()
     {
@@ -198,11 +206,7 @@ fn decode(bytes: Vec<u8>) -> Option<Decoded> {
     {
         return None;
     }
-    // The step text starts after the entry table.
-    let body_start = reader
-        .position
-        .checked_add(usize::try_from(entry_count.checked_mul(ENTRY_BYTES)?).ok()?)?;
-    let mut offset = body_start;
+    let mut previous_end = 0;
     let mut entries = Vec::with_capacity(usize::try_from(entry_count).ok()?);
     let mut previous = None;
     for _ in 0..entry_count {
@@ -213,9 +217,10 @@ fn decode(bytes: Vec<u8>) -> Option<Decoded> {
         }
         previous = Some(step);
         let key = Digest(reader.digest()?);
+        let offset = usize::try_from(reader.u32()?).ok()?;
         let len = usize::try_from(reader.u32()?).ok()?;
         let end = offset.checked_add(len)?;
-        if end > record_end {
+        if offset < previous_end || end as u64 > manifest.len {
             return None;
         }
         entries.push(Entry {
@@ -223,9 +228,9 @@ fn decode(bytes: Vec<u8>) -> Option<Decoded> {
             key,
             range: offset..end,
         });
-        offset = end;
+        previous_end = end;
     }
-    if reader.position != body_start || offset != record_end {
+    if reader.remaining() != 0 {
         return None;
     }
     Some(Decoded {
@@ -233,28 +238,15 @@ fn decode(bytes: Vec<u8>) -> Option<Decoded> {
         step_total,
         targets,
         entries,
-        bytes,
+        manifest,
     })
 }
 
-/// The SHA-256 digest of the concatenation of `parts`. It authenticates a
-/// cache record.
-fn record_digest(parts: &[&[u8]]) -> Option<[u8; TRAILER_BYTES]> {
-    let mut hasher = HashAlgo::Sha256.hasher();
-    for part in parts {
-        hasher.update(part);
-    }
-    let hex = hasher.finish_hex();
-    let (pairs, rest) = hex.as_bytes().as_chunks::<2>();
-    if pairs.len() != TRAILER_BYTES || !rest.is_empty() {
-        return None;
-    }
-    let mut out = [0_u8; TRAILER_BYTES];
-    for (slot, pair) in out.iter_mut().zip(pairs) {
-        let text = std::str::from_utf8(pair).ok()?;
-        *slot = u8::from_str_radix(text, 16).ok()?;
-    }
-    Some(out)
+/// Return the SHA-256 digest of a manifest or cache record.
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(bytes);
+    hasher.finalize_bytes()
 }
 
 /// Read the cache file of `build_dir`. A link, a file that is too large, or an
@@ -290,11 +282,10 @@ pub(crate) struct StepCache<'c> {
 /// The step text that one generation records for the next generation.
 pub(crate) struct Recorder<'c> {
     keys: &'c [Option<Digest>],
-    body: Vec<u8>,
-    entries: Vec<(u32, Digest, u32)>,
+    entries: Vec<Entry>,
     reused: Vec<bool>,
     rendered: Vec<bool>,
-    /// The recorded text is larger than a cache file can hold.
+    /// The recorded ranges exceed the format limits.
     overflow: bool,
 }
 
@@ -305,8 +296,8 @@ impl<'c> StepCache<'c> {
     }
 
     /// Record the text of step `index` for the next generation.
-    pub(crate) fn record(&mut self, index: usize, bytes: &[u8], reused: bool) {
-        self.recorder.record(index, bytes, reused);
+    pub(crate) fn record(&mut self, index: usize, start: usize, len: usize, reused: bool) {
+        self.recorder.record(index, start, len, reused);
     }
 
     /// The cached text and the recorder, for a render that reads one and
@@ -319,7 +310,7 @@ impl<'c> StepCache<'c> {
 
 impl Recorder<'_> {
     /// Record the text of step `index` for the next generation.
-    pub(crate) fn record(&mut self, index: usize, bytes: &[u8], reused: bool) {
+    pub(crate) fn record(&mut self, index: usize, start: usize, len: usize, reused: bool) {
         if let Some(slot) = if reused {
             self.reused.get_mut(index)
         } else {
@@ -330,19 +321,16 @@ impl Recorder<'_> {
         let Some(Some(key)) = self.keys.get(index) else {
             return;
         };
-        let (Ok(step), Ok(len)) = (u32::try_from(index), u32::try_from(bytes.len())) else {
-            self.overflow = true;
-            return;
-        };
-        if self.overflow
-            || self.entries.len() as u64 >= MAX_ENTRIES
-            || (self.body.len() as u64).saturating_add(bytes.len() as u64) > MAX_BODY_BYTES
-        {
+        let end = start.saturating_add(len);
+        if end as u64 > MAX_MANIFEST_BYTES || self.entries.len() as u64 >= MAX_ENTRIES {
             self.overflow = true;
             return;
         }
-        self.body.extend_from_slice(bytes);
-        self.entries.push((step, *key, len));
+        self.entries.push(Entry {
+            step: index,
+            key: *key,
+            range: start..end,
+        });
     }
 }
 
@@ -353,7 +341,7 @@ pub(crate) struct Session {
     miss: Option<&'static str>,
     keys_targets: Vec<(BString, [u8; 32])>,
     step_total: usize,
-    previous: Option<Decoded>,
+    previous: Option<(Decoded, Vec<u8>)>,
 }
 
 /// The reason that the generator graph cannot use the fragment cache.
@@ -475,7 +463,15 @@ impl Session {
             Some(cached)
                 if cached.render == render && cached.step_total == keys.steps.len() as u64 =>
             {
-                (Some(cached), None)
+                match cache_host.read_regular(&build_dir.join("build.ninja"), cached.manifest.len) {
+                    Ok(bytes)
+                        if bytes.len() as u64 == cached.manifest.len
+                            && digest(&bytes) == cached.manifest.sha256 =>
+                    {
+                        (Some((cached, bytes)), None)
+                    }
+                    _ => (None, Some("manifest-digest")),
+                }
             }
             Some(_) => (None, Some("render-context")),
         };
@@ -495,12 +491,12 @@ impl Session {
     /// Return the step cache of this generation.
     pub(crate) fn step_cache<'c>(&'c self, keys: &'c IncrementalKeys) -> StepCache<'c> {
         let mut slots = vec![None; self.step_total];
-        if let Some(previous) = &self.previous {
+        if let Some((previous, manifest)) = &self.previous {
             for entry in &previous.entries {
                 if let (Some(slot), Some(Some(key)), Some(bytes)) = (
                     slots.get_mut(entry.step),
                     keys.steps.get(entry.step),
-                    previous.bytes.get(entry.range.clone()),
+                    manifest.get(entry.range.clone()),
                 ) && *key == entry.key
                 {
                     *slot = Some(bytes);
@@ -511,7 +507,6 @@ impl Session {
             reuse: StepReuse { slots },
             recorder: Recorder {
                 keys: &keys.steps,
-                body: Vec::new(),
                 entries: Vec::new(),
                 reused: vec![false; self.step_total],
                 rendered: vec![false; self.step_total],
@@ -534,7 +529,7 @@ impl Session {
         let previous_keys: std::collections::HashMap<&[u8], &[u8; 32]> = self
             .previous
             .iter()
-            .flat_map(|previous| &previous.targets)
+            .flat_map(|(previous, _)| &previous.targets)
             .map(|(name, key)| (name.as_slice(), key))
             .collect();
         let targets_reused = keys
@@ -571,21 +566,22 @@ impl Session {
     /// Write the cache file for the next generation. A cache that would not
     /// change is not written again. A write error only leaves the old cache,
     /// whose keys still describe its own text.
-    pub(crate) fn write(&self, host: &dyn Host, build_dir: &Path, cache: &StepCache<'_>) -> bool {
+    pub(crate) fn write(
+        &self,
+        host: &dyn Host,
+        build_dir: &Path,
+        cache: &StepCache<'_>,
+        manifest: ManifestDigest,
+    ) -> bool {
         let cache = &cache.recorder;
-        if cache.overflow {
+        if cache.overflow || manifest.len > MAX_MANIFEST_BYTES {
             remove_cache(host, build_dir);
             return false;
         }
-        if let Some(previous) = &self.previous
+        if let Some((previous, _)) = &self.previous
             && previous.targets == self.keys_targets
-            && previous.entries.len() == cache.entries.len()
-            && previous
-                .entries
-                .iter()
-                .zip(&cache.entries)
-                .all(|(old, (step, key, _))| old.step == *step as usize && old.key == *key)
-            && cache.rendered.iter().all(|rendered| !rendered)
+            && previous.entries == cache.entries
+            && previous.manifest == manifest
         {
             return false;
         }
@@ -596,6 +592,7 @@ impl Session {
             self.step_total,
             &self.keys_targets,
             cache,
+            manifest,
         )
         .is_ok()
     }
@@ -609,6 +606,7 @@ fn write_cache(
     step_total: usize,
     targets: &[(BString, [u8; 32])],
     cache: &Recorder<'_>,
+    manifest: ManifestDigest,
 ) -> Result<(), ()> {
     if targets.len() as u64 > MAX_TARGETS || cache.entries.len() as u64 > MAX_ENTRIES {
         return Err(());
@@ -628,6 +626,8 @@ fn write_cache(
     header.extend_from_slice(MAGIC);
     header.extend_from_slice(&render.0);
     header.extend_from_slice(&(step_total as u64).to_le_bytes());
+    header.extend_from_slice(&manifest.len.to_le_bytes());
+    header.extend_from_slice(&manifest.sha256);
     let target_count = u32::try_from(targets.len()).map_err(drop)?;
     header.extend_from_slice(&target_count.to_le_bytes());
     for (name, key) in targets {
@@ -641,24 +641,21 @@ fn write_cache(
     }
     let entry_count = u32::try_from(cache.entries.len()).map_err(drop)?;
     header.extend_from_slice(&entry_count.to_le_bytes());
-    for (step, key, len) in &cache.entries {
+    for entry in &cache.entries {
+        let step = u32::try_from(entry.step).map_err(drop)?;
+        let offset = u32::try_from(entry.range.start).map_err(drop)?;
+        let len = u32::try_from(entry.range.len()).map_err(drop)?;
         header.extend_from_slice(&step.to_le_bytes());
-        header.extend_from_slice(&key.0);
+        header.extend_from_slice(&entry.key.0);
+        header.extend_from_slice(&offset.to_le_bytes());
         header.extend_from_slice(&len.to_le_bytes());
     }
-    if (header.len() as u64)
-        .saturating_add(cache.body.len() as u64)
-        .saturating_add(TRAILER_BYTES as u64)
-        > MAX_CACHE_BYTES
-    {
+    if header.len().saturating_add(TRAILER_BYTES) as u64 > MAX_CACHE_BYTES {
         return Err(());
     }
-    let trailer = record_digest(&[&header, &cache.body]).ok_or(())?;
+    let trailer = digest(&header);
+    header.extend_from_slice(&trailer);
     let temp = crate::stream::TempFile::create(host, &file, &header).map_err(drop)?;
-    if !cache.body.is_empty() {
-        temp.append(&cache.body).map_err(drop)?;
-    }
-    temp.append(&trailer).map_err(drop)?;
     temp.rename_to(&file).map_err(drop)
 }
 
@@ -670,8 +667,185 @@ fn write_cache(
     _step_total: usize,
     _targets: &[(BString, [u8; 32])],
     _cache: &Recorder<'_>,
+    _manifest: ManifestDigest,
 ) -> Result<(), ()> {
     Err(())
+}
+
+/// A compile action with a stable step index and a new lowered invocation.
+pub struct LeafCompile<'a> {
+    /// The step index in the previous full graph.
+    pub step: usize,
+    /// The object output of the compile step.
+    pub object: &'a BString,
+    /// The new invocation.
+    pub invocation: &'a Invocation,
+}
+
+/// A manifest spliced from authenticated ranges of a previous full generation.
+pub struct LeafManifest {
+    bytes: Vec<u8>,
+    index: Decoded,
+}
+
+impl LeafManifest {
+    /// Return the bytes of the updated manifest.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Return the digest of the updated manifest.
+    #[must_use]
+    pub fn digest(&self) -> [u8; 32] {
+        self.index.manifest.sha256
+    }
+
+    /// Write the manifest and update the range index for the next leaf update.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the host cannot replace the manifest.
+    pub fn publish(self, host: &dyn Host, bin: &Path) -> Result<(), GenError> {
+        let manifest = bin.join("build.ninja");
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::stream::TempFile::create(host, &manifest, &self.bytes)
+            .and_then(|file| file.rename_to(&manifest))
+            .map_err(|error| crate::generation_error(&manifest, error.to_string()))?;
+        #[cfg(target_arch = "wasm32")]
+        crate::write_always(host, &manifest, &self.bytes)?;
+        let recorder = Recorder {
+            keys: &[],
+            entries: self.index.entries,
+            reused: Vec::new(),
+            rendered: Vec::new(),
+            overflow: false,
+        };
+        // Full F3 generation must recompute its render keys after a partial update.
+        if write_cache(
+            host,
+            bin,
+            Digest::default(),
+            self.index.step_total as usize,
+            &self.index.targets,
+            &recorder,
+            self.index.manifest,
+        )
+        .is_err()
+        {
+            remove_cache(host, bin);
+        }
+        Ok(())
+    }
+}
+
+/// Return the digest recorded in the current fragment index.
+pub fn manifest_digest(host: &dyn Host, bin: &Path) -> Option<[u8; 32]> {
+    Some(read_cache(host, bin)?.manifest.sha256)
+}
+
+/// Splice new compile commands into the manifest. A changed layout or an
+/// unauthenticated manifest requires full generation.
+pub fn splice_leaf_compiles(
+    host: &dyn Host,
+    bin: &Path,
+    previous: [u8; 32],
+    updates: &[LeafCompile<'_>],
+    profile: Option<&crate::NinjaPhaseProfiler<'_>>,
+) -> Option<LeafManifest> {
+    let started = profile.map(|_| host.monotonic());
+    let mut index = read_cache(host, bin)?;
+    if index.manifest.sha256 != previous || host.system().sysname == b"Windows" {
+        return None;
+    }
+    let old = host
+        .read_regular(&bin.join("build.ninja"), index.manifest.len)
+        .ok()?;
+    if old.len() as u64 != index.manifest.len || digest(&old) != previous {
+        return None;
+    }
+    let render = profile.zip(started).map(|(profile, start)| {
+        let end = host.monotonic();
+        profile(crate::NinjaPhase::FragmentCache, start, end);
+        (profile, end)
+    });
+    let commands = crate::commands::Commands::new(host);
+    let bin_bytes = path::from_native(bin);
+    let mut updated = Vec::with_capacity(old.len());
+    let mut start = 0;
+    let mut updates = updates.iter().peekable();
+    for entry in &mut index.entries {
+        updated.extend_from_slice(old.get(start..entry.range.start)?);
+        let output_start = updated.len();
+        let fragment = old.get(entry.range.clone())?;
+        if updates
+            .peek()
+            .is_some_and(|update| update.step == entry.step)
+        {
+            let update = updates.next()?;
+            let header = fragment.split(|&byte| byte == b'\n').next()?;
+            let mut output = crate::syntax::Ninja::from_bytes(b"build ".to_vec());
+            output.path(&commands.path(update.object));
+            output.0.extend_from_slice(b": ");
+            let rule = header
+                .strip_prefix(output.0.as_slice())?
+                .split(|&byte| byte == b' ')
+                .next()?;
+            if !matches!(rule, b"COMPILE" | b"COMPILE_DEPFILE") {
+                return None;
+            }
+            const COMMAND: &[u8] = b"\n  COMMAND = ";
+            let command = fragment
+                .windows(COMMAND.len())
+                .position(|window| window == COMMAND)?;
+            let end = fragment
+                .get(command + COMMAND.len()..)?
+                .iter()
+                .position(|&byte| byte == b'\n')?
+                + command
+                + COMMAND.len();
+            // A normal POSIX compile binding is one logical line.
+            if fragment.get(end.checked_sub(1)?) == Some(&b'$') {
+                return None;
+            }
+            let command_line = commands.line(
+                std::slice::from_ref(update.invocation),
+                false,
+                &bin_bytes,
+                false,
+            );
+            if command_line.len() >= commands.posix_limit {
+                return None;
+            }
+            let mut binding = crate::syntax::Ninja::default();
+            binding.binding(b"COMMAND", &command_line);
+            updated.extend_from_slice(fragment.get(..command + 1)?);
+            updated.extend_from_slice(&binding.0);
+            updated.extend_from_slice(fragment.get(end + 1..)?);
+        } else {
+            updated.extend_from_slice(fragment);
+        }
+        start = entry.range.end;
+        entry.range = output_start..updated.len();
+    }
+    if updates.next().is_some() {
+        return None;
+    }
+    updated.extend_from_slice(old.get(start..)?);
+    if updated.len() as u64 > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    index.manifest = ManifestDigest {
+        len: updated.len() as u64,
+        sha256: digest(&updated),
+    };
+    if let Some((profile, start)) = render {
+        profile(crate::NinjaPhase::Render, start, host.monotonic());
+    }
+    Some(LeafManifest {
+        bytes: updated,
+        index,
+    })
 }
 
 /// Remove the cache file of `build_dir`. A missing file is not an error.
@@ -1071,16 +1245,15 @@ mod tests {
     }
 
     /// Append the SHA-256 trailer of `record` to it.
-    fn seal(record: &mut Vec<u8>) -> TestResult {
-        let trailer = super::record_digest(&[record]).ok_or("digest")?;
+    fn seal(record: &mut Vec<u8>) {
+        let trailer = super::digest(record);
         record.extend_from_slice(&trailer);
-        Ok(())
     }
 
     /// Replace the SHA-256 trailer of a changed cache file.
-    fn reseal(bytes: &mut Vec<u8>) -> TestResult {
+    fn reseal(bytes: &mut Vec<u8>) {
         bytes.truncate(bytes.len().saturating_sub(super::TRAILER_BYTES));
-        seal(bytes)
+        seal(bytes);
     }
 
     /// A damaged, truncated, oversized, or linked cache file gives a full render.
@@ -1092,23 +1265,24 @@ mod tests {
         let mut huge_targets = good.clone();
         // The target count follows the magic, the render key, and the step
         // count. The trailer is made again, so the decoder checks the count.
-        if let Some(count) = huge_targets.get_mut(48..52) {
+        if let Some(count) = huge_targets.get_mut(88..92) {
             count.copy_from_slice(&u32::MAX.to_le_bytes());
         }
-        reseal(&mut huge_targets)?;
+        reseal(&mut huge_targets);
         let mut huge_entries = good.clone();
-        huge_entries.truncate(48);
+        huge_entries.truncate(88);
         huge_entries.extend_from_slice(&0_u32.to_le_bytes());
         huge_entries.extend_from_slice(&(1_u32 << 23).to_le_bytes());
-        seal(&mut huge_entries)?;
+        seal(&mut huge_entries);
         let mut flipped = good.clone();
         if let Some(last) = flipped.last_mut() {
             *last ^= 0x55;
         }
         // A changed key in the entry table, with the old trailer.
         let decoded = super::decode(good.clone()).ok_or("valid cache")?;
-        let body_start = decoded.entries.first().ok_or("an entry")?.range.start;
-        let table_start = body_start
+        let table_start = good
+            .len()
+            .saturating_sub(super::TRAILER_BYTES)
             .checked_sub(decoded.entries.len() * super::ENTRY_BYTES as usize)
             .ok_or("entry table")?;
         let mut entry_key = good.clone();
@@ -1147,19 +1321,77 @@ mod tests {
     }
 
     #[test]
-    fn decode_refuses_counts_larger_than_the_file() -> TestResult {
+    fn decode_refuses_counts_larger_than_the_file() {
         let mut header = super::MAGIC.to_vec();
         header.extend_from_slice(&[0; 32]);
         header.extend_from_slice(&u64::MAX.to_le_bytes());
+        header.extend_from_slice(&[0; 40]);
         let mut targets = header.clone();
         targets.extend_from_slice(&(1_u32 << 20).to_le_bytes());
-        seal(&mut targets)?;
+        seal(&mut targets);
         assert!(super::decode(targets).is_none());
         let mut entries = header;
         entries.extend_from_slice(&0_u32.to_le_bytes());
         entries.extend_from_slice(&(1_u32 << 20).to_le_bytes());
-        seal(&mut entries)?;
+        seal(&mut entries);
         assert!(super::decode(entries).is_none());
+    }
+
+    #[test]
+    fn leaf_splice_rejects_a_compile_command_at_the_response_limit() -> TestResult {
+        let host = host()?;
+        prime(&host)?;
+        let dir = Path::new(BUILD);
+        let model = project(Edit::None)?;
+        let result = wefti_resolve::resolve(&model, &host, &[])?;
+        let (step, object) = result
+            .graphs
+            .first()
+            .ok_or("no graph")?
+            .steps
+            .iter()
+            .enumerate()
+            .find_map(|(step, action)| match action {
+                wefti_resolve::BuildStep::Compile { object, .. } => Some((step, object)),
+                _ => None,
+            })
+            .ok_or("no compile step")?;
+        let previous = super::manifest_digest(&host, dir).ok_or("no manifest digest")?;
+        let update = |argument: wefti_base::BString| {
+            let command = wefti_resolve::Invocation::from_argv(vec!["clang-cl".into(), argument]);
+            super::splice_leaf_compiles(
+                &host,
+                dir,
+                previous,
+                &[super::LeafCompile {
+                    step,
+                    object,
+                    invocation: &command,
+                }],
+                None,
+            )
+        };
+        assert!(update("-DVALUE=1".into()).is_some());
+        let limit = crate::commands::Commands::new(&host).posix_limit;
+        assert!(update(vec![b'x'; limit.saturating_sub(b"clang-cl ".len())].into()).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn manifest_digest_mismatch_rejects_all_ranges() -> TestResult {
+        let host = host()?;
+        prime(&host)?;
+        let mut manifest = read(&host, "build.ninja")?;
+        *manifest.first_mut().ok_or("empty manifest")? ^= 1;
+        host.write(
+            &Path::new(BUILD).join("build.ninja"),
+            &manifest,
+            WriteMode::Truncate,
+        )?;
+        let (report, _, incremental, full) = generate(&host, &project(Edit::None)?, true)?;
+        assert_eq!(report.fallback, Some("manifest-digest"));
+        assert_eq!(report.steps_reused, 0);
+        assert_eq!(incremental, full);
         Ok(())
     }
 
@@ -1170,15 +1402,22 @@ mod tests {
         prime(&host)?;
         let (report, _, _, _) = generate(&host, &project(Edit::None)?, true)?;
         assert!(report.verified && report.steps_reused > 0, "{report:?}");
-        // Make a well-formed cache whose last step text is wrong, as a
-        // renderer bug would. The trailer is made again for the new text.
+        // Authenticate a manifest with the wrong step text to simulate a renderer bug.
         let mut bytes = host.read(&cache_file(), ReadRange::All { limit: 1 << 24 })?;
         let decoded = super::decode(bytes.clone()).ok_or("valid cache")?;
         let last = decoded.entries.last().ok_or("an entry")?.range.clone();
-        if let Some(byte) = bytes.get_mut(last.start) {
-            *byte = b'#';
-        }
-        reseal(&mut bytes)?;
+        let mut manifest = read(&host, "build.ninja")?;
+        *manifest.get_mut(last.start).ok_or("step start")? = b'#';
+        host.write(
+            &Path::new(BUILD).join("build.ninja"),
+            &manifest,
+            WriteMode::Truncate,
+        )?;
+        bytes
+            .get_mut(56..88)
+            .ok_or("manifest digest")?
+            .copy_from_slice(&super::digest(&manifest));
+        reseal(&mut bytes);
         host.write(&cache_file(), &bytes, WriteMode::Truncate)?;
         let model = project(Edit::None)?;
         let result = wefti_resolve::resolve(&model, &host, &[])?;

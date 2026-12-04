@@ -1985,6 +1985,15 @@ impl Interp {
         if let Some(units) = self.units() {
             units.log.with_top(|frame| frame.add_stamps(&record.host));
         }
+        if let Some(digests) = &mut self.replay.listfile_digests {
+            for stamp in &record.host {
+                if let JournalStamp::FileHash { path: file, digest } = stamp
+                    && record.listfiles.contains(file)
+                {
+                    digests.insert(wefti_host::path::from_native_cmake(file), *digest);
+                }
+            }
+        }
         self.unit_apply(effects, prepared);
         let kept = self
             .replay

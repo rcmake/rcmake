@@ -1,30 +1,47 @@
+use std::io::ErrorKind;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use wefti_host::Host;
-use wefti_store::remote::{RemoteAccess, RemoteCacheConfig, RemoteStoreClient, local_probe_pin};
-use wefti_store::{Store, StoreConfig, VerifyOutcome, verify_trace};
+use wefti_host::{Host, WriteMode};
+use wefti_json::Value;
+use wefti_store::remote::{
+    CacheEntryKind, RemoteAccess, RemoteCacheConfig, RemoteError, RemoteStoreClient,
+    RemoteTransportMode, RemoteTrust, local_probe_pin,
+};
+use wefti_store::{Digest, Entry, Store, StoreConfig, StoreMode};
 
 use super::super::cache::{CachedProbe, ObservedOutcome, decode_outcome, verify_remote_payload};
 use super::super::plan::{ProbeRecipe, compute_probe_key};
 
-pub(super) struct RemoteProbe {
+pub(in crate::configure) struct RemoteProbe {
     config: RemoteCacheConfig,
-    time_left: Mutex<Duration>,
+    state: Mutex<Session>,
+}
+
+#[derive(Default)]
+struct Session {
+    time_left: Duration,
+    failures: u32,
+    hits: u64,
+    misses: u64,
+    saves: u64,
 }
 
 impl RemoteProbe {
     pub(super) fn new(host: &dyn Host) -> Option<Self> {
-        if !host.supports_process_execution()
-            || [b"WEFTI_FETCH_OFFLINE".as_slice(), b"WEFTI_OFFLINE"]
-                .iter()
-                .any(|key| host.env_get(key).is_some_and(|value| value == "1"))
-        {
+        if !host.supports_process_execution() {
             return None;
         }
         let config = RemoteCacheConfig::from_host(host).ok()??;
-        let time_left = Mutex::new(config.session_timeout);
-        Some(Self { config, time_left })
+        if config.mode != RemoteTransportMode::Objects {
+            return None;
+        }
+        let state = Mutex::new(Session {
+            time_left: config.session_timeout,
+            ..Session::default()
+        });
+        Some(Self { config, state })
     }
 
     pub(super) fn get(
@@ -35,57 +52,156 @@ impl RemoteProbe {
     ) -> Option<ObservedOutcome> {
         let store = Store::new(host, config.clone()).ok()?;
         let key = compute_probe_key(recipe);
-        let (pin, local) = local_probe_pin::<CachedProbe>(&store, key).ok()??;
-        if !verify_remote_payload(host, recipe, &local) {
-            return None;
-        }
-        self.with_client(host, |client| {
-            let entry = client
-                .get_probe::<CachedProbe>(&store, key, Some(&pin), &local.trace, |entry| {
-                    verify_remote_payload(host, recipe, entry)
-                })
-                .ok()??;
-            if verify_trace(host, &entry.trace) != VerifyOutcome::Hit {
-                return None;
-            }
-            decode_outcome(host, &store, recipe, &entry)
+        self.lookup(host, |client| {
+            let pinned = if self.config.trust == RemoteTrust::Pinned {
+                let Some((pin, local)) = local_probe_pin::<CachedProbe>(&store, key)? else {
+                    return Ok(None);
+                };
+                if !verify_remote_payload(host, recipe, &local) {
+                    return Ok(None);
+                }
+                Some((pin, local.trace))
+            } else {
+                None
+            };
+            let (pin, trace) = pinned.as_ref().map_or((None, &[][..]), |(pin, trace)| {
+                (Some(pin), trace.as_slice())
+            });
+            let entry = client.get_probe::<CachedProbe>(&store, key, pin, trace, |entry| {
+                verify_remote_payload(host, recipe, entry)
+            })?;
+            Ok(entry.and_then(|entry| decode_outcome(host, &store, recipe, &entry)))
         })
     }
 
     pub(super) fn put(&self, host: &dyn Host, config: &StoreConfig, recipe: &ProbeRecipe) {
+        self.publish(
+            host,
+            config,
+            CacheEntryKind::Probe,
+            compute_probe_key(recipe),
+        );
+    }
+
+    pub(in crate::configure) fn get_configure(
+        &self,
+        host: &dyn Host,
+        store: &Store<'_>,
+        key: Digest,
+        validate: impl FnOnce(&Entry<Value>) -> bool,
+    ) -> Option<Entry<Value>> {
+        self.lookup(host, |client| {
+            client.get_entry(store, CacheEntryKind::Configure, key, validate)
+        })
+    }
+
+    pub(in crate::configure) fn put_configure(
+        &self,
+        host: &dyn Host,
+        config: &StoreConfig,
+        key: Digest,
+    ) {
+        self.publish(host, config, CacheEntryKind::Configure, key);
+    }
+
+    fn publish(&self, host: &dyn Host, config: &StoreConfig, kind: CacheEntryKind, key: Digest) {
         if self.config.access != RemoteAccess::ReadWrite || !self.config.export_captured_output {
             return;
         }
         let Some(store) = Store::new(host, config.clone()).ok() else {
             return;
         };
-        let key = compute_probe_key(recipe);
-        // The foreground probe cache already read back the local frame and artifact.
-        self.with_client(host, |client| client.put_probe(&store, key).ok());
+        self.with_client(
+            host,
+            |client| {
+                client
+                    .put_entry(&store, kind, key)
+                    .map(|saved| saved.then_some(()))
+            },
+            |state, saved| state.saves = state.saves.saturating_add(u64::from(saved)),
+        );
+    }
+
+    fn lookup<T>(
+        &self,
+        host: &dyn Host,
+        operation: impl FnOnce(&mut RemoteStoreClient<'_>) -> Result<Option<T>, RemoteError>,
+    ) -> Option<T> {
+        self.with_client(host, operation, |state, hit| {
+            if hit {
+                state.hits = state.hits.saturating_add(1);
+            } else {
+                state.misses = state.misses.saturating_add(1);
+            }
+        })
     }
 
     fn with_client<T>(
         &self,
         host: &dyn Host,
-        operation: impl FnOnce(&mut RemoteStoreClient<'_>) -> Option<T>,
+        operation: impl FnOnce(&mut RemoteStoreClient<'_>) -> Result<Option<T>, RemoteError>,
+        record: impl FnOnce(&mut Session, bool),
     ) -> Option<T> {
-        let Ok(mut left) = self.time_left.lock() else {
-            return None;
-        };
-        if left.is_zero() {
+        let mut state = self.state.lock().ok()?;
+        if state.time_left.is_zero() || state.failures >= 2 {
             return None;
         }
         let mut config = self.config.clone();
-        config.session_timeout = *left;
-        config.export_timeout = config.export_timeout.min(*left);
+        config.session_timeout = state.time_left;
+        config.export_timeout = config.export_timeout.min(state.time_left);
         let mut client = RemoteStoreClient::new(host, config).ok()?;
         let start = host.monotonic();
         let result = operation(&mut client);
-        *left = left.saturating_sub(host.monotonic().saturating_sub(start));
-        if client.take_diagnostic().is_some() {
-            *left = Duration::ZERO;
+        state.time_left = state
+            .time_left
+            .saturating_sub(host.monotonic().saturating_sub(start));
+        if client.circuit_is_open() {
+            state.failures = 2;
+        } else if result.is_err() {
+            state.failures += 1;
+        } else if matches!(result, Ok(Some(_))) {
+            state.failures = 0;
         }
+        let result = result.ok().flatten();
+        record(&mut state, result.is_some());
         result
+    }
+
+    pub(super) fn record_session(&self, host: &dyn Host, config: &StoreConfig) {
+        let Ok(state) = self.state.lock() else { return };
+        if config.mode != StoreMode::ReadWrite
+            || (state.hits == 0 && state.misses == 0 && state.saves == 0)
+        {
+            return;
+        }
+        let Ok(store) = Store::new(host, config.clone()) else {
+            return;
+        };
+        let dir = store.root();
+        if wefti_store::ensure_private_dir(host, dir).is_err() {
+            return;
+        }
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let now = host.now();
+        let temp = dir.join(format!(
+            ".remote-objects.{}.{}.{}.{}.tmp",
+            host.system().pid,
+            now.secs,
+            now.nanos,
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let record = format!("{} {} {}", state.hits, state.misses, state.saves);
+        match host.write(&temp, record.as_bytes(), WriteMode::CreateNew) {
+            Ok(()) => {
+                if host.rename(&temp, &dir.join("remote-objects-v1")).is_err() {
+                    let _ = host.remove_file(&temp);
+                }
+            }
+            Err(error) if error.kind == ErrorKind::AlreadyExists => {}
+            Err(_) => {
+                let _ = host.remove_file(&temp);
+            }
+        }
     }
 }
 

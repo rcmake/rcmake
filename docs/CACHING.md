@@ -29,14 +29,43 @@ When you call `wefti`, repeated configures get faster and stale build trees get 
 
 ## Cache between CI jobs
 
-On GitHub Actions, the quickest way is [`setup-wefti`](../actions/setup-wefti/README.md). With `cache: true`, which is the default, it sets `WEFTI_CACHE_DIR` and `WEFTI_PROBE_CACHE=on` and keeps the directory with `actions/cache`. Configure with `wefti` to use it. The action arrives with version 0.3.1. By default it also adds `cmake`, `ctest`, `cpack`, and `ccmake` aliases. Because the action sets `WEFTI_PROBE_CACHE=on`, a `cmake` call reuses the saved probes too, while the rest of its behavior stays the same as CMake 4.5.1.
+On GitHub Actions, use the setup action to install Wefti and enable GitHub Actions Cache v2 for later steps. [Setup Wefti](../actions/setup-wefti/README.md)
 
 ```yaml
-- uses: wefti/wefti/actions/setup-wefti@v0.3.1
+- uses: wefti/setup-wefti@v1
 - run: wefti -S . -B build
 ```
 
-On other CI systems, or when you want to control which job may write to the cache, use [probe cache archives](#probe-cache-archives).
+Wefti can send `try_compile` probes and `ConfigureV1` facts to a remote cache. These facts include compiler identification results, stamped platform queries, and toolchain evidence. Wefti keeps environment snapshots and process receipts in the local store. It keeps `noop.v1.bin`, `generation.v1.bin`, `target-cache.v1.bin`, and the replay journal in the local build tree.
+
+| Backend | Configuration | Default transport |
+| --- | --- | --- |
+| HTTP | Set `WEFTI_CACHE_REMOTE` to an HTTPS endpoint. Set `WEFTI_CACHE_REMOTE_AUTH=bearer` to send `WEFTI_CACHE_REMOTE_TOKEN`. | `objects` |
+| S3 | Set the HTTPS endpoint, `WEFTI_CACHE_REMOTE_AUTH=s3`, and `AWS_REGION`. Provide AWS credentials to the runner. | `objects` |
+| GitHub Actions Cache v2 | The setup action supplies the runner credentials. Set `WEFTI_CACHE_GHA=off` to disable detection. | `pack` |
+
+Object transport reads and writes individual entries and blobs. Pack transport transfers one bounded archive. Set `WEFTI_CACHE_REMOTE_MODE=pack` to use packs automatically with HTTP or S3. A configure in pack mode with a writable local store restores one pack before it evaluates the project. It saves a pack only after a successful configure writes new entries. The `pull` and `push` commands always use packs.
+
+Set `WEFTI_CACHE_REMOTE_TRUST` to select the evidence needed for a remote hit.
+
+| Level | Requirement |
+| --- | --- |
+| `pinned` | Require an identical trusted local entry. This is the default for HTTP and S3. |
+| `scoped` | Use the repository and ref scope of GitHub Actions Cache v2. This is the default for GitHub Actions. |
+| `signed` | Require a valid HMAC-SHA256 tag for the entry and its trace. Readers and writers share `WEFTI_CACHE_REMOTE_KEY`. If the key is absent, use `pinned`. |
+
+Every level runs `verify_trace` against the local inputs before Wefti uses a remote entry. The compiler, files, and other stamped inputs must still match. Each consumer also checks the inputs that its trace does not cover, such as live platform state.
+
+HTTP and S3 uploads require `WEFTI_CACHE_REMOTE_WRITE=1` and `WEFTI_CACHE_REMOTE_EXPORT_CAPTURED_OUTPUT=1`. GitHub Actions writes are enabled by default on branch builds. A `pull_request` workflow can opt in with `WEFTI_CACHE_REMOTE_WRITE=1`. Its writes stay on its merge ref. Wefti disables writes on `pull_request_target`, on `workflow_run`, and when `WEFTI_CACHE_REMOTE_WRITE=0`. The setup action also disables the GitHub Actions backend on these two events. Set `WEFTI_CACHE_REMOTE_EXPORT_CAPTURED_OUTPUT=0` to prevent uploads on any backend. Set either `WEFTI_OFFLINE=1` or `WEFTI_FETCH_OFFLINE=1` to disable all remote access. CMake compatibility mode requires an explicit `WEFTI_PROBE_CACHE` opt-in. Oracle mode disables remote use during configure.
+
+| Command | Result |
+| --- | --- |
+| `wefti cache status` | Show the backend, trust policy, transport, write access, and the last recorded transfers or object lookups. |
+| `wefti cache remote` | Show the remote configuration and test the connection with one authenticated request. |
+| `wefti cache pull` | Restore a pack. Report the verified and skipped entries. |
+| `wefti cache push` | Save eligible entries from the local cache. Report the uploaded bytes and key. |
+
+Use [probe cache archives](#probe-cache-archives) if you need to transfer results through a separate artifact store.
 
 ## Probe cache archives
 

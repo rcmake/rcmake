@@ -32,7 +32,7 @@ use wefti_store::{
     Digest, Domain, Entry, KeyHasher, PublishOutcome, StoreConfig, StoreMode, Trace, TraceMemo,
 };
 
-use super::active::ProbeRuntime;
+use super::active::{ProbeRuntime, RemoteProbe};
 use super::cache::ProbeCache;
 
 /// The schema of every cross-tree key and payload. Change it when the meaning
@@ -55,6 +55,7 @@ pub(in crate::configure) struct CrossTree {
     memo: Arc<TraceMemo>,
     store: StoreConfig,
     engine: Digest,
+    remote: Option<Arc<RemoteProbe>>,
 }
 
 /// The key of one cross-tree fact. Make it with [`CrossTree::key`].
@@ -114,6 +115,7 @@ impl CrossTree {
         cache: Arc<ProbeCache>,
         store: StoreConfig,
         engine: Digest,
+        remote: Option<Arc<RemoteProbe>>,
     ) -> Self {
         Self {
             host,
@@ -121,6 +123,7 @@ impl CrossTree {
             cache: Some(cache),
             store,
             engine,
+            remote,
         }
     }
 
@@ -164,6 +167,7 @@ impl CrossTree {
             memo,
             store,
             engine,
+            remote: None,
         })
     }
 
@@ -213,17 +217,38 @@ impl CrossTree {
     /// and each stamp of the trace. A fact of another kind, an invalid entry, a
     /// changed input, and a store error all give `None`.
     pub(in crate::configure) fn get(&self, key: &FactKey) -> Option<Value> {
+        self.get_verified(key, |_| true)
+    }
+
+    /// Read a fact only when its request-specific input stamps and payload match.
+    pub(in crate::configure) fn get_verified(
+        &self,
+        key: &FactKey,
+        validate: impl Fn(&Entry<Value>) -> bool,
+    ) -> Option<Value> {
+        let accept = |entry: &Entry<Value>| {
+            entry.trace.len() <= MAX_TRACE
+                && envelope_kind(&entry.payload) == Some(key.kind)
+                && validate(entry)
+        };
         let mut config = self.store.clone();
         config.mode = StoreMode::ReadOnly;
         let entry = self
             .with_store(config, |store| {
-                store.get_entry_accepted::<Value>(Domain::ConfigureV1, key.digest, &|entry| {
-                    entry.trace.len() <= MAX_TRACE
-                        && envelope_kind(&entry.payload) == Some(key.kind)
-                })
+                store.get_entry_accepted::<Value>(Domain::ConfigureV1, key.digest, &accept)
             })
-            .ok()?
-            .ok()??;
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+            .or_else(|| {
+                let remote = self.remote.as_ref()?;
+                self.with_store(self.store.clone(), |store| {
+                    remote.get_configure(self.host.as_ref(), store, key.digest, |entry| {
+                        !entry.trace.is_empty() && accept(entry)
+                    })
+                })
+                .ok()?
+            })?;
         body(entry.payload)
     }
 
@@ -253,23 +278,27 @@ impl CrossTree {
         // A previous entry stays only with the same body. A previous entry whose
         // trace still holds but whose body differs, for example a query result
         // whose live state changed, is replaced.
-        self.with_store(self.store.clone(), |store| {
-            store.put_entry_checked(
-                Domain::ConfigureV1,
-                key.digest,
-                &entry,
-                |previous: &Entry<Value>, _| previous.payload == entry.payload,
-                || true,
-            )
-        })
-        .ok()
-        .and_then(Result::ok)
-        .is_some_and(|outcome| {
-            matches!(
-                outcome,
-                PublishOutcome::Published | PublishOutcome::AlreadyPresent
-            )
-        })
+        let outcome = self
+            .with_store(self.store.clone(), |store| {
+                store.put_entry_checked(
+                    Domain::ConfigureV1,
+                    key.digest,
+                    &entry,
+                    |previous: &Entry<Value>, _| previous.payload == entry.payload,
+                    || true,
+                )
+            })
+            .ok()
+            .and_then(Result::ok);
+        if outcome == Some(PublishOutcome::Published)
+            && let Some(remote) = &self.remote
+        {
+            remote.put_configure(self.host.as_ref(), &self.store, key.digest);
+        }
+        matches!(
+            outcome,
+            Some(PublishOutcome::Published | PublishOutcome::AlreadyPresent)
+        )
     }
 
     /// Store `bytes` as a blob and return its digest.
@@ -425,11 +454,15 @@ pub(in crate::configure) fn decode_output(value: &Value) -> Option<RunOutput> {
 pub(in crate::configure) mod test_support {
     //! A Darwin `PureHost` and probe runtimes that share one user probe cache.
 
+    use std::collections::BTreeMap;
     use std::path::Path;
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use wefti_eval::{ProbeCacheMode, Services};
-    use wefti_host::{Host, HostError, HostResult, PureHost, SystemInfo};
+    use wefti_host::{
+        Host, HostError, HostResult, Input, ProcessResult, PureHost, RunOutput, SystemInfo, path,
+    };
 
     use super::super::active::ProbeRuntime;
 
@@ -463,6 +496,66 @@ pub(in crate::configure) mod test_support {
     ) -> HostResult<()> {
         host.seed_file(Path::new(file), bytes)?;
         host.set_permissions(Path::new(file), 0o755)
+    }
+
+    /// Install a signed object cache that keeps uploads in memory.
+    pub(in crate::configure) fn signed_remote(host: &PureHost) -> HostResult<Arc<AtomicUsize>> {
+        program(host, "/usr/bin/curl", b"curl")?;
+        for (name, value) in [
+            ("WEFTI_CACHE_REMOTE", "https://cache.example"),
+            ("WEFTI_CACHE_REMOTE_TRUST", "signed"),
+            ("WEFTI_CACHE_REMOTE_KEY", "fixture signing key"),
+            ("WEFTI_CACHE_REMOTE_WRITE", "1"),
+            ("WEFTI_CACHE_REMOTE_EXPORT_CAPTURED_OUTPUT", "1"),
+        ] {
+            host.env_set(name.as_bytes(), Some(value.as_bytes()));
+        }
+        let requests = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&requests);
+        let objects = Mutex::new(BTreeMap::<String, Vec<u8>>::new());
+        host.set_command_handler(move |host, request, _| {
+            let command = request
+                .pipeline
+                .first()
+                .filter(|command| command.program == "/usr/bin/curl")
+                .ok_or_else(|| HostError::unsupported("Expected curl."))?;
+            let Input::Bytes(stdin) = &request.stdin else {
+                return Err(HostError::unsupported("Expected curl settings."));
+            };
+            let text = std::str::from_utf8(stdin)
+                .map_err(|_| HostError::unsupported("Invalid curl settings."))?;
+            let url = text
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("url = \"https://cache.example/")?
+                        .strip_suffix('"')
+                })
+                .ok_or_else(|| HostError::unsupported("Expected the cache URL."))?;
+            count.fetch_add(1, Ordering::Relaxed);
+            let mut objects = objects
+                .lock()
+                .map_err(|_| HostError::unsupported("Cache fixture lock failed."))?;
+            let stdout = if let Some(file) = command.args.windows(2).find_map(|pair| match pair {
+                [flag, file] if flag == "--upload-file" => Some(file),
+                _ => None,
+            }) {
+                objects.insert(
+                    url.to_owned(),
+                    host.read_regular(&path::to_native(file), 16 << 20)?,
+                );
+                b"201".to_vec()
+            } else if let Some(bytes) = objects.get(url) {
+                [bytes.as_slice(), b"200"].concat()
+            } else {
+                b"404".to_vec()
+            };
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                stdout,
+                ..RunOutput::default()
+            })
+        })?;
+        Ok(requests)
     }
 
     /// Make the probe runtime of a new configure session of `build`.
@@ -558,6 +651,32 @@ mod tests {
     }
 
     #[test]
+    fn remote_facts_without_input_stamps_are_skipped() -> HostResult<()> {
+        let host = test_support::darwin_host()?;
+        let calls = test_support::signed_remote(&host)?;
+        let facts = |build| {
+            test_support::runtime(&host, build, ProbeCacheMode::ReadWrite)?
+                .crosstree()
+                .ok_or_else(|| wefti_host::HostError::unsupported("Expected configure facts."))
+        };
+        let source = facts("/work/writer")?;
+        let key = source.key("toolchain evidence").finish();
+        assert!(source.put(
+            &key,
+            Vec::new(),
+            Value::string("unchecked result"),
+            Vec::new()
+        ));
+        assert_eq!(source.get(&key), Some(Value::string("unchecked result")));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+        host.env_set(b"WEFTI_PROBE_CACHE_DIR", Some(b"/cold"));
+        let target = facts("/work/reader")?;
+        assert!(target.get(&key).is_none());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 3);
+        Ok(())
+    }
+
+    #[test]
     fn environment_digest_ignores_order_session_variables_and_empty_locales() {
         let pairs = |items: &[(&str, &str)]| -> Vec<(BString, BString)> {
             items
@@ -572,6 +691,12 @@ mod tests {
                 &pairs(&[
                     ("HOME", "/h"),
                     ("LC_ALL", ""),
+                    ("ACTIONS_RUNTIME_TOKEN", "runner token"),
+                    ("GITHUB_ENV", "/runner/commands/env"),
+                    ("GITHUB_SHA", "commit"),
+                    ("GITHUB_REF", "refs/heads/main"),
+                    ("RUNNER_TRACKING_ID", "runner instance"),
+                    ("AWS_SESSION_TOKEN", "AWS session"),
                     ("PWD", "/elsewhere"),
                     ("PATH", "/usr/bin"),
                 ]),

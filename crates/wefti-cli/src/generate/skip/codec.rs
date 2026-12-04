@@ -6,22 +6,26 @@
 //! examines each length and count against the bytes that remain, so a damaged file
 //! cannot cause a large allocation.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use wefti_base::BString;
-use wefti_base::hash::HashAlgo;
+use wefti_base::hash::Sha256Hasher;
 use wefti_eval::journal::GenerationDomainDigests;
 use wefti_gen_ninja::{RerunManifestInfo, is_relative_manifest_node};
 use wefti_host::{Stream, path};
 use wefti_model::GeneratorKind;
 
-use super::observe::{Probe, Stamp};
+use super::{
+    leaf::Baseline,
+    observe::{Probe, Stamp},
+};
 
 /// The first bytes of the file.
 const MAGIC: &[u8; 8] = b"WFTIF0\0\n";
 
 /// The format version.
-const VERSION: u32 = 3;
+const VERSION: u32 = 5;
 
 /// The length of the SHA-256 trailer.
 const DIGEST_LEN: usize = 32;
@@ -72,6 +76,8 @@ pub(super) struct Sidecar {
     /// and these inputs only. `None` when a rerun-only update cannot rebuild the
     /// list: then a listfile change needs a full generation.
     pub(super) rerun_patch: Option<Vec<BString>>,
+    /// The state that an eligible leaf update can reuse.
+    pub(super) leaf: Option<Baseline>,
     /// Each host observation of the generation, with its state after the generation.
     pub(super) stamps: Vec<(Probe, Stamp)>,
     /// The text that the generation wrote to the standard streams, in order.
@@ -80,22 +86,20 @@ pub(super) struct Sidecar {
 
 /// Return the SHA-256 digest of `data`.
 pub(super) fn sha256(data: &[u8]) -> [u8; 32] {
-    let hex = HashAlgo::Sha256.hex_digest(data);
-    let mut out = [0_u8; 32];
-    let (pairs, _) = hex.as_bytes().as_chunks::<2>();
-    for (byte, pair) in out.iter_mut().zip(pairs) {
-        *byte = std::str::from_utf8(pair)
-            .ok()
-            .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-            .unwrap_or(0);
-    }
-    out
+    let mut hash = Sha256Hasher::new();
+    hash.update(data);
+    hash.finalize_bytes()
 }
 
 /// Encode `sidecar`. Return `None` if a length does not fit the format, or if the
 /// file would be larger than [`MAX_FILE_BYTES`]: the decoder would not read it.
 pub(super) fn encode(sidecar: &Sidecar) -> Option<Vec<u8>> {
-    let mut out = Writer(Vec::with_capacity(4096));
+    let mut out = Writer(
+        Vec::with_capacity(4096),
+        HashMap::new(),
+        BString::default(),
+        0,
+    );
     out.0.extend_from_slice(MAGIC);
     out.u32(VERSION);
     out.u8(match sidecar.generator {
@@ -127,7 +131,7 @@ pub(super) fn encode(sidecar: &Sidecar) -> Option<Vec<u8>> {
         out.u8(u8::from(req.partial_eligible));
         out.len(req.outputs.len())?;
         for file in &req.outputs {
-            out.bytes(&path::from_native(file))?;
+            out.path(&path::from_native(file))?;
         }
     }
     out.0.extend_from_slice(&sidecar.presentation);
@@ -135,7 +139,7 @@ pub(super) fn encode(sidecar: &Sidecar) -> Option<Vec<u8>> {
     for list in [&rerun.manifests, &rerun.inputs, &rerun.programs] {
         out.len(list.len())?;
         for item in list {
-            out.bytes(item)?;
+            out.path(item)?;
         }
     }
     out.bytes(&rerun.output_prefix)?;
@@ -145,9 +149,13 @@ pub(super) fn encode(sidecar: &Sidecar) -> Option<Vec<u8>> {
             out.u8(1);
             out.len(inputs.len())?;
             for input in inputs {
-                out.bytes(input)?;
+                out.path(input)?;
             }
         }
+    }
+    out.u8(u8::from(sidecar.leaf.is_some()));
+    if let Some(leaf) = &sidecar.leaf {
+        leaf.encode(&mut out)?;
     }
     out.len(sidecar.stamps.len())?;
     for (probe, stamp) in &sidecar.stamps {
@@ -180,7 +188,7 @@ pub(super) fn decode(data: &[u8]) -> Result<Sidecar, &'static str> {
     if sha256(body) != digest {
         return Err("sidecar-digest");
     }
-    let mut input = Reader(body);
+    let mut input = Reader(body, Vec::new(), 0);
     if input.take(MAGIC.len())? != MAGIC || input.u32()? != VERSION {
         return Err("sidecar-version");
     }
@@ -208,7 +216,7 @@ pub(super) fn decode(data: &[u8]) -> Result<Sidecar, &'static str> {
         let out_count = input.count()?;
         let mut outputs = list_for(out_count);
         for _ in 0..out_count {
-            outputs.push(path::to_native(input.bytes()?));
+            outputs.push(path::to_native(&input.path()?));
         }
         filegen_requests.push(FilegenRequestRecord {
             structural,
@@ -223,7 +231,7 @@ pub(super) fn decode(data: &[u8]) -> Result<Sidecar, &'static str> {
         let count = input.count()?;
         list.reserve(count.min(MAX_PREALLOCATED_ITEMS));
         for _ in 0..count {
-            list.push(BString::from(input.bytes()?));
+            list.push(input.path()?);
         }
     }
     let [manifests, inputs, programs] = lists;
@@ -243,9 +251,14 @@ pub(super) fn decode(data: &[u8]) -> Result<Sidecar, &'static str> {
         let count = input.count()?;
         let mut inputs = list_for(count);
         for _ in 0..count {
-            inputs.push(BString::from(input.bytes()?));
+            inputs.push(input.path()?);
         }
         Some(inputs)
+    } else {
+        None
+    };
+    let leaf = if input.bool()? {
+        Some(Baseline::decode(&mut input)?)
     } else {
         None
     };
@@ -274,13 +287,14 @@ pub(super) fn decode(data: &[u8]) -> Result<Sidecar, &'static str> {
         presentation,
         rerun,
         rerun_patch,
+        leaf,
         stamps,
         output,
     })
 }
 
 /// The output buffer of [`encode`].
-pub(super) struct Writer(Vec<u8>);
+pub(super) struct Writer(Vec<u8>, HashMap<BString, u32>, BString, u64);
 
 impl Writer {
     pub(super) fn u8(&mut self, value: u8) {
@@ -305,6 +319,30 @@ impl Writer {
         Some(())
     }
 
+    /// Refer to an existing path or store its suffix after the shared prefix.
+    pub(super) fn path(&mut self, bytes: &[u8]) -> Option<()> {
+        self.3 = self.3.saturating_add(bytes.len() as u64);
+        if self.3 > MAX_FILE_BYTES {
+            return None;
+        }
+        if let Some(&index) = self.1.get(bytes) {
+            self.u32(index);
+            return Some(());
+        }
+        let index = u32::try_from(self.1.len()).ok()?;
+        self.u32(index);
+        let prefix = self.2.iter().zip(bytes).take_while(|(a, b)| a == b).count();
+        self.len(prefix)?;
+        self.bytes(bytes.get(prefix..)?)?;
+        self.2 = bytes.into();
+        self.1.insert(self.2.clone(), index);
+        Some(())
+    }
+
+    pub(super) fn digest(&mut self, digest: &[u8; 32]) {
+        self.0.extend_from_slice(digest);
+    }
+
     pub(super) fn bytes(&mut self, bytes: &[u8]) -> Option<()> {
         self.len(bytes.len())?;
         self.0.extend_from_slice(bytes);
@@ -313,7 +351,7 @@ impl Writer {
 }
 
 /// The input of [`decode`]: the bytes that remain.
-pub(super) struct Reader<'a>(&'a [u8]);
+pub(super) struct Reader<'a>(&'a [u8], Vec<BString>, u64);
 
 impl<'a> Reader<'a> {
     fn take(&mut self, len: usize) -> Result<&'a [u8], &'static str> {
@@ -355,7 +393,7 @@ impl<'a> Reader<'a> {
         Ok(i128::from_le_bytes(self.array()?))
     }
 
-    fn digest(&mut self) -> Result<[u8; 32], &'static str> {
+    pub(super) fn digest(&mut self) -> Result<[u8; 32], &'static str> {
         self.array()
     }
 
@@ -367,6 +405,35 @@ impl<'a> Reader<'a> {
             return Err("sidecar-corrupt");
         }
         Ok(count)
+    }
+
+    /// Reconstruct a path from the preceding path or return an interned path.
+    pub(super) fn path(&mut self) -> Result<BString, &'static str> {
+        let index = self.u32()? as usize;
+        if let Some(path) = self.1.get(index) {
+            self.2 = self.2.saturating_add(path.len() as u64);
+            return if self.2 <= MAX_FILE_BYTES {
+                Ok(path.clone())
+            } else {
+                Err("sidecar-corrupt")
+            };
+        }
+        if index != self.1.len() {
+            return Err("sidecar-corrupt");
+        }
+        let prefix = self.u32()? as usize;
+        let suffix = self.bytes()?;
+        let base = self.1.last().map_or(b"".as_slice(), |path| path.as_slice());
+        let base = base.get(..prefix).ok_or("sidecar-corrupt")?;
+        let len = base.len().saturating_add(suffix.len());
+        self.2 = self.2.saturating_add(len as u64);
+        if self.2 > MAX_FILE_BYTES {
+            return Err("sidecar-corrupt");
+        }
+        let mut path = BString::from(base);
+        path.extend_from_slice(suffix);
+        self.1.push(path.clone());
+        Ok(path)
     }
 
     pub(super) fn bytes(&mut self) -> Result<&'a [u8], &'static str> {

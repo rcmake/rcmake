@@ -763,6 +763,16 @@ fn publish(
     }
 }
 
+fn remote_objects_configured(host: &dyn Host) -> bool {
+    use wefti_store::remote::{RemoteCacheConfig, RemoteTransportMode, RemoteTrust};
+
+    RemoteCacheConfig::from_host(host).is_ok_and(|config| {
+        config.is_some_and(|config| {
+            config.mode == RemoteTransportMode::Objects && config.trust == RemoteTrust::Signed
+        })
+    })
+}
+
 /// Take a started query or a cross-tree fact for `key`, or run the query.
 ///
 /// A fact of the session-start prefetch counts only if `facts` is active for
@@ -1838,6 +1848,82 @@ mod tests {
     use wefti_host::{CommandSpec, PureHost};
 
     use super::*;
+
+    #[test]
+    fn a_remote_platform_query_requires_current_state_and_a_pin_in_pinned_mode()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::configure::try_compile::crosstree::test_support::{
+            darwin_host, program, runtime, signed_remote,
+        };
+        use std::sync::atomic::Ordering;
+        use wefti_eval::ProbeCacheMode;
+
+        let host = darwin_host()?;
+        let calls = signed_remote(&host)?;
+        let sw_vers = "/usr/bin/sw_vers";
+        let plist = Path::new("/System/Library/CoreServices/SystemVersion.plist");
+        program(&host, sw_vers, b"sw_vers")?;
+        host.seed_file(plist, b"system version 27")?;
+        let request = RunRequest {
+            pipeline: vec![CommandSpec {
+                program: sw_vers.into(),
+                args: vec!["-productVersion".into()],
+            }],
+            cwd: host.initial_cwd(),
+            env: host.env_all(),
+            stdin: Input::Null,
+            stdout: Output::Capture,
+            stderr: Output::Inherit,
+            timeout: None,
+            tee: false,
+            default_error_mode: false,
+        };
+        let key = query(host.as_ref(), &request).ok_or("Expected a platform query.")?;
+        let executable = file_digest(host.as_ref(), &key.program)?;
+        let output = RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            stdout: b"27.0\n".to_vec(),
+            ..RunOutput::default()
+        };
+        let state = shared::live_state(host.as_ref(), &key, &request.env, &output)
+            .ok_or("Expected an input state digest.")?;
+        let writer = runtime(&host, "/work/writer", ProbeCacheMode::ReadWrite)?;
+        let facts = writer.crosstree().ok_or("Expected writer facts.")?;
+        shared::store(&facts, &key, executable, &request, &output, state);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+
+        host.env_set(b"WEFTI_PROBE_CACHE_DIR", Some(b"/cold"));
+        let reader = runtime(&host, "/work/reader", ProbeCacheMode::ReadWrite)?;
+        let facts = reader.crosstree().ok_or("Expected reader facts.")?;
+        let launched = stored_or_launch(
+            None,
+            host.as_ref(),
+            &prefetch::Prefetched::default(),
+            Some(&facts),
+            &key,
+            executable,
+            &request,
+        );
+        assert!(launched.stored);
+        assert_eq!(launched.output?, output);
+        assert_eq!(launched.state_digest, Some(state));
+
+        host.env_set(b"WEFTI_PROBE_CACHE_DIR", Some(b"/changed"));
+        host.seed_file(plist, b"system version 28")?;
+        let reader = runtime(&host, "/work/changed", ProbeCacheMode::ReadWrite)?;
+        let facts = reader.crosstree().ok_or("Expected reader facts.")?;
+        assert!(shared::stored(&facts, host.as_ref(), &key, executable, &request).is_none());
+
+        host.seed_file(plist, b"system version 27")?;
+        host.env_set(b"WEFTI_PROBE_CACHE_DIR", Some(b"/unpinned"));
+        host.env_set(b"WEFTI_CACHE_REMOTE_TRUST", Some(b"pinned"));
+        let reader = runtime(&host, "/work/unpinned", ProbeCacheMode::ReadWrite)?;
+        let facts = reader.crosstree().ok_or("Expected reader facts.")?;
+        let before = calls.load(Ordering::Relaxed);
+        assert!(shared::stored(&facts, host.as_ref(), &key, executable, &request).is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), before);
+        Ok(())
+    }
 
     #[test]
     fn persisted_live_queries_skip_launch_until_inputs_change() -> HostResult<()> {

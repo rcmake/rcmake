@@ -648,27 +648,43 @@ impl Plan {
 
     /// Restore a recorded compile. Return `None` on a miss or any error.
     fn replay(&self, host: &dyn Host, facts: &CrossTree) -> Option<RunOutput> {
-        let body = facts.get(&self.fact)?;
-        let output = crosstree::decode_output(body.get("output")?)?;
-        if output.results != [ProcessResult::Exited(0)] {
-            return None;
-        }
+        let sample = std::cell::Cell::new(None);
+        facts.get_verified(&self.fact, |entry| {
+            let Some((output, files)) = entry.payload.get("body").and_then(read_compile) else {
+                return false;
+            };
+            if output.results != [ProcessResult::Exited(0)]
+                || self.leaks(&output.stdout)
+                || self.leaks(&output.stderr)
+                || files.iter().any(|(_, _, blob)| !entry.blobs.contains(blob))
+                || entry
+                    .blobs
+                    .iter()
+                    .any(|blob| !files.iter().any(|(_, _, file)| file == blob))
+            {
+                return false;
+            }
+            let mut expected = self.trace.clone();
+            let verified = self
+                .headers(host, facts, &output.stdout, &mut expected)
+                .is_some()
+                && entry.trace == expected;
+            if verified {
+                sample.set(Some((output, files)));
+            }
+            verified
+        })?;
+        let (output, expected) = sample.into_inner()?;
         let mut files = Vec::new();
-        for item in body.get("files")?.as_array()?.iter().take(MAX_ENTRIES) {
-            let relative = safe_relative(item.get("path")?.as_bytes()?)?;
-            let mode = u32::try_from(match item.get("mode")? {
-                Value::UInt(mode) => *mode,
-                Value::Int(mode) => u64::try_from(*mode).ok()?,
-                _ => return None,
-            })
-            .ok()?;
-            let blob = Digest::from_hex(item.get("blob")?.as_str()?)?;
+        let mut total = 0u64;
+        for (relative, mode, blob) in expected {
             let limit = usize::try_from(MAX_FILE_BYTES).ok()?;
             let bytes = facts.get_blob(blob, limit)?;
-            if Digest::hash(&bytes) != blob {
+            total = total.checked_add(u64::try_from(bytes.len()).ok()?)?;
+            if total > MAX_TOTAL_BYTES || self.leaks(&bytes) {
                 return None;
             }
-            files.push((relative, mode & 0o777, bytes));
+            files.push((relative, mode, bytes));
         }
         // Read every blob before the first write, so that a miss writes nothing.
         for (relative, mode, bytes) in &files {
@@ -815,6 +831,32 @@ impl Plan {
         }
         Some(())
     }
+}
+
+type CompileFile = (PathBuf, u32, Digest);
+
+fn read_compile(body: &Value) -> Option<(RunOutput, Vec<CompileFile>)> {
+    let output = crosstree::decode_output(body.get("output")?)?;
+    let items = body.get("files")?.as_array()?;
+    if items.len() > MAX_ENTRIES {
+        return None;
+    }
+    let mut files = Vec::with_capacity(items.len());
+    for item in items {
+        let relative = safe_relative(item.get("path")?.as_bytes()?)?;
+        if files.iter().any(|(previous, _, _)| previous == &relative) {
+            return None;
+        }
+        let mode = u32::try_from(match item.get("mode")? {
+            Value::UInt(mode) => *mode,
+            Value::Int(mode) => u64::try_from(*mode).ok()?,
+            _ => return None,
+        })
+        .ok()?;
+        let blob = Digest::from_hex(item.get("blob")?.as_str()?)?;
+        files.push((relative, mode & 0o777, blob));
+    }
+    Some((output, files))
 }
 
 /// Return `true` if the current command runs in the bundled
@@ -1119,11 +1161,81 @@ mod tests;
 #[cfg(all(test, unix))]
 mod prediction_tests {
     use super::*;
-    use crate::configure::try_compile::crosstree::test_support::{darwin_host, program};
+    use crate::configure::try_compile::crosstree::test_support::{
+        darwin_host, program, runtime, signed_remote,
+    };
     use std::sync::atomic::{AtomicUsize, Ordering};
     use wefti_host::Stream;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn a_remote_compiler_id_requires_current_inputs_and_a_pin_in_pinned_mode() -> TestResult {
+        use wefti_eval::ProbeCacheMode;
+
+        let host = darwin_host()?;
+        let requests = signed_remote(&host)?;
+        let program_file = Path::new("/usr/bin/cc");
+        program(&host, "/usr/bin/cc", b"compiler")?;
+        let live = RunOutput {
+            results: vec![ProcessResult::Exited(0)],
+            ..RunOutput::default()
+        };
+        let make_plan = |build: &str, facts: &CrossTree| -> HostResult<Plan> {
+            let cwd = Path::new(build).join("CompilerIdC");
+            host.create_dir_all(&cwd)?;
+            Ok(Plan {
+                cwd,
+                before: Vec::new(),
+                fact: facts.key("compiler id").bytes(b"fixture").finish(),
+                trace: vec![InputStamp::FileHash {
+                    path: program_file.into(),
+                    digest: wefti_store::file_digest(host.as_ref(), program_file)?,
+                }],
+                forbidden: vec![build.as_bytes().to_vec()],
+            })
+        };
+        let writer = runtime(&host, "/work/writer", ProbeCacheMode::ReadWrite)?;
+        let facts = writer.crosstree().ok_or("Expected writer facts.")?;
+        let plan = make_plan("/work/writer", &facts)?;
+        host.seed_file(&plan.cwd.join("a.out"), b"INFO:compiler[AppleClang]")?;
+        plan.record(host.as_ref(), &facts, &live);
+        assert_eq!(requests.load(Ordering::Relaxed), 3);
+
+        host.env_set(b"WEFTI_PROBE_CACHE_DIR", Some(b"/cold"));
+        let reader = runtime(&host, "/work/reader", ProbeCacheMode::ReadWrite)?;
+        let facts = reader.crosstree().ok_or("Expected reader facts.")?;
+        let plan = make_plan("/work/reader", &facts)?;
+        assert_eq!(plan.replay(host.as_ref(), &facts), Some(live));
+        assert_eq!(
+            host.read_regular(&plan.cwd.join("a.out"), 1024)?,
+            b"INFO:compiler[AppleClang]"
+        );
+
+        host.env_set(b"WEFTI_PROBE_CACHE_DIR", Some(b"/changed"));
+        program(&host, "/usr/bin/cc", b"changed compiler")?;
+        let reader = runtime(&host, "/work/changed", ProbeCacheMode::ReadWrite)?;
+        let facts = reader.crosstree().ok_or("Expected reader facts.")?;
+        assert!(
+            make_plan("/work/changed", &facts)?
+                .replay(host.as_ref(), &facts)
+                .is_none()
+        );
+
+        program(&host, "/usr/bin/cc", b"compiler")?;
+        host.env_set(b"WEFTI_PROBE_CACHE_DIR", Some(b"/unpinned"));
+        host.env_set(b"WEFTI_CACHE_REMOTE_TRUST", Some(b"pinned"));
+        let reader = runtime(&host, "/work/unpinned", ProbeCacheMode::ReadWrite)?;
+        let facts = reader.crosstree().ok_or("Expected reader facts.")?;
+        let before = requests.load(Ordering::Relaxed);
+        assert!(
+            make_plan("/work/unpinned", &facts)?
+                .replay(host.as_ref(), &facts)
+                .is_none()
+        );
+        assert_eq!(requests.load(Ordering::Relaxed), before);
+        Ok(())
+    }
 
     #[test]
     fn predicted_cpp_compile_is_applied_only_at_the_matching_request() -> TestResult {

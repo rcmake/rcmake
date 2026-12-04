@@ -294,7 +294,7 @@ pub(crate) fn prepare_cache(
     let (mut session, saved) =
         ConfigureSession::resolve(&argv, opts, Arc::clone(&host)).map_err(exit_code)?;
     let (runtime, mut interp, _) = session
-        .initialize(saved, cmake_command, cmake_root)
+        .initialize(saved, cmake_command, cmake_root, |_| {})
         .map_err(exit_code)?;
     let _ = session.apply_cache_edits(&runtime, &mut interp);
     let cache = std::mem::take(interp.cx().cache());
@@ -327,7 +327,7 @@ pub(crate) fn configure_only(
     for attempt in 0..=1 {
         let selection = restart::selection(&saved);
         let (mut runtime, mut interp, has_cache) =
-            match session.initialize(saved, cmake_command.clone(), cmake_root.clone()) {
+            match session.initialize(saved, cmake_command.clone(), cmake_root.clone(), |_| {}) {
                 Ok(initialized) => initialized,
                 Err(Exit::Code(code)) => return Err(code),
                 Err(Exit::Message(message)) => return Err(error(host.as_ref(), message)),
@@ -442,12 +442,18 @@ fn configure_project(
     cmake_root: PathBuf,
 ) -> Result<(), Exit> {
     let start = host.monotonic();
+    let pack_host = Arc::clone(&host);
     let (mut session, mut saved) = ConfigureSession::resolve(argv, opts, host)?;
+    let mut pack = None;
     let mut active_debugger: Option<crate::debugger::Session> = None;
     for attempt in 0..=1 {
         let selection = restart::selection(&saved);
         let (mut runtime, mut interp, has_cache) =
-            match session.initialize(saved, cmake_command.clone(), cmake_root.clone()) {
+            match session.initialize(saved, cmake_command.clone(), cmake_root.clone(), |mode| {
+                if pack.is_none() {
+                    pack = crate::probe_cache::ConfigurePack::start(pack_host.as_ref(), mode);
+                }
+            }) {
                 Ok(initialized) => initialized,
                 Err(exit) => {
                     crate::debugger::finish(active_debugger, 1);
@@ -562,6 +568,11 @@ fn configure_project(
             Err(Exit::Message(_)) => 1,
         };
         crate::debugger::finish(active_debugger, final_code);
+        if final_outcome.is_ok()
+            && let Some(pack) = pack
+        {
+            pack.finish(pack_host.as_ref());
+        }
         return final_outcome;
     }
     Err(Exit::Code(1))
@@ -688,6 +699,7 @@ impl<'a> ConfigureSession<'a> {
         saved: Cache,
         cmake_command: PathBuf,
         cmake_root: PathBuf,
+        start_pack: impl FnOnce(wefti_eval::ProbeCacheMode),
     ) -> Result<(ConfigureRuntime, Interp, bool), Exit> {
         let host = self.host.as_ref();
         let generator = self
@@ -750,6 +762,7 @@ impl<'a> ConfigureSession<'a> {
         };
         let (mut speed, persistent) =
             speed::settings(host, &self.opts, self.profiling.observes_commands());
+        start_pack(speed.probe_cache);
         let style = resolve_diag_style(self.opts.persona, self.opts.extensions.diagnostics, host);
         if self.opts.persona == Persona::Native {
             stick_diag_style(host, style);
@@ -871,6 +884,10 @@ impl<'a> ConfigureSession<'a> {
     }
 
     fn prepare_presentation(&self, interp: &mut Interp, style: DiagStyle) {
+        if self.opts.persona == Persona::Native && !crate::persona::oracle_mode(self.host.as_ref())
+        {
+            interp.track_listfile_digests();
+        }
         self.profiling.attach(interp);
         if style == DiagStyle::Rich {
             let rich = rich_options(self.host.as_ref());
@@ -1175,17 +1192,17 @@ impl<'a> ConfigureSession<'a> {
         if self.opts.persona != Persona::Native || crate::persona::oracle_mode(host) {
             return;
         }
-        let listfiles = (mode != receipt::Mode::Noop)
-            .then(|| receipt::project_listfiles(interp.cx().project()));
-        let mut cx = interp.cx();
+        let (project, listfile_digests) = interp.receipt_inputs();
+        let listfiles = (mode != receipt::Mode::Noop).then(|| receipt::project_listfiles(project));
         receipt::write(
             host,
             &receipt::Facts {
                 argv: self.argv,
                 source: &self.src,
                 binary: &self.bin,
-                cache: cx.cache(),
+                cache: &project.cache,
                 listfiles,
+                listfile_digests,
                 mode,
                 f0,
             },

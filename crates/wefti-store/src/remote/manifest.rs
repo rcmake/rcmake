@@ -256,7 +256,10 @@ pub(super) fn sorted_blobs(mut blobs: Vec<Digest>) -> Vec<Digest> {
     blobs.dedup();
     blobs
 }
-pub(crate) fn decode_entry<T: FromJson>(
+/// Decode a bounded entry frame and check its domain, key, and optional manifest record.
+///
+/// Apply the remote trust policy and verify the input trace before using the entry.
+pub fn decode_entry<T: FromJson>(
     kind: CacheEntryKind,
     key: Digest,
     encoded: &[u8],

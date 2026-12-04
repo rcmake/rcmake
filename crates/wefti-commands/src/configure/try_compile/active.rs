@@ -26,6 +26,7 @@ use super::{ProbeDirs, ProbeResult};
 
 mod compiler;
 mod remote;
+pub(super) use remote::RemoteProbe;
 mod speculate;
 pub(in crate::configure) mod wrapper;
 
@@ -189,7 +190,7 @@ pub(in crate::configure) struct ProbeRuntime {
     compiler: compiler::SessionEvidence,
     intervals: Option<Arc<CompileIntervals>>,
     purity_log: Option<PathBuf>,
-    remote: Option<remote::RemoteProbe>,
+    remote: Option<Arc<RemoteProbe>>,
     parallel_evidence_link: bool,
     pool_started: OnceLock<()>,
     probe_jobs: Option<std::num::NonZeroUsize>,
@@ -241,6 +242,9 @@ impl Drop for ProbeRuntime {
             pool.finish(None, &self.build);
         }
         self.join_prefetch();
+        if let Some(remote) = &self.remote {
+            remote.record_session(self.host.as_ref(), &self.store);
+        }
     }
 }
 
@@ -287,8 +291,8 @@ impl ProbeRuntime {
             ProbeCacheMode::ReadOnly => StoreMode::ReadOnly,
             ProbeCacheMode::Verify => StoreMode::Verify,
         };
-        let remote = (mode != ProbeCacheMode::Off)
-            .then(|| remote::RemoteProbe::new(host.as_ref()))
+        let remote = (mode != ProbeCacheMode::Off && !super::crosstree::oracle_mode(host.as_ref()))
+            .then(|| RemoteProbe::new(host.as_ref()).map(Arc::new))
             .flatten();
         let intervals = (host
             .env_get(b"WEFTI_MEASURE_PROBE_INTERVALS")
@@ -418,6 +422,7 @@ impl ProbeRuntime {
                     Arc::clone(&self.cache),
                     self.store.clone(),
                     engine,
+                    self.remote.clone(),
                 ))
             })
             .clone()
