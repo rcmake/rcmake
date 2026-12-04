@@ -95,13 +95,7 @@ pub fn apply_fixes(
     options: FixOptions,
 ) -> Result<FixResult, FixError> {
     let original = parse(src, limits).map_err(FixError::Parse)?;
-    let baseline = Baseline {
-        comments: comment_bytes(src, &original)
-            .into_iter()
-            .map(<[u8]>::to_vec)
-            .collect(),
-        warnings: original.list_file.warnings.len(),
-    };
+    let baseline = Baseline::new(src, &original);
 
     let mut current = src.to_vec();
     let mut concrete = original;
@@ -145,9 +139,18 @@ pub fn apply_fixes(
 }
 
 /// Comments and syntax-warning count of the original input, which every pass must keep.
-struct Baseline {
-    comments: Vec<Vec<u8>>,
+pub(crate) struct Baseline<'a> {
+    comments: Vec<&'a [u8]>,
     warnings: usize,
+}
+
+impl<'a> Baseline<'a> {
+    pub(crate) fn new(src: &'a [u8], concrete: &ConcreteListFile) -> Self {
+        Self {
+            comments: comment_bytes(src, concrete),
+            warnings: concrete.list_file.warnings.len(),
+        }
+    }
 }
 
 /// Apply the edits of `selected` to `current` and verify the result against `baseline`.
@@ -155,14 +158,23 @@ fn apply_verified(
     current: &[u8],
     selected: &[&LintFix],
     limits: &LintLimits,
-    baseline: &Baseline,
+    baseline: &Baseline<'_>,
 ) -> Result<(Vec<u8>, ConcreteListFile), FixError> {
     let mut edits: Vec<TextEdit> = selected
         .iter()
         .flat_map(|fix| fix.edits.iter().cloned())
         .collect();
     wefti_base::sort::sort_by_key_dyn(&mut edits, |e| (e.range.start, e.range.end));
-    let next = apply_edits(current, &edits, limits.max_input_bytes)
+    apply_verified_edits(current, &edits, limits, baseline)
+}
+
+pub(crate) fn apply_verified_edits(
+    current: &[u8],
+    edits: &[TextEdit],
+    limits: &LintLimits,
+    baseline: &Baseline<'_>,
+) -> Result<(Vec<u8>, ConcreteListFile), FixError> {
+    let next = apply_edits(current, edits, limits.max_input_bytes)
         .map_err(|err| FixError::Budget(err.to_string()))?;
 
     let reparsed = parse(&next, limits)
@@ -173,12 +185,7 @@ fn apply_verified(
         ));
     }
     let comments = comment_bytes(&next, &reparsed);
-    if comments.len() != baseline.comments.len()
-        || comments
-            .iter()
-            .zip(&baseline.comments)
-            .any(|(new, old)| *new != old.as_slice())
-    {
+    if comments != baseline.comments {
         return Err(FixError::Verification(
             "fixed buffer does not keep every comment".into(),
         ));
@@ -192,7 +199,10 @@ fn finish(result: &mut FixResult, lint: LintResult) {
     result.scope_truncated = lint.scope_truncated;
 }
 
-fn parse(src: &[u8], limits: &LintLimits) -> Result<ConcreteListFile, wefti_syntax::ParseError> {
+pub(crate) fn parse(
+    src: &[u8],
+    limits: &LintLimits,
+) -> Result<ConcreteListFile, wefti_syntax::ParseError> {
     if src.len() > limits.max_input_bytes {
         return Err(wefti_syntax::ParseError {
             line: 1,
@@ -329,15 +339,9 @@ mod tests {
         }
     }
 
-    fn baseline(src: &[u8]) -> Baseline {
+    fn baseline(src: &[u8]) -> Baseline<'_> {
         let concrete = parse(src, &LintLimits::default()).expect("valid input");
-        Baseline {
-            comments: comment_bytes(src, &concrete)
-                .into_iter()
-                .map(<[u8]>::to_vec)
-                .collect(),
-            warnings: concrete.list_file.warnings.len(),
-        }
+        Baseline::new(src, &concrete)
     }
 
     #[test]

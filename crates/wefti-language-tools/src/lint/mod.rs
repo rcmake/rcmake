@@ -4,7 +4,7 @@
 #![forbid(unsafe_code)]
 
 mod directives;
-mod edits;
+pub(crate) mod edits;
 mod expr;
 pub mod fix;
 mod rules;

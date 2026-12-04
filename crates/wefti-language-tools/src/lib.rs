@@ -1,12 +1,14 @@
-//! Lossless formatter, static linter, and `.wefti.toml` configuration loader for CMake listfiles.
+//! Format, lint, and modernize CMake listfiles. Read configure and package explanations.
 
 #![forbid(unsafe_code)]
 
 pub mod config;
 pub mod discovery;
+pub mod explain;
 pub mod fmt;
 pub mod line_index;
 pub mod lint;
+pub mod modernize;
 pub mod rules_meta;
 
 pub use config::{
