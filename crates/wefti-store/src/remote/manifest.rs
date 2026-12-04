@@ -4,11 +4,11 @@
 
 #![forbid(unsafe_code)]
 
-use std::{io::ErrorKind, path::Path, time::Duration};
+use std::{collections::BTreeMap, io::ErrorKind, path::Path, time::Duration};
 
 use wefti_host::ReadRange;
 use wefti_json::{
-    FieldError, FromJson, ToJson, Value, array_bounded, deny_unknown, object, parse, req,
+    FieldError, FromJson, ToJson, Value, array_bounded, deny_unknown, object, opt, parse, req,
     req_value, write_compact,
 };
 
@@ -32,13 +32,24 @@ const INVALID_MANIFEST: RemoteError =
 pub enum CacheEntryKind {
     /// Compiler or platform probe.
     Probe,
+    /// Content-keyed configure evidence.
+    Configure,
     /// FetchContent archive cache entry.
     Fetch,
 }
 impl CacheEntryKind {
-    fn domain(self) -> Domain {
+    pub(super) fn object_path(self) -> Option<&'static str> {
+        match self {
+            Self::Probe => Some("probe/v1"),
+            Self::Configure => Some("configure/v1"),
+            Self::Fetch => None,
+        }
+    }
+
+    pub(super) fn domain(self) -> Domain {
         match self {
             Self::Probe => Domain::ProbeV1,
+            Self::Configure => Domain::ConfigureV1,
             Self::Fetch => Domain::FetchV1,
         }
     }
@@ -47,6 +58,7 @@ impl ToJson for CacheEntryKind {
     fn to_json(&self) -> Value {
         Value::string(match self {
             Self::Probe => "probe",
+            Self::Configure => "configure",
             Self::Fetch => "fetch",
         })
     }
@@ -55,6 +67,7 @@ impl FromJson for CacheEntryKind {
     fn from_json(value: &Value) -> Result<Self, FieldError> {
         match wefti_json::str(value)? {
             "probe" => Ok(Self::Probe),
+            "configure" => Ok(Self::Configure),
             "fetch" => Ok(Self::Fetch),
             other => Err(FieldError::invalid(format!(
                 "unknown cache entry kind '{other}'"
@@ -113,7 +126,10 @@ impl ManifestEntry {
         load_blob: impl FnMut(Digest, usize) -> Result<Option<Vec<u8>>, RemoteError>,
     ) -> Result<Option<Entry<T>>, RemoteError> {
         let entry = decode_entry(self.kind, self.key, encoded, Some(self))?;
-        if entry.trace.as_slice() != local_trace || !validate(&entry) {
+        if entry.trace.as_slice() != local_trace
+            || crate::verify_trace(store.host, &entry.trace) != crate::VerifyOutcome::Hit
+            || !validate(&entry)
+        {
             return Ok(None);
         }
         let mut remaining = PROBE_BLOB_BYTES;
@@ -125,6 +141,7 @@ impl ManifestEntry {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CacheManifest {
     entries: Vec<ManifestEntry>,
+    pub(super) tags: BTreeMap<Digest, Digest>,
 }
 impl CacheManifest {
     /// Parse bounded JSON. Reject other versions and duplicate keys.
@@ -134,7 +151,7 @@ impl CacheManifest {
         }
         let value = parse(json, &STORE_READ_OPTIONS).map_err(|_| INVALID_MANIFEST)?;
         let obj = object(&value).map_err(|_| INVALID_MANIFEST)?;
-        deny_unknown(obj, &["version", "entries"]).map_err(|_| INVALID_MANIFEST)?;
+        deny_unknown(obj, &["version", "entries", "tags"]).map_err(|_| INVALID_MANIFEST)?;
         let version: u32 = req(obj, "version").map_err(|_| INVALID_MANIFEST)?;
         let raw_entries = req_value(obj, "entries").map_err(|_| INVALID_MANIFEST)?;
         let mut entries: Vec<ManifestEntry> =
@@ -146,14 +163,29 @@ impl CacheManifest {
         {
             return Err(INVALID_MANIFEST);
         }
-        Ok(Self { entries })
+        let mut tags = BTreeMap::new();
+        if let Some(value) = opt::<Value>(obj, "tags").map_err(|_| INVALID_MANIFEST)? {
+            let pairs: Vec<[Digest; 2]> =
+                array_bounded(&value, MAX_MANIFEST_ENTRIES).map_err(|_| INVALID_MANIFEST)?;
+            for [key, tag] in pairs {
+                if tags.insert(key, tag).is_some() {
+                    return Err(INVALID_MANIFEST);
+                }
+            }
+        }
+        Ok(Self { entries, tags })
     }
     /// Encode deterministic JSON with a final line feed.
     pub fn to_json(&self) -> Result<Vec<u8>, RemoteError> {
-        let value = Value::object_from([
+        let mut fields = vec![
             ("version", SCHEMA_VERSION.to_json()),
             ("entries", self.entries().to_json()),
-        ]);
+        ];
+        if !self.tags.is_empty() {
+            let tags: Vec<_> = self.tags.iter().map(|(&key, &tag)| [key, tag]).collect();
+            fields.push(("tags", tags.to_json()));
+        }
+        let value = Value::object_from(fields);
         let mut json: Vec<u8> = write_compact(&value).into();
         json.push(b'\n');
         Ok(json)
@@ -219,7 +251,7 @@ pub fn export_blob(store: &Store<'_>, digest: Digest) -> Result<Option<Vec<u8>>,
     decode_blob(&bytes, digest, &mut blob_limit())?;
     Ok(Some(bytes))
 }
-fn sorted_blobs(mut blobs: Vec<Digest>) -> Vec<Digest> {
+pub(super) fn sorted_blobs(mut blobs: Vec<Digest>) -> Vec<Digest> {
     blobs.sort_unstable();
     blobs.dedup();
     blobs
@@ -267,7 +299,9 @@ pub(super) fn attach_blobs(
     remaining: &mut usize,
     mut load_blob: impl FnMut(Digest, usize) -> FrameResult,
 ) -> Result<bool, RemoteError> {
-    if store.config.mode == StoreMode::Off {
+    if store.writable() {
+        store.ensure_root().map_err(|_| LOCAL_STORE)?;
+    } else if !store.readable().map_err(|_| LOCAL_STORE)? {
         return Ok(false);
     }
     let mut local_remaining = PROBE_BLOB_BYTES;

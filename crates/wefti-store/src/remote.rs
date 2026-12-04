@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Portable cache manifests and an optional HTTP or S3 probe cache.
+//! Remote cache objects and packs over HTTP, S3, or GitHub Actions Cache v2.
 
 #![forbid(unsafe_code)]
 
@@ -19,14 +19,22 @@ use wefti_host::{
 };
 use wefti_json::FromJson;
 
-use crate::{Digest, Entry, InputStamp, NEXT_TEMP, StagingFile, Store, frame};
+use crate::{Digest, Entry, InputStamp, NEXT_TEMP, StagingFile, Store, VerifyOutcome, frame};
 
+mod gha;
 mod manifest;
+mod pack;
+mod trust;
+
+pub use gha::GhaCacheKey;
+pub use pack::{PackRestore, RemoteBackend, RemoteDiagnostic, RemoteTransportMode};
+pub use trust::{RemoteTrust, entry_tag, hmac_sha256, tags_equal};
 
 pub use manifest::{CacheEntryKind, CacheManifest, ManifestEntry, export_blob, export_entry};
 
-use manifest::{attach_blobs, valid_record};
+use manifest::{attach_blobs, sorted_blobs, valid_record};
 pub(crate) use manifest::{decode_blob, decode_entry, read_frame};
+use trust::signing_key;
 
 const PROBE_BLOB_BYTES: usize = 16 * 1024 * 1024;
 const SESSION_BLOB_BYTES: usize = 64 * 1024 * 1024;
@@ -35,7 +43,7 @@ const EXPORT_TIMEOUT_SETTING: &str = "WEFTI_CACHE_REMOTE_EXPORT_TIMEOUT";
 const FRAME_BYTES: usize = frame::ENTRY_LIMIT;
 type FrameResult = Result<Option<Vec<u8>>, RemoteError>;
 const RESPONSE_LIMIT: RemoteError =
-    RemoteError::Failure("The response exceeds the frame or blob budget.");
+    RemoteError::Failure("The remote response exceeds the size limit.");
 const LOCAL_STORE: RemoteError =
     RemoteError::Failure("Cannot access local cache data. Check WEFTI_CACHE_DIR.");
 const TIMEOUT: RemoteError = RemoteError::Failure("The remote request timed out.");
@@ -62,10 +70,15 @@ pub enum RemoteAuth {
     /// Sign requests to an S3 HTTPS endpoint. The value is the AWS region.
     S3(String),
 }
-/// Address and limits for an optional remote probe cache.
+/// Address and limits for an optional remote cache.
 #[derive(Clone)]
 pub struct RemoteCacheConfig {
     endpoint: String,
+    gha: bool,
+    /// Evidence required to accept a remote entry.
+    pub trust: RemoteTrust,
+    /// Transfer individual objects or one portable pack.
+    pub mode: RemoteTransportMode,
     /// Whether publication is enabled.
     pub access: RemoteAccess,
     /// Source of the optional credentials.
@@ -99,6 +112,9 @@ impl RemoteCacheConfig {
         }
         Ok(Self {
             endpoint: endpoint.trim_end_matches('/').into(),
+            gha: false,
+            trust: RemoteTrust::Pinned,
+            mode: RemoteTransportMode::Objects,
             access: RemoteAccess::ReadOnly,
             auth: RemoteAuth::Anonymous,
             curl_path: None,
@@ -107,10 +123,14 @@ impl RemoteCacheConfig {
             export_timeout: Duration::from_secs(300),
         })
     }
-    /// Read settings from the host. An unset or empty WEFTI_CACHE_REMOTE disables access.
-    /// Uploads require WEFTI_CACHE_REMOTE_WRITE=1 and WEFTI_CACHE_REMOTE_EXPORT_CAPTURED_OUTPUT=1.
-    /// Set WEFTI_CACHE_REMOTE_EXPORT_TIMEOUT to the export time limit in seconds.
+    /// Read remote settings. An explicit endpoint takes priority over GitHub Actions detection.
+    ///
+    /// Both offline switches disable all backends. Use [`Self::detection_notice`] to
+    /// report a runner that supplies only the retired GitHub Actions Cache v1 URL.
     pub fn from_host(host: &dyn Host) -> Result<Option<Self>, RemoteError> {
+        if offline(host) {
+            return Ok(None);
+        }
         let env = |key: &[u8]| host.env_get(key);
         let enabled = |key: &[u8]| env(key).is_some_and(|s| s == "1");
         let text = |key: &'static str| {
@@ -118,18 +138,51 @@ impl RemoteCacheConfig {
                 .and_then(|value| String::try_from(value).ok())
                 .ok_or(RemoteError::Setting(key))
         };
-        let Some(endpoint) = env(b"WEFTI_CACHE_REMOTE").filter(|s| !s.is_empty()) else {
+        let explicit = env(b"WEFTI_CACHE_REMOTE").filter(|s| !s.is_empty());
+        let gha = explicit.is_none() && gha::enabled(host);
+        let (endpoint, setting) = if gha {
+            (env(b"ACTIONS_RESULTS_URL"), "ACTIONS_RESULTS_URL")
+        } else {
+            (explicit, "WEFTI_CACHE_REMOTE")
+        };
+        let Some(endpoint) = endpoint else {
             return Ok(None);
         };
-        let url = std::str::from_utf8(&endpoint)
-            .map_err(|_| RemoteError::Setting("WEFTI_CACHE_REMOTE"))?;
+        let invalid = RemoteError::Setting(setting);
+        let url = std::str::from_utf8(&endpoint).map_err(|_| invalid)?;
         if !url.starts_with("https://") {
-            return Err(RemoteError::Setting("WEFTI_CACHE_REMOTE (HTTPS required)"));
+            return Err(invalid);
         }
-        let mut config = Self::new(url)?;
-        if enabled(b"WEFTI_CACHE_REMOTE_WRITE") {
+        let mut config = Self::new(url).map_err(|_| invalid)?;
+        config.gha = gha;
+        if gha {
+            gha::validate_results_url(url)?;
+            config.session_timeout = gha::RESTORE_TIMEOUT;
+            config.export_timeout = gha::SAVE_TIMEOUT;
+        }
+        if enabled(b"WEFTI_CACHE_REMOTE_WRITE") || (gha && gha::can_save(host)) {
             config.access = RemoteAccess::ReadWrite;
         }
+        config.trust = match env(b"WEFTI_CACHE_REMOTE_TRUST")
+            .as_ref()
+            .map(|value| value.as_slice())
+        {
+            None if gha => RemoteTrust::Scoped,
+            None | Some(b"pinned") => RemoteTrust::Pinned,
+            Some(b"scoped") if gha => RemoteTrust::Scoped,
+            Some(b"signed") if signing_key(host).is_some() => RemoteTrust::Signed,
+            Some(b"signed") => RemoteTrust::Pinned,
+            _ => return Err(RemoteError::Setting("WEFTI_CACHE_REMOTE_TRUST")),
+        };
+        config.mode = match env(b"WEFTI_CACHE_REMOTE_MODE")
+            .as_ref()
+            .map(|value| value.as_slice())
+        {
+            None if gha => RemoteTransportMode::Pack,
+            None | Some(b"objects") if !gha => RemoteTransportMode::Objects,
+            Some(b"pack") => RemoteTransportMode::Pack,
+            _ => return Err(RemoteError::Setting("WEFTI_CACHE_REMOTE_MODE")),
+        };
         if env(EXPORT_TIMEOUT_SETTING.as_bytes()).is_some() {
             const INVALID_TIMEOUT: RemoteError = RemoteError::Setting(EXPORT_TIMEOUT_SETTING);
             let seconds = text(EXPORT_TIMEOUT_SETTING)?
@@ -140,8 +193,12 @@ impl RemoteCacheConfig {
                 return Err(INVALID_TIMEOUT);
             }
         }
-        config.export_captured_output = enabled(b"WEFTI_CACHE_REMOTE_EXPORT_CAPTURED_OUTPUT");
+        config.export_captured_output =
+            gha || enabled(b"WEFTI_CACHE_REMOTE_EXPORT_CAPTURED_OUTPUT");
         config.curl_path = env(b"WEFTI_CACHE_REMOTE_CURL").map(|s| path::to_native(&s));
+        if gha {
+            return Ok(Some(config));
+        }
         config.auth = match env(b"WEFTI_CACHE_REMOTE_AUTH")
             .unwrap_or_default()
             .as_slice()
@@ -153,6 +210,39 @@ impl RemoteCacheConfig {
             _ => return Err(RemoteError::Setting("WEFTI_CACHE_REMOTE_AUTH")),
         };
         Ok(Some(config))
+    }
+
+    /// Return a fixed notice when the runner supplies only the retired Cache v1 URL.
+    pub fn detection_notice(host: &dyn Host) -> Option<&'static str> {
+        (!offline(host)
+            && !gha::disabled(host)
+            && !has_env(host, b"WEFTI_CACHE_REMOTE")
+            && !has_env(host, b"ACTIONS_RESULTS_URL")
+            && has_env(host, b"ACTIONS_CACHE_URL"))
+        .then_some("GitHub Actions Cache v1 is retired. Set ACTIONS_RESULTS_URL and ACTIONS_RUNTIME_TOKEN to use Cache v2.")
+    }
+
+    /// Return the configured backend, endpoint host, trust level, and transport.
+    pub fn diagnostic(&self) -> RemoteDiagnostic {
+        let backend = if self.gha {
+            RemoteBackend::GitHubActions
+        } else if matches!(self.auth, RemoteAuth::S3(_)) {
+            RemoteBackend::S3
+        } else {
+            RemoteBackend::Http
+        };
+        let authority = self
+            .endpoint
+            .split_once("://")
+            .map(|(_, rest)| rest)
+            .and_then(|rest| rest.split('/').next())
+            .unwrap_or_default();
+        RemoteDiagnostic {
+            backend,
+            trust: self.trust,
+            mode: self.mode,
+            endpoint_host: authority.into(),
+        }
     }
 }
 
@@ -170,6 +260,16 @@ pub fn local_probe_pin<T: FromJson>(
     }
     Ok(Some((pin, entry)))
 }
+fn has_env(host: &dyn Host, key: &[u8]) -> bool {
+    host.env_get(key).is_some_and(|value| !value.is_empty())
+}
+
+fn offline(host: &dyn Host) -> bool {
+    [b"WEFTI_OFFLINE".as_slice(), b"WEFTI_FETCH_OFFLINE"]
+        .iter()
+        .any(|key| host.env_get(key).is_some_and(|value| value == "1"))
+}
+
 fn resolve(
     host: &dyn Host,
     path: Option<&Path>,
@@ -216,6 +316,7 @@ pub struct RemoteStoreClient<'a> {
     host: &'a dyn Host,
     config: RemoteCacheConfig,
     curl: PathBuf,
+    signing_key: Option<BString>,
     read_time_left: Duration,
     export_time_left: Duration,
     blob_bytes: usize,
@@ -224,7 +325,16 @@ pub struct RemoteStoreClient<'a> {
 }
 impl<'a> RemoteStoreClient<'a> {
     /// Create a client with bounded process capture and verify its HTTPS and curl settings.
-    pub fn new(host: &'a dyn Host, config: RemoteCacheConfig) -> Result<Self, RemoteError> {
+    pub fn new(host: &'a dyn Host, mut config: RemoteCacheConfig) -> Result<Self, RemoteError> {
+        if config.trust == RemoteTrust::Scoped && !config.gha {
+            return Err(RemoteError::Setting("WEFTI_CACHE_REMOTE_TRUST"));
+        }
+        let signing_key = (config.trust == RemoteTrust::Signed)
+            .then(|| signing_key(host))
+            .flatten();
+        if config.trust == RemoteTrust::Signed && signing_key.is_none() {
+            config.trust = RemoteTrust::Pinned;
+        }
         let host_path = config
             .endpoint
             .split_once("://")
@@ -254,6 +364,7 @@ impl<'a> RemoteStoreClient<'a> {
         Ok(Self {
             host,
             curl,
+            signing_key,
             read_time_left: config.session_timeout,
             export_time_left: config.export_timeout,
             config,
@@ -272,9 +383,8 @@ impl<'a> RemoteStoreClient<'a> {
             format!("WEFTI_CACHE_REMOTE disabled. {reason} Configure will use local probes.")
         })
     }
-    /// Read a probe pinned by a trusted manifest. An absent pin is a miss without I/O.
-    /// Supply the verified local trace and check the payload and artifacts in `validate`.
-    /// A read-only or verify store can reuse entries with local blobs.
+    /// Read a probe. In pinned mode, supply its trusted pin and locally verified trace.
+    /// In every mode, check the domain-specific payload and artifacts in `validate`.
     pub fn get_probe<T: FromJson>(
         &mut self,
         store: &Store<'_>,
@@ -283,36 +393,104 @@ impl<'a> RemoteStoreClient<'a> {
         local_trace: &[InputStamp],
         validate: impl FnOnce(&Entry<T>) -> bool,
     ) -> Result<Option<Entry<T>>, RemoteError> {
-        let Some(pin) =
-            pin.filter(|pin| pin.identity() == (CacheEntryKind::Probe, key) && valid_record(pin))
-        else {
+        let pinned = self.config.trust == RemoteTrust::Pinned;
+        self.fetch_entry(store, CacheEntryKind::Probe, key, pin, |entry| {
+            (!pinned || entry.trace == local_trace) && validate(entry)
+        })
+    }
+
+    /// Read a probe or content-keyed configure entry from the object backend.
+    ///
+    /// Pinned mode requires an identical local frame. A hit always requires a fresh
+    /// local trace check and acceptance by the domain-specific `validate` callback.
+    pub fn get_entry<T: FromJson>(
+        &mut self,
+        store: &Store<'_>,
+        kind: CacheEntryKind,
+        key: Digest,
+        validate: impl FnOnce(&Entry<T>) -> bool,
+    ) -> Result<Option<Entry<T>>, RemoteError> {
+        if !self.objects_enabled(kind) {
+            return Ok(None);
+        }
+        let pin = if self.config.trust == RemoteTrust::Pinned {
+            if !store.readable().map_err(|_| LOCAL_STORE)? {
+                return Ok(None);
+            }
+            export_entry(store, kind, key)?.map(|(pin, _)| pin)
+        } else {
+            None
+        };
+        self.fetch_entry(store, kind, key, pin.as_ref(), validate)
+    }
+
+    fn objects_enabled(&self, kind: CacheEntryKind) -> bool {
+        self.config.mode == RemoteTransportMode::Objects && kind.object_path().is_some()
+    }
+
+    fn fetch_entry<T: FromJson>(
+        &mut self,
+        store: &Store<'_>,
+        kind: CacheEntryKind,
+        key: Digest,
+        pin: Option<&ManifestEntry>,
+        validate: impl FnOnce(&Entry<T>) -> bool,
+    ) -> Result<Option<Entry<T>>, RemoteError> {
+        let Some(prefix) = kind.object_path().filter(|_| self.objects_enabled(kind)) else {
             return Ok(None);
         };
-        if !store.readable().unwrap_or(false) {
+        let pin = pin.filter(|pin| pin.identity() == (kind, key) && valid_record(pin));
+        if (self.config.trust == RemoteTrust::Pinned && pin.is_none())
+            || !(store.readable().map_err(|_| LOCAL_STORE)? || store.writable())
+        {
             return Ok(None);
         }
         self.attempt(false, |client, deadline| {
             let Some(encoded) = client.request(
-                &format!("probe/v1/{key}.entry"),
-                None,
+                &format!("{prefix}/{key}.entry"),
+                Method::Get,
                 frame::disk_limit(FRAME_BYTES) as usize,
                 deadline,
             )?
             else {
                 return Ok(None);
             };
-            let entry = decode_entry(pin.kind, pin.key, &encoded, Some(pin))?;
-            if entry.trace.as_slice() != local_trace || !validate(&entry) {
+            let entry: Entry<T> = decode_entry(kind, key, &encoded, pin)?;
+            let manifest = ManifestEntry {
+                kind,
+                key,
+                frame_sha256: Digest::hash(&encoded),
+                blobs: sorted_blobs(entry.blobs.clone()),
+            };
+            if let Some(secret) = &client.signing_key {
+                let Some(bytes) = client.request(
+                    &signature_path(prefix, &manifest),
+                    Method::Get,
+                    32,
+                    deadline,
+                )?
+                else {
+                    return Ok(None);
+                };
+                let expected = entry_tag(secret, key, manifest.frame_sha256, &entry.trace);
+                if !<&[u8; 32]>::try_from(bytes.as_slice())
+                    .is_ok_and(|tag| tags_equal(tag, expected.as_bytes()))
+                {
+                    return Err(INVALID_TAG);
+                }
+            }
+            if crate::verify_trace(store.host, &entry.trace) != VerifyOutcome::Hit
+                || !validate(&entry)
+            {
                 return Ok(None);
             }
             let budget = client.blob_bytes.min(PROBE_BLOB_BYTES);
             let mut remaining = budget;
-            let ready = attach_blobs(store, pin, &encoded, &mut remaining, |digest, cap| {
-                let limit = frame::disk_limit(cap) as usize;
+            let ready = attach_blobs(store, &manifest, &encoded, &mut remaining, |digest, cap| {
                 client.request(
                     &format!("blobs/sha256/{digest}.blob"),
-                    None,
-                    limit,
+                    Method::Get,
+                    frame::disk_limit(cap) as usize,
                     deadline,
                 )
             });
@@ -320,45 +498,77 @@ impl<'a> RemoteStoreClient<'a> {
             Ok(ready?.then_some(entry))
         })
     }
-    /// Publish a local probe and its blobs. Call from an export job outside configure.
-    /// The remote access mode, local write mode, and capture export setting must all permit writes.
+
+    /// Publish a local probe and its blobs when both remote write settings permit it.
     pub fn put_probe(&mut self, store: &Store<'_>, key: Digest) -> Result<bool, RemoteError> {
-        if !self.config.export_captured_output
-            || self.config.access == RemoteAccess::ReadOnly
-            || !store.writable()
-        {
+        self.put_entry(store, CacheEntryKind::Probe, key)
+    }
+
+    /// Publish a local probe or content-keyed configure entry and its blobs.
+    ///
+    /// The caller selects portable configure results. Both remote write settings
+    /// must permit publication. An entry with a stale trace is skipped.
+    pub fn put_entry(
+        &mut self,
+        store: &Store<'_>,
+        kind: CacheEntryKind,
+        key: Digest,
+    ) -> Result<bool, RemoteError> {
+        let Some(prefix) = kind.object_path().filter(|_| self.objects_enabled(kind)) else {
+            return Ok(false);
+        };
+        if !self.can_write() || !store.writable() || !store.readable().map_err(|_| LOCAL_STORE)? {
             return Ok(false);
         }
         self.attempt(true, |client, deadline| {
-            let Some((pin, encoded)) =
-                export_entry(store, CacheEntryKind::Probe, key).map_err(|_| LOCAL_STORE)?
+            let Some((pin, encoded)) = export_entry(store, kind, key).map_err(|_| LOCAL_STORE)?
             else {
                 return Ok(None);
             };
+            let entry = decode_entry::<wefti_json::Value>(kind, key, &encoded, Some(&pin))?;
+            if crate::verify_trace(store.host, &entry.trace) != VerifyOutcome::Hit {
+                return Ok(None);
+            }
             let mut remaining = PROBE_BLOB_BYTES;
-            for digest in pin.blobs {
+            for &digest in &pin.blobs {
                 let Some(blob) = read_frame(store, &store.blob_path(digest), remaining)? else {
                     return Ok(None);
                 };
                 decode_blob(&blob, digest, &mut remaining).map_err(|_| LOCAL_STORE)?;
-                client.upload(
+                client.upload_object(
                     store,
                     &format!("blobs/sha256/{digest}.blob"),
                     &blob,
                     deadline,
                 )?;
             }
-            client.upload(store, &format!("probe/v1/{key}.entry"), &encoded, deadline)?;
+            if let Some(secret) = &client.signing_key {
+                let tag = entry_tag(secret, key, pin.frame_sha256, &entry.trace);
+                client.upload_object(
+                    store,
+                    &signature_path(prefix, &pin),
+                    tag.as_bytes(),
+                    deadline,
+                )?;
+            }
+            client.upload_object(store, &format!("{prefix}/{key}.entry"), &encoded, deadline)?;
             Ok(Some(()))
         })
         .map(|result| result.is_some())
     }
+
+    fn can_write(&self) -> bool {
+        self.config.export_captured_output
+            && self.config.access == RemoteAccess::ReadWrite
+            && (!self.config.gha || gha::can_save(self.host))
+    }
+
     fn attempt<T>(
         &mut self,
         export: bool,
         operation: impl FnOnce(&mut Self, Duration) -> Result<Option<T>, RemoteError>,
     ) -> Result<Option<T>, RemoteError> {
-        if self.circuit_is_open() {
+        if self.circuit_is_open() || self.disabled() {
             return Ok(None);
         }
         let start = self.host.monotonic();
@@ -394,47 +604,98 @@ impl<'a> RemoteStoreClient<'a> {
         }
         result
     }
-    fn upload(
+    fn disabled(&self) -> bool {
+        offline(self.host) || (self.config.gha && gha::disabled(self.host))
+    }
+
+    fn upload_object(
         &self,
         store: &Store<'_>,
         suffix: &str,
         bytes: &[u8],
         deadline: Duration,
     ) -> Result<(), RemoteError> {
+        let timeout = Duration::from_secs(1 + bytes.len().div_ceil(128 * 1024) as u64);
+        self.with_upload(store, bytes, |method| {
+            self.request(
+                suffix,
+                method,
+                FRAME_BYTES,
+                deadline.min(self.host.monotonic() + timeout),
+            )
+            .map(|_| ())
+        })
+    }
+
+    fn with_upload<T>(
+        &self,
+        store: &Store<'_>,
+        bytes: &[u8],
+        send: impl FnOnce(Method<'_>) -> Result<T, RemoteError>,
+    ) -> Result<T, RemoteError> {
+        store.ensure_root().map_err(|_| LOCAL_STORE)?;
         let scratch = store.config.root.join("tmp");
         store.ensure_dir(&scratch).map_err(|_| LOCAL_STORE)?;
         let path = temporary_path(self.host, &scratch);
         let _cleanup = stage(self.host, &path, bytes).map_err(|_| LOCAL_STORE)?;
-        self.request(suffix, Some((&path, bytes.len())), FRAME_BYTES, deadline)
-            .map(|_| ())
+        send(Method::Put(&path))
     }
+
     fn request(
         &self,
         suffix: &str,
-        upload: Option<(&Path, usize)>,
+        method: Method<'_>,
         limit: usize,
         deadline: Duration,
     ) -> FrameResult {
         let config = &self.config;
-        // Allow one second of overhead plus time to upload at 128 KiB/s.
-        let timeout = upload.map_or(Duration::from_secs(1), |(_, size)| {
-            Duration::from_secs(1 + size.div_ceil(128 * 1024) as u64)
-        });
-        let time = deadline.saturating_sub(self.host.monotonic()).min(timeout);
+        let mut args = Vec::new();
+        let input = credentials(self.host, &config.auth, &mut args)?;
+        let url = format!("{}/{suffix}", config.endpoint);
+        let timeout =
+            if matches!(method, Method::Get) && config.mode == RemoteTransportMode::Objects {
+                deadline.min(self.host.monotonic() + Duration::from_secs(1))
+            } else {
+                deadline
+            };
+        self.transfer(&url, method, limit, timeout, input, args)
+    }
+
+    fn transfer(
+        &self,
+        url: &str,
+        method: Method<'_>,
+        limit: usize,
+        deadline: Duration,
+        mut input: CurlConfig,
+        options: Vec<BString>,
+    ) -> FrameResult {
+        let time = deadline.saturating_sub(self.host.monotonic());
         if time.is_zero() {
             return Err(BUDGET);
         }
-        let mut args = parse_curl_flags(time, limit, upload.is_some());
-        if let Some((path, _)) = upload {
-            args.extend(["--upload-file".into(), path::from_native(path)]);
+        let connect_timeout =
+            if self.config.mode == RemoteTransportMode::Pack || matches!(method, Method::Put(_)) {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_millis(300)
+            };
+        let mut args = curl_flags(time, connect_timeout, url.starts_with("https://"));
+        if matches!(method, Method::Head) {
+            // A HEAD response can declare a large object size and carry no body.
+            args.push("--head".into());
+        } else {
+            args.extend(["--max-filesize".into(), limit.to_string().into()]);
         }
-        // The URL and all credentials go to curl on standard input, never on the argument
-        // list or in a file.
-        let url = format!("{}/{suffix}", config.endpoint);
-        let mut input = credentials(self.host, &config.auth, &mut args)?;
+        match method {
+            Method::Get | Method::Head => {}
+            Method::Put(path) => args.extend(["--upload-file".into(), path::from_native(path)]),
+            Method::Post(body) => args.extend(["--data-binary".into(), BString::from(body)]),
+        }
+        args.extend(options);
         input
             .push(CurlOption::Url, &[url.as_bytes()])
-            .map_err(|_| RemoteError::Setting("WEFTI_CACHE_REMOTE"))?;
+            .map_err(|_| RemoteError::Failure("The cache URL is invalid."))?;
         args.extend(["--config".into(), "-".into()]);
         let stdin = Input::Bytes(input.into_bytes());
         let env = "SystemRoot HTTPS_PROXY https_proxy HTTP_PROXY http_proxy NO_PROXY no_proxy SSL_CERT_FILE CURL_CA_BUNDLE"
@@ -470,7 +731,7 @@ impl<'a> RemoteStoreClient<'a> {
                 _ => RemoteError::Failure("The host could not run curl or capture its response."),
             })?;
         match result.results.as_slice() {
-            [ProcessResult::Exited(0)] => response(result.stdout, limit, upload.is_some()),
+            [ProcessResult::Exited(0)] => response(result.stdout, limit, method),
             [ProcessResult::TimedOut | ProcessResult::Exited(28)] => Err(TIMEOUT),
             [ProcessResult::Exited(63)] => Err(RESPONSE_LIMIT),
             [ProcessResult::SpawnFailed(_)] => Err(RemoteError::Setting("WEFTI_CACHE_REMOTE_CURL")),
@@ -490,7 +751,21 @@ impl<'a> RemoteStoreClient<'a> {
         }
     }
 }
-fn response(mut bytes: Vec<u8>, limit: usize, upload: bool) -> FrameResult {
+#[derive(Clone, Copy)]
+enum Method<'a> {
+    Get,
+    Head,
+    Put(&'a Path),
+    Post(&'a [u8]),
+}
+
+const INVALID_TAG: RemoteError = RemoteError::Failure("Remote entry authentication failed.");
+
+fn signature_path(prefix: &str, entry: &ManifestEntry) -> String {
+    format!("{prefix}/{}-{}.hmac", entry.key, entry.frame_sha256)
+}
+
+fn response(mut bytes: Vec<u8>, limit: usize, method: Method<'_>) -> FrameResult {
     let error = RemoteError::Failure("Curl returned no valid HTTP status.");
     let tail = bytes.len().checked_sub(3).ok_or(error)?;
     let status = bytes
@@ -502,28 +777,24 @@ fn response(mut bytes: Vec<u8>, limit: usize, upload: bool) -> FrameResult {
         return Err(RESPONSE_LIMIT);
     }
     bytes.truncate(tail);
-    match (upload, status) {
-        (false, 200) | (true, 200..=299) => Ok(Some(bytes)),
-        (false, 404) => Ok(None),
+    match (method, status) {
+        (Method::Get, 200) | (Method::Head | Method::Put(_) | Method::Post(_), 200..=299) => {
+            Ok(Some(bytes))
+        }
+        (Method::Get | Method::Head, 404) => Ok(None),
         (_, 100..=599) => Err(RemoteError::HttpStatus(status)),
         _ => Err(error),
     }
 }
-fn parse_curl_flags(time: Duration, limit: usize, upload: bool) -> Vec<BString> {
+fn curl_flags(time: Duration, connect_timeout: Duration, https: bool) -> Vec<BString> {
     let duration = |time: Duration| format!("{:.6}", time.as_secs_f64().max(0.001));
-    let protocol = if upload { "=https" } else { "=http,https" };
+    let protocol = if https { "=https" } else { "=http,https" };
     let flags = "--disable --globoff --silent --write-out %{http_code} --proto";
     let mut args: Vec<_> = flags.split_ascii_whitespace().map(BString::from).collect();
     args.push(protocol.into());
-    let connect_timeout = if upload {
-        Duration::from_secs(5)
-    } else {
-        Duration::from_millis(300)
-    };
     for (flag, value) in [
         ("--connect-timeout", duration(time.min(connect_timeout))),
         ("--max-time", duration(time)),
-        ("--max-filesize", limit.to_string()),
     ] {
         args.extend([BString::from(flag), value.into()]);
     }
@@ -552,14 +823,8 @@ fn temporary_path(host: &dyn Host, dir: &Path) -> PathBuf {
     let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     dir.join(format!("remote-{pid}-{}-{}-{serial}", now.secs, now.nanos))
 }
-/// Build the curl config for the credentials of `auth`. A header value with CR or LF is
-/// refused.
-fn credentials(
-    host: &dyn Host,
-    auth: &RemoteAuth,
-    args: &mut Vec<BString>,
-) -> Result<CurlConfig, RemoteError> {
-    let secret = |key: &'static str| match host.env_get(key.as_bytes()) {
+fn secret(host: &dyn Host, key: &'static str) -> Result<BString, RemoteError> {
+    match host.env_get(key.as_bytes()) {
         Some(value)
             if !value.is_empty()
                 && value.len() <= MAX_AUTH_BYTES
@@ -568,12 +833,21 @@ fn credentials(
             Ok(value)
         }
         _ => Err(RemoteError::Setting(key)),
-    };
+    }
+}
+
+/// Build the curl config for the credentials of `auth`. A header value with CR or LF is
+/// refused.
+fn credentials(
+    host: &dyn Host,
+    auth: &RemoteAuth,
+    args: &mut Vec<BString>,
+) -> Result<CurlConfig, RemoteError> {
     let mut config = CurlConfig::default();
     match auth {
         RemoteAuth::Anonymous => {}
         RemoteAuth::Bearer | RemoteAuth::Header(_) => {
-            let token = secret("WEFTI_CACHE_REMOTE_TOKEN")?;
+            let token = secret(host, "WEFTI_CACHE_REMOTE_TOKEN")?;
             let name = match auth {
                 RemoteAuth::Header(name) if valid_header(name) => name.as_bytes(),
                 RemoteAuth::Header(_) => {
@@ -599,8 +873,8 @@ fn credentials(
             {
                 return Err(RemoteError::Setting("AWS_REGION"));
             }
-            let access = secret("AWS_ACCESS_KEY_ID")?;
-            let password = secret("AWS_SECRET_ACCESS_KEY")?;
+            let access = secret(host, "AWS_ACCESS_KEY_ID")?;
+            let password = secret(host, "AWS_SECRET_ACCESS_KEY")?;
             if access.contains(&b':') {
                 return Err(RemoteError::Setting("AWS_ACCESS_KEY_ID"));
             }
@@ -611,7 +885,7 @@ fn credentials(
                 .env_get(b"AWS_SESSION_TOKEN")
                 .is_some_and(|value| !value.is_empty())
             {
-                let token = secret("AWS_SESSION_TOKEN")?;
+                let token = secret(host, "AWS_SESSION_TOKEN")?;
                 config
                     .push_header(&[b"x-amz-security-token: ".as_slice(), &token].concat())
                     .map_err(|_| RemoteError::Setting("AWS_SESSION_TOKEN"))?;
@@ -669,13 +943,15 @@ fn remote_requests_send_the_url_and_credentials_on_standard_input()
             Some(Path::new(if cfg!(windows) { "C:/" } else { "/" }).join("bin/curl"));
         let client = RemoteStoreClient::new(&host, config)?;
         let deadline = host.monotonic() + Duration::from_secs(1);
-        let _ = client.request("probe/v1/key.entry", None, 1024, deadline);
-        let requests = requests.lock().unwrap();
+        let _ = client.request("probe/v1/key.entry", Method::Get, 1024, deadline);
+        let requests = requests
+            .lock()
+            .map_err(|_| "Request recorder is unavailable.")?;
         let [request] = requests.as_slice() else {
-            panic!("Expected one curl run.");
+            return Err("Expected one curl run.".into());
         };
         let [command] = request.pipeline.as_slice() else {
-            panic!("Expected one command.");
+            return Err("Expected one command.".into());
         };
         assert_eq!(
             command.args.first().map(AsRef::as_ref),
@@ -695,7 +971,7 @@ fn remote_requests_send_the_url_and_credentials_on_standard_input()
             );
         }
         let Input::Bytes(stdin) = &request.stdin else {
-            panic!("Expected the config on standard input.");
+            return Err("Expected the config on standard input.".into());
         };
         let stdin = String::from_utf8_lossy(stdin);
         assert!(
@@ -756,3 +1032,6 @@ fn local_errors_charge_the_active_budget() -> Result<(), Box<dyn std::error::Err
     assert!(client.take_diagnostic().is_none());
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
