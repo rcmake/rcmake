@@ -37,12 +37,14 @@
 
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use wefti_base::BString;
 use wefti_eval::Cx;
 use wefti_host::{
-    FileKind, Follow, Host, HostResult, Input, Output, ProcessResult, ReadRange, RunOutput,
-    RunRequest, WriteMode, path,
+    CommandSpec, FileKind, Follow, Host, HostResult, Input, Output, ProcessResult, ReadRange,
+    RunOutput, RunRequest, WriteMode, path,
 };
 use wefti_json::Value;
 use wefti_store::{Digest, InputStamp, Trace, directory_digest};
@@ -109,17 +111,392 @@ struct Plan {
 /// that the caller runs it in its usual way. Otherwise replay a recorded
 /// compile, or run the compile and record it.
 pub(crate) fn run(cx: &Cx<'_>, request: &RunRequest) -> Option<HostResult<RunOutput>> {
-    let facts = crosstree::for_cx(cx)?;
-    let plan = Plan::admit(cx, &facts, request)?;
     let host = cx.host();
-    if let Some(output) = plan.replay(host, &facts) {
+    let facts = crosstree::for_cx(cx);
+    let plan = facts
+        .as_ref()
+        .and_then(|facts| Plan::admit(cx, facts, request).map(|plan| (plan, facts)));
+    if let Some((plan, facts)) = &plan
+        && let Some(output) = plan.replay(host, facts)
+    {
         return Some(Ok(output));
     }
-    let output = host.run(request, &mut |_, _| {});
-    if let Ok(result) = &output {
-        plan.record(host, &facts, result);
+    let predicted = if let Some(ready) = cx.session_data::<ReadyCompilerId>()
+        && let Ok(mut result) = ready.0.lock()
+        && let Some(identified) = result.as_ref()
+        && identified.request == *request
+        && from_bundled_module(cx)
+    {
+        result.take()?.apply(host, request)
+    } else {
+        None
+    };
+    let output = match predicted {
+        Some(output) => Ok(output),
+        None if plan.is_some() => host.run(request, &mut |_, _| {}),
+        None => return None,
+    };
+    if let (Ok(result), Some((plan, facts))) = (&output, plan) {
+        plan.record(host, facts, result);
     }
     Some(output)
+}
+
+#[derive(Default)]
+struct ReadyCompilerId(Mutex<Option<Identified>>);
+
+/// Discard a prediction after the module finishes or chooses another invocation.
+pub(super) fn clear_prediction(cx: &mut Cx<'_>) {
+    if let Some(ready) = cx.session_data_mut_or_init::<ReadyCompilerId>()
+        && let Ok(slot) = ready.0.get_mut()
+    {
+        *slot = None;
+    }
+}
+
+/// A compiler-ID job that must release its directory before foreground use.
+pub(super) struct PendingId(Option<mpsc::Receiver<Option<Identified>>>);
+
+impl PendingId {
+    /// Make its result available to the bundled module in this language's turn.
+    pub(super) fn collect(&mut self, cx: &mut Cx<'_>) {
+        let Some(receiver) = self.0.take() else {
+            return;
+        };
+        let Some(result) = receiver.recv().ok().flatten() else {
+            return;
+        };
+        if let Some(ready) = cx.session_data_mut_or_init::<ReadyCompilerId>()
+            && let Ok(slot) = ready.0.get_mut()
+        {
+            *slot = Some(result);
+        }
+    }
+}
+
+impl Drop for PendingId {
+    fn drop(&mut self) {
+        if let Some(receiver) = self.0.take() {
+            let _ = receiver.recv();
+        }
+    }
+}
+
+/// Start the default C++ identification compile while the C module runs.
+pub(super) fn prelaunch_cxx(cx: &Cx<'_>, platform: &Path, export_c: bool) -> Option<PendingId> {
+    if cx.host().system().sysname != b"Darwin"
+        || cx.var_is_on(b"CMAKE_CROSSCOMPILING")
+        || cx.observes_commands()
+        || [
+            b"CMAKE_TOOLCHAIN_FILE".as_slice(),
+            b"CMAKE_MODULE_PATH",
+            b"CMAKE_C_COMPILER_ID_RUN",
+            b"CMAKE_CXX_COMPILER_ID_RUN",
+            b"CMAKE_CXX_COMPILER_ARG1",
+            b"CMAKE_CXX_COMPILER_ID_FLAGS_ALWAYS",
+            b"CMAKE_CXX_COMPILER_TARGET",
+            b"CMAKE_CXX_FLAGS",
+            b"CMAKE_CXX_FLAGS_INIT",
+            b"CMAKE_GENERATOR_CXX",
+        ]
+        .iter()
+        .any(|name| !cx.var_or_empty(name).is_empty())
+        || [
+            b"execute_process".as_slice(),
+            b"file",
+            b"include",
+            b"find_file",
+            b"string",
+            b"cmake_parse_arguments",
+        ]
+        .iter()
+        .any(|name| cx.user_command_kind(name).is_some())
+    {
+        return None;
+    }
+    let runtime = cx.session_data::<Arc<super::try_compile::active::ProbeRuntime>>()?;
+    let memo = Arc::clone(runtime.trace_memo());
+    let host = cx.host();
+    let mut env: std::collections::BTreeMap<_, _> = host.env_all().into_iter().collect();
+    if env.iter().any(|(key, value)| {
+        !value.is_empty()
+            && (REFUSED_ENVIRONMENT.contains(&key.as_slice())
+                || key.starts_with(b"DYLD_")
+                || key.starts_with(b"LD_")
+                || key == b"CXXFLAGS")
+    }) {
+        return None;
+    }
+    let program =
+        predicted_apple_compiler(cx, &env, b"CMAKE_CXX_COMPILER", b"CXX", "/usr/bin/c++")?;
+    let c = predicted_apple_compiler(cx, &env, b"CMAKE_C_COMPILER", b"CC", "/usr/bin/cc")?;
+    if export_c {
+        env.insert("CC".into(), c);
+    }
+    let cwd = platform.join("CompilerIdCXX");
+    let build = host.canonicalize(runtime.build_dir()).ok()?;
+    if !host
+        .canonicalize(platform)
+        .is_ok_and(|path| path.starts_with(build))
+    {
+        return None;
+    }
+    let request = RunRequest {
+        pipeline: vec![CommandSpec {
+            program,
+            args: vec!["CMakeCXXCompilerId.cpp".into()],
+        }],
+        cwd,
+        env: env.into_iter().collect(),
+        stdin: Input::Inherit,
+        stdout: Output::Capture,
+        stderr: Output::SharedWithStdout,
+        timeout: None,
+        tee: false,
+        default_error_mode: false,
+    };
+    let developer = selected_developer_dir(host, &request.env)?;
+    let developer = host.canonicalize(&developer).ok()?;
+    if ![Path::new(XCODE_DEVELOPER), Path::new(CLT_DEVELOPER)].contains(&developer.as_path())
+        || !super::platform_queries::sdk_is_standard(host, &request)
+    {
+        return None;
+    }
+    let (host, queue) = runtime.compiler_id_queue(cx)?;
+    let root = cx.cmake_root().to_owned();
+    let cache = runtime.crosstree().map(|facts| {
+        let source = path::to_native(&cx.var_or_empty(b"CMAKE_SOURCE_DIR"));
+        (facts, runtime.build_dir().to_owned(), source)
+    });
+    let (sender, receiver) = mpsc::sync_channel(1);
+    queue
+        .submit_compiler_id(move || {
+            let result = Identified::run(host, memo, &root, request, cache.as_ref());
+            let _ = sender.send(result);
+        })
+        .then_some(PendingId(Some(receiver)))
+}
+
+fn predicted_apple_compiler(
+    cx: &Cx<'_>,
+    env: &std::collections::BTreeMap<BString, BString>,
+    variable: &[u8],
+    environment: &[u8],
+    default: &str,
+) -> Option<BString> {
+    let configured = cx.var_or_empty(variable);
+    let value = if !wefti_base::truth::is_off(&configured) {
+        configured
+    } else if let Some(value) = env.get(environment).filter(|value| !value.is_empty()) {
+        value.clone()
+    } else {
+        let name = Path::new(default).file_name()?;
+        let path = env.get(b"PATH".as_slice())?;
+        let mut found_default = false;
+        for directory in path.split(|&byte| byte == b':') {
+            let directory = path::to_native(directory);
+            if !directory.is_absolute() {
+                return None;
+            }
+            let found = directory.join(name);
+            match cx.host().metadata(&found, Follow::No) {
+                Ok(_) if found == Path::new(default) => {
+                    found_default = true;
+                    break;
+                }
+                Ok(_) => return None,
+                Err(error) if error.kind == ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+        if !found_default {
+            return None;
+        }
+        default.into()
+    };
+    let program = path::to_native(&value);
+    let canonical = cx.host().canonicalize(&program).ok()?;
+    admitted_compiler(&program, &canonical).then_some(value)
+}
+
+struct Identified {
+    request: RunRequest,
+    memo: Arc<wefti_store::TraceMemo>,
+    signature: Digest,
+    sample: CompilerIdSample,
+}
+
+struct CompilerIdSample {
+    before: Vec<Entry>,
+    output: RunOutput,
+    executable_mode: u32,
+    executable: Vec<u8>,
+}
+
+impl Identified {
+    fn run(
+        host: Arc<dyn Host>,
+        memo: Arc<wefti_store::TraceMemo>,
+        root: &Path,
+        request: RunRequest,
+        cache: Option<&(CrossTree, PathBuf, PathBuf)>,
+    ) -> Option<Self> {
+        let source = identification_source(Arc::clone(&host), root, &request.cwd)?;
+        let signature = compiler_signature(host.as_ref(), &memo, &request)?;
+        host.create_private_dir(&request.cwd).ok()?;
+        let result = Self::compile(host.as_ref(), &memo, &request, signature, &source, cache);
+        // The bundled module recreates this directory before it uses the result.
+        host.remove_dir_all(&request.cwd).ok()?;
+        Some(Self {
+            request,
+            memo,
+            signature,
+            sample: result?,
+        })
+    }
+
+    fn compile(
+        host: &dyn Host,
+        memo: &wefti_store::TraceMemo,
+        request: &RunRequest,
+        signature: Digest,
+        source: &[u8],
+        cache: Option<&(CrossTree, PathBuf, PathBuf)>,
+    ) -> Option<CompilerIdSample> {
+        let cwd = &request.cwd;
+        host.create_dir_all(&cwd.join("tmp")).ok()?;
+        host.write(
+            &cwd.join("CMakeCXXCompilerId.cpp"),
+            source,
+            WriteMode::CreateNew,
+        )
+        .ok()?;
+        let before = snapshot(host, cwd)?;
+        let bounded = RunRequest {
+            timeout: Some(Duration::from_secs(10)),
+            ..request.clone()
+        };
+        let cached = cache.and_then(|(facts, binary, source)| {
+            Plan::for_request(host, facts, request, binary, source)?.replay(host, facts)
+        });
+        let output = match cached {
+            Some(output) => output,
+            None => host.run_bounded(&bounded, 64 * 1024).ok()?,
+        };
+        if output.results != [ProcessResult::Exited(0)]
+            || compiler_signature(host, memo, request) != Some(signature)
+        {
+            return None;
+        }
+        let after = snapshot(host, cwd)?;
+        if !before.iter().all(|entry| after.contains(entry)) {
+            return None;
+        }
+        let mut added = after.iter().filter(|entry| !before.contains(entry));
+        let artifact = added.next()?;
+        if added.next().is_some() || artifact.relative != Path::new("a.out") {
+            return None;
+        }
+        let bytes = host
+            .read_regular(&cwd.join(&artifact.relative), MAX_FILE_BYTES)
+            .ok()?;
+        (Some(Digest::hash(&bytes)) == artifact.digest).then_some(CompilerIdSample {
+            before,
+            output,
+            executable_mode: artifact.mode,
+            executable: bytes,
+        })
+    }
+
+    fn apply(self, host: &dyn Host, request: &RunRequest) -> Option<RunOutput> {
+        if self.request != *request
+            || compiler_signature(host, &self.memo, request) != Some(self.signature)
+            || snapshot(host, &request.cwd)? != self.sample.before
+        {
+            return None;
+        }
+        let path = request.cwd.join("a.out");
+        host.write(&path, &self.sample.executable, WriteMode::CreateNew)
+            .ok()?;
+        if host
+            .set_permissions(&path, self.sample.executable_mode)
+            .is_err()
+        {
+            let _ = host.remove_file(&path);
+            return None;
+        }
+        Some(self.sample.output)
+    }
+}
+
+fn compiler_signature(
+    host: &dyn Host,
+    memo: &wefti_store::TraceMemo,
+    request: &RunRequest,
+) -> Option<Digest> {
+    let program = path::to_native(&request.pipeline.first()?.program);
+    let mut key = wefti_store::KeyHasher::new(wefti_store::Domain::ConfigureV1);
+    key.field(0, memo.file_digest(host, &program).ok()?.as_bytes());
+    let state = super::platform_queries::compute_input_state_digest(
+        host,
+        Path::new("/usr/bin/xcrun"),
+        &["--show-sdk-path".into()],
+        &request.env,
+    )?;
+    key.field(1, state.as_bytes());
+    let developer = selected_developer_dir(host, &request.env)?;
+    for tools in [
+        developer.join("Toolchains/XcodeDefault.xctoolchain/usr/bin"),
+        developer.join("usr/bin"),
+    ] {
+        for (tag, tool) in [(2, "clang"), (3, "ld")] {
+            match memo.file_digest(host, &tools.join(tool)) {
+                Ok(digest) => key.field(tag, digest.as_bytes()),
+                Err(error) if error.kind == ErrorKind::NotFound => key.field(tag, b"missing"),
+                Err(_) => return None,
+            }
+        }
+    }
+    Some(key.finish())
+}
+
+fn identification_source(host: Arc<dyn Host>, root: &Path, cwd: &Path) -> Option<Vec<u8>> {
+    let overlay = Arc::new(wefti_host::OverlayHost::dry_run(host, 2 << 20));
+    overlay.create_dir_all(cwd).ok()?;
+    let script = cwd.join("wefti-id.cmake");
+    overlay
+        .write(
+            &script,
+            br#"
+cmake_minimum_required(VERSION 4.5)
+include("${CMAKE_ROOT}/Modules/CMakeDetermineCompilerId.cmake")
+set(CMAKE_CXX_COMPILER_ID_DIR "${CMAKE_ARGV0}")
+file(READ "${CMAKE_ROOT}/Modules/CMakePlatformId.h.in" CMAKE_CXX_COMPILER_ID_PLATFORM_CONTENT)
+CMAKE_DETERMINE_COMPILER_ID_WRITE(CXX CMakeCXXCompilerId.cpp)
+"#,
+            WriteMode::CreateNew,
+        )
+        .ok()?;
+    let mut config = wefti_eval::InterpConfig::new(
+        overlay.clone(),
+        wefti_eval::RunMode::Script,
+        root,
+        PathBuf::new(),
+        cwd,
+    );
+    config.script_args.push(path::from_native_cmake(cwd));
+    config.services = Arc::new(wefti_eval::Services {
+        step_budget: Some(10_000),
+        ..Default::default()
+    });
+    let registry = wefti_eval::Interp::build_registry(crate::register_all);
+    let mut interp = wefti_eval::Interp::with_registry(config, registry);
+    if interp.run_embedded_script(&script).exit_code != 0 {
+        return None;
+    }
+    overlay
+        .read_regular(&cwd.join("CMakeCXXCompilerId.cpp"), MAX_FILE_BYTES)
+        .ok()
 }
 
 impl Plan {
@@ -131,6 +508,26 @@ impl Plan {
         {
             return None;
         }
+        let info = path::to_native(&cx.var_or_empty(b"CMAKE_PLATFORM_INFO_DIR"));
+        let binary = path::to_native(&cx.var_or_empty(b"CMAKE_BINARY_DIR"));
+        if request.cwd.parent() != Some(info.as_path())
+            || !binary.is_absolute()
+            || !info.starts_with(&binary)
+            || in_try_compile(cx, &binary)
+        {
+            return None;
+        }
+        let source = path::to_native(&cx.var_or_empty(b"CMAKE_SOURCE_DIR"));
+        Self::for_request(host, facts, request, &binary, &source)
+    }
+
+    fn for_request(
+        host: &dyn Host,
+        facts: &CrossTree,
+        request: &RunRequest,
+        binary: &Path,
+        source: &Path,
+    ) -> Option<Self> {
         let [command] = request.pipeline.as_slice() else {
             return None;
         };
@@ -153,16 +550,8 @@ impl Plan {
             return None;
         }
         let cwd = request.cwd.clone();
-        let info = path::to_native(&cx.var_or_empty(b"CMAKE_PLATFORM_INFO_DIR"));
-        let binary = path::to_native(&cx.var_or_empty(b"CMAKE_BINARY_DIR"));
-        let source = path::to_native(&cx.var_or_empty(b"CMAKE_SOURCE_DIR"));
         let name = cwd.file_name()?.to_str()?;
-        if !name.starts_with("CompilerId")
-            || cwd.parent() != Some(info.as_path())
-            || !binary.is_absolute()
-            || !info.starts_with(&binary)
-            || in_try_compile(cx, &binary)
-        {
+        if !name.starts_with("CompilerId") {
             return None;
         }
         let environment = &request.env;
@@ -237,7 +626,7 @@ impl Plan {
             )
             .finish();
         let mut forbidden = Vec::new();
-        for dir in [&binary, &source, &cwd] {
+        for dir in [binary, source, &cwd] {
             if dir.as_os_str().is_empty() {
                 continue;
             }
@@ -726,3 +1115,117 @@ fn safe_relative(bytes: &[u8]) -> Option<PathBuf> {
 
 #[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod prediction_tests {
+    use super::*;
+    use crate::configure::try_compile::crosstree::test_support::{darwin_host, program};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use wefti_host::Stream;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn predicted_cpp_compile_is_applied_only_at_the_matching_request() -> TestResult {
+        let host = darwin_host()?;
+        let root = Path::new("/share/cmake");
+        let cwd = Path::new("/work/build/CMakeFiles/4.5.1/CompilerIdCXX");
+        let source = b"int main() { return 0; }\n";
+        host.create_dir_all(cwd.parent().ok_or("Expected the platform directory.")?)?;
+        host.seed_file(&root.join("Modules/CMakePlatformId.h.in"), b"")?;
+        host.seed_file(
+            &root.join("Modules/CMakeDetermineCompilerId.cmake"),
+            br#"
+    function(CMAKE_DETERMINE_COMPILER_ID_WRITE lang src)
+      file(WRITE "${CMAKE_CXX_COMPILER_ID_DIR}/${src}" "int main() { return 0; }\n")
+    endfunction()
+    "#,
+        )?;
+        program(&host, "/usr/bin/c++", b"compiler")?;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&calls);
+        host.set_command_handler(move |host, request, _| {
+            count.fetch_add(1, Ordering::SeqCst);
+            let output = request.cwd.join("a.out");
+            host.write(&output, b"INFO:compiler[AppleClang]", WriteMode::CreateNew)?;
+            host.set_permissions(&output, 0o755)?;
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                stdout: b"compiler output\n".to_vec(),
+                stderr: Vec::new(),
+            })
+        })?;
+        let request = RunRequest {
+            pipeline: vec![CommandSpec {
+                program: "/usr/bin/c++".into(),
+                args: vec!["CMakeCXXCompilerId.cpp".into()],
+            }],
+            cwd: cwd.to_owned(),
+            env: host.env_all(),
+            stdin: Input::Inherit,
+            stdout: Output::Capture,
+            stderr: Output::SharedWithStdout,
+            timeout: None,
+            tee: false,
+            default_error_mode: false,
+        };
+        let memo = Arc::new(wefti_store::TraceMemo::default());
+        let prelaunch = || {
+            Identified::run(host.clone(), Arc::clone(&memo), root, request.clone(), None)
+                .ok_or("Expected the speculative compile to succeed.")
+        };
+        let prepare_foreground = || -> HostResult<()> {
+            host.create_dir_all(&cwd.join("tmp"))?;
+            host.write(
+                &cwd.join("CMakeCXXCompilerId.cpp"),
+                source,
+                WriteMode::CreateNew,
+            )
+        };
+        let mut changed_env = request.clone();
+        changed_env.env.push(("SDKROOT".into(), "/other".into()));
+        let changed_cwd = RunRequest {
+            cwd: cwd.with_file_name("other"),
+            ..request.clone()
+        };
+        let changed_argv = RunRequest {
+            pipeline: vec![CommandSpec {
+                program: "/usr/bin/c++".into(),
+                args: vec!["different.cpp".into()],
+            }],
+            ..request.clone()
+        };
+        for changed in [&changed_env, &changed_cwd, &changed_argv] {
+            let result = prelaunch()?;
+            prepare_foreground()?;
+            assert!(result.apply(host.as_ref(), changed).is_none());
+            assert!(
+                host.metadata(&cwd.join("a.out"), wefti_host::Follow::No)
+                    .is_err()
+            );
+            host.remove_dir_all(cwd)?;
+        }
+        let result = prelaunch()?;
+        assert!(host.stream_bytes(Stream::Stdout).is_empty());
+        assert!(host.metadata(cwd, wefti_host::Follow::No).is_err());
+        host.write_out(Stream::Stdout, b"C compiler identified\n");
+        prepare_foreground()?;
+        let replayed = result
+            .apply(host.as_ref(), &request)
+            .ok_or("Expected a match.")?;
+        host.write_out(Stream::Stdout, &replayed.stdout);
+        assert_eq!(
+            host.stream_bytes(Stream::Stdout),
+            b"C compiler identified\ncompiler output\n"
+        );
+        let replayed_files =
+            super::snapshot(host.as_ref(), cwd).ok_or("Expected compiler-ID files.")?;
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        host.remove_dir_all(cwd)?;
+        prepare_foreground()?;
+        let serial = host.run(&request, &mut |_, _| {})?;
+        assert_eq!(replayed, serial);
+        assert!(super::snapshot(host.as_ref(), cwd).as_ref() == Some(&replayed_files));
+        Ok(())
+    }
+}

@@ -86,7 +86,14 @@ pub(crate) fn settings(host: &dyn Host, opts: &Options, profiled: bool) -> (Spee
             _ => None,
         },
     );
-    let probe_cache = if opts.extensions.no_probe_cache || no_probe_cache {
+    let cold_profile = profiled
+        && (opts.extensions.profile.is_some()
+            || env(b"WEFTI_PROFILE").is_some_and(|value| !value.is_empty()));
+    let clean_probes = opts.extensions.no_probe_cache
+        || no_probe_cache
+        || cold_profile
+        || enabled(b"WEFTI_ORACLE_MODE");
+    let probe_cache = if clean_probes {
         ProbeCacheMode::Off
     } else {
         probe_cache
@@ -142,11 +149,12 @@ pub(crate) fn settings(host: &dyn Host, opts: &Options, profiled: bool) -> (Spee
                 CacheEdit::Remove(_) => false,
             }))
         && !enabled(b"WEFTI_NO_INCREMENTAL");
+    let probe_jobs = jobs(host, "WEFTI_PROBE_JOBS");
 
     (
         SpeedOptions {
             probe_cache,
-            probe_jobs: jobs(host, "WEFTI_PROBE_JOBS"),
+            probe_jobs: if clean_probes { None } else { probe_jobs },
             incremental,
             fetch_lock,
             fetch_prefetch,

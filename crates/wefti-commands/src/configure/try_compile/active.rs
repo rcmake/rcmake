@@ -245,6 +245,19 @@ impl Drop for ProbeRuntime {
 }
 
 impl ProbeRuntime {
+    /// Get the process host and queue for compiler identification lookahead.
+    pub(in crate::configure) fn compiler_id_queue(
+        &self,
+        cx: &Cx<'_>,
+    ) -> Option<(Arc<dyn Host>, crate::configure::probe_pool::ProbeQueue)> {
+        if self.mode != ProbeCacheMode::ReadWrite || !self.parallel_evidence_link {
+            return None;
+        }
+        self.start_pool(cx);
+        let queue = self.probe_queue().filter(|queue| queue.available())?;
+        Some((Arc::clone(&self.host), queue))
+    }
+
     pub(in crate::configure) fn new(
         host: Arc<dyn Host>,
         source: &Path,
@@ -548,7 +561,8 @@ impl ProbeRuntime {
     /// Populates the session `OnceLock` in normal non-verify modes before compiler
     /// identification finishes. Cancelled cleanly if the session drops early.
     pub(in crate::configure) fn prefetch_executable(&self) {
-        if self.mode == ProbeCacheMode::Verify
+        if matches!(self.mode, ProbeCacheMode::Off | ProbeCacheMode::Verify)
+            || !self.parallel_evidence_link
             || self.skip_empty_readonly()
             || self.executable.once.get().is_some()
             || self.prefetch_cancel.load(Ordering::Relaxed)
@@ -590,7 +604,9 @@ impl ProbeRuntime {
         has_cxx: bool,
         languages: &[bool],
     ) {
-        if self.mode == ProbeCacheMode::Verify
+        if matches!(self.mode, ProbeCacheMode::Off | ProbeCacheMode::Verify)
+            || !self.parallel_evidence_link
+            || cx.observes_command_execution()
             || self.skip_empty_readonly()
             || self.prefetch_cancel.load(Ordering::Relaxed)
         {

@@ -81,6 +81,7 @@ pub use flow::ForeachLookahead;
 pub use hooks::{ProbeCallReturnHook, TraceConfig, TraceFormat, WatchAccess};
 pub use interp::StopReason;
 pub use profiler::{CommandProfiler, CommandSample, SampleKind};
+pub use profiler::{EvalPhase, EvalPhaseProfiler, EvalPhaseSpan};
 pub use provenance::{ValuePreview, VarEvent, VarLedger, VarOp, VarWrite};
 pub use services::{
     CancelToken, FetchLockMode, HermeticMode, LedgerLevel, ProbeCacheMode, Services, Site,
@@ -806,6 +807,7 @@ pub struct Interp {
     /// Command tracing configuration (`--trace*`).
     trace: Option<TraceConfig>,
     command_profiler: Option<Arc<CommandProfiler>>,
+    phase_profiler: Option<Arc<EvalPhaseProfiler>>,
     /// Configure log events for this run.
     configure_log: Vec<u8>,
     /// Expansion settings for nested `cmake_language(TRACE ON)` calls.
@@ -971,6 +973,7 @@ impl Interp {
             non_stock_var_guard: None,
             trace: None,
             command_profiler: None,
+            phase_profiler: None,
             configure_log: Vec::new(),
             trace_stack: Vec::new(),
             find_debug_variables: Vec::new(),

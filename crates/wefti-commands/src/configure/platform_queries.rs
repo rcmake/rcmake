@@ -123,8 +123,14 @@ struct PersistedEntry {
     missing_programs: Vec<PathBuf>,
     executable: Digest,
     state: Digest,
+    exit_code: i32,
     stdout: Vec<u8>,
     stderr_bytes: Vec<u8>,
+}
+
+struct PersistedQueries {
+    entries: Vec<PersistedEntry>,
+    read_only: bool,
 }
 
 #[derive(Clone, Default)]
@@ -134,7 +140,7 @@ pub(super) struct RecordedQueries(BTreeMap<Query, Observation>);
 pub(super) struct PlatformQueries(
     Mutex<RecordedQueries>,
     prefetch::Prefetched,
-    Option<Vec<PersistedEntry>>,
+    Option<PersistedQueries>,
     /// The session memo for program digests. Try-compile children share it.
     Option<std::sync::Arc<TraceMemo>>,
     /// The cross-tree facts of the session, after the first admitted query
@@ -168,6 +174,81 @@ impl PlatformQueries {
 
     fn memo(&self) -> Option<&TraceMemo> {
         self.3.as_deref()
+    }
+
+    /// Use verified observations from the previous configure of this build.
+    pub(super) fn with_replay(mut self, host: &dyn Host, build: &Path, file: &Path) -> Self {
+        if host
+            .env_get(b"WEFTI_ORACLE_MODE")
+            .is_some_and(|value| value == "1")
+        {
+            return self;
+        }
+        self.2 = Self::read_entries(host, build, file).map(|entries| PersistedQueries {
+            entries,
+            read_only: false,
+        });
+        self
+    }
+
+    fn replay(
+        &self,
+        host: &dyn Host,
+        key: &Query,
+        executable: Digest,
+        request: &RunRequest,
+    ) -> Option<ObservedLaunch> {
+        if (key.program.file_name() == Some(OsStr::new("brew")) && !key.homebrew)
+            || host
+                .env_get(b"WEFTI_ORACLE_MODE")
+                .is_some_and(|value| value == "1")
+        {
+            return None;
+        }
+        let persisted = self.2.as_ref()?;
+        let env = persisted_env_fingerprint(&request.env);
+        let entry = persisted.entries.iter().find(|entry| {
+            entry.program == key.program
+                && entry.args == key.args
+                && entry.env == env
+                && entry.stderr == key.stderr
+                && entry.missing_programs == key.missing_programs
+                && entry.executable == executable
+        })?;
+        if (request.stderr.is_live() && !entry.stderr_bytes.is_empty())
+            || !key
+                .missing_programs
+                .iter()
+                .all(|file| is_missing(host, file))
+        {
+            return None;
+        }
+        let result = RunOutput {
+            results: vec![ProcessResult::Exited(entry.exit_code)],
+            stdout: entry.stdout.clone(),
+            stderr: entry.stderr_bytes.clone(),
+        };
+        let state = shared::live_state(host, key, &request.env, &result)?;
+        (state == entry.state).then_some(ObservedLaunch {
+            output: Ok(result),
+            program_digest: Some(executable),
+            state_digest: Some(state),
+            stored: true,
+        })
+    }
+
+    fn replay_or_launch(
+        &self,
+        host: &dyn Host,
+        facts: Option<&CrossTree>,
+        key: &Query,
+        executable: Digest,
+        request: &RunRequest,
+    ) -> ObservedLaunch {
+        self.replay(host, key, executable, request)
+            .unwrap_or_else(|| {
+                stored_or_launch(self.memo(), host, &self.1, facts, key, executable, request)
+            })
     }
 
     /// Sample each recorded query again in the environment of a try-compile
@@ -225,7 +306,6 @@ impl PlatformQueries {
             // The queries in one group are independent, so they run at the same time.
             // A session-start prefetch or a cross-tree fact for the same key replaces
             // the launch.
-            let prefetched = &self.1;
             let facts = self.4.get();
             let launches = crate::configure::concurrent::run_all(
                 ready
@@ -233,7 +313,7 @@ impl PlatformQueries {
                     .map(
                         |(key, request, executable)| -> crate::configure::concurrent::Job<'_, ObservedLaunch> {
                             Box::new(move || {
-                                stored_or_launch(digests, host, prefetched, facts, key, *executable, request)
+                                self.replay_or_launch(host, facts, key, *executable, request)
                             })
                         },
                     )
@@ -282,9 +362,9 @@ impl PlatformQueries {
     }
 
     /// Serialize verified platform query observations for read-only reuse by
-    /// later no-process queries such as `wefti explain`.
+    /// later configures and no-process queries such as `wefti explain`.
     pub(in crate::configure) fn render_persisted(&self) -> Option<BString> {
-        if self.2.is_some() {
+        if self.2.as_ref().is_some_and(|persisted| persisted.read_only) {
             return None;
         }
         let memo = self.0.lock().ok()?;
@@ -299,9 +379,12 @@ impl PlatformQueries {
             if entries.len() >= PERSISTED_MAX_ENTRIES {
                 break;
             }
-            let [ProcessResult::Exited(0)] = observation.result.results.as_slice() else {
+            let [ProcessResult::Exited(exit_code)] = observation.result.results.as_slice() else {
                 continue;
             };
+            if *exit_code != 0 && !query.is_linker_version() {
+                continue;
+            }
             if observation
                 .result
                 .stdout
@@ -357,7 +440,7 @@ impl PlatformQueries {
                     Value::String(observation.executable.to_hex().into()),
                 ),
                 ("state".into(), Value::String(state.to_hex().into())),
-                ("exit_code".into(), Value::Int(0)),
+                ("exit_code".into(), Value::Int(i64::from(*exit_code))),
                 (
                     "stdout".into(),
                     Value::String(encode_hex(&observation.result.stdout).into()),
@@ -391,6 +474,24 @@ impl PlatformQueries {
         build_root: &Path,
         file: &Path,
     ) -> Option<Self> {
+        let entries = Self::read_entries(host, build_root, file)?;
+        Some(Self(
+            Mutex::default(),
+            prefetch::Prefetched::default(),
+            Some(PersistedQueries {
+                entries,
+                read_only: true,
+            }),
+            None,
+            std::sync::OnceLock::new(),
+        ))
+    }
+
+    fn read_entries(
+        host: &dyn Host,
+        build_root: &Path,
+        file: &Path,
+    ) -> Option<Vec<PersistedEntry>> {
         let verified = verified_cache_path(host, build_root, file, false)?;
         let meta = host.metadata(&verified, Follow::No).ok()?;
         if meta.kind != FileKind::File || meta.len > PERSISTED_MAX_BYTES {
@@ -415,15 +516,7 @@ impl PlatformQueries {
                 entries.push(entry);
             }
         }
-        (!entries.is_empty()).then(|| {
-            Self(
-                Mutex::default(),
-                prefetch::Prefetched::default(),
-                Some(entries),
-                None,
-                std::sync::OnceLock::new(),
-            )
-        })
+        (!entries.is_empty()).then_some(entries)
     }
 }
 
@@ -574,59 +667,27 @@ pub(crate) fn run(cx: &Cx<'_>, request: &RunRequest) -> Option<HostResult<RunOut
     {
         return Some(Ok(observed.result.clone()));
     }
-    if let Some(persisted) = &memo_queries.2 {
-        let env_digest = persisted_env_fingerprint(&request.env);
-        let matched = persisted.iter().find(|entry| {
-            entry.program == key.program
-                && entry.args == key.args
-                && entry.env == env_digest
-                && entry.stderr == key.stderr
-                && entry.missing_programs == key.missing_programs
-                && entry.executable == executable
-        })?;
-        if !key
-            .missing_programs
-            .iter()
-            .all(|file| is_missing(host, file))
-        {
-            return None;
-        }
-        let live_state = compute_live_state_digest(
-            host,
-            &key.program,
-            &key.args,
-            &request.env,
-            &matched.stdout,
-        )?;
-        if live_state != matched.state {
-            return None;
-        }
+    if memo_queries
+        .2
+        .as_ref()
+        .is_some_and(|persisted| persisted.read_only)
+    {
+        let launched = memo_queries.replay(host, &key, executable, request)?;
+        let result = launched.output.as_ref().ok()?;
         if let Some((_, verified)) = receipts::verify(host, &key, executable, &canonical, request)
-            && verified.stdout != matched.stdout
+            && verified.stdout != result.stdout
         {
             return None;
         }
-        let result = RunOutput {
-            results: vec![ProcessResult::Exited(0)],
-            stdout: matched.stdout.clone(),
-            stderr: if request.stderr.is_live() {
-                Vec::new()
-            } else {
-                matched.stderr_bytes.clone()
-            },
-        };
-        if memo.0.len() < PERSISTED_MAX_ENTRIES {
-            memo.0.insert(
-                key,
-                Observation {
-                    executable,
-                    result: result.clone(),
-                    request: request.clone(),
-                    state_digest: Some(live_state),
-                },
-            );
-        }
-        return Some(Ok(result));
+        return Some(record(
+            digests,
+            host,
+            &mut memo,
+            key,
+            request,
+            launched,
+            |_| {},
+        ));
     }
     let receipt_state_before =
         compute_input_state_digest(host, &key.program, &key.args, &request.env);
@@ -654,15 +715,7 @@ pub(crate) fn run(cx: &Cx<'_>, request: &RunRequest) -> Option<HostResult<RunOut
         }
         return Some(Ok(result.clone()));
     }
-    let launched = stored_or_launch(
-        digests,
-        host,
-        &memo_queries.1,
-        facts.as_ref(),
-        &key,
-        executable,
-        request,
-    );
+    let launched = memo_queries.replay_or_launch(host, facts.as_ref(), &key, executable, request);
     let stored = launched.stored;
     let matches_receipt_executable = launched.program_digest == Some(executable);
     if let Ok(result) = &launched.output
@@ -724,7 +777,7 @@ fn stored_or_launch(
     executable: Digest,
     request: &RunRequest,
 ) -> ObservedLaunch {
-    if let Some(observed) = prefetched.take(key, executable)
+    if let Some(observed) = prefetched.take(key, executable, request)
         && (facts.is_some() || !observed.stored)
         && let Some(observed) = verified_prefetch(host, key, request, observed)
     {
@@ -1353,7 +1406,8 @@ fn plain_name(name: &[u8]) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(byte))
 }
 
-fn sdk_is_standard(host: &dyn Host, request: &RunRequest) -> bool {
+/// Return whether the request uses the default SDK or an SDK in an Apple toolchain.
+pub(super) fn sdk_is_standard(host: &dyn Host, request: &RunRequest) -> bool {
     let Some((_, sdk)) = request.env.iter().find(|(name, _)| name == "SDKROOT") else {
         return true;
     };
@@ -1707,8 +1761,8 @@ fn parse_persisted_entry(value: &Value) -> Option<PersistedEntry> {
         .collect::<Option<Vec<_>>>()?;
     let env = Digest::from_hex(value.get("env")?.as_str()?)?;
     let stderr = match value.get("stderr")? {
-        Value::UInt(v) => u8::try_from(*v).ok().filter(|v| (1..=3).contains(v))?,
-        Value::Int(v) => u8::try_from(*v).ok().filter(|v| (1..=3).contains(v))?,
+        Value::UInt(v) => u8::try_from(*v).ok().filter(|v| (1..=4).contains(v))?,
+        Value::Int(v) => u8::try_from(*v).ok().filter(|v| (1..=4).contains(v))?,
         _ => return None,
     };
     let missing_programs = value
@@ -1722,9 +1776,13 @@ fn parse_persisted_entry(value: &Value) -> Option<PersistedEntry> {
         .collect::<Option<Vec<_>>>()?;
     let executable = Digest::from_hex(value.get("executable")?.as_str()?)?;
     let state = Digest::from_hex(value.get("state")?.as_str()?)?;
-    match value.get("exit_code")? {
-        Value::Int(0) | Value::UInt(0) => {}
+    let exit_code = match value.get("exit_code")? {
+        Value::Int(code) => i32::try_from(*code).ok()?,
+        Value::UInt(code) => i32::try_from(*code).ok()?,
         _ => return None,
+    };
+    if exit_code != 0 && !shared::is_linker_version(&program, &args) {
+        return None;
     }
     let stdout = decode_hex(value.get("stdout")?.as_str()?)?;
     let stderr_bytes = decode_hex(value.get("stderr_bytes")?.as_str()?)?;
@@ -1739,6 +1797,7 @@ fn parse_persisted_entry(value: &Value) -> Option<PersistedEntry> {
         missing_programs,
         executable,
         state,
+        exit_code,
         stdout,
         stderr_bytes,
     })
@@ -1779,6 +1838,109 @@ mod tests {
     use wefti_host::{CommandSpec, PureHost};
 
     use super::*;
+
+    #[test]
+    fn persisted_live_queries_skip_launch_until_inputs_change() -> HostResult<()> {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let host = Arc::new(PureHost::default());
+        let xcrun = Path::new("/usr/bin/xcrun");
+        let build = Path::new("/work/build");
+        let developer = Path::new("/Applications/Xcode.app/Contents/Developer");
+        let sdk = Path::new("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk");
+        let selection = Path::new("/var/select/developer_dir");
+        let linker = Path::new("/usr/bin/ld");
+        let file = build.join("CMakeFiles/wefti/platform-queries.v1.json");
+        host.create_dir_all(developer)?;
+        host.create_dir_all(sdk)?;
+        host.create_dir_all(Path::new("/var/select"))?;
+        host.symlink(developer, selection)?;
+        for program in [xcrun, linker] {
+            host.seed_file(program, b"version 1")?;
+            host.set_permissions(program, 0o755)?;
+        }
+        host.env_set(b"PATH", Some(b"/usr/bin"));
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let calls = Arc::clone(&spawns);
+        host.set_command_handler(move |_, request, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let linker = request.stderr == Output::SharedWithStdout;
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(i32::from(linker))],
+                stdout: if linker {
+                    b"Apple linker\n".to_vec()
+                } else {
+                    format!("{}\n", sdk.display()).into_bytes()
+                },
+                stderr: Vec::new(),
+            })
+        })?;
+        let sdk_request = RunRequest {
+            pipeline: vec![CommandSpec {
+                program: "xcrun".into(),
+                args: vec!["--show-sdk-path".into()],
+            }],
+            cwd: host.initial_cwd(),
+            env: host.env_all(),
+            stdin: Input::Inherit,
+            stdout: Output::Capture,
+            stderr: Output::Capture,
+            timeout: None,
+            tee: false,
+            default_error_mode: false,
+        };
+        let linker_request = RunRequest {
+            pipeline: vec![CommandSpec {
+                program: "/usr/bin/ld".into(),
+                args: vec!["-v".into()],
+            }],
+            stderr: Output::SharedWithStdout,
+            ..sdk_request.clone()
+        };
+        let use_query = |queries: &PlatformQueries,
+                         request: &RunRequest|
+         -> HostResult<RunOutput> {
+            let key = query(host.as_ref(), request)
+                .ok_or_else(|| wefti_host::HostError::unsupported("Expected a platform query."))?;
+            let executable = program_digest(None, host.as_ref(), &key.program)?;
+            let launch = queries.replay_or_launch(host.as_ref(), None, &key, executable, request);
+            let mut memo = queries
+                .0
+                .lock()
+                .map_err(|_| wefti_host::HostError::unsupported("Cannot read the query memo."))?;
+            record(None, host.as_ref(), &mut memo, key, request, launch, |_| {})
+        };
+        let cold = PlatformQueries::default();
+        let sdk_output = use_query(&cold, &sdk_request)?;
+        let linker_output = use_query(&cold, &linker_request)?;
+        let persisted = cold
+            .render_persisted()
+            .ok_or_else(|| wefti_host::HostError::unsupported("Expected saved queries."))?;
+        host.seed_file(&file, &persisted)?;
+
+        let warm = PlatformQueries::default().with_replay(host.as_ref(), build, &file);
+        let live: Arc<dyn Host> = host.clone();
+        warm.prefetch_sdk(&live);
+        assert_eq!(use_query(&warm, &sdk_request)?, sdk_output);
+        assert_eq!(use_query(&warm, &linker_request)?, linker_output);
+        assert_eq!(spawns.load(Ordering::SeqCst), 2);
+
+        let mut changed_env = sdk_request.clone();
+        changed_env
+            .env
+            .push(("DEVELOPER_DIR".into(), path::from_native(developer)));
+        assert_eq!(use_query(&warm, &changed_env)?, sdk_output);
+        assert_eq!(spawns.load(Ordering::SeqCst), 3);
+        host.seed_file(xcrun, b"version 2")?;
+        host.set_permissions(xcrun, 0o755)?;
+        assert_eq!(use_query(&warm, &sdk_request)?, sdk_output);
+        assert_eq!(spawns.load(Ordering::SeqCst), 4);
+        host.remove_file(selection)?;
+        assert_eq!(use_query(&warm, &linker_request)?, linker_output);
+        assert_eq!(spawns.load(Ordering::SeqCst), 5);
+        Ok(())
+    }
 
     #[test]
     fn fixed_query_key_ignores_exported_compilers_only() {
@@ -2079,6 +2241,7 @@ mod tests {
         let entries = loaded
             .2
             .as_ref()
+            .map(|persisted| &persisted.entries)
             .ok_or_else(|| wefti_host::HostError::unsupported("Expected read-only entries."))?;
         assert_eq!(entries.len(), 2);
 
@@ -2394,6 +2557,7 @@ mod tests {
         let entries = loaded
             .2
             .as_ref()
+            .map(|persisted| &persisted.entries)
             .ok_or_else(|| wefti_host::HostError::unsupported("Expected read-only entries."))?;
         assert_eq!(entries.len(), 3);
 

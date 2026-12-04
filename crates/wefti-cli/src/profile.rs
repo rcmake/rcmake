@@ -169,16 +169,37 @@ pub(crate) enum ProfilePhase {
     Probes,
     /// Resolve the project model.
     Resolve,
+    /// Lower the resolved model to build graphs.
+    Lower,
+    /// Render Ninja manifests.
+    NinjaRender,
+    /// Write install scripts.
+    InstallScripts,
+    /// Write File API replies.
+    FileApi,
+    /// Encode configure replay records.
+    JournalEncode,
+    /// Prepare and update the Ninja fragment cache.
+    FragmentCache,
+    /// Record the inputs and outputs of generation.
+    F0Record,
     /// Write the build system.
     Generate,
 }
 
 impl ProfilePhase {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 12] = [
         Self::Parse,
         Self::Eval,
         Self::Probes,
         Self::Resolve,
+        Self::Lower,
+        Self::NinjaRender,
+        Self::InstallScripts,
+        Self::FileApi,
+        Self::JournalEncode,
+        Self::FragmentCache,
+        Self::F0Record,
         Self::Generate,
     ];
 
@@ -188,8 +209,61 @@ impl ProfilePhase {
             Self::Eval => "eval",
             Self::Probes => "probes",
             Self::Resolve => "resolve",
+            Self::Lower => "lower",
+            Self::NinjaRender => "ninja_render",
+            Self::InstallScripts => "install_scripts",
+            Self::FileApi => "file_api",
+            Self::JournalEncode => "journal_encode",
+            Self::FragmentCache => "fragment_cache",
+            Self::F0Record => "f0_record",
             Self::Generate => "generate",
         }
+    }
+}
+
+/// Times generation operations when a native recorder is active.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PhaseTimer<'a>(pub(crate) Option<&'a ProfileRecorder>);
+
+impl PhaseTimer<'_> {
+    /// Measure `run` with the host's monotonic clock.
+    pub(crate) fn measure<T>(
+        self,
+        host: &dyn Host,
+        phase: ProfilePhase,
+        run: impl FnOnce() -> T,
+    ) -> T {
+        let _span = self.start(host, phase);
+        run()
+    }
+
+    /// Start a span that records elapsed time when its scope ends.
+    pub(crate) fn start<'a>(self, host: &'a dyn Host, phase: ProfilePhase) -> Option<PhaseSpan<'a>>
+    where
+        Self: 'a,
+    {
+        Some(PhaseSpan {
+            recorder: self.0?,
+            host,
+            phase,
+            start: host.monotonic(),
+        })
+    }
+}
+
+/// A phase that records elapsed time when dropped.
+#[must_use]
+pub(crate) struct PhaseSpan<'a> {
+    recorder: &'a ProfileRecorder,
+    host: &'a dyn Host,
+    phase: ProfilePhase,
+    start: Duration,
+}
+
+impl Drop for PhaseSpan<'_> {
+    fn drop(&mut self) {
+        self.recorder
+            .record_phase(self.phase, self.start, self.host.monotonic());
     }
 }
 
@@ -994,6 +1068,49 @@ mod tests {
         }
         assert_ne!(parse.tid, probes.tid);
         assert_ne!(resolve.tid, generate.tid);
+        Ok(())
+    }
+
+    #[test]
+    fn phase_names_are_exported_with_the_phase_category() -> HostResult<()> {
+        let host = PureHost::default();
+        let recorder = ProfileRecorder::new();
+        for phase in ProfilePhase::ALL {
+            recorder.record_phase(phase, Duration::ZERO, Duration::from_millis(1));
+        }
+        let directory = host.initial_cwd().join("all-phases");
+        recorder.write(&host, &directory, Duration::from_millis(2))?;
+        let trace = host.read(&directory.join("trace.json"), RANGE)?;
+        let parsed = parse(&trace, &ReadOptions::default())
+            .map_err(|err| HostError::unsupported(err.to_string()))?;
+        let events = parsed
+            .as_array()
+            .ok_or_else(|| HostError::unsupported("Expected trace events."))?;
+        let names = events
+            .iter()
+            .filter_map(|event| {
+                (event.get("cat")?.as_str()? == "phase")
+                    .then(|| event.get("name")?.as_str())
+                    .flatten()
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            names,
+            std::collections::BTreeSet::from([
+                "parse",
+                "eval",
+                "probes",
+                "resolve",
+                "lower",
+                "ninja_render",
+                "install_scripts",
+                "file_api",
+                "journal_encode",
+                "fragment_cache",
+                "f0_record",
+                "generate",
+            ])
+        );
         Ok(())
     }
 

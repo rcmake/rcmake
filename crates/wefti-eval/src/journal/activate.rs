@@ -811,6 +811,7 @@ impl Interp {
         if let Some(setup) = &setup {
             self.replay.setup_miss = setup.miss().map(str::to_owned);
             self.replay.setup_miss_key = setup.miss_key().map(str::to_owned);
+            let _span = self.start_eval_phase(crate::EvalPhase::JournalEncode);
             keys = setup.encoded_keys();
         }
         let record = setup.and_then(|setup| setup.finish(&self.project.cache));
@@ -832,6 +833,7 @@ impl Interp {
                     && self.can_replay()
                     && self.replay.shadow_failures.is_empty() =>
             {
+                let _span = self.start_eval_phase(crate::EvalPhase::JournalEncode);
                 session.finish(record, units_on)
             }
             _ => (None, None),
@@ -841,6 +843,7 @@ impl Interp {
         if let (Some(units), Some(executable)) = (units, executable) {
             let digests = self.compute_generation_digests();
             generation = Some(digests.clone());
+            let _span = self.start_eval_phase(crate::EvalPhase::JournalEncode);
             self.replay.unit_output = units.finish(Some(digests), executable);
             self.replay.generation_ready = self.replay.unit_output.is_some();
         }

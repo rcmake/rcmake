@@ -44,8 +44,8 @@ pub use install_manifest::{
 };
 pub use model::*;
 pub use pipeline::{
-    resolve, resolve_with_compile_db, resolve_with_facts, resolve_with_options,
-    validate_codegen_name,
+    resolve, resolve_with_compile_db, resolve_with_facts, resolve_with_lower_timing,
+    resolve_with_options, validate_codegen_name,
 };
 pub use resolve_link::relative_raw_link_paths;
 pub use rule_file::{generator_rule_file, visual_studio_rule_file};

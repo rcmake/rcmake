@@ -207,9 +207,19 @@ pub(crate) type ChildJob = Box<
 #[derive(Default)]
 struct Queue {
     pending: VecDeque<Job>,
+    compiler_id: Option<Box<dyn FnOnce() + Send>>,
     inflight: BTreeMap<Digest, Instant>,
     complete: BTreeMap<Digest, ChildResult>,
     bytes: usize,
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep each normal probe job on the worker stack."
+)]
+enum Work {
+    Probe(Job),
+    CompilerId(Box<dyn FnOnce() + Send>),
 }
 
 pub(crate) struct ChildResult {
@@ -257,12 +267,15 @@ impl Shared {
             .0
     }
 
-    fn next(&self) -> Option<Job> {
+    fn next(&self) -> Option<Work> {
         let mut state = self.state();
         while !self.cancelled() {
+            if let Some(job) = state.compiler_id.take() {
+                return Some(Work::CompilerId(job));
+            }
             if let Some(job) = state.pending.pop_front() {
                 state.bytes -= job.bytes;
-                return Some(job);
+                return Some(Work::Probe(job));
             }
             state = self.wait(state, CANCEL_POLL);
         }
@@ -494,6 +507,7 @@ impl ProbePool {
     pub(crate) fn drop_speculative_pending(&self) {
         let mut state = self.shared.state();
         let dropped = std::mem::take(&mut state.pending);
+        let compiler_id = state.compiler_id.take();
         state.bytes = 0;
         for job in &dropped {
             state.inflight.remove(&job.key);
@@ -508,6 +522,7 @@ impl ProbePool {
         }
         drop(state);
         drop(dropped);
+        drop(compiler_id);
     }
 
     /// Cancel pending and running speculative workers and join all background threads.
@@ -523,6 +538,7 @@ impl ProbePool {
         let mut state = self.shared.state();
         self.shared.shutdown.cancel();
         let pending = std::mem::take(&mut state.pending);
+        let compiler_id = state.compiler_id.take();
         state.bytes = 0;
         state.complete.clear();
         for job in &pending {
@@ -535,10 +551,25 @@ impl ProbePool {
         self.shared.changed.notify_all();
         drop(state);
         drop(pending);
+        drop(compiler_id);
     }
 }
 
 impl ProbeQueue {
+    /// Queue one compiler identification job on an available probe worker.
+    pub(super) fn submit_compiler_id(&self, job: impl FnOnce() + Send + 'static) -> bool {
+        if !self.available() {
+            return false;
+        }
+        let mut state = self.shared.state();
+        if self.shared.cancelled() || state.compiler_id.is_some() {
+            return false;
+        }
+        state.compiler_id = Some(Box::new(job));
+        self.shared.changed.notify_one();
+        true
+    }
+
     pub(crate) fn available(&self) -> bool {
         self.available && !self.shared.cancelled()
     }
@@ -1339,7 +1370,14 @@ enum JobResult {
 }
 
 fn worker(context: &WorkerContext<'_>, shared: &Shared) {
-    while let Some(job) = shared.next() {
+    while let Some(work) = shared.next() {
+        let job = match work {
+            Work::Probe(job) => job,
+            Work::CompilerId(job) => {
+                let _ = catch_unwind(AssertUnwindSafe(job));
+                continue;
+            }
+        };
         let _complete = Complete {
             shared,
             key: job.key,

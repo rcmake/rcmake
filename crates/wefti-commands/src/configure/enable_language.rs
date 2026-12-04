@@ -168,6 +168,11 @@ pub(crate) fn enable_languages(
         .props
         .get(LANGUAGES_IN_PROGRESS)
         .is_some_and(|value| !value.is_empty());
+    let _span = if nested {
+        None
+    } else {
+        cx.start_eval_phase(wefti_eval::EvalPhase::Probes)
+    };
     #[cfg(all(feature = "native", any(unix, windows)))]
     if !nested {
         super::try_compile::begin_probe_prelude(cx);
@@ -177,6 +182,7 @@ pub(crate) fn enable_languages(
             .get(IN_TRY_COMPILE)
             .is_some_and(|value| wefti_base::truth::is_on(value));
         if !in_try_compile
+            && !cx.observes_command_execution()
             && !languages.iter().all(|lang| lang == b"NONE")
             && let Some(runtime) =
                 cx.session_data::<std::sync::Arc<super::try_compile::active::ProbeRuntime>>()
@@ -396,10 +402,26 @@ impl Bootstrap {
         // session, so a `C` first call must also cover a later `CXX`.
         #[cfg(all(feature = "native", any(unix, windows)))]
         self.prefetch_languages(cx, &languages);
+        #[cfg(all(feature = "native", any(unix, windows)))]
+        let mut pending_cxx = self.prelaunch_cxx(cx, &languages);
         let mut states = Vec::with_capacity(languages.len());
         for name in languages {
             check_experimental_language(cx, &name)?;
-            let need_test = self.determine_compiler(cx, &name)?;
+            #[cfg(all(feature = "native", any(unix, windows)))]
+            let collecting = if name == b"CXX" {
+                pending_cxx
+                    .take()
+                    .map(|mut pending| pending.collect(cx))
+                    .is_some()
+            } else {
+                false
+            };
+            let need_test = self.determine_compiler(cx, &name);
+            #[cfg(all(feature = "native", any(unix, windows)))]
+            if collecting {
+                super::compiler_id::clear_prediction(cx);
+            }
+            let need_test = need_test?;
             states.push(LanguageState { name, need_test });
         }
 
@@ -427,6 +449,33 @@ impl Bootstrap {
             return Err(CmdError::Reported);
         }
         Ok(())
+    }
+
+    #[cfg(all(feature = "native", any(unix, windows)))]
+    fn prelaunch_cxx(
+        &self,
+        cx: &mut Cx<'_>,
+        languages: &[BString],
+    ) -> Option<super::compiler_id::PendingId> {
+        if self.in_try_compile
+            || !self.generator.is_ninja()
+            || !matches!(languages, [c, cxx, ..] if c == b"C" && cxx == b"CXX")
+        {
+            return None;
+        }
+        let platform = path::to_native(&self.root_bin);
+        if [b"C".as_slice(), b"CXX"].into_iter().any(|lang| {
+            language_enabled(cx, lang)
+                || exists(
+                    cx,
+                    &path::to_native(&cat(&[&self.root_bin, b"/CMake", lang, b"Compiler.cmake"])),
+                )
+        }) {
+            return None;
+        }
+        let export_c = cx.policy(CMP0132) != PolicyStatus::New
+            && !cx.var_defined(b"CMAKE_GENERATOR_NO_COMPILER_ENV");
+        super::compiler_id::prelaunch_cxx(cx, &platform, export_c)
     }
 
     /// `cmGlobalNinjaGenerator::CheckLanguages`: Ninja builds one Swift module

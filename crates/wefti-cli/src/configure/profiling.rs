@@ -7,13 +7,14 @@ use wefti_host::Host;
 
 use crate::options::{Options, extensions::ProfileRequest};
 use crate::persona::Persona;
-use crate::profile::{self, ProfilePhase, ProfileRecorder, Recorder};
+use crate::profile::{self, PhaseTimer, ProfilePhase, ProfileRecorder, Recorder};
 
 use super::Exit;
 
 pub(super) struct Profilers {
     legacy: Option<(Arc<Recorder>, PathBuf)>,
     native: Option<(Arc<ProfileRecorder>, PathBuf)>,
+    keep_cache: bool,
 }
 
 impl Profilers {
@@ -36,19 +37,42 @@ impl Profilers {
         } else {
             None
         };
-        Self { legacy, native }
+        let keep_cache = native.is_some() && keep_cache(host, opts);
+        Self {
+            legacy,
+            native,
+            keep_cache,
+        }
     }
 
-    pub(super) fn active(&self) -> bool {
-        self.legacy.is_some() || self.native.is_some()
+    pub(super) fn observes_commands(&self) -> bool {
+        self.legacy.is_some() || (self.native.is_some() && !self.keep_cache)
     }
 
     pub(super) fn attach(&self, interp: &mut Interp) {
         profile::attach_profilers(
             interp,
             self.legacy.as_ref().map(|(recorder, _)| recorder),
-            self.native.as_ref().map(|(recorder, _)| recorder),
+            self.native
+                .as_ref()
+                .filter(|_| !self.keep_cache)
+                .map(|(recorder, _)| recorder),
         );
+        if let Some((recorder, _)) = &self.native {
+            let recorder = Arc::clone(recorder);
+            interp.set_eval_phase_profiler(Arc::new(move |phase, start, end| {
+                let phase = match phase {
+                    wefti_eval::EvalPhase::Parse => ProfilePhase::Parse,
+                    wefti_eval::EvalPhase::Probes => ProfilePhase::Probes,
+                    wefti_eval::EvalPhase::JournalEncode => ProfilePhase::JournalEncode,
+                };
+                recorder.record_phase(phase, start, end);
+            }));
+        }
+    }
+
+    pub(super) fn phases(&self) -> PhaseTimer<'_> {
+        PhaseTimer(self.native.as_ref().map(|(recorder, _)| recorder.as_ref()))
     }
 
     pub(super) fn measure<T>(
@@ -57,13 +81,7 @@ impl Profilers {
         phase: ProfilePhase,
         run: impl FnOnce() -> T,
     ) -> T {
-        let Some((recorder, _)) = &self.native else {
-            return run();
-        };
-        let start = host.monotonic();
-        let result = run();
-        recorder.record_phase(phase, start, host.monotonic());
-        result
+        self.phases().measure(host, phase, run)
     }
 
     pub(super) fn measure_listfile<T>(
@@ -102,5 +120,51 @@ impl Profilers {
                 .map_err(error)?;
         }
         Ok(())
+    }
+}
+
+fn keep_cache(host: &dyn Host, opts: &Options) -> bool {
+    opts.profile_keep_cache
+        || host
+            .env_get(b"WEFTI_PROFILE_KEEP_CACHE")
+            .is_some_and(|value| value == "1")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wefti_host::PureHost;
+
+    #[test]
+    fn keep_cache_environment_disables_only_native_command_observation() {
+        let host = PureHost::default();
+        let mut opts = Options {
+            persona: Persona::Native,
+            ..Options::default()
+        };
+        let build = host.initial_cwd().join("build");
+        opts.extensions.profile = Some(ProfileRequest::BuildDefault);
+        let profilers = Profilers::new(&host, &opts, &build);
+        assert!(profilers.observes_commands());
+        assert_eq!(
+            super::super::speed::settings(&host, &opts, profilers.observes_commands())
+                .0
+                .probe_cache,
+            wefti_eval::ProbeCacheMode::Off,
+        );
+        host.env_set(b"WEFTI_PROFILE_KEEP_CACHE", Some(b"0"));
+        assert!(Profilers::new(&host, &opts, &build).observes_commands());
+        host.env_set(b"WEFTI_PROFILE_KEEP_CACHE", Some(b"1"));
+        let profilers = Profilers::new(&host, &opts, &build);
+        assert!(!profilers.observes_commands());
+        assert!(profilers.phases().0.is_some());
+        assert_eq!(
+            super::super::speed::settings(&host, &opts, profilers.observes_commands())
+                .0
+                .probe_cache,
+            wefti_eval::ProbeCacheMode::ReadWrite,
+        );
+        opts.profile_output = Some(build.join("legacy.json"));
+        assert!(Profilers::new(&host, &opts, &build).observes_commands());
     }
 }

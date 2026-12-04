@@ -41,6 +41,7 @@ impl Interp {
     /// (`OnBeginFileParse`). It gets the command spans after that frame ends
     /// (`OnFileParsedSuccessfully`), before any command runs.
     pub(crate) fn parse_file(&mut self, abs: &[u8]) -> Option<Code> {
+        let _span = self.start_eval_phase(crate::EvalPhase::Parse);
         if !self.debug_attached {
             return self.read_and_parse(abs);
         }

@@ -79,6 +79,10 @@ pub(crate) struct Options {
     pub fresh: bool,
     pub list_cache: Option<ListCache>,
     pub profile_output: Option<PathBuf>,
+    /// Keep configure caches available during native profiling.
+    pub(crate) profile_keep_cache: bool,
+    /// Positions of native profile options in the argument vector with argv0.
+    pub(crate) profile_args: Vec<usize>,
     pub graphviz: Option<PathBuf>,
     pub trace: Option<TraceConfig>,
     pub project_file: Option<BString>,
@@ -320,12 +324,29 @@ fn parse_args(
             print_config_dir(host);
             return Ok(None);
         }
+        let extension = if persona == Persona::Native && arg.flag == b"--profile" {
+            let value = arg.original.strip_prefix(b"--profile=");
+            opts.profile_keep_cache = value
+                .is_some_and(|value| value == b"keep-cache" || value.ends_with(b",keep-cache"));
+            if value == Some(b"keep-cache") {
+                b"--profile"
+            } else {
+                arg.original
+                    .strip_suffix(b",keep-cache")
+                    .unwrap_or(arg.original)
+            }
+        } else {
+            arg.original
+        };
         if persona == Persona::Native
-            && extensions::parse_native_extension_flag(arg.original, &mut opts.extensions)
+            && extensions::parse_native_extension_flag(extension, &mut opts.extensions)
                 .map_err(|error| error.to_string())?
         {
             if !extensions::is_script_mode_extension(arg.flag) {
                 configure_only_extension.get_or_insert(arg.flag);
+            }
+            if arg.flag == b"--profile" {
+                opts.profile_args.push(args.len() - arg.rest.len());
             }
             if arg.original == b"--profile"
                 && let Some(next) = arg.rest.peek()
@@ -854,6 +875,29 @@ mod tests {
 
     fn stderr(host: &PureHost) -> String {
         String::from_utf8_lossy(&host.stream_bytes(Stream::Stderr)).into_owned()
+    }
+
+    #[test]
+    fn native_profile_accepts_keep_cache_with_or_without_a_directory() {
+        use super::extensions::ProfileRequest;
+
+        for (arg, profile, keep_cache) in [
+            (
+                "--profile=reports,keep-cache",
+                ProfileRequest::Directory("reports".into()),
+                true,
+            ),
+            ("--profile=keep-cache", ProfileRequest::BuildDefault, true),
+            (
+                "--profile=reports",
+                ProfileRequest::Directory("reports".into()),
+                false,
+            ),
+        ] {
+            let opts = run_options(parse_with(Persona::Native, &[arg, "-S", "s"]).1);
+            assert_eq!(opts.extensions.profile, Some(profile));
+            assert_eq!(opts.profile_keep_cache, keep_cache);
+        }
     }
 
     #[test]

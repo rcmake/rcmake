@@ -748,7 +748,8 @@ impl<'a> ConfigureSession<'a> {
             instance: spec_value(None, b"CMAKE_GENERATOR_INSTANCE"),
             ..wefti_model::GeneratorSpec::default()
         };
-        let (mut speed, persistent) = speed::settings(host, &self.opts, self.profiling.active());
+        let (mut speed, persistent) =
+            speed::settings(host, &self.opts, self.profiling.observes_commands());
         let style = resolve_diag_style(self.opts.persona, self.opts.extensions.diagnostics, host);
         if self.opts.persona == Persona::Native {
             stick_diag_style(host, style);
@@ -790,13 +791,28 @@ impl<'a> ConfigureSession<'a> {
             &services,
             persistent,
         );
+        // The native profile destination is a CLI output. It does not change
+        // listfile evaluation, so it must not change the configure replay key.
+        let replay_args;
+        let interp_args = if !self.opts.profile_args.is_empty() {
+            replay_args = self
+                .argv
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| self.opts.profile_args.binary_search(index).is_err())
+                .map(|(_, arg)| arg.clone())
+                .collect::<Vec<_>>();
+            &replay_args
+        } else {
+            self.argv
+        };
         let mut interp = new_interp_with_paths(
             &self.opts,
             RunMode::Configure,
             runtime.host(),
             cmake_command,
             cmake_root,
-            self.argv,
+            interp_args,
             services,
         );
         self.prepare_presentation(&mut interp, style);
@@ -936,7 +952,9 @@ impl<'a> ConfigureSession<'a> {
         }
         self.add_setup_files(interp, &preloads);
         if preloads.exit_code == 0
-            && let Some(noop) = self.try_noop(interp, host)
+            && let Some(noop) = self
+                .profiling
+                .measure(host, ProfilePhase::Eval, || self.try_noop(interp, host))
         {
             if self.show_status() {
                 let elapsed = host.monotonic().saturating_sub(start);
@@ -1042,7 +1060,7 @@ impl<'a> ConfigureSession<'a> {
     /// R0 needs the Native persona, incremental evaluation, and no option that
     /// observes the evaluation or the generation: the oracle mode, `--fresh`,
     /// `--graphviz`, `-L`, `-N`, `--sarif-output`, SARIF export, `--debugger`,
-    /// `--trace`, `--profile`, instrumentation, `WEFTI_NOOP=0`, `WEFTI_REPLAY=0`, and
+    /// `--trace`, command profiling, instrumentation, `WEFTI_NOOP=0`, `WEFTI_REPLAY=0`, and
     /// `WEFTI_NO_INCREMENTAL=1` turn it off. A command-line variable that the project
     /// never reads also turns it off when the unused variable warning is on: only a
     /// run of the listfiles knows which variables they read.
@@ -1063,7 +1081,7 @@ impl<'a> ConfigureSession<'a> {
             && !opts.debugger
             && opts.trace.is_none()
             && opts.profile_output.is_none()
-            && !self.profiling.active()
+            && !self.profiling.observes_commands()
             && !host
                 .env_get(b"CTEST_USE_INSTRUMENTATION")
                 .is_some_and(|value| is_on(&value));
@@ -1180,6 +1198,8 @@ impl<'a> ConfigureSession<'a> {
     ) -> Result<(), Exit> {
         let phase_host = self.phase_host(interp);
         let host = phase_host.as_ref();
+        let phases = self.profiling.phases();
+        let _span = phases.start(host, ProfilePhase::Generate);
         let Configured {
             queries,
             sample,
@@ -1235,17 +1255,15 @@ impl<'a> ConfigureSession<'a> {
         let incremental = interp.cx().services().speed.incremental;
         let gate =
             crate::generate::skip::Gate::new(host, &self.opts, incremental, !queries.is_empty());
-        let result = self.profiling.measure(host, ProfilePhase::Generate, || {
-            crate::generate::run(
-                interp,
-                host,
-                &self.bin,
-                &queries,
-                self.opts.persona,
-                Some(&self.prior_compdb),
-                gate,
-            )
-        });
+        let result = crate::generate::run(
+            interp,
+            host,
+            &self.bin,
+            &queries,
+            self.opts.persona,
+            Some(&self.prior_compdb),
+            (gate, phases),
+        );
         use crate::generate::Outcome;
         let outcome = match result {
             Ok(outcome) => outcome,
@@ -1303,7 +1321,9 @@ impl<'a> ConfigureSession<'a> {
         cache::save(host, &self.bin, interp.cx().cache())
             .map_err(|err| Exit::Message(format!("Could not write CMakeCache.txt: {err}")))?;
         if let Outcome::Complete(Some(pending)) = outcome {
-            crate::generate::skip::publish(host, &self.bin, *pending);
+            self.profiling.measure(host, ProfilePhase::F0Record, || {
+                crate::generate::skip::publish(host, &self.bin, *pending);
+            });
         }
         if generated {
             self.drift.generated(interp.cx().cache());

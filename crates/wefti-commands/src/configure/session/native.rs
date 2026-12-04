@@ -119,7 +119,7 @@ impl NativeSession {
             && !env_is(base.as_ref(), b"WEFTI_ORACLE_MODE", b"1")
             && !env_is(base.as_ref(), b"WEFTI_NO_INCREMENTAL", b"1")
             && !env_is(base.as_ref(), b"WEFTI_REPLAY", b"0");
-        Some(Self {
+        let session = Self {
             base,
             evaluated,
             memo,
@@ -138,6 +138,48 @@ impl NativeSession {
             prelude_report: None,
             measure,
             measure_prelude,
+        };
+        if session.prefetch_queries() {
+            session.queries().prefetch_sdk(&session.evaluated);
+        }
+        Some(session)
+    }
+
+    fn platform_queries_enabled(&self) -> bool {
+        cfg!(target_os = "macos")
+            && !env_is(self.base.as_ref(), b"WEFTI_ORACLE_MODE", b"1")
+            && !platform_queries_disabled(self.base.as_ref())
+    }
+
+    fn prefetch_queries(&self) -> bool {
+        self.platform_queries_enabled()
+            && self.probe.is_some()
+            && self.services.speed.probe_cache == ProbeCacheMode::ReadWrite
+            && self
+                .services
+                .speed
+                .probe_jobs
+                .is_none_or(|jobs| jobs.get() > 1)
+    }
+
+    fn queries(&self) -> &Arc<super::super::platform_queries::PlatformQueries> {
+        self.platform_queries.get_or_init(|| {
+            let memo = self
+                .probe
+                .as_ref()
+                .map(|probe| Arc::clone(probe.trace_memo()));
+            let mut queries = super::super::platform_queries::PlatformQueries::with_memo(memo);
+            if matches!(
+                self.services.speed.probe_cache,
+                ProbeCacheMode::ReadOnly | ProbeCacheMode::ReadWrite
+            ) {
+                queries = queries.with_replay(
+                    self.base.as_ref(),
+                    &self.build,
+                    &self.snapshot.with_file_name("platform-queries.v1.json"),
+                );
+            }
+            Arc::new(queries)
         })
     }
 
@@ -153,17 +195,10 @@ impl NativeSession {
         // The opt-out is checked on the base host before any query state, prefetch
         // thread, or receipt exists.
         if (self.memo.is_some() || self.probe.is_some() || replay)
-            && cfg!(target_os = "macos")
-            && !platform_queries_disabled(self.base.as_ref())
+            && self.platform_queries_enabled()
         {
-            let queries = self.platform_queries.get_or_init(|| {
-                let memo = self
-                    .probe
-                    .as_ref()
-                    .map(|probe| Arc::clone(probe.trace_memo()));
-                let queries = Arc::new(super::super::platform_queries::PlatformQueries::with_memo(
-                    memo,
-                ));
+            let queries = self.queries();
+            if self.prefetch_queries() {
                 let warm_replay = replay
                     && self
                         .base
@@ -172,13 +207,9 @@ impl NativeSession {
                             metadata.kind == FileKind::File
                                 && metadata.len <= ConfigureSnapshot::<()>::frame_limit() as u64
                         });
-                // Run the fixed, read-only queries below the memo. A process that runs
-                // through `MemoHost` holds a global change, which stops memo lookups for
-                // the whole startup. With a memo, `evaluated` is the memo's base host;
-                // without one, it is the host that `host()` gives (with any audit layer).
+                // Run below MemoHost so the queries do not block its file lookups.
                 queries.prefetch(&self.evaluated, warm_replay);
-                queries
-            });
+            }
             interp.add_session_data(Arc::clone(queries));
             if replay {
                 interp.add_session_data(Arc::new(ReplayReceipts::default()));

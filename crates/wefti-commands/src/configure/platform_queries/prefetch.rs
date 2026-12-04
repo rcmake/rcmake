@@ -21,7 +21,7 @@ use super::{
     shared,
 };
 
-type Started = (Query, JoinHandle<ObservedLaunch>);
+type Started = (Query, Option<RunRequest>, JoinHandle<ObservedLaunch>);
 
 /// Queries that started before the platform modules reached them.
 #[derive(Default)]
@@ -29,11 +29,24 @@ pub(super) struct Prefetched(Mutex<Vec<Started>>);
 
 impl Prefetched {
     /// Wait for a started query with the same key and matching executable digest.
-    pub(super) fn take(&self, key: &Query, expected_program: Digest) -> Option<ObservedLaunch> {
+    pub(super) fn take(
+        &self,
+        key: &Query,
+        expected_program: Digest,
+        request: &RunRequest,
+    ) -> Option<ObservedLaunch> {
         let handle = {
             let mut pending = self.0.lock().ok()?;
-            let index = pending.iter().position(|(started, _)| started == key)?;
-            pending.swap_remove(index).1
+            let index = pending.iter().position(|(started, exact, _)| {
+                started == key
+                    && exact.as_ref().is_none_or(|prediction| {
+                        request.timeout.is_none()
+                            && prediction.pipeline == request.pipeline
+                            && prediction.cwd == request.cwd
+                            && prediction.env == request.env
+                    })
+            })?;
+            pending.swap_remove(index).2
         };
         handle
             .join()
@@ -44,7 +57,7 @@ impl Prefetched {
     #[cfg(all(test, target_os = "macos"))]
     pub(super) fn push_completed(&self, key: Query, observed: ObservedLaunch) {
         if let Ok(mut pending) = self.0.lock() {
-            pending.push((key, std::thread::spawn(move || observed)));
+            pending.push((key, None, std::thread::spawn(move || observed)));
         }
     }
 }
@@ -53,23 +66,33 @@ impl Drop for Prefetched {
     fn drop(&mut self) {
         // A poisoned lock still gives its workers, so none outlives the session.
         let pending = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
-        for (_, handle) in pending.drain(..) {
+        for (_, _, handle) in pending.drain(..) {
             let _ = handle.join();
         }
     }
 }
 
 impl PlatformQueries {
+    /// Start the default SDK query as soon as the configure session exists.
+    pub(in crate::configure) fn prefetch_sdk(&self, host: &Arc<dyn Host>) {
+        self.prefetch_matching(host, false, true);
+    }
+
     /// Start the Darwin platform queries and the restored-locale Homebrew query.
     ///
     /// A later query takes a started result only for an equal key and an equal
     /// program digest, so an unused result changes nothing.
     pub(in crate::configure) fn prefetch(&self, host: &Arc<dyn Host>, warm_replay: bool) {
+        self.prefetch_matching(host, warm_replay, false);
+    }
+
+    fn prefetch_matching(&self, host: &Arc<dyn Host>, warm_replay: bool, sdk_only: bool) {
         let cwd = host.initial_cwd();
         let Ok(mut pending) = self.1.0.lock() else {
             return;
         };
-        let env = host.env_all();
+        let mut env = host.env_all();
+        env.sort_unstable();
         // The probe runtime does not exist yet, so read the cross-tree facts with a
         // read-only handle. The module takes such a result only if the facts of its
         // session are active.
@@ -96,7 +119,7 @@ impl PlatformQueries {
             ("/usr/bin/uname", &["-r"], Output::Null, true),
             ("/usr/bin/uname", &["-m"], Output::Null, false),
         ] {
-            if warm_replay && receipt {
+            if (warm_replay && receipt) || (sdk_only && program != "xcrun") {
                 continue;
             }
             let request = RunRequest {
@@ -143,9 +166,20 @@ impl PlatformQueries {
         if !known_program(host.as_ref(), &key.program) {
             return;
         }
-        if pending.iter().any(|(started, _)| *started == key) {
+        if pending.iter().any(|(started, _, _)| *started == key) {
             return;
         }
+        if self.2.is_some()
+            && let Ok(executable) = program_digest(self.memo(), host.as_ref(), &key.program)
+            && self
+                .replay(host.as_ref(), &key, executable, &request)
+                .is_some()
+        {
+            return;
+        }
+        let exact = (key.program == Path::new("/usr/bin/xcrun")
+            && matches!(key.args.as_slice(), [flag] if flag == "--show-sdk-path"))
+        .then(|| request.clone());
         let worker = Arc::clone(host);
         let digests = self.3.clone();
         let started = key.clone();
@@ -162,7 +196,7 @@ impl PlatformQueries {
                 )
             })
         {
-            pending.push((key, handle));
+            pending.push((key, exact, handle));
         }
     }
 }
@@ -236,6 +270,66 @@ mod tests {
     use super::*;
     use wefti_host::{HostError, HostResult, ProcessResult, PureHost, RunOutput};
     use wefti_store::file_digest;
+
+    #[test]
+    fn sdk_prefetch_requires_the_original_argv_cwd_and_environment() -> HostResult<()> {
+        let host = Arc::new(PureHost::default());
+        let program = Path::new("/usr/bin/xcrun");
+        let sdk = Path::new("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk");
+        host.seed_file(program, b"xcrun")?;
+        host.set_permissions(program, 0o755)?;
+        host.create_dir_all(sdk)?;
+        host.env_set(b"PATH", Some(b"/usr/bin"));
+        host.set_command_handler(move |_, _, _| {
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                stdout: format!("{}\n", sdk.display()).into_bytes(),
+                stderr: Vec::new(),
+            })
+        })?;
+        let queries = PlatformQueries::default();
+        let live: Arc<dyn Host> = host.clone();
+        queries.prefetch_sdk(&live);
+        let request = RunRequest {
+            pipeline: vec![CommandSpec {
+                program: "xcrun".into(),
+                args: vec!["--show-sdk-path".into()],
+            }],
+            cwd: host.initial_cwd(),
+            env: host.env_all(),
+            stdin: Input::Inherit,
+            stdout: Output::Capture,
+            stderr: Output::Capture,
+            timeout: None,
+            tee: false,
+            default_error_mode: false,
+        };
+        let key = query(host.as_ref(), &request)
+            .ok_or_else(|| HostError::unsupported("Expected the SDK query key."))?;
+        let digest = file_digest(host.as_ref(), program)?;
+        let mut changed_env = request.clone();
+        changed_env.env.push(("CC".into(), "/usr/bin/cc".into()));
+        let changed_cwd = RunRequest {
+            cwd: "/other".into(),
+            ..request.clone()
+        };
+        let changed_argv = RunRequest {
+            pipeline: vec![CommandSpec {
+                program: "/usr/bin/xcrun".into(),
+                args: vec!["--show-sdk-path".into()],
+            }],
+            ..request.clone()
+        };
+        for changed in [&changed_env, &changed_cwd, &changed_argv] {
+            assert!(queries.1.take(&key, digest, changed).is_none());
+        }
+        let observed = queries
+            .1
+            .take(&key, digest, &request)
+            .ok_or_else(|| HostError::unsupported("Expected the prefetched SDK result."))?;
+        assert_eq!(observed.output?.results, [ProcessResult::Exited(0)]);
+        Ok(())
+    }
 
     #[test]
     fn path_shadowed_homebrew_is_not_prefetched() -> HostResult<()> {
@@ -323,7 +417,7 @@ mod tests {
                 .ok_or_else(|| HostError::unsupported("Expected a Homebrew query key."))?;
             let observed = queries
                 .1
-                .take(&key, digest)
+                .take(&key, digest, request)
                 .ok_or_else(|| HostError::unsupported("Expected a prefetched Homebrew result."))?;
             Ok(observed.output?.stdout)
         };

@@ -171,6 +171,7 @@ pub fn generate_single_config_incremental(
         Some(model),
         Commands::new(host),
         Some(options),
+        None,
     )
     .map(|(report, _)| report)
 }
@@ -193,6 +194,7 @@ pub fn generate_single_config_with_manifest_info(
         build_dir,
         Some(model),
         Commands::new(host),
+        None,
         None,
     )
     .map(|(_, info)| info)
@@ -218,6 +220,43 @@ pub fn generate_single_config_incremental_with_manifest_info(
         Some(model),
         Commands::new(host),
         Some(options),
+        None,
+    )
+}
+
+/// A measured operation of single-configuration Ninja generation.
+#[derive(Clone, Copy, Debug)]
+pub enum NinjaPhase {
+    /// Read or write cached Ninja fragments.
+    FragmentCache,
+    /// Render and write the Ninja manifests.
+    Render,
+}
+
+/// Callback for a completed Ninja generation operation.
+pub type NinjaPhaseProfiler<'a> = dyn Fn(NinjaPhase, std::time::Duration, std::time::Duration) + 'a;
+
+/// Write the single-configuration Ninja manifests and report phase timing.
+///
+/// # Errors
+///
+/// Returns the errors of [`generate_single_config_incremental`].
+pub fn generate_single_config_profiled(
+    result: &GenerationResult,
+    host: &dyn Host,
+    build_dir: &Path,
+    model: &ProjectModel,
+    options: Option<IncrementalOptions<'_>>,
+    profile: &NinjaPhaseProfiler<'_>,
+) -> Result<(IncrementalReport, RerunManifestInfo), GenError> {
+    generate_single_with(
+        result,
+        host,
+        build_dir,
+        Some(model),
+        Commands::new(host),
+        options,
+        Some(profile),
     )
 }
 
@@ -255,7 +294,7 @@ fn generate_single(
     model: Option<&ProjectModel>,
     commands: Commands,
 ) -> Result<(), GenError> {
-    generate_single_with(result, host, build_dir, model, commands, None).map(drop)
+    generate_single_with(result, host, build_dir, model, commands, None, None).map(drop)
 }
 
 #[expect(
@@ -269,6 +308,7 @@ fn generate_single_with(
     model: Option<&ProjectModel>,
     commands: Commands,
     incremental: Option<IncrementalOptions<'_>>,
+    profile: Option<&NinjaPhaseProfiler<'_>>,
 ) -> Result<(IncrementalReport, RerunManifestInfo), GenError> {
     let prefix = output_prefix(model, &commands);
     let empty = BuildGraph::default();
@@ -334,6 +374,7 @@ fn generate_single_with(
     let cache_host = incremental
         .and_then(|options| options.cache_host)
         .unwrap_or(host);
+    let cache_start = incremental.and(profile).map(|_| host.monotonic());
     let session = match incremental.map(|options| options.input) {
         Some(IncrementalInput::Enabled(keys)) => match fragment_cache::Session::prepare(
             &graph,
@@ -360,6 +401,9 @@ fn generate_single_with(
         }
         None => None,
     };
+    if let Some((profile, start)) = profile.zip(cache_start) {
+        profile(NinjaPhase::FragmentCache, start, host.monotonic());
+    }
     let mut step_cache = session
         .as_ref()
         .map(|(session, keys)| session.step_cache(keys));
@@ -407,6 +451,7 @@ fn generate_single_with(
         Ok(rerun_inputs)
     };
     let manifest = build_dir.join("build.ninja");
+    let render_start = profile.map(|_| host.monotonic());
     let rerun_inputs =
         stream::write_manifest(host, &manifest, graph.manifest_capacity(), |ninja| {
             let rerun_inputs = render_body(ninja, step_cache.as_mut())?;
@@ -427,7 +472,11 @@ fn generate_single_with(
                 graph.uses_msvc_deps(),
             )?;
             Ok(rerun_inputs)
-        })?;
+        });
+    if let Some((profile, start)) = profile.zip(render_start) {
+        profile(NinjaPhase::Render, start, host.monotonic());
+    }
+    let rerun_inputs = rerun_inputs?;
     if let (Some((session, keys)), Some(cache)) = (&session, &step_cache) {
         report = session.report(input, keys, cache);
         if incremental.is_some_and(|options| options.verify) {
@@ -444,7 +493,11 @@ fn generate_single_with(
             }
             report.verified = true;
         }
+        let cache_start = profile.map(|_| host.monotonic());
         report.cache_written = session.write(cache_host, build_dir, cache);
+        if let Some((profile, start)) = profile.zip(cache_start) {
+            profile(NinjaPhase::FragmentCache, start, host.monotonic());
+        }
     }
     drop(step_cache);
     let written = [graph.node(b"build.ninja")];

@@ -190,6 +190,30 @@ fn an_unchanged_tree_skips_the_listfiles_and_the_generation() -> TestResult {
 }
 
 #[test]
+fn keep_cache_profile_records_a_noop_without_evaluating_listfiles() -> TestResult {
+    let host = host()?;
+    settle(&host)?;
+    let profile = fixture_path!("/profiles/warm");
+    success(&host, &[&format!("--profile={profile},keep-cache")]);
+    assert_eq!(mode(&host), "noop");
+    let trace = read(&host, &format!("{profile}/trace.json")).ok_or("no profile trace")?;
+    let trace = wefti_json::parse(&trace, &wefti_json::ReadOptions::default())?;
+    let phases = trace.as_array().ok_or("expected trace events")?;
+    let names = phases
+        .iter()
+        .filter_map(|event| {
+            if event.get("cat")?.as_str()? == "phase" {
+                event.get("name")?.as_str()
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["eval", "generate"]);
+    Ok(())
+}
+
+#[test]
 fn a_hit_writes_a_deleted_configure_output_again() -> TestResult {
     let host = host()?;
     settle(&host)?;

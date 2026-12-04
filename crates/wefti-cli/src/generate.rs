@@ -21,6 +21,8 @@ use wefti_model::{FileSetId, GeneratorKind, ProjectModel, TargetOrigin};
 use wefti_resolve::ide::IdeFlavor;
 use wefti_resolve::{GenerationResult, InstallActionKind, InstallManifest, ResolveOptions};
 
+use crate::profile::{PhaseTimer, ProfilePhase};
+
 mod checks;
 mod file_generate;
 mod install_index;
@@ -67,11 +69,21 @@ pub(crate) fn run(
     queries: &[Query],
     persona: crate::persona::Persona,
     prior_compdb: Option<&common::compile_commands_native::OwnedSnapshot>,
-    gate: skip::Gate,
+    (gate, phases): (skip::Gate, PhaseTimer<'_>),
 ) -> Result<Outcome, Failure> {
-    let outcome = generate(interp, host, bin, queries, persona, prior_compdb, gate);
+    let outcome = generate(
+        interp,
+        host,
+        bin,
+        queries,
+        persona,
+        prior_compdb,
+        (gate, phases),
+    );
     if matches!(outcome, Err(_) | Ok(Outcome::DeferredError))
-        && let Err(error) = common::fileapi::write_error_replies(interp.cx().project(), host, bin)
+        && let Err(error) = phases.measure(host, ProfilePhase::FileApi, || {
+            common::fileapi::write_error_replies(interp.cx().project(), host, bin)
+        })
     {
         crate::emit_cli_error(host, error.to_string());
     }
@@ -221,7 +233,7 @@ fn generate(
     queries: &[Query],
     persona: crate::persona::Persona,
     prior_compdb: Option<&common::compile_commands_native::OwnedSnapshot>,
-    gate: skip::Gate,
+    (gate, phases): (skip::Gate, PhaseTimer<'_>),
 ) -> Result<Outcome, Failure> {
     let Some(kind) = interp.cx().project().generator else {
         return Ok(Outcome::Unsupported);
@@ -249,6 +261,7 @@ fn generate(
             prior_compdb,
             kind,
             configs,
+            phases,
         )
     };
     let Some(recording) = recording else {
@@ -257,14 +270,18 @@ fn generate(
     let observer = skip::Observer::new(host, bin);
     let done = full(interp, &observer, Some(&observer))?;
     Ok(match done.outcome {
-        Outcome::Complete(_) => Outcome::Complete(recording.finish(
-            host,
-            bin,
-            observer,
-            done.rerun,
-            done.rerun_patch,
-            done.filegen_outputs,
-        )),
+        Outcome::Complete(_) => {
+            Outcome::Complete(phases.measure(host, ProfilePhase::F0Record, || {
+                recording.finish(
+                    host,
+                    bin,
+                    observer,
+                    done.rerun,
+                    done.rerun_patch,
+                    done.filegen_outputs,
+                )
+            }))
+        }
         outcome => outcome,
     })
 }
@@ -285,6 +302,7 @@ fn generate_full(
     prior_compdb: Option<&common::compile_commands_native::OwnedSnapshot>,
     kind: GeneratorKind,
     configs: Vec<ConfigId>,
+    phases: PhaseTimer<'_>,
 ) -> Result<FullGenerationResult, Failure> {
     let options = ResolveOptions {
         provenance: false,
@@ -334,13 +352,29 @@ fn generate_full(
         let model = cx.project();
         let key = b"_WEFTI_INSTRUMENTATION_QUERIES";
         let resolve = |model: &ProjectModel| {
-            wefti_resolve::resolve_with_compile_db(
+            let Some(recorder) = phases.0 else {
+                return wefti_resolve::resolve_with_compile_db(
+                    model,
+                    resolve_host,
+                    &configs,
+                    &options,
+                    &compile_db,
+                );
+            };
+            let checkpoint = std::cell::Cell::new(host.monotonic());
+            let result = wefti_resolve::resolve_with_lower_timing(
                 model,
                 resolve_host,
                 &configs,
                 &options,
                 &compile_db,
-            )
+                &|start, end| {
+                    recorder.record_phase(ProfilePhase::Resolve, checkpoint.replace(end), start);
+                    recorder.record_phase(ProfilePhase::Lower, start, end);
+                },
+            );
+            recorder.record_phase(ProfilePhase::Resolve, checkpoint.get(), host.monotonic());
+            result
         };
         if queries.is_empty() || !model.global.instrumentation.is_empty() {
             resolve(model)
@@ -509,7 +543,7 @@ fn generate_full(
         bin,
         &result,
         kind,
-        write_compat_compdb,
+        (write_compat_compdb, phases),
     )
     .map_err(|err| match err {
         GenError::Invalid(message) if message.starts_with(b"\nCMake Error") => {
@@ -530,22 +564,24 @@ fn generate_full(
                 bin,
                 interp.cx().project(),
                 persona,
+                phases,
             )
             .map(Some)
         }
-        GeneratorKind::NinjaMultiConfig => {
-            wefti_gen_ninja::generate_multi_config_with_manifest_info(
-                &result,
-                host,
-                bin,
-                interp.cx().project(),
-                native_export_targets,
-            )
+        GeneratorKind::NinjaMultiConfig => phases
+            .measure(host, ProfilePhase::NinjaRender, || {
+                wefti_gen_ninja::generate_multi_config_with_manifest_info(
+                    &result,
+                    host,
+                    bin,
+                    interp.cx().project(),
+                    native_export_targets,
+                )
+            })
             .map(|(db, rerun)| {
                 native_compdb = db;
                 Some(rerun)
-            })
-        }
+            }),
         GeneratorKind::UnixMakefiles => {
             wefti_gen_make::generate_with_model(&result, host, bin, interp.cx().project())
                 .map(|()| None)
@@ -575,7 +611,10 @@ fn generate_full(
                 )
                 .map_err(|err| err.to_string())?;
             }
-            common::fileapi::write_replies(interp.cx().project(), &result, host, bin)
+            phases
+                .measure(host, ProfilePhase::FileApi, || {
+                    common::fileapi::write_replies(interp.cx().project(), &result, host, bin)
+                })
                 .map_err(|err| err.to_string())?;
             match compdb_mode {
                 CompileDbMode::CompatOrSingleConfig => {}
@@ -663,13 +702,29 @@ fn generate_ninja_single(
     bin: &Path,
     model: &ProjectModel,
     persona: crate::persona::Persona,
+    phases: PhaseTimer<'_>,
 ) -> Result<wefti_gen_ninja::RerunManifestInfo, GenError> {
+    let profile = |phase, start, end| {
+        if let Some(recorder) = phases.0 {
+            let phase = match phase {
+                wefti_gen_ninja::NinjaPhase::FragmentCache => ProfilePhase::FragmentCache,
+                wefti_gen_ninja::NinjaPhase::Render => ProfilePhase::NinjaRender,
+            };
+            recorder.record_phase(phase, start, end);
+        }
+    };
     let measure = env_flag(host, b"WEFTI_MEASURE_REPLAY");
     let verify = env_flag(host, b"WEFTI_VERIFY_INCREMENTAL_GEN");
     let setting = host.env_get(b"WEFTI_INCREMENTAL_NINJA");
     let opted_out = setting.as_ref().is_some_and(|value| value == "0");
     let opt_in = !opted_out && (verify || setting.is_some_and(|value| value == "1"));
     if !opt_in && !measure {
+        if phases.0.is_some() {
+            return wefti_gen_ninja::generate_single_config_profiled(
+                result, host, bin, model, None, &profile,
+            )
+            .map(|(_, rerun)| rerun);
+        }
         return wefti_gen_ninja::generate_single_config_with_manifest_info(
             result, host, bin, model,
         );
@@ -684,25 +739,35 @@ fn generate_ninja_single(
     } else if env_flag(host, b"WEFTI_ORACLE_MODE") {
         Err("oracle-mode")
     } else {
-        wefti_resolve::incremental::compute_keys(model, result)
-            .map_err(wefti_resolve::incremental::Fallback::as_str)
+        phases.measure(host, ProfilePhase::FragmentCache, || {
+            wefti_resolve::incremental::compute_keys(model, result)
+                .map_err(wefti_resolve::incremental::Fallback::as_str)
+        })
     };
     let keyed = host.now();
     let input = match &keys {
         Ok(keys) => wefti_gen_ninja::IncrementalInput::Enabled(keys),
         Err(reason) => wefti_gen_ninja::IncrementalInput::Disabled(reason),
     };
-    let (report, rerun) = wefti_gen_ninja::generate_single_config_incremental_with_manifest_info(
-        result,
-        host,
-        bin,
-        model,
-        wefti_gen_ninja::IncrementalOptions {
-            input,
-            verify,
-            cache_host: Some(cache_host),
-        },
-    )?;
+    let options = wefti_gen_ninja::IncrementalOptions {
+        input,
+        verify,
+        cache_host: Some(cache_host),
+    };
+    let (report, rerun) = if phases.0.is_some() {
+        wefti_gen_ninja::generate_single_config_profiled(
+            result,
+            host,
+            bin,
+            model,
+            Some(options),
+            &profile,
+        )
+    } else {
+        wefti_gen_ninja::generate_single_config_incremental_with_manifest_info(
+            result, host, bin, model, options,
+        )
+    }?;
     if measure {
         let done = host.now();
         let fallback = report
@@ -950,7 +1015,7 @@ fn write_common(
     bin: &Path,
     result: &GenerationResult,
     generator: GeneratorKind,
-    write_compat_compdb: bool,
+    (write_compat_compdb, phases): (bool, PhaseTimer<'_>),
 ) -> Result<Vec<(usize, std::path::PathBuf)>, GenError> {
     let binary_dir = path::from_native_cmake(bin);
     let prefix = interp.cx().var(b"CMAKE_INSTALL_PREFIX");
@@ -1011,7 +1076,9 @@ fn write_common(
         export_files: &export_files,
         ..Default::default()
     };
-    install_index::write(host, bin, interp.cx().project(), &manifest, options)?;
+    phases.measure(host, ProfilePhase::InstallScripts, || {
+        install_index::write(host, bin, interp.cx().project(), &manifest, options)
+    })?;
     let cmake_files = bin.join("CMakeFiles");
     let log_path = cmake_files.join("CMakeConfigureLog.yaml");
     if host.metadata(&log_path, wefti_host::Follow::Yes).is_err() {

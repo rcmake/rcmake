@@ -112,6 +112,27 @@ pub fn resolve_with_compile_db(
     resolve_project(model, host, configs, options, true, None, compile_db)
 }
 
+/// Resolve the model and report the start and end of each lowering pass.
+/// The times use the host's monotonic clock.
+pub fn resolve_with_lower_timing(
+    model: &ProjectModel,
+    host: &dyn Host,
+    configs: &[ConfigId],
+    options: &ResolveOptions,
+    compile_db: &CompileDbSelection,
+    lower_timing: &dyn Fn(std::time::Duration, std::time::Duration),
+) -> Result<GenerationResult, ResolveError> {
+    resolve_project_with_timing(
+        model,
+        host,
+        configs,
+        options,
+        true,
+        None,
+        (compile_db, Some(lower_timing)),
+    )
+}
+
 #[cfg(test)]
 pub(crate) fn resolve_with_workers(
     model: &ProjectModel,
@@ -140,6 +161,28 @@ pub(crate) fn resolve_project(
     collect_source_errors: bool,
     workers_override: Option<usize>,
     compile_db: &CompileDbSelection,
+) -> Result<GenerationResult, ResolveError> {
+    resolve_project_with_timing(
+        model,
+        host,
+        configs,
+        options,
+        collect_source_errors,
+        workers_override,
+        (compile_db, None),
+    )
+}
+
+type LowerTiming<'a> = &'a dyn Fn(std::time::Duration, std::time::Duration);
+
+fn resolve_project_with_timing(
+    model: &ProjectModel,
+    host: &dyn Host,
+    configs: &[ConfigId],
+    options: &ResolveOptions,
+    collect_source_errors: bool,
+    workers_override: Option<usize>,
+    (compile_db, lower_timing): (&CompileDbSelection, Option<LowerTiming<'_>>),
 ) -> Result<GenerationResult, ResolveError> {
     // The passes before source indexing change one model: the first change
     // copies the caller's model, and a later change edits that copy. Custom
@@ -303,7 +346,7 @@ pub(crate) fn resolve_project(
             &mut compile_inputs,
             &mut xcode_sources,
             &plan,
-            workers_override,
+            (workers_override, lower_timing),
         )?;
         if let Some(memos) = output.memos {
             shared_memos.merge_from(memos);
@@ -342,15 +385,19 @@ pub(crate) fn resolve_project(
     }
     warn_link_flags(model, host, &targets);
     lower::cmp0128_warnings(model, host, &targets);
-    let (mut install, install_targets) = lower::lower_install_manifest_with_configs(
+    let install_start = lower_timing.map(|_| host.monotonic());
+    let install_result = lower::lower_install_manifest_with_configs(
         model,
         &targets,
         &configs,
         options.ide,
         host,
         &runtime_languages,
-    )
-    .map_err(|error| match error {
+    );
+    if let Some((timing, start)) = lower_timing.zip(install_start) {
+        timing(start, host.monotonic());
+    }
+    let (mut install, install_targets) = install_result.map_err(|error| match error {
         ResolveError::Genex(error) => ResolveError::Genex(error.without_location()),
         other => other,
     })?;
@@ -1851,7 +1898,7 @@ fn resolve_config(
     compile_inputs: &mut BTreeMap<BString, Vec<BString>>,
     xcode_sources: &mut IndexMap<TargetId, (ConfigId, Vec<BString>)>,
     plan: &ConfigurationPlan<'_>,
-    workers_override: Option<usize>,
+    (workers_override, lower_timing): (Option<usize>, Option<LowerTiming<'_>>),
 ) -> Result<ConfigOutput, ResolveError> {
     let ConfigTargets {
         targets: mut resolved,
@@ -1969,6 +2016,7 @@ fn resolve_config(
     let mut resolved = resolved.into_values().collect::<Vec<_>>();
     let mut ide_lowering = lower::IdeLowering::default();
     let traced = (!plan.traced_commands.is_empty()).then_some(&plan.traced_commands);
+    let lower_start = lower_timing.map(|_| paths.host.monotonic());
     let graph = lower::lower_with_inputs_workers(
         model,
         &resolved,
@@ -1984,10 +2032,15 @@ fn resolve_config(
             .map(|_| paths.host),
         plan.compile_db,
         workers_override,
-    )?;
+    );
+    if let Some((timing, start)) = lower_timing.zip(lower_start) {
+        timing(start, paths.host.monotonic());
+    }
+    let graph = graph?;
     let mut cross_graphs = IndexMap::new();
     for settings in plan.cross.commands_for(config) {
         let key = (settings.command.clone(), config.clone());
+        let lower_start = lower_timing.map(|_| paths.host.monotonic());
         let graph = lower::lower_with_inputs_workers(
             model,
             &resolved,
@@ -2001,8 +2054,11 @@ fn resolve_config(
             None,
             plan.compile_db,
             workers_override,
-        )?;
-        cross_graphs.insert(key, graph);
+        );
+        if let Some((timing, start)) = lower_timing.zip(lower_start) {
+            timing(start, paths.host.monotonic());
+        }
+        cross_graphs.insert(key, graph?);
     }
     for target in &mut resolved {
         if let Some(facts) = &mut target.ide {
