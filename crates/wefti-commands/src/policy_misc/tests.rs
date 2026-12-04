@@ -1278,7 +1278,7 @@ fn install_properties_use_the_exact_file_name() -> TestResult {
         0,
     )?;
     assert_var(&mut interp, "missing", None);
-    assert_var(&mut interp, "appended", Some("first;secondthird"));
+    assert_var(&mut interp, "appended", Some("first;second;third;;"));
     assert_var(&mut interp, "separate", Some("first"));
     assert_var(&mut interp, "defined", Some("0"));
     assert_var(&mut interp, "empty", Some(""));

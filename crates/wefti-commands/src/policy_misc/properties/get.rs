@@ -1,16 +1,16 @@
-use wefti_base::{BString, list, truth};
+use wefti_base::{BString, list, path_lex::Lexical, truth};
 use wefti_diag::{Effect, MessageKind, PolicyId, PolicyStatus};
 use wefti_eval::{CmdError, CmdResult, Cx, Flow};
 use wefti_expr::ExpandedArg;
 use wefti_host::{Follow, path};
-use wefti_model::{DirId, PropScope};
+use wefti_model::PropScope;
 
 use super::computed::{boolean, directory_value, global_value, source_value};
 use super::file_set::{file_set_id, file_set_selection, file_set_target, file_set_value};
 use super::scope::{
     RESOLVED_SOURCE_LOCATION, SOURCE_EXTENSIONS, SourceSelection, alias_value, check_directory,
-    find_target, select_source, single_name, source_directory, source_paths, source_scopes,
-    test_names,
+    find_target, select_source, single_name, source_directory, source_file_resolves_path,
+    source_paths, source_scopes, test_names,
 };
 use super::{is_inherited, model_value, quoted, values};
 use crate::targets::target_location;
@@ -90,7 +90,8 @@ pub(in crate::policy_misc) fn get_source(cx: &mut Cx<'_>, args: &[ExpandedArg]) 
     Ok(Flow::Normal)
 }
 
-fn query_source(
+/// Read an explicit or computed source property in the selected directory.
+pub(super) fn query_source(
     cx: &mut Cx<'_>,
     selection: SourceSelection<'_>,
     name: &[u8],
@@ -107,14 +108,26 @@ fn query_source(
     {
         return Some(value);
     }
-    let scope = select_source(cx, dir, source, scoped, create || name == b"LOCATION")?;
+    let scope = if name == b"LANGUAGE" {
+        select_source(cx, dir, source, scoped, false)
+            .or_else(|| {
+                registered_source(cx, &selection).map(|path| PropScope::Source { dir, path })
+            })
+            .or_else(|| {
+                create
+                    .then(|| select_source(cx, dir, source, scoped, true))
+                    .flatten()
+            })
+    } else {
+        select_source(cx, dir, source, scoped, create || name == b"LOCATION")
+    }?;
     if name == b"LOCATION"
         && let PropScope::Source { path: key, .. } = &scope
     {
         if let Some(path) = cx.project().get_prop(&scope, RESOLVED_SOURCE_LOCATION) {
             return Some(path);
         }
-        let path = source_location(cx, dir, source, key, scoped)?;
+        let path = source_location(cx, &selection, key, true)?;
         cx.project()
             .dir_mut(dir)
             .source_props
@@ -131,16 +144,115 @@ fn query_source(
             cx.project().dir(dir).generated_sources.contains(path),
         ));
     }
-    source_value(cx, &scope, name, inherited)
+    source_value(cx, &scope, name, inherited).or_else(|| {
+        let PropScope::Source { path, .. } = &scope else {
+            return None;
+        };
+        (name == b"LANGUAGE").then(|| source_language(cx, &selection, path))
+    })
+}
+
+/// Find a relative source registered by target creation before it has properties.
+fn registered_source(cx: &mut Cx<'_>, selection: &SourceSelection<'_>) -> Option<BString> {
+    let [source_path, binary_path] = source_paths(cx, selection.source);
+    let extension = source_extension(&source_path);
+    let allows_extension = !known_source_extension(extension)
+        && ambiguous_extension(cx, selection.dir)
+        && cx
+            .project()
+            .languages()
+            .language_for_extension(extension)
+            .is_none()
+        && !source_file_resolves_path(cx, &source_path);
+    let matches = |registered: &[u8], query: &[u8]| {
+        registered == query
+            || allows_extension
+                && registered
+                    .strip_prefix(query)
+                    .and_then(|tail| tail.strip_prefix(b"."))
+                    .is_some_and(known_source_extension)
+    };
+    let dir = cx.project().dir(selection.dir);
+    let order = dir.props.get(crate::custom::SOURCE_ORDER_PROP)?;
+    let relative = !selection.scoped && !Lexical::new(selection.source).absolute();
+    for entry in order.split(|&byte| byte == 0) {
+        let [b'R', name @ ..] = entry else {
+            continue;
+        };
+        for base in [&dir.source_dir, &dir.binary_dir] {
+            let full = Lexical::new(&Lexical::new(base).append(name)).normalize();
+            if matches(&full, &source_path) || relative && matches(&full, &binary_path) {
+                return Some(full);
+            }
+        }
+    }
+    None
+}
+
+/// Look up a source extension in the enabled language registry.
+fn source_language(cx: &mut Cx<'_>, selection: &SourceSelection<'_>, source: &BString) -> BString {
+    let language = |cx: &mut Cx<'_>, file: &[u8]| {
+        cx.project()
+            .languages()
+            .language_for_extension(source_extension(file))
+            .cloned()
+    };
+    let resolved = cx.project().get_prop(
+        &PropScope::Source {
+            dir: selection.dir,
+            path: source.clone(),
+        },
+        RESOLVED_SOURCE_LOCATION,
+    );
+    if let Some(resolved) = resolved {
+        return language(cx, &resolved).unwrap_or_default();
+    }
+    if let Some(language) = language(cx, source) {
+        return language;
+    }
+    if !selection.scoped
+        && !Lexical::new(selection.source).absolute()
+        && ambiguous_extension(cx, selection.dir)
+        && !known_source_extension(source_extension(source))
+        && let Some(resolved) = source_location(cx, selection, source, false)
+    {
+        return language(cx, &resolved).unwrap_or_default();
+    }
+    BString::default()
+}
+
+/// Return whether legacy policies allow omitted source extensions.
+fn ambiguous_extension(cx: &mut Cx<'_>, dir: wefti_model::DirId) -> bool {
+    [115, 187]
+        .into_iter()
+        .any(|id| super::generated::policy(cx, dir, PolicyId::new(id)) != PolicyStatus::New)
+}
+
+fn source_extension(file: &[u8]) -> &[u8] {
+    let name = Lexical::new(file).filename();
+    name.iter()
+        .rposition(|&byte| byte == b'.')
+        .and_then(|dot| name.get(dot + 1..))
+        .unwrap_or_default()
+}
+
+fn known_source_extension(extension: &[u8]) -> bool {
+    SOURCE_EXTENSIONS
+        .split_ascii_whitespace()
+        .any(|known| known.as_bytes() == extension)
 }
 
 fn source_location(
     cx: &mut Cx<'_>,
-    dir: DirId,
-    source: &[u8],
+    selection: &SourceSelection<'_>,
     known: &BString,
-    scoped: bool,
+    report: bool,
 ) -> Option<BString> {
+    let SourceSelection {
+        dir,
+        source,
+        scoped,
+    } = *selection;
     let [source_path, binary_path] = source_paths(cx, source);
     let paths = std::iter::once(&source_path).chain((!scoped).then_some(&binary_path));
     let is_global = super::generated::is_strict(cx, dir);
@@ -175,7 +287,7 @@ fn source_location(
                     .concat()
                     .into();
                 if accept(cx, &candidate) {
-                    if status == PolicyStatus::Warn {
+                    if report && status == PolicyStatus::Warn {
                         let detail = [b"File:\n  ", candidate.as_slice()].concat();
                         cx.issue_policy_warning(policy, b"", &detail);
                     }
@@ -183,6 +295,9 @@ fn source_location(
                 }
             }
         }
+    }
+    if !report {
+        return None;
     }
     let mut body: BString = [b"Cannot find source file:\n  ", source].concat().into();
     if status != PolicyStatus::New {
@@ -451,4 +566,109 @@ pub(in crate::policy_misc) fn get_cmake(cx: &mut Cx<'_>, args: &[ExpandedArg]) -
     };
     cx.set_var(&out.value, value.unwrap_or_else(|| "NOTFOUND".into()));
     Ok(Flow::Normal)
+}
+
+#[cfg(test)]
+#[test]
+fn source_language_uses_registered_sources_and_enabled_extensions()
+-> crate::test_support::TestResult {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use wefti_eval::{Interp, InterpConfig, RunMode};
+    use wefti_host::{PureHost, Stream};
+
+    let cwd = Path::new(if cfg!(windows) { "C:/work" } else { "/work" });
+    let host = Arc::new(PureHost::new(cwd.into(), cwd.join("cmake")));
+    let source = cwd.join("src");
+    for name in ["a.cpp", "a.h", "a.c", "unused.cpp", "child/b.cpp"] {
+        host.seed_file(&source.join(name), b"")?;
+    }
+    host.seed_file(
+        &source.join("child/CMakeLists.txt"),
+        b"add_library(child STATIC b.cpp)",
+    )?;
+    host.seed_file(
+        &source.join("CMakeLists.txt"),
+        br#"
+        cmake_minimum_required(VERSION 4.5)
+        project(p NONE)
+        get_source_file_property(before a.cpp LANGUAGE)
+        add_library(a STATIC a.cpp a.h a.c)
+        get_target_property(sources a SOURCES)
+        list(GET sources 0 first)
+        get_source_file_property(after "${first}" LANGUAGE)
+        get_source_file_property(header a.h LANGUAGE)
+        get_source_file_property(disabled a.c LANGUAGE)
+        get_property(computed SOURCE a.cpp PROPERTY LANGUAGE)
+        get_property(computed_set SOURCE a.cpp PROPERTY LANGUAGE SET)
+        get_source_file_property(unused unused.cpp LANGUAGE)
+        get_property(created SOURCE unused.cpp PROPERTY LANGUAGE)
+        get_source_file_property(registered unused.cpp LANGUAGE)
+        get_property(unset SOURCE a.cpp PROPERTY UNSPECIFIED)
+        get_source_file_property(legacy_unset a.cpp UNSPECIFIED)
+        set_source_files_properties(unused.cpp PROPERTIES LANGUAGE C)
+        get_source_file_property(explicit unused.cpp LANGUAGE)
+        add_subdirectory(child)
+        get_source_file_property(local child/b.cpp LANGUAGE)
+        get_source_file_property(scoped child/b.cpp DIRECTORY child LANGUAGE)
+        get_property(target_scoped SOURCE child/b.cpp TARGET_DIRECTORY child PROPERTY LANGUAGE)
+    "#,
+    )?;
+    let mut interp = Interp::new(
+        InterpConfig::new(
+            host.clone(),
+            RunMode::Configure,
+            cwd,
+            cwd.join("cmake"),
+            cwd,
+        ),
+        crate::register_all,
+    );
+    {
+        let mut cx = interp.cx();
+        let languages = cx.project().languages_mut();
+        languages.register_language(b"CXX");
+        languages.set_extensions(b"CXX", [b"cpp"], [b"h"]);
+    }
+    assert_eq!(
+        interp
+            .run_configure(&source, &cwd.join("build"), &[])
+            .exit_code,
+        0,
+        "{}",
+        host.stream_bytes(Stream::Stderr)
+    );
+    let mut cx = interp.cx();
+    for (name, value) in [
+        (b"before".as_slice(), Some("NOTFOUND")),
+        (b"after", Some("CXX")),
+        (b"header", Some("")),
+        (b"disabled", Some("")),
+        (b"computed", Some("CXX")),
+        (b"computed_set", Some("1")),
+        (b"unused", Some("NOTFOUND")),
+        (b"created", Some("CXX")),
+        (b"registered", Some("CXX")),
+        (b"unset", None),
+        (b"legacy_unset", Some("NOTFOUND")),
+        (b"explicit", Some("C")),
+        (b"local", Some("NOTFOUND")),
+        (b"scoped", Some("CXX")),
+        (b"target_scoped", Some("CXX")),
+    ] {
+        assert_eq!(
+            cx.var(name),
+            value.map(BString::from),
+            "{}",
+            BString::from(name)
+        );
+    }
+    let printed = super::print::print_value(&mut cx, b"SOURCE", b"unused.cpp", b"LANGUAGE")
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(printed, Some(Some("C".into())));
+    let printed = super::print::print_value(&mut cx, b"SOURCE", b"a.cpp", b"LANGUAGE")
+        .map_err(|error| format!("{error:?}"))?;
+    assert_eq!(printed, Some(Some("CXX".into())));
+    Ok(())
 }

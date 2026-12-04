@@ -29,6 +29,7 @@ const BUILD_DEFAULTS: &[(&str, &str)] = &[
     ("OSX_ARCHITECTURES", ""),
 ];
 
+/// Apply the target property defaults in effect when the target is created.
 pub(crate) fn initialize(cx: &mut Cx<'_>, target: &mut Target) {
     super::properties::initialize_file_set_properties(target);
     let builds = !target.is_imported()
@@ -202,7 +203,8 @@ fn substitute_config(template: &str, config: &[u8]) -> BString {
 }
 
 fn inherit_directory_usage(cx: &mut Cx<'_>, target: &mut Target) {
-    let dir = cx.project().dir(target.dir);
+    let model = cx.project();
+    let dir = model.dir(target.dir);
     for field in UsageField::ALL {
         // Generation adds the directory's compile definitions to the target's own definitions.
         if field.on_directory()
@@ -213,19 +215,197 @@ fn inherit_directory_usage(cx: &mut Cx<'_>, target: &mut Target) {
         }
     }
     if let Some(libraries) = dir.props.get(b"LINK_LIBRARIES") {
-        let items = list::split(libraries, list::Empty::Drop)
-            .into_iter()
-            .map(|value| LinkItem {
+        let mut libraries = list::split(libraries, list::Empty::Drop).into_iter();
+        let mut debug = None;
+        while let Some(mut library) = libraries.next() {
+            let qualifier = match library.as_slice() {
+                b"debug" => Some(true),
+                b"optimized" => Some(false),
+                _ => None,
+            };
+            let item = |value| LinkItem {
                 opens_lookup_scope: false,
                 closes_lookup_scope: false,
                 scope: None,
                 text: BT::new(value, target.backtrace.clone()),
                 lookup_dir: target.dir,
-            });
-        target
+            };
+            let (implementation, interface) = if let Some(debug_only) = qualifier {
+                let Some(next) = libraries.next() else {
+                    break;
+                };
+                library = next;
+                let debug = debug.get_or_insert_with(|| {
+                    directory_debug_condition(model.global.props.get(b"DEBUG_CONFIGURATIONS"))
+                });
+                let condition = if debug_only {
+                    debug.clone()
+                } else {
+                    [b"$<NOT:", debug.as_slice(), b">"].concat().into()
+                };
+                let conditioned = |name: &[u8]| -> BString {
+                    [b"$<", condition.as_slice(), b":", name, b">"]
+                        .concat()
+                        .into()
+                };
+                let interface = conditioned(&library);
+                let implementation = if model
+                    .find_target(target.dir, &library)
+                    .and_then(|id| model.target(id))
+                    .is_some_and(|linked| !linked.is_imported())
+                {
+                    conditioned(&[b"$<TARGET_NAME:", library.as_slice(), b">"].concat())
+                } else {
+                    interface.clone()
+                };
+                (implementation, interface)
+            } else {
+                (library.clone(), library)
+            };
+            let implementation = item(implementation);
+            let interface = item(interface);
+            target
+                .usage
+                .link_libraries
+                .get_or_insert_default()
+                .push(implementation);
+            target
+                .usage
+                .interface_link_libraries
+                .get_or_insert_default()
+                .push(interface);
+        }
+    }
+}
+
+/// Form the configuration condition for inherited debug link items.
+fn directory_debug_condition(configs: Option<&BString>) -> BString {
+    let expressions: Vec<_> = configs
+        .into_iter()
+        .flat_map(|value| list::iter(value, list::Empty::Drop))
+        .map(|config| [b"$<CONFIG:".as_slice(), &config.to_ascii_uppercase(), b">"].concat())
+        .collect();
+    match expressions.as_slice() {
+        [] => "$<CONFIG:DEBUG>".into(),
+        [expression] => expression.as_slice().into(),
+        _ => [b"$<OR:", expressions.join(&b',').as_slice(), b">"]
+            .concat()
+            .into(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn inherited_link_items_keep_creation_order_and_configuration_pairs()
+-> crate::test_support::TestResult {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use wefti_eval::{Interp, InterpConfig, RunMode};
+    use wefti_host::{PureHost, Stream};
+    use wefti_model::DirId;
+
+    let work = Path::new(if cfg!(windows) { "C:/work" } else { "/work" });
+    let source = work.join("src");
+    let host = Arc::new(PureHost::new(work.into(), work.join("cmake")));
+    host.seed_file(
+        &source.join("CMakeLists.txt"),
+        br#"
+        cmake_minimum_required(VERSION 4.5)
+        project(p NONE)
+        set_property(GLOBAL PROPERTY DEBUG_CONFIGURATIONS "Debug;ASan")
+        add_library(dep STATIC dep.c)
+        add_library(early STATIC early.c)
+        link_libraries(debug dep optimized opt always)
+        add_library(lib STATIC lib.c)
+        add_executable(exe exe.c)
+        add_executable(imported IMPORTED)
+        add_library(iface INTERFACE)
+        add_custom_target(util)
+        link_libraries(later)
+        add_subdirectory(child)
+        target_link_libraries(lib PRIVATE explicit)
+    "#,
+    )?;
+    host.seed_file(
+        &source.join("child/CMakeLists.txt"),
+        b"add_library(child STATIC child.c)",
+    )?;
+    let mut interp = Interp::new(
+        InterpConfig::new(
+            host.clone(),
+            RunMode::Configure,
+            work,
+            work.join("cmake"),
+            work,
+        ),
+        crate::register_all,
+    );
+    assert_eq!(
+        interp
+            .run_configure(&source, &work.join("build"), &[])
+            .exit_code,
+        0,
+        "{}",
+        host.stream_bytes(Stream::Stderr)
+    );
+    let mut cx = interp.cx();
+    let model = cx.project();
+    let debug = "$<OR:$<CONFIG:DEBUG>,$<CONFIG:ASAN>>";
+    for (name, tail) in [
+        (b"lib".as_slice(), Some("$<LINK_ONLY:explicit>")),
+        (b"exe", None),
+        (b"child", Some("later")),
+    ] {
+        let id = model
+            .find_target(DirId::ROOT, name)
+            .ok_or("Missing eligible target.")?;
+        let target = model.target(id).ok_or("Missing eligible target data.")?;
+        let interface = target
+            .usage
+            .interface_link_libraries
+            .as_deref()
+            .ok_or("Missing link interface.")?;
+        let expected = [
+            format!("$<{debug}:dep>"),
+            format!("$<$<NOT:{debug}>:opt>"),
+            "always".into(),
+        ];
+        assert_eq!(
+            interface
+                .iter()
+                .map(|item| item.text.value.to_string())
+                .collect::<Vec<_>>(),
+            expected
+                .into_iter()
+                .chain(tail.map(String::from))
+                .collect::<Vec<_>>()
+        );
+        let own = target
             .usage
             .link_libraries
-            .get_or_insert_default()
-            .extend(items);
+            .as_deref()
+            .ok_or("Missing link implementation.")?;
+        let first = own.first().ok_or("Missing debug link item.")?;
+        assert_eq!(first.text.value, format!("$<{debug}:$<TARGET_NAME:dep>>"));
+        assert_eq!(first.lookup_dir, target.dir);
+        assert!(first.text.backtrace.same_call(&target.backtrace));
+        assert!(
+            interface
+                .first()
+                .ok_or("Missing interface link item.")?
+                .text
+                .backtrace
+                .same_call(&target.backtrace)
+        );
     }
+    for name in [b"early".as_slice(), b"imported", b"iface", b"util"] {
+        let id = model
+            .find_target(DirId::ROOT, name)
+            .ok_or("Missing excluded target.")?;
+        let target = model.target(id).ok_or("Missing excluded target data.")?;
+        assert!(target.usage.link_libraries.is_none());
+        assert!(target.usage.interface_link_libraries.is_none());
+    }
+    Ok(())
 }

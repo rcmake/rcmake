@@ -32,6 +32,7 @@ pub(super) struct ConfigMatch {
     pub(super) file: BString,
     pub(super) version: BString,
     cps: Option<Box<cps_import::Candidate>>,
+    from_directory_hint: bool,
 }
 
 impl ConfigMatch {
@@ -142,7 +143,8 @@ impl<'a> ConfigSearch<'a> {
             };
             self.direct_search = false;
             report.trace.config(self.name, None, true);
-            if let Some(found) = found {
+            if let Some(mut found) = found {
+                found.from_directory_hint = self.redirect.is_none();
                 return Ok(Some(found));
             }
         }
@@ -299,6 +301,7 @@ impl<'a> ConfigSearch<'a> {
                     file,
                     version: checked.version,
                     cps: None,
+                    from_directory_hint: false,
                 }));
             }
         }
@@ -390,6 +393,7 @@ impl<'a> ConfigSearch<'a> {
                         file,
                         version: found_version,
                         cps: Some(Box::new(package)),
+                        from_directory_hint: false,
                     }));
                 }
                 Err(rejection) => {
@@ -414,35 +418,11 @@ impl<'a> ConfigSearch<'a> {
         let dir = cat(&[self.name, b"_DIR"]);
         let config = cat(&[self.name, b"_CONFIG"]);
         let message = cat(&[self.name, b"_NOT_FOUND_MESSAGE"]);
-        let value = matched
+        if !matched
             .as_ref()
-            .and_then(|found| {
-                path::to_native(&found.file)
-                    .parent()
-                    .map(path::from_native_cmake)
-            })
-            .unwrap_or_else(|| cat(&[&dir, b"-NOTFOUND"]));
-        let current = cx.cache().get(&dir).cloned();
-        let stored = cx.insert_cache_entry_unrecorded(
-            dir.clone(),
-            CacheEntry {
-                value: value.clone(),
-                ty: CacheType::Path,
-                help: cat(&[
-                    b"The directory containing a CMake configuration file for ",
-                    self.name,
-                    b".",
-                ]),
-                advanced: current.as_ref().is_some_and(|entry| entry.advanced),
-                props: current.map_or_else(Default::default, |entry| entry.props),
-            },
-        );
-        // A refused entry stops the command before any normal variable changes.
-        if !stored {
-            return Err(CmdError::Reported);
-        }
-        if cx.var_normal_only(&dir).is_some() {
-            cx.set_var(&dir, value);
+            .is_some_and(|found| found.from_directory_hint)
+        {
+            self.store_directory(cx, &dir, matched.as_ref())?;
         }
 
         if let Some(found) = matched {
@@ -535,6 +515,50 @@ impl<'a> ConfigSearch<'a> {
         );
         Ok(cx.var_is_on(found_var))
     }
+
+    /// Publish the result of a prefix search or a package redirect.
+    fn store_directory(
+        &self,
+        cx: &mut Cx<'_>,
+        dir: &[u8],
+        matched: Option<&ConfigMatch>,
+    ) -> Result<(), CmdError> {
+        let value = matched
+            .and_then(|found| {
+                path::to_native(&found.file)
+                    .parent()
+                    .map(path::from_native_cmake)
+            })
+            .unwrap_or_else(|| cat(&[dir, b"-NOTFOUND"]));
+        let current = cx.cache().get(dir).cloned();
+        let advanced = current.as_ref().is_some_and(|entry| entry.advanced);
+        let mut props = current.map_or_else(Default::default, |entry| entry.props);
+        props.unset(Cx::CACHE_PLACEHOLDER);
+        if !cx.insert_cache_entry_unrecorded(
+            dir.into(),
+            CacheEntry {
+                value: value.clone(),
+                ty: CacheType::Path,
+                help: cat(&[
+                    b"The directory containing a CMake configuration file for ",
+                    self.name,
+                    b".",
+                ]),
+                advanced,
+                props,
+            },
+        ) {
+            return Err(CmdError::Reported);
+        }
+        if cx.policy(wefti_diag::PolicyId::new(126)) == wefti_diag::PolicyStatus::New {
+            if cx.var_normal_only(dir).is_some() {
+                cx.set_var(dir, value);
+            }
+        } else {
+            cx.clear_cache_shadow(dir);
+        }
+        Ok(())
+    }
 }
 
 struct VersionCheck {
@@ -597,4 +621,94 @@ fn check_version(
                 .then(|| "The version found is not compatible with the version requested.".into()),
         })
     })
+}
+
+#[cfg(test)]
+#[test]
+fn config_directory_hints_are_kept_when_the_direct_lookup_succeeds()
+-> crate::test_support::TestResult {
+    use std::sync::Arc;
+
+    use wefti_eval::{Interp, InterpConfig, RunMode};
+    use wefti_host::{PureHost, Stream};
+
+    let work = Path::new(if cfg!(windows) { "C:/work" } else { "/work" });
+    let host = Arc::new(PureHost::new(work.into(), work.join("cmake")));
+    for pkg in ["Normal", "Cached", "Search", "Fallback", "Rejected"] {
+        let file = work.join("pkg").join(format!("{pkg}Config.cmake"));
+        host.seed_file(&file, format!("set({pkg}_LOADED yes)").as_bytes())?;
+    }
+    host.seed_file(
+        &work.join("pkg/RejectedConfigVersion.cmake"),
+        b"set(PACKAGE_VERSION 1.0)",
+    )?;
+    let script = work.join("find.cmake");
+    host.seed_file(
+        &script,
+        br#"
+        cmake_minimum_required(VERSION 4.5)
+        set(Normal_DIR pkg/.)
+        find_package(Normal CONFIG REQUIRED NO_DEFAULT_PATH)
+        set(Cached_DIR pkg/. CACHE STRING "Supplied hint")
+        find_package(Cached CONFIG REQUIRED NO_DEFAULT_PATH)
+        find_package(Search CONFIG REQUIRED PATHS pkg NO_DEFAULT_PATH)
+        set(Fallback_DIR invalid)
+        find_package(Fallback CONFIG REQUIRED PATHS pkg NO_DEFAULT_PATH)
+        set(Rejected_DIR pkg)
+        find_package(Rejected 2 CONFIG QUIET NO_DEFAULT_PATH)
+        find_package(Missing CONFIG QUIET NO_DEFAULT_PATH)
+    "#,
+    )?;
+    let mut interp = Interp::new(
+        InterpConfig::new(
+            host.clone(),
+            RunMode::Script,
+            work,
+            work.join("cmake"),
+            work,
+        ),
+        crate::register_all,
+    );
+    assert_eq!(
+        interp.run_script(&script).exit_code,
+        0,
+        "{}",
+        host.stream_bytes(Stream::Stderr)
+    );
+    let mut cx = interp.cx();
+    assert_eq!(cx.var_normal_only(b"Normal_DIR"), Some("pkg/.".into()));
+    assert!(!cx.cache().contains(b"Normal_DIR"));
+    let cached = cx
+        .cache()
+        .get(b"Cached_DIR")
+        .ok_or("Missing cached hint.")?;
+    assert_eq!(cached.ty, CacheType::String);
+    assert_eq!(cached.value, "pkg/.");
+    assert_eq!(cached.help, "Supplied hint");
+    let package_directory = path::from_native_cmake(&work.join("pkg"));
+    assert_eq!(
+        cx.var_normal_only(b"Fallback_DIR"),
+        Some(package_directory.clone())
+    );
+    for (name, value) in [
+        (b"Search_DIR".as_slice(), package_directory.as_slice()),
+        (b"Fallback_DIR", package_directory.as_slice()),
+        (b"Rejected_DIR", b"Rejected_DIR-NOTFOUND"),
+        (b"Missing_DIR", b"Missing_DIR-NOTFOUND"),
+    ] {
+        let entry = cx
+            .cache()
+            .get(name)
+            .ok_or("Missing package search result.")?;
+        assert_eq!((entry.ty, entry.value.as_slice()), (CacheType::Path, value));
+    }
+    for pkg in [b"Normal".as_slice(), b"Cached", b"Search", b"Fallback"] {
+        assert!(cx.var_is_on(&cat(&[pkg, b"_FOUND"])));
+        assert_eq!(cx.var(&cat(&[pkg, b"_LOADED"])), Some("yes".into()));
+    }
+    assert!(!cx.var_is_on(b"Rejected_FOUND"));
+    assert_eq!(cx.var(b"Rejected_LOADED"), None);
+    assert!(!cx.var_is_on(b"Missing_FOUND"));
+    assert!(host.stream_bytes(Stream::Stderr).is_empty());
+    Ok(())
 }

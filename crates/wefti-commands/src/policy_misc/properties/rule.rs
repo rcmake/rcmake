@@ -3,6 +3,7 @@ use wefti_diag::{Effect, MessageKind};
 use wefti_eval::{CmdError, CmdResult, Cx, Flow};
 use wefti_expr::ExpandedArg;
 
+use super::set::{PropertyUpdate, Update};
 use super::values;
 
 pub(in crate::policy_misc) fn set(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdResult {
@@ -10,21 +11,18 @@ pub(in crate::policy_misc) fn set(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdR
         return super::set::set(cx, args);
     }
     let args = values(args);
-    let mut parts = args
-        .get(1..)
-        .unwrap_or_default()
-        .splitn(2, |key| *key == b"PROPERTY");
-    let rules = parts.next().unwrap_or_default();
-    let Some([name, values @ ..]) = parts.next() else {
-        return Err(CmdError::status("not given a PROPERTY <name> argument."));
-    };
-    let append_string = rules.contains(&b"APPEND_STRING".as_slice());
-    let append = rules.contains(&b"APPEND".as_slice());
+    let PropertyUpdate {
+        names: rules,
+        name,
+        value: parsed_value,
+        update,
+    } = PropertyUpdate::parse(b"RULE", args.get(1..).unwrap_or_default())?;
+    let append_string = matches!(update, Update::AppendString);
+    let append = matches!(update, Update::Append);
+    let has_values = parsed_value.is_some();
+    let parsed_value = parsed_value.unwrap_or_default();
     let dir = cx.current_dir_id();
-    for &rule in rules
-        .iter()
-        .filter(|rule| !matches!(**rule, b"APPEND" | b"APPEND_STRING"))
-    {
+    for &rule in &rules {
         if cx
             .global()
             .props
@@ -32,12 +30,12 @@ pub(in crate::policy_misc) fn set(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdR
             .is_some()
         {
             let message = if matches!(
-                *name,
+                name,
                 b"COMMENT" | b"VERBATIM" | b"COMMAND_EXPAND_LISTS" | b"OUTPUT_FILE_SET" | b"GLOBAL"
             ) {
                 format!(
                     "\"{}\" property can't be set during generation for rules (\"{}\")\n",
-                    BString::from(*name),
+                    BString::from(name),
                     BString::from(rule)
                 )
             } else {
@@ -59,18 +57,13 @@ pub(in crate::policy_misc) fn set(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdR
         let Some(mut properties) = project.custom_rule(dir, rule).cloned() else {
             continue;
         };
-        let mut value = list::join(values);
+        let mut value = parsed_value.clone();
         if let Some(old) = properties.get(name).filter(|_| append || append_string) {
-            let separator = if append && !old.is_empty() && !value.is_empty() {
-                b";".as_slice()
-            } else {
-                b""
-            };
-            value = [old.as_slice(), separator, &value].concat().into();
+            value = update.value(old, &value);
         }
         let mut new_owner = owner;
         let mut cross_directory_promotion = false;
-        let error = match *name {
+        let error = match name {
             b"GLOBAL" if !truth::is_on(&value) => Some(format!(
                 "GLOBAL property can't be set to FALSE on rules (\"{}\")",
                 BString::from(rule)
@@ -109,10 +102,10 @@ pub(in crate::policy_misc) fn set(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdR
             cx.issue(MessageKind::Error, Effect::SetError, None, error.into());
             continue;
         }
-        if values.is_empty() && !append && !append_string {
+        if !has_values && !append && !append_string {
             properties.unset(name);
         } else {
-            properties.set((*name).into(), value);
+            properties.set(name.into(), value);
         }
         if owner != new_owner {
             project.remove_custom_rule(owner, rule);

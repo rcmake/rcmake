@@ -87,7 +87,12 @@ fn find(cx: &mut Cx<'_>, args: &[ExpandedArg], kind: Kind) -> CmdResult {
     let options = Options::parse(cx, rest)?;
     let previous = cx.cache().get(var).cloned();
     let new = cx.policy(PolicyId::new(125)) == PolicyStatus::New;
-    let existing = cx.var(var);
+    let placeholder = previous
+        .as_ref()
+        .is_some_and(|entry| entry.props.get(Cx::CACHE_PLACEHOLDER).is_some());
+    let existing = cx
+        .var(var)
+        .filter(|_| !placeholder || cx.var_normal_only(var).is_some());
     let untyped = previous
         .as_ref()
         .is_some_and(|entry| entry.ty == CacheType::Uninitialized);
@@ -146,7 +151,7 @@ fn find(cx: &mut Cx<'_>, args: &[ExpandedArg], kind: Kind) -> CmdResult {
         cx.set_var(var, value);
     } else {
         let mut cached = value.clone();
-        if let Some(entry) = previous.filter(|_| untyped) {
+        if let Some(entry) = previous.filter(|_| untyped && !placeholder) {
             if !new {
                 cached = entry.value;
             }
@@ -210,4 +215,106 @@ fn update_normal(cx: &mut Cx<'_>, name: &[u8], value: BString, warn: bool) {
 
 fn use_default(cx: &Cx<'_>, disabled: bool, setting: &[u8]) -> bool {
     !disabled && setting_enabled(cx, setting)
+}
+
+#[cfg(test)]
+#[test]
+fn find_ignores_advanced_placeholders_and_keeps_initialized_values()
+-> crate::test_support::TestResult {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use wefti_eval::{CacheDefine, Interp, InterpConfig, RunMode};
+    use wefti_host::{PureHost, Stream};
+
+    let work = Path::new(if cfg!(windows) { "C:/work" } else { "/work" });
+    let host = Arc::new(PureHost::new(work.into(), work.join("cmake")));
+    host.seed_file(&work.join("include/found.h"), b"")?;
+    let script = work.join("find.cmake");
+    host.seed_file(&script, br#"
+        cmake_minimum_required(VERSION 4.5)
+        cmake_policy(SET CMP0102 OLD)
+        cmake_policy(SET CMP0125 OLD)
+        mark_as_advanced(program file directory library hit no_cache over_normal)
+        find_program(program NAMES missing NO_DEFAULT_PATH)
+        find_file(file NAMES missing NO_DEFAULT_PATH)
+        find_path(directory NAMES missing NO_DEFAULT_PATH)
+        find_library(library NAMES missing NO_DEFAULT_PATH)
+        find_file(hit NAMES found.h PATHS "${CMAKE_CURRENT_LIST_DIR}/include" NO_DEFAULT_PATH)
+        find_file(no_cache NAMES missing NO_DEFAULT_PATH NO_CACHE)
+        set(over_normal "")
+        find_file(over_normal NAMES found.h PATHS "${CMAKE_CURRENT_LIST_DIR}/include" NO_DEFAULT_PATH)
+        set(normal "")
+        find_file(normal NAMES found.h PATHS "${CMAKE_CURRENT_LIST_DIR}/include" NO_DEFAULT_PATH)
+        set(typed "" CACHE STRING "Existing")
+        find_file(typed NAMES found.h PATHS "${CMAKE_CURRENT_LIST_DIR}/include" NO_DEFAULT_PATH)
+        find_file(untyped NAMES found.h PATHS "${CMAKE_CURRENT_LIST_DIR}/include" NO_DEFAULT_PATH)
+        set(retry retry-NOTFOUND CACHE FILEPATH "")
+        find_file(retry NAMES found.h PATHS "${CMAKE_CURRENT_LIST_DIR}/include" NO_DEFAULT_PATH)
+        cmake_policy(SET CMP0102 NEW)
+        mark_as_advanced(new)
+        find_file(new NAMES missing NO_DEFAULT_PATH NO_CACHE)
+    "#)?;
+    let mut config = InterpConfig::new(
+        host.clone(),
+        RunMode::Script,
+        work,
+        work.join("cmake"),
+        work,
+    );
+    config.defines.push(CacheDefine {
+        name: "untyped".into(),
+        ty: None,
+        value: "".into(),
+    });
+    let mut interp = Interp::new(config, crate::register_all);
+    assert_eq!(
+        interp.run_script(&script).exit_code,
+        0,
+        "{}",
+        host.stream_bytes(Stream::Stderr)
+    );
+    let mut cx = interp.cx();
+    let found = path::from_native_cmake(&work.join("include/found.h"));
+    for (name, ty, value, advanced) in [
+        (
+            b"program".as_slice(),
+            CacheType::Filepath,
+            b"program-NOTFOUND".as_slice(),
+            true,
+        ),
+        (b"file", CacheType::Filepath, b"file-NOTFOUND", true),
+        (b"directory", CacheType::Path, b"directory-NOTFOUND", true),
+        (b"library", CacheType::Filepath, b"library-NOTFOUND", true),
+        (b"hit", CacheType::Filepath, found.as_slice(), true),
+        (b"no_cache", CacheType::Uninitialized, b"", true),
+        (b"over_normal", CacheType::Filepath, b"", true),
+        (b"typed", CacheType::String, b"", false),
+        (b"untyped", CacheType::Filepath, b"", false),
+        (b"retry", CacheType::Filepath, found.as_slice(), false),
+    ] {
+        let entry = cx
+            .cache()
+            .get(name)
+            .ok_or_else(|| format!("Missing cache entry {}.", BString::from(name)))?;
+        assert_eq!(
+            (entry.ty, entry.value.as_slice(), entry.advanced),
+            (ty, value, advanced),
+            "{}",
+            BString::from(name)
+        );
+        assert_eq!(
+            entry.props.get(Cx::CACHE_PLACEHOLDER).is_some(),
+            name == b"no_cache"
+        );
+    }
+    assert_eq!(cx.var_normal_only(b"normal"), Some("".into()));
+    assert!(!cx.cache().contains(b"normal"));
+    assert_eq!(
+        cx.var_normal_only(b"no_cache"),
+        Some("no_cache-NOTFOUND".into())
+    );
+    assert_eq!(cx.var_normal_only(b"new"), Some("new-NOTFOUND".into()));
+    assert!(!cx.cache().contains(b"new"));
+    Ok(())
 }

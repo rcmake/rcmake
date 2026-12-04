@@ -2,8 +2,9 @@ use wefti_base::{BString, list};
 use wefti_eval::{CmdError, Cx};
 use wefti_model::PropScope;
 
-use super::computed::{directory_value, global_value, source_value};
-use super::scope::{alias_value, check_directory, find_target, source_scope};
+use super::computed::{directory_value, source_value};
+use super::get::query_source;
+use super::scope::{SourceSelection, alias_value, check_directory, find_target, source_scope};
 use super::{is_inherited, model_value, quoted};
 
 pub(in crate::policy_misc) fn print_value(
@@ -73,25 +74,20 @@ pub(in crate::policy_misc) fn print_value(
             let id = check_directory(cx, &[object])?;
             directory_value(cx, id, name, inherited)
         }
+        b"SOURCE" if name == b"LANGUAGE" => query_source(
+            cx,
+            SourceSelection {
+                dir,
+                source: object,
+                scoped: false,
+            },
+            name,
+            inherited,
+            true,
+        ),
         b"SOURCE" => {
             let owner = source_scope(cx, dir, object);
-            source_value(cx, &owner, name, inherited).or_else(|| {
-                (name == b"LANGUAGE").then(|| {
-                    let extension = object.rsplit(|&b| b == b'.').next().unwrap_or_default();
-                    let languages = global_value(cx, b"ENABLED_LANGUAGES").unwrap_or_default();
-                    for language in list::split(&languages, list::Empty::Drop) {
-                        let key =
-                            [b"CMAKE_", language.as_slice(), b"_SOURCE_FILE_EXTENSIONS"].concat();
-                        if list::split(&cx.var_or_empty(&key), list::Empty::Drop)
-                            .iter()
-                            .any(|item| item == extension)
-                        {
-                            return language;
-                        }
-                    }
-                    BString::default()
-                })
-            })
+            source_value(cx, &owner, name, inherited)
         }
         b"TEST" => {
             if cx.project().find_test(dir, object).is_none() {

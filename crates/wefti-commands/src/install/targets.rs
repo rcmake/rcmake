@@ -1,12 +1,14 @@
 //! `install(TARGETS)` argument parsing.
 
+use std::collections::BTreeMap;
+
 use wefti_base::BString;
 use wefti_eval::Cx;
 use wefti_model::{InstallKind, InstallOptions, RuntimeDependencyFilters, TargetId, UsageScope};
 
 use super::{
     Args, Result, apple, artifact, common, components, destination, fail, keyword, runtime,
-    target_ids, unknown, value, values,
+    target_ids, value, values,
 };
 
 /// Result of [`parse`]: the rule kind, whether `LIBRARY NAMELINK_ONLY` is given, the
@@ -69,6 +71,7 @@ fn remove_namelink_component(arguments: &mut Vec<&[u8]>, start: usize) {
     }
 }
 
+/// Parse the generic and artifact-specific arguments of `install(TARGETS)`.
 pub(super) fn parse(
     cx: &mut Cx<'_>,
     args: &mut Args<'_>,
@@ -95,9 +98,22 @@ pub(super) fn parse(
     let mut library_namelink_only = false;
     let mut apple_destinations = Vec::new();
     let mut file_sets = Vec::new();
+    let mut types = BTreeMap::new();
     while let Some(key) = args.next() {
         match key {
-            b"EXPORT" if group.is_none() => export = Some(value(args, key)?.into()),
+            b"EXPORT" if group.is_none() => {
+                if let Some(name) = args.next_if(|token| !keyword(token)) {
+                    export = (!name.is_empty()).then(|| name.into());
+                }
+            }
+            b"TYPE" => {
+                // Artifact keywords delimit the groups before this pass. A
+                // missing value leaves the preceding value of this group in place.
+                if let Some(value) = args.next_if(|token| !keyword(token)) {
+                    let file_set = group.filter(|group| *group == b"FILE_SET");
+                    types.insert((group, file_set.map(|_| file_sets.len())), value);
+                }
+            }
             b"RUNTIME_DEPENDENCY_SET" if group.is_none() => {
                 dependency_set = Some(value(args, key)?).filter(|name| !name.is_empty());
             }
@@ -155,7 +171,9 @@ pub(super) fn parse(
                 }
             }
             _ => {
-                if key == b"DESTINATION" && args.peek().is_none_or(|next| keyword(next)) {
+                if matches!(key, b"COMPONENT" | b"DESTINATION")
+                    && args.peek().is_none_or(|next| keyword(next))
+                {
                     continue;
                 }
                 if group.is_some() && key == b"DESTINATION" {
@@ -172,10 +190,17 @@ pub(super) fn parse(
                     &mut *options
                 };
                 if !common(cx, b"TARGETS", options, key, args)? {
-                    return Err(unknown(key));
+                    return Err(fail(
+                        [b"TARGETS given unknown argument \"", key, b"\"."].concat(),
+                    ));
                 }
             }
         }
+    }
+    if types.values().any(|value| !value.is_empty()) {
+        return Err(fail(
+            "TARGETS given TYPE option. The TYPE option may only be specified in  install(FILES) and install(DIRECTORIES).",
+        ));
     }
     if transitive && export.is_some() {
         return Err(fail(

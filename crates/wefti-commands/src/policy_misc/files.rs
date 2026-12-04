@@ -377,13 +377,12 @@ pub(super) fn filename_component(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdRe
     let input = input.value.as_slice();
     let component = component.value.as_slice();
     let mut flags = flags;
-    let mut cache = false;
+    let cache = flags.last().is_some_and(|arg| arg.value == b"CACHE");
     let mut base_dir = None;
     let mut program_args = None;
     while let Some((arg, rest)) = flags.split_first() {
         flags = rest;
         match arg.value.as_slice() {
-            b"CACHE" => cache = true,
             b"BASE_DIR" => {
                 if let Some((value, tail)) = flags.split_first() {
                     base_dir = Some(value.value.as_slice());
@@ -470,9 +469,14 @@ pub(super) fn filename_component(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdRe
     if let (Some(var), Some(tail)) = (program_args, program_tail)
         && !tail.is_empty()
     {
-        filename_result(cx, var, tail, cache);
+        filename_result(cx, var, tail, cache, CacheType::String);
     }
-    filename_result(cx, var, out, cache);
+    let ty = if component == b"PATH" {
+        CacheType::Filepath
+    } else {
+        CacheType::String
+    };
+    filename_result(cx, var, out, cache, ty);
     Ok(Flow::Normal)
 }
 
@@ -546,11 +550,11 @@ fn collapse_unix_rooted(path: &[u8]) -> BString {
     out
 }
 
-fn filename_result(cx: &mut Cx<'_>, name: &[u8], value: BString, cache: bool) {
+fn filename_result(cx: &mut Cx<'_>, name: &[u8], value: BString, cache: bool, ty: CacheType) {
     if cache {
         let entry = CacheEntry {
             value,
-            ty: CacheType::String,
+            ty,
             help: BString::default(),
             advanced: false,
             props: Default::default(),
@@ -732,10 +736,55 @@ fn program_path_in(
 #[cfg(test)]
 mod unit_tests {
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
-    use wefti_host::PureHost;
+    use wefti_eval::{Interp, InterpConfig, RunMode};
+    use wefti_host::{PureHost, Stream};
+    use wefti_model::CacheType;
 
     use super::{collapse_unix_rooted, on_disk_case};
+    use crate::test_support::TestResult;
+
+    #[test]
+    fn filename_cache_type_follows_the_component_token() -> TestResult {
+        let cwd = Path::new(if cfg!(windows) { "C:/work" } else { "/work" });
+        let host = Arc::new(PureHost::new(cwd.into(), cwd.join("cmake")));
+        host.seed_file(&cwd.join("tool"), b"")?;
+        let script = cwd.join("filename.cmake");
+        host.seed_file(
+            &script,
+            br#"
+            get_filename_component(legacy "a/b" PATH CACHE)
+            get_filename_component(directory "a/b" DIRECTORY CACHE)
+            get_filename_component(program "tool --flag" PROGRAM PROGRAM_ARGS arguments CACHE)
+            get_filename_component(legacy "new/path" DIRECTORY CACHE)
+            get_filename_component(nonfinal "a/b" PATH CACHE BASE_DIR ignored)
+        "#,
+        )?;
+        let mut interp = Interp::new(
+            InterpConfig::new(host.clone(), RunMode::Script, cwd, cwd.join("cmake"), cwd),
+            crate::register_all,
+        );
+        assert_eq!(
+            interp.run_script(&script).exit_code,
+            0,
+            "{}",
+            host.stream_bytes(Stream::Stderr)
+        );
+        let mut cx = interp.cx();
+        for (name, ty, value) in [
+            (b"legacy".as_slice(), CacheType::Filepath, b"a".as_slice()),
+            (b"directory", CacheType::String, b"a"),
+            (b"program", CacheType::String, b"tool"),
+            (b"arguments", CacheType::String, b" --flag"),
+        ] {
+            let entry = cx.cache().get(name).ok_or("Missing cached component.")?;
+            assert_eq!((entry.ty, entry.value.as_slice()), (ty, value));
+        }
+        assert!(!cx.cache().contains(b"nonfinal"));
+        assert_eq!(cx.var_normal_only(b"nonfinal"), Some("a".into()));
+        Ok(())
+    }
 
     #[test]
     fn windows_actual_case_fixes_the_drive_and_existing_components_only()

@@ -962,6 +962,67 @@ install(TARGETS m FILE_SET HEADERS DESTINATION ./DESTINATION COMPONENT dev2)
     }
 
     #[test]
+    fn targets_split_artifact_groups_before_parsing_type() -> TestResult {
+        let (_, mut interp) = run(
+            r#"
+cmake_minimum_required(VERSION 4.5)
+project(p NONE)
+add_library(a STATIC a.c)
+add_library(b SHARED b.c)
+add_executable(c c.c)
+install(TARGETS a EXPORT sdk TYPE ARCHIVE COMPONENT dev
+        INCLUDES DESTINATION inc EXPORT NAMELINK_COMPONENT)
+install(TARGETS b TYPE LIBRARY COMPONENT libs TYPE "")
+install(TARGETS c EXPORT TYPE COMPONENT RUNTIME COMPONENT tools)
+install(TARGETS a ARCHIVE TYPE BIN LIBRARY NAMELINK_COMPONENT ARCHIVE TYPE "")
+install(FILES a.h TYPE INCLUDE)
+install(PROGRAMS tool TYPE BIN)
+install(DIRECTORY headers TYPE INCLUDE)
+"#,
+            0,
+        )?;
+        let mut cx = interp.cx();
+        let model = cx.project();
+        let rule = model
+            .installs
+            .first()
+            .ok_or("Missing target install rule.")?;
+        assert!(
+            matches!(&rule.kind, InstallKind::Targets { export: Some(name), .. } if name == b"sdk")
+        );
+        assert_eq!(
+            rule.options.includes_destination,
+            ["inc", "EXPORT", "NAMELINK_COMPONENT"]
+        );
+        let components = super::registered(model);
+        for name in [b"dev".as_slice(), b"libs", b"tools"] {
+            assert!(components.iter().any(|component| component == name));
+        }
+        for (suffix, diagnostic) in [
+            ("TYPE BIN", "TARGETS given TYPE option."),
+            ("ARCHIVE TYPE BIN", "TARGETS given TYPE option."),
+            (
+                "ARCHIVE TYPE BIN LIBRARY TYPE \"\"",
+                "TARGETS given TYPE option.",
+            ),
+            (
+                "ARCHIVE EXPORT sdk",
+                "TARGETS given unknown argument \"EXPORT\".",
+            ),
+        ] {
+            let (host, _) = run(
+                &format!(
+                    "cmake_minimum_required(VERSION 4.5)\nproject(p NONE)\nadd_library(a STATIC a.c)\ninstall(TARGETS a {suffix})"
+                ),
+                1,
+            )?;
+            let stderr = host.stream_bytes(Stream::Stderr).to_string();
+            assert!(stderr.contains(diagnostic), "{suffix}: {stderr}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn windows_install_recognizes_unix_style_absolute_destinations() {
         for path in [
             b"/absolute/path".as_slice(),

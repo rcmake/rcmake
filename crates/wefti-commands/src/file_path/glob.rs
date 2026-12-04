@@ -133,12 +133,12 @@ pub(super) fn run(cx: &mut Cx<'_>, recursive: bool, args: &[&[u8]]) -> Result {
 fn record(
     cx: &mut Cx<'_>,
     variable: &[u8],
-    pattern: &[u8],
+    expression: &Expression<'_>,
     options: &Options,
     files: &BTreeSet<BString>,
 ) -> Result<()> {
     let key = GlobKey {
-        expression: from_native_cmake(&cx.resolve_path(pattern)),
+        expression: expression.absolute.clone(),
         recursive: options.recursive,
         directories: options.directories,
         follow: options.follow,
@@ -206,6 +206,8 @@ const CASE_INSENSITIVE: bool = cfg!(any(target_os = "macos", windows));
 
 struct Expression<'a> {
     text: &'a [u8],
+    absolute: BString,
+    prefix_len: usize,
     root: PathBuf,
     patterns: Vec<Arc<Regex>>,
 }
@@ -214,14 +216,15 @@ impl<'a> Expression<'a> {
     fn new(cx: &mut Cx<'_>, text: &'a [u8]) -> Result<Self> {
         let mut glob = Self {
             text,
+            absolute: from_native_cmake(&cx.resolve_path(text)),
+            prefix_len: 0,
             root: PathBuf::new(),
             patterns: Vec::new(),
         };
         if text.is_empty() {
             return Ok(glob);
         }
-        let absolute = from_native_cmake(&cx.resolve_path(text));
-        let path = Lexical::new(&absolute);
+        let path = Lexical::new(&glob.absolute);
         let components: Vec<_> = path.components().collect();
         let prefix = components
             .iter()
@@ -236,9 +239,18 @@ impl<'a> Expression<'a> {
         }
         let (literal, expression) =
             components.split_at(prefix.min(components.len().saturating_sub(1)));
+        glob.prefix_len = glob.absolute.len() - path.relative_part().len();
         glob.root = to_native(&path.root_path());
         for &name in literal {
             glob.root.push(to_native(name));
+            glob.prefix_len += name.len();
+            glob.prefix_len += glob
+                .absolute
+                .get(glob.prefix_len..)
+                .unwrap_or_default()
+                .iter()
+                .take_while(|&&byte| byte == b'/')
+                .count();
         }
         for &component in expression {
             let component = if CASE_INSENSITIVE {
@@ -252,6 +264,15 @@ impl<'a> Expression<'a> {
             );
         }
         Ok(glob)
+    }
+
+    /// Restore the fixed prefix spelling and use single separators after it.
+    fn output_path(&self, path: &Path) -> BString {
+        let suffix = path.strip_prefix(&self.root).unwrap_or(path);
+        let prefix = self.absolute.get(..self.prefix_len).unwrap_or_default();
+        [prefix, from_native_cmake(suffix).as_slice()]
+            .concat()
+            .into()
     }
 }
 
@@ -309,7 +330,7 @@ impl Batch<'_> {
             result?;
             let matched = results.pop().map(|glob| glob.matched).unwrap_or_default();
             if self.configure_depends {
-                record(cx, self.variable, expression.text, self.options, &matched)?;
+                record(cx, self.variable, expression, self.options, &matched)?;
             }
             state.output.extend(matched);
         }
@@ -353,13 +374,7 @@ impl Batch<'_> {
                 warning(cx, message);
             }
             if self.configure_depends {
-                record(
-                    cx,
-                    self.variable,
-                    expression.text,
-                    self.options,
-                    &glob.matched,
-                )?;
+                record(cx, self.variable, expression, self.options, &glob.matched)?;
             }
             state.output.extend(glob.matched);
         }
@@ -619,7 +634,12 @@ impl<'a, 'cx> Glob<'a, 'cx> {
     }
 
     fn insert(&mut self, path: &Path, index: usize) -> Result<()> {
-        let full = from_native_cmake(path);
+        let (Some(expression), Some(glob)) =
+            (self.expressions.get(index), self.results.get_mut(index))
+        else {
+            return Ok(());
+        };
+        let full = expression.output_path(path);
         let name = if let Some(base) = &self.options.relative {
             if Lexical::new(base).absolute() {
                 super::file::relative_absolute(base, &full)
@@ -630,9 +650,6 @@ impl<'a, 'cx> Glob<'a, 'cx> {
             full
         };
         let size = name.len();
-        let Some(glob) = self.results.get_mut(index) else {
-            return Ok(());
-        };
         // Without CONFIGURE_DEPENDS, a name counts once for the full call.
         let counted = self.configure_depends || !self.output.contains(&name);
         if glob.matched.insert(name) && counted {
@@ -754,6 +771,97 @@ mod tests {
             .var(b"out")
             .map_or(0, |value| value.split(|&byte| byte == b';').count());
         Ok((queries, matches))
+    }
+
+    #[test]
+    fn glob_results_keep_only_the_fixed_prefix_spelling() -> TestResult {
+        let cwd = format!("{DRIVE}/work");
+        let host = Arc::new(PureHost::new(cwd.clone().into(), "/cmake/bin/cmake".into()));
+        for file in [
+            format!("{cwd}/dir/a.h"),
+            format!("{cwd}/dir/sub/b.h"),
+            format!("{DRIVE}/root.h"),
+        ] {
+            host.seed_file(Path::new(&file), b"")?;
+        }
+        let mut interp = Interp::new(
+            InterpConfig::new(
+                host.clone(),
+                RunMode::Configure,
+                "/cmake",
+                "/cmake/bin/cmake",
+                &cwd,
+            ),
+            crate::register_all,
+        );
+        let repeated = format!("{cwd}/dir//*.h");
+        let single = format!("{cwd}/dir/*.h");
+        assert_eq!(
+            glob_queries(&host, false, &["out", &repeated, &single])?,
+            (1, 2)
+        );
+
+        let mut cx = interp.cx();
+        let mut check = |recursive, args: &[&str], expected: &str| -> TestResult {
+            let args: Vec<_> = args.iter().map(|arg| arg.as_bytes()).collect();
+            run(&mut cx, recursive, &args).map_err(|error| format!("{error:?}"))?;
+            assert_eq!(cx.var(b"out"), Some(expected.into()));
+            Ok(())
+        };
+        check(
+            false,
+            &["out", "CONFIGURE_DEPENDS", &repeated, &single],
+            &format!("{cwd}/dir//a.h;{cwd}/dir/a.h"),
+        )?;
+        check(false, &["out", "RELATIVE", &cwd, &repeated], "dir/a.h")?;
+        check(false, &["out", "RELATIVE", "dir", &repeated], "")?;
+        check(
+            false,
+            &["out", &format!("{cwd}/d*//s*//*.h")],
+            &format!("{cwd}/dir/sub/b.h"),
+        )?;
+        check(
+            true,
+            &["out", "dir//*.h"],
+            &format!("{cwd}/dir//a.h;{cwd}/dir//sub/b.h"),
+        )?;
+        check(
+            false,
+            &["out", &format!("{DRIVE}/*root.h")],
+            &format!("{DRIVE}/root.h"),
+        )?;
+        let checks = &cx.project().glob_checks;
+        assert_eq!(checks.len(), 2);
+        assert!(
+            checks.iter().any(|(key, check)| key.expression == repeated
+                && check.files == format!("{cwd}/dir//a.h"))
+        );
+        assert!(checks.iter().any(
+            |(key, check)| key.expression == single && check.files == format!("{cwd}/dir/a.h")
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn glob_keeps_the_unc_share_and_separator_spelling() -> TestResult {
+        let cwd = format!("{DRIVE}/work");
+        let exe = format!("{DRIVE}/cmake");
+        let host = Arc::new(PureHost::new(cwd.clone().into(), exe.clone().into()));
+        let file = if cfg!(windows) {
+            "//server/share/dir/a.h"
+        } else {
+            "/server/share/dir/a.h"
+        };
+        host.seed_file(Path::new(file), b"")?;
+        let mut interp = Interp::new(
+            InterpConfig::new(host, RunMode::Script, &cwd, &exe, &cwd),
+            crate::register_all,
+        );
+        let mut cx = interp.cx();
+        run(&mut cx, false, &[b"out", b"//server/share/dir//*.h"])
+            .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(cx.var(b"out"), Some("//server/share/dir//a.h".into()));
+        Ok(())
     }
 
     #[test]

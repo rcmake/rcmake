@@ -109,12 +109,116 @@ pub(super) enum Update {
 }
 
 impl Update {
-    fn value(self, old: &[u8], new: &[u8]) -> BString {
+    pub(super) fn value(self, old: &[u8], new: &[u8]) -> BString {
         match self {
             Self::Set => new.into(),
             Self::Append if !old.is_empty() && !new.is_empty() => list::join([old, new]),
             _ => [old, new].concat().into(),
         }
+    }
+}
+
+/// The next ordinary argument has the role selected by the last keyword.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SetArgument {
+    Name,
+    Property,
+    Value,
+    SourceDirectory,
+    SourceTargetDirectory,
+    Selector,
+    Idle,
+}
+
+pub(super) struct PropertyUpdate<'a> {
+    pub(super) names: Vec<&'a [u8]>,
+    pub(super) name: &'a [u8],
+    pub(super) value: Option<BString>,
+    pub(super) update: Update,
+}
+
+impl<'a> PropertyUpdate<'a> {
+    pub(super) fn parse(scope: &[u8], args: &[&'a [u8]]) -> Result<Self, CmdError> {
+        use SetArgument::*;
+
+        let mut next = Name;
+        let mut names = Vec::new();
+        let mut name: &[u8] = b"";
+        let mut values = Vec::new();
+        let mut update = Update::Set;
+        let mut directories = Vec::new();
+        let mut target_directories = Vec::new();
+        let mut selector = None;
+        for &arg in args {
+            let before_values = !matches!(next, Property | Value);
+            match (arg, scope) {
+                (b"PROPERTY", _) => next = Property,
+                (b"APPEND" | b"APPEND_STRING", _) => {
+                    update = if arg == b"APPEND" {
+                        Update::Append
+                    } else {
+                        Update::AppendString
+                    };
+                    next = Idle;
+                }
+                (b"DIRECTORY", b"SOURCE") if before_values => {
+                    if directories.is_empty() {
+                        directories.push(arg);
+                    }
+                    next = SourceDirectory;
+                }
+                (b"TARGET_DIRECTORY", b"SOURCE") if before_values => {
+                    if target_directories.is_empty() {
+                        target_directories.push(arg);
+                    }
+                    next = SourceTargetDirectory;
+                }
+                (b"TARGET", b"FILE_SET") | (b"DIRECTORY", b"TEST") if before_values => {
+                    selector.get_or_insert((arg, None));
+                    next = Selector;
+                }
+                _ => match next {
+                    Name => names.push(arg),
+                    Property => {
+                        name = arg;
+                        next = Value;
+                    }
+                    Value => values.push(arg),
+                    SourceDirectory => directories.push(arg),
+                    SourceTargetDirectory => target_directories.push(arg),
+                    Selector => {
+                        if let Some((_, value)) = &mut selector {
+                            *value = Some(arg);
+                        }
+                        next = Idle;
+                    }
+                    Idle => {
+                        return Err(CmdError::status(quoted(
+                            "given invalid argument \"",
+                            arg,
+                            "\".",
+                        )));
+                    }
+                },
+            }
+        }
+        if name.is_empty() {
+            return Err(CmdError::status("not given a PROPERTY <name> argument."));
+        }
+        names.sort_unstable();
+        names.dedup();
+        names.extend(directories);
+        names.extend(target_directories);
+        if let Some((option, value)) = selector {
+            names.push(option);
+            names.extend(value);
+        }
+        Ok(Self {
+            names,
+            name,
+            value: (!values.is_empty()).then(|| list::join(values)),
+            update,
+        })
     }
 }
 
@@ -125,35 +229,16 @@ pub(in crate::policy_misc) fn set(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdR
             "called with incorrect number of arguments",
         ));
     };
-    let mut words = rest.splitn(2, |arg| *arg == b"PROPERTY");
-    let mut names = words.next().unwrap_or_default().to_vec();
-    let Some([name, tail @ ..]) = words.next() else {
-        return Err(CmdError::status("not given a PROPERTY <name> argument."));
-    };
-    let mut update = Update::Set;
-    names.retain(|arg| match *arg {
-        b"APPEND" => {
-            update = Update::Append;
-            false
-        }
-        b"APPEND_STRING" => {
-            update = Update::AppendString;
-            false
-        }
-        _ => true,
-    });
-    let tail = match (*scope, tail.split_last()) {
-        (b"INSTALL", Some((last, values))) if *last == b"APPEND" => {
-            update = Update::Append;
-            values
-        }
-        _ => tail,
-    };
-    let value = (!tail.is_empty()).then(|| list::join(tail));
+    let PropertyUpdate {
+        names,
+        name,
+        value,
+        update,
+    } = PropertyUpdate::parse(scope, rest)?;
     match *scope {
         b"GLOBAL" if names.is_empty() => {
             if !matches!(
-                *name,
+                name,
                 b"IN_TRY_COMPILE" | b"ENABLED_LANGUAGES" | b"GENERATOR_IS_MULTI_CONFIG"
             ) && known_features(name).is_none()
             {
@@ -197,7 +282,7 @@ pub(in crate::policy_misc) fn set(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdR
                 {
                     continue;
                 }
-                if *name == b"IMPORTED_GLOBAL" {
+                if name == b"IMPORTED_GLOBAL" {
                     set_imported_global(cx, target, value.as_ref(), update)?;
                 } else {
                     let scope = PropScope::Target(target);
@@ -235,7 +320,22 @@ pub(in crate::policy_misc) fn set(cx: &mut Cx<'_>, args: &[ExpandedArg]) -> CmdR
         b"INSTALL" => {
             for file in names {
                 let scope = PropScope::Install { file: file.into() };
-                update_scoped(cx, &scope, name, value.clone(), update)?;
+                let value = match update {
+                    Update::Set => value.clone(),
+                    Update::Append | Update::AppendString => {
+                        // An installed-file property stores each argument list
+                        // as one expression, even for APPEND_STRING.
+                        let item = value
+                            .as_ref()
+                            .map(|value| value.as_slice())
+                            .unwrap_or_default();
+                        Some(cx.project().get_prop(&scope, name).map_or_else(
+                            || item.into(),
+                            |previous| list::join([previous.as_slice(), item]),
+                        ))
+                    }
+                };
+                update_scoped(cx, &scope, name, value, Update::Set)?;
             }
         }
         b"CACHE" => {
@@ -637,5 +737,90 @@ set_directory_properties(PROPERTY ODD)
     let stderr = host.stream_bytes(Stream::Stderr).to_string();
     assert!(stderr.contains("Wrong number of arguments"), "{stderr}");
     assert!(!stderr.contains("Unexpected"), "{stderr}");
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn property_modifiers_control_all_scopes_and_end_the_value_list() -> crate::test_support::TestResult
+{
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use wefti_eval::{Interp, InterpConfig, RunMode};
+    use wefti_host::{PureHost, Stream};
+
+    let cwd = Path::new(if cfg!(windows) { "C:/work" } else { "/work" });
+    let host = Arc::new(PureHost::new(cwd.into(), cwd.join("cmake")));
+    let source = cwd.join("src");
+    host.seed_file(
+        &source.join("CMakeLists.txt"),
+        br#"
+        cmake_minimum_required(VERSION 4.5)
+        project(p NONE)
+        add_library(a STATIC a.c)
+        set_property(TARGET a PROPERTY COMPILE_DEFINITIONS ONE)
+        set_property(TARGET a PROPERTY COMPILE_DEFINITIONS TWO APPEND)
+        get_target_property(definitions a COMPILE_DEFINITIONS)
+        set_property(GLOBAL PROPERTY X one)
+        set_property(GLOBAL PROPERTY X two APPEND)
+        set_property(GLOBAL PROPERTY X three APPEND APPEND_STRING)
+        set_property(GLOBAL PROPERTY X four APPEND_STRING APPEND)
+        set_property(GLOBAL PROPERTY X APPEND)
+        get_property(joined GLOBAL PROPERTY X)
+        set_property(GLOBAL PROPERTY Empty "" end)
+        get_property(empty GLOBAL PROPERTY Empty)
+        set_property(GLOBAL PROPERTY Reset value)
+        set_property(GLOBAL PROPERTY Reset)
+        get_property(reset GLOBAL PROPERTY Reset SET)
+        set_property(GLOBAL PROPERTY Missing APPEND_STRING)
+        get_property(missing GLOBAL PROPERTY Missing SET)
+        set_property(GLOBAL PROPERTY First x PROPERTY Second y)
+        get_property(second GLOBAL PROPERTY Second)
+        set_property(SOURCE a.c DIRECTORY . PROPERTY X base)
+        set_property(SOURCE a.c PROPERTY X value APPEND TARGET_DIRECTORY a)
+        get_source_file_property(scoped a.c DIRECTORY . X)
+        set_property(INSTALL a PROPERTY X core)
+        set_property(INSTALL a PROPERTY X extra APPEND_STRING)
+        set_property(INSTALL a PROPERTY X tail APPEND)
+        set_property(INSTALL a PROPERTY X APPEND)
+        get_property(installed INSTALL a PROPERTY X)
+        set_property(GLOBAL PROPERTY X value APPEND invalid)
+    "#,
+    )?;
+    let mut interp = Interp::new(
+        InterpConfig::new(
+            host.clone(),
+            RunMode::Configure,
+            cwd,
+            cwd.join("cmake"),
+            cwd,
+        ),
+        crate::register_all,
+    );
+    assert_eq!(
+        interp
+            .run_configure(&source, &cwd.join("build"), &[])
+            .exit_code,
+        1
+    );
+    let stderr = host.stream_bytes(Stream::Stderr).to_string();
+    assert!(
+        stderr.contains("given invalid argument \"invalid\"."),
+        "{stderr}"
+    );
+    let mut cx = interp.cx();
+    for (name, value) in [
+        (b"definitions".as_slice(), "ONE;TWO"),
+        (b"joined", "one;twothree;four"),
+        (b"empty", ";end"),
+        (b"reset", "0"),
+        (b"missing", "0"),
+        (b"second", "x;y"),
+        (b"scoped", "base;value"),
+        (b"installed", "core;extra;tail;"),
+    ] {
+        assert_eq!(cx.var(name), Some(value.into()), "{}", BString::from(name));
+    }
     Ok(())
 }
