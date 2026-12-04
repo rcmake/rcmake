@@ -3,9 +3,8 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
-use std::io::Write as _;
-use std::time::Duration;
 
+use wefti_json::trace::{append_event, write_micros};
 use wefti_json::{Value, write_compact};
 
 use super::Span;
@@ -41,13 +40,6 @@ pub(super) fn render(
     (out, omitted)
 }
 
-fn append_event(out: &mut Vec<u8>, event: &[u8]) {
-    if out.len() > 1 {
-        out.extend_from_slice(b",\n");
-    }
-    out.extend_from_slice(event);
-}
-
 fn complete_event(span: &Span, index: usize, pid: u32) -> Vec<u8> {
     let site = &span.site;
     let mut args = BTreeMap::from([
@@ -77,16 +69,6 @@ fn complete_event(span: &Span, index: usize, pid: u32) -> Vec<u8> {
     bytes
 }
 
-fn write_micros(out: &mut Vec<u8>, duration: Duration) {
-    // Format the decimal directly so the value stays exact to one nanosecond.
-    let _ = write!(
-        out,
-        "{}.{:03}",
-        duration.as_micros(),
-        duration.as_nanos() % 1000
-    );
-}
-
 fn omitted_event(pid: u32, dropped_samples: usize, omitted: usize) -> Vec<u8> {
     Vec::from(write_compact(&object([
         (
@@ -109,6 +91,8 @@ fn json_text(bytes: &[u8]) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use wefti_json::{ReadOptions, parse};
 
     use super::*;

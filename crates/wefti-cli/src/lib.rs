@@ -2,7 +2,10 @@
 
 #![forbid(unsafe_code)]
 
+mod add_cmd;
+mod audit_cmd;
 mod build;
+mod build_cmd;
 mod cache;
 mod ccmake;
 mod configure;
@@ -11,6 +14,7 @@ mod ctest;
 mod debugger;
 mod diff_config_cmd;
 mod drift;
+mod env_cmd;
 mod exec_log;
 mod explain_cmd;
 mod find_package;
@@ -23,7 +27,9 @@ mod install;
 mod instrumentation;
 mod lint_cmd;
 mod make_depends;
+mod modernize_cmd;
 mod msvc_compile_depends;
+mod new_cmd;
 mod open;
 mod options;
 mod persona;
@@ -33,10 +39,12 @@ mod probe_cache;
 mod profile;
 mod resource;
 mod sarif;
+mod sbom_cmd;
 mod self_update_cmd;
 mod shim_cmd;
 mod stamp_check;
 mod system_information;
+mod test_cmd;
 mod unused_cmd;
 mod verify_cmd;
 mod watch_cmd;
@@ -316,34 +324,52 @@ fn run_cmake(
 ) -> i32 {
     if persona == persona::Persona::Native
         && let [command, args @ ..] = rest
-        && !is_existing_dir_operand(host.as_ref(), command)
     {
+        // `build` and `test` collide with the most common C++ project directories
+        // (`./build`, `./test`). Always treat bare `wefti build` / `wefti test` as
+        // native subcommands; users who want configure on a directory can pass
+        // `./build`, `-B build`, or invoke via `cmake build`.
         match command.as_slice() {
-            b"doctor" => return probe_cache::doctor(argv.first(), args, host.as_ref()),
-            b"cache" => return probe_cache::cache(args, host.as_ref()),
-            b"diff-config" => return diff_config_cmd::run(argv.first(), args, host),
-            b"explain" => return explain_cmd::run(argv.first(), args, host),
-            b"fmt" => return fmt_cmd::run(argv.first(), args, host),
-            b"graph" => return graph_cmd::run(argv.first(), args, host),
-            b"lint" => return lint_cmd::run(argv.first(), args, host),
-            b"preset" => return preset_cmd::run(args, host.as_ref()),
-            b"self-update" => return self_update_cmd::run(argv.first(), args, host.as_ref()),
-            b"shim" => return shim_cmd::run(argv.first(), args, host.as_ref()),
-            b"unused" => return unused_cmd::run(argv.first(), args, host),
-            b"verify" => return verify_cmd::run(argv.first(), args, host),
-            b"watch" => return watch_cmd::run(argv.first(), args, host),
-            b"ctest" | b"cpack" | b"ccmake" => {
-                let (tool_name, tool) = match command.as_slice() {
-                    b"ctest" => ("ctest", Tool::Ctest),
-                    b"cpack" => ("cpack", Tool::Cpack),
-                    _ => ("ccmake", Tool::Ccmake),
-                };
-                let mut sub_argv = Vec::with_capacity(args.len() + 1);
-                sub_argv.push(sibling_tool_argv0(argv.first(), tool_name, host.as_ref()));
-                sub_argv.extend_from_slice(args);
-                return run_tool(&sub_argv, tool, persona, false, host);
-            }
+            b"build" => return build_cmd::run(argv.first(), args, host),
+            b"test" => return test_cmd::run(argv.first(), args, host),
             _ => {}
+        }
+        if !is_existing_dir_operand(host.as_ref(), command) {
+            match command.as_slice() {
+                b"add" => return add_cmd::run_add(argv.first(), args, host),
+                b"audit" => return audit_cmd::run(argv.first(), args, host),
+                b"doctor" => return probe_cache::doctor(argv.first(), args, host.as_ref()),
+                b"cache" => return probe_cache::cache(args, host.as_ref()),
+                b"diff-config" => return diff_config_cmd::run(argv.first(), args, host),
+                b"env" => return env_cmd::run(argv.first(), args, host),
+                b"explain" => return explain_cmd::run(argv.first(), args, host),
+                b"fmt" => return fmt_cmd::run(argv.first(), args, host),
+                b"graph" => return graph_cmd::run(argv.first(), args, host),
+                b"init" => return new_cmd::run_init(argv.first(), args, host),
+                b"lint" => return lint_cmd::run(argv.first(), args, host),
+                b"modernize" => return modernize_cmd::run(argv.first(), args, host),
+                b"new" => return new_cmd::run_new(argv.first(), args, host),
+                b"preset" => return preset_cmd::run(args, host.as_ref()),
+                b"remove" => return add_cmd::run_remove(argv.first(), args, host),
+                b"sbom" => return sbom_cmd::run(argv.first(), args, host),
+                b"self-update" => return self_update_cmd::run(argv.first(), args, host.as_ref()),
+                b"shim" => return shim_cmd::run(argv.first(), args, host.as_ref()),
+                b"unused" => return unused_cmd::run(argv.first(), args, host),
+                b"verify" => return verify_cmd::run(argv.first(), args, host),
+                b"watch" => return watch_cmd::run(argv.first(), args, host),
+                b"ctest" | b"cpack" | b"ccmake" => {
+                    let (tool_name, tool) = match command.as_slice() {
+                        b"ctest" => ("ctest", Tool::Ctest),
+                        b"cpack" => ("cpack", Tool::Cpack),
+                        _ => ("ccmake", Tool::Ccmake),
+                    };
+                    let mut sub_argv = Vec::with_capacity(args.len() + 1);
+                    sub_argv.push(sibling_tool_argv0(argv.first(), tool_name, host.as_ref()));
+                    sub_argv.extend_from_slice(args);
+                    return run_tool(&sub_argv, tool, persona, false, host);
+                }
+                _ => {}
+            }
         }
     }
     if let Some(sub_args) = rest.strip_prefix(&[BString::from("-E")]) {

@@ -29,7 +29,7 @@ pub(super) fn enabled(host: &dyn Host) -> bool {
 pub(super) fn can_save(host: &dyn Host) -> bool {
     !host
         .env_get(b"GITHUB_EVENT_NAME")
-        .is_some_and(|event| event == "pull_request")
+        .is_some_and(|event| event == "pull_request" || event == "pull_request_target")
         || host
             .env_get(b"WEFTI_CACHE_REMOTE_WRITE")
             .is_some_and(|write| write == "1")

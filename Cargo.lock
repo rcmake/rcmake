@@ -961,6 +961,7 @@ dependencies = [
  "wefti-data",
  "wefti-diag",
  "wefti-eval",
+ "wefti-fetch",
  "wefti-gen-common",
  "wefti-gen-make",
  "wefti-gen-ninja",
@@ -973,6 +974,7 @@ dependencies = [
  "wefti-language-tools",
  "wefti-lsp",
  "wefti-model",
+ "wefti-ninja",
  "wefti-presets",
  "wefti-resolve",
  "wefti-store",
@@ -1337,6 +1339,16 @@ dependencies = [
  "thiserror",
  "wefti-base",
  "wefti-diag",
+]
+
+[[package]]
+name = "wefti-ninja"
+version = "0.3.1"
+dependencies = [
+ "wefti-base",
+ "wefti-diag",
+ "wefti-host",
+ "wefti-json",
 ]
 
 [[package]]

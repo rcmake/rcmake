@@ -14,6 +14,7 @@ use wefti_base::BString;
 
 pub mod codec;
 mod read;
+pub mod trace;
 mod write;
 
 pub use codec::{

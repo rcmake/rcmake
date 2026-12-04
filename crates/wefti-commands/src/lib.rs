@@ -10,7 +10,7 @@ mod active;
 mod compat;
 mod configure;
 pub use configure::{
-    ConfigureRuntime, ConfigureSelection, IdeProbeBackend, IdeProbeHook, IdeProbeRequest,
+    ConfigureRuntime, ConfigureSelection, IdeProbeBackend, IdeProbeHook, IdeProbeRequest, vs,
     vs_msbuild,
 };
 #[cfg(all(feature = "native", any(unix, windows)))]

@@ -212,6 +212,10 @@ fn signed_objects_accept_a_cold_entry_but_reject_a_tampered_frame_and_stale_trac
 fn signed_without_a_secret_uses_pinned_trust() -> TestResult {
     let (host, requests) = recorded_host()?;
     configure_gha(&host);
+    host.env_set(b"GITHUB_EVENT_NAME", Some(b"pull_request_target"));
+    let target_cfg =
+        RemoteCacheConfig::from_host(&host)?.ok_or("Expected GitHub Actions Cache.")?;
+    assert_eq!(target_cfg.access, RemoteAccess::ReadOnly);
     host.env_set(b"GITHUB_EVENT_NAME", Some(b"pull_request"));
     host.env_set(b"WEFTI_CACHE_REMOTE_TRUST", Some(b"signed"));
     let config = RemoteCacheConfig::from_host(&host)?.ok_or("Expected GitHub Actions Cache.")?;

@@ -343,11 +343,16 @@ const WIN11_SDK_COMPONENT: &[u8] = b"Microsoft.VisualStudio.Component.Windows11S
 const WIN81_SDK_COMPONENT: &[u8] = b"Microsoft.VisualStudio.Component.Windows81SDK";
 
 /// One Visual Studio instance from the installer, with its Windows SDK flags.
-struct VsInstance {
-    location: BString,
-    version: BString,
-    win10_sdk: bool,
-    win81_sdk: bool,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VsInstance {
+    /// Installation root directory (`installationPath`).
+    pub location: BString,
+    /// Full installation version string (`installationVersion`).
+    pub version: BString,
+    /// Whether a Windows 10 or 11 SDK component is installed.
+    pub win10_sdk: bool,
+    /// Whether a Windows 8.1 SDK component is installed.
+    pub win81_sdk: bool,
 }
 
 /// `cmVSSetupAPIHelper::EnumerateAndChooseVSInstance` when no instance is
@@ -362,10 +367,7 @@ struct VsInstance {
 ///    `VS<major>0COMNTOOLS` directory is selected first.
 /// 4. Otherwise `cmVSSetupAPIHelper::ChooseVSInstance` prefers a Windows 10 or
 ///    11 SDK, then a Windows 8.1 SDK, then the highest version (string order).
-pub(super) fn select_vs_instance(
-    host: &dyn Host,
-    version: VsVersion,
-) -> Option<(BString, BString)> {
+pub fn select_vs_instance(host: &dyn Host, version: VsVersion) -> Option<(BString, BString)> {
     let major = match version {
         VsVersion::Vs17 => "17",
         VsVersion::Vs18 => "18",
@@ -453,7 +455,7 @@ fn has_vc_toolset(host: &dyn Host, location: &[u8]) -> bool {
 /// The instances that `vswhere` reports, in its order. The arguments list the
 /// same instances as the Visual Studio Setup COM interface: all products,
 /// prerelease versions, and the installed packages.
-fn vswhere_instances(host: &dyn Host) -> Vec<VsInstance> {
+pub fn vswhere_instances(host: &dyn Host) -> Vec<VsInstance> {
     // `FindVsWhereCommand`.
     let locator = [b"ProgramFiles(x86)".as_slice(), b"ProgramFiles"]
         .into_iter()

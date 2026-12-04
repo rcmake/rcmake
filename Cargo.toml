@@ -21,6 +21,7 @@ members = [
     "crates/wefti-commands",
     "crates/wefti-gen-common",
     "crates/wefti-gen-ninja",
+    "crates/wefti-ninja",
     "crates/wefti-gen-make",
     "crates/wefti-ctest",
     "crates/wefti-cps",
@@ -101,6 +102,7 @@ wefti-build = { path = "crates/wefti-build" }
 wefti-buildinfo = { path = "crates/wefti-buildinfo" }
 wefti-gen-common = { path = "crates/wefti-gen-common" }
 wefti-gen-ninja = { path = "crates/wefti-gen-ninja" }
+wefti-ninja = { path = "crates/wefti-ninja" }
 wefti-gen-make = { path = "crates/wefti-gen-make" }
 wefti-gen-xcode = { path = "crates/wefti-gen-xcode" }
 wefti-gen-vs = { path = "crates/wefti-gen-vs" }

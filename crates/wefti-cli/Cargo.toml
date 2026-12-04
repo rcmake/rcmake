@@ -40,9 +40,11 @@ wefti-dap.workspace = true
 wefti-data = { workspace = true, optional = true }
 wefti-diag.workspace = true
 wefti-eval.workspace = true
+wefti-fetch = { workspace = true, features = ["native"] }
 wefti-gen-common.workspace = true
 wefti-gen-make.workspace = true
 wefti-gen-ninja.workspace = true
+wefti-ninja.workspace = true
 wefti-genex.workspace = true
 wefti-host.workspace = true
 wefti-instrument.workspace = true

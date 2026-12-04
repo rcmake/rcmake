@@ -31,6 +31,12 @@ pub use doctor::compiler_reuse_warning;
 pub use generator_env::vs_msbuild;
 pub use selection_change::ConfigureSelection;
 pub use session::ConfigureRuntime;
+
+/// Visual Studio installation discovery via `vswhere.exe` (shared with `wefti env`).
+pub mod vs {
+    pub use super::generator_env::{VsInstance, select_vs_instance, vswhere_instances};
+    pub use wefti_model::VsVersion;
+}
 #[cfg(test)]
 mod tests;
 mod try_compile;
