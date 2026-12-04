@@ -6,7 +6,7 @@ mod windows;
 #[cfg(unix)]
 pub(super) use unix::run_pipeline;
 #[cfg(windows)]
-pub(super) use windows::run_pipeline;
+pub(super) use windows::{run_pipeline, run_pipeline_raw};
 
 #[cfg(test)]
 mod tests {

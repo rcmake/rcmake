@@ -407,6 +407,15 @@ impl Host for InProcessToolEHost {
         self.inner.run_bounded(req, limit)
     }
 
+    fn run_windows_raw_bounded(
+        &self,
+        req: &RunRequest,
+        raw_args: &[u8],
+        limit: usize,
+    ) -> HostResult<RunOutput> {
+        self.inner.run_windows_raw_bounded(req, raw_args, limit)
+    }
+
     fn run_bounded_confined(
         &self,
         req: &RunRequest,

@@ -779,6 +779,17 @@ impl Host for NativeHost {
         self.run_bounded_streaming(req, limit, &mut |_, _| {})
     }
 
+    #[cfg(windows)]
+    fn run_windows_raw_bounded(
+        &self,
+        req: &RunRequest,
+        raw_args: &[u8],
+        limit: usize,
+    ) -> HostResult<RunOutput> {
+        validate_run(req, HostError::require_absolute)?;
+        process::run_pipeline_raw(req, raw_args, limit)
+    }
+
     fn run_bounded_streaming(
         &self,
         req: &RunRequest,

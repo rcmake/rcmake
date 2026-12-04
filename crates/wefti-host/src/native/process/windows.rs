@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{self, ErrorKind, PipeReader, PipeWriter, Read, Write};
 use std::os::windows::io::{AsHandle, OwnedHandle};
+use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::thread;
@@ -130,6 +131,7 @@ impl Pipeline {
     fn spawn(
         &mut self,
         req: &RunRequest,
+        raw_args: Option<&[u8]>,
         input: Stdio,
         stdout: Destination,
         stderr: Option<Destination>,
@@ -159,8 +161,16 @@ impl Pipeline {
                 &spec.program,
                 |path| std::fs::metadata(path).is_ok_and(|meta| meta.is_file()),
             ));
+            match raw_args {
+                Some(raw) if !raw.is_empty() => {
+                    command.raw_arg(crate::path::to_native(raw));
+                }
+                Some(_) => {}
+                None => {
+                    command.args(spec.args.iter().map(|arg| crate::path::to_native(arg)));
+                }
+            }
             command
-                .args(spec.args.iter().map(|arg| crate::path::to_native(arg)))
                 .env_clear()
                 .envs(req.env.iter().map(|(key, value)| {
                     (crate::path::to_native(key), crate::path::to_native(value))
@@ -363,6 +373,46 @@ impl Supervisor<'_> {
 
 pub(in crate::native) fn run_pipeline(
     req: &RunRequest,
+    graceful: Option<GracefulTimeout>,
+    output_limit: usize,
+    on_output: &mut dyn FnMut(Stream, &[u8]),
+    hard_limit: Option<Duration>,
+    update: Option<&mut crate::DeadlineUpdate<'_>>,
+) -> HostResult<crate::ControlledOutput> {
+    run_pipeline_with_raw(
+        req,
+        None,
+        graceful,
+        output_limit,
+        on_output,
+        hard_limit,
+        update,
+    )
+}
+
+pub(in crate::native) fn run_pipeline_raw(
+    req: &RunRequest,
+    raw_args: &[u8],
+    output_limit: usize,
+) -> HostResult<RunOutput> {
+    if req.pipeline.len() != 1 {
+        return Err(crate::error::SyntheticError::InvalidInput.at(None));
+    }
+    run_pipeline_with_raw(
+        req,
+        Some(raw_args),
+        None,
+        output_limit,
+        &mut |_, _| {},
+        None,
+        None,
+    )
+    .map(|result| result.output)
+}
+
+fn run_pipeline_with_raw(
+    req: &RunRequest,
+    raw_args: Option<&[u8]>,
     _graceful: Option<GracefulTimeout>,
     output_limit: usize,
     on_output: &mut dyn FnMut(Stream, &[u8]),
@@ -383,7 +433,7 @@ pub(in crate::native) fn run_pipeline(
         Some(destination(&req.stderr, Stream::Stderr, &mut captures)?)
     };
     let mut pipeline = Pipeline::default();
-    pipeline.spawn(req, input, stdout, stderr, start, hard_limit)?;
+    pipeline.spawn(req, raw_args, input, stdout, stderr, start, hard_limit)?;
     Supervisor {
         req,
         start,

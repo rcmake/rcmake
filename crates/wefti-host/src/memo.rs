@@ -1286,6 +1286,16 @@ impl<H: Host + ?Sized> Host for MemoHost<H> {
         self.base.run_bounded(req, limit)
     }
 
+    fn run_windows_raw_bounded(
+        &self,
+        req: &RunRequest,
+        raw_args: &[u8],
+        limit: usize,
+    ) -> HostResult<RunOutput> {
+        let _change = self.begin_change(Effect::Global);
+        self.base.run_windows_raw_bounded(req, raw_args, limit)
+    }
+
     fn run_bounded_streaming(
         &self,
         req: &RunRequest,

@@ -859,6 +859,22 @@ pub trait Host: Send + Sync {
         check_limit(output, limit)
     }
 
+    /// Run a single Windows command with verbatim argument text (`CreateProcess` raw args).
+    ///
+    /// On Windows, passes `raw_args` verbatim after `req.pipeline[0].program` via
+    /// `CommandExt::raw_arg` instead of re-quoting `spec.args`, preserving nested quotes
+    /// required by `cmd.exe /C` and Ninja rules. On non-Windows hosts (and wrappers that
+    /// do not override this), falls back to [`Host::run_bounded`].
+    fn run_windows_raw_bounded(
+        &self,
+        req: &RunRequest,
+        raw_args: &[u8],
+        limit: usize,
+    ) -> HostResult<RunOutput> {
+        let _ = raw_args;
+        self.run_bounded(req, limit)
+    }
+
     /// Run a process with a byte limit for the [`Output::Capture`] output, and pass the
     /// chunks of each [`Output::Stream`] stream to `on_output`. Streamed chunks do not
     /// count toward `limit`.
@@ -1020,5 +1036,51 @@ mod tests {
         let memo = MemoHost::from_shared(std::sync::Arc::clone(&disabled));
         assert!(!memo.supports_process_execution());
         assert!(disabled.denied_commands().is_empty());
+    }
+
+    #[test]
+    fn windows_raw_bounded_forwards_through_memo_and_denies_in_no_process() {
+        let req = RunRequest {
+            pipeline: vec![CommandSpec {
+                program: "cmd.exe".into(),
+                args: vec!["/C".into(), "echo hi".into()],
+            }],
+            cwd: PathBuf::from("/work"),
+            env: Vec::new(),
+            stdin: Input::Null,
+            stdout: Output::Capture,
+            stderr: Output::SharedWithStdout,
+            timeout: None,
+            tee: false,
+            default_error_mode: false,
+        };
+        let denied = NoProcessHost::new(PureHost::default());
+        assert!(
+            denied
+                .run_windows_raw_bounded(&req, b"/C echo hi", 1024)
+                .is_err()
+        );
+
+        let base = PureHost::default();
+        let _ = base.set_command_handler(|_, req, _| {
+            Ok(RunOutput {
+                results: vec![ProcessResult::Exited(0)],
+                stdout: req
+                    .pipeline
+                    .first()
+                    .map(|spec| spec.program.as_slice().to_vec())
+                    .unwrap_or_default(),
+                stderr: Vec::new(),
+            })
+        });
+        let memo = MemoHost::new(base);
+        let out = memo
+            .run_windows_raw_bounded(
+                &req,
+                b"/C \"cd /D C:\\build && \"C:\\Program Files\\cmake.exe\"\"",
+                1024,
+            )
+            .ok();
+        assert_eq!(out.map(|o| o.stdout), Some(b"cmd.exe".to_vec()));
     }
 }

@@ -87,6 +87,7 @@ macro_rules! forward_host {
             update: &mut $crate::DeadlineUpdate<'_>,
         ) -> $crate::HostResult<$crate::ControlledOutput>);
         $crate::forward_host!(@method $base, run_bounded(req: &$crate::RunRequest, limit: usize) -> $crate::HostResult<$crate::RunOutput>);
+        $crate::forward_host!(@method $base, run_windows_raw_bounded(req: &$crate::RunRequest, raw_args: &[u8], limit: usize) -> $crate::HostResult<$crate::RunOutput>);
     };
     (@ $base:ident, services) => {
         $crate::forward_host!(@method $base, registry_host_view() -> Option<$crate::RegistryView>);
