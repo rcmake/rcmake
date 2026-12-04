@@ -1,0 +1,959 @@
+{
+  "schema": "wefti.packages.v1",
+  "packages": [
+    {
+      "name": "abseil",
+      "aliases": ["absl", "abseil-cpp"],
+      "cmake_name": "absl",
+      "repository": "https://github.com/abseil/abseil-cpp.git",
+      "default_tag": "20250127.0",
+      "link_target": "absl::base",
+      "description": "Abseil C++ common libraries"
+    },
+    {
+      "name": "argparse",
+      "aliases": [],
+      "cmake_name": "argparse",
+      "repository": "https://github.com/p-ranav/argparse.git",
+      "default_tag": "v3.2",
+      "link_target": "argparse::argparse",
+      "description": "Argument parser for modern C++"
+    },
+    {
+      "name": "asio",
+      "aliases": [],
+      "cmake_name": "asio",
+      "repository": "https://github.com/chriskohlhoff/asio.git",
+      "default_tag": "asio-1-32-0",
+      "link_target": "asio::asio",
+      "description": "Cross-platform C++ library for network and low-level I/O"
+    },
+    {
+      "name": "assimp",
+      "aliases": [],
+      "cmake_name": "assimp",
+      "repository": "https://github.com/assimp/assimp.git",
+      "default_tag": "v5.4.3",
+      "link_target": "assimp::assimp",
+      "description": "Open Asset Import Library for 3D model formats"
+    },
+    {
+      "name": "benchmark",
+      "aliases": ["google-benchmark"],
+      "cmake_name": "benchmark",
+      "repository": "https://github.com/google/benchmark.git",
+      "default_tag": "v1.9.1",
+      "link_target": "benchmark::benchmark",
+      "description": "Google microbenchmark support library"
+    },
+    {
+      "name": "bgfx",
+      "aliases": [],
+      "cmake_name": "bgfx",
+      "repository": "https://github.com/bkaradzic/bgfx.cmake.git",
+      "default_tag": "v1.129.8863-490",
+      "link_target": "bgfx::bgfx",
+      "description": "Cross-platform rendering library (CMake wrapper)"
+    },
+    {
+      "name": "blake3",
+      "aliases": [],
+      "cmake_name": "BLAKE3",
+      "repository": "https://github.com/BLAKE3-team/BLAKE3.git",
+      "default_tag": "1.5.5",
+      "link_target": "BLAKE3::blake3",
+      "description": "BLAKE3 cryptographic hash function C implementation"
+    },
+    {
+      "name": "box2d",
+      "aliases": [],
+      "cmake_name": "box2d",
+      "repository": "https://github.com/erincatto/box2d.git",
+      "default_tag": "v3.0.0",
+      "link_target": "box2d::box2d",
+      "description": "2D physics engine for games"
+    },
+    {
+      "name": "brotli",
+      "aliases": [],
+      "cmake_name": "brotli",
+      "repository": "https://github.com/google/brotli.git",
+      "default_tag": "v1.1.0",
+      "link_target": "brotlidec",
+      "description": "Brotli compression format library"
+    },
+    {
+      "name": "bullet3",
+      "aliases": ["bullet"],
+      "cmake_name": "Bullet",
+      "repository": "https://github.com/bulletphysics/bullet3.git",
+      "default_tag": "3.25",
+      "link_target": "BulletDynamics",
+      "description": "Bullet Physics SDK"
+    },
+    {
+      "name": "c-ares",
+      "aliases": ["cares"],
+      "cmake_name": "c-ares",
+      "repository": "https://github.com/c-ares/c-ares.git",
+      "default_tag": "v1.34.4",
+      "link_target": "c-ares::cares",
+      "description": "C library for asynchronous DNS requests"
+    },
+    {
+      "name": "capnproto",
+      "aliases": ["capnp"],
+      "cmake_name": "CapnProto",
+      "repository": "https://github.com/capnproto/capnproto.git",
+      "default_tag": "v1.1.0",
+      "link_target": "CapnProto::capnp",
+      "description": "Cap'n Proto serialization and RPC system"
+    },
+    {
+      "name": "catch2",
+      "aliases": ["catch"],
+      "cmake_name": "Catch2",
+      "repository": "https://github.com/catchorg/Catch2.git",
+      "default_tag": "v3.8.0",
+      "link_target": "Catch2::Catch2WithMain",
+      "description": "Modern C++-native test framework"
+    },
+    {
+      "name": "cereal",
+      "aliases": [],
+      "cmake_name": "cereal",
+      "repository": "https://github.com/USCiLab/cereal.git",
+      "default_tag": "v1.3.2",
+      "link_target": "cereal::cereal",
+      "description": "Header-only C++11 serialization library"
+    },
+    {
+      "name": "cli11",
+      "aliases": ["cli"],
+      "cmake_name": "CLI11",
+      "repository": "https://github.com/CLIUtils/CLI11.git",
+      "default_tag": "v2.4.2",
+      "link_target": "CLI11::CLI11",
+      "description": "Command line parser for C++11 and beyond"
+    },
+    {
+      "name": "concurrentqueue",
+      "aliases": ["moodycamel"],
+      "cmake_name": "concurrentqueue",
+      "repository": "https://github.com/cameron314/concurrentqueue.git",
+      "default_tag": "v1.0.4",
+      "link_target": "concurrentqueue",
+      "description": "Lock-free multi-producer multi-consumer queue for C++"
+    },
+    {
+      "name": "cpp-httplib",
+      "aliases": ["httplib"],
+      "cmake_name": "httplib",
+      "repository": "https://github.com/yhirose/cpp-httplib.git",
+      "default_tag": "v0.18.3",
+      "link_target": "httplib::httplib",
+      "description": "Single-header C++11 HTTP/HTTPS library"
+    },
+    {
+      "name": "cpr",
+      "aliases": [],
+      "cmake_name": "cpr",
+      "repository": "https://github.com/libcpr/cpr.git",
+      "default_tag": "1.11.2",
+      "link_target": "cpr::cpr",
+      "description": "C++ Requests HTTP library built on libcurl"
+    },
+    {
+      "name": "ctre",
+      "aliases": [],
+      "cmake_name": "ctre",
+      "repository": "https://github.com/hanickadot/compile-time-regular-expressions.git",
+      "default_tag": "v3.9.0",
+      "link_target": "ctre::ctre",
+      "description": "Compile-time regular expressions for C++"
+    },
+    {
+      "name": "curl",
+      "aliases": ["libcurl"],
+      "cmake_name": "CURL",
+      "repository": "https://github.com/curl/curl.git",
+      "default_tag": "curl-8_12_1",
+      "link_target": "CURL::libcurl",
+      "description": "Command line tool and library for transferring data with URLs"
+    },
+    {
+      "name": "cxxopts",
+      "aliases": [],
+      "cmake_name": "cxxopts",
+      "repository": "https://github.com/jarro2783/cxxopts.git",
+      "default_tag": "v3.2.1",
+      "link_target": "cxxopts::cxxopts",
+      "description": "Lightweight C++ command line option parser"
+    },
+    {
+      "name": "date",
+      "aliases": ["howard-hinnant-date"],
+      "cmake_name": "date",
+      "repository": "https://github.com/HowardHinnant/date.git",
+      "default_tag": "v3.0.3",
+      "link_target": "date::date",
+      "description": "Date and time library based on C++ <chrono>"
+    },
+    {
+      "name": "doctest",
+      "aliases": [],
+      "cmake_name": "doctest",
+      "repository": "https://github.com/doctest/doctest.git",
+      "default_tag": "v2.4.11",
+      "link_target": "doctest::doctest",
+      "description": "Fast header-only C++11/14/17/20/23 testing framework"
+    },
+    {
+      "name": "duckdb",
+      "aliases": [],
+      "cmake_name": "DuckDB",
+      "repository": "https://github.com/duckdb/duckdb.git",
+      "default_tag": "v1.2.0",
+      "link_target": "duckdb",
+      "description": "In-process analytical SQL database management system"
+    },
+    {
+      "name": "eigen",
+      "aliases": ["eigen3"],
+      "cmake_name": "Eigen3",
+      "repository": "https://gitlab.com/libeigen/eigen.git",
+      "default_tag": "3.4.0",
+      "link_target": "Eigen3::Eigen",
+      "description": "C++ template library for linear algebra"
+    },
+    {
+      "name": "entt",
+      "aliases": [],
+      "cmake_name": "EnTT",
+      "repository": "https://github.com/skypjack/entt.git",
+      "default_tag": "v3.14.0",
+      "link_target": "EnTT::EnTT",
+      "description": "Fast and reliable entity component system in modern C++"
+    },
+    {
+      "name": "expected",
+      "aliases": ["tl-expected"],
+      "cmake_name": "tl-expected",
+      "repository": "https://github.com/TartanLlama/expected.git",
+      "default_tag": "v1.1.0",
+      "link_target": "tl::expected",
+      "description": "C++11/14/17 std::expected with functional-style extensions"
+    },
+    {
+      "name": "expat",
+      "aliases": ["libexpat"],
+      "cmake_name": "expat",
+      "repository": "https://github.com/libexpat/libexpat.git",
+      "default_tag": "R_2_6_4",
+      "link_target": "expat::expat",
+      "description": "Fast streaming XML parser written in C99"
+    },
+    {
+      "name": "fast-float",
+      "aliases": ["fast_float"],
+      "cmake_name": "FastFloat",
+      "repository": "https://github.com/fastfloat/fast_float.git",
+      "default_tag": "v8.0.0",
+      "link_target": "FastFloat::fast_float",
+      "description": "Fast and exact implementation of C++ from_chars for floats"
+    },
+    {
+      "name": "flac",
+      "aliases": [],
+      "cmake_name": "FLAC",
+      "repository": "https://github.com/xiph/flac.git",
+      "default_tag": "1.5.0",
+      "link_target": "FLAC::FLAC",
+      "description": "Free Lossless Audio Codec library"
+    },
+    {
+      "name": "flatbuffers",
+      "aliases": [],
+      "cmake_name": "flatbuffers",
+      "repository": "https://github.com/google/flatbuffers.git",
+      "default_tag": "v25.2.10",
+      "link_target": "flatbuffers::flatbuffers",
+      "description": "Memory efficient serialization library"
+    },
+    {
+      "name": "flecs",
+      "aliases": [],
+      "cmake_name": "flecs",
+      "repository": "https://github.com/SanderMertens/flecs.git",
+      "default_tag": "v4.0.4",
+      "link_target": "flecs::flecs_static",
+      "description": "Fast Entity Component System for C and C++"
+    },
+    {
+      "name": "fmt",
+      "aliases": ["fmtlib"],
+      "cmake_name": "fmt",
+      "repository": "https://github.com/fmtlib/fmt.git",
+      "default_tag": "11.1.4",
+      "link_target": "fmt::fmt",
+      "description": "Modern formatting library for C++"
+    },
+    {
+      "name": "freetype",
+      "aliases": [],
+      "cmake_name": "freetype",
+      "repository": "https://github.com/freetype/freetype.git",
+      "default_tag": "VER-2-13-3",
+      "link_target": "freetype",
+      "description": "Freely available software library to render fonts"
+    },
+    {
+      "name": "ftxui",
+      "aliases": [],
+      "cmake_name": "ftxui",
+      "repository": "https://github.com/ArthurSonzogni/FTXUI.git",
+      "default_tag": "v5.0.0",
+      "link_target": "ftxui::component",
+      "description": "C++ Functional Terminal User Interface library"
+    },
+    {
+      "name": "gflags",
+      "aliases": [],
+      "cmake_name": "gflags",
+      "repository": "https://github.com/gflags/gflags.git",
+      "default_tag": "v2.2.2",
+      "link_target": "gflags::gflags",
+      "description": "C++ library that implements commandline flags processing"
+    },
+    {
+      "name": "glad",
+      "aliases": [],
+      "cmake_name": "glad",
+      "repository": "https://github.com/Dav1dde/glad.git",
+      "default_tag": "v2.0.8",
+      "link_target": "glad",
+      "description": "Multi-language Vulkan/GL/GLES/EGL/GLX/WGL loader generator"
+    },
+    {
+      "name": "glfw",
+      "aliases": ["glfw3"],
+      "cmake_name": "glfw3",
+      "repository": "https://github.com/glfw/glfw.git",
+      "default_tag": "3.4",
+      "link_target": "glfw",
+      "description": "Multi-platform library for OpenGL, Vulkan, window and input"
+    },
+    {
+      "name": "glm",
+      "aliases": [],
+      "cmake_name": "glm",
+      "repository": "https://github.com/g-truc/glm.git",
+      "default_tag": "1.0.1",
+      "link_target": "glm::glm",
+      "description": "OpenGL Mathematics header-only C++ library"
+    },
+    {
+      "name": "glog",
+      "aliases": [],
+      "cmake_name": "glog",
+      "repository": "https://github.com/google/glog.git",
+      "default_tag": "v0.7.1",
+      "link_target": "glog::glog",
+      "description": "C++ implementation of the Google logging module"
+    },
+    {
+      "name": "googletest",
+      "aliases": ["gtest", "gmock"],
+      "cmake_name": "GTest",
+      "repository": "https://github.com/google/googletest.git",
+      "default_tag": "v1.16.0",
+      "link_target": "GTest::gtest_main",
+      "description": "Google Testing and Mocking Framework"
+    },
+    {
+      "name": "grpc",
+      "aliases": [],
+      "cmake_name": "gRPC",
+      "repository": "https://github.com/grpc/grpc.git",
+      "default_tag": "v1.70.1",
+      "link_target": "gRPC::grpc++",
+      "description": "High-performance open-source universal RPC framework"
+    },
+    {
+      "name": "harfbuzz",
+      "aliases": [],
+      "cmake_name": "harfbuzz",
+      "repository": "https://github.com/harfbuzz/harfbuzz.git",
+      "default_tag": "10.2.0",
+      "link_target": "harfbuzz::harfbuzz",
+      "description": "OpenType text shaping engine"
+    },
+    {
+      "name": "highway",
+      "aliases": ["hwy"],
+      "cmake_name": "hwy",
+      "repository": "https://github.com/google/highway.git",
+      "default_tag": "1.2.0",
+      "link_target": "hwy::hwy",
+      "description": "Performance-portable, length-agnostic C++ SIMD library"
+    },
+    {
+      "name": "hiredis",
+      "aliases": [],
+      "cmake_name": "hiredis",
+      "repository": "https://github.com/redis/hiredis.git",
+      "default_tag": "v1.2.0",
+      "link_target": "hiredis::hiredis",
+      "description": "Minimalistic C client for Redis"
+    },
+    {
+      "name": "jolt",
+      "aliases": ["joltphysics"],
+      "cmake_name": "Jolt",
+      "repository": "https://github.com/jrouwe/JoltPhysics.git",
+      "default_tag": "v5.2.0",
+      "link_target": "Jolt",
+      "description": "Multi-core friendly rigid body physics and collision detection"
+    },
+    {
+      "name": "json",
+      "aliases": ["nlohmann-json", "nlohmann_json"],
+      "cmake_name": "nlohmann_json",
+      "repository": "https://github.com/nlohmann/json.git",
+      "default_tag": "v3.11.3",
+      "link_target": "nlohmann_json::nlohmann_json",
+      "description": "JSON for Modern C++"
+    },
+    {
+      "name": "leveldb",
+      "aliases": [],
+      "cmake_name": "leveldb",
+      "repository": "https://github.com/google/leveldb.git",
+      "default_tag": "1.23",
+      "link_target": "leveldb::leveldb",
+      "description": "Fast key-value storage library"
+    },
+    {
+      "name": "libarchive",
+      "aliases": [],
+      "cmake_name": "LibArchive",
+      "repository": "https://github.com/libarchive/libarchive.git",
+      "default_tag": "v3.7.7",
+      "link_target": "LibArchive::LibArchive",
+      "description": "Multi-format archive and compression library"
+    },
+    {
+      "name": "libevent",
+      "aliases": [],
+      "cmake_name": "Libevent",
+      "repository": "https://github.com/libevent/libevent.git",
+      "default_tag": "release-2.1.12-stable",
+      "link_target": "libevent::core",
+      "description": "Event notification library"
+    },
+    {
+      "name": "libgit2",
+      "aliases": [],
+      "cmake_name": "libgit2",
+      "repository": "https://github.com/libgit2/libgit2.git",
+      "default_tag": "v1.9.0",
+      "link_target": "libgit2::libgit2package",
+      "description": "Cross-platform pure C implementation of Git core methods"
+    },
+    {
+      "name": "libjpeg-turbo",
+      "aliases": ["jpeg"],
+      "cmake_name": "libjpeg-turbo",
+      "repository": "https://github.com/libjpeg-turbo/libjpeg-turbo.git",
+      "default_tag": "3.1.0",
+      "link_target": "libjpeg-turbo::jpeg-static",
+      "description": "SIMD-accelerated JPEG image codec"
+    },
+    {
+      "name": "libpng",
+      "aliases": ["png"],
+      "cmake_name": "PNG",
+      "repository": "https://github.com/pnggroup/libpng.git",
+      "default_tag": "v1.6.46",
+      "link_target": "png_static",
+      "description": "Official PNG reference library"
+    },
+    {
+      "name": "libsndfile",
+      "aliases": ["sndfile"],
+      "cmake_name": "SndFile",
+      "repository": "https://github.com/libsndfile/libsndfile.git",
+      "default_tag": "1.2.2",
+      "link_target": "SndFile::sndfile",
+      "description": "C library for reading and writing sampled sound files"
+    },
+    {
+      "name": "libssh2",
+      "aliases": [],
+      "cmake_name": "libssh2",
+      "repository": "https://github.com/libssh2/libssh2.git",
+      "default_tag": "libssh2-1.11.1",
+      "link_target": "libssh2::libssh2",
+      "description": "Client-side C library implementing the SSH2 protocol"
+    },
+    {
+      "name": "libuv",
+      "aliases": ["uv"],
+      "cmake_name": "libuv",
+      "repository": "https://github.com/libuv/libuv.git",
+      "default_tag": "v1.50.0",
+      "link_target": "uv_a",
+      "description": "Cross-platform asynchronous I/O library"
+    },
+    {
+      "name": "libwebp",
+      "aliases": ["webp"],
+      "cmake_name": "WebP",
+      "repository": "https://github.com/webmproject/libwebp.git",
+      "default_tag": "v1.5.0",
+      "link_target": "WebP::webp",
+      "description": "WebP image codec library"
+    },
+    {
+      "name": "llhttp",
+      "aliases": [],
+      "cmake_name": "llhttp",
+      "repository": "https://github.com/nodejs/llhttp.git",
+      "default_tag": "release/v9.2.1",
+      "link_target": "llhttp::llhttp_static",
+      "description": "Fast HTTP/1.1 parser"
+    },
+    {
+      "name": "lz4",
+      "aliases": [],
+      "cmake_name": "lz4",
+      "repository": "https://github.com/lz4/lz4.git",
+      "default_tag": "v1.10.0",
+      "link_target": "LZ4::lz4_static",
+      "description": "Extremely fast compression algorithm"
+    },
+    {
+      "name": "magic-enum",
+      "aliases": ["magic_enum"],
+      "cmake_name": "magic_enum",
+      "repository": "https://github.com/Neargye/magic_enum.git",
+      "default_tag": "v0.9.7",
+      "link_target": "magic_enum::magic_enum",
+      "description": "Static reflection for enums in modern C++"
+    },
+    {
+      "name": "mbedtls",
+      "aliases": [],
+      "cmake_name": "MbedTLS",
+      "repository": "https://github.com/Mbed-TLS/mbedtls.git",
+      "default_tag": "v3.6.2",
+      "link_target": "MbedTLS::mbedtls",
+      "description": "Open source, portable, easy to use SSL/TLS library"
+    },
+    {
+      "name": "mimalloc",
+      "aliases": [],
+      "cmake_name": "mimalloc",
+      "repository": "https://github.com/microsoft/mimalloc.git",
+      "default_tag": "v2.1.9",
+      "link_target": "mimalloc-static",
+      "description": "Compact general-purpose allocator with high performance"
+    },
+    {
+      "name": "miniaudio",
+      "aliases": [],
+      "cmake_name": "miniaudio",
+      "repository": "https://github.com/mackron/miniaudio.git",
+      "default_tag": "0.11.21",
+      "link_target": "miniaudio",
+      "description": "Single-file audio playback and capture library"
+    },
+    {
+      "name": "msgpack",
+      "aliases": ["msgpack-c"],
+      "cmake_name": "msgpack-cxx",
+      "repository": "https://github.com/msgpack/msgpack-c.git",
+      "default_tag": "cpp-7.0.0",
+      "link_target": "msgpack-cxx",
+      "description": "MessagePack implementation for C++"
+    },
+    {
+      "name": "nanobind",
+      "aliases": [],
+      "cmake_name": "nanobind",
+      "repository": "https://github.com/wjakob/nanobind.git",
+      "default_tag": "v2.5.0",
+      "link_target": "nanobind-static",
+      "description": "Tiny and efficient C++/Python bindings"
+    },
+    {
+      "name": "nameof",
+      "aliases": [],
+      "cmake_name": "nameof",
+      "repository": "https://github.com/Neargye/nameof.git",
+      "default_tag": "v0.10.4",
+      "link_target": "nameof::nameof",
+      "description": "Nameof operator for modern C++"
+    },
+    {
+      "name": "nghttp2",
+      "aliases": [],
+      "cmake_name": "nghttp2",
+      "repository": "https://github.com/nghttp2/nghttp2.git",
+      "default_tag": "v1.64.0",
+      "link_target": "nghttp2_static",
+      "description": "HTTP/2 C library"
+    },
+    {
+      "name": "ogg",
+      "aliases": ["libogg"],
+      "cmake_name": "Ogg",
+      "repository": "https://github.com/xiph/ogg.git",
+      "default_tag": "v1.3.5",
+      "link_target": "Ogg::ogg",
+      "description": "Reference implementation of the Ogg media container"
+    },
+    {
+      "name": "onetbb",
+      "aliases": ["tbb"],
+      "cmake_name": "TBB",
+      "repository": "https://github.com/uxlfoundation/oneTBB.git",
+      "default_tag": "v2022.0.0",
+      "link_target": "TBB::tbb",
+      "description": "oneAPI Threading Building Blocks parallel library"
+    },
+    {
+      "name": "openal-soft",
+      "aliases": ["openal"],
+      "cmake_name": "OpenAL",
+      "repository": "https://github.com/kcat/openal-soft.git",
+      "default_tag": "1.24.2",
+      "link_target": "OpenAL::OpenAL",
+      "description": "Software implementation of the OpenAL 3D audio API"
+    },
+    {
+      "name": "opencv",
+      "aliases": [],
+      "cmake_name": "OpenCV",
+      "repository": "https://github.com/opencv/opencv.git",
+      "default_tag": "4.11.0",
+      "link_target": "opencv_core",
+      "description": "Open Source Computer Vision Library"
+    },
+    {
+      "name": "openexr",
+      "aliases": [],
+      "cmake_name": "OpenEXR",
+      "repository": "https://github.com/AcademySoftwareFoundation/openexr.git",
+      "default_tag": "v3.3.2",
+      "link_target": "OpenEXR::OpenEXR",
+      "description": "High dynamic range image file format library"
+    },
+    {
+      "name": "opus",
+      "aliases": [],
+      "cmake_name": "Opus",
+      "repository": "https://github.com/xiph/opus.git",
+      "default_tag": "v1.5.2",
+      "link_target": "Opus::opus",
+      "description": "Versatile interactive audio codec"
+    },
+    {
+      "name": "pcre2",
+      "aliases": [],
+      "cmake_name": "PCRE2",
+      "repository": "https://github.com/PCRE2Project/pcre2.git",
+      "default_tag": "pcre2-10.44",
+      "link_target": "PCRE2::8BIT",
+      "description": "Perl Compatible Regular Expressions library (version 2)"
+    },
+    {
+      "name": "pqxx",
+      "aliases": ["libpqxx"],
+      "cmake_name": "libpqxx",
+      "repository": "https://github.com/jtv/libpqxx.git",
+      "default_tag": "7.10.0",
+      "link_target": "libpqxx::pqxx",
+      "description": "Official C++ client API for PostgreSQL"
+    },
+    {
+      "name": "protobuf",
+      "aliases": [],
+      "cmake_name": "Protobuf",
+      "repository": "https://github.com/protocolbuffers/protobuf.git",
+      "default_tag": "v29.3",
+      "link_target": "protobuf::libprotobuf",
+      "description": "Google Protocol Buffers data interchange format"
+    },
+    {
+      "name": "pugixml",
+      "aliases": [],
+      "cmake_name": "pugixml",
+      "repository": "https://github.com/zeux/pugixml.git",
+      "default_tag": "v1.15",
+      "link_target": "pugixml::pugixml",
+      "description": "Light-weight, simple and fast XML parser for C++ with XPath"
+    },
+    {
+      "name": "pybind11",
+      "aliases": [],
+      "cmake_name": "pybind11",
+      "repository": "https://github.com/pybind/pybind11.git",
+      "default_tag": "v2.13.6",
+      "link_target": "pybind11::module",
+      "description": "Seamless operability between C++11 and Python"
+    },
+    {
+      "name": "quill",
+      "aliases": [],
+      "cmake_name": "quill",
+      "repository": "https://github.com/odygrd/quill.git",
+      "default_tag": "v8.2.0",
+      "link_target": "quill::quill",
+      "description": "Asynchronous low-latency C++ logging library"
+    },
+    {
+      "name": "range-v3",
+      "aliases": [],
+      "cmake_name": "range-v3",
+      "repository": "https://github.com/ericniebler/range-v3.git",
+      "default_tag": "0.12.0",
+      "link_target": "range-v3::range-v3",
+      "description": "Range library for C++14/17/20"
+    },
+    {
+      "name": "rapidjson",
+      "aliases": [],
+      "cmake_name": "RapidJSON",
+      "repository": "https://github.com/Tencent/rapidjson.git",
+      "default_tag": "v1.1.0",
+      "link_target": "rapidjson",
+      "description": "Fast JSON parser and generator for C++"
+    },
+    {
+      "name": "raylib",
+      "aliases": [],
+      "cmake_name": "raylib",
+      "repository": "https://github.com/raysan5/raylib.git",
+      "default_tag": "5.5",
+      "link_target": "raylib",
+      "description": "Simple and easy-to-use library for videogames programming"
+    },
+    {
+      "name": "re2",
+      "aliases": [],
+      "cmake_name": "re2",
+      "repository": "https://github.com/google/re2.git",
+      "default_tag": "2024-07-02",
+      "link_target": "re2::re2",
+      "description": "Fast, safe, thread-friendly regular expression library"
+    },
+    {
+      "name": "readerwriterqueue",
+      "aliases": [],
+      "cmake_name": "readerwriterqueue",
+      "repository": "https://github.com/cameron314/readerwriterqueue.git",
+      "default_tag": "v1.0.6",
+      "link_target": "readerwriterqueue",
+      "description": "Fast single-producer single-consumer lock-free queue for C++"
+    },
+    {
+      "name": "rocksdb",
+      "aliases": [],
+      "cmake_name": "RocksDB",
+      "repository": "https://github.com/facebook/rocksdb.git",
+      "default_tag": "v9.10.0",
+      "link_target": "RocksDB::rocksdb",
+      "description": "Embedded persistent key-value store for fast storage"
+    },
+    {
+      "name": "sdl2",
+      "aliases": [],
+      "cmake_name": "SDL2",
+      "repository": "https://github.com/libsdl-org/SDL.git",
+      "default_tag": "release-2.32.0",
+      "link_target": "SDL2::SDL2",
+      "description": "Simple DirectMedia Layer 2"
+    },
+    {
+      "name": "sdl3",
+      "aliases": ["sdl"],
+      "cmake_name": "SDL3",
+      "repository": "https://github.com/libsdl-org/SDL.git",
+      "default_tag": "release-3.2.4",
+      "link_target": "SDL3::SDL3",
+      "description": "Simple DirectMedia Layer 3"
+    },
+    {
+      "name": "simdjson",
+      "aliases": [],
+      "cmake_name": "simdjson",
+      "repository": "https://github.com/simdjson/simdjson.git",
+      "default_tag": "v3.12.0",
+      "link_target": "simdjson::simdjson",
+      "description": "Parsing gigabytes of JSON per second with SIMD"
+    },
+    {
+      "name": "snappy",
+      "aliases": [],
+      "cmake_name": "Snappy",
+      "repository": "https://github.com/google/snappy.git",
+      "default_tag": "1.2.1",
+      "link_target": "Snappy::snappy",
+      "description": "Fast compressor and decompressor"
+    },
+    {
+      "name": "sol2",
+      "aliases": [],
+      "cmake_name": "sol2",
+      "repository": "https://github.com/ThePhD/sol2.git",
+      "default_tag": "v3.3.0",
+      "link_target": "sol2::sol2",
+      "description": "C++ to Lua binding library"
+    },
+    {
+      "name": "spdlog",
+      "aliases": [],
+      "cmake_name": "spdlog",
+      "repository": "https://github.com/gabime/spdlog.git",
+      "default_tag": "v1.15.1",
+      "link_target": "spdlog::spdlog",
+      "description": "Fast C++ logging library"
+    },
+    {
+      "name": "taskflow",
+      "aliases": [],
+      "cmake_name": "Taskflow",
+      "repository": "https://github.com/taskflow/taskflow.git",
+      "default_tag": "v3.9.0",
+      "link_target": "Taskflow::Taskflow",
+      "description": "General-purpose task-parallel programming system in C++"
+    },
+    {
+      "name": "tinyxml2",
+      "aliases": [],
+      "cmake_name": "tinyxml2",
+      "repository": "https://github.com/leethomason/tinyxml2.git",
+      "default_tag": "10.0.0",
+      "link_target": "tinyxml2::tinyxml2",
+      "description": "Simple, small, efficient C++ XML parser"
+    },
+    {
+      "name": "tomlplusplus",
+      "aliases": ["toml++"],
+      "cmake_name": "tomlplusplus",
+      "repository": "https://github.com/marzer/tomlplusplus.git",
+      "default_tag": "v3.4.0",
+      "link_target": "tomlplusplus::tomlplusplus",
+      "description": "Header-only TOML config file parser and serializer for C++17"
+    },
+    {
+      "name": "tracy",
+      "aliases": [],
+      "cmake_name": "Tracy",
+      "repository": "https://github.com/wolfpld/tracy.git",
+      "default_tag": "v0.11.1",
+      "link_target": "Tracy::TracyClient",
+      "description": "Real-time nanosecond resolution frame profiler"
+    },
+    {
+      "name": "unordered-dense",
+      "aliases": ["unordered_dense"],
+      "cmake_name": "unordered_dense",
+      "repository": "https://github.com/martinus/unordered_dense.git",
+      "default_tag": "v4.5.0",
+      "link_target": "unordered_dense::unordered_dense",
+      "description": "Fast and densely stored hashmap and hashset for C++"
+    },
+    {
+      "name": "utf8proc",
+      "aliases": [],
+      "cmake_name": "utf8proc",
+      "repository": "https://github.com/JuliaStrings/utf8proc.git",
+      "default_tag": "v2.10.0",
+      "link_target": "utf8proc",
+      "description": "Clean C library for processing UTF-8 Unicode data"
+    },
+    {
+      "name": "vorbis",
+      "aliases": ["libvorbis"],
+      "cmake_name": "Vorbis",
+      "repository": "https://github.com/xiph/vorbis.git",
+      "default_tag": "v1.3.7",
+      "link_target": "Vorbis::vorbis",
+      "description": "Reference implementation of the Ogg Vorbis audio format"
+    },
+    {
+      "name": "vulkan-headers",
+      "aliases": ["vulkan"],
+      "cmake_name": "VulkanHeaders",
+      "repository": "https://github.com/KhronosGroup/Vulkan-Headers.git",
+      "default_tag": "v1.4.307",
+      "link_target": "Vulkan::Headers",
+      "description": "Vulkan Header files and API registry"
+    },
+    {
+      "name": "xxhash",
+      "aliases": [],
+      "cmake_name": "xxHash",
+      "repository": "https://github.com/Cyan4973/xxHash.git",
+      "default_tag": "v0.8.3",
+      "link_target": "xxHash::xxhash",
+      "description": "Extremely fast non-cryptographic hash algorithm"
+    },
+    {
+      "name": "xz",
+      "aliases": ["liblzma"],
+      "cmake_name": "liblzma",
+      "repository": "https://github.com/tukaani-project/xz.git",
+      "default_tag": "v5.6.4",
+      "link_target": "liblzma::liblzma",
+      "description": "XZ Utils lossless data compression library"
+    },
+    {
+      "name": "yaml-cpp",
+      "aliases": ["yaml"],
+      "cmake_name": "yaml-cpp",
+      "repository": "https://github.com/jbeder/yaml-cpp.git",
+      "default_tag": "0.8.0",
+      "link_target": "yaml-cpp::yaml-cpp",
+      "description": "YAML parser and emitter in C++"
+    },
+    {
+      "name": "yyjson",
+      "aliases": [],
+      "cmake_name": "yyjson",
+      "repository": "https://github.com/ibireme/yyjson.git",
+      "default_tag": "0.10.0",
+      "link_target": "yyjson::yyjson",
+      "description": "High performance JSON library written in ANSI C"
+    },
+    {
+      "name": "zlib",
+      "aliases": [],
+      "cmake_name": "ZLIB",
+      "repository": "https://github.com/madler/zlib.git",
+      "default_tag": "v1.3.1",
+      "link_target": "ZLIB::ZLIB",
+      "description": "General-purpose lossless data-compression library"
+    },
+    {
+      "name": "zlib-ng",
+      "aliases": [],
+      "cmake_name": "zlib-ng",
+      "repository": "https://github.com/zlib-ng/zlib-ng.git",
+      "default_tag": "2.2.4",
+      "link_target": "zlib-ng::zlib",
+      "description": "zlib data compression library for next generation systems"
+    },
+    {
+      "name": "zstd",
+      "aliases": ["zstandard"],
+      "cmake_name": "zstd",
+      "repository": "https://github.com/facebook/zstd.git",
+      "default_tag": "v1.5.6",
+      "link_target": "zstd::libzstd_static",
+      "description": "Zstandard fast real-time compression algorithm"
+    }
+  ]
+}
