@@ -65,7 +65,13 @@ fn error_text(error: impl std::fmt::Display) -> CmdError {
 }
 
 fn probe_error(cx: &mut Cx<'_>, message: impl Into<BString>) -> CmdError {
-    cx.issue(MessageKind::Error, Effect::SetError, None, message.into());
+    probe_error_owned(cx, message.into())
+}
+
+#[cold]
+#[inline(never)]
+fn probe_error_owned(cx: &mut Cx<'_>, message: BString) -> CmdError {
+    cx.issue(MessageKind::Error, Effect::SetError, None, message);
     CmdError::Reported
 }
 

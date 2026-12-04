@@ -905,6 +905,8 @@ Compress the static LSP reference catalog at build time in `crates/wefti-lsp/bui
 
 Related source files are [launcher shim](../crates/wefti-shim/src/main.rs), [engine entrypoint](../crates/wefti-cli/src/main.rs), [CLI driver](../crates/wefti-cli/src/lib.rs), [LSP catalog encoder](../crates/wefti-lsp/build.rs), [LSP catalog decoder](../crates/wefti-lsp/src/catalog.rs), and [Windows installer](../scripts/install.ps1).
 
+The multicall binary enables `catalog-zstd`. On Unix and Windows, this feature compresses the catalog at level 19 with the existing zstd dependency. Builds without the feature and WebAssembly builds use LZSS. Both codecs use the same catalog format and decompressed size limit. The language server decodes the catalog on first access.
+
 Amended on 2026-11-28 by ADR-049. The launcher allowlist is now `cmake`, `ctest`, `cpack`, `ccmake`, and `wefti-lsp`. The engine accepts `--wefti-internal-shim-tool=ccmake` and runs the `ccmake` persona. Windows release archives, the ecosystem staging jobs, and `scripts/install.ps1 -AliasCmake` install `ccmake.exe` as the fifth copy of the shim, after `cmake.exe`, `ctest.exe`, `cpack.exe`, and `wefti-lsp.exe`. With `wefti.exe`, a Windows archive now has six executables that start the engine. If an archive has no `ccmake.exe` shim, `scripts/install.ps1 -AliasCmake` makes `ccmake.exe` from `wefti.exe` (hardlink, with a copy as the fallback), as it does for the other aliases.
 
 ---

@@ -70,6 +70,17 @@ fn cold_unpack_creates_the_data_root() -> HostResult<()> {
         )
         .is_ok()
     );
+    let reference = include_bytes!("../../../modules/cmake-4.5/Help/reference.zst");
+    let unpacked = host.read(
+        &target.join("Help/reference.zst"),
+        ReadRange::All {
+            limit: reference.len() as u64,
+        },
+    )?;
+    assert!(
+        unpacked == reference.as_slice(),
+        "The help reference bytes differ"
+    );
     Ok(())
 }
 

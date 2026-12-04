@@ -228,6 +228,7 @@ impl DiagEngine {
         ])
     }
 
+    #[inline(never)]
     fn record_sarif(&mut self, diag: &Diagnostic, effective: Effect) {
         let level = match effective {
             Effect::None => "warning",

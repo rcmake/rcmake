@@ -4,8 +4,11 @@ pub(crate) const DOCS: &str = "https://cmake.org/cmake/help/v4.5";
 pub(crate) const DEPRECATED: usize = 2;
 pub(crate) const READONLY: usize = 4;
 
+#[cfg(wefti_catalog_zstd)]
+const COMPRESSED_CATALOG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/catalog.zst"));
+#[cfg(not(wefti_catalog_zstd))]
 const COMPRESSED_CATALOG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/catalog.lz"));
-/// Hard upper bound on decompressed catalog size (actual payload is ~423 KiB).
+/// Maximum decompressed catalog size. The catalog uses about 307 KiB.
 const MAX_DECOMPRESSED_CATALOG_BYTES: usize = 8 * 1024 * 1024;
 /// Minimum serialized bytes per raw catalog entry (`flags: u8` + four `u16` string lengths).
 const MIN_RAW_ENTRY_BYTES: usize = 1 + 4 * 2;
@@ -57,6 +60,9 @@ impl CatalogData {
     }
 
     fn decode(compressed: &[u8]) -> Option<Self> {
+        #[cfg(wefti_catalog_zstd)]
+        let raw = zstd::bulk::decompress(compressed, MAX_DECOMPRESSED_CATALOG_BYTES).ok()?;
+        #[cfg(not(wefti_catalog_zstd))]
         let raw = decompress_lz(compressed)?;
         let mut cursor = 0usize;
         let mut counts = [0usize; 5];
@@ -125,6 +131,7 @@ fn read_string_span(data: &[u8], cursor: &mut usize, arena: &mut String) -> Opti
     Some(Span { start, end })
 }
 
+#[cfg(not(wefti_catalog_zstd))]
 fn decompress_lz(compressed: &[u8]) -> Option<Vec<u8>> {
     let mut pos = 0usize;
     let expected = usize::try_from(read_u32_le(compressed, &mut pos)?).ok()?;

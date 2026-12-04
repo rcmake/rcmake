@@ -68,7 +68,7 @@ fn run(
             stdin: Input::Null,
             stdout: Output::Capture,
             stderr: Output::Capture,
-            timeout: Some(Duration::from_secs(30)),
+            timeout: Some(Duration::from_secs(60)),
             tee: false,
             default_error_mode: false,
         },

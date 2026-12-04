@@ -1,4 +1,4 @@
-//! Compress the generated CMake 4.5.1 LSP catalog into a compact zero-dependency binary blob.
+//! Compress the generated CMake 4.5.1 LSP catalog.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -24,6 +24,7 @@ const TABLES: [&str; 5] = [
 fn main() {
     println!("cargo:rerun-if-changed=src/generated_catalog.rs");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rustc-check-cfg=cfg(wefti_catalog_zstd)");
 
     let source = match fs::read_to_string("src/generated_catalog.rs") {
         Ok(text) => text,
@@ -41,7 +42,6 @@ fn main() {
         }
     };
 
-    let compressed = compress_lz(&raw);
     let out_dir = match env::var_os("OUT_DIR") {
         Some(dir) => PathBuf::from(dir),
         None => {
@@ -49,11 +49,31 @@ fn main() {
             std::process::exit(1);
         }
     };
-    let out_path = out_dir.join("catalog.lz");
+    let (file_name, compressed) = compress_catalog(&raw);
+    let out_path = out_dir.join(file_name);
     if let Err(err) = fs::write(&out_path, compressed) {
         eprintln!("failed to write {}: {err}", out_path.display());
         std::process::exit(1);
     }
+}
+
+fn compress_catalog(raw: &[u8]) -> (&'static str, Vec<u8>) {
+    #[cfg(feature = "catalog-zstd")]
+    if matches!(
+        env::var("CARGO_CFG_TARGET_FAMILY").as_deref(),
+        Ok("unix" | "windows")
+    ) {
+        let compressed = match zstd::bulk::compress(raw, 19) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                eprintln!("failed to compress the LSP catalog: {err}");
+                std::process::exit(1);
+            }
+        };
+        println!("cargo:rustc-cfg=wefti_catalog_zstd");
+        return ("catalog.zst", compressed);
+    }
+    ("catalog.lz", compress_lz(raw))
 }
 
 struct ParsedEntry {

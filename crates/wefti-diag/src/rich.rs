@@ -74,6 +74,7 @@ impl Default for RichOptions {
 /// marker. Location columns count Unicode scalars from one, with one column per
 /// tab. Markers and excerpt boundaries use terminal cells with four-cell tab stops.
 #[must_use]
+#[inline(never)]
 pub fn render_rich(
     diag: &Diagnostic,
     annotations: Option<&Annotations>,

@@ -11,8 +11,9 @@
 //! archive in memory and writes the files with several threads, because file
 //! creation is the main cost of a cold unpack.
 //!
-//! The build script packs the files into one deterministic `tar.zst` blob. The
-//! blob also holds the attribution notices under `share-notices/`.
+//! The build script packs the files and attribution notices into a deterministic
+//! `tar.zst` archive. It embeds `Help/reference.zst` separately and writes it to
+//! the same data root during unpack.
 //!
 //! The `wefti` binary registers [`materialize_cmake_root`] at startup, before it
 //! looks for the data root, when it is built with the `embedded-data` feature.
@@ -39,13 +40,17 @@ include!(concat!(env!("OUT_DIR"), "/cmake_data_meta.rs"));
 /// The compressed archive that the build script created.
 static EMBEDDED_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cmake_data.tar.zst"));
 
+/// The original compressed help reference.
+static EMBEDDED_HELP_REFERENCE: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/cmake_help_reference.zst"));
+
 /// File that CMake needs in a valid data root. It is also the cheap integrity probe.
 const SENTINEL: &str = "Modules/CMakeDetermineSystem.cmake";
 
 /// Name of the marker file. It holds [`EMBEDDED_HASH_HEX`] after a full unpack.
 const COMPLETE_MARKER: &str = ".complete";
 
-/// Largest unpacked archive size. The real archive is about 9 MiB.
+/// Largest unpacked archive size. The real archive is about 8 MiB.
 const MAX_UNPACKED_BYTES: u64 = 64 << 20;
 
 /// Threads that write the unpacked files. File creation is the main cost of a
@@ -181,6 +186,13 @@ fn unpack(host: &dyn Host, staging: &Path, target: &Path) -> Option<()> {
         host.remove_dir_all(staging).ok()?;
     }
     write_entries(host, staging, &read_entries()?)?;
+    host.create_dir_all(&staging.join("Help")).ok()?;
+    host.write(
+        &staging.join("Help/reference.zst"),
+        EMBEDDED_HELP_REFERENCE,
+        WriteMode::CreateNew,
+    )
+    .ok()?;
     host.write(
         &staging.join(COMPLETE_MARKER),
         EMBEDDED_HASH_HEX.as_bytes(),

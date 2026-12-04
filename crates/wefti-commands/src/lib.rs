@@ -2,7 +2,8 @@
 
 #![forbid(unsafe_code)]
 
-use wefti_eval::Registry;
+use wefti_base::BString;
+use wefti_eval::{CmdError, Cx, Registry};
 
 pub use wefti_model::GeneratorKind;
 
@@ -56,17 +57,20 @@ pub fn register_all(registry: &mut Registry) {
     registry.mark_replay_commands();
 }
 
-fn command_error(
-    cx: &mut wefti_eval::Cx<'_>,
-    message: impl Into<wefti_base::BString>,
-) -> wefti_eval::CmdError {
+fn command_error(cx: &mut Cx<'_>, message: impl Into<BString>) -> CmdError {
+    command_error_owned(cx, message.into())
+}
+
+#[cold]
+#[inline(never)]
+fn command_error_owned(cx: &mut Cx<'_>, message: BString) -> CmdError {
     cx.issue(
         wefti_diag::MessageKind::Error,
         wefti_diag::Effect::Fatal,
         None,
-        message.into(),
+        message,
     );
-    wefti_eval::CmdError::Reported
+    CmdError::Reported
 }
 
 fn author_warning(cx: &mut wefti_eval::Cx<'_>, message: impl Into<wefti_base::BString>) {

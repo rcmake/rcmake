@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Pack CMake 4.5.1 `Modules/`, `Templates/`, `Help/`, and the attribution notices
-//! into one deterministic `tar.zst` blob for `include_bytes!`.
+//! Pack CMake 4.5.1 data and attribution notices into a deterministic `tar.zst`
+//! archive. Store `Help/reference.zst` separately with its original bytes.
 //!
 //! The tar header has `mtime=0`, `uid=0`, `gid=0`, and mode `0755` or `0644`.
 //! Entries are in sorted path order. The same input tree gives the same bytes on
@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest as _, Sha256};
 
 const DATA_DIRS: [&str; 3] = ["Modules", "Templates", "Help"];
+const REFERENCE_PATH: &str = "Help/reference.zst";
 const NOTICE_FILES: [&str; 3] = [
     "THIRD_PARTY_NOTICES.md",
     "third_party/licences/CMake-BSD-3-Clause.txt",
@@ -42,9 +43,11 @@ fn run() -> BuildResult<()> {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR")?);
     let repo_root = manifest_dir.join("../..");
     let data_root = repo_root.join("modules/cmake-4.5");
+    let reference_path = data_root.join(REFERENCE_PATH);
 
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", data_root.display());
+    println!("cargo:rerun-if-changed={}", reference_path.display());
     for notice in NOTICE_FILES {
         println!(
             "cargo:rerun-if-changed={}",
@@ -52,6 +55,7 @@ fn run() -> BuildResult<()> {
         );
     }
 
+    let reference = std::fs::read(reference_path)?;
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     for dir in DATA_DIRS {
         collect(&data_root.join(dir), dir, &mut files)?;
@@ -66,6 +70,7 @@ fn run() -> BuildResult<()> {
             files.push((format!("share-notices/{name}"), path));
         }
     }
+    files.retain(|(name, _)| name != REFERENCE_PATH);
     files.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut builder = tar::Builder::new(Vec::new());
@@ -91,14 +96,20 @@ fn run() -> BuildResult<()> {
     } else {
         3
     };
-    let blob = zstd::bulk::compress(&tar_bytes, level)?;
+    let archive = zstd::bulk::compress(&tar_bytes, level)?;
 
-    let digest = Sha256::digest(&blob);
+    let mut digest = Sha256::new();
+    digest.update(b"wefti-cmake-data-split-v1\0");
+    digest.update(u64::try_from(archive.len())?.to_le_bytes());
+    digest.update(&archive);
+    digest.update(u64::try_from(reference.len())?.to_le_bytes());
+    digest.update(&reference);
     let mut hex = String::with_capacity(64);
-    for byte in digest {
+    for byte in digest.finalize() {
         write!(hex, "{byte:02x}")?;
     }
-    std::fs::write(out_dir.join("cmake_data.tar.zst"), &blob)?;
+    std::fs::write(out_dir.join("cmake_data.tar.zst"), &archive)?;
+    std::fs::write(out_dir.join("cmake_help_reference.zst"), &reference)?;
     std::fs::write(
         out_dir.join("cmake_data_meta.rs"),
         format!("const EMBEDDED_HASH_HEX: &str = \"{hex}\";\n"),

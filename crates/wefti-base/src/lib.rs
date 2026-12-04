@@ -32,6 +32,21 @@ pub use bstr::{BStr, BString, ByteSlice, ByteVec};
 pub use limits::Limits;
 pub use source_date_epoch::parse_source_date_epoch;
 
+/// Borrow bytes for display with the same UTF-8 replacement and alignment rules as [`BString`].
+#[inline(never)]
+pub fn display_bytes(bytes: &[u8]) -> impl core::fmt::Display + '_ {
+    DisplayBytes(BStr::new(bytes))
+}
+
+struct DisplayBytes<'a>(&'a BStr);
+
+impl core::fmt::Display for DisplayBytes<'_> {
+    #[inline(never)]
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(self.0, formatter)
+    }
+}
+
 /// Target CMake version implemented by Wefti (`4.5.1`).
 pub const CMAKE_VERSION_STR: &str = "4.5.1";
 
@@ -53,4 +68,23 @@ pub fn fold_command_name(name: &[u8]) -> BString {
         out.push(b.to_ascii_lowercase());
     }
     BString::from(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BString, display_bytes};
+
+    #[test]
+    fn display_bytes_matches_bstring() {
+        let cases: [(&[u8], &str); 2] = [("été".as_bytes(), "été"), (b"a\xffb", "a\u{fffd}b")];
+        for (bytes, expected) in cases {
+            let borrowed = display_bytes(bytes);
+            let owned = BString::from(bytes);
+            assert_eq!(borrowed.to_string(), expected);
+            assert_eq!(borrowed.to_string(), owned.to_string());
+            assert_eq!(format!("{borrowed:>8}"), format!("{owned:>8}"));
+            assert_eq!(format!("{borrowed:*^8}"), format!("{owned:*^8}"));
+            assert_eq!(format!("{borrowed:<8}"), format!("{owned:<8}"));
+        }
+    }
 }

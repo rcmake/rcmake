@@ -844,7 +844,7 @@ impl Bootstrap {
             stdin: wefti_host::Input::Null,
             stdout: wefti_host::Output::Capture,
             stderr: wefti_host::Output::Capture,
-            timeout: Some(std::time::Duration::from_secs(5)),
+            timeout: Some(std::time::Duration::from_secs(30)),
             tee: false,
             default_error_mode: false,
         };
@@ -1323,20 +1323,23 @@ fn read_list_file(cx: &mut Cx<'_>, file: &[u8]) -> Result<bool, CmdError> {
 
 /// `cmSystemTools::Error` followed by a stop: print `CMake Error: <message>`.
 fn system_error(cx: &mut Cx<'_>, message: &str) -> CmdError {
-    let line = format!("CMake Error: {message}\n");
-    cx.host().write_out(Stream::Stderr, line.as_bytes());
-    cx.set_fatal();
-    CmdError::Reported
+    write_system_error(cx, b"", message.as_bytes())
 }
 
+#[cold]
+#[inline(never)]
 fn missing_module(cx: &mut Cx<'_>, name: &[u8]) -> CmdError {
-    system_error(
-        cx,
-        &format!(
-            "Could not find cmake module file: {}",
-            String::from_utf8_lossy(name)
-        ),
-    )
+    let name = String::from_utf8_lossy(name);
+    write_system_error(cx, b"Could not find cmake module file: ", name.as_bytes())
+}
+
+#[cold]
+#[inline(never)]
+fn write_system_error(cx: &mut Cx<'_>, prefix: &[u8], message: &[u8]) -> CmdError {
+    let line = cat(&[b"CMake Error: ", prefix, message, b"\n"]);
+    cx.host().write_out(Stream::Stderr, &line);
+    cx.set_fatal();
+    CmdError::Reported
 }
 
 /// `cmGlobalGenerator::PrintCompilerAdvice` (including NMake `cl` advice).
@@ -1438,15 +1441,17 @@ fn repair_build_ninja(
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let result = if windows {
-        host.write(&pending, b"", WriteMode::CreateNew)?;
-        host.copy_file(
-            &engine,
-            &pending,
-            wefti_host::CopyOptions {
-                preserve_permissions: true,
-                preserve_mtime: true,
-            },
-        )
+        host.hard_link(&engine, &pending).or_else(|_| {
+            host.write(&pending, b"", WriteMode::CreateNew)?;
+            host.copy_file(
+                &engine,
+                &pending,
+                wefti_host::CopyOptions {
+                    preserve_permissions: true,
+                    preserve_mtime: true,
+                },
+            )
+        })
     } else {
         host.symlink(&engine, &pending)?;
         Ok(())
