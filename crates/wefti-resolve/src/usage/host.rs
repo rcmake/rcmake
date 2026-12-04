@@ -16,18 +16,32 @@ use super::{UsageResolver, handle};
 use crate::{ResolveError, ResolvedTarget, lower::definition, sources::absolute_path};
 
 /// Index of resolved compile units by target and configuration.
-pub struct ObjectPaths<'a>(HashMap<(TargetId, &'a [u8]), &'a ResolvedTarget>);
+pub struct ObjectPaths<'a> {
+    targets: HashMap<(TargetId, &'a [u8]), &'a ResolvedTarget>,
+    prepended: HashMap<(TargetId, ConfigId), Vec<crate::CompileUnit>>,
+}
 
 impl<'a> ObjectPaths<'a> {
     /// Build an index of the supplied targets.
     #[must_use]
     pub fn new(targets: impl IntoIterator<Item = &'a ResolvedTarget>) -> Self {
-        Self(
-            targets
+        Self {
+            targets: targets
                 .into_iter()
                 .map(|target| ((target.id, target.config.0.as_slice()), target))
                 .collect(),
-        )
+            prepended: HashMap::new(),
+        }
+    }
+
+    /// Prepend synthetic compile units ahead of each target's resolved compile units.
+    #[must_use]
+    pub fn with_prepended_units(
+        mut self,
+        prepended: HashMap<(TargetId, ConfigId), Vec<crate::CompileUnit>>,
+    ) -> Self {
+        self.prepended = prepended;
+        self
     }
 }
 
@@ -64,13 +78,14 @@ pub struct ModelGenexHost<'model, 'resolver> {
 impl<'model, 'resolver> ModelGenexHost<'model, 'resolver> {
     /// Use the given resolver's model, memo cache, and active property chain.
     pub fn new(resolver: &'resolver mut UsageResolver<'model>, lookup_dir: DirId) -> Self {
+        let objects = resolver.object_paths;
         Self {
             resolver,
             lookup_dir,
             current: None,
             cmp0189: None,
             artifact_dependencies: None,
-            objects: None,
+            objects,
             clock: None,
             timestamp: None,
             warning_site: None,
@@ -573,11 +588,15 @@ impl GenexHost for ModelGenexHost<'_, '_> {
         let target = model.target(id)?;
         let resolved = self
             .objects
-            .and_then(|paths| paths.0.get(&(id, config.0.as_slice())))
+            .and_then(|paths| paths.targets.get(&(id, config.0.as_slice())))
             .filter(|_| target.kind.compiles_objects())
             .filter(|_| !target.is_imported())
             .filter(|_| sources.is_some() || target.props.get(b"TARGET_OBJECTS").is_none());
         if let Some(resolved) = resolved {
+            let prepended = self
+                .objects
+                .and_then(|paths| paths.prepended.get(&(id, config.clone())))
+                .map_or(&[][..], Vec::as_slice);
             let source_root = &model.dir(target.dir).source_dir;
             let binary_root = &model.dir(DirId::ROOT).binary_dir;
             let object_path = |object: &BString| {
@@ -595,9 +614,9 @@ impl GenexHost for ModelGenexHost<'_, '_> {
                     .collect::<IndexSet<_>>()
             });
             Some(list::join(
-                resolved
-                    .compile_units
+                prepended
                     .iter()
+                    .chain(resolved.compile_units.iter())
                     .filter(|unit| {
                         source_filter.as_ref().is_none_or(|filter| {
                             filter.contains(&Lexical::new(&unit.source.value).normalize())

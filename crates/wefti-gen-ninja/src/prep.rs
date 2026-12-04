@@ -9,7 +9,8 @@ use wefti_host::{Follow, Host, path::to_native};
 use wefti_model::{DirId, InstallKind, InstallRule, ProjectModel, TargetKind};
 use wefti_resolve::{
     GenerationResult, InstallAction, InstallActionKind, InstallEntry, InstallManifest,
-    lower::lower_install_manifest, target_depends::is_reserved_target, usage::UsageResolver,
+    target_depends::is_reserved_target,
+    usage::{ObjectPaths, UsageResolver},
 };
 
 use crate::generation_error;
@@ -152,6 +153,10 @@ fn collect_install(
     }
     let object_installer_actions = object_library_installer_actions(graph, &result.install, model);
     let dirs = action_directories(&result.install);
+    let suppressed = model.map(|model| suppressed_install_inputs(graph, result, model));
+    let all = BString::from("install_prep/all");
+    let has_all = available(graph, &all);
+    let mut all_inputs = BTreeSet::new();
     for (index, action) in result.install.actions.iter().enumerate() {
         if is_empty_install_action(action) {
             continue;
@@ -163,10 +168,23 @@ fn collect_install(
         }
         let excluded_dir = model
             .is_some_and(|model| action_dir.is_some_and(|dir| model.dir_excluded_from_all(dir)));
-        if let Some(deps) = add_component(graph, targets, &action.component)
-            && !excluded_dir
-        {
-            deps.extend(install_dependencies(graph, action));
+        let component = add_component(graph, targets, &action.component);
+        if excluded_dir {
+            continue;
+        }
+        let omitted = suppressed.as_ref().and_then(|suppressed| {
+            suppressed.get(&(
+                action_dir.unwrap_or(DirId::ROOT),
+                action.component.as_slice(),
+                action.exclude_from_all,
+            ))
+        });
+        let deps = install_dependencies(graph, action, omitted);
+        if has_all && !action.exclude_from_all {
+            all_inputs.extend(deps.clone());
+        }
+        if let Some(component) = component {
+            component.extend(deps);
         }
     }
     if let Some(model) = model {
@@ -181,82 +199,26 @@ fn collect_install(
                 .installs
                 .get(installer.rule)
                 .is_some_and(|rule| model.dir_excluded_from_all(rule.dir));
-            if let Some(deps) = add_component(graph, targets, &installer.component)
-                && !excluded_dir
-            {
-                deps.extend(graph.target_dependencies(&target.name));
-            }
-        }
-    }
-    let all = BString::from("install_prep/all");
-    if !available(graph, &all) {
-        return;
-    }
-    let filtered = model
-        .filter(|model| {
-            model
-                .installs
-                .iter()
-                .any(|rule| rule.options.exclude_from_all)
-        })
-        .map(|model| {
-            let mut model = model.clone();
-            for rule in &mut model.installs {
-                if rule.options.exclude_from_all {
-                    rule.kind = InstallKind::Code(BString::default());
-                }
-            }
-            lower_install_manifest(&model, &result.targets)
-        });
-    let manifest = filtered.as_ref().unwrap_or(&result.install);
-    let manifest_object_actions = if filtered.is_some() {
-        object_library_installer_actions(graph, manifest, model)
-    } else {
-        object_installer_actions
-    };
-    let manifest_dirs = if filtered.is_some() {
-        action_directories(manifest)
-    } else {
-        dirs
-    };
-    // An artifact group or directory can be excluded from the default installation.
-    let mut inputs: BTreeSet<BString> = manifest
-        .actions
-        .iter()
-        .enumerate()
-        .filter(|(index, action)| {
-            let action_dir = manifest_dirs.get(*index).copied().flatten();
-            !action.exclude_from_all
-                && !is_object_library_installer_action(
-                    graph,
-                    action,
-                    action_dir,
-                    &manifest_object_actions,
-                )
-                && !model.is_some_and(|model| {
-                    action_dir.is_some_and(|dir| model.dir_excluded_from_all(dir))
-                })
-        })
-        .flat_map(|(_, action)| install_dependencies(graph, action))
-        .collect();
-    if let Some(model) = model {
-        for installer in &manifest.target_installers {
-            if installer.exclude_from_all || !target_installer_active(graph, installer) {
+            let component = add_component(graph, targets, &installer.component);
+            if excluded_dir {
                 continue;
             }
-            let Some(target) = model.target(installer.target) else {
-                continue;
-            };
+            let deps = graph.target_dependencies(&target.name);
             let rule = model.installs.get(installer.rule);
-            if rule.is_some_and(|rule| {
-                rule.options.exclude_from_all || model.dir_excluded_from_all(rule.dir)
-            }) {
-                continue;
+            if has_all
+                && !installer.exclude_from_all
+                && !rule.is_some_and(|rule| rule.options.exclude_from_all)
+            {
+                all_inputs.extend(deps.iter().cloned());
             }
-            inputs.extend(graph.target_dependencies(&target.name));
+            if let Some(component) = component {
+                component.extend(deps);
+            }
         }
     }
-    targets.insert(all, inputs);
+    if has_all {
+        targets.insert(all, all_inputs);
+    }
 }
 
 fn target_installer_active(graph: &Graph<'_>, installer: &wefti_resolve::TargetInstaller) -> bool {
@@ -361,9 +323,7 @@ fn collect_install_inputs(
                 .and_then(|expression| evaluate(&expression, &context, &mut genex_host))
                 .map_err(|error| generation_error(graph.build_dir, error.to_string()))?;
             for entry in list::split(&value, list::Empty::Drop) {
-                if let Some(dependency) = install_dependency(graph, model, host, rule, &entry)? {
-                    deps.insert(dependency);
-                }
+                deps.extend(install_dependency(graph, model, host, rule, &entry)?);
             }
         }
         if available(graph, &all) && !options.exclude_from_all {
@@ -372,15 +332,7 @@ fn collect_install_inputs(
                 .or_default()
                 .extend(deps.iter().cloned());
         }
-        let component = options
-            .component
-            .as_ref()
-            .or_else(|| {
-                model
-                    .definition(rule.dir, b"CMAKE_INSTALL_DEFAULT_COMPONENT_NAME")
-                    .filter(|value| !value.is_empty())
-            })
-            .map_or(b"Unspecified".as_slice(), |value| value.as_slice());
+        let component = install_rule_component(model, rule);
         if options.all_components {
             for (target_name, inputs) in targets.iter_mut() {
                 if target_name.starts_with(b"install_prep/") && target_name != &all {
@@ -392,6 +344,18 @@ fn collect_install_inputs(
         }
     }
     Ok(())
+}
+
+fn install_rule_component<'a>(model: &'a ProjectModel, rule: &'a InstallRule) -> &'a [u8] {
+    rule.options
+        .component
+        .as_ref()
+        .or_else(|| {
+            model
+                .definition(rule.dir, b"CMAKE_INSTALL_DEFAULT_COMPONENT_NAME")
+                .filter(|value| !value.is_empty())
+        })
+        .map_or(b"Unspecified".as_slice(), |value| value.as_slice())
 }
 
 /// Return each component that an install rule names after `COMPONENT` or
@@ -752,24 +716,23 @@ fn install_dependency(
     host: &dyn Host,
     rule: &InstallRule,
     entry: &[u8],
-) -> Result<Option<BString>, GenError> {
+) -> Result<Vec<BString>, GenError> {
     if let Some(target) = model
         .find_target(rule.dir, entry)
         .and_then(|id| model.target(id))
     {
-        return Ok(graph.target_dependencies(&target.name).into_iter().next());
+        return Ok(graph.target_dependencies(&target.name));
     }
     let directory = model.dir(rule.dir);
     let source = Lexical::new(&Lexical::new(&directory.source_dir).append(entry)).normalize();
-    if host.metadata(&to_native(&source), Follow::Yes).is_ok() {
-        return Ok(Some(graph.node(&source)));
-    }
-    let binary = Lexical::new(&Lexical::new(&directory.binary_dir).append(entry)).normalize();
-    if let Some(file) = graph.file_dependency(&binary) {
-        return Ok(Some(file));
-    }
-    if host.metadata(&to_native(&binary), Follow::Yes).is_ok() {
-        return Ok(Some(graph.node(&binary)));
+    let file = if host.metadata(&to_native(&source), Follow::Yes).is_ok() {
+        source
+    } else {
+        Lexical::new(&Lexical::new(&directory.binary_dir).append(entry)).normalize()
+    };
+    let deps = graph.install_file_dependencies(&file);
+    if !deps.is_empty() || host.metadata(&to_native(&file), Follow::Yes).is_ok() {
+        return Ok(deps);
     }
     let signature = match rule.kind {
         InstallKind::Files(_) => "FILES",
@@ -777,7 +740,7 @@ fn install_dependency(
         InstallKind::Directory(_) => "DIRECTORY",
         InstallKind::Script(_) => "SCRIPT",
         InstallKind::Code(_) => "CODE",
-        _ => return Ok(None),
+        _ => return Ok(Vec::new()),
     };
     let diagnostic = wefti_diag::Diagnostic { annotations: None,
         kind: wefti_diag::MessageKind::Error,
@@ -815,11 +778,17 @@ fn add_component<'a>(
 fn install_dependencies<'a>(
     graph: &'a Graph<'_>,
     action: &'a InstallAction,
-) -> impl Iterator<Item = BString> + 'a {
-    let files = match &action.kind {
-        InstallActionKind::Files { files, .. } => files.as_slice(),
-        InstallActionKind::Script(script) => std::slice::from_ref(script),
-        _ => &[],
+    omitted: Option<&'a BTreeSet<BString>>,
+) -> impl Iterator<Item = BString> + Clone + 'a {
+    let (files, omitted) = match &action.kind {
+        InstallActionKind::Files {
+            file_type, files, ..
+        } => (
+            files.as_slice(),
+            omitted.filter(|_| matches!(file_type.as_slice(), b"FILE" | b"PROGRAM")),
+        ),
+        InstallActionKind::Script(script) => (std::slice::from_ref(script), None),
+        _ => (&[][..], None),
     };
     files
         .iter()
@@ -830,7 +799,86 @@ fn install_dependencies<'a>(
                     .iter()
                     .any(|config| graph.input.config.matches(config))
         })
+        .filter(move |file| omitted.is_none_or(|omitted| !omitted.contains(&graph.node(file))))
         .flat_map(|file| graph.install_file_dependencies(file))
+}
+
+type InstallInputGroup<'a> = (DirId, &'a [u8], bool);
+
+/// A file installer with named build targets leaves unowned outputs to those
+/// targets. Another rule can still require the same file in the same component.
+fn suppressed_install_inputs<'a>(
+    graph: &Graph<'_>,
+    result: &GenerationResult,
+    model: &'a ProjectModel,
+) -> BTreeMap<InstallInputGroup<'a>, BTreeSet<BString>> {
+    let has_build_target = |rule: &InstallRule| {
+        rule.options
+            .build_depends
+            .iter()
+            .any(|name| model.find_target(rule.dir, name).is_some())
+    };
+    if !model.installs.iter().any(has_build_target) {
+        return BTreeMap::new();
+    }
+    let context = EvalContext {
+        config: graph.input.config.clone(),
+        ..EvalContext::default()
+    };
+    let objects = ObjectPaths::new(&result.targets);
+    let mut usage = UsageResolver::new(model);
+    let mut omitted = BTreeMap::<_, BTreeSet<_>>::new();
+    let mut retained = BTreeMap::<_, BTreeSet<_>>::new();
+    for rule in &model.installs {
+        let (InstallKind::Files(paths) | InstallKind::Programs(paths)) = &rule.kind else {
+            continue;
+        };
+        let options = &rule.options;
+        if !options.configurations.is_empty()
+            && !options
+                .configurations
+                .iter()
+                .any(|config| context.config.matches(config))
+        {
+            continue;
+        }
+        let group = (
+            rule.dir,
+            install_rule_component(model, rule),
+            options.exclude_from_all,
+        );
+        let files = if has_build_target(rule) {
+            &mut omitted
+        } else {
+            &mut retained
+        };
+        let mut host = usage.host(rule.dir).with_object_paths(&objects);
+        let source = Lexical::new(&model.dir(rule.dir).source_dir);
+        for path in paths {
+            let paths = if path.value.windows(2).any(|pair| pair == b"$<") {
+                let Ok((value, _)) =
+                    parse(&path.value).and_then(|expr| evaluate(&expr, &context, &mut host))
+                else {
+                    continue;
+                };
+                list::split(&value, list::Empty::Drop)
+            } else {
+                vec![path.value.clone()]
+            };
+            for path in paths {
+                let node = graph.node(&source.append(&path));
+                if !graph.install_output_has_owner(&node) {
+                    files.entry(group).or_default().insert(node);
+                }
+            }
+        }
+    }
+    for (group, files) in &mut omitted {
+        if let Some(retained) = retained.get(group) {
+            files.retain(|file| !retained.contains(file));
+        }
+    }
+    omitted
 }
 
 fn collect_tests(

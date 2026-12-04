@@ -643,7 +643,7 @@ fn generator_commands_use_metadata_and_the_requested_build_cache() {
     let implementation = read(&host, "CMakeFiles/impl-Debug.ninja");
     for line in [
         "  COMMAND = '/current tools/wefti' --regenerate-during-build ",
-        "  COMMAND = cd /work/build && '/current tools/wefti' -DCMAKE_INSTALL_CONFIG_NAME=Debug",
+        "  COMMAND = cd /work/build && '/current tools/wefti' -DBUILD_TYPE=Debug",
         "  COMMAND = cd /work/build && '/current tools/ctest' -C Debug",
     ] {
         assert!(
@@ -651,6 +651,112 @@ fn generator_commands_use_metadata_and_the_requested_build_cache() {
             "Missing {line:?} in:\n{implementation}"
         );
     }
+}
+
+#[test]
+fn utility_programs_follow_the_generating_installation_and_native_target()
+-> Result<(), Box<dyn std::error::Error>> {
+    use wefti_genex::ConfigId;
+    use wefti_model::{DirId, GeneratorKind, ProjectModel, Target, TargetKind, TargetOrigin};
+    use wefti_resolve::{InstallAction, InstallActionKind, InstallEntry};
+
+    let host = PureHost::new("/work".into(), "/tool bin/wefti".into());
+    let build_dir = Path::new("/work/build");
+    host.seed_file(&build_dir.join("CPackConfig.cmake"), b"")?;
+    host.seed_file(&build_dir.join("CPackSourceConfig.cmake"), b"")?;
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/work/src".into(), "/work/build".into());
+    model.generator = Some(GeneratorKind::NinjaMultiConfig);
+    let sub = model.add_directory(
+        DirId::ROOT,
+        "/work/src/sub".into(),
+        "/work/build/sub".into(),
+        Default::default(),
+    )?;
+    model.dir_mut(DirId::ROOT).vars.extend([
+        ("CMAKE_TESTING_ENABLED".into(), "ON".into()),
+        ("CMAKE_STRIP".into(), "strip".into()),
+        ("CMAKE_CPACK_COMMAND".into(), "/ignored/cpack".into()),
+        ("CMAKE_CTEST_COMMAND".into(), "/ignored/ctest".into()),
+    ]);
+
+    let config = ConfigId("Debug".into());
+    let mut result = GenerationResult {
+        configs: vec![config.clone()],
+        graphs: vec![BuildGraph {
+            config,
+            ..BuildGraph::default()
+        }],
+        ..GenerationResult::default()
+    };
+    result.metadata.cmake_command = Some("/configured/cmake".into());
+    result.metadata.ctest_command = Some("/ignored/ctest".into());
+    result.install.actions.push(InstallAction {
+        all_components: false,
+        exclude_from_all: false,
+        component: "Unspecified".into(),
+        destination: "share".into(),
+        configurations: Vec::new(),
+        kind: InstallActionKind::Code("message(STATUS installed)".into()),
+        optional: false,
+        message: BString::default(),
+    });
+    result
+        .install
+        .directories
+        .insert(sub, vec![InstallEntry::Actions(0..1)]);
+
+    let generate = |model: &ProjectModel| {
+        super::generate_multi_config_with_model(&result, &host, build_dir, model)?;
+        Ok::<_, Box<dyn std::error::Error>>(read(&host, "CMakeFiles/impl-Debug.ninja"))
+    };
+    let assert_install = |manifest: &str, program: &str| {
+        for dir in ["/work/build", "/work/build/sub"] {
+            for flag in [
+                "",
+                " -DCMAKE_INSTALL_LOCAL_ONLY=1",
+                " -DCMAKE_INSTALL_DO_STRIP=1",
+            ] {
+                let command = format!(
+                    "  COMMAND = cd {dir} && {program}{flag} -DBUILD_TYPE=Debug -P cmake_install.cmake"
+                );
+                assert!(manifest.contains(&command), "{command}\n{manifest}");
+            }
+        }
+    };
+    let manifest = generate(&model)?;
+    assert_install(&manifest, "'/tool bin/wefti'");
+    for command in [
+        "'/tool bin/ctest' -C Debug",
+        "'/tool bin/cpack' -C Debug --config ./CPackConfig.cmake",
+        "'/tool bin/cpack' --config ./CPackSourceConfig.cmake",
+    ] {
+        assert_eq!(manifest.matches(command).count(), 2, "{manifest}");
+    }
+    model
+        .dir_mut(DirId::ROOT)
+        .vars
+        .insert("CMake_BINARY_DIR".into(), BString::default());
+    assert_install(&generate(&model)?, "cmake");
+    let mut target = Target::new(
+        "cmake".into(),
+        TargetKind::Executable,
+        TargetOrigin::Normal,
+        DirId::ROOT,
+        Default::default(),
+        Default::default(),
+    );
+    target
+        .props
+        .set("RUNTIME_OUTPUT_DIRECTORY".into(), "/work/build/bin".into());
+    model.add_target(target)?;
+    assert_install(&generate(&model)?, "/work/build/bin/Debug/cmake");
+    model
+        .dir_mut(DirId::ROOT)
+        .vars
+        .insert("CMAKE_CROSSCOMPILING".into(), "ON".into());
+    assert_install(&generate(&model)?, "'/tool bin/wefti'");
+    Ok(())
 }
 
 #[test]
@@ -915,6 +1021,166 @@ fn module_pipeline_writes_edges_and_target_metadata() -> Result<(), Box<dyn std:
 }
 
 #[test]
+fn install_prep_excludes_compile_objects_and_keeps_generated_inputs()
+-> Result<(), Box<dyn std::error::Error>> {
+    use wefti_model::{
+        BT, CustomCommand, CustomCommandKind, DirId, InstallKind, InstallOptions, InstallRule,
+        ProjectModel, Target, TargetKind, TargetOrigin,
+    };
+    use wefti_resolve::{CustomOutputOwners, InstallAction, InstallActionKind};
+
+    let host = PureHost::default();
+    let build_dir = Path::new("/work/build");
+    host.seed_file(Path::new("/work/src/a.c"), b"")?;
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/work/src".into(), "/work/build".into());
+    let archive = model.add_target(Target::new(
+        "archive".into(),
+        TargetKind::StaticLibrary,
+        TargetOrigin::Normal,
+        DirId::ROOT,
+        Default::default(),
+        Default::default(),
+    ))?;
+    let command = model.add_command(CustomCommand::new(
+        DirId::ROOT,
+        CustomCommandKind::Output,
+        Default::default(),
+        Default::default(),
+    ))?;
+    model.add_install(InstallRule {
+        dir: DirId::ROOT,
+        backtrace: Default::default(),
+        kind: InstallKind::Files(vec![BT::new(
+            "/work/build/extra".into(),
+            Default::default(),
+        )]),
+        options: InstallOptions {
+            component: Some("Mixed".into()),
+            build_depends: vec!["archive".into()],
+            ..InstallOptions::default()
+        },
+    });
+    model.add_install(InstallRule {
+        dir: DirId::ROOT,
+        backtrace: Default::default(),
+        kind: InstallKind::Files(Vec::new()),
+        options: InstallOptions {
+            component: Some("Build".into()),
+            build_depends: vec!["a.c".into(), "generated".into()],
+            ..InstallOptions::default()
+        },
+    });
+    let result = GenerationResult {
+        graphs: vec![BuildGraph {
+            steps: vec![
+                BuildStep::Compile {
+                    byproducts: Vec::new(),
+                    compile_input: None,
+                    object: "CMakeFiles/o.dir/a.c.o".into(),
+                    source: "/work/src/a.c".into(),
+                    invocation: Invocation::from_shell("cc -c a.c"),
+                    depfile: None,
+                    modmap: None,
+                    dyndep: None,
+                },
+                BuildStep::Custom(CustomStep {
+                    outputs: vec!["generated".into()],
+                    byproducts: vec!["extra".into()],
+                    ..CustomStep::default()
+                }),
+                BuildStep::Link {
+                    implicit_inputs: Vec::new(),
+                    inputs: Vec::new(),
+                    step: LinkStep {
+                        kind: LinkKind::StaticArchive,
+                        output: "libarchive.a".into(),
+                        language: "C".into(),
+                        fragments: Vec::new(),
+                    },
+                    invocations: vec![Invocation::from_shell("ar cr libarchive.a")],
+                },
+            ],
+            targets: vec![GraphTarget {
+                name: "archive".into(),
+                steps: vec![1, 2],
+                ..GraphTarget::default()
+            }],
+            custom_output_owners: [(
+                1,
+                CustomOutputOwners {
+                    command,
+                    targets: [archive].into_iter().collect(),
+                    explicit_only: false,
+                    shared_output: false,
+                },
+            )]
+            .into_iter()
+            .collect(),
+            ..BuildGraph::default()
+        }],
+        install: wefti_resolve::InstallManifest {
+            actions: [
+                ("Object", "/work/build/CMakeFiles/o.dir/./a.c.o", false),
+                ("Generated", "/work/build/generated", false),
+                ("Optional", "/work/build/extra", true),
+                ("Mixed", "/work/build/extra", false),
+                ("Archive", "/work/build/libarchive.a", false),
+            ]
+            .into_iter()
+            .map(|(component, file, exclude_from_all)| InstallAction {
+                all_components: false,
+                exclude_from_all,
+                component: component.into(),
+                destination: "lib".into(),
+                configurations: Vec::new(),
+                kind: InstallActionKind::Files {
+                    file_type: "FILE".into(),
+                    files: vec![file.into()],
+                    rename: Some("renamed".into()),
+                    permissions: Vec::new(),
+                },
+                optional: false,
+                message: BString::default(),
+            })
+            .collect(),
+            ..Default::default()
+        },
+        ..GenerationResult::default()
+    };
+    super::generate_single_config_with_model(&result, &host, build_dir, &model)?;
+    let build = read(&host, "build.ninja");
+    for line in [
+        "build install_prep/Object: phony",
+        "build install_prep/Generated: phony generated",
+        "build install_prep/Optional: phony extra",
+        "build install_prep/Mixed: phony libarchive.a",
+        "build install_prep/Archive: phony libarchive.a",
+        "build install_prep/Build: phony generated",
+        "build install_prep/all: phony generated libarchive.a",
+    ] {
+        assert!(
+            build.lines().any(|candidate| candidate == line),
+            "{line}\n{build}"
+        );
+    }
+    model.add_install(InstallRule {
+        dir: DirId::ROOT,
+        backtrace: Default::default(),
+        kind: InstallKind::Files(Vec::new()),
+        options: InstallOptions {
+            build_depends: vec!["CMakeFiles/o.dir/a.c.o".into()],
+            ..InstallOptions::default()
+        },
+    });
+    let error = super::generate_single_config_with_model(&result, &host, build_dir, &model)
+        .err()
+        .ok_or("The missing compiler object must fail BUILD_DEPENDS validation.")?;
+    assert!(error.to_string().contains("BUILD_DEPENDS entry"), "{error}");
+    Ok(())
+}
+
+#[test]
 fn prep_targets_preserve_user_outputs_and_select_dependencies()
 -> Result<(), Box<dyn std::error::Error>> {
     use wefti_model::{
@@ -992,7 +1258,7 @@ fn prep_targets_preserve_user_outputs_and_select_dependencies()
         }
         result.install.actions.push(InstallAction {
             all_components: false,
-            exclude_from_all: false,
+            exclude_from_all: component == "Hidden",
             component: component.into(),
             destination: "share".into(),
             configurations: vec![],
@@ -1136,7 +1402,7 @@ fn multi_config_utilities_alias_default_and_cross_configurations()
             "build install$:{config}: phony CMakeFiles/{config}/install.util\n"
         )));
     }
-    assert!(implementation.contains("-DCMAKE_INSTALL_CONFIG_NAME=Release -P cmake_install.cmake"));
+    assert!(implementation.contains("-DBUILD_TYPE=Release -P cmake_install.cmake"));
 
     let release = read_in(&host, &dir, "build-Release.ninja");
     assert!(release.contains("build install: phony install$:Release\n"));
@@ -2145,11 +2411,11 @@ fn wave_c2_regeneration_globs_and_builtin_utilities() -> Result<(), Box<dyn std:
         "build list_install_components: phony",
         "build sub/list_install_components: phony",
         "build sub/CMakeFiles/test.util: CUSTOM_COMMAND",
-        "  COMMAND = cd /work/build/sub && ctest",
+        "  COMMAND = cd /work/build/sub && /usr/local/bin/ctest",
         "build sub/CMakeFiles/rebuild_cache.util: CUSTOM_COMMAND",
         "  COMMAND = cd /work/build/sub && cmake --regenerate-during-build -S/work/src -B/work/build",
         "build sub/CMakeFiles/install.util: CUSTOM_COMMAND sub/all",
-        "  COMMAND = cd /work/build/sub && cmake -P cmake_install.cmake",
+        "  COMMAND = cd /work/build/sub && /usr/local/bin/cmake -P cmake_install.cmake",
         "build clean: CLEAN",
         "build help: HELP",
     ] {
@@ -3350,7 +3616,7 @@ fn subdirectory_package_targets_emit_in_single_and_multi_config()
     use wefti_genex::ConfigId;
     use wefti_model::{DirId, ProjectModel};
 
-    let host = PureHost::default();
+    let host = PureHost::new("/work".into(), "/tools/cmake".into());
     let dir = Path::new("/work/build");
     let mut model = ProjectModel::default();
     model.set_root_dirs("/work/src".into(), "/work/build".into());
@@ -4025,8 +4291,8 @@ fn link_custom_step_keeps_pre_link_colon_prefix_when_post_build_present()
 fn single_config_utility_events_emit_util_suffix_and_per_event_cd_chaining()
 -> Result<(), Box<dyn std::error::Error>> {
     use wefti_model::{
-        CustomCommand, CustomCommandKind, DirId, GeneratorKind, ProjectModel, Target, TargetEvent,
-        TargetKind, TargetOrigin,
+        BT, CustomCommand, CustomCommandKind, DirId, GeneratorKind, ProjectModel, Target,
+        TargetEvent, TargetKind, TargetOrigin,
     };
 
     let host = PureHost::default();
@@ -4082,12 +4348,28 @@ fn single_config_utility_events_emit_util_suffix_and_per_event_cd_chaining()
         Default::default(),
         Default::default(),
     ))?;
+    let mut generated = CustomCommand::new(
+        DirId::ROOT,
+        CustomCommandKind::Output,
+        Default::default(),
+        Default::default(),
+    );
+    let entry = |value: &str| BT::new(BString::from(value), Default::default());
+    generated
+        .outputs
+        .extend([entry("generated"), entry("other")]);
+    generated.byproducts.push(entry("extra"));
+    generated
+        .command_lines
+        .push(vec!["touch".into(), "generated".into()]);
+    model.add_command(generated)?;
     let mut base = CustomCommand::new(
         DirId::ROOT,
         CustomCommandKind::Utility(u2),
         Default::default(),
         Default::default(),
     );
+    base.depends.push(entry("generated"));
     base.command_lines.push(vec![
         "cmake".into(),
         "-E".into(),
@@ -4124,12 +4406,14 @@ fn single_config_utility_events_emit_util_suffix_and_per_event_cd_chaining()
         "u0 phony must point to CMakeFiles/u0.util:\n{build}"
     );
     assert!(
-        build.contains("build CMakeFiles/u2 | /work/build/CMakeFiles/u2: CUSTOM_COMMAND\n"),
+        build.contains(
+            "build CMakeFiles/u2 | /work/build/CMakeFiles/u2: CUSTOM_COMMAND generated\n"
+        ),
         "u2 base utility keeps CMakeFiles/u2 with workdir alias:\n{build}"
     );
     assert!(
-        build.contains("build CMakeFiles/u2.util: CUSTOM_COMMAND CMakeFiles/u2\n  restat = 1\n"),
-        "u2 post-build event emits CMakeFiles/u2.util depending on CMakeFiles/u2:\n{build}"
+        build.contains("build CMakeFiles/u2.util: CUSTOM_COMMAND CMakeFiles/u2 generated other extra\n  restat = 1\n"),
+        "{build}"
     );
     assert!(
         build.contains("build u2: phony CMakeFiles/u2.util\n"),

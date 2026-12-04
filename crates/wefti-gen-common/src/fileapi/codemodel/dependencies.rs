@@ -163,7 +163,7 @@ pub(super) fn write(
                     && wefti_resolve::file_is_full_path(&item.text.value)
                     && external_objects
                         .get_or_insert_with(|| known_external_objects(api, raw, targets))
-                        .contains(&item.text.value)
+                        .contains(&Lexical::new(&item.text.value).normalize())
                 {
                     return None;
                 }
@@ -326,7 +326,10 @@ fn known_external_objects(
             )
         })
         .map(|(path, _)| path.clone());
-    objects.chain(sources).collect()
+    objects
+        .chain(sources)
+        .map(|path| Lexical::new(&path).normalize())
+        .collect()
 }
 
 fn tagged_dependency(id: Value, trace: &Backtrace, graph: &mut Backtraces<'_>) -> Option<Value> {

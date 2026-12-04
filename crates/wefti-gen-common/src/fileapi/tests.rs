@@ -721,6 +721,132 @@ fn indexes_subprojects_and_abstract_targets_per_configuration() -> TestResult {
 }
 
 #[test]
+fn codemodel_projects_follow_directory_project_identity() -> TestResult {
+    let host = PureHost::default();
+    let build = Path::new("/build");
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/src".into(), "/build".into());
+    model.generator = Some(GeneratorKind::Ninja);
+    let root = DirId::ROOT;
+    let set_project = |model: &mut ProjectModel, dir, name: &str| {
+        model
+            .dir_mut(dir)
+            .props
+            .set("_WEFTI_PROJECT_NAME".into(), name.into());
+    };
+    set_project(&mut model, root, "root");
+
+    for (source, binary, project, names) in [
+        ("inherit", "inherit", None, ["inherited", ""]),
+        ("same", "same", Some("root"), ["same", ""]),
+        (
+            "shared",
+            "first",
+            Some("child"),
+            ["abstract_first", "imported_first"],
+        ),
+        (
+            "shared",
+            "second",
+            Some("child"),
+            ["abstract_second", "imported_second"],
+        ),
+        ("replace", "replace", Some("earlier"), ["before", "after"]),
+    ] {
+        let dir = model.add_directory(
+            root,
+            format!("/src/{source}").into(),
+            format!("/build/{binary}").into(),
+            Backtrace::default(),
+        )?;
+        if let Some(project) = project {
+            set_project(&mut model, dir, project);
+        } else {
+            model
+                .dir_mut(dir)
+                .vars
+                .insert("PROJECT_NAME".into(), "fake".into());
+        }
+        for name in names.into_iter().filter(|name| !name.is_empty()) {
+            if name == "after" {
+                set_project(&mut model, dir, "later");
+            }
+            let origin = if name.starts_with("imported") {
+                TargetOrigin::Imported(wefti_model::ImportedVisibility::Local)
+            } else {
+                TargetOrigin::Normal
+            };
+            model.add_target(Target::new(
+                name.into(),
+                TargetKind::InterfaceLibrary,
+                origin,
+                dir,
+                Backtrace::default(),
+                PolicyMap::default(),
+            ))?;
+        }
+    }
+    // The cache records the last build instance of the shared source directory.
+    cache_entry(
+        &mut model,
+        "CMAKE_PROJECT_NAME",
+        b"root",
+        CacheType::Static,
+        "",
+    );
+    cache_entry(
+        &mut model,
+        "child_SOURCE_DIR",
+        b"/src/shared",
+        CacheType::Static,
+        "",
+    );
+    cache_entry(
+        &mut model,
+        "child_BINARY_DIR",
+        b"/build/second",
+        CacheType::Static,
+        "",
+    );
+
+    let result = wefti_resolve::resolve(&model, &host, &[wefti_genex::ConfigId::default()])?;
+    write(&host, &build.join(API_DIR).join("query/codemodel-v2"), b"")?;
+    write_replies(&model, &result, &host, build)?;
+    let reply = build.join(API_DIR).join("reply");
+    let (_, index) = index(&host, &reply)?;
+    let codemodel = follow(&host, &reply, get(get(&index, "reply"), "codemodel-v2"))?;
+    let config = at(items(get(&codemodel, "configurations")), 0)?;
+    let dir_projects = items(get(config, "directories"))
+        .iter()
+        .map(|dir| uint(get(dir, "projectIndex")))
+        .collect::<TestResult<Vec<_>>>()?;
+    assert_eq!(dir_projects, [0, 0, 0, 1, 2, 3]);
+
+    for (project, (name, dirs, targets)) in items(get(config, "projects")).iter().zip([
+        ("root", &[0, 1, 2][..], [6, 7]),
+        ("child", &[3][..], [0, 4]),
+        ("child", &[4][..], [1, 5]),
+        ("later", &[5][..], [2, 3]),
+    ]) {
+        assert_eq!(string(get(project, "name")), name.as_bytes());
+        let indexes = |key| {
+            items(get(project, key))
+                .iter()
+                .map(uint)
+                .collect::<TestResult<Vec<_>>>()
+        };
+        assert_eq!(indexes("directoryIndexes")?, dirs);
+        assert_eq!(indexes("abstractTargetIndexes")?, targets);
+    }
+    let target_projects = items(get(config, "abstractTargets"))
+        .iter()
+        .map(|target| uint(get(target, "projectIndex")))
+        .collect::<TestResult<Vec<_>>>()?;
+    assert_eq!(target_projects, [1, 2, 3, 3, 1, 2, 0, 0]);
+    Ok(())
+}
+
+#[test]
 fn xcode_reports_configuration_artifacts_and_utility_targets() -> TestResult {
     check_ide_replies(GeneratorKind::Xcode, "", false)
 }

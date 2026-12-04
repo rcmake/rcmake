@@ -2726,6 +2726,133 @@ fn strings_of(object: &Members, key: &str, field: &str) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn codemodel_unity_object_sources_follow_the_producer() -> Result<(), Box<dyn std::error::Error>> {
+    use wefti_model::{
+        BT, DirId, LinkItem, ProjectModel, Target, TargetKind, TargetOrigin, UsageField,
+    };
+
+    let host = PureHost::default();
+    let build = Path::new("/build");
+    for file in ["a.c", "b.c", "c.c", "h.h", "main.c", "manual.o"] {
+        host.seed_file(&Path::new("/src").join(file), b"")?;
+    }
+    host.seed_file(&build.join(".cmake/api/v1/query/codemodel-v2"), b"")?;
+
+    let mut model = ProjectModel::default();
+    model.set_root_dirs("/src".into(), "/build".into());
+    model.generator = Some(wefti_model::GeneratorKind::Ninja);
+    let dir = model.dir_mut(DirId::ROOT);
+    for (key, value) in [
+        ("CMAKE_SYSTEM_NAME", "Darwin"),
+        ("CMAKE_C_COMPILER", "/usr/bin/cc"),
+        ("CMAKE_C_COMPILER_ID", "AppleClang"),
+        ("CMAKE_C_COMPILER_LOADED", "1"),
+        ("CMAKE_C_OUTPUT_EXTENSION", ".o"),
+        ("CMAKE_PCH_EXTENSION", ".pch"),
+        (
+            "CMAKE_C_COMPILE_OPTIONS_CREATE_PCH",
+            "-include;<PCH_HEADER>",
+        ),
+    ] {
+        dir.vars.insert(key.into(), value.into());
+    }
+    dir.source_props
+        .entry("/src/c.c".into())
+        .or_default()
+        .set("SKIP_UNITY_BUILD_INCLUSION".into(), "ON".into());
+
+    let tagged = |value: &str| BT::new(value.into(), Default::default());
+    let target = |name: &str, kind, sources: &[&str]| {
+        let mut target = Target::new(
+            name.into(),
+            kind,
+            TargetOrigin::Normal,
+            DirId::ROOT,
+            Default::default(),
+            Default::default(),
+        );
+        target
+            .sources
+            .extend(sources.iter().map(|source| tagged(source)));
+        target
+    };
+    let mut producer = target("o", TargetKind::ObjectLibrary, &["a.c", "b.c", "c.c"]);
+    producer.props.set("UNITY_BUILD".into(), "ON".into());
+    producer
+        .props
+        .set("UNITY_BUILD_BATCH_SIZE".into(), "1".into());
+    producer
+        .usage
+        .push(UsageField::PrecompileHeaders, tagged("/src/h.h"));
+    model.add_target(producer)?;
+
+    let objects = "$<TARGET_OBJECTS:o>";
+    let mut interface = target("iface", TargetKind::InterfaceLibrary, &[]);
+    interface
+        .usage
+        .push(UsageField::InterfaceSources, tagged(objects));
+    model.add_target(interface)?;
+    for (name, sources, link) in [
+        ("direct", &[objects, "manual.o"][..], None),
+        (
+            "nested",
+            &["$<1:$<TARGET_OBJECTS:o>>", "manual.o"][..],
+            None,
+        ),
+        ("inherited", &["manual.o", "main.c"][..], Some("iface")),
+        ("linked", &["main.c"][..], Some("o")),
+    ] {
+        let mut consumer = target(name, TargetKind::StaticLibrary, sources);
+        if let Some(link) = link {
+            consumer.usage.link_libraries = Some(vec![LinkItem {
+                text: tagged(link),
+                lookup_dir: DirId::ROOT,
+                opens_lookup_scope: false,
+                closes_lookup_scope: false,
+                scope: None,
+            }]);
+        }
+        model.add_target(consumer)?;
+    }
+
+    let result = wefti_resolve::resolve(&model, &host, &[wefti_genex::ConfigId::default()])?;
+    super::write_replies(&model, &result, &host, build)?;
+    let active_objects = [
+        "/build/CMakeFiles/o.dir/cmake_pch.h.pch",
+        "/build/CMakeFiles/o.dir/Unity/unity_1_c.c.o",
+        "/build/CMakeFiles/o.dir/Unity/unity_0_c.c.o",
+        "/build/CMakeFiles/o.dir/c.c.o",
+    ];
+    for (name, before, after) in [
+        ("direct", &[][..], &["manual.o"][..]),
+        ("nested", &[][..], &["manual.o"][..]),
+        ("inherited", &["manual.o", "main.c"][..], &[][..]),
+        ("linked", &["main.c"][..], &[][..]),
+    ] {
+        let body = target_reply(&host, build, name)?;
+        assert_eq!(
+            strings_of(&body, "sources", "path"),
+            [before, &active_objects, after].concat(),
+            "{name}"
+        );
+    }
+    let producer = target_reply(&host, build, "o")?;
+    assert_eq!(
+        strings_of(&producer, "sources", "path"),
+        [
+            "/build/CMakeFiles/o.dir/cmake_pch.h.c",
+            "/build/CMakeFiles/o.dir/Unity/unity_1_c.c",
+            "/build/CMakeFiles/o.dir/Unity/unity_0_c.c",
+            "a.c",
+            "b.c",
+            "c.c",
+            "/build/CMakeFiles/o.dir/cmake_pch.h",
+        ],
+    );
+    Ok(())
+}
+
 /// CMake 4.5.1 reference: `cmGeneratorTarget` evaluates a whole `SOURCES`
 /// entry before the list split, an object library does not take the objects
 /// of a linked object library (`cmGeneratorTarget_Sources.cxx`), linked

@@ -54,9 +54,11 @@ pub(super) fn project_tree(
             .parent
             .and_then(|id| project_by_dir.get(id.index()))
             .copied();
+        // The cache retains only the last build instance of a project name.
         let name = dir
             .props
-            .get(b"PROJECT_NAME")
+            .get(b"_WEFTI_PROJECT_NAME")
+            .or_else(|| dir.props.get(b"PROJECT_NAME"))
             .map(|value| value.as_slice())
             .or_else(|| {
                 if index == 0 {

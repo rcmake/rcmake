@@ -9,10 +9,11 @@ mod projects;
 mod sources;
 mod targets;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use wefti_base::BString;
 use wefti_model::{CustomCommandKind, DirId, RuntimeDependencyInstall, TargetId};
+use wefti_resolve::usage::ObjectPaths;
 use wefti_resolve::{BuildGraph, ResolvedTarget, TargetFileInstaller, TargetInstaller};
 
 use super::{FileApi, Members, UInt, Value, array, members, object, paths, relative};
@@ -20,6 +21,7 @@ use crate::GenError;
 
 use directories::InstallRules;
 use projects::{Project, project_tree};
+use sources::CompiledObject;
 use targets::{TargetIndexes, TargetReferences, abstract_targets};
 
 pub(super) struct ProjectIndices<'a> {
@@ -31,6 +33,8 @@ pub(super) struct ProjectIndices<'a> {
 pub(super) struct ConfigIndices<'a> {
     pub(super) project: &'a ProjectIndices<'a>,
     pub(super) build_graph: Option<&'a BuildGraph>,
+    object_paths: ObjectPaths<'a>,
+    compiled_objects: BTreeMap<BString, CompiledObject<'a>>,
     pub(super) installers_by_target: HashMap<TargetId, Vec<&'a TargetInstaller>>,
     pub(super) installers_by_rule_target: HashMap<(usize, TargetId), Vec<&'a TargetInstaller>>,
     pub(super) file_installers_by_rule_target:
@@ -97,6 +101,10 @@ impl FileApi<'_, '_> {
             .graphs
             .iter()
             .find(|graph| graph.config.0.as_slice() == config);
+        let pch_units = self.pch_units(&targets);
+        let compiled_objects = self.compiled_objects(&targets, &pch_units);
+        let object_paths =
+            ObjectPaths::new(targets.iter().copied()).with_prepended_units(pch_units);
         let mut installers_by_target: HashMap<TargetId, Vec<&TargetInstaller>> = HashMap::new();
         let mut installers_by_rule_target: HashMap<(usize, TargetId), Vec<&TargetInstaller>> =
             HashMap::new();
@@ -144,6 +152,8 @@ impl FileApi<'_, '_> {
         let config_indices = ConfigIndices {
             project: project_indices,
             build_graph,
+            object_paths,
+            compiled_objects,
             installers_by_target,
             installers_by_rule_target,
             file_installers_by_rule_target,

@@ -303,6 +303,7 @@ impl ProjectModel {
             b"LINK_LIBRARIES",
             b"SYSTEM",
             b"_WEFTI_INCLUDE_REGEX_COMPLAIN",
+            b"_WEFTI_PROJECT_NAME",
         ];
         let parent_dir = self.dir(parent);
         let mut dir = Directory {

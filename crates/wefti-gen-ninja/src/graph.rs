@@ -1325,11 +1325,41 @@ impl<'a> Graph<'a> {
         {
             return meta.artifact_outputs.clone();
         }
-        self.producers
-            .contains_key(&node)
-            .then_some(node)
-            .into_iter()
-            .collect()
+        let registered_output =
+            self.producers
+                .get(&node)
+                .is_some_and(|&index| match self.input.steps.get(index) {
+                    Some(BuildStep::Custom(custom)) => custom
+                        .outputs
+                        .iter()
+                        .chain(&custom.byproducts)
+                        .any(|output| self.node(output) == node),
+                    Some(BuildStep::Link { step, .. }) => self
+                        .input
+                        .link_event_byproducts
+                        .get(&step.output)
+                        .is_some_and(|outputs| {
+                            outputs.iter().any(|output| self.node(output) == node)
+                        }),
+                    _ => false,
+                });
+        // CMake records custom outputs and byproducts as generated install inputs.
+        registered_output.then_some(node).into_iter().collect()
+    }
+
+    pub(crate) fn install_output_has_owner(&self, node: &BString) -> bool {
+        self.artifact_to_target.contains_key(node)
+            || self.producers.get(node).is_some_and(|index| {
+                self.input
+                    .custom_output_owners
+                    .get(index)
+                    .is_some_and(|owners| owners.targets.len() == 1)
+                    && matches!(
+                        self.input.steps.get(*index),
+                        Some(BuildStep::Custom(command))
+                            if command.outputs.iter().any(|output| self.node(output) == *node)
+                    )
+            })
     }
 
     pub(crate) fn target_dependencies(&self, name: &[u8]) -> Vec<BString> {

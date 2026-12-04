@@ -1,4 +1,7 @@
 use super::{BString, Edge, Graph, Ninja, Programs, qualified};
+use wefti_genex::{ArtifactKind, ArtifactPart};
+use wefti_model::{DirId, TargetKind};
+use wefti_resolve::usage::UsageResolver;
 
 pub(super) fn emit_utilities(
     ninja: &mut Ninja,
@@ -168,15 +171,20 @@ struct Spec {
 fn directory_utilities(graph: &Graph<'_>, programs: &Programs, rebuild: &[u8]) -> Vec<Spec> {
     let root_path = wefti_host::path::from_native(graph.build_dir);
     let root = graph.commands.path(&root_path);
-    let dirs =
-        std::iter::once(BString::default()).chain(programs.directories.iter().filter_map(|dir| {
+    let model = graph.command_settings.model;
+    let usage = model
+        .filter(|_| programs.install_uses_target)
+        .map(UsageResolver::new);
+    let dirs = std::iter::once((DirId::ROOT, BString::default())).chain(
+        programs.directories.iter().filter_map(|(id, dir)| {
             graph
                 .commands
                 .beneath(&graph.commands.path(dir), &root)
-                .map(BString::from)
-        }));
+                .map(|path| (*id, BString::from(path)))
+        }),
+    );
     let mut specs = Vec::new();
-    for directory in dirs {
+    for (dir, directory) in dirs {
         let prefix = if directory.is_empty() {
             ""
         } else {
@@ -344,18 +352,32 @@ fn directory_utilities(graph: &Graph<'_>, programs: &Programs, rebuild: &[u8]) -
             per_config: false,
             edit_fallback: false,
         });
-        let mut install = programs.cmake.clone();
-        if let Some(config) = graph.config {
-            install.push(b' ');
-            if graph.commands.windows() {
-                graph.commands.word(
-                    &[b"-DCMAKE_INSTALL_CONFIG_NAME=", config].concat(),
-                    &mut install,
-                );
-            } else {
-                install.extend_from_slice(b"-DCMAKE_INSTALL_CONFIG_NAME=");
-                graph.commands.word(config, &mut install);
-            }
+        let mut install = programs.install_cmake.clone();
+        if let (Some(model), Some(usage)) = (model, &usage) {
+            let target = model.find_target(dir, b"cmake").filter(|&id| {
+                model.target(id).is_some_and(|target| {
+                    target.kind == TargetKind::Executable
+                        && (target.is_imported()
+                            || !model
+                                .definition(dir, b"CMAKE_CROSSCOMPILING")
+                                .is_some_and(|value| wefti_base::truth::is_on(value)))
+                })
+            });
+            let executable = target.and_then(|id| {
+                usage.artifact(
+                    id,
+                    ArtifactKind::File,
+                    ArtifactPart::Full,
+                    &graph.input.config,
+                )
+            });
+            install.clear();
+            graph.commands.word(
+                executable
+                    .as_ref()
+                    .map_or(b"cmake".as_slice(), |path| path.as_slice()),
+                &mut install,
+            );
         }
         for (utility, flags, enabled) in [
             ("install", b"".as_slice(), true),
@@ -371,6 +393,12 @@ fn directory_utilities(graph: &Graph<'_>, programs: &Programs, rebuild: &[u8]) -
             }
             let mut command = install.clone();
             command.extend_from_slice(flags);
+            if let Some(config) = graph.config {
+                command.push(b' ');
+                graph
+                    .commands
+                    .word(&[b"-DBUILD_TYPE=", config].concat(), &mut command);
+            }
             command.extend_from_slice(b" -P cmake_install.cmake");
             specs.push(Spec {
                 dir_prefix: prefix.to_owned(),

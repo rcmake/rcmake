@@ -6,12 +6,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use indexmap::IndexMap;
 use wefti_base::{BString, Limits, list, path_lex::Lexical, truth::is_on};
 use wefti_diag::{Backtrace, Frame, FrameKind};
-use wefti_genex::EvalContext;
+use wefti_genex::{ConfigId, EvalContext};
 use wefti_model::{
     BT, GeneratorKind, ProjectModel, PropertyMap, Target, TargetId, TargetKind, UsageField,
 };
 use wefti_resolve::{
-    BuildStep, CompileGroup, InterfaceInclude, ResolvedTarget, generator_rule_file,
+    BuildStep, CompileGroup, CompileUnit, InterfaceInclude, PchSource, ResolvedTarget,
+    generator_rule_file,
     lower::{
         ImplicitIncludes, LanguageStandard, codemodel_compile_info, codemodel_frameworks,
         uses_apple_frameworks,
@@ -36,6 +37,11 @@ struct Source {
     generated: bool,
     source_group: BString,
     compile: Option<(usize, BString)>,
+}
+
+pub(super) struct CompiledObject<'a> {
+    target: &'a ResolvedTarget,
+    language: Option<&'a BString>,
 }
 
 impl FileApi<'_, '_> {
@@ -129,6 +135,54 @@ impl FileApi<'_, '_> {
                 }
             }
         }
+        let push_evaluated_source =
+            |raw: &Target,
+             source: &BString,
+             backtrace: &Backtrace,
+             sources: &mut Vec<Source>,
+             seen: &mut BTreeSet<BString>,
+             object_languages: &mut BTreeSet<BString>| {
+                let path = self
+                    .result
+                    .target_depends
+                    .resolved_source(target.id, source)
+                    .cloned()
+                    .unwrap_or_else(|| Lexical::new(&source_dir.append(source)).normalize());
+                if let Some(object) = config_indices.compiled_objects.get(&path) {
+                    if let Some(language) = object.language {
+                        object_languages.insert(language.clone());
+                    }
+                    if seen.insert(path.clone()) {
+                        let path = self.object_library_source(path, object.target);
+                        seen.insert(path.clone());
+                        sources.push(Source {
+                            path,
+                            trace: backtrace.clone(),
+                            generated: true,
+                            source_group: "Object Libraries".into(),
+                            compile: None,
+                        });
+                    }
+                    return;
+                }
+                if seen.insert(path.clone()) {
+                    let unit = units.get(&path).copied();
+                    sources.push(self.source(
+                        target.id,
+                        raw,
+                        path,
+                        backtrace,
+                        unit.map(|unit| {
+                            (
+                                unit.group,
+                                pch.and_then(|pch| pch.use_flags.get(&unit.source.value))
+                                    .cloned()
+                                    .unwrap_or_default(),
+                            )
+                        }),
+                    ));
+                }
+            };
         let mut inherited_sources = Vec::new();
         if let Some(raw) = raw {
             let src_ctx = EvalContext {
@@ -139,80 +193,10 @@ impl FileApi<'_, '_> {
                 traversal: wefti_genex::UsageTraversal::Compile,
                 ..Default::default()
             };
-            let mut object_files: Option<BTreeMap<BString, (&BString, &ResolvedTarget)>> = None;
-            let mut push_evaluated_source =
-                |source: &BString,
-                 backtrace: &Backtrace,
-                 sources: &mut Vec<Source>,
-                 seen: &mut BTreeSet<BString>,
-                 object_languages: &mut BTreeSet<BString>| {
-                    let path = self
-                        .result
-                        .target_depends
-                        .resolved_source(target.id, source)
-                        .cloned()
-                        .unwrap_or_else(|| Lexical::new(&source_dir.append(source)).normalize());
-                    let objects =
-                        object_files.get_or_insert_with(|| self.object_library_objects(targets));
-                    if let Some(&(language, dependency)) = objects.get(&path) {
-                        if !object_languages.contains(language) {
-                            object_languages.insert(language.clone());
-                        }
-                        if seen.insert(path.clone()) {
-                            let path = self.object_library_source(path, dependency);
-                            seen.insert(path.clone());
-                            sources.push(Source {
-                                path,
-                                trace: backtrace.clone(),
-                                generated: true,
-                                source_group: "Object Libraries".into(),
-                                compile: None,
-                            });
-                        }
-                        return;
-                    }
-                    if seen.insert(path.clone()) {
-                        let unit = units.get(&path).copied();
-                        sources.push(self.source(
-                            target.id,
-                            raw,
-                            path,
-                            backtrace,
-                            unit.map(|unit| {
-                                (
-                                    unit.group,
-                                    pch.and_then(|pch| pch.use_flags.get(&unit.source.value))
-                                        .cloned()
-                                        .unwrap_or_default(),
-                                )
-                            }),
-                        ));
-                    }
-                };
             for entry in &raw.sources {
                 // CMake evaluates a whole `SOURCES` entry before it splits the
                 // list, so a `;` inside a generator expression does not split it.
                 for raw_item in split_sources_entry(&entry.value) {
-                    if let Some(name) = raw_item
-                        .strip_prefix(b"$<TARGET_OBJECTS:")
-                        .and_then(|name| name.strip_suffix(b">"))
-                        && wefti_genex::find_genex(name).is_none()
-                    {
-                        if let Some(dependency) = self
-                            .model
-                            .find_target(raw.dir, name)
-                            .and_then(|id| targets.get(&id))
-                        {
-                            self.append_objects(
-                                &mut sources,
-                                &mut seen,
-                                &mut object_languages,
-                                dependency.target,
-                                &entry.backtrace,
-                            );
-                        }
-                        continue;
-                    }
                     if wefti_genex::find_genex(raw_item).is_some() {
                         let single = [BT::new(
                             BString::from(escape_all_semicolons(raw_item).into_owned()),
@@ -223,6 +207,7 @@ impl FileApi<'_, '_> {
                         {
                             for item in evaluated {
                                 push_evaluated_source(
+                                    raw,
                                     &item.value,
                                     &item.backtrace,
                                     &mut sources,
@@ -235,6 +220,7 @@ impl FileApi<'_, '_> {
                     }
                     for source in list::split(raw_item, list::Empty::Drop) {
                         push_evaluated_source(
+                            raw,
                             &source,
                             &entry.backtrace,
                             &mut sources,
@@ -353,52 +339,16 @@ impl FileApi<'_, '_> {
         }
 
         // Stage 2: inherited INTERFACE_SOURCES from linked targets.
-        if let Some(raw) = raw
-            && !inherited_sources.is_empty()
-        {
-            let objects = self.object_library_objects(targets);
+        if let Some(raw) = raw {
             for item in &inherited_sources {
-                let path = self
-                    .result
-                    .target_depends
-                    .resolved_source(target.id, &item.value)
-                    .cloned()
-                    .unwrap_or_else(|| Lexical::new(&source_dir.append(&item.value)).normalize());
-                if let Some(&(language, dependency)) = objects.get(&path) {
-                    if !object_languages.contains(language) {
-                        object_languages.insert(language.clone());
-                    }
-                    // Later source passes name the object by its configured path.
-                    if seen.insert(path.clone()) {
-                        let path = self.object_library_source(path, dependency);
-                        seen.insert(path.clone());
-                        sources.push(Source {
-                            path,
-                            trace: item.backtrace.clone(),
-                            generated: true,
-                            source_group: "Object Libraries".into(),
-                            compile: None,
-                        });
-                    }
-                    continue;
-                }
-                if seen.insert(path.clone()) {
-                    let unit = units.get(&path).copied();
-                    sources.push(self.source(
-                        target.id,
-                        raw,
-                        path,
-                        &item.backtrace,
-                        unit.map(|unit| {
-                            (
-                                unit.group,
-                                pch.and_then(|pch| pch.use_flags.get(&unit.source.value))
-                                    .cloned()
-                                    .unwrap_or_default(),
-                            )
-                        }),
-                    ));
-                }
+                push_evaluated_source(
+                    raw,
+                    &item.value,
+                    &item.backtrace,
+                    &mut sources,
+                    &mut seen,
+                    &mut object_languages,
+                );
             }
         }
 
@@ -540,11 +490,6 @@ impl FileApi<'_, '_> {
         if let Some(raw) = raw {
             let interface_files =
                 interface_sources(self.model, target.id, raw, &target.config, usage)?;
-            let objects = if interface_files.is_empty() {
-                BTreeMap::new()
-            } else {
-                self.object_library_objects(targets)
-            };
             let interfaces = interface_files.into_iter().chain(
                 file_sets
                     .sources
@@ -564,7 +509,7 @@ impl FileApi<'_, '_> {
                     }
                     // CMake keeps the configured object path here also for a
                     // generator that renames the object in `sources`.
-                    let source = if objects.contains_key(&path) {
+                    let source = if config_indices.compiled_objects.contains_key(&path) {
                         Source {
                             path,
                             trace: file_trace.clone(),
@@ -1267,35 +1212,53 @@ impl FileApi<'_, '_> {
         }
     }
 
-    /// The configured objects of all object libraries in `targets`, by path.
-    fn object_library_objects<'a>(
-        &'a self,
-        targets: &'a BTreeMap<TargetId, TargetRef<'a>>,
-    ) -> BTreeMap<BString, (&'a BString, &'a ResolvedTarget)> {
+    /// The configured objects of all producers in `targets`, by path.
+    pub(super) fn compiled_objects<'a>(
+        &self,
+        targets: &[&'a ResolvedTarget],
+        pch: &HashMap<(TargetId, ConfigId), Vec<CompileUnit>>,
+    ) -> BTreeMap<BString, CompiledObject<'a>> {
         targets
-            .values()
-            .filter(|dep| dep.target.metadata.kind == TargetKind::ObjectLibrary)
-            .flat_map(|dep| self.object_languages(dep.target))
+            .iter()
+            .copied()
+            .flat_map(|target| {
+                pch.get(&(target.id, target.config.clone()))
+                    .into_iter()
+                    .flatten()
+                    .chain(&target.compile_units)
+                    .map(move |unit| {
+                        let language = target
+                            .compile_groups
+                            .get(unit.group)
+                            .map(|group| &group.language);
+                        let path = Lexical::absolute_from(self.build, &unit.object);
+                        (path, CompiledObject { target, language })
+                    })
+            })
             .collect()
     }
 
-    /// The configured objects of the object library `target`, each with its
-    /// language and `target`: the objects of the precompiled header sources,
-    /// then the objects of the compile units.
-    fn object_languages<'a>(
-        &'a self,
-        target: &'a ResolvedTarget,
-    ) -> Vec<(BString, (&'a BString, &'a ResolvedTarget))> {
-        self.pch_object_languages(target)
-            .into_iter()
-            .chain(target.compile_units.iter().filter_map(|unit| {
-                let group = target.compile_groups.get(unit.group)?;
-                Some((
-                    Lexical::new(self.build).append(&unit.object),
-                    &group.language,
-                ))
-            }))
-            .map(|(path, language)| (path, (language, target)))
+    /// Supply the PCH creation units before the regular compile units for
+    /// generator expressions in the File API.
+    pub(super) fn pch_units(
+        &self,
+        targets: &[&ResolvedTarget],
+    ) -> HashMap<(TargetId, ConfigId), Vec<CompileUnit>> {
+        targets
+            .iter()
+            .filter_map(|target| {
+                let units: Vec<_> = self
+                    .pch_compile_sources(target)
+                    .into_iter()
+                    .map(|(create, object)| CompileUnit {
+                        source: BT::new(create.path.clone(), Backtrace::default()),
+                        object: object.clone(),
+                        group: create.group,
+                        scan: false,
+                    })
+                    .collect();
+                (!units.is_empty()).then(|| ((target.id, target.config.clone()), units))
+            })
             .collect()
     }
 
@@ -1320,7 +1283,7 @@ impl FileApi<'_, '_> {
             .into_iter()
             .chain(dependency.compile_units.iter().map(|unit| &unit.object));
         for object in objects {
-            let configured = Lexical::new(self.build).append(object);
+            let configured = Lexical::absolute_from(self.build, object);
             let path = self.object_library_source(configured.clone(), dependency);
             // Later source passes name the object by its configured path.
             if seen.insert(configured) {
@@ -1341,6 +1304,13 @@ impl FileApi<'_, '_> {
     /// `cmLocalGenerator::AddPchDependencies` prepends each creator source with
     /// `before=true`, so `GetObjectSources` lists them in reverse order.
     pub(super) fn pch_objects(&self, target: &ResolvedTarget) -> Vec<&BString> {
+        self.pch_compile_sources(target)
+            .into_iter()
+            .map(|(_, object)| object)
+            .collect()
+    }
+
+    fn pch_compile_sources(&self, target: &ResolvedTarget) -> Vec<(&PchSource, &BString)> {
         let Some((graph, pch)) = self.result.graphs.iter().find_map(|graph| {
             (graph.config == target.config)
                 .then(|| graph.pch_details.get(&target.id))
@@ -1364,47 +1334,10 @@ impl FileApi<'_, '_> {
                     Some(BuildStep::Compile { object, source, .. })
                         if Lexical::new(self.build).append(source) == create.path =>
                     {
-                        Some(object)
+                        Some((create, object))
                     }
                     _ => None,
                 })
-            })
-            .collect()
-    }
-
-    fn pch_object_languages<'a>(
-        &'a self,
-        target: &'a ResolvedTarget,
-    ) -> Vec<(BString, &'a BString)> {
-        let Some((graph, pch)) = self.result.graphs.iter().find_map(|graph| {
-            (graph.config == target.config)
-                .then(|| graph.pch_details.get(&target.id))
-                .flatten()
-                .map(|pch| (graph, pch))
-        }) else {
-            return Vec::new();
-        };
-        let steps = graph
-            .target_ids
-            .iter()
-            .position(|&id| id == target.id)
-            .and_then(|index| graph.targets.get(index))
-            .map_or(&[][..], |graph_target| graph_target.steps.as_slice());
-        pch.create
-            .iter()
-            .rev()
-            .filter(|create| !create.path.is_empty())
-            .filter_map(|create| {
-                let group = target.compile_groups.get(create.group)?;
-                let object = steps.iter().find_map(|&step| match graph.steps.get(step) {
-                    Some(BuildStep::Compile { object, source, .. })
-                        if Lexical::new(self.build).append(source) == create.path =>
-                    {
-                        Some(object)
-                    }
-                    _ => None,
-                })?;
-                Some((Lexical::new(self.build).append(object), &group.language))
             })
             .collect()
     }

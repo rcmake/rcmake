@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use indexmap::IndexMap;
-use wefti_base::{BString, list, path_lex::cmake_style, truth::is_on};
+use wefti_base::{BString, list, truth::is_on};
 use wefti_genex::{EvalContext, EvalSite, TargetHandle};
 use wefti_model::{ProjectModel, Target, UsageField};
 use wefti_resolve::{ResolvedTarget, usage::UsageResolver};
@@ -66,7 +66,7 @@ pub(super) fn interface_includes(
             genex(usage, target.dir, &context, value, None).map(|value| {
                 list::split(&value, list::Empty::Drop)
                     .into_iter()
-                    .map(|path| without_trailing_slashes(cmake_style(&path)))
+                    .map(|path| normalize_include_separators(&path))
             })
         };
         let system = system_includes
@@ -101,15 +101,21 @@ pub(super) fn interface_includes(
         .collect())
 }
 
-fn without_trailing_slashes(path: BString) -> BString {
-    let mut bytes = path.as_slice();
-    while bytes.len() > 1
-        && bytes.last() == Some(&b'/')
-        && !(bytes.len() == 3 && bytes.get(1) == Some(&b':'))
-    {
-        bytes = bytes.strip_suffix(b"/").unwrap_or(bytes);
+fn normalize_include_separators(path: &[u8]) -> BString {
+    let separator = |byte: u8| if byte == b'\\' { b'/' } else { byte };
+    let mut path: Vec<_> = path.iter().copied().map(separator).collect();
+    let unc = matches!(path.as_slice(), [b'/', b'/', ..]) && path.get(2) != Some(&b'/');
+    path.dedup_by(|a, b| *a == b'/' && *b == b'/');
+    // Keep two leading slashes for UNC paths.
+    if unc {
+        path.insert(0, b'/');
     }
-    BString::from(bytes)
+    if matches!(path.as_slice(), [.., previous, b'/'] if *previous != b'/')
+        && !matches!(path.as_slice(), [_, b':', b'/'])
+    {
+        path.pop();
+    }
+    path.into()
 }
 
 #[cfg(test)]
@@ -123,13 +129,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preserves_build_local_interface_and_drops_install_interface() {
+    fn preserves_build_local_interface_and_drops_install_interface()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let entries = include_entries(
+            "$<BUILD_INTERFACE:/src/build_inc>;$<BUILD_LOCAL_INTERFACE:/src/local_inc>;$<INSTALL_INTERFACE:include>",
+            "",
+        )?;
+        assert_eq!(
+            entries,
+            ["/src/build_inc", "/src/local_inc"]
+                .map(|path| Object(members([("path", Value::string(path))])))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn normalizes_interface_includes_before_grouping() -> Result<(), Box<dyn std::error::Error>> {
+        let entries = include_entries(
+            r"/;/src/dir/..//./y///;/src/dir/.././y/;//server//share//;C://;///x//y/;\dir\inc;//;$<$<COMPILE_LANGUAGE:C>:/d//>;$<$<COMPILE_LANGUAGE:CXX>:/d/>",
+            "/src/dir/.././y/;$<$<COMPILE_LANGUAGE:C>:/d/>",
+        )?;
+        let path = |path| Object(members([("path", Value::string(path))]));
+        let language = |language| strings(&[BString::from(language)]);
+        assert_eq!(
+            entries,
+            [
+                path("/"),
+                Object(members([
+                    ("path", Value::string("/src/dir/.././y")),
+                    ("isSystem", Bool(true))
+                ])),
+                path("//server/share"),
+                path("C:/"),
+                path("/x/y"),
+                path("/dir/inc"),
+                path("//"),
+                Object(members([
+                    ("path", Value::string("/d")),
+                    ("isSystem", Bool(true)),
+                    ("languages", language("C"))
+                ])),
+                Object(members([
+                    ("path", Value::string("/d")),
+                    ("languages", language("CXX"))
+                ])),
+            ]
+        );
+        Ok(())
+    }
+
+    fn include_entries(
+        includes: &str,
+        system: &str,
+    ) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
         let mut model = ProjectModel::default();
         model.set_root_dirs("/src".into(), "/build".into());
         model
             .global
             .props
-            .set("ENABLED_LANGUAGES".into(), "CXX".into());
+            .set("ENABLED_LANGUAGES".into(), "C;CXX".into());
         let mut target = Target::new(
             "iface".into(),
             TargetKind::InterfaceLibrary,
@@ -140,33 +198,22 @@ mod tests {
         );
         target.usage.push(
             UsageField::InterfaceIncludeDirectories,
-            BT::new(
-                "$<BUILD_INTERFACE:/src/build_inc>;$<BUILD_LOCAL_INTERFACE:/src/local_inc>;$<INSTALL_INTERFACE:include>".into(),
-                Backtrace::default(),
-            ),
+            BT::new(includes.into(), Backtrace::default()),
         );
-        let id = model.add_target(target).expect("add target");
+        target.usage.push(
+            UsageField::InterfaceSystemIncludeDirectories,
+            BT::new(system.into(), Backtrace::default()),
+        );
+        let id = model.add_target(target)?;
         let host = PureHost::default();
-        let resolved_all =
-            wefti_resolve::resolve(&model, &host, &[ConfigId::default()]).expect("resolve");
+        let resolved_all = wefti_resolve::resolve(&model, &host, &[ConfigId::default()])?;
         let resolved = resolved_all
             .targets
             .iter()
             .find(|t| t.id == id)
-            .expect("resolved target");
-        let raw = model.target(id).expect("raw target");
+            .ok_or("missing resolved target")?;
+        let raw = model.target(id).ok_or("missing target")?;
         let mut usage = UsageResolver::new(&model);
-        let entries = interface_includes(&model, &mut usage, resolved, raw).expect("includes");
-        let paths: Vec<String> = entries
-            .into_iter()
-            .filter_map(|v| match v {
-                Value::Object(map) => match map.get(b"path".as_slice()) {
-                    Some(Value::String(s)) => Some(s.to_string()),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
-        assert_eq!(paths, vec!["/src/build_inc", "/src/local_inc"]);
+        Ok(interface_includes(&model, &mut usage, resolved, raw)?)
     }
 }

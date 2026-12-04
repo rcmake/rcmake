@@ -799,6 +799,8 @@ fn add_ctest_files(outputs: &mut Vec<BString>, graph: &Graph<'_>, model: Option<
 
 struct Programs {
     cmake: Vec<u8>,
+    install_cmake: Vec<u8>,
+    install_uses_target: bool,
     ctest: Vec<u8>,
     ctest_arguments: Vec<BString>,
     cpack: Vec<u8>,
@@ -815,7 +817,7 @@ struct Programs {
     install_depends_all: bool,
     strip: bool,
     parallel_install: bool,
-    directories: Vec<BString>,
+    directories: Vec<(DirId, BString)>,
     edit_cache: Option<Vec<u8>>,
     source_dir: Option<BString>,
     install_directories: Vec<BString>,
@@ -848,25 +850,44 @@ impl Programs {
             command
         };
         let cmake = setting(result.metadata.cmake_command.as_ref(), b"CMAKE_COMMAND");
-        let cpack =
-            setting(definition(b"CMAKE_CPACK_COMMAND"), b"CMAKE_CPACK_COMMAND").or_else(|| {
-                let sibling = |executable: &Path| {
-                    let name = if executable
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-                    {
-                        "cpack.exe"
-                    } else {
-                        "cpack"
-                    };
-                    executable.with_file_name(name)
-                };
-                let configured = cmake.as_ref().map(|path| sibling(&path::to_native(path)));
-                configured
-                    .filter(|path| path.components().count() > 1)
-                    .or_else(|| host.current_exe().ok().map(|exe| sibling(&exe)))
-                    .map(|path| path::from_native_cmake(&path))
-            });
+        // Prefer the generating executable recorded in `CMakeCache.txt` over `current_exe()`,
+        // because Linux `/proc/self/exe` and Windows shims resolve `bin/cmake` back to `wefti`.
+        let cached_cmake = cache
+            .as_deref()
+            .and_then(|text| cache_setting(text, b"CMAKE_COMMAND"))
+            .filter(|value| !value.is_empty())
+            .map(|value| path::to_native(&value));
+        let generating_exe = cached_cmake.or_else(|| host.current_exe().ok());
+        let utility_exe = if model.is_some() {
+            generating_exe.clone()
+        } else {
+            cmake.as_ref().map(|path| path::to_native(path))
+        };
+        let sibling = |name: &str| {
+            let executable = utility_exe
+                .as_ref()
+                .filter(|path| path.components().count() > 1)
+                .or(generating_exe.as_ref())?;
+            let name = if commands.windows() {
+                format!("{name}.exe")
+            } else {
+                name.to_owned()
+            };
+            Some(path::from_native_cmake(&executable.with_file_name(name)))
+        };
+        let ctest = if model.is_some() {
+            sibling("ctest")
+        } else {
+            setting(
+                result.metadata.ctest_command.as_ref(),
+                b"CMAKE_CTEST_COMMAND",
+            )
+        };
+        let cpack = if model.is_some() {
+            sibling("cpack")
+        } else {
+            setting(None, b"CMAKE_CPACK_COMMAND").or_else(|| sibling("cpack"))
+        };
         let has_config = |name| {
             host.metadata(&build_dir.join(name), Follow::Yes)
                 .is_ok_and(|metadata| metadata.kind == FileKind::File)
@@ -879,13 +900,14 @@ impl Programs {
         let make_program = setting(definition(b"CMAKE_MAKE_PROGRAM"), b"CMAKE_MAKE_PROGRAM");
         Self {
             cmake: program(cmake, b"cmake"),
-            ctest: program(
-                setting(
-                    result.metadata.ctest_command.as_ref(),
-                    b"CMAKE_CTEST_COMMAND",
-                ),
-                b"ctest",
+            install_cmake: program(
+                utility_exe.as_deref().map(path::from_native_cmake),
+                b"cmake",
             ),
+            install_uses_target: definition(b"CMake_BINARY_DIR").is_some()
+                && !definition(b"CMAKE_CROSSCOMPILING")
+                    .is_some_and(|value| wefti_base::truth::is_on(value)),
+            ctest: program(ctest, b"ctest"),
             ctest_arguments: result.metadata.ctest_arguments.clone(),
             cpack: program(cpack, b"cpack"),
             ninja: program(make_program.clone(), b"ninja"),
@@ -914,7 +936,8 @@ impl Programs {
             directories: model
                 .into_iter()
                 .flat_map(|model| model.dirs())
-                .filter_map(|(id, dir)| (id != DirId::ROOT).then_some(dir.binary_dir.clone()))
+                .filter(|(id, _)| *id != DirId::ROOT)
+                .map(|(id, dir)| (id, dir.binary_dir.clone()))
                 .collect(),
             edit_cache: setting(definition(b"CMAKE_EDIT_COMMAND"), b"CMAKE_EDIT_COMMAND")
                 .map(|editor| program(Some(editor), b"")),

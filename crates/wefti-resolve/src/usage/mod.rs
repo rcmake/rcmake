@@ -166,6 +166,7 @@ pub struct UsageResolver<'a> {
     /// forks of the session. `None` makes a cycle an error, as before.
     artifact_cycles: Option<Rc<RefCell<ArtifactCycles>>>,
     source_paths: Option<&'a SourcePaths<'a>>,
+    pub(super) object_paths: Option<&'a ObjectPaths<'a>>,
     pub(crate) source_reads: Option<Rc<RefCell<IndexSet<TargetId>>>>,
     traced_sources: Option<&'a IndexMap<TargetId, IndexSet<BString>>>,
     ids: Arc<[TargetId]>,
@@ -279,6 +280,7 @@ impl<'a> WorkerUsageTemplate<'a> {
             artifact_properties: Vec::new(),
             artifact_cycles: None,
             source_paths,
+            object_paths: None,
             source_reads: None,
             traced_sources: self.traced_sources,
             ids: Arc::clone(&self.ids),
@@ -383,6 +385,7 @@ impl<'a> UsageResolver<'a> {
             pch_objects: IndexMap::new(),
             runtime_install_targets: IndexSet::new(),
             source_paths: None,
+            object_paths: None,
             source_reads: None,
             traced_sources: None,
             ids: ids.into(),
@@ -848,6 +851,13 @@ impl<'a> UsageResolver<'a> {
         }
     }
 
+    /// Use the final compile units for object file queries made through this session.
+    #[must_use]
+    pub fn with_object_paths(mut self, paths: &'a ObjectPaths<'a>) -> Self {
+        self.object_paths = Some(paths);
+        self
+    }
+
     /// Return inherited target-usage `(original_entry, consumer_link_backtrace)` pairs
     /// for File API codemodel backtrace attribution.
     ///
@@ -920,6 +930,7 @@ impl<'a> UsageResolver<'a> {
             pch_objects: self.pch_objects.clone(),
             runtime_install_targets: IndexSet::new(),
             source_paths: None,
+            object_paths: self.object_paths,
             source_reads: self.source_reads.clone(),
             traced_sources: self.traced_sources,
             ids: Arc::clone(&self.ids),

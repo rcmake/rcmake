@@ -634,7 +634,8 @@ impl FileApi<'_, '_> {
         config_indices: &ConfigIndices<'_>,
     ) -> Result<Vec<Value>, GenError> {
         let refs: Vec<&TargetRef<'_>> = ids.iter().filter_map(|id| targets.get(id)).collect();
-        let mut usage = UsageResolver::for_codemodel(self.model);
+        let mut usage = UsageResolver::for_codemodel(self.model)
+            .with_object_paths(&config_indices.object_paths);
         if refs.len() < 32 {
             return refs
                 .into_iter()
