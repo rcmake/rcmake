@@ -8,25 +8,25 @@
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0a0b0e" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
-  <link rel="canonical" href="https://wefti.github.io/wefti/rust-cmake.html">
-  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
-  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
-  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
-  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
+  <link rel="canonical" href="https://wefti.dev/rust-cmake.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.dev/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.dev/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.dev/data/facts.json">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.dev/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Rust and CMake | Wefti, cmake-rs, and Corrosion">
   <meta property="og:description" content="Call CMake from Cargo with cmake-rs, build Rust from CMake with Corrosion, or replace the CMake executable with Wefti, a Rust implementation.">
-  <meta property="og:url" content="https://wefti.github.io/wefti/rust-cmake.html">
-  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta property="og:url" content="https://wefti.dev/rust-cmake.html">
+  <meta property="og:image" content="https://wefti.dev/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Rust and CMake | Wefti, cmake-rs, and Corrosion">
   <meta name="twitter:description" content="Call CMake from Cargo with cmake-rs, build Rust from CMake with Corrosion, or replace the CMake executable with Wefti, a Rust implementation.">
-  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta name="twitter:image" content="https://wefti.dev/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
@@ -38,16 +38,16 @@
       "@graph": [
         {
           "@type": "TechArticle",
-          "@id": "https://wefti.github.io/wefti/rust-cmake.html#article",
-          "url": "https://wefti.github.io/wefti/rust-cmake.html",
+          "@id": "https://wefti.dev/rust-cmake.html#article",
+          "url": "https://wefti.dev/rust-cmake.html",
           "headline": "Rust and CMake | Wefti, cmake-rs, and Corrosion",
           "description": "Call CMake from Cargo with cmake-rs, build Rust from CMake with Corrosion, or replace the CMake executable with Wefti, a Rust implementation.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-03",
+          "dateModified": "2026-12-04",
           "inLanguage": "en",
           "mainEntityOfPage": {
             "@type": "WebPage",
-            "@id": "https://wefti.github.io/wefti/rust-cmake.html"
+            "@id": "https://wefti.dev/rust-cmake.html"
           },
           "author": {
             "@type": "Organization",
@@ -55,27 +55,27 @@
             "url": "https://github.com/wefti/wefti"
           },
           "publisher": {
-            "@id": "https://wefti.github.io/wefti/#organization"
+            "@id": "https://wefti.dev/#organization"
           },
           "isPartOf": {
-            "@id": "https://wefti.github.io/wefti/#website"
+            "@id": "https://wefti.dev/#website"
           },
           "mentions": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
           "speakable": {
             "@type": "SpeakableSpecification",
             "cssSelector": ["h1", ".direct-answer"]
           },
-          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
+          "image": ["https://wefti.dev/assets/og-card.png", "https://wefti.dev/assets/social-preview.png", "https://wefti.dev/assets/wefti-mark-512.png"],
           "about": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
-          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.4.0"
         },
         {
           "@type": "BreadcrumbList",
@@ -84,19 +84,19 @@
               "@type": "ListItem",
               "position": 1,
               "name": "Overview",
-              "item": "https://wefti.github.io/wefti/"
+              "item": "https://wefti.dev/"
             },
             {
               "@type": "ListItem",
               "position": 2,
               "name": "Rust CMake",
-              "item": "https://wefti.github.io/wefti/rust-cmake.html"
+              "item": "https://wefti.dev/rust-cmake.html"
             }
           ]
         },
         {
           "@type": "FAQPage",
-          "@id": "https://wefti.github.io/wefti/rust-cmake.html#faq",
+          "@id": "https://wefti.dev/rust-cmake.html#faq",
           "mainEntity": [
             {
               "@type": "Question",
@@ -127,7 +127,7 @@
               "name": "Can I use Wefti as a single binary in CI?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Yes. One program provides cmake, ctest, cpack, ccmake, and wefti-lsp. The wefti/wefti/actions/setup-wefti@v0.3.1 action installs a verified release on Linux, macOS, and Windows runners. In v0.3.0, keep the bundled data folder next to the program. From version 0.3.1, the binary carries that data inside."
+                "text": "Yes. One program provides cmake, ctest, cpack, ccmake, and wefti-lsp. The wefti/wefti/actions/setup-wefti@v0.4.0 action installs a verified release on Linux, macOS, and Windows runners. The binary includes the CMake data."
               }
             },
             {
@@ -143,7 +143,7 @@
               "name": "Is a Rust CMake faster?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "The language alone is not the reason. In v0.3.1, Wefti configured faster than CMake 4.5.1 in 40 / 40 workloads, from 1.00x to 139.07x, on an Apple M1. The gains come from parallel compiler probes, a verified probe cache, replay of unchanged directories, and a Ninja generation skip."
+                "text": "On an Apple M1, Wefti v0.4.0 was faster than CMake 4.5.1 in 37 of 40 matched workloads. The speed ratios ranged from 0.97x to 138.17x. Across five large C++ projects, the geometric mean speedups were 1.31x for cold configure, 2.21x with a warm probe cache, and 2.24x after a leaf edit. Reconfiguring after an edit in one directory of the synthetic project took 58.26 ms at the median and 58.60 ms at the 95th percentile."
               }
             }
           ]
@@ -200,7 +200,7 @@
     <header class="guide-head">
       <h1>Use Rust with CMake or replace CMake with Wefti</h1>
       <p>A Rust CMake is a build tool that reads your <code>CMakeLists.txt</code> and runs without upstream CMake. Wefti is one. This page lists what is Rust, what is not, and what you can check yourself.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Use <code>cmake-rs</code> to call CMake from Cargo. Use Corrosion to build Rust crates from a CMake project. Use Wefti if you need the CMake executable itself written in Rust. Wefti reads existing <code>CMakeLists.txt</code> files and targets CMake 4.5.1.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Use <a href="https://github.com/rust-lang/cmake-rs"><code>cmake-rs</code></a> to call CMake from Cargo. Use <a href="https://github.com/corrosion-rs/corrosion">Corrosion</a> to build Rust crates from a CMake project. Use Wefti if you need the CMake executable itself written in Rust. Wefti reads existing <code>CMakeLists.txt</code> files and targets CMake 4.5.1.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -229,34 +229,35 @@
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Upstream CMake and Wefti">
       <table class="guide-table">
         <caption>Upstream CMake and Wefti</caption>
-        <thead><tr><th scope="col">Area</th><th scope="col">CMake 4.5.1</th><th scope="col">Wefti 0.3.1</th></tr></thead>
+        <thead><tr><th scope="col">Area</th><th scope="col">CMake 4.5.1</th><th scope="col">Wefti v0.4.0</th></tr></thead>
         <tbody>
-        <tr><th scope="row">Written in</th><td>C++</td><td>Rust</td></tr>
+        <tr><th scope="row">Written in</th><td>C++</td><td>43 Rust crates</td></tr>
         <tr><th scope="row">Programs</th><td>Separate cmake, ctest, cpack, and ccmake programs</td><td>One multi-call program</td></tr>
         <tr><th scope="row">Project input</th><td>CMakeLists.txt, presets</td><td>CMakeLists.txt, presets</td></tr>
         <tr><th scope="row">Unsafe code in the project</th><td>Not applicable</td><td>Forbidden except in one audited Windows file</td></tr>
-        <tr><th scope="row">Configure speed</th><td>Baseline</td><td>Faster in 40 / 40 workloads</td></tr>
+        <tr><th scope="row">Measured install size on macOS arm64</th><td>250.6 MiB</td><td>25.7 MiB</td></tr>
+        <tr><th scope="row">Benchmark speed</th><td>Baseline</td><td>Faster in 37 of 40 matched workloads</td></tr>
         <tr><th scope="row">License</th><td>BSD-3-Clause</td><td>MIT OR Apache-2.0, with BSD-3-Clause for the bundled modules</td></tr>
         </tbody>
       </table>
     </div>
       <details class="method">
         <summary>Sources</summary>
-        <p>The Wefti column comes from the <a href="./llms-full.txt">full technical reference</a> and the <a href="./benchmarks.html">v0.3.1 benchmarks</a>. The architecture records are in <a href="https://github.com/wefti/wefti/blob/main/docs/ADR.md"><code>docs/ADR.md</code></a>.</p>
+        <p>The Wefti column comes from the <a href="./llms-full.txt">full technical reference</a> and the <a href="./benchmarks.html">v0.4.0 benchmarks</a>. The architecture records are in <a href="https://github.com/wefti/wefti/blob/main/docs/ADR.md"><code>docs/ADR.md</code></a>.</p>
       </details>
     </section>
 
     <section class="guide-section">
       <h2>Where memory safety stops</h2>
-      <p>Rust checks memory use at compile time, and Wefti turns that check up. Workspace lints forbid unsafe code in every crate. The one exception is the Windows process interface in <code>wefti-winproc</code>, which ADR-056 describes, and a license scan rejects unsafe code anywhere else. Lints also reject <code>unwrap</code>, <code>expect</code>, and <code>panic</code> in engine code, and limits cap recursion, expansion, and file size for the files, caches, and presets that Wefti reads.</p>
-      <p>Two limits are worth knowing. Some Rust libraries that Wefti uses, such as <code>rustix</code> and <code>memchr</code>, use unsafe code inside. The native program also links the <code>zstd</code> and <code>liblzma</code> C libraries for archives. So the claim is that Wefti's own code is safe Rust apart from one audited file, and not that no C or unsafe code runs in the process.</p>
-      <p>In v0.3.1, the seeded fuzz tests ran 14,000,000 inputs across 14 formats and found 0 failures.</p>
+      <p>Workspace lints forbid unsafe code in 42 of 43 Rust crates. ADR-056 permits unsafe code in one audited file, <code>crates/wefti-winproc/src/ffi.rs</code>, for the Windows process interface. The license scan checks this restriction. Engine lints also reject <code>unwrap</code>, <code>expect</code>, and <code>panic</code>. The engine limits recursion, expansion, and file size for inputs.</p>
+      <p>Some dependencies, such as <code>rustix</code> and <code>memchr</code>, use unsafe Rust. The native program also links the <code>zstd</code> and <code>liblzma</code> C libraries for archive support.</p>
+      <p>In v0.4.0, the seeded fuzz tests ran 14,000,000 inputs across 14 formats and found 0 failures.</p>
     </section>
 
     <section class="guide-section">
       <h2>One program, several names</h2>
       <p>The program looks at the name you call it by. Called as <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, or <code>ccmake</code>, it behaves like CMake 4.5.1. Called as <code>wefti</code>, it adds the probe cache, replay, and tools such as <code>wefti explain</code> and <code>wefti lint --fix</code>. The install script takes <code>--alias-cmake</code> to link the CMake names to the one program, and <code>wefti-lsp</code> is a link to it too.</p>
-      <p>Scripts and containers that want a single binary CMake can install this one program and link the CMake names to it. In v0.3.0 the program needs the bundled CMake 4.5.1 data folder next to it. From version 0.3.1, release binaries also carry that data inside, so a copied or <code>cargo binstall</code> binary can configure a project (ADR-063). The install needs no Python.</p>
+      <p>The standalone v0.4.0 executable for macOS arm64 is 17.50 MiB (18,352,560 bytes). It is 0.89 MiB smaller than the 18.39 MiB executable in v0.3.1. It includes the CMake 4.5.1 data (ADR-063). Run <code>wefti build</code> to build with the built-in Ninja 1.13.2 executor.</p>
     </section>
 
     <section class="guide-section">
@@ -266,11 +267,11 @@
         <li><strong>Install Wefti.</strong> Use the release installer, Homebrew, Scoop, or Nix.</li>
         <li><strong>Compare with your own CMake.</strong> Run <code>wefti verify</code> with a CMake 4.5.1 binary. It compares the configure result, codemodel, cache, <code>compile_commands.json</code>, and the Ninja dry run. It uses your binary only to compare.</li>
         <li><strong>Configure with the native command.</strong> Run <code>wefti -S . -B build -G Ninja</code>.</li>
-        <li><strong>Build as before.</strong> Run <code>cmake --build build</code>.</li>
+        <li><strong>Build with the built-in Ninja executor.</strong> Run <code>wefti build build</code>.</li>
       </ol>
 <pre class="guide-code"><code>wefti verify --oracle /path/to/cmake-4.5.1 -- -S . -G Ninja
 wefti -S . -B build -G Ninja
-cmake --build build</code></pre>
+wefti build build</code></pre>
     </section>
 
     <section class="guide-section">
@@ -280,7 +281,9 @@ cmake --build build</code></pre>
 
     <section class="guide-section">
       <h2>When to keep upstream CMake</h2>
-      <p>Keep upstream CMake if you need <code>cmake-gui</code>, an omitted legacy generator, or Visual Studio 14 to 16. Run <code>wefti verify</code> on a copy of your project first, because 51 of 74 deterministic sealed holdout repositories passed strict L1 parity in v0.3.1.</p>
+      <p>Wefti v0.4.0 passed 27,953 of 27,953 targeted RunCMake cases (100.00%) across 1,099 of 1,099 suites, with zero failures. On macOS, it passed 9,706 of 9,706 cases across 371 of 371 suites. On Linux, it passed 9,373 of 9,373 cases across 362 of 362 suites. On Windows, it passed 8,874 of 8,874 cases across 366 of 366 suites.</p>
+      <p>The sealed blind holdout included 240 repositories. Of the 77 eligible repositories, 72 (93.51%) matched CMake under the strict L1 configure checks. Configure succeeded for 76 of 78 eligible repositories (97.44%). There were zero find-module failures.</p>
+      <p>Keep upstream CMake if you need <code>cmake-gui</code>, an omitted legacy generator, or Visual Studio 14 to 16. Run <code>wefti verify</code> on a copy of your project to check parity.</p>
     </section>
 
     <section id="faq" class="guide-section">
@@ -300,7 +303,7 @@ cmake --build build</code></pre>
       </details>
       <details class="faq-item">
         <summary>Can I use Wefti as a single binary in CI?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Yes. One program provides <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, <code>ccmake</code>, and <code>wefti-lsp</code>. The <code>wefti/wefti/actions/setup-wefti@v0.3.1</code> action installs a verified release on Linux, macOS, and Windows runners. In v0.3.0, keep the bundled data folder next to the program. From version 0.3.1, the binary carries that data inside.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes. One program provides <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, <code>ccmake</code>, and <code>wefti-lsp</code>. The <code>wefti/wefti/actions/setup-wefti@v0.4.0</code> action installs a verified release on Linux, macOS, and Windows runners. The binary includes the CMake data.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Can I embed CMake in a Rust program or run it in WebAssembly?</summary>
@@ -308,7 +311,7 @@ cmake --build build</code></pre>
       </details>
       <details class="faq-item">
         <summary>Is a Rust CMake faster?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>The language alone is not the reason. In v0.3.1, Wefti configured faster than CMake 4.5.1 in 40 / 40 workloads, from 1.00x to 139.07x, on an Apple M1. The gains come from parallel compiler probes, a verified probe cache, replay of unchanged directories, and a Ninja generation skip.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>On an Apple M1, Wefti v0.4.0 was faster than CMake 4.5.1 in 37 of 40 matched workloads. The speed ratios ranged from 0.97x to 138.17x. Across five large C++ projects, the geometric mean speedups were 1.31x for cold configure, 2.21x with a warm probe cache, and 2.24x after a leaf edit. Reconfiguring after an edit in one directory of the synthetic project took 58.26 ms at the median and 58.60 ms at the 95th percentile.</p></div></div>
       </details>
       </div>
     </section>

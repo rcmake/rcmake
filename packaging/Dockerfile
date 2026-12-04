@@ -13,7 +13,7 @@ ARG TARGETARCH
 # The release workflow adds the org.opencontainers.image.version label.
 LABEL org.opencontainers.image.title="wefti" \
       org.opencontainers.image.description="Faster drop-in CMake 4.5.1 replacement in Rust. One image runs cmake, ctest, cpack, ccmake, and wefti-lsp, with Ninja, GCC, and G++ to configure and build C and C++ projects." \
-      org.opencontainers.image.url="https://wefti.github.io/wefti/" \
+      org.opencontainers.image.url="https://wefti.dev/" \
       org.opencontainers.image.source="https://github.com/wefti/wefti" \
       org.opencontainers.image.documentation="https://github.com/wefti/wefti/blob/main/docs/README.md" \
       org.opencontainers.image.licenses="(MIT OR Apache-2.0) AND BSD-3-Clause" \

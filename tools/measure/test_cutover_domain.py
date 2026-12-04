@@ -45,11 +45,12 @@ class CutoverTests(unittest.TestCase):
         references = git(ROOT, "grep", "-zilF", OLD, "--").stdout
         self.copy_files = set(filter(None, (needed + references).split("\0")))
         self.copy_files.update({
-            "Cargo.toml", "flake.nix", "site/assets/social-preview.svg",
+            "Cargo.toml", "README.md", "flake.nix", "site/assets/social-preview.svg",
             "docs/DOMAIN_CUTOVER.md", "docs/launch/v0.4.0-launch-kit.md",
-            "scripts/cutover-domain.py",
+            "scripts/cutover-domain.py", "editors/vscode/package.json",
             "packaging/aur/PKGBUILD", "packaging/nixpkgs/package.nix",
         })
+        self.already_cut_over = (ROOT / "site/CNAME").is_file()
         for name in self.copy_files:
             destination = self.copy / name
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -76,7 +77,8 @@ class CutoverTests(unittest.TestCase):
         )
 
     def test_dry_run_apply_and_repeat_on_the_site(self) -> None:
-        self.assertFalse((self.copy / "site/CNAME").exists())
+        if not self.already_cut_over:
+            self.assertFalse((self.copy / "site/CNAME").exists())
         original_status = git(self.copy, "status", "--short").stdout
         feed_ids = [node.text for node in ET.parse(self.copy / "site/feed.xml").iter("{http://www.w3.org/2005/Atom}id")]
         original_hashes = {name: hashlib.sha256((self.copy / name).read_bytes()).digest() for name in self.copy_files}
@@ -85,7 +87,8 @@ class CutoverTests(unittest.TestCase):
         preview = self.run_cutover("--dry-run", *options)
         self.assertEqual(preview.returncode, 0, preview.stderr)
         self.assertRegex(preview.stdout, r"[1-9]\d* files would change\.")
-        self.assertIn(f"+  <link rel=\"canonical\" href=\"{BASE}\">", preview.stdout)
+        if not self.already_cut_over:
+            self.assertIn(f"+  <link rel=\"canonical\" href=\"{BASE}\">", preview.stdout)
         self.assertEqual(git(self.copy, "status", "--short").stdout, original_status)
         for name, digest in original_hashes.items():
             self.assertEqual(hashlib.sha256((self.copy / name).read_bytes()).digest(), digest, name)
@@ -93,7 +96,8 @@ class CutoverTests(unittest.TestCase):
         applied = self.run_cutover("--apply", *options)
         self.assertEqual(applied.returncode, 0, applied.stderr)
         planned_count = re.search(r"(\d+) files would change", preview.stdout)[1]
-        self.assertGreaterEqual(int(planned_count), 56)
+        if not self.already_cut_over:
+            self.assertGreaterEqual(int(planned_count), 56)
         self.assertIn(f"{planned_count} files changed.", applied.stdout)
         self.assertEqual((self.copy / "site/CNAME").read_text(), PRIMARY + "\n")
         self.assertEqual((self.copy / f"site/{KEY}.txt").read_bytes(), KEY.encode())
@@ -122,7 +126,8 @@ class CutoverTests(unittest.TestCase):
         for name in ("og-card", "social-preview"):
             png = (self.copy / f"site/assets/{name}.png").read_bytes()
             self.assertEqual(png, (self.copy / f"assets/brand/{name}.png").read_bytes())
-            self.assertNotEqual(hashlib.sha256(png).digest(), original_hashes[f"site/assets/{name}.png"])
+            if not self.already_cut_over:
+                self.assertNotEqual(hashlib.sha256(png).digest(), original_hashes[f"site/assets/{name}.png"])
 
         again = self.run_cutover("--dry-run", *options)
         self.assertEqual(again.returncode, 0, again.stderr)
@@ -149,24 +154,27 @@ class CutoverTests(unittest.TestCase):
         invalid = self.work / "google9876543210abcdef.html"
         invalid.write_text("google-site-verification: google0000000000000000.html")
         self.assertNotEqual(self.run_cutover("--apply", "--google-verify", str(invalid)).returncode, 0)
-        self.assertFalse((self.copy / "site/CNAME").exists())
+        if not self.already_cut_over:
+            self.assertFalse((self.copy / "site/CNAME").exists())
         self.assertEqual(git(self.copy, "diff", "--name-only").stdout, "")
 
     def test_google_file_and_conflicting_edit(self) -> None:
         verification = self.work / "google9876543210abcdef.html"
         verification.write_text(f"google-site-verification: {verification.name}\n")
-        readme = self.copy / "README.md"
-        readme.write_text(readme.read_text() + "\nLocal change.\n")
+        target_name = "test-links.txt" if self.already_cut_over else "README.md"
+        target = self.copy / target_name
+        target.write_text(target.read_text() + "\nLocal change.\n")
         result = self.run_cutover("--apply", "--google-verify", str(verification))
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("local changes to README.md", result.stderr)
-        self.assertFalse((self.copy / "site/CNAME").exists())
+        self.assertIn(f"local changes to {target_name}", result.stderr)
+        if not self.already_cut_over:
+            self.assertFalse((self.copy / "site/CNAME").exists())
         self.assertFalse((self.copy / "site" / verification.name).exists())
-        git(self.copy, "add", "README.md")
+        git(self.copy, "add", target_name)
         applied = self.run_cutover("--apply", "--google-verify", str(verification))
         self.assertEqual(applied.returncode, 0, applied.stderr)
         self.assertEqual((self.copy / "site" / verification.name).read_bytes(), verification.read_bytes())
-        self.assertIn("Local change.", readme.read_text())
+        self.assertIn("Local change.", target.read_text())
 
 
 if __name__ == "__main__":

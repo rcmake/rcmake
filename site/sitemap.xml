@@ -1,103 +1,103 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://wefti.github.io/wefti/</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/better-cmake.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/better-cmake.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/cmake-replacement.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/cmake-replacement.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/faster-cmake.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/faster-cmake.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/best-cmake-alternative.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/best-cmake-alternative.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/cmake-vs-wefti.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/cmake-vs-wefti.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/cmake-lsp.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/cmake-lsp.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/cmake-linter-formatter.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/cmake-linter-formatter.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/debug-cmake.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/debug-cmake.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/cmake-ci-cache.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/cmake-ci-cache.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/migrate-from-cmake.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/migrate-from-cmake.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/cmake-vs-meson.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/cmake-vs-meson.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/cmake-vs-bazel.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/cmake-vs-bazel.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/cmake-vs-xmake.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/cmake-vs-xmake.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/cmake-format-alternative.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/cmake-format-alternative.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/cmake-lsp-neocmakelsp-alternative.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/cmake-lsp-neocmakelsp-alternative.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/cmake-github-actions.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/cmake-github-actions.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/python-scikit-build-cmake.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/python-scikit-build-cmake.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/cmake-slow-configure.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/cmake-slow-configure.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/rust-cmake.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/rust-cmake.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/cmake-vs-muon.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/cmake-vs-muon.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/benchmarks.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/benchmarks.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/install.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/install.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/playground.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/playground.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
   <url>
-    <loc>https://wefti.github.io/wefti/dashboard.html</loc>
-    <lastmod>2026-12-03</lastmod>
+    <loc>https://wefti.dev/dashboard.html</loc>
+    <lastmod>2026-12-04</lastmod>
   </url>
 </urlset>

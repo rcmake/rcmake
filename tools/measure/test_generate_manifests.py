@@ -237,7 +237,7 @@ class GenerateManifestsTests(unittest.TestCase):
         formula = self.out_dir / "homebrew" / "wefti.rb"
         text = formula.read_text(encoding="utf-8")
 
-        self.assertIn('homepage "https://wefti.github.io/wefti/"', text)
+        self.assertIn('homepage "https://wefti.dev/"', text)
         self.assertIn('license any_of: ["MIT", "Apache-2.0"]', text)
         self.assertIn('version "0.2.2"', text)
         self.assertIn("wefti-0.2.2-aarch64-apple-darwin.tar.gz", text)
@@ -283,7 +283,7 @@ class GenerateManifestsTests(unittest.TestCase):
         data = json.loads(scoop_path.read_text(encoding="utf-8"))
 
         self.assertEqual(data["version"], SAMPLE_VERSION)
-        self.assertEqual(data["homepage"], "https://wefti.github.io/wefti/")
+        self.assertEqual(data["homepage"], "https://wefti.dev/")
         self.assertEqual(data["license"], "MIT OR Apache-2.0")
         arch64 = data["architecture"]["64bit"]
         self.assertEqual(
@@ -375,7 +375,7 @@ class GenerateManifestsTests(unittest.TestCase):
 
             self.assertEqual(loc_doc["PackageLocale"], "en-US")
             self.assertEqual(loc_doc["License"], "MIT OR Apache-2.0")
-            self.assertEqual(loc_doc["PackageUrl"], "https://wefti.github.io/wefti/")
+            self.assertEqual(loc_doc["PackageUrl"], "https://wefti.dev/")
             self.assertEqual(
                 loc_doc["ReleaseNotesUrl"],
                 "https://github.com/wefti/wefti/releases/tag/v0.2.2",

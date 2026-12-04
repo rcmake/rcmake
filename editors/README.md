@@ -22,13 +22,13 @@ Completion covers three places. Inside `find_package()`, the server lists instal
 On Linux or macOS, run this command. The `--wire-shell` option sets up `PATH` and completions for zsh, and prints the lines to add for bash and fish.
 
 ```sh
-curl -fsSL https://wefti.github.io/wefti/install.sh | bash -s -- --wire-shell
+curl -fsSL https://wefti.dev/install.sh | bash -s -- --wire-shell
 ```
 
 On Windows, run this command in PowerShell.
 
 ```powershell
-& ([scriptblock]::Create((irm https://wefti.github.io/wefti/install.ps1))) -AddToPath -WireShell
+& ([scriptblock]::Create((irm https://wefti.dev/install.ps1))) -AddToPath -WireShell
 ```
 
 Then open a new terminal and run `wefti-lsp --version`. If your editor does not find `wefti-lsp`, use its full path in the settings below. The default path is `~/.local/bin/wefti-lsp`, or `%LOCALAPPDATA%\wefti\bin\wefti-lsp.exe` on Windows.

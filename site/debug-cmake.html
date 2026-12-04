@@ -8,25 +8,25 @@
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0a0b0e" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
-  <link rel="canonical" href="https://wefti.github.io/wefti/debug-cmake.html">
-  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
-  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
-  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
-  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
+  <link rel="canonical" href="https://wefti.dev/debug-cmake.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.dev/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.dev/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.dev/data/facts.json">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.dev/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="article">
   <meta property="og:title" content="How to Debug CMake: Trace Flags, Target Graphs, Build Diffs, and DAP Debugging in Wefti">
   <meta property="og:description" content="Debug CMake with wefti: trace where flags come from, find target cycles, diff build trees, check cache drift, and step through configure in VS Code.">
-  <meta property="og:url" content="https://wefti.github.io/wefti/debug-cmake.html">
-  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta property="og:url" content="https://wefti.dev/debug-cmake.html">
+  <meta property="og:image" content="https://wefti.dev/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="How to Debug CMake: Trace Flags, Target Graphs, Build Diffs, and DAP Debugging in Wefti">
   <meta name="twitter:description" content="Debug CMake with wefti: trace where flags come from, find target cycles, diff build trees, check cache drift, and step through configure in VS Code.">
-  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta name="twitter:image" content="https://wefti.dev/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
@@ -38,16 +38,16 @@
       "@graph": [
         {
           "@type": "TechArticle",
-          "@id": "https://wefti.github.io/wefti/debug-cmake.html#article",
-          "url": "https://wefti.github.io/wefti/debug-cmake.html",
+          "@id": "https://wefti.dev/debug-cmake.html#article",
+          "url": "https://wefti.dev/debug-cmake.html",
           "headline": "How to Debug CMake: Trace Flags, Target Graphs, Build Diffs, and DAP Debugging in Wefti",
           "description": "Debug CMake with wefti: trace where flags come from, find target cycles, diff build trees, check cache drift, and step through configure in VS Code.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-03",
+          "dateModified": "2026-12-04",
           "inLanguage": "en",
           "mainEntityOfPage": {
             "@type": "WebPage",
-            "@id": "https://wefti.github.io/wefti/debug-cmake.html"
+            "@id": "https://wefti.dev/debug-cmake.html"
           },
           "author": {
             "@type": "Organization",
@@ -55,20 +55,20 @@
             "url": "https://github.com/wefti/wefti"
           },
           "publisher": {
-            "@id": "https://wefti.github.io/wefti/#organization"
+            "@id": "https://wefti.dev/#organization"
           },
           "isPartOf": {
-            "@id": "https://wefti.github.io/wefti/#website"
+            "@id": "https://wefti.dev/#website"
           },
           "mentions": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
-          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
+          "image": ["https://wefti.dev/assets/og-card.png", "https://wefti.dev/assets/social-preview.png", "https://wefti.dev/assets/wefti-mark-512.png"],
           "about": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             },
             {
               "@type": "Thing",
@@ -91,12 +91,12 @@
             "@type": "SpeakableSpecification",
             "cssSelector": ["h1", ".direct-answer"]
           },
-          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.4.0"
         },
         {
           "@type": "HowTo",
-          "@id": "https://wefti.github.io/wefti/debug-cmake.html#how-to",
-          "url": "https://wefti.github.io/wefti/debug-cmake.html#how-to",
+          "@id": "https://wefti.dev/debug-cmake.html#how-to",
+          "url": "https://wefti.dev/debug-cmake.html#how-to",
           "name": "How to debug a CMake configure",
           "description": "Use wefti explain, wefti graph, wefti diff-config, and the wefti debugger to find the cause of a wrong flag, a missing package, or a failed configure.",
           "step": [
@@ -104,31 +104,31 @@
               "@type": "HowToStep",
               "name": "Configure in native mode",
               "text": "Run wefti with your usual generator and options. Add --profile to record a flame graph of the configure.",
-              "url": "https://wefti.github.io/wefti/debug-cmake.html#configure-native"
+              "url": "https://wefti.dev/debug-cmake.html#configure-native"
             },
             {
               "@type": "HowToStep",
               "name": "Trace the setting",
               "text": "Run wefti explain on the target with one filter, such as --flag, --define, --include, or --dep. Run wefti explain why-not for a package that find_package() did not find.",
-              "url": "https://wefti.github.io/wefti/debug-cmake.html#trace-setting"
+              "url": "https://wefti.dev/debug-cmake.html#trace-setting"
             },
             {
               "@type": "HowToStep",
               "name": "Check the target graph",
               "text": "Run wefti graph to find cycles and PUBLIC links that could be PRIVATE.",
-              "url": "https://wefti.github.io/wefti/debug-cmake.html#check-graph"
+              "url": "https://wefti.dev/debug-cmake.html#check-graph"
             },
             {
               "@type": "HowToStep",
               "name": "Compare with a known good build",
               "text": "Save a portable snapshot of a good build with wefti diff-config --save. Compare it with the failing build directory.",
-              "url": "https://wefti.github.io/wefti/debug-cmake.html#diff-trees"
+              "url": "https://wefti.dev/debug-cmake.html#diff-trees"
             },
             {
               "@type": "HowToStep",
               "name": "Step through the configure",
               "text": "Start wefti with --debugger and --debugger-pipe, or press F5 in VS Code with a wefti launch configuration. Set breakpoints in CMakeLists.txt.",
-              "url": "https://wefti.github.io/wefti/debug-cmake.html#step-debug"
+              "url": "https://wefti.dev/debug-cmake.html#step-debug"
             }
           ]
         },
@@ -139,19 +139,19 @@
               "@type": "ListItem",
               "position": 1,
               "name": "Overview",
-              "item": "https://wefti.github.io/wefti/"
+              "item": "https://wefti.dev/"
             },
             {
               "@type": "ListItem",
               "position": 2,
               "name": "Debug CMake",
-              "item": "https://wefti.github.io/wefti/debug-cmake.html"
+              "item": "https://wefti.dev/debug-cmake.html"
             }
           ]
         },
         {
           "@type": "FAQPage",
-          "@id": "https://wefti.github.io/wefti/debug-cmake.html#faq",
+          "@id": "https://wefti.dev/debug-cmake.html#faq",
           "mainEntity": [
             {
               "@type": "Question",
@@ -268,7 +268,7 @@
       <p>Each row starts from a common CMake problem. The <code>explain</code>, <code>graph</code>, <code>unused</code>, <code>diff-config</code>, and <code>doctor</code> commands read a configured build directory or evaluate the project in memory. They do not edit your listfiles.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="CMake debugging questions and wefti commands">
       <table class="guide-table">
-        <caption>CMake debugging questions and wefti 0.3.1 commands</caption>
+        <caption>CMake debugging questions and Wefti v0.4.0 commands</caption>
         <thead><tr><th scope="col">Question</th><th scope="col">Command</th><th scope="col">Result</th></tr></thead>
         <tbody>
         <tr><th scope="row">Where does a compiler flag come from?</th><td><code>wefti explain app -B build --flag -O2</code></td><td>Each source of the flag across <code>PRIVATE</code>, <code>PUBLIC</code>, and <code>INTERFACE</code> usage chains</td></tr>
@@ -280,6 +280,7 @@
         <tr><th scope="row">Why do two build trees differ?</th><td><code>wefti diff-config build-main build-pr</code></td><td>Differences in targets, compile and link commands, toolchains, packages, and cache entries</td></tr>
         <tr><th scope="row">Is <code>CMakeCache.txt</code> stale?</th><td><code>wefti doctor -B build</code></td><td>Changed toolchain, prefix path, and compiler inputs since the last successful configure</td></tr>
         <tr><th scope="row">How do I step through <code>CMakeLists.txt</code>?</th><td><code>wefti -S . -B build --debugger --debugger-pipe=/tmp/wefti-dap.sock</code></td><td>A Debug Adapter Protocol server with breakpoints, variables, and stepping</td></tr>
+        <tr><th scope="row">Which tests fail or take the most time?</th><td><code>wefti test build --failed</code><br><code>wefti test build --slow</code></td><td>A rerun of failed tests or a report of test durations</td></tr>
         <tr><th scope="row">Which part of configure is slow?</th><td><code>wefti -S . -B build --profile</code></td><td><code>flamegraph.html</code>, <code>trace.json</code>, and <code>stacks.folded</code></td></tr>
         </tbody>
       </table>
@@ -419,12 +420,32 @@ wefti --debugger --debugger-pipe=/tmp/wefti-dap.sock --debugger-dap-log=dap.log 
       <p>The launch configuration also accepts <code>preset</code>, <code>env</code>, and <code>dapLog</code>. For editor setup, read the <a href="./cmake-lsp.html#debugger">CMake language server guide</a>.</p>
     </section>
 
+    <section class="guide-section" id="editor-inspection">
+      <h2>Inspect CMake values and targets in VS Code</h2>
+      <p>The <code>wefti-lsp</code> v3 language server shows evaluated inlay hints. These inline labels show variable values, effective link visibility, and the CMake policy version range.</p>
+      <p>At a target declaration, select <strong>Explain target</strong> or run <strong>Wefti: Explain Target</strong> (<code>wefti.explain</code>). VS Code opens a read-only target explanation with saved configure data and details from the current evaluation.</p>
+    </section>
+
     <section class="guide-section" id="profile">
       <h2>How do I find which part of CMake configure is slow?</h2>
       <p>Add <code>--profile</code> to a native configure. wefti writes <code>trace.json</code>, <code>stacks.folded</code>, and an interactive <code>flamegraph.html</code> into <code>&lt;build&gt;/wefti-profile</code> and keeps each run in a <code>run-&lt;id&gt;/</code> directory.</p>
       <pre class="guide-code"><code>wefti -S . -B build --profile
 wefti -S . -B build --profile=/tmp/configure-profile</code></pre>
       <p>Open <code>flamegraph.html</code> in a browser to see the slow listfiles and commands. Load <code>trace.json</code> in a trace viewer, or give <code>stacks.folded</code> to other flame graph tools. For ways to make configure faster, read <a href="./faster-cmake.html">how to speed up CMake configure</a>.</p>
+    </section>
+
+    <section class="guide-section" id="test-failures">
+      <h2>Investigate failing or slow tests</h2>
+      <p>Run <code>wefti test</code> from a configured project to see live progress and output from failed tests.</p>
+      <pre class="guide-code"><code>wefti test build --failed
+wefti test build --watch
+wefti test build -R smoke --repeat-until-fail 10 --slow</code></pre>
+      <ul>
+        <li><code>--failed</code> reruns tests from the previous failure log.</li>
+        <li><code>--watch</code> rebuilds and runs tests when source files change.</li>
+        <li><code>--repeat-until-fail 10</code> runs each selected test up to ten times or until it fails.</li>
+        <li><code>--slow</code> lists the slowest tests and shows a histogram of test durations.</li>
+      </ul>
     </section>
 
     <section class="guide-section" id="compile-commands">

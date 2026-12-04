@@ -47,7 +47,7 @@ Wefti is a drop-in replacement for CMake 4.5.1. Start with the README, then pick
 
 ## On the web
 
-- [Website](https://wefti.github.io/wefti/)
-- [Browser playground](https://wefti.github.io/wefti/playground.html)
-- [Compatibility report](https://wefti.github.io/wefti/dashboard.html)
-- Text for AI tools in [llms.txt](https://wefti.github.io/wefti/llms.txt) and [llms-full.txt](https://wefti.github.io/wefti/llms-full.txt). The source is [site/llms.txt](../site/llms.txt).
+- [Website](https://wefti.dev/)
+- [Browser playground](https://wefti.dev/playground.html)
+- [Compatibility report](https://wefti.dev/dashboard.html)
+- Text for AI tools in [llms.txt](https://wefti.dev/llms.txt) and [llms-full.txt](https://wefti.dev/llms-full.txt). The source is [site/llms.txt](../site/llms.txt).

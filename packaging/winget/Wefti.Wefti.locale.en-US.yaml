@@ -9,7 +9,7 @@ Publisher: Wefti Contributors
 PublisherUrl: https://github.com/wefti
 PublisherSupportUrl: https://github.com/wefti/wefti/issues
 PackageName: wefti
-PackageUrl: https://wefti.github.io/wefti/
+PackageUrl: https://wefti.dev/
 License: MIT OR Apache-2.0
 LicenseUrl: https://github.com/wefti/wefti/blob/v0.3.1/LICENSE-MIT
 Copyright: Copyright (c) Wefti Contributors
@@ -40,6 +40,6 @@ Tags:
 ReleaseNotesUrl: https://github.com/wefti/wefti/releases/tag/v0.3.1
 Documentations:
   - DocumentLabel: Documentation
-    DocumentUrl: https://wefti.github.io/wefti/
+    DocumentUrl: https://wefti.dev/
 ManifestType: defaultLocale
 ManifestVersion: 1.9.0

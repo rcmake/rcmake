@@ -4,5 +4,5 @@ contact_links:
     url: https://github.com/wefti/wefti/security/advisories/new
     about: Report security problems through GitHub private vulnerability reporting instead of opening a public issue.
   - name: Try wefti in the browser playground
-    url: https://wefti.github.io/wefti/playground.html
+    url: https://wefti.dev/playground.html
     about: Test a small CMakeLists.txt in the browser without installing wefti before you report a difference.

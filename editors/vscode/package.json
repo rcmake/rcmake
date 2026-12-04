@@ -7,7 +7,7 @@
   "icon": "icon.png",
   "license": "MIT OR Apache-2.0",
   "repository": "https://github.com/wefti/wefti",
-  "homepage": "https://wefti.github.io/wefti/",
+  "homepage": "https://wefti.dev/",
   "bugs": "https://github.com/wefti/wefti/issues",
   "engines": {
     "vscode": "^1.85.0"

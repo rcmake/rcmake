@@ -151,7 +151,7 @@ Yes.
 
 - **Language server.** Run `wefti-lsp` or `wefti lsp`. It gives completion (installed packages in `find_package()`, targets in `target_link_libraries()`, and keys, preset names, and macros in `CMakePresets.json`), go to definition, references, rename, formatting, and all 12 lint rules with quick fixes. Release builds can also configure your project in memory. That adds hover with real values, dims `if()` branches that did not run, and writes `compile_commands.json` for `clangd` after each save. See [Language server](TOOLING.md#language-server).
 - **Editors.** There are extensions for VS Code (also Cursor and Windsurf) and Zed that find `wefti-lsp` on their own, and setup files for Neovim and Helix. The VS Code extension also has a preset picker and configure debugging. The [editor guide](../editors/README.md) also covers Emacs, Sublime Text, and CLion.
-- **Browser playground.** The [playground](https://wefti.github.io/wefti/playground.html) runs Wefti as WebAssembly with no backend server.
+- **Browser playground.** The [playground](https://wefti.dev/playground.html) runs Wefti as WebAssembly with no backend server.
 - **Rust API.** `wefti-api` runs configure and `explain` inside your own program. It also builds for `wasm32-unknown-unknown` and `wasm32-wasip1` with `default-features = false`, with no C dependencies. See [wefti-api](../crates/wefti-api/README.md).
 
 ## How do I use wefti in CI, pre-commit, Python builds, and containers?
@@ -159,7 +159,7 @@ Yes.
 On GitHub Actions, use [`setup-wefti`](../actions/setup-wefti/README.md). It installs a release, adds `cmake`, `ctest`, `cpack`, and `ccmake` aliases, and keeps the Wefti cache between jobs. The action sets `WEFTI_PROBE_CACHE=on`, so even a plain `cmake` call reuses saved compiler checks.
 
 ```yaml
-- uses: wefti/wefti/actions/setup-wefti@v0.3.1
+- uses: wefti/wefti/actions/setup-wefti@v0.4.0
 - run: wefti -S . -B build
 - run: cmake --build build
 ```
@@ -173,11 +173,11 @@ pip install wefti-cmake
 docker run --rm -v "$PWD":/work ghcr.io/wefti/wefti:latest -S . -B build -G Ninja
 ```
 
-All of these arrive with version 0.3.1, so the `v0.3.1` tag works after that release. See [Packaging](../packaging/README.md).
+See the packaging guide for installation and release details. [Packaging](../packaging/README.md)
 
 ## Does wefti use unsafe Rust or copied CMake C++ code, and what is the licence?
 
-Wefti has no copied or translated CMake C++ code. All 41 workspace crates forbid `unsafe` code, with one audited file for Windows process calls, `crates/wefti-winproc/src/ffi.rs` ([ADR-056](ADR.md#adr-056-windows-process-ffi-for-direct-build-instrumentation-wefti-winproc)). Some outside Rust crates such as `rustix` and `memchr` use `unsafe` internally, and the native binary links zstd 1.5.7 and liblzma 5.8 statically.
+Wefti has no copied or translated CMake C++ code. All 43 workspace crates forbid `unsafe` code, with one audited file for Windows process calls, `crates/wefti-winproc/src/ffi.rs` ([ADR-056](ADR.md#adr-056-windows-process-ffi-for-direct-build-instrumentation-wefti-winproc)). Some outside Rust crates such as `rustix` and `memchr` use `unsafe` internally, and the native binary links zstd 1.5.7 and liblzma 5.8 statically.
 
 The Rust and Python code in `crates/` and `tools/` is licensed `MIT OR Apache-2.0`. The bundled CMake 4.5.1 `Modules/`, `Templates/`, `Help/`, and five derived tables stay under `BSD-3-Clause` with their copyright notices. See [Prior art](PRIOR_ART.md) and [Third-party notices](../THIRD_PARTY_NOTICES.md).
 
@@ -186,13 +186,13 @@ The Rust and Python code in `crates/` and `tools/` is licensed `MIT OR Apache-2.
 On Linux or macOS, this installs Wefti into `~/.local`.
 
 ```sh
-curl -fsSL https://wefti.github.io/wefti/install.sh | bash
+curl -fsSL https://wefti.dev/install.sh | bash
 ```
 
 On Windows, run this in PowerShell 5.1 or newer.
 
 ```powershell
-irm https://wefti.github.io/wefti/install.ps1 | iex
+irm https://wefti.dev/install.ps1 | iex
 ```
 
 The installer adds `wefti`, `wefti-lsp`, `wefti-verify`, the CMake data in `share/cmake-4.5`, and shell completions. On Windows it also adds `wefti-shim.exe`. On Linux and macOS it also adds the `wefti(1)` and `ccmake(1)` manual pages.
@@ -252,4 +252,4 @@ wefti verify --oracle /path/to/cmake-4.5.1 -- -S . -G Ninja
 
 It compares the configure status, File API codemodel, `CMakeCache.txt`, `compile_commands.json`, and the Ninja dry run. You can also compare two existing build trees with `wefti diff-config`, turn off Wefti extras with `WEFTI_ORACLE_MODE=1`, or check cached probes with `WEFTI_PROBE_CACHE=verify`.
 
-If you find a difference, send it with the [parity bug form](https://github.com/wefti/wefti/issues/new?template=bug_report.yml). The [compatibility report](https://wefti.github.io/wefti/dashboard.html) shows what is already tracked.
+If you find a difference, send it with the [parity bug form](https://github.com/wefti/wefti/issues/new?template=bug_report.yml). The [compatibility report](https://wefti.dev/dashboard.html) shows what is already tracked.

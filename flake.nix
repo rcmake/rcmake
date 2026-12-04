@@ -102,7 +102,7 @@
 
             meta = {
               description = "Native Rust drop-in replacement for CMake 4.5.1";
-              homepage = "https://github.com/wefti/wefti";
+              homepage = "https://wefti.dev/";
               # The Rust engine is MIT OR Apache-2.0. The bundled modules are BSD-3-Clause.
               license = with lib.licenses; [
                 mit

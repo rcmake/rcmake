@@ -4,29 +4,29 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Wefti vs CMake 4.5.1 Benchmarks: Configure, Tool, and Large C++ Project Speedups</title>
-  <meta name="description" content="All 40 Wefti v0.3.1 benchmark results against CMake 4.5.1, with configure time, memory use, and a separate benchmark of peer build tools.">
+  <meta name="description" content="Wefti v0.4.0 was faster than CMake 4.5.1 in 37 of 40 matched workloads. See configure times, memory use, and results for peer build tools.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0a0b0e" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
-  <link rel="canonical" href="https://wefti.github.io/wefti/benchmarks.html">
-  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
-  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
-  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
-  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
+  <link rel="canonical" href="https://wefti.dev/benchmarks.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.dev/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.dev/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.dev/data/facts.json">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.dev/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Wefti vs CMake 4.5.1 Benchmarks: Configure, Tool, and Large C++ Project Speedups">
-  <meta property="og:description" content="All 40 Wefti v0.3.1 benchmark results against CMake 4.5.1, with configure time, memory use, and a separate benchmark of peer build tools.">
-  <meta property="og:url" content="https://wefti.github.io/wefti/benchmarks.html">
-  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta property="og:description" content="Wefti v0.4.0 was faster than CMake 4.5.1 in 37 of 40 matched workloads. See configure times, memory use, and results for peer build tools.">
+  <meta property="og:url" content="https://wefti.dev/benchmarks.html">
+  <meta property="og:image" content="https://wefti.dev/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Wefti vs CMake 4.5.1 Benchmarks: Configure, Tool, and Large C++ Project Speedups">
-  <meta name="twitter:description" content="All 40 Wefti v0.3.1 benchmark results against CMake 4.5.1, with configure time, memory use, and a separate benchmark of peer build tools.">
-  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta name="twitter:description" content="Wefti v0.4.0 was faster than CMake 4.5.1 in 37 of 40 matched workloads. See configure times, memory use, and results for peer build tools.">
+  <meta name="twitter:image" content="https://wefti.dev/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
@@ -38,32 +38,32 @@
       "@graph": [
         {
           "@type": "TechArticle",
-          "@id": "https://wefti.github.io/wefti/benchmarks.html#article",
-          "url": "https://wefti.github.io/wefti/benchmarks.html",
+          "@id": "https://wefti.dev/benchmarks.html#article",
+          "url": "https://wefti.dev/benchmarks.html",
           "headline": "Wefti vs CMake 4.5.1 Benchmarks: Configure, Tool, and Large C++ Project Speedups",
-          "description": "All 40 Wefti v0.3.1 benchmark results against CMake 4.5.1, with configure time, memory use, and a separate benchmark of peer build tools.",
+          "description": "Wefti v0.4.0 was faster than CMake 4.5.1 in 37 of 40 matched workloads. See configure times, memory use, and results for peer build tools.",
           "datePublished": "2026-11-29",
-          "dateModified": "2026-12-03",
+          "dateModified": "2026-12-04",
           "inLanguage": "en",
           "mainEntityOfPage": {
             "@type": "WebPage",
-            "@id": "https://wefti.github.io/wefti/benchmarks.html"
+            "@id": "https://wefti.dev/benchmarks.html"
           },
           "author": {
             "@type": "Organization",
             "name": "Wefti",
             "url": "https://github.com/wefti/wefti"
           },
-          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
+          "image": ["https://wefti.dev/assets/og-card.png", "https://wefti.dev/assets/social-preview.png", "https://wefti.dev/assets/wefti-mark-512.png"],
           "publisher": {
-            "@id": "https://wefti.github.io/wefti/#organization"
+            "@id": "https://wefti.dev/#organization"
           },
           "isPartOf": {
-            "@id": "https://wefti.github.io/wefti/#website"
+            "@id": "https://wefti.dev/#website"
           },
           "mentions": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
           "speakable": {
@@ -72,10 +72,14 @@
           },
           "about": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
-          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
+          "isBasedOn": {
+            "@type": "SoftwareSourceCode",
+            "codeRepository": "https://github.com/wefti/wefti/tree/a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c"
+          },
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.4.0"
         },
         {
           "@type": "BreadcrumbList",
@@ -84,32 +88,33 @@
               "@type": "ListItem",
               "position": 1,
               "name": "Overview",
-              "item": "https://wefti.github.io/wefti/"
+              "item": "https://wefti.dev/"
             },
             {
               "@type": "ListItem",
               "position": 2,
               "name": "Benchmarks",
-              "item": "https://wefti.github.io/wefti/benchmarks.html"
+              "item": "https://wefti.dev/benchmarks.html"
             }
           ]
         },
         {
           "@type": "Dataset",
-          "@id": "https://wefti.github.io/wefti/benchmarks.html#dataset-v0.3.1",
-          "name": "Wefti v0.3.1 benchmarks against CMake 4.5.1",
+          "@id": "https://wefti.dev/benchmarks.html#dataset-v0.4.0",
+          "name": "Wefti v0.4.0 benchmarks against CMake 4.5.1",
           "description": "Median wall time, speedup, and peak resident memory for 40 matched configure, script, and command workloads on Apple M1. The peer benchmark uses generated Ninja projects with 100 and 500 targets. It reports Wefti, CMake, Meson, Muon, XMake, and Premake5. The harness supports GN, which was unavailable on the test machine.",
-          "url": "https://wefti.github.io/wefti/benchmarks.html",
-          "datePublished": "2026-12-02",
-          "version": "0.3.1",
+          "url": "https://wefti.dev/benchmarks.html",
+          "datePublished": "2026-12-04",
+          "dateModified": "2026-12-04",
+          "version": "0.4.0",
           "keywords": ["CMake 4.5.1", "Wefti", "configure time", "build system benchmark", "Ninja", "Meson", "Muon", "Xmake", "Premake5", "GN"],
           "measurementTechnique": "Median wall time in milliseconds and peak resident memory in MiB on Apple M1 with 16 GiB of memory. Large C++ projects used three runs per tool and scenario. Both tools read the same CMake input for the 40 matched workloads. The separate peer tests generated Ninja build files for 100 and 500 targets.",
           "variableMeasured": ["Median wall time in milliseconds", "Speedup against CMake 4.5.1", "Peak resident memory in MiB", "Peer build tool install size in MiB"],
           "isBasedOn": [
-            "https://github.com/wefti/wefti/blob/91a623cf29b4efc2ab3e24c521801ebfbcc01fbe/tools/measure/bench_eval.py",
-            "https://github.com/wefti/wefti/blob/91a623cf29b4efc2ab3e24c521801ebfbcc01fbe/tools/measure/bench_configure.py",
-            "https://github.com/wefti/wefti/blob/91a623cf29b4efc2ab3e24c521801ebfbcc01fbe/tools/measure/bench_giants.py",
-            "https://github.com/wefti/wefti/blob/91a623cf29b4efc2ab3e24c521801ebfbcc01fbe/tools/measure/bench_alternatives.py"
+            "https://github.com/wefti/wefti/blob/a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c/tools/measure/bench_eval.py",
+            "https://github.com/wefti/wefti/blob/a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c/tools/measure/bench_configure.py",
+            "https://github.com/wefti/wefti/blob/a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c/tools/measure/bench_giants.py",
+            "https://github.com/wefti/wefti/blob/a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c/tools/measure/bench_alternatives.py"
           ],
           "license": ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"],
           "isAccessibleForFree": true,
@@ -122,27 +127,28 @@
             {
               "@type": "DataDownload",
               "encodingFormat": "application/json",
-              "contentUrl": "https://raw.githubusercontent.com/wefti/wefti/e8e5cde7a8f42203e639755c95abba5e088089df/site/data/benchmarks-0.3.1.json"
+              "contentUrl": "https://raw.githubusercontent.com/wefti/wefti/a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c/site/data/latest.json"
             },
             {
               "@type": "DataDownload",
               "encodingFormat": "application/json",
-              "contentUrl": "https://raw.githubusercontent.com/wefti/wefti/e8e5cde7a8f42203e639755c95abba5e088089df/site/data/latest.json"
+              "contentUrl": "https://raw.githubusercontent.com/wefti/wefti/a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c/site/data/benchmarks-0.4.0.json"
             }
           ],
-          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1",
-          "identifier": "91a623cf29b4efc2ab3e24c521801ebfbcc01fbe"
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.4.0",
+          "identifier": "a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c"
         },
         {
           "@type": "FAQPage",
-          "@id": "https://wefti.github.io/wefti/benchmarks.html#faq",
+          "@id": "https://wefti.dev/benchmarks.html#faq",
+          "dateModified": "2026-12-04",
           "mainEntity": [
             {
               "@type": "Question",
               "name": "Is Wefti faster than CMake 4.5.1?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Faster in 39 of 40 measured workloads and tied on Protobuf cold (1,638 ms vs 1,644 ms), spanning 1.00x to 139.07x on an Apple M1 with 16 GiB of memory. Your result depends on the project and toolchain."
+                "text": "Wefti was faster in 37 of 40 matched workloads. Speedups ranged from 0.97x to 138.17x. Wefti took 0.9% longer on the 100-target cold configure (0.99x). It took 3.0% longer on the nlohmann/json cold configure (0.97x) and 1.4% longer on the Protobuf cold configure (0.99x)."
               }
             },
             {
@@ -150,7 +156,7 @@
               "name": "How fast is Wefti on LLVM, OpenCV, Qt, DuckDB, and Protobuf?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "The values for each project are the cold, warm probe cache, and leaf edit speedups, in that order. LLVM measured 1.67x, 2.34x, and 1.95x. OpenCV measured 1.81x, 4.11x, and 1.03x. Qt Base measured 1.56x, 1.82x, and 2.32x. DuckDB measured 1.45x, 2.82x, and 5.52x. Protobuf measured 1.00x, 2.45x, and 1.36x."
+                "text": "Each set of speedups gives the cold configure, warm probe cache, and leaf edit results in that order. LLVM measured 1.20x, 1.69x, and 1.90x. OpenCV measured 1.74x, 3.85x, and 1.13x. Qt Base measured 1.24x, 1.58x, and 2.47x. DuckDB measured 1.52x, 2.37x, and 5.44x. Protobuf measured 0.99x, 2.17x, and 1.95x."
               }
             },
             {
@@ -158,23 +164,23 @@
               "name": "How does Wefti memory usage compare to CMake?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Wefti used less peak memory in 25 of the 40 workloads, the same in 2, and more in 13. The cold 500-target test used 143.30 MiB with Wefti and 115.50 MiB with CMake."
+                "text": "Wefti used less peak memory in 28 of 40 matched workloads and more in 11. Peak memory was the same in one workload. The matched 500-target cold configure used 146.20 MiB with Wefti and 112.80 MiB with CMake."
               }
             },
             {
               "@type": "Question",
-              "name": "Why is the 500-target repeat configure 139.07x faster?",
+              "name": "Why was the 500-target repeat configure faster with Wefti?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "On an unchanged build tree, Wefti skips listfile evaluation and Ninja generation. The repeat configure took 22.9 ms with Wefti and 3,190.3 ms with CMake."
+                "text": "On an unchanged build tree, Wefti skips listfile evaluation and Ninja generation. The repeat configure took 17.20 ms with Wefti and 2,376.55 ms with CMake."
               }
             },
             {
               "@type": "Question",
-              "name": "How do I reproduce the v0.3.1 benchmarks locally?",
+              "name": "How do I reproduce the v0.4.0 benchmarks locally?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Check out commit 91a623cf29b4, run source env/env.sh and scripts/stage.sh, then run scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants. The Methodology section lists the toolchain setup."
+                "text": "Check out commit a9c2289f20dd, run source env/env.sh and scripts/stage.sh, then run scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants. The Methodology section lists the toolchain setup."
               }
             }
           ]
@@ -298,45 +304,46 @@
     <header class="guide-head">
       <h1>Wefti and CMake 4.5.1 benchmark results</h1>
       <div class="stat-row" data-reveal>
-        <figure class="big-stat"><svg class="i stat-icon" aria-hidden="true"><use href="#i-bolt"/></svg><div class="big-num">39 / 40</div><figcaption class="big-cap">Workloads faster (Protobuf cold tied)</figcaption></figure>
-        <figure class="big-stat"><svg class="i stat-icon" aria-hidden="true"><use href="#i-target"/></svg><div class="big-num">2.61x</div><figcaption class="big-cap">Large projects, warm cache</figcaption></figure>
-        <figure class="big-stat"><svg class="i stat-icon" aria-hidden="true"><use href="#i-skip"/></svg><div class="big-num">139.07x</div><figcaption class="big-cap">Repeat configure</figcaption></figure>
+        <figure class="big-stat"><svg class="i stat-icon" aria-hidden="true"><use href="#i-bolt"/></svg><div class="big-num">37 / 40</div><figcaption class="big-cap">Matched workloads faster</figcaption></figure>
+        <figure class="big-stat"><svg class="i stat-icon" aria-hidden="true"><use href="#i-target"/></svg><div class="big-num">2.21x</div><figcaption class="big-cap">Large projects, warm probe cache</figcaption></figure>
+        <figure class="big-stat"><svg class="i stat-icon" aria-hidden="true"><use href="#i-skip"/></svg><div class="big-num">138.17x</div><figcaption class="big-cap">500-target repeat configure</figcaption></figure>
       </div>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>On an Apple M1, the native <code>wefti</code> command in v0.3.1 configured five large C++ projects 1.47x as fast as CMake 4.5.1 on cold runs. The geometric mean was 2.61x with a warm probe cache and 2.04x after a leaf edit.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Wefti v0.4.0 was faster than CMake 4.5.1 in 37 of 40 matched workloads on an Apple M1. Across five large C++ projects, the geometric mean speedup was 1.31x on cold runs, 2.21x with a warm probe cache, and 2.24x after a leaf edit.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
     </noscript>
     <section class="guide-section" id="configure-summary">
       <h2>Configure time on Apple M1</h2>
-      <p>Each large-project result uses three runs per tool and scenario. Protobuf cold configure was close at 1,638.26 ms for Wefti and 1,644.21 ms for CMake. The tests measure configure time and other tool operations. Compile and link time are outside their scope.</p>
-      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Synthetic configure on Apple M1 with Wefti v0.3.1">
+      <p>DuckDB had the largest leaf edit speedup at 5.44x. For LLVM, the speedup was 1.20x on a cold run, 1.69x with a warm probe cache, and 1.90x after a leaf edit. The <code>-P string-json</code> workload had a 2.42x speedup.</p>
+      <p>The 500-target repeat configure took 17.20 ms with Wefti and 2,376.55 ms with CMake (138.17x). This test reused the same build tree. The warm probe-cache run below uses a fresh build tree.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Synthetic configure on Apple M1 with Wefti v0.4.0">
       <table class="guide-table" id="synthetic-configure">
-        <caption>Synthetic configure on Apple M1 with Wefti v0.3.1</caption>
+        <caption>Synthetic configure on Apple M1 with Wefti v0.4.0</caption>
         <thead><tr><th scope="col">Scenario</th><th scope="col">Wefti median (ms)</th><th scope="col">CMake 4.5.1 median (ms)</th><th scope="col">CMake time / Wefti time</th></tr></thead>
         <tbody>
-        <tr><th scope="row">Cold</th><td>3,694.5</td><td>4,541.8</td><td>1.23x</td></tr>
-        <tr><th scope="row">New build tree with a warm probe cache</th><td>511.5</td><td>4,344.5</td><td>8.49x</td></tr>
-        <tr><th scope="row">Leaf edit</th><td>71.4</td><td>167.4</td><td>2.35x</td></tr>
+        <tr><th scope="row">Cold</th><td>2,896.7</td><td>3,539.6</td><td>1.22x</td></tr>
+        <tr><th scope="row">New build tree with a warm probe cache</th><td>468.3</td><td>3,417.6</td><td>7.30x</td></tr>
+        <tr><th scope="row">Leaf edit</th><td>58.3</td><td>136.1</td><td>2.34x</td></tr>
         </tbody>
       </table>
       </div>
-      <p>Get the <a href="https://raw.githubusercontent.com/wefti/wefti/e8e5cde7a8f42203e639755c95abba5e088089df/site/data/benchmarks-0.3.1.json">frozen timing data</a> and the <a href="#raw">complete static results</a>. Use the <a href="./faster-cmake.html">configure measurement procedure</a> on your project. See the <a href="./dashboard.html">compatibility report</a> for output comparisons.</p>
+      <p>Get the <a href="./data/benchmarks-0.4.0.json">frozen evaluation and configure data</a> and the <a href="#raw">complete matched results</a>. Use the <a href="./faster-cmake.html">configure measurement procedure</a> on your project. See the <a href="./dashboard.html">compatibility report</a> for output comparisons.</p>
     </section>
 
     <section class="guide-section chart-section" id="giants" data-chart-section data-reveal hidden>
       <h2>Five large C++ projects</h2>
-      <div class="chart" data-chart="giants" data-test="bench-giants-chart"></div>
+      <div class="chart" data-frozen-chart="giants" data-test="bench-giants-chart"></div>
     </section>
 
     <section class="guide-section chart-section" id="charts" data-chart-section data-reveal hidden>
       <h2>Every workload</h2>
-      <div class="chart" data-chart="workloads" data-test="bench-workloads-chart"></div>
+      <div class="chart" data-frozen-chart="workloads" data-test="bench-workloads-chart"></div>
     </section>
 
     <section class="guide-section chart-section" id="peers" data-chart-section data-reveal hidden>
       <h2 data-peer-title>Wefti and other build tools</h2>
-      <div class="chart" data-chart="peers" data-test="bench-peers-chart"></div>
+      <div class="chart" data-frozen-chart="peers" data-test="bench-peers-chart"></div>
     </section>
 
     <details class="guide-section method raw-data" id="raw" open>
@@ -345,114 +352,145 @@
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Evaluation and tools (bench-eval)">
       <table class="guide-table" id="bench-eval">
         <caption>Evaluation and tools (bench-eval)</caption>
-        <thead><tr><th scope="col">Workload</th><th scope="col">wefti (ms)</th><th scope="col">CMake 4.5.1 (ms)</th><th scope="col">Speedup</th><th scope="col">wefti peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th></tr></thead>
+        <thead><tr><th scope="col">Workload</th><th scope="col">Wefti median (ms)</th><th scope="col">CMake 4.5.1 median (ms)</th><th scope="col">Speedup</th><th scope="col">Wefti peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th></tr></thead>
         <tbody>
-        <tr><th scope="row">-P var-expansion</th><td>30.52</td><td>52.74</td><td>1.73x</td><td>5.00</td><td>11.20</td></tr>
-        <tr><th scope="row">-P lists</th><td>26.13</td><td>85.06</td><td>3.26x</td><td>6.30</td><td>12.50</td></tr>
-        <tr><th scope="row">-P foreach-while</th><td>36.28</td><td>74.20</td><td>2.05x</td><td>5.10</td><td>11.70</td></tr>
-        <tr><th scope="row">-P regex</th><td>19.05</td><td>50.04</td><td>2.63x</td><td>5.80</td><td>11.20</td></tr>
-        <tr><th scope="row">-P string-json</th><td>131.87</td><td>268.86</td><td>2.04x</td><td>6.00</td><td>12.10</td></tr>
-        <tr><th scope="row">-P math</th><td>48.32</td><td>142.49</td><td>2.95x</td><td>5.10</td><td>11.50</td></tr>
-        <tr><th scope="row">-P function-calls</th><td>40.40</td><td>86.68</td><td>2.15x</td><td>5.30</td><td>11.00</td></tr>
-        <tr><th scope="row">-E tar cf (tar)</th><td>74.27</td><td>906.31</td><td>12.20x</td><td>15.20</td><td>10.00</td></tr>
-        <tr><th scope="row">-E tar czf (tgz)</th><td>99.85</td><td>1015.62</td><td>10.17x</td><td>5.50</td><td>10.30</td></tr>
-        <tr><th scope="row">-E tar xf (tar)</th><td>184.86</td><td>315.84</td><td>1.71x</td><td>9.70</td><td>10.00</td></tr>
-        <tr><th scope="row">-E tar xf (tgz)</th><td>199.06</td><td>289.03</td><td>1.45x</td><td>8.90</td><td>10.10</td></tr>
-        <tr><th scope="row">-E sha256sum (64 MiB)</th><td>46.97</td><td>266.62</td><td>5.68x</td><td>3.80</td><td>9.30</td></tr>
-        <tr><th scope="row">-E copy_directory</th><td>363.51</td><td>457.06</td><td>1.26x</td><td>4.00</td><td>9.40</td></tr>
-        <tr><th scope="row">configure 100 targets (cold)</th><td>682.92</td><td>738.42</td><td>1.08x</td><td>35.80</td><td>35.70</td></tr>
-        <tr><th scope="row">configure 100 targets (warm)</th><td>32.91</td><td>344.97</td><td>10.48x</td><td>9.20</td><td>22.90</td></tr>
-        <tr><th scope="row">configure 500 targets (cold)</th><td>1842.54</td><td>3800.11</td><td>2.06x</td><td>143.30</td><td>115.50</td></tr>
-        <tr><th scope="row">configure 500 targets (warm)</th><td>22.94</td><td>3190.33</td><td>139.07x</td><td>9.30</td><td>114.10</td></tr>
-        <tr><th scope="row">corpus zlib 1.3.1 (cold)</th><td>1188.71</td><td>1598.05</td><td>1.34x</td><td>43.30</td><td>35.80</td></tr>
-        <tr><th scope="row">corpus fmt 11.2.0 (cold)</th><td>988.40</td><td>1021.28</td><td>1.03x</td><td>38.00</td><td>37.90</td></tr>
-        <tr><th scope="row">corpus nlohmann/json 3.12.0 (cold)</th><td>642.25</td><td>859.64</td><td>1.34x</td><td>37.90</td><td>37.90</td></tr>
+        <tr><th scope="row">-P var-expansion</th><td>27.33</td><td>43.59</td><td>1.59x</td><td>5.60</td><td>11.10</td></tr>
+        <tr><th scope="row">-P lists</th><td>22.61</td><td>75.92</td><td>3.36x</td><td>6.70</td><td>12.40</td></tr>
+        <tr><th scope="row">-P foreach-while</th><td>29.76</td><td>64.32</td><td>2.16x</td><td>5.60</td><td>11.70</td></tr>
+        <tr><th scope="row">-P regex</th><td>16.87</td><td>43.77</td><td>2.59x</td><td>6.40</td><td>11.20</td></tr>
+        <tr><th scope="row">-P string-json</th><td>100.29</td><td>242.76</td><td>2.42x</td><td>6.70</td><td>12.10</td></tr>
+        <tr><th scope="row">-P math</th><td>31.68</td><td>106.30</td><td>3.36x</td><td>5.70</td><td>11.40</td></tr>
+        <tr><th scope="row">-P function-calls</th><td>35.75</td><td>76.20</td><td>2.13x</td><td>5.90</td><td>11.00</td></tr>
+        <tr><th scope="row">-E tar cf (tar)</th><td>64.67</td><td>814.55</td><td>12.60x</td><td>15.30</td><td>9.90</td></tr>
+        <tr><th scope="row">-E tar czf (tgz)</th><td>82.51</td><td>826.05</td><td>10.01x</td><td>5.60</td><td>10.20</td></tr>
+        <tr><th scope="row">-E tar xf (tar)</th><td>131.40</td><td>220.09</td><td>1.67x</td><td>8.80</td><td>9.90</td></tr>
+        <tr><th scope="row">-E tar xf (tgz)</th><td>135.28</td><td>209.95</td><td>1.55x</td><td>9.00</td><td>10.10</td></tr>
+        <tr><th scope="row">-E sha256sum (64 MiB)</th><td>41.88</td><td>220.63</td><td>5.27x</td><td>3.80</td><td>9.30</td></tr>
+        <tr><th scope="row">-E copy_directory</th><td>252.28</td><td>357.60</td><td>1.42x</td><td>4.10</td><td>9.30</td></tr>
+        <tr><th scope="row">configure 100 targets (cold)</th><td>449.38</td><td>445.23</td><td>0.99x</td><td>36.00</td><td>35.90</td></tr>
+        <tr><th scope="row">configure 100 targets (warm)</th><td>13.99</td><td>159.11</td><td>11.37x</td><td>10.30</td><td>22.60</td></tr>
+        <tr><th scope="row">configure 500 targets (cold)</th><td>1865.90</td><td>2676.51</td><td>1.43x</td><td>146.20</td><td>112.80</td></tr>
+        <tr><th scope="row">configure 500 targets (warm)</th><td>17.20</td><td>2376.55</td><td>138.17x</td><td>10.50</td><td>113.30</td></tr>
+        <tr><th scope="row">corpus zlib 1.3.1 (cold)</th><td>746.25</td><td>1011.60</td><td>1.36x</td><td>41.50</td><td>35.90</td></tr>
+        <tr><th scope="row">corpus fmt 11.2.0 (cold)</th><td>744.43</td><td>804.49</td><td>1.08x</td><td>38.00</td><td>37.90</td></tr>
+        <tr><th scope="row">corpus nlohmann/json 3.12.0 (cold)</th><td>448.22</td><td>435.27</td><td>0.97x</td><td>37.80</td><td>37.90</td></tr>
         </tbody>
       </table>
-    </div>
+      </div>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Evaluation speedups by category">
+      <table class="guide-table" id="bench-eval-categories">
+        <caption>Evaluation speedups by category</caption>
+        <thead><tr><th scope="col">Category</th><th scope="col">Workloads</th><th scope="col">Geometric mean speedup</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">script</th><td>7</td><td>2.44x</td></tr>
+        <tr><th scope="row">tool</th><td>6</td><td>3.67x</td></tr>
+        <tr><th scope="row">project</th><td>4</td><td>6.87x</td></tr>
+        <tr><th scope="row">corpus</th><td>3</td><td>1.12x</td></tr>
+        </tbody>
+      </table>
+      </div>
       <h3>Probe cache and configure replay</h3>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Configure scenarios (bench-configure)">
       <table class="guide-table" id="bench-configure">
         <caption>Configure scenarios (bench-configure)</caption>
-        <thead><tr><th scope="col">Workload</th><th scope="col">wefti (ms)</th><th scope="col">CMake 4.5.1 (ms)</th><th scope="col">Speedup</th><th scope="col">wefti peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th></tr></thead>
+        <thead><tr><th scope="col">Workload</th><th scope="col">Wefti median (ms)</th><th scope="col">CMake 4.5.1 median (ms)</th><th scope="col">Speedup</th><th scope="col">Wefti peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th></tr></thead>
         <tbody>
-        <tr><th scope="row">synthetic (cold configure)</th><td>3694.53</td><td>4541.78</td><td>1.23x</td><td>35.88</td><td>35.97</td></tr>
-        <tr><th scope="row">synthetic (warm probe-cache configure)</th><td>511.47</td><td>4344.48</td><td>8.49x</td><td>35.80</td><td>36.11</td></tr>
-        <tr><th scope="row">synthetic (incremental-leaf)</th><td>71.38</td><td>167.44</td><td>2.35x</td><td>25.56</td><td>21.23</td></tr>
-        <tr><th scope="row">Local FetchContent (cold FetchContent configure)</th><td>355.06</td><td>433.60</td><td>1.22x</td><td>27.05</td><td>27.05</td></tr>
-        <tr><th scope="row">Local FetchContent (warm-fetch)</th><td>178.79</td><td>302.21</td><td>1.69x</td><td>18.72</td><td>15.75</td></tr>
+        <tr><th scope="row">synthetic (cold configure)</th><td>2896.72</td><td>3539.58</td><td>1.22x</td><td>36.86</td><td>36.23</td></tr>
+        <tr><th scope="row">synthetic (warm probe-cache configure)</th><td>468.31</td><td>3417.55</td><td>7.30x</td><td>35.84</td><td>36.09</td></tr>
+        <tr><th scope="row">synthetic (incremental-leaf)</th><td>58.26</td><td>136.05</td><td>2.34x</td><td>21.09</td><td>21.11</td></tr>
+        <tr><th scope="row">Local FetchContent (cold FetchContent configure)</th><td>294.55</td><td>353.17</td><td>1.20x</td><td>27.05</td><td>27.05</td></tr>
+        <tr><th scope="row">Local FetchContent (warm-fetch)</th><td>148.50</td><td>254.95</td><td>1.72x</td><td>19.27</td><td>15.73</td></tr>
         </tbody>
       </table>
-    </div>
+      </div>
       <h3>Large C++ projects</h3>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Large project configure runs (bench-giants)">
       <table class="guide-table" id="bench-giants">
         <caption>Large project configure runs (bench-giants)</caption>
-        <thead><tr><th scope="col">Workload</th><th scope="col">wefti (ms)</th><th scope="col">CMake 4.5.1 (ms)</th><th scope="col">Speedup</th><th scope="col">wefti peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th></tr></thead>
+        <thead><tr><th scope="col">Workload</th><th scope="col">Wefti median (ms)</th><th scope="col">CMake 4.5.1 median (ms)</th><th scope="col">Speedup</th><th scope="col">Wefti peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th></tr></thead>
         <tbody>
-        <tr><th scope="row">DuckDB v1.3.2 (Cold)</th><td>3045.05</td><td>4428.31</td><td>1.45x</td><td>62.09</td><td>66.81</td></tr>
-        <tr><th scope="row">DuckDB v1.3.2 (Warm probe cache)</th><td>1710.41</td><td>4815.10</td><td>2.82x</td><td>57.31</td><td>66.95</td></tr>
-        <tr><th scope="row">DuckDB v1.3.2 (Leaf edit)</th><td>557.86</td><td>3081.38</td><td>5.52x</td><td>52.08</td><td>62.45</td></tr>
-        <tr><th scope="row">OpenCV 4.12.0 (Cold)</th><td>21497.14</td><td>38990.87</td><td>1.81x</td><td>180.06</td><td>179.98</td></tr>
-        <tr><th scope="row">OpenCV 4.12.0 (Warm probe cache)</th><td>8532.20</td><td>35075.11</td><td>4.11x</td><td>180.61</td><td>179.86</td></tr>
-        <tr><th scope="row">OpenCV 4.12.0 (Leaf edit)</th><td>2203.54</td><td>2274.62</td><td>1.03x</td><td>180.06</td><td>179.45</td></tr>
-        <tr><th scope="row">Protobuf v36.2 (Cold)</th><td>1638.26</td><td>1644.21</td><td>1.00x</td><td>53.09</td><td>43.73</td></tr>
-        <tr><th scope="row">Protobuf v36.2 (Warm probe cache)</th><td>679.98</td><td>1664.58</td><td>2.45x</td><td>49.33</td><td>43.77</td></tr>
-        <tr><th scope="row">Protobuf v36.2 (Leaf edit)</th><td>203.43</td><td>276.31</td><td>1.36x</td><td>37.73</td><td>23.47</td></tr>
-        <tr><th scope="row">Qt Base v6.8.3 (Cold)</th><td>29153.75</td><td>45489.12</td><td>1.56x</td><td>230.92</td><td>234.42</td></tr>
-        <tr><th scope="row">Qt Base v6.8.3 (Warm probe cache)</th><td>17169.65</td><td>31202.14</td><td>1.82x</td><td>224.73</td><td>237.72</td></tr>
-        <tr><th scope="row">Qt Base v6.8.3 (Leaf edit)</th><td>5300.71</td><td>12280.60</td><td>2.32x</td><td>212.19</td><td>227.55</td></tr>
-        <tr><th scope="row">LLVM llvmorg-20.1.8 (Cold)</th><td>20257.50</td><td>33833.18</td><td>1.67x</td><td>337.02</td><td>390.20</td></tr>
-        <tr><th scope="row">LLVM llvmorg-20.1.8 (Warm probe cache)</th><td>14352.95</td><td>33558.98</td><td>2.34x</td><td>327.55</td><td>390.38</td></tr>
-        <tr><th scope="row">LLVM llvmorg-20.1.8 (Leaf edit)</th><td>4227.28</td><td>8224.56</td><td>1.95x</td><td>318.22</td><td>383.61</td></tr>
+        <tr><th scope="row">DuckDB v1.3.2 (Cold)</th><td>1902.09</td><td>2894.61</td><td>1.52x</td><td>61.55</td><td>66.73</td></tr>
+        <tr><th scope="row">DuckDB v1.3.2 (Warm probe cache)</th><td>1374.03</td><td>3258.39</td><td>2.37x</td><td>56.20</td><td>66.73</td></tr>
+        <tr><th scope="row">DuckDB v1.3.2 (Leaf edit)</th><td>413.44</td><td>2248.50</td><td>5.44x</td><td>49.05</td><td>62.55</td></tr>
+        <tr><th scope="row">OpenCV 4.12.0 (Cold)</th><td>14191.66</td><td>24736.21</td><td>1.74x</td><td>180.16</td><td>179.41</td></tr>
+        <tr><th scope="row">OpenCV 4.12.0 (Warm probe cache)</th><td>5854.66</td><td>22568.79</td><td>3.85x</td><td>179.38</td><td>179.39</td></tr>
+        <tr><th scope="row">OpenCV 4.12.0 (Leaf edit)</th><td>1440.53</td><td>1634.91</td><td>1.13x</td><td>179.41</td><td>179.80</td></tr>
+        <tr><th scope="row">Protobuf v36.2 (Cold)</th><td>1234.14</td><td>1217.20</td><td>0.99x</td><td>52.19</td><td>43.70</td></tr>
+        <tr><th scope="row">Protobuf v36.2 (Warm probe cache)</th><td>566.87</td><td>1231.78</td><td>2.17x</td><td>49.17</td><td>43.78</td></tr>
+        <tr><th scope="row">Protobuf v36.2 (Leaf edit)</th><td>110.40</td><td>215.19</td><td>1.95x</td><td>37.17</td><td>23.27</td></tr>
+        <tr><th scope="row">Qt Base v6.8.3 (Cold)</th><td>17279.47</td><td>21421.15</td><td>1.24x</td><td>223.64</td><td>240.30</td></tr>
+        <tr><th scope="row">Qt Base v6.8.3 (Warm probe cache)</th><td>13314.26</td><td>21039.57</td><td>1.58x</td><td>213.69</td><td>237.81</td></tr>
+        <tr><th scope="row">Qt Base v6.8.3 (Leaf edit)</th><td>4111.14</td><td>10138.75</td><td>2.47x</td><td>206.00</td><td>228.09</td></tr>
+        <tr><th scope="row">LLVM llvmorg-20.1.8 (Cold)</th><td>17411.91</td><td>20859.07</td><td>1.20x</td><td>341.05</td><td>391.14</td></tr>
+        <tr><th scope="row">LLVM llvmorg-20.1.8 (Warm probe cache)</th><td>12351.04</td><td>20838.53</td><td>1.69x</td><td>337.39</td><td>390.98</td></tr>
+        <tr><th scope="row">LLVM llvmorg-20.1.8 (Leaf edit)</th><td>3158.58</td><td>6003.05</td><td>1.90x</td><td>310.39</td><td>381.05</td></tr>
         </tbody>
       </table>
-    </div>
+      </div>
+      <p>All five large projects passed. The highest leaf edit p95 for Wefti was 8,667.28 ms on Qt Base.</p>
+      <p>The highest peak RSS across the cold and warm runs was 341.05 MiB for Wefti and 391.14 MiB for CMake. This measure includes child processes that the benchmark waits for, such as compiler probes. The highest sampled peak RSS for the direct process was 273.89 MiB for Wefti and 325.74 MiB for CMake.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Large project probe cache and memory">
+      <table class="guide-table" id="bench-giants-details">
+        <caption>Large project probe cache and memory</caption>
+        <thead><tr><th scope="col">Project</th><th scope="col">Probe cache entries</th><th scope="col">Wefti leaf edit p95 (ms)</th><th scope="col">Wefti peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th><th scope="col">Wefti self peak RSS (MiB)</th><th scope="col">CMake self peak RSS (MiB)</th><th scope="col">Status</th></tr></thead>
+        <tbody>
+        <tr><th scope="row">DuckDB v1.3.2</th><td>3 entries (+0)</td><td>668.57</td><td>61.55</td><td>66.73</td><td>48.89</td><td>56.02</td><td>pass</td></tr>
+        <tr><th scope="row">OpenCV 4.12.0</th><td>124 entries (+0)</td><td>2385.86</td><td>180.16</td><td>179.41</td><td>78.73</td><td>28.61</td><td>pass</td></tr>
+        <tr><th scope="row">Protobuf v36.2</th><td>130 entries (+0)</td><td>284.22</td><td>52.19</td><td>43.78</td><td>39.67</td><td>15.95</td><td>pass</td></tr>
+        <tr><th scope="row">Qt Base v6.8.3</th><td>192 entries (+0)</td><td>8667.28</td><td>223.64</td><td>240.30</td><td>184.50</td><td>229.27</td><td>pass</td></tr>
+        <tr><th scope="row">LLVM llvmorg-20.1.8</th><td>276 entries (+0)</td><td>7985.62</td><td>341.05</td><td>391.14</td><td>273.89</td><td>325.74</td><td>pass</td></tr>
+        </tbody>
+      </table>
+      </div>
     </details>
 
     <details class="guide-section method" id="peer-results">
       <summary>Peer build tool results</summary>
-      <p>Times are median / p95 in milliseconds over five runs. The leaf edit changes a compiler definition. Each tool generates Ninja files. Only Wefti and CMake read CMakeLists.txt. Premake5 generates files without probing the compiler. The peer warm run starts with a new build tree and keeps the caches from an earlier run. The repeat configure in the matched suite uses the same build tree. Peak resident set size (RSS) is the largest single process during a cold configure. GN was unavailable on the test machine.</p>
+      <p>Wefti had a lower median time than CMake in all six peer configure cases. This includes cold, warm, and leaf edit runs at both target counts.</p>
+      <p>Muon implements the Meson language in C. Muon was faster than Wefti after a leaf edit at both target counts. At 100 targets, Muon took 49.5 ms and Wefti took 62.1 ms. At 500 targets, Muon took 210.8 ms and Wefti took 219.6 ms.</p>
+      <p>The Wefti executable was 17.50 MiB (18,352,560 bytes). This was 0.89 MiB smaller than the v0.3.1 executable (18.39 MiB, 19,286,032 bytes). The Wefti install was 25.74 MiB. The CMake install was 250.62 MiB.</p>
+      <p>Times are median / p95 in milliseconds over five runs. The leaf edit changes a compiler definition. Each available tool generates Ninja files. Only Wefti and CMake read <code>CMakeLists.txt</code>. Premake5 generates files without probing the compiler. Cold runs start with an empty build directory and empty user caches. Warm runs start with an empty build directory and keep the user caches from an earlier run. Peak RSS is the highest memory use of any single process during a cold configure. This can be a compiler process. Install size excludes Ninja and the compiler. GN was unavailable.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Peer benchmark for 100 targets">
-        <table class="guide-table">
+        <table class="guide-table" id="peer-100">
           <caption>Peer benchmark for 100 targets</caption>
           <thead><tr><th scope="col">Tool</th><th scope="col">Version</th><th scope="col">Reads CMakeLists.txt</th><th scope="col">Cold (ms)</th><th scope="col">Warm (ms)</th><th scope="col">Leaf edit (ms)</th><th scope="col">Peak RSS (MiB)</th><th scope="col">Binary (MiB)</th><th scope="col">Install (MiB)</th></tr></thead>
           <tbody>
-        <tr><th scope="row">Wefti</th><td>0.3.1</td><td>yes</td><td>900 / 1011</td><td>358 / 361</td><td>119 / 124</td><td>39.2</td><td>18.4</td><td>26.6</td></tr>
-        <tr><th scope="row">CMake</th><td>4.5.1</td><td>yes</td><td>798 / 906</td><td>786 / 821</td><td>203 / 207</td><td>37.8</td><td>26.7</td><td>250.6</td></tr>
-        <tr><th scope="row">Meson</th><td>1.12.1</td><td>no</td><td>1612 / 1715</td><td>1574 / 1718</td><td>559 / 716</td><td>50.2</td><td>5.6</td><td>86.5</td></tr>
-        <tr><th scope="row">Muon</th><td>0.7.1</td><td>no</td><td>314 / 408</td><td>314 / 317</td><td>60 / 61</td><td>37.0</td><td>1.1</td><td>3.1</td></tr>
-        <tr><th scope="row">XMake</th><td>3.1.2+20261016</td><td>no</td><td>2039 / 2138</td><td>2057 / 2078</td><td>2033 / 2372</td><td>45.1</td><td>0.7</td><td>7.9</td></tr>
-        <tr><th scope="row">Premake5</th><td>5.0.0</td><td>no</td><td>245 / 250</td><td>239 / 255</td><td>227 / 230</td><td>21.5</td><td>1.4</td><td>1.5</td></tr>
+        <tr><th scope="row">Wefti</th><td>0.4.0</td><td>yes</td><td>637.2 / 727.2</td><td>277.3 / 311.8</td><td>62.1 / 67.3</td><td>37.9</td><td>17.50</td><td>25.74</td></tr>
+        <tr><th scope="row">CMake</th><td>4.5.1</td><td>yes</td><td>646.3 / 713.2</td><td>604.4 / 646.5</td><td>159.2 / 178.4</td><td>37.8</td><td>26.74</td><td>250.62</td></tr>
+        <tr><th scope="row">Meson</th><td>1.12.1</td><td>no</td><td>1174.2 / 1287.5</td><td>1198.6 / 1271.7</td><td>414.3 / 432.1</td><td>50.1</td><td>5.63</td><td>91.15</td></tr>
+        <tr><th scope="row">Muon</th><td>0.7.1</td><td>no</td><td>230.9 / 349.5</td><td>232.3 / 274.7</td><td>49.5 / 49.9</td><td>36.9</td><td>1.10</td><td>3.06</td></tr>
+        <tr><th scope="row">XMake</th><td>3.1.2+20261016</td><td>no</td><td>1604.8 / 1726.8</td><td>1604.1 / 1609.1</td><td>1596.7 / 1609.2</td><td>44.8</td><td>0.68</td><td>7.92</td></tr>
+        <tr><th scope="row">Premake5</th><td>5.0.0</td><td>no</td><td>196.6 / 196.6</td><td>195.6 / 199.3</td><td>187.2 / 194.9</td><td>21.3</td><td>1.42</td><td>1.50</td></tr>
         <tr><th scope="row">GN</th><td>not installed</td><td>no</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td></tr>
           </tbody>
         </table>
       </div>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Peer benchmark for 500 targets">
-        <table class="guide-table">
+        <table class="guide-table" id="peer-500">
           <caption>Peer benchmark for 500 targets</caption>
           <thead><tr><th scope="col">Tool</th><th scope="col">Version</th><th scope="col">Reads CMakeLists.txt</th><th scope="col">Cold (ms)</th><th scope="col">Warm (ms)</th><th scope="col">Leaf edit (ms)</th><th scope="col">Peak RSS (MiB)</th><th scope="col">Binary (MiB)</th><th scope="col">Install (MiB)</th></tr></thead>
           <tbody>
-        <tr><th scope="row">Wefti</th><td>0.3.1</td><td>yes</td><td>1500 / 1621</td><td>871 / 923</td><td>426 / 469</td><td>73.8</td><td>18.4</td><td>26.6</td></tr>
-        <tr><th scope="row">CMake</th><td>4.5.1</td><td>yes</td><td>1481 / 1730</td><td>1378 / 1441</td><td>699 / 728</td><td>82.5</td><td>26.7</td><td>250.6</td></tr>
-        <tr><th scope="row">Meson</th><td>1.12.1</td><td>no</td><td>2160 / 2412</td><td>2104 / 2223</td><td>1064 / 1120</td><td>64.9</td><td>5.6</td><td>86.5</td></tr>
-        <tr><th scope="row">Muon</th><td>0.7.1</td><td>no</td><td>563 / 649</td><td>530 / 536</td><td>242 / 250</td><td>37.1</td><td>1.1</td><td>3.1</td></tr>
-        <tr><th scope="row">XMake</th><td>3.1.2+20261016</td><td>no</td><td>4379 / 4586</td><td>4128 / 4505</td><td>4171 / 4390</td><td>106.5</td><td>0.7</td><td>7.9</td></tr>
-        <tr><th scope="row">Premake5</th><td>5.0.0</td><td>no</td><td>1213 / 1240</td><td>1230 / 1307</td><td>1145 / 1169</td><td>61.0</td><td>1.4</td><td>1.5</td></tr>
+        <tr><th scope="row">Wefti</th><td>0.4.0</td><td>yes</td><td>1109.1 / 1385.5</td><td>789.3 / 876.0</td><td>219.6 / 231.1</td><td>66.7</td><td>17.50</td><td>25.74</td></tr>
+        <tr><th scope="row">CMake</th><td>4.5.1</td><td>yes</td><td>1140.7 / 1220.9</td><td>1156.0 / 1219.1</td><td>565.6 / 596.1</td><td>82.3</td><td>26.74</td><td>250.62</td></tr>
+        <tr><th scope="row">Meson</th><td>1.12.1</td><td>no</td><td>1650.8 / 1795.6</td><td>1644.9 / 1661.0</td><td>829.8 / 865.8</td><td>64.5</td><td>5.63</td><td>91.15</td></tr>
+        <tr><th scope="row">Muon</th><td>0.7.1</td><td>no</td><td>423.0 / 505.4</td><td>417.0 / 422.6</td><td>210.8 / 225.6</td><td>37.1</td><td>1.10</td><td>3.06</td></tr>
+        <tr><th scope="row">XMake</th><td>3.1.2+20261016</td><td>no</td><td>3516.7 / 3584.3</td><td>3484.0 / 3609.0</td><td>3483.9 / 3532.4</td><td>105.0</td><td>0.68</td><td>7.92</td></tr>
+        <tr><th scope="row">Premake5</th><td>5.0.0</td><td>no</td><td>1044.8 / 1098.0</td><td>1049.8 / 1167.7</td><td>952.3 / 966.2</td><td>61.2</td><td>1.42</td><td>1.50</td></tr>
         <tr><th scope="row">GN</th><td>not installed</td><td>no</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td></tr>
           </tbody>
         </table>
       </div>
-      <p>Reproduce these results with <code>python3 tools/measure/bench_alternatives.py --targets 100,500 --runs 5</code>.</p>
+      <p>Reproduce these results with <code>python3 tools/measure/bench_alternatives.py --targets 100,500 --runs 5 --leaf-edit define</code>.</p>
     </details>
 
     <details class="guide-section method" id="method">
       <summary>Methodology</summary>
-      <p>The release benchmark ran on an Apple M1 with 16 GiB of memory and macOS on AC power. The reference was CMake 4.5.1. The frozen wefti source commit is <a href="https://github.com/wefti/wefti/commit/91a623cf29b4efc2ab3e24c521801ebfbcc01fbe"><code>91a623cf29b4</code></a>. The evaluation and configure lanes used 5 measured runs per case. The large-project lane used 3. The peer benchmark used 5 runs per tool. Configure runs used Ninja. In warm-fetch runs, wefti reads cached content with the origins hidden and CMake fetches with the origins visible.</p>
-      <p>Speedup is the CMake median time divided by the wefti median time. The tables show median wall time in milliseconds and peak resident set size (RSS) in mebibytes. Values are shown to two decimal places. The largest reported peak across the large-project runs was 337.02 MiB for Wefti and 390.38 MiB for CMake, both on LLVM. The direct-process peaks were 272.22 MiB and 327.33 MiB.</p>
-      <p>The synthetic leaf edit took 71.4 ms at the median and 79.7 ms at the 95th percentile (p95). The CMake median was 167.4 ms.</p>
-      <p>The <a href="./data/latest.json">release scorecard JSON</a> contains the large-project and peer results. The <a href="./data/benchmarks-0.3.1.json">evaluation and configure results JSON</a> contains the evaluation and configure rows, transcribed from the frozen benchmark receipts.</p>
-      <p>Set up the compiler, Ninja, and pinned CMake binary as described in the <a href="https://github.com/wefti/wefti/blob/91a623cf29b4efc2ab3e24c521801ebfbcc01fbe/docs/BUILD_WRITEUP.md">build and measurement write-up</a>. Run the benchmark lanes with <a href="https://github.com/wefti/wefti/blob/91a623cf29b4efc2ab3e24c521801ebfbcc01fbe/scripts/reproduce-scorecard.sh"><code>scripts/reproduce-scorecard.sh</code></a> from the frozen source checkout.</p>
+      <p>The release benchmark ran on an Apple M1 with 16 GiB of memory and macOS 27.0.1 (26A434) on AC power. The reference was CMake 4.5.1. The frozen Wefti source commit is <a href="https://github.com/wefti/wefti/commit/a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c"><code>a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c</code></a>. The binary SHA-256 is <code>7beab5799377c5d715f08ebcaaf59b57f22b4b5f9aa52c249e9dc4c6bb3be3a6</code>.</p>
+      <p>The evaluation, configure, and peer suites used five measured runs per case. The evaluation suite also used one warm-up. The large-project suite used three measured runs per case. Configure runs used Ninja. In warm-fetch runs, Wefti reads cached content with the origins hidden and CMake fetches with the origins visible.</p>
+      <p>Speedup is the CMake median time divided by the Wefti median time. A speedup below 1.00x means Wefti was slower. Wall time is in milliseconds and peak resident set size (RSS) is in mebibytes (MiB). The 95th percentile (p95) is the slowest run in these small samples.</p>
+      <p>The synthetic leaf edit took 58.26 ms at the median and 58.60 ms at p95 with Wefti. The CMake median was 136.05 ms.</p>
+      <p>Download the <a href="./data/benchmarks-0.4.0.json">evaluation and configure results as JSON</a>.</p>
+      <p>Set up the compiler, Ninja, and pinned CMake binary as described in the <a href="https://github.com/wefti/wefti/blob/a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c/docs/BUILD_WRITEUP.md">build and measurement write-up</a>. Run the benchmark lanes with <a href="https://github.com/wefti/wefti/blob/a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c/scripts/reproduce-scorecard.sh"><code>scripts/reproduce-scorecard.sh</code></a> from the frozen source checkout.</p>
       <pre class="guide-code"><code>source env/env.sh
 scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants</code></pre>
     </details>
@@ -462,23 +500,23 @@ scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane b
       <div class="faq-list">
       <details class="faq-item">
         <summary>Is Wefti faster than CMake 4.5.1?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Faster in 39 of 40 measured workloads and tied on Protobuf cold (1,638 ms vs 1,644 ms), spanning 1.00x to 139.07x on an Apple M1 with 16 GiB of memory. Your result depends on the project and toolchain.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Wefti was faster in 37 of 40 matched workloads. Speedups ranged from 0.97x to 138.17x. Wefti took 0.9% longer on the 100-target cold configure (0.99x). It took 3.0% longer on the nlohmann/json cold configure (0.97x) and 1.4% longer on the Protobuf cold configure (0.99x).</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How fast is Wefti on LLVM, OpenCV, Qt, DuckDB, and Protobuf?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>The values for each project are the cold, warm probe cache, and leaf edit speedups, in that order. LLVM measured 1.67x, 2.34x, and 1.95x. OpenCV measured 1.81x, 4.11x, and 1.03x. Qt Base measured 1.56x, 1.82x, and 2.32x. DuckDB measured 1.45x, 2.82x, and 5.52x. Protobuf measured 1.00x, 2.45x, and 1.36x.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Each set of speedups gives the cold configure, warm probe cache, and leaf edit results in that order. LLVM measured 1.20x, 1.69x, and 1.90x. OpenCV measured 1.74x, 3.85x, and 1.13x. Qt Base measured 1.24x, 1.58x, and 2.47x. DuckDB measured 1.52x, 2.37x, and 5.44x. Protobuf measured 0.99x, 2.17x, and 1.95x.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How does Wefti memory usage compare to CMake?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Wefti used less peak memory in 25 of the 40 workloads, the same in 2, and more in 13. The cold 500-target test used 143.30 MiB with Wefti and 115.50 MiB with CMake.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Wefti used less peak memory in 28 of 40 matched workloads and more in 11. Peak memory was the same in one workload. The matched 500-target cold configure used 146.20 MiB with Wefti and 112.80 MiB with CMake.</p></div></div>
       </details>
       <details class="faq-item">
-        <summary>Why is the 500-target repeat configure 139.07x faster?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>On an unchanged build tree, Wefti skips listfile evaluation and Ninja generation. The repeat configure took 22.9 ms with Wefti and 3,190.3 ms with CMake.</p></div></div>
+        <summary>Why was the 500-target repeat configure faster with Wefti?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>On an unchanged build tree, Wefti skips listfile evaluation and Ninja generation. The repeat configure took 17.20 ms with Wefti and 2,376.55 ms with CMake.</p></div></div>
       </details>
       <details class="faq-item">
-        <summary>How do I reproduce the v0.3.1 benchmarks locally?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Check out commit <code>91a623cf29b4</code>, run <code>source env/env.sh</code> and <code>scripts/stage.sh</code>, then run <code>scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants</code>. The Methodology section lists the toolchain setup.</p></div></div>
+        <summary>How do I reproduce the v0.4.0 benchmarks locally?</summary>
+        <div class="faq-answer"><div class="faq-inner"><p>Check out commit <code>a9c2289f20dd</code>, run <code>source env/env.sh</code> and <code>scripts/stage.sh</code>, then run <code>scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane bench-giants</code>. The Methodology section lists the toolchain setup.</p></div></div>
       </details>
       </div>
     </section>
@@ -547,6 +585,17 @@ scripts/reproduce-scorecard.sh --lane bench-eval --lane bench-configure --lane b
   </footer>
 
   <script type="module" src="./app.js"></script>
-  <script type="module" src="./weaver.js"></script>
+  <script type="module">
+    import { loadLatestData } from "./app.js";
+
+    const scorecard = await loadLatestData().catch(() => null);
+    if (scorecard?.commit === "a9c2289f20dd0cbb4bc6bca880a61e439b37cd8c" &&
+        scorecard.binarySha256 === "7beab5799377c5d715f08ebcaaf59b57f22b4b5f9aa52c249e9dc4c6bb3be3a6") {
+      for (const slot of document.querySelectorAll("[data-frozen-chart]")) {
+        slot.dataset.chart = slot.dataset.frozenChart;
+      }
+    }
+    await import("./weaver.js");
+  </script>
 </body>
 </html>

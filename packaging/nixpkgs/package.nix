@@ -79,7 +79,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   meta = {
     description = "Rust implementation of CMake 4.5.1 for existing CMake projects";
-    homepage = "https://github.com/wefti/wefti";
+    homepage = "https://wefti.dev/";
     changelog = "https://github.com/wefti/wefti/releases/tag/v${finalAttrs.version}";
     license = with lib.licenses; [
       mit

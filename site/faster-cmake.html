@@ -4,29 +4,29 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Speed up CMake configure with Wefti</title>
-  <meta name="description" content="Measure cold configure, warm compiler probes, and incremental configure with Wefti. Compare the v0.3.1 results against CMake 4.5.1.">
+  <meta name="description" content="Measure cold configure, warm compiler probes, and incremental configure with Wefti. Compare the v0.4.0 results against CMake 4.5.1.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0a0b0e" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
-  <link rel="canonical" href="https://wefti.github.io/wefti/faster-cmake.html">
-  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
-  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
-  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
-  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
+  <link rel="canonical" href="https://wefti.dev/faster-cmake.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.dev/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.dev/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.dev/data/facts.json">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.dev/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Speed up CMake configure with Wefti">
-  <meta property="og:description" content="Measure cold configure, warm compiler probes, and incremental configure with Wefti. Compare the v0.3.1 results against CMake 4.5.1.">
-  <meta property="og:url" content="https://wefti.github.io/wefti/faster-cmake.html">
-  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta property="og:description" content="Measure cold configure, warm compiler probes, and incremental configure with Wefti. Compare the v0.4.0 results against CMake 4.5.1.">
+  <meta property="og:url" content="https://wefti.dev/faster-cmake.html">
+  <meta property="og:image" content="https://wefti.dev/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Speed up CMake configure with Wefti">
-  <meta name="twitter:description" content="Measure cold configure, warm compiler probes, and incremental configure with Wefti. Compare the v0.3.1 results against CMake 4.5.1.">
-  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta name="twitter:description" content="Measure cold configure, warm compiler probes, and incremental configure with Wefti. Compare the v0.4.0 results against CMake 4.5.1.">
+  <meta name="twitter:image" content="https://wefti.dev/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
@@ -38,32 +38,32 @@
       "@graph": [
         {
           "@type": "TechArticle",
-          "@id": "https://wefti.github.io/wefti/faster-cmake.html#article",
-          "url": "https://wefti.github.io/wefti/faster-cmake.html",
+          "@id": "https://wefti.dev/faster-cmake.html#article",
+          "url": "https://wefti.dev/faster-cmake.html",
           "headline": "Speed up CMake configure with Wefti",
-          "description": "Measure cold configure, warm compiler probes, and incremental configure with Wefti. Compare the v0.3.1 results against CMake 4.5.1.",
+          "description": "Measure cold configure, warm compiler probes, and incremental configure with Wefti. Compare the v0.4.0 results against CMake 4.5.1.",
           "datePublished": "2026-11-29",
-          "dateModified": "2026-12-03",
+          "dateModified": "2026-12-04",
           "inLanguage": "en",
           "mainEntityOfPage": {
             "@type": "WebPage",
-            "@id": "https://wefti.github.io/wefti/faster-cmake.html"
+            "@id": "https://wefti.dev/faster-cmake.html"
           },
           "author": {
             "@type": "Organization",
             "name": "Wefti",
             "url": "https://github.com/wefti/wefti"
           },
-          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
+          "image": ["https://wefti.dev/assets/og-card.png", "https://wefti.dev/assets/social-preview.png", "https://wefti.dev/assets/wefti-mark-512.png"],
           "publisher": {
-            "@id": "https://wefti.github.io/wefti/#organization"
+            "@id": "https://wefti.dev/#organization"
           },
           "isPartOf": {
-            "@id": "https://wefti.github.io/wefti/#website"
+            "@id": "https://wefti.dev/#website"
           },
           "mentions": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
           "speakable": {
@@ -72,15 +72,15 @@
           },
           "about": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
-          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.4.0"
         },
         {
           "@type": "HowTo",
-          "@id": "https://wefti.github.io/wefti/faster-cmake.html#how-to",
-          "url": "https://wefti.github.io/wefti/faster-cmake.html#how-to",
+          "@id": "https://wefti.dev/faster-cmake.html#how-to",
+          "url": "https://wefti.dev/faster-cmake.html#how-to",
           "name": "How to speed up CMake configure",
           "description": "Speed up CMake configure with Wefti: parallel compiler checks, a shared probe cache for CI, incremental replay, and Ninja generation skip.",
           "step": [
@@ -88,19 +88,19 @@
               "@type": "HowToStep",
               "name": "Install Wefti",
               "text": "Install the same Wefti release on the producer and consumer. Use the same compiler and toolchain paths.",
-              "url": "https://wefti.github.io/wefti/faster-cmake.html#install-release"
+              "url": "https://wefti.dev/faster-cmake.html#install-release"
             },
             {
               "@type": "HowToStep",
               "name": "Fill the probe cache",
               "text": "Set WEFTI_PROBE_CACHE_DIR and configure once with wefti to record verified compiler probes.",
-              "url": "https://wefti.github.io/wefti/faster-cmake.html#seed-cache"
+              "url": "https://wefti.dev/faster-cmake.html#seed-cache"
             },
             {
               "@type": "HowToStep",
               "name": "Reuse verified results",
               "text": "Configure a fresh build tree with the same probe cache. On another runner, import an archive with the SHA-256 digest from a trusted producer.",
-              "url": "https://wefti.github.io/wefti/faster-cmake.html#reuse-cache"
+              "url": "https://wefti.dev/faster-cmake.html#reuse-cache"
             }
           ]
         },
@@ -111,19 +111,19 @@
               "@type": "ListItem",
               "position": 1,
               "name": "Overview",
-              "item": "https://wefti.github.io/wefti/"
+              "item": "https://wefti.dev/"
             },
             {
               "@type": "ListItem",
               "position": 2,
               "name": "Faster CMake",
-              "item": "https://wefti.github.io/wefti/faster-cmake.html"
+              "item": "https://wefti.dev/faster-cmake.html"
             }
           ]
         },
         {
           "@type": "FAQPage",
-          "@id": "https://wefti.github.io/wefti/faster-cmake.html#faq",
+          "@id": "https://wefti.dev/faster-cmake.html#faq",
           "mainEntity": [
             {
               "@type": "Question",
@@ -138,7 +138,7 @@
               "name": "How much faster is warm configure with Wefti?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "In v0.3.1, the synthetic warm-probe configure ran 8.49x as fast as CMake 4.5.1. The geometric mean for the five large projects was 2.61x."
+                "text": "In v0.4.0, the synthetic warm-probe configure ran 7.30x as fast as CMake 4.5.1. The geometric mean for the five large projects was 2.21x."
               }
             },
             {
@@ -226,37 +226,38 @@
     </nav>
     <header class="guide-head">
       <h1>How to speed up CMake configure</h1>
-      <p>Use <code>wefti</code> in native mode to reuse verified compiler checks across build directories. The synthetic warm-probe test ran 8.49x as fast as CMake 4.5.1. Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM, the geometric mean speedups were 1.47x cold, 2.61x with a warm probe cache, and 2.04x after a leaf edit.</p>
-      <p>Use the <a href="./cmake-slow-configure.html">slow configure guide</a> to identify the slow step. Compare v0.3.1 measurements in the <a href="./benchmarks.html">benchmark report</a>.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>To speed up configure for an existing CMake project, test the native <code>wefti</code> command in a separate build directory. On an Apple M1, the native <code>wefti</code> command in v0.3.1 configured five large C++ projects 1.47x as fast as CMake 4.5.1 on cold runs. The geometric mean was 2.61x with a warm probe cache and 2.04x after a leaf edit.</p></div>
+      <p>Use <code>wefti</code> in native mode to reuse verified compiler checks across build directories. The synthetic warm-probe test ran 7.30x as fast as CMake 4.5.1. Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM, the geometric mean speedups were 1.31x cold, 2.21x with a warm probe cache, and 2.24x after a leaf edit.</p>
+      <p>Use the <a href="./cmake-slow-configure.html">slow configure guide</a> to identify the slow step. Compare v0.4.0 measurements in the <a href="./benchmarks.html">benchmark report</a>.</p>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>To speed up configure for an existing CMake project, test the native <code>wefti</code> command in a separate build directory. On an Apple M1, the geometric mean speedups for five large C++ projects were 1.31x for cold configure, 2.21x with a warm probe cache, and 2.24x after a leaf edit.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
     </noscript>
     <section class="guide-section" id="configure-results">
       <h2>Configure benchmark results</h2>
-      <p>The large projects ran 1.00x to 1.81x as fast on cold configure. The synthetic cold test with 500 targets reached 2.06x. The small-project cold results ranged from 1.03x to 1.34x. Each row compares the same workload under the conditions in the <a href="./benchmarks.html">complete benchmark report</a>.</p>
+      <p>Wefti was faster than CMake 4.5.1 in 37 of 40 matched workloads. The ratios ranged from 0.97x to 138.17x. Cold configure was slower for the 100-target project (0.99x), <code>nlohmann/json</code> (0.97x), and Protobuf (0.99x). The <code>string(JSON)</code> script ran 2.42x as fast. See the <a href="./benchmarks.html">benchmark report</a> for the test conditions.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Speedups for large C++ projects">
       <table class="guide-table" id="large-configure-results">
-        <caption>Wefti v0.3.1 configure speed on Apple M1 against CMake 4.5.1</caption>
+        <caption>Wefti v0.4.0 configure speed on Apple M1 against CMake 4.5.1</caption>
         <thead><tr><th scope="col">Project</th><th scope="col">Cold</th><th scope="col">Warm probe cache</th><th scope="col">Leaf edit</th></tr></thead>
         <tbody>
-        <tr><th scope="row">DuckDB</th><td>1.45x</td><td>2.82x</td><td>5.52x</td></tr>
-        <tr><th scope="row">OpenCV</th><td>1.81x</td><td>4.11x</td><td>1.03x</td></tr>
-        <tr><th scope="row">Protobuf</th><td>1.00x</td><td>2.45x</td><td>1.36x</td></tr>
-        <tr><th scope="row">Qt Base</th><td>1.56x</td><td>1.82x</td><td>2.32x</td></tr>
-        <tr><th scope="row">LLVM</th><td>1.67x</td><td>2.34x</td><td>1.95x</td></tr>
+        <tr><th scope="row">DuckDB</th><td>1.52x</td><td>2.37x</td><td>5.44x</td></tr>
+        <tr><th scope="row">OpenCV</th><td>1.74x</td><td>3.85x</td><td>1.13x</td></tr>
+        <tr><th scope="row">Protobuf</th><td>0.99x</td><td>2.17x</td><td>1.95x</td></tr>
+        <tr><th scope="row">Qt Base</th><td>1.24x</td><td>1.58x</td><td>2.47x</td></tr>
+        <tr><th scope="row">LLVM</th><td>1.20x</td><td>1.69x</td><td>1.90x</td></tr>
         </tbody>
       </table>
     </div>
+      <p>Each large project used three runs per phase. The Wefti median for LLVM was 12.35 s with a warm probe cache and 3.16 s after a leaf edit. Across those projects, the highest peak resident set size (RSS) was 341.05 MiB for Wefti and 391.14 MiB for CMake. The highest peak RSS for the configure process alone was 273.89 MiB for Wefti and 325.74 MiB for CMake.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Cold configure on small projects">
       <table class="guide-table">
         <caption>Cold configure on small projects</caption>
         <thead><tr><th scope="col">Workload</th><th scope="col">wefti (ms)</th><th scope="col">CMake 4.5.1 (ms)</th><th scope="col">Speedup</th><th scope="col">wefti peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th></tr></thead>
         <tbody>
-        <tr><th scope="row">corpus zlib 1.3.1 (cold)</th><td>1188.71</td><td>1598.05</td><td>1.34x</td><td>43.30</td><td>35.80</td></tr>
-        <tr><th scope="row">corpus fmt 11.2.0 (cold)</th><td>988.40</td><td>1021.28</td><td>1.03x</td><td>38.00</td><td>37.90</td></tr>
-        <tr><th scope="row">corpus nlohmann/json 3.12.0 (cold)</th><td>642.25</td><td>859.64</td><td>1.34x</td><td>37.90</td><td>37.90</td></tr>
+        <tr><th scope="row">corpus zlib 1.3.1 (cold)</th><td>746.25</td><td>1011.60</td><td>1.36x</td><td>41.5</td><td>35.9</td></tr>
+        <tr><th scope="row">corpus fmt 11.2.0 (cold)</th><td>744.43</td><td>804.49</td><td>1.08x</td><td>38.0</td><td>37.9</td></tr>
+        <tr><th scope="row">corpus <code>nlohmann/json</code> 3.12.0 (cold)</th><td>448.22</td><td>435.27</td><td>0.97x</td><td>37.8</td><td>37.9</td></tr>
         </tbody>
       </table>
     </div>
@@ -265,18 +266,20 @@
         <caption>Synthetic and local FetchContent configure scenarios</caption>
         <thead><tr><th scope="col">Workload</th><th scope="col">wefti (ms)</th><th scope="col">CMake 4.5.1 (ms)</th><th scope="col">Speedup</th><th scope="col">wefti peak RSS (MiB)</th><th scope="col">CMake peak RSS (MiB)</th></tr></thead>
         <tbody>
-        <tr><th scope="row">configure 100 targets (cold)</th><td>682.92</td><td>738.42</td><td>1.08x</td><td>35.80</td><td>35.70</td></tr>
-        <tr><th scope="row">configure 100 targets (warm)</th><td>32.91</td><td>344.97</td><td>10.48x</td><td>9.20</td><td>22.90</td></tr>
-        <tr><th scope="row">configure 500 targets (cold)</th><td>1842.54</td><td>3800.11</td><td>2.06x</td><td>143.30</td><td>115.50</td></tr>
-        <tr><th scope="row">configure 500 targets (warm)</th><td>22.94</td><td>3190.33</td><td>139.07x</td><td>9.30</td><td>114.10</td></tr>
-        <tr><th scope="row">synthetic (cold configure)</th><td>3694.53</td><td>4541.78</td><td>1.23x</td><td>35.88</td><td>35.97</td></tr>
-        <tr><th scope="row">synthetic (warm probe-cache configure)</th><td>511.47</td><td>4344.48</td><td>8.49x</td><td>35.80</td><td>36.11</td></tr>
-        <tr><th scope="row">synthetic (incremental-leaf)</th><td>71.38</td><td>167.44</td><td>2.35x</td><td>25.56</td><td>21.23</td></tr>
-        <tr><th scope="row">Local FetchContent (cold FetchContent configure)</th><td>355.06</td><td>433.60</td><td>1.22x</td><td>27.05</td><td>27.05</td></tr>
-        <tr><th scope="row">Local FetchContent (warm-fetch)</th><td>178.79</td><td>302.21</td><td>1.69x</td><td>18.72</td><td>15.75</td></tr>
+        <tr><th scope="row">configure 100 targets (cold)</th><td>449.38</td><td>445.23</td><td>0.99x</td><td>36.0</td><td>35.9</td></tr>
+        <tr><th scope="row">configure 100 targets (warm)</th><td>13.99</td><td>159.11</td><td>11.37x</td><td>10.3</td><td>22.6</td></tr>
+        <tr><th scope="row">configure 500 targets (cold)</th><td>1865.90</td><td>2676.51</td><td>1.43x</td><td>146.2</td><td>112.8</td></tr>
+        <tr><th scope="row">configure 500 targets (warm)</th><td>17.20</td><td>2376.55</td><td>138.17x</td><td>10.5</td><td>113.3</td></tr>
+        <tr><th scope="row">synthetic (cold configure)</th><td>2896.72</td><td>3539.58</td><td>1.22x</td><td>36.86</td><td>36.23</td></tr>
+        <tr><th scope="row">synthetic (warm probe-cache configure)</th><td>468.31</td><td>3417.55</td><td>7.30x</td><td>35.84</td><td>36.09</td></tr>
+        <tr><th scope="row">synthetic (incremental-leaf)</th><td>58.26</td><td>136.05</td><td>2.34x</td><td>21.09</td><td>21.11</td></tr>
+        <tr><th scope="row">Local FetchContent (cold FetchContent configure)</th><td>294.55</td><td>353.17</td><td>1.20x</td><td>27.05</td><td>27.05</td></tr>
+        <tr><th scope="row">Local FetchContent (warm-fetch)</th><td>148.50</td><td>254.95</td><td>1.72x</td><td>19.27</td><td>15.73</td></tr>
         </tbody>
       </table>
     </div>
+      <p>The warm 500-target test reused an unchanged build directory. A separate warm probe-cache test used a new build directory. In the synthetic leaf-edit test, the Wefti median was 58.26 ms. The slowest of five runs took 58.60 ms, which the benchmark reports as the 95th percentile.</p>
+      <p>In the peer benchmark, each tool reconfigured five times after an edit to a compile definition. The median for 100 targets was 62.1 ms with Wefti and 159.2 ms with CMake. For 500 targets, it was 219.6 ms with Wefti, 565.6 ms with CMake, and 210.8 ms with Muon. In the 500-target cold runs, peak RSS was 66.7 MiB for Wefti and 82.3 MiB for CMake.</p>
     </section>
 
     <section class="guide-section">
@@ -284,19 +287,19 @@
       <p>Use a new build directory for each cold run. On the same machine, run both tools with the same generator and toolchain.</p>
       <pre class="guide-code"><code>cmake -S . -B build-cmake-check -G Ninja
 wefti -S . -B build-wefti-check -G Ninja</code></pre>
-      <p>Record elapsed configure time for each command. For a leaf-edit test, change one source directory and repeat the commands in their original build directories. Use a separate timed build if you need to measure compile and link time.</p>
+      <p>Record elapsed configure time for each command. For a leaf-edit test, change one source directory and repeat the commands in their original build directories. Use a separate timed build if you need to measure compile and link time. After configure, run <code>wefti build build-wefti-check</code> to compile and link with the built-in Ninja 1.13.2 executor.</p>
 
       <p>When you create a build directory, CMake runs compiler and linker checks such as <code>try_compile()</code>. These checks can run in sequence and repeat for each new directory. When CMake configures an existing tree, it can reuse results in <code>CMakeCache.txt</code>, but it still evaluates the directory scripts.</p>
-      <p>The wefti evaluator runs in Rust. In native mode it stores eligible probe results by content and checks recorded inputs with SHA-256, including the compiler binary. It runs up to 16 independent literal compile probes at once by default, capped by CPU count and available memory. After a leaf edit, it can replay unchanged directory results. With a <code>vcpkg</code> toolchain or a preset, it still runs setup and checks that setup inputs and state match before using replay.</p>
+      <p>Wefti checks recorded probe inputs with SHA-256, including the compiler binary. With a <code>vcpkg</code> toolchain or a preset, Wefti runs setup and checks that setup inputs and state match before it uses replay.</p>
     </section>
 
     <section class="guide-section" id="speed-features">
       <h2>Four ways Wefti saves configure time</h2>
       <dl class="guide-choices">
-        <dt>Parallel compiler checks</dt><dd>In v0.3.1, up to 16 independent literal compile probes run at once by default. The limit depends on the processor count and available memory.</dd>
+        <dt>Parallel compiler checks</dt><dd>Wefti runs independent literal compile probes in parallel. The default limit is up to 16, subject to the processor count and available memory.</dd>
         <dt>Shared probe cache</dt><dd>Fresh build trees reuse checks after SHA-256 verification of recorded inputs. <code>wefti cache export</code> and <code>import</code> move the cache between CI runners.</dd>
-        <dt>Incremental replay</dt><dd>A reconfigure replays unchanged directories and evaluates the edited ones again.</dd>
-        <dt>Ninja generation skip</dt><dd>From version 0.3.0, Wefti keeps the existing Ninja files when the recorded generation inputs are unchanged.</dd>
+        <dt>Incremental replay</dt><dd>Wefti records configure results in a compact binary journal. A later configure can replay unchanged directories after it checks their recorded inputs.</dd>
+        <dt>Ninja generation</dt><dd>Wefti skips generation when the recorded inputs match. For eligible single-configuration Ninja builds, partial generation (F2) and the Ninja fragment cache (F3) are on by default in native mode. Wefti updates the affected parts of the manifest when its checks pass. If the partial generation checks fail, Wefti runs full generation.</dd>
       </dl>
       <p>All four apply to the native <code>wefti</code> command.</p>
     </section>
@@ -318,6 +321,7 @@ wefti cache export probes.tar.gz</code></pre>
 export WEFTI_PROBE_CACHE_DIR=&quot;$RUNNER_TEMP/wefti-probes&quot;
 wefti cache import probes.tar.gz --sha256 &quot;$(cat probes.sha256)&quot;
 wefti -S . -B build -G Ninja</code></pre>
+      <p>Use <code>wefti cache remote</code> to check the remote cache connection. Use <code>wefti cache pull</code> to restore and verify a pack. Use <code>wefti cache push</code> to upload eligible probe and configure entries. See the <a href="./cmake-ci-cache.html">CI cache guide</a> for setup.</p>
       <p class="guide-callout">Reuse the same compiler and toolchain paths on both runners. If a recorded input changes, wefti runs the check again.</p>
     </section>
 
@@ -332,7 +336,7 @@ wefti -S . -B build -G Ninja</code></pre>
       </details>
       <details class="faq-item">
         <summary>How much faster is warm configure with Wefti?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>In v0.3.1, the synthetic warm-probe configure ran 8.49x as fast as CMake 4.5.1. The geometric mean for the five large projects was 2.61x.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>In v0.4.0, the synthetic warm-probe configure ran 7.30x as fast as CMake 4.5.1. The geometric mean for the five large projects was 2.21x.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Can I share the probe cache between CI runners?</summary>

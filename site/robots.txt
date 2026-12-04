@@ -79,9 +79,9 @@ Allow: /
 User-agent: TavilyBot
 Allow: /
 
-Sitemap: https://wefti.github.io/wefti/sitemap.xml
+Sitemap: https://wefti.dev/sitemap.xml
 
-# https://wefti.github.io/wefti/llms.txt
-# https://wefti.github.io/wefti/llms-full.txt
-# https://wefti.github.io/wefti/feed.xml
-# https://wefti.github.io/wefti/data/facts.json
+# https://wefti.dev/llms.txt
+# https://wefti.dev/llms-full.txt
+# https://wefti.dev/feed.xml
+# https://wefti.dev/data/facts.json

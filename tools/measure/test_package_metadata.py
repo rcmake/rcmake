@@ -43,7 +43,7 @@ class PackageMetadataTests(unittest.TestCase):
         labels = dict(re.findall(r'org\.opencontainers\.image\.(\w+)="([^"]*)"', text))
         for name in OCI_LABELS:
             self.assertTrue(labels.get(name), f"missing org.opencontainers.image.{name}")
-        self.assertEqual(labels["url"], "https://wefti.github.io/wefti/")
+        self.assertEqual(labels["url"], "https://wefti.dev/")
         self.assertEqual(labels["source"], "https://github.com/wefti/wefti")
         self.assertTrue(labels["documentation"].startswith("https://github.com/wefti/wefti/"))
         self.assertEqual(labels["licenses"], "(MIT OR Apache-2.0) AND BSD-3-Clause")

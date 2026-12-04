@@ -8,26 +8,26 @@
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0a0b0e" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
-  <link rel="canonical" href="https://wefti.github.io/wefti/cmake-vs-bazel.html">
-  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
-  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
-  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
-  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
+  <link rel="canonical" href="https://wefti.dev/cmake-vs-bazel.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.dev/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.dev/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.dev/data/facts.json">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.dev/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="article">
   <meta property="og:title" content="CMake vs Bazel, and How to Get Hermetic, Reproducible CMake Builds with Wefti">
   <meta property="og:description" content="Keep CMake and add hermetic configure audits, FetchContent lockfiles, and a portable probe cache with Wefti. See where Bazel still does more.">
-  <meta property="og:url" content="https://wefti.github.io/wefti/cmake-vs-bazel.html">
-  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta property="og:url" content="https://wefti.dev/cmake-vs-bazel.html">
+  <meta property="og:image" content="https://wefti.dev/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement written in Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="CMake vs Bazel, and How to Get Hermetic, Reproducible CMake Builds with Wefti">
   <meta name="twitter:description" content="Keep CMake and add hermetic configure audits, FetchContent lockfiles, and a portable probe cache with Wefti. See where Bazel still does more.">
-  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
-  <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta name="twitter:image" content="https://wefti.dev/assets/og-card.png">
+  <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement written in Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
@@ -38,16 +38,16 @@
       "@graph": [
         {
           "@type": "TechArticle",
-          "@id": "https://wefti.github.io/wefti/cmake-vs-bazel.html#article",
-          "url": "https://wefti.github.io/wefti/cmake-vs-bazel.html",
+          "@id": "https://wefti.dev/cmake-vs-bazel.html#article",
+          "url": "https://wefti.dev/cmake-vs-bazel.html",
           "headline": "CMake vs Bazel, and How to Get Hermetic, Reproducible CMake Builds with Wefti",
           "description": "Keep CMake and add hermetic configure audits, FetchContent lockfiles, and a portable probe cache with Wefti. See where Bazel still does more.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-03",
+          "dateModified": "2026-12-04",
           "inLanguage": "en",
           "mainEntityOfPage": {
             "@type": "WebPage",
-            "@id": "https://wefti.github.io/wefti/cmake-vs-bazel.html"
+            "@id": "https://wefti.dev/cmake-vs-bazel.html"
           },
           "author": {
             "@type": "Organization",
@@ -55,32 +55,32 @@
             "url": "https://github.com/wefti/wefti"
           },
           "publisher": {
-            "@id": "https://wefti.github.io/wefti/#organization"
+            "@id": "https://wefti.dev/#organization"
           },
           "isPartOf": {
-            "@id": "https://wefti.github.io/wefti/#website"
+            "@id": "https://wefti.dev/#website"
           },
           "mentions": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
           "speakable": {
             "@type": "SpeakableSpecification",
             "cssSelector": ["h1", ".direct-answer"]
           },
-          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
+          "image": ["https://wefti.dev/assets/og-card.png", "https://wefti.dev/assets/social-preview.png", "https://wefti.dev/assets/wefti-mark-512.png"],
           "about": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
-          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.4.0"
         },
         {
           "@type": "HowTo",
-          "@id": "https://wefti.github.io/wefti/cmake-vs-bazel.html#how-to",
-          "url": "https://wefti.github.io/wefti/cmake-vs-bazel.html#how-to",
+          "@id": "https://wefti.dev/cmake-vs-bazel.html#how-to",
+          "url": "https://wefti.dev/cmake-vs-bazel.html#how-to",
           "name": "How to make a CMake build more reproducible with Wefti",
           "description": "Keep CMake and add hermetic configure audits, FetchContent lockfiles, and a portable probe cache with Wefti. See where Bazel still does more.",
           "step": [
@@ -88,31 +88,31 @@
               "@type": "HowToStep",
               "name": "Pin FetchContent sources",
               "text": "Run wefti -S . -B build --fetch-lock=update once. Wefti writes archive hashes and Git commits to wefti-fetch.lock. Commit that file.",
-              "url": "https://wefti.github.io/wefti/cmake-vs-bazel.html#pin-fetch"
+              "url": "https://wefti.dev/cmake-vs-bazel.html#pin-fetch"
             },
             {
               "@type": "HowToStep",
               "name": "Audit what configure reads",
               "text": "Run wefti -S . -B build --hermetic=warn. The report lists undeclared environment reads, files outside the project, child processes, and network access.",
-              "url": "https://wefti.github.io/wefti/cmake-vs-bazel.html#audit-inputs"
+              "url": "https://wefti.dev/cmake-vs-bazel.html#audit-inputs"
             },
             {
               "@type": "HowToStep",
               "name": "Declare the inputs that you accept",
               "text": "Set WEFTI_HERMETIC_ALLOW_ENV, WEFTI_HERMETIC_ALLOW_PATHS, and WEFTI_HERMETIC_ALLOW_PROGRAMS for reads that you want to allow.",
-              "url": "https://wefti.github.io/wefti/cmake-vs-bazel.html#declare-inputs"
+              "url": "https://wefti.dev/cmake-vs-bazel.html#declare-inputs"
             },
             {
               "@type": "HowToStep",
               "name": "Freeze CI",
               "text": "Configure with --hermetic=strict --fetch-lock=frozen and WEFTI_FETCH_OFFLINE=1. Frozen mode needs the lockfile and rejects a declaration that differs from its pin.",
-              "url": "https://wefti.github.io/wefti/cmake-vs-bazel.html#freeze-ci"
+              "url": "https://wefti.dev/cmake-vs-bazel.html#freeze-ci"
             },
             {
               "@type": "HowToStep",
               "name": "Share verified probes",
               "text": "Export the probe cache from one trusted job with wefti cache export and import it elsewhere with wefti cache import --sha256.",
-              "url": "https://wefti.github.io/wefti/cmake-vs-bazel.html#share-probes"
+              "url": "https://wefti.dev/cmake-vs-bazel.html#share-probes"
             }
           ]
         },
@@ -123,19 +123,19 @@
               "@type": "ListItem",
               "position": 1,
               "name": "Overview",
-              "item": "https://wefti.github.io/wefti/"
+              "item": "https://wefti.dev/"
             },
             {
               "@type": "ListItem",
               "position": 2,
               "name": "CMake vs Bazel",
-              "item": "https://wefti.github.io/wefti/cmake-vs-bazel.html"
+              "item": "https://wefti.dev/cmake-vs-bazel.html"
             }
           ]
         },
         {
           "@type": "FAQPage",
-          "@id": "https://wefti.github.io/wefti/cmake-vs-bazel.html#faq",
+          "@id": "https://wefti.dev/cmake-vs-bazel.html#faq",
           "mainEntity": [
             {
               "@type": "Question",
@@ -174,7 +174,7 @@
               "name": "Does Wefti give me remote caching like Bazel?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Only for compiler probes. Wefti shares verified try_compile results through archives, and it supports HTTPS and S3 remote probe caches. It does not cache compiler output or run remote execution."
+                "text": "Wefti shares verified compiler probes and some configure results. This cache covers compiler detection and toolchain checks. Bazel caches the outputs of build actions and can run those actions remotely."
               }
             },
             {
@@ -238,8 +238,7 @@
     </nav>
     <header class="guide-head">
       <h1>CMake vs Bazel, and how to get reproducible CMake builds</h1>
-      <p>Teams look at Bazel for hermetic and repeatable builds. Wefti adds the configure side of that to a CMake project, and Bazel still does more.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Bazel gets hermetic builds by replacing your build files with Bazel files. Wefti keeps CMake and adds <code>--hermetic=strict</code> to reject undeclared reads during configure, <code>--fetch-lock=frozen</code> to pin FetchContent sources, and <code>wefti cache export</code> to move verified compiler probes between runners. Wefti does not sandbox compiler actions or run remote execution.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Bazel uses its own build files to declare the inputs of sandboxed actions. Wefti keeps your CMake files. It can check configure inputs, pin FetchContent sources, and share verified compiler probes and configure data between runners.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -251,13 +250,13 @@
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Hermetic features in Wefti and Bazel">
       <table class="guide-table">
         <caption>Hermetic features in Wefti and Bazel</caption>
-        <thead><tr><th scope="col">Area</th><th scope="col">Wefti 0.3.1</th><th scope="col">Bazel</th></tr></thead>
+        <thead><tr><th scope="col">Area</th><th scope="col">Wefti 0.4.0</th><th scope="col">Bazel</th></tr></thead>
         <tbody>
         <tr><th scope="row">Project input</th><td>CMakeLists.txt, presets</td><td>BUILD files, MODULE.bazel</td></tr>
         <tr><th scope="row">Rewrite from CMake</th><td>None</td><td>Every build file</td></tr>
         <tr><th scope="row">Undeclared configure inputs</th><td><code>--hermetic=warn</code> reports them and <code>--hermetic=strict</code> rejects them</td><td>Sandboxed actions</td></tr>
-        <tr><th scope="row">Pinned dependencies</th><td><code>wefti-fetch.lock</code> for FetchContent archives and Git commits</td><td>Module lockfile and external repositories</td></tr>
-        <tr><th scope="row">Remote cache</th><td>Probe cache archives, HTTPS and S3 remote probe cache</td><td>Local and remote action cache</td></tr>
+        <tr><th scope="row">Pinned dependencies</th><td><code>wefti.lock</code> or <code>wefti-fetch.lock</code> for FetchContent archives and Git commits</td><td>Module lockfile and external repositories</td></tr>
+        <tr><th scope="row">Remote cache</th><td>Probe archives and remote caching for probes and configure data over HTTPS, S3, or GitHub Actions Cache v2</td><td>Local and remote action cache</td></tr>
         <tr><th scope="row">Remote execution</th><td>No</td><td>Yes</td></tr>
         </tbody>
       </table>
@@ -286,7 +285,9 @@ wefti cache export probes.tar.gz</code></pre>
       <h2>What stays outside Wefti</h2>
       <p>The hermetic audit covers configure. It does not sandbox the compiler, the linker, or custom build commands, and it does not run actions on remote machines. If your repository needs sandboxed actions, remote execution, or one cache for every action at scale, Bazel does that work and Wefti does not.</p>
       <p>Hermetic and profile runs turn off incremental replay, so use them for audits and for CI checks. Use a plain native configure when you want the fastest repeat.</p>
+      <p>Use native <code>wefti cache remote</code> to check the connection, <code>wefti cache pull</code> to restore a pack, and <code>wefti cache push</code> to save eligible entries. On GitHub Actions, <code>wefti/wefti/actions/setup-wefti@v0.4.0</code> runs on Node.js 24 and enables GitHub Actions Cache v2. The names <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> use CMake 4.5.1 compatibility mode. See the <a href="./cmake-ci-cache.html">CI cache guide</a>.</p>
       <p>A reproducible archive is a smaller goal that Wefti does reach. <code>cmake -E tar</code> and CPack archives record user and group 0, and <code>wefti cache export</code> writes the same bytes for the same cache content.</p>
+      <p>Wefti v0.4.0 was faster than CMake 4.5.1 in 37 of 40 matched workloads. The peer benchmark measured Wefti, CMake, Meson, Muon, Premake5, and Xmake. See the <a href="./benchmarks.html#peer-results">peer results</a>.</p>
     </section>
 
     <section id="faq" class="guide-section">
@@ -310,7 +311,7 @@ wefti cache export probes.tar.gz</code></pre>
       </details>
       <details class="faq-item">
         <summary>Does Wefti give me remote caching like Bazel?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Only for compiler probes. Wefti shares verified <code>try_compile</code> results through archives, and it supports HTTPS and S3 remote probe caches. It does not cache compiler output or run remote execution.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Wefti shares verified compiler probes and some configure results. This cache covers compiler detection and toolchain checks. Bazel caches the outputs of build actions and can run those actions remotely.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Do cmake and ctest run the hermetic checks?</summary>

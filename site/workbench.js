@@ -1,8 +1,8 @@
-/* Wefti command workbench. Real commands, real flags, and output captured from wefti 0.3.1. MIT OR Apache-2.0. */
+/* Wefti command workbench. Real commands, flags, and output. Updated for wefti 0.4.0. MIT OR Apache-2.0. */
 
 import { copyWithFeedback, escapeHtml, initRovingGroup, initSegPill } from "./app.js";
 
-/* Each output is text captured from wefti 0.3.1 on a small two-target project. Home paths are shortened to ~/demo. */
+/* These output excerpts come from small CMake projects. Temporary project paths are shown as ~/demo. */
 const GROUPS = {
   explain: [
     {
@@ -103,18 +103,18 @@ Cache
       id: "doctor", icon: "i-doctor", name: "doctor",
       cmd: "wefti doctor -B build",
       flags: [["-B <dir>", "Check a build tree for drift"]],
-      out: `wefti 0.3.1
+      out: `wefti 0.4.0
 Persona: native
+Probe cache directory: ~/demo/.wefti-cache
 Probe cache mode: read-write
-Entries: 1419
-ninja: /opt/homebrew/bin/ninja
-WEFTI_* overrides: None
+Entries: 18
 
 Build directory: ~/demo/build
-CMAKE_CXX_COMPILER: /usr/bin/c++ (/usr/bin/c++, sha256 34129c71a01a)
+CMAKE_C_COMPILER: /usr/bin/cc (/usr/bin/cc, sha256 34129c71a01a)
 Drift receipt: CMakeFiles/wefti/toolchain-inputs-v1.json
+CMAKE_C_COMPILER: unverified. The baseline was recorded without a compiler identification.
 Drift: none found.`,
-      marks: [["^Drift: none found\\.", "ok"], ["^wefti 0\\.3\\.1", "hi"]]
+      marks: [["^Drift: none found\\.", "ok"], ["^wefti 0\\.4\\.0", "hi"], ["unverified\\.", "warn"]]
     }
   ],
   live: [
@@ -133,6 +133,26 @@ Drift: none found.`,
       id: "lsp", icon: "i-lsp", name: "lsp", editor: true,
       cmd: "wefti lsp",
       flags: [["VS Code", "editors/vscode"], ["Zed", "editors/zed"], ["Neovim", "stdio client"], ["Cursor and Windsurf", "VS Code extension"]]
+    },
+    {
+      id: "build", icon: "i-bolt", name: "build",
+      cmd: "wefti build build",
+      flags: [["-j <n>", "Set the maximum number of parallel jobs"], ["-n", "Print commands without running them"], ["-v", "Print full command lines"], ["--profile[=<dir>]", "Write a build trace and summary"]],
+      out: `[1/5] Building C object CMakeFiles/demo_test.dir/tests/demo_test.c.o
+[2/5] Building C object CMakeFiles/demo_test.dir/src/main.c.o
+[3/5] Building C object CMakeFiles/demo.dir/src/main.c.o
+[4/5] Linking C executable demo_test
+[5/5] Linking C executable demo`,
+      marks: [["^\\[\\d+/\\d+\\]", "dim"], ["Linking C executable.*", "ok"]]
+    },
+    {
+      id: "test", icon: "i-check", name: "test",
+      cmd: "wefti test build",
+      flags: [["-j <n>", "Set the maximum number of parallel tests"], ["--failed", "Run the tests that failed on the last run"], ["--watch", "Rebuild and test when source files change"], ["--repeat-until-fail <n>", "Repeat each test up to n times or until it fails"], ["--slow", "Show the slowest tests and a duration histogram"]],
+      out: `PASS 28.03ms demo_test
+
+1 passed, 0 failed, 0 skipped in 0.03s`,
+      marks: [["^PASS", "ok"], ["^1 passed", "ok"]]
     },
     {
       id: "profile", icon: "i-flame", name: "--profile",
@@ -213,6 +233,19 @@ CMakeLists.txt:5:28: warning[deprecated-link-scope]: LINK_PUBLIC is a legacy tar
  endif()`
     },
     {
+      id: "modernize", icon: "i-wand", name: "modernize --diff",
+      cmd: "wefti modernize --diff",
+      flags: [["--diff", "Show the proposed patch"], ["--apply", "Apply changes after verification"], ["--rule <id>", "Select a rewrite rule"], ["--allow-behavior-change", "Allow rules that can change the configuration"]],
+      out: `--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1,4 +1,4 @@
+ cmake_minimum_required(VERSION 3.28)
+ project(legacy C)
+-add_definitions(-DTRACE)
++add_compile_definitions(TRACE)
+ add_executable(app main.c)`
+    },
+    {
       id: "unused", icon: "i-unused", name: "unused",
       cmd: "wefti unused -B build",
       flags: [["--only <groups>", "packages, links, vars"], ["--sarif", "SARIF 2.1.0 output"], ["--deny", "Exit 1 on findings"], ["--json", "wefti-unused-v1 output"]],
@@ -243,37 +276,99 @@ Deepest chain (2): app -> net_core -> Threads::Threads`,
   n1 -.-> n2
   n2 ==> n0`,
       marks: [["^flowchart LR", "hi"], ["(-\\.->|==>)", "ok"]]
+    },
+    {
+      id: "new", icon: "i-spark", name: "new",
+      cmd: "wefti new demo --lang c --test",
+      flags: [["--exe", "Create an executable project"], ["--lib", "Create a static library project"], ["--lang c|cxx", "Select C or C++"], ["--test", "Add a test and enable CTest"], ["--no-preset", "Skip the Ninja presets"]],
+      out: `Created project in ~/demo.`,
+      marks: [["^Created project", "ok"]]
+    },
+    {
+      id: "add", icon: "i-package", name: "add",
+      cmd: "wefti add --find Threads --target demo --link Threads::Threads",
+      flags: [["--find <package>", "Add a find_package() call"], ["--target <target>", "Select the target that uses the dependency"], ["--link <library>", "Select the library to link"], ["--dry-run", "Show the proposed CMakeLists.txt"]],
+      out: `Added Threads to demo.`,
+      marks: [["^Added Threads", "ok"]]
     }
   ],
   ops: [
     {
       id: "verify", icon: "i-verify", name: "verify",
-      cmd: "wefti verify --oracle /opt/cmake-4.5.1/bin/cmake -- -S . -G Ninja",
+      cmd: "wefti verify --oracle ../tools/cmake -- -S . -G Ninja",
       flags: [["--oracle <path>", "Your CMake 4.5.1 binary"], ["--timeout <s>", "Default 600"], ["--json", "Structured verdict"], ["-- <args>", "Configure arguments for both tools"]],
       out: `wefti verify: staging source
 wefti verify: running oracle configure
 wefti verify: running wefti configure
 wefti verify: comparing artifacts
 wefti verify: parity (exit 0)
-  oracle: 4.5.1 (/opt/cmake-4.5.1/bin/cmake)
-  wefti: cmake version 4.5.1 (wefti 0.3.1)
+  oracle: 4.5.1 (~/demo/tools/cmake)
+  wefti: cmake version 4.5.1 (wefti 0.4.0) (~/demo/tools/wefti/bin/wefti, compat persona)
   generator: Ninja
+  timing (single paired observation, order: oracle -> wefti): oracle 1192.9 ms, wefti 360.4 ms (3.31x)
   configure: equal (1 compared, 0 diff)
-  codemodel: equal (6 compared, 0 diff)
-  cache: equal (126 compared, 0 diff)
-  compile_commands: equal (2 compared, 0 diff)
-  ninja_dry_run: equal (4 compared, 0 diff)`,
+  codemodel: equal (3 compared, 0 diff)
+  cache: equal (124 compared, 0 diff)
+    note: Ignored 1 documented volatile cache entries (CMAKE_EDIT_COMMAND, *_GUID_CMAKE).
+  compile_commands: equal (1 compared, 0 diff)
+  ninja_dry_run: equal (2 compared, 0 diff)`,
       marks: [["parity \\(exit 0\\)", "ok"], [": equal", "ok"], ["^wefti verify: (staging|running|comparing).*", "dim"]]
     },
     {
-      id: "cache", icon: "i-cache", name: "cache",
+      id: "cache", icon: "i-cache", name: "cache status",
       cmd: "wefti cache status",
-      flags: [["status", "Size and entry count"], ["dir", "Print the directory"], ["clear", "Remove entries"], ["export <file>", "Archive for CI"], ["import <file>", "Restore an archive"], ["--sha256 <hex>", "Trust a known archive"]],
-      out: `Cache directory: ~/Library/Caches/wefti
-Size: 30980998 bytes
-Entries: 1419
-Blobs: 73`,
+      flags: [["status", "Show size, entry counts, and remote settings"], ["dir", "Print the directory"], ["clear", "Remove entries"], ["export <file>", "Write an archive"], ["import <file>", "Restore an archive"], ["--sha256 <hex>", "Verify the archive digest on import"]],
+      out: `Cache directory: ~/demo/.wefti-cache
+Size: 46946 bytes
+Entries: 18
+Blobs: 2
+remote:
+  backend: off
+  offline: no`,
       marks: [["^Entries: \\d+", "ok"]]
+    },
+    {
+      id: "cache-remote", icon: "i-cache", name: "cache remote",
+      cmd: "wefti cache remote",
+      flags: [["remote", "Show settings and test the connection"], ["pull", "Restore a remote archive"], ["push", "Save verified entries to a remote archive"]],
+      out: `remote:
+  backend: off
+  offline: no
+  probe: No remote cache is configured.`,
+      marks: [["^remote:", "hi"], ["No remote cache is configured\\.", "dim"]]
+    },
+    {
+      id: "sbom", icon: "i-json", name: "sbom",
+      cmd: "wefti sbom build --format cyclonedx | head -n 8",
+      flags: [["--format spdx|cyclonedx", "Select a software bill of materials format"], ["--output <file>", "Write the report to a file"], ["--source <dir>", "Select the source directory"]],
+      out: `{
+  "$schema" : "https://cyclonedx.org/schema/bom-1.6.schema.json",
+  "bomFormat" : "CycloneDX",
+  "components" :
+  [
+    {
+      "bom-ref" : "fetch-0000",
+      "name" : "Threads",`,
+      marks: [["\"CycloneDX\"", "hi"], ["\"Threads\"", "ok"]]
+    },
+    {
+      id: "audit", icon: "i-verify", name: "audit",
+      cmd: "wefti audit build",
+      flags: [["--source <dir>", "Select the source directory"], ["--json", "Write a JSON report"], ["--osv", "Query OSV for known vulnerabilities"]],
+      out: `Audit found 0 errors and 0 warnings.`,
+      marks: [["0 errors and 0 warnings", "ok"]]
+    },
+    {
+      id: "env", icon: "i-terminal", name: "env",
+      cmd: "wefti env",
+      flags: [["--json", "Write the environment as JSON"], ["--shell <shell>", "Print shell commands to set the environment"], ["--arch <arch>", "Select the target architecture on Windows"], ["-- <command>", "Run a command with the detected environment"]],
+      out: `CC=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang
+CXX=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++
+DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+MAKE=/usr/bin/make
+NINJA=/opt/homebrew/bin/ninja
+SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk`,
+      marks: [["^[A-Z_]+=", "hi"]]
     },
     {
       id: "shim", icon: "i-shim", name: "shim",
@@ -289,10 +384,10 @@ export PATH="~/.local/share/wefti/shims:$PATH"`,
       id: "update", icon: "i-update", name: "self-update",
       cmd: "wefti self-update --check",
       flags: [["--check", "Compare versions, change nothing"], ["--version <v>", "Install a given release"], ["--force", "Reinstall the same version"]],
-      out: `Current version  0.3.1
-Latest version   0.3.1
+      out: `Current version  0.4.0
+Latest version   0.4.0
 Wefti is up to date.`,
-      marks: [["^Wefti is up to date\\.", "ok"]]
+      marks: [["^Current version.*", "hi"], ["^Wefti is up to date\\.$", "ok"]]
     },
     {
       id: "oracle", icon: "i-terminal", name: "WEFTI_ORACLE_MODE",
@@ -416,7 +511,6 @@ function init(doc) {
     if (item && item !== current) show(item);
   });
   copy?.addEventListener("click", () => copyWithFeedback(copy, current.cmd, "Copy", cmdEl));
-  bird?.addEventListener("click", hop);
   list.innerHTML = listHtml(group, current.id);
   outEl.innerHTML = outputHtml(current);
   flagsEl.innerHTML = flagsHtml(current.flags);

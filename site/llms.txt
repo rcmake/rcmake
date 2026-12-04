@@ -2,23 +2,23 @@
 
 > Wefti is an independent Rust implementation of CMake 4.5.1. It reads existing CMakeLists.txt files and presets. It includes cmake, ctest, cpack, and ccmake commands.
 
-The published release is [v0.3.1](https://github.com/wefti/wefti/releases/tag/v0.3.1). It passed 27,952 of 27,953 RunCMake cases on macOS, Linux, and Windows. One Xcode case failed. Of 74 eligible repositories in an independent set, 51 passed strict configure comparison.
+Wefti [v0.4.0](https://github.com/wefti/wefti/releases/tag/v0.4.0) passed all 27,953 RunCMake cases on macOS, Linux, and Windows. The v0.3.1 release passed 27,952 cases. In the sealed holdout, 72 of 77 eligible repositories passed strict configure comparison.
 
-On Apple M1, the native `wefti` command configured five large C++ projects 1.47x as fast on cold runs, 2.61x with a warm probe cache, and 2.04x after a leaf edit. These are geometric means against CMake 4.5.1.
+On an Apple M1, Wefti ran faster than CMake 4.5.1 in 37 of 40 matched workloads. For five large C++ projects, the geometric mean speedups were 1.31x cold, 2.21x with a warm probe cache, and 2.24x after a leaf edit.
 
 ## Start here
 
-- [Home](https://wefti.github.io/wefti/): What Wefti runs and what the release tested.
-- [Replace CMake](https://wefti.github.io/wefti/cmake-replacement.html): Which project files and commands you can keep.
-- [Install](https://wefti.github.io/wefti/install.html): Released binaries, public package channels, and editor availability.
-- [Compare your project](https://wefti.github.io/wefti/migrate-from-cmake.html): Check both tools in separate build directories.
-- [Rust and CMake](https://wefti.github.io/wefti/rust-cmake.html): Choose between cmake-rs, Corrosion, and Wefti.
-- [CMake language server](https://wefti.github.io/wefti/cmake-lsp.html): Connect an editor to wefti-lsp.
+- [Home](https://wefti.dev/): What Wefti runs and what the release tested.
+- [Replace CMake](https://wefti.dev/cmake-replacement.html): Which project files and commands you can keep.
+- [Install](https://wefti.dev/install.html): Released binaries, public package channels, and editor availability.
+- [Compare your project](https://wefti.dev/migrate-from-cmake.html): Check both tools in separate build directories.
+- [Rust and CMake](https://wefti.dev/rust-cmake.html): Choose between cmake-rs, Corrosion, and Wefti.
+- [CMake language server](https://wefti.dev/cmake-lsp.html): Connect an editor to wefti-lsp.
 
 ## Release evidence
 
-- [Compatibility report](https://wefti.github.io/wefti/dashboard.html): Pass counts, the failed Xcode case, and holdout scope.
-- [Benchmark results](https://wefti.github.io/wefti/benchmarks.html): Static timing tables and measurement methods.
-- [Facts JSON](https://wefti.github.io/wefti/data/facts.json): Versioned claims and channel verification links.
-- [Full technical reference](https://wefti.github.io/wefti/llms-full.txt): Commands, methods, limitations, and related guides.
+- [Compatibility report](https://wefti.dev/dashboard.html): Pass counts and holdout scope.
+- [Benchmark results](https://wefti.dev/benchmarks.html): Static timing tables and measurement methods.
+- [Facts JSON](https://wefti.dev/data/facts.json): Versioned claims and channel verification links.
+- [Full technical reference](https://wefti.dev/llms-full.txt): Commands, methods, limitations, and related guides.
 - [Source repository](https://github.com/wefti/wefti): Source code, licenses, and issue reports.

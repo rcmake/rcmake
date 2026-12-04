@@ -3,7 +3,7 @@
 
 class Wefti < Formula
   desc "Faster drop-in CMake 4.5.1 replacement in Rust with ctest, cpack, and LSP"
-  homepage "https://wefti.github.io/wefti/"
+  homepage "https://wefti.dev/"
   version "0.3.1"
   license any_of: ["MIT", "Apache-2.0"]
 

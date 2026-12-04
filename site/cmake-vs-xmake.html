@@ -8,26 +8,26 @@
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0a0b0e" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
-  <link rel="canonical" href="https://wefti.github.io/wefti/cmake-vs-xmake.html">
-  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
-  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
-  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
-  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
+  <link rel="canonical" href="https://wefti.dev/cmake-vs-xmake.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.dev/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.dev/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.dev/data/facts.json">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.dev/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="article">
   <meta property="og:title" content="CMake vs Xmake, Premake, GN, and Muon, a Lightweight C++ Build System Comparison">
   <meta property="og:description" content="Compare Xmake, Premake5, GN, Muon, CMake, and Wefti on build files, rewrite cost, tool coverage, and install size for small and large C++ projects.">
-  <meta property="og:url" content="https://wefti.github.io/wefti/cmake-vs-xmake.html">
-  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta property="og:url" content="https://wefti.dev/cmake-vs-xmake.html">
+  <meta property="og:image" content="https://wefti.dev/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement written in Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="CMake vs Xmake, Premake, GN, and Muon, a Lightweight C++ Build System Comparison">
   <meta name="twitter:description" content="Compare Xmake, Premake5, GN, Muon, CMake, and Wefti on build files, rewrite cost, tool coverage, and install size for small and large C++ projects.">
-  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
-  <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta name="twitter:image" content="https://wefti.dev/assets/og-card.png">
+  <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement written in Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
@@ -38,16 +38,16 @@
       "@graph": [
         {
           "@type": "TechArticle",
-          "@id": "https://wefti.github.io/wefti/cmake-vs-xmake.html#article",
-          "url": "https://wefti.github.io/wefti/cmake-vs-xmake.html",
+          "@id": "https://wefti.dev/cmake-vs-xmake.html#article",
+          "url": "https://wefti.dev/cmake-vs-xmake.html",
           "headline": "CMake vs Xmake, Premake, GN, and Muon, a Lightweight C++ Build System Comparison",
           "description": "Compare Xmake, Premake5, GN, Muon, CMake, and Wefti on build files, rewrite cost, tool coverage, and install size for small and large C++ projects.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-03",
+          "dateModified": "2026-12-04",
           "inLanguage": "en",
           "mainEntityOfPage": {
             "@type": "WebPage",
-            "@id": "https://wefti.github.io/wefti/cmake-vs-xmake.html"
+            "@id": "https://wefti.dev/cmake-vs-xmake.html"
           },
           "author": {
             "@type": "Organization",
@@ -55,27 +55,27 @@
             "url": "https://github.com/wefti/wefti"
           },
           "publisher": {
-            "@id": "https://wefti.github.io/wefti/#organization"
+            "@id": "https://wefti.dev/#organization"
           },
           "isPartOf": {
-            "@id": "https://wefti.github.io/wefti/#website"
+            "@id": "https://wefti.dev/#website"
           },
           "mentions": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
           "speakable": {
             "@type": "SpeakableSpecification",
             "cssSelector": ["h1", ".direct-answer"]
           },
-          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
+          "image": ["https://wefti.dev/assets/og-card.png", "https://wefti.dev/assets/social-preview.png", "https://wefti.dev/assets/wefti-mark-512.png"],
           "about": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
-          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.4.0"
         },
         {
           "@type": "BreadcrumbList",
@@ -84,19 +84,19 @@
               "@type": "ListItem",
               "position": 1,
               "name": "Overview",
-              "item": "https://wefti.github.io/wefti/"
+              "item": "https://wefti.dev/"
             },
             {
               "@type": "ListItem",
               "position": 2,
               "name": "CMake vs Xmake",
-              "item": "https://wefti.github.io/wefti/cmake-vs-xmake.html"
+              "item": "https://wefti.dev/cmake-vs-xmake.html"
             }
           ]
         },
         {
           "@type": "FAQPage",
-          "@id": "https://wefti.github.io/wefti/cmake-vs-xmake.html#faq",
+          "@id": "https://wefti.dev/cmake-vs-xmake.html#faq",
           "mainEntity": [
             {
               "@type": "Question",
@@ -143,7 +143,7 @@
               "name": "Is Wefti faster than Xmake, Premake, GN, or Muon?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "For 500 generated targets, the warm configure and leaf-edit medians were 871 ms and 426 ms for Wefti, 4128 ms and 4171 ms for XMake, 1230 ms and 1145 ms for Premake5."
+                "text": "With 500 generated targets, the warm and leaf-edit medians were 789.3 ms and 219.6 ms for Wefti, 3,484.0 ms and 3,483.9 ms for Xmake, 1,049.8 ms and 952.3 ms for Premake5, and 417.0 ms and 210.8 ms for Muon. GN was unavailable on the test machine."
               }
             }
           ]
@@ -199,8 +199,7 @@
     </nav>
     <header class="guide-head">
       <h1>CMake vs Xmake, Premake, GN, and Muon</h1>
-      <p>Small C++ build systems promise a simple setup. This page compares them with CMake and Wefti on the points that decide a switch.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Xmake, Premake5, GN, and Muon each need their own build files. CMake and Wefti read <code>CMakeLists.txt</code>. Wefti is one multi-call program that runs as <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>wefti-lsp</code>, and it keeps the CMake ecosystem that the lighter tools do not have.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Xmake, Premake5, GN, and Muon each need their own build files. CMake and Wefti read <code>CMakeLists.txt</code>. Wefti can use existing CMake presets, toolchains, and package integrations.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -211,26 +210,26 @@
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Lightweight C and C++ build tools">
       <table class="guide-table">
         <caption>Lightweight C and C++ build tools</caption>
-        <thead><tr><th scope="col">Area</th><th scope="col">Wefti 0.3.1</th><th scope="col">CMake 4.5.1</th><th scope="col">Xmake</th><th scope="col">Premake5</th><th scope="col">GN</th><th scope="col">Muon</th></tr></thead>
+        <thead><tr><th scope="col">Area</th><th scope="col">Wefti 0.4.0</th><th scope="col">CMake 4.5.1</th><th scope="col">Xmake</th><th scope="col">Premake5</th><th scope="col">GN</th><th scope="col">Muon</th></tr></thead>
         <tbody>
         <tr><th scope="row">Project input</th><td>CMakeLists.txt, presets</td><td>CMakeLists.txt, presets</td><td>xmake.lua</td><td>premake5.lua</td><td>BUILD.gn</td><td>meson.build</td></tr>
         <tr><th scope="row">Rewrite from CMake</th><td>None</td><td>None</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
         <tr><th scope="row">Output</th><td>Ninja, Makefiles, Xcode, Visual Studio</td><td>Ninja, Makefiles, IDE projects</td><td>Builds itself or generates projects</td><td>IDE projects and Makefiles</td><td>Ninja files</td><td>Ninja files</td></tr>
         <tr><th scope="row">ctest, cpack, and ccmake</th><td>Yes</td><td>Yes</td><td>No</td><td>No</td><td>No</td><td>No</td></tr>
         <tr><th scope="row">Packages</th><td>Existing CMake integrations</td><td>CMake toolchains</td><td>xmake-repo, vcpkg, Conan</td><td>You manage them</td><td>You manage them</td><td>Set in meson.build</td></tr>
-        <tr><th scope="row">Written in</th><td>Safe Rust</td><td>C++</td><td>C and Lua</td><td>C and Lua</td><td>C++</td><td>C</td></tr>
+        <tr><th scope="row">Written in</th><td>Rust</td><td>C++</td><td>C and Lua</td><td>C and Lua</td><td>C++</td><td>C</td></tr>
         </tbody>
       </table>
     </div>
       <details class="method">
         <summary>Sources</summary>
-        <p>See the <a href="https://xmake.io/">Xmake site</a>, <a href="https://premake.github.io/">Premake</a>, <a href="https://gn.googlesource.com/gn/">GN</a>, and <a href="https://muon.build/">Muon</a>. The Wefti and CMake columns come from the <a href="./cmake-vs-wefti.html">build tool comparison</a>. The benchmarks measure Wefti against CMake only.</p>
+        <p>See the <a href="https://xmake.io/">Xmake site</a>, <a href="https://premake.github.io/">Premake</a>, <a href="https://gn.googlesource.com/gn/">GN</a>, and <a href="https://muon.build/">Muon</a>. The Wefti and CMake columns come from the <a href="./cmake-vs-wefti.html">build tool comparison</a>. The <a href="./benchmarks.html#peer-results">peer benchmark</a> includes Xmake, Premake5, and Muon. GN was unavailable on the test machine.</p>
       </details>
     </section>
     <section class="guide-section">
       <h2>What one program means for Wefti</h2>
-      <p>Wefti runs as <code>cmake</code>, <code>ccmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>wefti-lsp</code> from one multi-call program. The program looks at the name you call it by. A native <code>wefti</code> call adds the extra commands, and the other names behave like CMake 4.5.1.</p>
-      <p>The v0.3.1 release binary contains the CMake 4.5.1 data. If the install has no data folder, the binary unpacks the embedded data on first use.</p>
+      <p>The Wefti binary selects its mode from the name you use to run it. The names <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> use CMake 4.5.1 compatibility mode. Use <code>wefti build</code> to run Ninja rules with the built-in executor. See the <a href="./better-cmake.html#workflow">native workflow tools</a>.</p>
+      <p>The standalone v0.4.0 binary on macOS arm64 is 17.50 MiB (18,352,560 bytes). It contains the CMake 4.5.1 data and unpacks it on first use if the install has no data directory. In the peer benchmark, Wefti used 25.74 MiB of disk space when installed. The CMake package used 250.62 MiB.</p>
       <p>A lighter tool can still be the right pick. Premake5 and GN have a small setup for a closed project. Xmake has its own package repository. None of them reads <code>CMakeLists.txt</code>, so a move from CMake means writing new build files and finding new answers for your packages and tests.</p>
     </section>
     <section class="guide-section">
@@ -270,7 +269,7 @@
       </details>
       <details class="faq-item">
         <summary>Is Wefti faster than Xmake, Premake, GN, or Muon?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>For 500 generated targets, the warm configure and leaf-edit medians were 871 ms and 426 ms for Wefti, 4128 ms and 4171 ms for XMake, 1230 ms and 1145 ms for Premake5.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>With 500 generated targets, the warm and leaf-edit medians were 789.3 ms and 219.6 ms for Wefti, 3,484.0 ms and 3,483.9 ms for Xmake, 1,049.8 ms and 952.3 ms for Premake5, and 417.0 ms and 210.8 ms for Muon. GN was unavailable on the test machine.</p></div></div>
       </details>
       </div>
     </section>

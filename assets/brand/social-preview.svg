@@ -35,22 +35,22 @@
   <text x="86" y="244" fill="#F3EFE8" font-family="'SF Pro Display', 'Avenir Next', 'Helvetica Neue', Arial, sans-serif" font-size="38" font-weight="600" letter-spacing="-0.8">Drop-in CMake 4.5.1 in safe Rust</text>
 
   <!-- Tools line -->
-  <text x="86" y="302" fill="#ABA79E" font-family="'SF Mono', Menlo, Consolas, monospace" font-size="22" font-weight="500">cmake<tspan fill="#D99B43">  ·  </tspan>ccmake<tspan fill="#D99B43">  ·  </tspan>ctest<tspan fill="#D99B43">  ·  </tspan>cpack<tspan fill="#D99B43">  ·  </tspan>wefti-lsp</text>
+  <text x="86" y="302" fill="#ABA79E" font-family="'SF Mono', Menlo, Consolas, monospace" font-size="22" font-weight="500">cmake<tspan fill="#D99B43">  ·  </tspan>ccmake<tspan fill="#D99B43">  ·  </tspan>ctest<tspan fill="#D99B43">  ·  </tspan>cpack<tspan fill="#D99B43">  ·  </tspan>wefti-lsp</text>
 
-  <!-- Verified v0.3 metrics strip -->
+  <!-- Verified v0.4.0 release results -->
   <g font-family="'SF Pro Display', 'Avenir Next', 'Helvetica Neue', Arial, sans-serif">
     <text x="86" y="466" fill="#F3EFE8" font-size="27" font-weight="700" letter-spacing="-0.7">27,953 / 27,953</text>
-    <text x="86" y="492" fill="#8A867E" font-size="15.5" font-weight="500">RunCMake cases on 3 OSes</text>
+    <text x="86" y="492" fill="#8A867E" font-size="15.5" font-weight="500">RunCMake cases in v0.4.0</text>
 
-    <text x="320" y="466" fill="#F3EFE8" font-size="27" font-weight="700" letter-spacing="-0.7">1,535 / 1,535</text>
-    <text x="320" y="492" fill="#8A867E" font-size="15.5" font-weight="500">Scored vcpkg ports</text>
+    <text x="320" y="466" fill="#F3EFE8" font-size="27" font-weight="700" letter-spacing="-0.7">72 / 77</text>
+    <text x="320" y="492" fill="#8A867E" font-size="15.5" font-weight="500">Strict configure parity</text>
 
-    <text x="522" y="466" fill="#D99B43" font-size="27" font-weight="700" letter-spacing="-0.7">1.09x to 39.81x</text>
-    <text x="522" y="492" fill="#8A867E" font-size="15.5" font-weight="500">Faster across 40 workloads</text>
+    <text x="522" y="466" fill="#D99B43" font-size="27" font-weight="700" letter-spacing="-0.7">2.24x leaf configure</text>
+    <text x="522" y="492" fill="#8A867E" font-size="15.5" font-weight="500">Five large projects on Apple M1</text>
   </g>
 
   <!-- Footer rule and metadata -->
   <line x1="84" y1="538" x2="1196" y2="538" stroke="#F3EFE8" stroke-opacity="0.10" stroke-width="1"/>
-  <text x="84" y="588" fill="#D5D1C8" font-family="'SF Mono', Menlo, Consolas, monospace" font-size="21" font-weight="500">wefti.github.io/wefti</text>
+  <text x="84" y="588" fill="#D5D1C8" font-family="'SF Mono', Menlo, Consolas, monospace" font-size="21" font-weight="500">wefti.dev</text>
   <text x="1196" y="588" fill="#8A867E" font-family="'SF Mono', Menlo, Consolas, monospace" font-size="21" text-anchor="end">MIT OR Apache-2.0</text>
 </svg>

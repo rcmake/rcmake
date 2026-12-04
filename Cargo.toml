@@ -54,7 +54,7 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/wefti/wefti"
-homepage = "https://github.com/wefti/wefti"
+homepage = "https://wefti.dev/"
 
 [workspace.dependencies]
 bstr = { version = "1.12", default-features = false, features = ["std", "alloc"] }

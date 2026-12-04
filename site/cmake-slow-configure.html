@@ -8,25 +8,25 @@
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0a0b0e" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
-  <link rel="canonical" href="https://wefti.github.io/wefti/cmake-slow-configure.html">
-  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
-  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
-  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
-  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
+  <link rel="canonical" href="https://wefti.dev/cmake-slow-configure.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.dev/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.dev/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.dev/data/facts.json">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.dev/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Why Is CMake Configure So Slow? Find the Cause and Speed It Up with Wefti">
   <meta property="og:description" content="Find why CMake configure is slow, why try_compile repeats, and why a build reran. Use wefti --profile, explain, unused, graph, and diff-config to fix it.">
-  <meta property="og:url" content="https://wefti.github.io/wefti/cmake-slow-configure.html">
-  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta property="og:url" content="https://wefti.dev/cmake-slow-configure.html">
+  <meta property="og:image" content="https://wefti.dev/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Why Is CMake Configure So Slow? Find the Cause and Speed It Up with Wefti">
   <meta name="twitter:description" content="Find why CMake configure is slow, why try_compile repeats, and why a build reran. Use wefti --profile, explain, unused, graph, and diff-config to fix it.">
-  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta name="twitter:image" content="https://wefti.dev/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
@@ -38,16 +38,16 @@
       "@graph": [
         {
           "@type": "TechArticle",
-          "@id": "https://wefti.github.io/wefti/cmake-slow-configure.html#article",
-          "url": "https://wefti.github.io/wefti/cmake-slow-configure.html",
+          "@id": "https://wefti.dev/cmake-slow-configure.html#article",
+          "url": "https://wefti.dev/cmake-slow-configure.html",
           "headline": "Why Is CMake Configure So Slow? Find the Cause and Speed It Up with Wefti",
           "description": "Find why CMake configure is slow, why try_compile repeats, and why a build reran. Use wefti --profile, explain, unused, graph, and diff-config to fix it.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-03",
+          "dateModified": "2026-12-04",
           "inLanguage": "en",
           "mainEntityOfPage": {
             "@type": "WebPage",
-            "@id": "https://wefti.github.io/wefti/cmake-slow-configure.html"
+            "@id": "https://wefti.dev/cmake-slow-configure.html"
           },
           "author": {
             "@type": "Organization",
@@ -55,32 +55,32 @@
             "url": "https://github.com/wefti/wefti"
           },
           "publisher": {
-            "@id": "https://wefti.github.io/wefti/#organization"
+            "@id": "https://wefti.dev/#organization"
           },
           "isPartOf": {
-            "@id": "https://wefti.github.io/wefti/#website"
+            "@id": "https://wefti.dev/#website"
           },
           "mentions": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
           "speakable": {
             "@type": "SpeakableSpecification",
             "cssSelector": ["h1", ".direct-answer"]
           },
-          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
+          "image": ["https://wefti.dev/assets/og-card.png", "https://wefti.dev/assets/social-preview.png", "https://wefti.dev/assets/wefti-mark-512.png"],
           "about": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
-          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.4.0"
         },
         {
           "@type": "HowTo",
-          "@id": "https://wefti.github.io/wefti/cmake-slow-configure.html#how-to",
-          "url": "https://wefti.github.io/wefti/cmake-slow-configure.html#how-to",
+          "@id": "https://wefti.dev/cmake-slow-configure.html#how-to",
+          "url": "https://wefti.dev/cmake-slow-configure.html#how-to",
           "name": "How to find why CMake configure is slow",
           "description": "Find why CMake configure is slow, why try_compile repeats, and why a build reran. Use wefti --profile, explain, unused, graph, and diff-config to fix it.",
           "step": [
@@ -88,31 +88,31 @@
               "@type": "HowToStep",
               "name": "Profile one configure",
               "text": "Run wefti -S . -B build --profile. Open build/wefti-profile/flamegraph.html to see which commands take the time.",
-              "url": "https://wefti.github.io/wefti/cmake-slow-configure.html#profile-configure"
+              "url": "https://wefti.dev/cmake-slow-configure.html#profile-configure"
             },
             {
               "@type": "HowToStep",
               "name": "Run the same configure again",
               "text": "Repeat in the same build directory and in a new one. The probe cache and replay act on the repeats.",
-              "url": "https://wefti.github.io/wefti/cmake-slow-configure.html#rerun-native"
+              "url": "https://wefti.dev/cmake-slow-configure.html#rerun-native"
             },
             {
               "@type": "HowToStep",
               "name": "Remove unused work",
               "text": "Run wefti unused -B build and wefti graph -B build --highlight-public-bloat to find packages that nothing uses and PUBLIC links that can be PRIVATE.",
-              "url": "https://wefti.github.io/wefti/cmake-slow-configure.html#prune-links"
+              "url": "https://wefti.dev/cmake-slow-configure.html#prune-links"
             },
             {
               "@type": "HowToStep",
               "name": "Compare two build trees",
               "text": "Run wefti diff-config build-before build-after to see which flags, definitions, or packages changed.",
-              "url": "https://wefti.github.io/wefti/cmake-slow-configure.html#compare-trees"
+              "url": "https://wefti.dev/cmake-slow-configure.html#compare-trees"
             },
             {
               "@type": "HowToStep",
               "name": "Check for a stale cache",
               "text": "Run wefti doctor -B build to find a compiler, toolchain file, or prefix path that changed under the build tree.",
-              "url": "https://wefti.github.io/wefti/cmake-slow-configure.html#check-drift"
+              "url": "https://wefti.dev/cmake-slow-configure.html#check-drift"
             }
           ]
         },
@@ -123,19 +123,19 @@
               "@type": "ListItem",
               "position": 1,
               "name": "Overview",
-              "item": "https://wefti.github.io/wefti/"
+              "item": "https://wefti.dev/"
             },
             {
               "@type": "ListItem",
               "position": 2,
               "name": "Slow configure",
-              "item": "https://wefti.github.io/wefti/cmake-slow-configure.html"
+              "item": "https://wefti.dev/cmake-slow-configure.html"
             }
           ]
         },
         {
           "@type": "FAQPage",
-          "@id": "https://wefti.github.io/wefti/cmake-slow-configure.html#faq",
+          "@id": "https://wefti.dev/cmake-slow-configure.html#faq",
           "mainEntity": [
             {
               "@type": "Question",
@@ -158,7 +158,7 @@
               "name": "How do I speed up CMake for LLVM, Qt, or OpenCV?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Configure with the native wefti command. In v0.3.1, the warm probe cache gave 2.34x on LLVM, 1.82x on Qt Base, 4.11x on OpenCV. A leaf edit gave 1.95x on LLVM, 2.32x on Qt Base, 1.03x on OpenCV."
+                "text": "Configure with the native wefti command. In v0.4.0, the warm probe-cache speedups were 1.69x for LLVM, 1.58x for Qt Base, and 3.85x for OpenCV. After a leaf edit, the speedups were 1.90x, 2.47x, and 1.13x, in the same order."
               }
             },
             {
@@ -239,7 +239,7 @@
     <header class="guide-head">
       <h1>Why is CMake configure so slow?</h1>
       <p>A slow configure usually comes from the same few causes. Wefti removes some of them and gives you tools to find the rest.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>CMake configure is slow when it repeats compiler checks in every new build tree, evaluates the whole project after a small edit, or regenerates Ninja files that did not change. The native <code>wefti</code> command shares a verified probe cache, replays unchanged directories, and skips unchanged Ninja generation. In v0.3.1, the geometric mean for five large projects was 1.47x cold, 2.61x with a warm probe cache, and 2.04x after a leaf edit.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>CMake configure is slow when it repeats compiler checks in every new build tree, evaluates the whole project after a small edit, or regenerates Ninja files that did not change. The native <code>wefti</code> command shares a verified probe cache, replays unchanged directories, and skips unchanged Ninja generation. In v0.4.0, the geometric mean for five large projects was 1.31x cold, 2.21x with a warm probe cache, and 2.24x after a leaf edit.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -253,26 +253,28 @@
         <li>A <code>FetchContent</code> download repeats because nothing pins its result.</li>
         <li>A stale <code>CMakeCache.txt</code> keeps old facts about a compiler that has changed.</li>
       </ul>
-      <p>Wefti has a feature for each of the first three. It runs independent literal compile probes in parallel, saves each result with the SHA-256 digest of its inputs, and reuses it in later build trees. It replays directories that did not change from <code>CMakeFiles/wefti/configure.v1.bin</code>. It skips Ninja generation when all recorded inputs match. The skip first happens on the third configure of a new build tree.</p>
+      <p>Wefti runs independent literal compile probes in parallel. It saves eligible results and reuses them in later build trees after it checks the recorded inputs. It uses the compact binary journal at <code>CMakeFiles/wefti/configure.v1.bin</code> to replay unchanged directories when their inputs still match.</p>
+      <p>Wefti skips Ninja generation when all recorded generation inputs match. For eligible single-configuration Ninja builds, partial generation (F2) and the Ninja fragment cache (F3) are on by default in native mode. Wefti updates the affected parts of the manifest when its checks pass. If the partial generation checks fail, Wefti runs full generation.</p>
     </section>
     <section class="guide-section">
       <h2>Speed on LLVM, Qt, OpenCV, DuckDB, and Protobuf</h2>
-      <p>These are the v0.3.1 results against CMake 4.5.1 on an Apple M1. Each number is the speedup of the median time.</p>
+      <p>These are the v0.4.0 results against CMake 4.5.1 on an Apple M1. Each phase used three runs. Each project speedup is the CMake median time divided by the Wefti median time.</p>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Wefti speedup over CMake 4.5.1 on five large projects">
       <table class="guide-table">
         <caption>Wefti speedup over CMake 4.5.1 on five large projects</caption>
         <thead><tr><th scope="col">Project</th><th scope="col">Cold</th><th scope="col">Warm probe cache</th><th scope="col">Leaf edit</th></tr></thead>
         <tbody>
-        <tr><th scope="row">DuckDB v1.3.2</th><td>1.45x</td><td>2.82x</td><td>5.52x</td></tr>
-        <tr><th scope="row">OpenCV 4.12.0</th><td>1.81x</td><td>4.11x</td><td>1.03x</td></tr>
-        <tr><th scope="row">Protobuf v36.2</th><td>1.00x</td><td>2.45x</td><td>1.36x</td></tr>
-        <tr><th scope="row">Qt Base v6.8.3</th><td>1.56x</td><td>1.82x</td><td>2.32x</td></tr>
-        <tr><th scope="row">LLVM llvmorg-20.1.8</th><td>1.67x</td><td>2.34x</td><td>1.95x</td></tr>
-        <tr><th scope="row">Geometric mean</th><td>1.47x</td><td>2.61x</td><td>2.04x</td></tr>
+        <tr><th scope="row">DuckDB v1.3.2</th><td>1.52x</td><td>2.37x</td><td>5.44x</td></tr>
+        <tr><th scope="row">OpenCV 4.12.0</th><td>1.74x</td><td>3.85x</td><td>1.13x</td></tr>
+        <tr><th scope="row">Protobuf v36.2</th><td>0.99x</td><td>2.17x</td><td>1.95x</td></tr>
+        <tr><th scope="row">Qt Base v6.8.3</th><td>1.24x</td><td>1.58x</td><td>2.47x</td></tr>
+        <tr><th scope="row">LLVM llvmorg-20.1.8</th><td>1.20x</td><td>1.69x</td><td>1.90x</td></tr>
+        <tr><th scope="row">Geometric mean</th><td>1.31x</td><td>2.21x</td><td>2.24x</td></tr>
         </tbody>
       </table>
     </div>
-      <p>Across all 40 workloads, Wefti was faster than CMake, from 1.00x to 139.07x. A repeat configure of an unchanged 500-target project took 22.9 ms with Wefti and 3,190.3 ms with CMake. The full tables are on the <a href="./benchmarks.html">benchmarks page</a>.</p>
+      <p>Wefti was faster than CMake in 37 of 40 matched workloads. The ratios ranged from 0.97x to 138.17x. Cold configure was slower for the 100-target project (0.99x), <code>nlohmann/json</code> (0.97x), and Protobuf (0.99x).</p>
+      <p>A repeat configure of an unchanged 500-target project took 17.20 ms with Wefti and 2,376.55 ms with CMake (138.17x). A separate synthetic test used a new build directory with a warm probe cache and measured a 7.30x speedup. See the <a href="./benchmarks.html">benchmark report</a> for the full results.</p>
     </section>
     <section class="guide-section" id="how-to">
       <h2>Find and fix the slow part</h2>
@@ -289,10 +291,12 @@ wefti unused -B build
 wefti graph -B build --highlight-public-bloat
 wefti diff-config build-before build-after --only compile,link
 wefti doctor -B build</code></pre>
+      <p>Use <code>wefti cache remote</code> to check the remote cache connection. Use <code>wefti cache pull</code> to restore and verify a pack. Use <code>wefti cache push</code> to upload eligible probe and configure entries. See the <a href="./cmake-ci-cache.html">CI cache guide</a> for setup.</p>
       <p><code>--profile</code> writes <code>trace.json</code>, <code>stacks.folded</code>, and an interactive <code>flamegraph.html</code> into <code>&lt;build&gt;/wefti-profile</code>. Profile runs turn off incremental replay, so they measure a full configure.</p>
     </section>
     <section class="guide-section">
       <h2>Why did CMake rebuild?</h2>
+      <p>After configure, run <code>wefti build build</code> to compile and link with the built-in Ninja 1.13.2 executor.</p>
       <p>Ninja prints the reason for each rebuild when you run <code>ninja -d explain</code>. If the reason is a changed command line, <code>wefti diff-config</code> shows which flag, definition, or include directory changed between two build trees. It reads the CMake File API replies, <code>CMakeCache.txt</code>, and <code>compile_commands.json</code>, and it never runs <code>cmake</code>.</p>
       <p><code>wefti explain app -B build --flag -O2</code> then shows where one flag comes from, through <code>PRIVATE</code>, <code>PUBLIC</code>, and <code>INTERFACE</code> links. <code>wefti graph --target app --reverse</code> lists the targets that depend on a library, which shows how far one change spreads. To find dependencies that nothing needs, run <code>wefti unused</code>.</p>
 <pre class="guide-code"><code>wefti diff-config build-main build-pr
@@ -313,7 +317,7 @@ wefti graph -B build --target zlib --reverse</code></pre>
       </details>
       <details class="faq-item">
         <summary>How do I speed up CMake for LLVM, Qt, or OpenCV?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Configure with the native <code>wefti</code> command. In v0.3.1, the warm probe cache gave 2.34x on LLVM, 1.82x on Qt Base, 4.11x on OpenCV. A leaf edit gave 1.95x on LLVM, 2.32x on Qt Base, 1.03x on OpenCV.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Configure with the native <code>wefti</code> command. In v0.4.0, the warm probe-cache speedups were 1.69x for LLVM, 1.58x for Qt Base, and 3.85x for OpenCV. After a leaf edit, the speedups were 1.90x, 2.47x, and 1.13x, in the same order.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How do I find which dependencies my CMake project does not use?</summary>

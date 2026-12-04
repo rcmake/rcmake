@@ -9,13 +9,13 @@ Here you can find how to install Wefti with a package manager and how to publish
 The install script picks the right archive for your computer and checks its digest. On Linux or macOS, run this.
 
 ```sh
-curl -fsSL https://wefti.github.io/wefti/install.sh | bash
+curl -fsSL https://wefti.dev/install.sh | bash
 ```
 
 On Windows, run this in PowerShell.
 
 ```powershell
-irm https://wefti.github.io/wefti/install.ps1 | iex
+irm https://wefti.dev/install.ps1 | iex
 ```
 
 The Pages workflow copies `scripts/install.sh` and `scripts/install.ps1` from the `main` branch to the site, so the short URLs serve the current scripts. The long `raw.githubusercontent.com` URLs of earlier releases still work.

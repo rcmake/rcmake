@@ -1171,7 +1171,7 @@ Accepted on 2026-11-30.
 
 The original working name `rcmake` carried an obvious trademark and search-ambiguity risk with CMake itself, and clashed with short CLI ergonomics across package managers and editor ecosystems.
 
-Rename the project permanently to **`wefti`** (display name **`Wefti`**, environment variable prefix **`WEFTI_`**, GitHub organization and repository `wefti/wefti`, Pages site `https://wefti.github.io/wefti/`) ahead of `v0.3.0`:
+Rename the project permanently to **`wefti`** (display name **`Wefti`**, environment variable prefix **`WEFTI_`**, GitHub organization and repository `wefti/wefti`, Pages site `https://wefti.dev/`) ahead of `v0.3.0`:
 
 - **Binaries & drop-in aliases:** Ship `wefti`, `wefti-lsp`, and `wefti-verify` as the native tools while keeping 100% intact `cmake`, `ctest`, `cpack`, and `ccmake` drop-in `argv[0]` and Windows shim (`wefti-shim`) dispatch.
 - **Workspace crates & config:** Rename all 41 crates (`crates/wefti-*`), `.wefti.toml`, `WEFTI_*` environment variables, man pages (`wefti.1`), shell completions, WebAssembly bundle (`site/wasm/wefti_wasm.{js,wasm}`), editor extensions (`editors/vscode`, `editors/zed`), Nix flake (`flake.nix`), and Homebrew / Scoop / WinGet manifests (`packaging/`).
@@ -1207,7 +1207,7 @@ Add these pieces. Each one writes only the files that it owns.
 - **`actions/setup-wefti`.** This composite action runs `install.sh` or `install.ps1`, adds `cmake`, `ctest`, `cpack`, and `ccmake` aliases when `drop-in` is true, and keeps `WEFTI_CACHE_DIR` with `actions/cache` while it sets `WEFTI_PROBE_CACHE=on`.
 - **`.pre-commit-hooks.yaml`.** The hooks `wefti-fmt` (`wefti fmt --check`), `wefti-fmt-fix` (`wefti fmt`), and `wefti-lint` (`wefti lint`) use `language: system` and run on `CMakeLists.txt` and `*.cmake` files.
 - **Container image.** The release workflow pushes `ghcr.io/wefti/wefti` for `linux/amd64` and `linux/arm64` with the tags `latest` and the release version. The base is `gcr.io/distroless/cc-debian13`, because the Linux binaries need glibc 2.39 or later. The entry point is `wefti`. Each platform passes a `--version` check and a `cmake -P` check before the push.
-- **Short install URLs.** The Pages workflow copies `scripts/install.sh` and `scripts/install.ps1` to the site. The URLs are `https://wefti.github.io/wefti/install.sh` and `https://wefti.github.io/wefti/install.ps1`.
+- **Short install URLs.** The Pages workflow copies `scripts/install.sh` and `scripts/install.ps1` to the site. The URLs are `https://wefti.dev/install.sh` and `https://wefti.dev/install.ps1`.
 
 `self-update`, `shim`, and `watch` run only in native mode.
 

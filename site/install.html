@@ -8,25 +8,25 @@
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0a0b0e" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
-  <link rel="canonical" href="https://wefti.github.io/wefti/install.html">
-  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
-  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
-  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
-  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
+  <link rel="canonical" href="https://wefti.dev/install.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.dev/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.dev/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.dev/data/facts.json">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.dev/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="article">
   <meta property="og:title" content="Install Wefti | Packages, release binaries, and editors">
   <meta property="og:description" content="Find public Wefti packages and editor downloads for macOS, Linux, and Windows. Check which channels have a release and which are pending.">
-  <meta property="og:url" content="https://wefti.github.io/wefti/install.html">
-  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta property="og:url" content="https://wefti.dev/install.html">
+  <meta property="og:image" content="https://wefti.dev/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Install Wefti | Packages, release binaries, and editors">
   <meta name="twitter:description" content="Find public Wefti packages and editor downloads for macOS, Linux, and Windows. Check which channels have a release and which are pending.">
-  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta name="twitter:image" content="https://wefti.dev/assets/og-card.png">
   <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
@@ -38,8 +38,8 @@
       "@graph": [
         {
           "@type": "HowTo",
-          "@id": "https://wefti.github.io/wefti/install.html#how-to",
-          "url": "https://wefti.github.io/wefti/install.html#how-to",
+          "@id": "https://wefti.dev/install.html#how-to",
+          "url": "https://wefti.dev/install.html#how-to",
           "name": "Install Wefti",
           "description": "Install Wefti on macOS, Linux, or Windows. Use the release installers, Homebrew, Scoop, PyPI, or the project Nix flake.",
           "step": [
@@ -47,22 +47,22 @@
               "@type": "HowToStep",
               "name": "Choose a package",
               "text": "Use the release installer for your operating system or build from source.",
-              "url": "https://wefti.github.io/wefti/install.html#choose-package"
+              "url": "https://wefti.dev/install.html#choose-package"
             },
             {
               "@type": "HowToStep",
               "name": "Verify the download",
               "text": "Compare the SHA-256 checksum with SHA256SUMS.txt. Use GitHub artifact attestations to check build provenance.",
-              "url": "https://wefti.github.io/wefti/install.html#check-download"
+              "url": "https://wefti.dev/install.html#check-download"
             },
             {
               "@type": "HowToStep",
               "name": "Select the command",
               "text": "Put the install bin directory on PATH. Use wefti for native mode or add the CMake aliases for existing scripts.",
-              "url": "https://wefti.github.io/wefti/install.html#select-command"
+              "url": "https://wefti.dev/install.html#select-command"
             }
           ],
-          "dateModified": "2026-12-02"
+          "dateModified": "2026-12-04"
         },
         {
           "@type": "BreadcrumbList",
@@ -71,19 +71,19 @@
               "@type": "ListItem",
               "position": 1,
               "name": "Overview",
-              "item": "https://wefti.github.io/wefti/"
+              "item": "https://wefti.dev/"
             },
             {
               "@type": "ListItem",
               "position": 2,
               "name": "Install",
-              "item": "https://wefti.github.io/wefti/install.html"
+              "item": "https://wefti.dev/install.html"
             }
           ]
         },
         {
           "@type": "FAQPage",
-          "@id": "https://wefti.github.io/wefti/install.html#faq",
+          "@id": "https://wefti.dev/install.html#faq",
           "mainEntity": [
             {
               "@type": "Question",
@@ -246,17 +246,17 @@
     <header class="guide-head">
       <h1>Install Wefti</h1>
       <div class="direct-answer" role="region" aria-label="Direct answer"><p>Install Wefti from GitHub releases, Homebrew, Scoop, PyPI, or the project Nix flake. The VS Code extension is a downloadable package. <a href="#channel-status">Check channel status</a> before you use a catalog.</p></div>
-      <pre class="guide-code"><code>curl -fsSL https://wefti.github.io/wefti/install.sh | bash</code></pre>
+      <pre class="guide-code"><code>curl -fsSL https://wefti.dev/install.sh | bash</code></pre>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
     </noscript>
     <section class="guide-section" id="availability">
       <h2>Package and editor availability</h2>
-      <p>The public packages below are for v0.3.1. For a planned channel, the link opens the catalog to check for a future listing.</p>
-      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Wefti channel status on 2026-12-03">
+      <p>Download <a href="https://github.com/wefti/wefti/releases/tag/v0.4.0">Wefti v0.4.0</a> from GitHub. The table records channel status for v0.3.1. For a planned channel, the link opens the catalog to check for a future listing.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Wefti channel status on 2026-12-04">
       <table class="guide-table" id="channel-status">
-        <caption>Wefti channel status on 2026-12-03</caption>
+        <caption>Wefti channel status on 2026-12-04</caption>
         <thead><tr><th scope="col">Channel</th><th scope="col">Status</th><th scope="col">Verification</th></tr></thead>
         <tbody>
         <tr><th scope="row">GitHub releases</th><td>Public</td><td><a href="https://github.com/wefti/wefti/releases/tag/v0.3.1">Published source or listing</a></td></tr>
@@ -265,7 +265,7 @@
         <tr><th scope="row">Homebrew tap</th><td>Public</td><td><a href="https://github.com/wefti/homebrew-tap/blob/main/Formula/wefti.rb">Published source or listing</a></td></tr>
         <tr><th scope="row">Scoop bucket</th><td>Public</td><td><a href="https://github.com/wefti/scoop-bucket/blob/main/bucket/wefti.json">Published source or listing</a></td></tr>
         <tr><th scope="row">WinGet</th><td>Pending</td><td><a href="https://github.com/microsoft/winget-pkgs/pull/495618">Submission</a></td></tr>
-        <tr><th scope="row">VS Code extension package</th><td>Downloadable artifact</td><td><a href="https://github.com/wefti/wefti/releases/download/v0.3.1/wefti-0.3.1.vsix">Download</a></td></tr>
+        <tr><th scope="row">VS Code extension package</th><td>Downloadable artifact</td><td><a href="https://github.com/wefti/wefti/releases/download/v0.3.1/wefti-0.3.1.vsix">v0.3.1 package</a></td></tr>
         <tr><th scope="row">VS Code Marketplace</th><td>Planned</td><td><a href="https://marketplace.visualstudio.com/items?itemName=wefti.wefti">Catalog</a></td></tr>
         <tr><th scope="row">Open VSX</th><td>Planned</td><td><a href="https://open-vsx.org/extension/wefti/wefti">Catalog</a></td></tr>
         <tr><th scope="row">Zed extension directory</th><td>Planned</td><td><a href="https://github.com/zed-industries/extensions/blob/main/extensions.toml">Catalog</a></td></tr>
@@ -277,8 +277,8 @@
         <tr><th scope="row">crates.io</th><td>Planned</td><td><a href="https://crates.io/crates/wefti-cli">Catalog</a></td></tr>
         <tr><th scope="row">Arch User Repository</th><td>Planned</td><td><a href="https://aur.archlinux.org/packages/wefti-bin">Catalog</a></td></tr>
         <tr><th scope="row">Nixpkgs</th><td>Planned</td><td><a href="https://github.com/NixOS/nixpkgs/tree/master/pkgs/by-name/we/wefti">Catalog</a></td></tr>
-        <tr><th scope="row">macOS and Linux installer</th><td>Public</td><td><a href="https://wefti.github.io/wefti/install.sh">Published source or listing</a></td></tr>
-        <tr><th scope="row">Windows installer</th><td>Public</td><td><a href="https://wefti.github.io/wefti/install.ps1">Published source or listing</a></td></tr>
+        <tr><th scope="row">macOS and Linux installer</th><td>Public</td><td><a href="https://wefti.dev/install.sh">Published source or listing</a></td></tr>
+        <tr><th scope="row">Windows installer</th><td>Public</td><td><a href="https://wefti.dev/install.ps1">Published source or listing</a></td></tr>
         <tr><th scope="row">cargo-binstall release metadata</th><td>Public</td><td><a href="https://github.com/wefti/wefti/blob/v0.3.1/crates/wefti-cli/Cargo.toml">Published source or listing</a></td></tr>
         <tr><th scope="row">Source archive</th><td>Public</td><td><a href="https://github.com/wefti/wefti/archive/refs/tags/v0.3.1.tar.gz">Published source or listing</a></td></tr>
         </tbody>
@@ -300,7 +300,7 @@
       <h2>Prebuilt binary targets</h2>
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Prebuilt binary targets">
       <table class="guide-table">
-        <caption>Prebuilt v0.3.1 binary targets</caption>
+        <caption>Prebuilt v0.4.0 binary targets</caption>
         <thead><tr><th scope="col">System</th><th scope="col">Target</th><th scope="col">Archive</th></tr></thead>
         <tbody>
         <tr><th scope="row">macOS Apple silicon</th><td><code>aarch64-apple-darwin</code></td><td>.tar.gz</td></tr>
@@ -312,7 +312,13 @@
         </tbody>
       </table>
     </div>
-      <p>The Intel macOS build is cross-compiled and not run in CI.</p>
+      <p>The macOS arm64 <code>wefti</code> binary is 17.50 MiB (18,352,560 bytes). This is 0.89 MiB less than the v0.3.1 binary (18.39 MiB, 19,286,032 bytes). The Intel macOS build is cross-compiled and not run in CI.</p>
+    </section>
+
+    <section class="guide-section" id="build">
+      <h2>Build with Ninja</h2>
+      <p>Run <code>wefti build build</code> to build a Ninja project in the <code>build</code> directory. The command uses the built-in Ninja 1.13.2 executor and needs no separate <code>ninja</code> install.</p>
+      <p>If a script calls <code>ninja</code> directly, run <code>wefti shim install ninja</code> and put the shim directory first on <code>PATH</code>.</p>
     </section>
 
     <section class="guide-section channels" id="channels" aria-labelledby="channels-title">
@@ -335,17 +341,17 @@
       <div class="channel-panel is-active" id="unix" role="tabpanel" aria-labelledby="ct-unix" data-panel="unix">
         <h3><svg class="i" aria-hidden="true"><use href="#i-terminal"/></svg>macOS and Linux</h3>
         <p>Needs Bash and Python 3. <code>--alias-cmake</code> also installs <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code>.</p>
-        <pre class="guide-code"><code>curl -fsSL https://wefti.github.io/wefti/install.sh | bash</code></pre>
-        <pre class="guide-code"><code>curl -fsSLO https://raw.githubusercontent.com/wefti/wefti/v0.3.1/scripts/install.sh
-bash install.sh --version 0.3.1 --alias-cmake
+        <pre class="guide-code"><code>curl -fsSL https://wefti.dev/install.sh | bash</code></pre>
+        <pre class="guide-code"><code>curl -fsSLO https://raw.githubusercontent.com/wefti/wefti/v0.4.0/scripts/install.sh
+bash install.sh --version 0.4.0 --alias-cmake
 export PATH=&quot;$HOME/.local/bin:$PATH&quot;</code></pre>
       </div>
       <div class="channel-panel" id="windows" role="tabpanel" aria-labelledby="ct-windows" data-panel="windows">
         <h3><svg class="i" aria-hidden="true"><use href="#i-windows"/></svg>Windows</h3>
         <p>Also installs <code>wefti-shim.exe</code>, which <code>wefti shim enable</code> uses.</p>
-        <pre class="guide-code"><code>irm https://wefti.github.io/wefti/install.ps1 | iex</code></pre>
-        <pre class="guide-code"><code>Invoke-WebRequest &#x27;https://raw.githubusercontent.com/wefti/wefti/v0.3.1/scripts/install.ps1&#x27; -OutFile install.ps1
-.\install.ps1 -Version 0.3.1 -AliasCmake
+        <pre class="guide-code"><code>irm https://wefti.dev/install.ps1 | iex</code></pre>
+        <pre class="guide-code"><code>Invoke-WebRequest &#x27;https://raw.githubusercontent.com/wefti/wefti/v0.4.0/scripts/install.ps1&#x27; -OutFile install.ps1
+.\install.ps1 -Version 0.4.0 -AliasCmake
 $env:Path = &quot;$env:LOCALAPPDATA\wefti\bin;$env:Path&quot;</code></pre>
       </div>
       <div class="channel-panel" id="homebrew" role="tabpanel" aria-labelledby="ct-brew" data-panel="homebrew">
@@ -360,7 +366,7 @@ scoop install wefti/wefti</code></pre>
       </div>
       <div class="channel-panel" id="winget" role="tabpanel" aria-labelledby="ct-winget" data-panel="winget">
         <h3><svg class="i" aria-hidden="true"><use href="#i-package"/></svg>WinGet</h3>
-        <p>The <a href="https://github.com/microsoft/winget-pkgs/pull/495618">WinGet submission</a> is pending. Use the Windows installer or Scoop for v0.3.1.</p>
+        <p>The <a href="https://github.com/microsoft/winget-pkgs/pull/495618">WinGet submission</a> is pending. Use the Windows installer or Scoop for v0.4.0.</p>
       </div>
       <div class="channel-panel" id="pypi" role="tabpanel" aria-labelledby="ct-pypi" data-panel="pypi">
         <h3><svg class="i" aria-hidden="true"><use href="#i-python"/></svg>PyPI</h3>
@@ -375,18 +381,20 @@ pip install wefti-cmake</code></pre>
       </div>
       <div class="channel-panel" id="action" role="tabpanel" aria-labelledby="ct-action" data-panel="action">
         <h3><svg class="i" aria-hidden="true"><use href="#i-action"/></svg>GitHub Actions</h3>
-        <p>Installs Wefti, adds the <code>cmake</code> aliases, and keeps the probe cache between jobs.</p>
+        <p>Installs Wefti, adds the <code>cmake</code> aliases, and enables GitHub Actions Cache v2 for later steps.</p>
         <pre class="guide-code"><code>steps:
   - uses: actions/checkout@v6
-  - uses: wefti/wefti/actions/setup-wefti@v0.3.1
-  - run: cmake -S . -B build -G Ninja</code></pre>
+  - uses: wefti/wefti/actions/setup-wefti@v0.4.0
+    with:
+      version: v0.4.0
+  - run: wefti -S . -B build</code></pre>
       </div>
       <div class="channel-panel" id="pre-commit" role="tabpanel" aria-labelledby="ct-precommit" data-panel="pre-commit">
         <h3><svg class="i" aria-hidden="true"><use href="#i-commit"/></svg>pre-commit</h3>
         <p>The <code>.pre-commit-hooks.yaml</code> file defines <code>wefti-fmt</code>, <code>wefti-fmt-fix</code>, and <code>wefti-lint</code>.</p>
         <pre class="guide-code"><code>repos:
   - repo: https://github.com/wefti/wefti
-    rev: v0.3.1
+    rev: v0.4.0
     hooks:
       - id: wefti-fmt
       - id: wefti-lint</code></pre>
@@ -394,7 +402,7 @@ pip install wefti-cmake</code></pre>
       <div class="channel-panel" id="container" role="tabpanel" aria-labelledby="ct-container" data-panel="container">
         <h3><svg class="i" aria-hidden="true"><use href="#i-container"/></svg>Container</h3>
         <p>A <code>debian:trixie-slim</code> image for <code>linux/amd64</code> and <code>linux/arm64</code>, with <code>wefti</code> as the entry point.</p>
-        <pre class="guide-code"><code>docker run --rm -v &quot;$PWD&quot;:/work ghcr.io/wefti/wefti:0.3.1 -S . -B build</code></pre>
+        <pre class="guide-code"><code>docker run --rm -v &quot;$PWD&quot;:/work ghcr.io/wefti/wefti:0.4.0 -S . -B build</code></pre>
       </div>
       <div class="channel-panel" id="nix" role="tabpanel" aria-labelledby="ct-nix" data-panel="nix">
         <h3><svg class="i" aria-hidden="true"><use href="#i-nix"/></svg>Nix flake</h3>
@@ -406,8 +414,8 @@ nix develop github:wefti/wefti</code></pre>
       <div class="channel-panel" id="editors" role="tabpanel" aria-labelledby="ct-editors" data-panel="editors">
         <h3><svg class="i" aria-hidden="true"><use href="#i-editor"/></svg>VS Code, Zed, and Neovim</h3>
         <p>In Cursor or Windsurf, replace <code>code</code> with the editor command. For Zed, run <code>zed: install dev extension</code> on <code>editors/zed</code>.</p>
-        <p>Download the <a href="https://github.com/wefti/wefti/releases/download/v0.3.1/wefti-0.3.1.vsix">v0.3.1 extension package</a>. Open it with the editor or use the command below.</p>
-        <pre class="guide-code"><code>code --install-extension wefti-0.3.1.vsix</code></pre>
+        <p>Download the <a href="https://github.com/wefti/wefti/releases/download/v0.4.0/wefti-0.4.0.vsix">v0.4.0 extension package</a>. Open it with the editor or use the command below.</p>
+        <pre class="guide-code"><code>code --install-extension wefti-0.4.0.vsix</code></pre>
         <pre class="guide-code"><code>cp editors/neovim/wefti.lua ~/.config/nvim/lua/plugins/wefti.lua</code></pre>
       </div>
 
@@ -426,7 +434,7 @@ nix develop github:wefti/wefti</code></pre>
     <section class="guide-section" id="source">
       <h2>Build from source</h2>
       <p>Needs Rust 1.99.1, Python 3, and a native toolchain on macOS or Linux.</p>
-      <pre class="guide-code"><code>git clone --branch v0.3.1 https://github.com/wefti/wefti.git
+      <pre class="guide-code"><code>git clone --branch v0.4.0 https://github.com/wefti/wefti.git
 cd wefti
 rustup toolchain install 1.99.1
 scripts/install.sh --from-source</code></pre>
@@ -434,13 +442,13 @@ scripts/install.sh --from-source</code></pre>
 
     <section class="guide-section" id="verify">
       <h2>Verify downloads</h2>
-      <p>Download your archive and <a href="https://github.com/wefti/wefti/releases/download/v0.3.1/SHA256SUMS.txt">SHA256SUMS.txt</a> from the same release.</p>
-      <pre class="guide-code"><code>file=wefti-0.3.1-x86_64-unknown-linux-gnu.tar.gz
+      <p>Download your archive and <a href="https://github.com/wefti/wefti/releases/download/v0.4.0/SHA256SUMS.txt">SHA256SUMS.txt</a> from the same release.</p>
+      <pre class="guide-code"><code>file=wefti-0.4.0-x86_64-unknown-linux-gnu.tar.gz
 grep -F &quot;  $file&quot; SHA256SUMS.txt | sha256sum --check
 gh attestation verify &quot;$file&quot; --repo wefti/wefti</code></pre>
       <p>On macOS, use <code>shasum -a 256 --check</code>. In PowerShell, compare the hash with <code>SHA256SUMS.txt</code>.</p>
-      <pre class="guide-code"><code>Get-FileHash .\wefti-0.3.1-x86_64-pc-windows-msvc.zip -Algorithm SHA256
-gh attestation verify .\wefti-0.3.1-x86_64-pc-windows-msvc.zip --repo wefti/wefti</code></pre>
+      <pre class="guide-code"><code>Get-FileHash .\wefti-0.4.0-x86_64-pc-windows-msvc.zip -Algorithm SHA256
+gh attestation verify .\wefti-0.4.0-x86_64-pc-windows-msvc.zip --repo wefti/wefti</code></pre>
     </section>
 
     <section class="guide-section" id="ci">
@@ -470,8 +478,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build
-          curl -fsSLO https://raw.githubusercontent.com/wefti/wefti/v0.3.1/scripts/install.sh
-          bash install.sh --version 0.3.1 --alias-cmake
+          curl -fsSLO https://raw.githubusercontent.com/wefti/wefti/v0.4.0/scripts/install.sh
+          bash install.sh --version 0.4.0 --alias-cmake
           echo &quot;$HOME/.local/bin&quot; &gt;&gt; &quot;$GITHUB_PATH&quot;
       - name: Configure and export verified probes
         run: |
@@ -495,8 +503,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build
-          curl -fsSLO https://raw.githubusercontent.com/wefti/wefti/v0.3.1/scripts/install.sh
-          bash install.sh --version 0.3.1 --alias-cmake
+          curl -fsSLO https://raw.githubusercontent.com/wefti/wefti/v0.4.0/scripts/install.sh
+          bash install.sh --version 0.4.0 --alias-cmake
           echo &quot;$HOME/.local/bin&quot; &gt;&gt; &quot;$GITHUB_PATH&quot;
       - uses: actions/download-artifact@v4
         with:

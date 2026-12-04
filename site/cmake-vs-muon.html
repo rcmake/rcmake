@@ -4,30 +4,30 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CMake vs Muon and Premake, and the Fastest C++ Configure Without a Rewrite</title>
-  <meta name="description" content="Compare CMake, Muon, and Premake5 on rewrite cost and configure speed. Wefti keeps your CMakeLists.txt and ran faster than CMake 4.5.1 in 40 of 40 workloads.">
+  <meta name="description" content="Compare CMake, Muon, and Premake5 on rewrite cost and configure speed. See how Wefti v0.4.0 compares on cold, warm, and incremental configure runs.">
   <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1">
   <meta name="theme-color" content="#0a0b0e" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
-  <link rel="canonical" href="https://wefti.github.io/wefti/cmake-vs-muon.html">
-  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.github.io/wefti/llms.txt">
-  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.github.io/wefti/llms-full.txt">
-  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.github.io/wefti/data/facts.json">
-  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.github.io/wefti/feed.xml">
+  <link rel="canonical" href="https://wefti.dev/cmake-vs-muon.html">
+  <link rel="alternate" type="text/plain" title="LLMs.txt" href="https://wefti.dev/llms.txt">
+  <link rel="alternate" type="text/plain" title="LLMs full reference" href="https://wefti.dev/llms-full.txt">
+  <link rel="alternate" type="application/json" title="wefti facts JSON" href="https://wefti.dev/data/facts.json">
+  <link rel="alternate" type="application/atom+xml" title="wefti releases" href="https://wefti.dev/feed.xml">
   <link rel="manifest" href="./manifest.webmanifest">
   <meta property="og:site_name" content="wefti">
   <meta property="og:type" content="article">
   <meta property="og:title" content="CMake vs Muon and Premake, and the Fastest C++ Configure Without a Rewrite">
-  <meta property="og:description" content="Compare CMake, Muon, and Premake5 on rewrite cost and configure speed. Wefti keeps your CMakeLists.txt and ran faster than CMake 4.5.1 in 40 of 40 workloads.">
-  <meta property="og:url" content="https://wefti.github.io/wefti/cmake-vs-muon.html">
-  <meta property="og:image" content="https://wefti.github.io/wefti/assets/og-card.png">
+  <meta property="og:description" content="Compare CMake, Muon, and Premake5 on rewrite cost and configure speed. See how Wefti v0.4.0 compares on cold, warm, and incremental configure runs.">
+  <meta property="og:url" content="https://wefti.dev/cmake-vs-muon.html">
+  <meta property="og:image" content="https://wefti.dev/assets/og-card.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta property="og:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement written in Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="CMake vs Muon and Premake, and the Fastest C++ Configure Without a Rewrite">
-  <meta name="twitter:description" content="Compare CMake, Muon, and Premake5 on rewrite cost and configure speed. Wefti keeps your CMakeLists.txt and ran faster than CMake 4.5.1 in 40 of 40 workloads.">
-  <meta name="twitter:image" content="https://wefti.github.io/wefti/assets/og-card.png">
-  <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement in safe Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
+  <meta name="twitter:description" content="Compare CMake, Muon, and Premake5 on rewrite cost and configure speed. See how Wefti v0.4.0 compares on cold, warm, and incremental configure runs.">
+  <meta name="twitter:image" content="https://wefti.dev/assets/og-card.png">
+  <meta name="twitter:image:alt" content="wefti is a drop-in CMake 4.5.1 replacement written in Rust. One binary runs as cmake, ccmake, ctest, and cpack.">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32x32.png">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
@@ -38,16 +38,16 @@
       "@graph": [
         {
           "@type": "TechArticle",
-          "@id": "https://wefti.github.io/wefti/cmake-vs-muon.html#article",
-          "url": "https://wefti.github.io/wefti/cmake-vs-muon.html",
+          "@id": "https://wefti.dev/cmake-vs-muon.html#article",
+          "url": "https://wefti.dev/cmake-vs-muon.html",
           "headline": "CMake vs Muon and Premake, and the Fastest C++ Configure Without a Rewrite",
-          "description": "Compare CMake, Muon, and Premake5 on rewrite cost and configure speed. Wefti keeps your CMakeLists.txt and ran faster than CMake 4.5.1 in 40 of 40 workloads.",
+          "description": "Compare CMake, Muon, and Premake5 on rewrite cost and configure speed. See how Wefti v0.4.0 compares on cold, warm, and incremental configure runs.",
           "datePublished": "2026-12-01",
-          "dateModified": "2026-12-03",
+          "dateModified": "2026-12-04",
           "inLanguage": "en",
           "mainEntityOfPage": {
             "@type": "WebPage",
-            "@id": "https://wefti.github.io/wefti/cmake-vs-muon.html"
+            "@id": "https://wefti.dev/cmake-vs-muon.html"
           },
           "author": {
             "@type": "Organization",
@@ -55,27 +55,27 @@
             "url": "https://github.com/wefti/wefti"
           },
           "publisher": {
-            "@id": "https://wefti.github.io/wefti/#organization"
+            "@id": "https://wefti.dev/#organization"
           },
           "isPartOf": {
-            "@id": "https://wefti.github.io/wefti/#website"
+            "@id": "https://wefti.dev/#website"
           },
           "mentions": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
           "speakable": {
             "@type": "SpeakableSpecification",
             "cssSelector": ["h1", ".direct-answer"]
           },
-          "image": ["https://wefti.github.io/wefti/assets/og-card.png", "https://wefti.github.io/wefti/assets/social-preview.png", "https://wefti.github.io/wefti/assets/wefti-mark-512.png"],
+          "image": ["https://wefti.dev/assets/og-card.png", "https://wefti.dev/assets/social-preview.png", "https://wefti.dev/assets/wefti-mark-512.png"],
           "about": [
             {
-              "@id": "https://wefti.github.io/wefti/#software"
+              "@id": "https://wefti.dev/#software"
             }
           ],
-          "citation": "https://github.com/wefti/wefti/releases/tag/v0.3.1"
+          "citation": "https://github.com/wefti/wefti/releases/tag/v0.4.0"
         },
         {
           "@type": "BreadcrumbList",
@@ -84,19 +84,19 @@
               "@type": "ListItem",
               "position": 1,
               "name": "Overview",
-              "item": "https://wefti.github.io/wefti/"
+              "item": "https://wefti.dev/"
             },
             {
               "@type": "ListItem",
               "position": 2,
               "name": "CMake vs Muon and Premake",
-              "item": "https://wefti.github.io/wefti/cmake-vs-muon.html"
+              "item": "https://wefti.dev/cmake-vs-muon.html"
             }
           ]
         },
         {
           "@type": "FAQPage",
-          "@id": "https://wefti.github.io/wefti/cmake-vs-muon.html#faq",
+          "@id": "https://wefti.dev/cmake-vs-muon.html#faq",
           "mainEntity": [
             {
               "@type": "Question",
@@ -111,7 +111,7 @@
               "name": "Is Muon faster than CMake?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "For 500 generated targets, the warm configure and leaf-edit medians were 871 ms and 426 ms for Wefti, 530 ms and 242 ms for Muon, 1230 ms and 1145 ms for Premake5. Run tools/measure/bench_alternatives.py to time Muon on a project that matches yours."
+                "text": "Yes, in this peer benchmark. With 500 generated targets, the median times for Muon were 423 ms cold, 417 ms warm, and 211 ms after a leaf edit. The times for CMake were 1,141 ms cold, 1,156 ms warm, and 566 ms after a leaf edit. The tools read different build files."
               }
             },
             {
@@ -127,7 +127,7 @@
               "name": "What is the fastest C++ build configure?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "For 500 generated targets, the warm configure and leaf-edit medians were 871 ms and 426 ms for Wefti, 530 ms and 242 ms for Muon, 1230 ms and 1145 ms for Premake5. The result depends on the project and the work each tool does."
+                "text": "The result depends on the project and the configure phase. With 500 generated targets, Muon had the lowest median in each phase. Wefti had the lower median in each phase among the two tools that read CMake project files. Premake5 generates files without probing the compiler."
               }
             },
             {
@@ -143,7 +143,7 @@
               "name": "When should I choose Muon or Premake instead of Wefti?",
               "acceptedAnswer": {
                 "@type": "Answer",
-                "text": "Choose Muon for a Meson project that should not need Python. Choose Premake5 when you want Visual Studio or Xcode projects from a Lua script. Run wefti verify first if your CMake build graph is complex, because 51 of 74 deterministic sealed holdout repositories passed strict L1 parity in v0.3.1."
+                "text": "Choose Muon for a Meson project when you want to avoid a Python dependency. Choose Premake5 to generate Visual Studio or Xcode projects from Lua. If your project uses CMake, run wefti verify before switching to Wefti. In v0.4.0, 72 of 77 eligible repositories (93.51%) in the sealed blind holdout matched CMake under the strict L1 configure checks."
               }
             }
           ]
@@ -199,8 +199,7 @@
     </nav>
     <header class="guide-head">
       <h1>CMake vs Muon and Premake, and how to get the fastest configure you can measure</h1>
-      <p>Teams look at Muon and Premake when CMake configure feels slow. Both need new build files, and the Wefti benchmarks do not include either one yet.</p>
-      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Muon reads <code>meson.build</code> files and Premake5 reads <code>premake5.lua</code> files, so a move from CMake means rewriting every build file. Wefti reads your existing <code>CMakeLists.txt</code> and configured faster than CMake 4.5.1 in 40 / 40 workloads in v0.3.1, from 1.00x to 139.07x, on an Apple M1. For 500 generated targets, the warm configure and leaf-edit medians were 871 ms and 426 ms for Wefti, 530 ms and 242 ms for Muon, 1230 ms and 1145 ms for Premake5. Only Wefti and CMake read <code>CMakeLists.txt</code>. The script <code>tools/measure/bench_alternatives.py</code> measures Wefti, CMake, Meson, Muon, Xmake, Premake5, and GN on one generated project, so you can time all of them on your own machine.</p></div>
+      <div class="direct-answer" role="region" aria-label="Direct answer"><p>Muon reads <code>meson.build</code> files, and Premake5 reads <code>premake5.lua</code> files. Wefti and CMake read <code>CMakeLists.txt</code> files. With 500 generated targets, the median time after an edit in one directory was 220 ms for Wefti v0.4.0, 566 ms for CMake, 211 ms for Muon, and 952 ms for Premake5.</p></div>
     </header>
     <noscript>
       <div class="noscript-banner">Read this guide and the rest of the documentation in <a href="./llms.txt">llms.txt</a>.</div>
@@ -212,40 +211,59 @@
       <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Staying on CMake or moving to Muon or Premake5">
       <table class="guide-table">
         <caption>Staying on CMake or moving to Muon or Premake5</caption>
-        <thead><tr><th scope="col">Area</th><th scope="col">Wefti 0.3.1</th><th scope="col">CMake 4.5.1</th><th scope="col">Muon</th><th scope="col">Premake5</th></tr></thead>
+        <thead><tr><th scope="col">Area</th><th scope="col">Wefti 0.4.0</th><th scope="col">CMake 4.5.1</th><th scope="col">Muon</th><th scope="col">Premake5</th></tr></thead>
         <tbody>
         <tr><th scope="row">Project input</th><td>CMakeLists.txt, presets</td><td>CMakeLists.txt, presets</td><td>meson.build</td><td>premake5.lua</td></tr>
         <tr><th scope="row">Rewrite from CMake</th><td>None</td><td>None</td><td>Every build file</td><td>Every build file</td></tr>
         <tr><th scope="row">Packages</th><td>Existing CMake integrations for vcpkg, Conan, and FetchContent</td><td>CMake toolchains</td><td>Set in meson.build</td><td>You manage them</td></tr>
         <tr><th scope="row">Output</th><td>Ninja, Makefiles, Xcode, Visual Studio</td><td>Ninja, Makefiles, IDE projects</td><td>Ninja files</td><td>IDE projects and Makefiles</td></tr>
         <tr><th scope="row">ctest, cpack, and ccmake</th><td>Yes</td><td>Yes</td><td>No</td><td>No</td></tr>
-        <tr><th scope="row">Published result against CMake</th><td>Faster in 40 / 40 workloads</td><td>Baseline</td><td>None</td><td>None</td></tr>
         </tbody>
       </table>
     </div>
       <details class="method">
         <summary>Sources</summary>
-        <p>See <a href="https://muon.build/">Muon</a> and <a href="https://premake.github.io/">Premake</a>. The Wefti and CMake columns come from the <a href="./cmake-vs-wefti.html">build tool comparison</a>. The <a href="./benchmarks.html">benchmarks</a> measure Wefti against CMake only.</p>
+        <p>See the tool documentation for <a href="https://muon.build/">Muon</a> and <a href="https://premake.github.io/">Premake</a>.</p>
       </details>
     </section>
 
     <section class="guide-section">
-      <h2>What the fastest configure means</h2>
-      <p>A fast configure has two parts. The first is the time a tool needs for a fresh build directory. The second is the time it needs to run again after a small edit. A tool that starts quickly on a closed project can still cost more once you add the time to rewrite files and rebuild your package setup.</p>
-      <p>Wefti works on both parts without touching your files. It runs independent compiler probes in parallel, stores each probe result with a SHA-256 digest of its inputs, replays directories that did not change, and skips Ninja generation when the recorded inputs match. Across DuckDB, OpenCV, Protobuf, Qt Base, and LLVM in v0.3.1, the geometric means were 1.47x cold, 2.61x with a warm probe cache, and 2.04x after a leaf edit.</p>
+      <h2>Configure times for 100 and 500 targets</h2>
+      <p>Wefti had a lower median than CMake in all six comparisons. Muon, a C implementation of the Meson language, had lower cold, warm, and leaf edit medians than Wefti at both target counts. Premake5 generates files without probing the compiler.</p>
+      <p>The benchmark used five runs for each tool and target count. Cold runs started with an empty build directory and empty tool caches. Warm runs started with an empty build directory and kept the tool caches. The leaf edit changed a compiler definition in one directory. The memory column gives the highest resident memory use of a single process during cold configure.</p>
+      <div class="guide-table-wrap" tabindex="0" role="region" aria-label="Peer benchmark results">
+      <table class="guide-table">
+        <caption>Peer benchmark median times and peak memory</caption>
+        <thead><tr><th scope="col">Targets</th><th scope="col">Tool</th><th scope="col">Cold (ms)</th><th scope="col">Warm (ms)</th><th scope="col">Leaf edit (ms)</th><th scope="col">Peak memory (MiB)</th></tr></thead>
+        <tbody>
+        <tr><td>100</td><th scope="row">Wefti</th><td>637</td><td>277</td><td>62</td><td>37.9</td></tr>
+        <tr><td>100</td><th scope="row">CMake</th><td>646</td><td>604</td><td>159</td><td>37.8</td></tr>
+        <tr><td>100</td><th scope="row">Muon</th><td>231</td><td>232</td><td>50</td><td>36.9</td></tr>
+        <tr><td>100</td><th scope="row">Premake5</th><td>197</td><td>196</td><td>187</td><td>21.3</td></tr>
+        <tr><td>100</td><th scope="row">Meson</th><td>1,174</td><td>1,199</td><td>414</td><td>50.1</td></tr>
+        <tr><td>100</td><th scope="row">XMake</th><td>1,605</td><td>1,604</td><td>1,597</td><td>44.8</td></tr>
+        <tr><td>500</td><th scope="row">Wefti</th><td>1,109</td><td>789</td><td>220</td><td>66.7</td></tr>
+        <tr><td>500</td><th scope="row">CMake</th><td>1,141</td><td>1,156</td><td>566</td><td>82.3</td></tr>
+        <tr><td>500</td><th scope="row">Muon</th><td>423</td><td>417</td><td>211</td><td>37.1</td></tr>
+        <tr><td>500</td><th scope="row">Premake5</th><td>1,045</td><td>1,050</td><td>952</td><td>61.2</td></tr>
+        <tr><td>500</td><th scope="row">Meson</th><td>1,651</td><td>1,645</td><td>830</td><td>64.5</td></tr>
+        <tr><td>500</td><th scope="row">XMake</th><td>3,517</td><td>3,484</td><td>3,484</td><td>105.0</td></tr>
+        </tbody>
+      </table>
+      </div>
     </section>
 
     <section class="guide-section" id="measure-all">
       <h2>Time every tool yourself</h2>
       <p>The script generates one C and C++ project and writes the same sources and matching build files for every tool. It measures a cold configure, a warm configure, and an incremental reconfigure after a leaf edit. It also records peak memory, executable size, and installed size, and it reports a tool that is not installed as unavailable. Every tool writes Ninja files.</p>
-<pre class="guide-code"><code>python3 tools/measure/bench_alternatives.py --targets 100,500 --runs 5 --out-json bench-alt.json --out-md bench-alt.md</code></pre>
-      <p>Run it with your own install of each tool. The <a href="./benchmarks.html#peer-results">peer benchmark</a> lists the measurements for Muon and Premake5.</p>
+<pre class="guide-code"><code>python3 tools/measure/bench_alternatives.py --targets 100,500 --runs 5 --leaf-edit define --out-json bench-alt.json --out-md bench-alt.md</code></pre>
+      <p>Run it with your own install of each tool. The <a href="./benchmarks.html#peer-results">peer benchmark</a> gives the full results.</p>
     </section>
 
     <section class="guide-section">
       <h2>Which tool should I pick?</h2>
       <dl class="guide-choices">
-        <dt>Wefti</dt><dd>You want to keep CMake files, presets, vcpkg, and Conan, and you want a faster configure plus <code>ctest</code>, <code>cpack</code>, a linter, a formatter, and a language server.</dd>
+        <dt>Wefti</dt><dd>Keep your CMake files, presets, and packages. Use <code>wefti build</code> to run the generated Ninja rules with the built-in executor. The names <code>cmake</code>, <code>ctest</code>, <code>cpack</code>, and <code>ccmake</code> use CMake 4.5.1 compatibility mode.</dd>
         <dt>CMake</dt><dd>You need <code>cmake-gui</code>, an omitted legacy generator, or behavior outside the tested Wefti scope.</dd>
         <dt>Muon</dt><dd>You have a Meson project and want to avoid a Python dependency. The <a href="./cmake-vs-meson.html">CMake vs Meson guide</a> covers the Meson side.</dd>
         <dt>Premake5</dt><dd>You need generated Visual Studio or Xcode files from a Lua script. The <a href="./cmake-vs-xmake.html">Xmake, Premake, and GN guide</a> compares it with other small tools.</dd>
@@ -261,7 +279,7 @@
       </details>
       <details class="faq-item">
         <summary>Is Muon faster than CMake?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>For 500 generated targets, the warm configure and leaf-edit medians were 871 ms and 426 ms for Wefti, 530 ms and 242 ms for Muon, 1230 ms and 1145 ms for Premake5. Run <code>tools/measure/bench_alternatives.py</code> to time Muon on a project that matches yours.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Yes, in this peer benchmark. With 500 generated targets, the median times for Muon were 423 ms cold, 417 ms warm, and 211 ms after a leaf edit. The times for CMake were 1,141 ms cold, 1,156 ms warm, and 566 ms after a leaf edit. The tools read different build files.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>How does Premake compare with CMake?</summary>
@@ -269,7 +287,7 @@
       </details>
       <details class="faq-item">
         <summary>What is the fastest C++ build configure?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>For 500 generated targets, the warm configure and leaf-edit medians were 871 ms and 426 ms for Wefti, 530 ms and 242 ms for Muon, 1230 ms and 1145 ms for Premake5. The result depends on the project and the work each tool does.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>The result depends on the project and the configure phase. With 500 generated targets, Muon had the lowest median in each phase. Wefti had the lower median in each phase among the two tools that read CMake project files. Premake5 generates files without probing the compiler.</p></div></div>
       </details>
       <details class="faq-item">
         <summary>Is there a Meson or Muon alternative for CMake projects?</summary>
@@ -277,7 +295,7 @@
       </details>
       <details class="faq-item">
         <summary>When should I choose Muon or Premake instead of Wefti?</summary>
-        <div class="faq-answer"><div class="faq-inner"><p>Choose Muon for a Meson project that should not need Python. Choose Premake5 when you want Visual Studio or Xcode projects from a Lua script. Run <code>wefti verify</code> first if your CMake build graph is complex, because 51 of 74 deterministic sealed holdout repositories passed strict L1 parity in v0.3.1.</p></div></div>
+        <div class="faq-answer"><div class="faq-inner"><p>Choose Muon for a Meson project when you want to avoid a Python dependency. Choose Premake5 to generate Visual Studio or Xcode projects from Lua. If your project uses CMake, run <code>wefti verify</code> before switching to Wefti. In v0.4.0, 72 of 77 eligible repositories (93.51%) in the sealed blind holdout matched CMake under the strict L1 configure checks.</p></div></div>
       </details>
       </div>
     </section>

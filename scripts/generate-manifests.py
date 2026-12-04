@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 DEFAULT_REPO = "wefti/wefti"
-DEFAULT_HOMEPAGE = "https://wefti.github.io/wefti/"
+DEFAULT_HOMEPAGE = "https://wefti.dev/"
 DEFAULT_OUT_DIR = Path(__file__).resolve().parents[1] / "packaging"
 
 SEMVER_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")

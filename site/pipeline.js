@@ -2,7 +2,7 @@
 
 import { escapeHtml, initRovingGroup } from "./app.js";
 
-/* setData() replaces the v0.3.1 figures with values from the scorecard and benchmark data. */
+/* setData() replaces the v0.4.0 defaults with values from the scorecard and benchmark data. */
 export const PIPELINE_MODEL = {
   stages: [
     {
@@ -10,7 +10,7 @@ export const PIPELINE_MODEL = {
       icon: "i-skip",
       label: "No-op check",
       line: "An unchanged build tree skips every listfile.",
-      facts: [["Reads", "one stamp and token digest per input file"], ["Record", "<code>CMakeFiles/wefti/noop.v1.bin</code>"], ["500 targets", "22.9 ms vs 3,190.3 ms (139.07x)"]],
+      facts: [["Reads", "one stamp and token digest per input file"], ["Record", "<code>CMakeFiles/wefti/noop.v1.bin</code>"], ["500 targets", "17.2 ms vs 2,376.55 ms (138.17x)"]],
       term: [
         '<span class="term-prompt">$ </span>wefti explain --why-rebuilt -B build',
         '<span class="bo-hi">Configure</span>',
@@ -25,15 +25,15 @@ export const PIPELINE_MODEL = {
       label: "Probe cache",
       line: "Compiler checks are keyed by their input digest and shared by every project.",
       facts: [["Key", "SHA-256 of the probe inputs"], ["Shared with", "<code>wefti cache export</code> and <code>import</code>"]],
-      race: { label: "New build tree, warm cache", wefti: 511.47, base: 4344.48, speedup: 8.49 }
+      race: { label: "New build tree, warm cache", wefti: 468.31, base: 3417.55, speedup: 7.30 }
     },
     {
       id: "replay",
       icon: "i-lanes",
       label: "Parallel probes and replay",
       line: "Up to 16 compile probes run at once. Directories that did not change replay from the journal.",
-      facts: [["Record", "<code>CMakeFiles/wefti/configure.v1.bin</code>"], ["Large projects", '<span data-metric="leaf-geomean">2.04x</span> faster after a leaf edit'], ["64 directories", "79.7 ms p95 after a leaf edit"]],
-      race: { label: "DuckDB, one leaf CMakeLists.txt edited", wefti: 557.86, base: 3081.38, speedup: 5.52 }
+      facts: [["Record", "<code>CMakeFiles/wefti/configure.v1.bin</code>"], ["Large projects", '<span data-metric="leaf-geomean">2.24x</span> faster after a leaf edit'], ["64 directories", "58.6 ms p95 after a leaf edit"]],
+      race: { label: "DuckDB, one leaf CMakeLists.txt edited", wefti: 413.44, base: 2248.50, speedup: 5.44 }
     },
     {
       id: "f0",
@@ -41,7 +41,7 @@ export const PIPELINE_MODEL = {
       label: "Generation skip",
       line: "build.ninja is not written again when its five input digests match.",
       facts: [["Digests", "build, rerun, generator, cache, filegen"], ["Record", "<code>CMakeFiles/wefti/generation.v1.bin</code>"]],
-      race: { label: "500 targets, unchanged tree with no-op configure", wefti: 22.94, base: 3190.33, speedup: 139.07 }
+      race: { label: "500 targets, unchanged tree with no-op configure", wefti: 17.2, base: 2376.55, speedup: 138.17 }
     },
     {
       id: "gen",

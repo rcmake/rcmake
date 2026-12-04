@@ -22,6 +22,53 @@ wefti \- native Rust CMake 4.5.1 compatible build system driver
 .RB [ \-\-
 .RI [ native-options ]]
 .br
+.B wefti build
+.RI [ dir ]
+.RI [ targets... ]
+.RI [ options ]
+.br
+.B wefti new
+.I name
+.RI [ options ]
+.br
+.B wefti init
+.RB [ \-\-name
+.IR name ]
+.RI [ options ]
+.br
+.B wefti env
+.RI [ options ]
+.RB [ \-\-
+.IR command... ]
+.br
+.B wefti modernize
+.RI [ path... ]
+.RI [ options ]
+.br
+.B wefti add
+.I spec
+.RI [ options ]
+.br
+.B wefti add \-\-find
+.I package
+.RI [ options ]
+.br
+.B wefti remove
+.I name
+.RI [ options ]
+.br
+.B wefti test
+.RI [ dir ]
+.RI [ options ]
+.br
+.B wefti sbom
+.RI [ dir ]
+.RI [ options ]
+.br
+.B wefti audit
+.RI [ dir ]
+.RI [ options ]
+.br
 .B wefti \-\-install
 .I dir
 .RI [ options ]
@@ -193,7 +240,7 @@ wefti \- native Rust CMake 4.5.1 compatible build system driver
 .IR build-dir ]
 .br
 .B wefti cache
-.RB [ status | dir | clear | export
+.RB [ status | dir | clear | remote | pull | push | export
 .I file
 |
 .B import
@@ -219,6 +266,12 @@ wefti \- native Rust CMake 4.5.1 compatible build system driver
 .RB [ \-\-dir
 .IR path ]
 .RB [ \-\-write-rc ]
+.br
+.B wefti shim
+.BR install | uninstall
+.B ninja
+.RB [ \-\-dir
+.IR path ]
 .br
 .B wefti self-update
 .RB [ \-\-check ]
@@ -287,7 +340,17 @@ Enables the persistent compiler probe cache, sound incremental configure replay
 scripts, and
 .IR PreLoad.cmake ),
 the native subcommands
-.RB ( explain ,
+.RB ( build ,
+.BR new ,
+.BR init ,
+.BR env ,
+.BR modernize ,
+.BR add ,
+.BR remove ,
+.BR test ,
+.BR sbom ,
+.BR audit ,
+.BR explain ,
 .BR "preset show" ,
 .BR diff-config ,
 .BR fmt ,
@@ -323,7 +386,6 @@ These subcommands and flags work only in native
 .B wefti
 mode, and compatibility mode rejects them.
 Configure-only flags such as
-.BR \-\-profile ,
 .BR \-\-hermetic ,
 .BR \-\-fetch-lock ,
 .BR \-\-no-probe-cache ,
@@ -338,6 +400,273 @@ script mode.
 Compatibility
 .B cmake \-P
 always uses CMake diagnostic format.
+.SS Build subcommand
+.B wefti build
+runs the built-in Ninja 1.13.2 executor.
+By default, it uses the
+.I build
+subdirectory if it contains
+.I CMakeCache.txt
+or
+.IR build.ninja .
+Otherwise, it uses the current directory.
+If you omit the targets, it builds the default targets from the Ninja manifest.
+Use
+.BI \-j " N"
+to limit parallel jobs and
+.BI \-k " N"
+to stop after N failures.
+Use 0 with
+.B \-j
+for the maximum job count or with
+.B \-k
+to continue all jobs that can run.
+Use
+.B \-n
+to preview the build and
+.B \-v
+to print full command lines.
+Use
+.BI \-\-config " config"
+for Ninja Multi-Config,
+.B \-\-profile[=dir]
+to write a build trace and summary, and
+.BI \-t " tool"
+to run a Ninja tool.
+.SS New and init subcommands
+.BI "wefti new " name
+creates a project in a new or empty directory with that name.
+.B wefti init
+creates a project in the current directory and uses its name by default.
+Use
+.BI \-\-name " name"
+to set the project name for
+.BR init .
+If
+.I CMakeLists.txt
+already exists,
+.B init
+stops.
+.PP
+Use
+.B \-\-exe
+for an executable (the default) or
+.B \-\-lib
+for a static library.
+Use
+.B \-\-lang c
+for C or
+.B \-\-lang cxx
+for C++ (the default).
+With
+.BI \-\-std " number" ,
+C accepts 11, 17 (default), or 23.
+C++ accepts 11, 14, 17, 20 (default), or 23.
+Use
+.B \-\-test
+to add a sample CTest test.
+.B \-\-preset
+includes the
+.B dev
+and
+.B release
+Ninja presets by default.
+Use
+.B \-\-no-preset
+to omit them.
+.SS Env subcommand
+.B wefti env
+prints the detected toolchain variables as
+.B NAME=value
+lines.
+Use
+.B \-\-json
+for JSON, with
+.B null
+for variables to remove.
+Use
+.B \-\-shell pwsh|cmd|bash|zsh|sh
+to print shell commands.
+For
+.BR cmd ,
+disable delayed expansion with
+.BR "cmd /V:OFF" .
+Put a command after
+.B \-\-
+to run it with the detected environment.
+.PP
+On Windows, use
+.B \-\-arch x64|arm64|x86
+and
+.BI \-\-vs " version"
+to select the target architecture and Visual Studio version.
+Wefti finds Visual Studio with
+.B vswhere
+and caches the environment changes from
+.IR vcvarsall.bat .
+On macOS, Wefti finds Xcode and the software development kit (SDK) with
+.B xcode-select
+and
+.B xcrun
+if the environment does not specify them.
+On Linux, Wefti uses
+.B CC
+and
+.B CXX
+if set, and checks
+.B PATH
+for compilers and build tools.
+.SS Modernize subcommand
+.B wefti modernize
+reports proposed CMake rewrites.
+It uses a concrete syntax tree to preserve text outside each edit.
+Pass file or directory paths, use
+.B \-\-diff
+to print a patch, or use
+.B \-\-json
+for a structured report.
+Repeat
+.BI \-\-rule " id"
+to select rules.
+.PP
+With
+.BR \-\-apply ,
+Wefti configures the original and edited versions in a staged copy.
+It verifies that each configure read the edited files.
+By default, edits must pass the
+.B wefti diff-config
+comparison before Wefti writes them.
+Use
+.BI \-G " gen"
+to select a generator and
+.BI \-B " dir"
+to set the parent for temporary directories.
+.B \-\-allow-behavior-change
+includes rules that can change the configuration.
+.B \-\-no-verify
+skips the configure comparison and still checks syntax.
+.SS Add and remove subcommands
+.BI "wefti add " spec
+adds a FetchContent declaration and links the dependency to a target.
+The source can be a curated registry alias,
+.BR gh:owner/repo[@ref] ,
+or a public HTTPS archive URL.
+Use
+.BI "wefti add \-\-find " package
+for a
+.B find_package()
+declaration and
+.BI \-\-components " c1,c2,..."
+to request components.
+.PP
+Use
+.BI \-\-target " tgt"
+to select the CMake target,
+.BI \-\-link " library"
+to set the link name, and
+.BR \-\-private ,
+.BR \-\-public ,
+or
+.B \-\-interface
+to set visibility.
+Use
+.BI \-\-name " dep"
+to name a fetched dependency.
+Use
+.BI \-\-tag " ref"
+or
+.BI \-\-commit " sha"
+for Git and
+.BI \-\-sha256 " hex"
+for an archive.
+.PP
+.BI "wefti remove " name
+removes the dependency declaration and link that Wefti added.
+Use
+.BI \-\-target " tgt"
+to select the target when needed.
+Both commands run from the project root.
+Both accept
+.B \-\-dry-run
+to print the proposed
+.I CMakeLists.txt
+and
+.B \-\-no-lock
+to skip the update to
+.IR wefti.lock .
+.SS Test subcommand
+.B wefti test
+runs tests from a configured build and shows live progress on a terminal.
+By default, it uses the
+.I build
+subdirectory if it contains
+.I CTestTestfile.cmake
+or
+.IR CMakeCache.txt .
+Otherwise, it uses the current directory.
+Use
+.B \-\-failed
+to rerun tests from the previous failure log,
+.B \-\-watch
+to rebuild and test when source files change,
+.BI \-\-repeat-until-fail " N"
+to run each test up to N times or until it fails, and
+.B \-\-slow
+to show the slowest tests and a duration histogram.
+.PP
+Use
+.BR \-j ", " \-\-parallel
+to set the job limit (0 gives the maximum),
+.BR \-C ", " \-\-config
+to select the build configuration,
+.BR \-R " or " \-E
+to filter by name, and
+.BR \-L " or " \-LE
+to filter by label.
+.B \-\-output-on-failure
+is the default.
+Use
+.BR \-V ", " \-\-verbose
+for all test output,
+.B \-\-stop-on-failure
+to stop starting tests after a failure, and
+.BI \-\-timeout " seconds"
+to set the default time limit for a test.
+The
+.B ctest
+alias uses CTest compatibility mode.
+.SS SBOM and audit subcommands
+.B wefti sbom
+writes a deterministic software bill of materials in JSON.
+Use
+.B \-\-format spdx
+for SPDX 3.0.1 (the default) or
+.B \-\-format cyclonedx
+for CycloneDX 1.6.
+Use
+.BI \-\-output " file"
+to write to a file.
+The default output is standard output.
+.PP
+.B wefti audit
+checks dependency declarations, pins, cached archive hashes, and Git mirrors
+offline.
+Use
+.B \-\-json
+for structured findings.
+Use
+.B \-\-osv
+to check for vulnerabilities through the Open Source Vulnerabilities service.
+.PP
+Both commands use the
+.I build
+subdirectory if it contains
+.IR CMakeCache.txt ,
+or the current directory otherwise.
+Pass a directory to select a build.
+Use
+.BI \-\-source " src-dir"
+to override the source directory.
 .SS Explain subcommand
 .B wefti explain
 evaluates the project in memory over the configured build directory without
@@ -1144,7 +1473,7 @@ configure.
 .SS Cache subcommand
 .TP
 .B wefti cache
-Inspect, clear, export, or import the native compiler probe cache.
+Manage the local and remote caches.
 Set
 .B WEFTI_PROBE_CACHE_DIR
 or
@@ -1154,7 +1483,7 @@ to select the storage root.
 .TP
 .B status
 Show the cache directory, byte size, entry count, blob count, and staged import
-candidate count.
+candidate count, with the remote settings.
 This is the default action.
 .TP
 .B dir
@@ -1162,6 +1491,15 @@ Print the active probe cache directory.
 .TP
 .B clear
 Remove cached probe entries, blobs, and staged import candidates.
+.TP
+.B remote
+Show remote settings and test the connection.
+.TP
+.B pull
+Restore a remote pack and verify its entries.
+.TP
+.B push
+Save verified probe and configure entries to a remote pack.
 .TP
 .BI "export " file
 Write valid probe entries and their blobs to a deterministic gzip tar archive
@@ -1186,6 +1524,13 @@ Without
 entries are staged outside the live cache as untrusted candidates that never
 trigger cache hits and can only repair missing blobs of matching local entries.
 .RE
+.PP
+The
+.B setup-wefti
+GitHub Action runs on Node.js 24 and enables GitHub Actions Cache v2.
+See
+.I docs/CACHING.md
+for remote cache settings.
 .SS Watch subcommand
 .B wefti watch
 configures the project, then runs the steps again each time a CMake input file
@@ -1261,6 +1606,15 @@ Show the shim directory, its state, each file, and the first
 .B cmake
 in
 .BR PATH .
+.TP
+.B install ninja
+Create the optional Ninja shim.
+Put the shim directory before other Ninja installations in
+.B PATH
+to use the shim.
+.TP
+.B uninstall ninja
+Remove the Ninja shim.
 .TP
 .BI \-\-dir " path"
 Use this shim directory.
@@ -1562,6 +1916,13 @@ Accepts
 and
 .B \-\-
 followed by native build tool arguments.
+.IP
+For Ninja and Ninja Multi-Config, native
+.B wefti \-\-build
+uses the built-in executor if the configured Ninja executable is unset or
+unavailable.
+.B cmake \-\-build
+uses the CMake 4.5.1 behavior.
 .TP
 .BI "\-\-install " dir
 Install a generated project tree.
@@ -1743,6 +2104,32 @@ When built with the
 features, which release archives enable by default, hover and diagnostics also
 reflect evaluated variables, targets, and generator expressions without
 spawning external processes.
+.PP
+Evaluated inlay hints show
+.B ${VAR}
+values, the effective link visibility in plain
+.B target_link_libraries()
+calls, and the policy version range from
+.BR cmake_minimum_required() .
+Go to Definition can open imported target declarations, FetchContent sources
+under the build's
+.I _deps
+directory, and bundled CMake modules.
+Code lenses offer a target explanation or show the version and file from a
+saved
+.B find_package()
+lookup.
+.PP
+In VS Code, the
+.B wefti.explain
+command uses
+.B wefti/explainTarget
+to open a read-only Markdown tab.
+Zed can show inlay hints when enabled in the editor.
+The supplied Neovim configuration enables hints in supported CMake buffers
+through its
+.B on_attach
+hook.
 .PP
 The server reads the
 .B [lsp]
@@ -1962,9 +2349,12 @@ or
 .TP
 .B WEFTI_FETCH_LOCK_FILE
 Override the lockfile path.
-The default is
+Wefti looks for
+.I wefti.lock
+in the source directory first.
+FetchContent uses
 .I wefti-fetch.lock
-in the source directory.
+if the unified lockfile is absent.
 .TP
 .B WEFTI_FETCH_OFFLINE
 Set to
@@ -2168,8 +2558,14 @@ and incremental reconfigures.
 .IR CMakePresets.json ", " CMakeUserPresets.json
 Project and user CMake Presets files using schema version 13.
 .TP
+.I wefti.lock
+Project dependency lockfile in the source directory.
+The
+.B wefti.lock.v1
+schema records dependency declarations, Git commit pins, and archive hashes.
+.TP
 .I wefti-fetch.lock
-Default FetchContent lockfile in the project source directory.
+Legacy FetchContent lockfile.
 .TP
 .I <build>/CMakeFiles/wefti/configure.v1.bin
 Native incremental configure replay manifest.

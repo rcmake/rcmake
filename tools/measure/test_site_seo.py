@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 SITE_DIR = ROOT / "site"
-SITE_ORIGIN = "https://wefti.github.io/wefti/"
+SITE_ORIGIN = "https://wefti.dev/"
 REPO_URL = "https://github.com/wefti/wefti"
 
 ATOM_NS = {"atom": "http://www.w3.org/2005/Atom"}
@@ -1135,19 +1135,30 @@ class SiteSeoTests(unittest.TestCase):
         }
         self.assertEqual([len(rows) for rows in groups.values()], [20, 5, 15])
         seen_speedups = []
+        wins = 0
         for table, rows in groups.items():
             markup = raw.split(f'id="{table}">', 1)[1].split("</table>", 1)[0]
             parser = BenchmarkRowsParser()
             parser.feed(markup)
             expected = []
             for row in rows:
-                self.assertLess(row["weftiMedianMs"], row["cmakeMedianMs"], row["name"])
+                self.assertGreater(row["weftiMedianMs"], 0, row["name"])
+                self.assertGreater(row["cmakeMedianMs"], 0, row["name"])
+                self.assertAlmostEqual(
+                    row["cmakeMedianMs"] / row["weftiMedianMs"],
+                    row["speedup"],
+                    delta=0.02,
+                    msg=row["name"],
+                )
+                if row["weftiMedianMs"] < row["cmakeMedianMs"]:
+                    wins += 1
                 seen_speedups.append(row["speedup"])
                 expected.append([
                     row["name"], f"{row['weftiMedianMs']:.2f}", f"{row['cmakeMedianMs']:.2f}",
                     f"{row['speedup']:.2f}x", f"{row['weftiPeakRssMiB']:.2f}", f"{row['cmakePeakRssMiB']:.2f}",
                 ])
             self.assertEqual(parser.rows, expected, table)
+        self.assertIn(f"{wins} of {len(seen_speedups)}", page.main_text)
         markup = raw.split('id="synthetic-configure">', 1)[1].split("</table>", 1)[0]
         parser = BenchmarkRowsParser()
         parser.feed(markup)

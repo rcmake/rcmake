@@ -14,13 +14,13 @@ This extension adds CMake support from [wefti](https://github.com/wefti/wefti) t
 1. Install wefti. On Linux or macOS, run this command.
 
    ```sh
-   curl -fsSL https://wefti.github.io/wefti/install.sh | bash
+   curl -fsSL https://wefti.dev/install.sh | bash
    ```
 
    On Windows PowerShell, run this command.
 
    ```powershell
-   irm https://wefti.github.io/wefti/install.ps1 | iex
+   irm https://wefti.dev/install.ps1 | iex
    ```
 
 2. Build the extension package from the `editors/vscode` directory of the repository.

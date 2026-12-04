@@ -51,7 +51,8 @@ primary='https://wefti.dev'
 curl -fsS "$primary/robots.txt"
 curl -fsS "$primary/sitemap.xml"
 curl -fsS "$primary/benchmarks.html" | rg 'rel="canonical"|id="synthetic-configure"'
-curl -fsS "$primary/dashboard.html" | rg 'rel="canonical"|XcodeProject/BundlePostBuild-build'
+curl -fsS "$primary/dashboard.html" | rg -F 'rel="canonical"'
+curl -fsS "$primary/dashboard.html" | rg -F '27,953 / 27,953'
 curl -sSIL --max-redirs 5 "$legacy/benchmarks.html?x=1"
 curl -sSIL --max-redirs 5 'https://wefti.org/benchmarks.html?x=1'
 curl -sSIL --max-redirs 5 'http://wefti.org/benchmarks.html?x=1'

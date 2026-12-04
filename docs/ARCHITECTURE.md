@@ -1,6 +1,6 @@
 # Architecture
 
-Wefti has 41 Rust crates with no dependency cycles. They follow the same four stages as CMake 4.5.1, and add the editor, debugger, terminal, and language tools around them. Every crate forbids `unsafe` code (`unsafe_code = "forbid"`). The one exception is the audited Windows system call file `crates/wefti-winproc/src/ffi.rs` (ADR-056).
+Wefti has 43 Rust crates with no dependency cycles. They follow the same four stages as CMake 4.5.1, and add the editor, debugger, terminal, and language tools around them. Every crate forbids `unsafe` code (`unsafe_code = "forbid"`). The one exception is the audited Windows system call file `crates/wefti-winproc/src/ffi.rs` (ADR-056).
 
 ## Contents
 

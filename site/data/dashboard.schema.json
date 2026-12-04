@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://wefti.github.io/wefti/data/dashboard.schema.json",
+  "$id": "https://wefti.dev/data/dashboard.schema.json",
   "title": "wefti Nightly Compatibility Dashboard Snapshot",
   "description": "Schema for site/data/latest.json driving the wefti landing proof strip and 7-track compatibility dashboard.",
   "type": "object",

@@ -72,7 +72,7 @@ The lockfile includes `bumpalo` 3.20.4 (`MIT OR Apache-2.0`) through `wasm-bindg
 
 ## Internal workspace crates
 
-All 41 workspace crates use `MIT OR Apache-2.0`. All crates except `wefti-winproc` enforce `#![forbid(unsafe_code)]`. `wefti-winproc` denies `unsafe_code` and allows it only in its audited `src/ffi.rs` (ADR-056). The 36 shared library crates appear in `[workspace.dependencies]` of root `Cargo.toml`, alongside five leaf crates (`wefti-cli`, `wefti-shim`, `wefti-harness`, `wefti-fuzz`, and `wefti-wasm`).
+All 43 workspace crates use `MIT OR Apache-2.0`. All crates except `wefti-winproc` enforce `#![forbid(unsafe_code)]`. `wefti-winproc` denies `unsafe_code` and allows it only in its audited `src/ffi.rs` (ADR-056). The 38 shared library crates appear in `[workspace.dependencies]` of root `Cargo.toml`, alongside five leaf crates (`wefti-cli`, `wefti-shim`, `wefti-harness`, `wefti-fuzz`, and `wefti-wasm`).
 
 | Crate | Purpose |
 | --- | --- |

@@ -120,7 +120,7 @@ KEYWORDS = (
 )
 
 PROJECT_URLS = (
-    ("Homepage", "https://wefti.github.io/wefti/"),
+    ("Homepage", "https://wefti.dev/"),
     ("Repository", "https://github.com/wefti/wefti"),
     ("Documentation", "https://github.com/wefti/wefti/blob/main/docs/README.md"),
     ("Changelog", "https://github.com/wefti/wefti/releases"),
