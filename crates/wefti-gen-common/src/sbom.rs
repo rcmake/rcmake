@@ -19,6 +19,11 @@ use crate::{
     },
 };
 
+/// CycloneDX output for a configured project.
+pub mod cyclonedx;
+/// Inventory and SPDX output for a configured project.
+pub mod project;
+
 type Object = BTreeMap<BString, Value>;
 const CREATION_INFO: &str = "_:Build#CreationInfo";
 
