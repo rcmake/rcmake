@@ -39,7 +39,10 @@ pub use error::ArchiveContext;
 #[cfg(all(feature = "native", any(unix, windows)))]
 pub use git::{GitGcReport, GitMirror};
 #[cfg(all(feature = "native", any(unix, windows)))]
-pub use lock::{CommitReport, GitEntry, LockEntry, LockFile, LockSession, UrlEntry};
+pub use lock::{
+    CommitReport, DeclaredEntry, GitEntry, LEGACY_LOCK_FILE_NAME, LOCK_FILE_NAME, LockEntry,
+    LockFile, LockSession, UrlEntry,
+};
 #[cfg(all(feature = "native", any(unix, windows)))]
 pub use pool::{FetchPool, PrefetchSource, Ticket};
 

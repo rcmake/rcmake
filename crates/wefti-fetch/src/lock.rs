@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use wefti_host::{Host, ReadRange, path::to_native};
+use wefti_host::{Follow, Host, ReadRange, path::to_native};
 use wefti_json::{
     FieldError, FromJson, Object, ReadOptions, ToJson, Value, array_bounded, deny_unknown, object,
     opt, opt_or_else, parse, req, req_value, write_pretty_utf8,
@@ -23,7 +23,11 @@ use crate::{
     invalid,
 };
 
-const FILE_NAME: &str = "wefti-fetch.lock";
+/// Name of the unified project lockfile.
+pub const LOCK_FILE_NAME: &str = "wefti.lock";
+/// Name of the fetch lockfile used before the unified schema.
+pub const LEGACY_LOCK_FILE_NAME: &str = "wefti-fetch.lock";
+const SCHEMA: &str = "wefti.lock.v1";
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ENTRIES: usize = 10_000;
 const MAX_URLS: usize = 32;
@@ -237,6 +241,17 @@ impl LockEntry {
             _ => false,
         };
         valid && (scheme.is_empty() || !path.contains('\\'))
+    }
+
+    /// Check whether a declared HTTPS archive URL is public and has no parent path segment.
+    #[must_use]
+    pub fn is_public_https_archive(url: &str) -> bool {
+        let (scheme, _, path) = source_parts(url);
+        scheme == "https"
+            && Self::is_portable_source(url)
+            && !percent_decode(path)
+                .split(['/', '\\'])
+                .any(|segment| segment == "..")
     }
 
     /// Check for user info, URL suffixes, and recognized credential forms.
@@ -460,36 +475,194 @@ fn valid_name(name: &str) -> bool {
     name.len() <= 256 && valid_text(name) && name == name.to_ascii_lowercase()
 }
 
-/// Version 1 project lockfile. Dependency names are ASCII case-insensitive.
+/// A dependency declared by the native dependency commands.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredEntry {
+    /// Dependency name as written in CMake.
+    pub name: String,
+    /// Dependency source, such as a GitHub shorthand, HTTPS URL, or find package.
+    pub spec: String,
+    /// Library name passed to `target_link_libraries`.
+    pub link_target: Option<String>,
+    /// Project target to which the library is linked.
+    pub cmake_target: Option<String>,
+    /// Link visibility in CMake.
+    pub visibility: String,
+    /// Components passed to `find_package`.
+    pub components: Vec<String>,
+    /// Full Git commit used in the declaration.
+    pub pinned_commit: Option<String>,
+    /// Git ref supplied by the user or registry.
+    pub tag: Option<String>,
+    /// SHA-256 digest used in an archive declaration.
+    pub sha256: Option<String>,
+}
+
+impl ToJson for DeclaredEntry {
+    fn to_json(&self) -> Value {
+        let mut fields = vec![
+            ("name", self.name.to_json()),
+            ("spec", self.spec.to_json()),
+            ("visibility", self.visibility.to_json()),
+        ];
+        for (key, value) in [
+            ("link_target", &self.link_target),
+            ("cmake_target", &self.cmake_target),
+            ("pinned_commit", &self.pinned_commit),
+            ("tag", &self.tag),
+            ("sha256", &self.sha256),
+        ] {
+            if let Some(value) = value {
+                fields.push((key, value.to_json()));
+            }
+        }
+        if !self.components.is_empty() {
+            fields.push(("components", self.components.to_json()));
+        }
+        Value::object_from(fields)
+    }
+}
+
+impl FromJson for DeclaredEntry {
+    fn from_json(value: &Value) -> Result<Self, FieldError> {
+        let obj = object(value)?;
+        deny_unknown(
+            obj,
+            &[
+                "name",
+                "spec",
+                "link_target",
+                "cmake_target",
+                "visibility",
+                "components",
+                "pinned_commit",
+                "tag",
+                "sha256",
+            ],
+        )?;
+        Ok(Self {
+            name: req(obj, "name")?,
+            spec: req(obj, "spec")?,
+            link_target: opt(obj, "link_target")?,
+            cmake_target: opt(obj, "cmake_target")?,
+            visibility: req(obj, "visibility")?,
+            components: opt_or_else(obj, "components", Vec::new)?,
+            pinned_commit: opt(obj, "pinned_commit")?,
+            tag: opt(obj, "tag")?,
+            sha256: opt(obj, "sha256")?,
+        })
+    }
+}
+
+impl DeclaredEntry {
+    fn validate(&self, key: &str) -> bool {
+        valid_name(key)
+            && self.name.eq_ignore_ascii_case(key)
+            && valid_text(&self.spec)
+            && (!self.spec.contains("://") || LockEntry::is_public_https_archive(&self.spec))
+            && matches!(self.visibility.as_str(), "PRIVATE" | "PUBLIC" | "INTERFACE")
+            && self.components.len() <= MAX_ENTRIES
+            && self.components.iter().all(|part| valid_text(part))
+            && [&self.link_target, &self.cmake_target, &self.tag]
+                .into_iter()
+                .all(|field| field.as_deref().is_none_or(valid_text))
+            && self.pinned_commit.as_deref().is_none_or(is_commit)
+            && self.sha256.as_deref().is_none_or(|hash| {
+                hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+    }
+}
+
+/// Version 1 project lockfile. Dependency names are ASCII case-insensitive.
+#[derive(Clone, Debug, Eq)]
 pub struct LockFile {
     version: u32,
+    unified: bool,
     entries: BTreeMap<String, LockEntry>,
+    /// Dependencies recorded by the native dependency commands, keyed by lowercase name.
+    pub declared: BTreeMap<String, DeclaredEntry>,
+    /// Whether the native dependency commands inserted the FetchContent include.
+    pub added_fetch_content_include: bool,
+}
+
+impl PartialEq for LockFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.version == other.version
+            && self.entries == other.entries
+            && self.declared == other.declared
+            && self.added_fetch_content_include == other.added_fetch_content_include
+    }
 }
 
 impl Default for LockFile {
     fn default() -> Self {
         Self {
             version: 1,
+            unified: false,
             entries: BTreeMap::new(),
+            declared: BTreeMap::new(),
+            added_fetch_content_include: false,
         }
     }
 }
 
 impl ToJson for LockFile {
     fn to_json(&self) -> Value {
-        Value::object_from([
+        let mut fields = vec![
             ("version", self.version.to_json()),
             ("entries", self.entries.to_json()),
-        ])
+        ];
+        if self.unified || !self.declared.is_empty() || self.added_fetch_content_include {
+            fields.push(("schema", SCHEMA.to_json()));
+            fields.push(("declared", self.declared.to_json()));
+        }
+        if self.added_fetch_content_include {
+            fields.push(("added_fetch_content_include", true.to_json()));
+        }
+        Value::object_from(fields)
     }
 }
 
 impl FromJson for LockFile {
     fn from_json(value: &Value) -> Result<Self, FieldError> {
         let obj = object(value)?;
-        deny_unknown(obj, &["version", "entries"])?;
-        let version: u32 = req(obj, "version")?;
+        deny_unknown(
+            obj,
+            &[
+                "schema",
+                "version",
+                "entries",
+                "declared",
+                "added_fetch_content_include",
+            ],
+        )?;
+        let schema: Option<String> = opt(obj, "schema")?;
+        let unified = match schema.as_deref() {
+            None => false,
+            Some(SCHEMA) => true,
+            Some(_) => {
+                return Err(
+                    FieldError::invalid("Unsupported project lockfile schema.").in_field("schema")
+                );
+            }
+        };
+        let version: u32 = if unified {
+            opt_or_else(obj, "version", || 1)?
+        } else {
+            req(obj, "version")?
+        };
+        let declared: BTreeMap<String, DeclaredEntry> =
+            opt_or_else(obj, "declared", BTreeMap::new)?;
+        let added_fetch_content_include =
+            opt_or_else(obj, "added_fetch_content_include", || false)?;
+        validate_declared(&declared)
+            .map_err(|error| FieldError::invalid(error.to_string()).in_field("declared"))?;
+        if !unified && (!declared.is_empty() || added_fetch_content_include) {
+            return Err(
+                FieldError::invalid("Declared dependencies require the unified schema.")
+                    .in_field("schema"),
+            );
+        }
         let entries_obj =
             object(req_value(obj, "entries")?).map_err(|err| err.in_field("entries"))?;
         if entries_obj.len() > MAX_ENTRIES {
@@ -499,7 +672,10 @@ impl FromJson for LockFile {
         }
         let mut file = Self {
             version,
+            unified,
             entries: BTreeMap::new(),
+            declared,
+            added_fetch_content_include,
         };
         for (raw_key, raw_entry) in entries_obj {
             let raw_name = std::str::from_utf8(raw_key.as_slice()).map_err(|_| {
@@ -549,6 +725,7 @@ impl LockFile {
 
     /// Serialize with sorted keys and a final line feed.
     pub fn to_json(&self) -> Result<Vec<u8>, FetchError> {
+        validate_declared(&self.declared)?;
         let value = <Self as ToJson>::to_json(self);
         let mut bytes: Vec<u8> = write_pretty_utf8(&value)
             .map_err(|error| invalid(error.to_string()))?
@@ -558,6 +735,86 @@ impl LockFile {
             return Err(invalid("Fetch lockfile exceeds the size limit."));
         }
         Ok(bytes)
+    }
+
+    /// Read the unified lockfile, or the legacy file if the unified file is absent.
+    pub fn load_project(host: &dyn Host, source_dir: &Path) -> Result<Option<Self>, FetchError> {
+        project_lock(host, source_dir).map(|(_, file)| file)
+    }
+
+    /// Publish the unified lockfile if the project lock still matches `original`.
+    ///
+    /// Remove an empty lockfile. If this update migrates a legacy lockfile, remove it
+    /// after the new file is in place.
+    pub fn save_project(
+        &self,
+        host: &dyn Host,
+        source_dir: &Path,
+        original: Option<&Self>,
+    ) -> Result<(), FetchError> {
+        let path = source_dir.join(LOCK_FILE_NAME);
+        let _guard = lock_for_write(host, &path)?;
+        let legacy = source_dir.join(LEGACY_LOCK_FILE_NAME);
+        let current = read(host, &path)?;
+        let _legacy_guard = current
+            .is_none()
+            .then(|| lock_for_write(host, &legacy))
+            .transpose()?;
+        let migrating = current.is_none();
+        let previous = if migrating {
+            read(host, &legacy)?
+        } else {
+            current
+        };
+        if previous.as_ref() != original {
+            return Err(FetchError::Lock {
+                path,
+                dependency: None,
+                detail: "The project lockfile changed. Run the command again.".into(),
+            });
+        }
+        if self.entries.is_empty()
+            && self.declared.is_empty()
+            && !self.added_fetch_content_include
+            && (migrating || lock_absent(host, &legacy)?)
+        {
+            return if migrating {
+                remove_lock(host, &legacy)
+            } else {
+                remove_lock(host, &path)
+            };
+        }
+
+        let mut unified = self.clone();
+        unified.unified = true;
+        atomic_write(host, &path, &unified.to_json()?)
+            .map_err(|error| write_error(&path, error))?;
+        if migrating
+            && previous.is_some()
+            && let Err(error) = remove_lock(host, &legacy)
+        {
+            remove_lock(host, &path)?;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Remove a resolved fetch pin if it matches the pin in a native declaration.
+    pub fn remove_declared_fetch_entry(&mut self, declared: &DeclaredEntry) {
+        let owned = match self.get(&declared.name) {
+            Some(LockEntry::Git(entry)) => {
+                declared.pinned_commit.as_deref() == Some(entry.commit.as_str())
+                    && entry.tag.as_deref() == Some(entry.commit.as_str())
+            }
+            Some(LockEntry::Url(entry)) => {
+                entry.urls.as_slice() == [declared.spec.as_str()]
+                    && declared.sha256.as_deref().and_then(Digest::from_hex) == Some(entry.sha256)
+            }
+            None => false,
+        };
+        if owned {
+            self.entries.remove(&declared.name.to_ascii_lowercase());
+        }
     }
 
     /// Look up a dependency by its declaration name.
@@ -579,6 +836,68 @@ impl LockFile {
     }
 }
 
+fn validate_declared(entries: &BTreeMap<String, DeclaredEntry>) -> Result<(), FetchError> {
+    if entries.len() > MAX_ENTRIES {
+        return Err(invalid(
+            "Project lockfile exceeds the declared dependency limit.",
+        ));
+    }
+    if entries.iter().any(|(key, entry)| !entry.validate(key)) {
+        return Err(invalid(
+            "Invalid declared dependency in the project lockfile.",
+        ));
+    }
+    Ok(())
+}
+
+fn project_lock(
+    host: &dyn Host,
+    source_dir: &Path,
+) -> Result<(PathBuf, Option<LockFile>), FetchError> {
+    let unified = source_dir.join(LOCK_FILE_NAME);
+    if let Some(file) = read(host, &unified)? {
+        return Ok((unified, Some(file)));
+    }
+    // A fetch-only project can continue to use the legacy schema during migration.
+    let legacy = source_dir.join(LEGACY_LOCK_FILE_NAME);
+    let file = read(host, &legacy)?;
+    Ok((legacy, file))
+}
+
+fn write_error(path: &Path, cause: FetchError) -> FetchError {
+    FetchError::LockWrite {
+        path: path.to_owned(),
+        cause: Box::new(cause),
+    }
+}
+
+fn lock_for_write(
+    host: &dyn Host,
+    path: &Path,
+) -> Result<Box<dyn wefti_host::FileLockGuard>, FetchError> {
+    host.lock_file(
+        &path.with_added_extension("guard"),
+        Some(Duration::from_secs(10)),
+    )
+    .map_err(|error| write_error(path, error.into()))
+}
+
+fn lock_absent(host: &dyn Host, path: &Path) -> Result<bool, FetchError> {
+    match host.metadata(path, Follow::No) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind == ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(write_error(path, error.into())),
+    }
+}
+
+fn remove_lock(host: &dyn Host, path: &Path) -> Result<(), FetchError> {
+    match host.remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(write_error(path, error.into())),
+    }
+}
+
 /// Outcome of committing recorded updates from a [`LockSession`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitReport {
@@ -595,6 +914,7 @@ pub struct LockSession<'a> {
     host: LockHost<'a>,
     mode: LockMode,
     path: PathBuf,
+    project: Option<PathBuf>,
     original: LockFile,
     updates: LockFile,
 }
@@ -636,25 +956,29 @@ impl<'a> LockSession<'a> {
         mode: LockMode,
     ) -> Result<Self, FetchError> {
         let fs = host.host();
-        let path = source_dir.join(
-            fs.env_get(b"WEFTI_FETCH_LOCK_FILE")
-                .filter(|value| !value.is_empty())
-                .map_or_else(|| PathBuf::from(FILE_NAME), |value| to_native(&value)),
-        );
-        let original = match mode {
-            LockMode::Off => LockFile::default(),
-            LockMode::Frozen => read(fs, &path)?.ok_or_else(|| FetchError::Lock {
-                path: path.clone(),
-                dependency: None,
-                detail: "Frozen mode requires this file.".into(),
-            })?,
-            _ => read(fs, &path)?.unwrap_or_default(),
+        let override_path = fs
+            .env_get(b"WEFTI_FETCH_LOCK_FILE")
+            .filter(|value| !value.is_empty())
+            .map(|value| source_dir.join(to_native(&value)));
+        let (path, file) = match (&override_path, mode) {
+            (Some(path), LockMode::Off) => (path.clone(), None),
+            (Some(path), _) => (path.clone(), read(fs, path)?),
+            (None, LockMode::Off) => (source_dir.join(LOCK_FILE_NAME), None),
+            (None, _) => project_lock(fs, source_dir)?,
         };
+        if mode == LockMode::Frozen && file.is_none() {
+            return Err(FetchError::Lock {
+                path,
+                dependency: None,
+                detail: "Frozen mode requires a project lockfile.".into(),
+            });
+        }
         Ok(Self {
             host,
             mode,
             path,
-            original,
+            project: override_path.is_none().then(|| source_dir.to_owned()),
+            original: file.unwrap_or_default(),
             updates: LockFile::default(),
         })
     }
@@ -918,16 +1242,27 @@ impl<'a> LockSession<'a> {
             });
         }
         let pinned: Vec<String> = self.updates.entries.keys().cloned().collect();
-        let lock = self.path.with_added_extension("guard");
         let host = self.host.host();
-        let write_error = |cause| FetchError::LockWrite {
-            path: self.path.clone(),
-            cause: Box::new(cause),
+        let unified = self.project.as_ref().map(|dir| dir.join(LOCK_FILE_NAME));
+        let _project_guard = unified
+            .as_deref()
+            .map(|path| lock_for_write(host, path))
+            .transpose()?;
+        let (path, current) = match &self.project {
+            Some(dir) => project_lock(host, dir)?,
+            None => (self.path, None),
         };
-        let _guard = host
-            .lock_file(&lock, Some(Duration::from_secs(10)))
-            .map_err(|error| write_error(error.into()))?;
-        let mut current = read(host, &self.path)?.unwrap_or_default();
+        let _guard = (unified.as_ref() != Some(&path))
+            .then(|| lock_for_write(host, &path))
+            .transpose()?;
+        let mut current = if unified.as_ref() == Some(&path) {
+            current.unwrap_or_default()
+        } else {
+            read(host, &path)?.unwrap_or_default()
+        };
+        if path.file_name().is_some_and(|name| name == LOCK_FILE_NAME) {
+            current.unified = true;
+        }
         let mut changed = false;
         for (name, entry) in self.updates.entries {
             let committed = current.get(&name);
@@ -936,7 +1271,7 @@ impl<'a> LockSession<'a> {
             }
             if committed != self.original.get(&name) {
                 return Err(FetchError::LockConflict {
-                    path: self.path,
+                    path,
                     dependency: name,
                 });
             }
@@ -944,11 +1279,13 @@ impl<'a> LockSession<'a> {
             changed = true;
         }
         if changed {
-            let bytes = current.to_json().map_err(write_error)?;
-            atomic_write(host, &self.path, &bytes).map_err(write_error)?;
+            let bytes = current
+                .to_json()
+                .map_err(|error| write_error(&path, error))?;
+            atomic_write(host, &path, &bytes).map_err(|error| write_error(&path, error))?;
         }
         Ok(CommitReport {
-            path: self.path,
+            path,
             written: changed,
             pinned,
         })
@@ -991,6 +1328,92 @@ mod tests {
     use wefti_store::{Store, StoreConfig};
 
     const COMMIT: &str = "40626af88bd7df9a5fb80be7b25ac85b122d6c21";
+
+    #[test]
+    fn unified_project_lock_round_trip_and_precedence() -> Result<(), FetchError> {
+        let root = PathBuf::from(if cfg!(windows) { "C:/work" } else { "/work" });
+        let host = PureHost::new(root.clone(), root.join("wefti"));
+        let legacy = root.join(LEGACY_LOCK_FILE_NAME);
+        let unified = root.join(LOCK_FILE_NAME);
+        let mut initial = LockFile::default();
+        initial.insert(
+            "old",
+            LockEntry::Git(GitEntry {
+                repository: "https://example.invalid/old.git".into(),
+                tag: None,
+                commit: COMMIT.into(),
+            }),
+        )?;
+        host.seed_file(&legacy, &initial.to_json()?)?;
+        assert_eq!(LockFile::load_project(&host, &root)?, Some(initial.clone()));
+
+        let mut file = initial.clone();
+        file.declared.insert(
+            "fmt".into(),
+            DeclaredEntry {
+                name: "fmt".into(),
+                spec: "gh:fmtlib/fmt@11.2.0".into(),
+                link_target: Some("fmt::fmt".into()),
+                cmake_target: Some("app".into()),
+                visibility: "PUBLIC".into(),
+                components: vec![],
+                pinned_commit: Some(COMMIT.into()),
+                tag: Some("11.2.0".into()),
+                sha256: None,
+            },
+        );
+        file.added_fetch_content_include = true;
+        assert_eq!(LockFile::parse(&file.to_json()?)?, file);
+        file.save_project(&host, &root, Some(&initial))?;
+        assert!(read(&host, &legacy)?.is_none());
+        let bytes = host.read(
+            &unified,
+            ReadRange::All {
+                limit: MAX_BYTES as u64,
+            },
+        )?;
+        assert!(String::from_utf8_lossy(&bytes).contains("wefti.lock.v1"));
+
+        host.seed_file(&legacy, b"invalid legacy lock")?;
+        let mut session = LockSession::open(&host, &root, LockMode::Update)?;
+        assert_eq!(session.snapshot(), &file);
+        session.record(
+            "archive",
+            LockEntry::Url(UrlEntry::from_bytes(
+                vec!["https://example.invalid/archive.zip".into()],
+                b"archive",
+            )),
+        )?;
+        assert_eq!(session.commit()?.path, unified);
+        let current = LockFile::load_project(&host, &root)?.unwrap_or_default();
+        assert_eq!(current.declared, file.declared);
+        assert!(current.get("archive").is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn fetch_session_opened_before_migration_writes_to_unified_lock() -> Result<(), FetchError> {
+        let root = PathBuf::from(if cfg!(windows) { "C:/work" } else { "/work" });
+        let host = PureHost::new(root.clone(), root.join("wefti"));
+        let legacy = root.join(LEGACY_LOCK_FILE_NAME);
+        let old = LockFile::default();
+        host.seed_file(&legacy, &old.to_json()?)?;
+        let mut session = LockSession::open(&host, &root, LockMode::Update)?;
+        let entry = LockEntry::Url(UrlEntry::from_bytes(
+            vec!["https://example.invalid/archive.zip".into()],
+            b"archive",
+        ));
+        let mut updated = old.clone();
+        updated.insert("another", entry.clone())?;
+        updated.save_project(&host, &root, Some(&old))?;
+        session.record("archive", entry.clone())?;
+        assert_eq!(session.commit()?.path, root.join(LOCK_FILE_NAME));
+        assert!(read(&host, &legacy)?.is_none());
+        let current = LockFile::load_project(&host, &root)?.unwrap_or_default();
+        assert_eq!(current.get("archive"), Some(&entry));
+        assert_eq!(current.get("another"), Some(&entry));
+        Ok(())
+    }
 
     #[test]
     fn lock_keeps_public_sources_and_rejects_credential_paths() -> Result<(), FetchError> {
